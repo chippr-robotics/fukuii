@@ -68,6 +68,16 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     `self_verify`), so expiry is covered by synthetic tests only
   - [ ] P4 Gossip of blob-less 0x06 under T009: announce and serve, no re-propagation after eviction, per-peer debt
     for refusals after evaluation. Tests: peer specs; the devnet relays both ways with geth. Review: herald
+    Done (2026-12-12, uncommitted until reviewed): a peer's frame tx meets the local admission (stateless static check,
+    then `FramePoolAdmission.admission` before any account read, then `stateRejection`, then the pool rules); the pool
+    announces what it holds (type byte `0x06`, `len(0x06 || rlp(payload))`) to every eth version, serves it, and
+    fetches an announced type-6 hash only where type 6 is active at the head; no frame refusal drops the peer, each is
+    counted by rule; a refused or evicted frame hash (`RefusedHashes`, 5 min, 32768) is not fetched again and, being
+    unpooled, is not announced or served; a blob-carrying frame tx is refused (P8) and is never announced or served.
+    `FramePoolDirectEvaluationSpec`, `TxGossipTrackingSpec`. Left: the per-peer validation debt (go-ethereum's
+    `frameRejectThrottle`; fukuii's `PeerScoringManager` only observes), a peer's same-nonce replacement (the pool's
+    pending-nonce gate drops it before evaluation, as for every type), and the live relay with geth (no genesis or
+    bootnodes yet)
   - [ ] P5 Traced prefix simulator (accounts with code): validation-trace rules, banned opcodes through
     `SelfDelegateOpCode.bannedInValidationPrefix`, `0xef0100` and `0xef0101` targets refused, dependency set.
     Tests: one vector per rule. Review: watchword, beacon
@@ -95,8 +105,10 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
   (from 032 T093)
   Gaps (research.md, "Pool and wire for type 0x06"):
   - [ ] A hegota-devnet-0 chain config, fork id and bootnodes; waits for the published genesis
-  - [x] Fetch no announced type-6 hash while the pool refuses type 0x06 (`requestUnknownAnnouncedHashes`). Test: no
-    `GetPooledTransactions` for it until the pool admits (done with T007 P3: no type-6 hash is fetched until P4)
+  - [x] Fetch an announced type-6 hash only where type 6 is active at the pool's point for the head, and not one the
+    pool refused or evicted (`requestUnknownAnnouncedHashes`). Test: no `GetPooledTransactions` for it on shipped
+    Sepolia and Mordor, one at a Bogotá head, none again after a refusal or an eviction (T007 P4,
+    `FramePoolDirectEvaluationSpec`)
   - [ ] Type-6 sidecar checks with `dropsPeer` (B-754), or refuse blob frame txs in the pool. Test: flip
     `FrameTxBlobSidecarSpec` at 214; wrong counts, 7 blobs and a bad KZG proof each drop the peer
   - [x] `FrameTransaction.staticViolation` on the peer path before any sender-state read (with T007 P2: the
@@ -106,6 +118,9 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
   - [ ] Frame receipts over `GetReceipts69/70`, served and decoded end to end, receipts root checked
   - [ ] Peer scoring: disconnect for malformed input, sidecar failures and a blob frame tx in `Transactions`; drop
     and charge per-peer debt, without disconnecting, for policy refusals
+    Done with P4: no frame refusal disconnects (`TxAdmission.dropsPeer`, pinned for every frame rejection), each is
+    counted by rule in `TxPoolMetrics`; undecodable envelopes and a blob frame tx in `Transactions` disconnect as
+    before. Open: the per-peer debt itself (proposal in research.md), and the sidecar failures (P8)
 
 ## Phase 5: Devnet and RPC (US2–US4; FR-012, FR-014, FR-015)
 

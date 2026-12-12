@@ -321,3 +321,48 @@ final class PendingAnnouncements(
       val eldest = entries.entrySet().iterator().next()
       if now - eldest.getValue.announcedAt > maxAgeMillis then remove(eldest.getKey)
       else continue = false
+
+/** Hashes of transactions the pool refused or evicted, kept for a while so that a peer that announces one again is not
+  * asked for it again: go-ethereum's `underpriced` set (eth/fetcher/tx_fetcher.go, `isKnownUnderpriced`: "Avoid
+  * re-request this transaction when we receive another announcement"), bounded by entry count and by age.
+  *
+  * Used for EIP-8141 frame transactions (spec 033 T007 P4), whose refusal costs the node a proof verification: a hash
+  * refused, or evicted at a head reset, is neither fetched again nor (it is not pooled) announced. The EIP asks that
+  * "evicted transactions are not re-propagated". Forgetting an entry only costs a second fetch and refusal.
+  *
+  * Plain mutable state owned by one actor (the pool), in last-added order so size and age eviction pop from the head.
+  */
+final class RefusedHashes(
+    maxEntries: Int,
+    maxAge: FiniteDuration,
+    clock: () => Long = () => System.currentTimeMillis()
+):
+  require(maxEntries > 0, "maxEntries must be positive")
+
+  private val entries = new JLinkedHashMap[ByteString, java.lang.Long]()
+  private val maxAgeMillis = maxAge.toMillis
+
+  def size: Int = entries.size
+
+  def contains(hash: ByteString): Boolean =
+    val at = entries.get(hash)
+    at != null && clock() - at <= maxAgeMillis
+
+  def add(hash: ByteString): Unit =
+    val now = clock()
+    expire(now)
+    entries.remove(hash)
+    entries.put(hash, now)
+    while entries.size > maxEntries do
+      val it = entries.entrySet().iterator()
+      it.next()
+      it.remove()
+
+  def clear(): Unit = entries.clear()
+
+  private def expire(now: Long): Unit =
+    val it = entries.entrySet().iterator()
+    var continue = true
+    while continue && it.hasNext do
+      if now - it.next().getValue > maxAgeMillis then it.remove()
+      else continue = false

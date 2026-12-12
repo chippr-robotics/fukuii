@@ -377,9 +377,9 @@ noted.
 
 ### What fukuii does now
 
-- **The pool refuses type 0x06** at every fork: `TxAdmission.typeRejection` (`TxAdmission.scala:311-319`, "T088").
-  The refusal reaches the local path (`validateLocal`, called from `EthTxService.admitAtHead`) and the peer path
-  (`PendingTransactionsManager.validateAgainstState`).
+- **The pool takes type 0x06 from Bogotá (T007 P3, P4)** and refuses it at every earlier fork and on ETC:
+  `TxAdmission.typeRejection` first, then `FramePoolAdmission`. Since P4 the peer path is the local path: see "Gossip
+  as built (P4)" below. The sentence this replaces ("refuses type 0x06 at every fork", "T088") is history.
 - **The proposer is ready.** It keeps a blob frame tx only with its sidecar (`EngineApiService.scala:1602-1610`). It
   checks nonces in `executableAtParent` (`:1689`). It executes frame txs through import's `FrameTxExecutor`
   (`BlockPreparator.scala:463, 994`).
@@ -541,3 +541,48 @@ evaluation" apart from "rejected statically" so that the wire layer can charge t
 - **ETC Frames profile.** At a zero base fee every exposure and reservation rule keyed on `max_fee` binds nothing
   (`specs/032-etc-fork-activation-bastion-zero-frames/ecips/frames.md`, § Mempool). ETC's spam price must be decided
   before ETC pools type 0x06.
+
+### Gossip as built (P4, 2026-12-12)
+
+References, go-ethereum `hegota-devnet-0` @ `94a7e8fa45a739957559a82d39a26afea4389969` unless named:
+- **Broadcast path.** `eth/handler.go:553-607` (`BroadcastTransactions`): only `BlobTxType` and a transaction over
+  `txMaxBroadcastSize` are announce-only; a frame tx takes the generic path, a full `Transactions` broadcast to a subset
+  of peers and an announcement to the rest. fukuii announces every type to every peer and never broadcasts in full
+  (`notifyPeersOfTransactions`), which the reference accepts: a peer fetches what it is announced.
+- **Peers are never dropped for a mempool refusal.** `eth/fetcher/tx_fetcher.go:407-566` (`Enqueue`): a drop for
+  `ErrKZGVerificationError` and `ErrSidecarFormatError` only ("Mempool rules may legitimately differ between clients, so
+  peers are throttled, never dropped"). `eth/handler_eth.go:119-160`: a blob tx in a broadcast, a duplicate hash in one
+  message, and blob sidecar mismatches are errors; nothing frame-specific. fukuii: no frame rejection is in
+  `TxAdmission.dropsPeer` (pinned in `FramePoolDirectEvaluationSpec`), so a static violation, a prefix refusal, a failed
+  claim, a state refusal and a blob-carrying frame in `PooledTransactions` drop nothing. What drops the peer is
+  unchanged: an envelope that does not decode, an announcement its delivery contradicts, a blob-carrying frame in
+  `Transactions` (`SignedTransactionsFilterActor`).
+- **Not fetched again.** `tx_fetcher.go:62-68, 607-645` (`underpriced` set, 32768 entries, 5 minutes) remembers a hash
+  refused as underpriced only. fukuii has no such set for any other type; for a frame tx the pool keeps one (`RefusedHashes`,
+  same bounds) for every refusal and every eviction at a head reset, because the EIP asks that "evicted transactions
+  are not re-propagated" and a refusal costs a claim verification. Cost: a tx refused for a state that changes within five
+  minutes (nonce, balance) is not fetched from a second announcement in that time.
+- **Fetch gate.** Nethermind `V68/Eth68ProtocolHandler.cs:292-304` @ `5a0cbab4`: no type-6 hash is requested before the
+  fork. fukuii: `TxTypeGate.activeTypes` at the pool's point for the best block (Bogotá on ETH, never ETC); no head, no
+  fetch. An announcement cannot say whether a frame tx carries blobs, so a blob-carrying one is refused on arrival
+  (`FrameNotYet`, P8) and never served or announced (`frameServable`).
+- **Order on the peer path.** The stateless filter (static constraints, before sender recovery), the type gate, then
+  `FramePoolAdmission.admission` (prefix, caps, proof claims) BEFORE any account is read, then `stateRejection`, then
+  the pool rules (`poolRejection`). Before P4 the batch's accounts were read before the claims. A same-nonce
+  replacement from a peer never reaches evaluation: the pending-nonce gate (every type) drops it first.
+- **Pre-existing, not changed.** `AnnounceTransactions` (a large `Transactions` batch) announces the stateless-valid txs to
+  every peer before admission, for every type. A frame tx is excluded from it (`notifyPeersOfTransactions` announces a
+  frame tx only if pooled); the other types still are announced unadmitted.
+
+Per-peer debt, the part not built. go-ethereum charges 40 ms per tx rejected after executing validation code, 5 ms to a
+node-wide debt, withholds a peer's frame txs above 10 s, keeps debts across reconnects (`tx_fetcher.go:86-118, 568-605`).
+fukuii's `PeerScoringManager` only observes (its class comment: nothing that dials, selects, blacklists or disconnects
+reads a score), and no per-peer state exists in the pool. Proposal: a `PeerDebt` (peer id to owed millis, decaying with
+the pool's clock, LRU of 4096 peers, kept across disconnects) charged in `refuseFrame` for `FrameClaim` and
+`FrameValidation` at a cost measured once leanSPHINCS verification is benchmarked, and read in
+`PooledTransactions` to skip `FramePoolAdmission.admission` for a peer above the ceiling and leave its frame txs
+undelivered. Until then the cost of a peer's refusals is bounded by the claim caps (32 secp256k1 or 4 leanSPHINCS
+verifications a tx), one request in flight per peer and the 256-hash request cap.
+
+Not verified: no live peer. hegota-devnet-0 publishes no genesis, fork id or bootnodes (T009 gap 1), so announce, fetch and
+serve are tested against the pool actor with a probe for the network, never against geth, Besu or Nethermind.
