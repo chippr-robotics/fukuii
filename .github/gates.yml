@@ -454,7 +454,7 @@ gates:
       block refused or left out. The job fails if that run was canceled or did not assert the release's counts.
     status_note: >-
       New 2026-12-12 (B-761). Not in any ruleset and not a required context. Both runs pass locally on the
-      pinned release (3,963 / 3,963; 9,527 at 146 / 9,381 since T007 P5's prefix simulation, 113 / 9,414 before); no CI run yet. Bogotá is dormant on every
+      pinned release (3,963 / 3,963; 9,527 at 146 / 9,381 since T007 P5's prefix simulation and unchanged by P6's paymasters and deploy frames, 113 / 9,414 before); no CI run yet. Bogotá is dormant on every
       shipped chain (`bogota-timestamp`), so this covers devnet participation, not a release claim.
 
   # B-151 has no GitHub issue of its own: `issue` is #1767, the B-135 refusal

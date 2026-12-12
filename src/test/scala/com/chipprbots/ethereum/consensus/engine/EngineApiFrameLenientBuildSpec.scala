@@ -1,5 +1,7 @@
 package com.chipprbots.ethereum.consensus.engine
 
+import org.apache.pekko.actor.testkit.typed.scaladsl.ActorTestKit
+import org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe
 import org.apache.pekko.util.ByteString
 
 import scala.io.Source
@@ -7,6 +9,7 @@ import scala.io.Source
 import org.bouncycastle.util.encoders.Hex
 import org.json4s.*
 import org.json4s.native.JsonMethods.*
+import org.scalatest.BeforeAndAfterAll
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
@@ -27,6 +30,7 @@ import com.chipprbots.ethereum.ledger.EestBlockchainReplay
 import com.chipprbots.ethereum.ledger.VMImpl
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.transactions.FrameTestTxs
+import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.*
 import com.chipprbots.ethereum.transactions.TxAdmission
 import com.chipprbots.ethereum.utils.BlockchainConfig
@@ -45,9 +49,15 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   *     so the pool admits it and its execution in the block fails; it pays the highest tip, so it runs first and the
   *     build must drop it and prune by the frame rule (review W2) before building again.
   *
-  * The payload must hold (a) alone and be IMPORTED by a second node that shares nothing with the builder.
+  * The payload must hold (a) alone and be IMPORTED by a second node that shares nothing with the builder. Since slice
+  * P6 the build tells the pool which frame transaction it found unpaid ((c), whose frames make it invalid in the
+  * block), and on which parent (`PendingTransactionsManager.FrameBuildUnpaid`), and which frame transactions the
+  * payload holds ((a): `FrameBuildPaid`), so the pool can bound the consecutive unpaid attempts.
   */
-class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers:
+class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with BeforeAndAfterAll:
+
+  private val testKit = ActorTestKit()
+  override protected def afterAll(): Unit = testKit.shutdownTestKit()
 
   private val BlockTs = 1_000L
   private val zero32 = ByteString(new Array[Byte](32))
@@ -73,8 +83,10 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers:
     override lazy val validators: Validators = ValidatorsExecutor(Protocol.EngineApi)
     override lazy val vm: VMImpl = new VMImpl
 
-  /** A node on the fixture's Bogotá genesis, with the three senders funded. */
+  /** A node on the fixture's Bogotá genesis, with the three senders funded, its pool a probe. */
   private class Node:
+    val poolProbe: TestProbe[PendingTransactionsManager.Command] =
+      testKit.createTestProbe[PendingTransactionsManager.Command]()
     private val env = new Env
     import env.{blockQueue, blockchain, blockchainReader, blockchainWriter, mining, storagesInstance}
 
@@ -143,7 +155,7 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers:
       blockchainWriter,
       blockExecution,
       new ForkChoiceManager(blockchainReader, blockchainWriter),
-      None
+      Some(poolProbe.ref)
     )(using config, null)
 
     /** The pool's local admission at the genesis, as eth_sendRawTransaction runs it (tip floor 0, as for fixtures). */
@@ -225,6 +237,11 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers:
       val payload = builder.buildPayload(pool)
       payload.body.transactionList.map(_.hash) shouldBe Seq(a.hash)
       payload.header.gasUsed.value should be > BigInt(0)
+      // the build told the pool that (c) went unpaid on the genesis and that the payload holds (a), and changed
+      // nothing in it
+      builder.poolProbe.expectMessage(FrameBuildUnpaid(c.hash.value, builder.genesis.header.hash.value))
+      builder.poolProbe.expectMessage(FrameBuildPaid(Set(a.hash.value)))
+      builder.poolProbe.expectNoMessage()
 
       val validator = new Node
       validator.genesis.header.hash shouldBe builder.genesis.header.hash

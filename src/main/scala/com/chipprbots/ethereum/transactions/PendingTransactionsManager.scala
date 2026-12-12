@@ -16,6 +16,8 @@ import com.google.common.cache.CacheBuilder
 import com.google.common.cache.RemovalCause
 import com.google.common.cache.RemovalNotification
 
+import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
+import com.chipprbots.ethereum.consensus.engine.ProposerTxSelection
 import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
@@ -72,6 +74,21 @@ object PendingTransactionsManager:
     * off the chain (B-712 review). Older ones are forgotten: one taken back after that is pooled as a peer's tx.
     */
   private[transactions] val MinedLocalMemory: Int = 4096
+
+  /** EIP-8141 "Replacement and Eviction" (slice P6): the pool's capacity for frame transactions, in go-ethereum's
+    * framepool slots of [[FrameSlotSize]] bytes (`config.go` `DefaultConfig.GlobalSlots`, `txSlotSize`). Policy. The
+    * pool's own size bounds it too (`tx-pool-size`, which counts transactions of every type).
+    */
+  private[transactions] val FrameSlots: Int = 1024
+  private[transactions] val FrameSlotSize: Long = 32L * 1024
+
+  /** EIP-8141 "Replacement and Eviction": "A block producer SHOULD bound the unpaid validation work it spends on any
+    * one pending frame transaction ... after a bounded number of consecutive block-building attempts ... the bound
+    * SHOULD permit more than one attempt before eviction." Policy: a pooled frame transaction that fails to approve
+    * payment in this many consecutive payload builds, on as many distinct parents, is evicted; a payload build that
+    * includes it ([[FrameBuildPaid]]) starts the count again. go-ethereum's hegota-devnet-0 branch sets no such bound.
+    */
+  private[transactions] val MaxUnpaidBuildAttempts: Int = 3
 
   /** How many refused or evicted frame transaction hashes the pool remembers, and for how long, so that a peer's
     * announcement of one is not fetched again: go-ethereum's `maxTxUnderpricedSetSize` and `maxTxUnderpricedTimeout`
@@ -183,6 +200,19 @@ object PendingTransactionsManager:
 
   case class RemoveTransactions(signedTransactions: Seq[SignedTransaction]) extends Command
 
+  /** A payload build left out the pooled frame transaction `hash` because its frames did not approve payment on
+    * `parent` (`FrameTxExecutor.execute` returned `Left`: EIP-8141 "Replacement and Eviction", unpaid validation work).
+    * Told by the proposer, which never changes the pool itself; the pool counts the distinct parents and evicts the
+    * transaction at [[MaxUnpaidBuildAttempts]].
+    */
+  case class FrameBuildUnpaid(hash: ByteString, parent: ByteString) extends Command
+
+  /** A payload build included the pooled frame transactions `hashes`: their frames approved payment, so the unpaid
+    * builds counted for them ([[FrameBuildUnpaid]]) are no longer consecutive and are forgotten. Told by the proposer
+    * after the build, which it does not change.
+    */
+  case class FrameBuildPaid(hashes: Set[ByteString]) extends Command
+
   /** The head moved (B-253, [[TxPoolReset]]): go-ethereum's `LegacyPool.reset`, as one step of the pool so that no
     * other message sees half of it. The transactions of the blocks moved onto (`included`, one entry per block) leave
     * the pool; the nonce gate of every sender concerned is rebuilt from what the pool still holds, as go-ethereum
@@ -226,6 +256,8 @@ object PendingTransactionsManager:
       // reorganisation takes back, and at each head reset for the pooled ones. NodeBuilder passes the node's; a pool
       // built without it takes no such transaction back and evicts a pooled one at the next head.
       framePrefixSimulator: Option[FramePrefixSimulator] = None,
+      // The pool's capacity for frame transactions, in slots of FrameSlotSize bytes (slice P6); a spec lowers it.
+      frameSlots: Int = FrameSlots,
       // The clock the pool reads, in epoch milliseconds: when a request was sent, and so when it times out; when a tx
       // was pooled (`addTimestamp`), and so when a peer's tx ages out (B-712). A spec moves it by hand, so that a request
       // times out, or a tx ages out, when the spec says and not when a thread gets to it.
@@ -319,6 +351,19 @@ object PendingTransactionsManager:
       */
     var authoritiesByTx: Map[ByteString, Seq[Address]] = Map.empty
 
+    /** What each pooled frame transaction holds against its payer (EIP-8141 "Paymasters", "Replacement and Eviction";
+      * slice P6), by hash: the reservation is its `max_fee`. Written as it is pooled ([[putPooled]]) and dropped by the
+      * cache's removal listener, the one place every way out of the pool passes (eviction, replacement, inclusion at a
+      * [[HeadReset]], a reorganisation's removal), so a reservation is released exactly when its transaction leaves.
+      * Declared ahead of the cache, as [[authoritiesByTx]] is.
+      */
+    var framePayerUses: Map[ByteString, FramePoolAdmission.PayerUse] = Map.empty
+
+    /** The parents on which a payload build found each pooled frame transaction unpaid ([[FrameBuildUnpaid]]), by hash,
+      * since the last payload build that included it ([[FrameBuildPaid]]). Dropped with the transaction.
+      */
+    var unpaidBuilds: Map[ByteString, Set[ByteString]] = Map.empty
+
     /** Forget the sidecar of `hash`, if there is one. Defined ahead of the cache because its removal listener calls it.
       */
     def dropSidecar(hash: ByteString): Unit =
@@ -358,6 +403,8 @@ object PendingTransactionsManager:
               knownTransactions.remove(notification.getKey)
               dropSidecar(notification.getKey)
               authoritiesByTx -= notification.getKey
+              framePayerUses -= notification.getKey
+              unpaidBuilds -= notification.getKey
       )
       .build()
 
@@ -417,6 +464,8 @@ object PendingTransactionsManager:
       ptx.stx.tx.tx match
         case sct: com.chipprbots.ethereum.domain.SetCodeTransaction if pendingTransactions.asMap().containsKey(hash) =>
           authoritiesByTx = authoritiesByTx.updated(hash, TxAdmission.setCodeAuthorities(sct))
+        case ft: FrameTransaction if pendingTransactions.asMap().containsKey(hash) =>
+          FramePoolAdmission.PayerUse.of(ft).foreach(use => framePayerUses = framePayerUses.updated(hash, use))
         case _ => ()
 
     /** The pool by sender, read in one pass ([[PoolSenderIndex]]), for the pool-state rules. */
@@ -753,7 +802,9 @@ object PendingTransactionsManager:
     case class StateChecked(
         txs: Set[SignedTransactionWithSender],
         accounts: Map[Address, Account] = Map.empty,
-        head: Option[BlockHeader] = None
+        head: Option[BlockHeader] = None,
+        // a frame transaction's payer other than its sender, as the head's state holds it (slice P6)
+        payers: Map[Address, Option[Account]] = Map.empty
     )
 
     /** Validate transactions against the current chain state. Rejects: stale nonces, insufficient balance for value +
@@ -831,8 +882,20 @@ object PendingTransactionsManager:
 
               def accountAt(address: Address): Option[Account] =
                 stateTrie.get(com.chipprbots.ethereum.crypto.kec256(address.toArray))
+              // A frame transaction's sender with no account at the head is the empty account, as local submission and
+              // the head's revalidation read it (a deploy's or a sponsored transaction's sender has none until its own
+              // block): its frame rules decide on it. Any other transaction of a sender with no account is dropped here,
+              // as before.
+              def senderAccount(stx: SignedTransactionWithSender): Option[Account] =
+                accountsBySender
+                  .get(stx.senderAddress)
+                  .flatten
+                  .orElse(stx.tx.tx match
+                    case _: FrameTransaction => Some(Account.empty(blockchainConfig.accountStartNonce))
+                    case _                   => None
+                  )
               val passed = afterTipAndTypeCheck.filter { stx =>
-                accountsBySender.get(stx.senderAddress).flatten.exists { account =>
+                senderAccount(stx).exists { account =>
                   val tx = stx.tx.tx
                   // Nonce not below the account's, a sender ECDSA may still sign for (EIP-7851) and balance covering
                   // the upfront cost: TxAdmission.stateRejection, the rule local submission applies. A peer's tx may
@@ -857,10 +920,25 @@ object PendingTransactionsManager:
                   refused.isEmpty && !tooFarAhead
                 }
               }
+              val payers = passed.iterator
+                .flatMap(stx =>
+                  stx.tx.tx match
+                    case ft: FrameTransaction => FramePoolAdmission.PayerUse.of(ft).map(_.payer)
+                    case _                    => None
+                )
+                .filterNot(accountsBySender.contains)
+                .map(payer => payer -> accountAt(payer))
+                .toMap
+              // the frame senders' empty accounts too, so that the pool's rules decide on their transactions
+              val frameSenders = passed.iterator
+                .filter(_.tx.tx.isInstanceOf[FrameTransaction])
+                .flatMap(stx => senderAccount(stx).map(stx.senderAddress -> _))
+                .toMap
               StateChecked(
                 passed,
-                accountsBySender.collect { case (address, Some(account)) => address -> account },
-                Some(bestBlock.header)
+                frameSenders ++ accountsBySender.collect { case (address, Some(account)) => address -> account },
+                Some(bestBlock.header),
+                payers
               )
             case None =>
               // No best block — only accept txs from senders we've already seen
@@ -977,6 +1055,123 @@ object PendingTransactionsManager:
                 deps.foreach(d => frameDependencies = frameDependencies.updated(stx.tx.hash.value, d))
                 None
 
+    /** The payer of a locally submitted frame transaction, its account at `head` (the state its admission read): the
+      * sender's own (`account`) for a sender that pays, or read here for a paymaster. A state that cannot be read
+      * refuses this transaction only.
+      */
+    def localPayerAccount(
+        ft: FrameTransaction,
+        sender: Address,
+        account: Account,
+        head: BlockHeader
+    ): Either[TxAdmission.Rejection, Account] =
+      FramePoolAdmission.PayerUse.of(ft).map(_.payer) match
+        case None | Some(`sender`) => Right(account)
+        case Some(_) if blockchainReader == null =>
+          Left(
+            TxAdmission.Rejection.FramePrefixInvalid("the payer's account cannot be read: the pool has no chain state")
+          )
+        case Some(payer) =>
+          try
+            Right(
+              ReadScope
+                .run(blockchainReader.accountAt(head, payer))
+                .getOrElse(Account.empty(blockchainConfig.accountStartNonce))
+            )
+          catch
+            case scala.util.control.NonFatal(e) =>
+              context.log.warn(
+                "Frame transaction from {}: payer {} not read at the head: {}",
+                sender,
+                payer,
+                e.toString
+              )
+              Left(TxAdmission.Rejection.FramePrefixInvalid("the payer's account could not be read at the head"))
+
+    /** EIP-8141 "Acceptance Algorithm" step 8 and "Replacement and Eviction" for a frame transaction the pool's other
+      * rules admit (slice P6), against what the pool holds: the payer's exposure and the non-canonical paymaster cap
+      * ([[FramePoolAdmission.payerRejection]], over [[framePayerUses]]), then the pool's frame capacity
+      * ([[frameCapacityVictims]]). `Right` holds the pooled frame transactions to evict for it, once it is pooled.
+      *
+      * @param payer
+      *   the payer's account at the head the transaction was admitted at (the empty account if it has none)
+      */
+    def framePoolAdmits(
+        stx: SignedTransactionWithSender,
+        ft: FrameTransaction,
+        payer: Account,
+        head: BlockHeader
+    ): Either[TxAdmission.Rejection, Seq[SignedTransactionWithSender]] =
+      FramePoolAdmission.classify(ft).flatMap { prefix =>
+        FramePoolAdmission
+          .payerRejection(ft, prefix, payer, framePayerUses.values.filter(_.payer == prefix.payer))
+          .toLeft(())
+          .flatMap(_ => frameCapacityVictims(stx, ft, head))
+      }
+
+    /** The pool's frame capacity, `frameSlots` slots of [[FrameSlotSize]] bytes (no more than `tx-pool-size`): the
+      * pooled frame transactions to evict for `ft`, lowest in EIP-8141's eviction order first (the nearest expiry
+      * deadline, then the lowest effective tip at the next block's base fee: [[FramePoolAdmission.evictionOrder]];
+      * invalid ones have left at the last head), or a refusal when `ft` does not outrank each of them. The transaction
+      * it replaces (the same sender) is not counted. go-ethereum's framepool `capacityVictims` decides the same way.
+      */
+    def frameCapacityVictims(
+        stx: SignedTransactionWithSender,
+        ft: FrameTransaction,
+        head: BlockHeader
+    ): Either[TxAdmission.Rejection, Seq[SignedTransactionWithSender]] =
+      def slots(t: SignedTransaction): Long =
+        (ProposerTxSelection.blockItemSize(t) + FrameSlotSize - 1) / FrameSlotSize
+      val pooled = pendingTransactions
+        .asMap()
+        .values()
+        .asScala
+        .iterator
+        .map(_.stx)
+        .filter(p => p.tx.tx.isInstanceOf[FrameTransaction] && p.senderAddress != stx.senderAddress)
+        .toSeq
+      val cap = frameSlots.toLong.min(txPoolConfig.txPoolSize.toLong)
+      val needed = pooled.iterator.map(p => slots(p.tx)).sum + slots(stx.tx) - cap
+      if needed <= 0 then Right(Nil)
+      else
+        val baseFee = BaseFeeCalculator.calcBaseFee(head, blockchainConfig)
+        val rank = FramePoolAdmission.evictionRank(ft, baseFee)
+        def asFrame(p: SignedTransactionWithSender) = p.tx.tx.asInstanceOf[FrameTransaction]
+        val order = FramePoolAdmission.evictionOrder(pooled)(asFrame, _.tx.hash.value, baseFee)
+        // the shortest run of the lowest that frees enough slots; each must rank strictly below the newcomer
+        val freed = order.iterator.scanLeft(0L)((acc, p) => acc + slots(p.tx)).drop(1)
+        val count = freed.indexWhere(_ >= needed) + 1
+        val victims = if count == 0 then order else order.take(count)
+        def below(p: SignedTransactionWithSender) =
+          val r = FramePoolAdmission.evictionRank(asFrame(p), baseFee)
+          r._1 < rank._1 || (r._1 == rank._1 && r._2 < rank._2)
+        if count == 0 || !victims.forall(below) then Left(TxAdmission.Rejection.FrameCapacityUnderpriced)
+        else Right(victims)
+
+    /** Evict pooled frame transactions, each with the reason it leaves: said at WARN for one submitted here (its
+      * submitter was given a hash), counted by reason, remembered as refused so that no peer's announcement of it is
+      * fetched again and it is never re-propagated ("Evicted and replaced transactions must not be re-propagated"), and
+      * its sender's nonce gate lifted. The payer's reservation goes with it ([[framePayerUses]]).
+      */
+    def evictFrames(evicted: Seq[(SignedTransactionWithSender, TxAdmission.Rejection)], at: String): Unit =
+      if evicted.nonEmpty then
+        val pool = pendingTransactions.asMap()
+        evicted.foreach { case (stx, why) =>
+          val local = Option(pool.get(stx.tx.hash.value)).exists(_.receivedFromLocalSource)
+          if local then
+            context.log.warn(
+              "Dropping local frame transaction {} from the pool unmined {}: {}",
+              stx.tx.hash.toHex,
+              at,
+              why.message
+            )
+          else context.log.debug("Evicting frame transaction {} {}: {}", stx.tx.hash.toHex, at, why.message)
+          metrics.rejected(why)
+          refuseFrame(stx, why)
+        }
+        remove(evicted.map(_._1.tx))
+        pendingNonces = pendingNonces -- evicted.map(_._1.senderAddress)
+
     /** EIP-8141 "Revalidation" (spec 033 T007 P3, P5): at a new head, each pending frame transaction meets its type
       * gate and the checks of its prefix against the head's state ([[FramePoolAdmission.stateRejection]]) again, and
       * leaves the pool if it fails: its nonce spent or its balance below `max_fee`, the canonical code gone from
@@ -1032,29 +1227,60 @@ object PendingTransactionsManager:
                     )
                     .map(stx -> _)
                 }
-                if invalid.nonEmpty then
-                  invalid.foreach { case (stx, why) =>
-                    val local = Option(pool.get(stx.tx.hash.value)).exists(_.receivedFromLocalSource)
-                    if local then
-                      context.log.warn(
-                        "Dropping local frame transaction {} from the pool unmined at block {}: {}",
-                        stx.tx.hash.toHex,
-                        best.header.number.value,
-                        why.message
-                      )
-                    else context.log.debug("Evicting frame transaction {}: {}", stx.tx.hash.toHex, why.message)
-                    metrics.rejected(why)
-                    // evicted: not announced again (it is not pooled), and not fetched again from a peer that announces it
-                    refuseFrame(stx, why)
-                  }
-                  remove(invalid.map(_._1.tx))
-                  pendingNonces = pendingNonces -- invalid.map(_._1.senderAddress)
+                // invalid against the head first ("Replacement and Eviction"), then each payer's accounting again
+                evictFrames(invalid, s"at block ${best.header.number.value}")
+                val invalidHashes = invalid.map(_._1.tx.hash.value).toSet
+                evictFrames(
+                  payerOverflow(frameTxs.filterNot(t => invalidHashes(t.tx.hash.value)), best.header, accountAt),
+                  s"at block ${best.header.number.value}"
+                )
               case None => ()
             )
           catch
             case scala.util.control.NonFatal(e) =>
               // not silent (beacon's review of T007 P3): a state fault here leaves stale frame transactions pooled
               context.log.warn("Pending frame transactions not revalidated at the head: {}", e.getMessage)
+
+    /** EIP-8141 "Replacement and Eviction" at a new head (slice P6): each payer's pending frame transactions, taken in
+      * the EIP's eviction order from the highest, are kept while their summed `max_fee` stays within the payer's
+      * balance at the head and, for a paymaster with code, while they number no more than
+      * `MAX_PENDING_TXS_USING_NON_CANONICAL_PAYMASTER`; the rest are returned to evict. A balance that fell, or a payer
+      * that gained code, so evicts only the lowest. go-ethereum's framepool `Reset` rebuilds its payer accounting the
+      * same way. `frameTxs` are the pooled frame transactions still valid at the head.
+      */
+    def payerOverflow(
+        frameTxs: Seq[SignedTransactionWithSender],
+        head: BlockHeader,
+        accountAt: Address => Option[Account]
+    ): Seq[(SignedTransactionWithSender, TxAdmission.Rejection)] =
+      val baseFee = BaseFeeCalculator.calcBaseFee(head, blockchainConfig)
+      val withUse = frameTxs.flatMap(t => framePayerUses.get(t.tx.hash.value).map(t -> _))
+      withUse.groupBy(_._2.payer).toSeq.flatMap { case (payer, uses) =>
+        val account = accountAt(payer).getOrElse(Account.empty(blockchainConfig.accountStartNonce))
+        val balance = account.balance.toBigInt
+        val coded = account.codeHash != Account.EmptyCodeHash
+        val highestFirst = FramePoolAdmission
+          .evictionOrder(uses)(_._1.tx.tx.asInstanceOf[FrameTransaction], _._1.tx.hash.value, baseFee)
+          .reverse
+        val running = highestFirst
+          .scanLeft((BigInt(0), 0)) { case ((reserved, paying), (_, use)) =>
+            (reserved + use.maxFee, paying + (if use.payFrame then 1 else 0))
+          }
+          .drop(1)
+        val keep = running.indexWhere { case (reserved, paying) =>
+          reserved > balance || (coded && paying > FramePoolAdmission.MaxPendingTxsUsingNonCanonicalPaymaster)
+        }
+        if keep < 0 then Nil
+        else
+          val reserved = running(keep)._1
+          val why =
+            if reserved > balance then
+              val maxFee = highestFirst(keep)._2.maxFee
+              TxAdmission.Rejection.FramePayerExposure(payer, balance, reserved - maxFee, maxFee)
+            else
+              TxAdmission.Rejection.FramePaymasterCap(payer, FramePoolAdmission.MaxPendingTxsUsingNonCanonicalPaymaster)
+          highestFirst.drop(keep).map { case (t, _) => t -> why }
+      }
 
     /** A frame transaction the pool refused or evicted is remembered ([[refusedFrames]]), so that no peer's
       * announcement of it is fetched again for a while. Every refusal counts, not only the ones that cost proof
@@ -1193,7 +1419,8 @@ object PendingTransactionsManager:
         signedTransactions: Set[SignedTransactionWithSender],
         blobSidecars: Map[ByteString, ByteString],
         local: ByteString => Boolean = _ => false,
-        fromPeer: Boolean = true
+        fromPeer: Boolean = true,
+        replaces: Map[ByteString, SignedTransaction] = Map.empty
     ): Set[SignedTransactionWithSender] =
       refresh()
       val pool = pendingTransactions.asMap()
@@ -1223,6 +1450,11 @@ object PendingTransactionsManager:
           if poolAdmits(t, checked, senderIndex) then
             val isLocal = local(hash)
             putPooled(PendingTransaction(t, timestamp, receivedFromLocalSource = isLocal))
+            // the pooled transaction it replaces leaves once it is in, and its reservation with it (the removal listener)
+            replaces.get(hash).filter(_ => pool.containsKey(hash)).foreach { replaced =>
+              remove(Seq(replaced))
+              metrics.replaced(1)
+            }
             if !isLocal then
               nextRemoteExpiry = nextRemoteExpiry.min(timestamp + txPoolConfig.transactionTimeout.toMillis.max(1L))
             // Held now: no announcement of it is fetched again, whoever announced it (B-028 review).
@@ -1241,7 +1473,8 @@ object PendingTransactionsManager:
     /** The pool-state rules ([[TxAdmission.poolRejection]]) for a peer's tx, as go-ethereum applies them to remote txs
       * too. Only where they apply ([[TxAdmission.poolStateRulesApply]], exactly where [[admit]] defers a `senderIndex`)
       * and the head's state was read, the one case that builds the index; a peer's tx with a pooled nonce never reaches
-      * here (the pending-nonce check refuses it), so no replacement is decided here.
+      * here (the pending-nonce check refuses it). A reinjected frame transaction does, with the pooled one it replaces
+      * still held ([[replacing]]): the replacement rules here see it, and [[admit]] removes it once this one is pooled.
       */
     def poolAdmits(
         t: SignedTransactionWithSender,
@@ -1267,17 +1500,49 @@ object PendingTransactionsManager:
                   metrics.rejected(r)
                   refuseFrame(t, r)
                   false
-                case None => true
+                case None =>
+                  t.tx.tx match
+                    case ft: FrameTransaction =>
+                      // the payer's account as the state check read it: the sender's, or one read for a paymaster
+                      val payer = FramePoolAdmission.PayerUse.of(ft).map(_.payer).getOrElse(t.senderAddress)
+                      val payerAccount =
+                        if payer == t.senderAddress then account
+                        else
+                          checked.accounts
+                            .get(payer)
+                            .orElse(checked.payers.get(payer).flatten)
+                            .getOrElse(Account.empty(blockchainConfig.accountStartNonce))
+                      framePoolAdmits(t, ft, payerAccount, head) match
+                        case Left(r) =>
+                          context.log.debug("Rejecting tx {} from {}: {}", t.tx.hash.toHex, t.senderAddress, r.message)
+                          metrics.rejected(r)
+                          refuseFrame(t, r)
+                          false
+                        case Right(victims) =>
+                          evictFrames(victims.map(_ -> TxAdmission.Rejection.FrameCapacityUnderpriced), "for room")
+                          true
+                    case _ => true
             case _ => true
+
+    /** What [[replacing]] decided: the reinjected txs to admit, and, by a replacing frame transaction's hash, the
+      * pooled transaction it replaces, removed only once the replacement is pooled ([[admit]]'s `replaces`).
+      */
+    final case class Replacing(
+        toAdmit: Set[SignedTransactionWithSender],
+        replaces: Map[ByteString, SignedTransaction]
+    )
 
     /** The reinjected txs of a [[HeadReset]] that are to be admitted, against the txs the pool holds at their sender
       * and nonce. With the nonce gate lifted, [[admit]] would pool a reinjected tx beside a pooled one at the same
       * sender and nonce: it never evicts by nonce. go-ethereum's `list.Add`: where the pool-state rules apply (ETH), a
       * reinjected tx that meets the replacement price bump replaces the pooled one, and one that does not is dropped.
       * On ETC no such rule applies, and the pooled tx is kept: it is the one this node took last, and a reinjected tx
-      * that would replace it with no rule to say so is the conservative one to drop.
+      * that would replace it with no rule to say so is the conservative one to drop. A replacing frame transaction
+      * (EIP-8141) leaves the pooled one in place: the pool's frame rules (payer exposure, the paymaster cap, capacity,
+      * the prefix at the new head) decide on it with the pooled one held, as local submission does, and the pooled one
+      * leaves only when the replacement is pooled. Refused, it leaves the pooled one where it was.
       */
-    def replacing(reinjected: Seq[SignedTransactionWithSender]): Set[SignedTransactionWithSender] =
+    def replacing(reinjected: Seq[SignedTransactionWithSender]): Replacing =
       val pooledAt: Map[(Address, BigInt), PendingTransaction] =
         pendingTransactions
           .asMap()
@@ -1285,9 +1550,9 @@ object PendingTransactionsManager:
           .asScala
           .map(ptx => (ptx.stx.senderAddress, ptx.stx.tx.tx.nonce) -> ptx)
           .toMap
-      reinjected.iterator.flatMap { r =>
+      val decided = reinjected.iterator.flatMap { r =>
         pooledAt.get((r.senderAddress, r.tx.tx.nonce)).filterNot(_.stx.tx.hash == r.tx.hash) match
-          case None => Some(r)
+          case None => Some(r -> None)
           case Some(pooled) =>
             val replaces = TxAdmission.poolStateRulesApply &&
               TxAdmission
@@ -1298,12 +1563,20 @@ object PendingTransactionsManager:
                   txPoolConfig.blobPriceBump
                 )
                 .isEmpty
-            if replaces then
-              remove(Seq(pooled.stx.tx))
-              metrics.replaced(1)
-              Some(r)
-            else None
-      }.toSet
+            if !replaces then None
+            else
+              r.tx.tx match
+                // kept until the replacement is pooled: the pool's frame rules may still refuse it
+                case _: FrameTransaction => Some(r -> Some(pooled.stx.tx))
+                case _ =>
+                  remove(Seq(pooled.stx.tx))
+                  metrics.replaced(1)
+                  Some(r -> None)
+      }.toSeq
+      Replacing(
+        decided.iterator.map(_._1).toSet,
+        decided.iterator.collect { case (r, Some(pooled)) => r.tx.hash.value -> pooled }.toMap
+      )
 
     /** Drop `signedTransactions` from the pool, with whatever is kept beside each. */
     def remove(signedTransactions: Seq[SignedTransaction]): Unit =
@@ -1490,14 +1763,40 @@ object PendingTransactionsManager:
               txPoolConfig.priceBump,
               txPoolConfig.blobPriceBump
             )
-        rejection match
+        // EIP-8141 step 8 (slice P6): the payer's exposure, the paymaster cap and the frame capacity
+        val frameVictims: Either[TxAdmission.Rejection, Seq[SignedTransactionWithSender]] =
+          (rejection, stx.tx) match
+            case (None, ft: FrameTransaction) if TxAdmission.poolStateRulesApply =>
+              localPayerAccount(ft, sender, account, head).flatMap { payer =>
+                framePoolAdmits(SignedTransactionWithSender(stx, sender), ft, payer, head)
+              }
+            case _ => Right(Nil)
+        rejection.orElse(frameVictims.left.toOption) match
           case Some(r) =>
             context.log.debug("Refusing local tx {} from {}: {}", stx.hash.toHex, sender, r.message)
             metrics.rejected(r)
             replyTo ! Left(r)
           case None =>
+            evictFrames(
+              frameVictims.getOrElse(Nil).map(_ -> TxAdmission.Rejection.FrameCapacityUnderpriced),
+              "for room"
+            )
             addOrOverride(stx, sender, blobRawBytesOpt)
             replyTo ! Right(())
+        Behaviors.same
+
+      case FrameBuildUnpaid(hash, parent) =>
+        Option(pendingTransactions.getIfPresent(hash)).map(_.stx).foreach { stx =>
+          if stx.tx.tx.isInstanceOf[FrameTransaction] then
+            val parents = unpaidBuilds.getOrElse(hash, Set.empty) + parent
+            if parents.size >= MaxUnpaidBuildAttempts then
+              evictFrames(Seq(stx -> TxAdmission.Rejection.FrameUnpaidBuilds(parents.size)), "after unpaid builds")
+            else unpaidBuilds = unpaidBuilds.updated(hash, parents)
+        }
+        Behaviors.same
+
+      case FrameBuildPaid(hashes) =>
+        unpaidBuilds = unpaidBuilds -- hashes
         Behaviors.same
 
       case NotifyPeers(signedTransactions, peers) =>
@@ -1733,7 +2032,9 @@ object PendingTransactionsManager:
         // below: lifted for these senders, so that the state check alone (nonce not below the account's at the new
         // head) decides on their reinjected txs, as go-ethereum's reset decides on them against its new noncer
         pendingNonces = pendingNonces -- senders
-        val admitted = admit(replacing(reinjected), Map.empty, minedLocal.contains, fromPeer = false)
+        val replaced = replacing(reinjected)
+        val admitted =
+          admit(replaced.toAdmit, Map.empty, minedLocal.contains, fromPeer = false, replaces = replaced.replaces)
         minedLocal = minedLocal -- reinjected.map(_.tx.hash.value)
         // EIP-7851: the pending txs of a sender the new head has made ECDSA-disabled leave the pool
         evictEcdsaDisabledSenders()

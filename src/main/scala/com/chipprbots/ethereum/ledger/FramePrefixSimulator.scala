@@ -8,6 +8,7 @@ import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.FrameTransaction
+import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.vm.EvmConfig
 import com.chipprbots.ethereum.vm.PrecompiledContracts
@@ -55,9 +56,9 @@ final class FramePrefixSimulator(reader: BlockchainReader, evmCodeStorage: EvmCo
 object FramePrefixSimulator:
 
   /** What the simulation needs of the classified prefix (`transactions.FramePoolAdmission.Prefix`): its last frame, its
-    * expiry verifier frame, and the payer it must end with.
+    * expiry verifier frame, the payer it must end with, and its `deploy` frame (slice P6).
     */
-  final case class PrefixBounds(end: Int, expiryFrame: Option[Int], payer: Address)
+  final case class PrefixBounds(end: Int, expiryFrame: Option[Int], payer: Address, deployFrame: Option[Int] = None)
 
   /** Why a prefix is refused. */
   enum Failure:
@@ -123,7 +124,13 @@ object FramePrefixSimulator:
     *   1. a frame that makes the transaction invalid (a VERIFY frame that reverts or halts, a proof frame whose claim
     *      does not hold) refuses it ("a frame in the validation prefix reverts");
     *   1. the prefix must end with the sender's execution approval and payment approved by `prefix.payer` ("a
-    *      self_verify, only_verify, or pay frame exits without its required APPROVE").
+    *      self_verify, only_verify, or pay frame exits without its required APPROVE");
+    *   1. with a `deploy` frame (slice P6): the sender has no code at the head, the factory is not a delegated account
+    *      (framepool's rule, stricter than the EIP: one authorization could re-delegate a shared factory and make every
+    *      pending deploy through it re-simulate), and the prefix leaves code at the sender ("if a deploy frame is
+    *      present, its execution does not result in non-empty code being installed at tx.sender"). A deploy frame that
+    *      reverts or halts rolls its creation back, so this also refuses "a frame in the validation prefix reverts" for
+    *      it; the VERIFY frames after it are static and cannot install code.
     *
     * The declared gas of the prefix is already within `MAX_VERIFY_GAS` (`FramePoolAdmission.classify`), and each frame
     * runs within its own limit, so the work here is bounded by it.
@@ -136,22 +143,35 @@ object FramePrefixSimulator:
   )(using cfg: BlockchainConfig): Either[Failure, Dependencies] =
     val config = EvmConfig.forBlock(head.number.value, head.unixTimestamp, cfg)
     val sender = tx.sender
-    val precompiles = PrecompiledContracts.getContracts(config, head).keySet
-    val tracer = new ValidationPrefixTracer(sender, tx.frames, prefix.expiryFrame, precompiles)
-    val vm: VMImpl = new VM[InMemoryWorldStateProxy, InMemoryWorldStateProxyStorage](Some(tracer))
-    // framepool `simulate`: the block context's coinbase is the zero address (COINBASE is banned; the address is only
-    // warmed, as a block's coinbase is)
-    val header = head.copy(beneficiary = ByteString(new Array[Byte](Address.Length)))
-    val outcome = FrameTxExecutor.executePrefix(vm, tx, header, world0, prefix.end)
-    tracer.violation match
-      case Some(rule) => Left(Failure.Trace(rule))
+    val deployRefusal: Option[Failure] = prefix.deployFrame.flatMap { i =>
+      if world0.getCode(sender).nonEmpty then Some(Failure.Trace("deploy sender already has code"))
+      else
+        val factory = tx.frames(i).resolvedTarget(sender)
+        Option.when(SetCodeTransaction.isAnyDelegation(world0.getCode(factory)))(
+          Failure.Trace("delegated deploy factory")
+        )
+    }
+    deployRefusal match
+      case Some(refused) => Left(refused)
       case None =>
-        outcome match
-          case Left(why)                     => Left(Failure.Invalid(why))
-          case Right(o) if !o.senderApproved => Left(Failure.Invalid("the prefix did not approve execution"))
-          case Right(o) if !o.payer.contains(prefix.payer) =>
-            Left(Failure.Invalid(s"the prefix did not approve payment by ${prefix.payer}"))
-          case Right(_) => Right(dependencies(tx, prefix, world0, tracer, config))
+        val precompiles = PrecompiledContracts.getContracts(config, head).keySet
+        val tracer = new ValidationPrefixTracer(sender, tx.frames, prefix.expiryFrame, precompiles, prefix.deployFrame)
+        val vm: VMImpl = new VM[InMemoryWorldStateProxy, InMemoryWorldStateProxyStorage](Some(tracer))
+        // framepool `simulate`: the block context's coinbase is the zero address (COINBASE is banned; the address is
+        // only warmed, as a block's coinbase is)
+        val header = head.copy(beneficiary = ByteString(new Array[Byte](Address.Length)))
+        val outcome = FrameTxExecutor.executePrefix(vm, tx, header, world0, prefix.end)
+        tracer.violation match
+          case Some(rule) => Left(Failure.Trace(rule))
+          case None =>
+            outcome match
+              case Left(why)                     => Left(Failure.Invalid(why))
+              case Right(o) if !o.senderApproved => Left(Failure.Invalid("the prefix did not approve execution"))
+              case Right(o) if !o.payer.contains(prefix.payer) =>
+                Left(Failure.Invalid(s"the prefix did not approve payment by ${prefix.payer}"))
+              case Right(o) if prefix.deployFrame.isDefined && o.world.getCode(sender).isEmpty =>
+                Left(Failure.Trace("deploy installed no sender code"))
+              case Right(_) => Right(dependencies(tx, prefix, world0, tracer, config))
 
   /** The dependency set of a prefix that passed, read from `world0` (the head's state, which the run did not change):
     * the sender's nonce, balance and code; the payer's balance and code; the code of every prefix frame's target and of
@@ -171,6 +191,7 @@ object FramePrefixSimulator:
     val fields: Seq[(Address, Fields)] =
       Seq(sender -> Fields.All, prefix.payer -> Fields(nonce = false, balance = true, code = true)) ++
         (targets ++ delegates ++ tracer.codeDependencies).map(_ -> Fields.Code) ++
+        tracer.nonceDependencies.map(_ -> Fields(nonce = true, balance = false, code = false)) ++
         tracer.emptinessDependencies.map(_ -> Fields.All)
     val merged = fields.groupMapReduce(_._1)(_._2)(_ | _)
     val storage = world0.getStorage(sender)
@@ -185,7 +206,8 @@ object FramePrefixSimulator:
   /** Whether the prefix of `tx`, from a sender that has code or not (`senderHasCode`), runs code the pool must
     * simulate: the sender's own code (a delegation indicator's delegate included), or a proof frame to a verifier that
     * is not a protocol verifier. Otherwise every frame of it is protocol-defined, and direct evaluation decides
-    * (EIP-8141 "Direct Evaluation of Protocol-Defined Frames").
+    * (EIP-8141 "Direct Evaluation of Protocol-Defined Frames"). A prefix with a `deploy` or `pay` frame is simulated
+    * whatever this says (`transactions.FramePoolAdmission.runsCode`, slice P6).
     */
   def runsCode(tx: FrameTransaction, senderHasCode: Boolean): Boolean =
     senderHasCode || tx.frames.iterator

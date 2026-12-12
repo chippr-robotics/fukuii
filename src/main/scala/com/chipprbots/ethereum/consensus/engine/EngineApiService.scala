@@ -1885,6 +1885,44 @@ class EngineApiService(
   private def amsterdamSlotMissing(attrs: PayloadAttributes): Boolean =
     blockchainConfig.isAmsterdamTimestamp(Timestamp(attrs.timestamp)) && attrs.slotNumber.isEmpty
 
+  /** EIP-8141 "Replacement and Eviction", unpaid validation work (spec 033 T007 P6): a payload build that leaves out a
+    * frame transaction because its frames did not approve payment (`FrameTxExecutor.execute` returned `Left`, which
+    * block execution reports as `invalid frame transaction: ...`) tells the pool, which bounds the attempts and evicts
+    * it. The build only tells; the pool decides, on its own actor. A pending-block build (RPC demand, its own header)
+    * is not counted: anyone polling "pending" would otherwise spend the bound of another's transaction.
+    */
+  private def reportUnpaidFrame(
+      failed: SignedTransaction,
+      reason: String,
+      parent: BlockHeader,
+      purpose: EngineApiService.BuildPurpose
+  ): Unit =
+    (failed.tx, purpose) match
+      case (_: com.chipprbots.ethereum.domain.FrameTransaction, EngineApiService.BuildPurpose.Payload)
+          if reason.startsWith(EngineApiService.InvalidFrameTransaction) =>
+        pendingTransactionsManager.foreach(
+          _ ! com.chipprbots.ethereum.transactions.PendingTransactionsManager
+            .FrameBuildUnpaid(failed.hash.value, parent.hash.value)
+        )
+      case _ => ()
+
+  /** The other half of [[reportUnpaidFrame]]: the frame transactions a payload build holds paid for their inclusion, so
+    * the pool counts only consecutive unpaid builds (EIP-8141 "Replacement and Eviction": "a bounded number of
+    * consecutive block-building attempts"). Told after the build, which it does not change; a pending-block build is
+    * not reported, for the reason [[reportUnpaidFrame]] gives.
+    */
+  private def reportPaidFrames(built: BuiltBlock, purpose: EngineApiService.BuildPurpose): Unit =
+    purpose match
+      case EngineApiService.BuildPurpose.Payload =>
+        val paid = built.block.body.transactionList.collect {
+          case stx if stx.tx.isInstanceOf[com.chipprbots.ethereum.domain.FrameTransaction] => stx.hash.value
+        }
+        if paid.nonEmpty then
+          pendingTransactionsManager.foreach(
+            _ ! com.chipprbots.ethereum.transactions.PendingTransactionsManager.FrameBuildPaid(paid.toSet)
+          )
+      case EngineApiService.BuildPurpose.Pending(_) => ()
+
   /** Re-executions a lenient build spends dropping failed transactions one by one before it falls back to keeping only
     * the transactions that ran before the failure. Each attempt re-executes the whole list, so this bounds the cost.
     */
@@ -2154,6 +2192,7 @@ class EngineApiService(
               attempt(remaining, retriesLeft - 1)
         case Right(Right(built)) => built
         case Right(Left(TxsExecutionError(failed, before, reason))) =>
+          reportUnpaidFrame(failed, reason, parent.header, purpose)
           val failedAt = txs.indexWhere(_.hash == failed.hash)
           val remaining =
             if failedAt < 0 then Nil
@@ -2223,7 +2262,9 @@ class EngineApiService(
           sealProposerBlock(parent, attrs, Nil, extraData, gasLimit, purpose)(_ =>
             Right(ProposerExecution(Nil, BigInt(0), parent.header.stateRoot.value, Nil, None))
           ).fold(err => throw new IllegalStateException(s"sealing without execution failed: $err"), identity)
-    attempt(start, LenientBuildRetries)
+    val built = attempt(start, LenientBuildRetries)
+    reportPaidFrames(built, purpose)
+    built
 
   /** The transactions a lenient build found raising an exception, by the parent block they were built on: only the
     * latest parent's are kept, which is the one every rebuild of a payload builds on.
@@ -3342,6 +3383,12 @@ object EngineApiService:
     * forkchoiceUpdated answers the failed build with -38003, and so does ours.
     */
   val AmsterdamSlotNumberMissing: String = "no slot number set post-amsterdam"
+
+  /** How block execution words a frame transaction whose frames make it invalid (`BlockPreparator`, the `Left` of
+    * `FrameTxExecutor.execute`): the reason a payload build reports to the pool as unpaid (`reportUnpaidFrame`).
+    * `EngineApiFrameLenientBuildSpec` pins the two together.
+    */
+  val InvalidFrameTransaction: String = "invalid frame transaction: "
 
   /** What a proposer-side build is for. One builder makes both; this says which one a build is, for the parts that
     * differ: the log tag and level (B-631), the executor and the record of raising transactions (B-624), and the

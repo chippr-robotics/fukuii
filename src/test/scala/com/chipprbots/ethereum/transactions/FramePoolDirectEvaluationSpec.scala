@@ -209,9 +209,17 @@ class FramePoolDirectEvaluationSpec
       Left("P5: a validation prefix that runs code, without a prefix simulator")
     slice(signed(k, chainId, Seq(contractProof(Address(0xc0de), sender), selfVerify(), call()))) shouldBe
       Left("P5: a validation prefix that runs code, without a prefix simulator")
-    slice(signed(k, chainId, Seq(deploy(), selfVerify(), call()))) shouldBe Left("P6: a deploy frame")
+    // a deploy frame or a paymaster is simulated since slice P6 (FramePoolPaymasterSpec)
+    slice(signed(k, chainId, Seq(deploy(), selfVerify(), call()))) shouldBe
+      Left("P5: a validation prefix that runs code, without a prefix simulator")
+    // the paymaster's balance is read before anything is simulated
     slice(signed(k, chainId, onlyVerifyThenPay(Address(0x9a7)) :+ call())) shouldBe
-      Left("P6: a pay frame (payer other than the sender)")
+      Left(Rejection.InsufficientFunds(0, Gwei * 1_000_000).message)
+    slice(
+      signed(k, chainId, onlyVerifyThenPay(Address(0x9a7)) :+ call()),
+      accounts + (Address(0x9a7) -> funded())
+    ) shouldBe
+      Left("P5: a validation prefix that runs code, without a prefix simulator")
     slice(signed(k, chainId, Seq(selfVerify(), call()), blobs = OneBlob)) shouldBe
       Left("P8: a blob-carrying frame transaction")
   }
@@ -329,7 +337,11 @@ class FramePoolDirectEvaluationSpec
       Rejection.FramePrefix("no sender verification frame"),
       Rejection.FramePrefixGasLimit(100_001, 0),
       Rejection.FrameClaim(0),
-      Rejection.FrameNotYet("a deploy frame", "P6"),
+      Rejection.FrameNotYet("a validation prefix that runs code, from a peer", "B-858"),
+      Rejection.FramePayerExposure(Address(0x9a7), 1, 1, 1),
+      Rejection.FramePaymasterCap(Address(0x9a7), 1),
+      Rejection.FrameCapacityUnderpriced,
+      Rejection.FrameUnpaidBuilds(3),
       Rejection.FrameNotYet("a blob-carrying frame transaction", "P8"),
       Rejection.FrameValidation(1, "the default code does not approve"),
       Rejection.FrameExpired(1, 2),

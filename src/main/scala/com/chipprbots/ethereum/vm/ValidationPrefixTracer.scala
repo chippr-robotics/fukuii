@@ -14,8 +14,11 @@ import com.chipprbots.ethereum.domain.UInt256
   * read. go-ethereum's framepool does the same with its tracing hooks (`core/txpool/framepool/simulate.go` `simulate`,
   * hegota-devnet-0 @ 94a7e8fa); each rule below names its counterpart there.
   *
-  * This slice takes no `deploy` frame (P6), so creation and storage writes are refused in every frame, and the payer is
-  * the sender, so no paymaster code runs.
+  * Since slice P6 the prefix may hold a `deploy` frame: inside it, and only there, a CREATE or CREATE2 that creates
+  * `tx.sender` and an SSTORE to `tx.sender`'s storage are allowed ("execution performs a state write, except inside the
+  * first `deploy` frame for (a) `CREATE`, `CREATE2` ... that install code at `tx.sender`, or (b) `SSTORE`s to
+  * `tx.sender`'s storage"). A paymaster's `pay` frame is traced like any other frame: no client implements the
+  * canonical paymaster exception (P9).
   *
   * @param sender
   *   `tx.sender`
@@ -25,12 +28,15 @@ import com.chipprbots.ethereum.domain.UInt256
   *   the prefix's `expiry_verify` frame, the one frame where TIMESTAMP may run (in the canonical code only)
   * @param precompiles
   *   the fork's precompiles: a nested call or EXTCODE* may target one, though it has no code
+  * @param deployFrame
+  *   the prefix's `deploy` frame, the one frame where the sender may be created and its storage written
   */
 final class ValidationPrefixTracer(
     sender: Address,
     frames: IndexedSeq[com.chipprbots.ethereum.domain.Frame],
     expiryFrame: Option[Int],
-    precompiles: Set[Address]
+    precompiles: Set[Address],
+    deployFrame: Option[Int] = None
 ) extends ExecutionTracer:
 
   import ValidationPrefixTracer.*
@@ -39,7 +45,10 @@ final class ValidationPrefixTracer(
   private var codeReads: Set[Address] = Set.empty
   private var emptinessReads: Set[Address] = Set.empty
   private var senderSlots: Set[UInt256] = Set.empty
+  private var nonceReads: Set[Address] = Set.empty
   private var ecRecoverCalled: Boolean = false
+  // the frame of the last instruction seen: the frame a CREATE's onCallEnter belongs to
+  private var currentFrame: Option[Int] = None
 
   /** The first trace rule the prefix broke, in execution order; `None` when it broke none. */
   def violation: Option[String] = firstViolation
@@ -52,8 +61,16 @@ final class ValidationPrefixTracer(
     */
   def emptinessDependencies: Set[Address] = emptinessReads
 
-  /** The sender's storage slots the prefix read ("Acceptance Algorithm" step 7). */
+  /** The sender's storage slots the prefix read or, in the deploy frame, wrote ("Acceptance Algorithm" step 7; an
+    * SSTORE's gas depends on the slot's value at the head, as framepool records it).
+    */
   def slotDependencies: Set[UInt256] = senderSlots
+
+  /** Accounts whose nonce the prefix depends on: a CREATE's creator, whose nonce names the address it creates, and a
+    * CREATE2 creator within [[CreatorNonceMargin]] of the nonce limit, where the creation fails before it starts
+    * (framepool `simulate`, OnEnter and OnOpcode).
+    */
+  def nonceDependencies: Set[Address] = nonceReads
 
   /** Whether the prefix called ECRECOVER: under EIP-8151 its result depends on the recovered address's code, an account
     * this tracer cannot name (go-ethereum records it through its `codeReads` state wrapper; slice P7).
@@ -80,6 +97,7 @@ final class ValidationPrefixTracer(
       state: ProgramState[W, S]
   ): Unit =
     val frame = state.env.frameTx.map(_.frameIndex)
+    currentFrame = frame
     val stack = state.stack
     opCode match
       case op if BannedOpCodes.contains(op) || SelfDelegateOpCode.bannedInValidationPrefix(op) =>
@@ -102,11 +120,20 @@ final class ValidationPrefixTracer(
         if target == EcRecover then ecRecoverCalled = true
         checkTarget(target, state.world)
       case CREATE | CREATE2 =>
-        // allowed only in the first deploy frame, which this slice does not take (P6)
-        reject("creation outside deploy frame")
+        // "CREATE ... Except inside the first deploy frame"; what it creates is checked as it is entered (onCallEnter)
+        if deployFrame.isEmpty || frame != deployFrame then reject("creation outside deploy frame")
+        // framepool: an endowment the creator cannot afford fails the creation before it is entered, which would leave
+        // the creator's balance an unrecorded input
+        else if !stack.isZeroAt(0) then reject("value-bearing call or creation")
+        else if opCode == CREATE2 then
+          val creator = state.ownAddress
+          val nonce = state.world.getAccount(creator).map(_.nonce.toBigInt).getOrElse(BigInt(0))
+          if MaxNonce - nonce <= CreatorNonceMargin then nonceReads += creator
       case SSTORE =>
-        // allowed only to the sender's storage inside the first deploy frame (P6)
-        reject("storage write outside sender deploy")
+        // "Except SSTOREs to tx.sender's storage inside the first deploy frame"
+        if deployFrame.isEmpty || frame != deployFrame || state.ownAddress != sender then
+          reject("storage write outside sender deploy")
+        else senderSlots += stack.peek(0)
       case SLOAD =>
         // "SLOAD can be used only to access tx.sender storage, including when reached transitively"
         if state.ownAddress != sender then reject("foreign storage read")
@@ -120,6 +147,22 @@ final class ValidationPrefixTracer(
         // framepool: an earlier frame's gas usage reveals gas (stricter than the EIP, like ERC-7562 OP-020)
         if stack.size >= 2 && stack.peek(1) == UInt256(FrameParamGasUsed) then reject("frame gas usage read")
       case _ => ()
+
+  /** framepool OnEnter: a creation must be the sender's, in the deploy frame ("CREATE, CREATE2 ... that install code at
+    * tx.sender"); a CREATE's address is named by its creator's nonce, which becomes a dependency.
+    */
+  override def onCallEnter(
+      opCode: String,
+      from: Address,
+      to: Address,
+      gas: BigInt,
+      value: BigInt,
+      input: ByteString
+  ): Unit =
+    if opCode == "CREATE" || opCode == "CREATE2" then
+      if deployFrame.isEmpty || currentFrame != deployFrame || to != sender then
+        reject("creation outside sender deploy")
+      if opCode == "CREATE" then nonceReads += from
 
   /** framepool OnExit: a nested frame that runs out of gas. Execution gas depends on the block author, whose account is
     * warm during inclusion (EIP-3651) and not here, so a prefix that observes it could pass here and fail for some
@@ -153,6 +196,12 @@ object ValidationPrefixTracer:
   )
 
   private val CallOpCodes: Set[Int] = Set(CALL, CALLCODE, DELEGATECALL, STATICCALL).map(_.code & 0xff)
+
+  /** framepool `creatorNonceMargin`: no block advances a nonce by 2^32, so only a CREATE2 creator this close to the
+    * nonce limit depends on its nonce (a shared factory's nonce, which every deployment bumps, stays untracked).
+    */
+  val CreatorNonceMargin: BigInt = BigInt(1) << 32
+  private val MaxNonce: BigInt = (BigInt(1) << 64) - 1
 
   /** FRAMEPARAM's selector of a frame's execution gas used. */
   val FrameParamGasUsed: Int = 0x0a

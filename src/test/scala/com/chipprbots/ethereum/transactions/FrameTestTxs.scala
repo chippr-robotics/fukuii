@@ -48,8 +48,8 @@ object FrameTestTxs:
     Frame(Frame.ModeProof, 0, Some(verifier), 30_000, 0, 0, word(key.toUInt256.toBigInt) ++ Zero32)
 
   /** A DEFAULT frame with flags 0 directly after the proof frames: the prefix's `deploy`. */
-  def deploy(factory: Address = Address(0xfac)): Frame =
-    Frame(Frame.ModeDefault, 0, Some(factory), 50_000, 0, 0, ByteString.empty)
+  def deploy(factory: Address = Address(0xfac), exec: BigInt = 50_000, state: BigInt = 0): Frame =
+    Frame(Frame.ModeDefault, 0, Some(factory), exec, state, 0, ByteString.empty)
 
   /** `only_verify` then `pay` to `paymaster`. */
   def onlyVerifyThenPay(paymaster: Address): Seq[Frame] =
@@ -74,26 +74,46 @@ object FrameTestTxs:
       sender: Option[Address] = None,
       proofExec: BigInt = 5_000
   ): FrameTransaction =
-    val signer = Address(key)
-    val placeholder = Frame(
+    signedBy(Seq(key), chainId, frames, nonce, maxFee, tip, blobs, sender, proofExec)
+
+  /** As [[signed]], with one secp256k1 proof frame per key, in order (the first key's address the default sender): a
+    * default-code sponsor's `pay` frame approves on its own key's claim (EIP-8141 "Default code"). Every proof signs
+    * the one signature hash, which elides every proof's bytes.
+    */
+  def signedBy(
+      keys: Seq[AsymmetricCipherKeyPair],
+      chainId: BigInt,
+      frames: Seq[Frame],
+      nonce: BigInt = 0,
+      maxFee: BigInt = Gwei * 1_000_000,
+      tip: BigInt = 2 * Gwei,
+      blobs: List[BlobVersionedHash] = Nil,
+      sender: Option[Address] = None,
+      proofExec: BigInt = 5_000
+  ): FrameTransaction =
+    def placeholder(key: AsymmetricCipherKeyPair) = Frame(
       Frame.ModeProof,
       0,
       Some(FrameTransaction.Secp256k1Verifier),
       proofExec,
       0,
       0,
-      word(signer.toUInt256.toBigInt) ++ Zero32 ++ ByteString(new Array[Byte](65))
+      word(Address(key).toUInt256.toBigInt) ++ Zero32 ++ ByteString(new Array[Byte](65))
     )
+    val proofs = keys.map(placeholder).toVector
     val unsigned = FrameTransaction(
       chainId,
       Vector.empty,
       nonce,
-      sender.getOrElse(signer),
-      (placeholder +: frames).toVector,
+      sender.getOrElse(Address(keys.head)),
+      proofs ++ frames,
       maxFee,
       tip,
       blobs
     )
-    val sig = ECDSASignature.sign(FrameTransaction.signatureHash(unsigned).toArray, key)
-    val proof = ByteString((sig.v - 27).toByte) ++ word(sig.r) ++ word(sig.s)
-    unsigned.copy(frames = unsigned.frames.updated(0, placeholder.copy(data = placeholder.data.take(64) ++ proof)))
+    val sigHash = FrameTransaction.signatureHash(unsigned).toArray
+    val signedProofs = keys.zip(proofs).map { case (key, proof) =>
+      val sig = ECDSASignature.sign(sigHash, key)
+      proof.copy(data = proof.data.take(64) ++ ByteString((sig.v - 27).toByte) ++ word(sig.r) ++ word(sig.s))
+    }
+    unsigned.copy(frames = (signedProofs ++ frames).toVector)

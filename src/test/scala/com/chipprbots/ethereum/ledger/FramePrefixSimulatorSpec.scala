@@ -169,7 +169,7 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     simulate("5a") shouldBe Left(Failure.Trace("gas not followed by call"))
   }
 
-  it should "refuse CREATE, CREATE2 and SSTORE (no deploy frame in this slice)" taggedAs (UnitTest, ConsensusTest) in {
+  it should "refuse CREATE, CREATE2 and SSTORE outside a deploy frame" taggedAs (UnitTest, ConsensusTest) in {
     simulate("5f5f5ff0" + Approve) shouldBe Left(Failure.Trace("creation outside deploy frame"))
     simulate("5f5f5f5ff5" + Approve) shouldBe Left(Failure.Trace("creation outside deploy frame"))
     simulate("60015f55" + Approve) shouldBe Left(Failure.Trace("storage write outside sender deploy"))
@@ -308,6 +308,155 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     val deps = simulate(staticCall(Address(1)) + Approve).toOption.get
     deps.always shouldBe true
     deps.unchangedIn(world(staticCall(Address(1)) + Approve)) shouldBe false
+  }
+
+  // --- a deploy frame (slice P6): "[deploy, self_verify]" ---------------------------------------------------------
+
+  private val Factory = Address(Hex.decode("000000000000000000000000000000000000fac7"))
+
+  /** Init code that runs `prelude` at the account it creates, then returns `Approve` as its runtime code. */
+  private def initCode(prelude: String = "") = code(prelude + "64" + Approve + "5f526005601bf3")
+
+  /** Factory code: the init code into memory, then CREATE2(value, offset, size, salt 0) or CREATE(value, ...). */
+  private def factoryCode(init: ByteString, create2: Boolean = true, value: String = "5f", salt: String = "5f") =
+    val n = init.length
+    val push = f"${0x5f + n}%02x" + Hex.toHexString(init.toArray) + "5f52"
+    val args = f"60$n%02x" + f"60${32 - n}%02x" + value
+    code(if create2 then push + salt + args + "f550" + "00" else push + args + "f050" + "00")
+
+  /** Where CREATE2 from [[Factory]] with salt 0 puts `init`'s account. */
+  private def create2Target(init: ByteString) = world(Approve).create2Address(Factory, UInt256.Zero, init)
+
+  /** `[proof by the signer, deploy to factory, self_verify, call]` from `sender`, run against a world where the factory
+    * holds `factory` (and the sender `senderCode`, none by default).
+    */
+  private def deploying(sender: Address, factory: ByteString, factoryAt: Address = Factory) =
+    val tx = FrameTestTxs.signed(
+      senderKeyPair,
+      chainId,
+      Seq(
+        FrameTestTxs.deploy(factoryAt, exec = 80_000, state = 400_000),
+        FrameTestTxs.selfVerify(exec = 10_000),
+        FrameTestTxs.call()
+      ),
+      sender = Some(sender)
+    )
+    val w0 = withCode(world(Approve), Factory, factory)
+    // the sender pays: a counterfactual address is funded before its deployment
+    val w = if w0.getAccount(sender).isDefined then w0 else w0.saveAccount(sender, Account(balance = UInt256(Initial)))
+    FramePrefixSimulator.simulate(tx, PrefixBounds(2, None, sender, Some(1)), head, w)
+
+  "a deploy frame" should "be admitted when it creates the sender's code, which then approves" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val init = initCode()
+    val deps = deploying(create2Target(init), factoryCode(init))
+    deps.map(_.accounts(Factory)._1) shouldBe Right(FramePrefixSimulator.Fields.Code)
+    deps.map(_.accounts(create2Target(init))._1) shouldBe Right(FramePrefixSimulator.Fields.All)
+    // a CREATE2 creator far from the nonce limit is not a nonce dependency (a shared factory)
+    deps.map(_.accounts(Factory)._1.nonce) shouldBe Right(false)
+  }
+
+  it should "allow SSTORE to the sender's storage there, and record the slot" taggedAs (UnitTest, ConsensusTest) in {
+    val init = initCode(prelude = "6001600755") // SSTORE(7, 1) at the account being created
+    deploying(create2Target(init), factoryCode(init)).map(_.senderSlots) shouldBe Right(Map(BigInt(7) -> BigInt(0)))
+  }
+
+  it should "record the creator's nonce for a CREATE, whose address it names" taggedAs (UnitTest, ConsensusTest) in {
+    val init = initCode()
+    // withCode gives the factory nonce 1: CREATE's address is keccak(rlp([factory, 1]))[12:] (`createAddress` reads
+    // the nonce the creation has already incremented, so it is asked with 2)
+    val bumped = withCode(world(Approve), Factory, factoryCode(init, create2 = false))
+    val target =
+      bumped.saveAccount(Factory, bumped.getAccount(Factory).get.copy(nonce = UInt256(2))).createAddress(Factory)
+    deploying(target, factoryCode(init, create2 = false)).map(_.accounts(Factory)._1.nonce) shouldBe Right(true)
+  }
+
+  it should "refuse a creation of any account but the sender" taggedAs (UnitTest, ConsensusTest) in {
+    val init = initCode()
+    // salt 1: another address than the sender's
+    deploying(create2Target(init), factoryCode(init, salt = "6001")) shouldBe
+      Left(Failure.Trace("creation outside sender deploy"))
+  }
+
+  it should "refuse a creation that carries value" taggedAs (UnitTest, ConsensusTest) in {
+    val init = initCode()
+    deploying(create2Target(init), factoryCode(init, value = "6001")) shouldBe
+      Left(Failure.Trace("value-bearing call or creation"))
+  }
+
+  it should "refuse a write to the factory's storage" taggedAs (UnitTest, ConsensusTest) in {
+    val init = initCode()
+    deploying(create2Target(init), code("6001600755") ++ factoryCode(init)) shouldBe
+      Left(Failure.Trace("storage write outside sender deploy"))
+  }
+
+  it should "refuse a sender that has code already, and a delegated factory (framepool)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val init = initCode()
+    deploying(Wallet, factoryCode(init)) shouldBe Left(Failure.Trace("deploy sender already has code"))
+    deploying(create2Target(init), factoryCode(init), factoryAt = Delegated7702) shouldBe
+      Left(Failure.Trace("delegated deploy factory"))
+  }
+
+  it should "refuse a deploy that leaves the sender without code, though the default code approves" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // the factory does nothing; the key-holding sender's default code approves on its claim
+    deploying(senderAddress, code("00")) shouldBe Left(Failure.Trace("deploy installed no sender code"))
+    // and a deploy frame that reverts ("a frame in the validation prefix reverts") installs nothing either
+    deploying(senderAddress, code("5f5ffd")) shouldBe Left(Failure.Trace("deploy installed no sender code"))
+  }
+
+  // --- a paymaster (slice P6): "[only_verify, pay]" ----------------------------------------------------------------
+
+  private val Paymaster = Address(Hex.decode("00000000000000000000000000000000000009a7"))
+
+  /** APPROVE(offset 0, length 0, scope APPROVE_PAYMENT). */
+  private val ApprovePayment = "60015f5faa"
+
+  /** `[proof by the signer, only_verify, pay to payer, call]` from the key-holding sender (default code), with the
+    * paymaster holding `paymasterCode`.
+    */
+  private val sponsorKey = com.chipprbots.ethereum.crypto.generateKeyPair(new java.security.SecureRandom())
+  private val Sponsor = Address(sponsorKey)
+
+  private def sponsored(paymasterCode: String, payer: Address = Paymaster, keys: Seq[Int] = Seq(0)) =
+    val signers = keys.map(Seq(senderKeyPair, sponsorKey)(_))
+    val tx = FrameTestTxs.signedBy(signers, chainId, FrameTestTxs.onlyVerifyThenPay(payer) :+ FrameTestTxs.call())
+    val w = withCode(world(Approve), Paymaster, code(paymasterCode), balance = Initial)
+      .saveAccount(Sponsor, Account(balance = UInt256(Initial)))
+    val end = keys.size + 1
+    FramePrefixSimulator.simulate(tx, PrefixBounds(end, None, payer), head, w)
+
+  "a pay frame" should "be admitted when the paymaster's code approves payment, its balance and code tracked" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val deps = sponsored(ApprovePayment)
+    deps.map(_.accounts(Paymaster)._1) shouldBe
+      Right(FramePrefixSimulator.Fields(nonce = false, balance = true, code = true))
+  }
+
+  it should "trace the paymaster's code like any other (no canonical paymaster exception)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    sponsored("5f5450" + ApprovePayment) shouldBe Left(Failure.Trace("foreign storage read"))
+    sponsored("4750" + ApprovePayment) shouldBe Left(Failure.Trace("banned opcode SELFBALANCE"))
+    sponsored("00") shouldBe Left(Failure.Invalid(s"the prefix did not approve payment by $Paymaster"))
+  }
+
+  it should "admit a default-code sponsor only on its own key's claim" taggedAs (UnitTest, ConsensusTest) in {
+    // only the sender's proof: the sponsor's default code finds no claim of its own, and the pay frame fails
+    sponsored("00", payer = Sponsor) shouldBe Left(Failure.Invalid("VERIFY frame 2 failed"))
+    // the sponsor's proof as well: the default code approves payment, and the sponsor's balance and code are tracked
+    sponsored("00", payer = Sponsor, keys = Seq(0, 1)).map(_.accounts(Sponsor)._1) shouldBe
+      Right(FramePrefixSimulator.Fields(nonce = false, balance = true, code = true))
   }
 
   "the simulation" should "change nothing in the world it ran on" taggedAs (UnitTest, ConsensusTest) in {

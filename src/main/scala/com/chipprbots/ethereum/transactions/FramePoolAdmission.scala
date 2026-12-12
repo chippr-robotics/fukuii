@@ -2,6 +2,7 @@ package com.chipprbots.ethereum.transactions
 
 import org.apache.pekko.util.ByteString
 
+import com.chipprbots.ethereum.consensus.engine.ProposerTxSelection
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
@@ -37,7 +38,9 @@ import com.chipprbots.ethereum.vm.ValidationPrefixTracer
   * head reach it, and since slice P4 so does a peer's frame transaction ([[TxAdmission.dropsPeer]] says what its
   * refusal costs the peer). Slice P5 simulates a prefix that runs code ([[simulationRejection]]) for local submission,
   * a transaction a reorganisation took back, and revalidation; not yet for a peer's (`PendingTransactionsManager`
-  * refuses it until a peer is charged for the work, B-858).
+  * refuses it until a peer is charged for the work, B-858). Slice P6 takes the `deploy` and `pay` shapes, simulated the
+  * same way, and the payer's reservation and the non-canonical paymaster cap ([[payerRejection]], applied by the pool
+  * against what it holds) and the eviction order ([[evictionOrder]]).
   */
 object FramePoolAdmission:
 
@@ -97,28 +100,28 @@ object FramePoolAdmission:
     for
       _ <- FrameTransaction.staticViolation(tx, config.eip7906Enabled).map(Rejection.FrameStatic(_)).toLeft(())
       prefix <- classify(tx)
-      _ <- notYetRejection(tx, prefix).toLeft(())
+      _ <- notYetRejection(tx).toLeft(())
       _ <- claimRejection(tx, config.feeSchedule.G_warm_storage_read).toLeft(())
     yield prefix
 
-  /** The prefixes this pool takes: proof frames, an optional expiry verifier frame and the sender's own `self_verify`,
-    * the sender paying. Slice P3 evaluates directly the ones whose every frame is protocol-defined (EIP-8141 "Direct
-    * Evaluation of Protocol-Defined Frames"); since slice P5 a proof frame to a contract verifier, or a sender with
-    * code (read in [[stateRejection]]), is simulated ([[simulationRejection]]). Deploy frames, other payers and blobs
-    * wait for their slice, and the refusal says which.
+  /** The prefixes this pool does not take yet: a blob-carrying frame transaction (slice P8). Every recognised prefix
+    * shape is taken since slice P6: `[self_verify]` and `[deploy, self_verify]`, `[only_verify, pay]` and `[deploy,
+    * only_verify, pay]`, each after any proof frames and an optional expiry verifier frame. A prefix every frame of
+    * which is protocol-defined is evaluated directly ([[stateRejection]]); one that runs code, deploys or names a payer
+    * other than the sender is simulated ([[simulationRejection]], [[runsCode]]).
     */
-  def notYetRejection(tx: FrameTransaction, prefix: Prefix): Option[Rejection] =
-    def notYet(what: String, slice: String) = Some(Rejection.FrameNotYet(what, slice))
-    if tx.blobVersionedHashes.nonEmpty then notYet("a blob-carrying frame transaction", "P8")
-    else if prefix.deployFrame.isDefined then notYet("a deploy frame", "P6")
-    else if prefix.payFrame.isDefined then notYet("a pay frame (payer other than the sender)", "P6")
-    else None
+  def notYetRejection(tx: FrameTransaction): Option[Rejection] =
+    Option.when(tx.blobVersionedHashes.nonEmpty)(Rejection.FrameNotYet("a blob-carrying frame transaction", "P8"))
 
   /** Whether the prefix of `tx`, from a sender whose account is `account`, runs code and so must be simulated
-    * ([[simulationRejection]]): the sender has code, or a proof frame goes to a contract verifier.
+    * ([[simulationRejection]]): the sender has code, a proof frame goes to a contract verifier, or (slice P6) the
+    * prefix has a `deploy` frame (the factory's code runs) or a `pay` frame. A `pay` frame to an account without code
+    * runs the default code and could be evaluated directly; it is simulated all the same, so that one path decides
+    * every paymaster prefix, and a peer's is refused until the per-peer validation debt exists (B-858).
     */
   def runsCode(tx: FrameTransaction, account: Account): Boolean =
-    FramePrefixSimulator.runsCode(tx, account.codeHash != Account.EmptyCodeHash)
+    FramePrefixSimulator.runsCode(tx, account.codeHash != Account.EmptyCodeHash) ||
+      classify(tx).exists(p => p.deployFrame.isDefined || p.payFrame.isDefined)
 
   /** EIP-8141 "Validation Trace Rules" (slice P5): a prefix that runs code ([[runsCode]]) is simulated against the
     * head's state by the frame loop block import runs, under the trace rules ([[FramePrefixSimulator]]); `Right(None)`
@@ -151,7 +154,7 @@ object FramePoolAdmission:
 
   /** What the simulation needs of `prefix`. */
   def bounds(prefix: Prefix): FramePrefixSimulator.PrefixBounds =
-    FramePrefixSimulator.PrefixBounds(prefix.end, prefix.expiryFrame, prefix.payer)
+    FramePrefixSimulator.PrefixBounds(prefix.end, prefix.expiryFrame, prefix.payer, prefix.deployFrame)
 
   /** The canonical expiry verifier runtime code (EIP-8141 "Expiry Verifier Frame"), as the prefix trace knows it. */
   val ExpiryVerifierCode: ByteString = ValidationPrefixTracer.CanonicalExpiryVerifierCode
@@ -170,9 +173,10 @@ object FramePoolAdmission:
   /** An expiry verifier frame's deadline: its 8 data bytes, unsigned big-endian. */
   def expiryDeadline(f: Frame): BigInt = BigInt(1, f.data.toArray)
 
-  /** The direct evaluation of a prefix [[notYetRejection]] admits, against the head's state (EIP-8141 "Direct
-    * Evaluation of Protocol-Defined Frames": the sender's code hash, nonce and balance, the code at `EXPIRY_VERIFIER`
-    * and the deadline, the head's timestamp). The claims hold already ([[claimRejection]]). In order:
+  /** The checks of a prefix against the head's state that need no execution, and the direct evaluation of one every
+    * frame of which is protocol-defined (EIP-8141 "Direct Evaluation of Protocol-Defined Frames": the sender's code
+    * hash, nonce and balance, the payer's balance, the code at `EXPIRY_VERIFIER` and the deadline, the head's
+    * timestamp). The claims hold already ([[claimRejection]]). In order:
     *
     *   1. the nonce is the account's: the frame transaction is the sender's next, as go-ethereum's framepool requires
     *      (`precheckState`), and one pending per sender leaves no other;
@@ -181,19 +185,20 @@ object FramePoolAdmission:
     *   1. the expiry verifier frame, if there is one: the canonical code at `EXPIRY_VERIFIER`, its limit covering the
     *      cold access and the code's passing path, and a deadline not below the head's timestamp ("A node MUST drop a
     *      frame transaction ... whose deadline is less than the node's view of the current block timestamp");
-    *   1. for a sender without code, `self_verify` as the frame loop runs it: the entry access (the sender is warm)
-    *      within its limit, the default code approving ([[FrameTransaction.defaultVerifyApproves]], the frame loop's
-    *      own test), and for a sender that does not exist the new-account state gas within its state limit
-    *      (`FrameApproval.approve`). A sender with code runs it, and [[simulationRejection]] decides (slice P5);
-    *   1. the sender's balance covering `max_fee`: the payer is the sender and has this one pending transaction, so its
-    *      summed `max_fee` is this one's ("Replacement and Eviction"). `max_fee` is at least the `max_cost` collected
-    *      at payment in any block that can include the transaction, so payment approval cannot fail for want of balance
-    *      at the head's state.
+    *   1. for a prefix direct evaluation decides (no code runs, no deploy, the sender pays: not [[runsCode]]),
+    *      `self_verify` as the frame loop runs it: the entry access (the sender is warm) within its limit, the default
+    *      code approving ([[FrameTransaction.defaultVerifyApproves]], the frame loop's own test), and for a sender that
+    *      does not exist the new-account state gas within its state limit (`FrameApproval.approve`). Any other prefix
+    *      is simulated, and [[simulationRejection]] decides (slices P5, P6);
+    *   1. the payer's balance covering `max_fee` (the sender's for `self_verify`, the `pay` frame's target's for a
+    *      paymaster prefix). `max_fee` is at least the `max_cost` collected at payment in any block that can include
+    *      the transaction, so payment approval cannot fail for want of balance at the head's state. What the payer's
+    *      other pending transactions already reserve is the pool's to add ([[payerRejection]]).
     *
     * @param account
     *   the sender's account at the head (the empty account if it has none)
     * @param accountAt
-    *   other accounts at the head: read for `EXPIRY_VERIFIER` only
+    *   other accounts at the head: read for `EXPIRY_VERIFIER` and a payer other than the sender
     */
   def stateRejection(
       tx: FrameTransaction,
@@ -209,7 +214,12 @@ object FramePoolAdmission:
     classify(tx) match
       case Left(rejection) => Some(rejection)
       case Right(prefix) =>
-        val hasCode = account.codeHash != Account.EmptyCodeHash
+        def payerFunds: Option[Rejection] =
+          val payer =
+            if prefix.payer == sender then account
+            else accountAt(prefix.payer).getOrElse(Account.empty(cfg.accountStartNonce))
+          val balance = payer.balance.toBigInt
+          Option.when(balance < tx.maxFee)(Rejection.InsufficientFunds(balance, tx.maxFee))
         if tx.nonce < next then Some(Rejection.NonceTooLow(next, tx.nonce))
         else if tx.nonce > next then Some(Rejection.NonceTooHigh(next, tx.nonce))
         else if FrameTransaction.ProtocolVerifiers(sender) ||
@@ -232,26 +242,109 @@ object FramePoolAdmission:
             .orElse {
               val i = prefix.verifyFrame
               val f = tx.frames(i)
-              val sigHash = FrameTransaction.signatureHash(tx)
-              val balance = account.balance.toBigInt
-              // a sender with code runs it: the simulation decides its self_verify (slice P5, simulationRejection)
-              if hasCode then Option.when(balance < tx.maxFee)(Rejection.InsufficientFunds(balance, tx.maxFee))
+              // a prefix that runs code, deploys, or has a paymaster is simulated (slices P5, P6, simulationRejection)
+              if runsCode(tx, account) then payerFunds
               else if f.executionLimit < fees.G_warm_storage_read then
                 Some(Rejection.FrameValidation(i, "self_verify's gas does not cover the access to the sender"))
-              else if !FrameTransaction.defaultVerifyApproves(
-                  f,
-                  sender,
-                  sigHash,
-                  FrameTransaction.proofClaims(tx, sigHash)
-                )
-              then
-                Some(
-                  Rejection.FrameValidation(i, "the default code does not approve: no secp256k1 claim of the sender")
-                )
-              else if account.isEmpty(cfg.accountStartNonce) && f.stateLimit < FrameTransaction.NewAccountStateGas then
-                Some(Rejection.FrameValidation(i, "self_verify's state gas does not cover the sender's creation"))
-              else Option.when(balance < tx.maxFee)(Rejection.InsufficientFunds(balance, tx.maxFee))
+              else
+                val sigHash = FrameTransaction.signatureHash(tx)
+                if !FrameTransaction.defaultVerifyApproves(
+                    f,
+                    sender,
+                    sigHash,
+                    FrameTransaction.proofClaims(tx, sigHash)
+                  )
+                then
+                  Some(
+                    Rejection.FrameValidation(i, "the default code does not approve: no secp256k1 claim of the sender")
+                  )
+                else if account.isEmpty(cfg.accountStartNonce) && f.stateLimit < FrameTransaction.NewAccountStateGas
+                then Some(Rejection.FrameValidation(i, "self_verify's state gas does not cover the sender's creation"))
+                else payerFunds
             }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Payers (slice P6): EIP-8141 "Paymasters", "Acceptance Algorithm" step 8, "Replacement and Eviction"
+  // ---------------------------------------------------------------------------------------------------------------
+
+  /** What one pooled frame transaction holds against its payer: its `max_fee` (the reservation, "the upper bound of
+    * `max_cost` at any base fees"), and whether its payer is named by a `pay` frame (a paymaster) rather than being the
+    * sender. Fixed by the transaction alone ([[classify]]), so the pool keeps one per pooled frame transaction and
+    * drops it with the transaction, whichever way it leaves: eviction, replacement, inclusion, or a reorganisation.
+    */
+  final case class PayerUse(sender: Address, payer: Address, maxFee: BigInt, payFrame: Boolean)
+
+  object PayerUse:
+    /** The use `tx` makes of its payer, if its prefix is recognised. */
+    def of(tx: FrameTransaction): Option[PayerUse] =
+      classify(tx).toOption.map(p => PayerUse(tx.sender, p.payer, tx.maxFee, p.payFrame.isDefined))
+
+  /** EIP-8141 "Acceptance Algorithm" step 8, the payer's exposure, against the uses the pool holds of the same payer
+    * (`pooled`) and the payer's account at the head:
+    *
+    *   1. "A node must not hold pending frame transactions whose summed `max_fee` values exceed the payer's balance":
+    *      `balance - reserved >= max_fee`, for every payer, a sender paying for itself included ("Reservation
+    *      accounting applies to every payer, not only canonical paymasters");
+    *   1. a `pay` frame whose target has code is a non-canonical paymaster (no canonical paymaster instance is
+    *      recognised: slice P9, and no client implements the exception), and "the number of pending transactions in the
+    *      mempool that uses this paymaster must be less than `MAX_PENDING_TXS_USING_NON_CANONICAL_PAYMASTER`" (1);
+    *   1. a `pay` frame whose target has no code is "a default-code sponsor ... governed by the per-payer exposure rule
+    *      alone".
+    *
+    * The transaction a replacement replaces (the same sender: one pending frame transaction per sender) is left out of
+    * `pooled`'s count and reservation: "A replaced transaction's reservation and count are excluded only when it has
+    * the same payer"; one with a different payer is under the other payer's uses, released only once the replacement is
+    * pooled. go-ethereum's framepool `checkPayer` makes the same two checks, in this order.
+    *
+    * @param payer
+    *   the payer's account at the head (the empty account if it has none)
+    * @param pooled
+    *   the pooled transactions' uses of the same payer
+    */
+  def payerRejection(
+      tx: FrameTransaction,
+      prefix: Prefix,
+      payer: Account,
+      pooled: Iterable[PayerUse]
+  ): Option[Rejection] =
+    val others = pooled.filter(u => u.payer == prefix.payer && u.sender != tx.sender)
+    val reserved = others.iterator.map(_.maxFee).sum
+    val balance = payer.balance.toBigInt
+    val coded = prefix.payFrame.isDefined && payer.codeHash != Account.EmptyCodeHash
+    if balance - reserved < tx.maxFee then
+      Some(Rejection.FramePayerExposure(prefix.payer, balance, reserved, tx.maxFee))
+    else if coded && others.count(_.payFrame) >= MaxPendingTxsUsingNonCanonicalPaymaster then
+      Some(Rejection.FramePaymasterCap(prefix.payer, MaxPendingTxsUsingNonCanonicalPaymaster))
+    else None
+
+  /** EIP-8141 "Replacement and Eviction": "first transactions already invalid against the current head, then
+    * transactions with the nearest expiry deadline, then transactions with the lowest effective priority fee". The
+    * ordering key of a valid one, lowest first: a transaction without an expiry deadline ranks above every one with
+    * one, a later deadline above a nearer one, then the higher effective tip at `baseFee` ranks higher. go-ethereum's
+    * framepool `comparePriority` ranks the same way.
+    */
+  def evictionRank(tx: FrameTransaction, baseFee: BigInt): (BigInt, BigInt) =
+    val deadline = classify(tx).toOption
+      .flatMap(_.expiryFrame)
+      .map(i => expiryDeadline(tx.frames(i)))
+      .getOrElse(NoDeadline)
+    (deadline, ProposerTxSelection.effectiveTip(tx, baseFee))
+
+  /** A rank above every 8-byte deadline: no expiry. */
+  private val NoDeadline: BigInt = BigInt(1) << 64
+
+  /** Order `txs` lowest rank first (the first to evict), ties broken by hash so that the order is the same on every
+    * call.
+    */
+  def evictionOrder[A](txs: Seq[A])(tx: A => FrameTransaction, hash: A => ByteString, baseFee: BigInt): Seq[A] =
+    txs
+      .map(a => (a, evictionRank(tx(a), baseFee)))
+      .sortWith { case ((a, ra), (b, rb)) =>
+        if ra._1 != rb._1 then ra._1 < rb._1
+        else if ra._2 != rb._2 then ra._2 < rb._2
+        else java.util.Arrays.compareUnsigned(hash(a).toArray, hash(b).toArray) < 0
+      }
+      .map(_._1)
 
   /** The validation prefix, if it is one the public mempool recognises, with its declared gas within the caps.
     *
