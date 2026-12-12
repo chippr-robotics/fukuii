@@ -178,9 +178,9 @@ object TxAdmission:
     case FrameClaim(frame: Int) extends Rejection(s"proof frame $frame: the claim does not hold")
 
     /** A frame transaction this pool does not take yet, though the EIP's mempool would: `what` needs the slice of spec
-      * 033 T007 named by `slice` (deploy frames and paymasters P6, contract code P5, blobs P8, peers P4). The slice is
-      * for the code and its tests; the message a client reads does not carry it, so no client comes to match on a task
-      * id that changes as the slices land.
+      * 033 T007 named by `slice` (deploy frames and paymasters P6, contract code P5, blobs P8). The slice is for the
+      * code and its tests; the message a client reads does not carry it, so no client comes to match on a task id that
+      * changes as the slices land.
       */
     case FrameNotYet(what: String, slice: String)
         extends Rejection(s"frame transaction not supported by this pool yet: $what")
@@ -374,17 +374,6 @@ object TxAdmission:
   /** [[TxTypeGate]]: `tx`'s type must be active at the pool's point for `head` ([[ForkPoint.admission]]). */
   def typeRejection(tx: Transaction, head: BlockHeader)(using cfg: BlockchainConfig): Option[Rejection] =
     TxTypeGate.inactiveFork(tx, ForkPoint.admission(head)).map(Rejection.TypeNotSupported(txType(tx), _))
-
-  /** A frame transaction from a peer (spec 033 T007 P3): refused, after the type gate, so a chain without Bogotá
-    * refuses it as before. The pool takes frame transactions from local submission and takes back its own at a
-    * reorganisation; it neither announces, serves nor fetches them, and takes none from a peer, until P4 (gossip under
-    * T009). Before this refusal a peer's frame transaction costs its decoding and the static constraints (the stateless
-    * filter), no proof verification and no state read.
-    */
-  def peerFrameRejection(tx: Transaction): Option[Rejection] =
-    tx match
-      case _: FrameTransaction => Some(Rejection.FrameNotYet("from a peer", "P4"))
-      case _                   => None
 
   /** The checks against the sender's account at the head, in go-ethereum's order (`ValidateTransactionWithState`): the
     * nonce not below the account's, then the sender's code ([[senderCodeRejection]]), then the balance covering
@@ -587,9 +576,16 @@ object TxAdmission:
     */
   private def statelessRejection(stx: SignedTransaction, head: BlockHeader)(using
       cfg: BlockchainConfig
+  ): Option[Rejection] = peerStatelessRejection(stx, head.unixTimestamp)
+
+  /** Why the stateless filter drops `stx` at a head with `headTimestamp`, as the [[Rejection]] a local submission would
+    * get; the pool names a peer's frame transaction it dropped there in its counters.
+    */
+  def peerStatelessRejection(stx: SignedTransaction, headTimestamp: Timestamp)(using
+      cfg: BlockchainConfig
   ): Option[Rejection] =
     SignedTransactionWithSender
-      .statelessRejection(stx, SignedTransactionWithSender.admissionRules(head.unixTimestamp))
+      .statelessRejection(stx, SignedTransactionWithSender.admissionRules(headTimestamp))
       .map {
         case StatelessRejection.WrongChainId(have, want)        => Rejection.InvalidChainId(have, want)
         case StatelessRejection.NonceMax                        => Rejection.NonceMax
@@ -688,6 +684,20 @@ object TxAdmission:
     *
     * Every other refusal only leaves the transaction out. A verifier this node cannot run
     * ([[Rejection.KzgUnavailable]]) is not the peer's fault.
+    *
+    * An EIP-8141 frame transaction (spec 033 T007 P4) meets, from a peer, the rules local submission applies: its type
+    * gate ([[typeRejection]]), then [[FramePoolAdmission.admission]] (static constraints, prefix, caps and proof
+    * claims, none of which reads state), then [[FramePoolAdmission.stateRejection]] against the sender's account, then
+    * [[poolRejection]]. NONE of the frame refusals drops the peer: not the static constraints, the prefix, the caps,
+    * the claims, the evaluation, one pending per sender, the price bump, nor a blob-carrying frame transaction in a
+    * PooledTransactions reply (refused until slice P8). go-ethereum never drops a peer for a frame transaction's
+    * mempool refusal ("Mempool rules may legitimately differ between clients, so peers are throttled, never dropped",
+    * eth/fetcher/tx_fetcher.go `Enqueue` @ 94a7e8fa, hegota-devnet-0), and drops one only for `ErrKZGVerificationError`
+    * and `ErrSidecarFormatError`, which a blob-less frame transaction cannot raise. What drops the peer is outside this
+    * function: a frame transaction whose envelope does not decode (the codec), an announcement its delivery
+    * contradicts, and a blob-carrying one in a Transactions message (`SignedTransactionsFilterActor`). go-ethereum
+    * throttles with a per-peer debt for a refusal that executed validation code (`txpool.ErrValidationExecuted`); this
+    * pool has no per-peer debt yet (spec 033 T009), and each refusal is counted by its rule instead.
     */
   def dropsPeer(rejection: Rejection): Boolean =
     rejection match

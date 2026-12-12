@@ -110,7 +110,7 @@ def render(doc: dict) -> str:
     for g in by_tier["informational"]:
         note = " ".join(str(g.get("status_note", "")).split())
         A(f"| `{g['id']}` | {' '.join(str(g.get('covers','')).split())} "
-          f"| {g.get('promote_by')} | #{g.get('issue')} | {note} |")
+          f"| {g.get('promote_by')} | {issue_ref(g.get('issue'))} | {note} |")
     A("")
 
     if by_tier["quarantined"]:
@@ -120,7 +120,7 @@ def render(doc: dict) -> str:
         A("|---|---|---|---|")
         for g in by_tier["quarantined"]:
             A(f"| `{g['id']}` | {' '.join(str(g.get('status_note') or g.get('covers','')).split())} "
-              f"| {g.get('promote_by')} | #{g.get('issue')} |")
+              f"| {g.get('promote_by')} | {issue_ref(g.get('issue'))} |")
         A("")
 
     if slice_:

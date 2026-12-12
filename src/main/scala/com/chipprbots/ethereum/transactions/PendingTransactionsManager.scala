@@ -72,6 +72,14 @@ object PendingTransactionsManager:
     */
   private[transactions] val MinedLocalMemory: Int = 4096
 
+  /** How many refused or evicted frame transaction hashes the pool remembers, and for how long, so that a peer's
+    * announcement of one is not fetched again: go-ethereum's `maxTxUnderpricedSetSize` and `maxTxUnderpricedTimeout`
+    * (eth/fetcher/tx_fetcher.go @ 94a7e8fa, hegota-devnet-0), the set its tx fetcher keeps for the same purpose.
+    */
+  private[transactions] val RefusedFrameMemory: Int = 32768
+  private[transactions] val RefusedFrameMemoryAge: scala.concurrent.duration.FiniteDuration =
+    scala.concurrent.duration.FiniteDuration(5, scala.concurrent.duration.MINUTES)
+
   sealed trait Command
 
   case class AddTransactions(signedTransactions: Set[SignedTransactionWithSender]) extends Command
@@ -269,6 +277,11 @@ object PendingTransactionsManager:
       * [[KnownTransactions]])
       */
     val knownTransactions = new KnownTransactions(txPoolConfig.knownTxMaxEntries, txPoolConfig.knownTxTtl)
+
+    /** The frame transactions (EIP-8141) this pool refused from a peer, or evicted at a head reset: not fetched again
+      * when announced again, never announced or served (they are not pooled). See [[RefusedHashes]].
+      */
+    val refusedFrames = new RefusedHashes(RefusedFrameMemory, RefusedFrameMemoryAge, clock)
 
     /** Raw network-wrapped bytes for EIP-4844 blob txs (txHash → 0x03||rlp([payload,blobs,commitments,proofs])). Needed
       * to replay the sidecar in PooledTransactions responses (EIP-4844 requirement).
@@ -593,8 +606,22 @@ object PendingTransactionsManager:
       if txs.nonEmpty && peers.nonEmpty then
         import com.chipprbots.ethereum.domain.*
 
-        // EIP-8141 frame transactions are not gossiped until spec 033 T007 P4 (under T009): never announced.
-        val txSeq = txs.groupBy(_.hash).values.map(_.head).toSeq.filterNot(_.tx.isInstanceOf[FrameTransaction])
+        // EIP-8141 frame transactions (spec 033 T007 P4): announced by hash only, as a blob tx is, and only one the pool
+        // holds now (an `AnnounceTransactions` for a peer's Transactions message names txs before admission, and an
+        // evicted or refused one must not be re-propagated), with no blob versioned hashes (a blob-carrying frame tx
+        // travels only in its EIP-7594 wrapper, which this pool does not take yet: slice P8) and only while type 6 is
+        // active at the head.
+        val announceFrames = txs.exists(_.tx.isInstanceOf[FrameTransaction]) && frameGossipActive()
+        val txSeq = txs
+          .groupBy(_.hash)
+          .values
+          .map(_.head)
+          .toSeq
+          .filter(stx =>
+            stx.tx match
+              case ft: FrameTransaction => announceFrames && frameServable(ft, stx.hash.value)
+              case _                    => true
+          )
         peers.foreach { peer =>
           val txsToNotify = txSeq.filterNot(stx => isTxKnown(stx, peer.id))
           if txsToNotify.nonEmpty then
@@ -652,15 +679,20 @@ object PendingTransactionsManager:
         peerId: PeerId
     ): Unit =
       val pool = pendingTransactions.asMap()
+      // read once, and only for an announcement that names a type-6 hash
+      lazy val frameFetchActive = frameGossipActive()
       val unknown: Vector[(ByteString, Byte, BigInt)] = hashes.iterator
         .zip(types)
         .zip(sizes)
         // A blob tx whose cells are on their way is held: asking for it again would fetch it twice.
-        // A type-6 hash is not fetched: the pool takes no frame transaction from a peer until spec 033 T007 P4, so
-        // it would be refused after the transfer (TxAdmission.peerFrameRejection).
+        // A type-6 hash is fetched only where type 6 is active at the pool's point for the head (Nethermind's
+        // `CanRequestPooledTransaction`, Eth68ProtocolHandler.cs:292-304 @ 5a0cbab4: no type-6 hash before the fork),
+        // and not one this pool refused or evicted a moment ago (go-ethereum's `underpriced` set). An announcement
+        // cannot tell a blob-carrying frame tx from a blob-less one; the delivery is refused (TxAdmission, P8).
         .collect {
           case ((hash, txType), size)
-              if !pool.containsKey(hash) && !cellsInFlight.contains(hash) && txType != FrameTransaction.Type =>
+              if !pool.containsKey(hash) && !cellsInFlight.contains(hash) &&
+                (txType != FrameTransaction.Type || (frameFetchActive && !refusedFrames.contains(hash))) =>
             (hash, txType, size)
         }
         .toVector
@@ -730,15 +762,27 @@ object PendingTransactionsManager:
       // core-geth reject in txpool.ValidateTransaction). Without it an ETC pool admitted and gossiped peer
       // 0x2/0x4 txs the miner could then select. No head (a pool built without a reader): no gate, as before.
       val afterTipAndTypeCheck = afterPendingNonceCheck.filter { stx =>
-        // 4. A peer's frame transaction, once its type is active: refused until spec 033 T007 P4 (peerFrameRejection).
+        // 4. A frame transaction (EIP-8141, spec 033 T007), from a peer or taken back at a reorganisation, meets the
+        // rules local submission applies to it that read no state, before any account is read: the static constraints,
+        // the prefix and its caps, then the proof claims ("Acceptance Algorithm" steps 2, 3 and 5; go-ethereum's
+        // `FrameTxValidateStatic` then `admission.go` claims-first order). Its sender's account is read after.
         val rejection = TxAdmission
           .tipRejection(stx.tx.tx, bestHeaderOpt)
           .orElse(bestHeaderOpt.flatMap(TxAdmission.typeRejection(stx.tx.tx, _)))
-          .orElse(if fromPeer then TxAdmission.peerFrameRejection(stx.tx.tx) else None)
+          .orElse(stx.tx.tx match
+            case ft: FrameTransaction =>
+              bestHeaderOpt match
+                case Some(head) => FramePoolAdmission.admission(ft, ForkPoint.admission(head)).left.toOption
+                // no head to evaluate against: a peer's is not taken; a reinjected one is as before
+                case None =>
+                  Option.when(fromPeer)(TxAdmission.Rejection.FrameNotYet("a chain head to evaluate at", "T009"))
+            case _ => None
+          )
         rejection match
           case Some(r) =>
             context.log.debug("Rejecting tx {} from {}: {}", stx.tx.hash.toHex, stx.senderAddress, r.message)
             metrics.rejected(r)
+            refuseFrame(stx, r)
             false
           case None => true
       }
@@ -785,16 +829,15 @@ object PendingTransactionsManager:
                   val at = ForkPoint.admission(bestBlock.header)
                   val refused = tx match
                     case ft: FrameTransaction =>
-                      FramePoolAdmission
-                        .admission(ft, at)
-                        .left
-                        .toOption
-                        .orElse(FramePoolAdmission.stateRejection(ft, account, bestBlock.header, accountAt))
+                      FramePoolAdmission.stateRejection(ft, account, bestBlock.header, accountAt)
                     case _ => TxAdmission.stateRejection(tx, stx.senderAddress, account, at, codeByHash)
                   val tooFarAhead = tx.nonce >= account.nonce.toBigInt + 1024
                   // Counted, for the dashboard: the rule's own reason, or the gap rule's name. The result is the same
                   // conjunction as before.
-                  refused.foreach(metrics.rejected)
+                  refused.foreach { r =>
+                    metrics.rejected(r)
+                    refuseFrame(stx, r)
+                  }
                   if refused.isEmpty && tooFarAhead then metrics.rejected(TxPoolMetrics.NonceTooFarAhead)
                   refused.isEmpty && !tooFarAhead
                 }
@@ -927,6 +970,8 @@ object PendingTransactionsManager:
                       )
                     else context.log.debug("Evicting frame transaction {}: {}", stx.tx.hash.toHex, why.message)
                     metrics.rejected(why)
+                    // evicted: not announced again (it is not pooled), and not fetched again from a peer that announces it
+                    refuseFrame(stx, why)
                   }
                   remove(invalid.map(_._1.tx))
                   pendingNonces = pendingNonces -- invalid.map(_._1.senderAddress)
@@ -936,6 +981,52 @@ object PendingTransactionsManager:
             case scala.util.control.NonFatal(e) =>
               // not silent (beacon's review of T007 P3): a state fault here leaves stale frame transactions pooled
               context.log.warn("Pending frame transactions not revalidated at the head: {}", e.getMessage)
+
+    /** A frame transaction the pool refused or evicted is remembered ([[refusedFrames]]), so that no peer's
+      * announcement of it is fetched again for a while. Every refusal counts, not only the ones that cost proof
+      * verification: this pool runs no EVM for a peer's transaction, so each is cheap, and the fetch it saves is the
+      * point.
+      */
+    def refuseFrame(stx: SignedTransactionWithSender, why: TxAdmission.Rejection): Unit =
+      if stx.tx.tx.isInstanceOf[FrameTransaction] then
+        refusedFrames.add(stx.tx.hash.value)
+        context.log.debug("Frame transaction {} refused: {}", stx.tx.hash.toHex, why.message)
+
+    /** The frame transactions of a peer's reply that the stateless filter dropped (a static constraint, the chain id)
+      * are counted under the rule that refused them, and remembered as refused ([[refusedFrames]]): the filter reads no
+      * state and verifies no proof, and drops no peer ([[TxAdmission.dropsPeer]]).
+      */
+    def countStatelessFrameRefusals(
+        delivered: Seq[SignedTransaction],
+        valid: Seq[SignedTransactionWithSender],
+        head: Timestamp
+    ): Unit =
+      val frames = delivered.filter(_.tx.isInstanceOf[FrameTransaction])
+      if frames.nonEmpty then
+        val kept = valid.iterator.map(_.tx.hash.value).toSet
+        frames.filterNot(stx => kept.contains(stx.hash.value)).foreach { stx =>
+          val why = TxAdmission.peerStatelessRejection(stx, head).getOrElse(TxAdmission.Rejection.InvalidSignature)
+          metrics.rejected(why)
+          refusedFrames.add(stx.hash.value)
+          context.log.debug("Frame transaction {} refused: {}", stx.hash.toHex, why.message)
+        }
+
+    /** Whether EIP-8141 frame transactions travel on the wire now: type 0x06 is active at the pool's point for the best
+      * block ([[TxTypeGate.activeTypes]], Bogotá on an ETH chain; never on ETC). No head, no gossip of them. A pool
+      * that holds one past the fork's end (a reorganisation) announces and serves none until [[revalidateFrameTxs]]
+      * drops it.
+      */
+    def frameGossipActive(): Boolean =
+      Option(blockchainReader)
+        .flatMap(_.getBestBlockHeader)
+        .exists(head => TxTypeGate.activeTypes(ForkPoint.admission(head)).contains(FrameTransaction.Type))
+
+    /** Whether the pooled frame transaction `hash` may be announced or served: pooled, and without blob versioned
+      * hashes. A blob-carrying frame transaction goes in the EIP-7594 wrapper only, and the pool does not take one
+      * (slice P8, B-754), so none is pooled; this is the guard that keeps it so on the wire.
+      */
+    def frameServable(ft: FrameTransaction, hash: ByteString): Boolean =
+      ft.blobVersionedHashes.isEmpty && pendingTransactions.asMap().containsKey(hash)
 
     def isTxKnown(signedTransaction: SignedTransaction, peerId: PeerId): Boolean =
       knownTransactions.isKnown(signedTransaction.hash.value, peerId)
@@ -1100,6 +1191,7 @@ object PendingTransactionsManager:
                 case Some(r) =>
                   context.log.debug("Rejecting tx {} from {}: {}", t.tx.hash.toHex, t.senderAddress, r.message)
                   metrics.rejected(r)
+                  refuseFrame(t, r)
                   false
                 case None => true
             case _ => true
@@ -1450,6 +1542,7 @@ object PendingTransactionsManager:
             // Sidecars travel with the txs and are kept only for those admitted (see `blobTxNetworkBytes`).
             val head = headTimestamp()
             val statelessValid = SignedTransactionWithSender.getSignedTransactions(msg.txs, head)
+            countStatelessFrameRefusals(msg.txs, statelessValid, head)
             // An eth/72 peer delivers a blob tx without its blobs (EIP-8070): its cells are fetched next.
             val blobless = connectedPeerCapabilities.get(peerId).contains(Capability.ETH72)
             val (validTxs, needCells, violation) = withValidSidecars(statelessValid, msg.blobTxRawBytes, head, blobless)
@@ -1499,10 +1592,16 @@ object PendingTransactionsManager:
         refresh()
         val eth72 = connectedPeerCapabilities.get(peerId).contains(Capability.ETH72)
         val pool = pendingTransactions.asMap()
-        // a frame transaction is not served until spec 033 T007 P4, as it is not announced
+        // A frame transaction (EIP-8141, spec 033 T007 P4) is served as the pool holds it, its plain payload: pooled, no
+        // blob versioned hashes, type 6 active at the head. A refused or evicted one is not pooled and is left out.
+        lazy val framesActive = frameGossipActive()
         val pooled = hashes.distinct
           .flatMap(h => Option(pool.get(h)).map(h -> _.stx.tx))
-          .filterNot(_._2.tx.isInstanceOf[FrameTransaction])
+          .filter { case (h, stx) =>
+            stx.tx match
+              case ft: FrameTransaction => framesActive && frameServable(ft, h)
+              case _                    => true
+          }
         // A blob tx is served in its network form, sidecar and all; to an eth/72 peer without the blobs. One whose
         // form cannot be stripped is left out rather than served in a shape the peer would drop us for.
         val served = pooled.flatMap { case (hash, stx) =>
@@ -1608,6 +1707,7 @@ object PendingTransactionsManager:
         minedLocal = VectorMap.empty
         nextRemoteExpiry = Long.MaxValue
         knownTransactions.clear()
+        refusedFrames.clear()
         pendingAnnouncements.clear()
         cellFetches = Map.empty
         cellsInFlight = Set.empty

@@ -34,7 +34,8 @@ import com.chipprbots.ethereum.vm.ProtocolVerifiers
   *
   * Slice P3 adds the prefixes this pool takes now ([[notYetRejection]]) and their direct evaluation against the head's
   * state ([[stateRejection]]). Local submission ([[TxAdmission.validateLocal]]) and the pool's revalidation at a new
-  * head reach it; a peer's frame transaction is refused before it ([[TxAdmission.peerFrameRejection]]).
+  * head reach it, and since slice P4 so does a peer's frame transaction ([[TxAdmission.dropsPeer]] says what its
+  * refusal costs the peer).
   */
 object FramePoolAdmission:
 

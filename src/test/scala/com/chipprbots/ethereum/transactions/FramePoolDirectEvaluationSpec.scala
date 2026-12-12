@@ -47,9 +47,11 @@ import com.chipprbots.ethereum.vm.EvmConfig
 /** Spec 033 T007 slice P3: the pool takes EIP-8141 frame transactions (EIP-8141 @ 2a8d5a46 "Mempool") whose validation
   * prefix it can evaluate directly — protocol-verifier proof frames, an optional canonical expiry frame and the
   * sender's `self_verify` by the default code, on a sender without code that pays for itself — from local submission,
-  * one pending per sender, and drops them at a new head that makes them invalid. It does not gossip them and takes none
-  * from a peer (P4). On a chain without Bogotá nothing changes: shipped Sepolia and Mordor refuse type 0x06 from RPC
-  * and from a peer with the rejection they gave before.
+  * one pending per sender, and drops them at a new head that makes them invalid. Slice P4 (T009): it takes a blob-less
+  * one from a peer through the same admission, announces and serves what it admits, fetches an announced type-6 hash
+  * only while type 6 is active, and neither drops the peer for a refusal nor fetches a refused or evicted hash again.
+  * On a chain without Bogotá nothing changes: shipped Sepolia and Mordor refuse type 0x06 from RPC and from a peer with
+  * the rejection they gave before, and fetch no type-6 hash.
   */
 class FramePoolDirectEvaluationSpec
     extends ScalaTestWithActorTestKit
@@ -319,11 +321,24 @@ class FramePoolDirectEvaluationSpec
     poolRule(frame, Nil, authority = true) shouldBe Some(Rejection.InflightTxLimitReached)
   }
 
-  "a peer's frame tx" should "be refused once its type is active, with no state read and no proof verified" taggedAs UnitTest in {
-    TxAdmission.peerFrameRejection(selfRelay(newKey())) shouldBe Some(Rejection.FrameNotYet("from a peer", "P4"))
-    TxAdmission.peerFrameRejection(
-      TransactionWithDynamicFee(chainId, 0, Gwei, 2 * Gwei, GasAmount(21_000), None, 0, ByteString.empty, Nil)
-    ) shouldBe None
+  "a peer's frame tx" should "never drop the peer, whichever rule refuses it" taggedAs UnitTest in {
+    val refusals = Seq(
+      Rejection.FrameStatic("frame 1: value outside a SENDER frame"),
+      Rejection.FramePrefix("no sender verification frame"),
+      Rejection.FramePrefixGasLimit(100_001, 0),
+      Rejection.FrameClaim(0),
+      Rejection.FrameNotYet("a deploy frame", "P6"),
+      Rejection.FrameNotYet("a blob-carrying frame transaction", "P8"),
+      Rejection.FrameValidation(1, "the default code does not approve"),
+      Rejection.FrameExpired(1, 2),
+      Rejection.FrameSenderPending,
+      Rejection.NonceTooHigh(0, 1),
+      Rejection.NonceTooLow(1, 0),
+      Rejection.InsufficientFunds(0, 1),
+      Rejection.ReplaceUnderpriced,
+      Rejection.TypeNotSupported(6, "Bogota")
+    )
+    refusals.filter(TxAdmission.dropsPeer) shouldBe empty
   }
 
   // --- the pool actor ---------------------------------------------------------------------------------------------
@@ -358,11 +373,12 @@ class FramePoolDirectEvaluationSpec
       override def getBestBlock: Option[Block] = Some(best)
 
     val network: TestProbe[NetworkPeerManagerActor.Command] = createTestProbe[NetworkPeerManagerActor.Command]()
+    val peerManager: TestProbe[PeerManagerActor.Command] = createTestProbe[PeerManagerActor.Command]()
     val metrics = new TxPoolMetrics
     val ref: ActorRef[Command] = spawn(
       PendingTransactionsManager(
         poolConfig,
-        createTestProbe[PeerManagerActor.Command]().ref,
+        peerManager.ref,
         network.ref,
         createTestProbe[PeerEventBusActor.Command]().ref,
         spawn(Topic[NewPendingTransaction](s"pending-${java.util.UUID.randomUUID()}")),
@@ -399,6 +415,25 @@ class FramePoolDirectEvaluationSpec
     def fromPeer(txs: SignedTransactionWithSender*): Unit =
       ref ! ProperSignedTransactions(txs.toSet, PeerId("peer"))
 
+    /** `peer` announces `txs` (type byte, wire size and hash of each), as a NewPooledTransactionHashes. */
+    def announce(peer: String, txs: Seq[(Byte, Int, ByteString)]): Unit =
+      ref ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(
+          ETHPackets.NewPooledTransactionHashes(txs.map(_._1), txs.map(t => BigInt(t._2)), txs.map(_._3)),
+          PeerId(peer)
+        )
+      )
+
+    /** `peer` answers a GetPooledTransactions with `txs`. */
+    def deliver(peer: String, requestId: BigInt, txs: SignedTransaction*): Unit =
+      ref ! WrappedPeerEvent(PeerEvent.MessageFromPeer(ETHPackets.PooledTransactions(requestId, txs), PeerId(peer)))
+
+    /** The next GetPooledTransactions the pool sent, its request id and hashes. */
+    def nextRequest(): (BigInt, Seq[ByteString]) =
+      network.expectMessageType[NetworkPeerManagerActor.SendMessageCmd](5.seconds).message.underlyingMsg match
+        case ETHPackets.GetPooledTransactions(id, hashes) => (id, hashes)
+        case other                                        => fail(s"unexpected $other")
+
     def pooled: Set[SignedTransaction] =
       val probe = createTestProbe[PendingTransactionsResponse]()
       ref ! GetPendingTransactionsReq(probe.ref)
@@ -406,24 +441,9 @@ class FramePoolDirectEvaluationSpec
 
     def rejected: Map[String, Long] = metrics.snapshot.rejected
 
-  private def dynamicFrom(k: AsymmetricCipherKeyPair, cfg: BlockchainConfig): SignedTransaction =
-    SignedTransaction.sign(
-      TransactionWithDynamicFee(
-        cfg.chainId.value,
-        0,
-        2 * Gwei,
-        4 * Gwei,
-        GasAmount(21_000),
-        Some(Address(0x42)),
-        1,
-        ByteString.empty,
-        Nil
-      ),
-      k,
-      Some(cfg.chainId.value)
-    )
+  private def wireSize(stx: SignedTransaction): Int = SignedTransaction.byteArraySerializable.toBytes(stx).length
 
-  "the pool at a Bogotá head" should "pool a local frame tx and never announce or serve it to a peer" taggedAs UnitTest in {
+  "the pool at a Bogotá head" should "announce a pooled frame tx by type 0x06 and its size, and serve it" taggedAs UnitTest in {
     val (k, other) = (newKey(), newKey())
     val (sender, otherSender) = (Address(k), Address(other))
     val pool = new Pool(bogota, ethHead, Map(sender -> funded(), otherSender -> funded()))
@@ -431,20 +451,173 @@ class FramePoolDirectEvaluationSpec
     val frame = SignedTransaction(selfRelay(k))
     pool.submitSigned(frame, sender, funded()) shouldBe Right(())
     pool.pooled shouldBe Set(frame)
-    // a control: a type-2 tx submitted after it is announced, so the frame tx's announcement would have come first
-    val control = dynamicFrom(other, bogota)
-    pool.submitSigned(control, otherSender, funded()) shouldBe Right(())
     val announced = pool.network.expectMessageType[NetworkPeerManagerActor.SendMessageCmd](5.seconds)
     announced.peerId shouldBe peer.id
     announced.message.underlyingMsg match
-      case ETHPackets.NewPooledTransactionHashes(types, _, hashes) =>
-        (types, hashes) shouldBe (Seq(Transaction.Type02), Seq(control.hash.value))
+      case ETHPackets.NewPooledTransactionHashes(types, sizes, hashes) =>
+        (types, sizes, hashes) shouldBe (
+          Seq(FrameTransaction.Type),
+          Seq(BigInt(wireSize(frame))),
+          Seq(
+            frame.hash.value
+          )
+        )
       case other => fail(s"unexpected $other")
-    // asked for both, it serves only the type-2 tx
-    pool.ref ! ServePooledTransactions(7, Seq(frame.hash.value, control.hash.value), peer.id)
+    // asked for it and for a hash it does not hold, it serves the frame tx in its plain payload form
+    pool.ref ! ServePooledTransactions(7, Seq(frame.hash.value, ByteString(Array.fill[Byte](32)(9))), peer.id)
     pool.network.expectMessageType[NetworkPeerManagerActor.SendMessageCmd](5.seconds).message.underlyingMsg match
-      case ETHPackets.PooledTransactions(_, txs, _, _) => txs.map(_.hash) shouldBe Seq(control.hash)
+      case ETHPackets.PooledTransactions(_, txs, _, blobForms) =>
+        txs.map(_.hash) shouldBe Seq(frame.hash)
+        blobForms shouldBe empty
+      case other => fail(s"unexpected $other")
+  }
+
+  it should "take a blob-less frame tx from a peer through the same admission, and announce it to the others" taggedAs UnitTest in {
+    val k = newKey()
+    val sender = Address(k)
+    val pool = new Pool(bogota, ethHead, Map(sender -> funded()))
+    val (from, other) = (pool.connectPeer("from"), pool.connectPeer("other"))
+    val frame = SignedTransaction(selfRelay(k))
+    pool.announce("from", Seq((FrameTransaction.Type, wireSize(frame), frame.hash.value)))
+    val (requestId, requested) = pool.nextRequest()
+    requested shouldBe Seq(frame.hash.value)
+    pool.deliver("from", requestId, frame)
+    eventually(pool.pooled shouldBe Set(frame))
+    // announced to the peer that did not send it, as type 0x06 with the wire size; not back to the sender
+    val announced = pool.network.expectMessageType[NetworkPeerManagerActor.SendMessageCmd](5.seconds)
+    announced.peerId shouldBe other.id
+    announced.message.underlyingMsg match
+      case ETHPackets.NewPooledTransactionHashes(types, sizes, hashes) =>
+        (types, sizes, hashes) shouldBe (
+          Seq(FrameTransaction.Type),
+          Seq(BigInt(wireSize(frame))),
+          Seq(
+            frame.hash.value
+          )
+        )
+      case other => fail(s"unexpected $other")
+    pool.rejected shouldBe empty
+    pool.peerManager.expectNoMessage(100.millis)
+    from.id shouldBe PeerId("from")
+  }
+
+  it should "refuse a peer's frame tx with the pool's own rules, name each, and drop no peer" taggedAs UnitTest in {
+    val keys = Vector.fill(9)(newKey())
+    val accounts =
+      keys.map(k => Address(k) -> funded()).toMap + (FrameTransaction.ExpiryVerifier -> expiryVerifier) +
+        (Address(keys(8)) -> funded(balance = 1))
+    val pool = new Pool(bogota, ethHead, accounts)
+    pool.connectPeer("from")
+    val good = SignedTransaction(selfRelay(keys(0)))
+    val badStatic =
+      SignedTransaction(signed(keys(1), chainId, Seq(selfVerify().copy(value = 1), call())))
+    val deploys = SignedTransaction(signed(keys(2), chainId, Seq(deploy(), selfVerify(), call())))
+    val blobs = SignedTransaction(signed(keys(3), chainId, Seq(selfVerify(), call()), blobs = OneBlob))
+    val overCap = SignedTransaction(signed(keys(4), chainId, Seq(selfVerify(exec = 100_000), call())))
+    val tooHigh = SignedTransaction(selfRelay(keys(5), nonce = 1))
+    val expired = SignedTransaction(selfRelay(keys(6), before = Seq(expiry(headTs - 1))))
+    val badClaim =
+      val tx = selfRelay(keys(7))
+      val proof = tx.frames(0)
+      SignedTransaction(
+        tx.copy(frames =
+          tx.frames.updated(0, proof.copy(data = proof.data.dropRight(1) ++ ByteString(proof.data.last ^ 1)))
+        )
+      )
+    val poor = SignedTransaction(selfRelay(keys(8)))
+    val all = Seq(good, badStatic, deploys, blobs, overCap, tooHigh, expired, badClaim, poor)
+    pool.deliver("from", 1, all*)
+    eventually(pool.pooled shouldBe Set(good))
+    eventually(pool.rejected.values.sum shouldBe 8L)
+    pool.rejected shouldBe Map(
+      "FrameStatic" -> 1L,
+      "FrameNotYet" -> 2L,
+      "FramePrefixGasLimit" -> 1L,
+      "NonceTooHigh" -> 1L,
+      "FrameExpired" -> 1L,
+      "FrameClaim" -> 1L,
+      "InsufficientFunds" -> 1L
+    )
+    // none of them dropped the peer
+    pool.peerManager.expectNoMessage(200.millis)
+    // and none was announced: the one frame tx that was admitted is the only hash a new peer is told of
+    pool.connectPeer("late")
+    pool.network.expectMessageType[NetworkPeerManagerActor.SendMessageCmd](5.seconds).message.underlyingMsg match
+      case ETHPackets.NewPooledTransactionHashes(types, _, hashes) =>
+        (types, hashes) shouldBe (Seq(FrameTransaction.Type), Seq(good.hash.value))
+      case other => fail(s"unexpected $other")
+  }
+
+  it should "serve no blob-carrying frame tx and announce none, even one the pool is made to hold" taggedAs UnitTest in {
+    val k = newKey()
+    val sender = Address(k)
+    val pool = new Pool(bogota, ethHead, Map(sender -> funded()))
+    val blobFrame = SignedTransaction(signed(k, chainId, Seq(selfVerify(), call()), blobs = OneBlob))
+    // admission refuses it (TxAdmission.validateLocal, and the peer path above); SubmitLocalTransaction does not run
+    // that, so this puts one into the pool, to show the wire guard on its own
+    pool.submitSigned(blobFrame, sender, funded()) shouldBe Right(())
+    pool.pooled shouldBe Set(blobFrame)
+    val peer = pool.connectPeer("p1")
+    pool.ref ! ServePooledTransactions(3, Seq(blobFrame.hash.value), peer.id)
+    // the first message the probe gets is the reply, so no announcement came before it
+    pool.network.expectMessageType[NetworkPeerManagerActor.SendMessageCmd](5.seconds).message.underlyingMsg match
+      case ETHPackets.PooledTransactions(_, txs, _, _) => txs shouldBe empty
       case other                                       => fail(s"unexpected $other")
+  }
+
+  it should "fetch an announced type-6 hash, and not again one it refused" taggedAs UnitTest in {
+    val (k, c) = (newKey(), newKey())
+    val pool = new Pool(bogota, ethHead, Map(Address(k) -> funded(), Address(c) -> funded()))
+    val refused = SignedTransaction(signed(k, chainId, Seq(selfVerify().copy(value = 1), call())))
+    val control = SignedTransaction(selfRelay(c))
+    pool.announce("p2", Seq((FrameTransaction.Type, wireSize(refused), refused.hash.value)))
+    val (first, hashes) = pool.nextRequest()
+    hashes shouldBe Seq(refused.hash.value)
+    pool.deliver("p2", first, refused)
+    eventually(pool.rejected shouldBe Map("FrameStatic" -> 1L))
+    // announced again, with a control: only the control is asked for
+    pool.announce(
+      "p2",
+      Seq(
+        (FrameTransaction.Type, wireSize(refused), refused.hash.value),
+        (FrameTransaction.Type, wireSize(control), control.hash.value)
+      )
+    )
+    pool.nextRequest()._2 shouldBe Seq(control.hash.value)
+    pool.peerManager.expectNoMessage(100.millis)
+  }
+
+  it should "not announce, serve or fetch again a frame tx that a new head evicted" taggedAs UnitTest in {
+    val (k, c) = (newKey(), newKey())
+    val (sender, controlSender) = (Address(k), Address(c))
+    val accounts = Map(sender -> funded(), controlSender -> funded())
+    val pool = new Pool(bogota, ethHead, accounts)
+    val peer = pool.connectPeer("p1")
+    val frame = SignedTransaction(selfRelay(k))
+    pool.submitSigned(frame, sender, funded()) shouldBe Right(())
+    pool.network.expectMessageType[NetworkPeerManagerActor.SendMessageCmd](5.seconds) // its announcement
+    // the next head spends the sender's nonce: the frame tx leaves the pool
+    pool.moveTo(accounts.updated(sender, funded(nonce = 1)), headTs + 12)
+    eventually(pool.pooled shouldBe empty)
+    pool.rejected shouldBe Map("NonceTooLow" -> 1L)
+    // not served
+    pool.ref ! ServePooledTransactions(5, Seq(frame.hash.value), peer.id)
+    pool.network.expectMessageType[NetworkPeerManagerActor.SendMessageCmd](5.seconds).message.underlyingMsg match
+      case ETHPackets.PooledTransactions(_, txs, _, _) => txs shouldBe empty
+      case other                                       => fail(s"unexpected $other")
+    // not fetched when a peer announces it again; a control in the same announcement is
+    val control = SignedTransaction(selfRelay(c))
+    pool.announce(
+      "p2",
+      Seq(
+        (FrameTransaction.Type, wireSize(frame), frame.hash.value),
+        (FrameTransaction.Type, wireSize(control), control.hash.value)
+      )
+    )
+    pool.nextRequest()._2 shouldBe Seq(control.hash.value)
+    // and not announced to a peer that connects now
+    pool.connectPeer("p3")
+    pool.network.expectNoMessage(100.millis)
   }
 
   it should "replace a pending frame tx at its nonce only with both fees bumped, and refuse a second nonce" taggedAs UnitTest in {
@@ -463,33 +636,6 @@ class FramePoolDirectEvaluationSpec
     pool.pooled shouldBe Set(SignedTransaction(second))
   }
 
-  it should "refuse a peer's frame tx, and fetch no announced type-6 hash" taggedAs UnitTest in {
-    val (k, other) = (newKey(), newKey())
-    val (sender, otherSender) = (Address(k), Address(other))
-    val pool = new Pool(bogota, ethHead, Map(sender -> funded(), otherSender -> funded()))
-    val frame = SignedTransaction(selfRelay(k))
-    val control = dynamicFrom(other, bogota)
-    pool.fromPeer(SignedTransactionWithSender(frame, sender), SignedTransactionWithSender(control, otherSender))
-    eventually(pool.pooled shouldBe Set(control))
-    pool.rejected.get("FrameNotYet") shouldBe Some(1L)
-    // an announcement of both: only the type-2 hash is requested
-    val unknown = ByteString(Array.fill[Byte](32)(7))
-    val unknownFrame = ByteString(Array.fill[Byte](32)(6))
-    pool.ref ! WrappedPeerEvent(
-      PeerEvent.MessageFromPeer(
-        ETHPackets.NewPooledTransactionHashes(
-          Seq(Transaction.Type02, FrameTransaction.Type),
-          Seq(100, 300),
-          Seq(unknown, unknownFrame)
-        ),
-        PeerId("p2")
-      )
-    )
-    pool.network.expectMessageType[NetworkPeerManagerActor.SendMessageCmd](5.seconds).message.underlyingMsg match
-      case ETHPackets.GetPooledTransactions(_, hashes) => hashes shouldBe Seq(unknown)
-      case other                                       => fail(s"unexpected $other")
-  }
-
   "the pool on shipped Sepolia and Mordor" should "refuse a peer's frame tx at the type gate, as before" taggedAs UnitTest in {
     val k = newKey()
     val sender = Address(k)
@@ -502,6 +648,13 @@ class FramePoolDirectEvaluationSpec
       eventually(pool.rejected.get("TypeNotSupported") shouldBe Some(1L))
       pool.pooled shouldBe empty
       pool.rejected.get("FrameNotYet") shouldBe None
+      // an announced type-6 hash is not fetched before Bogotá: only the type-2 hash is asked for
+      val unknown = ByteString(Array.fill[Byte](32)(7))
+      pool.announce(
+        "p2",
+        Seq((FrameTransaction.Type, 300, ByteString(Array.fill[Byte](32)(6))), (Transaction.Type02, 100, unknown))
+      )
+      pool.nextRequest()._2 shouldBe Seq(unknown)
     }
     locally {
       given BlockchainConfig = mordor
@@ -511,6 +664,12 @@ class FramePoolDirectEvaluationSpec
       pool.fromPeer(SignedTransactionWithSender(frame, sender))
       eventually(pool.rejected.get("TypeNotSupported") shouldBe Some(1L))
       pool.pooled shouldBe empty
+      val unknown = ByteString(Array.fill[Byte](32)(7))
+      pool.announce(
+        "p2",
+        Seq((FrameTransaction.Type, 300, ByteString(Array.fill[Byte](32)(6))), (Transaction.Type02, 100, unknown))
+      )
+      pool.nextRequest()._2 shouldBe Seq(unknown)
     }
   }
 

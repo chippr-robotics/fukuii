@@ -89,12 +89,19 @@ class EngineApiFramePoolBuildSpec extends AnyFlatSpec with Matchers:
   /** What the admitted count must at least be for a release this spec does not know (tests-hegota-devnet@v0.1.0's). */
   private val AdmittedFloor = 113
 
-  /** The release under `root` (the `blockchain_tests` directory), by its `.meta/index.json` root hash. */
+  /** The release under `root` (the `blockchain_tests` directory), by its `.meta/index.json` root hash. The index of a
+    * release is hundreds of megabytes and `root_hash` is its first key, so only its head is read: parsing the whole
+    * file would cost the run more heap than the corpus does.
+    */
   private def corpusRootHash(root: Path): Option[String] =
     Seq(root.resolve(".meta/index.json"), root.getParent.resolve(".meta/index.json"))
       .find(Files.isRegularFile(_))
-      .flatMap(index => (parse(Files.readString(index)) \ "root_hash").toOption)
-      .collect { case JString(hash) => hash }
+      .flatMap { index =>
+        val head = Using.resource(Files.newInputStream(index))(in => new String(in.readNBytes(4096), "UTF-8"))
+        RootHashField.findFirstMatchIn(head).map(_.group(1))
+      }
+
+  private val RootHashField = """"root_hash":\s*"(0x[0-9a-fA-F]+)"""".r
 
   /** A test of the corpus, by its one block: what this spec does with it. */
   private enum Kind:
