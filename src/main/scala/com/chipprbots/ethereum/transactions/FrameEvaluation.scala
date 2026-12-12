@@ -161,7 +161,8 @@ object FrameClaimEvaluator:
     * no code, otherwise the simulation's refusal or its dependency set ([[simulation]]). The verdict's time is the
     * claims' and the simulation's together. A state-read fault ([[FrameNodeFault]], on either scheme) is the node's
     * fault ([[FrameEvaluation.Verdict.nodeFault]]), never a refusal; any other non-fatal throwable is a crash verdict,
-    * as a verifier's is.
+    * as a verifier's is, and so is a `StackOverflowError` thrown by the simulation (the prefix's call depth, not the
+    * node's fault).
     *
     * Nothing is logged here: the pool logs on its own thread.
     */
@@ -197,6 +198,18 @@ object FrameClaimEvaluator:
               case FrameNodeFault(fault) =>
                 promise.trySuccess(
                   FrameEvaluation.Verdict(None, nanoTime() - start, nodeFault = Some(fault.toString))
+                )
+              // a prefix whose simulation overflows this thread's stack: the transaction's, as in the revalidation
+              // ([[FrameRevalidation]]). A crash verdict, charged as one, and the thread lives; left to the fatal arm
+              // below it was remembered but never charged, one free simulation for every new hash
+              case _: StackOverflowError if simulating =>
+                promise.trySuccess(
+                  FrameEvaluation.Verdict(
+                    Some(TxAdmission.Rejection.FramePrefixInvalid("the prefix's simulation overflowed the stack")),
+                    nanoTime() - start,
+                    Some("java.lang.StackOverflowError"),
+                    simulated = true
+                  )
                 )
               case scala.util.control.NonFatal(e) =>
                 val what =
@@ -475,8 +488,10 @@ object FrameEvaluationConfig:
   )
 
   /** The trace rules (`vm.ValidationPrefixTracer` and `ledger.FramePrefixSimulator` reasons, read 2026-12-12) that
-    * forbid an operation, so that a relayer's own simulation at any head reaching the operation breaks them too;
-    * charged `charge-factor` ([[FrameEvaluationConfig.verdictCharge]]). Left out on purpose, as their outcome turns on
+    * forbid an operation in any state; charged `charge-factor` ([[FrameEvaluationConfig.verdictCharge]]). Whether a
+    * path reaches the operation can turn on the sender's own storage, so a relayer at another head may not have seen
+    * it; the policy is that a validation path able to reach a forbidden operation in some state is not a compliant
+    * wallet's (EIP-8141 "Mempool"), and relaying it is charged as such. Left out on purpose, as their outcome turns on
     * state: "delegated nested target" and "empty nested target" (the target's code), "out of gas in nested call" (gas
     * read from state: cold or warm, storage), the deploy rules "deploy sender already has code", "delegated deploy
     * factory" and "deploy installed no sender code" (code a block can change), and "unpaired call exit" (the tracer's
