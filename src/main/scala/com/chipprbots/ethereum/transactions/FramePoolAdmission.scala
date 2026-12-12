@@ -2,8 +2,6 @@ package com.chipprbots.ethereum.transactions
 
 import org.apache.pekko.util.ByteString
 
-import org.bouncycastle.util.encoders.Hex
-
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
@@ -11,11 +9,13 @@ import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.CodeHash
 import com.chipprbots.ethereum.domain.Frame
 import com.chipprbots.ethereum.domain.FrameTransaction
+import com.chipprbots.ethereum.ledger.FramePrefixSimulator
 import com.chipprbots.ethereum.transactions.TxAdmission.Rejection
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.vm.EvmConfig
 import com.chipprbots.ethereum.vm.PrecompiledContracts
 import com.chipprbots.ethereum.vm.ProtocolVerifiers
+import com.chipprbots.ethereum.vm.ValidationPrefixTracer
 
 /** The public-mempool rules for an EIP-8141 frame transaction that read no state (EIP-8141 @ 2a8d5a46, "Mempool"; spec
   * 033 T007, slice P2). Pure: the transaction and the fork are all they read.
@@ -29,13 +29,15 @@ import com.chipprbots.ethereum.vm.ProtocolVerifiers
   *
   * Not here, because they need state or EVM execution: whether the frames approve as their flags say (structural rules
   * 3 and 4, decided by running the frame, or by direct evaluation of the default code against the sender's code in
-  * slice P3), the trace rules and banned opcodes (P5), a contract verifier's claim (P5), paymasters and reservations
-  * (P3, P6), and the one-pending-per-sender rule (step 4, pool state, P3).
+  * slice P3), the trace rules and banned opcodes and a contract verifier's claim (slice P5, [[simulationRejection]]),
+  * paymasters and reservations (P3, P6), and the one-pending-per-sender rule (step 4, pool state, P3).
   *
   * Slice P3 adds the prefixes this pool takes now ([[notYetRejection]]) and their direct evaluation against the head's
   * state ([[stateRejection]]). Local submission ([[TxAdmission.validateLocal]]) and the pool's revalidation at a new
   * head reach it, and since slice P4 so does a peer's frame transaction ([[TxAdmission.dropsPeer]] says what its
-  * refusal costs the peer).
+  * refusal costs the peer). Slice P5 simulates a prefix that runs code ([[simulationRejection]]) for local submission,
+  * a transaction a reorganisation took back, and revalidation; not yet for a peer's (`PendingTransactionsManager`
+  * refuses it until a peer is charged for the work, B-858).
   */
 object FramePoolAdmission:
 
@@ -99,24 +101,60 @@ object FramePoolAdmission:
       _ <- claimRejection(tx, config.feeSchedule.G_warm_storage_read).toLeft(())
     yield prefix
 
-  /** Slice P3 takes only the prefixes whose every frame it can evaluate directly (EIP-8141 "Direct Evaluation of
-    * Protocol-Defined Frames"): proof frames to a protocol verifier, an optional expiry verifier frame and the sender's
-    * own `self_verify`, run by the default code (the sender's code is checked in [[stateRejection]]). Everything else
-    * the EIP's mempool admits waits for its slice, and the refusal says which.
+  /** The prefixes this pool takes: proof frames, an optional expiry verifier frame and the sender's own `self_verify`,
+    * the sender paying. Slice P3 evaluates directly the ones whose every frame is protocol-defined (EIP-8141 "Direct
+    * Evaluation of Protocol-Defined Frames"); since slice P5 a proof frame to a contract verifier, or a sender with
+    * code (read in [[stateRejection]]), is simulated ([[simulationRejection]]). Deploy frames, other payers and blobs
+    * wait for their slice, and the refusal says which.
     */
   def notYetRejection(tx: FrameTransaction, prefix: Prefix): Option[Rejection] =
     def notYet(what: String, slice: String) = Some(Rejection.FrameNotYet(what, slice))
     if tx.blobVersionedHashes.nonEmpty then notYet("a blob-carrying frame transaction", "P8")
     else if prefix.deployFrame.isDefined then notYet("a deploy frame", "P6")
     else if prefix.payFrame.isDefined then notYet("a pay frame (payer other than the sender)", "P6")
-    else
-      (0 until prefix.proofFrames)
-        .find(i => !FrameTransaction.ProtocolVerifiers(tx.frames(i).resolvedTarget(tx.sender)))
-        .flatMap(i => notYet(s"proof frame $i to a contract verifier", "P5"))
+    else None
 
-  /** The canonical expiry verifier runtime code (EIP-8141 "Expiry Verifier Frame"). */
-  val ExpiryVerifierCode: ByteString =
-    ByteString(Hex.decode("60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd"))
+  /** Whether the prefix of `tx`, from a sender whose account is `account`, runs code and so must be simulated
+    * ([[simulationRejection]]): the sender has code, or a proof frame goes to a contract verifier.
+    */
+  def runsCode(tx: FrameTransaction, account: Account): Boolean =
+    FramePrefixSimulator.runsCode(tx, account.codeHash != Account.EmptyCodeHash)
+
+  /** EIP-8141 "Validation Trace Rules" (slice P5): a prefix that runs code ([[runsCode]]) is simulated against the
+    * head's state by the frame loop block import runs, under the trace rules ([[FramePrefixSimulator]]); `Right(None)`
+    * for one direct evaluation decided ([[stateRejection]]), `Right(Some(dependencies))` for one the simulation
+    * admitted. Run after [[stateRejection]], whose nonce, balance and expiry checks hold for both.
+    *
+    * @param simulator
+    *   the node's simulator; a node without one (a pool built without state) refuses a prefix that runs code
+    */
+  def simulationRejection(
+      tx: FrameTransaction,
+      prefix: Prefix,
+      account: Account,
+      head: BlockHeader,
+      simulator: Option[FramePrefixSimulator]
+  )(using BlockchainConfig): Either[Rejection, Option[FramePrefixSimulator.Dependencies]] =
+    if !runsCode(tx, account) then Right(None)
+    else
+      simulator match
+        case None => Left(Rejection.FrameNotYet("a validation prefix that runs code, without a prefix simulator", "P5"))
+        case Some(sim) =>
+          sim
+            .simulate(tx, bounds(prefix), head)
+            .left
+            .map {
+              case FramePrefixSimulator.Failure.Trace(rule)     => Rejection.FrameTrace(rule)
+              case FramePrefixSimulator.Failure.Invalid(reason) => Rejection.FramePrefixInvalid(reason)
+            }
+            .map(Some(_))
+
+  /** What the simulation needs of `prefix`. */
+  def bounds(prefix: Prefix): FramePrefixSimulator.PrefixBounds =
+    FramePrefixSimulator.PrefixBounds(prefix.end, prefix.expiryFrame, prefix.payer)
+
+  /** The canonical expiry verifier runtime code (EIP-8141 "Expiry Verifier Frame"), as the prefix trace knows it. */
+  val ExpiryVerifierCode: ByteString = ValidationPrefixTracer.CanonicalExpiryVerifierCode
   val ExpiryVerifierCodeHash: CodeHash = CodeHash(ByteString(kec256(ExpiryVerifierCode.toArray)))
 
   /** The instructions the canonical expiry verifier runs when the deadline holds, in order: PUSH1 CALLDATASIZE EQ PUSH1
@@ -138,14 +176,15 @@ object FramePoolAdmission:
     *
     *   1. the nonce is the account's: the frame transaction is the sender's next, as go-ethereum's framepool requires
     *      (`precheckState`), and one pending per sender leaves no other;
-    *   1. the sender has no code (a sender with code runs it: slice P5), and is neither a precompile nor a protocol
-    *      verifier (its frame would run that, not the default code);
+    *   1. the sender is neither a precompile nor a protocol verifier (its frame would run that, not its code or the
+    *      default code);
     *   1. the expiry verifier frame, if there is one: the canonical code at `EXPIRY_VERIFIER`, its limit covering the
     *      cold access and the code's passing path, and a deadline not below the head's timestamp ("A node MUST drop a
     *      frame transaction ... whose deadline is less than the node's view of the current block timestamp");
-    *   1. `self_verify`, as the frame loop runs it: the entry access (the sender is warm) within its limit, the default
-    *      code approving ([[FrameTransaction.defaultVerifyApproves]], the frame loop's own test), and for a sender that
-    *      does not exist the new-account state gas within its state limit (`FrameApproval.approve`);
+    *   1. for a sender without code, `self_verify` as the frame loop runs it: the entry access (the sender is warm)
+    *      within its limit, the default code approving ([[FrameTransaction.defaultVerifyApproves]], the frame loop's
+    *      own test), and for a sender that does not exist the new-account state gas within its state limit
+    *      (`FrameApproval.approve`). A sender with code runs it, and [[simulationRejection]] decides (slice P5);
     *   1. the sender's balance covering `max_fee`: the payer is the sender and has this one pending transaction, so its
     *      summed `max_fee` is this one's ("Replacement and Eviction"). `max_fee` is at least the `max_cost` collected
     *      at payment in any block that can include the transaction, so payment approval cannot fail for want of balance
@@ -170,9 +209,9 @@ object FramePoolAdmission:
     classify(tx) match
       case Left(rejection) => Some(rejection)
       case Right(prefix) =>
+        val hasCode = account.codeHash != Account.EmptyCodeHash
         if tx.nonce < next then Some(Rejection.NonceTooLow(next, tx.nonce))
         else if tx.nonce > next then Some(Rejection.NonceTooHigh(next, tx.nonce))
-        else if account.codeHash != Account.EmptyCodeHash then Some(Rejection.FrameNotYet("a sender with code", "P5"))
         else if FrameTransaction.ProtocolVerifiers(sender) ||
           PrecompiledContracts.getContracts(config, head).contains(sender)
         then Some(Rejection.FrameValidation(prefix.verifyFrame, "the sender is a precompile or a protocol verifier"))
@@ -194,7 +233,10 @@ object FramePoolAdmission:
               val i = prefix.verifyFrame
               val f = tx.frames(i)
               val sigHash = FrameTransaction.signatureHash(tx)
-              if f.executionLimit < fees.G_warm_storage_read then
+              val balance = account.balance.toBigInt
+              // a sender with code runs it: the simulation decides its self_verify (slice P5, simulationRejection)
+              if hasCode then Option.when(balance < tx.maxFee)(Rejection.InsufficientFunds(balance, tx.maxFee))
+              else if f.executionLimit < fees.G_warm_storage_read then
                 Some(Rejection.FrameValidation(i, "self_verify's gas does not cover the access to the sender"))
               else if !FrameTransaction.defaultVerifyApproves(
                   f,
@@ -208,9 +250,7 @@ object FramePoolAdmission:
                 )
               else if account.isEmpty(cfg.accountStartNonce) && f.stateLimit < FrameTransaction.NewAccountStateGas then
                 Some(Rejection.FrameValidation(i, "self_verify's state gas does not cover the sender's creation"))
-              else
-                val balance = account.balance.toBigInt
-                Option.when(balance < tx.maxFee)(Rejection.InsufficientFunds(balance, tx.maxFee))
+              else Option.when(balance < tx.maxFee)(Rejection.InsufficientFunds(balance, tx.maxFee))
             }
 
   /** The validation prefix, if it is one the public mempool recognises, with its declared gas within the caps.

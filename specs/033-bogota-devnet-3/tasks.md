@@ -85,6 +85,17 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
   - [ ] P5 Traced prefix simulator (accounts with code): validation-trace rules, banned opcodes through
     `SelfDelegateOpCode.bannedInValidationPrefix`, `0xef0100` and `0xef0101` targets refused, dependency set.
     Tests: one vector per rule. Review: watchword, beacon
+    Built (2026-12-12, uncommitted until watchword's and beacon's review): `ledger.FramePrefixSimulator` runs frames
+    `0 to prefix.end` through `FrameTxExecutor.executePrefix` (the frame loop import runs, `runFrames`, stopped after
+    the prefix) on a scratch world over the head (`scratchStateAt`), with a `vm.ValidationPrefixTracer` on the VM;
+    `FramePoolAdmission.simulationRejection` / `runsCode`; `Rejection.FrameTrace` and `FramePrefixInvalid`. Taken from
+    local submission and from a reorganisation; a PEER's code-running prefix is refused unsimulated
+    (`FrameNotYet(…, "B-858")`) until the per-peer validation debt exists. Dependency set recorded per pooled tx and
+    compared at each head (`FramePrefixSimulator.Dependencies.unchangedIn`), re-simulating only on a change (always
+    for an EIP-8151 ECRECOVER). Tests: `FramePrefixSimulatorSpec` (one vector per rule), `FramePoolSimulationSpec`
+    (local, peer, reorg, eviction at a head); corpus v0.1.0 146 built / 9,381 refused (was 113 / 9,414), 0 wrong.
+    Left: the reviews; peer admission with B-858; BAL-keyed revalidation (B-863); the 8151 signer set (P7); deploy and
+    pay frames (P6)
   - [ ] P6 Deploy frames, paymasters (per-payer reservation, non-canonical cap 1, empty-code sponsor), eviction order,
     bound on unpaid build attempts. Tests: reservation across admit, replace with a payer change, inclusion and reorg.
     Review: beacon

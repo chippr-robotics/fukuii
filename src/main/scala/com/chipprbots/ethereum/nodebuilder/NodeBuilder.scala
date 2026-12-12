@@ -793,7 +793,13 @@ object PendingTransactionsManagerBuilder:
               blockchainReader,
               storagesInstance.storages.stateStorage,
               txGossipGate = txGossipGate,
-              codeByHash = hash => storagesInstance.storages.evmCodeStorage.get(hash.value)
+              codeByHash = hash => storagesInstance.storages.evmCodeStorage.get(hash.value),
+              framePrefixSimulator = Some(
+                new com.chipprbots.ethereum.ledger.FramePrefixSimulator(
+                  blockchainReader,
+                  storagesInstance.storages.evmCodeStorage
+                )
+              )
             )
           )
           .onFailure[Throwable](
@@ -1504,7 +1510,13 @@ trait EthTxServiceBuilder:
     gasPriceOracleOpt = Some(gasPriceOracle),
     _forkChoiceManagerOpt = forkChoiceManagerForRpc,
     pendingSource = pendingSource,
-    codeByHash = hash => storagesInstance.storages.evmCodeStorage.get(hash.value)
+    codeByHash = hash => storagesInstance.storages.evmCodeStorage.get(hash.value),
+    framePrefixSimulator = Some(
+      new com.chipprbots.ethereum.ledger.FramePrefixSimulator(
+        blockchainReader,
+        storagesInstance.storages.evmCodeStorage
+      )
+    )
   )
 
 trait EthBlocksServiceBuilder:

@@ -36,6 +36,9 @@ import com.chipprbots.ethereum.testing.Tags.*
   *   - `eip7851_code_controlled_delegation/setselfdelegate/the_delegate_is_cold_in_the_next_frame`: a SENDER frame runs
   *     the default code's set-delegate (EIP-7851), a second frame the new delegate.
   *
+  * Since slice P5 the local admission simulates a prefix that runs code (a sender with code, a contract verifier) with
+  * the node's `FramePrefixSimulator`, so those tests are admitted and built too, or refused by a trace rule.
+  *
   * With `EEST_FIXTURES` set, the second test does the same for every Bogotá test whose one block holds one frame
   * transaction: the pool may refuse it only by its own policy (a prefix the public mempool does not recognise or caps,
   * or one this slice does not take yet), never as invalid; and every one it admits builds to the fixture's hash. On a
@@ -74,7 +77,9 @@ class EngineApiFramePoolBuildSpec extends AnyFlatSpec with Matchers:
   private val PolicyRefusals = Seq(
     "unrecognized frame validation prefix",
     "frame validation prefix exceeds gas limit",
-    "frame transaction not supported by this pool yet"
+    "frame transaction not supported by this pool yet",
+    // slice P5: a simulated prefix that breaks a trace rule ("Validation Trace Rules", "Banned Opcodes")
+    "frame validation trace violation"
   )
 
   /** Corpora this spec knows the counts of, by the `root_hash` of their `.meta/index.json` (the hash of every fixture
@@ -82,12 +87,13 @@ class EngineApiFramePoolBuildSpec extends AnyFlatSpec with Matchers:
     * A broad over-refusal by the pool moves a count, and the run fails.
     */
   private val KnownCorpora: Map[String, (String, Int, Int, Int)] = Map(
+    // slice P3: 113 admitted, 9,414 refused; slice P5 (prefixes that run code simulated): 146, 9,381
     "0x861c49191a89286a4682242aab40c5ea95c17f741374d0195c3dd0d81375c6df" ->
-      ("tests-hegota-devnet@v0.1.0", 9_527, 113, 9_414)
+      ("tests-hegota-devnet@v0.1.0", 9_527, 146, 9_381)
   )
 
   /** What the admitted count must at least be for a release this spec does not know (tests-hegota-devnet@v0.1.0's). */
-  private val AdmittedFloor = 113
+  private val AdmittedFloor = 146
 
   /** The release under `root` (the `blockchain_tests` directory), by its `.meta/index.json` root hash. The index of a
     * release is hundreds of megabytes and `root_hash` is its first key, so only its head is read: parsing the whole
@@ -206,6 +212,12 @@ class EngineApiFramePoolBuildSpec extends AnyFlatSpec with Matchers:
     info(s"${all.size} tests with one frame tx: ${built.size} admitted and built, ${policy.size} refused by policy")
     PolicyRefusals.foreach { p =>
       info(s"  $p: ${policy.count(_.outcome.divergences.head.contains(p))}")
+    }
+    // The refusals a later slice may lift, or a trace rule (slice P5), are few: each is named, with its reason
+    Seq("frame transaction not supported by this pool yet", "frame validation trace violation").foreach { p =>
+      policy.filter(_.outcome.divergences.head.contains(p)).sortBy(_.test).take(20).foreach { r =>
+        info(s"    ${r.test}: ${r.outcome.divergences.head.dropWhile(_ != ':').drop(2)}")
+      }
     }
     withClue(wrong.take(20).map(r => s"${r.test}: ${r.outcome.divergences.mkString("; ")}").mkString("\n")) {
       wrong shouldBe empty

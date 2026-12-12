@@ -203,10 +203,12 @@ class FramePoolDirectEvaluationSpec
     val accounts = Map(sender -> funded())
     def slice(tx: FrameTransaction, accounts: Map[Address, Account] = accounts) =
       local(tx, accounts).left.map { case Rejection.FrameNotYet(what, s) => s"$s: $what"; case other => other.message }
+    // a prefix that runs code is simulated since slice P5 (FramePoolSimulationSpec); a caller without the node's
+    // simulator refuses it
     slice(selfRelay(k), Map(sender -> funded(code = Some(ByteString(0x60, 0x00))))) shouldBe
-      Left("P5: a sender with code")
+      Left("P5: a validation prefix that runs code, without a prefix simulator")
     slice(signed(k, chainId, Seq(contractProof(Address(0xc0de), sender), selfVerify(), call()))) shouldBe
-      Left("P5: proof frame 1 to a contract verifier")
+      Left("P5: a validation prefix that runs code, without a prefix simulator")
     slice(signed(k, chainId, Seq(deploy(), selfVerify(), call()))) shouldBe Left("P6: a deploy frame")
     slice(signed(k, chainId, onlyVerifyThenPay(Address(0x9a7)) :+ call())) shouldBe
       Left("P6: a pay frame (payer other than the sender)")

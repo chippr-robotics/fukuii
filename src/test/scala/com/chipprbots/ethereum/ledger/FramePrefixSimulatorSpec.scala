@@ -1,0 +1,319 @@
+package com.chipprbots.ethereum.ledger
+
+import org.apache.pekko.util.ByteString
+
+import org.bouncycastle.util.encoders.Hex
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.domain.*
+import com.chipprbots.ethereum.ledger.FramePrefixSimulator.Failure
+import com.chipprbots.ethereum.ledger.FramePrefixSimulator.PrefixBounds
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
+import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.transactions.FrameTestTxs
+import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.vm.EvmConfig
+import com.chipprbots.ethereum.vm.ProgramErrorText
+import com.chipprbots.ethereum.vm.SelfDelegateOpCode
+import com.chipprbots.ethereum.vm.ValidationPrefixTracer
+
+/** Spec 033 T007 slice P5: the public mempool's simulation of an EIP-8141 validation prefix that runs code (EIP-8141 @
+  * 2a8d5a46, "Mempool": "Validation Trace Rules", "Banned Opcodes", "Acceptance Algorithm" steps 6 and 7). One vector
+  * per rule: the sender's code (or a contract verifier's) does one thing, then approves execution and payment
+  * (`APPROVE(0, 0, 3)`), so the only reason for a refusal is the rule under test. The rule names are go-ethereum's
+  * framepool words (`core/txpool/framepool/simulate.go`, hegota-devnet-0 @ 94a7e8fa).
+  *
+  * No reference client publishes pool vectors; each expectation is read off the EIP text and framepool's `simulate`.
+  */
+// scalastyle:off magic.number
+class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVectors:
+
+  private given bogota: BlockchainConfig =
+    amsterdamConfig.copy(forkTimestamps = amsterdamConfig.forkTimestamps.copy(bogotaTimestamp = Some(400L)))
+  private val head: BlockHeader = amsterdamHeader(50, 500)
+  private val chainId = bogota.chainId.value
+
+  private val Initial = BigInt(10).pow(21)
+  private val Wallet = Address(Hex.decode("00000000000000000000000000000000000a11e7"))
+  private val Helper = Address(Hex.decode("0000000000000000000000000000000000001e1b"))
+  private val Looper = Address(Hex.decode("000000000000000000000000000000000000100b"))
+  private val Delegated7702 = Address(Hex.decode("0000000000000000000000000000000000007702"))
+  private val Delegated7851 = Address(Hex.decode("0000000000000000000000000000000000007851"))
+  private val Nobody = Address(Hex.decode("00000000000000000000000000000000000000e1"))
+  private val Verifier = Address(Hex.decode("000000000000000000000000000000000000ce71"))
+
+  private def code(hex: String) = ByteString(Hex.decode(hex))
+  private def hex(a: Address) = Hex.toHexString(a.toArray)
+
+  /** APPROVE(offset 0, length 0, scope APPROVE_EXECUTION_AND_PAYMENT). */
+  private val Approve = "60035f5faa"
+
+  private def withCode(w: InMemoryWorldStateProxy, a: Address, c: ByteString, balance: BigInt = 0) =
+    w.saveAccount(a, Account(nonce = UInt256(1), balance = UInt256(balance), codeHash = CodeHash(kec256(c))))
+      .saveCode(a, c)
+
+  private val emptyWorld: InMemoryWorldStateProxy =
+    InMemoryWorldStateProxy(
+      setup.storagesInstance.storages.evmCodeStorage,
+      setup.blockchain.getBackingMptStorage(-1),
+      (_: BigInt) => None,
+      bogota.accountStartNonce,
+      ByteString(MerklePatriciaTrie.EmptyRootHash),
+      noEmptyAccounts = EvmConfig.forBlock(head.number.value, head.unixTimestamp, bogota).noEmptyAccounts,
+      ethCompatibleStorage = bogota.ethCompatibleStorage
+    )
+
+  /** The head's world: a funded key-holding sender, helpers, a looping helper, two delegated accounts, the canonical
+    * expiry verifier, and the wallet (the sender with code) holding `walletCode`, with 9 in its slot 5.
+    */
+  private def world(walletCode: String, verifierCode: String = "00"): InMemoryWorldStateProxy =
+    val w0 = emptyWorld.saveAccount(senderAddress, Account(nonce = UInt256(0), balance = UInt256(Initial)))
+    val w1 = withCode(w0, Wallet, code(walletCode), Initial)
+    val w2 = w1.saveStorage(Wallet, w1.getStorage(Wallet).store(5, 9))
+    val w3 =
+      withCode(withCode(withCode(w2, Helper, code("5f5400")), Looper, code("5b5f56")), Verifier, code(verifierCode))
+    val w4 = withCode(w3, Delegated7702, code("ef0100" + hex(Helper)))
+    val w5 = withCode(w4, Delegated7851, code("ef0101" + hex(Helper)))
+    withCode(w5, FrameTransaction.ExpiryVerifier, ValidationPrefixTracer.CanonicalExpiryVerifierCode)
+
+  /** A frame transaction from the wallet: the signer's secp256k1 proof (frame 0), then `self_verify` (frame 1). */
+  private def fromWallet(frames: Seq[Frame] = Nil): FrameTransaction =
+    FrameTestTxs.signed(
+      senderKeyPair,
+      chainId,
+      frames ++ Seq(FrameTestTxs.selfVerify(exec = 60_000), FrameTestTxs.call()),
+      sender = Some(Wallet)
+    )
+
+  private def simulate(walletCode: String, verifierCode: String = "00") =
+    FramePrefixSimulator.simulate(fromWallet(), PrefixBounds(1, None, Wallet), head, world(walletCode, verifierCode))
+
+  /** STATICCALL(gas, target, 0, 0, 0, 0), its result popped; the gas is GAS unless given. */
+  private def staticCall(target: Address, gas: String = "5a") = s"5f5f5f5f73${hex(target)}${gas}fa50"
+
+  // --- what passes -------------------------------------------------------------------------------------------------
+
+  "a wallet's validation prefix" should "be admitted when it only approves" taggedAs (UnitTest, ConsensusTest) in {
+    simulate(Approve).isRight shouldBe true
+  }
+
+  it should "admit GAS immediately before a *CALL, a call to a contract and to a precompile" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // Verifier's code is a STOP: a helper contract that reads nothing
+    simulate(staticCall(Verifier) + Approve).isRight shouldBe true
+    simulate(staticCall(Address(4)) + Approve).isRight shouldBe true
+  }
+
+  // --- "Banned Opcodes" --------------------------------------------------------------------------------------------
+
+  it should "refuse every banned opcode, SETSELFDELEGATE through bannedInValidationPrefix" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val banned: Seq[(Int, String)] = Seq(
+      0x3a -> "3a50", // GASPRICE
+      0x40 -> "5f4050", // BLOCKHASH
+      0x41 -> "4150", // COINBASE
+      0x43 -> "4350", // NUMBER
+      0x44 -> "4450", // PREVRANDAO / DIFFICULTY
+      0x45 -> "4550", // GASLIMIT
+      0x48 -> "4850", // BASEFEE
+      0x4a -> "4a50", // BLOBBASEFEE
+      0x4b -> "4b50", // SLOTNUM
+      0x31 -> "303150", // BALANCE
+      0x47 -> "4750", // SELFBALANCE
+      0xfe -> "fe", // INVALID
+      0xff -> "5fff", // SELFDESTRUCT
+      SelfDelegateOpCode.Code -> f"5f${SelfDelegateOpCode.Code}%02x" // SETSELFDELEGATE (0xa7, provisional)
+    )
+    banned.foreach { (op, prefix) =>
+      withClue(f"0x$op%02x: ") {
+        simulate(prefix + Approve) shouldBe
+          Left(Failure.Trace(s"banned opcode ${ProgramErrorText.opCodeName(op.toByte)}"))
+      }
+    }
+    SelfDelegateOpCode.bannedInValidationPrefix(com.chipprbots.ethereum.vm.SETSELFDELEGATE) shouldBe true
+  }
+
+  it should "refuse TIMESTAMP outside the canonical expiry verifier, and allow it there" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    simulate("4250" + Approve) shouldBe Left(Failure.Trace("timestamp outside canonical expiry verifier"))
+    // [proof, expiry_verify, self_verify]: the canonical code at EXPIRY_VERIFIER reads TIMESTAMP in frame 1
+    val tx = FrameTestTxs.signed(
+      senderKeyPair,
+      chainId,
+      Seq(FrameTestTxs.expiry(deadline = 600), FrameTestTxs.selfVerify(exec = 60_000), FrameTestTxs.call()),
+      sender = Some(Wallet)
+    )
+    FramePrefixSimulator.simulate(tx, PrefixBounds(2, Some(1), Wallet), head, world(Approve)).isRight shouldBe true
+    // and an expired deadline fails the frame, so the transaction is invalid
+    val expired = FrameTestTxs.signed(
+      senderKeyPair,
+      chainId,
+      Seq(FrameTestTxs.expiry(deadline = 499), FrameTestTxs.selfVerify(exec = 60_000), FrameTestTxs.call()),
+      sender = Some(Wallet)
+    )
+    FramePrefixSimulator.simulate(expired, PrefixBounds(2, Some(1), Wallet), head, world(Approve)) shouldBe
+      Left(Failure.Invalid("VERIFY frame 1 failed"))
+  }
+
+  it should "refuse GAS not followed by a *CALL" taggedAs (UnitTest, ConsensusTest) in {
+    simulate("5a50" + Approve) shouldBe Left(Failure.Trace("gas not followed by call"))
+    // the last byte of the code: nothing follows (APPROVE ends a frame, so this frame never approves either)
+    simulate("5a") shouldBe Left(Failure.Trace("gas not followed by call"))
+  }
+
+  it should "refuse CREATE, CREATE2 and SSTORE (no deploy frame in this slice)" taggedAs (UnitTest, ConsensusTest) in {
+    simulate("5f5f5ff0" + Approve) shouldBe Left(Failure.Trace("creation outside deploy frame"))
+    simulate("5f5f5f5ff5" + Approve) shouldBe Left(Failure.Trace("creation outside deploy frame"))
+    simulate("60015f55" + Approve) shouldBe Left(Failure.Trace("storage write outside sender deploy"))
+  }
+
+  // --- "Validation Trace Rules": state access ----------------------------------------------------------------------
+
+  it should "read the sender's storage, directly and through DELEGATECALL, and refuse any other account's" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    simulate("60055450" + Approve).map(_.senderSlots) shouldBe Right(Map(BigInt(5) -> BigInt(9)))
+    // Helper runs SLOAD(0) in the wallet's storage under DELEGATECALL
+    simulate(s"5f5f5f5f73${hex(Helper)}5af450" + Approve).map(_.senderSlots) shouldBe Right(Map(BigInt(0) -> BigInt(0)))
+    simulate(staticCall(Helper) + Approve) shouldBe Left(Failure.Trace("foreign storage read"))
+  }
+
+  it should "refuse a CALL* or EXTCODE* to an EIP-7702 (0xef0100) or EIP-7851 (0xef0101) delegation" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    simulate(staticCall(Delegated7702) + Approve) shouldBe Left(Failure.Trace("delegated nested target"))
+    simulate(staticCall(Delegated7851) + Approve) shouldBe Left(Failure.Trace("delegated nested target"))
+    simulate(s"73${hex(Delegated7851)}3b50" + Approve) shouldBe Left(Failure.Trace("delegated nested target"))
+  }
+
+  it should "refuse a CALL* or EXTCODE* to an account without code that is not a precompile" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    simulate(staticCall(Nobody) + Approve) shouldBe Left(Failure.Trace("empty nested target"))
+    simulate(s"73${hex(Nobody)}3b50" + Approve) shouldBe Left(Failure.Trace("empty nested target"))
+    // a precompile has no code and is allowed; EXTCODEHASH of it makes its emptiness a dependency
+    simulate("60043f50" + Approve).map(_.accounts(Address(4))._1) shouldBe Right(FramePrefixSimulator.Fields.All)
+  }
+
+  it should "refuse a value-bearing CALL" taggedAs (UnitTest, ConsensusTest) in {
+    simulate(s"5f5f5f5f600173${hex(Verifier)}5af150" + Approve) shouldBe
+      Left(Failure.Trace("value-bearing call or creation"))
+  }
+
+  it should "refuse a read of a frame's gas used (FRAMEPARAM 0x0a)" taggedAs (UnitTest, ConsensusTest) in {
+    simulate("600a5fb350" + Approve) shouldBe Left(Failure.Trace("frame gas usage read"))
+  }
+
+  it should "refuse a nested call that runs out of gas" taggedAs (UnitTest, ConsensusTest) in {
+    simulate(staticCall(Looper, gas = "6103e8") + Approve) shouldBe Left(Failure.Trace("out of gas in nested call"))
+  }
+
+  // --- "Validation Trace Rules": approval ----------------------------------------------------------------------------
+
+  it should "refuse a prefix frame that reverts, and one that ends without its APPROVE" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    simulate("5f5ffd") shouldBe Left(Failure.Invalid("VERIFY frame 1 failed"))
+    simulate("00") shouldBe Left(Failure.Invalid("the prefix did not approve execution"))
+    // self_verify must approve payment too: APPROVE_EXECUTION (0x2) alone leaves no payer
+    simulate("60025f5faa") shouldBe Left(Failure.Invalid(s"the prefix did not approve payment by $Wallet"))
+    // APPROVE_PAYMENT (0x1) before execution is approved reverts the frame: the transaction is invalid
+    simulate("60015f5faa") shouldBe Left(Failure.Invalid("VERIFY frame 1 failed"))
+  }
+
+  it should "report the first rule broken even when the frame then fails" taggedAs (UnitTest, ConsensusTest) in {
+    simulate("4150" + "5f5ffd") shouldBe Left(Failure.Trace("banned opcode COINBASE"))
+  }
+
+  // --- proof frames to a contract verifier --------------------------------------------------------------------------
+
+  /** [secp256k1 proof, contract proof to Verifier, self_verify by the default code, call], from the key-holding sender.
+    */
+  private def withContractProof(verifierCode: String) =
+    val tx = FrameTestTxs.signed(
+      senderKeyPair,
+      chainId,
+      Seq(FrameTestTxs.contractProof(Verifier, senderAddress), FrameTestTxs.selfVerify(), FrameTestTxs.call())
+    )
+    FramePrefixSimulator.simulate(tx, PrefixBounds(2, None, senderAddress), head, world(Approve, verifierCode))
+
+  "a proof frame to a contract verifier" should "be decided by running the verifier" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    withContractProof("00").isRight shouldBe true
+    withContractProof("5f5ffd") shouldBe Left(Failure.Invalid("proof frame 1: the claim does not hold"))
+  }
+
+  it should "allow GAS in a proof frame, and refuse a banned opcode there" taggedAs (UnitTest, ConsensusTest) in {
+    withContractProof("5a5000").isRight shouldBe true
+    withContractProof("425000") shouldBe Left(Failure.Trace("timestamp outside canonical expiry verifier"))
+  }
+
+  it should "refuse a delegated verifier (the frame loop's own rule)" taggedAs (UnitTest, ConsensusTest) in {
+    withContractProof("ef0100" + hex(Helper)) shouldBe Left(Failure.Invalid("proof frame 1: the claim does not hold"))
+  }
+
+  // --- the dependency set ("Acceptance Algorithm" step 7, "Revalidation") -------------------------------------------
+
+  "the dependency set" should "hold what the prefix read, and see a change to it" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val walletCode = "60055450" + staticCall(Verifier) + Approve
+    val w = world(walletCode)
+    val deps = FramePrefixSimulator.simulate(fromWallet(), PrefixBounds(1, None, Wallet), head, w).toOption.get
+    deps.accounts(Wallet)._1 shouldBe FramePrefixSimulator.Fields.All
+    deps.accounts(Verifier)._1 shouldBe FramePrefixSimulator.Fields.Code
+    deps.accounts.keySet should contain(FrameTransaction.Secp256k1Verifier)
+    deps.senderSlots shouldBe Map(BigInt(5) -> BigInt(9))
+    deps.always shouldBe false
+
+    deps.unchangedIn(w) shouldBe true
+    // what it does not track: the helper's balance
+    deps.unchangedIn(withCode(w, Verifier, code("00"), balance = 1)) shouldBe true
+    // what it tracks: the helper's code, the sender's slot, nonce and balance
+    deps.unchangedIn(withCode(w, Verifier, code("5f5ffd"))) shouldBe false
+    deps.unchangedIn(w.saveStorage(Wallet, w.getStorage(Wallet).store(5, 10))) shouldBe false
+    val wallet = w.getAccount(Wallet).get
+    deps.unchangedIn(w.saveAccount(Wallet, wallet.copy(nonce = UInt256(2)))) shouldBe false
+    deps.unchangedIn(w.saveAccount(Wallet, wallet.copy(balance = UInt256(1)))) shouldBe false
+  }
+
+  it should "carry the fork rules, equal at two heads of one fork and not across a fork boundary" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val deps = simulate(Approve).toOption.get
+    FramePrefixSimulator.sameRules(deps.rules, EvmConfig.forBlock(51, Timestamp(512), bogota)) shouldBe true
+    FramePrefixSimulator.sameRules(deps.rules, EvmConfig.forBlock(51, Timestamp(399), bogota)) shouldBe false
+  }
+
+  it should "be re-simulated at every head when the prefix calls ECRECOVER (EIP-8151)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val deps = simulate(staticCall(Address(1)) + Approve).toOption.get
+    deps.always shouldBe true
+    deps.unchangedIn(world(staticCall(Address(1)) + Approve)) shouldBe false
+  }
+
+  "the simulation" should "change nothing in the world it ran on" taggedAs (UnitTest, ConsensusTest) in {
+    val w = world(Approve)
+    val before = w.getAccount(Wallet)
+    simulate(Approve).isRight shouldBe true
+    FramePrefixSimulator.simulate(fromWallet(), PrefixBounds(1, None, Wallet), head, w).isRight shouldBe true
+    w.getAccount(Wallet) shouldBe before
+  }

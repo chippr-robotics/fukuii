@@ -24,6 +24,7 @@ import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.domain.TransactionWithAccessList
 import com.chipprbots.ethereum.domain.TransactionWithDynamicFee
+import com.chipprbots.ethereum.ledger.FramePrefixSimulator
 import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.rlp.PrefixedRLPEncodable
 import com.chipprbots.ethereum.rlp.RLPEncodeable
@@ -190,6 +191,17 @@ object TxAdmission:
       */
     case FrameValidation(frame: Int, reason: String)
         extends Rejection(s"frame validation prefix fails: frame $frame: $reason")
+
+    /** framepool ErrTraceViolation (spec 033 T007 P5): the simulated validation prefix broke a rule of EIP-8141
+      * "Validation Trace Rules" or "Banned Opcodes" (`rule`, go-ethereum's words for it). The pool's policy: the
+      * transaction may still be valid in a block.
+      */
+    case FrameTrace(rule: String) extends Rejection(s"frame validation trace violation: $rule")
+
+    /** The simulated validation prefix makes the transaction invalid at the head, or ends without the approvals its
+      * shape requires (EIP-8141 "Validation Trace Rules": a frame that reverts, a verify frame without its `APPROVE`).
+      */
+    case FramePrefixInvalid(reason: String) extends Rejection(s"frame validation prefix fails: $reason")
 
     /** EIP-8141 "Expiry Verifier Frame": the deadline is below the head's timestamp. */
     case FrameExpired(deadline: BigInt, timestamp: BigInt)
@@ -469,6 +481,9 @@ object TxAdmission:
     *   head's state is not available locally; the caller reports that.
     * @param codeByHash
     *   the code store, for the rule on the sender's code ([[senderCodeRejection]])
+    * @param framePrefixSimulator
+    *   the simulation of an EIP-8141 validation prefix that runs code ([[FramePoolAdmission.simulationRejection]]); a
+    *   caller without one refuses such a frame transaction
     * @return
     *   the sender and its account at the head (the empty account if it has none), which the pool's own rules read
     */
@@ -477,7 +492,8 @@ object TxAdmission:
       sidecar: Option[BlobSidecar],
       head: BlockHeader,
       accountAt: Address => Option[Account],
-      codeByHash: CodeHash => Option[ByteString]
+      codeByHash: CodeHash => Option[ByteString],
+      framePrefixSimulator: Option[FramePrefixSimulator] = None
   )(using cfg: BlockchainConfig): Either[Rejection, (Address, Account)] =
     val tx = stx.tx
     val at = ForkPoint.admission(head)
@@ -500,14 +516,19 @@ object TxAdmission:
         case _                                                        => None
       )
       // EIP-8141's rules that read no state, before any state is read ("Acceptance Algorithm", steps 2, 3 and 5)
-      _ <- tx match
-        case ft: FrameTransaction => FramePoolAdmission.admission(ft, at).map(_ => ())
-        case _                    => Right(())
+      prefix <- tx match
+        case ft: FrameTransaction => FramePoolAdmission.admission(ft, at).map(Some(_))
+        case _                    => Right(None)
       account = accountAt(sender).getOrElse(Account.empty(cfg.accountStartNonce))
       _ <- check(tx match
         case ft: FrameTransaction => FramePoolAdmission.stateRejection(ft, account, head, accountAt)
         case _                    => stateRejection(tx, sender, account, at, codeByHash)
       )
+      // EIP-8141 step 6: a prefix that runs code is simulated against the head (slice P5)
+      _ <- (tx, prefix) match
+        case (ft: FrameTransaction, Some(p)) =>
+          FramePoolAdmission.simulationRejection(ft, p, account, head, framePrefixSimulator).map(_ => ())
+        case _ => Right(())
     yield (sender, account)
 
   private def txType(tx: Transaction): Int =
