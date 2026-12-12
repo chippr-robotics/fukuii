@@ -33,6 +33,7 @@ import com.chipprbots.ethereum.jsonrpc.serialization.JsonMethodDecoder
 import com.chipprbots.ethereum.jsonrpc.server.http.JsonRpcHttpServer.JsonRpcHttpServerConfig
 import com.chipprbots.ethereum.jsonrpc.server.http.JsonRpcWsServer.JsonRpcWsServerConfig
 import com.chipprbots.ethereum.jsonrpc.server.ipc.JsonRpcIpcServer.JsonRpcIpcServerConfig
+import com.chipprbots.ethereum.transactions.TxForwarder
 import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.utils.Role
 
@@ -71,6 +72,9 @@ trait JsonRpcBaseController:
     */
   def role: Role = Role.Ingest
 
+  /** Where a non-ingest role sends `eth_sendRawTransaction` (spec 023 S6, FR-010); `None` answers -32020. */
+  def txForwarder: Option[TxForwarder] = None
+
   /** Where this controller's calls are counted for the dashboard: the node's own. */
   protected def callStats: RpcCallStats = RpcCallStats.Node
 
@@ -107,11 +111,21 @@ trait JsonRpcBaseController:
     // and it learns nothing of the role.
     val deniedToIdentity =
       identityRule.isDefined && !enabledApis.contains(RpcNamespaceDenials.namespaceOf(request.method))
+    // A transaction given to a non-ingest role goes to the chain's ingest, whose answer is the caller's (FR-010): with
+    // the `eth` namespace configured here and an endpoint; with no endpoint it is not served (-32020).
+    val served =
+      enabledApis.foldLeft(notFoundFn)((fn, api) => apisHandleFns.getOrElse(api, PartialFunction.empty).orElse(fn))
     val handleFn: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] =
-      if !deniedToIdentity && !RoleMethodPolicy.servedBy(role, request.method) then { case _ =>
+      if deniedToIdentity then served
+      else if RoleMethodPolicy.forwardedBy(role, request.method) then
+        txForwarder match
+          case Some(forwarder) if enabledApis.contains("eth") => { case req => forwarder.forward(req) }
+          case Some(_)                                        => served
+          case None => { case _ => IO.pure(errorResponse(request, JsonRpcError.NotServedByRole(role, request.method))) }
+      else if !RoleMethodPolicy.servedBy(role, request.method) then { case _ =>
         IO.pure(errorResponse(request, JsonRpcError.NotServedByRole(role, request.method)))
       }
-      else enabledApis.foldLeft(notFoundFn)((fn, api) => apisHandleFns.getOrElse(api, PartialFunction.empty).orElse(fn))
+      else served
 
     handleFn(request)
       .flatTap {

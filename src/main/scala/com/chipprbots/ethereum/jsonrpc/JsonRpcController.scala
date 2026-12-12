@@ -34,6 +34,7 @@ import com.chipprbots.ethereum.jsonrpc.Web3Service.*
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController.JsonRpcConfig
 import com.chipprbots.ethereum.nodebuilder.ApisBuilder
+import com.chipprbots.ethereum.transactions.TxForwarder
 import com.chipprbots.ethereum.utils.FenceState
 import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.utils.Role
@@ -80,7 +81,10 @@ case class JsonRpcController(
     override val role: Role = Role.Ingest,
     // spec 023 S5b-4 (B-824): while the node is fenced, the methods that write the chain (`testing_*`, the chain-writing
     // `test_*`) answer -32021 "ingest is fenced"; reads are served. Every copy keeps it.
-    fence: FenceState = FenceState.Never
+    fence: FenceState = FenceState.Never,
+    // spec 023 S6 (FR-010): on a non-ingest role, where eth_sendRawTransaction goes (`fukuii.tx-forward`); None: it
+    // answers -32020. Every copy keeps it.
+    override val txForwarder: Option[TxForwarder] = None
 ) extends ApisBuilder
     with Logger
     with JsonRpcBaseController:

@@ -544,7 +544,7 @@ peers for roles without them (FR-004, SC-005), plus metric twins.
 
 ## Phase 8: Polish & Cross-Cutting Concerns
 
-- [ ] T079 Transaction ingress (FR-010, S6): create
+- [x] T079 (B-885) Transaction ingress (FR-010, S6). Done as: the forwarder is asked in `JsonRpcBaseController.handleRequest`, ahead of the role refusal (`RoleMethodPolicy.forwardedBy`), so the ingest's answer passes through as it came rather than through `EthTxService`'s types; `eth_sendRawTransaction` only (`eth_sendTransaction`/`personal_sendTransaction` sign with the ingest's key and stay -32020, `contracts/role-matrix.md`); `tx-forward.tls-profile` added for an https endpoint; a failure says no host. Original text: create
       `src/main/scala/com/chipprbots/ethereum/transactions/TxForwarder.scala`
       — Pekko HTTP `Http().singleRequest` JSON-RPC client posting `eth_sendRawTransaction` to
       `instanceConfig.TxForward.endpoint` with `timeout`; a token bucket (`maxPerSecond` capacity and refill, monotonic
@@ -556,7 +556,7 @@ peers for roles without them (FR-004, SC-005), plus metric twins.
       (`Http().newServerAt("localhost", 0)`): passthrough of result, passthrough of the ingest's -32021, bucket
       exhaustion → -32022 with a fake clock, no endpoint → -32020, timeout → `-32603`-class error with the cause. No
       sleeps. `conduit` reviews.
-- [ ] T080 SC-006: add a Micrometer timer `txpool.admission.duration` in
+- [ ] T080 (timer done in S6, B-885: `app_txpool_admission_duration_seconds{outcome}` around `EthTxService.sendRawTransaction`, as `TxAdmission` is the pure rules and the pool's answer is part of admission; `app_txforward_requests_total{outcome}` on the forwarder. `sc006` and D-11 remain, S8) SC-006: add a Micrometer timer `txpool.admission.duration` in
       `src/main/scala/com/chipprbots/ethereum/transactions/TxAdmission.scala` around admission (metrics only);
       implement `sc006` in `ops/fleet-harness/harness.py` (load-gen from two followers and one sim at `--tps`, record
       ingest admission p99 and import p99, count -32022); run once; summarise the figures in
