@@ -398,7 +398,12 @@ object PendingTransactionsManager:
     lazy val claimEvaluator: FrameClaimEvaluator = frameClaimEvaluator.getOrElse {
       val executor = frameExecutor(frameConfig.parallelism)
       ownFrameExecutor = Some(executor)
-      FrameClaimEvaluator.onExecutor(ExecutionContext.fromExecutorService(executor))
+      FrameClaimEvaluator.onExecutor(
+        ExecutionContext.fromExecutorService(executor),
+        // B-858: a prefix that runs code is simulated in the job, off this actor. Unreachable while a peer's such
+        // prefix is refused at intake (`frameSimulationRejection`): every job the pool makes runs no code
+        simulate = framePrefixSimulator.fold(FrameClaimEvaluator.noSimulation)(FrameClaimEvaluator.simulation(_))
+      )
     }
 
     /** The dependency set of each pooled frame transaction whose prefix was simulated (EIP-8141 "Acceptance Algorithm"
@@ -1748,14 +1753,19 @@ object PendingTransactionsManager:
                   refuseFrame(stx, r)
                   flooding(TxFloodControl.outcome(r), 1)
                 case Right(_) =>
-                  rules.foreach { r =>
+                  head.zip(rules).foreach { (h, r) =>
                     val job = FrameEvaluation.Job(
                       stx,
                       stx.tx.tx.asInstanceOf[FrameTransaction],
                       peerId,
                       debtor,
                       ProposerTxSelection.blockItemSize(stx.tx),
-                      r
+                      r,
+                      h,
+                      // the sender's account as the state check read it, at this head (a sender with none: empty)
+                      checked.accounts
+                        .get(stx.senderAddress)
+                        .getOrElse(Account.empty(blockchainConfig.accountStartNonce))
                     )
                     frameQueue.offer(job) match
                       case Right(_) => ()
@@ -1841,6 +1851,9 @@ object PendingTransactionsManager:
       *   - a claim that does not hold, or a verifier that threw on the transaction's bytes: refused, remembered, and
       *     CHARGED, `frameConfig.charge` of the verification's measured time, to the peer, and its share to the node.
       *     This is the only charge;
+      *   - the job could not be decided for a reason of this node's ([[FrameEvaluation.Verdict.nodeFault]]: the head's
+      *     state was not available to the simulation, B-858): dropped, not charged, not remembered, so the transaction
+      *     can be fetched again;
       *   - otherwise every rule again, at the current head and against the pool as it is now ([[admit]] with the claims
       *     marked verified). Whatever it decides is applied as the pool's rules say; a refusal there is not charged:
       *     the head or the pool moved while the transaction waited, or the rule is the pool's own.
@@ -1874,10 +1887,18 @@ object PendingTransactionsManager:
             cause match
               case _: StackOverflowError => refusedFrames.add(hash) // replayable for free otherwise; not charged
               case _                     => ()
+          case Success(verdict) if verdict.nodeFault.isDefined =>
+            // the node's fault, not the peer's: no charge, no refusal remembered, nothing for the flood control
+            context.log.debug(
+              "Frame transaction {} from peer {} dropped undecided: {}",
+              hash.toHex,
+              job.peer,
+              verdict.nodeFault.getOrElse("")
+            )
           case Success(verdict) =>
             verdict.crash.foreach { e =>
               context.log.warn(
-                "Frame transaction {} from peer {}: the claim verifier threw on it: {}",
+                "Frame transaction {} from peer {}: its evaluation threw on it: {}",
                 hash.toHex,
                 job.peer,
                 e

@@ -8,14 +8,22 @@ import scala.concurrent.Future
 import scala.concurrent.Promise
 import scala.concurrent.duration.*
 
+import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
+import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
+import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
+import com.chipprbots.ethereum.ledger.FramePrefixSimulator
 import com.chipprbots.ethereum.network.PeerId
+import com.chipprbots.ethereum.utils.BlockchainConfig
 
 /** The pool's evaluation of a peer's EIP-8141 frame transactions off its own thread, and the per-peer debt that bounds
-  * the work a peer can make it do (B-871; spec 033 T007; EIP-8141 @ 2a8d5a46 "Mempool": "nodes SHOULD bound the
-  * validation work ... per peer").
+  * the work a peer can make it do (B-871; spec 033 T007). EIP-8141 @ 2a8d5a46 "Mempool" bounds the work per transaction
+  * (`MAX_VERIFY_GAS`) and says nothing per peer: the per-peer bound is go-ethereum's design (hegota-devnet-0 @
+  * 94a7e8fa, `eth/fetcher/tx_fetcher.go`: `frameDebtCeiling`, `chargeFrameDebt`, charged by `Enqueue` for each
+  * rejection `handleAddErrors` counts as `txpool.ErrValidationExecuted`).
   *
   * Since slice P4 the pool verified a peer's proof claims on the pool actor and charged nobody. 32 secp256k1 claims fit
   * in `MAX_VERIFY_GAS`: about 45-50 ms a transaction before B-870 (#2306), about 23 ms after it (B-865 host). The
@@ -56,6 +64,11 @@ object FrameEvaluation:
     *   its encoded size, counted against the queue's byte bound
     * @param rules
     *   the fork rules its claims are verified under, read at the head the pool held when it queued it
+    * @param head
+    *   the head the pool checked it against when it queued it: a prefix that runs code is simulated over this head's
+    *   state (B-858)
+    * @param account
+    *   its sender's account at `head`, as the pool read it (the empty account for a sender with none)
     */
   final case class Job(
       stx: SignedTransactionWithSender,
@@ -63,7 +76,9 @@ object FrameEvaluation:
       peer: PeerId,
       debtor: String,
       bytes: Long,
-      rules: FramePoolAdmission.ClaimRules
+      rules: FramePoolAdmission.ClaimRules,
+      head: BlockHeader,
+      account: Account
   ):
     def hash: ByteString = stx.tx.hash.value
     def sender: Address = tx.sender
@@ -75,10 +90,23 @@ object FrameEvaluation:
     * @param elapsedNanos
     *   the wall time of the verification, on the evaluator's ticker
     * @param crash
-    *   the verifier threw (a non-fatal exception) on the transaction's bytes: what it threw. It refuses the transaction
-    *   ([[rejection]] is set), and is charged like a claim that does not hold
+    *   the verifier or the simulation threw (a non-fatal exception) on the transaction's bytes: what it threw. It
+    *   refuses the transaction ([[rejection]] is set), and is charged like a claim that does not hold
+    * @param dependencies
+    *   for a prefix that runs code and passed its simulation (B-858): the dependency set the simulation recorded at the
+    *   job's head (EIP-8141 "Acceptance Algorithm" step 7; EIP-8151 signer dependencies)
+    * @param nodeFault
+    *   the job could not be decided for a reason of this node's, not the transaction's: the head's state was not
+    *   available to the simulation (`StateUnavailable`). No [[rejection]], nothing charged, nothing remembered: the
+    *   transaction is neither pooled nor refused, and can be fetched again
     */
-  final case class Verdict(rejection: Option[TxAdmission.Rejection], elapsedNanos: Long, crash: Option[String] = None)
+  final case class Verdict(
+      rejection: Option[TxAdmission.Rejection],
+      elapsedNanos: Long,
+      crash: Option[String] = None,
+      dependencies: Option[FramePrefixSimulator.Dependencies] = None,
+      nodeFault: Option[String] = None
+  )
 
 /** The work a peer's frame transaction costs, off the pool actor. */
 trait FrameClaimEvaluator:
@@ -104,13 +132,21 @@ object FrameClaimEvaluator:
     *     it and is rethrown (fatal); whatever way the task exits, the promise is completed;
     *   - an executor that refuses the task (shut down) fails the future.
     *
+    * Once the claims hold, `simulate` runs on the same thread, in the same task (B-858): `None` for a prefix that runs
+    * no code, otherwise the simulation's refusal or its dependency set ([[simulation]]). The verdict's time is the
+    * claims' and the simulation's together. A `StateUnavailable` the simulation throws is the node's fault
+    * ([[FrameEvaluation.Verdict.nodeFault]]), never a refusal; any other non-fatal throwable is a crash verdict, as a
+    * verifier's is.
+    *
     * Nothing is logged here: the pool logs on its own thread.
     */
   def onExecutor(
       ec: ExecutionContext,
       nanoTime: () => Long = () => System.nanoTime(),
       verify: FrameEvaluation.Job => Option[TxAdmission.Rejection] = job =>
-        FramePoolAdmission.claimRejection(job.tx, job.rules.warmAccess)
+        FramePoolAdmission.claimRejection(job.tx, job.rules.warmAccess),
+      simulate: FrameEvaluation.Job => Option[Either[TxAdmission.Rejection, FramePrefixSimulator.Dependencies]] =
+        noSimulation
   ): FrameClaimEvaluator =
     new FrameClaimEvaluator:
       def evaluate(job: FrameEvaluation.Job): Future[FrameEvaluation.Verdict] =
@@ -118,12 +154,31 @@ object FrameClaimEvaluator:
         val task: Runnable = () =>
           try
             val start = nanoTime()
-            try promise.success(FrameEvaluation.Verdict(verify(job), nanoTime() - start))
+            // what a crash is said to have stopped: the claims until they hold, the simulation after
+            var simulating = false
+            try
+              val verdict = verify(job) match
+                case Some(refused) => FrameEvaluation.Verdict(Some(refused), nanoTime() - start)
+                case None =>
+                  simulating = true
+                  simulate(job) match
+                    case None                => FrameEvaluation.Verdict(None, nanoTime() - start)
+                    case Some(Left(refused)) => FrameEvaluation.Verdict(Some(refused), nanoTime() - start)
+                    case Some(Right(deps)) =>
+                      FrameEvaluation.Verdict(None, nanoTime() - start, dependencies = Some(deps))
+              promise.success(verdict)
             catch
+              case unavailable: StateUnavailable =>
+                promise.trySuccess(
+                  FrameEvaluation.Verdict(None, nanoTime() - start, nodeFault = Some(unavailable.getMessage))
+                )
               case scala.util.control.NonFatal(e) =>
+                val what =
+                  if simulating then "the validation prefix could not be simulated"
+                  else "the proof claims could not be verified"
                 promise.trySuccess(
                   FrameEvaluation.Verdict(
-                    Some(TxAdmission.Rejection.FramePrefixInvalid("the proof claims could not be verified")),
+                    Some(TxAdmission.Rejection.FramePrefixInvalid(what)),
                     nanoTime() - start,
                     Some(e.toString)
                   )
@@ -140,6 +195,48 @@ object FrameClaimEvaluator:
         try ec.execute(task)
         catch case scala.util.control.NonFatal(e) => promise.tryFailure(e)
         promise.future
+
+  /** No simulation: a pool without a prefix simulator verifies claims only. */
+  val noSimulation: FrameEvaluation.Job => Option[Either[TxAdmission.Rejection, FramePrefixSimulator.Dependencies]] =
+    _ => None
+
+  /** The simulation an evaluation job runs once its claims hold (B-858): `None` for a prefix that runs no code at the
+    * job's head ([[FramePoolAdmission.runsCode]]); otherwise the prefix simulated over the state of `job.head`
+    * ([[FramePrefixSimulator]], a scratch world of its own), inside a [[ReadScope]] opened and closed on the calling
+    * thread, so that a state behind the head is held for exactly as long as the simulation reads it. It reads nothing
+    * the pool actor owns: only the job, the simulator and the chain's state.
+    *
+    * The proof frames' protocol-verifier claims are verified again inside the simulation (`FrameTxExecutor` runs the
+    * proof frames as a block does); accepted for now, so that execution is not changed here.
+    */
+  def simulation(simulator: FramePrefixSimulator)(using
+      BlockchainConfig
+  ): FrameEvaluation.Job => Option[Either[TxAdmission.Rejection, FramePrefixSimulator.Dependencies]] = job =>
+    Option.when(FramePoolAdmission.runsCode(job.tx, job.account)) {
+      FramePoolAdmission.classify(job.tx).flatMap { prefix =>
+        ReadScope
+          .run(FramePoolAdmission.simulationRejection(job.tx, prefix, job.account, job.head, Some(simulator)))
+          .flatMap(
+            _.toRight(TxAdmission.Rejection.FramePrefixInvalid("the prefix that runs code was not simulated"))
+          )
+      }
+    }
+
+  /** Make, on the calling thread, the objects the evaluator's threads would otherwise make on first use (protocol TL3):
+    * the metrics object an unexplained precompile failure records into, and the state-read cache sizes the VM and the
+    * scratch world read. The node calls it as it builds the pool, before any evaluator thread exists.
+    */
+  def prepare(): Unit =
+    val _ = com.chipprbots.ethereum.vm.PrecompileDivergence.UnexplainedCounter
+    val sizes = Seq(
+      com.chipprbots.ethereum.utils.StateReadCacheConfig.jumpDestCacheBytes,
+      com.chipprbots.ethereum.utils.StateReadCacheConfig.jumpDestBlockMemoBytes,
+      com.chipprbots.ethereum.utils.StateReadCacheConfig.codeCacheBytes,
+      com.chipprbots.ethereum.utils.StateReadCacheConfig.codeSizeCacheBytes,
+      com.chipprbots.ethereum.utils.StateReadCacheConfig.decodedNodeCacheBytes,
+      com.chipprbots.ethereum.utils.StateReadCacheConfig.worldReadMemoEntries.toLong
+    )
+    require(sizes.forall(_ >= 0), s"a state-read cache size is negative: $sizes")
 
   /** The pool's own executor: `threads` daemon threads, `fukuii-frame-evaluation-N`. */
   def newExecutor(threads: Int): java.util.concurrent.ExecutorService =

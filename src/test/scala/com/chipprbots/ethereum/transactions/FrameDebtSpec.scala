@@ -159,7 +159,9 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
       PeerId(peer.getOrElse(debtor)),
       debtor,
       bytes,
-      FramePoolAdmission.ClaimRules(warmAccess = 100)
+      FramePoolAdmission.ClaimRules(warmAccess = 100),
+      com.chipprbots.ethereum.Fixtures.Blocks.ValidBlock.header,
+      com.chipprbots.ethereum.domain.Account.empty()
     )
 
   "the evaluation queue" should "take one debtor at a time, round robin, and run no more than parallelism" taggedAs UnitTest in {

@@ -537,6 +537,31 @@ class FramePoolPeerDebtSpec
     eventually(pool.pooled shouldBe Set(frame))
   }
 
+  it should "drop a node-fault verdict uncharged and unremembered, so the tx is fetched again (B-858)" taggedAs UnitTest in {
+    // a stub verdict: no job the pool makes reaches a simulation while a peer's prefix that runs code is refused at
+    // intake, so the node fault (StateUnavailable in the simulation) is answered here by hand
+    val (k, c) = (newKey(), newKey())
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), gated, chargeShows)
+    val first = selfRelay(k)
+    pool.broadcast("p1", first)
+    eventually(gated.size shouldBe 1)
+    gated.answer(0, Verdict(None, 1.second.toNanos, nodeFault = Some("State unavailable: pruned")))
+    // not charged (any charge withholds here): the peer's next frame tx is verified, and pooled alone
+    val second = selfRelay(c)
+    pool.broadcast("p1", second)
+    eventually(gated.size shouldBe 2)
+    gated.answer(1, ok())
+    eventually(pool.pooled shouldBe Set(second))
+    pool.withheld shouldBe 0L
+    pool.rejected shouldBe empty
+    // not remembered as refused: another peer's copy is taken and verified again
+    pool.broadcast("p2", first)
+    eventually(gated.size shouldBe 3)
+    gated.answer(2, ok())
+    eventually(pool.pooled shouldBe Set(first, second))
+  }
+
   it should "refuse, remember and charge a frame tx whose verifier threw, through the real evaluator" taggedAs UnitTest in {
     val (k, c) = (newKey(), newKey())
     val thread = new OneThread
