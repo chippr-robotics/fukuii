@@ -151,7 +151,9 @@ final class FoundBlockTracker(
   /** The block found last, as it was found (its status then): the Overview's stratum row. A volatile read. */
   def newest: Option[FoundBlock] = newestFound
 
-  /** The blocks not yet settled. */
+  /** The blocks not yet settled: the found blocks still followed, not the blocks found in total (those settled at
+    * `status-final-depth` are no longer counted; the total is `app_stratum_blocks_found_total`).
+    */
   def following: Int = synchronized(blocks.valuesIterator.count(!_.settled))
 
   private def judge(block: FoundBlock, head: BigInt): (BlockState, Option[ByteString]) =
