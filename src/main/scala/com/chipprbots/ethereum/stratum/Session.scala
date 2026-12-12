@@ -541,10 +541,13 @@ final class Session(
       mixDigest: Option[ByteString]
   ): Vector[Effect] =
     sharing = true
-    lastActivityAt = nanoTime()
-    quietResent = false
-    freshAsked = false
-    freshPending = false
+    // only work on the latest job shows the miner took it (B-855). A miner still hashing a job it was moved off, such
+    // as the job of a block it just found, keeps submitting; that must not hide that it ignores the latest job
+    if latest.forall(sent => keyOf(sent.job) == key) then
+      lastActivityAt = nanoTime()
+      quietResent = false
+      freshAsked = false
+      freshPending = false
     recent.get(key).map(sent => sent -> nonceOf(sent)) match
       case None =>
         Vector(

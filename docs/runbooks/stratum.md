@@ -88,8 +88,8 @@ Guidance:
   closed. Set `extranonce-bytes = 3` for more than 65536 ES1 sessions.
 - `idle-timeout` (default 120s) closes a connection that reads and writes nothing; `first-request-timeout` (10s) closes
   one that does not log in.
-- `quiet-resend` (default 15s, `0` turns it off): a session that has submitted shares, and then has submitted none and
-  been sent no job for this long, is sent its latest job again, once per job, and the node logs `quiet for 15s; its
+- `quiet-resend` (default 15s, `0` turns it off): a session that has submitted shares, and then has submitted none on its
+  latest job and been sent no job for this long, is sent its latest job again, once per job, and the node logs `quiet for 15s; its
   job was sent again`. An Etchash ASIC (cgminer firmware, EthProxy) can ignore the job that follows a block it found and
   idle until the next head; on a chain it mines alone that head may not come. Sent again, the same job is taken. An
   occasional line is that; one every few minutes from one miner means the miner keeps dropping its work.
@@ -103,7 +103,9 @@ Guidance:
   counts. The node does it at most once per `quiet-resend` across all sessions. If the clock second has not moved past
   the head's timestamp, a build round is running, or the head is too new, the node builds nothing and logs the reason at
   INFO (`fresh jobs on block N not built`); the session asks again one `quiet-resend` later, and so on until the miner
-  submits, a new head arrives, or the fresh job is sent.
+  submits on its latest job, a new head arrives, or the fresh job is sent. Submits on an older job do not count: on the
+  soak the ASIC kept submitting the job of the block it had just found, every few seconds, for 16 minutes, while it
+  ignored the next head's job.
 
   **One quiet rig resets every miner.** The fresh job restarts the head's templates through the same path as a new
   head, so every coinbase and every session on the node gets a new clean job, healthy miners included, and they drop the

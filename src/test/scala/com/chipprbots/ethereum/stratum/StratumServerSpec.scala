@@ -586,6 +586,43 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     next.collect { case p: Session.Push => p } should have size 1
   }
 
+  it should "count only work on the latest job as activity, so a miner hashing an older job is still quiet (B-855)" taggedAs UnitTest in {
+    var now = 0L
+    val second = 1000000000L
+    val quiet = 15.seconds
+    val session = new Session(Session.Settings(Set(Dialect.EthProxy), BigInt(4000000000L), 4096, 5), () => now)
+    val first = job(login)
+    session.onLine(s"""{"id":1,"method":"eth_submitLogin","params":["$loginHex"]}""")
+    session.onJob(first)
+    def shareOn(j: Job, id: Int): Unit =
+      session.onLine(s"""{"id":$id,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(j.sealHash)}","${hex(
+          MixDigest
+        )}"]}""")
+      session.onSubmitted(JInt(id), Right(SubmitOutcome.Share))
+      ()
+    shareOn(first, 5)
+    // the miner is moved to a new job, and keeps submitting on the first (as after it found the first job's block)
+    val second2 = job(login, generation = 2L, extra = 1)
+    session.onJob(second2)
+    (6 to 9).foreach { id =>
+      now += 4 * second
+      shareOn(first, id)
+    }
+    // 16 s after the new job, every submit since on the older job: quiet, so the latest job is sent again
+    session.onQuietCheck(quiet).collect { case p: Session.Push => p } should have size 1
+    (10 to 13).foreach { id =>
+      now += 4 * second
+      shareOn(first, id)
+    }
+    // still only the older job's work a quiet period later: a fresh job is asked for
+    session.onQuietCheck(quiet) shouldBe Vector(Session.AskFreshJobs)
+    // a share on the latest job is activity again
+    now += 1 * second
+    shareOn(second2, 14)
+    now += 16 * second
+    session.onQuietCheck(quiet) should not contain Session.AskFreshJobs
+  }
+
   it should "ask the JobManager for a fresh job, and count it when sent (B-855)" taggedAs UnitTest in {
     val c = new Connection(submit = (_, _, _, _, _) => Future.successful(SubmitOutcome.Share), quietResend = 3.seconds)
     val first = job(login)
