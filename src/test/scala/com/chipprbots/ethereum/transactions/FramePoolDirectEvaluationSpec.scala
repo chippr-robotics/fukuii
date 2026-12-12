@@ -650,6 +650,21 @@ class FramePoolDirectEvaluationSpec
     pool.pooled shouldBe Set(SignedTransaction(second))
   }
 
+  // B-875 took a peer's same-nonce replacement of every other type; a frame transaction's waits for the frame pool's
+  // replacement path (the evaluation queue's verdict carries no replaced transaction), so the gate still drops it.
+  it should "not take a peer's replacement of a pooled frame tx yet, bumped or not" taggedAs UnitTest in {
+    val k = newKey()
+    val sender = Address(k)
+    val pool = new Pool(bogota, ethHead, Map(sender -> funded()))
+    def tx(maxFee: BigInt, tip: BigInt) = signed(k, chainId, Seq(selfVerify(), call()), maxFee = maxFee, tip = tip)
+    val first = tx(1_000 * Gwei, 10 * Gwei)
+    pool.submit(first, sender, funded()) shouldBe Right(())
+    pool.fromPeer(SignedTransactionWithSender(SignedTransaction(tx(2_000 * Gwei, 20 * Gwei)), sender))
+    pool.pooled shouldBe Set(SignedTransaction(first))
+    // dropped by the gate, uncounted, as before B-875
+    pool.rejected shouldBe empty
+  }
+
   "the pool on shipped Sepolia and Mordor" should "refuse a peer's frame tx at the type gate, as before" taggedAs UnitTest in {
     val k = newKey()
     val sender = Address(k)

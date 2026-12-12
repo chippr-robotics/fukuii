@@ -1021,8 +1021,8 @@ object TxAdmission:
     * even while legacypool holds the sender (it fails `Hold` only on promotion and is dropped then); here it is refused
     * at once, a harmless over-refusal. And a non-blob transaction at the nonce of a pooled gapped blob transaction is
     * not reserved against, so it takes that blob transaction's place (the local path's `addOrOverride` keeps one
-    * transaction per sender and nonce; a peer's transaction at a pooled nonce is refused before this rule); go-ethereum
-    * keeps both until the gapped one is dropped.
+    * transaction per sender and nonce, and a peer's transaction at a pooled nonce replaces the pooled one, B-875);
+    * go-ethereum keeps both until the gapped one is dropped.
     */
   private def reservationRejection(tx: Transaction, account: Account, senderTxs: Seq[Transaction]): Option[Rejection] =
     // EIP-8141: go-ethereum's framepool holds its sender as the other subpools do, so a sender with a pooled frame
@@ -1032,6 +1032,18 @@ object TxAdmission:
         (if isBlob(tx) then senderTxs.exists(!isBlob(_))
          else executableRun(senderTxs.filter(isBlob), account.nonce.toBigInt).nonEmpty)
     Option.when(held)(Rejection.AlreadyReserved)
+
+  /** The overdraft rule ([[overdraftRejection]]) alone, for a transaction that replaces one of `senderTxs` (every
+    * pooled transaction from the sender, the transaction itself excluded) at its nonce: the rule ETC applies to a
+    * replacement, which takes no other pool-state rule (B-875 review W3). core-geth's legacypool checks the same
+    * through `ValidateTransactionWithState`'s `ExistingExpenditure` and `ExistingCost` (core/txpool/validation.go, the
+    * callbacks at legacypool.go `validateTx`), against the sender's executable ("pending") run of the same subpool.
+    * `None` when nothing pooled is at the transaction's nonce: a new nonce is not checked here.
+    */
+  def replacementOverdraftRejection(tx: Transaction, account: Account, senderTxs: Seq[Transaction]): Option[Rejection] =
+    val subpool = senderTxs.filter(isBlob(_) == isBlob(tx))
+    if !subpool.exists(_.nonce == tx.nonce) then None
+    else overdraftRejection(tx, account, executableRun(subpool, account.nonce.toBigInt))
 
   /** `ValidateTransactionWithState` (validation.go:293-315): the balance covers the pending transactions plus this one,
     * or, for a replacement, plus its extra cost over the transaction it replaces.
