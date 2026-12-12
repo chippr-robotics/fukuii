@@ -183,3 +183,42 @@ What is left in `bogota/eip8141_frame_transactions`:
 
 `for_amsterdam/` stays at 27,276 / 27,276. leanVM (`py-lean-pq==0.23.0b3`) was compared with fukuii on every fixture
 input and on random signatures: `src/test/resources/eip8141/lean-sphincs-e03316d/SOURCE.md`.
+
+### 2026-12-12: after EIP-8151 (T019)
+
+`local/work` at `39a80262` (T013–T016, T020) plus T019 in the working tree: `EllipticCurveRecovery.run` under
+`eip8151Enabled`, set by the Bogotá overlay, which also turns on the pure-context halt for a `STATICCALL` to `0x01`.
+Same filter: **3,042 passed, 921 failed**, against 2,521 on the same tree before. No test that passed before fails.
+
+| Directory | Before | After |
+| --- | --- | --- |
+| `bogota/eip8141_frame_transactions` | 1,786 / 1,856 | 1,790 / 1,856 |
+| `bogota/eip7851_code_controlled_delegation` | 214 / 1,063 | 214 / 1,063 |
+| `bogota/eip8151_account_code_restricted_ecrecover` (with its 3 transition tests) | 327 / 850 | 844 / 850 |
+| `bogota/eip8483_pq_material_registration` | 138 / 138 | 138 / 138 |
+| `berlin/eip2929_gas_cost_increases`, `prague/eip7623_increase_calldata_cost` (transition) | 56 / 56 | 56 / 56 |
+
+The four ECRECOVER pure-context tests of eip8141 now pass, among them the `ecdsa_disabled` one counted with the
+`0xef0101` row above. The three eip8151 tests that expect `TYPE_6_INVALID_FRAME_EXECUTION` (`verify_frame_cannot_vouch`
+with an owner that has code, `verify_frame_recovers_owner[contract]`) are refused before execution.
+
+EELS (devnets/hegota/0 @58942c65) and the EIP text at `78597b80` agree on every rule fukuii implements: the order
+(3,000, recovery, the code-check charge before any access, warm, record, read), 6,100 cold and 3,200 warm, empty output
+with success for a rejected account, the strict 23-byte `0xef0100` check, and the vouch slot over the four words as
+recovery read them. Two points the EIP leaves to EELS: the input is zero-padded or truncated to 128 bytes before the
+slot is derived, and the "pure context" that forbids ECRECOVER is a proof frame's contract verifier only (VERIFY frames
+may call it; they just cannot vouch).
+
+What is left:
+
+| Tests | Directory | First divergence | Task |
+| --- | --- | --- | --- |
+| 6 | eip8151 `code_controlled_delegation` | gas used: `SETSELFDELEGATE` and the `0xef0101` indicator | T017, T018 |
+| 54 | eip8141 | an `0xef0101` delegation (`delegation_designation_ecdsa_disabled`) | T017, T018 |
+| 10 | eip8141 | `transaction_to_verifier`, non-zero value | B-851 |
+| 2 | eip8141 | `seeded_address_is_warm[seeded_precompile-access_target-*]`: a frame that targets a precompile hands back an empty accessed set, which `FrameTxExecutor.completed` adopts as the next frame's warm set | open |
+
+The two `seeded_precompile` tests pass when `FrameTxExecutor.completed` keeps the frame's warm addresses and slots
+(`s.warm ++ r.accessedAddresses`, `s.warmStorage ++ r.accessedStorageKeys`): a diagnostic run of `eip8141/warmth/`
+went to 273 / 273 with that change, which was then reverted (not part of T019). `for_amsterdam/` stays at
+27,276 / 27,276.

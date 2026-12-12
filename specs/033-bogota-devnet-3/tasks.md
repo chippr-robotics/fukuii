@@ -38,7 +38,7 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
 - [ ] T018 EIP-7851: `0xef0101` followed as a delegation; `SETSELFDELEGATE` with its pending indicator, revert
   semantics and deferred write; EIP-7702 authorizations and ECDSA-authenticated transactions from an ECDSA-disabled
   account refused; the write in the block access list
-- [ ] T019 EIP-8151: the `ecRecover` code check, its gas, warming and block-access-list read, and transient-storage
+- [x] T019 EIP-8151: the `ecRecover` code check, its gas, warming and block-access-list read, and transient-storage
   vouching; on at Bogotá
 - [x] T020 EIP-8483, execution layer: the two checked system calls after the EIP-8282 queues, request types `0x05`
   and `0x06`, the addresses as chain configuration, the Engine API and `eth_config`

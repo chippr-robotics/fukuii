@@ -172,12 +172,12 @@ object EvmConfig:
     // `bogota-timestamp`. Its rules are Amsterdam's until EIP-8141 (slice 8), as go-ethereum's
     // `newBogotaInstructionSet` is `newAmsterdamInstructionSet` (core/vm/jump_table.go, master 91bc0a9). A chain conf
     // that declares Bogotá declares Amsterdam at or before it (BlockchainConfig refuses otherwise), so on any loaded
-    // chain this overlay restates the Amsterdam one above; EIP-8141 adds its rules here.
+    // chain this overlay restates the Amsterdam one above; EIP-8141 and EIP-8151 (spec 033 T019) add their rules here.
     if blockchainConfig.isBogotaTimestamp(timestamp) then
       config = config
         .copy(feeSchedule = new FeeSchedule.AmsterdamFeeSchedule, opCodeList = BogotaOpCodes)
         .withAmsterdamEips
-        .copy(eip8141Enabled = true)
+        .copy(eip8141Enabled = true, eip8151Enabled = true)
     config
 
   /** returns the evm config that should be used for given block
@@ -448,7 +448,12 @@ case class EvmConfig(
     eip8141Enabled: Boolean = false,
     /** Seam for EIP-7906 (spec 033): frame mode 4 (ASSERT). Off on every config; while off, mode 4 is invalid. */
     eip7906Enabled: Boolean = false,
-    /** Seam for EIP-8151 (spec 033): ECRECOVER halts inside a PROOF frame's pure context. Off on every config. */
+    /** EIP-8151 (ETH Bogotá; spec 033 T019): ECRECOVER returns the recovered address only when its raw code is empty or
+      * exactly an EIP-7702 delegation indicator, or when the account vouches for the input in its transient storage; a
+      * successful recovery pays the account access and code read, and warms and records the account
+      * (`EllipticCurveRecovery.run`). ECRECOVER is a state-reading precompile, so a STATICCALL to it halts in a PROOF
+      * frame's pure context (`FrameOpCodes.pureForbids`). Set by the Bogotá overlay only.
+      */
     eip8151Enabled: Boolean = false
 ):
 

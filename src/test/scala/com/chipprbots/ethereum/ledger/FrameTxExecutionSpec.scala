@@ -323,6 +323,8 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     attempt("5f5400").isLeft shouldBe true
     attempt("5f5f5f5f610b0b5afa5000").isLeft shouldBe true
     attempt("5f5ffd").isLeft shouldBe true
+    // EIP-8151: ECRECOVER reads the recovered account's code, so a STATICCALL to it halts in the pure context.
+    attempt("5f5f5f5f60015afa5000").left.map(_.reason).left.getOrElse("") should include("proof frame 1")
   }
 
   "A proof frame" should "be invalid when it targets a precompile or an account without code" taggedAs (

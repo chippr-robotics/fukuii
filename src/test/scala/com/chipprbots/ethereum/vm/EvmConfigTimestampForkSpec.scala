@@ -96,7 +96,7 @@ class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
       )
       def at(ts: Long): EvmConfig = EvmConfig.forBlock(0, Timestamp(ts), withBogota)
 
-      "apply Amsterdam's opcodes, fee schedule and gas model, plus EIP-8141 alone" taggedAs (
+      "apply Amsterdam's opcodes, fee schedule and gas model, plus EIP-8141 and EIP-8151" taggedAs (
         UnitTest,
         ConsensusTest
       ) in {
@@ -111,11 +111,13 @@ class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
         EvmConfig.AmsterdamOpCodes.opCodes.diff(bogota.opCodeList.opCodes) shouldBe empty
         bogota.eip8141Enabled shouldBe true
         amsterdam.eip8141Enabled shouldBe false
-        // Spec 033's seams stay off at Bogotá.
-        (bogota.eip7906Enabled, bogota.eip8151Enabled) shouldBe (false, false)
+        // EIP-8151 (spec 033 T019) is on at Bogotá; the EIP-7906 seam stays off.
+        (bogota.eip7906Enabled, bogota.eip8151Enabled) shouldBe (false, true)
+        amsterdam.eip8151Enabled shouldBe false
         bogota.copy(
           feeSchedule = amsterdam.feeSchedule,
           eip8141Enabled = false,
+          eip8151Enabled = false,
           opCodeList = EvmConfig.AmsterdamOpCodes
         ) shouldBe amsterdam
       }
