@@ -14,8 +14,10 @@ import com.chipprbots.ethereum.utils.Role
   * that is neither configured nor served by the role answers -32020: the client learns the structural reason. A method
   * the table does not name is served, and answers as it did (-32601 when it does not exist).
   *
-  * Transaction submission (`eth_sendRawTransaction`, `eth_sendTransaction`, `personal_sendTransaction`) is refused on a
-  * non-ingest role until the forwarder (spec 023 S6) is built: the matrix's "no endpoint ⇒ -32020" row.
+  * Transaction submission is the ingest's. On another role `eth_sendRawTransaction` is [[forwardedBy]] the role to the
+  * chain's ingest (spec 023 S6, FR-010; `transactions.TxForwarder`), and answers -32020 where no endpoint is
+  * configured. `eth_sendTransaction` and `personal_sendTransaction` sign with a key the ingest holds, against the
+  * ingest's pending nonce: they are not forwarded, and answer -32020.
   */
 object RoleMethodPolicy:
 
@@ -24,6 +26,11 @@ object RoleMethodPolicy:
     case Role.Replica => !ingestOnly(method) && !traces(method) && !archiveOnly(method)
     case Role.Archive => !ingestOnly(method)
     case Role.Sim     => !ingestOnly(method) && !storeReads(method) && !archiveOnly(method)
+
+  /** The methods a non-ingest role sends to the chain's ingest rather than serve (FR-010). Not served by the role:
+    * without an endpoint they answer -32020.
+    */
+  def forwardedBy(role: Role, method: String): Boolean = role != Role.Ingest && method == "eth_sendRawTransaction"
 
   /** Namespaces only `ingest` serves. */
   private val IngestOnlyNamespaces: Set[String] = Set("txpool", "miner", "pool", "testing", "test", "engine")

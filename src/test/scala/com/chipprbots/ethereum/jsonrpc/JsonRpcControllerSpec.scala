@@ -235,6 +235,48 @@ class JsonRpcControllerSpec
       .unsafeRunSync() should
       haveError(JsonRpcError.MethodNotFound)
 
+  it should "forward eth_sendRawTransaction on a non-ingest role, and answer -32020 with no endpoint (spec 023 S6)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new JsonRpcControllerFixture:
+    import com.chipprbots.ethereum.transactions.FakeIngest
+    import com.chipprbots.ethereum.transactions.TokenBucket
+    import com.chipprbots.ethereum.transactions.TxForwarder
+    import com.chipprbots.ethereum.utils.Role
+    given org.apache.pekko.actor.ActorSystem = system.toClassic
+    val ingest: FakeIngest = FakeIngest.start()
+    try
+      ingest.answer("""{"jsonrpc":"2.0","id":1,"result":"0xfeed"}""")
+      val forwarder = new TxForwarder(ingest.uri, 10, 5.seconds, None, new TokenBucket(10, 10, () => 0L))
+      val send = newJsonRpcRequest("eth_sendRawTransaction", List(JString("0x01")))
+
+      // no endpoint: not served by the role
+      val bare = jsonRpcController.copy(role = Role.Replica).forApis(Seq("eth"))
+      bare.handleRequest(send).unsafeRunSync() should haveError(
+        JsonRpcError.NotServedByRole(Role.Replica, "eth_sendRawTransaction")
+      )
+
+      // an endpoint: the ingest's answer, on every copy of the controller
+      val replica = jsonRpcController.copy(role = Role.Replica, txForwarder = Some(forwarder))
+      replica.forApis(Seq("eth")).handleRequest(send).unsafeRunSync() should haveStringResult("0xfeed")
+      replica.forApis(Seq("eth")).onTransport("ws").handleRequest(send).unsafeRunSync() should
+        haveStringResult("0xfeed")
+      ingest.bodies should have size 2
+
+      // eth not configured on this transport: the method does not exist for the caller, and nothing is sent
+      replica.forApis(Seq("web3")).handleRequest(send).unsafeRunSync() should haveError(JsonRpcError.MethodNotFound)
+      // signing submissions are not forwarded: their key is the ingest's
+      replica
+        .forApis(Seq("eth", "personal"))
+        .handleRequest(newJsonRpcRequest("eth_sendTransaction", List(JObject())))
+        .unsafeRunSync() should haveError(JsonRpcError.NotServedByRole(Role.Replica, "eth_sendTransaction"))
+      ingest.bodies should have size 2
+
+      // the ingest never forwards: it admits, as before
+      jsonRpcController.copy(txForwarder = Some(forwarder)).role shouldBe Role.Ingest
+      RoleMethodPolicy.forwardedBy(Role.Ingest, "eth_sendRawTransaction") shouldBe false
+    finally ingest.stop()
+
   it should "serve the allowlist methods where admin is granted, and only there (spec 030 FR-059)" taggedAs (
     UnitTest,
     RPCTest

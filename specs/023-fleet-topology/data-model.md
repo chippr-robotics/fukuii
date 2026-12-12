@@ -145,7 +145,8 @@ records `(chainKey, role)` from its own `InstanceConfig` (the operator's declare
 | `fukuii.admin.ready-lag-blocks` | int | `64` | — | follower/sim readiness bound (026 adjusts the default from its window W) |
 | `fukuii.tx-forward.endpoint` | string or `null` | `null` | per deployment | the chain's ingest JSON-RPC URL (e.g. `http://sepolia-ingest:8545`); `null` on a non-ingest role ⇒ `eth_sendRawTransaction` answers -32020 |
 | `fukuii.tx-forward.max-per-second` | int | `50` | — | token-bucket refill rate per process; empty bucket ⇒ -32022 |
-| `fukuii.tx-forward.timeout` | duration | `5.seconds` | — | per forwarded request |
+| `fukuii.tx-forward.timeout` | duration | `5.seconds` | — | per forwarded request, connection to the answer's last byte; past it -32603 |
+| `fukuii.tx-forward.tls-profile` | string | `system` | — | the `fukuii.tls.profiles` entry of an `https` endpoint (spec 030 FR-044); added in S6 |
 
 Removed keys (S1): the root block `fukuii-runtime.instances` — presence is a **fatal** configuration error:
 `fukuii-runtime.instances is no longer supported: run one process per chain and role (fukuii <network> is

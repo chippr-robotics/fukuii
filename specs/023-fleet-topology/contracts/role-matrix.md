@@ -48,7 +48,8 @@ Legend: **S** served locally; **F** forwarded to the chain's `ingest` (FR-010); 
 | `eth_call`, `eth_estimateGas`, `eth_createAccessList`, `eth_simulateV1` | S (single-node profile; on 018 R1 executors once R1 lands) | S within window (point reads; heavy work is `sim`'s) | S | **S** on 018 R1 executors; state from a follower at a pinned block |
 | `debug_trace*`, `trace_*` | S (single-node profile) | – | S (017 row 1: archive serves any N) | **S** on 018 R1 executors |
 | `debug_executionWitness` (017) | capture-on option only | – | S (017 row 1) | – |
-| `eth_sendRawTransaction`, `eth_sendTransaction` (when `personal` enabled) | **S** — the single admission point (`TxAdmission`); refused with -32021 while fenced | **F** (-32020 with no endpoint; -32022 over the cap) | **F** | **F** |
+| `eth_sendRawTransaction` | **S** — the single admission point (`TxAdmission`); refused with -32021 while fenced | **F** (-32020 with no endpoint; -32022 over the cap) | **F** | **F** |
+| `eth_sendTransaction`, `personal_sendTransaction` (when `personal` enabled) | **S**; refused with -32021 while fenced | – (S6: they sign with a key the ingest holds, against its pending nonce; a client sends them to the ingest) | – | – |
 | `eth_subscribe` (`newHeads`, `logs`, `newPendingTransactions`) | S | S (`newHeads`, `logs` within window) | S | – |
 | `eth_mining`, `eth_hashrate`, `eth_getWork`, `eth_submitWork`, `eth_coinbase`, `miner_*` | S (ETC single-node profile with mining on; otherwise today's "not mining" answers) | – | – | – |
 | `txpool_*` | S | – | – | – |
@@ -84,7 +85,7 @@ Readiness is false in `Draining`, `Fenced` and `Stopping` for every role.
 | Role | Local admission | Forwarding | While fenced |
 | --- | --- | --- | --- |
 | `ingest` | yes: txpool (`TxAdmission`), gossip to peers, Engine API payload building | n/a | refuses local and forwarded submissions with -32021; stops gossiping |
-| `replica` / `archive` / `sim` | **never**; no txpool, no gossip | `TxForwarder` → `tx-forward.endpoint` (`eth_sendRawTransaction`), result or error returned unchanged; token bucket `max-per-second`; `null` endpoint ⇒ -32020 | the ingest's -32021 is passed through |
+| `replica` / `archive` / `sim` | **never**; no txpool, no gossip | `TxForwarder` → `tx-forward.endpoint` (`eth_sendRawTransaction` only), result or error object (code, message, data) returned unchanged under the caller's id, whatever the HTTP status; token bucket `max-per-second` (-32022, nothing sent); `null` endpoint ⇒ -32020; no answer within `timeout`, unreachable, or not JSON-RPC ⇒ -32603 "transaction forwarding to the ingest failed: <reason>" (the reason names no host) | the ingest's -32021 is passed through |
 
 Per-client quotas, priority and gas budgets are Orbita's (OQ-1); fukuii keeps the FR-003 caps and the per-process
 forwarding cap.

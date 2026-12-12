@@ -1411,6 +1411,27 @@ transaction submission, mining and the stratum pool, `engine_*` and `testing_*` 
 (and `sim`'s); a follower serves blocks, receipts, logs and state. The full table is spec 023's
 `contracts/role-matrix.md`.
 
+Transactions enter the chain through `ingest` only. A `replica`, `archive` or `sim` process forwards each
+`eth_sendRawTransaction` to the URL in `fukuii.tx-forward.endpoint`, the chain's ingest JSON-RPC listener, and returns
+the ingest's answer unchanged, its errors included (`-32021` while the ingest is fenced). It never sends a transaction to
+a peer. Each process forwards at most `tx-forward.max-per-second` a second (default 50); a request over the cap answers
+`-32022` ("transaction forwarding rate cap exceeded", `data: {maxPerSecond}`) and is not sent. With no endpoint the
+method answers `-32020`. When the ingest does not answer within `tx-forward.timeout` (default 5 s), cannot be reached or
+answers something that is not JSON-RPC, the caller gets `-32603` "transaction forwarding to the ingest failed: <reason>"
+and the transaction may or may not be in the ingest's pool: resend it. `eth_sendTransaction` and
+`personal_sendTransaction` are not forwarded: they sign with a key the ingest holds, so send them to the ingest. An
+`https` endpoint uses the TLS profile `tx-forward.tls-profile` (default `system`). The counter
+`app_txforward_requests_total{outcome=answered|capped|failed}` counts what the forwarder did, and on the ingest
+`app_txpool_admission_duration_seconds{outcome=admitted|refused}` times each local admission.
+
+```hocon
+fukuii.tx-forward {
+  endpoint = "http://mordor-ingest:8545"
+  max-per-second = 50
+  timeout = "5.seconds"
+}
+```
+
 In this release only `ingest` starts: `replica` and `archive` are refused at start until they follow the chain (spec
 026), and `sim` until spec 018 Track R lands. The table is what each role binds once it does.
 

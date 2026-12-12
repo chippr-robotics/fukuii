@@ -36,6 +36,7 @@ import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.PendingTransaction
 import com.chipprbots.ethereum.transactions.TransactionPicker
 import com.chipprbots.ethereum.transactions.TxAdmission
+import com.chipprbots.ethereum.transactions.TxIngressMetrics
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.FenceState
 import com.chipprbots.ethereum.utils.Logger
@@ -253,7 +254,13 @@ class EthTxService(
   def sendRawTransaction(req: SendRawTransactionRequest): ServiceResponse[SendRawTransactionResponse] =
     // spec 023 T066: refused before it is decoded, as a forwarded one from a replica is (data-model §6)
     if fence.isFenced then IO.pure(Left(refusedWhileFenced("eth_sendRawTransaction")))
-    else sendRawTransactionUnfenced(req)
+    else
+      // spec 023 SC-006: the ingest's admission time, decoding to the pool's answer (`txpool.admission.duration`)
+      IO(System.nanoTime()).flatMap { start =>
+        sendRawTransactionUnfenced(req).flatTap { answer =>
+          IO(TxIngressMetrics.admissionTook(System.nanoTime() - start, accepted = answer.isRight))
+        }
+      }
 
   /** -32021 "ingest is fenced" (spec 023 data-model §6). Said at debug: a client retrying through a long fence would
     * flood the log, and the fence itself is said where it is raised.

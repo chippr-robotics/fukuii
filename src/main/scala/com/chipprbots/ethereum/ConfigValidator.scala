@@ -138,6 +138,7 @@ object ConfigValidator extends Logger:
     errors ++= stratumErrors(derived, networkType)
     errors ++= roleErrors(derived)
     errors ++= adminErrors(derived)
+    errors ++= com.chipprbots.ethereum.transactions.TxForwardConfig.errors(derived)
     errors.result()
 
   /** The chain registry (spec 024): every entry valid, no key defined twice, the selected network one of its keys, and
