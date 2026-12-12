@@ -342,7 +342,39 @@ class Es1SessionSpec extends AnyFlatSpec with Matchers with ScalaFutures with Be
     val params = (resent.head \ "params").asInstanceOf[JArray].arr
     params.head shouldBe JString(kept.id.hex)
     params.last shouldBe JBool(false)
-    session.onQuietCheck(scala.concurrent.duration.Duration.Zero) shouldBe empty
+    // still quiet: step 2 asks for a freshly built job (B-855); the ask may be refused, so a quiet time later (here
+    // at once) with no job come it asks again, and never sends the job again
+    session.onQuietCheck(scala.concurrent.duration.Duration.Zero) shouldBe Vector(Session.AskFreshJobs)
+    session.onQuietCheck(scala.concurrent.duration.Duration.Zero) shouldBe Vector(Session.AskFreshJobs)
+  }
+
+  it should "be sent the fresh job of step 2 with clean_jobs true (B-855)" taggedAs UnitTest in {
+    val session = es1Session(new ExtranonceAllocator(2))
+    subscribe(session)
+    authorize(session, login)
+    val first = job(login)
+    session.onJob(first)
+    submit(session, first, session.heldExtranonce.get ++ ByteString(Array[Byte](1, 2, 3, 4, 5, 6)))
+    session.onSubmitted(JInt(4), Right(SubmitOutcome.Share))
+    lines(session.onQuietCheck(scala.concurrent.duration.Duration.Zero)).map(_ \ "method") shouldBe
+      Vector(JString("mining.notify"))
+    session.onQuietCheck(scala.concurrent.duration.Duration.Zero) shouldBe Vector(Session.AskFreshJobs)
+    // a recommit-style job (not clean) on the same parent with a new seal hash: the fresh one, sent clean
+    val fresh = job(login, counter = 2L, clean = false, extra = 3)
+    val effects = session.onJob(fresh)
+    effects should contain(Session.FreshJobSent)
+    val notify = lines(effects).filter(_ \ "method" == JString("mining.notify"))
+    notify.size shouldBe 1
+    val params = (notify.head \ "params").asInstanceOf[JArray].arr
+    params.head shouldBe JString(fresh.id.hex)
+    params.last shouldBe JBool(true)
+    // a later job of the same parent is not fresh: its own flag is kept
+    val later = job(login, counter = 3L, clean = false, extra = 4)
+    val laterEffects = session.onJob(later)
+    laterEffects should not contain Session.FreshJobSent
+    val laterParams =
+      (lines(laterEffects).filter(_ \ "method" == JString("mining.notify")).head \ "params").asInstanceOf[JArray].arr
+    laterParams.last shouldBe JBool(false)
   }
 
   "A submit before the subscribe or the authorize" should "be refused by the state guard, never verified" taggedAs UnitTest in {

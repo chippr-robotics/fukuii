@@ -154,14 +154,14 @@ final class StratumServer(
           l.interface,
           l.port,
           () => TlsServerEngine.newEngine(ctx),
-          backlog = StratumServer.Backlog,
+          backlog = l.backlog,
           options = StratumServer.SocketOptions,
           idleTimeout = scala.concurrent.duration.Duration.Inf,
           verifySession = _ => Success(()),
           closing = IgnoreComplete
         )
       case None =>
-        Tcp(system).bind(l.interface, l.port, StratumServer.Backlog, StratumServer.SocketOptions)
+        Tcp(system).bind(l.interface, l.port, l.backlog, StratumServer.SocketOptions)
     val binding = incoming
       .to(Sink.foreach(accept(_, l, context.isDefined)))
       .run()
@@ -251,9 +251,6 @@ object StratumServer:
         minShareDifficulty = l.minShareDifficulty.getOrElse(connection.settings.minShareDifficulty)
       )
     )
-
-  /** The accept backlog: Pekko's own default (`Tcp.defaultBacklog`, private to Pekko). */
-  val Backlog: Int = 100
 
   /** TCP keepalive on every stratum socket: a half-open miner is found even while pushes reset its idle timeout. */
   val SocketOptions: List[org.apache.pekko.io.Inet.SocketOption] = List(org.apache.pekko.io.Tcp.SO.KeepAlive(true))

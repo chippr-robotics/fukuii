@@ -66,7 +66,8 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
     // this many builds fail, as one whose head moved does, before the builds succeed again
     val failNext = new AtomicInteger(0)
     val builds = new AtomicInteger(0)
-    val clockSecond: Long = 1_600_000_000L
+    // the clock's second: a test moves it for a fresh job (B-855)
+    @volatile var clockSecond: Long = 1_600_000_000L
     def inputs(head: Block): IO[Either[String, RoundInputs]] =
       IO(if syncing then Left(GeneratorTemplateSource.Syncing) else Right(RoundInputs(Nil, Nil)))
     def build(head: Block, inputs: RoundInputs, coinbase: Address, at: Timestamp): IO[Either[String, BuiltTemplate]] =
@@ -171,6 +172,32 @@ class JobManagerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with A
     job.id.generation shouldBe 1L
     pool.expectNoMessage(Quiet)
     setup.source.builds.get shouldBe 1
+  }
+
+  it should "begin the head again with a later timestamp for fresh jobs, and only then (B-855)" taggedAs UnitTest in {
+    val setup = new Setup()
+    val pool = setup.watcher(Pool)
+    setup.manager ! HeadImported(head(100), head = true)
+    val first = issued(pool)
+    // the clock has not moved: the timestamp, and so the seal hash of an empty pool's template, would be the same
+    setup.manager ! FreshJobs(Duration.Zero)
+    pool.expectNoMessage(Quiet)
+    setup.source.clockSecond += 30
+    // the head came less than minAge ago: at most one rebuild a quiet time
+    setup.manager ! FreshJobs(1.hour)
+    pool.expectNoMessage(Quiet)
+    setup.manager ! FreshJobs(Duration.Zero)
+    val fresh = issued(pool)
+    fresh.parentHash shouldBe first.parentHash
+    fresh.height shouldBe first.height
+    fresh.template.block.header.unixTimestamp shouldBe Timestamp(1_600_000_030L)
+    first.template.block.header.unixTimestamp shouldBe Timestamp(1_600_000_000L)
+    fresh.sealHash should not be first.sealHash
+    fresh.clean shouldBe true
+    fresh.id.generation shouldBe first.id.generation + 1
+    pool.expectNoMessage(Quiet)
+    // the job before it stays valid for a share in flight
+    setup.lookup(first.id) shouldBe Found(first)
   }
 
   it should "give a job the work eth_getWork gives for its header" taggedAs UnitTest in {

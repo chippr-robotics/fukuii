@@ -28,6 +28,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.jsonrpc.EthMiningService
 import com.chipprbots.ethereum.stratum.StratumConnection.Deps
 import com.chipprbots.ethereum.stratum.StratumFixtures.*
@@ -87,7 +88,8 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       val events: RecordingSink = new RecordingSink,
       val shuttingDown: java.util.concurrent.atomic.AtomicBoolean =
         new java.util.concurrent.atomic.AtomicBoolean(false),
-      quietResend: FiniteDuration = Duration.Zero
+      quietResend: FiniteDuration = Duration.Zero,
+      verifyDeadline: FiniteDuration = StratumConnection.VerifyDeadline
   ):
     val deps: Deps = StratumConnection.Deps(
       Session.Settings(
@@ -113,7 +115,8 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       ,
       events = events,
       shuttingDown = () => shuttingDown.get(),
-      quietResend = quietResend
+      quietResend = quietResend,
+      verifyDeadline = verifyDeadline
     )
     private val queues: (BoundedSourceQueue[ByteString], SinkQueueWithCancel[ByteString]) =
       Source
@@ -345,6 +348,76 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     c.next() shouldBe parse("""{"id":5,"jsonrpc":"2.0","result":true}""")
   }
 
+  it should "answer busy where a verification passes its deadline, after the held job, and ignore its late result (B-836)" taggedAs UnitTest in {
+    val judged = Promise[SubmitOutcome]()
+    val asked = Promise[Unit]()
+    val c = new Connection(
+      submit = (_, _, _, _, _) =>
+        asked.trySuccess(())
+        judged.future
+      ,
+      verifyDeadline = 5.seconds
+    )
+    val timeouts = StratumMetrics.verificationTimeoutCount
+    val first = job(login)
+    val watch = c.loginWith(first)
+    c.next()
+    c.send(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    asked.future.futureValue
+    val next = job(login, generation = 2L, extra = 1)
+    watch ! JobManager.JobIssued(next)
+    // the verification never ends: the hold (shorter than the deadline) lets the held job out first, then past the
+    // deadline the miner is answered busy
+    manualTime.timePasses(StratumConnection.PushHold)
+    work(c.next()).head shouldBe hex(next.sealHash)
+    manualTime.timePasses(5.seconds - StratumConnection.PushHold)
+    val busy = c.next()
+    busy \ "id" shouldBe JInt(5)
+    (busy \ "error") should not be JNull
+    StratumMetrics.verificationTimeoutCount shouldBe timeouts + 1
+    // the result that comes late writes nothing: the next line is the next job's
+    judged.success(SubmitOutcome.Share)
+    val after = job(login, generation = 3L, extra = 2)
+    watch ! JobManager.JobIssued(after)
+    work(c.next()).head shouldBe hex(after.sealHash)
+  }
+
+  it should "read the next request after a verification's deadline, and not mistake the late result for its answer (B-836)" taggedAs UnitTest in {
+    val first = Promise[SubmitOutcome]()
+    val askedSecond = Promise[Unit]()
+    val asked = new java.util.concurrent.atomic.AtomicInteger(0)
+    val c = new Connection(
+      submit = (_, _, _, _, _) =>
+        if asked.incrementAndGet() == 1 then first.future
+        else
+          askedSecond.trySuccess(())
+          Promise[SubmitOutcome]().future
+      ,
+      verifyDeadline = 5.seconds
+    )
+    val j = job(login)
+    c.loginWith(j)
+    c.next()
+    def submitWork() = c.send(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(
+        j.sealHash
+      )}","${hex(MixDigest)}"]}""")
+    submitWork()
+    manualTime.timePasses(5.seconds)
+    (c.next() \ "error") should not be JNull
+    // a second submit waits; the first's late result must not answer it
+    c.send(s"""{"id":6,"method":"eth_submitWork","params":["0x0000000000000002","${hex(j.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    askedSecond.future.futureValue
+    first.success(SubmitOutcome.Share)
+    manualTime.timePasses(5.seconds)
+    val second = c.next()
+    second \ "id" shouldBe JInt(6)
+    (second \ "error") should not be JNull
+  }
+
   it should "send a quiet login's job again once, and only to a login that has shared (B-818)" taggedAs UnitTest in {
     var now = 0L
     val second = 1000000000L
@@ -367,9 +440,14 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     session.onQuietCheck(quiet) shouldBe empty
     now += 2 * second
     resent(session.onQuietCheck(quiet)) shouldBe Vector(hex(first.sealHash))
-    // once: a miner that is gone is not sent the job every check
+    // once: a miner that is gone is not sent the job every check; step 2 asks for a fresh job (B-855), and again a
+    // quiet time later while no job came, but never sends the job again
     now += 60 * second
+    session.onQuietCheck(quiet) shouldBe Vector(Session.AskFreshJobs)
+    now += 5 * second
     session.onQuietCheck(quiet) shouldBe empty
+    now += 60 * second
+    session.onQuietCheck(quiet) shouldBe Vector(Session.AskFreshJobs)
     // a new job starts it again
     val next = job(login, generation = 2L, extra = 1)
     session.onJob(next)
@@ -390,6 +468,190 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     session.onQuietCheck(quiet) shouldBe empty
   }
 
+  it should "ask for a fresh job a quiet time after the re-send, once a quiet episode (B-855)" taggedAs UnitTest in {
+    var now = 0L
+    val second = 1000000000L
+    val quiet = 15.seconds
+    val session = new Session(Session.Settings(Set(Dialect.EthProxy), BigInt(4000000000L), 4096, 5), () => now)
+    def resent(effects: Vector[Session.Effect]) = effects.collect { case Session.Push(line, _) =>
+      work(parse(line)).head
+    }
+    def share(j: Job, id: Int): Unit =
+      session.onLine(s"""{"id":$id,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(j.sealHash)}","${hex(
+          MixDigest
+        )}"]}""")
+      session.onSubmitted(JInt(id), Right(SubmitOutcome.Share))
+      ()
+    val first = job(login)
+    session.onLine(s"""{"id":1,"method":"eth_submitLogin","params":["$loginHex"]}""")
+    session.onJob(first)
+    share(first, 5)
+    now += 16 * second
+    resent(session.onQuietCheck(quiet)) shouldBe Vector(hex(first.sealHash))
+    // step 2 waits a whole quiet time after step 1
+    now += 14 * second
+    session.onQuietCheck(quiet) shouldBe empty
+    now += 2 * second
+    session.onQuietCheck(quiet) shouldBe Vector(Session.AskFreshJobs)
+    // the first job after the ask, on the same parent with a new seal hash, is the fresh one
+    val fresh = job(login, generation = 2L, extra = 1)
+    fresh.parentHash shouldBe first.parentHash
+    fresh.sealHash should not be first.sealHash
+    val sent = session.onJob(fresh)
+    sent should contain(Session.FreshJobSent)
+    resent(sent) shouldBe Vector(hex(fresh.sealHash))
+    // once an episode: step 1 sends the fresh job again once, as any job, and then nothing
+    now += 16 * second
+    resent(session.onQuietCheck(quiet)) shouldBe Vector(hex(fresh.sealHash))
+    now += 16 * second
+    session.onQuietCheck(quiet) shouldBe empty
+    now += 60 * second
+    session.onQuietCheck(quiet) shouldBe empty
+    // a job on a new parent starts a new episode, and is not the fresh one
+    val nextHead =
+      job(login, generation = 3L, extra = 2).copy(parentHash = BlockHash(ByteString(Array.fill[Byte](32)(7))))
+    session.onJob(nextHead) should not contain Session.FreshJobSent
+    now += 16 * second
+    resent(session.onQuietCheck(quiet)) shouldBe Vector(hex(nextHead.sealHash))
+    now += 16 * second
+    session.onQuietCheck(quiet) shouldBe Vector(Session.AskFreshJobs)
+    // a share after the ask ends the episode: the job that comes then is not counted fresh, and a quiet time later
+    // step 1 comes first again
+    share(nextHead, 6)
+    val afterShare = session.onJob(job(login, generation = 4L, extra = 3).copy(parentHash = nextHead.parentHash))
+    afterShare should not contain Session.FreshJobSent
+    now += 16 * second
+    session.onQuietCheck(quiet).exists(_.isInstanceOf[Session.Push]) shouldBe true
+  }
+
+  it should "ask again a quiet time after a refused ask, and not take a later recommit for the fresh job (B-855)" taggedAs UnitTest in {
+    var now = 0L
+    val second = 1000000000L
+    val quiet = 15.seconds
+    val session = new Session(Session.Settings(Set(Dialect.EthProxy), BigInt(4000000000L), 4096, 5), () => now)
+    val first = job(login)
+    session.onLine(s"""{"id":1,"method":"eth_submitLogin","params":["$loginHex"]}""")
+    session.onJob(first)
+    session.onLine(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    session.onSubmitted(JInt(5), Right(SubmitOutcome.Share))
+    now += 16 * second
+    session.onQuietCheck(quiet).collect { case p: Session.Push => p } should have size 1
+    now += 16 * second
+    session.onQuietCheck(quiet) shouldBe Vector(Session.AskFreshJobs)
+    // the JobManager refused: no job came. Within the quiet period nothing is asked again
+    now += 10 * second
+    session.onQuietCheck(quiet) shouldBe empty
+    // a quiet period after the ask: asked again
+    now += 6 * second
+    session.onQuietCheck(quiet) shouldBe Vector(Session.AskFreshJobs)
+    // refused again, and no check came for more than two quiet periods: a recommit then is not the fresh job
+    now += 40 * second
+    val recommit = job(login, generation = 2L, extra = 1)
+    recommit.parentHash shouldBe first.parentHash
+    session.onJob(recommit) should not contain Session.FreshJobSent
+    // and an ask answered by a job ends the asking: the same-parent job within the window is the fresh one
+    now += 16 * second
+    session.onQuietCheck(quiet).collect { case p: Session.Push => p } should have size 1
+    now += 16 * second
+    session.onQuietCheck(quiet) shouldBe Vector(Session.AskFreshJobs)
+    now += 2 * second
+    session.onJob(job(login, generation = 3L, extra = 2)) should contain(Session.FreshJobSent)
+  }
+
+  it should "not ask for a fresh job after a share that follows the re-send (B-855)" taggedAs UnitTest in {
+    var now = 0L
+    val second = 1000000000L
+    val quiet = 15.seconds
+    val session = new Session(Session.Settings(Set(Dialect.EthProxy), BigInt(4000000000L), 4096, 5), () => now)
+    val first = job(login)
+    session.onLine(s"""{"id":1,"method":"eth_submitLogin","params":["$loginHex"]}""")
+    session.onJob(first)
+    def share(id: Int): Unit =
+      session.onLine(s"""{"id":$id,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+          MixDigest
+        )}"]}""")
+      session.onSubmitted(JInt(id), Right(SubmitOutcome.Share))
+      ()
+    share(5)
+    now += 16 * second
+    session.onQuietCheck(quiet).collect { case p: Session.Push => p } should have size 1
+    // the miner took the job sent again: a share
+    now += 5 * second
+    share(6)
+    now += 16 * second
+    val next = session.onQuietCheck(quiet)
+    next should not contain Session.AskFreshJobs
+    next.collect { case p: Session.Push => p } should have size 1
+  }
+
+  it should "count only work on the latest job as activity, so a miner hashing an older job is still quiet (B-855)" taggedAs UnitTest in {
+    var now = 0L
+    val second = 1000000000L
+    val quiet = 15.seconds
+    val session = new Session(Session.Settings(Set(Dialect.EthProxy), BigInt(4000000000L), 4096, 5), () => now)
+    val first = job(login)
+    session.onLine(s"""{"id":1,"method":"eth_submitLogin","params":["$loginHex"]}""")
+    session.onJob(first)
+    def shareOn(j: Job, id: Int): Unit =
+      session.onLine(s"""{"id":$id,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(j.sealHash)}","${hex(
+          MixDigest
+        )}"]}""")
+      session.onSubmitted(JInt(id), Right(SubmitOutcome.Share))
+      ()
+    shareOn(first, 5)
+    // the miner is moved to a new job, and keeps submitting on the first (as after it found the first job's block)
+    val second2 = job(login, generation = 2L, extra = 1)
+    session.onJob(second2)
+    (6 to 9).foreach { id =>
+      now += 4 * second
+      shareOn(first, id)
+    }
+    // 16 s after the new job, every submit since on the older job: quiet, so the latest job is sent again
+    session.onQuietCheck(quiet).collect { case p: Session.Push => p } should have size 1
+    (10 to 13).foreach { id =>
+      now += 4 * second
+      shareOn(first, id)
+    }
+    // still only the older job's work a quiet period later: a fresh job is asked for
+    session.onQuietCheck(quiet) shouldBe Vector(Session.AskFreshJobs)
+    // a share on the latest job is activity again
+    now += 1 * second
+    shareOn(second2, 14)
+    now += 16 * second
+    session.onQuietCheck(quiet) should not contain Session.AskFreshJobs
+  }
+
+  it should "ask the JobManager for a fresh job, and count it when sent (B-855)" taggedAs UnitTest in {
+    val c = new Connection(submit = (_, _, _, _, _) => Future.successful(SubmitOutcome.Share), quietResend = 3.seconds)
+    val first = job(login)
+    val watch = c.loginWith(first)
+    work(c.next()).head shouldBe hex(first.sealHash)
+    c.send(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    c.next() shouldBe parse("""{"id":5,"jsonrpc":"2.0","result":true}""")
+    // step 1: the job again
+    c.clock.addAndGet(4000000000L)
+    manualTime.timePasses(1.second)
+    work(c.next()).head shouldBe hex(first.sealHash)
+    // step 2, a quiet time later: the JobManager is asked, limited to one rebuild a quiet time
+    c.clock.addAndGet(4000000000L)
+    manualTime.timePasses(1.second)
+    c.jobs.expectMessage(JobManager.FreshJobs(3.seconds))
+    val freshJobs = StratumMetrics.quietFreshJobCount
+    val fresh = job(login, generation = 2L, extra = 1)
+    watch ! JobManager.JobIssued(fresh)
+    work(c.next()).head shouldBe hex(fresh.sealHash)
+    StratumMetrics.quietFreshJobCount shouldBe freshJobs + 1
+    // asked once: the checks after it ask nothing more
+    c.clock.addAndGet(60000000000L)
+    manualTime.timePasses(3.seconds)
+    work(c.next()).head shouldBe hex(fresh.sealHash)
+    c.jobs.expectNoMessage(100.millis)
+  }
+
   it should "write a quiet session's job again on the connection's quiet check (B-818)" taggedAs UnitTest in {
     val c = new Connection(submit = (_, _, _, _, _) => Future.successful(SubmitOutcome.Share), quietResend = 3.seconds)
     val first = job(login)
@@ -404,12 +666,38 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     manualTime.timePasses(1.second)
     c.clock.addAndGet(2000000000L)
     manualTime.timePasses(1.second)
+    val resends = StratumMetrics.quietResendCount
     work(c.next()).head shouldBe hex(first.sealHash)
+    // counted once (B-830)
+    StratumMetrics.quietResendCount shouldBe resends + 1
     // once: the checks after it send nothing, and the next line written is the next job's
     c.clock.addAndGet(60000000000L)
     manualTime.timePasses(3.seconds)
     val next = job(login, generation = 2L, extra = 1)
     watch ! JobManager.JobIssued(next)
+    work(c.next()).head shouldBe hex(next.sealHash)
+  }
+
+  it should "start the quiet check at the first login, not at the accept (B-831)" taggedAs UnitTest in {
+    val c = new Connection(submit = (_, _, _, _, _) => Future.successful(SubmitOutcome.Share), quietResend = 3.seconds)
+    // the connection waits half a tick before it logs in: a check started at the accept would run at 1s and 2s
+    manualTime.timePasses(500.millis)
+    val first = job(login)
+    val watch = c.loginWith(first)
+    work(c.next()).head shouldBe hex(first.sealHash)
+    c.send(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    c.next() shouldBe parse("""{"id":5,"jsonrpc":"2.0","result":true}""")
+    // the quiet time is over, but the first check, a second after the login, is not reached
+    c.clock.addAndGet(3000000000L)
+    manualTime.timePasses(600.millis)
+    val next = job(login, generation = 2L, extra = 1)
+    watch ! JobManager.JobIssued(next)
+    work(c.next()).head shouldBe hex(next.sealHash)
+    // the check at 1s after the login finds the new job quiet: sent again
+    c.clock.addAndGet(3000000000L)
+    manualTime.timePasses(500.millis)
     work(c.next()).head shouldBe hex(next.sealHash)
   }
 

@@ -24,6 +24,9 @@ import com.chipprbots.ethereum.utils.NetworkType
   *   its own `min-share-difficulty`, where it sets one: the floor of its sessions' share difficulty in place of the
   *   block's (spec 031 S5). An ASIC that will not work an easy target and a CPU client that cannot work a hard one can
   *   then share a node, each on its own port
+  * @param backlog
+  *   its `backlog` (B-838): the accept queue of its socket, 1 to 65535. The kernel caps it at `net.core.somaxconn`, so
+  *   a larger value takes effect only where that is raised too
   */
 final case class StratumListener(
     index: Int,
@@ -31,12 +34,20 @@ final case class StratumListener(
     port: Int,
     dialects: Set[Dialect],
     tls: Boolean,
-    minShareDifficulty: Option[BigInt] = None
+    minShareDifficulty: Option[BigInt] = None,
+    backlog: Int = StratumListener.DefaultBacklog
 ):
   def path: String = s"${StratumConfig.Prefix}.listeners.$index"
 
   /** The name the listener's TLS context registers under with the reload loop: one per listener. */
   def reloadName: String = s"stratum-$index"
+
+object StratumListener:
+
+  /** `backlog`'s default: a farm that reconnects at once after a restart or a network blip opens hundreds of
+    * connections within a second, and the 100 of Pekko's own default dropped the SYNs past it (B-838).
+    */
+  val DefaultBacklog: Int = 1024
 
 /** Share difficulty, in expected hashes per share (research R-08): the unit of block difficulty, so a share target and
   * a block target compare directly.
@@ -74,13 +85,17 @@ final case class StratumDifficulty(
   * @param siblingRearm
   *   the sibling safety valve (`verification.sibling-rearm`): where the chain has not moved past a parent this long
   *   after a block on it was handed to import, the next verified block on the parent is handed over too
+  * @param deadline
+  *   how long a submit's verification may take (`verification.deadline`, B-836) before its session is answered busy and
+  *   reads its next request; 1s up to below idle-timeout
   */
 final case class StratumVerification(
     mode: VerificationMode = VerificationMode.Light,
     dagDir: Option[String] = None,
     dagLookahead: Long = 1000L,
     dagRetryBackoff: FiniteDuration = 1.minute,
-    siblingRearm: FiniteDuration = 15.seconds
+    siblingRearm: FiniteDuration = 15.seconds,
+    deadline: FiniteDuration = 30.seconds
 ):
   /** The full-DAG directory, absolute: `dag-dir`, or `<datadir>/pool-dag`. Left where it is the miner's `ethash-dir`,
     * whose `EthashDAGManager` deletes the DAG files there that it does not use (B-784).
@@ -258,6 +273,7 @@ object StratumConfig:
         dagLookahead <- read(block, "verification.dag-lookahead", d.verification.dagLookahead)(_.getLong(_))
         dagBackoff <- read(block, "verification.dag-retry-backoff", d.verification.dagRetryBackoff)(duration)
         siblingRearm <- read(block, "verification.sibling-rearm", d.verification.siblingRearm)(duration)
+        deadline <- read(block, "verification.deadline", d.verification.deadline)(duration)
         coinbases <- read(block, "solo.max-coinbases", d.soloMaxCoinbases)(_.getInt(_))
         malformed <- read(block, "abuse.malformed-limit", d.malformedLimit)(_.getInt(_))
         invalidShares <- read(block, "abuse.invalid-share-limit", d.invalidShareLimit)(_.getInt(_))
@@ -290,7 +306,7 @@ object StratumConfig:
           coinbases,
           malformed,
           invalidShares,
-          StratumVerification(mode, dagDir, dagLookahead, dagBackoff, siblingRearm),
+          StratumVerification(mode, dagDir, dagLookahead, dagBackoff, siblingRearm, deadline),
           abuse,
           statsRetention,
           perLogin,
@@ -314,6 +330,8 @@ object StratumConfig:
       (c.idleTimeout >= 1.second && c.idleTimeout <= 1.hour) -> s"$Prefix.idle-timeout must be within 1s and 1h",
       (c.quietResend == Duration.Zero || (c.quietResend >= 1.second && c.quietResend < c.idleTimeout)) ->
         s"$Prefix.quiet-resend must be 0 (off) or at least 1s and below idle-timeout (${c.idleTimeout})",
+      (c.verification.deadline >= 1.second && c.verification.deadline < c.idleTimeout) ->
+        s"$Prefix.verification.deadline must be at least 1s and below idle-timeout (${c.idleTimeout})",
       (c.firstRequestTimeout >= 1.second && c.firstRequestTimeout <= c.idleTimeout) ->
         s"$Prefix.first-request-timeout must be at least 1s and not exceed idle-timeout (${c.idleTimeout})",
       (c.maxLineBytes >= MinLineBytes && c.maxLineBytes <= MaxLineBytes) ->
@@ -458,7 +476,11 @@ object StratumConfig:
           big(entry, "min-share-difficulty")
         )
       )
-    yield StratumListener(index, interface, port, dialects, tls, floor)
+      backlog <- guard(s"$path.backlog")(
+        if entry.hasPath("backlog") then entry.getInt("backlog") else StratumListener.DefaultBacklog
+      )
+      _ <- Either.cond(backlog >= 1 && backlog <= 65535, (), s"$path.backlog must be within 1 and 65535")
+    yield StratumListener(index, interface, port, dialects, tls, floor, backlog)
 
   // `abuse.*` beyond S3's two keys; `malformed-limit` is S3's, the per-IP count uses it too
   private def abuseOf(block: Config, malformedLimit: Int): Either[String, AbuseSettings] =

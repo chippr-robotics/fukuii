@@ -47,13 +47,15 @@ import com.chipprbots.ethereum.stratum.share.Vardiff
   *     latest. A job that comes while a submit waits for its judgement is pushed right after the submit's answer, or
   *     after the connection's push hold where the judgement is slower (B-818); a login that submitted shares and then
   *     went quiet (no share submitted, no job sent) for the connection's `quiet-resend` is sent its latest job again,
-  *     once per job (B-818: an Etchash ASIC can ignore the job after a block it found, and takes it sent again). The
-  *     share difficulty sent is the session's vardiff difficulty ([[share.Vardiff]], research R-10), but never harder
-  *     than the job's network difficulty (a miner always sends the solutions that are blocks), then raised to the
-  *     `min-share-difficulty` floor; its target is [[share.Difficulty.target]]. A retarget is asked for at each job, so
-  *     a new difficulty applies to the next job only; EthProxy has no message that changes a sent job's target, so the
-  *     job is not sent again. A job sent twice under one seal hash is judged and credited at the easier of its
-  *     difficulties.
+  *     once per job (B-818: an Etchash ASIC can ignore the job after a block it found, and takes it sent again). Still
+  *     quiet one more `quiet-resend` after that, it asks the JobManager for a freshly built job, one with a new seal
+  *     hash on the same parent ([[job.JobManager.FreshJobs]], B-855: the miner can ignore a job it has already seen),
+  *     once until it submits or a new head comes; ES1 sends that job with clean_jobs true. The share difficulty sent is
+  *     the session's vardiff difficulty ([[share.Vardiff]], research R-10), but never harder than the job's network
+  *     difficulty (a miner always sends the solutions that are blocks), then raised to the `min-share-difficulty`
+  *     floor; its target is [[share.Difficulty.target]]. A retarget is asked for at each job, so a new difficulty
+  *     applies to the next job only; EthProxy has no message that changes a sent job's target, so the job is not sent
+  *     again. A job sent twice under one seal hash is judged and credited at the easier of its difficulties.
   *   - **Submit.** Work for a seal hash the session was not sent, or no longer keeps, is stale (21); work for a kept
   *     job is judged by the stage's share validator, at the difficulty the job was sent with. An accepted share (a
   *     block, a sibling or a share) is credited to the vardiff at that difficulty.
@@ -97,6 +99,8 @@ final class Session(
   private var pendingLogin: Option[JValue] = None
   // a submit whose answer waits for its judgement: its job's key, and the difficulty the job was sent with
   private var pendingSubmit: Option[(ByteString, BigInt, Job)] = None
+  // the request id of that submit, for the answer a verification deadline gives (B-836)
+  private var pendingSubmitId: JValue = JNothing
   // the job pushes that came while a submit waited for its judgement, sent right after its answer (B-818)
   private val held = mutable.ArrayBuffer.empty[Effect]
   // the quiet re-send (B-818): whether the login has sent a share, when it last sent one or was last sent work, and
@@ -104,6 +108,13 @@ final class Session(
   private var sharing: Boolean = false
   private var lastActivityAt: Long = nanoTime()
   private var quietResent: Boolean = false
+  // B-855, step 2 of the quiet re-send: a fresh job came in this quiet episode (until a submit or a new head), so the
+  // session asks no more; and an ask is out, its job still to come
+  private var freshAsked: Boolean = false
+  private var freshPending: Boolean = false
+  // the ask counts as answered only by a job that comes before this (twice the quiet period after it): a recommit
+  // long after a refused ask is not the fresh job
+  private var freshExpiresAt: Long = 0L
   // per kept job (by its key: the seal hash for EthProxy, the job id for ES1): this session's submits that hold a mark
   // in the validator's shared set, accepted or waiting (forge's S4 review: a session cannot fill a job's set alone)
   private val marked = mutable.Map.empty[ByteString, Int]
@@ -236,6 +247,15 @@ final class Session(
         val retargeted = vardiff.retarget(nanoTime()).toVector.map(Retargeted(_))
         val difficulty = shareDifficultyOf(job)
         val key = keyOf(job)
+        // the job asked for by a quiet session's step 2 (B-855): the first after the ask, on the same parent, with a
+        // new seal hash. A job on another parent is a new head, and starts the quiet episode again
+        val sameParent = latest.exists(_.job.parentHash == job.parentHash)
+        val fresh = freshPending && nanoTime() - freshExpiresAt <= 0L && sameParent && latest.exists(
+          _.job.sealHash != job.sealHash
+        )
+        freshPending = false
+        if !sameParent then freshAsked = false
+        else if fresh then freshAsked = true
         // a job sent again under one key is judged at the easier of its difficulties: a share the miner found at the
         // first send's target is not refused as low
         val judged = recent.get(key).fold(difficulty)(_.shareDifficulty.min(difficulty))
@@ -258,19 +278,22 @@ final class Session(
               Push(Es1Codec.setDifficulty(Difficulty.es1Wire(difficulty)), None)
             }
             es1Difficulty = Some(difficulty)
-            setDifficulty.toVector :+ Push(Es1Codec.notify(job.id.hex, job.seedHash, job.sealHash, job.clean), measured)
+            // a fresh job replaces the work the miner ignored: clean, so that it drops it (B-855)
+            setDifficulty.toVector :+
+              Push(Es1Codec.notify(job.id.hex, job.seedHash, job.sealHash, job.clean || fresh), measured)
           else Vector(Push(EthProxyCodec.push(sent.work), measured))
+        val freshSent = if fresh then Vector(FreshJobSent) else Vector.empty
         pendingLogin match
           case Some(id) =>
             pendingLogin = None
-            (retargeted :+ Reply(resultLine(id, JBool(true)))) ++ pushes
+            (retargeted :+ Reply(resultLine(id, JBool(true)))) ++ pushes ++ freshSent
           case None if pendingSubmit.isDefined =>
             // a block's import publishes the next head before the block's submit is answered. A miner sent that job
             // before the answer can drop it and idle until the head after (B-818, seen on an Etchash ASIC), so the
             // push waits for the answer, as open-etc-pool and core-geth answer first
             held ++= pushes
-            retargeted
-          case None => retargeted ++ pushes
+            retargeted ++ freshSent
+          case None => retargeted ++ pushes ++ freshSent
 
   /** The JobManager refused the login's coinbase: the cap of solo coinbases on this head is reached (research R-03). */
   def onRefused(reason: String): Vector[Effect] =
@@ -283,6 +306,8 @@ final class Session(
         marked.clear()
         latest = None
         sharing = false
+        freshAsked = false
+        freshPending = false
         es1Difficulty = None
         pendingLogin match
           case Some(id) =>
@@ -313,13 +338,34 @@ final class Session(
     * found and idle until the next head; on a chain it mines alone the next head never comes. A job sent again is one
     * the miner can take, and a share on it is judged as on the first send. A session that never shared (a login without
     * hardware, a slow miner at the floor difficulty before its first share) is not sent anything.
+    *
+    * Step 2 (B-855): a session still quiet `quiet` after its job was sent again asks for a freshly built job
+    * ([[AskFreshJobs]]): a miner can ignore a job it has already seen, the same job sent again included, and take one
+    * with a new seal hash. The JobManager may refuse the ask (a round under way, the clock not past the head's
+    * timestamp, too soon): a session that is still quiet, and that was sent no job, asks again one quiet period later,
+    * and so on while the episode lasts; an ask no job follows within two quiet periods lapses, so a later recommit is
+    * not taken for the fresh job. The episode ends at a submit or at a job on a new parent, and the fresh job ends the
+    * asking (it is sent again once by step 1, as any job is). The first job on the same parent with a new seal hash
+    * after the ask is the fresh one ([[FreshJobSent]]).
     */
   def onQuietCheck(quiet: scala.concurrent.duration.FiniteDuration): Vector[Effect] =
-    if isClosed || busy || !sharing || quietResent || login.isEmpty then Vector.empty
+    if isClosed || busy || !sharing || login.isEmpty then Vector.empty
     else if nanoTime() - lastActivityAt < quiet.toNanos then Vector.empty
     else
+      // the ask of the last check, if no job came after it: it was refused (the JobManager declines a rebuild while a
+      // round is under way, before the clock has moved, or too soon) or lost. It lapses here, and the session asks
+      // again, once a quiet period, for as long as the episode lasts
+      freshPending = false
       latest match
         case None => Vector.empty
+        case Some(_) if quietResent =>
+          if freshAsked then Vector.empty
+          else
+            val now = nanoTime()
+            freshPending = true
+            freshExpiresAt = now + 2 * quiet.toNanos
+            lastActivityAt = now
+            Vector(AskFreshJobs)
         case Some(sent) =>
           quietResent = true
           lastActivityAt = nanoTime()
@@ -337,6 +383,21 @@ final class Session(
     val release = held.toVector
     held.clear()
     if isClosed then Vector.empty else release
+
+  /** The pending submit's verification passed its deadline (B-836): it is answered busy, as a submit the verification
+    * queue refuses is, so the miner retries and the session reads its next request again. The busy is the node's, not
+    * the miner's, so the abuse policy does not count it. The pushes held for the answer go out after it, as they do
+    * after a judgement. Nothing where no submit waits.
+    */
+  def onSubmitTimedOut(): Vector[Effect] =
+    if pendingSubmit.isEmpty then Vector.empty
+    else
+      // no validator counted this share, so the session does, as it counts a busy of its own
+      val answered = onSubmitted(pendingSubmitId, Right(SubmitOutcome.Busy)).map {
+        case scored: Scored => scored.copy(counted = false)
+        case other          => other
+      }
+      if answered.isEmpty then answered else Judged(SubmitOutcome.Busy) +: answered
 
   /** The judgement of the submit `id`. */
   def onSubmitted(id: JValue, outcome: Either[Throwable, SubmitOutcome]): Vector[Effect] =
@@ -480,8 +541,13 @@ final class Session(
       mixDigest: Option[ByteString]
   ): Vector[Effect] =
     sharing = true
-    lastActivityAt = nanoTime()
-    quietResent = false
+    // only work on the latest job shows the miner took it (B-855). A miner still hashing a job it was moved off, such
+    // as the job of a block it just found, keeps submitting; that must not hide that it ignores the latest job
+    if latest.forall(sent => keyOf(sent.job) == key) then
+      lastActivityAt = nanoTime()
+      quietResent = false
+      freshAsked = false
+      freshPending = false
     recent.get(key).map(sent => sent -> nonceOf(sent)) match
       case None =>
         Vector(
@@ -508,6 +574,7 @@ final class Session(
       case Some((sent, Some(nonce))) =>
         if throttledNow then lastVerifiedAt = Some(nanoTime())
         pendingSubmit = Some((key, sent.shareDifficulty, sent.job))
+        pendingSubmitId = id
         marked.update(key, marked.getOrElse(key, 0) + 1)
         Vector(Submit(id, sent.job, nonce, mixDigest, sent.shareDifficulty))
 
@@ -542,6 +609,8 @@ final class Session(
             marked.clear()
             latest = None
             sharing = false
+            freshAsked = false
+            freshPending = false
             es1Difficulty = None
             state = State.Authorized(next)
             authorizedAt = nanoTime()
@@ -789,6 +858,12 @@ object Session:
 
   final case class Authorized(login: Login, dialect: Dialect) extends Effect
   final case class Deauthorized(login: Login) extends Effect
+
+  /** Step 2 of the quiet re-send (B-855): ask the JobManager for a freshly built job on the same head. */
+  case object AskFreshJobs extends Effect
+
+  /** The job asked for by [[AskFreshJobs]] was sent: for the metric and the log. */
+  case object FreshJobSent extends Effect
 
   /** Close the connection once the replies before it are written. */
   final case class Close(reason: String) extends Effect
