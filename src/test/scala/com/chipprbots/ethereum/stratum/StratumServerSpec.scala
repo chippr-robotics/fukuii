@@ -348,7 +348,7 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     c.next() shouldBe parse("""{"id":5,"jsonrpc":"2.0","result":true}""")
   }
 
-  it should "answer busy and write the held job where a verification passes its deadline, and ignore its late result (B-836)" taggedAs UnitTest in {
+  it should "answer busy where a verification passes its deadline, after the held job, and ignore its late result (B-836)" taggedAs UnitTest in {
     val judged = Promise[SubmitOutcome]()
     val asked = Promise[Unit]()
     val c = new Connection(
@@ -368,12 +368,14 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
     asked.future.futureValue
     val next = job(login, generation = 2L, extra = 1)
     watch ! JobManager.JobIssued(next)
-    // the verification never ends: past the deadline the miner is answered busy, then sent the held job
-    manualTime.timePasses(5.seconds)
+    // the verification never ends: the hold (shorter than the deadline) lets the held job out first, then past the
+    // deadline the miner is answered busy
+    manualTime.timePasses(StratumConnection.PushHold)
+    work(c.next()).head shouldBe hex(next.sealHash)
+    manualTime.timePasses(5.seconds - StratumConnection.PushHold)
     val busy = c.next()
     busy \ "id" shouldBe JInt(5)
     (busy \ "error") should not be JNull
-    work(c.next()).head shouldBe hex(next.sealHash)
     StratumMetrics.verificationTimeoutCount shouldBe timeouts + 1
     // the result that comes late writes nothing: the next line is the next job's
     judged.success(SubmitOutcome.Share)
