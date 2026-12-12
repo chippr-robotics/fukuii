@@ -12,11 +12,11 @@ IDs and number new tasks after them.
 
 ## Phase 2: Fixtures and hive (US1; FR-010, FR-011)
 
-- [ ] T002 Fixtures gate: fetch the pinned blockchain fixtures in CI, with an expected-failures file; declare it in
-  `.github/gates.yml` (marshal) (from 032 T091). In progress 2026-12-12: `.github/workflows/eest-hegota.yml`, gate
+- [x] T002 Fixtures gate: fetch the pinned blockchain fixtures in CI, with an expected-failures file; declare it in
+  `.github/gates.yml` (marshal) (from 032 T091). Done 2026-12-12 (#2302): `.github/workflows/eest-hegota.yml`, gate
   `eest-hegota` (informational, `min_tests: 3963`). It runs EestFixtureCorpusSpec on `for_bogota/bogota/` and
   `for_amsterdamtobogotaattime15k/` (3,963), then EngineApiFramePoolBuildSpec on `for_bogota/` (9,527 at the release's
-  counts). Remaining: a first green run on GitHub. No expected-failures file: EestFixtureCorpusSpec has no such
+  counts). First green run on GitHub: Actions run 48945731598 (3,963 / 3,963). No expected-failures file: EestFixtureCorpusSpec has no such
   mechanism and all 3,963 pass, so the gate is "all pass"; one is added only if a release brings a failure to carry.
 - [ ] T003 Block-only validation of frame transactions against the fixtures (from 032 T085)
 - [ ] T004 Run the `tests-hegota-devnet@v0.1.0` fixtures and record the counts per EIP in `research.md`; confirm the
