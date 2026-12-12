@@ -472,8 +472,16 @@ trait ConsensusBuilder:
       // on the unified layout, a block after the merge that is not built on the head is adopted on layers (B-220)
       Some(ChainImporter.adoptingOnLayers(blockchainReader, blockchainWriter, blockExecution, blockchain)),
       // on the hash store, a block after the merge stored with its state is made the head without being executed again
-      Some(ChainImporter.knownBlockAsHead(blockchainReader, blockchainWriter, blockchain))
+      Some(ChainImporter.knownBlockAsHead(blockchainReader, blockchainWriter, blockchain)),
+      // spec 023 S5b-4: admin_importChain stops at a block boundary once the node is fenced
+      fence = chainImportFence
     )
+
+  /** The fence a strict chain import looks at before each block: the node's fence signal ([[Node]]), none in a cake
+    * that has no fence (a test's).
+    */
+  protected def chainImportFence: com.chipprbots.ethereum.utils.FenceState =
+    com.chipprbots.ethereum.utils.FenceState.Never
 
   /** The count of what the node could not follow, on the unified layout (spec 018 C5a part 6): 64 refused fork choices
     * in a row for a fault of this node, and no less than 64 slots; at once for a chain that cannot be reached. '''It
@@ -792,7 +800,14 @@ object PendingTransactionsManagerBuilder:
               pendingTxTopic,
               blockchainReader,
               storagesInstance.storages.stateStorage,
-              txGossipGate = txGossipGate
+              txGossipGate = txGossipGate,
+              codeByHash = hash => storagesInstance.storages.evmCodeStorage.get(hash.value),
+              framePrefixSimulator = Some(
+                new com.chipprbots.ethereum.ledger.FramePrefixSimulator(
+                  blockchainReader,
+                  storagesInstance.storages.evmCodeStorage
+                )
+              )
             )
           )
           .onFailure[Throwable](
@@ -993,6 +1008,13 @@ trait StratumJobsBuilder:
                 s"${com.chipprbots.ethereum.stratum.StratumConfig.Prefix}.events.enabled = false to start without it."
             )
           case Right(outbox) =>
+            // B-845: a consumer upgrading from a node that wrote share events must be told they stopped
+            if !config.events.shares then
+              log.info(
+                s"Stratum events: share and session events are off (${com.chipprbots.ethereum.stratum.StratumConfig.Prefix}" +
+                  ".events.shares = false); only block events are written. A payout consumer that reads pool_events " +
+                  "or pool_subscribe sets it to true."
+              )
             try attachStratumEvents(config, outbox, nodeId, dir)
             catch
               case scala.util.control.NonFatal(e) =>
@@ -1230,7 +1252,12 @@ trait StratumJobsBuilder:
       // S7: the mining events, into the outbox where it is open; the share rate of pool_status either way
       events =
         val sink = stratumEventsOpen.fold[EventSink](EventSink.Off) { (outbox, tracker, _) =>
-          new com.chipprbots.ethereum.stratum.events.OutboxEventSink(outbox, tracker, config.events.includeRemoteAddr)
+          new com.chipprbots.ethereum.stratum.events.OutboxEventSink(
+            outbox,
+            tracker,
+            config.events.includeRemoteAddr,
+            shares = config.events.shares
+          )
         }
         stratumPool.fold(sink)(pool => new CountingEventSink(sink, pool.shareRate))
       ,
@@ -1244,6 +1271,11 @@ trait StratumJobsBuilder:
 
   /** Whether the stratum server runs: started, and not stopped since. */
   def stratumServerRunning: Boolean = Option(stratumSlot).exists(_.running)
+
+  /** Whether a stratum server was started once in this process: [[restartStratumServer]] binds a new one on its
+    * JobManager.
+    */
+  def stratumServerStarted: Boolean = Option(stratumStartedWith).flatten.isDefined
 
   /** Starts the stratum server again after [[stopStratumServer]], in this process (spec 023 S5b-2, the unfence): a new
     * server, with new verification threads and TLS contexts, on the JobManager and configuration of the last start; the
@@ -1490,7 +1522,7 @@ trait GasPriceOracleBuilder:
 trait EthTxServiceBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & PendingTransactionsManagerBuilder & MiningBuilder &
     TxPoolConfigBuilder & StorageBuilder & ActorSystemBuilder & InstanceConfigProvider & GasPriceOracleBuilder &
-    EthBlocksServiceBuilder & PendingSourceBuilder =>
+    EthBlocksServiceBuilder & PendingSourceBuilder & FenceSignalBuilder =>
 
   lazy val ethTxService = new EthTxService(
     blockchain,
@@ -1503,7 +1535,16 @@ trait EthTxServiceBuilder:
     com.chipprbots.ethereum.jsonrpc.RpcTxSubmission.fromConfig(instanceConfig.config),
     gasPriceOracleOpt = Some(gasPriceOracle),
     _forkChoiceManagerOpt = forkChoiceManagerForRpc,
-    pendingSource = pendingSource
+    pendingSource = pendingSource,
+    codeByHash = hash => storagesInstance.storages.evmCodeStorage.get(hash.value),
+    framePrefixSimulator = Some(
+      new com.chipprbots.ethereum.ledger.FramePrefixSimulator(
+        blockchainReader,
+        storagesInstance.storages.evmCodeStorage
+      )
+    ),
+    // spec 023 S5b-4 (T066): transactions answer -32021 while the node is fenced
+    fence = fenceSignal
   )
 
 trait EthBlocksServiceBuilder:
@@ -1726,9 +1767,40 @@ trait JSONRpcControllerBuilder:
     EthSimulateServiceBuilder & EthMiningServiceBuilder & EthBlocksServiceBuilder & EthTxServiceBuilder &
     EthUserServiceBuilder & EthFilterServiceBuilder & NetServiceBuilder & PersonalServiceBuilder & DebugServiceBuilder &
     JSONRpcConfigBuilder & QaServiceBuilder & FukuiiServiceBuilder & McpServiceBuilder & AdminServiceBuilder &
-    TxPoolServiceBuilder & PoolServiceBuilder & DebugTracingServiceBuilder & TraceServiceBuilder & ActorSystemBuilder =>
+    TxPoolServiceBuilder & PoolServiceBuilder & DebugTracingServiceBuilder & TraceServiceBuilder & ActorSystemBuilder &
+    FenceSignalBuilder & SecureRandomBuilder =>
 
   protected def testService: Option[TestService] = None
+
+  /** Where a non-ingest role sends `eth_sendRawTransaction` (spec 023 S6, FR-010): `fukuii.tx-forward`. `None` on the
+    * ingest, which admits transactions itself, and where no endpoint is configured (-32020). An https endpoint's TLS
+    * profile that does not load stops the start, as for every outbound client (spec 030 FR-012).
+    */
+  lazy val txForwarder: Option[com.chipprbots.ethereum.transactions.TxForwarder] =
+    import com.chipprbots.ethereum.transactions.*
+    import com.chipprbots.ethereum.tls.OutboundTls
+    if instanceConfig.role == com.chipprbots.ethereum.utils.Role.Ingest then None
+    else
+      val config = TxForwardConfig(instanceConfig.config)
+      config.endpoint match
+        case None =>
+          log.warn(
+            s"role ${instanceConfig.role.key}: fukuii.tx-forward.endpoint is not set, so eth_sendRawTransaction " +
+              "answers -32020; set it to the chain's ingest JSON-RPC URL"
+          )
+          None
+        case Some(endpoint) =>
+          val https = Option.when(endpoint.scheme == "https")(
+            OutboundTls
+              .forSite(instanceConfig.config, TxForwardConfig.TlsProfileKey, secureRandom)
+              .fold(e => throw new IllegalStateException(e.message), OutboundTls.pekkoHttpsContext)
+          )
+          log.info(
+            s"role ${instanceConfig.role.key}: eth_sendRawTransaction is forwarded to " +
+              s"${endpoint.copy(rawQueryString = None, fragment = None)}, at most ${config.maxPerSecond} a second"
+          )
+          val bucket = new TokenBucket(config.maxPerSecond, config.maxPerSecond, () => System.nanoTime())
+          Some(new TxForwarder(endpoint, config.timeout, https, bucket)(using classicSystem))
 
   /** execution-apis `testing_*` namespace. None by default — the spec requires it be off unless explicitly enabled.
     * Overridden in [[Node]], the only place where EngineApiBuilder's engineApiService and forkChoiceManager are both in
@@ -1763,7 +1835,11 @@ trait JSONRpcControllerBuilder:
       classicSystem,
       poolService = poolService,
       // spec 023 S3: a method this role does not serve answers -32020 (RoleMethodPolicy)
-      role = instanceConfig.role
+      role = instanceConfig.role,
+      // spec 023 S5b-4: testing_* and the chain-writing test_* answer -32021 while the node is fenced
+      fence = fenceSignal,
+      // spec 023 S6: a non-ingest role forwards eth_sendRawTransaction to its ingest
+      txForwarder = txForwarder
     )
 
   // One controller per transport, each answering only the namespaces enabled for that transport
@@ -2088,15 +2164,17 @@ trait RpcIdentityBuilder:
     }
 
 /** The node's one fence signal (spec 023 S5b-2, B-828): handed to every consumer that refuses work while the node is
-  * fenced (the import sink, the PoW pending source, the mining RPC, `qa_mineBlocks`, the stratum admin methods).
-  * Nothing raises it before S5b-4 (B-824), whose `LifecycleController.fence` and `unfence` raise and lower it.
+  * fenced (the import sink, the PoW pending source, the mining RPC, `qa_mineBlocks`, the stratum admin methods, and
+  * since S5b-4 the transaction submissions, `testing_*`, the chain-writing `test_*` and `admin_importChain`). Raised by
+  * `LifecycleController.fence` (through `NodeFenceSteps`) and by a fenced start, lowered by the unfence.
   */
 trait FenceSignalBuilder:
   lazy val fenceSignal: com.chipprbots.ethereum.utils.FenceSignal = new com.chipprbots.ethereum.utils.FenceSignal
 
 /** The ETC mining side of the fence (spec 023 S5b-2): the built-in miner, where mining is enabled, and the stratum
-  * server, where `fukuii.mining.stratum.enabled`; each gated on its own condition, never on the chain. Called by S5b-4
-  * (B-824) at the fence's step 1, after the fence signal is raised, and at the unfence, after it is lowered.
+  * server, where `fukuii.mining.stratum.enabled`; each gated on its own condition, never on the chain. Called by
+  * `NodeFenceSteps` (S5b-4, B-824) at the fence's step 1, after the fence signal is raised, and at the unfence, after
+  * it is lowered.
   */
 trait MiningQuiesceBuilder:
   self: MiningBuilder & StratumJobsBuilder & PendingSourceBuilder & FenceSignalBuilder =>
@@ -2131,8 +2209,13 @@ object MiningQuiesceBuilder:
 trait LifecycleControllerBuilder:
   self: InstanceConfigProvider =>
 
+  /** What the fence and the unfence drive (spec 023 S5b-4): the node's subsystems, which a node that can be fenced
+    * (`BaseNode`) gives; read at the first fence, once the node is built. Unwired elsewhere: a fence is refused.
+    */
+  protected def fenceSteps: com.chipprbots.ethereum.admin.FenceSteps = com.chipprbots.ethereum.admin.FenceSteps.Unwired
+
   lazy val lifecycleController: com.chipprbots.ethereum.admin.LifecycleController =
-    new com.chipprbots.ethereum.admin.LifecycleController(instanceConfig.role)
+    new com.chipprbots.ethereum.admin.LifecycleController(instanceConfig.role, steps = () => fenceSteps)
 
 trait JSONRpcHttpServerBuilder:
   self: ActorSystemBuilder & BlockchainBuilder & JSONRpcControllerBuilder & JSONRpcHealthcheckerBuilder &
@@ -2797,6 +2880,9 @@ trait Node
 
   override def stateRecoveryForSync: Option[com.chipprbots.ethereum.ledger.StateRecovery] = stateRecovery
 
+  // spec 023 S5b-4: admin_importChain stops at a block boundary once the node is fenced
+  override protected def chainImportFence: com.chipprbots.ethereum.utils.FenceState = fenceSignal
+
   // execution-apis `testing_*` block-production namespace. Constructed here because this is the
   // only assembly point where EngineApiBuilder (engineApiService, forkChoiceManager) and the
   // JSON-RPC controller meet. Constructing it does NOT expose it: JsonRpcBaseController only
@@ -2815,6 +2901,8 @@ trait Node
       miningConfig.gasLimitTarget,
       Option.when(blockchainReader.holdsStateInPlace)(
         TestingService.importInPlace(blockchainReader, blockExecution)(using blockchainConfig)
-      )
+      ),
+      // spec 023 S5b-4 (beacon W2): the commit's store and head move under the fence's barrier
+      fence = fenceSignal
     )(using blockchainConfig)
   )

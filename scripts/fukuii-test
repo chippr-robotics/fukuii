@@ -12,7 +12,7 @@ set -euo pipefail
 TIER="${1:-essential}"
 case "$TIER" in
   only|o)          shift; CMD="testOnly $*" ;;
-  quick|q)         CMD="crypto / test" ;;
+  quick|q)         CMD="crypto / testOnly -- -l DifferentialTest" ;;
   essential|e)     CMD="testEssential" ;;
   standard|s)      CMD="testStandard" ;;
   comprehensive|c) CMD="testComprehensive" ;;

@@ -88,7 +88,8 @@ class EthTxServiceAdmissionSpec
       noHead: Boolean = false,
       stateMissing: Boolean = false,
       stateNotHeld: Boolean = false,
-      rpc: RpcTxSubmission = RpcTxSubmission.Default
+      rpc: RpcTxSubmission = RpcTxSubmission.Default,
+      fence: com.chipprbots.ethereum.utils.FenceState = com.chipprbots.ethereum.utils.FenceState.Never
   ):
     val pool: TestProbe[PendingTransactionsManager.Command] = createTestProbe[PendingTransactionsManager.Command]()
     var accounts: Map[Address, Account] = Map.empty
@@ -120,7 +121,8 @@ class EthTxServiceAdmissionSpec
         5.seconds,
         null,
         system.scheduler,
-        rpc
+        rpc,
+        fence = fence
       )(using
         cfg
       )
@@ -228,6 +230,30 @@ class EthTxServiceAdmissionSpec
     f.admitted(sign(accessListTx(id), k1, Some(id)))
     f.admitted(sign(dynamicFeeTx(id), k2, Some(id)))
     f.admitted(sign(setCodeTx(id), k4, Some(id)))
+  }
+
+  // spec 023 S5b-4 (T066): while the ingest is fenced every local submission is refused with -32021, before it is
+  // decoded or judged, and never handed to the pool; once the fence is lowered the same transaction is admitted
+  "eth_sendRawTransaction on a fenced ingest" should "answer -32021 and pool nothing, then admit once unfenced" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val fence = new com.chipprbots.ethereum.utils.FenceSignal
+    val f = new Fixture(sepolia, 9_000_000, sepoliaPrague, fence = fence)
+    val id = sepolia.chainId.value
+    val k = newKey()
+    f.fund(k)
+    val stx = sign(legacy(), k, Some(id))
+    fence.raise()
+    f.submit(stx) shouldBe Left(JsonRpcError.IngestFenced)
+    JsonRpcError.IngestFenced.code shouldBe -32021
+    // undecodable bytes too: the refusal comes first
+    f.submitRaw(Array[Byte](1, 2, 3)) shouldBe Left(JsonRpcError.IngestFenced)
+    // eth_sendTransaction and personal_sendTransaction meet the same gate (PersonalService.submitLocal)
+    f.service.admitLocal(stx, None) shouldBe Left(JsonRpcError.IngestFenced)
+    f.pool.expectNoMessage(100.millis)
+    fence.lower()
+    f.admitted(stx)
   }
 
   // EIP-7702 / go-ethereum SetCodeAuthorization: a tuple field out of bounds makes the tx undecodable, so it is refused
@@ -816,8 +842,38 @@ class EthTxServiceAdmissionSpec
     )
     val raw = v1(List(blobA), List(commitmentA), cellProofsA).networkEncoding(stx).toArray
     raw.head shouldBe FrameTransaction.Type
-    // decoded from its wrapper (a decode failure answers -32600, not this); the pool takes no type 6 until T088
+    // decoded from its wrapper (a decode failure answers -32600, not this); shipped Sepolia has no Bogotá
     f.refusedRaw(raw, "transaction type not supported: type 6 rejected, pool not yet in Bogota")
+  }
+
+  // Spec 033 T007 P3: from Bogotá the pool takes a frame tx it can evaluate directly, and the RPC answers its hash.
+  "a frame tx (type 6) at a Bogotá head" should "be admitted, the transaction hash returned, and handed to the pool" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val bogotaTs = ts(sepolia, _.amsterdamTimestamp) + 1_000
+    val bogota = sepolia.copy(forkTimestamps = sepolia.forkTimestamps.copy(bogotaTimestamp = Some(bogotaTs)))
+    val f = new Fixture(bogota, 9_000_000, bogotaTs + 12, headGasLimit = 60_000_000)
+    val k = newKey()
+    f.fund(k)
+    import com.chipprbots.ethereum.transactions.FrameTestTxs
+    val stx = SignedTransaction(
+      FrameTestTxs.signed(k, bogota.chainId.value, Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()))
+    )
+    f.admitted(stx)
+    // a blob-carrying one is refused, saying what the pool does not take yet
+    val blobs = SignedTransaction(
+      FrameTestTxs.signed(
+        k,
+        bogota.chainId.value,
+        Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()),
+        blobs = List(vhash(commitmentA))
+      )
+    )
+    f.refusedRaw(
+      v1(List(blobA), List(commitmentA), cellProofsA).networkEncoding(blobs).toArray,
+      "frame transaction not supported by this pool yet: a blob-carrying frame transaction"
+    )
   }
 
   it should "refuse versioned hashes that do not match the commitments" taggedAs (UnitTest, RPCTest) in {

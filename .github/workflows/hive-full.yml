@@ -142,6 +142,13 @@ jobs:
       checktimelimit: '300s'
       # A shard that produced almost nothing is a broken shard, not a pass.
       min_tests: 20
+      # The waivers of gate hive-full in .github/gates.yml, one branch each (Gate Integrity C7): the 111
+      # legacy consensus vectors and the 50 per consume suite (stable@v5.4.0) that expect EIP-7610's
+      # storage condition, which fukuii no longer applies (B-723, B-857). Every shard gets the whole
+      # list: each pattern is anchored on its own suite's names and matches nothing in the others.
+      # Each shard leaves out the ones it runs, and fails if one of them passes; aggregate-full.py also
+      # fails a waiver that matched no test, or a number of tests other than its `cases`.
+      gate_exclude: '^InitCollision_d[0-3]g0v0_|^InitCollisionParis_d[0-3]g0v0_|^create2collisionStorage_d[0-2]g0v0_(?!Byzantium$)|^create2collisionStorageParis_d[0-2]g0v0_|^RevertInCreateInInitCreate2_d0g0v0_|^RevertInCreateInInitCreate2Paris_d0g0v0_|^RevertInCreateInInit_d0g0v0_(?!Frontier$)(?!Homestead$)(?!EIP15[08]$)|^RevertInCreateInInit_Paris_d0g0v0_|^dynamicAccountOverwriteEmpty_d0g0v0_|^dynamicAccountOverwriteEmpty_Paris_d0g0v0_|^tests/paris/eip7610_create_collision/test_initcollision\.py::test_init_collision_create_opcode\[fork_[a-z]+-blockchain_test_from_state_test-opcode_create2?-non-empty-balance-(?!oog-)[a-z]+-initcode\]|^tests/paris/eip7610_create_collision/test_initcollision\.py::test_init_collision_create_tx\[fork_[a-z]+-tx_type_[0-2]-blockchain_test_from_state_test-non-empty-balance-(?!oog-)[a-z]+-initcode\]|^tests/static/state_tests/stCreate2/create2collisionStorageParisFiller\.json::create2collisionStorageParis\[fork_[a-z]+-blockchain_test_from_state_test-d[0-2]\]|^tests/static/state_tests/stCreate2/RevertInCreateInInitCreate2ParisFiller\.json::RevertInCreateInInitCreate2Paris\[fork_[a-z]+-blockchain_test_from_state_test-\]|^tests/static/state_tests/stExtCodeHash/dynamicAccountOverwriteEmpty_ParisFiller\.yml::dynamicAccountOverwriteEmpty_Paris\[fork_[a-z]+-blockchain_test_from_state_test-\]|^tests/paris/eip7610_create_collision/test_initcollision\.py::test_init_collision_create_opcode\[fork_[a-z]+-blockchain_test_engine_from_state_test-opcode_create2?-non-empty-balance-(?!oog-)[a-z]+-initcode\]|^tests/paris/eip7610_create_collision/test_initcollision\.py::test_init_collision_create_tx\[fork_[a-z]+-tx_type_[0-2]-blockchain_test_engine_from_state_test-non-empty-balance-(?!oog-)[a-z]+-initcode\]|^tests/static/state_tests/stCreate2/create2collisionStorageParisFiller\.json::create2collisionStorageParis\[fork_[a-z]+-blockchain_test_engine_from_state_test-d[0-2]\]|^tests/static/state_tests/stCreate2/RevertInCreateInInitCreate2ParisFiller\.json::RevertInCreateInInitCreate2Paris\[fork_[a-z]+-blockchain_test_engine_from_state_test-\]|^tests/static/state_tests/stExtCodeHash/dynamicAccountOverwriteEmpty_ParisFiller\.yml::dynamicAccountOverwriteEmpty_Paris\[fork_[a-z]+-blockchain_test_engine_from_state_test-\]'
       hive_ref: ${{ github.event.inputs.hive_ref || 'master' }}
 
   aggregate:
@@ -157,11 +164,17 @@ jobs:
         with:
           pattern: hive-logs-*
           path: artifacts
+      # aggregate-full.py reads the hive-full waivers from .github/gates.yml (B-857).
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install PyYAML
+        run: pip install --disable-pip-version-check 'pyyaml>=6'
       - name: Verdict per suite
         run: |
           set -o pipefail
           python3 scripts/hive/aggregate-full.py artifacts --suites "${{ needs.plan.outputs.suites }}" \
-            | tee artifacts/verdict.md
+            --gates .github/gates.yml | tee artifacts/verdict.md
       - name: Upload failing-test lists
         if: always()
         uses: actions/upload-artifact@v6

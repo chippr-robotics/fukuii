@@ -25,10 +25,11 @@ import com.chipprbots.ethereum.testing.Tags.*
   *
   * `selfdestruct-stored-storage.json` is seven tests@v21.0.0 fixtures for Paris and Shanghai, trimmed to the replayed
   * fields like the others, in which SELFDESTRUCT removes a contract whose storage trie has stored nodes, and in four of
-  * them the address is created again. From Cancun on that cannot happen (EIP-6780 removes only a contract created in
-  * the same transaction, EIP-7610 refuses a creation over storage), so the Cancun-to-Amsterdam vectors, and the whole
-  * Amsterdam corpus, never reset a trie that holds a row. Without the reset in `deleteAccount` these seven leave the
-  * removed contract's rows behind, and fail.
+  * them the address is created again. From Cancun on SELFDESTRUCT cannot do that (EIP-6780 removes only a contract
+  * created in the same transaction), so the Cancun-to-Amsterdam vectors here never reset a trie that holds a row. A
+  * creation over an account with storage, which the create rules let through (EIP-684; since B-723 no chain applies
+  * EIP-7610), resets one too: [[WorldStorageResetSpec]] covers it. Without the reset in `deleteAccount` these seven
+  * leave the removed contract's rows behind, and fail.
   *
   * The whole corpus runs the same mirror with `EEST_POSITIONS=1` ([[EestFixtureCorpusSpec]]).
   */

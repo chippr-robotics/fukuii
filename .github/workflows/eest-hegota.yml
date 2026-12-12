@@ -1,0 +1,185 @@
+name: EEST Hegota
+
+# Replays the hegota-devnet-0 fixture release (execution-specs tests-hegota-devnet@v0.1.0) for Bogotá, the EL fork
+# of hegota-devnet-0 (spec 033 T002, B-761). Declared in .github/gates.yml as `eest-hegota`, tier informational.
+#
+#   1. EestFixtureCorpusSpec replays the Bogotá and Amsterdam->Bogotá blockchain_tests (3,963) through the block
+#      import path. EEST_MIN_TESTS makes a missing corpus FAIL rather than cancel, and a partial one fail its count.
+#      There is no expected-failures list: the spec fails on any divergence, and all 3,963 pass.
+#   2. EngineApiFramePoolBuildSpec puts every single-frame-transaction test of for_bogota/ through the pool's local
+#      admission and the payload builder. On a release it knows by `.meta/index.json`'s root hash it asserts the
+#      release's exact counts (9,527 tests: 146 admitted and built to the fixture's hash, 9,381 refused by policy).
+#      It runs without EEST_FILTER (a filter turns the counts off), so it is a separate sbt run from step 1. Without
+#      a corpus it cancels rather than fails, and has no minimum of its own, so the job checks its log: the line
+#      `corpus: <release>` (printed only when the known release's counts are asserted) must be there, and no test
+#      may be canceled.
+#
+# The fixtures are a devnet release, pinned at v0.1.0. Re-pin by changing EEST_RELEASE, EEST_ROOT_HASH and the counts
+# (here, in gates.yml and in EngineApiFramePoolBuildSpec's KnownCorpora) when a new release is cut.
+#
+# The corpus is not vendored. The release asset is ~1.86 GB with its members in sorted order;
+# scripts/eest/fetch_fixtures.py streams it and stops after for_bogota/ (~650 MB read, ~4.0 GB unpacked, including
+# the 284 MB release index), and the result is cached per release tag.
+
+on:
+  # Starts on every PR and lets the `changes` job decide, as eest-amsterdam.yml does, so that the check reports on
+  # every PR if it is ever promoted to required.
+  pull_request:
+    branches: [staging, main]
+  push:
+    branches: [staging, main]
+    paths:
+      - 'src/main/**'
+      - 'src/test/scala/com/chipprbots/ethereum/ledger/Eest*'
+      - 'src/test/scala/com/chipprbots/ethereum/consensus/engine/EestBuilderReplay.scala'
+      - 'src/test/scala/com/chipprbots/ethereum/consensus/engine/EngineApiFramePoolBuildSpec.scala'
+      - 'src/test/resources/eest-regression/bogota-frame-pool.json'
+      - 'scripts/eest/**'
+      - '.github/workflows/eest-hegota.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eest-hegota-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  EEST_RELEASE: tests-hegota-devnet@v0.1.0
+  EEST_ASSET: fixtures_hegota-devnet.tar.gz
+  # `root_hash` of the release's fixtures/.meta/index.json: a replaced asset fails before any test runs.
+  EEST_ROOT_HASH: '0x861c49191a89286a4682242aab40c5ea95c17f741374d0195c3dd0d81375c6df'
+
+jobs:
+  changes:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/_hive-changes.yml
+    with:
+      paths: |
+        src/main/
+        src/test/scala/com/chipprbots/ethereum/ledger/Eest*
+        src/test/scala/com/chipprbots/ethereum/consensus/engine/EestBuilderReplay.scala
+        src/test/scala/com/chipprbots/ethereum/consensus/engine/EngineApiFramePoolBuildSpec.scala
+        src/test/resources/eest-regression/bogota-frame-pool.json
+        scripts/eest/
+        .github/workflows/eest-hegota.yml
+        build.sbt
+        project/
+
+  eest-hegota:
+    name: EEST Hegota
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+          cache: 'sbt'
+
+      - name: Cache Coursier
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/coursier
+            ~/.ivy2/cache
+            ~/.sbt
+          key: ${{ runner.os }}-sbt-25-${{ hashFiles('**/build.sbt', '**/build.properties', '**/Dependencies.scala', '**/plugins.sbt') }}
+          restore-keys: |
+            ${{ runner.os }}-sbt-25-
+            ${{ runner.os }}-sbt-
+
+      - name: Set up SBT
+        uses: ./.github/actions/setup-sbt
+
+      - name: Cache fixtures
+        id: fixtures-cache
+        uses: actions/cache@v5
+        with:
+          path: eest-fixtures
+          # The workflow is in the key because it holds the --prefix list the cache was fetched with.
+          key: eest-${{ env.EEST_RELEASE }}-bogota-${{ hashFiles('scripts/eest/fetch_fixtures.py', '.github/workflows/eest-hegota.yml') }}
+
+      - name: Fetch fixtures
+        if: steps.fixtures-cache.outputs.cache-hit != 'true'
+        run: |
+          python3 scripts/eest/fetch_fixtures.py eest-fixtures --release "$EEST_RELEASE" --asset "$EEST_ASSET" \
+            --prefix fixtures/.meta/ \
+            --prefix fixtures/blockchain_tests/for_amsterdamtobogotaattime15k/ \
+            --prefix fixtures/blockchain_tests/for_bogota/
+
+      - name: Check the release is the pinned one
+        run: |
+          set -euo pipefail
+          found=$(head -c 4096 eest-fixtures/fixtures/.meta/index.json | grep -o '"root_hash": *"0x[0-9a-f]*"' | grep -o '0x[0-9a-f]*' || true)
+          if [ "$found" != "$EEST_ROOT_HASH" ]; then
+            echo "::error::$EEST_RELEASE has root_hash ${found:-<none>}, pinned $EEST_ROOT_HASH: the asset changed. Re-pin."
+            exit 1
+          fi
+          echo "$EEST_RELEASE root_hash $found"
+
+      - name: Replay Bogotá and Amsterdam->Bogotá through the import path
+        run: sbt "testOnly *EestFixtureCorpusSpec"
+        env:
+          FUKUII_DEV: true
+          EEST_FIXTURES: ${{ github.workspace }}/eest-fixtures/fixtures/blockchain_tests
+          EEST_FILTER: '^(for_bogota/bogota/|for_amsterdamtobogotaattime15k/)'
+          # The filtered corpus holds 3,963 tests; fewer means a partial fetch, which must fail rather than pass.
+          EEST_MIN_TESTS: '3963'
+          EEST_REPORT: ${{ github.workspace }}/eest-report.txt
+          EEST_TRACE: "1"
+          FUKUII_TEST_HEAP: 4g
+
+      - name: Put every single-frame-transaction test through the pool and the payload builder
+        run: |
+          set -o pipefail
+          sbt "testOnly *EngineApiFramePoolBuildSpec" 2>&1 | tee eest-pool.log
+        env:
+          FUKUII_DEV: true
+          # The blockchain_tests directory; the spec finds the release index in its parent's .meta/.
+          EEST_FIXTURES: ${{ github.workspace }}/eest-fixtures/fixtures/blockchain_tests
+          FUKUII_TEST_HEAP: 4g
+
+      - name: Check the pool run asserted the release's counts
+        run: |
+          set -euo pipefail
+          # The spec cancels (not fails) without a corpus, and checks only a floor on a release it does not know.
+          if grep -Eq 'canceled [1-9]' eest-pool.log; then
+            echo "::error::a test was canceled: the pool corpus did not run."
+            exit 1
+          fi
+          if ! grep -Fq "corpus: $EEST_RELEASE" eest-pool.log; then
+            echo "::error::EngineApiFramePoolBuildSpec did not assert $EEST_RELEASE's counts (no 'corpus: $EEST_RELEASE' line)."
+            exit 1
+          fi
+          echo "pool corpus run asserted $EEST_RELEASE's counts"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '```'
+            if [ -f eest-report.txt ]; then sed -n '1,/^failures/p' eest-report.txt; else echo "No eest-report.txt: the replay did not happen."; fi
+            if [ -f eest-pool.log ]; then grep -E 'tests with one frame tx|rejected blocks with one frame tx|corpus: |Tests: ' eest-pool.log || true; else echo "No eest-pool.log: the pool run did not happen."; fi
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: eest-hegota-report
+          path: |
+            eest-report.txt
+            eest-pool.log
+          if-no-files-found: warn

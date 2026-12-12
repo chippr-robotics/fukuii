@@ -6,6 +6,7 @@ import com.chipprbots.ethereum
 
 import com.chipprbots.ethereum.domain.AccessListItem
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.utils.BlockchainConfig
@@ -172,12 +173,13 @@ object EvmConfig:
     // `bogota-timestamp`. Its rules are Amsterdam's until EIP-8141 (slice 8), as go-ethereum's
     // `newBogotaInstructionSet` is `newAmsterdamInstructionSet` (core/vm/jump_table.go, master 91bc0a9). A chain conf
     // that declares Bogotá declares Amsterdam at or before it (BlockchainConfig refuses otherwise), so on any loaded
-    // chain this overlay restates the Amsterdam one above; EIP-8141 adds its rules here.
+    // chain this overlay restates the Amsterdam one above; EIP-8141, EIP-8151 (spec 033 T019) and EIP-7851 (T018: the
+    // `0xef0101` indicator and SETSELFDELEGATE, which is in `BogotaOpCodes`) add their rules here.
     if blockchainConfig.isBogotaTimestamp(timestamp) then
       config = config
         .copy(feeSchedule = new FeeSchedule.AmsterdamFeeSchedule, opCodeList = BogotaOpCodes)
         .withAmsterdamEips
-        .copy(eip8141Enabled = true)
+        .copy(eip8141Enabled = true, eip8151Enabled = true, eip7851Enabled = true)
     config
 
   /** returns the evm config that should be used for given block
@@ -448,8 +450,20 @@ case class EvmConfig(
     eip8141Enabled: Boolean = false,
     /** Seam for EIP-7906 (spec 033): frame mode 4 (ASSERT). Off on every config; while off, mode 4 is invalid. */
     eip7906Enabled: Boolean = false,
-    /** Seam for EIP-8151 (spec 033): ECRECOVER halts inside a PROOF frame's pure context. Off on every config. */
-    eip8151Enabled: Boolean = false
+    /** EIP-8151 (ETH Bogotá; spec 033 T019): ECRECOVER returns the recovered address only when its raw code is empty or
+      * exactly an EIP-7702 delegation indicator, or when the account vouches for the input in its transient storage; a
+      * successful recovery pays the account access and code read, and warms and records the account
+      * (`EllipticCurveRecovery.run`). ECRECOVER is a state-reading precompile, so a STATICCALL to it halts in a PROOF
+      * frame's pure context (`FrameOpCodes.pureForbids`). Set by the Bogotá overlay only.
+      */
+    eip8151Enabled: Boolean = false,
+    /** EIP-7851 (ETH Bogotá; spec 033 T018), pinned at EIPs 3e077bf4 and execution-specs hegota-devnet-0 58942c65: an
+      * ECDSA-disabled delegation `0xef0101 || address` is a delegation indicator for execution ([[delegationTarget]]),
+      * an authority whose code is one authorizes nothing, its key sends no transaction, and SETSELFDELEGATE records a
+      * pending indicator that the top-level frame writes when it ends successfully (`VM.run`). Set by the Bogotá
+      * overlay only.
+      */
+    eip7851Enabled: Boolean = false
 ):
 
   import feeSchedule.*
@@ -466,6 +480,18 @@ case class EvmConfig(
     opCodeList.opCodeFor(byte)
 
   private def hasOpCode(op: OpCode): Boolean = opCodeList.opCodeFor(op.code).contains(op)
+
+  /** The delegate an account's code names, if the code is a delegation indicator this fork recognises: `0xef0100 ||
+    * address` (EIP-7702), and from EIP-7851 (`eip7851Enabled`) also `0xef0101 || address`. Whether EIP-7702 is active
+    * at all stays with each caller, as it was. One Boolean test on top of the EIP-7702 parse, so a CALL on any other
+    * fork pays nothing more.
+    */
+  def delegationTarget(code: ByteString): Option[Address] =
+    if eip7851Enabled then SetCodeTransaction.parseAnyDelegation(code) else SetCodeTransaction.parseDelegation(code)
+
+  /** Whether `code` is a delegation indicator this fork recognises; see [[delegationTarget]]. */
+  def isDelegationIndicator(code: ByteString): Boolean =
+    if eip7851Enabled then SetCodeTransaction.isAnyDelegation(code) else SetCodeTransaction.isDelegation(code)
 
   /** EIP-1153 TLOAD/TSTORE: in the opcode table (ETH Cancun, ETC Fork 1). */
   def eip1153Enabled: Boolean = hasOpCode(TLOAD) && hasOpCode(TSTORE)

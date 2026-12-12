@@ -62,15 +62,33 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
         // `gas_left` is consumed, as for any exceptional halt.
         stateGasReservoir = context.initialStateGasReservoir,
         evmStateGasUsed = 0,
-        stateGasBaseline = context.initialStateGasReservoir
+        stateGasBaseline = context.initialStateGasReservoir,
+        pendingDelegations = context.pendingDelegations
       )
     else
-      context.recipientAddr match
+      val result = context.recipientAddr match
         case Some(recipientAddr) =>
           call(context, recipientAddr)
 
         case None =>
           create(context)._1
+      commitPendingDelegations(result)
+
+  /** EIP-7851: "Pending delegation indicators are written when a top-level frame ends without reverting and without an
+    * exceptional halt" (execution-specs `process_top_level` and `execute_frame`, `commit_pending_delegations`). `run`
+    * is the top-level frame of every caller: a transaction, a system call, each frame of a frame transaction, and the
+    * RPC's calls; nested frames enter through `call` and `create`. A creation's post-hoc code-deposit failure is
+    * already in `result.error` here (`saveNewContract`), so it writes nothing. The write charges no gas and cannot
+    * fail; the indicators are cleared with it. Before Bogotá the map is always empty and this is one emptiness test.
+    */
+  private def commitPendingDelegations(result: PR): PR =
+    if result.pendingDelegations.isEmpty then result
+    else if result.error.isDefined then result.copy(pendingDelegations = Map.empty)
+    else
+      val written = result.pendingDelegations.foldLeft(result.world) { case (w, (authority, delegate)) =>
+        w.saveCode(authority, SetCodeTransaction.addressToEcdsaDisabledDelegation(delegate))
+      }
+      result.copy(world = written, pendingDelegations = Map.empty)
 
   /** Message call - Θ function in YP
     *
@@ -106,8 +124,18 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
           else if context.evmConfig.eip8141Enabled &&
             context.recipientAddr.exists(com.chipprbots.ethereum.domain.FrameTransaction.ProtocolVerifiers.contains)
           then
+            // A halted frame, so its state gas is restored to its baseline as every halted frame's is (execution-specs
+            // `process_call`: `restore_state_gas`, then `forfeit_remaining_gas`). That only moves anything for a
+            // transaction sent to the verifier with value: its EIP-2780 pre-execution NEW_ACCOUNT charge is undone with
+            // the transfer, drawn from the reservoir it is refilled, drawn from gas_left it is forfeited with the rest
+            // (B-851). A sub-call's context carries no spill and its baseline is its reservoir, so there it is a no-op.
             invalidCallResult(context, Set.empty, Set.empty)
-              .copy(error = Some(FrameHalt("message call to a claim-only protocol verifier")), gasRemaining = 0)
+              .copy(
+                error = Some(FrameHalt("message call to a claim-only protocol verifier")),
+                gasRemaining = 0,
+                stateGasFromGasLeft = context.stateGasFromGasLeft
+              )
+              .withStateGasRestoredToBaseline
           else
             val recipientAddr = context.recipientAddr.getOrElse(
               throw new IllegalArgumentException("Recipient address must be defined for message call")
@@ -186,7 +214,8 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
     else
       // The account's own code is read once: its delegation designator, if any, is both what redirects execution to
       // the target's code and the address the frame must warm (it used to be parsed from a second getCode).
-      SetCodeTransaction.parseDelegation(code) match
+      // EIP-7851: from Bogotá an ECDSA-disabled indicator (`0xef0101`) executes its delegate's code too.
+      config.delegationTarget(code) match
         // EIP-8141: a delegation to a protocol verifier resolves to empty code, as one to a precompile does.
         case Some(target)
             if config.eip8141Enabled && com.chipprbots.ethereum.domain.FrameTransaction.ProtocolVerifiers
@@ -257,20 +286,15 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
                 .map(s => context.world.create2Address(context.callerAddr, s, context.inputData))
                 .getOrElse(context.world.createAddress(context.callerAddr))
 
-              // EIP-684: revert a CREATE if the target address already has non-empty code/nonce.
-              // EIP-7610: additionally revert if the address has non-empty storage. The EIP is RETROACTIVE — "from
-              // genesis" — so on ETH it is not fork-gated: Besu (ContractCreationProcessor.accountExists), EELS and
-              // go-ethereum v1.14-v1.17 (GetStorageRoot) apply it on every fork, and ethereum/legacytests
-              // RevertInCreateInInit(_Create2) expect the collision on Byzantium..Berlin. The EEST
-              // `valid_from("Paris")` marker only limits where those fixtures are generated. (The previous Paris-only
-              // gate, via isPoS, is kept as a disjunct so no PoS configuration changes.)
-              // ETC keeps core-geth's rule — nonce/code only (core/vm/evm.go create) — on every fork. Hitting a
-              // storage-only account needs a CREATE address collision (its creator's nonce has moved on; CREATE2 would
-              // need a keccak preimage), so the choice cannot change ETC history.
-              val eip7610 = context.evmConfig.blockchainConfig.isEthereum || context.blockHeader.isPoS
-              val conflict =
-                if eip7610 then context.world.nonEmptyCodeOrNonceOrStorageAccount(contractAddr)
-                else context.world.nonEmptyCodeOrNonceAccount(contractAddr)
+              // EIP-684: a CREATE collides when the target address has a non-zero nonce or non-empty code, on every
+              // chain and every fork. ETH also refused a target with storage alone (EIP-7610, retroactive) from the
+              // legacytests refill (PR #5) on, as Besu and go-ethereum v1.14-v1.17 do. Removed 2026-12-12 on the
+              // owner's decision to follow go-ethereum master, which has dropped that condition and skips the
+              // ethereum/tests families that expect it (RevertInCreateInInit, InitCollisionParis,
+              // dynamicAccountOverwriteEmpty_Paris, create2collisionStorageParis) (B-723). ETC never had it
+              // (core-geth). A create that lands on a storage-only account replaces its storage whole
+              // (`initialiseAccount`).
+              val conflict = context.world.nonEmptyCodeOrNonceAccount(contractAddr)
 
               /** Specification of https://eips.ethereum.org/EIPS/eip-1283 states, that `originalValue` should be taken
                 * from world which is left after `a reversion happens on the current transaction`, so in current scope
@@ -451,7 +475,10 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
       // silently destroy the parent's reservoir.
       stateGasReservoir = context.stateGasReservoir,
       evmStateGasUsed = context.evmStateGasUsed,
-      stateGasBaseline = context.stateGasBaselineOverride.getOrElse(context.stateGasReservoir)
+      stateGasBaseline = context.stateGasBaselineOverride.getOrElse(context.stateGasReservoir),
+      // EIP-7851: the caller drops a failed call's result, but the map goes back as it came so that no result built
+      // here can wipe the transaction's pending indicators.
+      pendingDelegations = context.pendingDelegations
     )
 
   private def exceedsMaxContractSize(context: PC, config: EvmConfig, contractCode: ByteString): Boolean =

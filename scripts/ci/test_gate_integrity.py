@@ -180,6 +180,14 @@ def m_incomplete_waiver(root: Path) -> None:
          f"    pattern: {w['pattern']}\n")
 
 
+def m_hive_full_waiver_without_cases(root: Path) -> None:
+    """C6 — a hive-full waiver without `cases` (B-857: aggregate-full.py needs the exact count)."""
+    import yaml as _y
+    doc = _y.safe_load((root / ".github/gates.yml").read_text(encoding="utf-8"))
+    w = next(w for w in doc.get("waivers") or [] if w.get("gate") == "hive-full")
+    edit(root, ".github/gates.yml", f"    cases: {w['cases']}\n", "")
+
+
 def m_undeclared_exclusion(root: Path) -> None:
     """C7 — a workflow excludes a test no waiver declares.
 
@@ -403,6 +411,7 @@ def main() -> int:
     print(" waiver checks")
     case("C6  expired waiver fails", True, "C6", m_expired_waiver)
     case("C6  incomplete waiver fails", True, "C6", m_incomplete_waiver)
+    case("C6  hive-full waiver without `cases` fails", True, "C6", m_hive_full_waiver_without_cases)
     case("C7  undeclared gate_exclude fails", True, "C7", m_undeclared_exclusion)
     case("C7  undeclared sim_skip fails", True, "C7", m_undeclared_skip)
     case("C7  undeclared gate_exclude in a second job fails", True, "C7", m_undeclared_exclusion_in_second_job)

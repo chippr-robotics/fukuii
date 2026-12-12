@@ -9,6 +9,7 @@ import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.crypto.leansphincs.LeanSphincs
 import com.chipprbots.ethereum.crypto.leansphincs.LeanSphincsParams
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.Frame
 import com.chipprbots.ethereum.domain.FrameTransaction
 
 /** EIP-8141's two claim-only protocol verifiers (EIP-8141 @ 2a8d5a46, "Protocol Verifiers"; EELS `devnets/hegota/0` @
@@ -46,6 +47,20 @@ object ProtocolVerifiers:
       case Verifier.Secp256k1   => secp256k1(input)
       case Verifier.LeanSphincs => leanSphincs(input)
     )
+
+  /** A proof frame whose resolved target is a protocol verifier: whether its claim holds, `None` for any other target
+    * (a contract verifier runs code, a precompile or empty code fails; those are the frame loop's).
+    *
+    * The frame first pays the access to its target from `limits.execution`. A proof frame's own access set holds the
+    * precompiles and the protocol verifiers ("Pure Context"), so the charge is always `warmAccess`; the verifier then
+    * runs on what is left ([[claimHolds]]). Reads no state: the frame loop asks it for each such proof frame, and the
+    * pool asks it before it reads any state (EIP-8141 "Acceptance Algorithm", step 5).
+    */
+  def proofFrameClaim(f: Frame, sender: Address, sigHash: ByteString, warmAccess: BigInt): Option[Boolean] =
+    forAddress(f.resolvedTarget(sender)).map { v =>
+      warmAccess <= f.executionLimit &&
+      claimHolds(v, FrameTransaction.proofInput(f, sigHash), f.executionLimit - warmAccess)
+    }
 
   private val Secp256k1N: BigInt =
     BigInt("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141", 16)

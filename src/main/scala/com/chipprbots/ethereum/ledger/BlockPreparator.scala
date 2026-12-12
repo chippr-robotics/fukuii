@@ -768,7 +768,8 @@ class BlockPreparator(
           checkpointWorldState,
           paidWrites,
           executionGrant,
-          reservoir
+          reservoir,
+          evmConfigForTx.eip7851Enabled
         )
         AuthorizationPhase(
           world = applied.world,
@@ -869,7 +870,7 @@ class BlockPreparator(
           // `resolve_delegated_code_address`), so its delegate is not accessed.
           val atVerifier = context.evmConfig.eip8141Enabled && FrameTransaction.ProtocolVerifiers.contains(recipient)
           if !context.preExecutionOutOfGas && context.evmConfig.eip7702Enabled && !atVerifier then
-            SetCodeTransaction.parseDelegation(worldAfterAuths.getCode(recipient)).foreach(recorder.recordAccount)
+            context.evmConfig.delegationTarget(worldAfterAuths.getCode(recipient)).foreach(recorder.recordAccount)
 
   /** EIP-3607: a transaction whose sender has deployed code is invalid, and so is its block. The rule has no fork: the
     * EIP applies it from genesis, as go-ethereum and core-geth do (`preCheck`, `ErrSenderNoEOA`) and execution-specs
@@ -1167,7 +1168,8 @@ class BlockPreparator(
       world: InMemoryWorldStateProxy
   )(implicit blockchainConfig: BlockchainConfig): (InMemoryWorldStateProxy, BigInt, Set[Address]) =
     authList.foldLeft((world, BigInt(0), Set.empty[Address])) { case ((w, refund, warm), auth) =>
-      processAuthorization(auth, w) match
+      // Pre-Amsterdam only (`applyAuthorizationPhase`), and EIP-7851 is a Bogotá rule: no `0xef0101` skip here.
+      processAuthorization(auth, w, eip7851Enabled = false) match
         case AuthorizationOutcome.Skipped            => (w, refund, warm)
         case AuthorizationOutcome.Invalid(authority) => (w, refund, warm + authority)
         case AuthorizationOutcome.Applied(authority, newWorld, existed) =>
@@ -1201,7 +1203,8 @@ class BlockPreparator(
       world: InMemoryWorldStateProxy,
       paidWrites: Set[Address],
       gasLeft: BigInt,
-      reservoir: BigInt
+      reservoir: BigInt,
+      eip7851Enabled: Boolean
   )(implicit blockchainConfig: BlockchainConfig): AmsterdamAuthorizations =
 
     @tailrec
@@ -1233,7 +1236,7 @@ class BlockPreparator(
       remaining match
         case Nil => applied
         case auth :: rest =>
-          processAuthorization(auth, applied.world) match
+          processAuthorization(auth, applied.world, eip7851Enabled) match
             case AuthorizationOutcome.Skipped => loop(rest, applied, meter, paid, delegationSetFor)
             case AuthorizationOutcome.Invalid(authority) =>
               loop(
@@ -1251,8 +1254,11 @@ class BlockPreparator(
                   if paid.contains(authority) then BigInt(0) else AmsterdamGas.AccountWrite
                 ),
                 AuthorizationCharge.State(
+                  // EIP-7851: "held an indicator before the transaction" counts either prefix (execution-specs
+                  // `delegated_before_tx`). Parity only: an authority that held `0xef0101` was skipped above.
                   if setsIndicator && !delegationSetFor.contains(authority) &&
-                    !SetCodeTransaction.isDelegation(world.getCode(authority))
+                    !(if eip7851Enabled then SetCodeTransaction.isAnyDelegation(world.getCode(authority))
+                      else SetCodeTransaction.isDelegation(world.getCode(authority)))
                   then AmsterdamGas.GasAuthBase
                   else BigInt(0)
                 )
@@ -1330,14 +1336,23 @@ class BlockPreparator(
   /** One EIP-7702 authorization tuple, processed against the world as it stands after the tuples before it. */
   private def processAuthorization(
       auth: SetCodeAuthorization,
-      world: InMemoryWorldStateProxy
+      world: InMemoryWorldStateProxy,
+      eip7851Enabled: Boolean
   )(implicit blockchainConfig: BlockchainConfig): AuthorizationOutcome =
     recoverAuthority(auth) match
       case None                => AuthorizationOutcome.Skipped
       case Some(authorityAddr) =>
         // Step 5: the authority has no code, or only a delegation indicator.
         val code = world.getCode(authorityAddr)
-        if code.nonEmpty && !SetCodeTransaction.isDelegation(code) then AuthorizationOutcome.Invalid(authorityAddr)
+        val indicator =
+          if eip7851Enabled then SetCodeTransaction.isAnyDelegation(code) else SetCodeTransaction.isDelegation(code)
+        if code.nonEmpty && !indicator then AuthorizationOutcome.Invalid(authorityAddr)
+        // EIP-7851 Validation: "if `authority` currently has code that is exactly 23 bytes long and starts with
+        // `0xef0101`, any authorization signed by `authority` must be considered invalid and skipped" (execution-specs
+        // `validate_authorization`: after the authority is added to `accessed_authorities`, so it stays warm and in the
+        // block access list, as an authorization invalid for its code or nonce does).
+        else if eip7851Enabled && SetCodeTransaction.isEcdsaDisabledDelegation(code) then
+          AuthorizationOutcome.Invalid(authorityAddr)
         else
           // Step 6: the authority's nonce equals the tuple's.
           val existing = world.getAccount(authorityAddr)

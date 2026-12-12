@@ -113,7 +113,8 @@ object ProgramContext:
         // EIP-8141: a delegation at a protocol verifier's address is not followed, so it is not charged.
         tx.receivingAddress
           .filterNot(r => evmConfig.eip8141Enabled && FrameTransaction.ProtocolVerifiers.contains(r))
-          .flatMap(r => SetCodeTransaction.parseDelegation(world.getCode(r)).map(r -> _)) match
+          // EIP-7851: from Bogotá an ECDSA-disabled indicator is dispatched, and charged, as an EIP-7702 one.
+          .flatMap(r => evmConfig.delegationTarget(world.getCode(r)).map(r -> _)) match
           case None => BigInt(0)
           case Some((recipient, target)) =>
             val warm =
@@ -261,6 +262,11 @@ case class ProgramContext[W <: WorldStateProxy[W, S], S <: Storage[S]](
     warmAddresses: Set[Address],
     warmStorage: Set[(Address, StorageKey)],
     transientStorage: Map[(Address, StorageKey), BigInt] = Map.empty,
+    /** EIP-7851: the pending delegation indicators (authority -> delegate of its `0xef0101` indicator) the transaction
+      * has recorded so far. Threaded and adopted exactly like `transientStorage`; `VM.run` writes them when the
+      * top-level frame ends without an error. Always empty before Bogotá.
+      */
+    pendingDelegations: Map[Address, Address] = Map.empty,
     createdAddresses: Set[Address] = Set.empty,
     precompileRelocations: Map[Address, Address] = Map.empty,
     blobVersionedHashes: Seq[ByteString] = Seq.empty,

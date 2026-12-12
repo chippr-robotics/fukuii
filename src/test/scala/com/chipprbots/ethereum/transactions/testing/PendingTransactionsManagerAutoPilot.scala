@@ -29,7 +29,7 @@ case class PendingTransactionsManagerAutoPilot(pendingTransactions: Set[PendingT
 
         removeTransactions(obsoleteTxs).addTransactions(Set(SignedTransactionWithSender(newStx, newStxSender)))
 
-      case SubmitLocalTransaction(newStx, newStxSender, _, _, _, replyTo) =>
+      case SubmitLocalTransaction(newStx, newStxSender, _, _, _, replyTo, _) =>
         replyTo ! Right(())
         val obsoleteTxs = pendingTransactions
           .filter(ptx => ptx.stx.senderAddress == newStxSender && ptx.stx.tx.tx.nonce == newStx.tx.nonce)

@@ -115,12 +115,12 @@ object TransactionResponse:
             Some(encodeAuthorizationList(tx.authorizationList))
           )
         case tx: FrameTransaction =>
-          // EIP-8141: `maxFeePerGas` carries `max_fee` (the budget, kept as before); the frames and `maxFee` are added
-          // below; the sender is `from` (execution-apis PR-907).
+          // EIP-8141: `maxFee` (the budget, a total in wei, added below) is not a per-gas `maxFeePerGas`, which
+          // go-ethereum's RPCTransaction leaves out for this type; the sender is `from` (execution-apis PR-907).
           (
             BigInt(6),
             Some(tx.chainId),
-            Some(tx.maxFee),
+            None,
             Some(tx.maxPriorityFeePerGas),
             None,
             None,

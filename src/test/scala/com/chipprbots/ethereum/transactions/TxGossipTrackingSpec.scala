@@ -266,3 +266,28 @@ class TxGossipTrackingSpec extends AnyFlatSpec with Matchers:
     ann.busy(peerA) shouldBe false
     ann.get(h(2), peerA) shouldBe None // left out of the answer to its own request: given up
   }
+
+  "RefusedHashes" should "remember a hash for its age, and no longer" taggedAs UnitTest in {
+    val clock = new Clock
+    val refused = new RefusedHashes(10, 1.minute, clock.fn)
+    refused.add(h(1))
+    refused.contains(h(1)) shouldBe true
+    refused.contains(h(2)) shouldBe false
+    clock.now = 60_000L
+    refused.contains(h(1)) shouldBe true
+    clock.now = 60_001L
+    refused.contains(h(1)) shouldBe false
+    refused.add(h(2)) // expires the stale entry
+    refused.size shouldBe 1
+  }
+
+  it should "never hold more than its cap, forgetting the oldest first" taggedAs UnitTest in {
+    val refused = new RefusedHashes(100, 1.hour, new Clock().fn)
+    (1 to 1000).foreach(i => refused.add(h(i)))
+    refused.size shouldBe 100
+    refused.contains(h(1000)) shouldBe true
+    refused.contains(h(901)) shouldBe true
+    refused.contains(h(900)) shouldBe false
+    refused.clear()
+    refused.size shouldBe 0
+  }

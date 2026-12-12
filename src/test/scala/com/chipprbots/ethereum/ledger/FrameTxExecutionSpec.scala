@@ -261,6 +261,23 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       .keySet should not contain FrameTransaction.Secp256k1Verifier
   }
 
+  it should "forfeit, as execution gas, the new-account charge a value transfer to it drew from gas_left" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // B-851, EEST `test_transaction_to_verifier[non_zero_value]`: the EIP-2780 NEW_ACCOUNT charge (183,600) for the
+    // dead verifier address is undone with the transfer when the call halts (execution-specs `process_call`:
+    // `restore_state_gas` returns the spill to gas_left, then `forfeit_remaining_gas` burns it). So no state gas is
+    // left charged, the whole gas limit is execution gas, and the header's max(execution, state) is the gas limit.
+    FrameTransaction.ProtocolVerifiers.foreach { verifier =>
+      val stx = dynamicFeeTx(Some(verifier), value = 1, gasLimit = 1000000, config = bogota)
+      val r = preparator.executeTransaction(stx, senderAddress, header, world)(using bogota)
+      r.vmError.collect { case h: FrameHalt => h } shouldBe defined
+      (r.gasUsed, r.executionGasUsed, r.stateGasUsed) shouldBe (BigInt(1000000), BigInt(1000000), BigInt(0))
+      r.worldState.getAccount(verifier) shouldBe None
+    }
+  }
+
   "A smart account" should "approve with the APPROVE instruction and pay from its own balance" taggedAs (
     UnitTest,
     ConsensusTest
@@ -323,6 +340,8 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     attempt("5f5400").isLeft shouldBe true
     attempt("5f5f5f5f610b0b5afa5000").isLeft shouldBe true
     attempt("5f5ffd").isLeft shouldBe true
+    // EIP-8151: ECRECOVER reads the recovered account's code, so a STATICCALL to it halts in the pure context.
+    attempt("5f5f5f5f60015afa5000").left.map(_.reason).left.getOrElse("") should include("proof frame 1")
   }
 
   "A proof frame" should "be invalid when it targets a precompile or an account without code" taggedAs (
@@ -708,4 +727,132 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     only(short).frames(2).status shouldBe 1
     only(short).frames(2).stateGasUsed shouldBe BigInt(0)
     short.worldState.getAccount(created) shouldBe None
+  }
+
+  // ── B-854: a frame targeting a precompile extends the transaction-scoped sets, it does not replace them ──
+
+  /** Runs `proof, approve, CREATE from Factory (factoryCode), DEFAULT frame to the IDENTITY precompile` and then
+    * `after`, on `w`.
+    */
+  private def createThenPrecompile(
+      factoryCode: String,
+      after: Vector[Frame],
+      prepare: InMemoryWorldStateProxy => InMemoryWorldStateProxy = identity
+  ) =
+    val Factory = Address(Hex.decode("0000000000000000000000000000000000fac701"))
+    val w = prepare(withCode(world, Factory, code(factoryCode)))
+    val created = com.chipprbots.ethereum.jsonrpc.CallErrors.createAddress(Factory, 0) // the factory's nonce is 0
+    val create = frame(Frame.ModeSender, 0, Some(Factory), 200000, 400000)
+    val identityFrame = frame(Frame.ModeDefault, 0, Some(Address(0x04)), 10000, 0)
+    val result = preparator
+      .executeTransactions(
+        Seq(SignedTransaction(signed(Vector(proofPlaceholder, selfApprove, create, identityFrame) ++ after))),
+        w,
+        header
+      )(using bogota)
+      .fold(e => fail(e.reason), identity)
+    only(result).frames.drop(2).map(_.status).forall(_ == 1) shouldBe true
+    (result, created)
+
+  "A frame targeting a precompile" should "keep the deletions an earlier frame scheduled" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // Factory: CREATE(0, 30, 2) of the initcode 0x30ff, SELFDESTRUCT(ADDRESS): a contract destroyed in the transaction
+    // that created it (EIP-6780), so it is scheduled for deletion at the end of the transaction. The identity frame
+    // after it hands back no deletions of its own; the transaction's set must still hold the address.
+    val (result, created) = createThenPrecompile("6130ff5f52" + "6002601e5ff000", Vector.empty)
+    result.worldState.getAccount(created) shouldBe None
+  }
+
+  it should "keep the addresses an earlier frame created, for EIP-6780 in a later frame" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // The address held 1 wei before the transaction, so only the transaction's created set (not "absent from the
+    // pre-state") tells a later SELFDESTRUCT that the contract is new. Factory: CREATE(0, 22, 10) of initcode
+    // RETURN(30, 2) over 0x30ff; the runtime 0x30ff is SELFDESTRUCT(ADDRESS). The last frame calls it: created in this
+    // transaction, so the account is scheduled for deletion, which at Bogota clears nonce, code and storage and keeps
+    // the balance (execution-specs `clear_account_preserving_balance`; the sweep to itself moves nothing). Had the
+    // identity frame dropped the created set, SELFDESTRUCT would only sweep, leaving the code and nonce 1 in place.
+    val Factory = Address(Hex.decode("0000000000000000000000000000000000fac701"))
+    val child = com.chipprbots.ethereum.jsonrpc.CallErrors.createAddress(Factory, 0)
+    val destroy = frame(Frame.ModeSender, 0, Some(child), 50000, 0)
+    val (result, created) = createThenPrecompile(
+      "6961" + "30ff5f526002601ef3" + "5f52" + "600a60165ff000",
+      Vector(destroy),
+      _.saveAccount(child, Account(nonce = UInt256(0), balance = UInt256(1)))
+    )
+    created shouldBe child
+    result.worldState.getCode(created) shouldBe ByteString.empty
+    result.worldState.getAccount(created) shouldBe Some(Account(nonce = UInt256(0), balance = UInt256(1)))
+  }
+
+  // ── EIP-7851 with EIP-8141's default code: the set-delegate operation (spec 033 T017) ──
+
+  private def setDelegateFrame(delegate: Address, exec: BigInt = 10000, state: BigInt = 40000, flags: Long = 0) =
+    frame(Frame.ModeSender, flags, None, exec, state)
+      .copy(data = FrameTransaction.SetDelegateSelector ++ delegate.bytes)
+  private val Ef0101Toggle: ByteString = SetCodeTransaction.addressToEcdsaDisabledDelegation(Toggle)
+
+  "The set-delegate operation" should "write 0xef0101 || delegate for the sender at once, for 9,000 and AUTH_BASE" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // The next frame already runs the delegate: Toggle's SSTORE(1, calldata word 0) lands in the SENDER's storage.
+    val next = frame(Frame.ModeSender, 0, None, 50000, 97920).copy(data = ByteString(UInt256(5).bytes.toArray))
+    val result = ok(signed(Vector(proofPlaceholder, selfApprove, setDelegateFrame(Toggle), next)))
+    result.worldState.getCode(senderAddress) shouldBe Ef0101Toggle
+    only(result).frames(2).status shouldBe 1
+    // the sender's warm entry access (100) + SETSELFDELEGATE_WRITE_GAS; AUTH_BASE = 23 x 1,530; the sender exists
+    (only(result).frames(2).executionGasUsed, only(result).frames(2).stateGasUsed) shouldBe (
+      BigInt(9100),
+      BigInt(35190)
+    )
+    result.worldState.getStorage(senderAddress).load(UInt256(1)) shouldBe BigInt(5)
+  }
+
+  it should "revert, charging the entry access only, on malformed data or a zero delegate" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val long =
+      setDelegateFrame(Toggle).copy(data = FrameTransaction.SetDelegateSelector ++ Toggle.bytes ++ ByteString(0))
+    Seq(long, setDelegateFrame(Address(0))).foreach { f =>
+      val result = ok(signed(Vector(proofPlaceholder, selfApprove, f)))
+      (only(result).frames(2).status, only(result).frames(2).executionGasUsed) shouldBe (0, BigInt(100))
+      result.worldState.getCode(senderAddress) shouldBe ByteString.empty
+    }
+  }
+
+  it should "halt, consuming its execution limit and writing nothing, when a pool cannot cover a charge" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    Seq(setDelegateFrame(Toggle, state = 35189), setDelegateFrame(Toggle, exec = 9099)).foreach { f =>
+      val result = ok(signed(Vector(proofPlaceholder, selfApprove, f)))
+      val r = only(result).frames(2)
+      (r.status, r.executionGasUsed, r.stateGasUsed) shouldBe (0, f.executionLimit, BigInt(0))
+      result.worldState.getCode(senderAddress) shouldBe ByteString.empty
+    }
+  }
+
+  it should "be undone with an atomic batch whose later frame fails" taggedAs (UnitTest, ConsensusTest) in {
+    val revert = frame(Frame.ModeSender, 0, Some(Reverter), 10000, 0)
+    val result =
+      ok(signed(Vector(proofPlaceholder, selfApprove, setDelegateFrame(Toggle, flags = Frame.AtomicBatchFlag), revert)))
+    result.worldState.getCode(senderAddress) shouldBe ByteString.empty
+  }
+
+  it should "leave the sender's key unable to send an ECDSA transaction later in the block" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val first = SignedTransaction(signed(Vector(proofPlaceholder, selfApprove, setDelegateFrame(Toggle))))
+    val second = dynamicFeeTx(Some(recipient), value = 1, gasLimit = 100_000, nonce = 1, config = bogota)
+    val err = preparator.executeTransactions(Seq(first, second), world, header)(using bogota) match
+      case Left(e)  => e
+      case Right(r) => fail(s"executed: $r")
+    err.reason should startWith("SENDER_NOT_EOA")
+    err.stateBeforeError.acumReceipts.size shouldBe 1
   }

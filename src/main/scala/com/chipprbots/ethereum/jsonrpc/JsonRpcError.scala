@@ -49,6 +49,18 @@ object JsonRpcError extends JsonMethodsImplicits:
     */
   val IngestFenced: JsonRpcError = JsonRpcError(-32021, "ingest is fenced", None)
 
+  /** The cap of [[ForwardRateCapExceeded]]'s `data` (spec 023 data-model §6). */
+  case class ForwardRateCap(maxPerSecond: Int)
+
+  given forwardRateCap: JsonEncoder[ForwardRateCap] = (cap: ForwardRateCap) =>
+    JObject("maxPerSecond" -> JInt(cap.maxPerSecond))
+
+  /** -32022 (spec 023 S6, the fleet registry of data-model §6): this process's transaction forwarding bucket
+    * (`fukuii.tx-forward.max-per-second`) is empty; the transaction was not sent to the ingest.
+    */
+  def ForwardRateCapExceeded(maxPerSecond: Int): JsonRpcError =
+    JsonRpcError(-32022, "transaction forwarding rate cap exceeded", ForwardRateCap(maxPerSecond))
+
   case class RateLimitInformation(backoffSeconds: Long)
   def RateLimitError(backoffSeconds: Long): JsonRpcError =
     JsonRpcError(-32005, "request rate exceeded", RateLimitInformation(backoffSeconds))

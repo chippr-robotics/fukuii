@@ -1027,7 +1027,7 @@ object BlockExecution:
         if failure.isEmpty && code.nonEmpty then
           // EIP-7928: execution-specs `process_checked_system_transaction` checks the code on an untracked state, then
           // makes the call, which reads the target as any call does. All four share block access index n + 1.
-          accessRecorder.foreach(BlockExecution.recordSystemCallTarget(w, queueAddr, _))
+          accessRecorder.foreach(BlockExecution.recordSystemCallTarget(w, queueAddr, evmConfig, _))
           val context =
             BlockExecution.systemCallContext(
               header,
@@ -1247,10 +1247,12 @@ object BlockExecution:
   private[ledger] def recordSystemCallTarget(
       world: InMemoryWorldStateProxy,
       target: Address,
+      evmConfig: EvmConfig,
       recorder: BlockAccessRecorder
   ): Unit =
     recorder.recordAccount(target)
-    SetCodeTransaction.parseDelegation(world.getCode(target)).foreach(recorder.recordAccount)
+    // EIP-7851: from Bogotá an ECDSA-disabled indicator's delegate is read as an EIP-7702 one's.
+    evmConfig.delegationTarget(world.getCode(target)).foreach(recorder.recordAccount)
 
   /** A block's state changes before its first transaction, in block import's order: the DAO fork block's drain; then,
     * from Amsterdam, the EIP-4788 / EIP-2935 system calls (EIP-7928 block access index 0), and before it the direct
@@ -1507,10 +1509,10 @@ object BlockExecution:
     // EIP-7928: the target is read even when it has no code (execution-specs `create_evm` resolves its code first;
     // EEST `bal_4788_absent_contract`), and its reads stay when the call fails
     // (`bal_pre_execution_call_failure_keeps_read_drops_write`).
-    accessRecorder.foreach(recordSystemCallTarget(world, target, _))
+    val evmConfig = EvmConfig.forBlock(header.number.value, header.unixTimestamp, blockchainConfig)
+    accessRecorder.foreach(recordSystemCallTarget(world, target, evmConfig, _))
     if world.getCode(target).isEmpty then world
     else
-      val evmConfig = EvmConfig.forBlock(header.number.value, header.unixTimestamp, blockchainConfig)
       val context = systemCallContext(header, world, target, input, evmConfig, accessRecorder, precompileRelocations)
       val result =
         new com.chipprbots.ethereum.vm.VM[InMemoryWorldStateProxy, InMemoryWorldStateProxyStorage].run(context)

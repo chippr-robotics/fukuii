@@ -62,7 +62,12 @@ class FrameTxRpcJsonSpec extends AnyFlatSpec with Matchers:
     field(json, "maxPriorityFeePerGas") shouldBe Some(JString("0x3"))
     field(json, "blobVersionedHashes") shouldBe Some(JArray(List(JString("0x01" + "07" * 31))))
     field(json, "nonceKeys") shouldBe Some(JArray(Nil))
-    for absent <- List("v", "r", "s", "yParity") do withClue(absent)(field(json, absent) shouldBe None)
+    // go-ethereum's RPCTransaction: `maxFee` is the budget and there is no per-gas `maxFeePerGas`; no ECDSA fields
+    for absent <- List("v", "r", "s", "yParity", "maxFeePerGas", "accessList") do
+      withClue(absent)(field(json, absent) shouldBe None)
+    field(json, "to") shouldBe Some(JNull)
+    field(json, "value") shouldBe Some(JString("0x0"))
+    field(json, "input") shouldBe Some(JString("0x"))
 
     val JArray(fs) = field(json, "frames").get: @unchecked
     fs.size shouldBe 2
@@ -104,6 +109,30 @@ class FrameTxRpcJsonSpec extends AnyFlatSpec with Matchers:
     )
     val lj = transactionResponseJsonEncoder.encodeJson(legacy)
     for absent <- List("frames", "sender", "maxFee", "nonceKeys") do withClue(absent)(field(lj, absent) shouldBe None)
+  }
+
+  it should "marshal a frame transaction as go-ethereum's Transaction.MarshalJSON does (eth_signTransaction, fill)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val json = SignTransactionResult.encodeTransaction(SignedTransaction(frameTx()), None)
+    field(json, "type") shouldBe Some(JString("0x6"))
+    field(json, "sender") shouldBe Some(JString("0x" + "00" * 19 + "aa"))
+    field(json, "from") shouldBe None
+    field(json, "maxFee") shouldBe Some(JString("0xf4240"))
+    field(json, "maxFeePerGas") shouldBe Some(JNull)
+    field(json, "maxPriorityFeePerGas") shouldBe Some(JString("0x3"))
+    field(json, "nonceKeys") shouldBe None // omitempty: the reserved list is empty
+    val JArray(fs) = field(json, "frames").get: @unchecked
+    fs.size shouldBe 2
+    field(fs.head, "mode") shouldBe Some(JString("0x1"))
+    field(fs.head, "target") shouldBe Some(JString("0x" + "00" * 19 + "bb"))
+    field(fs.head, "gasLimit") shouldBe Some(JString("0x2710"))
+    field(fs.head, "stateGasLimit") shouldBe Some(JString("0x0"))
+    field(fs(1), "target") shouldBe None // null target: key omitted
+    field(fs(1), "stateGasLimit") shouldBe Some(JString("0x7"))
+    field(fs(1), "value") shouldBe Some(JString("0x5"))
+    field(fs(1), "data") shouldBe Some(JString("0x"))
   }
 
   private def receiptJson(tx: FrameTransaction, hdr: BlockHeader): JValue =

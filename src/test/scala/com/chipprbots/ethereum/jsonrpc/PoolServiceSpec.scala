@@ -130,6 +130,8 @@ class PoolServiceSpec extends AnyFlatSpec with Matchers:
     val alices = run(f.service.workers(PoolWorkersRequest(login = Some(alice)))).toOption.get.workers
     alices.map(_.worker) should contain theSameElementsAs Seq("rig1", "rig2")
     run(f.service.workers(PoolWorkersRequest(limit = 1, offset = 2))).toOption.get.workers.size shouldBe 1
+    // B-840: offset + limit past Int.MaxValue does not wrap into a negative bound
+    run(f.service.workers(PoolWorkersRequest(limit = 1000, offset = Int.MaxValue))).toOption.get.workers shouldBe empty
     val first = encode(PoolWorkersResponse(alices.filter(_.worker == "rig1")))
     first \ "login" shouldBe JArray(List(JString(alice.toString)))
     (first \ "accepted") shouldBe JArray(List(JLong(1)))
@@ -161,12 +163,43 @@ class PoolServiceSpec extends AnyFlatSpec with Matchers:
       Left("fromHeight: not a block number")
   }
 
+  it should "answer -32052 with the events' reason where there is no tracker, not an empty list (B-833)" taggedAs UnitTest in {
+    val disabled = new Fixture(events = false, eventsOn = Some(false))
+    run(disabled.service.foundBlocks(PoolFoundBlocksRequest())) shouldBe Left(EventsDisabled)
+    val starting = new Fixture(events = false, eventsOn = Some(true))
+    run(starting.service.foundBlocks(PoolFoundBlocksRequest())) shouldBe Left(EventsStarting)
+    starting.pool.detach()
+    run(starting.service.foundBlocks(PoolFoundBlocksRequest())) shouldBe Left(EventsStopping)
+  }
+
   "pool_bans" should "list the bans in force as key, reason and until" taggedAs UnitTest in {
     val f = new Fixture()
     f.abuse.ban(BanKey.Ip(InetAddress.getByName("192.0.2.10")), 10.minutes, "flood")
     val json = encode(run(f.service.bans(PoolBansRequest())).toOption.get)
     json \ "key" shouldBe JArray(List(JString("ip:192.0.2.10")))
     json \ "reason" shouldBe JArray(List(JString("flood")))
+  }
+
+  it should "page the bans, soonest to end first, from the params' limit and offset (B-832)" taggedAs UnitTest in {
+    val f = new Fixture()
+    // ten bans ending 1..10 minutes from now: the sort puts 192.0.2.1 first
+    (1 to 10).foreach(n => f.abuse.ban(BanKey.Ip(InetAddress.getByName(s"192.0.2.$n")), n.minutes, "flood"))
+    def keys(req: PoolBansRequest) = run(f.service.bans(req)).toOption.get.bans.map(_.key.toString)
+    val all = (1 to 10).map(n => s"ip:192.0.2.$n")
+    keys(PoolBansRequest()) shouldBe all
+    keys(PoolBansRequest(limit = 3, offset = 2)) shouldBe all.slice(2, 5)
+    keys(PoolBansRequest(limit = 5, offset = 8)) shouldBe all.drop(8)
+    keys(PoolBansRequest(limit = 1000, offset = Int.MaxValue)) shouldBe empty
+  }
+
+  it should "check its params, naming the one that is wrong (B-832)" taggedAs UnitTest in {
+    decode[PoolBansRequest]() shouldBe Right(PoolBansRequest())
+    decode[PoolBansRequest](JObject()) shouldBe Right(PoolBansRequest())
+    decode[PoolBansRequest](JObject("limit" -> JInt(5), "offset" -> JInt(2))) shouldBe Right(PoolBansRequest(5, 2))
+    decode[PoolBansRequest](JObject("limit" -> JInt(0))).left.map(_.message.take(5)) shouldBe Left("limit")
+    decode[PoolBansRequest](JObject("limit" -> JInt(1001))).left.map(_.message.take(5)) shouldBe Left("limit")
+    decode[PoolBansRequest](JObject("offset" -> JInt(-1))).left.map(_.message.take(6)) shouldBe Left("offset")
+    decode[PoolBansRequest](JString("x")).left.map(_.code) shouldBe Left(-32602)
   }
 
   "pool_events" should "serve the stored envelopes byte for byte, with the next and oldest seqs" taggedAs UnitTest in {
@@ -268,6 +301,8 @@ class PoolServiceSpec extends AnyFlatSpec with Matchers:
     val outbox = encode(run(f.service.status(PoolStatusRequest())).toOption.get) \ "outbox"
     outbox \ "state" shouldBe JString("failed")
     outbox \ "healthy" shouldBe JBool(false)
+    // B-837: the gauge agrees with outbox.healthy
+    com.chipprbots.ethereum.stratum.StratumMetrics.eventsWriterUpNow shouldBe 0L
   }
 
   "The pool namespace" should "be opt-in, sensitive, and grantable by identity rules" taggedAs UnitTest in {

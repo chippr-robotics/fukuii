@@ -137,9 +137,10 @@ class WorldStorageResetSpec extends AnyFlatSpec with Matchers:
     f.resets shouldBe empty
   }
 
-  // On ETC the create rules let a CREATE land on an account that has storage and neither code nor nonce (core-geth
-  // checks code and nonce; EIP-7610 is not ETC's). The new contract starts with an empty storage: the old trie is
-  // replaced whole. The world had two answers for that, by whether it had read the old storage earlier in the block.
+  // The create rules let a CREATE land on an account that has storage and neither code nor nonce (EIP-684 checks code
+  // and nonce; since B-723 no chain applies EIP-7610's storage condition). The new contract starts with an empty
+  // storage: the old trie is replaced whole. The world had two answers for that, by whether it had read the old storage
+  // earlier in the block.
   "A creation over an account that has storage" should
     "replace that storage whole, the same whether or not the old storage was read first, and tell the storage so" taggedAs
     UnitTest in {

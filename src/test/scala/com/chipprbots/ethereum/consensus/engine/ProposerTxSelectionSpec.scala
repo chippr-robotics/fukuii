@@ -12,6 +12,7 @@ import com.chipprbots.ethereum.consensus.engine.ProposerTxSelection.Candidate
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.transactions.FrameTestTxs
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Config
 
@@ -170,6 +171,79 @@ class ProposerTxSelectionSpec extends AnyWordSpec with Matchers:
       val chosen = select(pool)
       chosen.map(stx => ProposerTxSelection.blobCount(stx.tx)).sum shouldBe 6
       chosen shouldBe pool.take(6).map(_.stx) // first come, first served at equal tips
+    }
+  }
+
+  "ProposerTxSelection.select with an EIP-8141 frame transaction" should {
+
+    // A self-relay frame transaction (secp256k1 proof, `self_verify`, one SENDER call) whose max_fee is
+    // `required_max_fee` at (`baseFee`, `blobBaseFee`) plus `over` (negative: under it).
+    def frameTx(
+        account: Account,
+        nonce: Int,
+        over: BigInt,
+        baseFee: BigInt = BaseFee,
+        blobBaseFee: BigInt = BigInt(1),
+        blobs: List[BlobVersionedHash] = Nil
+    ): SignedTransaction =
+      def build(maxFee: BigInt) =
+        FrameTestTxs.signed(
+          account.key,
+          chainId,
+          Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()),
+          nonce = nonce,
+          maxFee = maxFee,
+          tip = 1,
+          blobs = blobs
+        )
+      val required = FrameTransaction.requiredMaxFee(build(0), baseFee, blobBaseFee)
+      val ft = build(required + over)
+      // max_gas does not depend on the proof's signature bytes, so the signed transaction needs what the draft did
+      FrameTransaction.requiredMaxFee(ft, baseFee, blobBaseFee) shouldBe required
+      SignedTransaction(ft)
+    def frameCandidate(stx: SignedTransaction, arrivalMillis: Long): Candidate =
+      Candidate(stx, stx.tx.asInstanceOf[FrameTransaction].sender, arrivalMillis)
+
+    "select one whose max_fee is exactly the required_max_fee at the child's base fees" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val exact = frameTx(new Account, 0, over = 0)
+      ProposerTxSelection.payable(exact.tx, BaseFee, Some(BigInt(1))) shouldBe true
+      select(Seq(frameCandidate(exact, 1))) shouldBe Seq(exact)
+    }
+
+    "leave out one whose max_fee is one wei under it, and its sender's later nonces with it" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val a = new Account
+      val under = frameTx(a, 0, over = -1)
+      val next = frameTx(a, 1, over = 1_000_000)
+      // its effective tip is never negative: the tip alone would have let it through
+      ProposerTxSelection.effectiveTip(under.tx, BaseFee) should be >= BigInt(0)
+      ProposerTxSelection.payable(under.tx, BaseFee, Some(BigInt(1))) shouldBe false
+      select(Seq(frameCandidate(under, 1), frameCandidate(next, 2))) shouldBe empty
+      // a block whose base fee is one lower can pay it
+      ProposerTxSelection.select(Seq(frameCandidate(under, 1)), BaseFee - 1, Some(BigInt(1)), SixBlobs) shouldBe
+        Seq(under)
+    }
+
+    "count its blobs at the child's blob base fee" taggedAs (UnitTest, ConsensusTest) in {
+      val exact = frameTx(new Account, 0, over = 0, blobBaseFee = BigInt(3), blobs = FrameTestTxs.OneBlob)
+      ProposerTxSelection.payable(exact.tx, BaseFee, Some(BigInt(3))) shouldBe true
+      ProposerTxSelection.payable(exact.tx, BaseFee, Some(BigInt(4))) shouldBe false
+    }
+
+    "leave every other type's payability as it was" taggedAs (UnitTest, ConsensusTest) in {
+      val a = new Account
+      ProposerTxSelection.payable(a.dynamic(0, tip = 1, feeCap = BaseFee).tx, BaseFee, None) shouldBe true
+      ProposerTxSelection.payable(a.dynamic(0, tip = 1, feeCap = BaseFee - 1).tx, BaseFee, None) shouldBe false
+      ProposerTxSelection.payable(a.legacy(0, gasPrice = BaseFee).tx, BaseFee, None) shouldBe true
+      ProposerTxSelection.payable(a.legacy(0, gasPrice = BaseFee - 1).tx, BaseFee, None) shouldBe false
+      ProposerTxSelection.payable(a.blob(0, blobs = 1, blobFeeCap = 2).tx, BaseFee, Some(BigInt(2))) shouldBe true
+      ProposerTxSelection.payable(a.blob(0, blobs = 1, blobFeeCap = 2).tx, BaseFee, Some(BigInt(3))) shouldBe false
+      ProposerTxSelection.payable(a.blob(0, blobs = 1).tx, BaseFee, None) shouldBe false
     }
   }
 
