@@ -280,11 +280,6 @@ object FrameClaimEvaluator:
   *   the most transactions one debtor may have waiting or under verification, and the most frame transactions of one
   *   message the pool takes on its own thread (the rest of the message's are dropped unprocessed): one full
   *   `PooledTransactions` request (`MaxTxRetrievals`). FUKUII POLICY, accepted by the owner for now
-  * @param revalidationParallelism
-  *   the threads a head's revalidation of the pooled frame transactions runs on ([[FrameRevalidation]], B-858 S5),
-  *   apart from the claim verifiers' (`parallelism`), so that neither delays the other. Batches are serialised (B-858
-  *   review W4: one runs, the latest head's waits), so a second thread is unused today. FUKUII POLICY, accepted by the
-  *   coordinator for the owner for now (2026-12-12)
   * @param chargeMovedPool
   *   whether a refusal at the verdict that the dry run before the job did not make, because the pool moved while the
   *   job ran (the payer's exposure, the paymaster cap, the frame capacity, the sender's pending transaction, a
@@ -302,7 +297,6 @@ final case class FrameEvaluationConfig(
     maxQueued: Int,
     maxQueuedBytes: Long,
     maxQueuedPerPeer: Int,
-    revalidationParallelism: Int = 1,
     chargeMovedPool: Boolean = true
 ):
   require(debtCeiling >= Duration.Zero, "frame-evaluation.debt-ceiling must not be negative")
@@ -314,7 +308,6 @@ final case class FrameEvaluationConfig(
   require(maxQueued >= 1, "frame-evaluation.max-queued must be at least 1")
   require(maxQueuedBytes >= 1, "frame-evaluation.max-queued-bytes must be at least 1")
   require(maxQueuedPerPeer >= 1, "frame-evaluation.max-queued-per-peer must be at least 1")
-  require(revalidationParallelism >= 1, "frame-evaluation.revalidation-parallelism must be at least 1")
 
   /** What one claim failure whose verification took `elapsedNanos` is charged, in nanoseconds. */
   def charge(elapsedNanos: Long): Long =
@@ -377,7 +370,6 @@ object FrameEvaluationConfig:
     maxQueued = 1024,
     maxQueuedBytes = 16L * 1024 * 1024,
     maxQueuedPerPeer = PendingAnnouncements.MaxTxRetrievals,
-    revalidationParallelism = 1,
     chargeMovedPool = true
   )
 
@@ -401,7 +393,6 @@ object FrameEvaluationConfig:
         maxQueuedBytes =
           if c.hasPath("max-queued-bytes") then c.getBytes("max-queued-bytes").longValue else Default.maxQueuedBytes,
         maxQueuedPerPeer = int("max-queued-per-peer", Default.maxQueuedPerPeer),
-        revalidationParallelism = int("revalidation-parallelism", Default.revalidationParallelism),
         chargeMovedPool =
           if c.hasPath("charge-moved-pool") then c.getBoolean("charge-moved-pool") else Default.chargeMovedPool
       )
@@ -585,3 +576,15 @@ object FrameNodeFault:
     case missing: com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException => Some(missing)
     case _ if depth < 8 && t.getCause != null && (t.getCause ne t)                    => find(t.getCause, depth + 1)
     case _                                                                            => None
+
+  /** Whether `fault` (one [[unapply]] found) says the head's state as a whole cannot be read, rather than one
+    * transaction's part of it (B-858 review K1): a [[StateFault]] (the unified layout's view of the head is not held,
+    * stale or busy, which no transaction's reads cause), or the head's own root missing (`MissingRootNodeException` for
+    * `stateRoot`; the store throws that type for any node it does not hold, so only the hash says it is the root, as
+    * [[com.chipprbots.ethereum.consensus.engine.EngineStateHoles]] reads it). Any other missing node is a hole in one
+    * account's storage, code or path: one transaction's, as go-ethereum's per-transaction simulation error is.
+    */
+  def ofView(fault: Throwable, stateRoot: ByteString): Boolean = fault match
+    case _: StateFault                                                                 => true
+    case root: com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingRootNodeException => root.hash == stateRoot
+    case _                                                                             => false

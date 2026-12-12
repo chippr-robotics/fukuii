@@ -102,6 +102,37 @@ object PendingTransactionsManager:
     */
   private[transactions] val MaxUnpaidBuildAttempts: Int = 3
 
+  /** FUKUII POLICY (B-858 review K1). A pooled frame transaction that this many head revalidations in a row, each
+    * applied, could not decide (a missing node of its own part of the state: [[FrameRevalidation.Decision.Undecided]])
+    * is evicted, and not remembered, so that it can come back once the node holds its state. The same number as
+    * [[MaxUnpaidBuildAttempts]]: a frame transaction is given three heads' chances, whether the builder or the
+    * revalidation is the one that cannot settle it, so one number explains both. A local transaction is treated the
+    * same: a hole in its own state is no more the user's fault than it is the peer's, and it can be sent again.
+    */
+  private[transactions] val MaxUndecidedBatches: Int = MaxUnpaidBuildAttempts
+
+  /** FUKUII POLICY (B-858 review K2). How long a peer's frame transaction delivered while the pool is not reconciled
+    * with its head is parked before it is dropped, unremembered. A window normally ends when the head's batch applies,
+    * within a slot (12 s on Ethereum, about 13 s on ETC); a minute is five slots, so a few heads coalesced behind a
+    * slow batch never drop one, while a pool left unreconciled by a failed batch and no new head does not keep a
+    * delivery judged against a head a minute old. Dropped, it is fetched again from the next announcement.
+    */
+  private[transactions] val ParkedFrameMaxAge: scala.concurrent.duration.FiniteDuration =
+    scala.concurrent.duration.FiniteDuration(1, scala.concurrent.duration.MINUTES)
+
+  /** FUKUII POLICY (B-858 review K3). The most local frame submissions held, each waiting for the pool to reconcile
+    * with its head, before a further one is refused retryably at once: one RPC caller's burst, not a queue.
+    */
+  private[transactions] val MaxHeldLocalSubmissions: Int = 16
+
+  /** FUKUII POLICY (B-858 review K3). The longest a held local frame submission waits for the pool to reconcile: half
+    * of the RPC's ask of the pool (`txPool.get-transaction-from-pool-timeout`, 60 s shipped,
+    * `EthTxService.submitToPool`) and never more than this, so the answer, even a refusal, always reaches the caller
+    * before its ask times out.
+    */
+  private[transactions] val HeldLocalMaxWait: scala.concurrent.duration.FiniteDuration =
+    scala.concurrent.duration.FiniteDuration(10, scala.concurrent.duration.SECONDS)
+
   /** How many refused or evicted frame transaction hashes the pool remembers, and for how long, so that a peer's
     * announcement of one is not fetched again: go-ethereum's `maxTxUnderpricedSetSize` and `maxTxUnderpricedTimeout`
     * (eth/fetcher/tx_fetcher.go @ 94a7e8fa, hegota-devnet-0), the set its tx fetcher keeps for the same purpose.
@@ -331,10 +362,9 @@ object PendingTransactionsManager:
       frameClaimEvaluator: Option[FrameClaimEvaluator] = None,
       // The executor the pool makes for its own evaluator, from `parallelism` (B-871); a spec records what it makes.
       frameExecutor: Int => java.util.concurrent.ExecutorService = FrameClaimEvaluator.newExecutor,
-      // Where a head's revalidation of the pooled frame transactions runs, off this actor (B-858 S5). None: on
-      // `txPool.frame-evaluation.revalidation-parallelism` daemon threads of the pool's own, apart from the claim
-      // verifiers', started at the first head with a frame transaction pooled and stopped with the pool. A spec passes
-      // one it runs by hand.
+      // Where a head's revalidation of the pooled frame transactions runs, off this actor (B-858 S5). None: on one
+      // daemon thread of the pool's own (batches are serialised), apart from the claim verifiers', started at the first
+      // head with a frame transaction pooled and stopped with the pool. A spec passes one it runs by hand.
       frameRevalidationExecutor: Option[ExecutionContext] = None,
       // The draw behind the flood control's throttle (B-873): uniform in [0, bound). A spec fixes it.
       floodRandom: Int => Int = bound => java.util.concurrent.ThreadLocalRandom.current().nextInt(bound)
@@ -493,20 +523,58 @@ object PendingTransactionsManager:
       */
     var verdictUncounted: Option[ByteString] = None
 
+    /** A [[HeadReset]] found no head to read ([[frameHead]] None: the best block's body missing): the pool cannot say
+      * which head it is reconciled with, so it is not, until a head's batch applies (B-858 review, beacon's second
+      * reading: without this a batch decided at the previous head reopened the gate).
+      */
+    var headUnread: Boolean = false
+
+    /** How many applied batches in a row left each pooled frame transaction undecided (B-858 review K1). */
+    var frameUndecided: Map[ByteString, Int] = Map.empty
+
+    /** The head whose batch was last said to be slower than the chain (a WARN once per such head). */
+    var slowWarnedAt: Option[ByteString] = None
+
+    /** A peer's frame transaction delivered while the pool was not reconciled (B-858 review K2): judged by the normal
+      * intake once it is ([[frameGateOpened]]), against the reconciled head.
+      */
+    final case class ParkedFrame(stx: SignedTransactionWithSender, peer: PeerId, debtor: String, bytes: Long, at: Long)
+
+    /** The parked frame transactions by hash, in arrival order; with the queue's own they stay within the queue's
+      * bounds (`max-queued`, `max-queued-bytes`, `max-queued-per-peer`), so the window adds no memory beyond what the
+      * queue already allows.
+      */
+    val parkedFrames = scala.collection.mutable.LinkedHashMap.empty[ByteString, ParkedFrame]
+    var parkedBytes: Long = 0L
+    val parkedBy = scala.collection.mutable.HashMap.empty[String, Int]
+
+    /** A local frame submission held while the pool is not reconciled (B-858 review K3), and when it is answered with a
+      * retryable refusal if the pool has not reconciled by then.
+      */
+    final case class HeldLocal(msg: SubmitLocalTransaction, deadline: Long)
+    var heldLocals: Vector[HeldLocal] = Vector.empty
+    val heldLocalWait: FiniteDuration = (txPoolConfig.getTransactionFromPoolTimeout / 2).min(HeldLocalMaxWait)
+
+    /** Frame transactions whose evaluation was undecided for a reason of this node's (a node fault, B-858 review K4):
+      * not fetched or judged again until a batch applies at a new head, which may find the hole healed. Uncounted and
+      * uncharged; at most one evaluation per hash per head. Bounded as the frame capacity, oldest first.
+      */
+    val nodeFaultFrames = new RefusedHashes(FrameSlots, RefusedFrameMemoryAge, clock)
+
     /** Whether frame transactions may be admitted: the pool is reconciled with its head, no batch running or waiting,
       * and the last one applied (B-858 review W1; go-ethereum's `add` waits on `resetDone` and refuses with
       * `errUnreconciled`, `framepool/admission.go:142-209`). Non-frame transactions never consult it.
       */
-    def frameGateOpen: Boolean = runningBatch.isEmpty && waitingHead.isEmpty && !unreconciled
+    def frameGateOpen: Boolean = runningBatch.isEmpty && waitingHead.isEmpty && !unreconciled && !headUnread
 
     /** The threads of [[revalidationContext]] when the pool made them itself; shut down when the pool stops. */
     var ownRevalidationExecutor: Option[java.util.concurrent.ExecutorService] = None
 
-    /** Where a head's revalidation batch runs: the context a spec passed, or `revalidation-parallelism` threads of the
-      * pool's own, made at the first head with a frame transaction pooled. Never the claim verifiers' threads.
+    /** Where a head's revalidation batch runs: the context a spec passed, or one thread of the pool's own, made at the
+      * first head with a frame transaction pooled. Never the claim verifiers' threads.
       */
     lazy val revalidationContext: ExecutionContext = frameRevalidationExecutor.getOrElse {
-      val executor = FrameRevalidation.newExecutor(frameConfig.revalidationParallelism)
+      val executor = FrameRevalidation.newExecutor()
       ownRevalidationExecutor = Some(executor)
       ExecutionContext.fromExecutorService(executor)
     }
@@ -1051,7 +1119,8 @@ object PendingTransactionsManager:
           case ((hash, txType), size)
               if !pool.containsKey(hash) && !cellsInFlight.contains(hash) && !refusedTxs.contains(hash) &&
                 (txType != FrameTransaction.Type ||
-                  (frameFetchActive && !refusedFrames.contains(hash) && !frameQueue.holds(hash) && !frameWithheld)) =>
+                  (frameFetchActive && !refusedFrames.contains(hash) && !nodeFaultFrames.contains(hash) &&
+                    !frameQueue.holds(hash) && !parkedFrames.contains(hash) && !frameWithheld)) =>
             (hash, txType, size)
         }
         .toVector
@@ -1440,6 +1509,10 @@ object PendingTransactionsManager:
                 .getOrElse(Account.empty(blockchainConfig.accountStartNonce))
             )
           catch
+            // the node's own fault (state it cannot read, either scheme): retryable (B-858 review)
+            case FrameNodeFault(fault) =>
+              context.log.warn("Frame transaction from {}: payer {} not read at the head: {}", sender, payer, fault)
+              Left(TxAdmission.Rejection.FrameRetry("the payer's account could not be read at the head"))
             case scala.util.control.NonFatal(e) =>
               context.log.warn(
                 "Frame transaction from {}: payer {} not read at the head: {}",
@@ -1612,7 +1685,11 @@ object PendingTransactionsManager:
         // listener drops each as its transaction leaves; this catches what a path that never pooled it left)
         frameDependencies = frameDependencies.filter((hash, _) => pool.containsKey(hash))
         frameSignerUses = frameSignerUses.filter((hash, _) => pool.containsKey(hash))
-        frameHead().foreach { head =>
+        frameUndecided = frameUndecided.filter((hash, _) => pool.containsKey(hash))
+        val read = frameHead()
+        headUnread = read.isEmpty
+        if read.isEmpty then context.log.warn("Frame transactions not revalidated: no head to read at a head reset")
+        read.foreach { head =>
           resetHead = Some(head)
           recentHeads = recentHeads.updated(head.hash.value, head)
           if recentHeads.size > RecentHeadMemory then
@@ -1637,6 +1714,7 @@ object PendingTransactionsManager:
         .toSeq
       if frameTxs.isEmpty then
         unreconciled = false
+        nodeFaultFrames.clear() // a new head with nothing to revalidate: as an applied batch (review K4)
         frameGateOpened()
       else
         revalidationIds += 1
@@ -1716,6 +1794,15 @@ object PendingTransactionsManager:
             case Failure(e) =>
               metrics.frameRevalidationFailed()
               unreconciled = true
+              // the local submissions held for it are answered now, retryably, as a new one would be (review K3)
+              val held = heldLocals
+              heldLocals = Vector.empty
+              held.foreach { h =>
+                val why =
+                  TxAdmission.Rejection.FrameRetry("the pool could not revalidate its frame transactions at the head")
+                metrics.rejected(why)
+                h.msg.replyTo ! Left(why)
+              }
               // not silent (beacon's review of T007 P3): a state fault here leaves stale frame transactions pooled
               context.log.warn(
                 "Pending frame transactions not revalidated at block {}; frame transactions refused until a later " +
@@ -1725,9 +1812,22 @@ object PendingTransactionsManager:
               )
             case Success(r) =>
               metrics.frameRevalidationDuration(r.durationNanos)
+              // revalidation slower than the chain: a newer head already waits (said once per such head; the
+              // coalesced metric counts every head that never got its own batch)
+              waitingHead.filterNot(h => slowWarnedAt.contains(h.hash.value)).foreach { next =>
+                slowWarnedAt = Some(next.hash.value)
+                context.log.warn(
+                  "Frame revalidation at block {} took {} ms; block {} arrived meanwhile and waits",
+                  r.head.number.value,
+                  r.durationNanos / 1_000_000L,
+                  next.number.value
+                )
+              }
               if resetHead.forall(h => onChainOf(r.head, h)) then
                 metrics.frameRevalidationApplied()
                 unreconciled = false
+                // a hole a node fault met may be healed at this head: those hashes may be judged again (review K4)
+                nodeFaultFrames.clear()
                 applyRevalidation(batch, before, r)
               else
                 metrics.frameRevalidationDropped()
@@ -1766,8 +1866,31 @@ object PendingTransactionsManager:
         )
         stx -> why
       }
-      // invalid against the head first ("Replacement and Eviction")
-      evictFrames(invalid, at)
+      // undecided (a hole in its own state, review K1): kept as it was, counted; at the limit evicted unremembered
+      val undecided = decided.collect { case (hash, stx, FrameRevalidation.Decision.Undecided(fault)) =>
+        (hash, stx, fault)
+      }
+      metrics.frameRevalidationUndecided(undecided.size)
+      frameUndecided = frameUndecided -- decided.iterator.map(_._1).filterNot(undecided.map(_._1).contains)
+      val unsettled = undecided.flatMap { (hash, stx, fault) =>
+        val times = frameUndecided.getOrElse(hash, 0) + 1
+        frameUndecided = frameUndecided.updated(hash, times)
+        Option.when(times >= MaxUndecidedBatches) {
+          val local = Option(pool.get(hash)).exists(_.receivedFromLocalSource)
+          context.log.warn(
+            "Evicting {}frame transaction {} {}, unremembered: its state could not be read at {} heads in a row: {}",
+            if local then "local " else "",
+            hash.toHex,
+            at,
+            times,
+            fault
+          )
+          frameUndecided = frameUndecided - hash
+          stx -> TxAdmission.Rejection.FrameRetry(s"its state could not be read at $times heads in a row")
+        }
+      }
+      // invalid against the head first ("Replacement and Eviction"); the unsettled with them, unremembered (FrameRetry)
+      evictFrames(invalid ++ unsettled, at)
       // then the dependency sets of those still pooled, as the head left them
       decided.foreach {
         case (hash, _, FrameRevalidation.Decision.RunsNoCode) if pool.containsKey(hash) => forgetDependencies(hash)
@@ -1793,15 +1916,134 @@ object PendingTransactionsManager:
       // transaction pooled after it never wins a tie against one that held its room (beacon's review of S5)
       evictFrames(signerOverflow(r.head, before), at)
 
-    /** The pool is reconciled with its head: the peers' verdicts held meanwhile are decided now, at this head (each
-      * finds its head moved, so a refusal is neither charged, counted nor remembered), and queued jobs dispatched.
+    /** The pool is reconciled with its head. In this order: the peers' verdicts held meanwhile are decided (each finds
+      * its head moved, so a refusal is neither charged, counted nor remembered); the local submissions held meanwhile
+      * are answered by the normal local admission (review K3); the peers' parked deliveries go through the normal
+      * intake, each peer's in the order they came (review K2); then queued jobs are dispatched.
       */
     def frameGateOpened(): Unit =
       if heldVerdicts.nonEmpty then
         val held = heldVerdicts
         heldVerdicts = Vector.empty
         held.foreach((job, verdict) => onFrameClaimsEvaluated(job, verdict))
+      if heldLocals.nonEmpty then
+        val held = heldLocals
+        heldLocals = Vector.empty
+        held.foreach(h => submitLocal(h.msg))
+      if parkedFrames.nonEmpty then
+        val parked = parkedFrames.values.toVector
+        parkedFrames.clear()
+        parkedBy.clear()
+        parkedBytes = 0L
+        metrics.framesUnparked(parked.size)
+        // by peer, in the order each peer's first came, and within a peer in arrival order
+        // (parkedFrames is insertion-ordered; the clock is too coarse to order by)
+        val byPeer = scala.collection.mutable.LinkedHashMap.empty[(PeerId, String), Vector[SignedTransactionWithSender]]
+        parked.foreach(p =>
+          byPeer.update((p.peer, p.debtor), byPeer.getOrElse((p.peer, p.debtor), Vector.empty) :+ p.stx)
+        )
+        byPeer.foreach { case ((peer, debtor), txs) =>
+          val _ = judgingDelivery(takeFramesFromPeer(txs, peer, Some(debtor)))
+        }
       dispatchFrameEvaluations()
+
+    /** Park `stx` from `peer` while the pool is not reconciled, if the queue's bounds, which parked and queued share,
+      * have room for it (review K2): per debtor `max-queued-per-peer` against its queued and running jobs and its
+      * parked ones; in all `max-queued` against the waiting jobs and the parked ones, and `max-queued-bytes` the same.
+      */
+    def park(stx: SignedTransactionWithSender, peer: PeerId, debtor: String): Boolean =
+      val bytes = ProposerTxSelection.blockItemSize(stx.tx).toLong
+      val fits =
+        frameQueue.heldFor(debtor) + parkedBy.getOrElse(debtor, 0) < frameConfig.maxQueuedPerPeer &&
+          frameQueue.queued + parkedFrames.size < frameConfig.maxQueued &&
+          frameQueue.bytes + parkedBytes + bytes <= frameConfig.maxQueuedBytes
+      if fits then
+        parkedFrames.update(stx.tx.hash.value, ParkedFrame(stx, peer, debtor, bytes, clock()))
+        parkedBy.update(debtor, parkedBy.getOrElse(debtor, 0) + 1)
+        parkedBytes += bytes
+      fits
+
+    /** The held local submissions past their deadline are answered with a retryable refusal; the parked deliveries past
+      * [[ParkedFrameMaxAge]] are dropped, unremembered (on the fetch-timeout tick).
+      */
+    def expireHeldFrames(): Unit =
+      val now = clock()
+      val (late, waiting) = heldLocals.partition(_.deadline <= now)
+      heldLocals = waiting
+      late.foreach { h =>
+        val why =
+          TxAdmission.Rejection.FrameRetry("the pool did not finish revalidating its frame transactions in time")
+        metrics.rejected(why)
+        h.msg.replyTo ! Left(why)
+      }
+      val tooOld = parkedFrames.valuesIterator.filter(_.at <= now - ParkedFrameMaxAge.toMillis).toVector
+      tooOld.foreach { p =>
+        parkedFrames.remove(p.stx.tx.hash.value)
+        parkedBytes -= p.bytes
+        parkedBy.updateWith(p.debtor)(_.map(_ - 1).filter(_ > 0))
+      }
+      if tooOld.nonEmpty then
+        metrics.framesDeferredForRevalidation(tooOld.size)
+        context.log.debug("Dropped {} parked frame transaction(s), unreconciled for {}", tooOld.size, ParkedFrameMaxAge)
+
+    /** A local submission ([[SubmitLocalTransaction]]): the pool's own rules against what it holds, then pooled or
+      * refused, the answer to `msg.replyTo`.
+      */
+    def submitLocal(msg: SubmitLocalTransaction): Unit =
+      val SubmitLocalTransaction(stx, sender, account, head, blobRawBytesOpt, replyTo, deps) = msg
+      refresh()
+      val hash = stx.hash.value
+      // the signers of the dependency set admission's simulation recorded (slice P7), counted now; the set itself is
+      // kept only once the transaction is pooled (below), so a refused submission leaves nothing behind
+      val signers: Set[FrameSignerLimit.SignerUse] = (stx.tx, deps) match
+        case (ft: FrameTransaction, Some(d)) =>
+          FramePoolAdmission.classify(ft).fold(_ => Set.empty, FrameSignerLimit.uses(d, _))
+        case _ => Set.empty
+      val rejection =
+        if !TxAdmission.poolStateRulesApply then
+          // ETC (B-880, owner's decision 2026-12-12): of the pool-state rules only the two a replacement meets, as
+          // core-geth applies them to a local tx too: the price bump (legacypool `list.Add`) and the overdraft of
+          // the bump against the sender's pending txs (`validateTx`, B-875 review W3). A new nonce meets neither
+          // here. Resending the pooled tx itself is not a replacement and still succeeds.
+          val senderTxs = poolSenderIndex().pooledFrom(sender, excluding = Some(hash))
+          TxAdmission
+            .replacementRejection(stx.tx, senderTxs, txPoolConfig.priceBump, txPoolConfig.blobPriceBump)
+            .orElse(TxAdmission.replacementOverdraftRejection(stx.tx, account, senderTxs))
+        else
+          TxAdmission.poolRejection(
+            stx.tx,
+            alreadyKnown = pendingTransactions.asMap().containsKey(hash),
+            account,
+            poolView(sender, hash, poolSenderIndex()),
+            head,
+            txPoolConfig.priceBump,
+            txPoolConfig.blobPriceBump
+          )
+      // EIP-8141 step 8 (slice P6): the payer's exposure, the paymaster cap and the frame capacity
+      val frameVictims: Either[TxAdmission.Rejection, Seq[(SignedTransactionWithSender, TxAdmission.Rejection)]] =
+        (rejection, stx.tx) match
+          case (None, ft: FrameTransaction) if TxAdmission.poolStateRulesApply =>
+            localPayerAccount(ft, sender, account, head).flatMap { payer =>
+              framePoolAdmits(SignedTransactionWithSender(stx, sender), ft, payer, head, signers)
+            }
+          case _ => Right(Nil)
+      rejection.orElse(frameVictims.left.toOption) match
+        case Some(r) =>
+          context.log.debug("Refusing local tx {} from {}: {}", stx.hash.toHex, sender, r.message)
+          metrics.rejected(r)
+          replyTo ! Left(r)
+        case None =>
+          evictFrames(frameVictims.getOrElse(Nil), "for room")
+          // the dependency set (slices P5, P7), kept as the transaction is pooled: the next head re-simulates the
+          // prefix only if something it read changed, and `putPooled` counts its signers from it
+          stx.tx match
+            case _: FrameTransaction if !pendingTransactions.asMap().containsKey(hash) =>
+              deps match
+                case Some(d) => frameDependencies = frameDependencies.updated(hash, d)
+                case None    => forgetDependencies(hash)
+            case _ => ()
+          addOrOverride(stx, sender, blobRawBytesOpt)
+          replyTo ! Right(())
 
     /** EIP-8151 "Pending Transaction Limit" at a new head (slice P7): every pooled frame transaction's signer uses are
       * read again from its dependency set (a re-simulation may have recorded others), and each recovered address's
@@ -1945,28 +2187,55 @@ object PendingTransactionsManager:
       * is full.
       *
       * While the pool is not reconciled with its head ([[frameGateOpen]], B-858 review W1) nothing of this is done: the
-      * frame transactions are left undelivered, uncounted and unremembered, so that they are fetched again; the
-      * stateful checks and the dry run would read tallies the head's revalidation has not rebuilt yet. Without the
-      * head's state ([[validateAgainstState]]'s fallback) the same: no job is made (review W3).
+      * stateful checks and the dry run would read tallies the head's revalidation has not rebuilt yet. The frame
+      * transactions are parked instead ([[park]], review K2), delivered as far as the peer and the announcements are
+      * concerned, uncounted, and judged here once the pool is reconciled ([[frameGateOpened]]); those past the queue's
+      * bounds are left undelivered, uncounted and unremembered. A hash the pool holds, refused, has queued or parked,
+      * or held apart for a node fault, is not parked again (a second deliverer's copy: delivered, uncounted, and not
+      * recorded as another source). Without the head's state ([[validateAgainstState]]'s fallback): no job is made
+      * (review W3).
+      *
+      * @param debtorOverride
+      *   the debtor recorded when a parked delivery came, for its peer may have left since (the debt is keyed by node
+      *   id)
       *
       * @return
       *   the hashes neither refused nor queued: left out of the peer's delivery, so that their other announcers are
       *   asked (go-ethereum leaves a withheld frame transaction "undelivered for other announcers")
       */
-    def takeFramesFromPeer(frames: Seq[SignedTransactionWithSender], peerId: PeerId): Set[ByteString] =
+    def takeFramesFromPeer(
+        frames: Seq[SignedTransactionWithSender],
+        peerId: PeerId,
+        debtorOverride: Option[String] = None
+    ): Set[ByteString] =
       if frames.isEmpty then Set.empty
       else if !frameGateOpen then
-        metrics.framesDeferredForRevalidation(frames.size)
-        frames.iterator.map(_.tx.hash.value).toSet
+        val debtor = debtorOverride.getOrElse(debtorOf(peerId))
+        val pool = pendingTransactions.asMap()
+        val overflow = Set.newBuilder[ByteString]
+        var parked = 0
+        frames.distinctBy(_.tx.hash.value).foreach { stx =>
+          val hash = stx.tx.hash.value
+          val known = pool.containsKey(hash) || refusedFrames.contains(hash) || nodeFaultFrames.contains(hash) ||
+            frameQueue.holds(hash) || parkedFrames.contains(hash)
+          if !known then
+            if park(stx, peerId, debtor) then parked += 1
+            else overflow += hash
+        }
+        val left = overflow.result()
+        metrics.framesParkedForRevalidation(parked)
+        metrics.framesDeferredForRevalidation(left.size)
+        left
       else
-        val debtor = debtorOf(peerId)
+        val debtor = debtorOverride.getOrElse(debtorOf(peerId))
         val pool = pendingTransactions.asMap()
         // A hash repeated within the message is taken once: its second copy would otherwise meet the sender rule below
         // and be left undelivered, and another announcer asked for a transaction this pool already holds.
         val unknown = frames
           .filterNot { stx =>
             val hash = stx.tx.hash.value
-            pool.containsKey(hash) || refusedFrames.contains(hash) || frameQueue.holds(hash)
+            pool.containsKey(hash) || refusedFrames.contains(hash) || nodeFaultFrames.contains(hash) ||
+            frameQueue.holds(hash)
           }
           .distinctBy(_.tx.hash.value)
         val (fresh, unprocessed) = unknown.splitAt(frameConfig.maxQueuedPerPeer)
@@ -1975,7 +2244,9 @@ object PendingTransactionsManager:
         val flooded = scala.collection.mutable.Map.empty[TxFloodControl.Outcome, Int].withDefaultValue(0)
         def flooding(outcome: TxFloodControl.Outcome, n: Int): Unit =
           if flood.enabled && n > 0 then flooded(outcome) += n
-        flooding(TxFloodControl.Outcome.Counted, frames.size - unknown.size)
+        // one held apart for a node fault (review K4) is the node's, not counted
+        val faulted = frames.count(stx => nodeFaultFrames.contains(stx.tx.hash.value))
+        flooding(TxFloodControl.Outcome.Counted, frames.size - unknown.size - faulted)
         flooding(TxFloodControl.Outcome.Counted, unprocessed.size)
         val undelivered = Set.newBuilder[ByteString]
         undelivered ++= unprocessed.map(_.tx.hash.value)
@@ -2163,7 +2434,10 @@ object PendingTransactionsManager:
               case _: StackOverflowError => refusedFrames.add(hash) // replayable for free otherwise; not charged
               case _                     => ()
           case Success(verdict) if verdict.nodeFault.isDefined =>
-            // the node's fault, not the peer's: no charge, no refusal remembered, nothing for the flood control
+            // the node's fault, not the peer's: no charge, no refusal remembered, nothing for the flood control. Held
+            // apart until a batch applies at a new head (review K4), so that the same hash is not fetched and
+            // evaluated again at this head
+            nodeFaultFrames.add(hash)
             context.log.debug(
               "Frame transaction {} from peer {} dropped undecided: {}",
               hash.toHex,
@@ -2816,6 +3090,7 @@ object PendingTransactionsManager:
           val timedOut = pendingAnnouncements.timedOut()
           metrics.fetchTimedOut((pendingAnnouncements.unansweredRequests - unansweredBefore).toInt)
           fetchFrom(timedOut, "request timed out")
+          expireHeldFrames()
           val cellDeadline = clock() - txPoolConfig.announcementFetchTimeout.toMillis
           val cellTimeouts = abandonCellFetches("cells timed out")((_, fetch) => fetch.sentAt <= cellDeadline)
           if cellTimeouts > 0 then context.log.debug("{} GetCells request(s) timed out", cellTimeouts)
@@ -2843,72 +3118,25 @@ object PendingTransactionsManager:
           addOrOverride(newStx, newStxSender, blobRawBytesOpt)
           Behaviors.same
 
-        case SubmitLocalTransaction(stx, _, _, _, _, replyTo, _)
+        case msg @ SubmitLocalTransaction(stx, _, _, _, _, replyTo, _)
             if stx.tx.isInstanceOf[FrameTransaction] && !frameGateOpen =>
-          // not decided against tallies the head's revalidation has not rebuilt (B-858 review W1): retryable, as
-          // go-ethereum's `errUnreconciled`; the RPC's caller sends it again
-          val why = TxAdmission.Rejection.FrameRetry(
-            if unreconciled then "the pool could not revalidate its frame transactions at the head"
-            else "the pool is revalidating its frame transactions at a new head"
-          )
-          metrics.rejected(why)
-          replyTo ! Left(why)
+          // not decided against tallies the head's revalidation has not rebuilt (B-858 review W1). While a batch runs
+          // it is held and decided once the pool is reconciled, as go-ethereum's `add` waits on `resetDone` (review
+          // K3); up to MaxHeldLocalSubmissions, for at most `heldLocalWait` (both FUKUII POLICY). A pool left
+          // unreconciled by a failed batch, or with no head read, refuses at once, retryably, as `errUnreconciled`
+          if !unreconciled && !headUnread && heldLocals.size < MaxHeldLocalSubmissions then
+            heldLocals = heldLocals :+ HeldLocal(msg, clock() + heldLocalWait.toMillis)
+          else
+            val why = TxAdmission.Rejection.FrameRetry(
+              if unreconciled || headUnread then "the pool could not revalidate its frame transactions at the head"
+              else "the pool is revalidating its frame transactions at a new head"
+            )
+            metrics.rejected(why)
+            replyTo ! Left(why)
           Behaviors.same
 
-        case SubmitLocalTransaction(stx, sender, account, head, blobRawBytesOpt, replyTo, deps) =>
-          refresh()
-          val hash = stx.hash.value
-          // the signers of the dependency set admission's simulation recorded (slice P7), counted now; the set itself is
-          // kept only once the transaction is pooled (below), so a refused submission leaves nothing behind
-          val signers: Set[FrameSignerLimit.SignerUse] = (stx.tx, deps) match
-            case (ft: FrameTransaction, Some(d)) =>
-              FramePoolAdmission.classify(ft).fold(_ => Set.empty, FrameSignerLimit.uses(d, _))
-            case _ => Set.empty
-          val rejection =
-            if !TxAdmission.poolStateRulesApply then
-              // ETC (B-880, owner's decision 2026-12-12): of the pool-state rules only the two a replacement meets, as
-              // core-geth applies them to a local tx too: the price bump (legacypool `list.Add`) and the overdraft of
-              // the bump against the sender's pending txs (`validateTx`, B-875 review W3). A new nonce meets neither
-              // here. Resending the pooled tx itself is not a replacement and still succeeds.
-              val senderTxs = poolSenderIndex().pooledFrom(sender, excluding = Some(hash))
-              TxAdmission
-                .replacementRejection(stx.tx, senderTxs, txPoolConfig.priceBump, txPoolConfig.blobPriceBump)
-                .orElse(TxAdmission.replacementOverdraftRejection(stx.tx, account, senderTxs))
-            else
-              TxAdmission.poolRejection(
-                stx.tx,
-                alreadyKnown = pendingTransactions.asMap().containsKey(hash),
-                account,
-                poolView(sender, hash, poolSenderIndex()),
-                head,
-                txPoolConfig.priceBump,
-                txPoolConfig.blobPriceBump
-              )
-          // EIP-8141 step 8 (slice P6): the payer's exposure, the paymaster cap and the frame capacity
-          val frameVictims: Either[TxAdmission.Rejection, Seq[(SignedTransactionWithSender, TxAdmission.Rejection)]] =
-            (rejection, stx.tx) match
-              case (None, ft: FrameTransaction) if TxAdmission.poolStateRulesApply =>
-                localPayerAccount(ft, sender, account, head).flatMap { payer =>
-                  framePoolAdmits(SignedTransactionWithSender(stx, sender), ft, payer, head, signers)
-                }
-              case _ => Right(Nil)
-          rejection.orElse(frameVictims.left.toOption) match
-            case Some(r) =>
-              context.log.debug("Refusing local tx {} from {}: {}", stx.hash.toHex, sender, r.message)
-              metrics.rejected(r)
-              replyTo ! Left(r)
-            case None =>
-              evictFrames(frameVictims.getOrElse(Nil), "for room")
-              // the dependency set (slices P5, P7), kept as the transaction is pooled: the next head re-simulates the
-              // prefix only if something it read changed, and `putPooled` counts its signers from it
-              stx.tx match
-                case _: FrameTransaction if !pendingTransactions.asMap().containsKey(hash) =>
-                  deps match
-                    case Some(d) => frameDependencies = frameDependencies.updated(hash, d)
-                    case None    => forgetDependencies(hash)
-                case _ => ()
-              addOrOverride(stx, sender, blobRawBytesOpt)
-              replyTo ! Right(())
+        case msg: SubmitLocalTransaction =>
+          submitLocal(msg)
           Behaviors.same
 
         case FrameBuildUnpaid(hash, parent) =>
@@ -3194,6 +3422,10 @@ object PendingTransactionsManager:
           // head) decides on their reinjected txs, as go-ethereum's reset decides on them against its new noncer
           pendingNonces = pendingNonces -- senders
           val replaced = replacing(reinjected)
+          // Admitted ungated, whether or not a revalidation batch is out (B-858 review): a transaction moved back off the
+          // chain is checked against the new head here, and the waiting batch's snapshot, which includes it, corrects
+          // the tallies. One refused with `FrameRetry` (its prefix not simulated for want of state) is not retried: it
+          // came back from a block, and is not remembered, so a peer or the sender can deliver it again.
           val admitted =
             admit(replaced.toAdmit, Map.empty, minedLocal.contains, fromPeer = false, replaces = replaced.replaces)
           minedLocal = minedLocal -- reinjected.map(_.tx.hash.value)
@@ -3278,6 +3510,12 @@ object PendingTransactionsManager:
           // frame transactions waiting for verification go; those running come back and are decided as usual. A peer's
           // validation debt is about the peer, not the pool, and stays.
           frameQueue.clearWaiting()
+          // and those parked for a revalidation (review K2), and the node-fault memory (review K4)
+          parkedFrames.clear()
+          parkedBy.clear()
+          parkedBytes = 0L
+          nodeFaultFrames.clear()
+          frameUndecided = Map.empty
           Behaviors.same
 
         // Any other PeerEvent (e.g. a MessageFromPeer whose payload isn't a tx-pool message we

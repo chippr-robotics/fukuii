@@ -40,6 +40,9 @@ final class TxPoolMetrics:
   private val revalidationNanos = new LongAdder
   private val revalidationRuns = new LongAdder
   private val frameDeferred = new LongAdder
+  private val frameParked = new LongAdder
+  private val frameUnparked = new LongAdder
+  private val revalidationUndecided = new LongAdder
 
   /** A transaction was refused: `reason` is the rule's name (`NonceTooLow`, `ReplaceUnderpriced`). */
   def rejected(reason: String): Unit = rejections.computeIfAbsent(reason, _ => new LongAdder).increment()
@@ -129,6 +132,17 @@ final class TxPoolMetrics:
     */
   def framesDeferredForRevalidation(count: Int): Unit = if count > 0 then frameDeferred.add(count.toLong)
 
+  /** `count` frame transactions from a peer were parked while the pool was not reconciled, to be judged once it is
+    * (B-858 review K2).
+    */
+  def framesParkedForRevalidation(count: Int): Unit = if count > 0 then frameParked.add(count.toLong)
+
+  /** `count` parked frame transactions were handed to the intake once the pool was reconciled. */
+  def framesUnparked(count: Int): Unit = if count > 0 then frameUnparked.add(count.toLong)
+
+  /** `count` pooled frame transactions an applied batch could not decide: a missing node of their own state (K1). */
+  def frameRevalidationUndecided(count: Int): Unit = if count > 0 then revalidationUndecided.add(count.toLong)
+
   /** Every counter at this instant. */
   def snapshot: TxPoolMetrics.Snapshot =
     TxPoolMetrics.Snapshot(
@@ -153,7 +167,10 @@ final class TxPoolMetrics:
       revalidationDropped.sum(),
       revalidationRuns.sum(),
       revalidationNanos.sum(),
-      frameDeferred.sum()
+      frameDeferred.sum(),
+      frameParked.sum(),
+      frameUnparked.sum(),
+      revalidationUndecided.sum()
     )
 
 object TxPoolMetrics:
@@ -206,7 +223,14 @@ object TxPoolMetrics:
     * @param frameRevalidationNanos
     *   the sum of those durations
     * @param frameDeferred
-    *   peers' frame transactions left undelivered while the pool was not reconciled with its head
+    *   peers' frame transactions left undelivered while the pool was not reconciled with its head: past the queue's
+    *   bounds, or parked longer than the pool's bound
+    * @param frameParked
+    *   peers' frame transactions parked while the pool was not reconciled, judged once it is
+    * @param frameUnparked
+    *   parked frame transactions handed to the intake once the pool was reconciled
+    * @param frameRevalidationUndecided
+    *   decisions an applied batch left undecided for a missing node of the transaction's own state
     */
   final case class Snapshot(
       rejected: Map[String, Long],
@@ -230,5 +254,8 @@ object TxPoolMetrics:
       frameRevalidationDropped: Long = 0L,
       frameRevalidationRuns: Long = 0L,
       frameRevalidationNanos: Long = 0L,
-      frameDeferred: Long = 0L
+      frameDeferred: Long = 0L,
+      frameParked: Long = 0L,
+      frameUnparked: Long = 0L,
+      frameRevalidationUndecided: Long = 0L
   )

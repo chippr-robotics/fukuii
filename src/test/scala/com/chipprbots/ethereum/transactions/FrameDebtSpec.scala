@@ -166,19 +166,13 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
           |  max-queued = 9
           |  max-queued-bytes = 1 KiB
           |  max-queued-per-peer = 5
-          |  revalidation-parallelism = 3
           |  charge-moved-pool = false
           |}""".stripMargin
       )
     )
-    set shouldBe FrameEvaluationConfig(3.seconds, 7, 0.5, 2.millis, 4.0, 2, 9, 1024L, 5, 3, false)
-    // B-858: the revalidation's own threads, one by default and never none; moved-pool refusals charged by default
-    shipped.revalidationParallelism shouldBe 1
+    set shouldBe FrameEvaluationConfig(3.seconds, 7, 0.5, 2.millis, 4.0, 2, 9, 1024L, 5, false)
+    // B-858: moved-pool refusals charged by default
     shipped.chargeMovedPool shouldBe true
-    an[IllegalArgumentException] should be thrownBy FrameEvaluationConfig.Default.copy(revalidationParallelism = 0)
-    an[IllegalArgumentException] should be thrownBy FrameEvaluationConfig(
-      ConfigFactory.parseString("frame-evaluation.revalidation-parallelism = 0")
-    )
     an[IllegalArgumentException] should be thrownBy FrameEvaluationConfig.Default.copy(parallelism = 0)
     an[IllegalArgumentException] should be thrownBy FrameEvaluationConfig.Default.copy(nodeShare = 2)
   }

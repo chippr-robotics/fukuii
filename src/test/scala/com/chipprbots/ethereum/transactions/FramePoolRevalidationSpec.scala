@@ -196,9 +196,12 @@ class FramePoolRevalidationSpec
       )
 
     @volatile private var best: Block = blockOver(state, ethHead.number.value, headTs)
+
+    /** Set: the reader has no best block to give (its body missing), as a head reset can meet. */
+    @volatile var noHead: Boolean = false
     val reader: BlockchainReader = new BlockchainReader(null, null, null, stateStorage, null, null, null, null):
       override def getBestBlockHeader: Option[BlockHeader] = Some(best.header)
-      override def getBestBlock: Option[Block] = Some(best)
+      override def getBestBlock: Option[Block] = if noHead then None else Some(best)
       override def stateAt(header: BlockHeader): MptStorage =
         spring(scratch = false)
         super.stateAt(header)
@@ -226,7 +229,13 @@ class FramePoolRevalidationSpec
     def head: BlockHeader = best.header
 
     /** eth_sendRawTransaction's path: local admission at the head, then the pool's decision. */
-    def submit(tx: FrameTransaction): Either[Rejection, Unit] =
+    def submit(tx: FrameTransaction): Either[Rejection, Unit] = submitAsync(tx).receiveMessage(5.seconds)
+
+    /** [[submit]] without waiting for the pool's answer: the probe it comes to. */
+    def submitAsync(
+        tx: FrameTransaction
+    ): org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[Either[Rejection, Unit]] =
+      val probe = createTestProbe[Either[Rejection, Unit]]()
       TxAdmission
         .validateLocal(
           SignedTransaction(tx),
@@ -235,12 +244,11 @@ class FramePoolRevalidationSpec
           reader.accountAt(head, _),
           hash => codeStorage.get(hash.value),
           Some(simulator)
-        )
-        .flatMap { case (sender, account) =>
-          val probe = createTestProbe[Either[Rejection, Unit]]()
+        ) match
+        case Left(r) => probe.ref ! Left(r)
+        case Right((sender, account)) =>
           ref ! SubmitLocalTransaction(SignedTransaction(tx), sender, account, head, None, probe.ref)
-          probe.receiveMessage(5.seconds)
-        }
+      probe
 
     /** A new head over `next`, a child of the current one, or with `fork` of a block the pool never saw (a
       * reorganisation); returns once the pool has handled the reset, not its revalidation.
@@ -465,7 +473,7 @@ class FramePoolRevalidationSpec
     pool.submit(sponsored(c, sponsor, Some(s))) shouldBe Right(())
   }
 
-  it should "refuse a local frame submission retryably while a batch runs (B-858 W1)" taggedAs UnitTest in {
+  it should "hold a local frame submission while a batch runs and answer it after the apply (B-858 K3)" taggedAs UnitTest in {
     val (a, c) = (newKey(), newKey())
     val (s, sponsor) =
       val k = newKey(); (k, Address(k))
@@ -476,35 +484,125 @@ class FramePoolRevalidationSpec
     pool.moveTo(state)
     eventually(pool.sprung.get shouldBe true)
     val later = sponsored(c, sponsor, Some(s))
-    pool.submit(later) match
-      case Left(Rejection.FrameRetry(why)) => why should include("revalidating")
-      case other                           => fail(s"expected FrameRetry, got $other")
+    val answer = pool.submitAsync(later)
+    answer.expectNoMessage(200.millis) // held, not refused
     pool.release()
     pool.settled()
-    pool.submit(later) shouldBe Right(())
+    answer.receiveMessage(5.seconds) shouldBe Right(())
+    pool.pooled should contain(SignedTransaction(later))
+    pool.rejected shouldBe empty
   }
 
-  for (where, name) <- Seq(false -> "the batch's own state read", true -> "a prefix's simulation") do
-    it should s"fail the batch on a missing trie node in $name, evicting and remembering nothing (B-858 W2)" taggedAs UnitTest in {
-      val a = newKey()
-      val state: State = Map(Address(a) -> eoa(), Paymaster -> withCode(ApprovePayment))
-      val pool = new Pool(state)
-      val tx = sponsored(a, Paymaster)
-      pool.submit(tx) shouldBe Right(())
-      val broken = state + (Paymaster -> withCode("00"))
-      pool.arm(Trap.Missing(scratch = where))
-      pool.moveTo(broken)
+  it should "fail the batch when the head's own state cannot be opened, evicting and remembering nothing (B-858 W2, K1)" taggedAs UnitTest in {
+    val a = newKey()
+    val state: State = Map(Address(a) -> eoa(), Paymaster -> withCode(ApprovePayment))
+    val pool = new Pool(state)
+    val tx = sponsored(a, Paymaster)
+    pool.submit(tx) shouldBe Right(())
+    val broken = state + (Paymaster -> withCode("00"))
+    pool.arm(Trap.Missing(scratch = false))
+    pool.moveTo(broken)
+    pool.settled()
+    pool.sprung.get shouldBe true
+    pool.pooled shouldBe stx(tx)
+    pool.rejected shouldBe empty
+    pool.bookkeeping.unreconciled shouldBe true
+    pool.snapshot.frameRevalidationFailed shouldBe 1L
+    pool.moveTo(broken)
+    pool.settled()
+    pool.pooled shouldBe empty
+    pool.rejected shouldBe Map("FramePrefixInvalid" -> 1L)
+  }
+
+  /** Two pooled txs: `ta`, whose prefix runs paymaster `p1`'s code, and `tb`, sponsored, whose sender's nonce the next
+    * head spends. Returns the pool, the two, the state, and the next head's state (p1's balance changed, so `ta`'s
+    * prefix is compared or simulated again).
+    */
+  private def holeScenario() =
+    val (a, b) = (newKey(), newKey())
+    val (s, sponsor) =
+      val k = newKey(); (k, Address(k))
+    val p1 = Address(0x9a8)
+    val state: State =
+      Map(Address(a) -> eoa(), Address(b) -> eoa(), p1 -> withCode(ApprovePayment), sponsor -> eoa(Rich))
+    val pool = new Pool(state)
+    val (ta, tb) = (sponsored(a, p1), sponsored(b, sponsor, Some(s)))
+    pool.submit(ta) shouldBe Right(())
+    pool.submit(tb) shouldBe Right(())
+    val next = state + (p1 -> withCode(ApprovePayment, Rich + 1)) + (Address(b) -> eoa(nonce = 1))
+    (pool, ta, tb, state, next)
+
+  it should "leave a tx whose simulation meets a missing node undecided, the gate open and the rest decided (B-858 K1)" taggedAs UnitTest in {
+    val (pool, ta, _, _, next) = holeScenario()
+    pool.arm(Trap.Missing(scratch = true)) // ta's simulation (no set was handed over: it is simulated)
+    pool.moveTo(next)
+    pool.settled()
+    pool.sprung.get shouldBe true
+    pool.bookkeeping.unreconciled shouldBe false
+    pool.snapshot.frameRevalidationFailed shouldBe 0L
+    pool.snapshot.frameRevalidationUndecided shouldBe 1L
+    pool.pooled shouldBe stx(ta) // kept; tb decided invalid
+    pool.rejected shouldBe Map("NonceTooLow" -> 1L)
+    // the gate is open: nothing is held or refused for the batch
+    pool.bookkeeping.revalidating shouldBe false
+  }
+
+  it should "leave a tx whose dependency comparison meets a missing node undecided, its set kept (B-858 K1)" taggedAs UnitTest in {
+    val (pool, ta, _, state, next) = holeScenario()
+    pool.moveTo(state) // ta simulated here, its set recorded
+    pool.settled()
+    val hash = SignedTransaction(ta).hash.value
+    pool.bookkeeping.dependencies should contain(hash)
+    pool.arm(Trap.Missing(scratch = true)) // now the comparison of that set reads the hole
+    pool.moveTo(next)
+    pool.settled()
+    pool.sprung.get shouldBe true
+    pool.bookkeeping.unreconciled shouldBe false
+    pool.snapshot.frameRevalidationUndecided shouldBe 1L
+    pool.pooled shouldBe stx(ta)
+    pool.bookkeeping.dependencies should contain(hash)
+    pool.rejected shouldBe Map("NonceTooLow" -> 1L)
+  }
+
+  it should s"evict, unremembered, a tx left undecided at ${PendingTransactionsManager.MaxUndecidedBatches} applied batches in a row (B-858 K1)" taggedAs UnitTest in {
+    val (pool, ta, _, _, next) = holeScenario()
+    (1 to PendingTransactionsManager.MaxUndecidedBatches).foreach { i =>
+      pool.arm(Trap.Missing(scratch = true))
+      pool.moveTo(next)
       pool.settled()
       pool.sprung.get shouldBe true
-      pool.pooled shouldBe stx(tx)
-      pool.rejected shouldBe empty
-      pool.bookkeeping.unreconciled shouldBe true
-      pool.snapshot.frameRevalidationFailed shouldBe 1L
-      pool.moveTo(broken)
-      pool.settled()
-      pool.pooled shouldBe empty
-      pool.rejected shouldBe Map("FramePrefixInvalid" -> 1L)
+      if i < PendingTransactionsManager.MaxUndecidedBatches then pool.pooled shouldBe stx(ta)
     }
+    pool.pooled shouldBe empty
+    pool.snapshot.frameRevalidationUndecided shouldBe PendingTransactionsManager.MaxUndecidedBatches.toLong
+    // evicted as the node's own refusal, retryable: not remembered, and taken again once its state reads
+    pool.rejected shouldBe Map("NonceTooLow" -> 1L, "FrameRetry" -> 1L)
+    pool.submit(ta) shouldBe Right(())
+  }
+
+  it should "stay unreconciled after a head reset that finds no head, until a head's batch applies" taggedAs UnitTest in {
+    val (a, c) = (newKey(), newKey())
+    val (s, sponsor) =
+      val k = newKey(); (k, Address(k))
+    val state: State = Map(Address(a) -> eoa(), Address(c) -> eoa(), sponsor -> eoa(Rich))
+    val pool = new Pool(state)
+    pool.submit(sponsored(a, sponsor, Some(s))) shouldBe Right(())
+    pool.arm(Trap.Hold)
+    pool.moveTo(state)
+    eventually(pool.sprung.get shouldBe true)
+    pool.noHead = true
+    pool.moveTo(state) // no head read at this reset
+    pool.release()
+    pool.settled()
+    pool.noHead = false
+    // the batch decided at the previous head applied, but the gate stays shut: refused at once, retryably
+    pool.submit(sponsored(c, sponsor, Some(s))) match
+      case Left(Rejection.FrameRetry(why)) => why should include("could not revalidate")
+      case other                           => fail(s"expected FrameRetry, got $other")
+    pool.moveTo(state)
+    pool.settled()
+    pool.submit(sponsored(c, sponsor, Some(s))) shouldBe Right(())
+  }
 
   it should "evict the invalid before each payer's accounting, which then counts only what is left" taggedAs UnitTest in {
     val (a, b) = (newKey(), newKey())
@@ -544,6 +642,9 @@ class FramePoolRevalidationSpec
     pool.sprung.get shouldBe true
     pool.pooled shouldBe stx(tx)
     pool.rejected shouldBe empty
+    // a StateUnavailable is the whole view's (K1): the batch failed, the tx was not left undecided
+    pool.snapshot.frameRevalidationFailed shouldBe 1L
+    pool.snapshot.frameRevalidationUndecided shouldBe 0L
     // the next head's batch reads it again, and evicts it
     pool.moveTo(broken)
     pool.settled()
