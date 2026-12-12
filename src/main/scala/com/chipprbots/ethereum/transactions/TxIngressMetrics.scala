@@ -11,7 +11,8 @@ import com.chipprbots.ethereum.metrics.MetricsContainer
   * submitted transaction takes, and what became of each transaction a non-ingest role was asked to forward.
   *
   * Recording changes nothing that is decided: each method is called once the answer is known. Initialised at node start
-  * (`StdNode.startMetricsClient`), off any IO path (TL3).
+  * (`StdNode.startMetricsClient`), before any request (TL3); a builder that does not start a node touches it first on
+  * its first admission or forward.
   */
 object TxIngressMetrics extends MetricsContainer:
 

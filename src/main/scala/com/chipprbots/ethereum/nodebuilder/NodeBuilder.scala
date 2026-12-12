@@ -1783,11 +1783,11 @@ trait JSONRpcControllerBuilder:
               .fold(e => throw new IllegalStateException(e.message), OutboundTls.pekkoHttpsContext)
           )
           log.info(
-            s"role ${instanceConfig.role.key}: eth_sendRawTransaction is forwarded to $endpoint, at most " +
-              s"${config.maxPerSecond} a second"
+            s"role ${instanceConfig.role.key}: eth_sendRawTransaction is forwarded to " +
+              s"${endpoint.copy(rawQueryString = None, fragment = None)}, at most ${config.maxPerSecond} a second"
           )
           val bucket = new TokenBucket(config.maxPerSecond, config.maxPerSecond, () => System.nanoTime())
-          Some(new TxForwarder(endpoint, config.maxPerSecond, config.timeout, https, bucket)(using classicSystem))
+          Some(new TxForwarder(endpoint, config.timeout, https, bucket)(using classicSystem))
 
   /** execution-apis `testing_*` namespace. None by default — the spec requires it be off unless explicitly enabled.
     * Overridden in [[Node]], the only place where EngineApiBuilder's engineApiService and forkChoiceManager are both in

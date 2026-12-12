@@ -53,7 +53,6 @@ class TxForwarderSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll w
   ): TxForwarder =
     new TxForwarder(
       endpoint,
-      maxPerSecond,
       timeout,
       None,
       new TokenBucket(maxPerSecond, maxPerSecond, () => clock.now.get)
@@ -76,6 +75,20 @@ class TxForwarderSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll w
     (posted \ "method") shouldBe JString("eth_sendRawTransaction")
     (posted \ "params") shouldBe JArray(List(JString(rawTx)))
     (posted \ "jsonrpc") shouldBe JString("2.0")
+  }
+
+  it should "omit params the caller omitted, and answer a request without id under a null id" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in withIngest { ingest =>
+    ingest.answer(
+      """{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"missing value for required argument 0"}}"""
+    )
+    val bare = JsonRpcRequest("2.0", "eth_sendRawTransaction", None, None)
+    val response = forwarder(ingest.uri).forward(bare).unsafeRunSync()
+    response.id shouldBe JNull
+    response.error.map(_.code) shouldBe Some(-32602)
+    (JsonMethods.parse(ingest.bodies.loneElement) \ "params") shouldBe JNothing
   }
 
   it should "return the ingest's error object unchanged: the fenced ingest's -32021, and a refusal with data" taggedAs (
@@ -141,9 +154,9 @@ class TxForwarderSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll w
     RPCTest
   ) in withIngest { ingest =>
     ingest.hang()
-    val error = forwarder(ingest.uri, timeout = 300.millis).forward(request()).unsafeRunSync().error.get
+    val error = forwarder(ingest.uri, timeout = 1.second).forward(request()).unsafeRunSync().error.get
     error.code shouldBe -32603
-    error.message shouldBe "transaction forwarding to the ingest failed: no answer within 300 ms"
+    error.message shouldBe "transaction forwarding to the ingest failed: no answer within 1000 ms"
     (error.message should not).include("127.0.0.1")
   }
 
@@ -179,6 +192,11 @@ class TxForwarderSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll w
     TxForwarder.parseAnswer("not json") shouldBe None
   }
 
+  "TxForwarder.openRequests" should "be the power of two at or above the forwards in flight" taggedAs UnitTest in {
+    Seq(0L, 1L, 2L, 3L, 300L, 512L, 513L, 1L << 20).map(TxForwarder.openRequests) shouldBe
+      Seq(1, 1, 2, 4, 512, 512, 1024, 1 << 14)
+  }
+
   "TokenBucket" should "hold no more than its capacity, and refill nothing on a clock read out of order" taggedAs
     UnitTest in {
       val now = new AtomicLong(0L)
@@ -204,9 +222,12 @@ class TxForwarderSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll w
       def section(body: String) =
         ConfigFactory.parseString(s"tx-forward { $body }").withFallback(ConfigFactory.load().getConfig("fukuii"))
       TxForwardConfig.errors(section("""endpoint = "ws://ingest:8546"""")) shouldBe
-        List("fukuii.tx-forward.endpoint = ws://ingest:8546: it must be an http or https URL")
+        List("fukuii.tx-forward.endpoint: it must be an http or https URL")
       TxForwardConfig.errors(section("""endpoint = "http:///x"""")) shouldBe
-        List("fukuii.tx-forward.endpoint = http:///x: it names no host")
+        List("fukuii.tx-forward.endpoint: it names no host")
+      // refused, and not repeated in the message
+      TxForwardConfig.errors(section("""endpoint = "https://svc:s3cret@ingest:8545"""")) shouldBe
+        List("fukuii.tx-forward.endpoint: credentials in the URL are not supported; the forwarder sends none")
       TxForwardConfig.errors(section("""endpoint = "http://[bad"""")).loneElement should include("not a URL")
       TxForwardConfig.errors(section("max-per-second = 0")) shouldBe
         List("fukuii.tx-forward.max-per-second = 0: it must be at least 1")

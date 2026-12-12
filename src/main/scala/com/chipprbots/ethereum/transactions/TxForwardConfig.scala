@@ -32,17 +32,16 @@ object TxForwardConfig:
       timeout = section.getDuration("timeout").toMillis.millis
     )
 
-  /** Errors of `fukuii.tx-forward`: an endpoint that is not an absolute `http` or `https` URL with a host, a rate below
-    * one, a timeout that is not longer than zero. Checked on every role: a profile shared by the fleet is refused on
-    * the ingest too, rather than on the first follower that reads it.
+  /** Errors of `fukuii.tx-forward`: an endpoint that is not an absolute `http` or `https` URL with a host and no
+    * credentials, a rate below one, a timeout that is not longer than zero. Checked on every role: a profile shared by
+    * the fleet is refused on the ingest too, rather than on the first follower that reads it.
     */
   def errors(config: Config): List[String] =
     if !config.hasPath("tx-forward") then Nil
     else
       val section = config.getConfig("tx-forward")
-      val endpoint = endpointOf(section).collect { case Left(message) =>
-        s"fukuii.tx-forward.endpoint = ${section.getString("endpoint")}: $message"
-      }
+      // the value is not repeated: a URL that carries credentials would put them in the log
+      val endpoint = endpointOf(section).collect { case Left(message) => s"fukuii.tx-forward.endpoint: $message" }
       val rate = Option.when(section.getInt("max-per-second") < 1)(
         s"fukuii.tx-forward.max-per-second = ${section.getInt("max-per-second")}: it must be at least 1"
       )
@@ -62,5 +61,7 @@ object TxForwardConfig:
           case Some(uri) if uri.scheme != "http" && uri.scheme != "https" =>
             Left("it must be an http or https URL")
           case Some(uri) if uri.authority.host.isEmpty => Left("it names no host")
-          case Some(uri)                               => Right(uri)
+          case Some(uri) if uri.authority.userinfo.nonEmpty =>
+            Left("credentials in the URL are not supported; the forwarder sends none")
+          case Some(uri) => Right(uri)
       }

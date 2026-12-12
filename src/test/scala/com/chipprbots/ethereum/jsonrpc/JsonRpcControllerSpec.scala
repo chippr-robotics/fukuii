@@ -247,7 +247,7 @@ class JsonRpcControllerSpec
     val ingest: FakeIngest = FakeIngest.start()
     try
       ingest.answer("""{"jsonrpc":"2.0","id":1,"result":"0xfeed"}""")
-      val forwarder = new TxForwarder(ingest.uri, 10, 5.seconds, None, new TokenBucket(10, 10, () => 0L))
+      val forwarder = new TxForwarder(ingest.uri, 5.seconds, None, new TokenBucket(2, 2, () => 0L))
       val send = newJsonRpcRequest("eth_sendRawTransaction", List(JString("0x01")))
 
       // no endpoint: not served by the role
@@ -270,6 +270,16 @@ class JsonRpcControllerSpec
         .forApis(Seq("eth", "personal"))
         .handleRequest(newJsonRpcRequest("eth_sendTransaction", List(JObject())))
         .unsafeRunSync() should haveError(JsonRpcError.NotServedByRole(Role.Replica, "eth_sendTransaction"))
+      ingest.bodies should have size 2
+
+      // a client identity denied eth (spec 030 FR-024) gets its denial, and nothing is sent
+      replica.forApis(Seq("web3")).forCaller("auditor").handleRequest(send).unsafeRunSync() should
+        haveError(JsonRpcError.MethodNotFound)
+      ingest.bodies should have size 2
+
+      // the bucket (two, never refilled on this clock) is empty: -32022, nothing sent
+      replica.forApis(Seq("eth")).handleRequest(send).unsafeRunSync() should
+        haveError(JsonRpcError.ForwardRateCapExceeded(2))
       ingest.bodies should have size 2
 
       // the ingest never forwards: it admits, as before
