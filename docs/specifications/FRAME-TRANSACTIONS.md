@@ -97,10 +97,16 @@ and any key makes the transaction invalid.
   neither charged nor counted by flood control, no other announcer is asked, and an ERROR says so; a result that comes
   back later is ignored (each start carries a ticket, drawn process-wide so that a result returning to a restarted
   pool cannot match a job of the new one). It recovers a job lost to an `OutOfMemoryError` thrown again inside the
-  evaluator's handlers (that thread dies, and the executor replaces it). It frees the slot only, not a thread that
-  hangs: that thread stays taken, later jobs queue behind it on the executor and are given up in turn, each with its
-  ERROR, so at `parallelism` 1 frame evaluation stops until restart. Executor replacement and a metric of given-up
-  jobs are follow-ups.
+  evaluator's handlers (that thread dies, and the executor replaces it). Since B-908 a give-up also replaces the
+  pool's own executor (`shutdownNow`, a new one; the tasks it had not started run on the new one under their own
+  tickets), at most `MaxFrameExecutorReplacements` (3) times per pool incarnation, past which an ERROR says so at each
+  give-up and the executor is kept; so a hung thread no longer stops frame evaluation at `parallelism` 1. An interrupt
+  is advisory: a thread in native code (KZG, RocksDB through JNI) or computing (a verifier, a simulation's EVM loop) is
+  not stopped and is left behind (daemon; at most 3 x `parallelism` such threads), and a running job of the old
+  executor that was not overdue is not moved. Three watchdog rounds in a row that gave a job up with every slot taken
+  and no verdict back on time between them raise an ERROR that the evaluator looks wedged. Counted in the pool's
+  metrics (`frameGivenUp`, `frameExecutorReplaced`). An evaluator a spec passes is never replaced. Tests:
+  `FramePoolPeerDebtSpec` (B-892, B-908), with an executor whose thread hangs as the seam.
 - **Peers' same-nonce replacements of a pooled frame transaction** (owner, 2026-12-12; B-889). Accepted where the
   pool-state rules apply (ETH, type 0x06 active). As go-ethereum `framepool` @ 94a7e8fa (`admission.go`
   `checkReplacement`, `checkPayer`, `capacityVictims`, `commit`): only a frame transaction at the pooled frame

@@ -139,14 +139,38 @@ class FramePoolPeerDebtSpec
       count.incrementAndGet()
       Future.successful(Verdict(Some(Rejection.FrameClaim(0)), elapsed.toNanos))
 
-  /** The executors the pool makes for its own evaluator, recorded. */
-  final class Made extends (Int => ExecutorService):
+  /** The executors the pool makes for its own evaluator, recorded; the `i`th made is a [[Hung]] one when `hangs(i)`. */
+  final class Made(hangs: Int => Boolean = _ => false) extends (Int => ExecutorService):
     val executors = new ConcurrentLinkedQueue[ExecutorService]()
     def apply(threads: Int): ExecutorService =
-      val e = FrameClaimEvaluator.newExecutor(threads)
+      val e = if hangs(executors.size) then new Hung else FrameClaimEvaluator.newExecutor(threads)
       executors.add(e)
       e
     def all: Vector[ExecutorService] = executors.asScala.toVector
+
+  /** An executor whose threads are all taken (B-908): the first task it is given hangs, never run and never finished (a
+    * thread stuck where an interrupt does not reach), and every later one waits unstarted.
+    * [[java.util.concurrent.ExecutorService.shutdownNow]] hands the waiting ones back, as a fixed pool's does, and the
+    * hung one stays with it.
+    */
+  final class Hung extends java.util.concurrent.AbstractExecutorService:
+    @volatile var hung: Option[Runnable] = None
+    val waiting = new ConcurrentLinkedQueue[Runnable]()
+    @volatile private var down = false
+    def execute(r: Runnable): Unit =
+      if down then throw new java.util.concurrent.RejectedExecutionException("shut down")
+      synchronized(if hung.isEmpty then hung = Some(r) else waiting.add(r))
+    def shutdown(): Unit = down = true
+    def shutdownNow(): java.util.List[Runnable] =
+      down = true
+      synchronized {
+        val handed = new java.util.ArrayList[Runnable](waiting)
+        waiting.clear()
+        handed
+      }
+    def isShutdown: Boolean = down
+    def isTerminated: Boolean = false // the hung task never ends
+    def awaitTermination(timeout: Long, unit: java.util.concurrent.TimeUnit): Boolean = false
 
   /** One thread of a spec's own, whose uncaught throwables are recorded rather than printed. */
   final class OneThread:
@@ -1609,6 +1633,113 @@ class FramePoolPeerDebtSpec
     made.all(1).isShutdown shouldBe false
     testKit.stop(pool.ref)
     eventually(made.all(1).isShutdown shouldBe true)
+  }
+
+  // --- B-908: a thread that hangs ------------------------------------------------------------------------------------
+
+  it should "be replaced when the watchdog gives a job up, so the jobs after a hung thread run on a new one (B-908)" taggedAs UnitTest in {
+    val (k, c) = (newKey(), newKey())
+    val made = new Made(_ == 0) // the first executor's thread hangs at its first job; the next is real
+    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), null, made = made)
+    val (stuck, next) = (selfRelay(k), selfRelay(c))
+    pool.broadcast("p1", stuck)
+    eventually(made.all.head.asInstanceOf[Hung].hung should not be empty)
+    pool.broadcast("p1", next) // behind it in the pool's queue (parallelism 1)
+    pool.bookkeeping
+    made.all should have size 1
+    org.apache.pekko.actor.testkit.typed.scaladsl.LoggingTestKit
+      .error("Frame evaluator's executor replaced after a give-up (1 of at most 3)")
+      .expect {
+        pool.advance(FrameEvaluationConfig.Default.jobTimeout)
+        eventually(pool.pooled shouldBe Set(next)) // verified for real on the new executor
+      }
+    made.all should have size 2
+    made.all.head.isShutdown shouldBe true
+    made.all(1).isShutdown shouldBe false
+    pool.metrics.snapshot.frameGivenUp shouldBe 1L
+    pool.metrics.snapshot.frameExecutorReplaced shouldBe 1L
+    testKit.stop(pool.ref)
+    eventually(made.all(1).isShutdown shouldBe true)
+  }
+
+  it should "move the jobs the replaced executor had not started to the new one, their verdicts back under their own tickets (B-908)" taggedAs UnitTest in {
+    val (k, c) = (newKey(), newKey())
+    val made = new Made(_ == 0)
+    val twoSlots = FrameEvaluationConfig.Default.copy(parallelism = 2)
+    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), null, twoSlots, made = made)
+    val (stuck, waiting) = (selfRelay(k), selfRelay(c))
+    pool.broadcast("p1", stuck)
+    eventually(made.all.head.asInstanceOf[Hung].hung should not be empty)
+    pool.advance(twoSlots.jobTimeout / 2)
+    pool.broadcast("p1", waiting) // the second slot: on the executor, unstarted behind the hung thread
+    eventually(made.all.head.asInstanceOf[Hung].waiting.size shouldBe 1)
+    pool.advance(twoSlots.jobTimeout / 2) // the first job overdue, the second not
+    eventually(pool.pooled shouldBe Set(waiting))
+    pool.metrics.snapshot.frameGivenUp shouldBe 1L // the moved job was not given up: its verdict came back
+    pool.metrics.snapshot.frameExecutorReplaced shouldBe 1L
+    made.all should have size 2
+    testKit.stop(pool.ref)
+  }
+
+  it should "be replaced at most three times in an incarnation, said at ERROR past that, and the executor kept (B-908)" taggedAs UnitTest in {
+    val keys = Vector.fill(4)(newKey())
+    val made = new Made(_ => true) // every executor's thread hangs
+    val pool = new Pool(keys.map(k => Address(k) -> funded()).toMap, null, made = made)
+    keys.take(3).zipWithIndex.foreach { (k, i) =>
+      pool.broadcast("p1", selfRelay(k))
+      eventually(made.all(i).asInstanceOf[Hung].hung should not be empty)
+      pool.advance(FrameEvaluationConfig.Default.jobTimeout)
+      eventually(made.all should have size (i + 2))
+    }
+    pool.metrics.snapshot.frameExecutorReplaced shouldBe 3L
+    pool.broadcast("p1", selfRelay(keys(3)))
+    eventually(made.all(3).asInstanceOf[Hung].hung should not be empty)
+    org.apache.pekko.actor.testkit.typed.scaladsl.LoggingTestKit
+      .error("not replaced: replaced 3 time(s) already")
+      .expect {
+        pool.advance(FrameEvaluationConfig.Default.jobTimeout)
+        eventually(pool.metrics.snapshot.frameGivenUp shouldBe 4L)
+      }
+    made.all should have size 4 // no fifth: the threads left behind are bounded
+    pool.metrics.snapshot.frameExecutorReplaced shouldBe 3L
+    made.all.take(3).foreach(_.isShutdown shouldBe true)
+    made.all(3).isShutdown shouldBe false
+    testKit.stop(pool.ref)
+  }
+
+  "the watchdog" should "say at ERROR that the evaluator looks wedged after three rounds in a row that gave a job up with every slot taken, and not after a verdict came back on time between them (B-908)" taggedAs UnitTest in {
+    val keys = Vector.fill(6)(newKey())
+    val gated = new Gated // a spec's evaluator: never replaced
+    val pool = new Pool(keys.map(k => Address(k) -> funded()).toMap, gated, chargeShows)
+    pool.connectPeer("p1")
+    def hangOne(i: Int): Unit =
+      pool.broadcast("p1", selfRelay(keys(i)))
+      eventually(gated.size shouldBe (i + 1))
+    def giveUp(n: Long): Unit =
+      pool.advance(FrameEvaluationConfig.Default.jobTimeout)
+      eventually(pool.metrics.snapshot.frameGivenUp shouldBe n)
+    org.apache.pekko.actor.testkit.typed.scaladsl.LoggingTestKit
+      .error("looks wedged")
+      .withOccurrences(0)
+      .expect {
+        hangOne(0)
+        giveUp(1)
+        hangOne(1)
+        giveUp(2)
+        // a verdict back on time: the evaluator runs, and the count starts again
+        hangOne(2)
+        gated.answer(2, ok())
+        eventually(pool.pooled should have size 1)
+        hangOne(3)
+        giveUp(3)
+        hangOne(4)
+        giveUp(4)
+      }
+    hangOne(5)
+    org.apache.pekko.actor.testkit.typed.scaladsl.LoggingTestKit
+      .error("The frame evaluator looks wedged: 3 watchdog rounds in a row")
+      .expect(giveUp(5))
+    pool.metrics.snapshot.frameExecutorReplaced shouldBe 0L
   }
 
   // --- dormant ----------------------------------------------------------------------------------------------------

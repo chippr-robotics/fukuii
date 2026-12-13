@@ -92,6 +92,19 @@ object PendingTransactionsManager:
     * pool's own size bounds it too (`tx-pool-size`, which counts transactions of every type).
     */
   private[transactions] val FrameSlots: Int = 1024
+
+  /** How many times one incarnation of the pool replaces its own frame evaluator's executor after the watchdog gives a
+    * job up (B-908). Each replacement can leave behind the threads that hang (an interrupt does not stop a thread in
+    * native code or in an EVM loop), so this bounds them: at most this many times `parallelism` threads. Past it the
+    * pool says so at ERROR at each give-up and keeps the executor it has. Policy; go-ethereum verifies on its fetcher's
+    * goroutine and has no counterpart.
+    */
+  private[transactions] val MaxFrameExecutorReplacements: Int = 3
+
+  /** Watchdog rounds in a row that gave a job up with every evaluation slot taken and no verdict back on time between
+    * them, after which the pool says at ERROR that its evaluator looks wedged (B-908). Policy.
+    */
+  private[transactions] val WedgedGiveUps: Int = 3
   private[transactions] val FrameSlotSize: Long = 32L * 1024
 
   /** EIP-8141 "Replacement and Eviction": "A block producer SHOULD bound the unpaid validation work it spends on any
@@ -541,11 +554,11 @@ object PendingTransactionsManager:
     /** The threads of [[claimEvaluator]] when the pool made them itself; shut down when the pool stops or restarts. */
     var ownFrameExecutor: Option[java.util.concurrent.ExecutorService] = None
 
-    /** The evaluator a spec passed, or one on `frameConfig.parallelism` daemon threads of the pool's own, made at the
-      * first frame transaction a peer sends. The pool never has more than that many verifications running
-      * ([[FrameEvaluationQueue.next]]), so its executor's own queue stays empty.
-      */
-    lazy val claimEvaluator: FrameClaimEvaluator = frameClaimEvaluator.getOrElse {
+    /** [[claimEvaluator]] once made; replaced when the watchdog replaces the pool's own executor (B-908). */
+    var claimEvaluatorNow: Option[FrameClaimEvaluator] = frameClaimEvaluator
+
+    /** An evaluator on a new executor of the pool's own, which becomes [[ownFrameExecutor]]. */
+    def ownClaimEvaluator(): FrameClaimEvaluator =
       val executor = frameExecutor(frameConfig.parallelism)
       ownFrameExecutor = Some(executor)
       FrameClaimEvaluator.onExecutor(
@@ -554,7 +567,26 @@ object PendingTransactionsManager:
         // prefix is refused at intake (`frameSimulationRejection`): every job the pool makes runs no code
         simulate = framePrefixSimulator.fold(FrameClaimEvaluator.noSimulation)(FrameClaimEvaluator.simulation(_))
       )
-    }
+
+    /** The evaluator a spec passed, or one on `frameConfig.parallelism` daemon threads of the pool's own, made at the
+      * first frame transaction a peer sends, and made again on a new executor when the watchdog gives a job up
+      * ([[replaceOwnFrameExecutor]], B-908). The pool never has more than that many verifications running
+      * ([[FrameEvaluationQueue.next]]), so its executor's own queue stays empty while its threads finish their jobs.
+      */
+    def claimEvaluator: FrameClaimEvaluator =
+      claimEvaluatorNow.getOrElse {
+        val made = ownClaimEvaluator()
+        claimEvaluatorNow = Some(made)
+        made
+      }
+
+    /** How many times this incarnation replaced its own executor ([[MaxFrameExecutorReplacements]], B-908). */
+    var frameExecutorReplacements: Int = 0
+
+    /** Watchdog rounds in a row that gave a job up with every slot taken, no verdict back on time since
+      * ([[WedgedGiveUps]], B-908).
+      */
+    var wedgedGiveUps: Int = 0
 
     /** The dependency set of each pooled frame transaction whose prefix was simulated (EIP-8141 "Acceptance Algorithm"
       * step 7), by hash: at a new head it is simulated again only if the head changed what the set records
@@ -2839,19 +2871,27 @@ object PendingTransactionsManager:
       * pool's clock is given up. Its slot is released and the queue moves on. Its transaction is remembered as refused
       * ([[refusedFrames]], as a stack overflow is: bytes that hang the evaluator are not fetched and run again for
       * free), but neither charged nor counted by flood control (the fault may be the node's), and no other announcer is
-      * asked for it. Said at ERROR. A completion that comes back after it is ignored ([[FrameClaimsEvaluated]]'s
-      * ticket), so the slot is not released twice and a stale verdict admits nothing.
+      * asked for it. Said at ERROR, and counted (`frameGivenUp`). A completion that comes back after it is ignored
+      * ([[FrameClaimsEvaluated]]'s ticket), so the slot is not released twice and a stale verdict admits nothing.
+      *
+      * Then, when the pool made the evaluator's executor itself, that executor is replaced (B-908,
+      * [[replaceOwnFrameExecutor]]), so that a thread that hangs does not hold the jobs after it: at `parallelism` 1
+      * every later job would otherwise queue behind it on the executor and be given up in turn. An evaluator a spec
+      * passed is not replaced. A round that gave a job up while every slot was taken counts toward [[WedgedGiveUps]]; a
+      * verdict back on time resets the count.
       *
       * What it recovers: a job whose result never comes back because an `OutOfMemoryError` was thrown again inside the
-      * evaluator's own handlers (the executor replaces the dead worker). What it does not: a thread of the fixed pool
-      * that hangs stays taken, the jobs after it queue behind it on the executor and are given up in turn; only the
-      * pool's slot is freed, not the thread.
+      * evaluator's own handlers, and the jobs queued on an executor behind a thread that hangs (they run on the new
+      * one). What it does not: the hung thread itself (see [[replaceOwnFrameExecutor]]).
       */
     def giveUpOverdueFrameJobs(): Unit =
       val overdue = frameQueue.overdue(clock() - frameConfig.jobTimeout.toMillis)
       if overdue.nonEmpty then
+        val saturated = frameQueue.inFlight >= frameConfig.parallelism
+        var givenUp = 0
         overdue.foreach { (job, ticket) =>
           if frameQueue.finish(job, ticket) then
+            givenUp += 1
             refusedFrames.add(job.hash)
             context.log.error(
               "Frame transaction {} from peer {}: its evaluation has not come back in {}; given up, remembered as " +
@@ -2863,7 +2903,66 @@ object PendingTransactionsManager:
               frameConfig.parallelism
             )
         }
+        if givenUp > 0 then
+          metrics.framesGivenUp(givenUp)
+          if saturated then
+            wedgedGiveUps += 1
+            if wedgedGiveUps >= WedgedGiveUps then
+              context.log.error(
+                "The frame evaluator looks wedged: {} watchdog rounds in a row gave a job up with all {} evaluation " +
+                  "slot(s) taken and no verdict back on time between them; peers' frame transactions are not being " +
+                  "verified ({} executor replacement(s) so far, at most {}). Restart the node if it persists",
+                wedgedGiveUps,
+                frameConfig.parallelism,
+                frameExecutorReplacements,
+                MaxFrameExecutorReplacements
+              )
+          replaceOwnFrameExecutor()
         dispatchFrameEvaluations()
+
+    /** After a give-up (B-908): replace the pool's own executor with a new one, at most
+      * [[MaxFrameExecutorReplacements]] times in this incarnation; past that, said at ERROR, and the executor kept.
+      * Nothing when a spec passed the evaluator. The old executor is shut down at once (`shutdownNow`); the tasks it
+      * had not started are run on the new one, so their verdicts come back under their own tickets; the next jobs start
+      * on the new one.
+      *
+      * `shutdownNow` interrupts the old executor's threads, and an interrupt is advisory. What that recovers and what
+      * it does not:
+      *   - a thread blocked in an interruptible wait (a lock, a queue, interruptible I/O) wakes. If the job throws
+      *     `InterruptedException` its future fails and the pool drops the transaction, uncharged; a
+      *     `ClosedByInterruptException` from interruptible I/O is an ordinary exception there, a crash verdict, which
+      *     is charged (no job the pool makes today does interruptible I/O: state is read through RocksDB's JNI);
+      *   - a thread in native code (a KZG or RocksDB call through JNI) or computing (a verifier, an EVM loop of a
+      *     simulation) does not check the interrupt and is not stopped. It finishes when it finishes, and its verdict
+      *     is ignored if its job was given up; if it never finishes, the thread is lost (a daemon thread: it does not
+      *     hold the process at exit). The bound on replacements bounds these threads at `MaxFrameExecutorReplacements *
+      *     parallelism`;
+      *   - a job of the old executor that was not overdue and is still running is not moved: its verdict comes back
+      *     from the old thread if it finishes, or the watchdog gives it up in turn.
+      */
+    def replaceOwnFrameExecutor(): Unit =
+      ownFrameExecutor.foreach { old =>
+        if frameExecutorReplacements >= MaxFrameExecutorReplacements then
+          context.log.error(
+            "Frame evaluator's executor not replaced: replaced {} time(s) already, the most this pool does; jobs may " +
+              "queue behind a hung thread. Restart the node to recover",
+            frameExecutorReplacements
+          )
+        else
+          frameExecutorReplacements += 1
+          val replacement = ownClaimEvaluator()
+          claimEvaluatorNow = Some(replacement)
+          val unstarted = old.shutdownNow()
+          ownFrameExecutor.foreach(fresh => unstarted.forEach(fresh.execute(_)))
+          metrics.frameExecutorReplaced()
+          context.log.error(
+            "Frame evaluator's executor replaced after a give-up ({} of at most {}); {} unstarted job(s) moved to the " +
+              "new one, its old threads interrupted (a thread in native code or computing is not stopped by that)",
+            frameExecutorReplacements,
+            MaxFrameExecutorReplacements,
+            unstarted.size
+          )
+      }
 
     /** `job` taken from the queue to start, stamped with the head it will run against (B-858 S3, M1). A job queued at
       * the pool's current head starts as it is. One that waited across a head is read again at `head` by the intake's
@@ -4222,6 +4321,7 @@ object PendingTransactionsManager:
 
         case FrameClaimsEvaluated(job, result, ticket) =>
           if frameQueue.finish(job, ticket) then
+            wedgedGiveUps = 0 // a verdict back on time: the evaluator runs (B-908)
             // held while the pool is not reconciled with its head (B-858 review W1): decided once it is. No job is
             // dispatched meanwhile, so at most `parallelism` are held
             if frameGateOpen then onFrameClaimsEvaluated(job, result)
