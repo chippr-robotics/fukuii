@@ -3195,6 +3195,8 @@ object PendingTransactionsManager:
         replaces: Map[ByteString, SignedTransaction] = Map.empty,
         claimsVerified: Set[ByteString] = Set.empty
     ): Set[SignedTransactionWithSender] =
+      // first: it ages peers' txs out and sets their senders' pending-nonce gates again ([[settlePendingNonces]]),
+      // which [[validateAgainstState]] reads below
       refresh()
       val pool = pendingTransactions.asMap()
       val newTxs = signedTransactions.filterNot(stx => pool.containsKey(stx.tx.hash.value))
@@ -4043,6 +4045,7 @@ object PendingTransactionsManager:
           context.log.debug("Dropping all cached transactions")
           pendingTransactions.invalidateAll()
           pendingNonces = Map.empty
+          gatesToSettle = Set.empty
           authoritiesByTx = Map.empty
           minedLocal = VectorMap.empty
           nextRemoteExpiry = Long.MaxValue

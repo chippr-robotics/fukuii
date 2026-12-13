@@ -778,16 +778,32 @@ class PendingTransactionsManagerPoolRulesSpec
       pool.rejected shouldBe Map.empty
     }
 
-  it should "be refused by the account's nonce at a nonce the chain used, below the gate" taggedAs UnitTest in {
-    given BlockchainConfig = sepolia
-    val k = newKey()
-    val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded(nonce = 1)))
-    val txs = (1 to 2).map(n => signed(dynamic(sepolia, nonce = n), k))
-    pool.fromPeer("a", txs*)
-    pool.fromPeer("b", signed(dynamic(sepolia, nonce = 0), k))
-    pool.pooled.toSet shouldBe txs.toSet
-    pool.rejected shouldBe Map("NonceTooLow" -> 1L)
-  }
+  for (cfg, head, name) <- Seq((sepolia, pragueHead, "ETH"), (mordor, mordorHead, "ETC")) do
+    it should s"be refused by the account's nonce at a nonce the chain used, below the gate ($name)" taggedAs UnitTest in {
+      given BlockchainConfig = cfg
+      val k = newKey()
+      val pool = new Pool(cfg, head, state = Map(Address(k) -> funded(nonce = 1)))
+      val txs = (1 to 2).map(n => signed(legacy(nonce = n), k))
+      pool.fromPeer("a", txs*)
+      pool.fromPeer("b", signed(legacy(nonce = 0), k))
+      pool.pooled.toSet shouldBe txs.toSet
+      pool.rejected shouldBe Map("NonceTooLow" -> 1L)
+    }
+
+    // forge's review: two txs at one nonce below the gate, in one message, are judged against each other
+    it should s"leave one of two txs delivered together at a nonce the pool holds no tx at ($name)" taggedAs UnitTest in {
+      given BlockchainConfig = cfg
+      val k = newKey()
+      val pool = new Pool(cfg, head, state = Map(Address(k) -> funded()))
+      val txs = (0 to 1).map(n => signed(legacy(nonce = n), k))
+      pool.fromPeer("a", txs*)
+      pool.ref ! RemoveTransactions(Seq(txs(0)))
+      val low = signed(legacy(nonce = 0, price = 20 * Gwei), k)
+      val high = signed(legacy(nonce = 0, price = 22 * Gwei), k)
+      pool.fromPeer("b", low, high)
+      // 10% over the other: it ends pooled alone at its nonce, whichever of them is judged first
+      pool.pooled.toSet shouldBe Set(txs(1), high)
+    }
 
   it should "not be taken at a nonce the pool holds no tx at while the head's state cannot be read, uncounted" taggedAs UnitTest in {
     given BlockchainConfig = sepolia
