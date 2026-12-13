@@ -116,6 +116,14 @@ object PendingTransactionsManager:
     */
   private[transactions] val FreeNodeFaultsPerHead: Int = 2
 
+  /** The tickets of frame evaluation jobs ([[FrameEvaluationQueue.start]], B-892), drawn process-wide (beacon's review
+    * N2): a completion that comes back to a restarted pool from a job of its previous incarnation carries a ticket no
+    * job of the new one holds, so it cannot release the slot of a new job of the same hash or decide its transaction.
+    */
+  private val frameTicketSource = new java.util.concurrent.atomic.AtomicLong(0L)
+
+  private[transactions] def nextFrameTicket(): Long = frameTicketSource.incrementAndGet()
+
   /** Whether a refusal of a peer's frame transaction at the dispatch-time re-stamp (its job read again at the head it
     * starts at, or against a pool that moved while it waited, B-858 S3, B-889) is left unremembered, so that the
     * transaction is fetched again when announced again (B-893). The refusals go-ethereum's tx fetcher does not keep
@@ -497,9 +505,6 @@ object PendingTransactionsManager:
     val frameConfig: FrameEvaluationConfig = txPoolConfig.frameEvaluation
     val frameDebt = new FrameDebt(frameConfig, clock)
     val frameQueue = new FrameEvaluationQueue(frameConfig)
-
-    /** The ticket of the last evaluation job this incarnation started ([[FrameEvaluationQueue.start]], B-892). */
-    var frameTickets: Long = 0L
 
     /** The threads of [[claimEvaluator]] when the pool made them itself; shut down when the pool stops or restarts. */
     var ownFrameExecutor: Option[java.util.concurrent.ExecutorService] = None
@@ -2765,8 +2770,7 @@ object PendingTransactionsManager:
               // remembered one is settled for the helper; an unremembered one would meet the same refusal, B-893)
               if restampRefusal.isEmpty then askAlternate(queued.hash, queued.alternates, "dropped at dispatch")
             case Some(job) =>
-              frameTickets += 1
-              val ticket = frameTickets
+              val ticket = nextFrameTicket()
               frameQueue.start(job, ticket, clock())
               val verdict =
                 try claimEvaluator.evaluate(job)
@@ -2775,20 +2779,26 @@ object PendingTransactionsManager:
         next = frameQueue.next()
 
     /** The watchdog (B-892), on the fetch-timeout tick: an evaluation job under way for `job-timeout` or longer on the
-      * pool's clock is given up. Its slot is released and the queue moves on; its transaction is neither charged,
-      * counted by flood control nor remembered (the node's fault: a job whose result never comes back, as after an
-      * `OutOfMemoryError` thrown again inside the evaluator's own handlers, or a task its executor never runs), and no
-      * other announcer is asked for it. Said at ERROR. A completion that comes back after it is ignored
-      * ([[FrameClaimsEvaluated]]'s ticket), so the slot is not released twice and a stale verdict admits nothing.
+      * pool's clock is given up. Its slot is released and the queue moves on. Its transaction is remembered as refused
+      * ([[refusedFrames]], as a stack overflow is: bytes that hang the evaluator are not fetched and run again for
+      * free), but neither charged nor counted by flood control (the fault may be the node's), and no other announcer is
+      * asked for it. Said at ERROR. A completion that comes back after it is ignored ([[FrameClaimsEvaluated]]'s
+      * ticket), so the slot is not released twice and a stale verdict admits nothing.
+      *
+      * What it recovers: a job whose result never comes back because an `OutOfMemoryError` was thrown again inside the
+      * evaluator's own handlers (the executor replaces the dead worker). What it does not: a thread of the fixed pool
+      * that hangs stays taken, the jobs after it queue behind it on the executor and are given up in turn; only the
+      * pool's slot is freed, not the thread.
       */
     def giveUpOverdueFrameJobs(): Unit =
       val overdue = frameQueue.overdue(clock() - frameConfig.jobTimeout.toMillis)
       if overdue.nonEmpty then
         overdue.foreach { (job, ticket) =>
           if frameQueue.finish(job, ticket) then
+            refusedFrames.add(job.hash)
             context.log.error(
-              "Frame transaction {} from peer {}: its evaluation has not come back in {}; given up, uncharged and " +
-                "unremembered, its slot released ({} of {} still running)",
+              "Frame transaction {} from peer {}: its evaluation has not come back in {}; given up, remembered as " +
+                "refused, uncharged, its slot released ({} of {} still running)",
               job.hash.toHex,
               job.peer,
               frameConfig.jobTimeout,

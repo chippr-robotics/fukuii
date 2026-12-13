@@ -799,11 +799,11 @@ class FramePoolPeerDebtSpec
     thread.executor.shutdownNow()
   }
 
-  it should "give up a verification that has not come back in job-timeout, on the fetch-timeout tick: its slot released, its tx uncharged and unremembered, its late verdict ignored (B-892)" taggedAs UnitTest in {
+  it should "give up a verification that has not come back in job-timeout, on the fetch-timeout tick: its slot released, its tx uncharged, uncounted and remembered until the memory ages out, its late verdict ignored (B-892)" taggedAs UnitTest in {
     val (k, c) = (newKey(), newKey())
     val gated = new Gated
     val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), gated, chargeShows)
-    Seq("p1", "p2").foreach(pool.connectPeer(_))
+    Seq("p1", "p2", "p3").foreach(pool.connectPeer(_))
     val (hung, waiting) = (selfRelay(k), selfRelay(c))
     pool.broadcast("p1", hung)
     eventually(gated.size shouldBe 1)
@@ -819,22 +819,30 @@ class FramePoolPeerDebtSpec
         eventually(gated.size shouldBe 2)
       }
     gated.job(1).hash shouldBe waiting.hash.value
-    // the verdict of the given-up job, back late: it admits nothing and releases nothing
-    gated.answer(0, ok())
-    pool.bookkeeping
-    pool.pooled shouldBe empty
     gated.answer(1, ok())
     eventually(pool.pooled shouldBe Set(waiting))
-    // nothing charged (any charge withholds at a ceiling of 0), refused or counted
+    // nothing charged (any charge withholds at a ceiling of 0) or counted, and no refusal metric
     pool.debt("p1") shouldBe 0L
     pool.rejected shouldBe empty
     pool.floodCounted shouldBe 0L
-    // not remembered: another peer's delivery of it is evaluated again, and pooled
-    pool.broadcast("p2", hung)
+    // remembered, as a stack overflow is: another peer's announcement of it is not fetched, and no alternate was asked
+    pool.announce("p2", hung)
+    pool.bookkeeping
+    pool.expectNoRequest()
+    // once the memory ages out it is fetched again, and evaluated under a new ticket
+    pool.advance(PendingTransactionsManager.RefusedFrameMemoryAge + 1.second)
+    pool.announce("p3", hung)
+    pool.deliver("p3", pool.requestIdFor(hung.hash.value), hung)
     eventually(gated.size shouldBe 3)
     gated.job(2).hash shouldBe hung.hash.value
+    // the given-up job's verdict, back only now: its ticket is not the running job's, so it decides nothing and
+    // releases nothing, though the same hash runs again
+    gated.answer(0, ok())
+    pool.bookkeeping
+    pool.pooled should not contain hung
+    pool.bookkeeping.heldVerdicts shouldBe 0
     gated.answer(2, ok())
-    eventually(pool.pooled shouldBe Set(hung, waiting))
+    eventually(pool.pooled should contain(hung))
   }
 
   // --- before the queue: uncharged ----------------------------------------------------------------------------------

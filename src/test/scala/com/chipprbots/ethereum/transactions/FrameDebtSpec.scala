@@ -284,13 +284,13 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
     (a ++ b).foreach(j => q.offer(j) shouldBe Right(()))
     q.queued shouldBe 5
     val first = q.next().get
-    q.start(first)
+    q.start(first, ticket = 0, startedAt = 0)
     val second = q.next().get
-    q.start(second)
+    q.start(second, ticket = 0, startedAt = 0)
     Seq(first, second) shouldBe Seq(a(0), b(0))
     q.next() shouldBe None // two run
     q.holds(a(0).hash) shouldBe true
-    q.finish(first)
+    q.finish(first, ticket = 0)
     q.holds(a(0).hash) shouldBe false
     val third = q.next().get
     third shouldBe a(1)
@@ -330,12 +330,12 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
     q.offer(job("b", 5, bytes = 50)) shouldBe Right(())
     q.offer(job("c", 6, bytes = 0)) shouldBe Left(q.Refusal.Full) // three queued
     val running = q.next().get
-    q.start(running)
+    q.start(running, ticket = 0, startedAt = 0)
     running.debtor shouldBe "a"
     // a's running job still counts against its share; c now fits in the count
     q.offer(job("a", 7, bytes = 0)) shouldBe Left(q.Refusal.PeerShareFull)
     q.offer(job("c", 8, bytes = 0)) shouldBe Right(())
-    q.finish(running)
+    q.finish(running, ticket = 0)
     // a's share has room again, the count has not: a2, b5 and c8 wait
     q.offer(job("a", 9, bytes = 0)) shouldBe Left(q.Refusal.Full)
     q.clearWaiting() shouldBe 3
@@ -346,7 +346,7 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
   it should "be untouched by a finish for a job it does not run" taggedAs UnitTest in {
     val q = new FrameEvaluationQueue(FrameEvaluationConfig.Default.copy(maxQueuedPerPeer = 1))
     q.offer(job("a", 1)) shouldBe Right(())
-    q.finish(job("a", 2)) shouldBe false
+    q.finish(job("a", 2), ticket = 0) shouldBe false
     q.offer(job("a", 3)) shouldBe Left(q.Refusal.PeerShareFull)
     q.holds(ByteString(1)) shouldBe false
   }
@@ -376,6 +376,12 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
     (q.inFlight, q.heldFor("a")) shouldBe (1, 0)
   }
 
+  it should "be given tickets drawn process-wide, so no two pool incarnations hand out the same one (B-892, beacon N2)" taggedAs UnitTest in {
+    val drawn = Vector.fill(3)(PendingTransactionsManager.nextFrameTicket())
+    drawn shouldBe drawn.sorted
+    drawn.distinct.size shouldBe 3
+  }
+
   it should "queue one job per sender per debtor, and take a second once the first is released" taggedAs UnitTest in {
     val q = new FrameEvaluationQueue(FrameEvaluationConfig.Default)
     val first = job("a", 1, sender = Some(7))
@@ -389,10 +395,10 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
     val other = job("b", 3, sender = Some(7))
     q.offer(other) shouldBe Right(())
     val running = q.next().get
-    q.start(running)
+    q.start(running, ticket = 0, startedAt = 0)
     running shouldBe first
     q.offer(job("a", 4, sender = Some(7))) shouldBe Left(q.Refusal.SenderQueued) // running counts too
-    q.finish(running)
+    q.finish(running, ticket = 0)
     q.holdsSender("a", first.sender) shouldBe false
     q.holdsSender("b", first.sender) shouldBe true
     q.offer(job("a", 5, sender = Some(7))) shouldBe Right(())
@@ -411,7 +417,7 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
     val other = job("o", 21)
     (n1 ++ n2 :+ other).foreach(j => q.offer(j) shouldBe Right(()))
     val running = q.next().get
-    q.start(running)
+    q.start(running, ticket = 0, startedAt = 0)
     running shouldBe n1.head
     (q.queued, q.heldFor("n"), q.bytes) shouldBe (5, 5, 500L)
     q.removePeer(PeerId("conn-1")) shouldBe 2 // n1(1) and n1(2) waited; n1(0) runs
@@ -422,7 +428,7 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
     }
     q.holds(running.hash) shouldBe true
     q.removePeer(PeerId("conn-9")) shouldBe 0
-    q.finish(running)
+    q.finish(running, ticket = 0)
     q.heldFor("n") shouldBe 2
     // the rest still come out, round robin
     Iterator.continually(q.next()).takeWhile(_.isDefined).flatten.toVector.foreach(q.discard)

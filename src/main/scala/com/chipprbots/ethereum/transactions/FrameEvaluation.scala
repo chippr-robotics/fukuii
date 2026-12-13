@@ -348,11 +348,14 @@ object FrameClaimEvaluator:
   *   debtor whose delivery pooled it once [[expiryCharge]]. Zero disables it
   * @param jobTimeout
   *   FUKUII POLICY (B-892): a job under verification for longer than this, on the pool's clock, is given up on the
-  *   pool's fetch-timeout tick: its slot released, its transaction neither charged, counted nor remembered, said at
-  *   ERROR, and a completion that comes back later ignored. A guard against a job whose result never comes back (an
-  *   `OutOfMemoryError` thrown again inside the evaluator's own handlers, a task its executor never runs), which at
-  *   `parallelism` 1 would stop every peer's frame evaluation. A real job is bounded by `MAX_VERIFY_GAS` and takes well
-  *   under a second; go-ethereum has no such knob (it evaluates on the delivering peer's goroutine)
+  *   pool's fetch-timeout tick: its slot released, its transaction remembered as refused (bytes that hang the evaluator
+  *   are not replayed for free) but neither charged nor counted, no other announcer asked, said at ERROR, and a
+  *   completion that comes back later ignored. It recovers a job whose result never comes back because the
+  *   `OutOfMemoryError` was thrown again inside the evaluator's own handlers (the executor replaces the dead worker).
+  *   It does not un-wedge a thread of the fixed pool that hangs: that thread stays taken, later jobs queue behind it on
+  *   the executor and are given up in turn, so at `parallelism` 1 every peer's frame evaluation stops until restart. A
+  *   real job is bounded by `MAX_VERIFY_GAS` and takes well under a second; go-ethereum has no such knob (it evaluates
+  *   on the delivering peer's goroutine)
   */
 final case class FrameEvaluationConfig(
     debtCeiling: FiniteDuration,
@@ -694,7 +697,7 @@ final class FrameEvaluationQueue(config: FrameEvaluationConfig):
     * each start, so that a late completion of a job [[overdue]] made it finish is told from a later job of the same
     * hash), from `startedAt` on the pool's clock.
     */
-  def start(job: Job, ticket: Long = 0L, startedAt: Long = 0L): Unit =
+  def start(job: Job, ticket: Long, startedAt: Long): Unit =
     running.update(job.hash, Running(job, ticket, startedAt))
 
   /** `job`, just taken by [[next]], will not be verified. */
@@ -704,7 +707,7 @@ final class FrameEvaluationQueue(config: FrameEvaluationConfig):
     * when `job` is not under verification under that ticket (it was finished already: a completion that came back after
     * the watchdog gave it up, B-892).
     */
-  def finish(job: Job, ticket: Long = 0L): Boolean =
+  def finish(job: Job, ticket: Long): Boolean =
     running.get(job.hash) match
       case Some(r) if r.ticket == ticket =>
         running.remove(job.hash)

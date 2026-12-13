@@ -92,12 +92,15 @@ and any key makes the transaction invalid.
   both attempts', at factor 1). Never a mined, replaced, cleared, local or reinjected one.
 - **Evaluation watchdog** (B-892; fukuii policy: go-ethereum has no queue and evaluates on the delivering peer's
   goroutine). A job under verification for `txPool.frame-evaluation.job-timeout` (30 s) on the pool's clock is given
-  up on the fetch-timeout tick: its slot is released, its transaction neither charged, counted nor remembered, no
-  other announcer is asked, and an ERROR says so; a result that comes back later is ignored (each start carries a
-  ticket). It guards the slot against a result that never comes back (an `OutOfMemoryError` thrown again inside the
-  evaluator's handlers kills that thread, which the executor replaces; a task the executor never runs). It frees the
-  slot only: a thread that is stuck stays stuck, and at `parallelism` 1 every later job then waits out the bound in
-  turn, each with its ERROR.
+  up on the fetch-timeout tick: its slot is released, its transaction remembered as refused (the owner's call after
+  beacon's and herald's review, as for a stack overflow: bytes that hang the evaluator are not replayed for free) but
+  neither charged nor counted by flood control, no other announcer is asked, and an ERROR says so; a result that comes
+  back later is ignored (each start carries a ticket, drawn process-wide so that a result returning to a restarted
+  pool cannot match a job of the new one). It recovers a job lost to an `OutOfMemoryError` thrown again inside the
+  evaluator's handlers (that thread dies, and the executor replaces it). It frees the slot only, not a thread that
+  hangs: that thread stays taken, later jobs queue behind it on the executor and are given up in turn, each with its
+  ERROR, so at `parallelism` 1 frame evaluation stops until restart. Executor replacement and a metric of given-up
+  jobs are follow-ups.
 - **Peers' same-nonce replacements of a pooled frame transaction** (owner, 2026-12-12; B-889). Accepted where the
   pool-state rules apply (ETH, type 0x06 active). As go-ethereum `framepool` @ 94a7e8fa (`admission.go`
   `checkReplacement`, `checkPayer`, `capacityVictims`, `commit`): only a frame transaction at the pooled frame
