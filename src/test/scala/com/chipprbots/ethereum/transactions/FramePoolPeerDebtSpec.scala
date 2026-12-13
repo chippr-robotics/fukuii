@@ -114,6 +114,7 @@ class FramePoolPeerDebtSpec
       p.future
     def size: Int = calls.size
     def answer(i: Int, verdict: Verdict): Unit = calls.asScala.toVector(i)._2.success(verdict)
+    def fail(i: Int, cause: Throwable): Unit = calls.asScala.toVector(i)._2.failure(cause)
     def job(i: Int): Job = calls.asScala.toVector(i)._1
 
     /** Answer call `i` with the real claim verification of its transaction. */
@@ -139,14 +140,51 @@ class FramePoolPeerDebtSpec
       count.incrementAndGet()
       Future.successful(Verdict(Some(Rejection.FrameClaim(0)), elapsed.toNanos))
 
-  /** The executors the pool makes for its own evaluator, recorded. */
-  final class Made extends (Int => ExecutorService):
+  /** The executors the pool makes for its own evaluator, recorded; the `i`th made is a [[Hung]] one when `hangs(i)`. */
+  final class Made(hangs: Int => Boolean = _ => false) extends (Int => ExecutorService):
     val executors = new ConcurrentLinkedQueue[ExecutorService]()
     def apply(threads: Int): ExecutorService =
-      val e = FrameClaimEvaluator.newExecutor(threads)
+      val e = if hangs(executors.size) then new Hung else new Counting(FrameClaimEvaluator.newExecutor(threads))
       executors.add(e)
       e
     def all: Vector[ExecutorService] = executors.asScala.toVector
+
+  /** A real executor that counts the tasks it is given (B-908 review: a moved task is run once). */
+  final class Counting(inner: ExecutorService) extends java.util.concurrent.AbstractExecutorService:
+    val executed = new AtomicInteger(0)
+    def execute(r: Runnable): Unit =
+      executed.incrementAndGet()
+      inner.execute(r)
+    def shutdown(): Unit = inner.shutdown()
+    def shutdownNow(): java.util.List[Runnable] = inner.shutdownNow()
+    def isShutdown: Boolean = inner.isShutdown
+    def isTerminated: Boolean = inner.isTerminated
+    def awaitTermination(timeout: Long, unit: java.util.concurrent.TimeUnit): Boolean =
+      inner.awaitTermination(timeout, unit)
+
+  /** An executor whose threads are all taken (B-908): the first task it is given hangs, never run and never finished (a
+    * thread stuck where an interrupt does not reach), and every later one waits unstarted.
+    * [[java.util.concurrent.ExecutorService.shutdownNow]] hands the waiting ones back, as a fixed pool's does, and the
+    * hung one stays with it.
+    */
+  final class Hung extends java.util.concurrent.AbstractExecutorService:
+    @volatile var hung: Option[Runnable] = None
+    val waiting = new ConcurrentLinkedQueue[Runnable]()
+    @volatile private var down = false
+    def execute(r: Runnable): Unit =
+      if down then throw new java.util.concurrent.RejectedExecutionException("shut down")
+      synchronized(if hung.isEmpty then hung = Some(r) else waiting.add(r))
+    def shutdown(): Unit = down = true
+    def shutdownNow(): java.util.List[Runnable] =
+      down = true
+      synchronized {
+        val handed = new java.util.ArrayList[Runnable](waiting)
+        waiting.clear()
+        handed
+      }
+    def isShutdown: Boolean = down
+    def isTerminated: Boolean = false // the hung task never ends
+    def awaitTermination(timeout: Long, unit: java.util.concurrent.TimeUnit): Boolean = false
 
   /** One thread of a spec's own, whose uncaught throwables are recorded rather than printed. */
   final class OneThread:
@@ -1611,6 +1649,158 @@ class FramePoolPeerDebtSpec
     eventually(made.all(1).isShutdown shouldBe true)
   }
 
+  // --- B-908: a thread that hangs ------------------------------------------------------------------------------------
+
+  it should "be replaced when the watchdog gives a job up, so the jobs after a hung thread run on a new one (B-908)" taggedAs UnitTest in {
+    val (k, c) = (newKey(), newKey())
+    val made = new Made(_ == 0) // the first executor's thread hangs at its first job; the next is real
+    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), null, made = made)
+    val (stuck, next) = (selfRelay(k), selfRelay(c))
+    pool.broadcast("p1", stuck)
+    eventually(made.all.head.asInstanceOf[Hung].hung should not be empty)
+    pool.broadcast("p1", next) // behind it in the pool's queue (parallelism 1)
+    pool.bookkeeping
+    made.all should have size 1
+    org.apache.pekko.actor.testkit.typed.scaladsl.LoggingTestKit
+      .error("Frame evaluator's executor replaced after a give-up (1 of at most 3)")
+      .expect {
+        pool.advance(FrameEvaluationConfig.Default.jobTimeout)
+        eventually(pool.pooled shouldBe Set(next)) // verified for real on the new executor
+      }
+    made.all should have size 2
+    made.all.head.isShutdown shouldBe true
+    made.all(1).isShutdown shouldBe false
+    pool.metrics.snapshot.frameGivenUp shouldBe 1L
+    pool.metrics.snapshot.frameExecutorReplaced shouldBe 1L
+    // the hung thread comes back late (B-908 review, herald b): its verdict is of a ticket given up, so it is ignored
+    // and said at WARN; the transaction is not pooled, and nothing is charged. The verdict is piped to the pool as the
+    // task completes, so the pool's next answer comes after it. The tests' root logger is at ERROR, which drops a WARN
+    // before the testkit sees it: the pool's logger is opened to WARN for this assertion only
+    val poolLog = org.slf4j.LoggerFactory
+      .getLogger("com.chipprbots.ethereum.transactions.PendingTransactionsManager$")
+      .asInstanceOf[ch.qos.logback.classic.Logger]
+    val level = poolLog.getLevel
+    poolLog.setLevel(ch.qos.logback.classic.Level.WARN)
+    try
+      org.apache.pekko.actor.testkit.typed.scaladsl.LoggingTestKit
+        .warn("its evaluation came back after it was given up; ignored")
+        .expect(made.all.head.asInstanceOf[Hung].hung.get.run())
+    finally poolLog.setLevel(level)
+    pool.pooled shouldBe Set(next)
+    pool.debt("p1") shouldBe 0L
+    pool.bookkeeping.framesInFlight shouldBe 0
+    testKit.stop(pool.ref)
+    eventually(made.all(1).isShutdown shouldBe true)
+  }
+
+  it should "move the jobs the replaced executor had not started to the new one, their verdicts back under their own tickets (B-908)" taggedAs UnitTest in {
+    val (k, c) = (newKey(), newKey())
+    val made = new Made(_ == 0)
+    val twoSlots = FrameEvaluationConfig.Default.copy(parallelism = 2)
+    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), null, twoSlots, made = made)
+    val (stuck, waiting) = (selfRelay(k), selfRelay(c))
+    pool.broadcast("p1", stuck)
+    eventually(made.all.head.asInstanceOf[Hung].hung should not be empty)
+    pool.advance(twoSlots.jobTimeout / 2)
+    pool.broadcast("p1", waiting) // the second slot: on the executor, unstarted behind the hung thread
+    eventually(made.all.head.asInstanceOf[Hung].waiting.size shouldBe 1)
+    pool.advance(twoSlots.jobTimeout / 2) // the first job overdue, the second not
+    eventually(pool.pooled shouldBe Set(waiting))
+    pool.metrics.snapshot.frameGivenUp shouldBe 1L // the moved job was not given up: its verdict came back
+    pool.metrics.snapshot.frameExecutorReplaced shouldBe 1L
+    made.all should have size 2
+    // B-908 review (herald a): the moved task run once on the new executor, its slot released once, and one verdict,
+    // an admission, which charges nothing (a second run of the task could not complete its verdict twice either)
+    made.all(1).asInstanceOf[Counting].executed.get shouldBe 1
+    pool.bookkeeping.framesInFlight shouldBe 0
+    pool.debt("p1") shouldBe 0L
+    testKit.stop(pool.ref)
+  }
+
+  it should "be replaced at most three times in an incarnation, said at ERROR past that, and the executor kept (B-908)" taggedAs UnitTest in {
+    val keys = Vector.fill(4)(newKey())
+    val made = new Made(_ => true) // every executor's thread hangs
+    val pool = new Pool(keys.map(k => Address(k) -> funded()).toMap, null, made = made)
+    keys.take(3).zipWithIndex.foreach { (k, i) =>
+      pool.broadcast("p1", selfRelay(k))
+      eventually(made.all(i).asInstanceOf[Hung].hung should not be empty)
+      pool.advance(FrameEvaluationConfig.Default.jobTimeout)
+      eventually(made.all should have size (i + 2))
+    }
+    pool.metrics.snapshot.frameExecutorReplaced shouldBe 3L
+    pool.broadcast("p1", selfRelay(keys(3)))
+    eventually(made.all(3).asInstanceOf[Hung].hung should not be empty)
+    org.apache.pekko.actor.testkit.typed.scaladsl.LoggingTestKit
+      .error("not replaced: replaced 3 time(s) already")
+      .expect {
+        pool.advance(FrameEvaluationConfig.Default.jobTimeout)
+        eventually(pool.metrics.snapshot.frameGivenUp shouldBe 4L)
+      }
+    made.all should have size 4 // no fifth: the threads left behind are bounded
+    pool.metrics.snapshot.frameExecutorReplaced shouldBe 3L
+    made.all.take(3).foreach(_.isShutdown shouldBe true)
+    made.all(3).isShutdown shouldBe false
+    testKit.stop(pool.ref)
+  }
+
+  "a peer's frame tx whose evaluation is interrupted" should "be dropped uncharged and unremembered, and fetched again at its next announcement (B-908 review, herald c)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, chargeShows)
+    Seq("p1", "p2").foreach(pool.connectPeer(_))
+    val tx = selfRelay(k)
+    pool.broadcast("p1", tx)
+    eventually(gated.size shouldBe 1)
+    // what `shutdownNow`'s interrupt does to a job that waits interruptibly: its future fails
+    org.apache.pekko.actor.testkit.typed.scaladsl.LoggingTestKit
+      .error("dropped: the claim evaluator could not run: java.lang.InterruptedException")
+      .expect(gated.fail(0, new InterruptedException("shut down")))
+    eventually(pool.bookkeeping.framesInFlight shouldBe 0)
+    pool.pooled should not contain tx
+    pool.debt("p1") shouldBe 0L // a ceiling of 0: any charge would show
+    pool.floodCounted shouldBe 0L
+    pool.announce("p2", tx)
+    pool.deliver("p2", pool.requestIdFor(tx.hash.value), tx) // not remembered: fetched again
+    eventually(gated.size shouldBe 2)
+    gated.answer(1, ok())
+    eventually(pool.pooled should contain(tx))
+  }
+
+  "the watchdog" should "say at ERROR that the evaluator looks wedged after three rounds in a row that gave a job up with every slot taken, and not after a verdict came back on time between them (B-908)" taggedAs UnitTest in {
+    val keys = Vector.fill(6)(newKey())
+    val gated = new Gated // a spec's evaluator: never replaced
+    val pool = new Pool(keys.map(k => Address(k) -> funded()).toMap, gated, chargeShows)
+    pool.connectPeer("p1")
+    def hangOne(i: Int): Unit =
+      pool.broadcast("p1", selfRelay(keys(i)))
+      eventually(gated.size shouldBe (i + 1))
+    def giveUp(n: Long): Unit =
+      pool.advance(FrameEvaluationConfig.Default.jobTimeout)
+      eventually(pool.metrics.snapshot.frameGivenUp shouldBe n)
+    org.apache.pekko.actor.testkit.typed.scaladsl.LoggingTestKit
+      .error("looks wedged")
+      .withOccurrences(0)
+      .expect {
+        hangOne(0)
+        giveUp(1)
+        hangOne(1)
+        giveUp(2)
+        // a verdict back on time: the evaluator runs, and the count starts again
+        hangOne(2)
+        gated.answer(2, ok())
+        eventually(pool.pooled should have size 1)
+        hangOne(3)
+        giveUp(3)
+        hangOne(4)
+        giveUp(4)
+      }
+    hangOne(5)
+    org.apache.pekko.actor.testkit.typed.scaladsl.LoggingTestKit
+      .error("The frame evaluator looks wedged: 3 watchdog rounds in a row")
+      .expect(giveUp(5))
+    pool.metrics.snapshot.frameExecutorReplaced shouldBe 0L
+  }
+
   // --- dormant ----------------------------------------------------------------------------------------------------
 
   "on shipped Sepolia (no bogota-timestamp)" should "refuse a peer's frame tx at the type gate, verifying, charging and making nothing" taggedAs UnitTest in {
@@ -2979,7 +3169,7 @@ class FramePoolPeerDebtSpec
       Some(chainId)
     )
 
-  "an evicted frame tx whose sender has a legacy tx pooled beside it" should "leave its sender's gate at that tx, so a second tx at its nonce is judged as its replacement (B-898)" taggedAs UnitTest in {
+  "a peer's legacy tx of a sender with a frame tx pooled, while the head's state cannot be read" should "be refused AlreadyReserved: the reservation reads only the pool (B-907; the setup B-898's eviction test built through)" taggedAs UnitTest in {
     val k = newKey()
     val accounts = Map(Address(k) -> funded())
     val gated = new Gated
@@ -2987,21 +3177,19 @@ class FramePoolPeerDebtSpec
     pool.connectPeer("p1")
     val frame = selfRelay(k)
     pool.submit(frame, funded()) shouldBe Right(())
-    // the head's state cannot be read: a peer's tx of a sender with a gate is taken without the pool's rules, the
-    // subpool reservation among them
     pool.stateFault = Some(() => new StateUnavailable("pruned"))
-    val legacy = legacyAt(k, 1, 10 * Gwei)
-    pool.broadcast("p1", legacy)
-    eventually(pool.pooled shouldBe Set(frame, legacy))
+    pool.broadcast("p1", legacyAt(k, 1, 10 * Gwei))
+    eventually(pool.rejected shouldBe Map("AlreadyReserved" -> 1L))
+    pool.pooled shouldBe Set(frame)
     pool.stateFault = None
-    // the frame tx leaves unmined (B-878's bound); the legacy tx stays
+    // so a frame tx's eviction leaves its sender nothing: its gate goes with it (settled, as every way out since B-898)
     def parent(i: Int) = ByteString(Array.fill[Byte](32)(i.toByte))
     (1 to 3).foreach(i => pool.ref ! FrameBuildUnpaid(frame.hash.value, parent(i)))
-    eventually(pool.pooled shouldBe Set(legacy))
-    // a legacy tx at the pooled one's nonce, 20% dearer: its replacement, not a second tx beside it
-    val bumped = legacyAt(k, 1, 12 * Gwei)
-    pool.broadcast("p1", bumped)
-    eventually(pool.pooled shouldBe Set(bumped))
+    eventually(pool.pooled shouldBe empty)
+    // with no gate, a legacy tx at the account's nonce is judged by the head's state, and taken
+    val first = legacyAt(k, 0, 10 * Gwei)
+    pool.broadcast("p1", first)
+    eventually(pool.pooled shouldBe Set(first))
   }
 
   // --- B-893: the re-stamp, node faults per head, a throttled alternate -------------------------------------------------
@@ -3313,7 +3501,26 @@ class FramePoolPeerDebtSpec
 
   // --- B-898, the EIP-7851 mirror (B-909: the harness now reads code and simulates) -----------------------------------
 
-  "an ECDSA-disabled sender's legacy tx evicted beside its frame tx" should "leave its sender's gate at the frame tx, so a second frame tx at its nonce is judged as its replacement (B-898)" taggedAs UnitTest in {
+  "a peer's legacy tx of a sender with a frame tx pooled, at a head it cannot read" should "be refused AlreadyReserved, so an EIP-7851 eviction never finds the two side by side (B-907; B-898's mirror setup)" taggedAs UnitTest in {
+    val k = newKey()
+    val accounts = Map(Address(k) -> funded())
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare, simulating = true)
+    pool.connectPeer("p1")
+    val frame = selfRelay(k)
+    pool.submit(frame, funded()) shouldBe Right(())
+    pool.stateFault = Some(() => new StateUnavailable("pruned"))
+    pool.broadcast("p1", legacyAt(k, 1, 10 * Gwei))
+    eventually(pool.rejected shouldBe Map("AlreadyReserved" -> 1L))
+    pool.pooled shouldBe Set(frame)
+  }
+
+  // --- B-898 re-pinned without the hole (B-907 review N2) ----------------------------------------------------------
+  // No peer or local path pools a tx beside a sender's frame tx since B-907, so the gate settles at the two evictions
+  // are defensive. AddOrOverrideTransaction, which applies no pool rule (test-only), puts a legacy tx there, so that
+  // settling (the gate set again from what is left) is told apart from lifting it.
+
+  "an ECDSA-disabled sender's legacy tx evicted beside its frame tx, put there by AddOrOverrideTransaction" should "leave its sender's gate at the frame tx, so a second frame tx at its nonce is judged as its replacement (B-898, B-907 review N2)" taggedAs UnitTest in {
     val k = newKey()
     val delegate = Address(0x77)
     val approveBoth = ByteString(org.bouncycastle.util.encoders.Hex.decode("60035f5faa")) // APPROVE(3)
@@ -3324,13 +3531,10 @@ class FramePoolPeerDebtSpec
     pool.connectPeer("p1")
     val frame = selfRelay(k)
     pool.submit(frame, funded()) shouldBe Right(())
-    // the head's state cannot be read: a peer's legacy tx of the sender is taken beside its frame tx
-    pool.stateFault = Some(() => new StateUnavailable("pruned"))
     val legacy = legacyAt(k, 1, 10 * Gwei)
-    pool.broadcast("p1", legacy)
+    pool.ref ! AddOrOverrideTransaction(legacy)
     eventually(pool.pooled shouldBe Set(frame, legacy))
-    pool.stateFault = None
-    // a head at which the sender's code is 0xef0101 || delegate: its ECDSA tx is evicted, its frame tx stays
+    // a head at which the sender's code is 0xef0101 || delegate (EIP-7851): its ECDSA tx is evicted, its frame tx stays
     val next = accounts.updated(Address(k), funded().copy(codeHash = CodeHash(crypto.kec256(disabled))))
     pool.moveTo(next, headTs + 12)
     eventually(pool.pooled shouldBe Set(frame))
@@ -3342,6 +3546,26 @@ class FramePoolPeerDebtSpec
     eventually(gated.size shouldBe 1)
     gated.job(0).replaces shouldBe Some(frame.hash.value)
     gated.answer(0, pool.simulated(bumped))
+    eventually(pool.pooled shouldBe Set(bumped))
+  }
+
+  "an evicted frame tx whose sender has a legacy tx put beside it by AddOrOverrideTransaction" should "leave its sender's gate at that tx, so a second tx at its nonce is judged as its replacement (B-898, B-907 review N2)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare)
+    pool.connectPeer("p1")
+    val frame = selfRelay(k)
+    pool.submit(frame, funded()) shouldBe Right(())
+    val legacy = legacyAt(k, 1, 10 * Gwei)
+    pool.ref ! AddOrOverrideTransaction(legacy)
+    eventually(pool.pooled shouldBe Set(frame, legacy))
+    // the frame tx leaves unmined (B-878's bound); the legacy tx stays
+    def parent(i: Int) = ByteString(Array.fill[Byte](32)(i.toByte))
+    (1 to 3).foreach(i => pool.ref ! FrameBuildUnpaid(frame.hash.value, parent(i)))
+    eventually(pool.pooled shouldBe Set(legacy))
+    // a legacy tx at the pooled one's nonce, 20% dearer: its replacement, not a second tx beside it
+    val bumped = legacyAt(k, 1, 12 * Gwei)
+    pool.broadcast("p1", bumped)
     eventually(pool.pooled shouldBe Set(bumped))
   }
 
