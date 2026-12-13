@@ -721,7 +721,8 @@ object PendingTransactionsManager:
     var pendingNonces: Map[Address, BigInt] = Map.empty
 
     /** The senders of transactions that left the pool unmined since the last [[settlePendingNonces]]: aged out
-      * ([[refresh]]), pushed out by the pool's size (the removal listener) or removed ([[RemoveTransactions]]).
+      * ([[refresh]]), pushed out by the pool's size (the removal listener), removed ([[RemoveTransactions]]) or pushed
+      * out by the blob sidecar budget ([[storeSidecar]], B-898).
       */
     var gatesToSettle: Set[Address] = Set.empty
 
@@ -918,6 +919,9 @@ object PendingTransactionsManager:
           budget
         )
         metrics.rejected(TxPoolMetrics.SidecarOverBudget)
+        // an explicit removal, which the removal listener does not queue: its sender's gate is set again from what is
+        // left of it at the next [[refresh]] (B-898), after the caller has raised it for this tx
+        Option(pendingTransactions.getIfPresent(hash)).foreach(p => gatesToSettle += p.stx.senderAddress)
         pendingTransactions.invalidate(hash)
         dropSidecar(hash)
       else
@@ -938,8 +942,9 @@ object PendingTransactionsManager:
           // dropSidecar first: progress is guaranteed even for a sidecar whose tx has somehow already left the pool.
           dropSidecar(oldest)
           // Pushed out for room, like a transaction past the pool's size: the cache calls this removal explicit, so
-          // its listener does not count it.
+          // its listener neither counts it nor queues its sender's gate to be settled (B-898)
           metrics.evicted()
+          Option(pendingTransactions.getIfPresent(oldest)).foreach(p => gatesToSettle += p.stx.senderAddress)
           pendingTransactions.invalidate(oldest)
 
     /** Whether to process a peer's tx message. When not, the message is dropped whole: nothing requested, stored or
@@ -1562,6 +1567,8 @@ object PendingTransactionsManager:
                         )
                     }
                     remove(evicted.map(_.tx))
+                    // every pooled tx of these senders is gone: a sender with a frame transaction pooled holds no
+                    // other type (the subpool reservation), and those are not ECDSA-authenticated (B-898 review)
                     pendingNonces = pendingNonces -- disabled
               case None => ()
             )
@@ -1803,6 +1810,10 @@ object PendingTransactionsManager:
           refuseFrame(stx, why)
         }
         remove(evicted.map(_._1.tx))
+        // Lifted, not settled (B-898 review): where frame transactions are pooled (ETH, where the pool-state rules
+        // apply) a sender with one pooled holds no other, of any type (one per sender, and the subpool reservation,
+        // TxAdmission.framePoolRejection and reservationRejection), so it has nothing left here. A profile that pools
+        // frame transactions without those rules must settle the gate instead (gatesToSettle).
         pendingNonces = pendingNonces -- evicted.map(_._1.senderAddress)
 
     /** EIP-8141 "Revalidation" (spec 033 T007 P3, P5; off this actor since B-858 S5): at a new head, each pending frame

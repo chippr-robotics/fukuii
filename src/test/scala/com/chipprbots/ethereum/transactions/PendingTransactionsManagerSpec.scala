@@ -1580,6 +1580,36 @@ class PendingTransactionsManagerSpec
     response.pendingTransactions shouldBe empty
     response.blobTxNetworkBytes shouldBe empty
 
+  // B-898: the sidecar budget removes a blob tx explicitly, which the cache's removal listener does not queue for its
+  // sender's pending-nonce gate (B-895). The gate stayed raised with nothing pooled under it, and this pool reads no
+  // state, so the sender's next tx at the nonce the blob tx left was refused as below the gate (NonceBelowPending).
+  it should "set again the pending-nonce gate of a sender whose blob tx the sidecar budget pushed out (B-898)" taggedAs (
+    UnitTest
+  ) in new TestSetup:
+    val metrics = new TxPoolMetrics
+    val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(sidecarBudget = 300000L), metrics = metrics)
+    val keyPair3: AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
+    val blobs: Seq[SignedTransaction] = Seq(keyPair1, keyPair2, keyPair3).map(blobStx(_))
+    blobs.foreach(blob => ptm ! AddOrOverrideTransaction(blob, Some(networkForm(131330))))
+    pool(this, ptm).pendingTransactions.map(_.stx.tx.hash).toSet shouldBe blobs.drop(1).map(_.hash).toSet
+    // keyPair1 has nothing pooled: its tx at nonce 0 is taken
+    val next: SignedTransactionWithSender = newStx(0, tx.copy(nonce = 0), keyPair1)
+    ptm ! AddTransactions(Set(next))
+    pool(this, ptm).pendingTransactions.map(_.stx.tx.hash) should contain(next.tx.hash)
+    metrics.snapshot.rejected shouldBe empty
+
+  it should "set again the pending-nonce gate of a sender whose blob tx alone exceeds the sidecar budget (B-898)" taggedAs (
+    UnitTest
+  ) in new TestSetup:
+    val metrics = new TxPoolMetrics
+    val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(sidecarBudget = 100000L), metrics = metrics)
+    ptm ! AddOrOverrideTransaction(blobStx(keyPair1), Some(networkForm(131330)))
+    pool(this, ptm).pendingTransactions shouldBe empty
+    val next: SignedTransactionWithSender = newStx(0, tx.copy(nonce = 0), keyPair1)
+    ptm ! AddTransactions(Set(next))
+    pool(this, ptm).pendingTransactions.map(_.stx.tx.hash) shouldBe Seq(next.tx.hash)
+    metrics.snapshot.rejected shouldBe Map("SidecarOverBudget" -> 1L)
+
   // ---- PooledTransactions: blob sidecar checks before admission ------------------------------------------------------
   //
   // go-ethereum adds a reply's txs through the pool's full validation, the sidecar's KZG proofs included, and drops the
