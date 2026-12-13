@@ -2263,7 +2263,9 @@ class PendingTransactionsManagerSpec
 
   // B-910: the payload build serves a version-1 sidecar's cell proofs as the pool holds them, so every sidecar the pool
   // stores must have been verified. A peer's re-delivery of a pooled tx skipped the check; admission then aged the tx
-  // out first and took it again, as new, with the re-delivered sidecar, unverified.
+  // out first and, where nothing held its nonce (the sender's gate lifted by a head reset), took it again, as new,
+  // with the re-delivered sidecar, unverified. This spec pins the check itself: the bad sidecar is refused and its
+  // peer dropped before admission is reached, whatever the nonce gate would then have said.
   it should "verify the sidecar of a pooled tx a peer delivers again past its lifetime, and refuse a bad one" taggedAs (
     UnitTest
   ) in new BlobDeliverySetup(
@@ -2291,16 +2293,18 @@ class PendingTransactionsManagerSpec
     peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
     pooled shouldBe empty
 
-  it should "take the same bytes again without verifying them twice, past the tx's lifetime" taggedAs UnitTest in
+  it should "not verify the same bytes again for a pooled tx delivered again past its lifetime" taggedAs UnitTest in
     (new BlobDeliverySetup(headTimestamp = 200L, poolTimeout = Some(2.minutes), clock = () => BlobRedelivery.now.get()):
       val blob: SignedTransaction = realBlobTx()
       val good: ByteString = RealSidecar.version1(blob, Seq(RealSidecar.blob), RealSidecar.cellProofs(RealSidecar.blob))
       deliver(Seq(blob), Map(blob.hash.value -> good))
       eventually(pooled shouldBe Seq(blob.hash.value))
+      sidecarChecks.get() shouldBe 1
       BlobRedelivery.now.addAndGet(3.minutes.toMillis)
       deliver(Seq(blob), Map(blob.hash.value -> good))
-      eventually(pooled shouldBe Seq(blob.hash.value))
       peerManager.expectNoMessage(200.millis)
+      // verified once, on its first delivery: the same bytes again are not
+      sidecarChecks.get() shouldBe 1
     )
 
   it should "ask for the cells of, and keep the peer of, a blob tx delivered without its blobs (ETH72 form), at an Osaka head" taggedAs (
@@ -2560,6 +2564,9 @@ class PendingTransactionsManagerSpec
         )
       )
 
+    /** How many times the pool has verified a peer's blob sidecar (the full check, KZG proofs included). */
+    val sidecarChecks: java.util.concurrent.atomic.AtomicInteger = new java.util.concurrent.atomic.AtomicInteger(0)
+
     private val head: Block = Block(
       header = com.chipprbots.ethereum.Fixtures.Blocks.ValidBlock.header.copy(
         unixTimestamp = com.chipprbots.ethereum.domain.Timestamp(headTimestamp),
@@ -2583,7 +2590,11 @@ class PendingTransactionsManagerSpec
         blockchainReader = readerAtHead,
         stateStorage = null,
         chainConfig = chainConfig,
-        clock = clock
+        clock = clock,
+        peerSidecarCheck = Some { (tx, sidecar, at) =>
+          sidecarChecks.incrementAndGet()
+          TxAdmission.peerSidecarRejection(tx, sidecar, at)(using chainConfig)
+        }
       ),
       s"ptm-test-head-${java.util.UUID.randomUUID()}"
     )

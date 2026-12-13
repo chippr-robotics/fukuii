@@ -208,7 +208,12 @@ object PendingTransactionsManager:
       // The clock the pool reads, in epoch milliseconds: when a request was sent, and so when it times out; when a tx
       // was pooled (`addTimestamp`), and so when a peer's tx ages out (B-712). A spec moves it by hand, so that a request
       // times out, or a tx ages out, when the spec says and not when a thread gets to it.
-      clock: () => Long = () => System.currentTimeMillis()
+      clock: () => Long = () => System.currentTimeMillis(),
+      // The pool's sidecar check of a peer's blob tx, KZG proofs included (TxAdmission.peerSidecarRejection, B-910).
+      // None: that check. A spec wraps it to count how often a sidecar is verified.
+      peerSidecarCheck: Option[
+        (com.chipprbots.ethereum.domain.Transaction, Option[BlobSidecar], Timestamp) => Option[TxAdmission.Rejection]
+      ] = None
   ): Behavior[Command] = Behaviors.setup { context =>
 
     given blockchainConfig: BlockchainConfig = chainConfig
@@ -860,7 +865,7 @@ object PendingTransactionsManager:
                     .orElse(
                       if blobless then sidecar.flatMap(TxAdmission.bloblessSidecarRejection(bt, _))
                       else if !alreadyVerified(hash, networkForms.get(hash)) then
-                        TxAdmission.peerSidecarRejection(bt, sidecar, head)
+                        peerSidecarCheck.fold(TxAdmission.peerSidecarRejection(bt, sidecar, head))(_(bt, sidecar, head))
                       else None
                     )
               rejection match
