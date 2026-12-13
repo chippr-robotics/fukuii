@@ -210,9 +210,9 @@ object PrecompiledContracts:
     */
   def getContracts(evmConfig: EvmConfig, blockNumber: BigInt): Map[Address, PrecompiledContract] =
     // The EIPs that differ between ETC and ETH are read off the block's config (spec 032 FR-009): KZG point evaluation
-    // (EIP-4844, ETH Cancun on, never ETC), BLS12-381 (EIP-2537, ETH Prague) and P256VERIFY (EIP-7951, ETH Osaka); ETC Fork 1 defers
-    // both (B-924). The config is built from the block's own number and timestamp, never from the header's
-    // shape: a header built for an eth_call time override into Cancun has no blob fields, and go-ethereum
+    // (EIP-4844, ETH Cancun on, never ETC), BLS12-381 (EIP-2537, ETH Prague) and P256VERIFY (EIP-7951, ETH Osaka);
+    // ETC Fork 1 defers both (B-924). The config is built from the block's own number and timestamp, never from the
+    // header's shape: a header built for an eth_call time override into Cancun has no blob fields, and go-ethereum
     // (`ActivePrecompiledContracts(rules)`) still has 0x0a there (B-155, B-159). Each of those sets contains the
     // Istanbul / Phoenix set. Below them, the historical forks both families share by block number.
     val bits =

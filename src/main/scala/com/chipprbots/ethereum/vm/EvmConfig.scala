@@ -405,13 +405,13 @@ case class EvmConfig(
     /** EIP-4844's KZG point evaluation precompile (0x0a): ETH Cancun on. Never on ETC (ECIP-1121 defers 4844, B-548).
       */
     eip4844PrecompileEnabled: Boolean = false,
-    /** EIP-2537 BLS12-381 precompiles (0x0b-0x11): ETH Prague, ETC Fork 1. */
+    /** EIP-2537 BLS12-381 precompiles (0x0b-0x11): ETH Prague. No ETC fork (ETC Fork 1 defers it, B-924). */
     eip2537Enabled: Boolean = false,
-    /** EIP-7951 P256VERIFY (0x100): ETH Osaka, ETC Fork 1. */
+    /** EIP-7951 P256VERIFY (0x100): ETH Osaka. No ETC fork (B-924). */
     eip7951Enabled: Boolean = false,
-    /** EIP-7823 MODEXP operand bound (1024 bytes): ETH Osaka, ETC Fork 1. */
+    /** EIP-7823 MODEXP operand bound (1024 bytes): ETH Osaka. No ETC fork (B-924). */
     eip7823Enabled: Boolean = false,
-    /** EIP-7883 MODEXP repricing: ETH Osaka, ETC Fork 1. */
+    /** EIP-7883 MODEXP repricing: ETH Osaka. No ETC fork (B-924). */
     eip7883Enabled: Boolean = false,
     // ── Amsterdam's execution EIPs (ETH Amsterdam; on ETC, the subset ETC Fork 2's EIP-8141 profile carries) ────────
     // One flag each, not one `amsterdamEnabled`: ETC Fork 2 may reuse some (EIP-8037, 7976, 2780) and not others (EIP-7954,
@@ -498,10 +498,10 @@ case class EvmConfig(
   /** EIP-5656 MCOPY: in the opcode table (ETH Cancun, ETC Fork 1). */
   def eip5656Enabled: Boolean = hasOpCode(MCOPY)
 
-  /** EIP-3198 BASEFEE: in the opcode table (ETH London, ETC Fork 1). */
+  /** EIP-3198 BASEFEE: in the opcode table (ETH London; no ETC fork, B-924). */
   def eip3198Enabled: Boolean = hasOpCode(BASEFEE)
 
-  /** EIP-7939 CLZ: in the opcode table (ETH Osaka, ETC Fork 1). */
+  /** EIP-7939 CLZ: in the opcode table (ETH Osaka; no ETC fork, B-924). */
   def eip7939Enabled: Boolean = hasOpCode(CLZ)
 
   /** EIP-7843 SLOTNUM: in the opcode table (ETH Amsterdam). */

@@ -486,7 +486,7 @@ All fork parameters are strings (decimal numbers):
 | `istanbul-block-number` | varies | Istanbul fork |
 | `berlin-block-number` | varies | Berlin fork (EIP-2929, EIP-2930) |
 | `london-block-number` | unscheduled | **ETH-family only** (`network-type = "eth"`): London (EIP-1559 base fee, EIP-3198, EIP-3529, EIP-3541); go-ethereum's `londonBlock` |
-| `etc-fork-1-block-number` / `etc-fork-1-timestamp` | unscheduled | **ETC-family only** (spec 032, B-760): ETC Fork 1, the EVM set after Spiral (EIP-1153, 5656, 6780, 2537, 7823, 7883, 7939, 7951), the fee market with the base fee pinned to 0 (EIP-1559, 3198) and EIP-7702. One of the two, not both |
+| `etc-fork-1-block-number` / `etc-fork-1-timestamp` | unscheduled | **ETC-family only** (spec 032, B-760): ETC Fork 1, as the ECIPs PR #592 Fork 1 Meta draft lists it (B-924): EIP-1153, 5656 and 6780, the fee market with the base fee pinned to 0 (EIP-1559, without EIP-3198) and EIP-7702. One of the two, not both |
 | `etc-fork-2-block-number` / `etc-fork-2-timestamp` | unscheduled | **ETC-family only** (spec 032, B-760): ETC Fork 2, EIP-7623 and EIP-7825; requires ETC Fork 1, at or after it. A timestamp Fork 2 may follow a block-number Fork 1; the reverse is refused |
 | `bastion-*`, `olympia-zero-*`, `frames-*` | refused | Retired by B-760: any of them stops the node at load, naming the `etc-fork-1-*` or `etc-fork-2-*` key that replaces it |
 
