@@ -191,6 +191,60 @@ class FrameTxRpcJsonSpec extends AnyFlatSpec with Matchers:
     field(json, "blobGasPrice") shouldBe Some(JString("0x" + price.toString(16)))
   }
 
+  // PR-907 @ ee6168bf: a PROOF frame (mode 0x3) leads the frame list, carries `key || msg || proof` in `data`, and the
+  // transaction object has no `signatures`; its receipt has one entry per frame, the proof frame's included.
+  private val verifier = Address(0x81a1)
+  private val claim = ByteString(Array.fill[Byte](31)(0) ++ Array[Byte](0x11) ++ Array.fill[Byte](32)(0))
+  private val proofBytes = ByteString(Array.fill[Byte](65)(5))
+  private val proofFrame = Frame(Frame.ModeProof, 0, Some(verifier), 3_000, 0, 0, claim ++ proofBytes)
+  private def proofTx = frameTx().copy(frames = proofFrame +: frames)
+
+  "a frame transaction with a proof frame" should "render the proof frame first, with no signatures and nonceKeys []" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val json = transactionResponseJsonEncoder.encodeJson(
+      TransactionResponse(SignedTransaction(proofTx), Some(header(false)), Some(0))
+    )
+    val JArray(fs) = field(json, "frames").get: @unchecked
+    fs.size shouldBe 3
+    field(fs.head, "mode") shouldBe Some(JString("0x3"))
+    field(fs.head, "flags") shouldBe Some(JString("0x0"))
+    field(fs.head, "target") shouldBe Some(JString("0x" + "00" * 18 + "81a1"))
+    field(fs.head, "executionGas") shouldBe Some(JString("0xbb8"))
+    field(fs.head, "stateGas") shouldBe Some(JString("0x0"))
+    field(fs.head, "value") shouldBe Some(JString("0x0"))
+    field(fs.head, "data") shouldBe Some(JString("0x" + "00" * 31 + "11" + "00" * 32 + "05" * 65))
+    field(fs(1), "mode") shouldBe Some(JString("0x1"))
+    // `nonceKeys` stays `[]`: PR-907 lets it be omitted, and EIP-8141 @ 2a8d5a46 only requires it empty
+    field(json, "nonceKeys") shouldBe Some(JArray(Nil))
+    for absent <- List("signatures", "v", "r", "s", "yParity") do withClue(absent)(field(json, absent) shouldBe None)
+  }
+
+  it should "give its receipt one entry per frame, the proof frame first and charged its whole limit" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val receipt = FrameTxReceipt(
+      cumulativeGasUsed = 90_000,
+      payer = Address(0xee),
+      frames = Vector(
+        FrameReceipt(FrameReceipt.Success, 3_000, 0, Nil),
+        FrameReceipt(FrameReceipt.Success, 21_000, 0, Nil),
+        FrameReceipt(FrameReceipt.Success, 7_000, 2, Nil)
+      )
+    )
+    val json = receiptJsonOf(receipt, proofTx, header(false))
+    field(json, "status") shouldBe Some(JString("0x1"))
+    field(json, "signatures") shouldBe None
+    val JArray(frs) = field(json, "frameReceipts").get: @unchecked
+    frs.size shouldBe proofTx.frames.size
+    field(frs.head, "status") shouldBe Some(JString("0x1"))
+    field(frs.head, "executionGasUsed") shouldBe Some(JString("0xbb8"))
+    field(frs.head, "stateGasUsed") shouldBe Some(JString("0x0"))
+    field(frs.head, "gasUsed") shouldBe Some(JString("0xbb8"))
+  }
+
   it should "leave payer and frameReceipts off every other receipt type" taggedAs (UnitTest, RPCTest) in {
     val legacyReceipt =
       LegacyReceipt.withHashOutcome(zero32, 21_000, BloomFilter(ByteString(new Array[Byte](256))), Nil)
