@@ -241,71 +241,93 @@ class TestingService(
       rawTransactions: Option[Seq[ByteString]],
       extraData: Option[ByteString]
   ): IO[Either[JsonRpcError, (BuiltBlock, BlobsBundleData)]] =
-    resolveTransactions(parent.header, attrs, rawTransactions).map(_.flatMap { case (txs, sidecars) =>
-      // go-ethereum's miner converges the gas limit toward --miner.gaslimit via core.CalcGasLimit.
-      // The execution-apis fixtures are generated against it (hive's rpc-compat sets
-      // HIVE_TARGET_GAS_LIMIT=60000000 explicitly "so all clients build the same next-block gas
-      // limit"), so a proposer that simply inherits the parent's gas limit produces a different
-      // block hash on every fixture. The engine path moves toward the same ceiling (enginePayloadGasLimit).
-      //
-      // From Amsterdam, PayloadAttributesV4's `targetGasLimit`, when given, replaces that configured target, exactly
-      // as go-ethereum's miner does (`prepareWork`, which the testing API reaches with `TargetGasLimit` from the
-      // attributes) and as engine_forkchoiceUpdatedV4 does here (enginePayloadGasLimit). The Amsterdam rpc-compat
-      // vectors name 200,000,000 — the parent's own limit — so building toward the configured 60,000,000 instead would
-      // change the gas limit, and with it every hash, of each built block.
-      val target =
-        attrs.targetGasLimit
-          .filter(_ => blockchainConfig.isAmsterdamTimestamp(Timestamp(attrs.timestamp)))
-          // core.CalcGasLimit raises a desired limit below the minimum first, as enginePayloadGasLimit does.
-          .map(_.max(com.chipprbots.ethereum.consensus.validators.BlockHeaderValidator.MinGasLimit))
-          .getOrElse(gasLimitTarget)
-      val gasLimit = engineApiService.proposerGasLimit(
-        parent.header,
-        parent.header.number.value + 1,
-        Timestamp(attrs.timestamp),
-        Some(target)
-      )
-      engineApiService
-        .buildBlockOnParent(
-          parent,
-          attrs,
-          txs,
-          // "If `extraData` is provided, the client MUST set the `extraData` field of the
-          // resulting payload to this value." Absent/null -> empty, matching go-ethereum's
-          // testing namespace, NOT the miner's configured header-extra-data.
-          extraData.getOrElse(ByteString.empty),
-          gasLimit,
-          strict = true
+    // the build executes a block: on the blocking pool, as the Engine API's builds run (B-916)
+    resolveTransactions(parent.header, attrs, rawTransactions).flatMap(resolved =>
+      IO.blocking(resolved.flatMap { case (txs, bundleOf) =>
+        // go-ethereum's miner converges the gas limit toward --miner.gaslimit via core.CalcGasLimit.
+        // The execution-apis fixtures are generated against it (hive's rpc-compat sets
+        // HIVE_TARGET_GAS_LIMIT=60000000 explicitly "so all clients build the same next-block gas
+        // limit"), so a proposer that simply inherits the parent's gas limit produces a different
+        // block hash on every fixture. The engine path moves toward the same ceiling (enginePayloadGasLimit).
+        //
+        // From Amsterdam, PayloadAttributesV4's `targetGasLimit`, when given, replaces that configured target, exactly
+        // as go-ethereum's miner does (`prepareWork`, which the testing API reaches with `TargetGasLimit` from the
+        // attributes) and as engine_forkchoiceUpdatedV4 does here (enginePayloadGasLimit). The Amsterdam rpc-compat
+        // vectors name 200,000,000 — the parent's own limit — so building toward the configured 60,000,000 instead would
+        // change the gas limit, and with it every hash, of each built block.
+        val target =
+          attrs.targetGasLimit
+            .filter(_ => blockchainConfig.isAmsterdamTimestamp(Timestamp(attrs.timestamp)))
+            // core.CalcGasLimit raises a desired limit below the minimum first, as enginePayloadGasLimit does.
+            .map(_.max(com.chipprbots.ethereum.consensus.validators.BlockHeaderValidator.MinGasLimit))
+            .getOrElse(gasLimitTarget)
+        val gasLimit = engineApiService.proposerGasLimit(
+          parent.header,
+          parent.header.number.value + 1,
+          Timestamp(attrs.timestamp),
+          Some(target)
         )
-        .left
-        .map { err =>
-          // -32000 (not -32603): go-ethereum reports an unapplicable transaction as a generic
-          // server error, and the execution-apis fixtures record that code. hive's rpc-compat
-          // redacts `message` before comparing but NOT `code`, so the code has to match.
-          JsonRpcError.LogicError(err)
-        }
-        .flatMap { built =>
-          // Every sidecar handed in passed decodeTransactions' full check, so a bundle that cannot be built is this
-          // node's fault (-32603), not the caller's (B-754).
-          try Right((built, engineApiService.blobsBundleFor(built.block.body.transactionList, sidecars)))
-          catch
-            case fault: BlobsBundleFault =>
-              log.error("testing_*: the blobs bundle of the block that was built failed: {}", fault.getMessage)
-              Left(JsonRpcError(-32603, s"the blobs bundle could not be built: ${fault.getMessage}", None))
-        }
-    })
+        engineApiService
+          .buildBlockOnParent(
+            parent,
+            attrs,
+            txs,
+            // "If `extraData` is provided, the client MUST set the `extraData` field of the
+            // resulting payload to this value." Absent/null -> empty, matching go-ethereum's
+            // testing namespace, NOT the miner's configured header-extra-data.
+            extraData.getOrElse(ByteString.empty),
+            gasLimit,
+            strict = true
+          )
+          .left
+          .map { err =>
+            // -32000 (not -32603): go-ethereum reports an unapplicable transaction as a generic
+            // server error, and the execution-apis fixtures record that code. hive's rpc-compat
+            // redacts `message` before comparing but NOT `code`, so the code has to match.
+            JsonRpcError.LogicError(err)
+          }
+          .flatMap { built =>
+            // Every sidecar handed in passed decodeTransactions' full check, and the pool's were taken before the build,
+            // so a bundle that cannot be built is this node's fault (-32603), not the caller's (B-754).
+            try Right((built, bundleOf(built.block.body.transactionList)))
+            catch case fault: BlobsBundleFault => Left(bundleFailed(fault))
+          }
+      })
+    )
 
-  /** `null` -> mempool; `[]` -> empty block; non-empty -> exactly these, in order, no mempool txs. */
+  /** `null` -> mempool; `[]` -> empty block; non-empty -> exactly these, in order, no mempool txs. With the
+    * transactions, how the blobs bundle of the block built from them is made.
+    *
+    * From the mempool, a blob tx whose share of the bundle cannot be given for its own sidecar's sake is left out with
+    * its sender's later transactions, and the pool is told to drop it, as the Engine API build does (B-903, B-915).
+    * Before, one such pooled tx made every call answer -32603. That is the only leniency here: the block is still built
+    * strictly, so a pooled tx that fails execution refuses the whole call with -32000, where go-ethereum's
+    * `fillTransactions` skips its sender and builds the rest (B-918). And unlike `fillTransactions`, the blamed tx is
+    * removed from the pool although testing_buildBlockV1 commits nothing, as the Engine API build removes it. A share
+    * that faults for no tx's sake (c-kzg without its trusted setup) still answers -32603 ([[bundleFailed]]). A list the
+    * caller hands in is built exactly or refused, as go-ethereum's `overrideTxs` are (miner/worker.go `generateWork`).
+    */
   private def resolveTransactions(
       parent: BlockHeader,
       attrs: PayloadAttributes,
       rawTransactions: Option[Seq[ByteString]]
-  ): IO[Either[JsonRpcError, (Seq[SignedTransaction], Map[ByteString, ByteString])]] =
+  ): IO[Either[JsonRpcError, (Seq[SignedTransaction], Seq[SignedTransaction] => BlobsBundleData)]] =
     rawTransactions match
       case None =>
-        engineApiService.selectMempoolTransactions(parent, Timestamp(attrs.timestamp), attrs.withdrawals).map(Right(_))
+        engineApiService
+          .selectBundleableMempoolTransactions(parent, Timestamp(attrs.timestamp), attrs.withdrawals)
+          .map((txs, parts) => Right((txs, built => engineApiService.blobsBundleOf(built, parts))))
+          // a fault no tx explains is thrown by the selection, before the build: the same answer as after it
+          .recover { case fault: BlobsBundleFault => Left(bundleFailed(fault)) }
       case Some(raws) =>
-        IO.pure(decodeTransactions(raws, Timestamp(attrs.timestamp)))
+        IO.pure(decodeTransactions(raws, Timestamp(attrs.timestamp)).map { (txs, sidecars) =>
+          (txs, built => engineApiService.blobsBundleFor(built, sidecars))
+        })
+
+  /** A blobs bundle that could not be built: this node's fault (-32603), said at ERROR. */
+  private def bundleFailed(fault: BlobsBundleFault): JsonRpcError =
+    log.error("testing_*: the blobs bundle of the block that was built failed: {}", fault.getMessage)
+    JsonRpcError(-32603, s"the blobs bundle could not be built: ${fault.getMessage}", None)
 
   /** The transactions a caller handed in, and the sidecar each network-wrapped blob tx brought. A sidecar goes into the
     * block's blobs bundle only after [[sidecarRefusal]]'s full check, for type 3 and a blob-carrying EIP-8141 frame tx
