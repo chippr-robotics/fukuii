@@ -116,9 +116,11 @@ and any key makes the transaction invalid.
   (`frame-unpaid-builds` counts by hash), so a sender can restart it by replacing, each time paying the 10% bump
   against its payer's balance. A replacement whose target leaves the pool by any way while it waits or runs
   (replaced, evicted, aged out, removed) is judged as a new transaction: since B-889 review W1 a frame transaction
-  whose sender has nothing pooled is not held by the pending-nonce mark, which is lowered only by an eviction, the
-  EIP-7851 removal, a head's inclusion and `Clear`, and the head's state decides its nonce (the general fix for
-  every type is B-895). ETC: the frame pool rules are off on ETC's rules path (`poolRuleRejection` returns
+  whose sender has nothing pooled is not held by the pending-nonce mark, and the head's state decides its nonce.
+  Since B-895 the mark is set again from what the pool holds of a sender whenever a transaction of that sender
+  leaves the pool (aged out, pushed out by the pool's size, removed), so a sender with nothing pooled has none; and
+  a transaction of any other type below the mark, at a nonce the pool holds no transaction at, is left to the
+  account's nonce at the head, on every chain. ETC: the frame pool rules are off on ETC's rules path (`poolRuleRejection` returns
   `Right(Nil)` where the pool-state rules do not apply, `PendingTransactionsManager.scala:3340`), so a peer's frame
   replacement is still dropped at the gate; to be owned with the ETC Frames profile's pool, which is not specified.
 - **GraphQL `r`/`s`/`v`** (user, 2026-12-06). They stay non-null and read 0 for a frame transaction, which has no
