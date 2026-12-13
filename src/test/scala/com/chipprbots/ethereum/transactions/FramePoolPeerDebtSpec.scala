@@ -792,6 +792,44 @@ class FramePoolPeerDebtSpec
     thread.executor.shutdownNow()
   }
 
+  it should "give up a verification that has not come back in job-timeout, on the fetch-timeout tick: its slot released, its tx uncharged and unremembered, its late verdict ignored (B-892)" taggedAs UnitTest in {
+    val (k, c) = (newKey(), newKey())
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), gated, chargeShows)
+    Seq("p1", "p2").foreach(pool.connectPeer(_))
+    val (hung, waiting) = (selfRelay(k), selfRelay(c))
+    pool.broadcast("p1", hung)
+    eventually(gated.size shouldBe 1)
+    pool.broadcast("p1", waiting) // behind it (parallelism 1)
+    pool.advance(FrameEvaluationConfig.Default.jobTimeout - 1.milli)
+    pool.bookkeeping
+    gated.size shouldBe 1 // not yet: the bound is not reached
+    org.apache.pekko.actor.testkit.typed.scaladsl.LoggingTestKit
+      .error("its evaluation has not come back in 30 seconds")
+      .expect {
+        pool.advance(1.milli)
+        // given up on a tick (the pool's clock is the test's; the tick is the pool's own timer): the slot is free
+        eventually(gated.size shouldBe 2)
+      }
+    gated.job(1).hash shouldBe waiting.hash.value
+    // the verdict of the given-up job, back late: it admits nothing and releases nothing
+    gated.answer(0, ok())
+    pool.bookkeeping
+    pool.pooled shouldBe empty
+    gated.answer(1, ok())
+    eventually(pool.pooled shouldBe Set(waiting))
+    // nothing charged (any charge withholds at a ceiling of 0), refused or counted
+    pool.debt("p1") shouldBe 0L
+    pool.rejected shouldBe empty
+    pool.floodCounted shouldBe 0L
+    // not remembered: another peer's delivery of it is evaluated again, and pooled
+    pool.broadcast("p2", hung)
+    eventually(gated.size shouldBe 3)
+    gated.job(2).hash shouldBe hung.hash.value
+    gated.answer(2, ok())
+    eventually(pool.pooled shouldBe Set(hung, waiting))
+  }
+
   // --- before the queue: uncharged ----------------------------------------------------------------------------------
 
   it should "refuse on the actor, uncharged and unverified, every frame tx a check before the claims refuses" taggedAs UnitTest in {
@@ -2724,10 +2762,13 @@ class FramePoolPeerDebtSpec
 
   private val ageing = 1.minute
 
+  /** The clock moves past `ageing` while a job is out: the watchdog's bound (B-892) set above it. */
+  private val outlasting = noNodeShare.copy(jobTimeout = ageing * 10)
+
   "a peer's frame replacement" should "be judged as new and pooled, uncounted, when its target aged out while it was evaluated (B-889 review W1)" taggedAs UnitTest in {
     val k = newKey()
     val gated = new Gated
-    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare, timeout = ageing)
+    val pool = new Pool(Map(Address(k) -> funded()), gated, outlasting, timeout = ageing)
     pool.connectPeer("p1")
     pool.connectPeer("p2")
     pooledFromPeer(pool, gated, "p1", original(k))
@@ -2746,7 +2787,7 @@ class FramePoolPeerDebtSpec
   it should "be judged as new when its target aged out while it waited in the queue (B-889 review W1)" taggedAs UnitTest in {
     val (k, c) = (newKey(), newKey())
     val gated = new Gated
-    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), gated, noNodeShare, timeout = ageing)
+    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), gated, outlasting, timeout = ageing)
     pool.connectPeer("p1")
     pool.connectPeer("p2")
     pooledFromPeer(pool, gated, "p1", original(k))

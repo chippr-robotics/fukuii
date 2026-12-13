@@ -90,6 +90,14 @@ and any key makes the transaction invalid.
   peer's frame transaction pooled with at most `expiry-charge-window` (96 s; 0 disables) before its deadline that is
   evicted as expired unmined charges the peer that delivered it once: max(charge floor, its measured evaluation time,
   both attempts', at factor 1). Never a mined, replaced, cleared, local or reinjected one.
+- **Evaluation watchdog** (B-892; fukuii policy: go-ethereum has no queue and evaluates on the delivering peer's
+  goroutine). A job under verification for `txPool.frame-evaluation.job-timeout` (30 s) on the pool's clock is given
+  up on the fetch-timeout tick: its slot is released, its transaction neither charged, counted nor remembered, no
+  other announcer is asked, and an ERROR says so; a result that comes back later is ignored (each start carries a
+  ticket). It guards the slot against a result that never comes back (an `OutOfMemoryError` thrown again inside the
+  evaluator's handlers kills that thread, which the executor replaces; a task the executor never runs). It frees the
+  slot only: a thread that is stuck stays stuck, and at `parallelism` 1 every later job then waits out the bound in
+  turn, each with its ERROR.
 - **Peers' same-nonce replacements of a pooled frame transaction** (owner, 2026-12-12; B-889). Accepted where the
   pool-state rules apply (ETH, type 0x06 active). As go-ethereum `framepool` @ 94a7e8fa (`admission.go`
   `checkReplacement`, `checkPayer`, `capacityVictims`, `commit`): only a frame transaction at the pooled frame

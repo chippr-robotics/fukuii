@@ -320,11 +320,13 @@ object PendingTransactionsManager:
       extends Command
 
   /** The claims of a peer's frame transaction, verified off the pool actor ([[FrameEvaluation]], B-871): `result` is
-    * the evaluator's verdict, or why the evaluator could not run it.
+    * the evaluator's verdict, or why the evaluator could not run it. `ticket` is the one its start was given: a result
+    * whose job the watchdog gave up meanwhile is ignored (B-892).
     */
   final private[transactions] case class FrameClaimsEvaluated(
       job: FrameEvaluation.Job,
-      result: Try[FrameEvaluation.Verdict]
+      result: Try[FrameEvaluation.Verdict],
+      ticket: Long
   ) extends Command
 
   /** What `peer`'s debtor owes for frame validation, and what the node owes, in nanoseconds. Read by the pool's specs.
@@ -469,6 +471,9 @@ object PendingTransactionsManager:
     val frameConfig: FrameEvaluationConfig = txPoolConfig.frameEvaluation
     val frameDebt = new FrameDebt(frameConfig, clock)
     val frameQueue = new FrameEvaluationQueue(frameConfig)
+
+    /** The ticket of the last evaluation job this incarnation started ([[FrameEvaluationQueue.start]], B-892). */
+    var frameTickets: Long = 0L
 
     /** The threads of [[claimEvaluator]] when the pool made them itself; shut down when the pool stops or restarts. */
     var ownFrameExecutor: Option[java.util.concurrent.ExecutorService] = None
@@ -2717,12 +2722,38 @@ object PendingTransactionsManager:
               // a refusal there is remembered, and the helper asks no one; a drop without one is not
               askAlternate(queued.hash, queued.alternates, "dropped at dispatch")
             case Some(job) =>
-              frameQueue.start(job)
+              frameTickets += 1
+              val ticket = frameTickets
+              frameQueue.start(job, ticket, clock())
               val verdict =
                 try claimEvaluator.evaluate(job)
                 catch case scala.util.control.NonFatal(e) => Future.failed(e)
-              context.pipeToSelf(verdict)(FrameClaimsEvaluated(job, _))
+              context.pipeToSelf(verdict)(FrameClaimsEvaluated(job, _, ticket))
         next = frameQueue.next()
+
+    /** The watchdog (B-892), on the fetch-timeout tick: an evaluation job under way for `job-timeout` or longer on the
+      * pool's clock is given up. Its slot is released and the queue moves on; its transaction is neither charged,
+      * counted by flood control nor remembered (the node's fault: a job whose result never comes back, as after an
+      * `OutOfMemoryError` thrown again inside the evaluator's own handlers, or a task its executor never runs), and no
+      * other announcer is asked for it. Said at ERROR. A completion that comes back after it is ignored
+      * ([[FrameClaimsEvaluated]]'s ticket), so the slot is not released twice and a stale verdict admits nothing.
+      */
+    def giveUpOverdueFrameJobs(): Unit =
+      val overdue = frameQueue.overdue(clock() - frameConfig.jobTimeout.toMillis)
+      if overdue.nonEmpty then
+        overdue.foreach { (job, ticket) =>
+          if frameQueue.finish(job, ticket) then
+            context.log.error(
+              "Frame transaction {} from peer {}: its evaluation has not come back in {}; given up, uncharged and " +
+                "unremembered, its slot released ({} of {} still running)",
+              job.hash.toHex,
+              job.peer,
+              frameConfig.jobTimeout,
+              frameQueue.inFlight,
+              frameConfig.parallelism
+            )
+        }
+        dispatchFrameEvaluations()
 
     /** `job` taken from the queue to start, stamped with the head it will run against (B-858 S3, M1). A job queued at
       * the pool's current head starts as it is. One that waited across a head is read again at `head` by the intake's
@@ -3644,6 +3675,7 @@ object PendingTransactionsManager:
           metrics.fetchTimedOut((pendingAnnouncements.unansweredRequests - unansweredBefore).toInt)
           fetchFrom(timedOut, "request timed out")
           expireHeldFrames()
+          giveUpOverdueFrameJobs()
           val cellDeadline = clock() - txPoolConfig.announcementFetchTimeout.toMillis
           val cellTimeouts = abandonCellFetches("cells timed out")((_, fetch) => fetch.sentAt <= cellDeadline)
           if cellTimeouts > 0 then context.log.debug("{} GetCells request(s) timed out", cellTimeouts)
@@ -4043,13 +4075,21 @@ object PendingTransactionsManager:
           onFrameRevalidated(token, id, result)
           Behaviors.same
 
-        case FrameClaimsEvaluated(job, result) =>
-          frameQueue.finish(job)
-          // held while the pool is not reconciled with its head (B-858 review W1): decided once it is. No job is
-          // dispatched meanwhile, so at most `parallelism` are held
-          if frameGateOpen then onFrameClaimsEvaluated(job, result)
-          else heldVerdicts = heldVerdicts :+ (job -> result)
-          dispatchFrameEvaluations()
+        case FrameClaimsEvaluated(job, result, ticket) =>
+          if frameQueue.finish(job, ticket) then
+            // held while the pool is not reconciled with its head (B-858 review W1): decided once it is. No job is
+            // dispatched meanwhile, so at most `parallelism` are held
+            if frameGateOpen then onFrameClaimsEvaluated(job, result)
+            else heldVerdicts = heldVerdicts :+ (job -> result)
+            dispatchFrameEvaluations()
+          else
+            // given up by the watchdog (B-892): its slot was released then, and a result this late decides nothing
+            context.log.warn(
+              "Frame transaction {} from peer {}: its evaluation came back after it was given up; ignored ({})",
+              job.hash.toHex,
+              job.peer,
+              result.fold(_.toString, _ => "a verdict")
+            )
           Behaviors.same
 
         case ClearPendingTransactions =>

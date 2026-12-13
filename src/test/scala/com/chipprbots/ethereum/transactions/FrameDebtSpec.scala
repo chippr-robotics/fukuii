@@ -219,6 +219,7 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
           |  charge-moved-pool = false
           |  peer-expiry-margin = 6.seconds
           |  expiry-charge-window = 0
+          |  job-timeout = 5.seconds
           |}""".stripMargin
       )
     )
@@ -234,8 +235,12 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
       5,
       false,
       6.seconds,
-      Duration.Zero
+      Duration.Zero,
+      5.seconds
     )
+    // B-892: the watchdog's bound, fukuii policy
+    shipped.jobTimeout shouldBe 30.seconds
+    an[IllegalArgumentException] should be thrownBy FrameEvaluationConfig.Default.copy(jobTimeout = 999.millis)
     // B-858: moved-pool refusals charged by default
     shipped.chargeMovedPool shouldBe true
     // B-858 S3: the expiry rules, fukuii policy
@@ -341,9 +346,34 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
   it should "be untouched by a finish for a job it does not run" taggedAs UnitTest in {
     val q = new FrameEvaluationQueue(FrameEvaluationConfig.Default.copy(maxQueuedPerPeer = 1))
     q.offer(job("a", 1)) shouldBe Right(())
-    q.finish(job("a", 2))
+    q.finish(job("a", 2)) shouldBe false
     q.offer(job("a", 3)) shouldBe Left(q.Refusal.PeerShareFull)
     q.holds(ByteString(1)) shouldBe false
+  }
+
+  it should "name the jobs started at or before a time, and release a slot once per ticket (B-892)" taggedAs UnitTest in {
+    val q = new FrameEvaluationQueue(FrameEvaluationConfig.Default.copy(parallelism = 2, maxQueuedPerPeer = 1))
+    val (early, late) = (job("a", 1), job("b", 2))
+    Seq(early, late).foreach(j => q.offer(j) shouldBe Right(()))
+    q.start(q.next().get, ticket = 1, startedAt = 1_000)
+    q.start(q.next().get, ticket = 2, startedAt = 5_000)
+    q.overdue(999) shouldBe empty
+    q.overdue(1_000) shouldBe Seq(early -> 1L)
+    q.overdue(5_000).toSet shouldBe Set(early -> 1L, late -> 2L)
+    // given up under its ticket: released, its debtor's share free again
+    q.finish(early, 1) shouldBe true
+    (q.inFlight, q.heldFor("a")) shouldBe (1, 0)
+    q.overdue(5_000) shouldBe Seq(late -> 2L)
+    // its late completion releases nothing more
+    q.finish(early, 1) shouldBe false
+    // nor does a completion under another ticket, while the same hash runs again under a new one
+    q.offer(early) shouldBe Right(())
+    q.start(q.next().get, ticket = 3, startedAt = 6_000)
+    q.finish(early, 1) shouldBe false
+    (q.inFlight, q.heldFor("a"), q.holds(early.hash)) shouldBe (2, 1, true)
+    q.offer(job("a", 4)) shouldBe Left(q.Refusal.PeerShareFull)
+    q.finish(early, 3) shouldBe true
+    (q.inFlight, q.heldFor("a")) shouldBe (1, 0)
   }
 
   it should "queue one job per sender per debtor, and take a second once the first is released" taggedAs UnitTest in {
