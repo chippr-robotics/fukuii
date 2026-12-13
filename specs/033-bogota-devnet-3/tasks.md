@@ -203,6 +203,24 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     `TxAdmission.sidecarShapeRejection`, no KZG again), `buildBlobsBundle` fails loudly (`BlobsBundleFault`) instead of
     leaving blobs out, and `testing_*` checks a caller's sidecar in full, KZG included
     (`TxAdmission.sidecarRejection`). Open: admission from RPC and peers, with the peer-path sidecar checks, is B-901
+    The build side was hardened after B-754 (2026-12-13): a blob tx whose share of the bundle cannot be built for its
+    own sidecar's sake is left out with its sender's later txs and dropped from the pool, instead of failing the
+    payload (B-903, #2331; the `testing_*` mempool arm too, B-915, #2334); cell proofs are taken from a stored
+    version-1 sidecar instead of being recomputed in forkchoiceUpdated, and a sidecar re-delivered for a held blob tx
+    is verified before it is stored (B-910, #2331); payload builds run on the blocking pool (B-916, #2334). Building
+    the empty payload first (go-ethereum's `buildPayload`) was analysed and not done: the forkchoiceUpdated build is
+    under about 1 s at 60M gas after B-910 (B-911, conditions to revisit on the item; B-917 measures a state-heavy
+    block)
+  - [x] Pool hardening after the slices (2026-12-13), each reviewed by herald and beacon (forge for ETC reach):
+    sidecar-budget evictions and frame evictions settle the sender's pending-nonce gate at the next refresh instead of
+    lifting it (B-898); a watchdog gives up a frame evaluation older than `txPool.frame-evaluation.job-timeout`, and
+    late results are ignored by ticket (B-892); a refusal at the dispatch-time re-stamp for the pool's state at that
+    moment is forgotten (B-893) (all #2330); the same refusals at delivery and at the verdict are forgotten too and
+    deferred for flood control, toward the throttle and never the disconnect (B-909, #2333); the subpool reservation
+    and the EIP-7702 authority rule hold while the head's state cannot be read, and a hung evaluator thread is
+    replaced, at most three times (B-907, B-908, #2335). Open: stop taking peer frame txs past the replacement cap
+    (B-920); the verdict floor charge against a measured worst case, known-marking of refused hashes, a metric
+    (B-919)
   - [ ] P9 Canonical paymaster exception, only if the EIP keeps it and a client implements it. Review: watchword,
     beacon
 - [x] T021 Pool, other transaction types: reject an ECDSA-authenticated transaction whose sender is ECDSA-disabled,
@@ -248,3 +266,7 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
   ELs import (from 032 T095)
 - [ ] T012 Differential RPC: a corpus of frame transactions sent to fukuii and a reference client; compare receipts,
   `debug_traceTransaction` and gas (from 032 T096)
+  FR-015 (B-921): execution-apis PR-907 is pinned at `ee6168bf` and PR-909 at `5ff22acc`, both unmerged
+  (docs/specifications/FRAME-TRANSACTIONS.md, read 2026-12-13). PR-907's encoding is done. Traces are not: fukuii's
+  frames do not reach the tracer (B-733), PR-909 and go-ethereum hegota-devnet-0 @ 94a7e8fa disagree on the shape,
+  and which to follow is the owner's call. Until then T012 can compare receipts and gas, not traces
