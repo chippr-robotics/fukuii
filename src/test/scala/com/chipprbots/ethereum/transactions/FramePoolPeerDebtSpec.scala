@@ -2246,20 +2246,30 @@ class FramePoolPeerDebtSpec
     pool.expectNoRequest()
   }
 
-  it should "be asked once of an alternate when its verdict's fork rules went stale (S3, S1)" taggedAs UnitTest in {
+  it should "not be asked of an alternate when its verdict's fork rules went stale across the type gate, and be fetched again once the head is past the fork (S3, S1; B-893)" taggedAs UnitTest in {
     val k = newKey()
     val accounts = Map(Address(k) -> funded())
     val gated = new Gated
     val pool = new Pool(accounts, gated, noNodeShare)
-    Seq("p1", "p2").foreach(pool.connectPeer(_))
+    Seq("p1", "p2", "p3").foreach(pool.connectPeer(_))
     val tx = selfRelay(k)
     deliveredByP1(pool, tx, "p2")
     eventually(gated.size shouldBe 1)
     pool.moveTo(accounts, amsterdamTs + 24) // a reorganisation onto a chain before the fork
     gated.answer(0, ok())
-    askedOnce(pool, tx, "p2")
+    // type 0x06 is not active: p2 is not asked, so its delivery cannot meet the type gate and be counted against it
+    pool.bookkeeping
+    pool.expectNoRequest()
+    pool.rejected shouldBe empty
+    pool.floodCounted shouldBe 0L
+    pool.debt("p1") shouldBe 0L
     pool.metrics.snapshot.frameRedispatched shouldBe 0L
     pool.metrics.snapshot.frameHeadMovedTwice shouldBe 0L
+    // past the fork again: the hash was not remembered, and a fresh announcement is fetched
+    pool.moveTo(accounts, headTs + 36)
+    pool.bookkeeping
+    pool.announce("p3", tx)
+    pool.expectRequestFor(tx.hash.value)
   }
 
   it should "be asked once of an alternate when withheld at dispatch for its peer's debt, skipping one in debt (S3, S1)" taggedAs UnitTest in {
@@ -3062,12 +3072,12 @@ class FramePoolPeerDebtSpec
       List(SetCodeAuthorization(chainId, delegate, 0, sig.v - 27, sig.r, sig.s))
     )
 
-  it should "not be remembered for the type gate at a head across the fork, and be asked of an alternate, as the verdict's stale-rules drop is (B-893)" taggedAs UnitTest in {
+  it should "not be remembered for the type gate at a head across the fork, nor asked of an alternate while type 0x06 is inactive, and be fetched again past the fork (B-893)" taggedAs UnitTest in {
     val (a, b) = (newKey(), newKey())
     val accounts = Map(Address(a) -> funded(), Address(b) -> funded())
     val gated = new Gated
     val pool = new Pool(accounts, gated, noNodeShare)
-    Seq("p0", "p1", "p2").foreach(pool.connectPeer(_))
+    Seq("p0", "p1", "p2", "p3").foreach(pool.connectPeer(_))
     val tx = selfRelay(b)
     restampedAfter(pool, gated, selfRelay(a), tx, "p2") {
       pool.moveTo(accounts, amsterdamTs + 24) // a reorganisation onto a chain before Bogotá
@@ -3075,8 +3085,15 @@ class FramePoolPeerDebtSpec
     eventually(pool.rejected.get("TypeNotSupported") shouldBe Some(1L))
     gated.size shouldBe 1
     pool.debt("p1") shouldBe 0L
-    // unremembered, as the blocker's own verdict (dropped for its stale rules): the alternate is asked
-    askedOnce(pool, tx, "p2")
+    pool.floodCounted shouldBe 0L // the blocker's claim too was dropped for its stale rules, uncounted
+    // type 0x06 inactive: no one is asked, as for the blocker's own verdict (dropped for its stale rules)
+    pool.bookkeeping
+    pool.expectNoRequest()
+    // unremembered: once the head is past the fork again, a fresh announcement is fetched
+    pool.moveTo(accounts, headTs + 36)
+    pool.bookkeeping
+    pool.announce("p3", tx)
+    pool.expectRequestFor(tx.hash.value)
   }
 
   "node-fault verdicts at a head the pool's reset has not reached" should "be counted per head: free again at the reader's new head, though nothing cleared them (B-893)" taggedAs UnitTest in {
@@ -3122,8 +3139,14 @@ class FramePoolPeerDebtSpec
     // p2, the first alternate, is throttled after it announced
     pool.broadcast("p2", stale.map(selfRelay(_))*)
     eventually(pool.floodCounted shouldBe 2L) // 2 in a 1 s window: throttled
-    // the job ends neither pooled nor remembered (its fork rules went stale): p3 is asked, not p2
-    pool.moveTo(accounts, amsterdamTs + 24)
+    // the job ends neither pooled nor remembered (a head lands during each of its two runs, FrameRetry): p3 is asked,
+    // not p2
+    pool.moveTo(accounts, headTs + 12)
     gated.answer(0, ok())
+    eventually(gated.size shouldBe 2)
+    gated.job(1).attempt shouldBe 2
+    pool.moveTo(accounts, headTs + 24)
+    gated.answer(1, ok())
+    eventually(pool.metrics.snapshot.frameHeadMovedTwice shouldBe 1L)
     askedOnce(pool, tx, "p3")
   }

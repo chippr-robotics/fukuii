@@ -125,7 +125,11 @@ object PendingTransactionsManager:
     *     paymaster cap and a delegated sender's in-flight limit (`txpool.ErrInflightTxLimitReached`), the sender's
     *     pending frame transaction (`ErrSenderPending`) and another subpool's reservation (`ErrAlreadyReserved`);
     *   - the type gate at a head across the fork (`ErrTxTypeNotSupported`), which the verdict's stale-rules drop leaves
-    *     unremembered too ([[restampAsksAlternate]]).
+    *     unremembered too.
+    *
+    * None of them asks another announcer: the pool's state that refused it holds still, so an announcer asked now would
+    * deliver into the same refusal at its intake, counted against it and remembered; and while type 0x06 is not active
+    * no frame transaction is asked for at all ([[askAlternate]]). A later announcement is fetched as any.
     *
     * Still remembered there, as go-ethereum's fetcher keeps them: the frame capacity (framepool `capacityVictims`:
     * `ErrUnderpriced`) and an underpriced replacement; and the state rules and the expiry margin, which are fukuii's
@@ -137,15 +141,6 @@ object PendingTransactionsManager:
       case _: FramePayerExposure | _: FramePaymasterCap | _: TypeNotSupported => true
       case FrameSenderPending | InflightTxLimitReached | AlreadyReserved      => true
       case _                                                                  => false
-
-  /** Whether a refusal at the re-stamp that is not remembered ([[restampForgets]]) asks another announcer for the
-    * transaction (B-893). The type gate across a fork does, as the verdict's stale-rules drop does (B-858 S3, S1). A
-    * refusal for the pool's state does not: the state that refused it holds still, so an announcer asked now would
-    * deliver into the same refusal at its intake, counted against it by flood control and remembered; a later
-    * announcement is fetched as any.
-    */
-  private[transactions] def restampAsksAlternate(why: TxAdmission.Rejection): Boolean =
-    why.isInstanceOf[TxAdmission.Rejection.TypeNotSupported]
 
   /** The other announcers of a parked frame transaction kept for it (B-858 S3): asked, in announcement order, when the
     * intake leaves it undelivered at unpark. Four, so that a parked hash costs at most four peer ids more.
@@ -2766,11 +2761,9 @@ object PendingTransactionsManager:
           restampAt(queued, headNow, poolMoved = targetNow(queued) != queued.replaces) match
             case None =>
               frameQueue.discard(queued)
-              // a refusal there that is remembered: the helper asks no one; a drop without a refusal, or the type gate
-              // across the fork (unremembered, as the verdict's stale-rules drop): an alternate is asked; a refusal for
-              // the pool's state (unremembered too): no one is asked (B-893)
-              if restampRefusal.forall(why => !restampForgets(why) || restampAsksAlternate(why)) then
-                askAlternate(queued.hash, queued.alternates, "dropped at dispatch")
+              // a drop without a refusal: an alternate is asked; a refusal there, remembered or not: no one is (a
+              // remembered one is settled for the helper; an unremembered one would meet the same refusal, B-893)
+              if restampRefusal.isEmpty then askAlternate(queued.hash, queued.alternates, "dropped at dispatch")
             case Some(job) =>
               frameTickets += 1
               val ticket = frameTickets
@@ -3121,11 +3114,17 @@ object PendingTransactionsManager:
       * delivery, which carries no alternates of this one, cannot start a cycle. Not applied here: the node-wide
       * `acceptTxs` gate is (a node not taking peer transactions asks no one); the per-peer `MaxTxAnnounces` cap is not,
       * as it bounds what a peer announces, and this is one hash this node chose to ask for.
+      *
+      * No one is asked while type 0x06 is not active at the best block ([[frameGossipActive]], the gate a peer's
+      * announcement of one meets; B-893, herald's review W1): the alternate's delivery would meet the type gate at its
+      * intake, be counted against it by flood control and remembered, blaming an honest peer for a delivery this node
+      * asked for and leaving the hash unfetchable once the head is past the fork again. The verdict's stale-rules drop
+      * across the fork is covered by this too.
       */
     def askAlternate(hash: ByteString, alternates: Seq[PendingAnnouncements.Announcement], why: String): Unit =
       val settled = pendingTransactions.asMap().containsKey(hash) || refusedFrames.contains(hash) ||
         frameQueue.holds(hash) || parkedFrames.contains(hash)
-      if !settled && alternates.nonEmpty && txGossipGate.acceptTxs then
+      if !settled && alternates.nonEmpty && txGossipGate.acceptTxs && frameGossipActive() then
         alternates
           .find { a =>
             connectedPeers.contains(a.peerId) && !frameDebt.withholds(debtorOf(a.peerId)) &&
