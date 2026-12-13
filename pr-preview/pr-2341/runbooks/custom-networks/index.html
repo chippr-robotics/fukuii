@@ -6970,8 +6970,8 @@ add it with <code>fukuii.network.rpc.http.apis = "eth,net,web3,fukuii,admin"</co
 </tr>
 <tr>
 <td><code>etc-fork-2-block-number</code> / <code>etc-fork-2-timestamp</code></td>
-<td>unscheduled</td>
-<td><strong>ETC-family only</strong> (spec 032, B-760): ETC Fork 2, EIP-7623 and EIP-7825; requires ETC Fork 1, at or after it. A timestamp Fork 2 may follow a block-number Fork 1; the reverse is refused</td>
+<td>refused</td>
+<td><strong>ETC-family only</strong> (spec 032, B-760): ETC Fork 2. Refused at load (B-925): fukuii's Fork 2 is only EIP-7623 and EIP-7825, not the ECIPs PR #592 Fork 2 draft (EIP-8141's ETC profile and the EIPs it requires), so a chain scheduled with it would follow no other client. <code>null</code> is accepted. Once lifted: requires ETC Fork 1, at or after it; a timestamp Fork 2 may follow a block-number Fork 1, the reverse is refused</td>
 </tr>
 <tr>
 <td><code>bastion-*</code>, <code>olympia-zero-*</code>, <code>frames-*</code></td>
