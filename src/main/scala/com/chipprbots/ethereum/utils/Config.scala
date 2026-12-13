@@ -289,6 +289,13 @@ trait TxPoolConfig:
   val frameSigners: com.chipprbots.ethereum.transactions.FrameSignerConfig =
     com.chipprbots.ethereum.transactions.FrameSignerConfig.Default
 
+  /** EIP-8141 "Replacement and Eviction" (`frame-unpaid-builds`, B-878): a pooled frame transaction that fails to
+    * approve payment in this many consecutive payload builds, on as many distinct parents, is evicted; the same number
+    * of applied head revalidations in a row that cannot decide one evicts it too. At least
+    * [[TxPoolConfig.MinFrameUnpaidBuilds]]. Used only where type 0x06 is active, which no shipped chain config has.
+    */
+  val frameUnpaidBuilds: Int = TxPoolConfig.DefaultFrameUnpaidBuilds
+
   /** What the pool does about a peer that sends it transactions it refuses (`flood-control`, B-873):
     * [[com.chipprbots.ethereum.transactions.TxFloodConfig]]. Applies to every transaction type, on every chain.
     */
@@ -312,6 +319,27 @@ object TxPoolConfig:
   val DefaultAnnouncementTimeout: FiniteDuration = 2.minutes
   val DefaultAnnouncementFetchTimeout: FiniteDuration = 5.seconds
 
+  /** FUKUII POLICY (B-878): three builds. go-ethereum has no bound. */
+  val DefaultFrameUnpaidBuilds: Int = 3
+
+  /** EIP-8141 @ 2a8d5a46 "Replacement and Eviction": "the bound SHOULD permit more than one attempt before eviction".
+    */
+  val MinFrameUnpaidBuilds: Int = 2
+
+  /** `txPool.frame-unpaid-builds`, the default where it is absent; below [[MinFrameUnpaidBuilds]] the node refuses to
+    * start.
+    */
+  def frameUnpaidBuildsFrom(txPoolConfig: com.typesafe.config.Config): Int =
+    val configured =
+      if txPoolConfig.hasPath("frame-unpaid-builds") then txPoolConfig.getInt("frame-unpaid-builds")
+      else DefaultFrameUnpaidBuilds
+    require(
+      configured >= MinFrameUnpaidBuilds,
+      s"txPool.frame-unpaid-builds ($configured) must be at least $MinFrameUnpaidBuilds: EIP-8141 \"the bound SHOULD " +
+        "permit more than one attempt before eviction\""
+    )
+    configured
+
   def apply(etcClientConfig: com.typesafe.config.Config): TxPoolConfig =
     val txPoolConfig = etcClientConfig.getConfig("txPool")
 
@@ -332,6 +360,7 @@ object TxPoolConfig:
         com.chipprbots.ethereum.transactions.FrameSignerConfig(txPoolConfig)
       override val floodControl: com.chipprbots.ethereum.transactions.TxFloodConfig =
         com.chipprbots.ethereum.transactions.TxFloodConfig(txPoolConfig)
+      override val frameUnpaidBuilds: Int = TxPoolConfig.frameUnpaidBuildsFrom(txPoolConfig)
       override val blobSidecarBudgetBytes: Long =
         if txPoolConfig.hasPath("blob-sidecar-budget") then txPoolConfig.getBytes("blob-sidecar-budget").longValue
         else TxPoolConfig.DefaultBlobSidecarBudgetBytes

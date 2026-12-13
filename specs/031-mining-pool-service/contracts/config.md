@@ -20,6 +20,8 @@ fukuii.mining.stratum {
   max-connections = 10000
   max-connections-per-ip = 64
   idle-timeout = 120s
+  first-request-timeout = 10s        # a connection must log in this long after its accept (TLS handshake included); at most idle-timeout
+  quiet-resend = 15s                 # B-818/B-855: a session with an accepted share, quiet this long, is sent its job again, then a fresh one; 0 = off, else 1s to below idle-timeout
   max-line-bytes = 4096
 
   min-share-difficulty = 0           # S3: share difficulty floor, 0 = none; a listener's own replaces it (S5)
@@ -42,6 +44,9 @@ fukuii.mining.stratum {
     queue = 4096                     # overflow → error 26 busy
     deadline = 30s                   # B-836: one share's verification; past it the session is answered busy (26). 1s to below idle-timeout
     sibling-rearm = 15s              # S5 (S4's constant made a key): 1s to 10m; see the one-block-per-parent rule
+    dag-dir = null                   # full-dag only: where the pool's DAG files are kept; null = <datadir>/pool-dag; never the miner's ethash-dir
+    dag-lookahead = 1000             # full-dag only: blocks before an epoch boundary at which the next DAG is generated (0 to 30000)
+    dag-retry-backoff = 1m           # full-dag only: wait before a failed DAG is generated again, doubled per failure up to x32 (1s to 1h)
   }
 
   solo {
@@ -77,7 +82,14 @@ fukuii.mining.stratum {
     include-remote-addr = false      # FR-027 (R-22)
     status-final-depth = 128
     shares = false                   # B-845: share.* and session.* events; on once a payout consumer reads them
+    subscription-buffer = 4096       # events a pool_subscribe stream holds for a slow live reader; past it -32051 lagging (16 to 1000000)
   }
+
+  # FR-068: miners polled over the cgminer API for the TUI's Mining view; ETC only; at most 64. Each entry:
+  # { name, address, port = 4028, api = "cgminer", write = false }; name 1-32 of [A-Za-z0-9_-], unique;
+  # address an IP literal (no host names); write = true allows the Ops actions (addpool, switchpool, enablepool,
+  # disablepool, removepool, restart, point-here, restore)
+  managed-miners = []
 }
 ```
 

@@ -632,8 +632,8 @@ abstract class BaseNode extends Node:
 
   private def startServer(): Unit =
     // `txPoolConfig` is a lazy val read when the pool is first built, which no earlier step forces: read here, before
-    // P2P binds, so that a refused value of `txPool.flood-control` (or `frame-evaluation`, `frame-signers`: one object)
-    // stops the start, not the first peer's transaction (B-873).
+    // P2P binds, so that a refused value of `txPool.flood-control` (or `frame-evaluation`, `frame-signers`,
+    // `frame-unpaid-builds`, B-878: one object) stops the start, not the first peer's transaction (B-873).
     val flood = txPoolConfig.floodControl
     val peerLimit = peerConfiguration.maxOutgoingPeers + peerConfiguration.maxIncomingPeers
     require(

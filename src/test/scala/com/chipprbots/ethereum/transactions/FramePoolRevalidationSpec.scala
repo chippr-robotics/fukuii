@@ -109,7 +109,8 @@ class FramePoolRevalidationSpec
 
   private def stx(txs: FrameTransaction*): Set[SignedTransaction] = txs.map(SignedTransaction(_)).toSet
 
-  private val poolConfig: TxPoolConfig = new TxPoolConfig:
+  private def poolConfig(unpaidBuilds: Int): TxPoolConfig = new TxPoolConfig:
+    override val frameUnpaidBuilds: Int = unpaidBuilds
     override val txPoolSize: Int = 300
     override val pendingTxManagerQueryTimeout: FiniteDuration = Timeouts.veryLongTimeout
     override val transactionTimeout: FiniteDuration = Timeouts.veryLongTimeout
@@ -128,7 +129,7 @@ class FramePoolRevalidationSpec
     case Missing(scratch: Boolean)
 
   /** A pool over `state` at the head, with the node's prefix simulator and the pool's own revalidation thread. */
-  class Pool(state: State):
+  class Pool(state: State, unpaidBuilds: Int = TxPoolConfig.DefaultFrameUnpaidBuilds):
     given BlockchainConfig = bogota
     private val stateStorage = StateStorage.createTestStateStorage(EphemDataSource())._1
     private val codeStorage = new EvmCodeStorage(EphemDataSource())
@@ -212,7 +213,7 @@ class FramePoolRevalidationSpec
     val metrics = new TxPoolMetrics
     val ref: ActorRef[Command] = spawn(
       PendingTransactionsManager(
-        poolConfig,
+        poolConfig(unpaidBuilds),
         createTestProbe[PeerManagerActor.Command]().ref,
         createTestProbe[NetworkPeerManagerActor.Command]().ref,
         createTestProbe[PeerEventBusActor.Command]().ref,
@@ -518,14 +519,14 @@ class FramePoolRevalidationSpec
     * head spends. Returns the pool, the two, the state, and the next head's state (p1's balance changed, so `ta`'s
     * prefix is compared or simulated again).
     */
-  private def holeScenario() =
+  private def holeScenario(unpaidBuilds: Int = TxPoolConfig.DefaultFrameUnpaidBuilds) =
     val (a, b) = (newKey(), newKey())
     val (s, sponsor) =
       val k = newKey(); (k, Address(k))
     val p1 = Address(0x9a8)
     val state: State =
       Map(Address(a) -> eoa(), Address(b) -> eoa(), p1 -> withCode(ApprovePayment), sponsor -> eoa(Rich))
-    val pool = new Pool(state)
+    val pool = new Pool(state, unpaidBuilds)
     val (ta, tb) = (sponsored(a, p1), sponsored(b, sponsor, Some(s)))
     pool.submit(ta) shouldBe Right(())
     pool.submit(tb) shouldBe Right(())
@@ -564,20 +565,34 @@ class FramePoolRevalidationSpec
     pool.rejected shouldBe Map("NonceTooLow" -> 1L)
   }
 
-  it should s"evict, unremembered, a tx left undecided at ${PendingTransactionsManager.MaxUndecidedBatches} applied batches in a row (B-858 K1)" taggedAs UnitTest in {
+  it should s"evict, unremembered, a tx left undecided at ${TxPoolConfig.DefaultFrameUnpaidBuilds} applied batches in a row (B-858 K1)" taggedAs UnitTest in {
     val (pool, ta, _, _, next) = holeScenario()
-    (1 to PendingTransactionsManager.MaxUndecidedBatches).foreach { i =>
+    (1 to TxPoolConfig.DefaultFrameUnpaidBuilds).foreach { i =>
       pool.arm(Trap.Missing(scratch = true))
       pool.moveTo(next)
       pool.settled()
       pool.sprung.get shouldBe true
-      if i < PendingTransactionsManager.MaxUndecidedBatches then pool.pooled shouldBe stx(ta)
+      if i < TxPoolConfig.DefaultFrameUnpaidBuilds then pool.pooled shouldBe stx(ta)
     }
     pool.pooled shouldBe empty
-    pool.snapshot.frameRevalidationUndecided shouldBe PendingTransactionsManager.MaxUndecidedBatches.toLong
+    pool.snapshot.frameRevalidationUndecided shouldBe TxPoolConfig.DefaultFrameUnpaidBuilds.toLong
     // evicted as the node's own refusal, retryable: not remembered, and taken again once its state reads
     pool.rejected shouldBe Map("NonceTooLow" -> 1L, "FrameRetry" -> 1L)
     pool.submit(ta) shouldBe Right(())
+  }
+
+  it should "evict a tx left undecided at a configured frame-unpaid-builds (5), not at the default (B-878)" taggedAs UnitTest in {
+    val (pool, ta, _, _, next) = holeScenario(unpaidBuilds = 5)
+    (1 to 5).foreach { i =>
+      pool.arm(Trap.Missing(scratch = true))
+      pool.moveTo(next)
+      pool.settled()
+      pool.sprung.get shouldBe true
+      if i < 5 then pool.pooled shouldBe stx(ta)
+    }
+    pool.pooled shouldBe empty
+    pool.snapshot.frameRevalidationUndecided shouldBe 5L
+    pool.rejected shouldBe Map("NonceTooLow" -> 1L, "FrameRetry" -> 1L)
   }
 
   it should "stay unreconciled after a head reset that finds no head, until a head's batch applies" taggedAs UnitTest in {

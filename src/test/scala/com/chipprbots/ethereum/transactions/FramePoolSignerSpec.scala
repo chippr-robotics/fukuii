@@ -361,6 +361,24 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     pool.bookkeeping.dependencies should not contain SignedTransaction(txs(2)).hash.value
   }
 
+  it should "not count a peer's replacement against its own predecessor's uses (B-889)" taggedAs UnitTest in {
+    // wallet 1's code recovers the signer over a digest anyone can reuse: the other-digest share, of one here
+    val first = walletTx(1)
+    val pool = new Pool(stateOf(Seq(1 -> recovering(first, Some(OtherDigest)))))
+    pool.submit(first) shouldBe Right(())
+    // its replacement recovers the same signer the same way, and ranks below it (it has an expiry), so the full share
+    // could not make room for it by evicting the tx it replaces: only the credit admits it
+    val replacement =
+      walletTx(1, tip = 3 * Gwei, maxFee = Gwei * 1_100_000, before = Seq(expiry(headTs + 100)))
+    pool.relay(replacement)
+    eventually(pool.holds(replacement) shouldBe true)
+    pool.holds(first) shouldBe false
+    pool.rejected shouldBe empty
+    // the replaced tx's set and uses went with it; the replacement's are its job's
+    val hash = SignedTransaction(replacement).hash.value
+    pool.bookkeeping shouldBe FrameBookkeeping(Set(hash), Set(hash))
+  }
+
   it should "release it when the tx expires" taggedAs UnitTest in {
     val expiring = walletTx(1, before = Seq(expiry(headTs + 5)))
     val txs = Seq(expiring, walletTx(2), walletTx(3))

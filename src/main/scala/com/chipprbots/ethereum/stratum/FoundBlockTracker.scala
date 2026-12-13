@@ -90,16 +90,44 @@ final class FoundBlockTracker(
   private def countFollowing(): Map[String, Int] =
     blocks.valuesIterator.filter(!_.settled).toVector.groupMapReduce(_.statusLabel)(_ => 1)(_ + _)
 
-  /** A block handed to import: its `block.found` is committed (with its `f` record) before it is published. */
+  /** A block handed to import: its `block.found` is committed (with its `f` record) before it is published. Idempotent
+    * per block (height and hash): a block already held is not told again, and keeps its status; that call answers
+    * `Right(0L)`, a seq no event has (seqs start at 1), and is logged at WARN (B-897).
+    *
+    * The block is held only once the outbox took its event: an append that throws holds nothing, and one whose commit
+    * fails (`Left`) is let go again, so a retry of the same block is told, never taken for a repeat.
+    */
   def found(event: PoolEventBody.BlockFound, foundAt: Long): Future[Either[OutboxError, Long]] = synchronized {
-    val block =
-      FoundBlock(event.blockHash, event.height, event.sessionId, event.login, event.worker, foundAt, None, 0L, false)
-    blocks.update(block.height -> block.blockHash, block)
-    try append(event, Seq(put(block)) ++ evictions())
-    finally
+    val key = event.height -> event.blockHash
+    if blocks.contains(key) then
+      log.warn(
+        s"block.found of block ${event.height} (${Hex.toHexString(event.blockHash.toArray)}) was told already: " +
+          "not told again"
+      )
+      Future.successful(Right(0L))
+    else
+      val block =
+        FoundBlock(event.blockHash, event.height, event.sessionId, event.login, event.worker, foundAt, None, 0L, false)
+      try
+        // the block counts toward maxKept, though it is held only once the append returns
+        val committed = append(event, Seq(put(block)) ++ evictions(adding = 1))
+        blocks.update(key, block)
+        // the newest by foundAt, as at the start: a block handed in late does not displace a later one
+        newestFound = (newestFound.toSeq :+ block).maxByOption(_.foundAt)
+        committed.foreach {
+          case Left(_)  => letGo(key, block)
+          case Right(_) => ()
+        }(using ExecutionContext.parasitic)
+        committed
+      finally counts = countFollowing()
+  }
+
+  // a found block whose commit failed: no longer held, where it is still the one held
+  private def letGo(key: (BigInt, ByteString), block: FoundBlock): Unit = synchronized {
+    if blocks.get(key).exists(_ eq block) then
+      blocks.remove(key)
       counts = countFollowing()
-      // the newest by foundAt, as at the start: a block handed in late does not displace a later one
-      newestFound = (newestFound.toSeq :+ block).maxByOption(_.foundAt)
+      newestFound = blocks.valuesIterator.maxByOption(_.foundAt)
   }
 
   /** The chain's head is now `head`. */
@@ -168,8 +196,8 @@ final class FoundBlockTracker(
         case None         => (BlockState.Orphaned, None)
 
   // the oldest settled blocks past maxKept: forgotten, and their f records removed in the same batch
-  private def evictions(): Seq[FoundChange] =
-    val over = blocks.size - maxKept
+  private def evictions(adding: Int = 0): Seq[FoundChange] =
+    val over = blocks.size + adding - maxKept
     if over <= 0 then Nil
     else
       val gone = blocks.valuesIterator.filter(_.settled).take(over).toVector

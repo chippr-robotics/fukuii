@@ -76,5 +76,9 @@ Errors:
 - `-32005 limit exceeded`: a ninth `pool_subscribe` on one WebSocket connection.
 - `-32603`: the event store failed a read. The cause is logged at ERROR on the node; the caller gets the generic
   internal error.
+- `-32020`: the node's role (spec 023 `RoleMethodPolicy`) does not serve the method. The `pool` namespace and every
+  `admin_stratum*` method are served by the `ingest` role only; a `replica`, `archive` or `sim` node answers
+  `-32020`, message `method <name> is not served by role <role>`, `data: { role, method }`, whether or not `pool` is
+  in its configured APIs.
 - `-32053 ban table full`: `admin_stratumBan` of a new key while 100,000 keys are banned by the operator (expired bans
   are purged first). A server-side limit, not a bad param: lift a ban with `admin_stratumUnban`, or wait for one to end.

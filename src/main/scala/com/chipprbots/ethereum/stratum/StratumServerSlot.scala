@@ -28,6 +28,19 @@ final class StratumServerSlot[S](stopServer: S => Future[Any]):
   /** Whether a server is recorded: started, and not stopped since. */
   def running: Boolean = synchronized(current.isDefined)
 
+  /** Whether `server` is the one recorded: started, and not stopped since. */
+  def isCurrent(server: S): Boolean = synchronized(current.exists(_._1 == server))
+
+  /** Runs `action` under the slot's lock where `server` is the one recorded, and says whether it ran. A [[stop]] takes
+    * the record under the same lock before it runs its `before`, so it comes wholly after the action (and its `before`
+    * then undoes it), or the action does not run: a server a stop has taken can never mark itself serving (B-897).
+    */
+  def whileCurrent(server: S)(action: => Unit): Boolean = synchronized {
+    val recorded = current.exists(_._1 == server)
+    if recorded then action
+    recorded
+  }
+
   /** Whether the shutdown has closed the slot. */
   def isClosed: Boolean = synchronized(closed)
 

@@ -85,6 +85,11 @@ object FrameEvaluation:
     * @param alternates
     *   other peers that announced it, at most `ParkedAlternates`, read when it was delivered (B-858 S3, herald W2): one
     *   is asked if the job ends with the transaction neither pooled nor remembered
+    * @param replaces
+    *   the hash of the pooled frame transaction at its sender and nonce that it replaces, as the pool's rules last read
+    *   it (B-889: at delivery, and again at each re-stamp and re-dispatch); None for a transaction that replaces none.
+    *   A job whose target is no longer the one pooled at its sender and nonce when it starts meets the pool's rules
+    *   again before it runs; at the verdict the pool's rules read the pool as it is then (go-ethereum `commit`)
     */
   final case class Job(
       stx: SignedTransactionWithSender,
@@ -98,7 +103,8 @@ object FrameEvaluation:
       attempt: Int = 1,
       claimsHeld: Boolean = false,
       priorNanos: Long = 0L,
-      alternates: Seq[PendingAnnouncements.Announcement] = Nil
+      alternates: Seq[PendingAnnouncements.Announcement] = Nil,
+      replaces: Option[ByteString] = None
   ):
     def hash: ByteString = stx.tx.hash.value
     def sender: Address = tx.sender

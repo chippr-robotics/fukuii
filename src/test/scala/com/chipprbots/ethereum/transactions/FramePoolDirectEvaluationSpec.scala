@@ -661,19 +661,24 @@ class FramePoolDirectEvaluationSpec
     pool.pooled shouldBe Set(SignedTransaction(second))
   }
 
-  // B-875 took a peer's same-nonce replacement of every other type; a frame transaction's waits for the frame pool's
-  // replacement path (the evaluation queue's verdict carries no replaced transaction), so the gate still drops it.
-  it should "not take a peer's replacement of a pooled frame tx yet, bumped or not" taggedAs UnitTest in {
+  // B-889 (owner's decision 2026-12-12): a peer's same-nonce replacement of a pooled frame tx is taken as a local one
+  // is, through the peer path's evaluation job, with the same price bump (it used to be dropped by the gate).
+  it should "take a peer's replacement of a pooled frame tx with both fees bumped, and refuse an underpriced one" taggedAs UnitTest in {
     val k = newKey()
     val sender = Address(k)
     val pool = new Pool(bogota, ethHead, Map(sender -> funded()))
     def tx(maxFee: BigInt, tip: BigInt) = signed(k, chainId, Seq(selfVerify(), call()), maxFee = maxFee, tip = tip)
     val first = tx(1_000 * Gwei, 10 * Gwei)
     pool.submit(first, sender, funded()) shouldBe Right(())
-    pool.fromPeer(SignedTransactionWithSender(SignedTransaction(tx(2_000 * Gwei, 20 * Gwei)), sender))
+    // the tip raised 10%, max_fee 5%: refused, the first stays
+    pool.fromPeer(SignedTransactionWithSender(SignedTransaction(tx(1_050 * Gwei, 11 * Gwei)), sender))
+    eventually(pool.rejected shouldBe Map("ReplaceUnderpriced" -> 1L))
     pool.pooled shouldBe Set(SignedTransaction(first))
-    // dropped by the gate, uncounted, as before B-875
-    pool.rejected shouldBe empty
+    // both doubled: it takes the first's place
+    val second = tx(2_000 * Gwei, 20 * Gwei)
+    pool.fromPeer(SignedTransactionWithSender(SignedTransaction(second), sender))
+    eventually(pool.pooled shouldBe Set(SignedTransaction(second)))
+    pool.rejected shouldBe Map("ReplaceUnderpriced" -> 1L)
   }
 
   "the pool on shipped Sepolia and Mordor" should "refuse a peer's frame tx at the type gate, as before" taggedAs UnitTest in {

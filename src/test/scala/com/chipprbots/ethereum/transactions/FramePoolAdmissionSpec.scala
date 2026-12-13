@@ -306,3 +306,23 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
     TxAdmission.typeRejection(tx, head) shouldBe None
     TxTypeGate.activeTypes(ForkPoint.admission(head)) should contain(FrameTransaction.Type)
   }
+
+  "a frame transaction's replacement price bump" should "take exactly 110% of both fees, and any raise from 0 (B-889 review)" taggedAs UnitTest in {
+    def frameTx(maxFee: BigInt, tip: BigInt, nonce: BigInt = 0) =
+      FrameTransaction(BigInt(1), Vector.empty, nonce, Address(0x5e), Vector.empty, maxFee, tip, Nil)
+    def rejection(next: FrameTransaction, old: FrameTransaction) =
+      TxAdmission.replacementRejection(next, Seq(old), legacyPriceBump = 10, blobPriceBump = 100)
+    // EIP-8141 @ 2a8d5a46 "Replacement and Eviction"; go-ethereum framepool `bumped`, cross-multiplied
+    rejection(frameTx(110, 1_100), frameTx(100, 1_000)) shouldBe None
+    rejection(frameTx(109, 1_100), frameTx(100, 1_000)) shouldBe Some(Rejection.ReplaceUnderpriced)
+    rejection(frameTx(110, 1_099), frameTx(100, 1_000)) shouldBe Some(Rejection.ReplaceUnderpriced)
+    rejection(frameTx(100, 1_000), frameTx(100, 1_000)) shouldBe Some(Rejection.ReplaceUnderpriced)
+    // a fraction of a unit is not rounded down: 11 * 110% = 12.1, so 12 is short
+    rejection(frameTx(12, 1_100), frameTx(11, 1_000)) shouldBe Some(Rejection.ReplaceUnderpriced)
+    rejection(frameTx(13, 1_100), frameTx(11, 1_000)) shouldBe None
+    // old 0, next 1: raised, and 1 * 100 >= 0 * 110
+    rejection(frameTx(1, 1), frameTx(0, 0)) shouldBe None
+    rejection(frameTx(0, 1), frameTx(0, 0)) shouldBe Some(Rejection.ReplaceUnderpriced)
+    // another nonce is not a replacement
+    rejection(frameTx(1, 1), frameTx(100, 1_000, nonce = 1)) shouldBe None
+  }
