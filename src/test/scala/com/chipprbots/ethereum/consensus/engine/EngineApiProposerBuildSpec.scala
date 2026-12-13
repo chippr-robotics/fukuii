@@ -701,6 +701,55 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
         .unsafeRunSync() shouldBe a[Left[?, ?]]
     )
 
+    // B-902 review: nothing else serialises forkchoiceUpdated, and two calls for one id each built. The later store
+    // replaced a payload engine_getPayload may have served, and a call whose builds both failed removed what the other
+    // had stored under the id it had answered with.
+    "run one build for two calls that name the same id at once, and answer both with it" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in (new OsakaSetup:
+      val builds = new java.util.concurrent.atomic.AtomicInteger(0)
+      val aSecondBuild = new java.util.concurrent.CountDownLatch(1)
+      val second = new java.util.concurrent.atomic.AtomicReference[
+        scala.concurrent.Future[Either[String, ForkchoiceUpdatedResponse]]
+      ]()
+      val zero: ByteString = ByteString(new Array[Byte](32))
+      val attrs: PayloadAttributes = attrsFor(genesisHeader)
+      def call: cats.effect.IO[Either[String, ForkchoiceUpdatedResponse]] =
+        engineApi.forkchoiceUpdated(ForkChoiceState(genesisHeader.hash.value, zero, zero), Some(attrs))
+
+      override lazy val engineApi: EngineApiService =
+        new EngineApiService(blockchainReader, blockchainWriter, blockExec, forkChoiceManager, Some(pendingTxManager))(
+          using
+          blockchainConfig,
+          typedScheduler
+        ):
+          override def buildBlockOnParent(
+              parent: Block,
+              attrs: PayloadAttributes,
+              transactions: Seq[SignedTransaction],
+              extraData: ByteString,
+              gasLimit: GasAmount,
+              strict: Boolean
+          ): Either[String, BuiltBlock] =
+            if builds.incrementAndGet() == 1 then
+              // the second call arrives while the first is building, and is given the time to start a build of its
+              // own: it must not, so the wait runs out
+              second.set(call.unsafeToFuture())
+              aSecondBuild.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            else aSecondBuild.countDown()
+            super.buildBlockOnParent(parent, attrs, transactions, extraData, gasLimit, strict)
+
+      val first: Either[String, ForkchoiceUpdatedResponse] = call.unsafeRunSync()
+      val other: Either[String, ForkchoiceUpdatedResponse] =
+        scala.concurrent.Await.result(second.get(), scala.concurrent.duration.Duration(30, "s"))
+      builds.get() shouldBe 1
+      val id: ByteString = EngineApiService.payloadId(genesisHeader.hash.value, attrs)
+      first.map(_.payloadId) shouldBe Right(Some(id))
+      other.map(_.payloadId) shouldBe Right(Some(id))
+      engineApi.getPayload(id).unsafeRunSync() shouldBe a[Right[?, ?]]
+    )
+
     "store what it built, and nothing else, when the build succeeds" taggedAs (UnitTest, ConsensusTest) in
       (new OsakaSetup:
         val transfer: SignedTransaction = dynamic(bob, 0, maxFeePerGas = BigInt("30000000000"))

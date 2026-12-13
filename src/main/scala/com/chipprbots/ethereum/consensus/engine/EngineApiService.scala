@@ -332,6 +332,39 @@ class EngineApiService(
 
   private def why(e: Throwable): String = Option(e.getMessage).getOrElse(e.getClass.getSimpleName)
 
+  /** The first builds forkchoiceUpdated is running now, by payload id, each with the answer it will give
+    * ([[oneFirstBuild]]).
+    */
+  private val firstBuilds =
+    new java.util.concurrent.ConcurrentHashMap[ByteString, cats.effect.Deferred[IO, Option[String]]]()
+
+  /** `build`, the first build of `payloadId`, unless one is running: then that one's answer, once it has it. Nothing
+    * else serialises forkchoiceUpdated here (go-ethereum holds `forkchoiceLock` over the whole call, eth/catalyst/
+    * api.go), so two calls with one head and the same attributes, a consensus client's retry of a slow call, would each
+    * find no build process and build: the later store replaced a payload engine_getPayload may have served, and one
+    * whose builds both failed removed what the other had stored under the id it had answered with (B-902 review).
+    * `build` decides inside whether a payload is already held for the id.
+    */
+  private def oneFirstBuild(payloadId: ByteString)(build: IO[Option[String]]): IO[Option[String]] =
+    IO.uncancelable { poll =>
+      IO.deferred[Option[String]].flatMap { mine =>
+        IO(Option(firstBuilds.putIfAbsent(payloadId, mine))).flatMap {
+          case Some(running) => poll(running.get)
+          case None =>
+            poll(build).guaranteeCase { outcome =>
+              val answer: IO[Option[String]] = outcome match
+                case cats.effect.Outcome.Succeeded(answered) => answered
+                case cats.effect.Outcome.Errored(e) =>
+                  IO.pure(Some(s"no payload could be built on the head: ${why(e)}"))
+                case cats.effect.Outcome.Canceled() =>
+                  IO.pure(Some("no payload could be built on the head: its build was cancelled"))
+              // answered first, then released: a call arriving between the two reads the answer
+              answer.flatMap(mine.complete) >> IO(firstBuilds.remove(payloadId, mine)).void
+            }
+        }
+      }
+    }
+
   private def poolTxHashes(pool: PendingTransactionsResponse): Set[ByteString] =
     pool.pendingTransactions.iterator.map(_.stx.tx.hash.value).toSet
 
@@ -1484,30 +1517,31 @@ class EngineApiService(
                   val parentOpt = blockchainReader.getBlockByHash(BlockHash(forkChoiceState.headBlockHash))
                   parentOpt match
                     case None =>
-                      EngineApiMetrics.recordForkchoiceUpdated("VALID")
-                      IO.pure(
-                        Right(
-                          ForkchoiceUpdatedResponse(
-                            payloadStatus =
-                              PayloadStatusV1(Valid, latestValidHash = Some(forkChoiceState.headBlockHash)),
-                            payloadId = Some(id)
-                          )
-                        )
+                      // The head's header is held (the forkchoice state above was applied on it) and its body is not:
+                      // nothing can be built on it. This arm answered VALID with an id and stored nothing under it;
+                      // go-ethereum's build fails ("missing parent", miner/worker.go `prepareWork`) and
+                      // forkchoiceUpdated answers -38003 with no id (B-902).
+                      log.error(
+                        "[ENGINE-API] forkchoiceUpdated: no payload built on head {}: its block is not held",
+                        hexOf(forkChoiceState.headBlockHash)
                       )
+                      EngineApiMetrics.recordForkchoiceUpdated("INVALID")
+                      IO.pure(Left("ATTR:no payload could be built on the head: its block is not held"))
                     case Some(parent) =>
                       // A build process for these attributes already exists: return its id and leave it alone
                       // (paris.md "Payload building" point 6, "SHOULD NOT restart it"; go-ethereum
                       // `localBlocks.has(id)`). Restarting replaced a payload engine_getPayload may already have
                       // served. What reached the pool since is picked up by engine_getPayload (resolvePayload).
                       val alreadyBuilding =
-                        Option(pendingPayloadTimestamps.get(id)).exists(System.nanoTime() - _ <= PayloadTtlNs)
+                        IO(Option(pendingPayloadTimestamps.get(id)).exists(System.nanoTime() - _ <= PayloadTtlNs))
                       // `None` once a payload is stored under the id, which is then handed out; otherwise the reason
-                      // no payload could be built, answered as invalid attributes with no id. An id is never handed
-                      // out for which getPayload has nothing (B-902).
-                      val build: IO[Option[String]] =
-                        if alreadyBuilding then
+                      // no payload could be built, answered as invalid attributes with no id. An id is not handed
+                      // out here for which getPayload has nothing (B-902). One build at a time for an id: a second
+                      // call for it waits for the first's answer ([[oneFirstBuild]]).
+                      val build: IO[Option[String]] = oneFirstBuild(id)(alreadyBuilding.flatMap {
+                        case true =>
                           IO(log.debug("Payload {} is already being built; not restarting it", hexOf(id))).as(None)
-                        else
+                        case false =>
                           pendingPoolTransactions.flatMap { pool =>
                             IO {
                               val payload = buildEnginePayload(parent, attrs, pool)
@@ -1542,6 +1576,7 @@ class EngineApiService(
                                 emptyPayloadAfter(failure, id, parent, attrs)
                             }
                           }
+                      })
                       build
                         .map {
                           case Some(unbuilt) =>
