@@ -3053,11 +3053,19 @@ class EngineApiService(
     * pre-Osaka, the only payloads a V1 reader is served. Cell proofs never go into `proofs`.
     *
     * @param withCellProofs
-    *   also compute the EIP-7594 cell proofs (`cellProofsPerBlob`), one c-kzg `computeCellsAndKzgProofs` per blob,
-    *   whatever the sidecar's version (a peer's version-1 proofs are not verified on the way in). Only a BlobsBundleV2
-    *   reader needs them: engine_getPayloadV5 (Osaka onwards) and the testing_* namespace. They are the dominant cost
-    *   of a build that carries blobs: measured on hive `In-Order Consecutive Payload Execution (Cancun)`, one 6-blob
-    *   transaction made every build take ~4.3 s where the same test's Paris builds take 40-150 ms.
+    *   also give the EIP-7594 cell proofs (`cellProofsPerBlob`), which only a BlobsBundleV2 reader needs:
+    *   engine_getPayloadV5 (Osaka onwards) and the testing_* namespace. A version-1 sidecar's are its own, as they are
+    *   held (B-910). Every version-1 sidecar a build reads was verified against its commitments on the way in:
+    *   - the pool's admission, local and peer: `TxAdmission.blobRejection`, `osakaSidecarRejection` and
+    *     `legacySidecarRejection` (`KzgCellProofs.verifyCellProofs`). A peer's re-delivery of a pooled tx skips it only
+    *     for the very bytes the pool holds (`PendingTransactionsManager.alreadyVerified`).
+    *   - the testing_* namespace's: `TxAdmission.sidecarRejection`.
+    *
+    * go-ethereum @ 94a7e8fa serves them the same way: its blob pool hands the miner only sidecars of the fork's version
+    * (core/txpool/blobpool/blobpool.go `Pending`, `filter.BlobVersion`), and `BlockToExecutableData` copies each
+    * sidecar's `Proofs` into the bundle as they are (beacon/engine/types.go). A version-0 sidecar, held from before
+    * Osaka, has its cell proofs computed, one c-kzg `computeCellsAndKzgProofs` per blob ([[computeCellProofs]]): about
+    * 340 ms a blob on a 4-core 2.1 GHz Xeon. That was every blob's cost until B-910, ~7.3 s for BPO2's 21.
     * @param sidecarless
     *   a blob tx with no entry in `blobTxRawBytes` brings no blobs (the `testing_*` namespace, for a blob tx handed in
     *   its canonical form); otherwise it is a [[BlobsBundleFault]].
@@ -3084,6 +3092,16 @@ class EngineApiService(
     )
 
   private val NoBlobs = BlobsBundleData(Nil, Nil, Nil, Nil)
+
+  /** c-kzg `computeCellsAndKzgProofs`: the EIP-7594 cell proofs of `blob`, CELLS_PER_EXT_BLOB of them. A seam for the
+    * specs, which count it.
+    */
+  private[engine] def computeCellProofs(blob: ByteString): Seq[ByteString] =
+    com.chipprbots.ethereum.crypto.KzgCellProofs.computeCellsAndKzgProofs(blob.toArray)._2.toSeq.map(ByteString(_))
+
+  /** c-kzg `computeBlobKzgProof`: the EIP-4844 proof of `blob` against `commitment`. A seam for the specs. */
+  private[engine] def computeBlobProof(blob: ByteString, commitment: ByteString): ByteString =
+    ByteString(ethereum.ckzg4844.CKZG4844JNI.computeBlobKzgProof(blob.toArray, commitment.toArray))
 
   /** One transaction's share of a payload's blobs bundle ([[buildBlobsBundle]]): empty unless the payload's versioned
     * hashes name its blobs, as for type 3 and a type-6 frame tx with blob versioned hashes (EIP-8141 "Blob handling").
@@ -3139,20 +3157,23 @@ class EngineApiService(
                   if sidecar.version == BlobSidecar.Version0 then sidecar.proofs
                   else if !withCellProofs then
                     sidecar.blobs.zip(sidecar.commitments).map { case (blob, commitment) =>
-                      try
-                        ByteString(ethereum.ckzg4844.CKZG4844JNI.computeBlobKzgProof(blob.toArray, commitment.toArray))
+                      try computeBlobProof(blob, commitment)
                       catch case e: Exception => fault(s"EIP-4844 blob proof computation failed: ${why(e)}", Some(e))
                     }
                   else Nil
                 val cellProofsPerBlob: Seq[Seq[ByteString]] =
-                  if withCellProofs then
+                  if !withCellProofs then Nil
+                  else if sidecar.version == BlobSidecar.Version0 then
                     sidecar.blobs.map { blob =>
-                      try
-                        val (_, perCellProofs) = KzgCellProofs.computeCellsAndKzgProofs(blob.toArray)
-                        perCellProofs.toSeq.map(ByteString(_))
+                      try computeCellProofs(blob)
                       catch case e: Exception => fault(s"EIP-7594 cell-proof computation failed: ${why(e)}", Some(e))
                     }
-                  else Nil
+                  else
+                    // its own, verified on the way in (B-910): CELLS_PER_EXT_BLOB a blob, in blob order
+                    val want = sidecar.blobs.size * KzgCellProofs.CELLS_PER_EXT_BLOB
+                    if sidecar.proofs.size != want then
+                      fault(s"its version-1 sidecar holds ${sidecar.proofs.size} cell proofs, want $want")
+                    sidecar.proofs.grouped(KzgCellProofs.CELLS_PER_EXT_BLOB).toSeq
                 BlobsBundleData(sidecar.blobs, sidecar.commitments, proofs, cellProofsPerBlob)
           case Some(_) =>
             fault(f"its sidecar is not in the network form of a type-0x$txType%02x transaction")

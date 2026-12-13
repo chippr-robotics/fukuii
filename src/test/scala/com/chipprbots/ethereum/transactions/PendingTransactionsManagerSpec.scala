@@ -1649,8 +1649,12 @@ class PendingTransactionsManagerSpec
         )
       )
 
-  class BlobDeliverySetup(headTimestamp: Long, state: Map[Address, com.chipprbots.ethereum.domain.Account] = Map.empty)
-      extends TestSetupWithHead(headTimestamp, state):
+  class BlobDeliverySetup(
+      headTimestamp: Long,
+      state: Map[Address, com.chipprbots.ethereum.domain.Account] = Map.empty,
+      poolTimeout: Option[FiniteDuration] = None,
+      clock: () => Long = () => System.currentTimeMillis()
+  ) extends TestSetupWithHead(headTimestamp, state, poolTimeout, clock):
     def realBlobTx(versionedHash: ByteString = RealSidecar.versionedHash): SignedTransaction =
       val keyPair = crypto.generateKeyPair(secureRandom)
       SignedTransaction.sign(
@@ -2318,6 +2322,48 @@ class PendingTransactionsManagerSpec
     peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
     pooled shouldBe empty
 
+  // B-910: the payload build serves a version-1 sidecar's cell proofs as the pool holds them, so every sidecar the pool
+  // stores must have been verified. A peer's re-delivery of a pooled tx skipped the check; admission then aged the tx
+  // out first and took it again, as new, with the re-delivered sidecar, unverified.
+  it should "verify the sidecar of a pooled tx a peer delivers again past its lifetime, and refuse a bad one" taggedAs (
+    UnitTest
+  ) in new BlobDeliverySetup(
+    headTimestamp = 200L,
+    poolTimeout = Some(2.minutes),
+    clock = () => BlobRedelivery.now.get()
+  ):
+    val blob: SignedTransaction = realBlobTx()
+    val good: ByteString = RealSidecar.version1(blob, Seq(RealSidecar.blob), RealSidecar.cellProofs(RealSidecar.blob))
+    deliver(Seq(blob), Map(blob.hash.value -> good))
+    eventually(pooled shouldBe Seq(blob.hash.value))
+
+    // past its lifetime, and nothing has aged it out yet: the same tx, its cell proofs another blob's
+    BlobRedelivery.now.addAndGet(3.minutes.toMillis)
+    deliver(
+      Seq(blob),
+      Map(
+        blob.hash.value -> RealSidecar.version1(
+          blob,
+          Seq(RealSidecar.blob),
+          RealSidecar.cellProofs(RealSidecar.otherBlob)
+        )
+      )
+    )
+    peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
+    pooled shouldBe empty
+
+  it should "take the same bytes again without verifying them twice, past the tx's lifetime" taggedAs UnitTest in
+    (new BlobDeliverySetup(headTimestamp = 200L, poolTimeout = Some(2.minutes), clock = () => BlobRedelivery.now.get()):
+      val blob: SignedTransaction = realBlobTx()
+      val good: ByteString = RealSidecar.version1(blob, Seq(RealSidecar.blob), RealSidecar.cellProofs(RealSidecar.blob))
+      deliver(Seq(blob), Map(blob.hash.value -> good))
+      eventually(pooled shouldBe Seq(blob.hash.value))
+      BlobRedelivery.now.addAndGet(3.minutes.toMillis)
+      deliver(Seq(blob), Map(blob.hash.value -> good))
+      eventually(pooled shouldBe Seq(blob.hash.value))
+      peerManager.expectNoMessage(200.millis)
+    )
+
   it should "ask for the cells of, and keep the peer of, a blob tx delivered without its blobs (ETH72 form), at an Osaka head" taggedAs (
     UnitTest
   ) in new CellSetup(headTimestamp = 200L):
@@ -2544,8 +2590,13 @@ class PendingTransactionsManagerSpec
   /** A pool at a head at `headTimestamp`; with `state`, the head's state holds it and the pool reads it (the peer
     * path's state check, and a replacement's rules, B-875).
     */
-  class TestSetupWithHead(headTimestamp: Long, state: Map[Address, com.chipprbots.ethereum.domain.Account] = Map.empty)
-      extends TestSetup:
+  class TestSetupWithHead(
+      headTimestamp: Long,
+      state: Map[Address, com.chipprbots.ethereum.domain.Account] = Map.empty,
+      // a peer tx's lifetime, and the pool's clock (B-910)
+      poolTimeout: Option[FiniteDuration] = None,
+      clock: () => Long = () => System.currentTimeMillis()
+  ) extends TestSetup:
     val chainConfig: BlockchainConfig = com.chipprbots.ethereum.utils.Config.blockchains.blockchainConfig
       .copy(
         networkType = com.chipprbots.ethereum.utils.NetworkType.ETH,
@@ -2610,14 +2661,15 @@ class PendingTransactionsManagerSpec
 
     override val pendingTransactionsManager: org.apache.pekko.actor.typed.ActorRef[Command] = testKit.spawn(
       PendingTransactionsManager(
-        txPoolConfig,
+        poolTimeout.fold(txPoolConfig)(t => poolConfig(timeout = t)),
         peerManager.ref,
         etcPeerManager.ref,
         peerMessageBus.ref,
         pendingTxTopic,
         blockchainReader = readerAtHead,
         stateStorage = if state.isEmpty then null else stateStorage,
-        chainConfig = chainConfig
+        chainConfig = chainConfig,
+        clock = clock
       ),
       s"ptm-test-head-${java.util.UUID.randomUUID()}"
     )
@@ -3058,3 +3110,9 @@ class PendingTransactionsManagerSpec
 
     /** Stand-in for a blob tx's network form: only its length matters to the pool. */
     def networkForm(length: Int): ByteString = ByteString(Array.fill[Byte](length)(0))
+
+/** The pool clock of the re-delivery tests (B-910), moved by hand. Top level: a member of the spec, read in a setup's
+  * constructor argument, made the JVM refuse the class (VerifyError, the outer instance read before it is set).
+  */
+private object BlobRedelivery:
+  val now = new java.util.concurrent.atomic.AtomicLong(1_000_000L)
