@@ -21,6 +21,7 @@ import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
 import com.chipprbots.ethereum.domain.BloomFilter
+import com.chipprbots.ethereum.jsonrpc.TestingService.BuildBlockResponse
 import com.chipprbots.ethereum.ledger.*
 import com.chipprbots.ethereum.testing.EngineTestChain
 import com.chipprbots.ethereum.testing.Tags.*
@@ -28,7 +29,6 @@ import com.chipprbots.ethereum.transactions.BlobSidecar
 import com.chipprbots.ethereum.transactions.BlobSidecarFixtures
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.utils.BlockchainConfig
-import com.chipprbots.ethereum.jsonrpc.TestingService.BuildBlockResponse
 
 /** The engine producer path end to end — forkchoiceUpdated(head, attrs) -> getPayload -> newPayload — for the pool
   * transactions go-ethereum's miner leaves out, and for a transaction the execution itself rejects.

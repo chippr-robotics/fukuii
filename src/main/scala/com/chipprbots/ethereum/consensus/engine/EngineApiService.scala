@@ -416,7 +416,8 @@ class EngineApiService(
       parent: Block,
       attrs: PayloadAttributes
   ): IO[Option[String]] =
-    IO {
+    // executes a block, on the blocking pool as every payload build does (B-916)
+    IO.blocking {
       EngineCallLog.Node.payloadBuildFailed()
       val noPool = PendingTransactionsResponse(Seq.empty)
       val payload = buildEnginePayload(parent, attrs, noPool)
@@ -1654,7 +1655,9 @@ class EngineApiService(
                           IO(log.debug("Payload {} is already being built; not restarting it", hexOf(id))).as(None)
                         case false =>
                           pendingPoolTransactions.flatMap { pool =>
-                            IO {
+                            // A build executes a block (about a second at 60M gas of transfers): on the blocking pool,
+                            // as engine_getPayload's rebuild and newPayload run, not on a compute thread (B-916).
+                            IO.blocking {
                               val payload = buildEnginePayload(parent, attrs, pool)
                               keepFirstBuild(id, parent, attrs, pool, payload)
                               log.info(
