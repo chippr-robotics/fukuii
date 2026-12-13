@@ -116,6 +116,37 @@ object PendingTransactionsManager:
     */
   private[transactions] val FreeNodeFaultsPerHead: Int = 2
 
+  /** Whether a refusal of a peer's frame transaction at the dispatch-time re-stamp (its job read again at the head it
+    * starts at, or against a pool that moved while it waited, B-858 S3, B-889) is left unremembered, so that the
+    * transaction is fetched again when announced again (B-893). The refusals go-ethereum's tx fetcher does not keep
+    * (hegota-devnet-0 @ 94a7e8fa, `eth/fetcher/tx_fetcher.go` `handleAddErrors`: only `ErrUnderpriced`,
+    * `ErrReplaceUnderpriced` and `ErrTxGasPriceTooLow` go into its `underpriced` set) that the queue's wait can cause:
+    *   - the pool's state at the time: the payer's exposure (framepool `checkPayer`: `core.ErrInsufficientFunds`), the
+    *     paymaster cap and a delegated sender's in-flight limit (`txpool.ErrInflightTxLimitReached`), the sender's
+    *     pending frame transaction (`ErrSenderPending`) and another subpool's reservation (`ErrAlreadyReserved`);
+    *   - the type gate at a head across the fork (`ErrTxTypeNotSupported`), which the verdict's stale-rules drop leaves
+    *     unremembered too ([[restampAsksAlternate]]).
+    *
+    * Still remembered there, as go-ethereum's fetcher keeps them: the frame capacity (framepool `capacityVictims`:
+    * `ErrUnderpriced`) and an underpriced replacement; and the state rules and the expiry margin, which are fukuii's
+    * policy for every refusal of a frame transaction (`refuseFrame`).
+    */
+  private[transactions] def restampForgets(why: TxAdmission.Rejection): Boolean =
+    import TxAdmission.Rejection.*
+    why match
+      case _: FramePayerExposure | _: FramePaymasterCap | _: TypeNotSupported => true
+      case FrameSenderPending | InflightTxLimitReached | AlreadyReserved      => true
+      case _                                                                  => false
+
+  /** Whether a refusal at the re-stamp that is not remembered ([[restampForgets]]) asks another announcer for the
+    * transaction (B-893). The type gate across a fork does, as the verdict's stale-rules drop does (B-858 S3, S1). A
+    * refusal for the pool's state does not: the state that refused it holds still, so an announcer asked now would
+    * deliver into the same refusal at its intake, counted against it by flood control and remembered; a later
+    * announcement is fetched as any.
+    */
+  private[transactions] def restampAsksAlternate(why: TxAdmission.Rejection): Boolean =
+    why.isInstanceOf[TxAdmission.Rejection.TypeNotSupported]
+
   /** The other announcers of a parked frame transaction kept for it (B-858 S3): asked, in announcement order, when the
     * intake leaves it undelivered at unpark. Four, so that a parked hash costs at most four peer ids more.
     */
@@ -561,6 +592,12 @@ object PendingTransactionsManager:
       * refused: the pool holds one only when it has a dependency set for it at the pool's head.
       */
     var framePeerDryRun: Boolean = false
+
+    /** While a queued job is read again at dispatch ([[restampAt]], B-893): its hash, and the refusal it met there, if
+      * any. A refusal of that hash there is remembered only where [[restampForgets]] says so.
+      */
+    var restamping: Option[ByteString] = None
+    var restampRefusal: Option[TxAdmission.Rejection] = None
 
     /** A peer's frame transaction pooled with a short lifetime (B-858 S3, `expiry-charge-window`): whom its delivery is
       * charged to, what its evaluation measured (every attempt), and the admission head's timestamp. Charged once if
@@ -2422,8 +2459,11 @@ object PendingTransactionsManager:
       // a verdict decided after its head moved (B-858 review W6), or a refusal of the node's own that can be retried:
       // neither counted against the peer nor remembered, so the transaction is decided again when fetched again
       // an expiry-margin refusal stays remembered there too (B-858 S3): the deadline does not move with the head
+      // and a refusal at the re-stamp that go-ethereum's fetcher would not keep either (B-893)
+      val atRestamp = restamping.contains(hash)
+      if atRestamp then restampRefusal = Some(why)
       val retried = (verdictUncounted.contains(hash) && !why.isInstanceOf[TxAdmission.Rejection.FrameExpiresSoon]) ||
-        why.isInstanceOf[TxAdmission.Rejection.FrameRetry]
+        why.isInstanceOf[TxAdmission.Rejection.FrameRetry] || (atRestamp && restampForgets(why))
       if retried then noteFlood(hash, TxFloodControl.Outcome.NotCounted)
       else noteRefused(hash, why)
       if floodJudging && !stx.tx.tx.isInstanceOf[FrameTransaction] && TxFloodControl.remembered(why) then
@@ -2719,8 +2759,11 @@ object PendingTransactionsManager:
           restampAt(queued, headNow, poolMoved = targetNow(queued) != queued.replaces) match
             case None =>
               frameQueue.discard(queued)
-              // a refusal there is remembered, and the helper asks no one; a drop without one is not
-              askAlternate(queued.hash, queued.alternates, "dropped at dispatch")
+              // a refusal there that is remembered: the helper asks no one; a drop without a refusal, or the type gate
+              // across the fork (unremembered, as the verdict's stale-rules drop): an alternate is asked; a refusal for
+              // the pool's state (unremembered too): no one is asked (B-893)
+              if restampRefusal.forall(why => !restampForgets(why) || restampAsksAlternate(why)) then
+                askAlternate(queued.hash, queued.alternates, "dropped at dispatch")
             case Some(job) =>
               frameTickets += 1
               val ticket = frameTickets
@@ -2760,11 +2803,13 @@ object PendingTransactionsManager:
       * dry run (the state rules, the expiry margin, the pool rules), and stamped with that head's account and claim
       * rules; no attempt is counted (nothing has run), and claims held by a second attempt are verified again if the
       * rules moved. A refusal there is the one a delivery at this head would meet: remembered (the transaction is
-      * invalid at this head; fetching it again is waste) and uncharged (nothing ran). It is not counted by flood
-      * control, unlike a fresh delivery's: the transaction was valid when the peer sent it and turned stale while it
-      * waited in this node's queue, which a peer cannot see, and a backlog across one block could otherwise count
-      * hundreds of an honest peer's transactions against it. A transaction the dry run drops without a refusal (its
-      * sender's nonce pooled, no head state) is dropped. None: not started.
+      * invalid at this head; fetching it again is waste), except for those go-ethereum's fetcher does not keep and the
+      * wait can cause ([[restampForgets]], B-893: the pool's state at the time, and the type gate across the fork), and
+      * uncharged (nothing ran); its reason is left in [[restampRefusal]]. It is not counted by flood control, unlike a
+      * fresh delivery's: the transaction was valid when the peer sent it and turned stale while it waited in this
+      * node's queue, which a peer cannot see, and a backlog across one block could otherwise count hundreds of an
+      * honest peer's transactions against it. A transaction the dry run drops without a refusal (its sender's nonce
+      * pooled, no head state) is dropped. None: not started.
       *
       * The same at the job's own head when the pool moved under it (`poolMoved`, B-889): the pooled frame transaction
       * at its sender and nonce is not the one it was judged against (one was pooled there meanwhile, or the one it
@@ -2782,6 +2827,8 @@ object PendingTransactionsManager:
         case None => Some(job) // no head to read: the verdict's own checks decide
         case Some(_) =>
           framePeerDryRun = true
+          restamping = Some(job.hash)
+          restampRefusal = None
           try
             val dryRunIndex = PoolSenderIndex.Deferred(() => poolSenderIndex())
             val checked =
@@ -2809,7 +2856,9 @@ object PendingTransactionsManager:
                     )
                   )
             }
-          finally framePeerDryRun = false
+          finally
+            framePeerDryRun = false
+            restamping = None
 
     /** The claims' verdict on a peer's frame transaction is back (B-871). Decided against what the pool holds now:
       *
