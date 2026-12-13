@@ -1614,6 +1614,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#managed-miners" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Managed miners
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#monitoring" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6329,6 +6340,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#managed-miners" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Managed miners
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#monitoring" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6508,7 +6530,11 @@ loopback or IPC transport only, or those calls answer "method not found".</p>
 <p>Share events are off by default (<code>fukuii.mining.stratum.events.shares = false</code>): the node records only <code>block.*</code>
 events, which keep the Mining view's found blocks, the orphan alert and <code>pool_foundBlocks</code> working. A pool that credits
 shares from <code>pool_events</code> or <code>pool_subscribe</code> sets <code>events.shares = true</code> before its miners connect; shares made
-before that are not in the store.</p>
+before that are not in the store. A live <code>pool_subscribe</code> reader slower than the pool is held at most
+<code>events.subscription-buffer</code> events (default 4096, 16 to 1000000); past that its stream ends with <code>-32051 lagging</code>,
+and it resumes with <code>pool_events</code> from the <code>nextSeq</code> it was given. Raise it for a consumer with bursty pauses.</p>
+<p>On a node whose role is not <code>ingest</code> (spec 023: <code>replica</code>, <code>archive</code>, <code>sim</code>), every <code>pool_*</code> and <code>admin_stratum*</code>
+call answers <code>-32020</code> (not served by role), whatever <code>apis</code> lists.</p>
 <p><code>pool_foundBlocks</code> answers <code>-32052</code> (<code>events-disabled</code>, <code>starting</code> or <code>stopping</code>) where the node follows no found
 blocks; it answered <code>[]</code> before B-833. A dashboard that reads it should call <code>pool_status</code> first and read
 <code>outbox.state</code>. <code>pool_bans</code> pages its list (<code>limit</code> 100 by default); a page can skip or repeat a ban that ends while
@@ -6752,6 +6778,21 @@ lists them. <code>admin_stratumKick</code> closes one session (see Farm failover
 <li><strong>An unknown method is error 20 and never counted as malformed</strong>: miners probe for methods on each connect. A session
   that sends 100 of them between shares is closed.</li>
 </ul>
+<h2 id="managed-miners">Managed miners<a class="headerlink" href="#managed-miners" title="Permanent link">&para;</a></h2>
+<p><code>fukuii.mining.stratum.managed-miners</code> (default <code>[]</code>) lists cgminer-API miners the node polls every 10 s for the TUI's
+Mining view (FR-068): hash rate, shares, temperatures, fans, pools, and whether the active pool is this node. Nothing
+is discovered; only the miners listed are contacted, and only while stratum is enabled. ETC only: a list on another
+chain refuses the start. At most 64 entries, each <code>{ name, address, port = 4028, api = "cgminer", write = false }</code>:</p>
+<ul>
+<li><code>name</code>: 1 to 32 letters, digits, <code>-</code> or <code>_</code>, unique; the TUI's <code>miner &lt;name&gt;</code> command and the metrics' label.</li>
+<li><code>address</code>: an IP literal; a host name is refused (a lookup would block the poll past its deadline).</li>
+<li><code>write = true</code> allows the Ops actions (<code>addpool</code>, <code>switchpool</code>, <code>enablepool</code>, <code>disablepool</code>, <code>removepool</code>,
+  <code>restart</code>, <code>point-here</code>, <code>restore</code>), each confirmed and logged. The miner's API must allow writes from this host.
+  <code>restart</code> counts as done only on cgminer's own answer (<code>RESTART</code>, or <code>{"STATUS":"RESTART",...}</code> to the JSON request
+  the node sends), a STATUS reply that is not an error, or a dropped connection; any other reply fails.</li>
+</ul>
+<p>Metrics: <code>app_stratum_managed_miner_up{miner}</code> and <code>app_stratum_managed_miner_hashrate{miner}</code> (H/s). Text the miner
+sends is truncated and its control characters replaced before it is logged or shown.</p>
 <h2 id="monitoring">Monitoring<a class="headerlink" href="#monitoring" title="Permanent link">&para;</a></h2>
 <p>Everything an operator watches comes from the same metrics.</p>
 <ul>
