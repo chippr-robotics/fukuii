@@ -320,7 +320,10 @@ The node's MCP server (`mcp` namespace, [MCP](../MCP.md)) has stratum tools for 
   view's `miner` action, so a miner with `write = false`, or one that did not answer its last poll, is refused. They
   are also off unless `fukuii.network.rpc.mcp.miner-writes = true` (default false); off, nothing is sent. A write
   names the pool it expects (`expect_url`, `expect_user`, as `stratum_miner` showed it) and sends nothing where the
-  miner's pools say otherwise. Each write is sent once; after a timeout read `stratum_miner` before anything else.
+  miner's pools say otherwise. Point-here always adds this node's plaintext `ethproxy` listener as `<coinbase>.<name>`:
+  it takes no URL or user. Each write is sent once, within a 15 s deadline; a write already running to the same miner
+  refuses another. On `outcome unknown`, read `stratum_miner` before anything else. With `miner-writes = true` each
+  start logs an INFO line, and a WARN where a non-loopback HTTP or WebSocket endpoint serves `mcp`.
 - Prompts: `mcp_stratum_health_check` (read-only) and `mcp_stratum_miner_window` (point a miner here for a window and
   restore it, asking before each write).
 

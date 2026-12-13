@@ -99,16 +99,17 @@ the same through the same code, and also has `addpool`, `switchpool`,
    confirm with `stratum_miner` that it works for its old pool and has no
    record. The record is in memory only: a node restart forgets it, and then
    the miner must be switched back by hand (cgminer API or its web UI).
-5. **Never retry blind.** A write is sent once. If it times out or its outcome
-   is unknown, read `stratum_miner` first. `restart` is not idempotent.
+5. **Never retry blind.** A write is sent once, within a 15 s deadline. If it
+   answers `outcome unknown`, read `stratum_miner` first. A second write to a
+   miner while one runs is refused ("in flight"). `restart` is not idempotent.
 
 Point-here window (prompt `mcp_stratum_miner_window`):
 1. 🟢 `stratum_status` serving, node synced; `stratum_miner name=<n>`: up,
    writes allowed, no record; note its active pool URL and user.
 2. 🟡 confirm, then `stratum_miner_point_here name=<n> expect_url=<url>
-   expect_user=<user>` (`url` defaults to the node's plaintext `ethproxy`
-   listener, `user` to `<coinbase>.<name>`; give `user` where the node's
-   coinbase is the shipped default).
+   expect_user=<user>`. It always adds the node's plaintext `ethproxy`
+   listener as `<coinbase>.<name>`; it takes no URL or user. Where the
+   coinbase is not chosen it refuses: set it (`miner_setEtherbase`) first.
 3. 🟢 `stratum_miner`: active pool is this node; within minutes
    `stratum_workers` shows its shares.
 4. 🟡 at the end, confirm, then `stratum_miner_restore name=<n>`; 🟢 check.

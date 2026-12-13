@@ -238,13 +238,21 @@ writes to managed miners through the same `ManagedMiners` functions as the Ops v
   refused as an error, and nothing is sent.
 - **Writes.** Annotated `readOnlyHint: false`, `destructiveHint: true`. Refused, with nothing sent, unless
   `fukuii.network.rpc.mcp.miner-writes = true` (default false), checked once stratum and the miners are known to be
-  on and before any argument is read or anything is sent; then `ManagedMiners`
+  on and before any argument's value is read or anything is sent (an argument the tool's schema does not list is
+  refused before it, sending nothing too); then `ManagedMiners`
   refuses a miner with `write = false` or one that did not answer its last poll, as it does for the TUI. A write names
   the pool the caller saw (`expect_url`, `expect_user`; point-here: the active pool), matched against the last poll's
   pools in their shown or raw form, and `ManagedMiners` reads `pools` again and sends nothing where it is another pool.
-  Each runs on a blocking thread (`IO.blocking`) with the client's own timeouts, is sent once, and is logged at INFO
-  (done) or WARN (refused) with the tool and the registered miner name. A refusal answers `isError: true`. Its answer
-  and log line drop any `user:password@` written into a pool URL, as the reads do.
+  Point-here takes no URL or user: it adds `StratumEndpoints.pointUrl` as `<coinbase>.<name>`. Each runs on a
+  blocking thread (`IO.blocking`) within a 15 s whole-call deadline (lock wait, cgminer calls, the following poll,
+  skipped where too little is left), below the 20 s HTTP request timeout; a write that fails past it after a command
+  may have been sent answers "outcome unknown: read stratum_miner before any retry". A second write to a miner while
+  one runs is refused, nothing sent. Each is sent once and logged at INFO (done) or WARN (refused, unknown) with the
+  tool and the registered miner name. A refusal answers `isError: true`. Its answer and log line drop any
+  `user:password@` written into a pool URL, as the reads do, and carry no control character (`?`), cut to 512
+  characters. A tool refuses an argument its schema does not list, or one of the wrong type.
+- **Start-up.** With `miner-writes = true` the node logs an INFO line at each start, and a WARN for each non-loopback
+  HTTP or WebSocket endpoint that serves `mcp`.
 - **Not in MCP.** Stratum service writes (ban, unban, kick, drain, resume: `admin_stratum*`), and the TUI's
   `addpool`, `switchpool`, `removepool` and `restore forget`.
 - **Exposure.** With stratum on, `mcp` carries miner addresses, as `pool` does; `mcp` is in `RpcExposureCheck`'s

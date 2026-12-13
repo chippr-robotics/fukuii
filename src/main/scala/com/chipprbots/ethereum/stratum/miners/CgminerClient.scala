@@ -212,13 +212,9 @@ final class CgminerClient(
     * parameter at commas and reads a backslash as an escape. The password is in no message this returns.
     */
   def addPool(url: String, user: String, pass: String): Either[CgminerFailure, String] =
-    if Seq(url, user, pass).exists(_.contains(',')) then
-      Left(CgminerFailure.NotSent("a pool's url, user and password must not contain a comma"))
-    else if Seq(url, user, pass).exists(_.contains('\\')) then
-      Left(CgminerFailure.NotSent("a pool's url, user and password must not contain a backslash"))
-    else if Seq(url, user, pass).exists(_.exists(_.isControl)) then
-      Left(CgminerFailure.NotSent("a pool's url, user and password must not contain a control character"))
-    else masked(pass)(write("addpool", Some(s"$url,$user,$pass")))
+    CgminerClient.poolRefusal(url, user, pass) match
+      case Some(why) => Left(CgminerFailure.NotSent(why))
+      case None      => masked(pass)(write("addpool", Some(s"$url,$user,$pass")))
 
   def switchPool(index: Int): Either[CgminerFailure, String] = write("switchpool", Some(index.toString))
   def enablePool(index: Int): Either[CgminerFailure, String] = write("enablepool", Some(index.toString))
@@ -327,6 +323,18 @@ object CgminerClient:
     * @param maxReplyBytes
     *   the largest reply read: a `stats` of a large rig is a few kilobytes
     */
+  /** Why `addpool` cannot carry this url, user and password, checked before anything is sent: cgminer splits its
+    * parameter at commas and reads a backslash as an escape. None where it can.
+    */
+  def poolRefusal(url: String, user: String, pass: String): Option[String] =
+    if Seq(url, user, pass).exists(_.contains(',')) then
+      Some("a pool's url, user and password must not contain a comma")
+    else if Seq(url, user, pass).exists(_.contains('\\')) then
+      Some("a pool's url, user and password must not contain a backslash")
+    else if Seq(url, user, pass).exists(_.exists(_.isControl)) then
+      Some("a pool's url, user and password must not contain a control character")
+    else None
+
   final case class Settings(
       connectTimeout: FiniteDuration = 2.seconds,
       callTimeout: FiniteDuration = 5.seconds,

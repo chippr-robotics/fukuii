@@ -1,5 +1,7 @@
 package com.chipprbots.ethereum.jsonrpc.mcp
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 import org.apache.pekko.util.ByteString
@@ -55,7 +57,7 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
   private val Theirs = "stratum+tcp://198.51.100.7:4444"
   private val TheirUser = "0xabc.rig1"
 
-  private val Fast = CgminerClient.Settings(connectTimeout = 5.seconds, callTimeout = 10.seconds, maxReplyBytes = 4096)
+  private val Fast = CgminerClient.Settings(connectTimeout = 5.seconds, callTimeout = 5.seconds, maxReplyBytes = 4096)
 
   /** This node: one listener on 192.0.2.10:8008. */
   private val node =
@@ -127,25 +129,29 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
     Seq(McpStratumTools.Status, McpStratumTools.Workers, McpStratumTools.FoundBlocks, McpStratumTools.Bans)
   private val minerReads = Seq(McpStratumTools.Miners, McpStratumTools.Miner)
 
+  /** The arguments each read takes in these tests: a tool refuses one its schema does not list. */
+  private def argsOf(tool: String): Seq[(String, JValue)] =
+    if tool == McpStratumTools.Miner then Seq("name" -> JString("rig1")) else Nil
+
   // ---- not enabled -------------------------------------------------------------------------------------------------
 
   "The stratum tools" should "answer, not fail, that stratum is not enabled where it is off" taggedAs UnitTest in {
     (reads ++ minerReads).foreach { tool =>
-      answer(McpStratum.Off, tool, "name" -> JString("rig1")) should include("Stratum is not enabled on this node")
+      answer(McpStratum.Off, tool, argsOf(tool)*) should include("Stratum is not enabled on this node")
     }
   }
 
   it should "say why where the chain or the role does not run stratum, whatever the config" taggedAs UnitTest in {
     val replica = McpStratum(pool = Some(newPool()), refusal = Some("the replica role does not run stratum"))
     (reads ++ minerReads).foreach { tool =>
-      answer(replica, tool, "name" -> JString("rig1")) should include("the replica role does not run stratum")
+      answer(replica, tool, argsOf(tool)*) should include("the replica role does not run stratum")
     }
   }
 
   it should "answer that no miners are configured where stratum is on without a managed-miners list" taggedAs
     UnitTest in {
       val noMiners = McpStratum(pool = Some(newPool()))
-      minerReads.foreach(tool => answer(noMiners, tool, "name" -> JString("rig1")) should include("No managed miners"))
+      minerReads.foreach(tool => answer(noMiners, tool, argsOf(tool)*) should include("No managed miners"))
       refusal(noMiners, McpStratumTools.Restart, "name" -> JString("rig1")) should include("No managed miners")
     }
 
@@ -235,8 +241,7 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
   private def pointArgs: Seq[(String, JValue)] = Seq(
     "name" -> JString("rig1"),
     "expect_url" -> JString(Theirs),
-    "expect_user" -> JString(TheirUser),
-    "url" -> JString(Ours)
+    "expect_user" -> JString(TheirUser)
   )
 
   "The miner writes" should "send nothing while the MCP opt-in is off" taggedAs UnitTest in {
@@ -379,7 +384,7 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
       val stratum = on(m)
       // a pin that no longer matches: the refusal names the pool the miner works for
       val stale = Seq("name" -> JString("rig1"), "expect_url" -> JString(Theirs), "expect_user" -> JString(TheirUser))
-      val refused = refusal(stratum, McpStratumTools.PointHere, (stale :+ ("url" -> JString(Ours)))*)
+      val refused = refusal(stratum, McpStratumTools.PointHere, stale*)
       refused should include("stratum+tcp://203.0.113.5:4444")
       (refused should not).include("secret")
       // the pool as stratum_miner shows it is accepted as the pin, and the answers name it without its password
@@ -388,7 +393,7 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
         answer(
           stratum,
           McpStratumTools.PointHere,
-          (shown :+ ("expect_user" -> JString(TheirUser)) :+ ("url" -> JString(Ours)))*
+          (shown :+ ("expect_user" -> JString(TheirUser)))*
         )
       pointed should include("pointed at this node")
       (pointed should not).include("secret")
@@ -399,6 +404,116 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
       pools.active shouldBe 0
     }
   }
+
+  "stratum_miner_point_here" should "take no URL or user, and refuse arguments of the wrong type" taggedAs UnitTest in {
+    withMiner(new Pools(Seq(Theirs -> TheirUser)))() { (miner, m) =>
+      val stratum = on(m)
+      refusal(stratum, McpStratumTools.PointHere, (pointArgs :+ ("url" -> JString(Theirs)))*) should
+        include("takes no argument url")
+      refusal(stratum, McpStratumTools.PointHere, (pointArgs :+ ("user" -> JString(TheirUser)))*) should
+        include("takes no argument user")
+      refusal(stratum, McpStratumTools.Restart, "name" -> JInt(1)) should include("name must be a string")
+      refusal(stratum, McpStratumTools.Restart, "name" -> JString(" ")) should include("name must be a non-empty")
+      val pool = Seq("name" -> JString("rig1"), "expect_url" -> JString(Theirs), "expect_user" -> JString(TheirUser))
+      refusal(stratum, McpStratumTools.EnablePool, (pool :+ ("pool" -> JString("1")))*) should
+        include("pool must be a non-negative integer")
+      refusal(stratum, McpStratumTools.EnablePool, (pool :+ ("pool" -> JInt(-1)))*) should
+        include("pool must be a non-negative integer")
+      refusal(stratum, McpStratumTools.EnablePool, pool*) should include("pool is required: a non-negative integer")
+      miner.commands shouldBe empty
+      m.pointed("rig1") shouldBe None
+    }
+  }
+
+  "ManagedMiners.pointHere" should "refuse what addpool cannot carry before it records or sends anything" taggedAs
+    UnitTest in {
+      withMiner(new Pools(Seq(Theirs -> TheirUser)))() { (miner, m) =>
+        m.pointHere("rig1", Ours, "0xabc,rig1", (Theirs, TheirUser)) match
+          case Left(why) => why should (include("comma").and(include("nothing was sent")))
+          case Right(r)  => fail(s"expected a refusal, got $r")
+        m.pointed("rig1") shouldBe None
+        writes(miner) shouldBe empty // the poll that follows any write runs; no command is sent
+      }
+    }
+
+  private val pool1 =
+    Seq("name" -> JString("rig1"), "pool" -> JInt(1), "expect_url" -> JString(Ours), "expect_user" -> JString(OurUser))
+
+  "A miner write" should "refuse a second write to the miner while one runs, and send nothing" taggedAs UnitTest in {
+    val entered = new CountDownLatch(1)
+    val release = new CountDownLatch(1)
+    withMiner(new Pools(Seq(Theirs -> TheirUser, Ours -> OurUser))) {
+      // the fake answers on its own thread: the first write is held here until the second has been refused
+      case r if r.command == "disablepool" =>
+        entered.countDown()
+        release.await(10, TimeUnit.SECONDS): Unit
+        Answer.Reply(success(48, "Disabling pool 1"))
+    } { (miner, m) =>
+      val stratum = on(m)
+      val first = McpStratumTools
+        .execute(McpStratumTools.DisablePool, Some(JObject(pool1.toList)), deps(stratum))
+        .attempt
+        .unsafeToFuture()
+      entered.await(10, TimeUnit.SECONDS) shouldBe true
+      try refusal(stratum, McpStratumTools.Restart, "name" -> JString("rig1")) should include("in flight")
+      finally release.countDown()
+      Await.result(first, 10.seconds).map(_ should include("disablepool done")).isRight shouldBe true
+      miner.commands should not contain "restart"
+    }
+  }
+
+  it should "answer outcome unknown where the miner does not answer by its deadline" taggedAs UnitTest in {
+    withMiner(new Pools(Seq(Theirs -> TheirUser, Ours -> OurUser))) {
+      case r if r.command == "disablepool" => Answer.Stall
+    } { (miner, m) =>
+      refusal(on(m).copy(writeDeadline = 1.second), McpStratumTools.DisablePool, pool1*) should
+        include("outcome unknown: read stratum_miner before any retry")
+      writes(miner) shouldBe Vector("pools", "disablepool")
+    }
+  }
+
+  "The pool reads" should "refuse an argument of the wrong type" taggedAs UnitTest in {
+    run(on(new ManagedMiners(Vector.empty, node, Fast)), McpStratumTools.Bans, "limit" -> JString("x")) match
+      case Left(e: McpToolError) => e.getMessage should include("limit")
+      case other                 => fail(s"expected a refusal, got $other")
+  }
+
+  "The answers" should "show no userinfo, however it is written, and no control character" taggedAs UnitTest in {
+    McpStratumTools.shown("stratum+tcp://w:p@ss/w@203.0.113.5:4444") shouldBe "stratum+tcp://203.0.113.5:4444"
+    McpStratumTools.shown("w:secret@203.0.113.5:4444") shouldBe "203.0.113.5:4444"
+    McpStratumTools.shown("stratum+tcp://203.0.113.5:4444") shouldBe "stratum+tcp://203.0.113.5:4444"
+    val said = McpStratumTools.scrubbed("back to stratum+tcp://w:p@ss/x@203.0.113.5:4444 as 0xabc.rig1")
+    said shouldBe "back to stratum+tcp://203.0.113.5:4444 as 0xabc.rig1"
+    McpStratumTools.clean("a\nb\u001b[2Jc") shouldBe "a?b?[2Jc"
+    McpStratumTools.clean("x" * 1000).length shouldBe McpStratumTools.FieldChars + 3
+  }
+
+  it should "show a miner's text without control characters" taggedAs UnitTest in {
+    val forged = "stratum+tcp://198.51.100.7:4444\\nINFO forged" // a JSON escape: the miner sends a newline
+    withMiner(new Pools(Seq(forged -> "0xabc.rig1\\u001b[2J")))() { (_, m) =>
+      val shown = answer(on(m), McpStratumTools.Miner, "name" -> JString("rig1"))
+      shown should include("stratum+tcp://198.51.100.7:4444?INFO forged as 0xabc.rig1?[2J")
+      (shown should not).include("\u001b")
+    }
+  }
+
+  "The start" should "read the opt-in, and warn where mcp is served beyond loopback with writes on" taggedAs
+    UnitTest in {
+      import com.typesafe.config.ConfigFactory
+      McpStratum.minerWritesOf(ConfigFactory.parseString("network.rpc.mcp.miner-writes = true")) shouldBe true
+      McpStratum.minerWritesOf(ConfigFactory.parseString("network.rpc.mcp.miner-writes = false")) shouldBe false
+      McpStratum.minerWritesOf(ConfigFactory.empty()) shouldBe false
+      an[com.typesafe.config.ConfigException] should be thrownBy
+        McpStratum.minerWritesOf(ConfigFactory.parseString("network.rpc.mcp.miner-writes = maybe"))
+      // the shipped default
+      McpStratum.minerWritesOf(ConfigFactory.parseResources("conf/base/network.conf")) shouldBe false
+
+      McpStratum.writesNotices(minerWrites = false, Seq("HTTP")) shouldBe empty
+      McpStratum.writesNotices(minerWrites = true, Nil).map(_.isRight) shouldBe Seq(true)
+      val exposed = McpStratum.writesNotices(minerWrites = true, Seq("HTTP", "WebSocket"))
+      exposed.collect { case Left(w) => w }.map(_.contains("not loopback")) shouldBe Seq(true, true)
+      exposed.collect { case Left(w) => w }.head should include("HTTP endpoint")
+    }
 
   // ---- registry and service ----------------------------------------------------------------------------------------
 
@@ -412,7 +527,7 @@ class McpStratumToolsSpec extends AnyFlatSpec with Matchers:
         val a = t.annotations.get
         if McpStratumTools.WriteTools.contains(t.name) then
           (a.readOnlyHint, a.destructiveHint) shouldBe (Some(false), Some(true))
-        else a.readOnlyHint shouldBe Some(true)
+        else (a.readOnlyHint, a.openWorldHint) shouldBe (Some(true), Some(false))
       }
     }
 

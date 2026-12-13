@@ -46,7 +46,8 @@ read-only except the five managed-miner write tools (`stratum_miner_*`, below), 
 With stratum enabled (an ETC or Mordor node), the stratum tools make `mcp` carry what the `pool` namespace carries:
 miner login addresses, worker names and the managed miners' pool URLs and users. Serve `mcp` on loopback or IPC, or
 with client certificates, as you would `pool`; a non-loopback HTTP or WebSocket endpoint serving `mcp` logs a warning
-at startup.
+at startup. With `miner-writes = true`, every start logs an INFO line saying so, and a WARN for each non-loopback HTTP
+or WebSocket endpoint that serves `mcp`.
 
 ### Miner write opt-in
 
@@ -60,10 +61,23 @@ fukuii.network.rpc.mcp {
 
 A miner write also needs the miner's own `write = true` in `fukuii.mining.stratum.managed-miners`, and a miner that
 answered its last poll. The writes are the TUI's `miner` action's functions (`ManagedMiners`): each is sent once and
-never retried. A refused or failed write answers `isError: true` with the reason. A write and its following poll can
-take longer than the HTTP server's request timeout (the Pekko HTTP default, `pekko.http.server.request-timeout`, where
-the node does not set it); after a timeout, read `stratum_miner` before calling again.
-`stratum_miner_restart` is not idempotent.
+never retried. A refused or failed write answers `isError: true` with the reason.
+
+Each write has a 15 s deadline for the whole call: its wait for the miner (a poll may hold it), every cgminer call,
+and the poll that follows, which is skipped where too little of the deadline is left. That is below the HTTP server's
+20 s request timeout (the Pekko HTTP default, `pekko.http.server.request-timeout`, which the node does not set), so
+the caller hears how the write ended:
+
+- not started by the deadline: refused, with "nothing was sent";
+- failed past the deadline after a command may have reached the miner: `isError: true` with
+  `outcome unknown: read stratum_miner before any retry`. Read it before calling again.
+
+While a write to a miner runs, a second write to the same miner is refused at once ("a write to <name> is in
+flight: nothing was sent"), so a client that retries cannot queue a duplicate. `stratum_miner_restart` is not
+idempotent.
+
+Each stratum tool takes only the arguments its input schema lists; another, or one of the wrong type, is refused.
+Text from a miner, the config or the caller is shown with control characters as `?` and long fields cut.
 
 ## Using the MCP API
 
@@ -206,7 +220,7 @@ miner writes `destructiveHint: true`):
 | `stratum_bans` | `pool_bans`; arguments `limit`, `offset` |
 | `stratum_miners` | The managed miners as their last poll found them, with active pool and point-here record |
 | `stratum_miner` | One managed miner (`name`): pools, devices, temperatures, fans, point-here record |
-| `stratum_miner_point_here` | Write: point miner `name` at this node (`expect_url`, `expect_user`: its active pool as `stratum_miner` showed it; optional `url`, `user`) |
+| `stratum_miner_point_here` | Write: point miner `name` at this node's plaintext `ethproxy` listener as `<coinbase>.<name>` (`expect_url`, `expect_user`: its active pool as `stratum_miner` showed it). It takes no URL or user: for another pool, use the TUI's `miner` action |
 | `stratum_miner_restore` | Write: switch `name` back to the pool point-here recorded, and remove this node's pool where point-here added it |
 | `stratum_miner_restart` | Write: restart `name`'s cgminer |
 | `stratum_miner_enable_pool`, `stratum_miner_disable_pool` | Write: enable or disable pool `pool` of `name` (`expect_url`, `expect_user`: that pool as shown) |

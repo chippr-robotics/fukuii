@@ -128,7 +128,8 @@ object StratumMinerWindowPrompt:
       |   on shared hardware keep it to one hour or less.
       |
       |Then, only after I confirm:
-      |4. stratum_miner_point_here with name, expect_url and expect_user (url and user only if I gave them).
+      |4. stratum_miner_point_here with name, expect_url and expect_user. It adds this node's own listener as
+      |   <coinbase>.<name>; it takes no URL or user.
       |5. Check with stratum_miner that its active pool is this node, and within a few minutes with stratum_workers
       |   that its shares arrive.
       |6. At the end of the window, ask me, then call stratum_miner_restore and check with stratum_miner that it

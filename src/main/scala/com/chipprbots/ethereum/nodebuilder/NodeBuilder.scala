@@ -1641,13 +1641,12 @@ trait McpServiceBuilder:
         Some("stratum runs on ETC proof-of-work chains only")
       else if !RoleProfile.of(role).mayMine then Some(s"the ${role.key} role does not run stratum (only ingest does)")
       else None
-    val key = "network.rpc.mcp.miner-writes"
     com.chipprbots.ethereum.jsonrpc.mcp.McpStratum(
       pool = stratumPool,
       miners = stratumMiners,
       refusal = refusal,
       coinbase = () => coinbaseProvider.workEtherbase,
-      minerWrites = instanceConfig.config.hasPath(key) && instanceConfig.config.getBoolean(key)
+      minerWrites = com.chipprbots.ethereum.jsonrpc.mcp.McpStratum.minerWritesOf(instanceConfig.config)
     )
 
   lazy val mcpService = new McpService(
