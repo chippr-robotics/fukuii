@@ -44,11 +44,11 @@ enum ForkActivation:
 
 /** The ETC forks after Spiral, each optional and each activated by block or timestamp (spec 032 FR-002, B-760).
   *
-  * ETC Fork 1 is the EVM set (EIP-1153, 5656, 6780, 2537 at 0x0b-0x11, 7823, 7883, 7939, 7951), the zero-base-fee fee
-  * market (EIP-1559 with the base fee pinned to 0, and EIP-3198) and EIP-7702. ETC Fork 2 is EIP-7623 and EIP-7825, and
-  * later the ETC profile of EIP-8141. Fork 2 requires Fork 1: it is active in a block only where Fork 1 is. Neither is
-  * scheduled on ETC, Mordor or Gorgoroth; the shipped configs set none of the keys, so [[EtcForkSchedule.Empty]] is
-  * what they load. (User decision 2026-12-08, ECIPs discussion #593.)
+  * ETC Fork 1 is EIP-1153, 5656 and 6780, the zero-base-fee fee market (EIP-1559 with the base fee pinned to 0, without
+  * EIP-3198) and EIP-7702, as the ECIPs PR #592 Fork 1 Meta draft (efbf20d) lists it (B-924). ETC Fork 2 is EIP-7623
+  * and EIP-7825, and later the ETC profile of EIP-8141. Fork 2 requires Fork 1: it is active in a block only where Fork
+  * 1 is. Neither is scheduled on ETC, Mordor or Gorgoroth; the shipped configs set none of the keys, so
+  * [[EtcForkSchedule.Empty]] is what they load. (User decision 2026-12-08, ECIPs discussion #593.)
   *
   * The gates: Fork 1 through `EvmConfig.Fork1Overlay`, the fee market (`BlockchainConfig.isFeeMarketActive`,
   * `isPinnedZeroBaseFee`) and the type-4 admission (`BlockchainConfig.isEip7702Active`); Fork 2 through
@@ -144,7 +144,7 @@ object EtcForkSchedule:
       )
 
   private def describeFork(prefix: String): String =
-    if prefix == Fork1Key then "the EVM set, the zero-base-fee fee market and EIP-7702"
+    if prefix == Fork1Key then "EIP-1153, 5656 and 6780, the zero-base-fee fee market and EIP-7702"
     else "EIP-7623 and EIP-7825"
 
   /** A fork key's value: `None` when the key is absent or `null` (unscheduled), else a non-negative integer. Anything

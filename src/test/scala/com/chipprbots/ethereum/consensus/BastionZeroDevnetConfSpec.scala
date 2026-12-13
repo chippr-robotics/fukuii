@@ -78,7 +78,7 @@ class BastionZeroDevnetConfSpec extends AnyFlatSpec with Matchers:
     spiral.eip6780Enabled shouldBe false
     spiral.eip7702Enabled shouldBe false
     fork1.eip6780Enabled shouldBe true
-    fork1.eip7951Enabled shouldBe true
+    fork1.eip7951Enabled shouldBe false // deferred by the Fork 1 Meta draft (B-924)
     fork1.eip7702Enabled shouldBe true
     spiral.opCodeList shouldBe EvmConfig.SpiralOpCodes
     fork1.opCodeList shouldBe EvmConfig.EtcFork1OpCodes

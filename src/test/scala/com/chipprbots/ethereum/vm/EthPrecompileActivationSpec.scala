@@ -192,23 +192,20 @@ class EthPrecompileActivationSpec extends AnyFlatSpec with Matchers:
       .fromRawConfig(shippedRoot.getConfig("fukuii.blockchains.mordor"))
       .copy(etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(20_000_000))))
 
-  "Precompile activation on Mordor" should "add BLS12-381 and P256VERIFY at Bastion, by block number, and no KZG" taggedAs (
+  "Precompile activation on Mordor" should "add nothing at ETC Fork 1, by block number: the Fork 1 Meta draft defers EIP-2537 and EIP-7951 (B-924), and no KZG" taggedAs (
     UnitTest,
     VMTest
   ) in {
     def at(n: BigInt) = active(mordorWithBastion, header(n, 1_700_000_000L, HefEmpty))
     val before = at(19_999_999)
-    before.intersect(Bls) shouldBe empty
-    before should not contain P256
-    before should not contain Kzg
     val after = at(20_000_000)
-    after should contain allElementsOf Bls
-    after should contain(P256)
-    // ECIP-1121 defers EIP-4844: Besu's ETC Olympia registry (Bastion's set) has no 0x0a, and core-geth adds it only on an EIP-4844
-    // transition, which no ETC config sets (B-548, #1444).
-    after should not contain Kzg
-    after shouldBe (1 to 9).map(Address(_)).toSet ++ Bls + P256
-    after shouldBe PrecompiledContracts.etcFork1Contracts.keySet
+    for set <- Seq(before, after) do
+      set.intersect(Bls) shouldBe empty
+      set should not contain P256
+      // ETC defers EIP-4844: core-geth adds 0x0a only on an EIP-4844 transition, which no ETC config sets (B-548, #1444).
+      set should not contain Kzg
+      set shouldBe (1 to 9).map(Address(_)).toSet
+    after shouldBe PrecompiledContracts.istanbulPhoenixContracts.keySet
   }
 
   it should "have no KZG at Bastion even on a header with blob fields: the set follows the fork config" taggedAs (

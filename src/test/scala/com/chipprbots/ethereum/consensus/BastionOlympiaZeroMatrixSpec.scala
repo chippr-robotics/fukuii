@@ -57,17 +57,18 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
       val fork2On = fork1On && scenario.fork2.exists(offset >= _)
       val evm = EvmConfig.forBlock(n, ts, config)
       withClue(s"${scenario.name} by ${kind.name}, offset $offset (block $n, timestamp ${ts.toLong}): ") {
-        // Fork 1's EVM set
+        // Fork 1's EVM set (ECIPs PR #592 Fork 1 Meta draft efbf20d, B-924)
         evm.eip1153Enabled shouldBe fork1On
         evm.eip5656Enabled shouldBe fork1On
-        evm.eip7939Enabled shouldBe fork1On
         evm.eip6780Enabled shouldBe fork1On
-        evm.eip2537Enabled shouldBe fork1On
-        evm.eip7951Enabled shouldBe fork1On
-        evm.eip7823Enabled shouldBe fork1On
-        evm.eip7883Enabled shouldBe fork1On
-        // Fork 1's fee market and EIP-7702
-        evm.eip3198Enabled shouldBe fork1On
+        // deferred by the draft: never on at any ETC fork
+        evm.eip7939Enabled shouldBe false
+        evm.eip2537Enabled shouldBe false
+        evm.eip7951Enabled shouldBe false
+        evm.eip7823Enabled shouldBe false
+        evm.eip7883Enabled shouldBe false
+        evm.eip3198Enabled shouldBe false
+        // Fork 1's fee market (base fee pinned to 0) and EIP-7702
         config.isFeeMarketActive(n, ts) shouldBe fork1On
         evm.eip7702Enabled shouldBe fork1On
         config.isEip7702Active(n, ts) shouldBe fork1On
@@ -80,10 +81,10 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
         evm.opCodes should not contain BLOBBASEFEE
         evm.amsterdamEnabled shouldBe false
         evm.feeSchedule.getClass shouldBe Spiral.feeSchedule.getClass
-        // the precompiles: BLS12-381 at 0x0b-0x11 and P256VERIFY at 0x100 with Fork 1, never 0x0a (spec Q9)
+        // the precompiles: the Phoenix set on both sides of Fork 1. The draft defers BLS12-381 (0x0b-0x11) and
+        // P256VERIFY (0x100); never 0x0a (spec Q9)
         val header = Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(n), unixTimestamp = ts)
-        PrecompiledContracts.getContracts(evm, header) shouldBe
-          (if fork1On then PrecompiledContracts.etcFork1Contracts else PrecompiledContracts.istanbulPhoenixContracts)
+        PrecompiledContracts.getContracts(evm, header) shouldBe PrecompiledContracts.istanbulPhoenixContracts
         // nothing else moves: switching the forks' EIPs off again gives Spiral's config
         normalised(withoutForks(evm)) shouldBe normalised(Spiral)
         // Fork 2 adds no EVM rule (until EIP-8141's ETC profile): where it is on, the config is Fork 1's
@@ -265,17 +266,18 @@ class BastionOlympiaZeroMatrixSpec extends AnyFlatSpec with Matchers:
     // BastionOlympiaZeroBlockSpec
   }
 
-  "PR #592 case 9 (BASEFEE)" should "push 0 under Fork 1, and be an invalid opcode before it" taggedAs (
+  "PR #592 BASEFEE (Fork 1 Meta draft, B-924)" should "be an invalid opcode on both sides of Fork 1" taggedAs (
     UnitTest,
     ConsensusTest,
     VMTest
   ) in {
+    // The Fork 1 Meta draft defers EIP-3198: "Until it is enabled, 0x48 remains an invalid opcode, so a contract that
+    // reads block.basefee reverts", although the header carries baseFeePerGas = 0 (Zero Base Fee ECIP, which "does not
+    // itself activate EIP-3198").
     val (n, ts) = ByBlock.point(0)
     val code = Assembly(BASEFEE, PUSH1, 0, MSTORE, PUSH1, 32, PUSH1, 0, RETURN).code
-    val header = headerAt(n, ts, HefPostOlympia(0))
-    val underZero = runCode(code, header, EvmConfig.forBlock(n, ts, zeroByBlock))
-    underZero.error shouldBe None
-    underZero.returnData shouldBe ByteString(new Array[Byte](32))
+    runCode(code, headerAt(n, ts, HefPostOlympia(0)), EvmConfig.forBlock(n, ts, zeroByBlock)).error.get shouldBe
+      InvalidOpCode(BASEFEE.code)
     val (before, beforeTs) = ByBlock.point(-1)
     runCode(
       code,
@@ -477,10 +479,6 @@ object BastionOlympiaZeroMatrixSpec:
     e.copy(
       opCodeList = Spiral.opCodeList,
       eip6780Enabled = false,
-      eip2537Enabled = false,
-      eip7951Enabled = false,
-      eip7823Enabled = false,
-      eip7883Enabled = false,
       eip7702Enabled = false
     )
 

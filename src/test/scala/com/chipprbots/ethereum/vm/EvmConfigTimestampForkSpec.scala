@@ -146,8 +146,8 @@ class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
       "not include BLOBBASEFEE (0x4A) — EIP-7516 is ETH-only" taggedAs (UnitTest, ConsensusTest) in {
         configEtcBastionZero.byteToOpCode.get(0x4a.toByte) shouldBe None
       }
-      "include CLZ (0x1E) per ECIP-1121" taggedAs (UnitTest, ConsensusTest) in {
-        configEtcBastionZero.byteToOpCode.get(0x1e.toByte) shouldBe Some(CLZ)
+      "not include CLZ (0x1E): the Fork 1 Meta draft defers EIP-7939 (B-924)" taggedAs (UnitTest, ConsensusTest) in {
+        configEtcBastionZero.byteToOpCode.get(0x1e.toByte) shouldBe None
       }
     }
   }

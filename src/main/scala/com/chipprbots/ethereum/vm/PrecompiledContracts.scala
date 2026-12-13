@@ -75,7 +75,7 @@ object PrecompiledContracts:
     KzgPointEvalAddr -> KzgPointEvaluation
   )
 
-  /** BLS12-381 precompiles (EIP-2537), 0x0b-0x11: ETH from Prague, ETC from ETC Fork 1. */
+  /** BLS12-381 precompiles (EIP-2537), 0x0b-0x11: ETH from Prague; on ETC no fork yet (ETC Fork 1 defers it, B-924). */
   private val blsContracts: Map[Address, PrecompiledContract] = Map(
     BlsG1AddAddr -> BlsG1Add,
     BlsG1MultiExpAddr -> BlsG1MultiExp,
@@ -94,8 +94,10 @@ object PrecompiledContracts:
     P256VerifyAddr -> P256Verify
   )
 
-  /** ETC Fork 1 (B-760; spec 032 Q9): the Phoenix set plus BLS12-381 (EIP-2537, at its final addresses) and P256VERIFY
-    * (EIP-7951), and no KZG point evaluation. It was the retired Olympia bundle's set (ECIP-1121), the same map, until
+  /** B-760's ETC Fork 1 (spec 032 Q9): the Phoenix set plus BLS12-381 (EIP-2537, at its final addresses) and P256VERIFY
+    * (EIP-7951), and no KZG point evaluation. Since B-924 ETC Fork 1 follows the ECIPs PR #592 Fork 1 Meta draft, which
+    * defers both EIPs, so no shipped or schedulable ETC config reaches this set (Fork 1 keeps the Phoenix set); it is
+    * kept for the ETC fork that adopts them. It was the retired Olympia bundle's set (ECIP-1121), the same map, until
     * spec 032 slice 6. ETC defers EIP-4844, so 0x0a stays an ordinary empty account on ETC: a CALL to it runs no code
     * and it is not pre-warmed (EIP-2929). Besu's ETC registry (Istanbul, BLS12-381, MODEXP bounds, P256VERIFY) and
     * core-geth (0x0a only on an EIP-4844 transition, which no ETC config sets) agree (#1444, B-548).
@@ -208,8 +210,8 @@ object PrecompiledContracts:
     */
   def getContracts(evmConfig: EvmConfig, blockNumber: BigInt): Map[Address, PrecompiledContract] =
     // The EIPs that differ between ETC and ETH are read off the block's config (spec 032 FR-009): KZG point evaluation
-    // (EIP-4844, ETH Cancun on, never ETC), BLS12-381 (EIP-2537, ETH Prague, ETC Fork 1) and P256VERIFY (EIP-7951, ETH
-    // Osaka, ETC Fork 1). The config is built from the block's own number and timestamp, never from the header's
+    // (EIP-4844, ETH Cancun on, never ETC), BLS12-381 (EIP-2537, ETH Prague) and P256VERIFY (EIP-7951, ETH Osaka); ETC Fork 1 defers
+    // both (B-924). The config is built from the block's own number and timestamp, never from the header's
     // shape: a header built for an eth_call time override into Cancun has no blob fields, and go-ethereum
     // (`ActivePrecompiledContracts(rules)`) still has 0x0a there (B-155, B-159). Each of those sets contains the
     // Istanbul / Phoenix set. Below them, the historical forks both families share by block number.
@@ -229,7 +231,8 @@ object PrecompiledContracts:
 
   /** The precompile set for each combination of the three flags [[getContracts]] reads, built once: a CALL asks for the
     * set, so it must not be assembled per call. Bit 0 is the EIP-4844 precompile, bit 1 EIP-2537, bit 2 EIP-7951. The
-    * combinations every chain conf reaches are the named sets: Cancun (1), Prague (3), ETC Fork 1 (6), Osaka (7).
+    * combinations every chain conf reaches are the named sets: Cancun (1), Prague (3), Osaka (7); 6 is B-760's ETC Fork
+    * 1 set, unreached since B-924.
     */
   private val forkContracts: Vector[Map[Address, PrecompiledContract]] =
     Vector.tabulate(8) {
@@ -432,7 +435,7 @@ object PrecompiledContracts:
       val etcFork = context.evmConfig.blockchainConfig.etcForkForBlockNumber(context.blockHeader.number.value)
       val ethFork = context.evmConfig.blockchainConfig.ethForkForBlockNumber(context.blockHeader.number.value)
       // EIP-7823 (MODEXP input bounds, 1024-byte max) and EIP-7883 (repricing): ETH Osaka (execution-specs: prague →
-      // EIP-2565, osaka → EIP-7823/7883), ETC Fork 1. Read off the block's config (spec 032 FR-009); the
+      // EIP-2565, osaka → EIP-7823/7883); no ETC fork yet (B-924). Read off the block's config (spec 032 FR-009); the
       // forks below decide only the historical EIP-198 / EIP-2565 pricing.
       val useEip7823 = context.evmConfig.eip7823Enabled
       val g = gasFor(context.inputData, etcFork, ethFork, context.evmConfig.eip7883Enabled)
@@ -792,7 +795,8 @@ object PrecompiledContracts:
     * The bound and curve checks are the reference's own, made here rather than left to the JDK's ECDSA provider so that
     * the result cannot depend on which provider answers.
     *
-    * Active on ETH from Osaka (timestamp) and on ETC from ETC Fork 1; see [[getContracts]].
+    * Active on ETH from Osaka (timestamp) and on ETC by no fork yet (ETC Fork 1 defers it, B-924); see
+    * [[getContracts]].
     */
   object P256Verify extends PrecompiledContract:
     private val InputLength = 160 // hash(32) + r(32) + s(32) + qx(32) + qy(32)

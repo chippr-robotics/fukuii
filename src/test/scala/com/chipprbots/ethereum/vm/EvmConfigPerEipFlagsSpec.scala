@@ -146,11 +146,12 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
       "eip1283" -> (ethFork == EthForks.Constantinople),
       // PrecompiledContracts.getContracts: which branch of the old if-chain contains each precompile
       "eip4844Precompile" -> (osaka || (!bastionEtc && (prague || cancun))),
-      "eip2537" -> (osaka || bastionEtc || prague),
-      "eip7951" -> (osaka || bastionEtc),
-      // ModExp.run's useEip7823 and useEip7883
-      "eip7823" -> (osaka || bastionEtc),
-      "eip7883" -> (osaka || bastionEtc),
+      // ETC Fork 1 carries neither EIP-2537 nor EIP-7951 (the Fork 1 Meta draft defers them, B-924)
+      "eip2537" -> (osaka || prague),
+      "eip7951" -> osaka,
+      // ModExp.run's useEip7823 and useEip7883 (deferred on ETC, B-924)
+      "eip7823" -> osaka,
+      "eip7883" -> osaka,
       // Flags that existed before slice 3: Cancun / Prague overlays on ETH, ETC Fork 1's overlay on ETC (Olympia's
       // builder before slice 6). EIP-7702: ETH Prague, ETC Fork 1 (B-760; Olympia carried it before slice 6).
       "eip6780" -> (cancun || bastionEtc),
@@ -192,7 +193,8 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
     val ethFork = evm.ethForkForBlockNumber(n)
     val etcFork = evm.etcForkForBlockNumber(n)
     if c.isOsakaTimestamp(ts) then osakaContracts
-    else if !evm.isEthereum && c.etcForkSchedule.isFork1Active(n, ts) then etcFork1Contracts
+    // ETC Fork 1 carries no precompile since B-924 (the Fork 1 Meta draft defers EIP-2537 and EIP-7951): the Phoenix
+    // set below
     else if c.isPragueTimestamp(ts) then pragueContracts
     else if c.isCancunTimestamp(ts) then cancunContracts
     else if ethFork >= EthForks.Istanbul || etcFork >= EtcForks.Phoenix then istanbulPhoenixContracts
