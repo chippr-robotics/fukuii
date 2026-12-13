@@ -33,12 +33,14 @@ import com.chipprbots.ethereum.Timeouts
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
 import com.chipprbots.ethereum.jsonrpc.NewPendingTransaction
+import com.chipprbots.ethereum.ledger.FramePrefixSimulator
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.defaultByteArraySerializable
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
@@ -183,13 +185,19 @@ class FramePoolPeerDebtSpec
       supervised: Boolean = false,
       revalidation: ExecutionContext = null,
       timeout: FiniteDuration = Timeouts.veryLongTimeout,
-      flood: TxFloodConfig = TxFloodConfig.Default
+      flood: TxFloodConfig = TxFloodConfig.Default,
+      // contract code the head's accounts may name (by its hash), for the sender-code rules and a simulation
+      codes: Seq[ByteString] = Nil,
+      // the node's prefix simulator (B-909): a local frame tx whose prefix runs code is simulated on the actor
+      simulating: Boolean = false
   ):
     given BlockchainConfig = cfg
     val now = new AtomicLong(1_000_000_000L)
     def advance(d: FiniteDuration): Unit = now.addAndGet(d.toMillis)
 
     private val stateStorage = StateStorage.createTestStateStorage(EphemDataSource())._1
+    private val codeStorage = new EvmCodeStorage(EphemDataSource())
+    codes.foreach(c => codeStorage.put(ByteString(crypto.kec256(c.toArray)), c).commit())
     private def blockOver(s: Map[Address, Account], number: BigInt, ts: Timestamp): Block =
       val root = s
         .foldLeft(
@@ -221,6 +229,18 @@ class FramePoolPeerDebtSpec
         stateFault.foreach(f => throw f())
         super.stateAt(header)
 
+    /** The node's prefix simulator over the head's state (B-909); wired into the pool only when `simulating`. */
+    val simulator = new FramePrefixSimulator(reader, codeStorage)
+
+    /** A verdict that passes `tx`'s claims and simulates its prefix at the head now, as the pool's own job would. */
+    def simulated(tx: SignedTransaction): Verdict =
+      val ft = tx.tx.asInstanceOf[FrameTransaction]
+      val prefix = FramePoolAdmission.classify(ft).fold(r => fail(r.message), identity)
+      val account = accountsNow.getOrElse(ft.sender, Account.empty())
+      FramePoolAdmission.simulationRejection(ft, prefix, account, best.header, Some(simulator)) match
+        case Right(deps) => Verdict(None, 1.milli.toNanos, dependencies = deps, simulated = deps.isDefined)
+        case Left(r)     => fail(s"not simulated: ${r.message}")
+
     val network: TestProbe[NetworkPeerManagerActor.Command] = createTestProbe[NetworkPeerManagerActor.Command]()
     val peerManager: TestProbe[PeerManagerActor.Command] = createTestProbe[PeerManagerActor.Command]()
     val metrics = new TxPoolMetrics
@@ -245,7 +265,9 @@ class FramePoolPeerDebtSpec
       clock = () => now.get(),
       frameClaimEvaluator = Option(evaluator),
       frameExecutor = made,
-      frameRevalidationExecutor = Option(revalidation)
+      frameRevalidationExecutor = Option(revalidation),
+      codeByHash = hash => codeStorage.get(hash.value),
+      framePrefixSimulator = Option.when(simulating)(simulator)
     )
     val ref: ActorRef[Command] = spawn(
       if supervised then Behaviors.supervise(behavior).onFailure[IllegalStateException](SupervisorStrategy.restart)
@@ -3157,4 +3179,157 @@ class FramePoolPeerDebtSpec
     gated.answer(1, ok())
     eventually(pool.metrics.snapshot.frameHeadMovedTwice shouldBe 1L)
     askedOnce(pool, tx, "p3")
+  }
+
+  // --- B-909: a refusal for the pool's state at the moment, at a delivery and at a verdict -----------------------------
+
+  private val SponsorFee: BigInt = Gwei * 1_000_000 // FrameTestTxs.signed's default max_fee
+  private val PaymasterCode: ByteString = ByteString(org.bouncycastle.util.encoders.Hex.decode("60015f5faa"))
+  private val Paymaster: Address = Address(0x9a7)
+
+  /** `[proof by k and by the sponsor, only_verify, pay to the sponsor, call]` from k's address. */
+  private def sponsoredBy(k: AsymmetricCipherKeyPair, sponsor: AsymmetricCipherKeyPair): SignedTransaction =
+    SignedTransaction(signedBy(Seq(k, sponsor), chainId, onlyVerifyThenPay(Address(sponsor)) :+ call()))
+
+  /** `[proof by k, only_verify, pay to the paymaster with code, call]` from k's address. */
+  private def paidBy(k: AsymmetricCipherKeyPair, paymaster: Address): SignedTransaction =
+    SignedTransaction(signedBy(Seq(k), chainId, onlyVerifyThenPay(paymaster) :+ call()))
+
+  /** A pool with the node's simulator, a sponsor covering one sponsored tx and a half, and a paymaster with code. */
+  private def sponsoring(keys: Seq[AsymmetricCipherKeyPair], sponsor: AsymmetricCipherKeyPair, gated: Gated): Pool =
+    val accounts = keys.map(k => Address(k) -> funded()).toMap ++ Map(
+      Address(sponsor) -> Account(balance = UInt256(SponsorFee * 3 / 2)),
+      Paymaster -> Account(balance = UInt256(SponsorFee * 10), codeHash = CodeHash(crypto.kec256(PaymasterCode)))
+    )
+    val pool = new Pool(accounts, gated, noNodeShare, codes = Seq(PaymasterCode), simulating = true)
+    Seq("p1", "p2").foreach(pool.connectPeer(_))
+    pool
+
+  /** `tx`, refused and not remembered, is fetched from p2's announcement, evaluated and pooled. */
+  private def fetchedAgainAndPooled(pool: Pool, gated: Gated, tx: SignedTransaction): Unit =
+    val before = gated.size
+    pool.announce("p2", tx)
+    pool.deliver("p2", pool.requestIdFor(tx.hash.value), tx)
+    eventually(gated.size shouldBe before + 1)
+    gated.job(before).hash shouldBe tx.hash.value
+    gated.answer(before, pool.simulated(tx))
+    eventually(pool.pooled should contain(tx))
+
+  "a peer's frame tx refused at its delivery for its payer's exposure" should "be counted against the peer that delivered it and not remembered: fetched from another announcer and pooled once the exposure is gone (B-909)" taggedAs UnitTest in {
+    val (a, b, s) = (newKey(), newKey(), newKey())
+    val gated = new Gated
+    val pool = sponsoring(Seq(a, b), s, gated)
+    val held = sponsoredBy(a, s)
+    pool.submit(held, funded()) shouldBe Right(())
+    val tx = sponsoredBy(b, s)
+    pool.broadcast("p1", tx)
+    eventually(pool.rejected.get("FramePayerExposure") shouldBe Some(1L))
+    eventually(pool.floodCounted shouldBe 1L)
+    pool.debt("p1") shouldBe 0L // nothing ran: the dry run is before the claims
+    gated.size shouldBe 0
+    pool.ref ! RemoveTransactions(Seq(held)) // mined: the sponsor's reservation is released
+    fetchedAgainAndPooled(pool, gated, tx)
+  }
+
+  it should "be counted and not remembered for the paymaster cap too (B-909)" taggedAs UnitTest in {
+    val (a, b, s) = (newKey(), newKey(), newKey())
+    val gated = new Gated
+    val pool = sponsoring(Seq(a, b), s, gated)
+    val held = paidBy(a, Paymaster)
+    pool.submit(held, funded()) shouldBe Right(())
+    val tx = paidBy(b, Paymaster)
+    pool.broadcast("p1", tx)
+    eventually(pool.rejected.get("FramePaymasterCap") shouldBe Some(1L))
+    eventually(pool.floodCounted shouldBe 1L)
+    gated.size shouldBe 0
+    pool.ref ! RemoveTransactions(Seq(held))
+    fetchedAgainAndPooled(pool, gated, tx)
+  }
+
+  "a peer's frame tx refused at its verdict for its payer's exposure" should "be counted and charged the moved pool's floor as before, and not remembered (B-909)" taggedAs UnitTest in {
+    val (a, b, s) = (newKey(), newKey(), newKey())
+    val gated = new Gated
+    val pool = sponsoring(Seq(a, b), s, gated)
+    val tx = sponsoredBy(b, s)
+    pool.broadcast("p1", tx)
+    eventually(gated.size shouldBe 1)
+    val verdict = pool.simulated(tx)
+    // the pool moves while its claims are verified: a local tx takes the sponsor's balance
+    val held = sponsoredBy(a, s)
+    pool.submit(held, funded()) shouldBe Right(())
+    gated.answer(0, verdict)
+    eventually(pool.rejected.get("FramePayerExposure") shouldBe Some(1L))
+    eventually(pool.floodCounted shouldBe 1L)
+    pool.debt("p1") shouldBe noNodeShare.chargeFloor.toNanos // charge-moved-pool, unchanged
+    pool.pooled shouldBe Set(held)
+    pool.ref ! RemoveTransactions(Seq(held))
+    fetchedAgainAndPooled(pool, gated, tx)
+  }
+
+  "a peer's frame tx refused for the frame capacity" should "stay remembered at its delivery, as go-ethereum's fetcher keeps an underpriced tx (B-909)" taggedAs UnitTest in {
+    val (b, c) = (newKey(), newKey())
+    val gated = new Gated
+    val pool = new Pool(Map(Address(b) -> funded(), Address(c) -> funded()), gated, noNodeShare, frameSlots = 1)
+    Seq("p1", "p2").foreach(pool.connectPeer(_))
+    pool.submit(SignedTransaction(signed(c, chainId, Seq(selfVerify(), call()), tip = 5 * Gwei)), funded()) shouldBe
+      Right(())
+    val tx = selfRelay(b)
+    pool.broadcast("p1", tx)
+    eventually(pool.rejected.get("FrameCapacityUnderpriced") shouldBe Some(1L))
+    eventually(pool.floodCounted shouldBe 1L)
+    pool.announce("p2", tx)
+    pool.bookkeeping
+    pool.expectNoRequest()
+  }
+
+  it should "stay remembered at its verdict (B-909)" taggedAs UnitTest in {
+    val (b, c) = (newKey(), newKey())
+    val gated = new Gated
+    val pool = new Pool(Map(Address(b) -> funded(), Address(c) -> funded()), gated, noNodeShare, frameSlots = 1)
+    Seq("p1", "p2").foreach(pool.connectPeer(_))
+    val tx = selfRelay(b)
+    pool.broadcast("p1", tx)
+    eventually(gated.size shouldBe 1)
+    pool.submit(SignedTransaction(signed(c, chainId, Seq(selfVerify(), call()), tip = 5 * Gwei)), funded()) shouldBe
+      Right(())
+    gated.answer(0, ok())
+    eventually(pool.rejected.get("FrameCapacityUnderpriced") shouldBe Some(1L))
+    pool.debt("p1") shouldBe noNodeShare.chargeFloor.toNanos
+    pool.announce("p2", tx)
+    pool.bookkeeping
+    pool.expectNoRequest()
+  }
+
+  // --- B-898, the EIP-7851 mirror (B-909: the harness now reads code and simulates) -----------------------------------
+
+  "an ECDSA-disabled sender's legacy tx evicted beside its frame tx" should "leave its sender's gate at the frame tx, so a second frame tx at its nonce is judged as its replacement (B-898)" taggedAs UnitTest in {
+    val k = newKey()
+    val delegate = Address(0x77)
+    val approveBoth = ByteString(org.bouncycastle.util.encoders.Hex.decode("60035f5faa")) // APPROVE(3)
+    val disabled = SetCodeTransaction.addressToEcdsaDisabledDelegation(delegate)
+    val accounts = Map(Address(k) -> funded(), delegate -> Account(codeHash = CodeHash(crypto.kec256(approveBoth))))
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare, codes = Seq(approveBoth, disabled), simulating = true)
+    pool.connectPeer("p1")
+    val frame = selfRelay(k)
+    pool.submit(frame, funded()) shouldBe Right(())
+    // the head's state cannot be read: a peer's legacy tx of the sender is taken beside its frame tx
+    pool.stateFault = Some(() => new StateUnavailable("pruned"))
+    val legacy = legacyAt(k, 1, 10 * Gwei)
+    pool.broadcast("p1", legacy)
+    eventually(pool.pooled shouldBe Set(frame, legacy))
+    pool.stateFault = None
+    // a head at which the sender's code is 0xef0101 || delegate: its ECDSA tx is evicted, its frame tx stays
+    val next = accounts.updated(Address(k), funded().copy(codeHash = CodeHash(crypto.kec256(disabled))))
+    pool.moveTo(next, headTs + 12)
+    eventually(pool.pooled shouldBe Set(frame))
+    eventually(pool.bookkeeping.revalidating shouldBe false)
+    // a frame tx at the pooled one's nonce, outbidding it: a replacement, swapped in at its verdict
+    val bumped =
+      SignedTransaction(signed(k, chainId, Seq(selfVerify(), call()), maxFee = Gwei * 2_000_000, tip = 3 * Gwei))
+    pool.broadcast("p1", bumped)
+    eventually(gated.size shouldBe 1)
+    gated.job(0).replaces shouldBe Some(frame.hash.value)
+    gated.answer(0, pool.simulated(bumped))
+    eventually(pool.pooled shouldBe Set(bumped))
   }
