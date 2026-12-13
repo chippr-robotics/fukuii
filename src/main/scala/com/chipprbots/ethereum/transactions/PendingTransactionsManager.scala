@@ -3047,7 +3047,7 @@ object PendingTransactionsManager:
 
     /** Whether the pooled frame transaction `hash` may be announced or served: pooled, and without blob versioned
       * hashes. A blob-carrying frame transaction goes in the EIP-7594 wrapper only, and the pool does not take one
-      * (slice P8, B-754), so none is pooled; this is the guard that keeps it so on the wire.
+      * (slice P8; admission is B-901), so none is pooled; this is the guard that keeps it so on the wire.
       */
     def frameServable(ft: FrameTransaction, hash: ByteString): Boolean =
       ft.blobVersionedHashes.isEmpty && pendingTransactions.asMap().containsKey(hash)

@@ -197,6 +197,12 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     prefixes per changed address, is moved off the actor or bounded)
   - [ ] P8 Blob-carrying frame txs: sidecar checks (B-754), the wrapper on the wire, T008. Tests: the type-3 KZG paths
     reused; a build where the blob base fee makes the tx unpayable. Review: herald, beacon
+    B-754 done the build side (2026-12-13): the pool still refuses a blob-carrying frame tx, as go-ethereum's
+    hegota-devnet-0 pool does (core/txpool/validation.go:90-95 @ 94a7e8fa). The proposer's selection takes a blob tx of
+    either type only with a sidecar a bundle can be built from (`EngineApiService.unbundleable`:
+    `TxAdmission.sidecarShapeRejection`, no KZG again), `buildBlobsBundle` fails loudly (`BlobsBundleFault`) instead of
+    leaving blobs out, and `testing_*` checks a caller's sidecar in full, KZG included
+    (`TxAdmission.sidecarRejection`). Open: admission from RPC and peers, with the peer-path sidecar checks, is B-901
   - [ ] P9 Canonical paymaster exception, only if the EIP keeps it and a client implements it. Review: watchword,
     beacon
 - [x] T021 Pool, other transaction types: reject an ECDSA-authenticated transaction whose sender is ECDSA-disabled,
@@ -205,11 +211,13 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
   every fork) is done on every chain (B-859; forge's review, 2026-12-12, after the owner asked for EIP-3607 on every
   chain). Open: the eviction at a new head reads every pooled sender; narrowing it to the accounts whose code the
   block changed (by its access list, as reth does) is a follow-up.
-- [ ] T008 Proposer: `ProposerTxSelection.payable` / `effectiveTip` count a frame transaction's blob fee; wired with
+- [x] T008 Proposer: `ProposerTxSelection.payable` / `effectiveTip` count a frame transaction's blob fee; wired with
   T007 (from B-746, raised on 032 slice 8, #2235)
   Selection side done with T007 P3: `payable` asks the fee budget (`max_fee >= required_max_fee`, blob fee included)
-  and `effectiveTip` reads the blob base fee. Open until P8 admits a blob-carrying frame tx and a build with one is
-  tested.
+  and `effectiveTip` reads the blob base fee. Build tested with B-754 (2026-12-13), the tx reaching the build through
+  `testing_buildBlockV1` since the pool refuses it (P8, B-901): `TestingServiceFrameBlobsSpec` (blobGasUsed, versioned
+  hashes and bundle agree, 128 cell proofs a blob, the block imported by a second node; the sidecar refusals) and
+  `EngineApiBlobTransactionRulesSpec` (a blob-carrying frame tx the blob base fee makes unpayable is left out).
 - [ ] T009 devp2p: type-0x06 gossip and frame receipts over the devnet's eth version, with geth and Nethermind (herald)
   (from 032 T093)
   Gaps (research.md, "Pool and wire for type 0x06"):
@@ -218,7 +226,7 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     pool refused or evicted (`requestUnknownAnnouncedHashes`). Test: no `GetPooledTransactions` for it on shipped
     Sepolia and Mordor, one at a Bogotá head, none again after a refusal or an eviction (T007 P4,
     `FramePoolDirectEvaluationSpec`)
-  - [ ] Type-6 sidecar checks with `dropsPeer` (B-754), or refuse blob frame txs in the pool. Test: flip
+  - [ ] Type-6 sidecar checks with `dropsPeer` (B-901; B-754 kept the pool's refusal and did the build side), or refuse blob frame txs in the pool. Test: flip
     `FrameTxBlobSidecarSpec` at 214; wrong counts, 7 blobs and a bad KZG proof each drop the peer
   - [x] `FrameTransaction.staticViolation` on the peer path before any sender-state read (with T007 P2: the
     stateless filter, before sender recovery)

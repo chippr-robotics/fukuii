@@ -180,6 +180,8 @@ class EngineApiBlobsBundleSpec extends AnyWordSpec with Matchers with BeforeAndA
   // are, so the bundle carries them in block order; its sidecar is the EIP-7594 form under the frame type byte.
   private lazy val oneBlob: Array[Byte] = zeroBlob.updated(31, 1.toByte) // field element 1: a valid, distinct blob
   private lazy val oneCommitment: Array[Byte] = CKZG4844JNI.blobToKzgCommitment(oneBlob)
+  // its first field element past the BLS modulus: no proof can be computed for it
+  private val invalidBlob: Array[Byte] = Array.fill[Byte](CKZG4844JNI.BYTES_PER_BLOB)(0xff.toByte)
 
   private def frameTx(nonce: Int, hashes: List[BlobVersionedHash]): SignedTransaction =
     SignedTransaction(
@@ -249,8 +251,55 @@ class EngineApiBlobsBundleSpec extends AnyWordSpec with Matchers with BeforeAndA
       bundle shouldBe BlobsBundleData(Nil, Nil, Nil, Nil)
     }
 
-    "not read a frame tx's blobs from a sidecar held under another type byte" taggedAs UnitTest in {
+    "not read a frame tx's blobs from a sidecar held under another type byte, and fail the bundle" taggedAs UnitTest in {
       val forms = Map(blobFrame.hash.value -> v1Form(Transaction.Type03, oneBlob, oneCommitment))
-      service.buildBlobsBundle(Seq(blobFrame), forms, withCellProofs = false).blobs shouldBe empty
+      val fault = intercept[BlobsBundleFault](service.buildBlobsBundle(Seq(blobFrame), forms, withCellProofs = false))
+      fault.getMessage should include(blobFrame.hash.toHex.stripPrefix("0x"))
+      fault.getMessage should include("network form of a type-0x06")
+    }
+  }
+
+  // B-754: a bundle that would not cover every versioned hash of its payload is a fault of this node, never a quiet
+  // omission. selectFromPool keeps every such tx out of a build from the pool (EngineApiBlobTransactionRulesSpec).
+  "buildBlobsBundle on a sidecar it cannot use (B-754)" should {
+
+    "fail for a blob tx whose sidecar is not held" taggedAs UnitTest in {
+      val fault = intercept[BlobsBundleFault](service.buildBlobsBundle(Seq(blobTx), Map.empty, withCellProofs = false))
+      fault.getMessage should include("no sidecar is held")
+      fault.getMessage should include(blobTx.hash.toHex.stripPrefix("0x"))
+    }
+
+    "fail for a sidecar that does not decode" taggedAs UnitTest in {
+      val forms = Map(blobTx.hash.value -> ByteString(0x03.toByte, 0xc0.toByte))
+      intercept[BlobsBundleFault](
+        service.buildBlobsBundle(Seq(blobTx), forms, withCellProofs = false)
+      ).getMessage should
+        include("does not decode")
+    }
+
+    "fail when a blob's EIP-4844 proof cannot be computed (pre-Osaka bundle of a version-1 sidecar)" taggedAs (
+      UnitTest,
+      CryptoTest
+    ) in {
+      val forms = Map(blobFrame.hash.value -> v1Form(FrameTransaction.Type, invalidBlob, oneCommitment))
+      intercept[BlobsBundleFault](
+        service.buildBlobsBundle(Seq(blobFrame), forms, withCellProofs = false)
+      ).getMessage should
+        include("EIP-4844 blob proof computation failed")
+    }
+
+    "fail when a blob's cell proofs cannot be computed, rather than carry an empty list for it" taggedAs (
+      UnitTest,
+      CryptoTest
+    ) in {
+      val forms = Map(blobFrame.hash.value -> v1Form(FrameTransaction.Type, invalidBlob, oneCommitment))
+      intercept[BlobsBundleFault](
+        service.buildBlobsBundle(Seq(blobFrame), forms, withCellProofs = true)
+      ).getMessage should
+        include("EIP-7594 cell-proof computation failed")
+    }
+
+    "leave a sidecarless blob tx out of a testing_* bundle (handed in canonical form), as before" taggedAs UnitTest in {
+      service.blobsBundleFor(Seq(blobTx), Map.empty) shouldBe BlobsBundleData(Nil, Nil, Nil, Nil)
     }
   }

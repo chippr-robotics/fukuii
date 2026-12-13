@@ -2,6 +2,7 @@ package com.chipprbots.ethereum.transactions
 
 import org.apache.pekko.util.ByteString
 
+import ethereum.ckzg4844.CKZG4844JNI
 import org.bouncycastle.util.encoders.Hex
 
 import com.chipprbots.ethereum.consensus.validators.std.StdSignedTransactionValidator
@@ -880,6 +881,70 @@ object TxAdmission:
                 .collectFirst { case Some(r) => r }
             )
       )
+
+  /** The shape a sidecar must have for a blobs bundle to be built from it (B-754), whichever type carries it: a type-3
+    * blob transaction, or a type-6 frame transaction with blob versioned hashes (EIP-8141 @ 2a8d5a46 "Networking": the
+    * wrapper "is validated with the same rules as EIP-7594: matching counts, `commitments` corresponding to
+    * `blob_versioned_hashes` via `kzg_to_versioned_hash`, and cell proof verification"). Read in the version the
+    * sidecar is in, not the fork's: a version-0 sidecar held across Osaka still builds, its cell proofs computed.
+    *   - at least one versioned hash, and at most `maxBlobs` (the caller's per-transaction cap for the payload's fork);
+    *   - one blob and one commitment per versioned hash, each commitment hashing to its versioned hash;
+    *   - one proof per blob (version 0) or `CellProofsPerBlob` per blob (version 1); no other version;
+    *   - every blob, commitment and proof of its c-kzg size, so that nothing computed from them later can fail on a
+    *     length.
+    *
+    * No KZG arithmetic: [[sidecarRejection]] adds it.
+    */
+  def sidecarShapeRejection(hashes: Seq[ByteString], sc: BlobSidecar, maxBlobs: Int): Option[Rejection] =
+    val n = hashes.size
+    def sizes(items: Seq[ByteString], size: Int, what: String): Option[Rejection] =
+      items.indexWhere(_.size != size) match
+        case -1 => None
+        case i  => Some(Rejection.SidecarFormat(s"$what $i is ${items(i).size} bytes, not $size"))
+    Option
+      .when(n == 0)(Rejection.BloblessBlobTx)
+      .orElse(Option.when(n > maxBlobs)(Rejection.BlobLimitExceeded(n, maxBlobs)))
+      .orElse(
+        Option.when(sc.blobs.size != n)(
+          Rejection.BlobCountMismatch(s"invalid number of ${sc.blobs.size} blobs compared to $n blob hashes")
+        )
+      )
+      .orElse(commitmentHashRejection(hashes, sc.commitments))
+      .orElse(
+        if sc.version == BlobSidecar.Version0 then
+          Option.when(sc.proofs.size != n)(Rejection.BlobProofCount(sc.proofs.size, n))
+        else if sc.version == BlobSidecar.Version1 then
+          Option.when(sc.proofs.size != n * CellProofsPerBlob)(
+            Rejection.BlobProofCount(sc.proofs.size, n * CellProofsPerBlob)
+          )
+        else Some(Rejection.SidecarFormat(s"unexpected sidecar version ${sc.version}"))
+      )
+      .orElse(sizes(sc.blobs, CKZG4844JNI.BYTES_PER_BLOB, "blob"))
+      .orElse(sizes(sc.commitments, CKZG4844JNI.BYTES_PER_COMMITMENT, "commitment"))
+      .orElse(sizes(sc.proofs, CKZG4844JNI.BYTES_PER_PROOF, "proof"))
+
+  /** [[sidecarShapeRejection]], then the proofs verified in the sidecar's own version: each blob proof (version 0) or
+    * every cell proof (version 1). For a sidecar a caller hands in to be built into a block (the `testing_*`
+    * namespace); the pool's admission ([[peerSidecarRejection]], [[validateLocal]]) has its own fork rules.
+    */
+  def sidecarRejection(hashes: Seq[ByteString], sc: BlobSidecar, maxBlobs: Int): Option[Rejection] =
+    sidecarShapeRejection(hashes, sc, maxBlobs).orElse(
+      if sc.version == BlobSidecar.Version1 then
+        kzg(KzgCellProofs.verifyCellProofs(bytes(sc.blobs), bytes(sc.commitments), bytes(sc.proofs))) match
+          case Right(true)   => None
+          case Right(false)  => Some(Rejection.KzgVerification("invalid proof"))
+          case Left(failure) => Some(failure.rejection(Rejection.KzgVerification(_)))
+      else
+        sc.blobs.indices.iterator
+          .map { i =>
+            val (blob, commitment, proof) = (sc.blobs(i), sc.commitments(i), sc.proofs(i))
+            kzg(KzgCellProofs.verifyBlobProof(blob.toArray[Byte], commitment.toArray[Byte], proof.toArray[Byte])) match
+              case Right(true)   => None
+              case Right(false)  => Some(Rejection.InvalidBlobProof(i, "invalid proof"))
+              case Left(failure) => Some(failure.rejection(Rejection.InvalidBlobProof(i, _)))
+          }
+          .collectFirst { case Some(r) => r }
+    )
 
   /** types BlobTxSidecar.ValidateBlobCommitmentHashes: one commitment per versioned hash, each hash
     * `kzg_to_versioned_hash` of its commitment.

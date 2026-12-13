@@ -24,6 +24,7 @@ import com.chipprbots.ethereum.domain.BloomFilter
 import com.chipprbots.ethereum.ledger.*
 import com.chipprbots.ethereum.testing.EngineTestChain
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.transactions.BlobSidecarFixtures
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
@@ -164,11 +165,17 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
           ByteString.empty,
           Nil,
           maxFeePerBlobGas,
-          List.tabulate(blobs)(i => BlobVersionedHash(ByteString(Array(0x01.toByte) ++ Array.fill(31)(i.toByte))))
+          // the hashes of BlobSidecarFixtures' shape-only commitments, so that blobForm(blobs) is their sidecar
+          List.tabulate(blobs)(i => BlobSidecarFixtures.versionedHash(BlobSidecarFixtures.fakeCommitment(i)))
         ),
         key,
         Some(chainId)
       )
+
+    /** The version-0 sidecar of a `blob(_, _, blobs, _)` transaction, as the pool holds it: what the build's sidecar
+      * check reads (B-754), its proofs verifying nothing.
+      */
+    def blobForm(blobs: Int): ByteString = BlobSidecarFixtures.shapeOnlyV0(Transaction.Type03, blobs)._2
 
     /** An EIP-7002 withdrawal request: 1 wei (the fee while the queue is empty) and pubkey48 || amount8 to the queue
       * predeploy. The block's end-of-block system call turns it into a 0x01 execution request.
@@ -440,7 +447,7 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       val transfer: SignedTransaction = legacy(bob, 0)
       poolContents.set(Seq(pricedOut -> 1L, transfer -> 2L))
       // a sidecar is held, so the blob base fee is what leaves it out
-      poolBlobBytes.set(Map(pricedOut.hash.value -> ByteString(0x03.toByte)))
+      poolBlobBytes.set(Map(pricedOut.hash.value -> blobForm(6)))
 
       val block1: Block = buildOn(genesisHeader)
       block1.body.transactionList shouldBe Seq(transfer)
@@ -454,17 +461,8 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       // Cell proofs are for BlobsBundleV2 (engine_getPayloadV5, Osaka onwards) only. Computing them here, one c-kzg call
       // per blob, made each 6-blob Cancun build take ~4.3 s (hive `In-Order Consecutive Payload Execution (Cancun)`).
       val payable: SignedTransaction = blob(alice, 0, blobs = 6, maxFeePerBlobGas = 2)
-      val zeroBlob: Array[Byte] = Array.fill[Byte](ethereum.ckzg4844.CKZG4844JNI.BYTES_PER_BLOB)(0)
-      val networkForm: Array[Byte] = com.chipprbots.ethereum.rlp.encode(
-        com.chipprbots.ethereum.rlp.RLPList(
-          com.chipprbots.ethereum.rlp.RLPValue(Array.empty[Byte]),
-          com.chipprbots.ethereum.rlp.RLPList(Seq.fill(6)(com.chipprbots.ethereum.rlp.RLPValue(zeroBlob))*),
-          com.chipprbots.ethereum.rlp.RLPList(Seq.fill(6)(com.chipprbots.ethereum.rlp.RLPValue(new Array[Byte](48)))*),
-          com.chipprbots.ethereum.rlp.RLPList(Seq.fill(6)(com.chipprbots.ethereum.rlp.RLPValue(new Array[Byte](48)))*)
-        )
-      )
       poolContents.set(Seq(payable -> 1L))
-      poolBlobBytes.set(Map(payable.hash.value -> ByteString(0x03.toByte +: networkForm)))
+      poolBlobBytes.set(Map(payable.hash.value -> blobForm(6)))
 
       val (payloadId, block1) = buildOnWithId(genesisHeader)
       block1.body.transactionList shouldBe Seq(payable)
@@ -478,7 +476,7 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       (new CancunSetup:
         val payable: SignedTransaction = blob(alice, 0, blobs = 6, maxFeePerBlobGas = 2)
         poolContents.set(Seq(payable -> 1L))
-        poolBlobBytes.set(Map(payable.hash.value -> ByteString(0x03.toByte)))
+        poolBlobBytes.set(Map(payable.hash.value -> blobForm(6)))
 
         val block1: Block = buildOn(genesisHeader)
         block1.body.transactionList shouldBe Seq(payable)

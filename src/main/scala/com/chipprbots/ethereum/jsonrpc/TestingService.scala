@@ -10,7 +10,9 @@ import scala.util.Failure
 import scala.util.Success
 import scala.util.Try
 
+import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.consensus.engine.BlobsBundleData
+import com.chipprbots.ethereum.consensus.engine.BlobsBundleFault
 import com.chipprbots.ethereum.consensus.engine.BuiltBlock
 import com.chipprbots.ethereum.consensus.engine.EngineApiService
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
@@ -25,7 +27,10 @@ import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.domain.Receipt
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.Timestamp
+import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.ledger.BlockExecutionError
+import com.chipprbots.ethereum.transactions.BlobSidecar
+import com.chipprbots.ethereum.transactions.TxAdmission
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Logger
 
@@ -279,7 +284,15 @@ class TestingService(
           // redacts `message` before comparing but NOT `code`, so the code has to match.
           JsonRpcError.LogicError(err)
         }
-        .map(built => (built, engineApiService.blobsBundleFor(built.block.body.transactionList, sidecars)))
+        .flatMap { built =>
+          // Every sidecar handed in passed decodeTransactions' full check, so a bundle that cannot be built is this
+          // node's fault (-32603), not the caller's (B-754).
+          try Right((built, engineApiService.blobsBundleFor(built.block.body.transactionList, sidecars)))
+          catch
+            case fault: BlobsBundleFault =>
+              log.error("testing_*: the blobs bundle of the block that was built failed: {}", fault.getMessage)
+              Left(JsonRpcError(-32603, s"the blobs bundle could not be built: ${fault.getMessage}", None))
+        }
     })
 
   /** `null` -> mempool; `[]` -> empty block; non-empty -> exactly these, in order, no mempool txs. */
@@ -292,10 +305,15 @@ class TestingService(
       case None =>
         engineApiService.selectMempoolTransactions(parent, Timestamp(attrs.timestamp), attrs.withdrawals).map(Right(_))
       case Some(raws) =>
-        IO.pure(decodeTransactions(raws))
+        IO.pure(decodeTransactions(raws, Timestamp(attrs.timestamp)))
 
+  /** The transactions a caller handed in, and the sidecar each network-wrapped blob tx brought. A sidecar goes into the
+    * block's blobs bundle only after [[sidecarRefusal]]'s full check, for type 3 and a blob-carrying EIP-8141 frame tx
+    * alike: it is the caller's, and nothing else checks it (B-754).
+    */
   private def decodeTransactions(
-      raws: Seq[ByteString]
+      raws: Seq[ByteString],
+      timestamp: Timestamp
   ): Either[JsonRpcError, (Seq[SignedTransaction], Map[ByteString, ByteString])] =
     import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.SignedTransactions.*
     val decoded = raws.zipWithIndex.map { case (raw, idx) =>
@@ -315,7 +333,42 @@ class TestingService(
         // sidecar. A blob tx supplied in its canonical form has none, and its blobsBundle will be
         // empty — there is nothing to reconstruct it from. That is a property of the input, not a
         // bug here; callers that need the bundle must send the wrapped form.
-        val sidecars = ok.collect { case (stx, Some(raw)) => stx.hash.value -> ByteString(raw) }.toMap
-        Right((ok.map(_._1), sidecars))
+        val refused = ok.iterator.zipWithIndex.collectFirst(Function.unlift { case ((stx, form), idx) =>
+          form.flatMap(sidecarRefusal(stx, _, idx, timestamp))
+        })
+        refused match
+          case Some(err) => Left(err)
+          case None =>
+            val sidecars = ok.collect { case (stx, Some(raw)) => stx.hash.value -> ByteString(raw) }.toMap
+            Right((ok.map(_._1), sidecars))
+
+  /** Why the sidecar `form` the caller wrapped transaction `idx` in cannot go into a block at `timestamp`:
+    * [[TxAdmission.sidecarRejection]], every proof verified, under the payload's per-transaction blob cap. -32602, as
+    * for any transaction the caller got wrong; -32603 when this node cannot run the KZG verifier.
+    */
+  private def sidecarRefusal(
+      stx: SignedTransaction,
+      form: Array[Byte],
+      idx: Int,
+      timestamp: Timestamp
+  ): Option[JsonRpcError] =
+    BlobSidecar.fromNetworkForm(form) match
+      case Left(problem) =>
+        Some(JsonRpcError.InvalidParams(s"transaction at index $idx: its blob sidecar does not decode: $problem"))
+      case Right(sidecar) =>
+        TxAdmission
+          .sidecarRejection(
+            Transaction.blobVersionedHashes(stx.tx).map(_.value),
+            sidecar,
+            BlobGasUtils.maxBlobsPerTx(timestamp, blockchainConfig)
+          )
+          .map {
+            case unavailable: TxAdmission.Rejection.KzgUnavailable =>
+              JsonRpcError(-32603, s"the blob sidecar could not be checked: ${unavailable.message}", None)
+            case rejection =>
+              JsonRpcError.InvalidParams(
+                s"transaction at index $idx: its blob sidecar is refused: ${rejection.message}"
+              )
+          }
 
   private def hex(bs: ByteString): String = "0x" + bs.map("%02x".format(_)).mkString

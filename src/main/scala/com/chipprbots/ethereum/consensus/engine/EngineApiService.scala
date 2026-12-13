@@ -1620,17 +1620,22 @@ class EngineApiService(
         case _ => None // legacy txs don't have explicit chainID
       txChainId.forall(_ == expectedChainId)
     }
-    // A blob transaction goes in only with the sidecar the pool holds for it: the payload's blobs bundle is built from
-    // those sidecars and must cover every blob transaction in the block. go-ethereum's blob pool never holds one without
-    // its sidecar. Left out here, before executableAtParent, so the nonce gap it leaves also ends its sender's run.
+    // A blob transaction goes in only with a sidecar the payload's blobs bundle can be built from ([[unbundleable]]):
+    // the bundle must cover every versioned hash in the block. go-ethereum's blob pool never holds one without its
+    // sidecar. Left out here, before executableAtParent, so the nonce gap it leaves also ends its sender's run. This is
+    // the one place that decides it, so buildBlobsBundle never meets a sidecar it cannot use (B-754).
     val withSidecars = onChain.filter { ptx =>
-      ptx.stx.tx.tx match
-        case _: com.chipprbots.ethereum.domain.BlobTransaction =>
-          response.blobTxNetworkBytes.contains(ptx.stx.tx.hash.value)
-        // EIP-8141: a frame tx with blob versioned hashes, likewise (buildBlobsBundle covers it); one without is plain.
-        case ft: com.chipprbots.ethereum.domain.FrameTransaction if ft.blobVersionedHashes.nonEmpty =>
-          response.blobTxNetworkBytes.contains(ptx.stx.tx.hash.value)
-        case _ => true
+      unbundleable(ptx.stx.tx, response.blobTxNetworkBytes, timestamp) match
+        case None         => true
+        case Some(reason) =>
+          // said once per transaction where an operator sees it: every build and rebuild of a slot meets it again
+          val hash = ptx.stx.tx.hash.value
+          if leftOutSaid.getIfPresent(hash) == null then
+            leftOutSaid.put(hash, java.lang.Boolean.TRUE)
+            log.warn("Blob tx {} left out of the build on block {}: {}", ptx.stx.tx.hash.toHex, parent.number, reason)
+          else
+            log.debug("Blob tx {} left out of the build on block {}: {}", ptx.stx.tx.hash.toHex, parent.number, reason)
+          false
     }
     // executableAtParent needs each sender's transactions together and in nonce order (the pool
     // answers in no particular order); the order between senders is decided later, by price.
@@ -1677,6 +1682,67 @@ class EngineApiService(
         blobBaseFee.map(_.toString).getOrElse("n/a")
       )
     (selected, response.blobTxNetworkBytes)
+
+  /** Why the sidecar `forms` holds for `stx` cannot go into the blobs bundle of a payload at `timestamp`; `None` when
+    * it can, or when `stx` carries no blobs. A transaction carries blobs when it is type 3, or a type-6 frame
+    * transaction with blob versioned hashes (EIP-8141 "Blob handling"). Its sidecar must be held, in the network form
+    * of its own type, decode, and pass [[TxAdmission.sidecarShapeRejection]] under the payload's per-transaction blob
+    * cap.
+    *
+    * The proofs are not verified again: the pool's admission did that (B-754). Neither is the sidecar's version held to
+    * the fork: a version-0 sidecar pooled before Osaka still builds after it, its cell proofs computed by
+    * [[buildBlobsBundle]].
+    *
+    * A decoded sidecar's verdict is remembered ([[sidecarVerdicts]]), so a transaction that stays pooled is decoded
+    * once, not on every build and rebuild of every slot.
+    */
+  private[engine] def unbundleable(
+      stx: SignedTransaction,
+      forms: Map[ByteString, ByteString],
+      timestamp: Timestamp
+  ): Option[String] =
+    import com.chipprbots.ethereum.domain.{BlobTransaction, FrameTransaction, Transaction}
+    import com.chipprbots.ethereum.transactions.{BlobSidecar, TxAdmission}
+    val txType: Option[Byte] = stx.tx match
+      case _: BlobTransaction                                      => Some(Transaction.Type03)
+      case ft: FrameTransaction if ft.blobVersionedHashes.nonEmpty => Some(FrameTransaction.Type)
+      case _                                                       => None
+    txType.flatMap { t =>
+      forms.get(stx.hash.value) match
+        case None => Some("the pool holds no sidecar for it")
+        case Some(form) if form.isEmpty || form(0) != t =>
+          Some(f"its sidecar is not in the network form of a type-0x$t%02x transaction")
+        case Some(form) =>
+          val maxBlobs = BlobGasUtils.maxBlobsPerTx(timestamp, blockchainConfig)
+          val key = (stx.hash.value, maxBlobs, form.length)
+          Option(sidecarVerdicts.getIfPresent(key)).getOrElse {
+            val parsed =
+              try BlobSidecar.fromNetworkForm(form.toArray)
+              catch
+                case scala.util.control.NonFatal(e) => Left(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
+            val verdict = parsed match
+              case Left(problem) => Some(s"its sidecar does not decode: $problem")
+              case Right(sidecar) =>
+                TxAdmission
+                  .sidecarShapeRejection(Transaction.blobVersionedHashes(stx.tx).map(_.value), sidecar, maxBlobs)
+                  .map(_.message)
+            sidecarVerdicts.put(key, verdict)
+            verdict
+          }
+    }
+
+  /** What [[unbundleable]] found of each sidecar it decoded, by transaction hash, per-transaction blob cap and the
+    * length of the network form. A pooled sidecar does not change (the pool's admission checked the one it stored), and
+    * the pool hands every pooled blob transaction's to every build: without this, each build and rebuild of a slot
+    * would decode all of them again (up to 6 blobs of 128 KiB each). Bounded; a sidecar the pool does not hold is not
+    * remembered.
+    */
+  private val sidecarVerdicts: com.google.common.cache.Cache[(ByteString, Int, Int), Option[String]] =
+    com.google.common.cache.CacheBuilder.newBuilder().maximumSize(4096L).build()
+
+  /** The blob transactions a build has said it left out ([[selectFromPool]]), so each is said at WARN once. Bounded. */
+  private val leftOutSaid: com.google.common.cache.Cache[ByteString, java.lang.Boolean] =
+    com.google.common.cache.CacheBuilder.newBuilder().maximumSize(4096L).build()
 
   /** The prefix-by-sender of `txs` that can actually execute on top of `parent`: per sender, only the unbroken run of
     * nonces starting at that sender's nonce in `parent`'s state. `txs` must already have each sender's transactions
@@ -1828,8 +1894,9 @@ class EngineApiService(
 
   /** EIP-4844 sidecars for `txs`, given the network-wrapped raw bytes captured for each blob tx. */
   def blobsBundleFor(txs: Seq[SignedTransaction], blobTxRawBytes: Map[ByteString, ByteString]): BlobsBundleData =
-    // testing_buildBlockV1 always answers a BlobsBundleV2, whatever the fork, so it always needs the cell proofs.
-    buildBlobsBundle(txs, blobTxRawBytes, withCellProofs = true)
+    // testing_buildBlockV1 always answers a BlobsBundleV2, whatever the fork, so it always needs the cell proofs. A blob
+    // tx the caller handed in its canonical form has no sidecar, and nothing in the bundle.
+    buildBlobsBundle(txs, blobTxRawBytes, withCellProofs = true, sidecarless = true)
 
   /** Build a block on top of `parent` from CL/test-supplied payload attributes and an explicit transaction list.
     *
@@ -2787,11 +2854,18 @@ class EngineApiService(
     *   reader needs them: engine_getPayloadV5 (Osaka onwards) and the testing_* namespace. They are the dominant cost
     *   of a build that carries blobs: measured on hive `In-Order Consecutive Payload Execution (Cancun)`, one 6-blob
     *   transaction made every build take ~4.3 s where the same test's Paris builds take 40-150 ms.
+    * @param sidecarless
+    *   a blob tx with no entry in `blobTxRawBytes` brings no blobs (the `testing_*` namespace, for a blob tx handed in
+    *   its canonical form); otherwise it is a [[BlobsBundleFault]].
+    * @throws BlobsBundleFault
+    *   for a blob tx whose sidecar is missing, in another type's network form or undecodable, or whose proofs or cell
+    *   proofs cannot be computed: an internal invariant, since [[selectFromPool]] keeps every such tx out.
     */
   private[engine] def buildBlobsBundle(
       txs: Seq[SignedTransaction],
       blobTxRawBytes: Map[ByteString, ByteString],
-      withCellProofs: Boolean
+      withCellProofs: Boolean,
+      sidecarless: Boolean = false
   ): BlobsBundleData =
     import com.chipprbots.ethereum.crypto.KzgCellProofs
     import com.chipprbots.ethereum.transactions.BlobSidecar
@@ -2809,15 +2883,20 @@ class EngineApiService(
     val allCommitments = Seq.newBuilder[ByteString]
     val allProofs = Seq.newBuilder[ByteString]
     val allCellProofsPerBlob = Seq.newBuilder[Seq[ByteString]]
+    // Each arm that cannot give the tx's blobs, their proofs or its cell proofs is a fault of this node: the payload
+    // would name versioned hashes its bundle does not cover. selectFromPool leaves out every pooled tx whose sidecar
+    // would fail here (unbundleable), so from the pool none is reachable (B-754).
+    def fault(h: com.chipprbots.ethereum.domain.TxHash, cause: String, e: Option[Throwable] = None): Nothing =
+      throw BlobsBundleFault(s"blob tx 0x${hex(h.value)}: $cause", e.orNull)
+    def why(e: Throwable): String = Option(e.getMessage).getOrElse(e.getClass.getSimpleName)
     blobTxHashes.foreach { (h, txType) =>
       blobTxRawBytes.get(h.value) match
         case Some(raw) if raw.length > 1 && raw(0) == txType =>
           val parsed =
             try BlobSidecar.fromNetworkForm(raw.toArray)
-            catch case e: Exception => Left(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
+            catch case e: Exception => Left(why(e))
           parsed match
-            case Left(problem) =>
-              log.warn("Failed to decode blob tx {} sidecar: {}", hex(h.value), problem)
+            case Left(problem) => fault(h, s"its sidecar does not decode: $problem")
             case Right(sidecar) =>
               allBlobs ++= sidecar.blobs
               allCommitments ++= sidecar.commitments
@@ -2828,13 +2907,7 @@ class EngineApiService(
                     allProofs += ByteString(
                       ethereum.ckzg4844.CKZG4844JNI.computeBlobKzgProof(blob.toArray, commitment.toArray)
                     )
-                  catch
-                    case e: Exception =>
-                      log.warn(
-                        "EIP-4844 blob proof computation failed for blob in tx {}: {}",
-                        hex(h.value),
-                        e.getMessage
-                      )
+                  catch case e: Exception => fault(h, s"EIP-4844 blob proof computation failed: ${why(e)}", Some(e))
                 }
               if withCellProofs then
                 sidecar.blobs.foreach { blob =>
@@ -2842,17 +2915,14 @@ class EngineApiService(
                     try
                       val (_, perCellProofs) = KzgCellProofs.computeCellsAndKzgProofs(blob.toArray)
                       perCellProofs.toSeq.map(ByteString(_))
-                    catch
-                      case e: Exception =>
-                        log.warn(
-                          "EIP-7594 cell-proof computation failed for blob in tx {}: {}",
-                          hex(h.value),
-                          e.getMessage
-                        )
-                        Seq.empty
+                    catch case e: Exception => fault(h, s"EIP-7594 cell-proof computation failed: ${why(e)}", Some(e))
                   allCellProofsPerBlob += cellProofs
                 }
-        case _ => // tx from network / historical — we didn't store a sidecar
+        case Some(_) =>
+          fault(h, f"its sidecar is not in the network form of a type-0x$txType%02x transaction")
+        // testing_*: a blob tx handed in its canonical form brings no sidecar, and its bundle has nothing for it
+        case None if sidecarless => ()
+        case None                => fault(h, "no sidecar is held for it")
     }
     BlobsBundleData(allBlobs.result(), allCommitments.result(), allProofs.result(), allCellProofsPerBlob.result())
 
@@ -3302,6 +3372,18 @@ object BlobGasUtils:
       blockchainConfig: com.chipprbots.ethereum.utils.BlockchainConfig
   ): BigInt =
     paramsAt(blockTimestamp, blockchainConfig).maxBlobGas
+
+  /** The most blobs one transaction may carry in a block at `blockTimestamp`, as import counts them: from Osaka
+    * `params.BlobTxMaxBlobs` (EIP-7594; [[com.chipprbots.ethereum.ledger.StxLedger.BlobTxMaxBlobs]], what
+    * `StdSignedTransactionValidator` refuses past, for type 3 and EIP-8141 frame transactions alike); before it, only
+    * the block's own blob limit.
+    */
+  def maxBlobsPerTx(
+      blockTimestamp: Timestamp,
+      blockchainConfig: com.chipprbots.ethereum.utils.BlockchainConfig
+  ): Int =
+    if blockchainConfig.isOsakaTimestamp(blockTimestamp) then com.chipprbots.ethereum.ledger.StxLedger.BlobTxMaxBlobs
+    else (maxBlobGasPerBlock(blockTimestamp, blockchainConfig) / GAS_PER_BLOB).toInt
 
   /** Fork-aware TARGET_BLOB_GAS_PER_BLOCK used by `calcExcessBlobGas` and Engine API payload validation: the chain's
     * `target` at `blockTimestamp`, in blob gas. A wrong target is what surfaces as `INCORRECT_EXCESS_BLOB_GAS`.

@@ -21,6 +21,7 @@ import com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor
 import com.chipprbots.ethereum.consensus.validators.Validators
 import com.chipprbots.ethereum.consensus.validators.std.MptListValidator.intByteArraySerializable
 import com.chipprbots.ethereum.crypto
+import com.chipprbots.ethereum.crypto.KzgCellProofs
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.ArchiveNodeStorage
 import com.chipprbots.ethereum.db.storage.NodeStorage
@@ -37,6 +38,7 @@ import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.SignedTransactions.SignedTransactionEnc
 import com.chipprbots.ethereum.rlp.encode as rlpEncode
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.transactions.BlobSidecarFixtures.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
 /** EIP-4844 blob transaction rules on the Engine API path.
@@ -416,17 +418,19 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
     ) in {
       val chain = new Chain
       val sidecarless = blobTx(List(versioned(0)))
-      val later = blobTx(List(versioned(1)), nonce = 1)
+      val (laterHashes, laterForm) = shapeOnlyV0(Transaction.Type03, 1)
+      val later = blobTx(laterHashes, nonce = 1)
       // `later` has a sidecar, but follows a nonce the payload cannot take
-      val sidecars = Map(later.hash.value -> ByteString(0x03.toByte))
+      val sidecars = Map(later.hash.value -> laterForm)
       chain.buildPayload(PragueTs, Seq(sidecarless, later), sidecars).body.transactionList shouldBe empty
     }
 
     "select a blob tx whose sidecar the pool holds (control)" taggedAs (UnitTest, ConsensusTest) in {
       val chain = new Chain
-      val blob = blobTx(List(versioned(0)))
-      val sidecars = Map(blob.hash.value -> ByteString(0x03.toByte))
-      chain.buildPayload(PragueTs, Seq(blob), sidecars).body.transactionList.map(_.hash) shouldBe Seq(blob.hash)
+      val (hashes, form) = shapeOnlyV0(Transaction.Type03, 1)
+      val blob = blobTx(hashes)
+      chain.buildPayload(PragueTs, Seq(blob), Map(blob.hash.value -> form)).body.transactionList.map(_.hash) shouldBe
+        Seq(blob.hash)
     }
 
     // EIP-8141 (B-741): a frame tx with blob versioned hashes goes in only with its sidecar, as a type-3 tx does; the
@@ -439,9 +443,9 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
 
     "select a blob-carrying frame tx whose sidecar the pool holds" taggedAs (UnitTest, ConsensusTest) in {
       val chain = new Chain
-      val frame = frameTx(List(versioned(0)))
-      val sidecars = Map(frame.hash.value -> ByteString(FrameTransaction.Type))
-      chain.select(PragueTs, Seq(frame), sidecars).map(_.hash) shouldBe Seq(frame.hash)
+      val (hashes, form) = shapeOnlyV1(FrameTransaction.Type, 1)
+      val frame = frameTx(hashes)
+      chain.select(PragueTs, Seq(frame), Map(frame.hash.value -> form)).map(_.hash) shouldBe Seq(frame.hash)
     }
 
     "select a frame tx with no blob versioned hashes without any sidecar" taggedAs (UnitTest, ConsensusTest) in {
@@ -455,14 +459,135 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
       ConsensusTest
     ) in {
       val chain = new Chain
-      val sidecarless = frameTx(List(versioned(0)))
+      val (firstHashes, firstForm) = shapeOnlyV1(FrameTransaction.Type, 1, seed = 0)
+      val (laterHashes, laterForm) = shapeOnlyV1(FrameTransaction.Type, 1, seed = 1)
+      val sidecarless = frameTx(firstHashes)
       val later = frameTx(Nil, nonce = 1)
-      val laterBlob = frameTx(List(versioned(1)), nonce = 2)
-      val sidecars = Map(laterBlob.hash.value -> ByteString(FrameTransaction.Type))
+      val laterBlob = frameTx(laterHashes, nonce = 2)
+      val sidecars = Map(laterBlob.hash.value -> laterForm)
       chain.select(PragueTs, Seq(sidecarless, later, laterBlob), sidecars) shouldBe empty
       // control: with the first one's sidecar, the whole run goes in, in nonce order
-      val all = sidecars + (sidecarless.hash.value -> ByteString(FrameTransaction.Type))
+      val all = sidecars + (sidecarless.hash.value -> firstForm)
       chain.select(PragueTs, Seq(laterBlob, later, sidecarless), all).map(_.hash) shouldBe
         Seq(sidecarless.hash, later.hash, laterBlob.hash)
+    }
+  }
+
+  // B-754: a pooled sidecar goes into a build only if a blobs bundle can be built from it, so buildBlobsBundle never
+  // meets one it cannot use. The proofs are not verified again (the pool's admission did that), and the sidecar's
+  // version is not held to the fork.
+  "the engine payload build's sidecar check (B-754)" should {
+
+    /** `tx` alone, with `form` as its pooled sidecar, at `timestamp`: whether the selection keeps it. */
+    def kept(timestamp: Long, tx: SignedTransaction, form: ByteString): Boolean =
+      new Chain().select(timestamp, Seq(tx), Map(tx.hash.value -> form)).map(_.hash) == Seq(tx.hash)
+
+    "leave out a blob-carrying frame tx whose sidecar has a blob count other than one per hash" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val commitments = Seq(fakeCommitment(0), fakeCommitment(1))
+      val frame = frameTx(commitments.map(versionedHash).toList)
+      val proofs = Seq.fill(2 * KzgCellProofs.CELLS_PER_EXT_BLOB)(fakeProof(0))
+      kept(OsakaTs, frame, v1Form(FrameTransaction.Type, Seq(blob(0), blob(0)), commitments, proofs)) shouldBe true
+      kept(OsakaTs, frame, v1Form(FrameTransaction.Type, Seq(blob(0)), commitments, proofs)) shouldBe false
+    }
+
+    "leave out one whose cell-proof count is not 128 per blob" taggedAs (UnitTest, ConsensusTest) in {
+      val c = Seq(fakeCommitment(0))
+      val frame = frameTx(c.map(versionedHash).toList)
+      val proofs = Seq.fill(KzgCellProofs.CELLS_PER_EXT_BLOB - 1)(fakeProof(0))
+      kept(OsakaTs, frame, v1Form(FrameTransaction.Type, Seq(blob(0)), c, proofs)) shouldBe false
+    }
+
+    "leave out one over the payload's per-transaction blob cap" taggedAs (UnitTest, ConsensusTest) in {
+      val (seven, sevenForm) = shapeOnlyV0(Transaction.Type03, 7)
+      kept(OsakaTs, blobTx(seven), sevenForm) shouldBe false
+      val (sevenFrame, sevenFrameForm) = shapeOnlyV1(FrameTransaction.Type, 7)
+      kept(OsakaTs, frameTx(sevenFrame), sevenFrameForm) shouldBe false
+      val (six, sixForm) = shapeOnlyV1(FrameTransaction.Type, 6)
+      kept(OsakaTs, frameTx(six), sixForm) shouldBe true
+    }
+
+    "take that cap from the payload's fork: 6 from Osaka (EIP-7594), the block's blob limit before" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      // go-ethereum's default schedule: Prague's limit of 9 blobs a block, inherited by Osaka
+      val cfg = new Chain().config.copy(blobSchedule = com.chipprbots.ethereum.utils.BlobSchedule.GethDefaults)
+      BlobGasUtils.maxBlobGasPerBlock(Timestamp(PragueTs), cfg) shouldBe BlobGasUtils.GAS_PER_BLOB * 9
+      BlobGasUtils.maxBlobsPerTx(Timestamp(PragueTs), cfg) shouldBe 9
+      BlobGasUtils.maxBlobGasPerBlock(Timestamp(OsakaTs), cfg) shouldBe BlobGasUtils.GAS_PER_BLOB * 9
+      BlobGasUtils.maxBlobsPerTx(Timestamp(OsakaTs), cfg) shouldBe 6
+    }
+
+    "leave out one whose commitment does not hash to its versioned hash" taggedAs (UnitTest, ConsensusTest) in {
+      val (hashes, _) = shapeOnlyV1(FrameTransaction.Type, 1, seed = 0)
+      val (_, otherForm) = shapeOnlyV1(FrameTransaction.Type, 1, seed = 1)
+      kept(OsakaTs, frameTx(hashes), otherForm) shouldBe false
+    }
+
+    "leave out one whose sidecar is under another type byte, or does not decode" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val (hashes, _) = shapeOnlyV1(FrameTransaction.Type, 1)
+      val (_, type3Form) = shapeOnlyV1(Transaction.Type03, 1)
+      kept(OsakaTs, frameTx(hashes), type3Form) shouldBe false
+      kept(OsakaTs, frameTx(hashes), ByteString(FrameTransaction.Type, 0xc0.toByte)) shouldBe false
+    }
+
+    "keep a version-0 sidecar held across Osaka, for type 3 and a frame tx alike" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val (hashes, form) = shapeOnlyV0(Transaction.Type03, 1)
+      kept(OsakaTs, blobTx(hashes), form) shouldBe true
+      val (frameHashes, frameForm) = shapeOnlyV0(FrameTransaction.Type, 1)
+      kept(OsakaTs, frameTx(frameHashes), frameForm) shouldBe true
+    }
+
+    "not verify the proofs again" taggedAs (UnitTest, ConsensusTest) in {
+      // shape-only: right counts and sizes, proofs that verify nothing
+      val (hashes, form) = shapeOnlyV1(FrameTransaction.Type, 2)
+      kept(OsakaTs, frameTx(hashes), form) shouldBe true
+    }
+
+    // T008: a frame tx's blob fee is paid from its one max_fee budget (EIP-8141 "Fee budget": required_max_fee =
+    // max_gas * base_fee_per_gas + blob_gas * blob_base_fee), so the selection asks the budget at the child's fees.
+    "leave out a blob-carrying frame tx the child block's blob base fee makes unpayable, and keep one that can pay" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val chain = new Chain
+      val parent = chain.genesis
+      val ts = Timestamp(OsakaTs)
+      val baseFee = BaseFeeCalculator.calcBaseFee(parent, chain.config)
+      val blobBaseFee = BlobGasUtils.getBlobGasPrice(
+        BlobGasUtils.expectedExcessBlobGas(
+          parent.excessBlobGas.getOrElse(BigInt(0)),
+          parent.blobGasUsed.getOrElse(BigInt(0)),
+          parent.baseFee.getOrElse(BigInt(0)),
+          ts,
+          chain.config
+        ),
+        ts,
+        chain.config
+      )
+      blobBaseFee should be > BigInt(0)
+      val (hashes, form) = shapeOnlyV1(FrameTransaction.Type, 2)
+      def withMaxFee(maxFee: BigInt): SignedTransaction =
+        SignedTransaction(frameTx(hashes).tx.asInstanceOf[FrameTransaction].copy(maxFee = maxFee))
+      val required =
+        FrameTransaction.requiredMaxFee(withMaxFee(0).tx.asInstanceOf[FrameTransaction], baseFee, blobBaseFee)
+
+      val short = withMaxFee(required - 1)
+      // the blob fee is what it cannot pay: without it, the same max_fee covers the rest
+      ProposerTxSelection.payable(short.tx, baseFee, Some(blobBaseFee)) shouldBe false
+      ProposerTxSelection.payable(short.tx, baseFee, Some(BigInt(0))) shouldBe true
+      chain.select(OsakaTs, Seq(short), Map(short.hash.value -> form)) shouldBe empty
+
+      val enough = withMaxFee(required)
+      chain.select(OsakaTs, Seq(enough), Map(enough.hash.value -> form)).map(_.hash) shouldBe Seq(enough.hash)
     }
   }
