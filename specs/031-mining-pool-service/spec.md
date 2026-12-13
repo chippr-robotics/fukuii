@@ -4,9 +4,7 @@
 
 **Created**: 2026-11-30
 
-**Status**: Active (2026-12-11). R1 code is landing slice by slice: S1 (#2258), S2 (#2260), S3 (#2262), S4 (#2263) and S6 (#2266, ahead of S5 by user decision, 2026-12-10) are merged; S5, the NiceHash dialect, is in flight. Each slice is live-validated on Mordor with an Etchash ASIC.
-
-**In flight**: `feat/031-s5-es1-nicehash` (S5, B-774), `feat/031-s7-event-outbox` (S7, B-776: T067–T074 code complete; T075, the live window, next)
+**Status**: Active (2026-12-13). R1, the in-node stratum service, is complete: slices S1–S8 merged (#2258, #2260, #2262, #2263, #2266, #2268, #2270, #2273, #2275, #2276, #2278), the R1 gate passed on 2026-12-12 (`gate-r1.md`, with B-818/B-855/B-856 fixed in #2285, #2299, #2300), and the pre-release reviews (T086) were fixed in #2326. R1 ships in 0.15.0. Open: R2, the rewards sidecar (T087 onward), and the NiceHash half of Q11 (B-810). Stratum V2 is spec 035 (B-888).
 
 **Input**: User description: "Investigate the work needed to add a mining pool service as a core service for fukuii.
 This would allow a miner to run their node and have it serve shares to others, track payouts, and other services
