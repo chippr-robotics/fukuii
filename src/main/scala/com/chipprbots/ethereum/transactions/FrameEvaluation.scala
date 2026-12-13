@@ -346,6 +346,16 @@ object FrameClaimEvaluator:
   *   FUKUII POLICY, the owner's decision (B-858 S3): a peer's frame transaction pooled with a lifetime (its deadline
   *   less the admission head's timestamp) of at most this, then evicted as expired at a head, unmined, charges the
   *   debtor whose delivery pooled it once [[expiryCharge]]. Zero disables it
+  * @param jobTimeout
+  *   FUKUII POLICY (B-892): a job under verification for longer than this, on the pool's clock, is given up on the
+  *   pool's fetch-timeout tick: its slot released, its transaction remembered as refused (bytes that hang the evaluator
+  *   are not replayed for free) but neither charged nor counted, no other announcer asked, said at ERROR, and a
+  *   completion that comes back later ignored. It recovers a job whose result never comes back because the
+  *   `OutOfMemoryError` was thrown again inside the evaluator's own handlers (the executor replaces the dead worker).
+  *   It does not un-wedge a thread of the fixed pool that hangs: that thread stays taken, later jobs queue behind it on
+  *   the executor and are given up in turn, so at `parallelism` 1 every peer's frame evaluation stops until restart. A
+  *   real job is bounded by `MAX_VERIFY_GAS` and takes well under a second; go-ethereum has no such knob (it evaluates
+  *   on the delivering peer's goroutine)
   */
 final case class FrameEvaluationConfig(
     debtCeiling: FiniteDuration,
@@ -359,7 +369,8 @@ final case class FrameEvaluationConfig(
     maxQueuedPerPeer: Int,
     chargeMovedPool: Boolean = true,
     peerExpiryMargin: FiniteDuration = 12.seconds,
-    expiryChargeWindow: FiniteDuration = 96.seconds
+    expiryChargeWindow: FiniteDuration = 96.seconds,
+    jobTimeout: FiniteDuration = 30.seconds
 ):
   require(debtCeiling >= Duration.Zero, "frame-evaluation.debt-ceiling must not be negative")
   require(maxDebtors >= 1, "frame-evaluation.max-debtors must be at least 1")
@@ -367,6 +378,7 @@ final case class FrameEvaluationConfig(
   require(chargeFloor >= Duration.Zero, "frame-evaluation.charge-floor must not be negative")
   require(peerExpiryMargin >= Duration.Zero, "frame-evaluation.peer-expiry-margin must not be negative")
   require(expiryChargeWindow >= Duration.Zero, "frame-evaluation.expiry-charge-window must not be negative")
+  require(jobTimeout >= 1.second, "frame-evaluation.job-timeout must be at least 1 second")
   require(chargeFactor >= 0, "frame-evaluation.charge-factor must not be negative")
   require(parallelism >= 1, "frame-evaluation.parallelism must be at least 1")
   require(maxQueued >= 1, "frame-evaluation.max-queued must be at least 1")
@@ -490,7 +502,8 @@ object FrameEvaluationConfig:
     maxQueuedPerPeer = PendingAnnouncements.MaxTxRetrievals,
     chargeMovedPool = true,
     peerExpiryMargin = 12.seconds,
-    expiryChargeWindow = 96.seconds
+    expiryChargeWindow = 96.seconds,
+    jobTimeout = 30.seconds
   )
 
   /** The trace rules (`vm.ValidationPrefixTracer` and `ledger.FramePrefixSimulator` reasons, read 2026-12-12) that
@@ -539,7 +552,8 @@ object FrameEvaluationConfig:
         chargeMovedPool =
           if c.hasPath("charge-moved-pool") then c.getBoolean("charge-moved-pool") else Default.chargeMovedPool,
         peerExpiryMargin = duration("peer-expiry-margin", Default.peerExpiryMargin),
-        expiryChargeWindow = duration("expiry-charge-window", Default.expiryChargeWindow)
+        expiryChargeWindow = duration("expiry-charge-window", Default.expiryChargeWindow),
+        jobTimeout = duration("job-timeout", Default.jobTimeout)
       )
 
 /** Each peer's unpaid frame-validation debt, and the node's, decaying one for one with the pool's clock (go-ethereum
@@ -608,9 +622,12 @@ final class FrameEvaluationQueue(config: FrameEvaluationConfig):
   enum Refusal:
     case Full, PeerShareFull, SenderQueued
 
+  /** A job under verification: the ticket its start was given, and when it started, on the pool's clock. */
+  final private case class Running(job: Job, ticket: Long, startedAt: Long)
+
   private val waiting = mutable.LinkedHashMap.empty[String, mutable.Queue[Job]]
   private val queuedHashes = mutable.HashSet.empty[ByteString]
-  private val running = mutable.HashMap.empty[ByteString, Job]
+  private val running = mutable.HashMap.empty[ByteString, Running]
   private val perDebtor = mutable.HashMap.empty[String, Int]
   // (debtor, sender): one job a sender per debtor, waiting or running
   private val senders = mutable.HashSet.empty[(String, Address)]
@@ -676,15 +693,33 @@ final class FrameEvaluationQueue(config: FrameEvaluationConfig):
       queuedCount -= 1
       Some(job)
 
-  /** `job`, just taken by [[next]], is under verification until [[finish]]. */
-  def start(job: Job): Unit = running.update(job.hash, job)
+  /** `job`, just taken by [[next]], is under verification until [[finish]], under `ticket` (a number the caller gives
+    * each start, so that a late completion of a job [[overdue]] made it finish is told from a later job of the same
+    * hash), from `startedAt` on the pool's clock.
+    */
+  def start(job: Job, ticket: Long, startedAt: Long): Unit =
+    running.update(job.hash, Running(job, ticket, startedAt))
 
   /** `job`, just taken by [[next]], will not be verified. */
   def discard(job: Job): Unit = release(job)
 
-  /** `job`'s verification came back. */
-  def finish(job: Job): Unit =
-    if running.remove(job.hash).isDefined then release(job)
+  /** `job`'s verification under `ticket` came back, or is given up: its slot is released. False, and nothing released,
+    * when `job` is not under verification under that ticket (it was finished already: a completion that came back after
+    * the watchdog gave it up, B-892).
+    */
+  def finish(job: Job, ticket: Long): Boolean =
+    running.get(job.hash) match
+      case Some(r) if r.ticket == ticket =>
+        running.remove(job.hash)
+        release(r.job)
+        true
+      case _ => false
+
+  /** The jobs under verification that started at or before `startedBy` on the pool's clock, with their tickets: those
+    * the watchdog gives up (B-892).
+    */
+  def overdue(startedBy: Long): Seq[(Job, Long)] =
+    running.valuesIterator.filter(_.startedAt <= startedBy).map(r => r.job -> r.ticket).toSeq
 
   /** Forget every waiting job; those under verification stay counted until they come back. Returns how many went. */
   def clearWaiting(): Int =

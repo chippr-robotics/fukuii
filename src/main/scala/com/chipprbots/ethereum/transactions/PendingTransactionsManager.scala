@@ -116,6 +116,40 @@ object PendingTransactionsManager:
     */
   private[transactions] val FreeNodeFaultsPerHead: Int = 2
 
+  /** The tickets of frame evaluation jobs ([[FrameEvaluationQueue.start]], B-892), drawn process-wide (beacon's review
+    * N2): a completion that comes back to a restarted pool from a job of its previous incarnation carries a ticket no
+    * job of the new one holds, so it cannot release the slot of a new job of the same hash or decide its transaction.
+    */
+  private val frameTicketSource = new java.util.concurrent.atomic.AtomicLong(0L)
+
+  private[transactions] def nextFrameTicket(): Long = frameTicketSource.incrementAndGet()
+
+  /** Whether a refusal of a peer's frame transaction at the dispatch-time re-stamp (its job read again at the head it
+    * starts at, or against a pool that moved while it waited, B-858 S3, B-889) is left unremembered, so that the
+    * transaction is fetched again when announced again (B-893). The refusals go-ethereum's tx fetcher does not keep
+    * (hegota-devnet-0 @ 94a7e8fa, `eth/fetcher/tx_fetcher.go` `handleAddErrors`: only `ErrUnderpriced`,
+    * `ErrReplaceUnderpriced` and `ErrTxGasPriceTooLow` go into its `underpriced` set) that the queue's wait can cause:
+    *   - the pool's state at the time: the payer's exposure (framepool `checkPayer`: `core.ErrInsufficientFunds`), the
+    *     paymaster cap and a delegated sender's in-flight limit (`txpool.ErrInflightTxLimitReached`), the sender's
+    *     pending frame transaction (`ErrSenderPending`) and another subpool's reservation (`ErrAlreadyReserved`);
+    *   - the type gate at a head across the fork (`ErrTxTypeNotSupported`), which the verdict's stale-rules drop leaves
+    *     unremembered too.
+    *
+    * None of them asks another announcer: the pool's state that refused it holds still, so an announcer asked now would
+    * deliver into the same refusal at its intake, counted against it and remembered; and while type 0x06 is not active
+    * no frame transaction is asked for at all ([[askAlternate]]). A later announcement is fetched as any.
+    *
+    * Still remembered there, as go-ethereum's fetcher keeps them: the frame capacity (framepool `capacityVictims`:
+    * `ErrUnderpriced`) and an underpriced replacement; and the state rules and the expiry margin, which are fukuii's
+    * policy for every refusal of a frame transaction (`refuseFrame`).
+    */
+  private[transactions] def restampForgets(why: TxAdmission.Rejection): Boolean =
+    import TxAdmission.Rejection.*
+    why match
+      case _: FramePayerExposure | _: FramePaymasterCap | _: TypeNotSupported => true
+      case FrameSenderPending | InflightTxLimitReached | AlreadyReserved      => true
+      case _                                                                  => false
+
   /** The other announcers of a parked frame transaction kept for it (B-858 S3): asked, in announcement order, when the
     * intake leaves it undelivered at unpark. Four, so that a parked hash costs at most four peer ids more.
     */
@@ -320,11 +354,13 @@ object PendingTransactionsManager:
       extends Command
 
   /** The claims of a peer's frame transaction, verified off the pool actor ([[FrameEvaluation]], B-871): `result` is
-    * the evaluator's verdict, or why the evaluator could not run it.
+    * the evaluator's verdict, or why the evaluator could not run it. `ticket` is the one its start was given: a result
+    * whose job the watchdog gave up meanwhile is ignored (B-892).
     */
   final private[transactions] case class FrameClaimsEvaluated(
       job: FrameEvaluation.Job,
-      result: Try[FrameEvaluation.Verdict]
+      result: Try[FrameEvaluation.Verdict],
+      ticket: Long
   ) extends Command
 
   /** What `peer`'s debtor owes for frame validation, and what the node owes, in nanoseconds. Read by the pool's specs.
@@ -557,6 +593,12 @@ object PendingTransactionsManager:
       */
     var framePeerDryRun: Boolean = false
 
+    /** While a queued job is read again at dispatch ([[restampAt]], B-893): its hash, and the refusal it met there, if
+      * any. A refusal of that hash there is remembered only where [[restampForgets]] says so.
+      */
+    var restamping: Option[ByteString] = None
+    var restampRefusal: Option[TxAdmission.Rejection] = None
+
     /** A peer's frame transaction pooled with a short lifetime (B-858 S3, `expiry-charge-window`): whom its delivery is
       * charged to, what its evaluation measured (every attempt), and the admission head's timestamp. Charged once if
       * the head's revalidation evicts it as expired; dropped by the removal listener however else it leaves.
@@ -721,7 +763,8 @@ object PendingTransactionsManager:
     var pendingNonces: Map[Address, BigInt] = Map.empty
 
     /** The senders of transactions that left the pool unmined since the last [[settlePendingNonces]]: aged out
-      * ([[refresh]]), pushed out by the pool's size (the removal listener) or removed ([[RemoveTransactions]]).
+      * ([[refresh]]), pushed out by the pool's size (the removal listener), removed ([[RemoveTransactions]]) or pushed
+      * out by the blob sidecar budget ([[storeSidecar]], B-898).
       */
     var gatesToSettle: Set[Address] = Set.empty
 
@@ -918,6 +961,9 @@ object PendingTransactionsManager:
           budget
         )
         metrics.rejected(TxPoolMetrics.SidecarOverBudget)
+        // an explicit removal, which the removal listener does not queue: its sender's gate is set again from what is
+        // left of it at the next [[refresh]] (B-898), after the caller has raised it for this tx
+        Option(pendingTransactions.getIfPresent(hash)).foreach(p => gatesToSettle += p.stx.senderAddress)
         pendingTransactions.invalidate(hash)
         dropSidecar(hash)
       else
@@ -938,8 +984,9 @@ object PendingTransactionsManager:
           // dropSidecar first: progress is guaranteed even for a sidecar whose tx has somehow already left the pool.
           dropSidecar(oldest)
           // Pushed out for room, like a transaction past the pool's size: the cache calls this removal explicit, so
-          // its listener does not count it.
+          // its listener neither counts it nor queues its sender's gate to be settled (B-898)
           metrics.evicted()
+          Option(pendingTransactions.getIfPresent(oldest)).foreach(p => gatesToSettle += p.stx.senderAddress)
           pendingTransactions.invalidate(oldest)
 
     /** Whether to process a peer's tx message. When not, the message is dropped whole: nothing requested, stored or
@@ -1516,7 +1563,8 @@ object PendingTransactionsManager:
       * ([[TxAdmission.senderCodeRejection]]).
       *
       * Such a sender's key can never sign again, so its transactions are dropped, not kept for a reorganisation, and
-      * its nonce gate goes with them. A state that cannot be read evicts nothing: the next reset reads it again.
+      * its nonce gate is set again from what it has left (B-898). A state that cannot be read evicts nothing: the next
+      * reset reads it again.
       */
     def evictEcdsaDisabledSenders(): Unit =
       if blockchainReader != null && stateStorage != null then
@@ -1562,7 +1610,12 @@ object PendingTransactionsManager:
                         )
                     }
                     remove(evicted.map(_.tx))
-                    pendingNonces = pendingNonces -- disabled
+                    // settled from what is left, not lifted (B-898, beacon's review W1): a frame transaction is not
+                    // ECDSA-authenticated and stays, and a sender can hold one beside the evicted txs, since the pool's
+                    // rules (the subpool reservation among them) are skipped for a peer's tx taken while the head's
+                    // state cannot be read (`poolRuleRejection`); a lifted gate would let a second frame tx at the
+                    // pooled one's nonce in beside it, not as its replacement
+                    gatesToSettle ++= disabled
               case None => ()
             )
           catch
@@ -1784,7 +1837,8 @@ object PendingTransactionsManager:
     /** Evict pooled frame transactions, each with the reason it leaves: said at WARN for one submitted here (its
       * submitter was given a hash), counted by reason, remembered as refused so that no peer's announcement of it is
       * fetched again and it is never re-propagated ("Evicted and replaced transactions must not be re-propagated"), and
-      * its sender's nonce gate lifted. The payer's reservation goes with it ([[framePayerUses]]).
+      * its sender's nonce gate set again from what it has left (B-898). The payer's reservation goes with it
+      * ([[framePayerUses]]).
       */
     def evictFrames(evicted: Seq[(SignedTransactionWithSender, TxAdmission.Rejection)], at: String): Unit =
       if evicted.nonEmpty then
@@ -1803,7 +1857,13 @@ object PendingTransactionsManager:
           refuseFrame(stx, why)
         }
         remove(evicted.map(_._1.tx))
-        pendingNonces = pendingNonces -- evicted.map(_._1.senderAddress)
+        // Settled from what is left, at the next refresh, not lifted (B-898, beacon's review W1). One frame tx per
+        // sender and the subpool reservation (TxAdmission.framePoolRejection, reservationRejection) usually leave such a
+        // sender nothing else, but a peer's tx taken while the head's state cannot be read meets none of the pool's
+        // rules (`poolRuleRejection`), so a legacy tx of the sender at the gate's nonce can be pooled beside the frame
+        // tx. A lifted gate would leave that tx with none, and a second tx at its nonce would be pooled beside it, not
+        // judged as its replacement. The explicit removal is not seen by the cache's removal listener.
+        gatesToSettle ++= evicted.iterator.map(_._1.senderAddress)
 
     /** EIP-8141 "Revalidation" (spec 033 T007 P3, P5; off this actor since B-858 S5): at a new head, each pending frame
       * transaction meets its type gate and the checks of its prefix against the head's state
@@ -2406,8 +2466,11 @@ object PendingTransactionsManager:
       // a verdict decided after its head moved (B-858 review W6), or a refusal of the node's own that can be retried:
       // neither counted against the peer nor remembered, so the transaction is decided again when fetched again
       // an expiry-margin refusal stays remembered there too (B-858 S3): the deadline does not move with the head
+      // and a refusal at the re-stamp that go-ethereum's fetcher would not keep either (B-893)
+      val atRestamp = restamping.contains(hash)
+      if atRestamp then restampRefusal = Some(why)
       val retried = (verdictUncounted.contains(hash) && !why.isInstanceOf[TxAdmission.Rejection.FrameExpiresSoon]) ||
-        why.isInstanceOf[TxAdmission.Rejection.FrameRetry]
+        why.isInstanceOf[TxAdmission.Rejection.FrameRetry] || (atRestamp && restampForgets(why))
       if retried then noteFlood(hash, TxFloodControl.Outcome.NotCounted)
       else noteRefused(hash, why)
       if floodJudging && !stx.tx.tx.isInstanceOf[FrameTransaction] && TxFloodControl.remembered(why) then
@@ -2703,26 +2766,60 @@ object PendingTransactionsManager:
           restampAt(queued, headNow, poolMoved = targetNow(queued) != queued.replaces) match
             case None =>
               frameQueue.discard(queued)
-              // a refusal there is remembered, and the helper asks no one; a drop without one is not
-              askAlternate(queued.hash, queued.alternates, "dropped at dispatch")
+              // a drop without a refusal: an alternate is asked; a refusal there, remembered or not: no one is (a
+              // remembered one is settled for the helper; an unremembered one would meet the same refusal, B-893)
+              if restampRefusal.isEmpty then askAlternate(queued.hash, queued.alternates, "dropped at dispatch")
             case Some(job) =>
-              frameQueue.start(job)
+              val ticket = nextFrameTicket()
+              frameQueue.start(job, ticket, clock())
               val verdict =
                 try claimEvaluator.evaluate(job)
                 catch case scala.util.control.NonFatal(e) => Future.failed(e)
-              context.pipeToSelf(verdict)(FrameClaimsEvaluated(job, _))
+              context.pipeToSelf(verdict)(FrameClaimsEvaluated(job, _, ticket))
         next = frameQueue.next()
+
+    /** The watchdog (B-892), on the fetch-timeout tick: an evaluation job under way for `job-timeout` or longer on the
+      * pool's clock is given up. Its slot is released and the queue moves on. Its transaction is remembered as refused
+      * ([[refusedFrames]], as a stack overflow is: bytes that hang the evaluator are not fetched and run again for
+      * free), but neither charged nor counted by flood control (the fault may be the node's), and no other announcer is
+      * asked for it. Said at ERROR. A completion that comes back after it is ignored ([[FrameClaimsEvaluated]]'s
+      * ticket), so the slot is not released twice and a stale verdict admits nothing.
+      *
+      * What it recovers: a job whose result never comes back because an `OutOfMemoryError` was thrown again inside the
+      * evaluator's own handlers (the executor replaces the dead worker). What it does not: a thread of the fixed pool
+      * that hangs stays taken, the jobs after it queue behind it on the executor and are given up in turn; only the
+      * pool's slot is freed, not the thread.
+      */
+    def giveUpOverdueFrameJobs(): Unit =
+      val overdue = frameQueue.overdue(clock() - frameConfig.jobTimeout.toMillis)
+      if overdue.nonEmpty then
+        overdue.foreach { (job, ticket) =>
+          if frameQueue.finish(job, ticket) then
+            refusedFrames.add(job.hash)
+            context.log.error(
+              "Frame transaction {} from peer {}: its evaluation has not come back in {}; given up, remembered as " +
+                "refused, uncharged, its slot released ({} of {} still running)",
+              job.hash.toHex,
+              job.peer,
+              frameConfig.jobTimeout,
+              frameQueue.inFlight,
+              frameConfig.parallelism
+            )
+        }
+        dispatchFrameEvaluations()
 
     /** `job` taken from the queue to start, stamped with the head it will run against (B-858 S3, M1). A job queued at
       * the pool's current head starts as it is. One that waited across a head is read again at `head` by the intake's
       * dry run (the state rules, the expiry margin, the pool rules), and stamped with that head's account and claim
       * rules; no attempt is counted (nothing has run), and claims held by a second attempt are verified again if the
       * rules moved. A refusal there is the one a delivery at this head would meet: remembered (the transaction is
-      * invalid at this head; fetching it again is waste) and uncharged (nothing ran). It is not counted by flood
-      * control, unlike a fresh delivery's: the transaction was valid when the peer sent it and turned stale while it
-      * waited in this node's queue, which a peer cannot see, and a backlog across one block could otherwise count
-      * hundreds of an honest peer's transactions against it. A transaction the dry run drops without a refusal (its
-      * sender's nonce pooled, no head state) is dropped. None: not started.
+      * invalid at this head; fetching it again is waste), except for those go-ethereum's fetcher does not keep and the
+      * wait can cause ([[restampForgets]], B-893: the pool's state at the time, and the type gate across the fork), and
+      * uncharged (nothing ran); its reason is left in [[restampRefusal]]. It is not counted by flood control, unlike a
+      * fresh delivery's: the transaction was valid when the peer sent it and turned stale while it waited in this
+      * node's queue, which a peer cannot see, and a backlog across one block could otherwise count hundreds of an
+      * honest peer's transactions against it. A transaction the dry run drops without a refusal (its sender's nonce
+      * pooled, no head state) is dropped. None: not started.
       *
       * The same at the job's own head when the pool moved under it (`poolMoved`, B-889): the pooled frame transaction
       * at its sender and nonce is not the one it was judged against (one was pooled there meanwhile, or the one it
@@ -2740,6 +2837,8 @@ object PendingTransactionsManager:
         case None => Some(job) // no head to read: the verdict's own checks decide
         case Some(_) =>
           framePeerDryRun = true
+          restamping = Some(job.hash)
+          restampRefusal = None
           try
             val dryRunIndex = PoolSenderIndex.Deferred(() => poolSenderIndex())
             val checked =
@@ -2767,7 +2866,9 @@ object PendingTransactionsManager:
                     )
                   )
             }
-          finally framePeerDryRun = false
+          finally
+            framePeerDryRun = false
+            restamping = None
 
     /** The claims' verdict on a peer's frame transaction is back (B-871). Decided against what the pool holds now:
       *
@@ -3023,11 +3124,17 @@ object PendingTransactionsManager:
       * delivery, which carries no alternates of this one, cannot start a cycle. Not applied here: the node-wide
       * `acceptTxs` gate is (a node not taking peer transactions asks no one); the per-peer `MaxTxAnnounces` cap is not,
       * as it bounds what a peer announces, and this is one hash this node chose to ask for.
+      *
+      * No one is asked while type 0x06 is not active at the best block ([[frameGossipActive]], the gate a peer's
+      * announcement of one meets; B-893, herald's review W1): the alternate's delivery would meet the type gate at its
+      * intake, be counted against it by flood control and remembered, blaming an honest peer for a delivery this node
+      * asked for and leaving the hash unfetchable once the head is past the fork again. The verdict's stale-rules drop
+      * across the fork is covered by this too.
       */
     def askAlternate(hash: ByteString, alternates: Seq[PendingAnnouncements.Announcement], why: String): Unit =
       val settled = pendingTransactions.asMap().containsKey(hash) || refusedFrames.contains(hash) ||
         frameQueue.holds(hash) || parkedFrames.contains(hash)
-      if !settled && alternates.nonEmpty && txGossipGate.acceptTxs then
+      if !settled && alternates.nonEmpty && txGossipGate.acceptTxs && frameGossipActive() then
         alternates
           .find { a =>
             connectedPeers.contains(a.peerId) && !frameDebt.withholds(debtorOf(a.peerId)) &&
@@ -3633,6 +3740,7 @@ object PendingTransactionsManager:
           metrics.fetchTimedOut((pendingAnnouncements.unansweredRequests - unansweredBefore).toInt)
           fetchFrom(timedOut, "request timed out")
           expireHeldFrames()
+          giveUpOverdueFrameJobs()
           val cellDeadline = clock() - txPoolConfig.announcementFetchTimeout.toMillis
           val cellTimeouts = abandonCellFetches("cells timed out")((_, fetch) => fetch.sentAt <= cellDeadline)
           if cellTimeouts > 0 then context.log.debug("{} GetCells request(s) timed out", cellTimeouts)
@@ -4032,13 +4140,21 @@ object PendingTransactionsManager:
           onFrameRevalidated(token, id, result)
           Behaviors.same
 
-        case FrameClaimsEvaluated(job, result) =>
-          frameQueue.finish(job)
-          // held while the pool is not reconciled with its head (B-858 review W1): decided once it is. No job is
-          // dispatched meanwhile, so at most `parallelism` are held
-          if frameGateOpen then onFrameClaimsEvaluated(job, result)
-          else heldVerdicts = heldVerdicts :+ (job -> result)
-          dispatchFrameEvaluations()
+        case FrameClaimsEvaluated(job, result, ticket) =>
+          if frameQueue.finish(job, ticket) then
+            // held while the pool is not reconciled with its head (B-858 review W1): decided once it is. No job is
+            // dispatched meanwhile, so at most `parallelism` are held
+            if frameGateOpen then onFrameClaimsEvaluated(job, result)
+            else heldVerdicts = heldVerdicts :+ (job -> result)
+            dispatchFrameEvaluations()
+          else
+            // given up by the watchdog (B-892): its slot was released then, and a result this late decides nothing
+            context.log.warn(
+              "Frame transaction {} from peer {}: its evaluation came back after it was given up; ignored ({})",
+              job.hash.toHex,
+              job.peer,
+              result.fold(_.toString, _ => "a verdict")
+            )
           Behaviors.same
 
         case ClearPendingTransactions =>

@@ -182,7 +182,8 @@ class FramePoolPeerDebtSpec
       made: Made = new Made,
       supervised: Boolean = false,
       revalidation: ExecutionContext = null,
-      timeout: FiniteDuration = Timeouts.veryLongTimeout
+      timeout: FiniteDuration = Timeouts.veryLongTimeout,
+      flood: TxFloodConfig = TxFloodConfig.Default
   ):
     given BlockchainConfig = cfg
     val now = new AtomicLong(1_000_000_000L)
@@ -229,6 +230,7 @@ class FramePoolPeerDebtSpec
       override val transactionTimeout: FiniteDuration = timeout
       override val getTransactionFromPoolTimeout: FiniteDuration = Timeouts.veryLongTimeout
       override val frameEvaluation: FrameEvaluationConfig = evaluation
+      override val floodControl: TxFloodConfig = flood
     private val behavior = PendingTransactionsManager(
       poolConfig,
       peerManager.ref,
@@ -258,6 +260,11 @@ class FramePoolPeerDebtSpec
       accountsNow = next
       best = blockOver(next, best.header.number.value + 1, Timestamp(ts))
       ref ! HeadReset(Seq(Nil), reinject)
+
+    /** One block on in the reader only: the chain imported it, and its [[HeadReset]] has not reached the pool. */
+    def moveReaderTo(next: Map[Address, Account], ts: Long): Unit =
+      accountsNow = next
+      best = blockOver(next, best.header.number.value + 1, Timestamp(ts))
 
     def connectPeer(id: String, nodeId: Option[ByteString] = None): Peer =
       val peer = Peer(
@@ -790,6 +797,52 @@ class FramePoolPeerDebtSpec
     eventually(pool.pooled shouldBe Set(first, second))
     calls.get shouldBe 3
     thread.executor.shutdownNow()
+  }
+
+  it should "give up a verification that has not come back in job-timeout, on the fetch-timeout tick: its slot released, its tx uncharged, uncounted and remembered until the memory ages out, its late verdict ignored (B-892)" taggedAs UnitTest in {
+    val (k, c) = (newKey(), newKey())
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), gated, chargeShows)
+    Seq("p1", "p2", "p3").foreach(pool.connectPeer(_))
+    val (hung, waiting) = (selfRelay(k), selfRelay(c))
+    pool.broadcast("p1", hung)
+    eventually(gated.size shouldBe 1)
+    pool.broadcast("p1", waiting) // behind it (parallelism 1)
+    pool.advance(FrameEvaluationConfig.Default.jobTimeout - 1.milli)
+    pool.bookkeeping
+    gated.size shouldBe 1 // not yet: the bound is not reached
+    org.apache.pekko.actor.testkit.typed.scaladsl.LoggingTestKit
+      .error("its evaluation has not come back in 30 seconds")
+      .expect {
+        pool.advance(1.milli)
+        // given up on a tick (the pool's clock is the test's; the tick is the pool's own timer): the slot is free
+        eventually(gated.size shouldBe 2)
+      }
+    gated.job(1).hash shouldBe waiting.hash.value
+    gated.answer(1, ok())
+    eventually(pool.pooled shouldBe Set(waiting))
+    // nothing charged (any charge withholds at a ceiling of 0) or counted, and no refusal metric
+    pool.debt("p1") shouldBe 0L
+    pool.rejected shouldBe empty
+    pool.floodCounted shouldBe 0L
+    // remembered, as a stack overflow is: another peer's announcement of it is not fetched, and no alternate was asked
+    pool.announce("p2", hung)
+    pool.bookkeeping
+    pool.expectNoRequest()
+    // once the memory ages out it is fetched again, and evaluated under a new ticket
+    pool.advance(PendingTransactionsManager.RefusedFrameMemoryAge + 1.second)
+    pool.announce("p3", hung)
+    pool.deliver("p3", pool.requestIdFor(hung.hash.value), hung)
+    eventually(gated.size shouldBe 3)
+    gated.job(2).hash shouldBe hung.hash.value
+    // the given-up job's verdict, back only now: its ticket is not the running job's, so it decides nothing and
+    // releases nothing, though the same hash runs again
+    gated.answer(0, ok())
+    pool.bookkeeping
+    pool.pooled should not contain hung
+    pool.bookkeeping.heldVerdicts shouldBe 0
+    gated.answer(2, ok())
+    eventually(pool.pooled should contain(hung))
   }
 
   // --- before the queue: uncharged ----------------------------------------------------------------------------------
@@ -2201,20 +2254,30 @@ class FramePoolPeerDebtSpec
     pool.expectNoRequest()
   }
 
-  it should "be asked once of an alternate when its verdict's fork rules went stale (S3, S1)" taggedAs UnitTest in {
+  it should "not be asked of an alternate when its verdict's fork rules went stale across the type gate, and be fetched again once the head is past the fork (S3, S1; B-893)" taggedAs UnitTest in {
     val k = newKey()
     val accounts = Map(Address(k) -> funded())
     val gated = new Gated
     val pool = new Pool(accounts, gated, noNodeShare)
-    Seq("p1", "p2").foreach(pool.connectPeer(_))
+    Seq("p1", "p2", "p3").foreach(pool.connectPeer(_))
     val tx = selfRelay(k)
     deliveredByP1(pool, tx, "p2")
     eventually(gated.size shouldBe 1)
     pool.moveTo(accounts, amsterdamTs + 24) // a reorganisation onto a chain before the fork
     gated.answer(0, ok())
-    askedOnce(pool, tx, "p2")
+    // type 0x06 is not active: p2 is not asked, so its delivery cannot meet the type gate and be counted against it
+    pool.bookkeeping
+    pool.expectNoRequest()
+    pool.rejected shouldBe empty
+    pool.floodCounted shouldBe 0L
+    pool.debt("p1") shouldBe 0L
     pool.metrics.snapshot.frameRedispatched shouldBe 0L
     pool.metrics.snapshot.frameHeadMovedTwice shouldBe 0L
+    // past the fork again: the hash was not remembered, and a fresh announcement is fetched
+    pool.moveTo(accounts, headTs + 36)
+    pool.bookkeeping
+    pool.announce("p3", tx)
+    pool.expectRequestFor(tx.hash.value)
   }
 
   it should "be asked once of an alternate when withheld at dispatch for its peer's debt, skipping one in debt (S3, S1)" taggedAs UnitTest in {
@@ -2724,10 +2787,13 @@ class FramePoolPeerDebtSpec
 
   private val ageing = 1.minute
 
+  /** The clock moves past `ageing` while a job is out: the watchdog's bound (B-892) set above it. */
+  private val outlasting = noNodeShare.copy(jobTimeout = ageing * 10)
+
   "a peer's frame replacement" should "be judged as new and pooled, uncounted, when its target aged out while it was evaluated (B-889 review W1)" taggedAs UnitTest in {
     val k = newKey()
     val gated = new Gated
-    val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare, timeout = ageing)
+    val pool = new Pool(Map(Address(k) -> funded()), gated, outlasting, timeout = ageing)
     pool.connectPeer("p1")
     pool.connectPeer("p2")
     pooledFromPeer(pool, gated, "p1", original(k))
@@ -2746,7 +2812,7 @@ class FramePoolPeerDebtSpec
   it should "be judged as new when its target aged out while it waited in the queue (B-889 review W1)" taggedAs UnitTest in {
     val (k, c) = (newKey(), newKey())
     val gated = new Gated
-    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), gated, noNodeShare, timeout = ageing)
+    val pool = new Pool(Map(Address(k) -> funded(), Address(c) -> funded()), gated, outlasting, timeout = ageing)
     pool.connectPeer("p1")
     pool.connectPeer("p2")
     pooledFromPeer(pool, gated, "p1", original(k))
@@ -2879,4 +2945,216 @@ class FramePoolPeerDebtSpec
     pool.rejected shouldBe Map("FrameUnpaidBuilds" -> 1L)
     pool.debt("p1") shouldBe 0L
     pool.floodCounted shouldBe 0L
+  }
+
+  // --- B-898: the gate after a frame eviction --------------------------------------------------------------------------
+
+  private def legacyAt(k: AsymmetricCipherKeyPair, nonce: BigInt, price: BigInt): SignedTransaction =
+    SignedTransaction.sign(
+      LegacyTransaction(nonce, GasPrice(price), GasAmount(21_000), Some(Address(0x42)), 1, ByteString.empty),
+      k,
+      Some(chainId)
+    )
+
+  "an evicted frame tx whose sender has a legacy tx pooled beside it" should "leave its sender's gate at that tx, so a second tx at its nonce is judged as its replacement (B-898)" taggedAs UnitTest in {
+    val k = newKey()
+    val accounts = Map(Address(k) -> funded())
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    pool.connectPeer("p1")
+    val frame = selfRelay(k)
+    pool.submit(frame, funded()) shouldBe Right(())
+    // the head's state cannot be read: a peer's tx of a sender with a gate is taken without the pool's rules, the
+    // subpool reservation among them
+    pool.stateFault = Some(() => new StateUnavailable("pruned"))
+    val legacy = legacyAt(k, 1, 10 * Gwei)
+    pool.broadcast("p1", legacy)
+    eventually(pool.pooled shouldBe Set(frame, legacy))
+    pool.stateFault = None
+    // the frame tx leaves unmined (B-878's bound); the legacy tx stays
+    def parent(i: Int) = ByteString(Array.fill[Byte](32)(i.toByte))
+    (1 to 3).foreach(i => pool.ref ! FrameBuildUnpaid(frame.hash.value, parent(i)))
+    eventually(pool.pooled shouldBe Set(legacy))
+    // a legacy tx at the pooled one's nonce, 20% dearer: its replacement, not a second tx beside it
+    val bumped = legacyAt(k, 1, 12 * Gwei)
+    pool.broadcast("p1", bumped)
+    eventually(pool.pooled shouldBe Set(bumped))
+  }
+
+  // --- B-893: the re-stamp, node faults per head, a throttled alternate -------------------------------------------------
+
+  /** A blocker from p0 holds the one slot; `tx`, delivered by p1 with `alternates` announcing it too, waits behind it.
+    * `meanwhile` runs before the blocker's claim is refused, which frees the slot and starts `tx`'s re-stamp at the
+    * pool's head.
+    */
+  private def restampedAfter(
+      pool: Pool,
+      gated: Gated,
+      blocker: SignedTransaction,
+      tx: SignedTransaction,
+      alternates: String*
+  )(meanwhile: => Unit): Unit =
+    pool.broadcast("p0", blocker)
+    eventually(gated.size shouldBe 1)
+    deliveredByP1(pool, tx, alternates*)
+    pool.bookkeeping
+    gated.size shouldBe 1
+    meanwhile
+    gated.answer(0, Verdict(Some(Rejection.FrameClaim(0)), 1.milli.toNanos))
+
+  "a peer's frame tx refused by the pool's rules when it starts" should "be remembered for the frame capacity, uncharged and uncounted, as go-ethereum's fetcher keeps an underpriced tx (B-893)" taggedAs UnitTest in {
+    val (a, b, c) = (newKey(), newKey(), newKey())
+    val accounts = Map(Address(a) -> funded(), Address(b) -> funded(), Address(c) -> funded())
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare, frameSlots = 1)
+    Seq("p0", "p1", "p2", "p3").foreach(pool.connectPeer(_))
+    val tx = selfRelay(b)
+    restampedAfter(pool, gated, selfRelay(a), tx, "p2") {
+      // a local tx of a higher tip takes the one slot, and a head lands: tx is read again when it starts
+      pool.submit(SignedTransaction(signed(c, chainId, Seq(selfVerify(), call()), tip = 5 * Gwei)), funded()) shouldBe
+        Right(())
+      pool.moveTo(accounts, headTs + 12)
+    }
+    eventually(pool.rejected.get("FrameCapacityUnderpriced") shouldBe Some(1L))
+    gated.size shouldBe 1
+    pool.debt("p1") shouldBe 0L
+    pool.floodCounted shouldBe 1L // the blocker's claim only
+    // remembered: its alternate is not asked, and a later announcement is not fetched
+    pool.bookkeeping
+    pool.expectNoRequest()
+    pool.announce("p3", tx)
+    pool.bookkeeping
+    pool.expectNoRequest()
+  }
+
+  it should "not be remembered for a refusal of the pool's state at the moment, nor asked of an alternate, as go-ethereum's fetcher keeps no such refusal (B-893)" taggedAs UnitTest in {
+    val (a, b, c) = (newKey(), newKey(), newKey())
+    val accounts = Map(Address(a) -> funded(), Address(b) -> funded(), Address(c) -> funded())
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    Seq("p0", "p1", "p2", "p3").foreach(pool.connectPeer(_))
+    val tx = selfRelay(b)
+    restampedAfter(pool, gated, selfRelay(a), tx, "p2") {
+      // meanwhile a local set-code tx pools an authorization of tx's sender, and a head lands: when tx starts its
+      // sender is held to one in-flight tx (EIP-7702, txpool ErrInflightTxLimitReached)
+      pool.submit(SignedTransaction.sign(setCodeAuthorizing(b), c, Some(chainId)), funded()) shouldBe Right(())
+      pool.moveTo(accounts, headTs + 12)
+    }
+    eventually(pool.rejected.get("InflightTxLimitReached") shouldBe Some(1L))
+    gated.size shouldBe 1
+    pool.debt("p1") shouldBe 0L
+    pool.floodCounted shouldBe 1L // the blocker's claim only
+    // its alternate is not asked: it would deliver into the same refusal, counted against it
+    pool.bookkeeping
+    pool.expectNoRequest()
+    // not remembered: a later announcement is fetched
+    pool.announce("p3", tx)
+    pool.expectRequestFor(tx.hash.value)
+  }
+
+  /** A set-code tx carrying an EIP-7702 authorization of `authority` at its nonce 0. */
+  private def setCodeAuthorizing(authority: AsymmetricCipherKeyPair): SetCodeTransaction =
+    import com.chipprbots.ethereum.rlp
+    import com.chipprbots.ethereum.rlp.RLPImplicitConversions.toEncodeable
+    import com.chipprbots.ethereum.rlp.RLPImplicits.given
+    val delegate = Address(0x77)
+    val hash = crypto.kec256(
+      rlp.encode(
+        rlp.PrefixedRLPEncodable(
+          0x05,
+          rlp.RLPList(toEncodeable(chainId), toEncodeable(delegate.toArray), toEncodeable(BigInt(0)))
+        )
+      )
+    )
+    val sig = ECDSASignature.sign(hash, authority)
+    SetCodeTransaction(
+      chainId,
+      0,
+      Gwei,
+      2 * Gwei,
+      GasAmount(100_000),
+      Some(Address(0x42)),
+      0,
+      ByteString.empty,
+      Nil,
+      List(SetCodeAuthorization(chainId, delegate, 0, sig.v - 27, sig.r, sig.s))
+    )
+
+  it should "not be remembered for the type gate at a head across the fork, nor asked of an alternate while type 0x06 is inactive, and be fetched again past the fork (B-893)" taggedAs UnitTest in {
+    val (a, b) = (newKey(), newKey())
+    val accounts = Map(Address(a) -> funded(), Address(b) -> funded())
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    Seq("p0", "p1", "p2", "p3").foreach(pool.connectPeer(_))
+    val tx = selfRelay(b)
+    restampedAfter(pool, gated, selfRelay(a), tx, "p2") {
+      pool.moveTo(accounts, amsterdamTs + 24) // a reorganisation onto a chain before Bogotá
+    }
+    eventually(pool.rejected.get("TypeNotSupported") shouldBe Some(1L))
+    gated.size shouldBe 1
+    pool.debt("p1") shouldBe 0L
+    pool.floodCounted shouldBe 0L // the blocker's claim too was dropped for its stale rules, uncounted
+    // type 0x06 inactive: no one is asked, as for the blocker's own verdict (dropped for its stale rules)
+    pool.bookkeeping
+    pool.expectNoRequest()
+    // unremembered: once the head is past the fork again, a fresh announcement is fetched
+    pool.moveTo(accounts, headTs + 36)
+    pool.bookkeeping
+    pool.announce("p3", tx)
+    pool.expectRequestFor(tx.hash.value)
+  }
+
+  "node-fault verdicts at a head the pool's reset has not reached" should "be counted per head: free again at the reader's new head, though nothing cleared them (B-893)" taggedAs UnitTest in {
+    val keys = Vector.fill(5)(newKey())
+    val accounts = keys.map(k => Address(k) -> funded()).toMap
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    pool.connectPeer("p1")
+    val txs = keys.map(selfRelay(_))
+    def fault(i: Int): Unit =
+      eventually(gated.size shouldBe i + 1)
+      gated.answer(i, Verdict(None, 1.second.toNanos, nodeFault = Some("missing node")))
+    pool.broadcast("p1", txs.take(3)*)
+    (0 until 3).foreach(fault)
+    eventually(pool.bookkeeping.nodeFaults shouldBe 3)
+    pool.debt("p1") shouldBe noNodeShare.chargeFloor.toNanos // the third
+    // the chain moves on, its reset not handled yet: no batch, so the node-fault memory is not cleared
+    pool.moveReaderTo(accounts, headTs + 12)
+    pool.broadcast("p1", txs(3), txs(4))
+    fault(3)
+    fault(4)
+    eventually(pool.bookkeeping.nodeFaults shouldBe 5)
+    // the first two at the new head are free: counted per head, not since the last clear
+    pool.debt("p1") shouldBe noNodeShare.chargeFloor.toNanos
+    gated.job(3).head.unixTimestamp shouldBe Timestamp(headTs + 12)
+  }
+
+  "an alternate throttled by flood control" should "be skipped when a frame tx is asked of another announcer (B-893)" taggedAs UnitTest in {
+    val k = newKey()
+    val stale = Vector.fill(2)(newKey())
+    // a used nonce for these: their frame txs are refused NonceTooLow at intake, counted
+    val accounts = Map(Address(k) -> funded()) ++ stale.map(key => Address(key) -> funded(nonce = 1))
+    val gated = new Gated
+    // two counted refusals in a one-second window throttle a peer; nothing here disconnects one
+    val flood = TxFloodConfig.Default
+      .copy(window = 1.second, throttlePerSecond = 1, disconnectPerSecond = 100, throttleKeepPercent = 0)
+    val pool = new Pool(accounts, gated, noNodeShare, flood = flood)
+    Seq("p1", "p2", "p3").foreach(pool.connectPeer(_))
+    val tx = selfRelay(k)
+    deliveredByP1(pool, tx, "p2", "p3")
+    eventually(gated.size shouldBe 1)
+    gated.job(0).alternates.map(_.peerId) shouldBe Seq(PeerId("p2"), PeerId("p3"))
+    // p2, the first alternate, is throttled after it announced
+    pool.broadcast("p2", stale.map(selfRelay(_))*)
+    eventually(pool.floodCounted shouldBe 2L) // 2 in a 1 s window: throttled
+    // the job ends neither pooled nor remembered (a head lands during each of its two runs, FrameRetry): p3 is asked,
+    // not p2
+    pool.moveTo(accounts, headTs + 12)
+    gated.answer(0, ok())
+    eventually(gated.size shouldBe 2)
+    gated.job(1).attempt shouldBe 2
+    pool.moveTo(accounts, headTs + 24)
+    gated.answer(1, ok())
+    eventually(pool.metrics.snapshot.frameHeadMovedTwice shouldBe 1L)
+    askedOnce(pool, tx, "p3")
   }
