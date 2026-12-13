@@ -254,7 +254,7 @@ object EestBlockchainReplay:
       */
     def ended(stateRoot: Option[ByteString], load: Array[Byte] => Array[Byte]): Unit = ()
 
-  private object Unobserved extends StorageObserver
+  private[ethereum] object Unobserved extends StorageObserver
 
   /** `delegate`, with the storage the genesis load builds into seen by `observer`. */
   final private class ObservedGenesisStorage(delegate: StateStorage, observer: StorageObserver) extends StateStorage:
@@ -606,7 +606,13 @@ object EestBlockchainReplay:
   /** [[replay]] with `observer` on the storage of the genesis load and of every block's execution. Each world is still
     * built by the production code, over the storage it would have used with the observer's in front.
     */
-  def replay(t: JValue, observer: StorageObserver): Seq[String] =
+  def replay(t: JValue, observer: StorageObserver): Seq[String] = replay(t, observer, (_, _) => Nil)
+
+  /** [[replay]] that also hands every ACCEPTED block, with the receipts execution produced, to `afterBlock` (called
+    * once the block is saved); what it returns is added to the fixture's divergences. For checks on what a block leaves
+    * behind beyond its state, e.g. that its receipts survive the eth wire.
+    */
+  def replay(t: JValue, observer: StorageObserver, afterBlock: (Block, Seq[Receipt]) => Seq[String]): Seq[String] =
     val observed = observer ne Unobserved
     val env = new Env
     import env.{blockQueue, blockchain, blockchainReader, blockchainWriter, mining, storagesInstance}
@@ -692,7 +698,7 @@ object EestBlockchainReplay:
               case (Right((block, receipts)), None) =>
                 val w = blockchainReader.getChainWeightByHash(block.header.parentHash).getOrElse(ChainWeight.zero)
                 blockchainWriter.save(block, receipts, w.increase(block.header), saveAsBestBlock = true)
-                Nil
+                afterBlock(block, receipts).map(d => s"block[$i] $d")
               case (Left(err), Some(ex)) if rejectedForAnotherReason(err, ex) =>
                 Seq(s"block[$i] rejected only by a check after execution, fixture expects $ex: $err")
               case (Left(_), Some(_))   => Nil
