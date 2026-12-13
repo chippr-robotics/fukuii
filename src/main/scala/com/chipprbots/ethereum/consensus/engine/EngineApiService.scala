@@ -3098,9 +3098,10 @@ class EngineApiService(
     *   also give the EIP-7594 cell proofs (`cellProofsPerBlob`), which only a BlobsBundleV2 reader needs:
     *   engine_getPayloadV5 (Osaka onwards) and the testing_* namespace. A version-1 sidecar's are its own, as they are
     *   held (B-910). Every version-1 sidecar a build reads was verified against its commitments on the way in:
-    *   - the pool's admission, local and peer: `TxAdmission.blobRejection`, `osakaSidecarRejection` and
-    *     `legacySidecarRejection` (`KzgCellProofs.verifyCellProofs`). A peer's re-delivery of a pooled tx skips it only
-    *     for the very bytes the pool holds (`PendingTransactionsManager.alreadyVerified`).
+    *   - the pool's admission, local and peer: `TxAdmission.blobRejection`, whose `osakaSidecarRejection` requires
+    *     version 1 and runs `KzgCellProofs.verifyCellProofs`. Before Osaka `legacySidecarRejection` refuses a version-1
+    *     sidecar, so none is pooled there. A peer's re-delivery of a pooled tx skips the check only for the very bytes
+    *     the pool holds (`PendingTransactionsManager.alreadyVerified`).
     *   - the testing_* namespace's: `TxAdmission.sidecarRejection`.
     *
     * go-ethereum @ 94a7e8fa serves them the same way: its blob pool hands the miner only sidecars of the fork's version
