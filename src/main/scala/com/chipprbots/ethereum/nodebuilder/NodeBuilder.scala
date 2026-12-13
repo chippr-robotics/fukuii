@@ -1127,18 +1127,34 @@ trait StratumJobsBuilder:
     // refused, with the threads shut down, where the shutdown has closed the slot meanwhile
     stratumSlot.record(server, built.toList)
     stratumStartedWith = Some(config -> jobs)
-    server.start().flatMap { bound =>
-      // the shutdown closed the slot while the listeners bound: its stop may have found none bound, so unbind them here
-      if stratumSlot.isClosed then
-        server
-          .stop()
-          .transformWith(_ =>
-            scala.concurrent.Future.failed(com.chipprbots.ethereum.stratum.StratumServerSlot.Closed())
-          )
-      else
-        stratumPool.foreach(_.served(true))
-        scala.concurrent.Future.successful(bound)
-    }
+    server
+      .start()
+      .map(Option(_))
+      .recoverWith {
+        // a stop overtook the bind (B-897): the server unbound its listeners itself. The shutdown's close is refused
+        // as ever; a fence's stop is not a failure of the start (its restore binds a new server): not served now
+        case _: com.chipprbots.ethereum.stratum.StratumServer.StoppedWhileStarting if stratumSlot.isClosed =>
+          scala.concurrent.Future.failed(com.chipprbots.ethereum.stratum.StratumServerSlot.Closed())
+        case _: com.chipprbots.ethereum.stratum.StratumServer.StoppedWhileStarting =>
+          log.info("The stratum server was stopped while its listeners bound: not serving until it is started again")
+          scala.concurrent.Future.successful(None)
+      }
+      .flatMap {
+        case None        => scala.concurrent.Future.successful(Nil)
+        case Some(bound) =>
+          // the shutdown closed the slot while the listeners bound: its stop may have found none bound, so unbind them
+          // here
+          if stratumSlot.isClosed then
+            server
+              .stop()
+              .transformWith(_ =>
+                scala.concurrent.Future.failed(com.chipprbots.ethereum.stratum.StratumServerSlot.Closed())
+              )
+          else
+            // not where a stop took the server after its binds were published: the stop unbound them
+            if stratumSlot.running then stratumPool.foreach(_.served(true))
+            scala.concurrent.Future.successful(bound)
+      }
 
   // the server of startStratumServer, not started; each thread pool it builds is added to `built` as it is made
   private def buildStratumServer(

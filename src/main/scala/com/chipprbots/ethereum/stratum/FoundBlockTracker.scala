@@ -90,8 +90,19 @@ final class FoundBlockTracker(
   private def countFollowing(): Map[String, Int] =
     blocks.valuesIterator.filter(!_.settled).toVector.groupMapReduce(_.statusLabel)(_ => 1)(_ + _)
 
-  /** A block handed to import: its `block.found` is committed (with its `f` record) before it is published. */
+  /** A block handed to import: its `block.found` is committed (with its `f` record) before it is published. Idempotent
+    * per block (height and hash): a block already held is not told again, and keeps its status; that call answers
+    * `Right(0L)`, a seq no event has (seqs start at 1).
+    */
   def found(event: PoolEventBody.BlockFound, foundAt: Long): Future[Either[OutboxError, Long]] = synchronized {
+    if blocks.contains(event.height -> event.blockHash) then
+      log.debug(s"block.found of block ${event.height} was told already: not told again")
+      Future.successful(Right(0L))
+    else foundNew(event, foundAt)
+  }
+
+  // under the lock
+  private def foundNew(event: PoolEventBody.BlockFound, foundAt: Long): Future[Either[OutboxError, Long]] =
     val block =
       FoundBlock(event.blockHash, event.height, event.sessionId, event.login, event.worker, foundAt, None, 0L, false)
     blocks.update(block.height -> block.blockHash, block)
@@ -100,7 +111,6 @@ final class FoundBlockTracker(
       counts = countFollowing()
       // the newest by foundAt, as at the start: a block handed in late does not displace a later one
       newestFound = (newestFound.toSeq :+ block).maxByOption(_.foundAt)
-  }
 
   /** The chain's head is now `head`. */
   def onHead(head: BigInt): Unit = synchronized {

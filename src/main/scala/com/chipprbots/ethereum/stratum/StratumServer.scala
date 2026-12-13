@@ -110,13 +110,16 @@ final class StratumServer(
 
   val limits = new ConnectionLimits(config.maxConnections, config.maxConnectionsPerIp)
 
-  @volatile private var bindings: Seq[Tcp.ServerBinding] = Nil
+  // the listeners bound, handed from the start to the stop: whichever takes them (getAndSet) unbinds them, once
+  private val bindings = new java.util.concurrent.atomic.AtomicReference[Seq[Tcp.ServerBinding]](Nil)
   private val started = new java.util.concurrent.atomic.AtomicBoolean(false)
+  private val stopped = new java.util.concurrent.atomic.AtomicBoolean(false)
   // ends every connection's flow at stop
   private val connections = KillSwitches.shared("stratum-connections")
 
   /** Binds every listener; the future fails with the first that cannot bind, after the others are unbound. A server
-    * starts once: a second start fails.
+    * starts once: a second start fails. A [[stop]] while the listeners bind wins: the start unbinds what it bound and
+    * fails with [[StratumServer.StoppedWhileStarting]], so no listener outlives the stop (B-897).
     */
   def start(): Future[Seq[Tcp.ServerBinding]] =
     if !started.compareAndSet(false, true) then
@@ -129,14 +132,24 @@ final class StratumServer(
           case Some(failure) =>
             Future.traverse(bound)(_.unbind()).transformWith(_ => Future.failed(failure))
           case None =>
-            bindings = bound
-            Future.successful(bound)
+            // published, then the stop checked: a stop sets its flag, then takes the bindings, so one of the two
+            // sees the other, and exactly one takes them
+            bindings.set(bound)
+            if !stopped.get() then Future.successful(bound)
+            else
+              val taken = bindings.getAndSet(Nil)
+              Future
+                .traverse(taken)(_.unbind())
+                .transformWith { _ =>
+                  config.listeners.foreach(l => StratumMetrics.listenerUp(label(l), up = false))
+                  Future.failed(StratumServer.StoppedWhileStarting())
+                }
       }
 
   /** Unbinds every listener, then ends every connection open (each session unwatches its coinbase as it stops). */
   def stop(): Future[Done] =
-    val bound = bindings
-    bindings = Nil
+    stopped.set(true)
+    val bound = bindings.getAndSet(Nil)
     // the connections end even where an unbind fails; the failure is then the stop's
     Future.traverse(bound)(binding => binding.unbind()).transformWith { unbound =>
       config.listeners.foreach(l => StratumMetrics.listenerUp(label(l), up = false))
@@ -239,6 +252,10 @@ final class StratumServer(
       case None    => ()
 
 object StratumServer:
+
+  /** The failure of a start that a [[StratumServer.stop]] overtook while its listeners bound: they were unbound. */
+  final class StoppedWhileStarting
+      extends IllegalStateException("the stratum server was stopped while its listeners bound: they are unbound")
 
   /** A listener's connection deps: its own dialects, and its own share difficulty floor where it sets one
     * (`listeners[i].min-share-difficulty`, S5). The rest is the node's: the extranonce allocator, the abuse policy and

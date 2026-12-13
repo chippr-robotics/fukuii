@@ -103,8 +103,8 @@ final class Session(
   private var pendingSubmitId: JValue = JNothing
   // the job pushes that came while a submit waited for its judgement, sent right after its answer (B-818)
   private val held = mutable.ArrayBuffer.empty[Effect]
-  // the quiet re-send (B-818): whether the login has sent a share, when it last sent one or was last sent work, and
-  // whether its latest job was already sent again
+  // the quiet re-send (B-818): whether the login has had a share accepted (a stale or refused submit does not count),
+  // when it last sent one or was last sent work, and whether its latest job was already sent again
   private var sharing: Boolean = false
   private var lastActivityAt: Long = nanoTime()
   private var quietResent: Boolean = false
@@ -194,20 +194,23 @@ final class Session(
     if on != throttledNow then lastVerifiedAt = None
     throttledNow = on
 
+  /** A blank line (whitespace only): not a request, never answered, but it spends the request budget as a request does
+    * (`max-requests-per-second`), so a client cannot flood blank lines unchecked. Over the rate in [[FloodSeconds]]
+    * seconds, the session is closed for a flood as [[onLine]] closes one; nothing otherwise.
+    */
+  def onBlankLine(): Vector[Effect] =
+    if isClosed || !overRate() then Vector.empty
+    else if overRun >= FloodSeconds then flooded()
+    else Vector.empty
+
   /** One request line, without its newline. */
   def onLine(line: String): Vector[Effect] =
     if isClosed then Vector.empty
     else if overRate() then
       // past max-requests-per-second: answered unread (id null). Over it in FloodSeconds seconds (see overRate):
       // closed, and the address struck
-      val error = StratumError.malformed("Too many requests")
-      if overRun >= FloodSeconds then
-        val leave = loginLeave()
-        state = State.Closed
-        pendingLogin = None
-        Vector(Signal(AbuseSignal.Flood), Reply(errorLine(JNull, error))) ++ leave :+
-          Close(s"over ${settings.maxRequestsPerSecond} requests a second for $FloodSeconds seconds in a row")
-      else Vector(Reply(errorLine(JNull, error)))
+      if overRun >= FloodSeconds then flooded()
+      else Vector(Reply(errorLine(JNull, StratumError.malformed("Too many requests"))))
     else
       // no exception of the parser or the codec leaves the session: whatever cannot be read is malformed (-1)
       Try(StratumRequest.parse(line)).toEither.left
@@ -333,11 +336,12 @@ final class Session(
         Vector(Reply(resultLine(id, JBool(true))))
       case None => Vector.empty
 
-  /** A login that has submitted shares has submitted none and been sent no job for `quiet`: its latest job is sent
-    * again, once, as it was sent (B-818). An Etchash ASIC (cgminer, EthProxy) can drop the job that follows a block it
-    * found and idle until the next head; on a chain it mines alone the next head never comes. A job sent again is one
-    * the miner can take, and a share on it is judged as on the first send. A session that never shared (a login without
-    * hardware, a slow miner at the floor difficulty before its first share) is not sent anything.
+  /** A login that has had a share accepted, and since then has submitted no work on its latest job and been sent no job
+    * for `quiet`: its latest job is sent again, once, as it was sent (B-818). An Etchash ASIC (cgminer, EthProxy) can
+    * drop the job that follows a block it found and idle until the next head; on a chain it mines alone the next head
+    * never comes. A job sent again is one the miner can take, and a share on it is judged as on the first send. A
+    * session that never had a share accepted (a login without hardware, one that sends only stale or junk submits, a
+    * slow miner at the floor difficulty before its first share) is not sent anything, and asks for no fresh job.
     *
     * Step 2 (B-855): a session still quiet `quiet` after its job was sent again asks for a freshly built job
     * ([[AskFreshJobs]]): a miner can ignore a job it has already seen, the same job sent again included, and take one
@@ -415,7 +419,9 @@ final class Session(
       outcome match
         case Right(SubmitOutcome.Invalid | SubmitOutcome.LowDifficulty | SubmitOutcome.Duplicate) => invalidInARow += 1
         case Right(accepted) if accepted.accepted                                                 =>
-          // an accepted share: the error budgets start again, and the vardiff counts it at its job's difficulty
+          // an accepted share: the error budgets start again, and the vardiff counts it at its job's difficulty; the
+          // login has shared, so the quiet re-send may now serve it
+          sharing = true
           invalidInARow = 0
           abuse = 0
           unauthorized = 0
@@ -540,7 +546,8 @@ final class Session(
       nonceOf: Sent => Option[ByteString],
       mixDigest: Option[ByteString]
   ): Vector[Effect] =
-    sharing = true
+    // `sharing` (the quiet re-send's gate) is set by an accepted share only (onSubmitted): a stale or junk submit from
+    // a login without hardware must not start the re-send and the fresh-job asks, which rebuild every miner's job
     // only work on the latest job shows the miner took it (B-855). A miner still hashing a job it was moved off, such
     // as the job of a block it just found, keeps submitting; that must not hide that it ignores the latest job
     if latest.forall(sent => keyOf(sent.job) == key) then
@@ -664,6 +671,14 @@ final class Session(
         overRun = (overRun - quiet).max(0) + 1
         overCountedAt = t
       true
+
+  // over max-requests-per-second in FloodSeconds seconds: closed, and the address struck
+  private def flooded(): Vector[Effect] =
+    val leave = loginLeave()
+    state = State.Closed
+    pendingLogin = None
+    Vector(Signal(AbuseSignal.Flood), Reply(errorLine(JNull, StratumError.malformed("Too many requests")))) ++ leave :+
+      Close(s"over ${settings.maxRequestsPerSecond} requests a second for $FloodSeconds seconds in a row")
 
   private def loginLeave(): Vector[Effect] = login.toVector.flatMap(l => Vector(Unwatch(l.address), Deauthorized(l)))
 

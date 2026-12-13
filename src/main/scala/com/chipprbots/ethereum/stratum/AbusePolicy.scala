@@ -510,7 +510,7 @@ object AbusePolicy:
     case BanKey.Ip(ip) => BanKey.Ip(subject(ip))
     case login         => login
 
-  /** The operator's bans held at once; `AbusePolicy.tryBan` refuses one more key (`admin_stratumBan`: -32602). */
+  /** The operator's bans held at once; `AbusePolicy.tryBan` refuses one more key (`admin_stratumBan`: -32053). */
   val MaxAdminBans: Int = 100000
 
   /** The error-24 message to a banned login; the operator's reason is logged, never sent. */

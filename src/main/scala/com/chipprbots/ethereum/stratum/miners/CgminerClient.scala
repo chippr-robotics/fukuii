@@ -14,6 +14,8 @@ import scala.util.control.NonFatal
 import org.json4s.*
 import org.json4s.native.JsonMethods
 
+import com.chipprbots.ethereum.stratum.StratumConnection
+
 /** Why a call to a miner's API gave no answer, or a refusal.
   *
   * `sent` says whether the command may have reached the miner: a connection that was never made sent nothing, while a
@@ -226,17 +228,25 @@ final class CgminerClient(
   def removePool(index: Int): Either[CgminerFailure, String] = write("removepool", Some(index.toString))
 
   /** Restarts the miner software. cgminer may close or reset the connection with no reply as it goes, once the request
-    * is written: that is success.
+    * is written: that is success. Otherwise its answer must be cgminer's own (api.c's `dorestart`): `RESTART` to a
+    * plain request, `{"STATUS":"RESTART","id":1}` to a JSON one, or a STATUS section that is not an error (a firmware
+    * that answers in the usual form). Any other reply is a failure, never taken for a restart.
     */
   def restart(): Either[CgminerFailure, String] =
     exchange("restart", None) match
-      case Left(CgminerFailure.Dropped(_))    => Right("restarting")
-      case Right(reply) if reply.trim.isEmpty => Right("restarting")
+      case Left(CgminerFailure.Dropped(_))                     => Right("restarting")
+      case Right(reply) if reply.trim.isEmpty                  => Right("restarting")
+      case Right(reply) if CgminerClient.isRestartReply(reply) => Right("restarting")
       case Right(reply) =>
         parseObject(reply) match
-          case Right(o) => status(o).map(_ => "restarting")
-          // RESTART, or another word: cgminer's plain answer
-          case Left(_) => Right("restarting")
+          case Right(o) if field(o, "STATUS").contains(JString("RESTART")) => Right("restarting")
+          case Right(o) if statusEntry(o).isDefined                        => status(o).map(_ => "restarting")
+          case _ =>
+            Left(
+              CgminerFailure.Malformed(
+                s"not cgminer's restart answer: ${StratumConnection.sanitize(reply.trim.take(MaxText))}"
+              )
+            )
       case Left(f) => Left(f)
 
   private def write(command: String, parameter: Option[String]): Either[CgminerFailure, String] =
@@ -319,6 +329,9 @@ final class CgminerClient(
     loop()
 
 object CgminerClient:
+
+  /** cgminer's answer to a plain `restart` (api.c's `_RESTART`), less the NUL that ends it. */
+  private[miners] def isRestartReply(reply: String): Boolean = reply.trim == "RESTART"
 
   /** @param connectTimeout
     *   the most a connection is waited for
@@ -412,12 +425,15 @@ object CgminerClient:
       case Left(CgminerFailure.Dropped(why))       => Left(CgminerFailure.Dropped(hide(why)))
       case Left(other)                             => Left(other)
 
-  private def reason(e: Throwable): String = Option(e.getMessage).getOrElse(e.getClass.getSimpleName).take(MaxText)
+  // every text the miner (or its socket) supplies is truncated, then its control characters replaced: it reaches the
+  // logs and the TUI
+  private def reason(e: Throwable): String =
+    StratumConnection.sanitize(Option(e.getMessage).getOrElse(e.getClass.getSimpleName).take(MaxText))
 
   private def field(o: JObject, key: String): Option[JValue] = o.obj.collectFirst { case (`key`, v) => v }
 
   private def str(o: JObject, key: String): Option[String] = field(o, key).collect {
-    case JString(s) => s.take(MaxText)
+    case JString(s) => StratumConnection.sanitize(s.take(MaxText))
     case JInt(n)    => n.toString
   }
 

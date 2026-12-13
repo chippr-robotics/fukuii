@@ -244,6 +244,37 @@ class CgminerClientSpec extends AnyFlatSpec with Matchers:
       miner.commands shouldBe Vector("restart")
     }
 
+  it should "take cgminer's own restart answers, plain and JSON, as done (B-897)" taggedAs UnitTest in {
+    // api.c's dorestart: _RESTART to a plain request, JSON_ACTION JSON_RESTART (then JSON_END) to a JSON one
+    Seq("RESTART", "{\"STATUS\":\"RESTART\",\"id\":1}", "{\"STATUS\":[{\"STATUS\":\"S\"}],\"id\":1}").foreach { reply =>
+      withMiner(_ => Answer.Reply(reply)) { (_, c) =>
+        c.restart() shouldBe Right("restarting")
+      }
+    }
+  }
+
+  it should "fail a restart answered with anything but cgminer's answer (B-897)" taggedAs UnitTest in {
+    Seq("OK", "<html>proxy error</html>", "{}", "{\"STATUS\":\"OTHER\"}").foreach { reply =>
+      withMiner(_ => Answer.Reply(reply)) { (_, c) =>
+        c.restart().left.toOption.map(_.getClass) shouldBe Some(classOf[CgminerFailure.Malformed])
+      }
+    }
+    // a STATUS error stays a refusal
+    withMiner(_ => Answer.Reply("""{"STATUS":[{"STATUS":"E","Code":45,"Msg":"Access denied"}],"id":1}""")) { (_, c) =>
+      c.restart().left.toOption.map(_.getClass) shouldBe Some(classOf[CgminerFailure.Refused])
+    }
+  }
+
+  it should "replace the control characters of the miner's text (B-897)" taggedAs UnitTest in {
+    withMiner(_ =>
+      Answer.Reply("{\"STATUS\":[{\"STATUS\":\"E\",\"Code\":45,\"Msg\":\"denied\\u001b[31m\\nforged\"}],\"id\":1}")
+    ) { (_, c) =>
+      val message = c.restart().left.toOption.get.message
+      message should include("denied?[31m?forged")
+      message.exists(Character.isISOControl) shouldBe false
+    }
+  }
+
   it should "send the request whole without closing its side, as cgminer reads it" taggedAs UnitTest in withMiner(
     asic
   ) { (miner, c) =>

@@ -57,7 +57,12 @@ loopback or IPC transport only, or those calls answer "method not found".
 Share events are off by default (`fukuii.mining.stratum.events.shares = false`): the node records only `block.*`
 events, which keep the Mining view's found blocks, the orphan alert and `pool_foundBlocks` working. A pool that credits
 shares from `pool_events` or `pool_subscribe` sets `events.shares = true` before its miners connect; shares made
-before that are not in the store.
+before that are not in the store. A live `pool_subscribe` reader slower than the pool is held at most
+`events.subscription-buffer` events (default 4096, 16 to 1000000); past that its stream ends with `-32051 lagging`,
+and it resumes with `pool_events` from the `nextSeq` it was given. Raise it for a consumer with bursty pauses.
+
+On a node whose role is not `ingest` (spec 023: `replica`, `archive`, `sim`), every `pool_*` and `admin_stratum*`
+call answers `-32020` (not served by role), whatever `apis` lists.
 
 `pool_foundBlocks` answers `-32052` (`events-disabled`, `starting` or `stopping`) where the node follows no found
 blocks; it answered `[]` before B-833. A dashboard that reads it should call `pool_status` first and read
@@ -246,6 +251,23 @@ These were found running real ASICs and a NiceHash order against the node.
   session's extranonce. Anything else is counted malformed.
 - **An unknown method is error 20 and never counted as malformed**: miners probe for methods on each connect. A session
   that sends 100 of them between shares is closed.
+
+## Managed miners
+
+`fukuii.mining.stratum.managed-miners` (default `[]`) lists cgminer-API miners the node polls every 10 s for the TUI's
+Mining view (FR-068): hash rate, shares, temperatures, fans, pools, and whether the active pool is this node. Nothing
+is discovered; only the miners listed are contacted, and only while stratum is enabled. ETC only: a list on another
+chain refuses the start. At most 64 entries, each `{ name, address, port = 4028, api = "cgminer", write = false }`:
+
+- `name`: 1 to 32 letters, digits, `-` or `_`, unique; the TUI's `miner <name>` command and the metrics' label.
+- `address`: an IP literal; a host name is refused (a lookup would block the poll past its deadline).
+- `write = true` allows the Ops actions (`addpool`, `switchpool`, `enablepool`, `disablepool`, `removepool`,
+  `restart`, `point-here`, `restore`), each confirmed and logged. The miner's API must allow writes from this host.
+  `restart` counts as done only on cgminer's own answer (`RESTART`, or `{"STATUS":"RESTART",...}` to the JSON request
+  the node sends), a STATUS reply that is not an error, or a dropped connection; any other reply fails.
+
+Metrics: `app_stratum_managed_miner_up{miner}` and `app_stratum_managed_miner_hashrate{miner}` (H/s). Text the miner
+sends is truncated and its control characters replaced before it is logged or shown.
 
 ## Monitoring
 

@@ -252,3 +252,37 @@ class StratumListenerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     eventually(StratumMetrics.connectionCount(ConnectionOutcome.RefusedTls) shouldBe refused + 1)
     s.stop().futureValue
   }
+
+  // B-897: a stop that comes while the listeners bind (a fence during a start) must leave none bound, or the unfence's
+  // new server cannot bind the port
+  private def freePort(): Int =
+    val probe = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress)
+    try probe.getLocalPort
+    finally probe.close()
+
+  private def portFree(port: Int): Boolean =
+    scala.util.Try(new java.net.ServerSocket(port, 1, java.net.InetAddress.getLoopbackAddress).close()).isSuccess
+
+  private def onPort(port: Int) =
+    config().copy(listeners = Seq(StratumListener(0, "127.0.0.1", port, Set(Dialect.EthProxy), false)))
+
+  "A stop before the listeners are bound" should "leave none bound, and fail the start (B-897)" taggedAs UnitTest in {
+    val port = freePort()
+    val s = new StratumServer(onPort(port), Map.empty, deps(new AbusePolicy(AbuseSettings()), () => false))
+    // the stop first: the start binds, finds the server stopped, and unbinds what it bound
+    s.stop().futureValue
+    s.start().failed.futureValue shouldBe a[StratumServer.StoppedWhileStarting]
+    portFree(port) shouldBe true
+  }
+
+  "A stop racing a start" should "leave no listener bound, whichever wins (B-897)" taggedAs UnitTest in {
+    val port = freePort()
+    val s = new StratumServer(onPort(port), Map.empty, deps(new AbusePolicy(AbuseSettings()), () => false))
+    val started = s.start()
+    s.stop().futureValue
+    // the start either bound first (the stop unbound it) or was overtaken (it unbound itself)
+    started.transform(scala.util.Success(_))(using scala.concurrent.ExecutionContext.parasitic).futureValue match
+      case scala.util.Success(_)       => ()
+      case scala.util.Failure(failure) => failure shouldBe a[StratumServer.StoppedWhileStarting]
+    portFree(port) shouldBe true
+  }

@@ -60,8 +60,9 @@ import com.chipprbots.ethereum.stratum.share.Judgement
   * keeps the [[WorkerStats]] and the opt-in per-login series of each judged submit.
   *
   * It reports the session's mining events to the [[EventSink]] (S7): `session.opened` at each login, `share.*` for each
-  * judged submit, `block.found` for a block handed to import, and `session.closed`, with why, when a session that had
-  * logged in ends.
+  * judged submit, `block.found` for a block handed to import (after that submit's `share.accepted`, and told even where
+  * the session ended while the block was verified), and `session.closed`, with why, when a session that had logged in
+  * ends.
   */
 object StratumConnection:
 
@@ -225,33 +226,46 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
       private var submitSeq = 0L
       private var awaitedSeq = -1L
 
-      // the job travels with its own submit's answer: block.found names the job that was sealed, whatever else is sent
-      private val submitted = getAsyncCallback[(Long, JValue, Job, Try[Judgement])] {
-        case (seq, requestId, sealedJob, result) =>
-          val late = seq != awaitedSeq
-          // no stack trace: a miner's submits reach this, and one line is enough to find the cause
-          result.failed.foreach(e =>
-            log.warn(
-              s"Stratum session $id: a submit failed${if late then " after its deadline" else ""}: " +
-                s"${e.getClass.getSimpleName}: " +
-                StratumConnection.sanitize(String.valueOf(e.getMessage).take(StratumConnection.LoggedLineChars))
-            )
+      // a submit's answer, on the stage. block.found is not told here: see foundOnce
+      private val submitted = getAsyncCallback[(Long, JValue, Try[Judgement])] { case (seq, requestId, result) =>
+        val late = seq != awaitedSeq
+        // no stack trace: a miner's submits reach this, and one line is enough to find the cause
+        result.failed.foreach(e =>
+          log.warn(
+            s"Stratum session $id: a submit failed${if late then " after its deadline" else ""}: " +
+              s"${e.getClass.getSimpleName}: " +
+              StratumConnection.sanitize(String.valueOf(e.getMessage).take(StratumConnection.LoggedLineChars))
           )
-          // a late result was answered busy already: it answers nothing now, and the session may be waiting for
-          // another submit. The block it found, if any, was handed to import, and is still told of.
-          if !late then
-            awaitedSeq = -1L
-            cancelTimer(VerifyTimer)
-            perform(session.onSubmitted(requestId, result.toEither.map(_.outcome)))
-            // the pushes it held went out after its answer
-            cancelTimer(HoldTimer)
-          // after its share.accepted; the event is the stage's, never the validator's
-          for
-            judgement <- result.toOption
-            header <- judgement.block
-            login <- eventLogin
-          do deps.events.found(id, login, sealedJob, header)
+        )
+        // a late result was answered busy already: it answers nothing now, and the session may be waiting for
+        // another submit. The block it found, if any, was handed to import, and is still told of.
+        if !late then
+          awaitedSeq = -1L
+          cancelTimer(VerifyTimer)
+          perform(session.onSubmitted(requestId, result.toEither.map(_.outcome)))
+          // the pushes it held went out after its answer
+          cancelTimer(HoldTimer)
       }
+
+      // block.found for a submit's block, told once the stage has handled the submit's answer (so after its
+      // share.accepted), or once the stage can no longer handle it (it ended while the block was verified: a peer
+      // disconnect, a kick or ban, a timeout, a stop). The block was handed to import either way, so it is told either
+      // way (events-v1.md: never dropped). `login` and `sealedJob` are the submit's, taken when it was sent; the
+      // feedback completes exactly once, so the block is told once.
+      private def foundOnce(result: Try[Judgement], login: Option[Login], sealedJob: Job): Unit =
+        for
+          judgement <- result.toOption
+          header <- judgement.block
+          who <- login
+        do
+          try deps.events.found(id, who, sealedJob, header)
+          catch
+            case scala.util.control.NonFatal(e) =>
+              log.error(
+                s"Stratum session $id: block.found of block ${header.number.value} was not told: " +
+                  s"${e.getClass.getSimpleName}: " +
+                  StratumConnection.sanitize(String.valueOf(e.getMessage).take(StratumConnection.LoggedLineChars))
+              )
 
       // a ban (by the policy or the operator) that covers this connection closes it, once the replies already queued
       // are written (a peer that does not read them meets the idle timeout)
@@ -283,12 +297,14 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
 
       override def onPush(): Unit =
         val line = grab(in)
-        // a blank line is skipped: not a request, not malformed, and no reset of the idle timeout
+        // a blank line is not a request, not malformed, and no reset of the idle timeout; it still spends the session's
+        // request budget, so a flood of blank lines is closed as any flood is
         if line.trim.nonEmpty then
           active()
           debug(s"< ${line.take(StratumConnection.LoggedLineChars)}")
           refreshThrottle()
           perform(session.onLine(line))
+        else perform(session.onBlankLine())
         pullIfReady()
 
       override def onUpstreamFinish(): Unit =
@@ -302,8 +318,9 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
         ex match
           case _: Framing.FramingException =>
             inputDone = true
-            closeReason = CloseReason.Abuse
             perform(session.onLineTooLong())
+            // after the close it performs, which would read a close without a signal as an error
+            closeReason = CloseReason.Abuse
           case other =>
             closeReason = CloseReason.Error
             endReason = s"the read failed: ${other.getClass.getSimpleName}: " +
@@ -399,9 +416,16 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
             awaitedSeq = seq
             // a verification that never ends must not leave the session unanswered and unread (B-836)
             scheduleOnce(VerifyTimer, deps.verifyDeadline)
+            // the login and job of this submit: block.found names them, whatever the session does meanwhile
+            val submitLogin = eventLogin
             deps
               .submit(job, nonce, mix, difficulty, session.selectedDialect.getOrElse(Dialect.EthProxy))
-              .onComplete(result => submitted.invoke((seq, requestId, job, result)))(using ExecutionContext.parasitic)
+              .onComplete { result =>
+                // completed once the stage handled the answer, or failed once it can no longer (it has stopped)
+                submitted
+                  .invokeWithFeedback((seq, requestId, result))
+                  .onComplete(_ => foundOnce(result, submitLogin, job))(using ExecutionContext.parasitic)
+              }(using ExecutionContext.parasitic)
           case Session.Judged(outcome) =>
             deps.judged(outcome, session.selectedDialect.fold("ethproxy")(_.label))
           case Session.Scored(outcome, difficulty, counted, job) =>
@@ -464,6 +488,8 @@ final class SessionStage(deps: StratumConnection.Deps, remote: InetSocketAddress
           scheduleOnce(FirstRequestTimer, deps.firstRequestTimeout)
         if outbound.size > deps.maxOutbound then
           endReason = s"we closed it: ${outbound.size} lines unread by the peer"
+          // a miner that stops reading is the client's end (CloseReason.Client), unless the node was closing it already
+          if !closing then closeReason = CloseReason.Client
           completeStage()
         else
           if isAvailable(out) && outbound.nonEmpty then write()

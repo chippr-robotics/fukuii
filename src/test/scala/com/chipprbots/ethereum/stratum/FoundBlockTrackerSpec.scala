@@ -209,3 +209,16 @@ class FoundBlockTrackerSpec extends AnyFlatSpec with Matchers:
     f.tracker.snapshot(None, 10).map(_.height) shouldBe Seq(BigInt(10), BigInt(20), BigInt(30))
     f.tracker.snapshot(Some(BigInt(15)), 1).map(_.height) shouldBe Seq(BigInt(20))
   }
+
+  "A block told twice" should "be appended once, and keep its status (B-897)" taggedAs UnitTest in {
+    val f = new Fixture()
+    f.tracker.found(found(100, hash(1)), 1L)
+    f.canonical(BigInt(100)) = hash(1)
+    f.tracker.onHead(BigInt(101))
+    f.tracker.found(found(100, hash(1)), 2L).value.flatMap(_.toOption) shouldBe Some(Right(0L))
+    f.appended.collect { case (b: PoolEventBody.BlockFound, _) => b } should have size 1
+    f.tracker.snapshot(None, 10).map(_.statusLabel) shouldBe Seq("canonical")
+    // another block at the same height is its own
+    f.tracker.found(found(100, hash(2)), 3L)
+    f.appended.collect { case (b: PoolEventBody.BlockFound, _) => b } should have size 2
+  }
