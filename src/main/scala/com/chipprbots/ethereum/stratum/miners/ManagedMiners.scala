@@ -6,7 +6,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
 
 import scala.concurrent.duration.*
 import scala.util.control.NonFatal
@@ -72,7 +74,11 @@ final class ManagedMiners(
 
   private val statuses = new ConcurrentHashMap[String, MinerStatus]()
   private val records = new ConcurrentHashMap[String, PointRecord]()
-  private val locks: Map[String, Object] = miners.map(_.name -> new Object).toMap
+  private val locks: Map[String, ReentrantLock] = miners.map(_.name -> new ReentrantLock()).toMap
+
+  /** Set while a write to the miner runs, from before it waits for the lock: a second write is refused, never queued.
+    */
+  private val inFlight: Map[String, AtomicBoolean] = miners.map(_.name -> new AtomicBoolean(false)).toMap
   @volatile private var scheduler: Option[ScheduledThreadPoolExecutor] = None
 
   miners.foreach { m =>
@@ -200,10 +206,15 @@ final class ManagedMiners(
     * `removepool`) must name the pool `expected` (its URL and user, as the operator confirmed it): `pools` is read
     * again first, and where that number is now another pool, nothing is sent.
     */
-  def command(name: String, write: MinerWrite, expected: Option[(String, String)] = None): Either[String, String] =
+  def command(
+      name: String,
+      write: MinerWrite,
+      expected: Option[(String, String)] = None,
+      until: Option[Long] = None
+  ): Either[String, String] =
     writable(name).flatMap { m =>
-      lockOf(m) {
-        val c = client(m)
+      writing(m, until) {
+        val c = client(m, until)
         val checked = (write, expected) match
           case (MinerWrite.SwitchPool(n), Some(e))  => samePool(c, n, e).map(_ => ())
           case (MinerWrite.EnablePool(n), Some(e))  => samePool(c, n, e).map(_ => ())
@@ -227,7 +238,7 @@ final class ManagedMiners(
           result.left.map(f => outcome(write.word, f))
         }
         // the next poll shows what changed; a write whose reply was lost is never sent again
-        pollOnce(m.name)
+        pollAfter(m, until)
         said.map(msg => s"${m.name}: ${write.word} done ($msg)").left.map(why => s"${m.name}: $why")
       }
     }
@@ -261,11 +272,19 @@ final class ManagedMiners(
     * back to. The record is written before addpool and the switch, so a pool added, or a switch, whose reply is lost
     * can still be restored.
     */
-  def pointHere(name: String, url: String, user: String, before: (String, String)): Either[String, String] =
+  def pointHere(
+      name: String,
+      url: String,
+      user: String,
+      before: (String, String),
+      until: Option[Long] = None
+  ): Either[String, String] =
     writable(name).flatMap { m =>
-      lockOf(m) {
-        val c = client(m)
+      writing(m, until) {
+        val c = client(m, until)
         val result = for
+          // what addpool cannot carry is refused before anything is read, recorded or sent: no record is left behind
+          _ <- CgminerClient.poolRefusal(url, user, PointPassword).map(why => s"$why: nothing was sent").toLeft(())
           _ <- Option(records.get(m.name))
             .map(r => s"point-here is recorded already (back to ${r.beforeUrl}): restore first")
             .toLeft(())
@@ -320,7 +339,7 @@ final class ManagedMiners(
             )
         yield s"${m.name}: pointed at this node (pool ${ours.index}, $url as $user" +
           s"${if existing.isEmpty then ", added" else ", listed already"}); restore switches back to ${active.url}"
-        pollOnce(m.name)
+        pollAfter(m, until)
         result.left.map(why => s"${m.name}: $why")
       }
     }
@@ -329,10 +348,10 @@ final class ManagedMiners(
     * miner no longer works for it. The record is kept until both are done, so a restore that stopped half-way can be
     * run again; [[forget]] drops one that cannot be.
     */
-  def restore(name: String): Either[String, String] =
+  def restore(name: String, until: Option[Long] = None): Either[String, String] =
     writable(name).flatMap { m =>
-      lockOf(m) {
-        val c = client(m)
+      writing(m, until) {
+        val c = client(m, until)
         val result = for
           r <- Option(records.get(m.name)).toRight("no point-here is recorded for it: there is nothing to restore")
           pools <- c.pools().left.map(f => s"its pools could not be read, so nothing was sent: ${f.message}")
@@ -368,7 +387,7 @@ final class ManagedMiners(
                   s"switched back to ${r.beforeUrl} and removed this node's pool"
                 }
         yield s"${m.name}: $said"
-        pollOnce(m.name)
+        pollAfter(m, until)
         result.left.map(why => s"${m.name}: $why")
       }
     }
@@ -396,7 +415,38 @@ final class ManagedMiners(
           case s if s.reachable.isEmpty        => Left(NotPolled(m.name))
           case s => Left(s"${m.name} did not answer its last poll (${s.error.getOrElse("no answer")}): nothing is sent")
 
-  private def lockOf[A](m: ManagedMiner)(body: => A): A = locks(m.name).synchronized(body)
+  private def lockOf[A](m: ManagedMiner)(body: => A): A =
+    val lock = locks(m.name)
+    lock.lock()
+    try body
+    finally lock.unlock()
+
+  /** A write to `m`: refused where another is in flight; then under the miner's lock, waited for until `until` (a
+    * `System.nanoTime` deadline) where one is given, and refused, with nothing sent, where it is not free by then.
+    */
+  private def writing(m: ManagedMiner, until: Option[Long])(body: => Either[String, String]): Either[String, String] =
+    val flag = inFlight(m.name)
+    if !flag.compareAndSet(false, true) then Left(InFlight(m.name))
+    else
+      try
+        val lock = locks(m.name)
+        val held =
+          until.fold { lock.lock(); true }(t => lock.tryLock((t - System.nanoTime()).max(0L), TimeUnit.NANOSECONDS))
+        if !held then
+          Left(
+            s"${m.name}: a poll held it past the write's deadline: nothing was sent; read its status, then try again"
+          )
+        else
+          try body
+          finally lock.unlock()
+      finally flag.set(false)
+
+  /** The poll after a write, under the miner's lock: skipped where `until` leaves less than a whole poll's deadline, so
+    * a bounded write ends by its deadline and a short poll never marks the miner down; the next scheduled poll reads
+    * it.
+    */
+  private def pollAfter(m: ManagedMiner, until: Option[Long]): Unit =
+    if until.forall(t => t - System.nanoTime() >= (settings.callTimeout * PollCalls).toNanos) then poll(m)
 
 object ManagedMiners:
 
@@ -417,6 +467,13 @@ object ManagedMiners:
 
   def NotPolled(name: String): String = s"$name has not answered a poll yet: nothing is sent to it"
 
+  /** What a write's answer says where a command may have reached the miner and no reply told how it ended. */
+  val OutcomeUnknown: String = "outcome is not known"
+
+  /** A write while another to the same miner runs: refused, so a client that retries cannot queue a duplicate. */
+  def InFlight(name: String): String =
+    s"a write to $name is in flight: nothing was sent; read its status once it ends, then try again"
+
   private val log = LoggerFactory.getLogger(classOf[ManagedMiners])
 
   private def where(m: ManagedMiner): String = s"${m.address}:${m.port}"
@@ -424,7 +481,7 @@ object ManagedMiners:
   /** A write that failed: whether it may still have been carried out. */
   private[miners] def outcome(word: String, f: CgminerFailure): String =
     if f.sent && !f.isInstanceOf[CgminerFailure.Refused] then
-      s"$word's outcome is not known (${f.message}); it is not sent again: check the pools"
+      s"$word's $OutcomeUnknown (${f.message}); it is not sent again: check the pools"
     else s"$word failed (${f.message})"
 
   /** The login `point-here` gives by default (`contracts/stratum.md`: `<address>.<worker>`, the address the coinbase of

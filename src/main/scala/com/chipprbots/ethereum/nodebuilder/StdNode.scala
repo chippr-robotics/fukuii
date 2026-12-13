@@ -915,14 +915,16 @@ abstract class BaseNode extends Node:
   private def warnOnExposedNamespaces(): Unit =
     val http = jsonRpcConfig.httpServerConfig
     val ws = jsonRpcConfig.wsServerConfig
-    RpcExposureCheck
-      .warnings(
-        Seq(
-          RpcExposureCheck.Transport("HTTP", "http", http.enabled, http.interface, jsonRpcConfig.httpApis),
-          RpcExposureCheck.Transport("WebSocket", "ws", ws.enabled, ws.interface, jsonRpcConfig.wsApis)
-        )
-      )
-      .foreach(warning => log.warn(warning))
+    val transports = Seq(
+      RpcExposureCheck.Transport("HTTP", "http", http.enabled, http.interface, jsonRpcConfig.httpApis),
+      RpcExposureCheck.Transport("WebSocket", "ws", ws.enabled, ws.interface, jsonRpcConfig.wsApis)
+    )
+    RpcExposureCheck.warnings(transports).foreach(warning => log.warn(warning))
+    // B-896: the MCP miner writes, said at every start they are on, and warned where `mcp` reaches other hosts
+    val mcpExposed = transports.filter(t => RpcExposureCheck.exposedNamespaces(t).contains("mcp")).map(_.name)
+    com.chipprbots.ethereum.jsonrpc.mcp.McpStratum
+      .writesNotices(com.chipprbots.ethereum.jsonrpc.mcp.McpStratum.minerWritesOf(instanceConfig.config), mcpExposed)
+      .foreach(_.fold(warning => log.warn(warning), line => log.info(line)))
 
   /** Starts the WebSocket server. Over TLS it waits for the bind, and a bind that fails stops the node (spec 030
     * FR-011): a node that ran on would leave the operator believing WSS is served. Plaintext keeps its asynchronous

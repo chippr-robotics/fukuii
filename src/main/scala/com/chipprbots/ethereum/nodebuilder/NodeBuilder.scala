@@ -1645,7 +1645,26 @@ trait FukuiiServiceBuilder:
 
 trait McpServiceBuilder:
   self: PeerManagerActorBuilder & SyncControllerBuilder & ActorSystemBuilder & BlockchainBuilder &
-    BlockchainConfigBuilder & NodeStatusBuilder & StorageBuilder =>
+    BlockchainConfigBuilder & NodeStatusBuilder & StorageBuilder & StratumAbuseBuilder & MiningBuilder &
+    InstanceConfigProvider =>
+
+  /** The stratum service and managed miners the MCP stratum tools read and write (B-896): stratum only on ETC and on a
+    * role that mines; the miner writes only with `fukuii.network.rpc.mcp.miner-writes = true`.
+    */
+  lazy val mcpStratum: com.chipprbots.ethereum.jsonrpc.mcp.McpStratum =
+    val role = instanceConfig.role
+    val refusal =
+      if !com.chipprbots.ethereum.console.TuiView.miningOn(blockchainConfig.networkType) then
+        Some("stratum runs on ETC proof-of-work chains only")
+      else if !RoleProfile.of(role).mayMine then Some(s"the ${role.key} role does not run stratum (only ingest does)")
+      else None
+    com.chipprbots.ethereum.jsonrpc.mcp.McpStratum(
+      pool = stratumPool,
+      miners = stratumMiners,
+      refusal = refusal,
+      coinbase = () => coinbaseProvider.workEtherbase,
+      minerWrites = com.chipprbots.ethereum.jsonrpc.mcp.McpStratum.minerWritesOf(instanceConfig.config)
+    )
 
   lazy val mcpService = new McpService(
     peerManager,
@@ -1653,7 +1672,8 @@ trait McpServiceBuilder:
     blockchainReader,
     blockchainConfig,
     nodeStatusHolder,
-    storagesInstance.storages.transactionMappingStorage
+    storagesInstance.storages.transactionMappingStorage,
+    mcpStratum
   )(using classicSystem.dispatcher, classicSystem.toTyped.scheduler)
 
 trait KeyStoreBuilder:
