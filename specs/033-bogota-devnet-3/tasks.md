@@ -267,6 +267,9 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
 - [ ] T012 Differential RPC: a corpus of frame transactions sent to fukuii and a reference client; compare receipts,
   `debug_traceTransaction` and gas (from 032 T096)
   FR-015 (B-921): execution-apis PR-907 is pinned at `ee6168bf` and PR-909 at `5ff22acc`, both unmerged
-  (docs/specifications/FRAME-TRANSACTIONS.md, read 2026-12-13). PR-907's encoding is done. Traces are not: fukuii's
-  frames do not reach the tracer (B-733), PR-909 and go-ethereum hegota-devnet-0 @ 94a7e8fa disagree on the shape,
-  and which to follow is the owner's call. Until then T012 can compare receipts and gas, not traces
+  (docs/specifications/FRAME-TRANSACTIONS.md, read 2026-12-13). PR-907's encoding is done. The traces follow PR-909,
+  as the owner chose (go-ethereum hegota-devnet-0 @ 94a7e8fa does not implement it): `callTracer`, the Parity trace,
+  `vmTrace`, the opcode logger and `prestateTracer` see every frame (`FrameTxTraceSpec`). Not done: `stateDiff` (fukuii
+  has none for any transaction). No reference client implements PR-909 yet (go-ethereum
+  hegota-devnet-0 @ 94a7e8fa does not), so T012 compares receipts and gas now; the trace comparison waits on a second
+  implementation

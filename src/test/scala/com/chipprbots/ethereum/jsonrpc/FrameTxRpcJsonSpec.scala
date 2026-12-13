@@ -85,6 +85,16 @@ class FrameTxRpcJsonSpec extends AnyFlatSpec with Matchers:
     field(fs(1), "data") shouldBe Some(JString("0x"))
   }
 
+  // execution-apis PR-909 "Transaction object": `gas` is the transaction gas limit (intrinsic plus every frame's limits,
+  // or the calldata floor plus the state limits), the root `gas` of its callTracer trace.
+  it should "carry the transaction gas limit as `gas`" taggedAs (UnitTest, RPCTest) in {
+    val t = frameTx()
+    val json = transactionResponseJsonEncoder.encodeJson(
+      TransactionResponse(SignedTransaction(t), Some(header(false)), Some(0))
+    )
+    field(json, "gas") shouldBe Some(JString("0x" + FrameTransaction.maxGas(t).toString(16)))
+  }
+
   it should "render a pending frame transaction the same way (no block fields)" taggedAs (UnitTest, RPCTest) in {
     val json = transactionResponseJsonEncoder.encodeJson(TransactionResponse(SignedTransaction(frameTx())))
     field(json, "blockHash") shouldBe Some(JNull)

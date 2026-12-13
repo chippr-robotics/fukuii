@@ -459,12 +459,13 @@ class BlockPreparator(
   )(implicit blockchainConfig: BlockchainConfig): TxResult = stx.tx match
     // EIP-8141: a frame transaction replayed outside block execution (trace replays of an imported block) runs the
     // same frame loop as `executeTransactions`. It was valid when its block was imported, so a Left here means the
-    // replay diverged from import: fail loudly. No tracer sees inside frames yet.
+    // replay diverged from import: fail loudly. A tracer rides on a VM of its own, as for every other transaction, and
+    // sees each frame (execution-apis PR-909); without one the loop runs on `vm` exactly as import does.
     case ft: FrameTransaction =>
-      FrameTxExecutor.execute(this, vm, ft, blockHeader, world, accessRecorder) match
+      val frameVm = tracer.fold(vm)(t => new VMImpl(Some(t)))
+      FrameTxExecutor.execute(this, frameVm, ft, blockHeader, world, accessRecorder) match
         case Right(outcome) => outcome.result
-        case Left(why) =>
-          throw new IllegalStateException(s"frame transaction ${stx.hash.toHex} is invalid on replay: $why")
+        case Left(why)      => throw new InvalidFrameTransaction(stx.hash.toHex, why)
     case _ => executeSingleCallTransaction(stx, senderAddress, blockHeader, world, overrides, accessRecorder, tracer)
 
   private def executeSingleCallTransaction(

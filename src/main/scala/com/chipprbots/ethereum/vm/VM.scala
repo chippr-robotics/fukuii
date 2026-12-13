@@ -158,6 +158,8 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
                 context.endowment > UInt256.Zero && context.callerAddr != recipientAddr
               then Seq(AmsterdamGas.transferLog(context.callerAddr, recipientAddr, context.endowment))
               else Nil
+            // the call's own log, told to a tracer as the call starts (it precedes the logs its code emits)
+            if transferLogs.nonEmpty then tracer.foreach(t => transferLogs.foreach(t.onLog))
 
             if PrecompiledContracts.isDefinedAt(context1) then
               // Spec 021 S4, Rule M7: the precompile's output is always owned. Its input is a view of the caller's
@@ -337,7 +339,10 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
               val endowedState =
                 if context.evmConfig.eip7708Enabled && context.endowment > UInt256.Zero &&
                   context.callerAddr != contractAddr
-                then initialState.withLog(AmsterdamGas.transferLog(context.callerAddr, contractAddr, context.endowment))
+                then
+                  val transfer = AmsterdamGas.transferLog(context.callerAddr, contractAddr, context.endowment)
+                  tracer.foreach(_.onLog(transfer))
+                  initialState.withLog(transfer)
                 else initialState
 
               val execResult = exec(endowedState).toResult

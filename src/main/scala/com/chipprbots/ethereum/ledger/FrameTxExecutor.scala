@@ -14,8 +14,17 @@ import com.chipprbots.ethereum.vm.FrameJournal
 import com.chipprbots.ethereum.vm.FrameTxEnv
 import com.chipprbots.ethereum.vm.PrecompiledContracts
 import com.chipprbots.ethereum.vm.ProgramContext
+import com.chipprbots.ethereum.vm.ProgramError
+import com.chipprbots.ethereum.vm.ProgramErrorText
 import com.chipprbots.ethereum.vm.ProtocolVerifiers
 import com.chipprbots.ethereum.vm.RevertOccurs
+
+/** A frame transaction that no longer executes when replayed: no frame approved payment, or a VERIFY or proof frame
+  * failed. It has no receipt, so a trace has nothing to show for it (execution-apis PR-909: "A transaction that is
+  * invalid ... has no receipt"); a trace method answers it with an error.
+  */
+final class InvalidFrameTransaction(val txHash: String, val reason: String)
+    extends IllegalStateException(s"frame transaction $txHash is invalid on replay: $reason")
 
 /** The EIP-8141 frame loop (ETH Bogotá), pinned at EIPs PR-12714 @ 75fa26cc: "Behavior", "Proof Frames", "Default
   * code", "Gas Accounting" (frame gas pools, state-gas attribution, settlement, block-level accounting) and atomic
@@ -34,6 +43,32 @@ private[ledger] object FrameTxExecutor:
   /** The blob base fee the validator's fee-budget check uses; the two must agree. */
   def blobBaseFeeAt(header: BlockHeader)(implicit blockchainConfig: BlockchainConfig): BigInt =
     BlobGasUtils.getBlobGasPrice(header.excessBlobGas.getOrElse(BigInt(0)), header.unixTimestamp, blockchainConfig)
+
+  // The errors a tracer is told for a frame that failed without running code (execution-apis PR-909 leaves the text open).
+  private val OutOfGasText = "out of gas"
+  private val OutOfStateGasText = "out of state gas"
+  private val RevertedText = "execution reverted"
+  private val InsufficientBalanceText = "insufficient balance for transfer"
+  private val ProtocolVerifierText = "call to a protocol verifier"
+
+  /** What a tracer is told about the frame that is running, besides its receipt: whether it ran code and what the code
+    * returned or failed with. Written only when a tracer is attached, read only by the tracer hooks.
+    */
+  final private class FrameObservation:
+    var ran: Boolean = false
+    var error: Option[String] = None
+    // why a frame that never ran code (or failed before it) ended, as the loop's own arm knows it
+    var reason: Option[String] = None
+    var output: ByteString = ByteString.empty
+    def reset(): Unit =
+      ran = false
+      error = None
+      reason = None
+      output = ByteString.empty
+    def entered(failure: Option[ProgramError], returned: ByteString): Unit =
+      ran = true
+      error = failure.map(ProgramErrorText.vmErrorMessage)
+      output = returned
 
   /** Everything a frame revert or an atomic-batch unroll restores. */
   final private case class Journaled(
@@ -65,7 +100,16 @@ private[ledger] object FrameTxExecutor:
             val baseFee = header.baseFee.getOrElse(BigInt(0))
             val blobBaseFee = blobBaseFeeAt(header)
             val maxCost = FrameTransaction.maxCost(tx, baseFee, blobBaseFee)
-            settle(preparator, tx, header, maxCost, baseFee, blobBaseFee, s, payer, accessRecorder)
+            settle(preparator, tx, header, maxCost, baseFee, blobBaseFee, s, payer, accessRecorder).map { outcome =>
+              // execution-apis PR-909: the root ends with the receipt's gasUsed and fails when the receipt's single
+              // status is 0 (a frame failed or was skipped).
+              vm.tracer.foreach { t =>
+                t.onFramePayer(payer)
+                val failed = outcome.frames.exists(_.status != FrameReceipt.Success)
+                t.onTxEnd(outcome.result.gasUsed, ByteString.empty, Option.when(failed)("frame failed"))
+              }
+              outcome
+            }
       }
 
   /** What the frames up to and including a validation prefix's last frame did: who approved payment, whether the sender
@@ -115,6 +159,12 @@ private[ledger] object FrameTxExecutor:
     val precompiles = PrecompiledContracts.getContracts(config, header).keySet
     val frames = tx.frames
     BlockAccessRecorder.account(accessRecorder, sender)
+
+    // Tracing (execution-apis PR-909): the hooks below only observe what the loop already decided; with no tracer on
+    // `vm` nothing here runs and `obs` is empty, so state, gas and receipts are the same.
+    val tracer = vm.tracer
+    val obs: Option[FrameObservation] = tracer.map(_ => new FrameObservation)
+    tracer.foreach(_.onFrameTxStart(sender, coinbase, FrameTransaction.maxGas(tx)))
 
     // A valid transaction proves every claim, and proof frames lead, so the claim set is fixed before any other frame.
     val claims: Set[FrameTransaction.Claim] = FrameTransaction.proofClaims(tx, sigHash)
@@ -207,7 +257,9 @@ private[ledger] object FrameTxExecutor:
               BlockAccessRecorder.account(accessRecorder, target)
               val ctx =
                 context(s, i, FrameTransaction.EntryPoint, target, gasLeft, 0, input, 0, true, true, access + target)
-              vm.run(ctx).error.isEmpty
+              val result = vm.run(ctx)
+              obs.foreach(_.entered(result.error, result.returnData))
+              result.error.isEmpty
       }
       if holds then Right(FrameReceipt(FrameReceipt.Success, f.executionLimit, 0, Nil))
       else Left(s"proof frame $i: the claim does not hold")
@@ -224,6 +276,13 @@ private[ledger] object FrameTxExecutor:
       val halted: (Journaled, FrameReceipt, Boolean) = (s, FrameReceipt(FrameReceipt.Failure, exec, 0, Nil), true)
       def reverted(used: BigInt): (Journaled, FrameReceipt, Boolean) =
         (s, FrameReceipt(FrameReceipt.Failure, used, 0, Nil), true)
+      // the same two outcomes, with the reason a tracer is told (observation only)
+      def haltedFor(reason: String): (Journaled, FrameReceipt, Boolean) =
+        obs.foreach(_.reason = Some(reason))
+        halted
+      def revertedFor(reason: String)(used: BigInt): (Journaled, FrameReceipt, Boolean) =
+        obs.foreach(_.reason = Some(reason))
+        reverted(used)
       val isVerifier = FrameTransaction.ProtocolVerifiers.contains(target)
       lazy val code = s.world.getCode(target)
       // EELS `resolve_delegated_code_address`: a delegation designation at a protocol verifier's address is not
@@ -247,25 +306,28 @@ private[ledger] object FrameTxExecutor:
       // the new-account state charge, then the EIP-7702 delegation access, then dispatch.
       if mode == Frame.ModeSender && !s.journal.senderApproved then
         Left(s"frame $i: SENDER frame before execution approval")
-      else if entry > exec then Right(halted)
+      else if entry > exec then Right(haltedFor(OutOfGasText))
       else
         BlockAccessRecorder.account(accessRecorder, target)
         if isDefaultVerify then
-          Right(defaultVerify(s, i, f, target, entry, f.stateLimit, s.warm + target, halted, reverted))
+          Right(
+            defaultVerify(s, i, f, target, entry, f.stateLimit, s.warm + target, haltedFor, revertedFor(RevertedText))
+          )
         else if f.value != 0 && s.world.getBalance(caller).toBigInt < f.value then
           // "the frame reverts, consuming the gas charged so far": the entry access only. The delegation is not
           // resolved yet, so its target is neither charged nor recorded.
-          Right(reverted(entry))
+          Right(revertedFor(InsufficientBalanceText)(entry))
         // After the balance check and before the frame's EVM entry (the new-account charge, the delegation access),
         // as execution-specs orders it. The frame's value goes from the sender to itself and is not moved.
-        else if isSetDelegate then Right(setDelegate(s, f, entry, s.warm + target, halted, reverted))
-        else if creation > f.stateLimit then Right(halted)
-        else if entry + delegationCharge > exec then Right(halted)
+        else if isSetDelegate then
+          Right(setDelegate(s, f, entry, s.warm + target, haltedFor, revertedFor(RevertedText)))
+        else if creation > f.stateLimit then Right(haltedFor(OutOfStateGasText))
+        else if entry + delegationCharge > exec then Right(haltedFor(OutOfGasText))
         else
           // EIP-7928: the delegated code load is an access, recorded once its charge is paid (as for a top-level call,
           // BlockPreparator.recordPreExecutionReads).
           delegation.foreach(BlockAccessRecorder.account(accessRecorder, _))
-          if isVerifier then Right(halted)
+          if isVerifier then Right(haltedFor(ProtocolVerifierText))
           else
             val warm = s.warm + target ++ delegation
             val stateLeft = f.stateLimit - creation
@@ -284,7 +346,13 @@ private[ledger] object FrameTxExecutor:
                 false,
                 warm
               )
-            Right(completed(s, f, vm.run(ctx), halted, reverted))
+            val result = vm.run(ctx)
+            // EIP-8141 "Default code": a target with the empty code hash runs default code, which does not enter the
+            // EVM, in every mode (execution-apis PR-909); a precompile does run.
+            obs.foreach { o =>
+              if code.nonEmpty || precompiles.contains(target) then o.entered(result.error, result.returnData)
+            }
+            Right(completed(s, f, result, halted, reverted))
 
     // "Default code", VERIFY: no execution gas of its own; the frame's only charge was the entry access.
     def defaultVerify(
@@ -295,7 +363,7 @@ private[ledger] object FrameTxExecutor:
         entry: BigInt,
         stateLeft: BigInt,
         warm: Set[Address],
-        halted: (Journaled, FrameReceipt, Boolean),
+        halted: String => (Journaled, FrameReceipt, Boolean),
         reverted: BigInt => (Journaled, FrameReceipt, Boolean)
     ): (Journaled, FrameReceipt, Boolean) =
       val scope = f.flags & Frame.ApproveScopeMask
@@ -309,7 +377,7 @@ private[ledger] object FrameTxExecutor:
               false
             )
           case FrameApproval.Outcome.Reverted => reverted(entry)
-          case FrameApproval.Outcome.Halted   => halted
+          case FrameApproval.Outcome.Halted   => halted(OutOfStateGasText)
 
     // "Default code", set-delegate operation (EIP-8141 @ 2a8d5a46; execution-specs `execute_default_set_delegate_code`).
     // Malformed data, a zero delegate, or no secp256k1 claim of the sender over the signature hash reverts, with the
@@ -323,7 +391,7 @@ private[ledger] object FrameTxExecutor:
         f: Frame,
         entry: BigInt,
         warm: Set[Address],
-        halted: (Journaled, FrameReceipt, Boolean),
+        halted: String => (Journaled, FrameReceipt, Boolean),
         reverted: BigInt => (Journaled, FrameReceipt, Boolean)
     ): (Journaled, FrameReceipt, Boolean) =
       val data = f.data
@@ -335,7 +403,8 @@ private[ledger] object FrameTxExecutor:
         val newAccount = if s.world.isAccountDead(sender) then FrameTransaction.NewAccountStateGas else BigInt(0)
         val stateGas = newAccount + AmsterdamGas.GasAuthBase
         val executionGas = entry + AmsterdamGas.AccountWrite
-        if executionGas > f.executionLimit || stateGas > f.stateLimit then halted
+        if executionGas > f.executionLimit then halted(OutOfGasText)
+        else if stateGas > f.stateLimit then halted(OutOfStateGasText)
         else
           // The account is created if absent and its code hash set now, not at persist: `isAccountDead` reads the
           // account's hash, so a later frame's approval sees an existing sender and charges no second creation, and
@@ -389,29 +458,74 @@ private[ledger] object FrameTxExecutor:
         case Some(_)            => halted
 
     // ── The loop, with atomic batches ──
+    // A frame's trace entry: STATICCALL for a VERIFY frame and for a proof frame's pure context, else CALL; the caller is
+    // the sender for SENDER and ENTRY_POINT otherwise (EIP-8141 "Behavior"); a static frame carries no value.
+    def frameStarted(i: Int, f: Frame): Unit =
+      tracer.foreach { t =>
+        val static = f.isProof || f.mode == Frame.ModeVerify
+        val caller = if f.mode == Frame.ModeSender then sender else FrameTransaction.EntryPoint
+        obs.foreach(_.reset())
+        t.onFrameStart(
+          i,
+          if static then "STATICCALL" else "CALL",
+          caller,
+          f.resolvedTarget(sender),
+          f.executionLimit,
+          if static then BigInt(0) else f.value,
+          f.data
+        )
+      }
+
+    // The error is the VM's own text when the frame ran code, else the reason of the arm that ended it (`stop`), never
+    // inferred from the gas it used.
+    def frameEnded(i: Int, r: FrameReceipt): Unit =
+      tracer.foreach { t =>
+        val seen = obs.getOrElse(new FrameObservation)
+        val error = r.status match
+          case FrameReceipt.Success => None
+          case FrameReceipt.Skipped => Some("frame skipped")
+          case _ =>
+            seen.error.orElse(seen.reason).orElse(Some("execution reverted"))
+        t.onFrameEnd(i, r.executionGasUsed, if seen.ran then seen.output else ByteString.empty, error, seen.ran)
+      }
+
     @scala.annotation.tailrec
     def loop(s: Journaled, i: Int, batchSnapshot: Option[Journaled]): Either[String, Journaled] =
       if i > lastFrame then Right(s)
       else
         val f = frames(i)
         if f.isProof then
+          frameStarted(i, f)
           proof(s, i, f) match
             case Left(why) => Left(why)
-            case Right(r)  => loop(s.copy(receipts = s.receipts :+ r), i + 1, batchSnapshot)
+            case Right(r) =>
+              frameEnded(i, r)
+              loop(s.copy(receipts = s.receipts :+ r), i + 1, batchSnapshot)
         else
           val snapshot = if batchStart(i) then Some(s) else batchSnapshot
+          frameStarted(i, f)
           run(s, i, f) match
             case Left(why)                                         => Left(why)
             case Right((_, _, true)) if f.mode == Frame.ModeVerify => Left(s"VERIFY frame $i failed")
-            case Right((_, receipt, true)) if inBatch(i)           =>
+            case Right((_, receipt, true)) if inBatch(i) =>
+              frameEnded(i, receipt)
               // Unroll the batch: back to its start, executed frames keep status and execution gas with no logs and no
               // state gas, the rest of the batch is skipped.
               val snap = snapshot.getOrElse(throw new IllegalStateException("batch without a snapshot"))
               val executed = (s.receipts.drop(snap.receipts.size) :+ receipt).map(_.copy(stateGasUsed = 0, logs = Nil))
               val end = batchEnd(i)
               val skipped = Vector.fill(end - i)(FrameReceipt(FrameReceipt.Skipped, 0, 0, Nil))
+              tracer.foreach { t =>
+                (snap.receipts.size until i).foreach(t.onFrameRolledBack)
+                (i + 1 to end).foreach { k =>
+                  frameStarted(k, frames(k))
+                  frameEnded(k, skipped(k - i - 1))
+                }
+              }
               loop(snap.copy(receipts = snap.receipts ++ executed ++ skipped), end + 1, None)
-            case Right((next, receipt, _)) => loop(next.copy(receipts = next.receipts :+ receipt), i + 1, snapshot)
+            case Right((next, receipt, _)) =>
+              frameEnded(i, receipt)
+              loop(next.copy(receipts = next.receipts :+ receipt), i + 1, snapshot)
 
     val start = Journaled(
       world0,
