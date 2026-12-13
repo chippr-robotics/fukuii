@@ -2358,10 +2358,41 @@ class PendingTransactionsManagerSpec
       val good: ByteString = RealSidecar.version1(blob, Seq(RealSidecar.blob), RealSidecar.cellProofs(RealSidecar.blob))
       deliver(Seq(blob), Map(blob.hash.value -> good))
       eventually(pooled shouldBe Seq(blob.hash.value))
+      sidecarChecks.get shouldBe 1
       BlobRedelivery.now.addAndGet(3.minutes.toMillis)
       deliver(Seq(blob), Map(blob.hash.value -> good))
       eventually(pooled shouldBe Seq(blob.hash.value))
       peerManager.expectNoMessage(200.millis)
+      // the bytes it stores: verified once, on their way in
+      sidecarChecks.get shouldBe 1
+    )
+
+  // The complement of the skip: other bytes for a pooled tx, valid ones, are verified, and the stored bytes stay.
+  it should "verify once, and keep the stored bytes of, a pooled tx a peer delivers again with other valid bytes" taggedAs UnitTest in
+    (new BlobDeliverySetup(headTimestamp = 150L):
+      val blob: SignedTransaction = realBlobTx()
+      // at a Prague head, the EIP-4844 form
+      val legacy: ByteString =
+        RealSidecar.version0(blob, Seq(RealSidecar.blob), Seq(RealSidecar.blobProof(RealSidecar.blob)))
+      deliver(Seq(blob), Map(blob.hash.value -> legacy))
+      eventually(pooled shouldBe Seq(blob.hash.value))
+      sidecarChecks.get shouldBe 1
+
+      // at an Osaka head, the same tx again in the EIP-7594 form: other bytes, valid
+      headNow.set(200L)
+      deliver(
+        Seq(blob),
+        Map(
+          blob.hash.value -> RealSidecar.version1(blob, Seq(RealSidecar.blob), RealSidecar.cellProofs(RealSidecar.blob))
+        )
+      )
+      eventually(sidecarChecks.get shouldBe 2)
+      peerManager.expectNoMessage(200.millis)
+      pooled shouldBe Seq(blob.hash.value)
+      pendingTransactionsManager
+        .ask[BlobSidecarsResponse](ref => GetBlobSidecarsReq(Seq(blob.hash.value), ref))
+        .futureValue
+        .networkForms shouldBe Map(blob.hash.value -> legacy)
     )
 
   it should "ask for the cells of, and keep the peer of, a blob tx delivered without its blobs (ETH72 form), at an Osaka head" taggedAs (
@@ -2642,10 +2673,16 @@ class PendingTransactionsManagerSpec
         ) { case (trie, (address, account)) => trie.put(crypto.kec256(address.toArray), account) }
         .getRootHash
 
-    private val head: Block = Block(
+    /** The head's timestamp, which a spec may move (B-910: a sidecar delivered at one fork, again at the next). */
+    val headNow: java.util.concurrent.atomic.AtomicLong = new java.util.concurrent.atomic.AtomicLong(headTimestamp)
+
+    /** How many times the pool has verified a peer's blob sidecar (the full check, KZG proofs included). */
+    val sidecarChecks: java.util.concurrent.atomic.AtomicInteger = new java.util.concurrent.atomic.AtomicInteger(0)
+
+    private def head: Block = Block(
       header = locally {
         val header = com.chipprbots.ethereum.Fixtures.Blocks.ValidBlock.header.copy(
-          unixTimestamp = com.chipprbots.ethereum.domain.Timestamp(headTimestamp),
+          unixTimestamp = com.chipprbots.ethereum.domain.Timestamp(headNow.get()),
           extraFields = HefPostOlympia(BaseFeeCalculator.InitialBaseFee)
         )
         if state.isEmpty then header
@@ -2669,7 +2706,11 @@ class PendingTransactionsManagerSpec
         blockchainReader = readerAtHead,
         stateStorage = if state.isEmpty then null else stateStorage,
         chainConfig = chainConfig,
-        clock = clock
+        clock = clock,
+        peerSidecarCheck = Some { (tx, sidecar, at) =>
+          sidecarChecks.incrementAndGet()
+          TxAdmission.peerSidecarRejection(tx, sidecar, at)(using chainConfig)
+        }
       ),
       s"ptm-test-head-${java.util.UUID.randomUUID()}"
     )
