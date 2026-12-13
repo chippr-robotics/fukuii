@@ -124,31 +124,53 @@ object PendingTransactionsManager:
 
   private[transactions] def nextFrameTicket(): Long = frameTicketSource.incrementAndGet()
 
-  /** Whether a refusal of a peer's frame transaction at the dispatch-time re-stamp (its job read again at the head it
-    * starts at, or against a pool that moved while it waited, B-858 S3, B-889) is left unremembered, so that the
-    * transaction is fetched again when announced again (B-893). The refusals go-ethereum's tx fetcher does not keep
-    * (hegota-devnet-0 @ 94a7e8fa, `eth/fetcher/tx_fetcher.go` `handleAddErrors`: only `ErrUnderpriced`,
-    * `ErrReplaceUnderpriced` and `ErrTxGasPriceTooLow` go into its `underpriced` set) that the queue's wait can cause:
-    *   - the pool's state at the time: the payer's exposure (framepool `checkPayer`: `core.ErrInsufficientFunds`), the
-    *     paymaster cap and a delegated sender's in-flight limit (`txpool.ErrInflightTxLimitReached`), the sender's
-    *     pending frame transaction (`ErrSenderPending`) and another subpool's reservation (`ErrAlreadyReserved`);
-    *   - the type gate at a head across the fork (`ErrTxTypeNotSupported`), which the verdict's stale-rules drop leaves
-    *     unremembered too.
+  /** Whether `why` refuses a peer's frame transaction for the pool's state at that moment, which another block or
+    * another transaction leaving the pool can undo, and which a relayer cannot see: such a refusal is not remembered
+    * ([[refusedFrames]]), so that a later announcement of the transaction is fetched again (B-893, B-909). One rule at
+    * every stage a peer's frame transaction meets the pool's rules: its delivery's dry run, its verdict and the
+    * re-stamp when it starts. Each refusal is still charged as before at the stage that meets it
+    * ([[FrameEvaluationConfig.admissionCharge]]); the redispatch dry run remembers and counts nothing, as before.
     *
-    * None of them asks another announcer: the pool's state that refused it holds still, so an announcer asked now would
-    * deliver into the same refusal at its intake, counted against it and remembered; and while type 0x06 is not active
-    * no frame transaction is asked for at all ([[askAlternate]]). A later announcement is fetched as any.
+    * Flood control takes each, at a delivery and at a verdict, as [[TxFloodControl.Outcome.Deferred]], as a full queue
+    * is: toward the peer's throttle, never its disconnect (herald's review W1). A relay cannot see this node's pool, so
+    * every honest announcer of a still-exposed transaction meets the same refusal; not counting it at all would make
+    * the re-fetch free.
     *
-    * Still remembered there, as go-ethereum's fetcher keeps them: the frame capacity (framepool `capacityVictims`:
-    * `ErrUnderpriced`) and an underpriced replacement; and the state rules and the expiry margin, which are fukuii's
-    * policy for every refusal of a frame transaction (`refuseFrame`).
+    * `FrameSignerCap` is left out although it is as momentary: it is found only after the simulation, at the verdict,
+    * so forgetting it would let each re-announcement cost a full evaluation for the floor charge (beacon's review N1).
+    *
+    * go-ethereum's tx fetcher (hegota-devnet-0 @ 94a7e8fa, `eth/fetcher/tx_fetcher.go` `handleAddErrors`) keeps only
+    * `ErrUnderpriced`, `ErrReplaceUnderpriced` and `ErrTxGasPriceTooLow` in its `underpriced` set; framepool returns
+    * for these:
+    *   - the payer's exposure: `core.ErrInsufficientFunds` (`checkPayer`);
+    *   - the paymaster cap and a delegated sender's in-flight limit: `txpool.ErrInflightTxLimitReached`;
+    *   - the sender's pending frame transaction at another nonce: `ErrSenderPending` (`checkReplacement`);
+    *   - another subpool's reservation: `txpool.ErrAlreadyReserved`.
+    *
+    * Still remembered, as go-ethereum keeps them: the frame capacity (`capacityVictims`: `ErrUnderpriced`) and an
+    * underpriced replacement; and, as fukuii's policy for a frame transaction, the state rules (a nonce, a balance, the
+    * expiry), the static rules and the claims. The type gate is not in this rule: at a delivery it is the peer's (it
+    * sent a type this node's head does not take, counted and remembered as any fork rule), and at the re-stamp
+    * ([[restampForgets]]) and the verdict (the stale-rules drop) it is this node's wait, forgotten and uncounted.
+    *
+    * None of them asks another announcer: the state that refused it holds still, so an announcer asked now would
+    * deliver into the same refusal. A forgotten refusal costs this node one more fetch and dry run per announcement (no
+    * claim is verified before the dry run passes), each deferred-counted against the peer that delivered it.
     */
-  private[transactions] def restampForgets(why: TxAdmission.Rejection): Boolean =
+  private[transactions] def momentaryPoolRefusal(why: TxAdmission.Rejection): Boolean =
     import TxAdmission.Rejection.*
     why match
-      case _: FramePayerExposure | _: FramePaymasterCap | _: TypeNotSupported => true
-      case FrameSenderPending | InflightTxLimitReached | AlreadyReserved      => true
-      case _                                                                  => false
+      case _: FramePayerExposure | _: FramePaymasterCap                  => true
+      case FrameSenderPending | InflightTxLimitReached | AlreadyReserved => true
+      case _                                                             => false
+
+  /** Whether a refusal at the dispatch-time re-stamp (a job read again at the head it starts at, or against a pool that
+    * moved while it waited, B-858 S3, B-889) is forgotten (B-893): a [[momentaryPoolRefusal]], or the type gate at a
+    * head across the fork (`ErrTxTypeNotSupported`), which the queue's wait caused, as the verdict's stale-rules drop
+    * leaves it unremembered too.
+    */
+  private[transactions] def restampForgets(why: TxAdmission.Rejection): Boolean =
+    momentaryPoolRefusal(why) || why.isInstanceOf[TxAdmission.Rejection.TypeNotSupported]
 
   /** The other announcers of a parked frame transaction kept for it (B-858 S3): asked, in announcement order, when the
     * intake leaves it undelivered at unpark. Four, so that a parked hash costs at most four peer ids more.
@@ -607,6 +629,11 @@ object PendingTransactionsManager:
       * any. A refusal of that hash there is remembered only where [[restampForgets]] says so.
       */
     var restamping: Option[ByteString] = None
+
+    /** While a peer's frame transactions meet the pool's rules at their delivery's dry run or at their verdict: their
+      * hashes. A [[momentaryPoolRefusal]] of one of them is counted and charged, and not remembered (B-909).
+      */
+    var judgingPeerFrames: Set[ByteString] = Set.empty
     var restampRefusal: Option[TxAdmission.Rejection] = None
 
     /** A peer's frame transaction pooled with a short lifetime (B-858 S3, `expiry-charge-window`): whom its delivery is
@@ -2475,7 +2502,9 @@ object PendingTransactionsManager:
     /** A frame transaction the pool refused or evicted is remembered ([[refusedFrames]]), so that no peer's
       * announcement of it is fetched again for a while. Every refusal counts, not only the ones that cost proof
       * verification: this pool runs no EVM for a peer's transaction, so each is cheap, and the fetch it saves is the
-      * point.
+      * point. Except a refusal for the pool's state at the moment, at a peer's delivery, verdict or re-stamp
+      * ([[momentaryPoolRefusal]], B-909): deferred for flood control, and not remembered, as go-ethereum's fetcher does
+      * not.
       */
     def refuseFrame(stx: SignedTransactionWithSender, why: TxAdmission.Rejection): Unit =
       val hash = stx.tx.hash.value
@@ -2488,12 +2517,17 @@ object PendingTransactionsManager:
       if atRestamp then restampRefusal = Some(why)
       val retried = (verdictUncounted.contains(hash) && !why.isInstanceOf[TxAdmission.Rejection.FrameExpiresSoon]) ||
         why.isInstanceOf[TxAdmission.Rejection.FrameRetry] || (atRestamp && restampForgets(why))
+      // and at a delivery or a verdict a refusal for the pool's state at the moment: not remembered, and Deferred for
+      // flood control, toward the throttle and never the disconnect: a relay cannot see this node's pool (B-909,
+      // herald's review W1)
+      val momentary = judgingPeerFrames.contains(hash) && momentaryPoolRefusal(why)
       if retried then noteFlood(hash, TxFloodControl.Outcome.NotCounted)
+      else if momentary then noteFlood(hash, TxFloodControl.Outcome.Deferred)
       else noteRefused(hash, why)
       if floodJudging && !stx.tx.tx.isInstanceOf[FrameTransaction] && TxFloodControl.remembered(why) then
         refusedTxs.add(hash)
       if stx.tx.tx.isInstanceOf[FrameTransaction] then
-        if !retried then refusedFrames.add(hash)
+        if !retried && !momentary then refusedFrames.add(hash)
         context.log.debug("Frame transaction {} refused: {}", stx.tx.hash.toHex, why.message)
 
     /** Whom a peer's frame validation work is charged to: its node id, so that the debt outlives a reconnection from
@@ -2672,8 +2706,14 @@ object PendingTransactionsManager:
                 case Left(r) =>
                   context.log.debug("Rejecting tx {} from {}: {}", stx.tx.hash.toHex, stx.senderAddress, r.message)
                   metrics.rejected(r)
-                  refuseFrame(stx, r)
-                  flooding(TxFloodControl.outcome(r), 1)
+                  judgingPeerFrames = Set(stx.tx.hash.value)
+                  try refuseFrame(stx, r)
+                  finally judgingPeerFrames = Set.empty
+                  // a refusal for the pool's state at the moment: toward the throttle only (B-909, herald W1)
+                  flooding(
+                    if momentaryPoolRefusal(r) then TxFloodControl.Outcome.Deferred else TxFloodControl.outcome(r),
+                    1
+                  )
                 case Right(_) =>
                   head.zip(rules).foreach { (h, r) =>
                     val job = FrameEvaluation.Job(
@@ -3022,6 +3062,7 @@ object PendingTransactionsManager:
                 verdictRefusals = Some(refusals)
                 verdictDependencies = verdict.dependencies.map(d => (hash, d, job.head.hash))
                 verdictHeadMoved = false
+                judgingPeerFrames = Set(hash)
                 try
                   judgingDelivery {
                     val admitted = admit(Set(job.stx), Map.empty, claimsVerified = Set(hash))
@@ -3042,6 +3083,7 @@ object PendingTransactionsManager:
                 finally
                   verdictRefusals = None
                   verdictDependencies = None
+                  judgingPeerFrames = Set.empty
                 // the best block moved between this decision's read and admit's own (beacon N1): the set is of the
                 // job's head, so the job runs again, as for any head move
                 if verdictHeadMoved then
