@@ -3090,6 +3090,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#stratum-tools-and-the-miner-write-opt-in-built-b-896" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stratum tools and the miner write opt-in (built, B-896)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#method-restrictions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6765,6 +6776,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#stratum-tools-and-the-miner-write-opt-in-built-b-896" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stratum tools and the miner write opt-in (built, B-896)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#method-restrictions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7141,6 +7163,12 @@
 <p><strong>Status</strong>: Planning Phase<br />
 <strong>Last Updated</strong>: 2025-11-24<br />
 <strong>Target MCP Version</strong>: 2025-03-26</p>
+<blockquote>
+<p><strong>What is built.</strong> The node serves MCP in process, over its own JSON-RPC (<code>mcp</code> namespace): see
+<a href="../../MCP/">the MCP server page</a> for the tools, resources and prompts as they are. This guide is the earlier plan
+for a separate MCP server; the in-process server answers <code>tools/list</code> with each tool's <code>annotations</code>
+(<code>readOnlyHint</code>, <code>destructiveHint</code>, <code>idempotentHint</code>, <code>openWorldHint</code>).</p>
+</blockquote>
 <h2 id="table-of-contents">Table of Contents<a class="headerlink" href="#table-of-contents" title="Permanent link">&para;</a></h2>
 <ul>
 <li><a href="#overview">Overview</a></li>
@@ -7662,6 +7690,25 @@
 </span><span id="__span-19-17"><a id="__codelineno-19-17" name="__codelineno-19-17" href="#__codelineno-19-17"></a><span class="w">  </span><span class="p">}</span>
 </span><span id="__span-19-18"><a id="__codelineno-19-18" name="__codelineno-19-18" href="#__codelineno-19-18"></a><span class="p">}</span>
 </span></code></pre></div>
+<h3 id="stratum-tools-and-the-miner-write-opt-in-built-b-896">Stratum tools and the miner write opt-in (built, B-896)<a class="headerlink" href="#stratum-tools-and-the-miner-write-opt-in-built-b-896" title="Permanent link">&para;</a></h3>
+<p>On an ETC or Mordor node with stratum enabled, the in-process server has stratum tools (spec 031): six reads
+(<code>stratum_status</code>, <code>stratum_workers</code>, <code>stratum_found_blocks</code>, <code>stratum_bans</code>, <code>stratum_miners</code>, <code>stratum_miner</code>) that
+answer what the <code>pool</code> namespace answers, and five writes to the operator's managed cgminer miners
+(<code>stratum_miner_point_here</code>, <code>_restore</code>, <code>_restart</code>, <code>_enable_pool</code>, <code>_disable_pool</code>). The writes are the first MCP
+tools that change anything, so they are fenced three times:</p>
+<ul>
+<li><code>fukuii.network.rpc.mcp.miner-writes</code> is false by default; while it is, every write is refused and nothing is sent;</li>
+<li>each miner needs its own <code>write = true</code> in <code>fukuii.mining.stratum.managed-miners</code>, checked by the same code the
+  terminal dashboard's <code>miner</code> action uses;</li>
+<li>a write names the pool the caller saw (<code>expect_url</code>, <code>expect_user</code>), and nothing is sent where the miner's pools
+  say otherwise when the write runs;</li>
+<li>point-here adds only this node's own listener, as <code>&lt;coinbase&gt;.&lt;name&gt;</code>: it takes no URL or user.</li>
+</ul>
+<p>Each write has a 15 s whole-call deadline, below the 20 s HTTP request timeout; one that fails past it answers
+"outcome unknown: read stratum_miner before any retry", and a second write to a miner while one runs is refused.</p>
+<p>The writes are annotated <code>readOnlyHint: false</code>, <code>destructiveHint: true</code>; a refused or failed one answers
+<code>isError: true</code>. With stratum on, <code>mcp</code> carries miner addresses as <code>pool</code> does: serve it on loopback or IPC, or with
+client certificates. See <a href="../../runbooks/stratum/#mcp-tools">the stratum runbook</a>.</p>
 <h3 id="method-restrictions">Method Restrictions<a class="headerlink" href="#method-restrictions" title="Permanent link">&para;</a></h3>
 <p><strong>Safe Methods</strong> (Always allowed):
 - All <code>eth_get*</code> methods
