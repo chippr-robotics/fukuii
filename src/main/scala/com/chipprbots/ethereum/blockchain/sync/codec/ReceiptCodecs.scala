@@ -58,28 +58,35 @@ object ReceiptCodecs:
   def frameTxReceiptPayload(r: FrameTxReceipt): RLPList =
     RLPList(uint(r.cumulativeGasUsed), RLPValue(r.payer.toArray), RLPList(r.frames.map(frameReceiptItem)*))
 
-  private def canonicalUint(item: RLPEncodeable, field: String): BigInt =
-    CanonicalInt.decode(item, s"frame receipt $field", CanonicalInt.Uint256Bytes)
+  private def canonicalUint(item: RLPEncodeable, field: String, maxBytes: Int): BigInt =
+    CanonicalInt.decode(item, s"frame receipt $field", maxBytes)
 
-  private def decodeFrameReceipt(item: RLPEncodeable): FrameReceipt = item match
+  private def decodeFrameReceipt(item: RLPEncodeable, maxBytes: Int): FrameReceipt = item match
     case RLPList(status, RLPList(exec, state), logs: RLPList) =>
-      val st = canonicalUint(status, "status")
+      val st = canonicalUint(status, "status", maxBytes)
       if st > FrameReceipt.Skipped then throw new RuntimeException(s"Cannot decode frame receipt: status $st")
       FrameReceipt(
         st.toInt,
-        canonicalUint(exec, "execution gas"),
-        canonicalUint(state, "state gas"),
+        canonicalUint(exec, "execution gas", maxBytes),
+        canonicalUint(state, "state gas", maxBytes),
         logs.items.map(_.toTxLogEntry)
       )
     case other => throw new RuntimeException(s"Cannot decode frame receipt: $other")
 
-  /** Decode an EIP-8141 `ReceiptPayload` (the item after the 0x06 type byte). */
-  def decodeFrameTxReceiptPayload(payload: RLPEncodeable): FrameTxReceipt = payload match
+  /** Decode an EIP-8141 `ReceiptPayload` (the item after the 0x06 type byte). `maxBytes` bounds each integer field: the
+    * default is the stored form's `uint256`; the eth/69+ wire path passes [[CanonicalInt.Uint64Bytes]], as
+    * go-ethereum's network decoder reads every one of them as a `uint64` (`SplitUint64`, eth/protocols/eth/receipt.go
+    * at hegota-devnet-0 @ 94a7e8fa).
+    */
+  def decodeFrameTxReceiptPayload(
+      payload: RLPEncodeable,
+      maxBytes: Int = CanonicalInt.Uint256Bytes
+  ): FrameTxReceipt = payload match
     case RLPList(cumulative, RLPValue(payer), frames: RLPList) if payer.length == Address.Length =>
       FrameTxReceipt(
-        canonicalUint(cumulative, "cumulative gas"),
+        canonicalUint(cumulative, "cumulative gas", maxBytes),
         Address(payer),
-        frames.items.map(decodeFrameReceipt).toVector
+        frames.items.map(decodeFrameReceipt(_, maxBytes)).toVector
       )
     case other => throw new RuntimeException(s"Cannot decode frame transaction receipt: $other")
 
@@ -202,7 +209,7 @@ object ReceiptCodecs:
       // EIP-8141 "Networking": `[tx-type, cumulative-gas, payer, [[status, [execution, state], logs], ...]]`.
       case RLPList(RLPValue(txType), cumulative, payer, frames: RLPList)
           if txType.length == 1 && txType(0) == FrameTransaction.Type =>
-        decodeFrameTxReceiptPayload(RLPList(cumulative, payer, frames))
+        decodeFrameTxReceiptPayload(RLPList(cumulative, payer, frames), CanonicalInt.Uint64Bytes)
       case RLPList(RLPValue(txType), RLPValue(outcome), RLPValue(cumulativeGasUsed), logs: RLPList) =>
         val postTransactionStateHash =
           if outcome.isEmpty then FailureOutcome
