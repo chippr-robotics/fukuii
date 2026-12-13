@@ -271,6 +271,67 @@ class EngineApiService(
       case Some(accessList) => pendingPayloadAccessLists.put(payloadId, accessList.toBytes)
       case None             => pendingPayloadAccessLists.remove(payloadId)
 
+  /** Make `payload`, built at forkchoiceUpdated from `pool`, the first version of `payloadId`: stored for
+    * engine_getPayload, with the build process engine_getPayload improves it through ([[resolvePayload]]).
+    */
+  private def keepFirstBuild(
+      payloadId: ByteString,
+      parent: Block,
+      attrs: PayloadAttributes,
+      pool: PendingTransactionsResponse,
+      payload: EnginePayload
+  ): Unit =
+    evictOldestIfAtCapacity()
+    pendingPayloadTimestamps.put(payloadId, System.nanoTime())
+    storeEnginePayload(payloadId, payload)
+    payloadBuildProcesses.put(payloadId, PayloadBuildProcess(parent, attrs, poolTxHashes(pool), System.nanoTime()))
+    servedPayloads.remove(payloadId)
+    // Noted for the dashboard (spec 029 FR-040): two atomic writes, which cannot throw.
+    EngineCallLog.Node.payloadBuilt(
+      payload.built.block.header.number.toLong,
+      payload.built.block.body.transactionList.size
+    )
+
+  /** forkchoiceUpdated's build of `payloadId` failed with `failure`: the payload is the block with no pool transaction,
+    * as go-ethereum's `buildPayload` starts from (miner/payload_building.go: the empty block first, "something to
+    * deliver for not missing slot", and the error only if that fails). It goes through the same builder as every
+    * payload, so its withdrawals, system calls, requests and access list are a build's from an empty pool. It is kept
+    * as the first version, built from no pool transaction, so engine_getPayload rebuilds it from the pool of the moment
+    * ([[resolvePayload]]) and serves the full block if that succeeds. `None` once it is stored; the reason, for an
+    * invalid-attributes answer with no id, if it fails too (B-902).
+    */
+  private def emptyPayloadAfter(
+      failure: Throwable,
+      payloadId: ByteString,
+      parent: Block,
+      attrs: PayloadAttributes
+  ): IO[Option[String]] =
+    IO {
+      EngineCallLog.Node.payloadBuildFailed()
+      val noPool = PendingTransactionsResponse(Seq.empty)
+      val payload = buildEnginePayload(parent, attrs, noPool)
+      keepFirstBuild(payloadId, parent, attrs, noPool, payload)
+      EngineApiMetrics.recordPayloadBuildFallback(EngineApiMetrics.PayloadFallbackEmptyKept)
+      log.error(
+        s"[ENGINE-API] forkchoiceUpdated: the build of payload ${hexOf(payloadId)} on block ${parent.header.number} " +
+          s"failed (${why(failure)}); the empty block ${payload.built.block.header.number} was kept in its place",
+        failure
+      )
+      Option.empty[String]
+    }.handleError { emptyFailure =>
+      // no id is handed out, so nothing either build may have stored for it stays
+      removePayloadEntry(payloadId)
+      EngineApiMetrics.recordPayloadBuildFallback(EngineApiMetrics.PayloadFallbackFailed)
+      log.error(
+        s"[ENGINE-API] forkchoiceUpdated: no payload ${hexOf(payloadId)} built on block ${parent.header.number}: the " +
+          s"build failed (${why(failure)}), and so did the empty block's (${why(emptyFailure)})",
+        emptyFailure
+      )
+      Some(s"no payload could be built on the head: ${why(failure)}; the empty block: ${why(emptyFailure)}")
+    }
+
+  private def why(e: Throwable): String = Option(e.getMessage).getOrElse(e.getClass.getSimpleName)
+
   private def poolTxHashes(pool: PendingTransactionsResponse): Set[ByteString] =
     pool.pendingTransactions.iterator.map(_.stx.tx.hash.value).toSet
 
@@ -1440,9 +1501,9 @@ class EngineApiService(
                       // served. What reached the pool since is picked up by engine_getPayload (resolvePayload).
                       val alreadyBuilding =
                         Option(pendingPayloadTimestamps.get(id)).exists(System.nanoTime() - _ <= PayloadTtlNs)
-                      // `None` unless a fault of this node's own state stopped the build (the unified layout: the
-                      // parent's state is no longer held), and then the reason. Any other failure is logged and is
-                      // `None` too, as it was: the id is handed out, and getPayload has nothing for it.
+                      // `None` once a payload is stored under the id, which is then handed out; otherwise the reason
+                      // no payload could be built, answered as invalid attributes with no id. An id is never handed
+                      // out for which getPayload has nothing (B-902).
                       val build: IO[Option[String]] =
                         if alreadyBuilding then
                           IO(log.debug("Payload {} is already being built; not restarting it", hexOf(id))).as(None)
@@ -1450,19 +1511,7 @@ class EngineApiService(
                           pendingPoolTransactions.flatMap { pool =>
                             IO {
                               val payload = buildEnginePayload(parent, attrs, pool)
-                              evictOldestIfAtCapacity()
-                              pendingPayloadTimestamps.put(id, System.nanoTime())
-                              storeEnginePayload(id, payload)
-                              payloadBuildProcesses.put(
-                                id,
-                                PayloadBuildProcess(parent, attrs, poolTxHashes(pool), System.nanoTime())
-                              )
-                              servedPayloads.remove(id)
-                              // Noted for the dashboard (spec 029 FR-040): two atomic writes, which cannot throw.
-                              EngineCallLog.Node.payloadBuilt(
-                                payload.built.block.header.number.toLong,
-                                payload.built.block.body.transactionList.size
-                              )
+                              keepFirstBuild(id, parent, attrs, pool, payload)
                               log.info(
                                 "Built payload {} for block {} (baseFee={}, parent={}, fork={}, requests={})",
                                 hexOf(id),
@@ -1473,24 +1522,24 @@ class EngineApiService(
                                 payload.built.executionRequests.size
                               )
                               Option.empty[String]
-                            }.handleError {
+                            }.handleErrorWith {
                               case fault: com.chipprbots.ethereum.db.storage.pathstate.StateFault
                                   if stateHeldInPlace.isDefined =>
                                 // The head is set and stays set; no payload was built, none is stored, and the
                                 // consensus client is told so where an id would be one getPayload cannot serve.
                                 // go-ethereum answers a BuildPayload that fails the same way (eth/catalyst/api.go:
                                 // `valid(nil), engine.InvalidPayloadAttributes.With(err)`).
-                                log.warn(
-                                  "[ENGINE-API] forkchoiceUpdated: no payload built on block {}: {}",
-                                  parent.header.number,
-                                  fault.getMessage
-                                )
-                                EngineCallLog.Node.payloadBuildFailed()
-                                Some(s"no payload could be built on the head: ${fault.getMessage}")
-                              case e =>
-                                log.error("Failed to build payload: {}", e.getMessage)
-                                EngineCallLog.Node.payloadBuildFailed()
-                                None
+                                IO {
+                                  log.warn(
+                                    "[ENGINE-API] forkchoiceUpdated: no payload built on block {}: {}",
+                                    parent.header.number,
+                                    fault.getMessage
+                                  )
+                                  EngineCallLog.Node.payloadBuildFailed()
+                                  Some(s"no payload could be built on the head: ${fault.getMessage}")
+                                }
+                              case failure =>
+                                emptyPayloadAfter(failure, id, parent, attrs)
                             }
                           }
                       build

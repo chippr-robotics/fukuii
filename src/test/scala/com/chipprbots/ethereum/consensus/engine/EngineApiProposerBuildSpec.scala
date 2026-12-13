@@ -594,6 +594,125 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       stored(payloadId).body.transactionList shouldBe Seq(transfer)
   }
 
+  /** B-902: a forkchoiceUpdated build that fails keeps the empty block under the id, as go-ethereum's `buildPayload`
+    * starts from (miner/payload_building.go), and hands out no id when the empty block fails too. Before, the id was
+    * handed out with nothing stored for it, and engine_getPayload answered "unknown payload": a missed slot.
+    *
+    * The full build is made to fail by data, as a pool could: an Osaka blob transaction whose sidecar passes the
+    * build's shape check (B-754) but whose blob is no field element, so its cell proofs cannot be computed and the
+    * blobs bundle faults ([[BlobsBundleFault]]). Both builds are made to fail by a service whose builder always throws.
+    */
+  "forkchoiceUpdated, when its build fails" should {
+
+    def unbundleable(setup: OsakaSetup): SignedTransaction =
+      import setup.*
+      // the cell proofs are computed by c-kzg, which fails for this blob only once it is loaded
+      crypto.KzgTestSetup.ensureLoaded()
+      val stx = blob(alice, 0, blobs = 1, maxFeePerBlobGas = 1_000_000)
+      // past the BLS modulus: no cell proof can be computed for it
+      val notAFieldElement = Array.fill[Byte](ethereum.ckzg4844.CKZG4844JNI.BYTES_PER_BLOB)(0xff.toByte)
+      val form = BlobSidecarFixtures.v0Form(
+        Transaction.Type03,
+        Seq(notAFieldElement),
+        Seq(BlobSidecarFixtures.fakeCommitment(0)),
+        Seq(BlobSidecarFixtures.fakeProof(0))
+      )
+      poolContents.set(Seq(stx -> 1L))
+      poolBlobBytes.set(Map(stx.hash.value -> form))
+      stx
+
+    "keep the empty block under the id, which engine_getPayload serves and a node validates" taggedAs (
+      UnitTest,
+      ConsensusTest,
+      CryptoTest
+    ) in new OsakaSetup:
+      unbundleable(this)
+      val payloadId: ByteString = requestPayload(genesisHeader)
+
+      val (servedHash, _, requests, bundle) = envelope(getPayloadCall(5, payloadId))
+      val served: Block = stored(payloadId)
+      servedHash shouldBe hexOf(served)
+      served.body.transactionList shouldBe empty
+      requests shouldBe Nil
+      bundle should include("(blobs,JArray(List()))")
+      // what a build from an empty pool gives: the attributes' withdrawals and beacon root, an Osaka header
+      val attrs: PayloadAttributes = attrsFor(genesisHeader)
+      served.body.withdrawals shouldBe Some(Nil)
+      served.header.parentBeaconBlockRoot.map(_.value) shouldBe attrs.parentBeaconBlockRoot
+      served.header.blobGasUsed shouldBe Some(BigInt(0))
+      served.header.requestsHash shouldBe defined
+      expectValid(served)
+
+    "serve the full block once a rebuild at engine_getPayload succeeds" taggedAs (
+      UnitTest,
+      ConsensusTest,
+      CryptoTest
+    ) in
+      (new OsakaSetup:
+        unbundleable(this)
+        val payloadId: ByteString = requestPayload(genesisHeader)
+        stored(payloadId).body.transactionList shouldBe empty
+
+        // the transaction that made the build fail leaves the pool, another arrives
+        val transfer: SignedTransaction = dynamic(bob, 0, maxFeePerGas = BigInt("30000000000"))
+        poolContents.set(Seq(transfer -> 1L))
+        poolBlobBytes.set(Map.empty)
+
+        val (servedHash, _, _, _) = envelope(getPayloadCall(5, payloadId))
+        val served: Block = stored(payloadId)
+        servedHash shouldBe hexOf(served)
+        served.body.transactionList shouldBe Seq(transfer)
+        expectValid(served)
+      )
+
+    "answer invalid payload attributes with no id when the empty block fails too" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in (new OsakaSetup:
+      override lazy val engineApi: EngineApiService =
+        new EngineApiService(blockchainReader, blockchainWriter, blockExec, forkChoiceManager, Some(pendingTxManager))(
+          using
+          blockchainConfig,
+          typedScheduler
+        ):
+          // every build, the full one and the empty block alike
+          override def buildBlockOnParent(
+              parent: Block,
+              attrs: PayloadAttributes,
+              transactions: Seq[SignedTransaction],
+              extraData: ByteString,
+              gasLimit: GasAmount,
+              strict: Boolean
+          ): Either[String, BuiltBlock] = throw new IllegalStateException(s"injected (${transactions.size} txs)")
+
+      val zero: ByteString = ByteString(new Array[Byte](32))
+      val attrs: PayloadAttributes = attrsFor(genesisHeader)
+      val response: Either[String, ForkchoiceUpdatedResponse] = engineApi
+        .forkchoiceUpdated(ForkChoiceState(genesisHeader.hash.value, zero, zero), Some(attrs))
+        .unsafeRunSync()
+      response match
+        case Left(reason) =>
+          reason should startWith("ATTR:")
+          reason should include("injected (0 txs)")
+        case Right(answer) => fail(s"answered $answer, with an id getPayload could not serve")
+      // nothing either build may have left is kept under the id the attributes name
+      engineApi
+        .getPayload(EngineApiService.payloadId(genesisHeader.hash.value, attrs))
+        .unsafeRunSync() shouldBe a[Left[?, ?]]
+    )
+
+    "store what it built, and nothing else, when the build succeeds" taggedAs (UnitTest, ConsensusTest) in
+      (new OsakaSetup:
+        val transfer: SignedTransaction = dynamic(bob, 0, maxFeePerGas = BigInt("30000000000"))
+        poolContents.set(Seq(transfer -> 1L))
+        val payloadId: ByteString = requestPayload(genesisHeader)
+
+        val built: Block = stored(payloadId)
+        built.body.transactionList shouldBe Seq(transfer)
+        envelope(getPayloadCall(5, payloadId))._1 shouldBe hexOf(built)
+      )
+  }
+
   /** The EIP-7685 execution requests are part of the served payload: the header's requestsHash commits to them, so a CL
     * that fetches the payload again and proposes it with a different list proposes a block no client validates.
     * getPayloadExecutionRequests REMOVED the entry on the first read, so every later engine_getPayloadV4/V5 for the id
