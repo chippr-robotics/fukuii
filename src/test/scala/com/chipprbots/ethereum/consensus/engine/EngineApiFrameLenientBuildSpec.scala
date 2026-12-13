@@ -65,6 +65,9 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
   private val keyA = crypto.keyPairFromPrvKey(BigInt(0xa11ce))
   private val keyB = crypto.keyPairFromPrvKey(BigInt(0xb0b))
   private val keyC = crypto.keyPairFromPrvKey(BigInt(0xca401))
+  // B-891: the senders of the frame transactions that all fail in one block, and of the transfer that must stay
+  private val keysFailing = (1 to 10).map(i => crypto.keyPairFromPrvKey(BigInt(0xd000 + i)))
+  private val keyTransfer = crypto.keyPairFromPrvKey(BigInt(0xe001))
 
   private val fixture: JValue =
     val source = Source.fromResource("eest-regression/bogota-frame-pool.json")
@@ -111,7 +114,7 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
             UInt256(bi(k)) -> UInt256(bi(str(v)))
           }.toMap)
         )
-      }.toMap ++ Seq(keyA, keyB, keyC).map(key =>
+      }.toMap ++ (Seq(keyA, keyB, keyC, keyTransfer) ++ keysFailing).map(key =>
         Hex.toHexString(Address(key).bytes.toArray) ->
           GenesisAccount(None, UInt256(BigInt(10).pow(21)), None, Some(UInt256.Zero), None)
       )
@@ -245,6 +248,73 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
 
       val validator = new Node
       validator.genesis.header.hash shouldBe builder.genesis.header.hash
+      validator.importBlock(payload) shouldBe Right(())
+      validator.bestHash shouldBe payload.header.hash
+    }
+
+    // B-891: the build drops a failed transaction and executes again, eight times; the ninth failure kept only what
+    // ran before it. One block can make many pooled frame transactions invalid together, and nine of them ranked
+    // first then emptied the payload of every valid transaction behind them.
+    "keep the transactions that are not frame transactions when more frame transactions fail than it retries" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val builder = new Node
+      val chainId = builder.config.chainId.value
+
+      // ten frame transactions whose deadline passes between the head and the built block: admitted, and each fails
+      // at inclusion; they pay the highest tips, so they run first
+      val failing = keysFailing.map(key =>
+        SignedTransaction(
+          FrameTestTxs.signed(
+            key,
+            chainId,
+            Seq(FrameTestTxs.expiry(BlockTs / 2), FrameTestTxs.selfVerify(), FrameTestTxs.call()),
+            tip = 10 * FrameTestTxs.Gwei
+          )
+        )
+      )
+      val transfer = SignedTransaction.sign(
+        TransactionWithDynamicFee(
+          chainId,
+          0,
+          5 * FrameTestTxs.Gwei,
+          FrameTestTxs.Gwei * 1_000_000,
+          GasAmount(21000),
+          Some(Address(0x42)),
+          1,
+          ByteString.empty,
+          Nil
+        ),
+        keyTransfer,
+        Some(chainId)
+      )
+      // a valid frame transaction behind them all: it goes untried in this build and stays in the pool
+      val a = SignedTransaction(
+        FrameTestTxs.signed(keyA, chainId, Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()), tip = 1)
+      )
+      val pool = (failing ++ Seq(transfer, a)).map(stx =>
+        builder.admit(stx).fold(why => fail(s"${stx.hash.toHex} refused: $why"), identity)
+      )
+      val (selected, _) =
+        builder.service.selectFromPool(
+          PendingTransactionsResponse(pool),
+          builder.genesis.header,
+          Timestamp(BlockTs),
+          Some(Nil)
+        )
+      selected.take(10).map(_.hash).toSet shouldBe failing.map(_.hash).toSet
+      selected.drop(10).map(_.hash) shouldBe Seq(transfer.hash, a.hash)
+
+      val payload = builder.buildPayload(pool)
+      payload.body.transactionList.map(_.hash) shouldBe Seq(transfer.hash)
+      // the nine that were tried went unpaid; the tenth and (a) were not tried, and nothing is said of them
+      val unpaid = (1 to 9).map(_ => builder.poolProbe.expectMessageType[FrameBuildUnpaid])
+      unpaid.map(_.parent).toSet shouldBe Set(builder.genesis.header.hash.value)
+      unpaid.map(_.hash).toSet shouldBe selected.take(9).map(_.hash.value).toSet
+      builder.poolProbe.expectNoMessage()
+
+      val validator = new Node
       validator.importBlock(payload) shouldBe Right(())
       validator.bestHash shouldBe payload.header.hash
     }

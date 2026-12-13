@@ -2076,6 +2076,14 @@ class EngineApiService(
 
   /** Re-executions a lenient build spends dropping failed transactions one by one before it falls back to keeping only
     * the transactions that ran before the failure. Each attempt re-executes the whole list, so this bounds the cost.
+    *
+    * One exception (B-891): when the failure that finds them spent is a frame transaction's (EIP-8141), the frame
+    * transactions not yet run are left out and every other one is kept, once. One block can make many pooled frame
+    * transactions invalid together (it drains the sponsor they share, or passes their deadlines), and the pool's own
+    * revalidation at that head may not have applied when the next payload is built on it. Keeping only what ran before
+    * the ninth of them dropped every later transaction, the valid non-frame ones included: nine cheap frame
+    * transactions ranked first emptied the payload. A frame transaction left out untried stays in the pool, which
+    * decides on it at the head.
     */
   private val LenientBuildRetries = 8
 
@@ -2345,9 +2353,12 @@ class EngineApiService(
         case Right(Left(TxsExecutionError(failed, before, reason))) =>
           reportUnpaidFrame(failed, reason, parent.header, purpose)
           val failedAt = txs.indexWhere(_.hash == failed.hash)
+          // The retries are spent on a frame transaction: the frame transactions after it go untried, the rest stay
+          // ([[LenientBuildRetries]], B-891). Once: a failure after that keeps what ran before it.
+          val framesUntried = retriesLeft == 0 && failed.tx.isInstanceOf[FrameTransaction]
           val remaining =
             if failedAt < 0 then Nil
-            else if retriesLeft > 0 then
+            else if retriesLeft > 0 || framesUntried then
               val sender = SignedTransaction.getSender(failed)
               val (ran, rest) = txs.splitAt(failedAt)
               ran ++ rest.drop(1).filterNot { stx =>
@@ -2355,6 +2366,7 @@ class EngineApiService(
                 // BEFORE the failed transaction can never fit later on either. "Fit" is block validation's
                 // own rule: one counter before Amsterdam, EIP-8037's two dimensions from it, and a frame
                 // transaction's own reservations in each (EIP-8141 "Block-level gas accounting").
+                (framesUntried && stx.tx.isInstanceOf[FrameTransaction]) ||
                 SignedTransaction.getSender(stx) == sender ||
                 StdSignedTransactionValidator
                   .blockGasCapacityErrorFor(
@@ -2368,6 +2380,16 @@ class EngineApiService(
                   .isDefined
               }
             else txs.take(failedAt)
+          if framesUntried then
+            val untried = txs.drop(failedAt + 1).count(_.tx.isInstanceOf[FrameTransaction])
+            val said = "{} on block {}: {} transaction(s) failed, the last a frame transaction; leaving the {} " +
+              "frame transaction(s) after it out of this build untried"
+            purpose match
+              case EngineApiService.BuildPurpose.Payload =>
+                log.warn(said, tag, parent.header.number, LenientBuildRetries + 1, untried)
+              // a poller may ask every 2 s
+              case EngineApiService.BuildPurpose.Pending(_) =>
+                logPerBuild(purpose, said, tag, parent.header.number, LenientBuildRetries + 1, untried)
           logPerBuild(
             purpose,
             "{} on block {}: leaving out transaction {} ({}); {} of {} transaction(s) remain",
