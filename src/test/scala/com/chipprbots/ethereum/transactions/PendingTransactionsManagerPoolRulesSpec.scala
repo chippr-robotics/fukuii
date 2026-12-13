@@ -1258,22 +1258,29 @@ class PendingTransactionsManagerPoolRulesSpec
     given BlockchainConfig = sepolia
     val k = newKey()
     val pool = new Pool(sepolia, pragueHead) // no state: the pool reads none
+    pool.connectPeer("b")
     val blob = signed(blobTx(nonce = 0), k)
     pool.submit(blob, funded()) shouldBe Right(())
     pool.fromPeer("b", signed(dynamic(sepolia, nonce = 1), k))
-    pool.pooled shouldBe Seq(blob)
+    pool.pooled shouldBe Seq(blob) // judged: the pool answered, and reported the delivery to flood control
     pool.rejected shouldBe Map("AlreadyReserved" -> 1L)
+    // not counted against the peer (B-907 review N1): with the state, a gapped blob would not have held it, so the
+    // refusal is the node's conservative choice for its unreadable state (the counted case is the next test's)
+    pool.metrics.snapshot.floodCounted shouldBe 0L
   }
 
   it should "be refused AlreadyReserved when it is a blob tx and its sender holds another type, and taken behind one of its own subpool (B-907)" taggedAs UnitTest in {
     given BlockchainConfig = sepolia
     val (k, l) = (newKey(), newKey())
     val pool = new Pool(sepolia, pragueHead) // no state: the pool reads none
+    pool.connectPeer("b")
     val plain = signed(dynamic(sepolia, nonce = 0), k)
     pool.submit(plain, funded()) shouldBe Right(())
     pool.fromPeer("b", signed(blobTx(nonce = 1), k))
     pool.pooled shouldBe Seq(plain)
     pool.rejected shouldBe Map("AlreadyReserved" -> 1L)
+    // counted: a non-blob tx holds a blob one with the state too, so this one the state would not have decided
+    pool.metrics.snapshot.floodCounted shouldBe 1L
     // not narrowed beyond the reservation: a non-blob tx behind a non-blob one is taken without state, as before
     val own = signed(legacy(nonce = 0), l)
     pool.submit(own, funded()) shouldBe Right(())

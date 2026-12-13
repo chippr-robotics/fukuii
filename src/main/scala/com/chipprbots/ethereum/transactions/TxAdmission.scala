@@ -1101,6 +1101,16 @@ object TxAdmission:
     * (`PendingTransactionsManager.validateAgainstState`), so the price bump and the frame rules have nothing to judge
     * here.
     */
+  /** Whether [[poolOnlyRejection]]'s reservation holds `tx` only for its sender's pooled blob transactions: a tx of
+    * neither the blob nor the frame subpool, with no frame transaction pooled for the sender (B-907 review N1). This is
+    * the one case the head's state would decide: there a blob transaction holds a non-blob one only while it is
+    * executable ([[executableRun]]), and without the state any pooled blob holds it. The refusal is the node's
+    * conservative choice for its own unreadable state, not the peer's doing.
+    */
+  def reservedOnlyByBlob(tx: Transaction, pool: PoolView): Boolean =
+    !isBlob(tx) && !tx.isInstanceOf[FrameTransaction] &&
+      !pool.senderTxs.exists(_.isInstanceOf[FrameTransaction]) && pool.senderTxs.exists(isBlob)
+
   def poolOnlyRejection(tx: Transaction, pool: PoolView, head: Option[BlockHeader])(using
       cfg: BlockchainConfig
   ): Option[Rejection] =

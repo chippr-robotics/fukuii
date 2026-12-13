@@ -234,7 +234,8 @@ object PendingTransactionsManager:
     * `blobTxRawBytes` is stored as the transaction's sidecar UNVERIFIED: no shape check, no KZG proof. The payload
     * build serves a stored version-1 sidecar's cell proofs as they are (B-910), so this command must never be reachable
     * from a peer or an RPC caller. Its only senders are the specs, which hand it shape-only sidecars; hence
-    * `private[transactions]`.
+    * `private[transactions]`. It applies no pool rule either: it bypasses the subpool reservation (B-907) and the
+    * verified-sidecar invariant, so it stays test-only.
     */
   private[transactions] case class AddOrOverrideTransaction(
       signedTransaction: SignedTransaction,
@@ -343,7 +344,9 @@ object PendingTransactionsManager:
       revalidating: Boolean = false,
       unreconciled: Boolean = false,
       heldVerdicts: Int = 0,
-      nodeFaults: Int = 0
+      nodeFaults: Int = 0,
+      // evaluation jobs under way, their slots taken (B-908 review)
+      framesInFlight: Int = 0
   )
 
   // Legacy Classic case object — NOT a Command — used only by the Classic bridge actor in NodeBuilder
@@ -3577,6 +3580,14 @@ object PendingTransactionsManager:
           context.log.debug("Rejecting tx {} from {}: {}", t.tx.hash.toHex, t.senderAddress, r.message)
           metrics.rejected(r)
           refuseFrame(t, r)
+          // B-907 review N1: refused without the head's state for a pooled blob tx alone, which the state would have
+          // let through were the blob gapped: this node's conservative choice, not counted against the peer (and, as
+          // any AlreadyReserved, not remembered)
+          if r == TxAdmission.Rejection.AlreadyReserved && withoutHeadState(t, checked) &&
+            senderIndex.exists(index =>
+              TxAdmission.reservedOnlyByBlob(t.tx.tx, poolView(t.senderAddress, t.tx.hash.value, index.get))
+            )
+          then noteFlood(t.tx.hash.value, TxFloodControl.Outcome.NotCounted)
           false
         case Right(victims) =>
           evictFrames(victims, "for room")
@@ -3653,6 +3664,10 @@ object PendingTransactionsManager:
       * are verified (B-871; go-ethereum's `checkReplacement` and `capacityVictims` run before `verifyProtocolClaims`,
       * `framepool/admission.go:122-133`), and again when its verdict comes back.
       */
+    /** Whether [[poolRuleRejection]] judges `t` without the head's state ([[TxAdmission.poolOnlyRejection]]). */
+    def withoutHeadState(t: SignedTransactionWithSender, checked: StateChecked): Boolean =
+      checked.accounts.get(t.senderAddress).isEmpty || checked.head.isEmpty
+
     def poolRuleRejection(
         t: SignedTransactionWithSender,
         checked: StateChecked,
@@ -4214,7 +4229,8 @@ object PendingTransactionsManager:
             runningBatch.isDefined || waitingHead.isDefined,
             unreconciled,
             heldVerdicts.size,
-            nodeFaultFrames.size
+            nodeFaultFrames.size,
+            frameQueue.inFlight
           )
           Behaviors.same
 
