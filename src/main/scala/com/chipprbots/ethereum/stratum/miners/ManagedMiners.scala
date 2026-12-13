@@ -185,7 +185,13 @@ final class ManagedMiners(
       )
       if changed then
         if kept.reachable.contains(true) then log.info("Managed miner {} is reachable at {}", m.name, where(m))
-        else log.warn("Managed miner {} is not reachable at {}: {}", m.name, where(m), kept.error.getOrElse("?"))
+        else
+          log.warn(
+            "Managed miner {} is not reachable at {}: {}",
+            m.name,
+            where(m),
+            com.chipprbots.ethereum.stratum.StratumConnection.sanitize(kept.error.getOrElse("?"))
+          )
     catch case NonFatal(e) => log.warn("Managed miner {}: the poll failed", m.name, e)
 
   // ---- writes ----------------------------------------------------------------------------------------------------

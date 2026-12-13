@@ -252,3 +252,69 @@ class StratumListenerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     eventually(StratumMetrics.connectionCount(ConnectionOutcome.RefusedTls) shouldBe refused + 1)
     s.stop().futureValue
   }
+
+  // B-897: a stop that comes while the listeners bind (a fence during a start) must leave none bound, or the unfence's
+  // new server cannot bind the port
+  private def freePort(): Int =
+    val probe = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress)
+    try probe.getLocalPort
+    finally probe.close()
+
+  private def portFree(port: Int): Boolean =
+    scala.util.Try(new java.net.ServerSocket(port, 1, java.net.InetAddress.getLoopbackAddress).close()).isSuccess
+
+  private def onPort(port: Int) =
+    config().copy(listeners = Seq(StratumListener(0, "127.0.0.1", port, Set(Dialect.EthProxy), false)))
+
+  "A stop before the listeners are bound" should "leave none bound, and fail the start (B-897)" taggedAs UnitTest in {
+    val port = freePort()
+    val s = new StratumServer(onPort(port), Map.empty, deps(new AbusePolicy(AbuseSettings()), () => false))
+    // the stop first: the start fails at once, binding nothing
+    s.stop().futureValue
+    val start = s.start()
+    start.isCompleted shouldBe true
+    start.failed.futureValue shouldBe a[StratumServer.StoppedWhileStarting]
+    portFree(port) shouldBe true
+  }
+
+  "A stop racing a start" should "leave no listener bound, whichever wins (B-897)" taggedAs UnitTest in {
+    val port = freePort()
+    val s = new StratumServer(onPort(port), Map.empty, deps(new AbusePolicy(AbuseSettings()), () => false))
+    val started = s.start()
+    s.stop().futureValue
+    // the start either bound first (the stop unbound it) or was overtaken (it unbound itself)
+    started.transform(scala.util.Success(_))(using scala.concurrent.ExecutionContext.parasitic).futureValue match
+      case scala.util.Success(_)       => ()
+      case scala.util.Failure(failure) => failure shouldBe a[StratumServer.StoppedWhileStarting]
+    portFree(port) shouldBe true
+  }
+
+  // forge's S1 on B-897: a fence (stop) while the start is still binding, then an immediate unfence (a new server on
+  // the same port). The stop must not complete until the first server's listeners are unbound
+  "A stop while a start is held mid-bind" should "wait for it, so a new server binds the same port at once (B-897)" taggedAs UnitTest in {
+    val port = freePort()
+    val reached = scala.concurrent.Promise[Unit]()
+    val hold = scala.concurrent.Promise[Unit]()
+    val first = new StratumServer(
+      onPort(port),
+      Map.empty,
+      deps(new AbusePolicy(AbuseSettings()), () => false),
+      afterBind = () =>
+        reached.trySuccess(())
+        hold.future
+    )
+    val started = first.start()
+    // bound, and held before the start completes
+    reached.future.futureValue
+    portFree(port) shouldBe false
+    val stopped = first.stop()
+    // the stop waits for the held start: it cannot have unbound anything yet
+    stopped.isCompleted shouldBe false
+    hold.success(())
+    stopped.futureValue
+    started.failed.futureValue shouldBe a[StratumServer.StoppedWhileStarting]
+    // the unfence's new server binds the same port at once
+    val second = new StratumServer(onPort(port), Map.empty, deps(new AbusePolicy(AbuseSettings()), () => false))
+    second.start().futureValue.map(_.localAddress.getPort) shouldBe Seq(port)
+    second.stop().futureValue
+  }

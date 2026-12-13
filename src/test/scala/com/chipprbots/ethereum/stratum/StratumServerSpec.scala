@@ -1510,3 +1510,115 @@ class StratumServerSpec extends ScalaTestWithActorTestKit(ManualTime.config) wit
       )
     }
   }
+
+  // B-897: the block was handed to import on the verifier's thread; the session's end must not lose its block.found
+  "A block found by a session that ends while it is verified" should "still be told to the event sink, once (B-897)" taggedAs UnitTest in {
+    val asked = Promise[Unit]()
+    val verdict = Promise[Judgement]()
+    val c = new Connection(judge = Some { (_, _, _, _, _) =>
+      asked.trySuccess(())
+      verdict.future
+    })
+    val first = job(login)
+    c.loginWith(first)
+    c.next()
+    c.send(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    asked.future.futureValue
+    // the miner goes while the block is verified: the stage ends before the verification completes
+    c.out.cancel()
+    eventually(c.events.all.last shouldBe "closed client")
+    verdict.success(Judgement(SubmitOutcome.Block, Some(SealedHeader)))
+    val found = s"found ${first.id.hex} ${SealedHeader.number.value}"
+    eventually(c.events.all should contain(found))
+    // once, and no share event: the session that would judge the share is gone
+    c.events.all.count(_ == found) shouldBe 1
+    c.events.all.filter(_.startsWith("judged")) shouldBe empty
+  }
+
+  "A flood of blank lines" should "spend the request budget and be closed as any flood is (B-897)" taggedAs UnitTest in {
+    val actions = scala.collection.mutable.Buffer.empty[AbuseAction]
+    val c =
+      new Connection(abuse = new AbusePolicy(AbuseSettings(), onAction = a => actions.synchronized(actions += a): Unit))
+    c.loginWith(job(login))
+    c.next()
+    // the burst (twice the rate of 50, less the login) and more: the request after them is over the rate. The answer
+    // to it is also the barrier that every blank line before it was read
+    c.sendRaw(ByteString("\n" * 120))
+    overRate(c) // over: 1
+    c.clock.addAndGet(1.second.toNanos)
+    c.sendRaw(ByteString(" \r\n" * 60))
+    overRate(c) // over: 2
+    actions.synchronized(actions.toList) shouldBe empty
+    c.clock.addAndGet(1.second.toNanos)
+    // over: 3, on a blank line: closed for a flood, and the address struck
+    c.sendRaw(ByteString("\n" * 60))
+    val last = c.next()
+    (last \ "id", last \ "error" \ "code") shouldBe (JNull, JInt(-1))
+    c.closed()
+    actions.synchronized(actions.toList) shouldBe List(AbuseAction.Throttle)
+    eventually(c.events.all.last shouldBe "closed abuse")
+  }
+
+  "A line longer than max-line-bytes" should "close the session for abuse, not error (B-897)" taggedAs UnitTest in {
+    val c = new Connection()
+    c.loginWith(job(login))
+    c.next()
+    c.send("x" * 5000)
+    (c.next() \ "error" \ "code") shouldBe JInt(-1)
+    c.closed()
+    eventually(c.events.all.last shouldBe "closed abuse")
+  }
+
+  "A login that has only sent stale or refused submits" should "be sent no job again and ask for no fresh job (B-897)" taggedAs UnitTest in {
+    var now = 0L
+    val second = 1000000000L
+    val quiet = 15.seconds
+    val session = new Session(Session.Settings(Set(Dialect.EthProxy), BigInt(4000000000L), 4096, 5), () => now)
+    val first = job(login)
+    session.onLine(s"""{"id":1,"method":"eth_submitLogin","params":["$loginHex"]}""")
+    session.onJob(first)
+    // a seal hash it was never sent: stale, and not sharing
+    session.onLine(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","0x${"ab" * 32}","${hex(
+        MixDigest
+      )}"]}""")
+    now += 60 * second
+    session.onQuietCheck(quiet) shouldBe empty
+    now += 60 * second
+    session.onQuietCheck(quiet) shouldBe empty
+    // work on the job it was sent, judged invalid: still not sharing
+    session.onLine(s"""{"id":6,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    session.onSubmitted(JInt(6), Right(SubmitOutcome.Invalid))
+    now += 60 * second
+    session.onQuietCheck(quiet) shouldBe empty
+    now += 60 * second
+    session.onQuietCheck(quiet) shouldBe empty
+    // an accepted share: now it has shared, and a quiet time later its job is sent again
+    session.onLine(s"""{"id":7,"method":"eth_submitWork","params":["${hex(Nonce)}","${hex(first.sealHash)}","${hex(
+        MixDigest
+      )}"]}""")
+    session.onSubmitted(JInt(7), Right(SubmitOutcome.Share))
+    now += 16 * second
+    session.onQuietCheck(quiet).collect { case p: Session.Push => p } should have size 1
+  }
+
+  it should "not ask the JobManager for fresh jobs on the connection's quiet check (B-897)" taggedAs UnitTest in {
+    val c = new Connection(quietResend = 3.seconds)
+    val first = job(login)
+    val watch = c.loginWith(first)
+    work(c.next()).head shouldBe hex(first.sealHash)
+    c.send(s"""{"id":5,"method":"eth_submitWork","params":["${hex(Nonce)}","0x${"ab" * 32}","${hex(MixDigest)}"]}""")
+    (c.next() \ "error" \ "code") shouldBe JInt(21)
+    (1 to 3).foreach { _ =>
+      c.clock.addAndGet(4000000000L)
+      manualTime.timePasses(1.second)
+    }
+    c.jobs.expectNoMessage(100.millis)
+    // nothing was sent again: the next line written is the next job's
+    val next = job(login, generation = 2L, extra = 1)
+    watch ! JobManager.JobIssued(next)
+    work(c.next()).head shouldBe hex(next.sealHash)
+  }

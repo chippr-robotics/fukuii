@@ -97,6 +97,14 @@ Served on the `pool` namespace (`contracts/pool-rpc.md`).
   (100,000), a new one is refused, not queued. The refused ones are counted, and the next commit carries an
   `events.dropped` with how many and when, under its own seq; `pool_status`' `outbox.dropped` is the total since the
   node started. A consumer that credits shares must treat an `events.dropped` as shares it cannot see.
-- `block.found` and `block.status` are never refused or dropped.
+- `block.found` and `block.status` are never refused or dropped. A block handed to import is told once (B-897), also
+  where its session ended (the miner disconnected, was kicked or banned, timed out, or the server stopped) while the
+  block was being verified. The tracker drops a second `block.found` for a block it already holds.
+- Order within one session: a submit's `block.found` follows that submit's `share.accepted` (a higher seq: the
+  outbox gives seqs in the order events are handed to it) while the session is open. That submit has no
+  `share.accepted` where `events.shares = false`, or where its verification passed `verification.deadline` (the
+  miner was answered busy, so a `share.rejected` with reason `busy` precedes the `block.found`). Where the session
+  ended before its block's verification completed, that submit has no share event (the session that would judge it
+  is gone, and share events are at most once), and its `block.found` may follow the session's `session.closed`.
 - A node killed between a block's import and its `block.found` commit loses that event; a restart does not yet
   reconcile it from the chain (B-806).
