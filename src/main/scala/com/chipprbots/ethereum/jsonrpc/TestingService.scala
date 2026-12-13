@@ -290,10 +290,7 @@ class TestingService(
             // Every sidecar handed in passed decodeTransactions' full check, and the pool's were taken before the build,
             // so a bundle that cannot be built is this node's fault (-32603), not the caller's (B-754).
             try Right((built, bundleOf(built.block.body.transactionList)))
-            catch
-              case fault: BlobsBundleFault =>
-                log.error("testing_*: the blobs bundle of the block that was built failed: {}", fault.getMessage)
-                Left(JsonRpcError(-32603, s"the blobs bundle could not be built: ${fault.getMessage}", None))
+            catch case fault: BlobsBundleFault => Left(bundleFailed(fault))
           }
       })
     )
@@ -302,10 +299,13 @@ class TestingService(
     * transactions, how the blobs bundle of the block built from them is made.
     *
     * From the mempool, a blob tx whose share of the bundle cannot be given for its own sidecar's sake is left out with
-    * its sender's later transactions, and the pool is told to drop it, as the Engine API build does (B-903, B-915):
-    * go-ethereum builds this arm with its miner's `fillTransactions`, which skips a sender whose transaction cannot be
-    * committed. Before, one such pooled tx made every call answer -32603. A list the caller hands in is built exactly
-    * or refused, as go-ethereum's `overrideTxs` are (miner/worker.go `generateWork`).
+    * its sender's later transactions, and the pool is told to drop it, as the Engine API build does (B-903, B-915).
+    * Before, one such pooled tx made every call answer -32603. That is the only leniency here: the block is still built
+    * strictly, so a pooled tx that fails execution refuses the whole call with -32000, where go-ethereum's
+    * `fillTransactions` skips its sender and builds the rest (B-918). And unlike `fillTransactions`, the blamed tx is
+    * removed from the pool although testing_buildBlockV1 commits nothing, as the Engine API build removes it. A share
+    * that faults for no tx's sake (c-kzg without its trusted setup) still answers -32603 ([[bundleFailed]]). A list the
+    * caller hands in is built exactly or refused, as go-ethereum's `overrideTxs` are (miner/worker.go `generateWork`).
     */
   private def resolveTransactions(
       parent: BlockHeader,
@@ -317,10 +317,17 @@ class TestingService(
         engineApiService
           .selectBundleableMempoolTransactions(parent, Timestamp(attrs.timestamp), attrs.withdrawals)
           .map((txs, parts) => Right((txs, built => engineApiService.blobsBundleOf(built, parts))))
+          // a fault no tx explains is thrown by the selection, before the build: the same answer as after it
+          .recover { case fault: BlobsBundleFault => Left(bundleFailed(fault)) }
       case Some(raws) =>
         IO.pure(decodeTransactions(raws, Timestamp(attrs.timestamp)).map { (txs, sidecars) =>
           (txs, built => engineApiService.blobsBundleFor(built, sidecars))
         })
+
+  /** A blobs bundle that could not be built: this node's fault (-32603), said at ERROR. */
+  private def bundleFailed(fault: BlobsBundleFault): JsonRpcError =
+    log.error("testing_*: the blobs bundle of the block that was built failed: {}", fault.getMessage)
+    JsonRpcError(-32603, s"the blobs bundle could not be built: ${fault.getMessage}", None)
 
   /** The transactions a caller handed in, and the sidecar each network-wrapped blob tx brought. A sidecar goes into the
     * block's blobs bundle only after [[sidecarRefusal]]'s full check, for type 3 and a blob-carrying EIP-8141 frame tx

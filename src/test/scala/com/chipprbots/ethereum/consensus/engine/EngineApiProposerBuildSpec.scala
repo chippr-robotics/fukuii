@@ -21,6 +21,7 @@ import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
 import com.chipprbots.ethereum.domain.BloomFilter
+import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.TestingService.BuildBlockResponse
 import com.chipprbots.ethereum.ledger.*
 import com.chipprbots.ethereum.testing.EngineTestChain
@@ -318,6 +319,27 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       withClue(s"validationError=${status.validationError}: ")(status.status shouldBe Valid)
 
     lazy val controller = new EngineApiController(engineApi, None, blockchainConfig)
+
+    /** The `testing_*` namespace over this node's [[engineApi]], building toward the genesis gas limit. */
+    lazy val testingService = new com.chipprbots.ethereum.jsonrpc.TestingService(
+      engineApi,
+      blockchainReader,
+      blockchainWriter,
+      forkChoiceManager,
+      blockTopic = None,
+      gasLimitTarget = genesisHeader.gasLimit.value
+    )(using blockchainConfig)
+
+    /** testing_buildBlockV1 on `parent` from the mempool (`transactions: null`). */
+    def buildFromMempool(
+        parent: BlockHeader
+    ): Either[com.chipprbots.ethereum.jsonrpc.JsonRpcError, BuildBlockResponse] =
+      testingService
+        .buildBlock(
+          com.chipprbots.ethereum.jsonrpc.TestingService
+            .BuildBlockRequest(parent.hash.value, attrsFor(parent), None, None)
+        )
+        .unsafeRunSync()
 
     /** forkchoiceUpdated(head, attrs) — the payloadId only; nothing is fetched. */
     def requestPayload(head: BlockHeader): ByteString =
@@ -908,20 +930,7 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       CryptoTest
     ) in new UnbundleableSetup:
       poolAll()
-      val testing = new com.chipprbots.ethereum.jsonrpc.TestingService(
-        engineApi,
-        blockchainReader,
-        blockchainWriter,
-        forkChoiceManager,
-        blockTopic = None,
-        gasLimitTarget = genesisHeader.gasLimit.value
-      )(using blockchainConfig)
-      val response: BuildBlockResponse = testing
-        .buildBlock(
-          com.chipprbots.ethereum.jsonrpc.TestingService
-            .BuildBlockRequest(genesisHeader.hash.value, attrsFor(genesisHeader), None, None)
-        )
-        .unsafeRunSync()
+      val response: BuildBlockResponse = buildFromMempool(genesisHeader)
         .fold(e => fail(s"testing_buildBlockV1 answered ${e.code}: ${e.message}"), identity)
 
       // one strict build, handed neither Alice's blob transaction nor the transfer that cannot follow its nonce
@@ -933,6 +942,28 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
         com.chipprbots.ethereum.crypto.KzgCellProofs.CELLS_PER_EXT_BLOB
       )
       poolToldToDropIt()
+
+    // B-915: testing_commitBlockV1 shares the mempool arm (TestingService.buildOn)
+    "leave it out of testing_commitBlockV1's build from the mempool, and commit the rest" taggedAs (
+      UnitTest,
+      ConsensusTest,
+      CryptoTest
+    ) in new UnbundleableSetup:
+      // testing_commitBlockV1 builds on the head: the genesis, by hash
+      blockchainWriter.saveBestKnownBlocks(genesisHeader.hash, 0)
+      poolAll()
+      val committed: ByteString = testingService
+        .commitBlock(
+          com.chipprbots.ethereum.jsonrpc.TestingService.CommitBlockRequest(attrsFor(genesisHeader), None, None)
+        )
+        .unsafeRunSync()
+        .fold(e => fail(s"testing_commitBlockV1 answered ${e.code}: ${e.message}"), _.blockHash)
+
+      handed.toArray.toSeq shouldBe Seq(Seq(bobBlob, bobTransfer))
+      poolToldToDropIt()
+      blockchainReader.getBestBlock.map(_.header.hash.value) shouldBe Some(committed)
+      blockchainReader.getBlockByHash(BlockHash(committed)).map(_.body.transactionList) shouldBe
+        Some(Seq(bobBlob, bobTransfer))
   }
 
   /** B-903 review: the bundle is the BLOCK's, and blame is bounded. */
@@ -1053,6 +1084,24 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
 
       val v1Blob: SignedTransaction = blob(alice, 0, blobs = 2, maxFeePerBlobGas = 1_000_000)
       val v1Form: ByteString = BlobSidecarFixtures.shapeOnlyV1(Transaction.Type03, 2)._2
+
+    // B-915 review N1: a fault no tx explains is thrown by the mempool selection, before the build; it keeps the answer
+    // it had when the bundle was built after the block, not the controller's generic internal error
+    "answer testing_buildBlockV1 from the mempool with the bundle's -32603 when c-kzg cannot compute a version-0 sidecar's proofs" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new NoKzgSetup:
+      val v0Blob: SignedTransaction = blob(alice, 0, blobs = 1, maxFeePerBlobGas = 1_000_000)
+      poolContents.set(Seq(v0Blob -> 1L))
+      poolBlobBytes.set(Map(v0Blob.hash.value -> blobForm(1)))
+
+      val error: JsonRpcError = buildFromMempool(genesisHeader).swap.getOrElse(fail("built a block"))
+      error.code shouldBe -32603
+      error.message should startWith("the blobs bundle could not be built: ")
+      error.message should include("Trusted Setup is not loaded.")
+      computed.get shouldBe 1
+      // no tx is blamed
+      poolTold.isEmpty shouldBe true
 
     "serve its cell proofs as held, computing none, and build the full payload" taggedAs (
       UnitTest,
