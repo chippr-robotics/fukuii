@@ -2979,7 +2979,7 @@ class FramePoolPeerDebtSpec
       Some(chainId)
     )
 
-  "an evicted frame tx whose sender has a legacy tx pooled beside it" should "leave its sender's gate at that tx, so a second tx at its nonce is judged as its replacement (B-898)" taggedAs UnitTest in {
+  "a peer's legacy tx of a sender with a frame tx pooled, while the head's state cannot be read" should "be refused AlreadyReserved: the reservation reads only the pool (B-907; the setup B-898's eviction test built through)" taggedAs UnitTest in {
     val k = newKey()
     val accounts = Map(Address(k) -> funded())
     val gated = new Gated
@@ -2987,21 +2987,19 @@ class FramePoolPeerDebtSpec
     pool.connectPeer("p1")
     val frame = selfRelay(k)
     pool.submit(frame, funded()) shouldBe Right(())
-    // the head's state cannot be read: a peer's tx of a sender with a gate is taken without the pool's rules, the
-    // subpool reservation among them
     pool.stateFault = Some(() => new StateUnavailable("pruned"))
-    val legacy = legacyAt(k, 1, 10 * Gwei)
-    pool.broadcast("p1", legacy)
-    eventually(pool.pooled shouldBe Set(frame, legacy))
+    pool.broadcast("p1", legacyAt(k, 1, 10 * Gwei))
+    eventually(pool.rejected shouldBe Map("AlreadyReserved" -> 1L))
+    pool.pooled shouldBe Set(frame)
     pool.stateFault = None
-    // the frame tx leaves unmined (B-878's bound); the legacy tx stays
+    // so a frame tx's eviction leaves its sender nothing: its gate goes with it (settled, as every way out since B-898)
     def parent(i: Int) = ByteString(Array.fill[Byte](32)(i.toByte))
     (1 to 3).foreach(i => pool.ref ! FrameBuildUnpaid(frame.hash.value, parent(i)))
-    eventually(pool.pooled shouldBe Set(legacy))
-    // a legacy tx at the pooled one's nonce, 20% dearer: its replacement, not a second tx beside it
-    val bumped = legacyAt(k, 1, 12 * Gwei)
-    pool.broadcast("p1", bumped)
-    eventually(pool.pooled shouldBe Set(bumped))
+    eventually(pool.pooled shouldBe empty)
+    // with no gate, a legacy tx at the account's nonce is judged by the head's state, and taken
+    val first = legacyAt(k, 0, 10 * Gwei)
+    pool.broadcast("p1", first)
+    eventually(pool.pooled shouldBe Set(first))
   }
 
   // --- B-893: the re-stamp, node faults per head, a throttled alternate -------------------------------------------------
@@ -3313,36 +3311,18 @@ class FramePoolPeerDebtSpec
 
   // --- B-898, the EIP-7851 mirror (B-909: the harness now reads code and simulates) -----------------------------------
 
-  "an ECDSA-disabled sender's legacy tx evicted beside its frame tx" should "leave its sender's gate at the frame tx, so a second frame tx at its nonce is judged as its replacement (B-898)" taggedAs UnitTest in {
+  "a peer's legacy tx of a sender with a frame tx pooled, at a head it cannot read" should "be refused AlreadyReserved, so an EIP-7851 eviction never finds the two side by side (B-907; B-898's mirror setup)" taggedAs UnitTest in {
     val k = newKey()
-    val delegate = Address(0x77)
-    val approveBoth = ByteString(org.bouncycastle.util.encoders.Hex.decode("60035f5faa")) // APPROVE(3)
-    val disabled = SetCodeTransaction.addressToEcdsaDisabledDelegation(delegate)
-    val accounts = Map(Address(k) -> funded(), delegate -> Account(codeHash = CodeHash(crypto.kec256(approveBoth))))
+    val accounts = Map(Address(k) -> funded())
     val gated = new Gated
-    val pool = new Pool(accounts, gated, noNodeShare, codes = Seq(approveBoth, disabled), simulating = true)
+    val pool = new Pool(accounts, gated, noNodeShare, simulating = true)
     pool.connectPeer("p1")
     val frame = selfRelay(k)
     pool.submit(frame, funded()) shouldBe Right(())
-    // the head's state cannot be read: a peer's legacy tx of the sender is taken beside its frame tx
     pool.stateFault = Some(() => new StateUnavailable("pruned"))
-    val legacy = legacyAt(k, 1, 10 * Gwei)
-    pool.broadcast("p1", legacy)
-    eventually(pool.pooled shouldBe Set(frame, legacy))
-    pool.stateFault = None
-    // a head at which the sender's code is 0xef0101 || delegate: its ECDSA tx is evicted, its frame tx stays
-    val next = accounts.updated(Address(k), funded().copy(codeHash = CodeHash(crypto.kec256(disabled))))
-    pool.moveTo(next, headTs + 12)
-    eventually(pool.pooled shouldBe Set(frame))
-    eventually(pool.bookkeeping.revalidating shouldBe false)
-    // a frame tx at the pooled one's nonce, outbidding it: a replacement, swapped in at its verdict
-    val bumped =
-      SignedTransaction(signed(k, chainId, Seq(selfVerify(), call()), maxFee = Gwei * 2_000_000, tip = 3 * Gwei))
-    pool.broadcast("p1", bumped)
-    eventually(gated.size shouldBe 1)
-    gated.job(0).replaces shouldBe Some(frame.hash.value)
-    gated.answer(0, pool.simulated(bumped))
-    eventually(pool.pooled shouldBe Set(bumped))
+    pool.broadcast("p1", legacyAt(k, 1, 10 * Gwei))
+    eventually(pool.rejected shouldBe Map("AlreadyReserved" -> 1L))
+    pool.pooled shouldBe Set(frame)
   }
 
   // --- B-909 review: the deferred outcome, the predicate, an eviction remembered --------------------------------------

@@ -1654,11 +1654,11 @@ object PendingTransactionsManager:
                         )
                     }
                     remove(evicted.map(_.tx))
-                    // settled from what is left, not lifted (B-898, beacon's review W1): a frame transaction is not
-                    // ECDSA-authenticated and stays, and a sender can hold one beside the evicted txs, since the pool's
-                    // rules (the subpool reservation among them) are skipped for a peer's tx taken while the head's
-                    // state cannot be read (`poolRuleRejection`); a lifted gate would let a second frame tx at the
-                    // pooled one's nonce in beside it, not as its replacement
+                    // settled from what is left, not lifted (B-898, beacon's review W1). Defensive since B-907: a
+                    // frame transaction is not ECDSA-authenticated and would stay, but the subpool reservation, now
+                    // applied without the head's state too (`TxAdmission.poolOnlyRejection`), keeps a sender from
+                    // holding one beside the evicted txs, so nothing is left here today and settling equals lifting.
+                    // Kept so that a path that ever pools the two side by side does not leave the frame tx ungated
                     gatesToSettle ++= disabled
               case None => ()
             )
@@ -1901,12 +1901,12 @@ object PendingTransactionsManager:
           refuseFrame(stx, why)
         }
         remove(evicted.map(_._1.tx))
-        // Settled from what is left, at the next refresh, not lifted (B-898, beacon's review W1). One frame tx per
-        // sender and the subpool reservation (TxAdmission.framePoolRejection, reservationRejection) usually leave such a
-        // sender nothing else, but a peer's tx taken while the head's state cannot be read meets none of the pool's
-        // rules (`poolRuleRejection`), so a legacy tx of the sender at the gate's nonce can be pooled beside the frame
-        // tx. A lifted gate would leave that tx with none, and a second tx at its nonce would be pooled beside it, not
-        // judged as its replacement. The explicit removal is not seen by the cache's removal listener.
+        // Settled from what is left, at the next refresh, not lifted (B-898, beacon's review W1). Defensive since
+        // B-907: one frame tx per sender and the subpool reservation (TxAdmission.framePoolRejection,
+        // reservationRejection, and without the head's state poolOnlyRejection) leave such a sender nothing else, so
+        // settling equals lifting on every path today. Kept so that a path that ever pools another tx beside a frame tx
+        // does not leave it ungated (a second tx at its nonce pooled beside it, not judged as its replacement). The
+        // explicit removal is not seen by the cache's removal listener.
         gatesToSettle ++= evicted.iterator.map(_._1.senderAddress)
 
     /** EIP-8141 "Revalidation" (spec 033 T007 P3, P5; off this actor since B-858 S5): at a new head, each pending frame
@@ -3461,10 +3461,12 @@ object PendingTransactionsManager:
         admitted
 
     /** The pool-state rules ([[TxAdmission.poolRejection]]) for a peer's tx, as go-ethereum applies them to remote txs
-      * too. Only where they apply ([[TxAdmission.poolStateRulesApply]], exactly where [[admit]] defers a `senderIndex`)
-      * and the head's state was read. A peer's tx at the nonce of a pooled one reaches here with that one still held
-      * (B-875, [[StateChecked.replacing]]), as does a reinjected frame transaction ([[replacing]]): the replacement
-      * rules here (the price bump, the overdraft of the bump) see it, and [[admit]] removes it as this one goes in.
+      * too. Only where they apply ([[TxAdmission.poolStateRulesApply]], exactly where [[admit]] defers a
+      * `senderIndex`); where the head's state was not read, only those that read the pool alone
+      * ([[TxAdmission.poolOnlyRejection]], B-907: the subpool reservation). A peer's tx at the nonce of a pooled one
+      * reaches here with that one still held (B-875, [[StateChecked.replacing]]), as does a reinjected frame
+      * transaction ([[replacing]]): the replacement rules here (the price bump, the overdraft of the bump) see it, and
+      * [[admit]] removes it as this one goes in.
       */
     def poolAdmits(
         t: SignedTransactionWithSender,
@@ -3591,7 +3593,16 @@ object PendingTransactionsManager:
                         else Set.empty
                       framePoolAdmits(t, ft, payerAccount, head, signers)
                     case _ => Right(Nil)
-            case _ => Right(Nil)
+            case _ =>
+              // without the head's state (the read failed, or the pool has no reader): the rules that read only the
+              // pool, the subpool reservation first (B-907); the rest need the state
+              TxAdmission
+                .poolOnlyRejection(
+                  t.tx.tx,
+                  poolView(t.senderAddress, t.tx.hash.value, index.get),
+                  checked.head.orElse(frameHead())
+                )
+                .toLeft(Nil)
 
     /** What [[replacing]] decided: the reinjected txs to admit, and, by a replacing tx's hash, the pooled transaction
       * it replaces, removed only once the replacement is admitted ([[admit]]'s `replaces`).
