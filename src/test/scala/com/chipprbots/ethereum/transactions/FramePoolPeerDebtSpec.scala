@@ -398,6 +398,7 @@ class FramePoolPeerDebtSpec
       probe.receiveMessage(5.seconds)
 
     def floodCounted: Long = metrics.snapshot.floodCounted
+    def floodDeferred: Long = metrics.snapshot.floodDeferred
 
     /** What `peer` owes for frame validation, in nanoseconds (the clock stands still, so nothing decays). */
     def debt(peer: String): Long =
@@ -3196,12 +3197,19 @@ class FramePoolPeerDebtSpec
     SignedTransaction(signedBy(Seq(k), chainId, onlyVerifyThenPay(paymaster) :+ call()))
 
   /** A pool with the node's simulator, a sponsor covering one sponsored tx and a half, and a paymaster with code. */
-  private def sponsoring(keys: Seq[AsymmetricCipherKeyPair], sponsor: AsymmetricCipherKeyPair, gated: Gated): Pool =
+  private def sponsoring(
+      keys: Seq[AsymmetricCipherKeyPair],
+      sponsor: AsymmetricCipherKeyPair,
+      gated: Gated,
+      flood: TxFloodConfig = TxFloodConfig.Default,
+      extra: Map[Address, Account] = Map.empty
+  ): Pool =
     val accounts = keys.map(k => Address(k) -> funded()).toMap ++ Map(
       Address(sponsor) -> Account(balance = UInt256(SponsorFee * 3 / 2)),
       Paymaster -> Account(balance = UInt256(SponsorFee * 10), codeHash = CodeHash(crypto.kec256(PaymasterCode)))
     )
-    val pool = new Pool(accounts, gated, noNodeShare, codes = Seq(PaymasterCode), simulating = true)
+    val pool =
+      new Pool(accounts ++ extra, gated, noNodeShare, codes = Seq(PaymasterCode), simulating = true, flood = flood)
     Seq("p1", "p2").foreach(pool.connectPeer(_))
     pool
 
@@ -3215,7 +3223,7 @@ class FramePoolPeerDebtSpec
     gated.answer(before, pool.simulated(tx))
     eventually(pool.pooled should contain(tx))
 
-  "a peer's frame tx refused at its delivery for its payer's exposure" should "be counted against the peer that delivered it and not remembered: fetched from another announcer and pooled once the exposure is gone (B-909)" taggedAs UnitTest in {
+  "a peer's frame tx refused at its delivery for its payer's exposure" should "be deferred against the peer that delivered it (toward its throttle, never its disconnect) and not remembered: fetched from another announcer and pooled once the exposure is gone (B-909)" taggedAs UnitTest in {
     val (a, b, s) = (newKey(), newKey(), newKey())
     val gated = new Gated
     val pool = sponsoring(Seq(a, b), s, gated)
@@ -3224,14 +3232,15 @@ class FramePoolPeerDebtSpec
     val tx = sponsoredBy(b, s)
     pool.broadcast("p1", tx)
     eventually(pool.rejected.get("FramePayerExposure") shouldBe Some(1L))
-    eventually(pool.floodCounted shouldBe 1L)
+    eventually(pool.floodDeferred shouldBe 1L) // toward the throttle only (herald W1)
+    pool.floodCounted shouldBe 0L
     pool.debt("p1") shouldBe 0L // nothing ran: the dry run is before the claims
     gated.size shouldBe 0
     pool.ref ! RemoveTransactions(Seq(held)) // mined: the sponsor's reservation is released
     fetchedAgainAndPooled(pool, gated, tx)
   }
 
-  it should "be counted and not remembered for the paymaster cap too (B-909)" taggedAs UnitTest in {
+  it should "be deferred and not remembered for the paymaster cap too (B-909)" taggedAs UnitTest in {
     val (a, b, s) = (newKey(), newKey(), newKey())
     val gated = new Gated
     val pool = sponsoring(Seq(a, b), s, gated)
@@ -3240,13 +3249,14 @@ class FramePoolPeerDebtSpec
     val tx = paidBy(b, Paymaster)
     pool.broadcast("p1", tx)
     eventually(pool.rejected.get("FramePaymasterCap") shouldBe Some(1L))
-    eventually(pool.floodCounted shouldBe 1L)
+    eventually(pool.floodDeferred shouldBe 1L) // toward the throttle only (herald W1)
+    pool.floodCounted shouldBe 0L
     gated.size shouldBe 0
     pool.ref ! RemoveTransactions(Seq(held))
     fetchedAgainAndPooled(pool, gated, tx)
   }
 
-  "a peer's frame tx refused at its verdict for its payer's exposure" should "be counted and charged the moved pool's floor as before, and not remembered (B-909)" taggedAs UnitTest in {
+  "a peer's frame tx refused at its verdict for its payer's exposure" should "be deferred and charged the moved pool's floor as before, and not remembered (B-909)" taggedAs UnitTest in {
     val (a, b, s) = (newKey(), newKey(), newKey())
     val gated = new Gated
     val pool = sponsoring(Seq(a, b), s, gated)
@@ -3259,7 +3269,8 @@ class FramePoolPeerDebtSpec
     pool.submit(held, funded()) shouldBe Right(())
     gated.answer(0, verdict)
     eventually(pool.rejected.get("FramePayerExposure") shouldBe Some(1L))
-    eventually(pool.floodCounted shouldBe 1L)
+    eventually(pool.floodDeferred shouldBe 1L) // toward the throttle only (herald W1)
+    pool.floodCounted shouldBe 0L
     pool.debt("p1") shouldBe noNodeShare.chargeFloor.toNanos // charge-moved-pool, unchanged
     pool.pooled shouldBe Set(held)
     pool.ref ! RemoveTransactions(Seq(held))
@@ -3332,4 +3343,111 @@ class FramePoolPeerDebtSpec
     gated.job(0).replaces shouldBe Some(frame.hash.value)
     gated.answer(0, pool.simulated(bumped))
     eventually(pool.pooled shouldBe Set(bumped))
+  }
+
+  // --- B-909 review: the deferred outcome, the predicate, an eviction remembered --------------------------------------
+
+  "a sponsored tx refused for its payer's exposure" should "be fetched once from each of three relays, deferred once against each, and none of them disconnected (B-909, herald W1)" taggedAs UnitTest in {
+    val (a, b, s) = (newKey(), newKey(), newKey())
+    val gated = new Gated
+    val pool = sponsoring(Seq(a, b), s, gated)
+    pool.connectPeer("p3")
+    pool.submit(sponsoredBy(a, s), funded()) shouldBe Right(())
+    val tx = sponsoredBy(b, s)
+    Seq("p1", "p2", "p3").zipWithIndex.foreach { (peer, i) =>
+      pool.announce(peer, tx)
+      pool.deliver(peer, pool.requestIdFor(tx.hash.value), tx)
+      eventually(pool.rejected.get("FramePayerExposure") shouldBe Some(i + 1L))
+      eventually(pool.floodDeferred shouldBe i + 1L)
+    }
+    pool.floodCounted shouldBe 0L
+    pool.metrics.snapshot.floodDisconnected shouldBe empty
+    gated.size shouldBe 0 // no claim verified for any of them
+  }
+
+  it should "stay below the disconnect rate however many come, where as many counted refusals disconnect (B-909, herald W1)" taggedAs UnitTest in {
+    val keys = Vector.fill(5)(newKey())
+    val (a, s) = (newKey(), newKey())
+    val stale = Vector.fill(4)(newKey())
+    val gated = new Gated
+    // a one-second window: past 1 a second the peer is throttled, past 2 a second disconnected
+    val flood =
+      TxFloodConfig.Default.copy(
+        window = 1.second,
+        throttlePerSecond = 1,
+        disconnectPerSecond = 2,
+        throttleKeepPercent = 0
+      )
+    val pool =
+      sponsoring(keys :+ a, s, gated, flood, extra = stale.map(k => Address(k) -> funded(nonce = 1)).toMap)
+    pool.submit(sponsoredBy(a, s), funded()) shouldBe Right(())
+    // four refusals for the payer's exposure in one delivery: throttled, never disconnected
+    pool.broadcast("p1", keys.take(4).map(sponsoredBy(_, s))*)
+    eventually(pool.floodDeferred shouldBe 4L)
+    pool.metrics.snapshot.floodDisconnected shouldBe empty
+    // four counted refusals (a used nonce) from another peer: disconnected
+    pool.broadcast("p2", stale.map(selfRelay(_))*)
+    eventually(pool.floodCounted shouldBe 4L)
+    eventually(pool.metrics.snapshot.floodDisconnected should not be empty)
+  }
+
+  "a peer's frame tx refused at its verdict for the paymaster cap" should "be deferred, charged the moved pool's floor, and not remembered (B-909)" taggedAs UnitTest in {
+    val (a, b, s) = (newKey(), newKey(), newKey())
+    val gated = new Gated
+    val pool = sponsoring(Seq(a, b), s, gated)
+    val tx = paidBy(b, Paymaster)
+    pool.broadcast("p1", tx)
+    eventually(gated.size shouldBe 1)
+    val verdict = pool.simulated(tx)
+    val held = paidBy(a, Paymaster)
+    pool.submit(held, funded()) shouldBe Right(()) // the paymaster's one pending tx, taken while tx is evaluated
+    gated.answer(0, verdict)
+    eventually(pool.rejected.get("FramePaymasterCap") shouldBe Some(1L))
+    eventually(pool.floodDeferred shouldBe 1L)
+    pool.floodCounted shouldBe 0L
+    pool.debt("p1") shouldBe noNodeShare.chargeFloor.toNanos
+    pool.ref ! RemoveTransactions(Seq(held))
+    fetchedAgainAndPooled(pool, gated, tx)
+  }
+
+  "a pooled sponsored tx evicted at a head for its payer's exposure" should "stay remembered: no announcement of it is fetched again, though the reason is a momentary one (B-909, beacon N4)" taggedAs UnitTest in {
+    val (a, c, s) = (newKey(), newKey(), newKey())
+    val gated = new Gated
+    // the sponsor covers two pooled txs and a half
+    val pool =
+      sponsoring(Seq(a, c), s, gated, extra = Map(Address(s) -> Account(balance = UInt256(SponsorFee * 5 / 2))))
+    val both = Set(sponsoredBy(a, s), sponsoredBy(c, s))
+    both.foreach(t => pool.submit(t, funded()) shouldBe Right(()))
+    // its balance falls to one and a half: each still covers alone, the two do not; the head's revalidation keeps one
+    pool.moveTo(pool.accountsNow.updated(Address(s), Account(balance = UInt256(SponsorFee * 3 / 2))), headTs + 12)
+    eventually(pool.pooled.size shouldBe 1)
+    eventually(pool.rejected.get("FramePayerExposure") shouldBe Some(1L))
+    val evicted = (both -- pool.pooled).head
+    pool.announce("p1", evicted)
+    pool.bookkeeping
+    pool.expectNoRequest()
+  }
+
+  "the momentary pool-state rule" should "hold for the five refusals a pool's state at the moment makes, and for none other (B-909, beacon N3)" taggedAs UnitTest in {
+    val momentary = Seq(
+      Rejection.FramePayerExposure(Address(2), 1, 1, 1),
+      Rejection.FramePaymasterCap(Address(3), 1),
+      Rejection.InflightTxLimitReached,
+      Rejection.FrameSenderPending,
+      Rejection.AlreadyReserved
+    )
+    val kept = Seq(
+      Rejection.FrameSignerCap(Address(4), "signature-hash", 16),
+      Rejection.FrameCapacityUnderpriced,
+      Rejection.ReplaceUnderpriced,
+      Rejection.TypeNotSupported(FrameTransaction.Type, "Amsterdam"),
+      Rejection.NonceTooLow(1, 0)
+    )
+    momentary.foreach(r => withClue(r)(PendingTransactionsManager.momentaryPoolRefusal(r) shouldBe true))
+    kept.foreach(r => withClue(r)(PendingTransactionsManager.momentaryPoolRefusal(r) shouldBe false))
+    // the re-stamp forgets the type gate besides (B-893)
+    PendingTransactionsManager.restampForgets(Rejection.TypeNotSupported(FrameTransaction.Type, "Amsterdam")) shouldBe
+      true
+    (momentary ++ kept.filterNot(_.isInstanceOf[Rejection.TypeNotSupported]))
+      .foreach(r => PendingTransactionsManager.restampForgets(r) shouldBe momentary.contains(r))
   }
