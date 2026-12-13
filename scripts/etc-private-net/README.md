@@ -1,8 +1,8 @@
 # Private ETC-config PoW net (spec 018 C6, T244)
 
 A private proof-of-work net with ETC's rules: two or three fukuii miners (real Ethash, each with its own DAG) and one
-core-geth, every ETC fork from Homestead to Spiral active at genesis, and ETC Fork 1 and ETC Fork 2 (spec 032, B-760) at blocks
-you choose, or never. (Until spec 032 slice 6 it ran the retired Olympia bundle at `--olympia-block`; that flag is now
+core-geth, every ETC fork from Homestead to Spiral active at genesis, and ETC Fork 1 (spec 032, B-760) at a block
+you choose, or never. ETC Fork 2 stays never: fukuii refuses it at load until it matches the ECIPs PR #592 draft (B-925). (Until spec 032 slice 6 it ran the retired Olympia bundle at `--olympia-block`; that flag is now
 refused.) It produces the routine depth 1 to 3 forks the exit gate needs. Gate **EG-6** (`tasks.md` T258) runs on it;
 see `specs/018-storage-engine-consolidation/plan.md`, "Exit gate".
 
@@ -31,7 +31,7 @@ Every script has `--help`. Every wait has a bound and fails loudly when it is re
 | The fukuii jar under test | `init.sh --fukuii-jar` | |
 | A core-geth binary that implements ETC Fork 1 (and Fork 2, if scheduled) | `init.sh --geth-bin` | No released core-geth has them yet, `main` included (spec 032 SC-004: "core-geth once it has the forks"). Until one does, run with both forks `never`, or the core-geth node forks off at the first of them. |
 | core-geth's genesis JSON, written from core-geth's own config of those forks | `init.sh --geth-genesis` | core-geth's config keys for them are not in this repository. fukuii's genesis is **derived** from this file's header fields and allocation. Its chain id must not be a public chain's (1, 61, 63, 11155111 are refused). |
-| ETC Fork 1's and Fork 2's blocks | `init.sh --etc-fork-1-block never\|N [--etc-fork-2-block never\|N]` | Run the net once with ETC Fork 1 at `0` (a base fee of 0 in the genesis; a core-geth genesis declaring another is refused) and once with a low `N > 0` (the transition). |
+| ETC Fork 1's block | `init.sh --etc-fork-1-block never\|N` (`--etc-fork-2-block` takes only `never`: fukuii refuses `etc-fork-2-*` at load until its Fork 2 matches the ECIPs PR #592 draft, B-925) | Run the net once with ETC Fork 1 at `0` (a base fee of 0 in the genesis; a core-geth genesis declaring another is refused) and once with a low `N > 0` (the transition). |
 | The ECIP-1112 treasury address | `init.sh --treasury-address` | Must equal core-geth's. |
 | MESS (ECBP-1100) | `init.sh --mess never\|N` | Must equal core-geth's; no fork reactivates it (spec 032 Q3), but whether core-geth's config does is for the operator to read. |
 | The hosts | `init.sh --host IP` / `--node-host NAME=IP` | The machines are the user's decision (T011, plan open item 4). The default, `127.0.0.1`, puts the whole net on one host. |

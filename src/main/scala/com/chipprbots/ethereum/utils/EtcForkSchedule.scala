@@ -46,8 +46,9 @@ enum ForkActivation:
   *
   * ETC Fork 1 is EIP-1153, 5656 and 6780, the zero-base-fee fee market (EIP-1559 with the base fee pinned to 0, without
   * EIP-3198) and EIP-7702, as the ECIPs PR #592 Fork 1 Meta draft (efbf20d) lists it (B-924). ETC Fork 2 is EIP-7623
-  * and EIP-7825, and later the ETC profile of EIP-8141. Fork 2 requires Fork 1: it is active in a block only where Fork
-  * 1 is. Neither is scheduled on ETC, Mordor or Gorgoroth; the shipped configs set none of the keys, so
+  * and EIP-7825, and later the ETC profile of EIP-8141; until it matches the PR #592 Fork 2 draft, a chain config
+  * cannot schedule it (`fromConfig` refuses the key, B-925). Fork 2 requires Fork 1: it is active in a block only where
+  * Fork 1 is. Neither is scheduled on ETC, Mordor or Gorgoroth; the shipped configs set none of the keys, so
   * [[EtcForkSchedule.Empty]] is what they load. (User decision 2026-12-08, ECIPs discussion #593.)
   *
   * The gates: Fork 1 through `EvmConfig.Fork1Overlay`, the fee market (`BlockchainConfig.isFeeMarketActive`,
@@ -106,8 +107,45 @@ object EtcForkSchedule:
 
   /** Reads and validates the schedule from a chain config. Throws IllegalArgumentException naming the keys on any
     * schedule fukuii would mis-advertise or mis-execute, so the node refuses to start rather than fork off later.
+    *
+    * ETC Fork 2 is refused whenever it is scheduled ([[refuseFork2]], B-925): its rules are not the ECIPs PR #592 Fork
+    * 2 draft's yet.
     */
   def fromConfig(chainConfig: TypesafeConfig, networkType: NetworkType): EtcForkSchedule =
+    val schedule = readSchedule(chainConfig)
+    refuseFork2(schedule)
+    validate(schedule, networkType)
+    schedule
+
+  /** [[fromConfig]] without the Fork 2 refusal: for the tests of Fork 2's ordering rules and of the rules fukuii
+    * already has behind it (EIP-7623, EIP-7825), which stay for the fork that lifts the refusal. Never a node's path.
+    */
+  private[ethereum] def fromConfigAllowingFork2(
+      chainConfig: TypesafeConfig,
+      networkType: NetworkType
+  ): EtcForkSchedule =
+    val schedule = readSchedule(chainConfig)
+    validate(schedule, networkType)
+    schedule
+
+  /** The B-925 refusal. fukuii's ETC Fork 2 is EIP-7623 (with its own 10/40 calldata floor) and EIP-7825, with an empty
+    * EVM overlay. The ECIPs PR #592 Fork 2 Meta draft (efbf20d) is EIP-8141's ETC profile (type 6), EIP-7851, 7825,
+    * 7623 with EIP-7976's floor in place of 7623's, 2780, 7708, 7778, 8037, 8038, 8246 and EIP-7928's access tracking.
+    * A chain scheduled with today's Fork 2 would follow no other client, so the key stops the node until the ETC
+    * profile lands (B-761, spec 034 T086), which removes this refusal. `null` (unscheduled) is accepted.
+    */
+  private def refuseFork2(schedule: EtcForkSchedule): Unit =
+    schedule.fork2.foreach { f =>
+      val key = if f.isBlock then s"$Fork2Key-block-number" else s"$Fork2Key-timestamp"
+      throw new IllegalArgumentException(
+        s"$key is set (${f.describe}), but ETC Fork 2 cannot be scheduled yet (B-925): fukuii implements only " +
+          "EIP-7623 and EIP-7825 of it, not the ECIPs PR #592 Fork 2 draft (EIP-8141's ETC profile, EIP-7851, 7976, " +
+          "2780, 7708, 7778, 8037, 8038, 8246, 7928), so a chain scheduled with it would follow no other client. " +
+          "Remove the key"
+      )
+    }
+
+  private def readSchedule(chainConfig: TypesafeConfig): EtcForkSchedule =
     refuseRetiredKeys(chainConfig)
 
     def read(prefix: String): Option[ForkActivation] =
@@ -124,9 +162,7 @@ object EtcForkSchedule:
           Some(ForkActivation.AtTimestamp(t.toLong)) // values above Long.MaxValue wrap; compared unsigned
         case (None, None) => None
 
-    val schedule = EtcForkSchedule(read(Fork1Key), read(Fork2Key))
-    validate(schedule, networkType)
-    schedule
+    EtcForkSchedule(read(Fork1Key), read(Fork2Key))
 
   /** Refuses a conf that sets any of the [[RetiredForkKeys]], on either network type and whatever the value (`null`
     * included: the key's presence means the conf was written for the retired split), naming the key to use instead.

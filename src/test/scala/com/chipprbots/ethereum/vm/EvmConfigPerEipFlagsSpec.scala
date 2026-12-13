@@ -53,11 +53,13 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
       "etc+fork1@20M" -> BlockchainConfig.fromRawConfig(
         raw("etc").withValue("etc-fork-1-block-number", ConfigValueFactory.fromAnyRef("20000000"))
       ),
-      "mordor+fork1@10M+fork2@11M" -> BlockchainConfig.fromRawConfig(
-        raw("mordor")
-          .withValue("etc-fork-1-block-number", ConfigValueFactory.fromAnyRef("10000000"))
-          .withValue("etc-fork-2-block-number", ConfigValueFactory.fromAnyRef("11000000"))
-      )
+      // ETC Fork 2 cannot be scheduled from a conf (B-925): added in code, to keep the rules behind it covered
+      "mordor+fork1@10M+fork2@11M" -> {
+        val mordor = BlockchainConfig.fromRawConfig(
+          raw("mordor").withValue("etc-fork-1-block-number", ConfigValueFactory.fromAnyRef("10000000"))
+        )
+        mordor.copy(etcForkSchedule = mordor.etcForkSchedule.copy(fork2 = Some(ForkActivation.AtBlock(11000000))))
+      }
     ) ++ HiveShapes.map((n, kv) => n -> BlockchainConfig.fromRawConfig(hive(kv*)))
 
   /** The shipped hive conf leaves every fork at the 10^18 sentinel; hive's `fukuii.sh` sets them per simulator. These

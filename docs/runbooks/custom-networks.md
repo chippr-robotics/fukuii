@@ -487,7 +487,7 @@ All fork parameters are strings (decimal numbers):
 | `berlin-block-number` | varies | Berlin fork (EIP-2929, EIP-2930) |
 | `london-block-number` | unscheduled | **ETH-family only** (`network-type = "eth"`): London (EIP-1559 base fee, EIP-3198, EIP-3529, EIP-3541); go-ethereum's `londonBlock` |
 | `etc-fork-1-block-number` / `etc-fork-1-timestamp` | unscheduled | **ETC-family only** (spec 032, B-760): ETC Fork 1, as the ECIPs PR #592 Fork 1 Meta draft lists it (B-924): EIP-1153, 5656 and 6780, the fee market with the base fee pinned to 0 (EIP-1559, without EIP-3198) and EIP-7702. One of the two, not both |
-| `etc-fork-2-block-number` / `etc-fork-2-timestamp` | unscheduled | **ETC-family only** (spec 032, B-760): ETC Fork 2, EIP-7623 and EIP-7825; requires ETC Fork 1, at or after it. A timestamp Fork 2 may follow a block-number Fork 1; the reverse is refused |
+| `etc-fork-2-block-number` / `etc-fork-2-timestamp` | refused | **ETC-family only** (spec 032, B-760): ETC Fork 2. Refused at load (B-925): fukuii's Fork 2 is only EIP-7623 and EIP-7825, not the ECIPs PR #592 Fork 2 draft (EIP-8141's ETC profile and the EIPs it requires), so a chain scheduled with it would follow no other client. `null` is accepted. Once lifted: requires ETC Fork 1, at or after it; a timestamp Fork 2 may follow a block-number Fork 1, the reverse is refused |
 | `bastion-*`, `olympia-zero-*`, `frames-*` | refused | Retired by B-760: any of them stops the node at load, naming the `etc-fork-1-*` or `etc-fork-2-*` key that replaces it |
 
 A key that is absent reads as unscheduled. A value that is not a non-negative integer stops the node at start.
