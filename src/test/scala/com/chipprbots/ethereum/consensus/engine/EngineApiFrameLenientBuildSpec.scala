@@ -72,7 +72,8 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
   private val keysFailing = (1 to 10).map(i => crypto.keyPairFromPrvKey(BigInt(0xd000 + i)))
   private val keyTransfer = crypto.keyPairFromPrvKey(BigInt(0xe001))
   // the default-code sponsor whose own transfer, earlier in the block, leaves it unable to pay for the frame
-  // transactions it sponsors: valid at the head, failing in the block, and nothing static says so
+  // transactions it sponsors: valid at the head, failing in the block, and nothing static says so (EIP-8141
+  // "Replacement and Eviction": "a prefix reading state that a preceding transaction changes")
   private val keySponsor = crypto.keyPairFromPrvKey(BigInt(0xf001))
   private val Funded = BigInt(10).pow(21)
 
@@ -219,7 +220,6 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
         tip,
         maxFeePerGas,
         GasAmount(21000),
-        // an account that exists and has no code: the value arrives for the intrinsic gas alone
         Some(Address(keyA)),
         value,
         ByteString.empty,
@@ -229,8 +229,10 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
       Some(chainId)
     )
 
-  /** The sponsor sends away everything: its tip cap is its fee cap, so it pays the whole cap per gas and is left with
-    * nothing, whatever the base fee. It pays the highest tip, so it runs first.
+  /** The sponsor sends away all but its transfer's fee reserve, and its tip cap is its fee cap, so it pays the whole
+    * cap per gas used: what it keeps is at most the reserve for the gas the transfer does not use, far below one
+    * sponsored `max_fee`. It pays the highest tip, so it runs first. The recipient exists and has no code, so the value
+    * arrives for the intrinsic gas alone (a new account costs state gas the limit does not cover).
     */
   private def drain(chainId: BigInt): SignedTransaction =
     val feeCap = 1000 * FrameTestTxs.Gwei
@@ -252,7 +254,10 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
       )
     )
 
-  /** Pooled as the pool would hold it, without its admission: these prefixes are ones the pool simulates. */
+  /** Pooled as the pool would hold it, without its admission: these prefixes are ones the pool simulates. What the
+    * build is handed is the subject here, not whether the pool would hold these together: the ETH pool takes no other
+    * transaction from a sender with a pooled frame transaction (`afterUntried` below is the builder's own guard).
+    */
   private def pooled(stx: SignedTransaction, key: org.bouncycastle.crypto.AsymmetricCipherKeyPair): PendingTransaction =
     PendingTransaction(SignedTransactionWithSender(stx, Address(key)), 0L)
 

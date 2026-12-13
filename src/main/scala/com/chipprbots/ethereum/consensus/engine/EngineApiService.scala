@@ -1727,6 +1727,9 @@ class EngineApiService(
     // check without executing it). The pool holds it while the deadline is not below the HEAD's timestamp, so it is
     // valid there and fails every build on that head; left in, each one cost the build a re-execution, and nine
     // ranked first used up its retries (B-904, B-891). Left out here, like a blob transaction without its sidecar.
+    // The deadline is read off the frame, without a look at the code at EXPIRY_VERIFIER: that is the canonical code
+    // or none (no key exists for the address), and with none the frame fails whatever the time. A chain whose genesis
+    // puts other code there only has such a transaction miss the block.
     // the timestamp is a uint64 held in a Long
     val builtAt = BigInt(java.lang.Long.toUnsignedString(timestamp.toLong))
     val unexpired = withSidecars.filter { ptx =>
