@@ -710,13 +710,13 @@ object PendingTransactionsManager:
     /** High-water mark of the next expected nonce per sender address. Once nonce N is accepted, pendingNonces(sender) =
       * max(current, N+1). Every sender with a tx pooled has one. It is cleared on ClearPendingTransactions, and set
       * again from what the pool holds of a sender when a tx of that sender leaves: for the senders of a [[HeadReset]],
-      * and for a tx that aged out, was pushed out by the pool's size or was removed ([[settlePendingNonces]], B-895), so
-      * a sender with nothing pooled has none. A tx below it is taken only once the head's state is read
-      * ([[validateAgainstState]]): at the nonce of a pooled tx it may replace that one under the price bump (B-875);
-      * at a nonce the pool holds no tx at, the account's nonce at the head decides, as in go-ethereum and core-geth,
-      * which have no such mark (B-895). Without the head's state neither is taken, so a used nonce is not pooled or
-      * gossiped then (it was added for hive's devp2p `InvalidTxs`, whose used nonce the state check refuses and whose
-      * same-fee same-nonce tx is refused as underpriced).
+      * and for a tx that aged out, was pushed out by the pool's size or was removed ([[settlePendingNonces]], B-895),
+      * so a sender with nothing pooled has none. A tx below it is taken only once the head's state is read
+      * ([[validateAgainstState]]): at the nonce of a pooled tx it may replace that one under the price bump (B-875); at
+      * a nonce the pool holds no tx at, the account's nonce at the head decides, as in go-ethereum and core-geth, which
+      * have no such mark (B-895). Without the head's state neither is taken, so a used nonce is not pooled or gossiped
+      * then (it was added for hive's devp2p `InvalidTxs`, whose used nonce the state check refuses and whose same-fee
+      * same-nonce tx is refused as underpriced).
       */
     var pendingNonces: Map[Address, BigInt] = Map.empty
 
@@ -785,8 +785,8 @@ object PendingTransactionsManager:
     /** Set the pending-nonce gate of each sender in [[gatesToSettle]] again from what the pool holds of it: the next
       * nonce after its highest pooled one, or none for a sender with nothing pooled (B-895). Before this the gate was
       * lowered only for the senders of a [[HeadReset]], so a tx that left unmined kept its sender's gate raised: a
-      * peer's tx at that nonce was dropped until a block spent it, and the map grew by every such sender. One pass
-      * over the pool, and only when a tx has left.
+      * peer's tx at that nonce was dropped until a block spent it, and the map grew by every such sender. One pass over
+      * the pool, and only when a tx has left.
       */
     def settlePendingNonces(): Unit =
       if gatesToSettle.nonEmpty then
@@ -1275,8 +1275,8 @@ object PendingTransactionsManager:
       * (B-889 review W1): where the pool-state rules apply and the sender has nothing in the pool. The head's state
       * then decides its nonce (`FramePoolAdmission.stateRejection`: the account's nonce exactly). Since B-895 the mark
       * of such a sender is taken away when its last transaction leaves ([[settlePendingNonces]]), at the next
-      * [[refresh]]; this holds for the time between, and for a job that waited in the queue across it. The index is
-      * by name: it is not built where the rules do not apply (ETC).
+      * [[refresh]]; this holds for the time between, and for a job that waited in the queue across it. The index is by
+      * name: it is not built where the rules do not apply (ETC).
       */
     def frameMarkStale(sender: Address, index: => PoolSenderIndex): Boolean =
       TxAdmission.poolStateRulesApply && index.pooledFrom(sender).isEmpty

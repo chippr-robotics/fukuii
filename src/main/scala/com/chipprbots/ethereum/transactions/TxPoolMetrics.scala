@@ -204,8 +204,8 @@ object TxPoolMetrics:
   val NonceTooFarAhead: String = "NonceTooFarAhead"
   val SidecarOverBudget: String = "SidecarOverBudget"
 
-  /** A peer's tx below its sender's pending-nonce gate at a nonce the pool holds no tx at, not taken because the
-    * head's state was not read to check its nonce (B-895; with the state read, the account's nonce decides).
+  /** A peer's tx below its sender's pending-nonce gate at a nonce the pool holds no tx at, not taken because the head's
+    * state was not read to check its nonce (B-895; with the state read, the account's nonce decides).
     */
   val NonceBelowPending: String = "NonceBelowPending"
 
