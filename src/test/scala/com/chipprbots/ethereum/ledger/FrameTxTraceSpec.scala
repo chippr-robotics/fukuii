@@ -720,7 +720,7 @@ class FrameTxTraceSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
         b.result.executionGasUsed shouldBe a.result.executionGasUsed
         b.result.stateGasUsed shouldBe a.result.stateGasUsed
         b.payer shouldBe a.payer
-        // the opcode logger and the prestate tracer observe just as little
+        // the opcode logger observes just as little
         traced(t, new StructLogTracer()).result.worldState.stateRootHash shouldBe a.result.worldState.stateRootHash
       }
   }
