@@ -269,7 +269,7 @@ rental on Mordor, no proxy).
 - [x] T083 [P] [US6] Write `docs/runbooks/stratum.md` (enable, TLS vs plaintext-public, ASIC and NiceHash sizing, farm failover with drain, abuse settings, live-window procedure without the lab's addresses) and the Mining-view row in `docs/architecture/console-ui.md`
 - [x] T084 [US6] Run Q13–Q15 on dev-node (2026-12-11, `gate-r1.md`)
 - [x] T085 [US6] **R1 release gate**: run Q1–Q12 on dev-node and Mordor, including Q11: the ASIC (≤ 1 h window, rules above) and a short NiceHash rental pointed at the node with no proxy (the rental needs the user's approval and budget); `./scripts/fukuii-test essential` once with stratum off for Q12 / SC-007. Record the results in the PR and on B-607. **Run 2026-12-11** (`gate-r1.md`): all pass but Q11, which passes for shares and payment and found B-818 (the ASIC idles after a found block; blocks R1); repeat Q11 with the ASIC after B-818. The NiceHash half is deferred to B-810 (user). **Q11 rerun 2026-12-12: PASS** (9.5 h, no stall ≥ 2 min) after B-818, B-855 and B-856 were fixed (#2285, #2299, #2300)
-- [ ] T086 [US6] Prism and conduit reviews; crier drafts the release note; PR. Add the ADR "stratum in the node, rewards out of the node" under `docs/adr/` (plan § Constitution Check VII)
+- [x] T086 [US6] Prism and conduit reviews; crier drafts the release note; PR. Add the ADR "stratum in the node, rewards out of the node" under `docs/adr/` (plan § Constitution Check VII) **Done 2026-12-13**: prism and conduit found no blocker; their fixes, with forge's second review, merged as #2326 (B-897). The release note is `docs/releases/0.15.0.md`; the ADR is OPS-006 (#2276)
 
 **Checkpoint**: R1 shippable.
 
