@@ -1722,10 +1722,35 @@ class EngineApiService(
             log.debug("Blob tx {} left out of the build on block {}: {}", ptx.stx.tx.hash.toHex, parent.number, reason)
           false
     }
+    // A frame transaction whose expiry verifier frame's deadline is below the built block's timestamp cannot be in
+    // that block: the verifier fails where `timestamp > deadline` (EIP-8141 "Expiry Verifier Frame", which allows the
+    // check without executing it). The pool holds it while the deadline is not below the HEAD's timestamp, so it is
+    // valid there and fails every build on that head; left in, each one cost the build a re-execution, and nine
+    // ranked first used up its retries (B-904, B-891). Left out here, like a blob transaction without its sidecar.
+    // the timestamp is a uint64 held in a Long
+    val builtAt = BigInt(java.lang.Long.toUnsignedString(timestamp.toLong))
+    val unexpired = withSidecars.filter { ptx =>
+      ptx.stx.tx.tx match
+        case ft: com.chipprbots.ethereum.domain.FrameTransaction =>
+          val deadline = ft.frames
+            .find(com.chipprbots.ethereum.domain.FrameTransaction.isExpiryVerifierFrame)
+            .map(com.chipprbots.ethereum.transactions.FramePoolAdmission.expiryDeadline)
+          val expired = deadline.exists(_ < builtAt)
+          if expired then
+            log.debug(
+              "Frame tx {} left out of the build on block {}: its deadline {} is before the block's timestamp {}",
+              ptx.stx.tx.hash.toHex,
+              parent.number,
+              deadline.getOrElse(BigInt(0)),
+              builtAt
+            )
+          !expired
+        case _ => true
+    }
     // executableAtParent needs each sender's transactions together and in nonce order (the pool
     // answers in no particular order); the order between senders is decided later, by price.
     val bySenderThenNonce =
-      withSidecars.groupBy(_.stx.senderAddress).values.toSeq.flatMap(_.sortBy(_.stx.tx.tx.nonce))
+      unexpired.groupBy(_.stx.senderAddress).values.toSeq.flatMap(_.sortBy(_.stx.tx.tx.nonce))
     val arrival = bySenderThenNonce.map(p => p.stx.tx.hash -> p).toMap
     val candidates = executableAtParent(parent, bySenderThenNonce.map(_.stx.tx), purpose).flatMap { stx =>
       arrival.get(stx.hash).map(p => ProposerTxSelection.Candidate(stx, p.stx.senderAddress, p.addTimestamp))
@@ -2080,14 +2105,14 @@ class EngineApiService(
     *
     * One exception (B-891): when the failure that finds them spent is a frame transaction's (EIP-8141), the frame
     * transactions not yet run are left out, with their senders' later transactions, and every other one that still fits
-    * is kept, once. One block can leave many pooled frame transactions valid at the head and invalid in the block built
-    * on it: it drains the sponsor they share and the pool's revalidation at that head has not applied yet, or their
-    * deadlines lie between the head's timestamp and the built block's. Keeping only what ran before the ninth of them
-    * dropped every later transaction, the valid non-frame ones included: nine cheap frame transactions ranked first
-    * emptied the payload. A frame transaction left out untried is reported to the pool as neither paid nor unpaid and
-    * stays in it, which decides on it at the head; until the failing ones ranked before it leave the pool it misses
-    * each build. A ninth failure that is thrown rather than returned (the bisection's arm) keeps what ran before it, as
-    * before.
+    * is kept, once. Many pooled frame transactions can be valid at the head and invalid in the block built on it: an
+    * earlier transaction of the block drains the sponsor they share, or a block did and the pool's revalidation at that
+    * head has not applied yet. (Those whose deadline lies between the head's timestamp and the built block's never get
+    * here: the selection leaves them out, B-904.) Keeping only what ran before the ninth of them dropped every later
+    * transaction, the valid non-frame ones included: nine cheap frame transactions ranked first emptied the payload. A
+    * frame transaction left out untried is reported to the pool as neither paid nor unpaid and stays in it, which
+    * decides on it at the head; until the failing ones ranked before it leave the pool it misses each build. A ninth
+    * failure that is thrown rather than returned (the bisection's arm) keeps what ran before it, as before.
     */
   private val LenientBuildRetries = 8
 

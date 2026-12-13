@@ -46,13 +46,16 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   *   - (b) the same shape, whose `max_fee` is one wei under `required_max_fee` at the child block's base fee: the pool
   *     does not price it against a block, so it admits it; the proposer's selection must leave it out (review W1);
   *   - (c) one with an expiry verifier frame whose deadline is after the head's timestamp and before the built block's,
-  *     so the pool admits it and its execution in the block fails; it pays the highest tip, so it runs first and the
-  *     build must drop it and prune by the frame rule (review W2) before building again.
+  *     so the pool admits it and it cannot be in that block: the selection leaves it out by its deadline (B-904), and
+  *     the build never tries it;
+  *   - (d) one a default-code sponsor pays for, pooled as the pool would hold it, with the sponsor's own transfer,
+  *     which pays more and so runs first and leaves the sponsor with nothing: (d)'s execution in the block fails, and
+  *     the build must drop it and prune by the frame rule (review W2) before building again.
   *
-  * The payload must hold (a) alone and be IMPORTED by a second node that shares nothing with the builder. Since slice
-  * P6 the build tells the pool which frame transaction it found unpaid ((c), whose frames make it invalid in the
-  * block), and on which parent (`PendingTransactionsManager.FrameBuildUnpaid`), and which frame transactions the
-  * payload holds ((a): `FrameBuildPaid`), so the pool can bound the consecutive unpaid attempts.
+  * The payload must hold the sponsor's transfer and (a), and be IMPORTED by a second node that shares nothing with the
+  * builder. Since slice P6 the build tells the pool which frame transaction it found unpaid ((d), whose frames make it
+  * invalid in the block), and on which parent (`PendingTransactionsManager.FrameBuildUnpaid`), and which frame
+  * transactions the payload holds ((a): `FrameBuildPaid`), so the pool can bound the consecutive unpaid attempts.
   */
 class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with BeforeAndAfterAll:
 
@@ -68,6 +71,10 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
   // B-891: the senders of the frame transactions that all fail in one block, and of the transfer that must stay
   private val keysFailing = (1 to 10).map(i => crypto.keyPairFromPrvKey(BigInt(0xd000 + i)))
   private val keyTransfer = crypto.keyPairFromPrvKey(BigInt(0xe001))
+  // the default-code sponsor whose own transfer, earlier in the block, leaves it unable to pay for the frame
+  // transactions it sponsors: valid at the head, failing in the block, and nothing static says so
+  private val keySponsor = crypto.keyPairFromPrvKey(BigInt(0xf001))
+  private val Funded = BigInt(10).pow(21)
 
   private val fixture: JValue =
     val source = Source.fromResource("eest-regression/bogota-frame-pool.json")
@@ -114,9 +121,9 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
             UInt256(bi(k)) -> UInt256(bi(str(v)))
           }.toMap)
         )
-      }.toMap ++ (Seq(keyA, keyB, keyC, keyTransfer) ++ keysFailing).map(key =>
+      }.toMap ++ (Seq(keyA, keyB, keyC, keyTransfer, keySponsor) ++ keysFailing).map(key =>
         Hex.toHexString(Address(key).bytes.toArray) ->
-          GenesisAccount(None, UInt256(BigInt(10).pow(21)), None, Some(UInt256.Zero), None)
+          GenesisAccount(None, UInt256(Funded), None, Some(UInt256.Zero), None)
       )
       new GenesisDataLoader(
         blockchainReader,
@@ -197,9 +204,61 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
 
     def bestHash: BlockHash = blockchainReader.getBestBlock.get.header.hash
 
+  private def transferOf(
+      key: org.bouncycastle.crypto.AsymmetricCipherKeyPair,
+      chainId: BigInt,
+      nonce: BigInt,
+      tip: BigInt,
+      value: BigInt = 1,
+      maxFeePerGas: BigInt = 1000 * FrameTestTxs.Gwei
+  ): SignedTransaction =
+    SignedTransaction.sign(
+      TransactionWithDynamicFee(
+        chainId,
+        nonce,
+        tip,
+        maxFeePerGas,
+        GasAmount(21000),
+        // an account that exists and has no code: the value arrives for the intrinsic gas alone
+        Some(Address(keyA)),
+        value,
+        ByteString.empty,
+        Nil
+      ),
+      key,
+      Some(chainId)
+    )
+
+  /** The sponsor sends away everything: its tip cap is its fee cap, so it pays the whole cap per gas and is left with
+    * nothing, whatever the base fee. It pays the highest tip, so it runs first.
+    */
+  private def drain(chainId: BigInt): SignedTransaction =
+    val feeCap = 1000 * FrameTestTxs.Gwei
+    transferOf(keySponsor, chainId, 0, feeCap, Funded - 21000 * feeCap, feeCap)
+
+  /** A frame transaction of `key`'s that the sponsor pays for (default code: `only_verify`, then `pay`). */
+  private def sponsored(
+      key: org.bouncycastle.crypto.AsymmetricCipherKeyPair,
+      chainId: BigInt,
+      tip: BigInt
+  ): SignedTransaction =
+    SignedTransaction(
+      FrameTestTxs.signedBy(
+        Seq(key, keySponsor),
+        chainId,
+        FrameTestTxs.onlyVerifyThenPay(Address(keySponsor)) :+ FrameTestTxs.call(),
+        maxFee = BigInt(10).pow(18),
+        tip = tip
+      )
+    )
+
+  /** Pooled as the pool would hold it, without its admission: these prefixes are ones the pool simulates. */
+  private def pooled(stx: SignedTransaction, key: org.bouncycastle.crypto.AsymmetricCipherKeyPair): PendingTransaction =
+    PendingTransaction(SignedTransactionWithSender(stx, Address(key)), 0L)
+
   "the lenient engine payload build with frame transactions in the pool" should {
 
-    "build the payable, valid one alone, leave out the unpayable and the failing ones, and import" taggedAs (
+    "build the payable, valid one, leave out the unpayable, the expired and the failing ones, and import" taggedAs (
       UnitTest,
       ConsensusTest
     ) in {
@@ -226,23 +285,33 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
       val pool =
         Seq(a, b, c).map(stx => builder.admit(stx).fold(why => fail(s"${stx.hash.toHex} refused: $why"), identity))
 
-      // (b) is admitted but cannot pay the child block, (c) runs first and fails at inclusion
+      // (b) is admitted but cannot pay the child block; (c)'s deadline is before the built block's timestamp, so it
+      // is left out at selection (B-904) and costs the build nothing; (d) fails in the block, after the sponsor's
+      // own transfer has run
+      val sweep = drain(chainId)
+      val d = sponsored(keysFailing.head, chainId, tip = 5 * FrameTestTxs.Gwei)
       ProposerTxSelection.payable(b.tx, childBaseFee, Some(BigInt(1))) shouldBe false
+      val all = pool ++ Seq(pooled(sweep, keySponsor), pooled(d, keysFailing.head))
       val (selected, _) =
         builder.service.selectFromPool(
-          PendingTransactionsResponse(pool),
+          PendingTransactionsResponse(all),
           builder.genesis.header,
           Timestamp(BlockTs),
           Some(Nil)
         )
-      selected.map(_.hash) shouldBe Seq(c.hash, a.hash)
+      selected.map(_.hash) shouldBe Seq(sweep.hash, d.hash, a.hash)
+      // at a timestamp that is not past (c)'s deadline it is selected, first for its tip
+      builder.service
+        .selectFromPool(PendingTransactionsResponse(all), builder.genesis.header, Timestamp(BlockTs / 2), Some(Nil))
+        ._1
+        .map(_.hash) shouldBe Seq(sweep.hash, c.hash, d.hash, a.hash)
 
-      val payload = builder.buildPayload(pool)
-      payload.body.transactionList.map(_.hash) shouldBe Seq(a.hash)
+      val payload = builder.buildPayload(all)
+      payload.body.transactionList.map(_.hash) shouldBe Seq(sweep.hash, a.hash)
       payload.header.gasUsed.value should be > BigInt(0)
-      // the build told the pool that (c) went unpaid on the genesis and that the payload holds (a), and changed
-      // nothing in it
-      builder.poolProbe.expectMessage(FrameBuildUnpaid(c.hash.value, builder.genesis.header.hash.value))
+      // the build told the pool that (d) went unpaid on the genesis and that the payload holds (a), said nothing of
+      // (c), which it never tried, and changed nothing in the pool
+      builder.poolProbe.expectMessage(FrameBuildUnpaid(d.hash.value, builder.genesis.header.hash.value))
       builder.poolProbe.expectMessage(FrameBuildPaid(Set(a.hash.value)))
       builder.poolProbe.expectNoMessage()
 
@@ -262,57 +331,25 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
       val builder = new Node
       val chainId = builder.config.chainId.value
 
-      // ten frame transactions whose deadline passes between the head and the built block: admitted, and each fails
-      // at inclusion; they pay the highest tips, so they run first
-      // the last of them pays less than the others, so it is the tenth: the one that goes untried
+      // the sponsor's transfer runs first and leaves it unable to pay; the ten frame transactions it sponsors pay the
+      // next highest tips, so they run next and each fails. The last of them pays less than the others, so it is the
+      // tenth: the one that goes untried
+      val sweep = drain(chainId)
       val failing = keysFailing.zipWithIndex.map((key, i) =>
-        SignedTransaction(
-          FrameTestTxs.signed(
-            key,
-            chainId,
-            Seq(FrameTestTxs.expiry(BlockTs / 2), FrameTestTxs.selfVerify(), FrameTestTxs.call()),
-            tip = (if i == keysFailing.size - 1 then 9 else 10) * FrameTestTxs.Gwei
-          )
-        )
+        sponsored(key, chainId, tip = (if i == keysFailing.size - 1 then 9 else 10) * FrameTestTxs.Gwei)
       )
       // the untried one's sender has a transfer at its next nonce, ranked before the other transfer: it cannot follow
       // the nonce the untried frame transaction leaves unused, and kept it would fail and cut the payload at itself
-      val afterUntried = SignedTransaction.sign(
-        TransactionWithDynamicFee(
-          chainId,
-          1,
-          8 * FrameTestTxs.Gwei,
-          FrameTestTxs.Gwei * 1_000_000,
-          GasAmount(21000),
-          Some(Address(0x42)),
-          1,
-          ByteString.empty,
-          Nil
-        ),
-        keysFailing.last,
-        Some(chainId)
-      )
-      val transfer = SignedTransaction.sign(
-        TransactionWithDynamicFee(
-          chainId,
-          0,
-          5 * FrameTestTxs.Gwei,
-          FrameTestTxs.Gwei * 1_000_000,
-          GasAmount(21000),
-          Some(Address(0x42)),
-          1,
-          ByteString.empty,
-          Nil
-        ),
-        keyTransfer,
-        Some(chainId)
-      )
+      val afterUntried = transferOf(keysFailing.last, chainId, 1, 8 * FrameTestTxs.Gwei)
+      val transfer = transferOf(keyTransfer, chainId, 0, 5 * FrameTestTxs.Gwei)
       // a valid frame transaction behind them all: it goes untried in this build and stays in the pool
       val a = SignedTransaction(
         FrameTestTxs.signed(keyA, chainId, Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()), tip = 1)
       )
-      val pool = (failing ++ Seq(afterUntried, transfer, a)).map(stx =>
-        builder.admit(stx).fold(why => fail(s"${stx.hash.toHex} refused: $why"), identity)
+      val pool = pooled(sweep, keySponsor) +: failing.zip(keysFailing).map(pooled) ++: Seq(
+        pooled(afterUntried, keysFailing.last),
+        pooled(transfer, keyTransfer),
+        pooled(a, keyA)
       )
       val (selected, _) =
         builder.service.selectFromPool(
@@ -321,16 +358,17 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
           Timestamp(BlockTs),
           Some(Nil)
         )
-      selected.take(9).map(_.hash).toSet shouldBe failing.init.map(_.hash).toSet
-      selected.drop(9).map(_.hash) shouldBe Seq(failing.last.hash, afterUntried.hash, transfer.hash, a.hash)
+      selected.head.hash shouldBe sweep.hash
+      selected.slice(1, 10).map(_.hash).toSet shouldBe failing.init.map(_.hash).toSet
+      selected.drop(10).map(_.hash) shouldBe Seq(failing.last.hash, afterUntried.hash, transfer.hash, a.hash)
 
       val payload = builder.buildPayload(pool)
-      payload.body.transactionList.map(_.hash) shouldBe Seq(transfer.hash)
+      payload.body.transactionList.map(_.hash) shouldBe Seq(sweep.hash, transfer.hash)
       // the nine that were tried went unpaid; the tenth and (a) were not tried, and nothing is said of them; the
       // tenth's sender's transfer is left out with it
       val unpaid = (1 to 9).map(_ => builder.poolProbe.expectMessageType[FrameBuildUnpaid])
       unpaid.map(_.parent).toSet shouldBe Set(builder.genesis.header.hash.value)
-      unpaid.map(_.hash).toSet shouldBe selected.take(9).map(_.hash.value).toSet
+      unpaid.map(_.hash).toSet shouldBe selected.slice(1, 10).map(_.hash.value).toSet
       builder.poolProbe.expectNoMessage()
 
       val validator = new Node
