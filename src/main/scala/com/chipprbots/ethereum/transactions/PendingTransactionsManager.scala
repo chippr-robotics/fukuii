@@ -1563,7 +1563,8 @@ object PendingTransactionsManager:
       * ([[TxAdmission.senderCodeRejection]]).
       *
       * Such a sender's key can never sign again, so its transactions are dropped, not kept for a reorganisation, and
-      * its nonce gate goes with them. A state that cannot be read evicts nothing: the next reset reads it again.
+      * its nonce gate is set again from what it has left (B-898). A state that cannot be read evicts nothing: the next
+      * reset reads it again.
       */
     def evictEcdsaDisabledSenders(): Unit =
       if blockchainReader != null && stateStorage != null then
@@ -1609,9 +1610,12 @@ object PendingTransactionsManager:
                         )
                     }
                     remove(evicted.map(_.tx))
-                    // every pooled tx of these senders is gone: a sender with a frame transaction pooled holds no
-                    // other type (the subpool reservation), and those are not ECDSA-authenticated (B-898 review)
-                    pendingNonces = pendingNonces -- disabled
+                    // settled from what is left, not lifted (B-898, beacon's review W1): a frame transaction is not
+                    // ECDSA-authenticated and stays, and a sender can hold one beside the evicted txs, since the pool's
+                    // rules (the subpool reservation among them) are skipped for a peer's tx taken while the head's
+                    // state cannot be read (`poolRuleRejection`); a lifted gate would let a second frame tx at the
+                    // pooled one's nonce in beside it, not as its replacement
+                    gatesToSettle ++= disabled
               case None => ()
             )
           catch
@@ -1833,7 +1837,8 @@ object PendingTransactionsManager:
     /** Evict pooled frame transactions, each with the reason it leaves: said at WARN for one submitted here (its
       * submitter was given a hash), counted by reason, remembered as refused so that no peer's announcement of it is
       * fetched again and it is never re-propagated ("Evicted and replaced transactions must not be re-propagated"), and
-      * its sender's nonce gate lifted. The payer's reservation goes with it ([[framePayerUses]]).
+      * its sender's nonce gate set again from what it has left (B-898). The payer's reservation goes with it
+      * ([[framePayerUses]]).
       */
     def evictFrames(evicted: Seq[(SignedTransactionWithSender, TxAdmission.Rejection)], at: String): Unit =
       if evicted.nonEmpty then
@@ -1852,11 +1857,13 @@ object PendingTransactionsManager:
           refuseFrame(stx, why)
         }
         remove(evicted.map(_._1.tx))
-        // Lifted, not settled (B-898 review): where frame transactions are pooled (ETH, where the pool-state rules
-        // apply) a sender with one pooled holds no other, of any type (one per sender, and the subpool reservation,
-        // TxAdmission.framePoolRejection and reservationRejection), so it has nothing left here. A profile that pools
-        // frame transactions without those rules must settle the gate instead (gatesToSettle).
-        pendingNonces = pendingNonces -- evicted.map(_._1.senderAddress)
+        // Settled from what is left, at the next refresh, not lifted (B-898, beacon's review W1). One frame tx per
+        // sender and the subpool reservation (TxAdmission.framePoolRejection, reservationRejection) usually leave such a
+        // sender nothing else, but a peer's tx taken while the head's state cannot be read meets none of the pool's
+        // rules (`poolRuleRejection`), so a legacy tx of the sender at the gate's nonce can be pooled beside the frame
+        // tx. A lifted gate would leave that tx with none, and a second tx at its nonce would be pooled beside it, not
+        // judged as its replacement. The explicit removal is not seen by the cache's removal listener.
+        gatesToSettle ++= evicted.iterator.map(_._1.senderAddress)
 
     /** EIP-8141 "Revalidation" (spec 033 T007 P3, P5; off this actor since B-858 S5): at a new head, each pending frame
       * transaction meets its type gate and the checks of its prefix against the head's state

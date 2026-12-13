@@ -2929,6 +2929,40 @@ class FramePoolPeerDebtSpec
     pool.floodCounted shouldBe 0L
   }
 
+  // --- B-898: the gate after a frame eviction --------------------------------------------------------------------------
+
+  private def legacyAt(k: AsymmetricCipherKeyPair, nonce: BigInt, price: BigInt): SignedTransaction =
+    SignedTransaction.sign(
+      LegacyTransaction(nonce, GasPrice(price), GasAmount(21_000), Some(Address(0x42)), 1, ByteString.empty),
+      k,
+      Some(chainId)
+    )
+
+  "an evicted frame tx whose sender has a legacy tx pooled beside it" should "leave its sender's gate at that tx, so a second tx at its nonce is judged as its replacement (B-898)" taggedAs UnitTest in {
+    val k = newKey()
+    val accounts = Map(Address(k) -> funded())
+    val gated = new Gated
+    val pool = new Pool(accounts, gated, noNodeShare)
+    pool.connectPeer("p1")
+    val frame = selfRelay(k)
+    pool.submit(frame, funded()) shouldBe Right(())
+    // the head's state cannot be read: a peer's tx of a sender with a gate is taken without the pool's rules, the
+    // subpool reservation among them
+    pool.stateFault = Some(() => new StateUnavailable("pruned"))
+    val legacy = legacyAt(k, 1, 10 * Gwei)
+    pool.broadcast("p1", legacy)
+    eventually(pool.pooled shouldBe Set(frame, legacy))
+    pool.stateFault = None
+    // the frame tx leaves unmined (B-878's bound); the legacy tx stays
+    def parent(i: Int) = ByteString(Array.fill[Byte](32)(i.toByte))
+    (1 to 3).foreach(i => pool.ref ! FrameBuildUnpaid(frame.hash.value, parent(i)))
+    eventually(pool.pooled shouldBe Set(legacy))
+    // a legacy tx at the pooled one's nonce, 20% dearer: its replacement, not a second tx beside it
+    val bumped = legacyAt(k, 1, 12 * Gwei)
+    pool.broadcast("p1", bumped)
+    eventually(pool.pooled shouldBe Set(bumped))
+  }
+
   // --- B-893: the re-stamp, node faults per head, a throttled alternate -------------------------------------------------
 
   /** A blocker from p0 holds the one slot; `tx`, delivered by p1 with `alternates` announcing it too, waits behind it.
