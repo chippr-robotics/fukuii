@@ -67,12 +67,17 @@ class FoundBlockTrackerSpec extends AnyFlatSpec with Matchers:
     tracker.found(found(100, hash(1)), 5L)
     failAppend = true
     an[IllegalStateException] should be thrownBy tracker.found(found(101, hash(2)), 9L)
-    // the block is held, and the counts and the newest say so
+    // the block is not held (B-897: held only once the outbox took it), and the counts and the newest say so
+    tracker.snapshot(None, 10).size shouldBe 1
+    tracker.followingByStatus shouldBe Map("pending" -> 1)
+    tracker.newest.map(_.height) shouldBe Some(BigInt(100))
+    // a retry is told, not taken for a repeat
+    failAppend = false
+    tracker.found(found(101, hash(2)), 9L).value.flatMap(_.toOption) shouldBe Some(Right(1L))
     tracker.snapshot(None, 10).size shouldBe 2
     tracker.followingByStatus shouldBe Map("pending" -> 2)
     tracker.newest.map(_.height) shouldBe Some(BigInt(101))
     // a block found earlier, handed in later, does not displace the newest
-    failAppend = false
     tracker.found(found(99, hash(3)), 1L)
     tracker.newest.map(_.height) shouldBe Some(BigInt(101))
     // block 100 is judged (its append succeeds, so the map changes) before the chain read for 101 throws
@@ -221,4 +226,30 @@ class FoundBlockTrackerSpec extends AnyFlatSpec with Matchers:
     // another block at the same height is its own
     f.tracker.found(found(100, hash(2)), 3L)
     f.appended.collect { case (b: PoolEventBody.BlockFound, _) => b } should have size 2
+  }
+
+  "A block whose commit fails" should "not be held, so a retry of it is told (B-897)" taggedAs UnitTest in {
+    var refuse = true
+    val appended = mutable.ArrayBuffer.empty[PoolEventBody]
+    val tracker = new FoundBlockTracker(
+      (body, _) =>
+        if refuse then Future.successful(Left(OutboxError.Closed)): Future[Either[OutboxError, Long]]
+        else
+          appended += body
+          Future.successful(Right(appended.size.toLong)): Future[Either[OutboxError, Long]]
+      ,
+      new FoundBlockTracker.Chain:
+        def canonicalHash(height: BigInt): Option[ByteString] = None
+        def ommersOf(h: ByteString): Seq[ByteString] = Nil
+      ,
+      128
+    )
+    tracker.found(found(100, hash(1)), 1L).value.flatMap(_.toOption) shouldBe Some(Left(OutboxError.Closed))
+    tracker.snapshot(None, 10) shouldBe empty
+    tracker.followingByStatus shouldBe Map.empty
+    tracker.newest shouldBe None
+    refuse = false
+    tracker.found(found(100, hash(1)), 2L).value.flatMap(_.toOption) shouldBe Some(Right(1L))
+    appended should have size 1
+    tracker.snapshot(None, 10).map(_.height) shouldBe Seq(BigInt(100))
   }

@@ -1151,8 +1151,9 @@ trait StratumJobsBuilder:
                 scala.concurrent.Future.failed(com.chipprbots.ethereum.stratum.StratumServerSlot.Closed())
               )
           else
-            // not where a stop took the server after its binds were published: the stop unbound them
-            if stratumSlot.running then stratumPool.foreach(_.served(true))
+            // only while this server is the one recorded, under the slot's lock: a stop that took it (and unbound its
+            // listeners) clears served after this, or this does not run
+            stratumSlot.whileCurrent(server)(stratumPool.foreach(_.served(true))): Unit
             scala.concurrent.Future.successful(bound)
       }
 

@@ -84,3 +84,24 @@ class StratumServerSlotSpec extends AnyFlatSpec with Matchers:
     late.forall(_.isShutdown) shouldBe true
     s.running shouldBe false
   }
+
+  "Marking a server serving" should "run only for the server recorded, never after a stop took it (B-897)" taggedAs UnitTest in {
+    val s = slot
+    val first = Future.unit
+    val other = Future.successful(())
+    var serving = false
+    s.whileCurrent(first) { serving = true } shouldBe false
+    serving shouldBe false
+    s.record(first, pools())
+    s.isCurrent(first) shouldBe true
+    s.isCurrent(other) shouldBe false
+    s.whileCurrent(other) { serving = true } shouldBe false
+    serving shouldBe false
+    s.whileCurrent(first) { serving = true } shouldBe true
+    serving shouldBe true
+    // the stop's before clears it; a mark that comes after the stop took the record does not run
+    s.stop(1.second)(() => serving = false, () => ()) shouldBe true
+    s.whileCurrent(first) { serving = true } shouldBe false
+    serving shouldBe false
+    s.isCurrent(first) shouldBe false
+  }

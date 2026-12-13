@@ -98,11 +98,14 @@ object ConnectionLimits:
   *
   * @param tls
   *   the TLS context of each listener whose TLS is on, by its index
+  * @param afterBind
+  *   run once every listener is bound, before the start completes: a test's hold on a start mid-bind
   */
 final class StratumServer(
     config: StratumConfig,
     tls: Map[Int, TlsServerContext],
-    connection: StratumConnection.Deps
+    connection: StratumConnection.Deps,
+    afterBind: () => Future[Unit] = () => Future.unit
 )(using system: ActorSystem):
 
   private val log = LoggerFactory.getLogger(classOf[StratumServer])
@@ -112,30 +115,43 @@ final class StratumServer(
 
   // the listeners bound, handed from the start to the stop: whichever takes them (getAndSet) unbinds them, once
   private val bindings = new java.util.concurrent.atomic.AtomicReference[Seq[Tcp.ServerBinding]](Nil)
-  private val started = new java.util.concurrent.atomic.AtomicBoolean(false)
-  private val stopped = new java.util.concurrent.atomic.AtomicBoolean(false)
+  // guarded by this: whether the server was started and stopped, and the start's future, which a stop waits for
+  private var started = false
+  private var stopped = false
+  private var starting: Option[Future[Seq[Tcp.ServerBinding]]] = None
   // ends every connection's flow at stop
   private val connections = KillSwitches.shared("stratum-connections")
 
   /** Binds every listener; the future fails with the first that cannot bind, after the others are unbound. A server
-    * starts once: a second start fails. A [[stop]] while the listeners bind wins: the start unbinds what it bound and
-    * fails with [[StratumServer.StoppedWhileStarting]], so no listener outlives the stop (B-897).
+    * starts once: a second start fails. A server stopped already fails the start at once, with
+    * [[StratumServer.StoppedWhileStarting]], binding nothing; a [[stop]] while the listeners bind wins: the start
+    * unbinds what it bound and fails with it, so no listener outlives the stop (B-897).
     */
   def start(): Future[Seq[Tcp.ServerBinding]] =
-    if !started.compareAndSet(false, true) then
-      Future.failed(new IllegalStateException("The stratum server is already started"))
-    else
-      val attempts = config.listeners.map(bind)
-      Future.sequence(attempts.map(_.transform(Success(_)))).flatMap { results =>
-        val bound = results.collect { case Success(binding) => binding }
-        results.collectFirst { case Failure(e) => e } match
-          case Some(failure) =>
-            Future.traverse(bound)(_.unbind()).transformWith(_ => Future.failed(failure))
-          case None =>
-            // published, then the stop checked: a stop sets its flag, then takes the bindings, so one of the two
-            // sees the other, and exactly one takes them
+    synchronized {
+      if stopped then Future.failed(StratumServer.StoppedWhileStarting())
+      else if started then Future.failed(new IllegalStateException("The stratum server is already started"))
+      else
+        started = true
+        // the binds only begin here; the future is recorded before any stop can read it
+        val running = bindAll()
+        starting = Some(running)
+        running
+    }
+
+  private def bindAll(): Future[Seq[Tcp.ServerBinding]] =
+    val attempts = config.listeners.map(bind)
+    Future.sequence(attempts.map(_.transform(Success(_)))).flatMap { results =>
+      val bound = results.collect { case Success(binding) => binding }
+      results.collectFirst { case Failure(e) => e } match
+        case Some(failure) =>
+          Future.traverse(bound)(_.unbind()).transformWith(_ => Future.failed(failure))
+        case None =>
+          afterBind().transformWith { _ =>
+            // published, then the stop checked: a stop sets its flag (under the lock), then takes the bindings only
+            // once this future has settled, so a stop that came meanwhile is seen here and the start unbinds them
             bindings.set(bound)
-            if !stopped.get() then Future.successful(bound)
+            if !synchronized(stopped) then Future.successful(bound)
             else
               val taken = bindings.getAndSet(Nil)
               Future
@@ -144,18 +160,29 @@ final class StratumServer(
                   config.listeners.foreach(l => StratumMetrics.listenerUp(label(l), up = false))
                   Future.failed(StratumServer.StoppedWhileStarting())
                 }
-      }
-
-  /** Unbinds every listener, then ends every connection open (each session unwatches its coinbase as it stops). */
-  def stop(): Future[Done] =
-    stopped.set(true)
-    val bound = bindings.getAndSet(Nil)
-    // the connections end even where an unbind fails; the failure is then the stop's
-    Future.traverse(bound)(binding => binding.unbind()).transformWith { unbound =>
-      config.listeners.foreach(l => StratumMetrics.listenerUp(label(l), up = false))
-      connections.shutdown()
-      Future.fromTry(unbound.map(_ => Done))
+          }
     }
+
+  /** Unbinds every listener, then ends every connection open (each session unwatches its coinbase as it stops). A start
+    * still binding is waited for first, so once this completes no listener of the server is bound and its ports are
+    * free (B-897: a fence then an unfence binds a new server on them).
+    */
+  def stop(): Future[Done] =
+    val inFlight = synchronized {
+      stopped = true
+      starting
+    }
+    inFlight
+      .fold(Future.unit)(_.transform(_ => Success(())))
+      .flatMap { _ =>
+        val bound = bindings.getAndSet(Nil)
+        // the connections end even where an unbind fails; the failure is then the stop's
+        Future.traverse(bound)(binding => binding.unbind()).transformWith { unbound =>
+          config.listeners.foreach(l => StratumMetrics.listenerUp(label(l), up = false))
+          connections.shutdown()
+          Future.fromTry(unbound.map(_ => Done))
+        }
+      }
 
   private def label(l: StratumListener): String = s"${l.interface}:${l.port}"
 
