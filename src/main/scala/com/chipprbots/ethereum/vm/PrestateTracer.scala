@@ -47,6 +47,29 @@ class PrestateTracer[W <: WorldStateProxy[W, S], S <: Storage[S]](
     touchedAddresses += from
     to.foreach(addr => touchedAddresses += addr)
 
+  // ── EIP-8141 frame transactions (execution-apis PR-909): the transaction has no `to` and creates nothing from the
+  // sender's nonce. It touches the sender, the block's beneficiary, every frame's resolved target (whether or not the
+  // frame ran) and the payer; ENTRY_POINT only if execution touched it (a frame's caller is not a touch).
+  override def onFrameTxStart(sender: Address, beneficiary: Address, gasLimit: BigInt): Unit =
+    touchedAddresses += sender
+    touchedAddresses += beneficiary
+
+  override def onFrameStart(
+      index: Int,
+      opCode: String,
+      from: Address,
+      to: Address,
+      gas: BigInt,
+      value: BigInt,
+      input: ByteString
+  ): Unit =
+    // a protocol verifier is claim-only: it reads no state and is not in the block access list (fukuii's choice, since
+    // PR-909 predates PROOF frames)
+    if !com.chipprbots.ethereum.domain.FrameTransaction.ProtocolVerifiers.contains(to) then touchedAddresses += to
+
+  override def onFramePayer(payer: Address): Unit =
+    touchedAddresses += payer
+
   override def onCallEnter(
       opCode: String,
       from: Address,

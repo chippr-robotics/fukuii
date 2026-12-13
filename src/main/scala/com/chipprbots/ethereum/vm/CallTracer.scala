@@ -78,6 +78,8 @@ class CallTracer(
       val contextValue: BigInt
   ):
     var gasUsed: BigInt = 0
+    // an atomic batch rolled this frame back after it succeeded: its logs never took effect (PR-909)
+    var rolledBack: Boolean = false
     var output: ByteString = ByteString.empty
     var error: Option[String] = None
     var revertReason: Option[String] = None
@@ -88,7 +90,10 @@ class CallTracer(
     def reverted: Boolean = error.exists(_.contains("execution reverted"))
 
     /** No frame from this one up to the root failed: what a log needs to have taken effect. */
-    def tookEffect: Boolean = !failed && parent.forall(_.tookEffect)
+    // A frame transaction's root fails when any frame did, but the logs of the frames that succeeded stay in their
+    // receipts (PR-909: the logs of `calls[i]` are `frameReceipts[i].logs`), so the root does not count for them.
+    def tookEffect: Boolean =
+      !failed && !rolledBack && parent.forall(p => (frameTx && p.parent.isEmpty) || p.tookEffect)
 
   final private case class CallLog(entry: TxLogEntry, position: Int, seq: Int, frame: CallFrame)
 
@@ -117,6 +122,54 @@ class CallTracer(
     if callStack.nonEmpty then
       val frame = callStack.pop()
       close(frame, gasUsed, output, error)
+
+  // ── EIP-8141 frame transactions (execution-apis PR-909): the root is a synthetic CALL from the sender to ENTRY_POINT,
+  // and frame `i` is `calls(i)`, its own calls nested under it. A frame sits at stack depth 2 (root, frame).
+  private var frameTx = false
+  private val frameEntries = mutable.ArrayBuffer[CallFrame]()
+
+  override def onFrameTxStart(sender: Address, beneficiary: Address, gasLimit: BigInt): Unit =
+    frameTx = true
+    super.onFrameTxStart(sender, beneficiary, gasLimit)
+
+  override def onFrameStart(
+      index: Int,
+      opCode: String,
+      from: Address,
+      to: Address,
+      gas: BigInt,
+      value: BigInt,
+      input: ByteString
+  ): Unit =
+    val static = opCode == "STATICCALL"
+    val frame = CallFrame(
+      opCode = opCode,
+      parent = callStack.headOption,
+      from = from,
+      to = Some(to),
+      gas = gas,
+      value = if static then None else Some(value),
+      input = ByteString.fromArrayUnsafe(input.toArray),
+      context = to,
+      contextValue = if static then BigInt(0) else value
+    )
+    callStack.push(frame)
+    frameEntries += frame
+
+  override def onFrameEnd(
+      index: Int,
+      gasUsed: BigInt,
+      output: ByteString,
+      error: Option[String],
+      enteredEvm: Boolean
+  ): Unit =
+    if callStack.size > 1 then
+      val frame = callStack.pop()
+      close(frame, gasUsed, output, error)
+      callStack.top.calls += frame // the frame entries stay under `onlyTopCall`: only the calls below them go
+
+  override def onFrameRolledBack(index: Int): Unit =
+    if index >= 0 && index < frameEntries.size then frameEntries(index).rolledBack = true
 
   override def onCallEnter(
       opCode: String,
@@ -184,12 +237,21 @@ class CallTracer(
             contextValue = frame.contextValue
           )
           frame.calls += selfdestruct
-        case _: LogOp if nextState.logs.size > prevState.logs.size =>
-          val frame = callStack.top
-          val log = CallLog(nextState.logs.last, if onlyTopCall then 0 else frame.calls.size, allLogs.size, frame)
-          allLogs += log
-          if withLog && (!onlyTopCall || callStack.size == 1) then frame.logs += log
-        case _ => ()
+        case _: LogOp if nextState.logs.size > prevState.logs.size => record(nextState.logs.last)
+        case _                                                     => ()
+      // a SELFDESTRUCT that moves value emits the EIP-7708 transfer log from its own step
+      if opCode == SELFDESTRUCT && nextState.logs.size > prevState.logs.size then
+        nextState.logs.drop(prevState.logs.size).foreach(record)
+
+  // The log belongs to the call that is running: told by the VM as a call starts (the EIP-7708 transfer log of a value
+  // transfer, which precedes the call's own logs) or read from a LOG step.
+  override def onLog(entry: TxLogEntry): Unit = if callStack.nonEmpty then record(entry)
+
+  private def record(entry: TxLogEntry): Unit =
+    val frame = callStack.top
+    val log = CallLog(entry, if onlyTopCall then 0 else frame.calls.size, allLogs.size, frame)
+    allLogs += log
+    if withLog && (!onlyTopCall || callStack.size == 1 || (frameTx && callStack.size == 2)) then frame.logs += log
 
   override def getResult: JValue = rootFrame match
     case Some(frame) => encodeFrame(frame, logIndices)
