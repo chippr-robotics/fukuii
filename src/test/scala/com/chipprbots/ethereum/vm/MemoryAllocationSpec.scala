@@ -148,20 +148,45 @@ class MemoryAllocationSpec extends AnyFunSuite:
     assert(r.error.isEmpty, s"the frame halted: ${r.error}")
     bytes
 
+  /** One round of [[perIterationRounds]]: bytes per iteration for the small and for the large written region. */
+  final private case class Round(small: Double, large: Double):
+    def gap: Double = large - small
+
+  /** What [[perIterationRounds]] measured: its rounds, and what the earlier statistic (each frame's least figure over
+    * all the rounds, then the differences; B-914) reads on the same measurements.
+    */
+  final private case class Rounds(rounds: Vector[Round], leastPerFrame: Round):
+    /** The round whose gap is the median: its own two figures, measured side by side in one round. */
+    val medianRound: Round = rounds.sortBy(_.gap).apply(rounds.size / 2)
+    def small: Double = medianRound.small
+    def large: Double = medianRound.large
+    def gap: Double = medianRound.gap
+
+  /** The rounds a pair is measured over: odd, so the median is one round's own figure. */
+  private val PairRounds: Int = 9
+
   /** Allocated bytes per iteration of `loop`, for a small and a large written region side by side (S4 review, M4). Each
     * size runs its loop at counts n1 and n2; per iteration is the difference over the count difference, so the frame's
-    * set-up (the region's write) cancels. Every frame runs once first and that pass is discarded (JIT and class
-    * loading), then the frames are measured in an alternating order, forward then backward (ABBA), twice, and each
-    * frame keeps its least figure, so a drift in the JVM's state cannot favour one size.
+    * set-up (the region's write) cancels. Every frame runs once first and that pass is discarded (class loading), then
+    * the four frames are measured in rounds of alternating order, forward then backward.
+    *
+    * Each round keeps its own figures, and the pair is judged by the median round (B-914). The earlier statistic kept
+    * each frame's least figure over all the rounds and differenced those. The JVM's compiled state is not settled by
+    * one warm-up pass (in a suite's JVM the EVM's code was compiled against other specs' profiles, and is deoptimised
+    * and compiled again while this runs), and bytes per CALL differ between its states by several hundred. A change of
+    * state late in the last round then gave the frames measured after it a lower least figure than the frames measured
+    * before it, and the two sizes were differenced across two states: 1,101 bytes of gap on ETH Osaka in CI, with no
+    * copy (2026-12-13). A change of state now spoils the one round it falls in, and the median does not see it. A
+    * per-iteration copy of the region is in every round, so the median sees it.
     */
-  private def perIterationPair(
+  private def perIterationRounds(
       chain: Chain,
       sizes: (Int, Int),
       loop: Int => Seq[ByteCode],
       gas: BigInt,
       n1: Int,
       n2: Int
-  ): (Double, Double) =
+  ): Rounds =
     val frames = Vector(
       loopFrame(sizes._1, n1, loop(sizes._1)),
       loopFrame(sizes._1, n2, loop(sizes._1)),
@@ -169,11 +194,48 @@ class MemoryAllocationSpec extends AnyFunSuite:
       loopFrame(sizes._2, n2, loop(sizes._2))
     )
     frames.foreach(allocatedOnce(chain, _, gas)) // the discarded warm-up pass
-    val best = Array.fill(frames.size)(Long.MaxValue)
     val forward = frames.indices
-    for order <- Seq(forward, forward.reverse, forward, forward.reverse); i <- order do
-      best(i) = math.min(best(i), allocatedOnce(chain, frames(i), gas))
-    ((best(1) - best(0)).toDouble / (n2 - n1), (best(3) - best(2)).toDouble / (n2 - n1))
+    val measured = Vector.tabulate(PairRounds) { round =>
+      val bytes = new Array[Long](frames.size)
+      for i <- (if round % 2 == 0 then forward else forward.reverse) do bytes(i) = allocatedOnce(chain, frames(i), gas)
+      bytes
+    }
+    roundsOf(measured, n2 - n1)
+
+  /** The rounds of `measured` (a round's allocated bytes by frame: small at n1, small at n2, large at n1, large at n2),
+    * per iteration over `counts` iterations.
+    */
+  private def roundsOf(measured: Vector[Array[Long]], counts: Int): Rounds =
+    def perIteration(bytes: Int => Long): Round =
+      Round((bytes(1) - bytes(0)).toDouble / counts, (bytes(3) - bytes(2)).toDouble / counts)
+    Rounds(measured.map(bytes => perIteration(bytes)), perIteration(i => measured.map(_(i)).min))
+
+  test(
+    "B-914: the median round does not see a change of the JVM's state in one round, and sees a copy in every round"
+  ) {
+    val (n1, n2) = (200, 1200)
+    val (setUpSmall, setUpLarge) = (4_000L, 1_100_000L)
+    def round(perCall: Int => Long): Array[Long] =
+      Array(
+        setUpSmall + n1 * perCall(0),
+        setUpSmall + n2 * perCall(1),
+        setUpLarge + n1 * perCall(2),
+        setUpLarge + n2 * perCall(3)
+      )
+    // eight rounds in one compiled state (15,100 bytes per CALL); in the ninth, measured backward, the state changes
+    // after the large frames: the small ones run at 14,000
+    val settled = Vector.fill(PairRounds - 1)(round(_ => 15_100L))
+    val changed = round(frame => if frame >= 2 then 15_100L else 14_000L)
+    val oneChange = roundsOf(settled :+ changed, n2 - n1)
+    assert(oneChange.gap == 0.0)
+    assert(oneChange.small == 15_100.0)
+    // what failed in CI: each frame's least figure differences the two sizes across the two states
+    assert(oneChange.leastPerFrame.gap == 1_100.0)
+    // a copy of the 1 MiB region per CALL is in every round
+    val copying =
+      roundsOf(Vector.fill(PairRounds)(round(frame => if frame >= 2 then 14_000L + MiB else 14_000L)), n2 - n1)
+    assert(copying.gap == MiB.toDouble)
+  }
 
   // ── The harness can see a copy (positive control) ───────────────────────────────────────────────────────────────
 
@@ -203,11 +265,19 @@ class MemoryAllocationSpec extends AnyFunSuite:
   ) {
     assumeMeasurable()
     for chain <- Seq(EthOsaka, EtcBastion, EtcPostEip150) do
-      val (small, large) = perIterationPair(chain, (1024, MiB), callLoop, 50_000_000, 200, 1200)
-      info(f"M15 (c) $chain: $small%.1f bytes per CALL with a 1 KiB input, $large%.1f with 1 MiB")
+      val pair = perIterationRounds(chain, (1024, MiB), callLoop, 50_000_000, 200, 1200)
+      val (small, large, gap) = (pair.small, pair.large, pair.gap)
+      info(f"M15 (c) $chain: $small%.1f bytes per CALL with a 1 KiB input, $large%.1f with 1 MiB, gap $gap%.1f")
+      info(
+        f"M15 (c) $chain: gap by round ${pair.rounds.map(r => f"${r.gap}%.0f").mkString(" ")}; each frame's least " +
+          f"figure reads ${pair.leastPerFrame.small}%.1f and ${pair.leastPerFrame.large}%.1f"
+      )
       // not vacuous: a CALL builds a frame, a context and a result, so a figure near zero means the harness is blind
       assert(small > 4096.0, f"$chain: $small%.1f bytes per CALL is too small to be a measurement")
-      assert(math.abs(large - small) <= 1024.0, f"$chain: per CALL $large%.1f with 1 MiB vs $small%.1f with 1 KiB")
+      assert(
+        math.abs(gap) <= 1024.0,
+        f"$chain: per CALL $large%.1f with 1 MiB vs $small%.1f with 1 KiB, the median round's gap $gap%.1f"
+      )
   }
 
   private def createLoop(initSize: Int): Seq[ByteCode] =
@@ -221,6 +291,7 @@ class MemoryAllocationSpec extends AnyFunSuite:
     assumeMeasurable()
     for (chain, large) <- Seq((EthFrontier, MiB), (EtcMystique, MiB), (EtcSpiral, 48 * 1024)) do
       // zero-filled initcode is STOP: the child halts at once; the MSTORE at the region's end is part of the initcode
-      val (small, big) = perIterationPair(chain, (1024, large), createLoop, 100_000_000, 20, 120)
+      val pair = perIterationRounds(chain, (1024, large), createLoop, 100_000_000, 20, 120)
+      val (small, big) = (pair.small, pair.large)
       info(f"CREATE $chain: $small%.1f bytes per CREATE with 1 KiB of initcode, $big%.1f with ${large / 1024} KiB")
   }
