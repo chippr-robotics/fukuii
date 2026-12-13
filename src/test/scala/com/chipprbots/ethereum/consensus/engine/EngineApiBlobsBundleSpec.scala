@@ -267,6 +267,8 @@ class EngineApiBlobsBundleSpec extends AnyWordSpec with Matchers with BeforeAndA
       val fault = intercept[BlobsBundleFault](service.buildBlobsBundle(Seq(blobTx), Map.empty, withCellProofs = false))
       fault.getMessage should include("no sidecar is held")
       fault.getMessage should include(blobTx.hash.toHex.stripPrefix("0x"))
+      // B-903: the tx's own; a payload build leaves it out
+      fault.culprit shouldBe Some(blobTx.hash)
     }
 
     "fail for a sidecar that does not decode" taggedAs UnitTest in {
@@ -293,10 +295,17 @@ class EngineApiBlobsBundleSpec extends AnyWordSpec with Matchers with BeforeAndA
       CryptoTest
     ) in {
       val forms = Map(blobFrame.hash.value -> v1Form(FrameTransaction.Type, invalidBlob, oneCommitment))
+      val fault = intercept[BlobsBundleFault](service.buildBlobsBundle(Seq(blobFrame), forms, withCellProofs = true))
+      fault.getMessage should include("EIP-7594 cell-proof computation failed")
+      // B-903: c-kzg refuses the blob as an argument (C_KZG_BADARGS), so the fault is the tx's own
+      fault.culprit shouldBe Some(blobFrame.hash)
+    }
+
+    "name the transaction whose blob c-kzg refuses, not the one before it (B-903)" taggedAs (UnitTest, CryptoTest) in {
+      val forms = v1NetworkBytes + (blobFrame.hash.value -> v1Form(FrameTransaction.Type, invalidBlob, oneCommitment))
       intercept[BlobsBundleFault](
-        service.buildBlobsBundle(Seq(blobFrame), forms, withCellProofs = true)
-      ).getMessage should
-        include("EIP-7594 cell-proof computation failed")
+        service.buildBlobsBundle(Seq(v1BlobTx, blobFrame), forms, withCellProofs = false)
+      ).culprit shouldBe Some(blobFrame.hash)
     }
 
     "leave a sidecarless blob tx out of a testing_* bundle (handed in canonical form), as before" taggedAs UnitTest in {
