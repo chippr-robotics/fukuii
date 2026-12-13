@@ -6316,7 +6316,8 @@ read-only except the five managed-miner write tools (<code>stratum_miner_*</code
 <p>With stratum enabled (an ETC or Mordor node), the stratum tools make <code>mcp</code> carry what the <code>pool</code> namespace carries:
 miner login addresses, worker names and the managed miners' pool URLs and users. Serve <code>mcp</code> on loopback or IPC, or
 with client certificates, as you would <code>pool</code>; a non-loopback HTTP or WebSocket endpoint serving <code>mcp</code> logs a warning
-at startup.</p>
+at startup. With <code>miner-writes = true</code>, every start logs an INFO line saying so, and a WARN for each non-loopback HTTP
+or WebSocket endpoint that serves <code>mcp</code>.</p>
 <h3 id="miner-write-opt-in">Miner write opt-in<a class="headerlink" href="#miner-write-opt-in" title="Permanent link">&para;</a></h3>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>fukuii.network.rpc.mcp {
 </span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>  # default false: stratum_miner_point_here, _restore, _restart, _enable_pool and _disable_pool are refused and
@@ -6326,10 +6327,21 @@ at startup.</p>
 </span></code></pre></div>
 <p>A miner write also needs the miner's own <code>write = true</code> in <code>fukuii.mining.stratum.managed-miners</code>, and a miner that
 answered its last poll. The writes are the TUI's <code>miner</code> action's functions (<code>ManagedMiners</code>): each is sent once and
-never retried. A refused or failed write answers <code>isError: true</code> with the reason. A write and its following poll can
-take longer than the HTTP server's request timeout (the Pekko HTTP default, <code>pekko.http.server.request-timeout</code>, where
-the node does not set it); after a timeout, read <code>stratum_miner</code> before calling again.
-<code>stratum_miner_restart</code> is not idempotent.</p>
+never retried. A refused or failed write answers <code>isError: true</code> with the reason.</p>
+<p>Each write has a 15 s deadline for the whole call: its wait for the miner (a poll may hold it), every cgminer call,
+and the poll that follows, which is skipped where too little of the deadline is left. That is below the HTTP server's
+20 s request timeout (the Pekko HTTP default, <code>pekko.http.server.request-timeout</code>, which the node does not set), so
+the caller hears how the write ended:</p>
+<ul>
+<li>not started by the deadline: refused, with "nothing was sent";</li>
+<li>failed past the deadline after a command may have reached the miner: <code>isError: true</code> with
+  <code>outcome unknown: read stratum_miner before any retry</code>. Read it before calling again.</li>
+</ul>
+<p>While a write to a miner runs, a second write to the same miner is refused at once ("a write to <name> is in
+flight: nothing was sent"), so a client that retries cannot queue a duplicate. <code>stratum_miner_restart</code> is not
+idempotent.</p>
+<p>Each stratum tool takes only the arguments its input schema lists; another, or one of the wrong type, is refused.
+Text from a miner, the config or the caller is shown with control characters as <code>?</code> and long fields cut.</p>
 <h2 id="using-the-mcp-api">Using the MCP API<a class="headerlink" href="#using-the-mcp-api" title="Permanent link">&para;</a></h2>
 <h3 id="json-rpc-integration">JSON-RPC Integration<a class="headerlink" href="#json-rpc-integration" title="Permanent link">&para;</a></h3>
 <p>MCP methods follow the same JSON-RPC 2.0 protocol as standard Ethereum methods. You can call them via:</p>
@@ -6490,7 +6502,7 @@ miner writes <code>destructiveHint: true</code>):</p>
 </tr>
 <tr>
 <td><code>stratum_miner_point_here</code></td>
-<td>Write: point miner <code>name</code> at this node (<code>expect_url</code>, <code>expect_user</code>: its active pool as <code>stratum_miner</code> showed it; optional <code>url</code>, <code>user</code>)</td>
+<td>Write: point miner <code>name</code> at this node's plaintext <code>ethproxy</code> listener as <code>&lt;coinbase&gt;.&lt;name&gt;</code> (<code>expect_url</code>, <code>expect_user</code>: its active pool as <code>stratum_miner</code> showed it). It takes no URL or user: for another pool, use the TUI's <code>miner</code> action</td>
 </tr>
 <tr>
 <td><code>stratum_miner_restore</code></td>

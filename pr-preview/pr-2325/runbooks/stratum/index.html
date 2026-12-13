@@ -6849,7 +6849,10 @@ do not coordinate, so a block found on one is a normal import to the other.</p>
   view's <code>miner</code> action, so a miner with <code>write = false</code>, or one that did not answer its last poll, is refused. They
   are also off unless <code>fukuii.network.rpc.mcp.miner-writes = true</code> (default false); off, nothing is sent. A write
   names the pool it expects (<code>expect_url</code>, <code>expect_user</code>, as <code>stratum_miner</code> showed it) and sends nothing where the
-  miner's pools say otherwise. Each write is sent once; after a timeout read <code>stratum_miner</code> before anything else.</li>
+  miner's pools say otherwise. Point-here always adds this node's plaintext <code>ethproxy</code> listener as <code>&lt;coinbase&gt;.&lt;name&gt;</code>:
+  it takes no URL or user. Each write is sent once, within a 15 s deadline; a write already running to the same miner
+  refuses another. On <code>outcome unknown</code>, read <code>stratum_miner</code> before anything else. With <code>miner-writes = true</code> each
+  start logs an INFO line, and a WARN where a non-loopback HTTP or WebSocket endpoint serves <code>mcp</code>.</li>
 <li>Prompts: <code>mcp_stratum_health_check</code> (read-only) and <code>mcp_stratum_miner_window</code> (point a miner here for a window and
   restore it, asking before each write).</li>
 </ul>

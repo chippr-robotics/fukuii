@@ -7701,8 +7701,11 @@ tools that change anything, so they are fenced three times:</p>
 <li>each miner needs its own <code>write = true</code> in <code>fukuii.mining.stratum.managed-miners</code>, checked by the same code the
   terminal dashboard's <code>miner</code> action uses;</li>
 <li>a write names the pool the caller saw (<code>expect_url</code>, <code>expect_user</code>), and nothing is sent where the miner's pools
-  say otherwise when the write runs.</li>
+  say otherwise when the write runs;</li>
+<li>point-here adds only this node's own listener, as <code>&lt;coinbase&gt;.&lt;name&gt;</code>: it takes no URL or user.</li>
 </ul>
+<p>Each write has a 15 s whole-call deadline, below the 20 s HTTP request timeout; one that fails past it answers
+"outcome unknown: read stratum_miner before any retry", and a second write to a miner while one runs is refused.</p>
 <p>The writes are annotated <code>readOnlyHint: false</code>, <code>destructiveHint: true</code>; a refused or failed one answers
 <code>isError: true</code>. With stratum on, <code>mcp</code> carries miner addresses as <code>pool</code> does: serve it on loopback or IPC, or with
 client certificates. See <a href="../../runbooks/stratum/#mcp-tools">the stratum runbook</a>.</p>
