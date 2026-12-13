@@ -241,7 +241,7 @@ class TestingService(
       rawTransactions: Option[Seq[ByteString]],
       extraData: Option[ByteString]
   ): IO[Either[JsonRpcError, (BuiltBlock, BlobsBundleData)]] =
-    resolveTransactions(parent.header, attrs, rawTransactions).map(_.flatMap { case (txs, sidecars) =>
+    resolveTransactions(parent.header, attrs, rawTransactions).map(_.flatMap { case (txs, bundleOf) =>
       // go-ethereum's miner converges the gas limit toward --miner.gaslimit via core.CalcGasLimit.
       // The execution-apis fixtures are generated against it (hive's rpc-compat sets
       // HIVE_TARGET_GAS_LIMIT=60000000 explicitly "so all clients build the same next-block gas
@@ -285,9 +285,9 @@ class TestingService(
           JsonRpcError.LogicError(err)
         }
         .flatMap { built =>
-          // Every sidecar handed in passed decodeTransactions' full check, so a bundle that cannot be built is this
-          // node's fault (-32603), not the caller's (B-754).
-          try Right((built, engineApiService.blobsBundleFor(built.block.body.transactionList, sidecars)))
+          // Every sidecar handed in passed decodeTransactions' full check, and the pool's were taken before the build,
+          // so a bundle that cannot be built is this node's fault (-32603), not the caller's (B-754).
+          try Right((built, bundleOf(built.block.body.transactionList)))
           catch
             case fault: BlobsBundleFault =>
               log.error("testing_*: the blobs bundle of the block that was built failed: {}", fault.getMessage)
@@ -295,17 +295,29 @@ class TestingService(
         }
     })
 
-  /** `null` -> mempool; `[]` -> empty block; non-empty -> exactly these, in order, no mempool txs. */
+  /** `null` -> mempool; `[]` -> empty block; non-empty -> exactly these, in order, no mempool txs. With the
+    * transactions, how the blobs bundle of the block built from them is made.
+    *
+    * From the mempool, a blob tx whose share of the bundle cannot be given for its own sidecar's sake is left out with
+    * its sender's later transactions, and the pool is told to drop it, as the Engine API build does (B-903, B-915):
+    * go-ethereum builds this arm with its miner's `fillTransactions`, which skips a sender whose transaction cannot be
+    * committed. Before, one such pooled tx made every call answer -32603. A list the caller hands in is built exactly
+    * or refused, as go-ethereum's `overrideTxs` are (miner/worker.go `generateWork`).
+    */
   private def resolveTransactions(
       parent: BlockHeader,
       attrs: PayloadAttributes,
       rawTransactions: Option[Seq[ByteString]]
-  ): IO[Either[JsonRpcError, (Seq[SignedTransaction], Map[ByteString, ByteString])]] =
+  ): IO[Either[JsonRpcError, (Seq[SignedTransaction], Seq[SignedTransaction] => BlobsBundleData)]] =
     rawTransactions match
       case None =>
-        engineApiService.selectMempoolTransactions(parent, Timestamp(attrs.timestamp), attrs.withdrawals).map(Right(_))
+        engineApiService
+          .selectBundleableMempoolTransactions(parent, Timestamp(attrs.timestamp), attrs.withdrawals)
+          .map((txs, parts) => Right((txs, built => engineApiService.blobsBundleOf(built, parts))))
       case Some(raws) =>
-        IO.pure(decodeTransactions(raws, Timestamp(attrs.timestamp)))
+        IO.pure(decodeTransactions(raws, Timestamp(attrs.timestamp)).map { (txs, sidecars) =>
+          (txs, built => engineApiService.blobsBundleFor(built, sidecars))
+        })
 
   /** The transactions a caller handed in, and the sidecar each network-wrapped blob tx brought. A sidecar goes into the
     * block's blobs bundle only after [[sidecarRefusal]]'s full check, for type 3 and a blob-carrying EIP-8141 frame tx

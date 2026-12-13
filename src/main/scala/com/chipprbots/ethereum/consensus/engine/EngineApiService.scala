@@ -270,13 +270,21 @@ class EngineApiService(
         // number, which forkchoiceUpdated refuses before any build process (and so any rebuild) exists.
         throw new IllegalStateException(s"lenient proposer build returned Left: $err")
     // The lenient build keeps a subset of what it was handed, in that order, and each of those has its part.
-    val bundle = joinBlobsBundles(built.block.body.transactionList.map { stx =>
+    EnginePayload(built, blobsBundleOf(built.block.body.transactionList, parts), blamed.map(_.hash.value).toSet)
+
+  /** The blobs bundle of `txs`, the transactions of a built block in its order, from each one's share taken before the
+    * build ([[leaveOutUnbundleable]]). A transaction with no share was not handed to the build: that is a bug here.
+    */
+  private[ethereum] def blobsBundleOf(
+      txs: Seq[SignedTransaction],
+      parts: Map[TxHash, BlobsBundleData]
+  ): BlobsBundleData =
+    joinBlobsBundles(txs.map { stx =>
       parts.getOrElse(
         stx.hash,
         throw new IllegalStateException(s"the build included ${stx.hash.toHex}, which it was not handed")
       )
     })
-    EnginePayload(built, bundle, blamed.map(_.hash.value).toSet)
 
   /** `selected` without each transaction whose share of the blobs bundle ([[blobsBundlePart]]) faults for its own
     * sidecar's sake, nor its sender's later transactions; with the share of every transaction kept (B-903).
@@ -1735,6 +1743,24 @@ class EngineApiService(
       withdrawals: Option[Seq[Withdrawal]]
   ): IO[(Seq[SignedTransaction], Map[ByteString, ByteString])] =
     pendingPoolTransactions.map(selectFromPool(_, parent, timestamp, withdrawals))
+
+  /** The `testing_*` namespace's build from the pool (B-915): [[selectMempoolTransactions]]' selection without each
+    * transaction whose share of the blobs bundle cannot be given for its own sidecar's sake, nor its sender's later
+    * transactions, with each kept one's share ([[leaveOutUnbundleable]], as the Engine API build does since B-903; the
+    * pool is told to drop the ones blamed). The shares carry the cell proofs whatever the fork: testing_buildBlockV1
+    * always answers a BlobsBundleV2 ([[blobsBundleFor]]). Join them with [[blobsBundleOf]] once the block is built.
+    */
+  def selectBundleableMempoolTransactions(
+      parent: BlockHeader,
+      timestamp: Timestamp,
+      withdrawals: Option[Seq[Withdrawal]]
+  ): IO[(Seq[SignedTransaction], Map[TxHash, BlobsBundleData])] =
+    selectMempoolTransactions(parent, timestamp, withdrawals).flatMap { (selected, blobTxRawBytes) =>
+      IO.blocking {
+        val (kept, parts, _) = leaveOutUnbundleable(parent, selected, blobTxRawBytes, withCellProofs = true)
+        (kept, parts)
+      }
+    }
 
   /** EIP-7934 (Osaka on): the size budget a proposer's transaction selection on `parent` at `timestamp` must stay
     * within, None before Osaka (no cap, selection unchanged).

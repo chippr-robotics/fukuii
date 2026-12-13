@@ -28,6 +28,7 @@ import com.chipprbots.ethereum.transactions.BlobSidecar
 import com.chipprbots.ethereum.transactions.BlobSidecarFixtures
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.jsonrpc.TestingService.BuildBlockResponse
 
 /** The engine producer path end to end — forkchoiceUpdated(head, attrs) -> getPayload -> newPayload — for the pool
   * transactions go-ethereum's miner leaves out, and for a transaction the execution itself rejects.
@@ -898,6 +899,39 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       // they reach the pool after forkchoiceUpdated, and engine_getPayload rebuilds with them
       poolAll()
       servesBobs(payloadId)
+      poolToldToDropIt()
+
+    // B-915: testing_buildBlockV1 from the mempool shares the Engine API build's leave-out; it answered -32603 before
+    "leave it out of testing_buildBlockV1's build from the mempool, keep the rest, and tell the pool" taggedAs (
+      UnitTest,
+      ConsensusTest,
+      CryptoTest
+    ) in new UnbundleableSetup:
+      poolAll()
+      val testing = new com.chipprbots.ethereum.jsonrpc.TestingService(
+        engineApi,
+        blockchainReader,
+        blockchainWriter,
+        forkChoiceManager,
+        blockTopic = None,
+        gasLimitTarget = genesisHeader.gasLimit.value
+      )(using blockchainConfig)
+      val response: BuildBlockResponse = testing
+        .buildBlock(
+          com.chipprbots.ethereum.jsonrpc.TestingService
+            .BuildBlockRequest(genesisHeader.hash.value, attrsFor(genesisHeader), None, None)
+        )
+        .unsafeRunSync()
+        .fold(e => fail(s"testing_buildBlockV1 answered ${e.code}: ${e.message}"), identity)
+
+      // one strict build, handed neither Alice's blob transaction nor the transfer that cannot follow its nonce
+      handed.toArray.toSeq shouldBe Seq(Seq(bobBlob, bobTransfer))
+      response.block.body.transactionList shouldBe Seq(bobBlob, bobTransfer)
+      response.blobsBundle.blobs shouldBe Seq(ByteString(BlobSidecarFixtures.blob(0)))
+      response.blobsBundle.commitments shouldBe Seq(ByteString(BlobSidecarFixtures.fakeCommitment(0)))
+      response.blobsBundle.cellProofsPerBlob.map(_.size) shouldBe Seq(
+        com.chipprbots.ethereum.crypto.KzgCellProofs.CELLS_PER_EXT_BLOB
+      )
       poolToldToDropIt()
   }
 
