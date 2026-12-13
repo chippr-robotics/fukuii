@@ -122,8 +122,22 @@ case class BlobsBundleData(
 /** A blobs bundle that cannot cover every versioned hash of its payload (B-754): a blob transaction in the block whose
   * sidecar is missing, undecodable or in another type's network form, or whose proofs or cell proofs could not be
   * computed. A fault of this node, never of the caller: the payload is not served.
+  *
+  * @param culprit
+  *   the transaction whose own sidecar the fault is in (B-903): held for it by no one, undecodable, in another type's
+  *   network form, or carrying a blob or commitment c-kzg refuses as an argument (C_KZG_BADARGS). Those bytes do not
+  *   change, so the payload build leaves the transaction out and tells the pool. None when c-kzg could not run at all
+  *   (no trusted setup, an allocation failure): no transaction explains that.
+  * @param undecodable
+  *   the sidecar did not decode: when every blob transaction a build tries fails that way, the decoder is blamed, not
+  *   them (B-903 review N1)
   */
-final class BlobsBundleFault(message: String, cause: Throwable) extends IllegalStateException(message, cause)
+final class BlobsBundleFault(
+    message: String,
+    cause: Throwable,
+    val culprit: Option[com.chipprbots.ethereum.domain.TxHash] = None,
+    val undecodable: Boolean = false
+) extends IllegalStateException(message, cause)
 
 /** Result of a proposer-side block build: the sealed block plus the derived artefacts callers need but that are not
   * recoverable from the block alone (receipts drive `blockValue`; executionRequests are EIP-7685's pre-image and the

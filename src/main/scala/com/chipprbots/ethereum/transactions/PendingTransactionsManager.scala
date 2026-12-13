@@ -195,8 +195,13 @@ object PendingTransactionsManager:
 
   /** Put a transaction in the pool, replacing any pooled transaction from the same sender with the same nonce, with no
     * pool-state check. Local submission goes through [[SubmitLocalTransaction]] instead.
+    *
+    * `blobTxRawBytes` is stored as the transaction's sidecar UNVERIFIED: no shape check, no KZG proof. The payload
+    * build serves a stored version-1 sidecar's cell proofs as they are (B-910), so this command must never be reachable
+    * from a peer or an RPC caller. Its only senders are the specs, which hand it shape-only sidecars; hence
+    * `private[transactions]`.
     */
-  case class AddOrOverrideTransaction(
+  private[transactions] case class AddOrOverrideTransaction(
       signedTransaction: SignedTransaction,
       blobTxRawBytes: Option[ByteString] = None
   ) extends Command
@@ -416,7 +421,12 @@ object PendingTransactionsManager:
       // head with a frame transaction pooled and stopped with the pool. A spec passes one it runs by hand.
       frameRevalidationExecutor: Option[ExecutionContext] = None,
       // The draw behind the flood control's throttle (B-873): uniform in [0, bound). A spec fixes it.
-      floodRandom: Int => Int = bound => java.util.concurrent.ThreadLocalRandom.current().nextInt(bound)
+      floodRandom: Int => Int = bound => java.util.concurrent.ThreadLocalRandom.current().nextInt(bound),
+      // The pool's sidecar check of a peer's blob tx, KZG proofs included (TxAdmission.peerSidecarRejection, B-910).
+      // None: that check. A spec wraps it to count how often a sidecar is verified.
+      peerSidecarCheck: Option[
+        (com.chipprbots.ethereum.domain.Transaction, Option[BlobSidecar], Timestamp) => Option[TxAdmission.Rejection]
+      ] = None
   ): Behavior[Command] = Behaviors.setup { context =>
 
     given blockchainConfig: BlockchainConfig = chainConfig
@@ -706,6 +716,13 @@ object PendingTransactionsManager:
       * budget evicts the oldest first. It used to be filled for every blob tx a peer delivered, BEFORE admission, and
       * emptied only by the listener's eviction branch (which never fires for a tx that was never admitted): a node in
       * SNAP sync, rejecting every tx for want of state, grew it to 2.6 GB and was OOM-killed.
+      *
+      * INVARIANT (B-910): a sidecar stored here was verified, KZG proofs included, against its transaction's versioned
+      * hashes and commitments; the payload build serves a version-1 sidecar's cell proofs from here as they are. Its
+      * two writers, both through [[storeSidecar]]: [[admit]], with the forms a peer's reply brought, each checked by
+      * [[withValidSidecars]] first (skipped only for the very bytes already held, [[alreadyVerified]]); and
+      * [[addOrOverride]], from [[SubmitLocalTransaction]] (checked by `TxAdmission.admitLocal` before it is sent) and
+      * from [[AddOrOverrideTransaction]], which stores its bytes unverified and is for the specs only.
       */
     var blobTxNetworkBytes: VectorMap[ByteString, ByteString] = VectorMap.empty
 
@@ -3215,12 +3232,21 @@ object PendingTransactionsManager:
       val pool = pendingTransactions.asMap()
       txs.foreach(stx => if pool.containsKey(stx.tx.hash.value) then setTxKnown(stx.tx, peerId))
 
+    /** Whether `form` is the sidecar the pool holds for the pooled tx `hash`: every sidecar the pool stores was
+      * verified on its way in, so the same bytes need not be verified again.
+      */
+    def alreadyVerified(hash: ByteString, form: Option[ByteString]): Boolean =
+      pendingTransactions.asMap().containsKey(hash) && form.exists(blobTxNetworkBytes.get(hash).contains)
+
     /** The checks a peer's blob txs from a PooledTransactions reply get before admission, in go-ethereum's order:
       *   1. its handler's, on every blob tx ([[TxAdmission.peerDeliveryRejection]]): a sidecar present, commitments
       *      matching the versioned hashes, and the blob count, none from an ETH72 peer;
       *   1. the pool's sidecar checks ([[TxAdmission.peerSidecarRejection]]): blob and proof counts and KZG proofs
-      *      verified, as go-ethereum's tx fetcher adds a reply's txs through the pool's full validation. Only for a tx
-      *      the pool does not already hold (admission leaves it out anyway).
+      *      verified, as go-ethereum's tx fetcher adds a reply's txs through the pool's full validation. Skipped only
+      *      for a tx the pool holds with these very bytes as its sidecar ([[alreadyVerified]]), which were verified on
+      *      the way in. Holding the tx is not enough (B-910): [[admit]] first ages peer txs out ([[refresh]]), so a tx
+      *      held here and past its lifetime was admitted again, as new, with the sidecar this reply brought,
+      *      unverified; and the payload build serves a version-1 sidecar's cell proofs as they are stored.
       *
       * Both only from Cancun at the head: before it the type gate refuses every blob tx on a real chain.
       *
@@ -3265,7 +3291,8 @@ object PendingTransactionsManager:
                     .peerDeliveryRejection(bt, sidecar, blobless)
                     .orElse(
                       if blobless then sidecar.flatMap(TxAdmission.bloblessSidecarRejection(bt, _))
-                      else if !pool.containsKey(hash) then TxAdmission.peerSidecarRejection(bt, sidecar, head)
+                      else if !alreadyVerified(hash, networkForms.get(hash)) then
+                        peerSidecarCheck.fold(TxAdmission.peerSidecarRejection(bt, sidecar, head))(_(bt, sidecar, head))
                       else None
                     )
               rejection match
