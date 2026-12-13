@@ -264,15 +264,33 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
 
       // ten frame transactions whose deadline passes between the head and the built block: admitted, and each fails
       // at inclusion; they pay the highest tips, so they run first
-      val failing = keysFailing.map(key =>
+      // the last of them pays less than the others, so it is the tenth: the one that goes untried
+      val failing = keysFailing.zipWithIndex.map((key, i) =>
         SignedTransaction(
           FrameTestTxs.signed(
             key,
             chainId,
             Seq(FrameTestTxs.expiry(BlockTs / 2), FrameTestTxs.selfVerify(), FrameTestTxs.call()),
-            tip = 10 * FrameTestTxs.Gwei
+            tip = (if i == keysFailing.size - 1 then 9 else 10) * FrameTestTxs.Gwei
           )
         )
+      )
+      // the untried one's sender has a transfer at its next nonce, ranked before the other transfer: it cannot follow
+      // the nonce the untried frame transaction leaves unused, and kept it would fail and cut the payload at itself
+      val afterUntried = SignedTransaction.sign(
+        TransactionWithDynamicFee(
+          chainId,
+          1,
+          8 * FrameTestTxs.Gwei,
+          FrameTestTxs.Gwei * 1_000_000,
+          GasAmount(21000),
+          Some(Address(0x42)),
+          1,
+          ByteString.empty,
+          Nil
+        ),
+        keysFailing.last,
+        Some(chainId)
       )
       val transfer = SignedTransaction.sign(
         TransactionWithDynamicFee(
@@ -293,7 +311,7 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
       val a = SignedTransaction(
         FrameTestTxs.signed(keyA, chainId, Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()), tip = 1)
       )
-      val pool = (failing ++ Seq(transfer, a)).map(stx =>
+      val pool = (failing ++ Seq(afterUntried, transfer, a)).map(stx =>
         builder.admit(stx).fold(why => fail(s"${stx.hash.toHex} refused: $why"), identity)
       )
       val (selected, _) =
@@ -303,12 +321,13 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
           Timestamp(BlockTs),
           Some(Nil)
         )
-      selected.take(10).map(_.hash).toSet shouldBe failing.map(_.hash).toSet
-      selected.drop(10).map(_.hash) shouldBe Seq(transfer.hash, a.hash)
+      selected.take(9).map(_.hash).toSet shouldBe failing.init.map(_.hash).toSet
+      selected.drop(9).map(_.hash) shouldBe Seq(failing.last.hash, afterUntried.hash, transfer.hash, a.hash)
 
       val payload = builder.buildPayload(pool)
       payload.body.transactionList.map(_.hash) shouldBe Seq(transfer.hash)
-      // the nine that were tried went unpaid; the tenth and (a) were not tried, and nothing is said of them
+      // the nine that were tried went unpaid; the tenth and (a) were not tried, and nothing is said of them; the
+      // tenth's sender's transfer is left out with it
       val unpaid = (1 to 9).map(_ => builder.poolProbe.expectMessageType[FrameBuildUnpaid])
       unpaid.map(_.parent).toSet shouldBe Set(builder.genesis.header.hash.value)
       unpaid.map(_.hash).toSet shouldBe selected.take(9).map(_.hash.value).toSet

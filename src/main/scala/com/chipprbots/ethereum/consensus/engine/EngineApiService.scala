@@ -1518,9 +1518,10 @@ class EngineApiService(
                   parentOpt match
                     case None =>
                       // The head's header is held (the forkchoice state above was applied on it) and its body is not:
-                      // nothing can be built on it. This arm answered VALID with an id and stored nothing under it;
-                      // go-ethereum's build fails ("missing parent", miner/worker.go `prepareWork`) and
-                      // forkchoiceUpdated answers -38003 with no id (B-902).
+                      // nothing can be built on it. This arm answered VALID with an id and stored nothing under it.
+                      // No build process is started, so -38003 with no id (paris.md, B-902). go-ethereum does not
+                      // get this far without the head's block (it answers SYNCING before); a build without its
+                      // parent fails there the same way ("missing parent", miner/worker.go `prepareWork`).
                       log.error(
                         "[ENGINE-API] forkchoiceUpdated: no payload built on head {}: its block is not held",
                         hexOf(forkChoiceState.headBlockHash)
@@ -2078,12 +2079,15 @@ class EngineApiService(
     * the transactions that ran before the failure. Each attempt re-executes the whole list, so this bounds the cost.
     *
     * One exception (B-891): when the failure that finds them spent is a frame transaction's (EIP-8141), the frame
-    * transactions not yet run are left out and every other one is kept, once. One block can make many pooled frame
-    * transactions invalid together (it drains the sponsor they share, or passes their deadlines), and the pool's own
-    * revalidation at that head may not have applied when the next payload is built on it. Keeping only what ran before
-    * the ninth of them dropped every later transaction, the valid non-frame ones included: nine cheap frame
-    * transactions ranked first emptied the payload. A frame transaction left out untried stays in the pool, which
-    * decides on it at the head.
+    * transactions not yet run are left out, with their senders' later transactions, and every other one that still fits
+    * is kept, once. One block can leave many pooled frame transactions valid at the head and invalid in the block built
+    * on it: it drains the sponsor they share and the pool's revalidation at that head has not applied yet, or their
+    * deadlines lie between the head's timestamp and the built block's. Keeping only what ran before the ninth of them
+    * dropped every later transaction, the valid non-frame ones included: nine cheap frame transactions ranked first
+    * emptied the payload. A frame transaction left out untried is reported to the pool as neither paid nor unpaid and
+    * stays in it, which decides on it at the head; until the failing ones ranked before it leave the pool it misses
+    * each build. A ninth failure that is thrown rather than returned (the bisection's arm) keeps what ran before it, as
+    * before.
     */
   private val LenientBuildRetries = 8
 
@@ -2356,6 +2360,11 @@ class EngineApiService(
           // The retries are spent on a frame transaction: the frame transactions after it go untried, the rest stay
           // ([[LenientBuildRetries]], B-891). Once: a failure after that keeps what ran before it.
           val framesUntried = retriesLeft == 0 && failed.tx.isInstanceOf[FrameTransaction]
+          // their senders: a later transaction of one of them cannot follow the nonce it leaves unused
+          val untriedSenders: Set[Option[Address]] =
+            if framesUntried && failedAt >= 0 then
+              txs.drop(failedAt + 1).filter(_.tx.isInstanceOf[FrameTransaction]).map(SignedTransaction.getSender).toSet
+            else Set.empty
           val remaining =
             if failedAt < 0 then Nil
             else if retriesLeft > 0 || framesUntried then
@@ -2366,7 +2375,7 @@ class EngineApiService(
                 // BEFORE the failed transaction can never fit later on either. "Fit" is block validation's
                 // own rule: one counter before Amsterdam, EIP-8037's two dimensions from it, and a frame
                 // transaction's own reservations in each (EIP-8141 "Block-level gas accounting").
-                (framesUntried && stx.tx.isInstanceOf[FrameTransaction]) ||
+                untriedSenders(SignedTransaction.getSender(stx)) ||
                 SignedTransaction.getSender(stx) == sender ||
                 StdSignedTransactionValidator
                   .blockGasCapacityErrorFor(
