@@ -119,6 +119,12 @@ case class BlobsBundleData(
     cellProofsPerBlob: Seq[Seq[ByteString]]
 )
 
+/** A blobs bundle that cannot cover every versioned hash of its payload (B-754): a blob transaction in the block whose
+  * sidecar is missing, undecodable or in another type's network form, or whose proofs or cell proofs could not be
+  * computed. A fault of this node, never of the caller: the payload is not served.
+  */
+final class BlobsBundleFault(message: String, cause: Throwable) extends IllegalStateException(message, cause)
+
 /** Result of a proposer-side block build: the sealed block plus the derived artefacts callers need but that are not
   * recoverable from the block alone (receipts drive `blockValue`; executionRequests are EIP-7685's pre-image and the
   * block access list EIP-7928's, only the hashes of which are in the header).

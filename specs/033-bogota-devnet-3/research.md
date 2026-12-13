@@ -496,8 +496,9 @@ only**. The differences:
 2. **Fetching what the pool refuses.** `PendingTransactionsManager.requestUnknownAnnouncedHashes` (`:639-668`) fetches
    every announced type-6 hash, which the pool then refuses: peer-controlled bandwidth for nothing. Gate it on pool
    policy, as Nethermind does. Done in P3: no type-6 hash is fetched until P4.
-3. **Type-6 sidecar checks (B-754).** Blob, commitment and proof counts; at most 6 blobs; at least one; version
-   `0x01`; KZG cell proofs; `dropsPeer` for each. Today `TxAdmission.peerDeliveryRejection`,
+3. **Type-6 sidecar checks (B-901; the build and `testing_*` checks were B-754).** Blob, commitment and proof
+   counts; at most 6 blobs; at least one; version `0x01`; KZG cell proofs; `dropsPeer` for each. Today
+   `TxAdmission.peerDeliveryRejection`,
    `peerSidecarRejection`, `blobRejection` and `PendingTransactionsManager.withValidSidecars` (`:838-870`) match
    `BlobTransaction` only. Refusing blob frame txs in the pool, as go-ethereum does, is the alternative.
 4. **Static constraints on the peer path.** `FrameTransaction.staticViolation` runs only in block validation

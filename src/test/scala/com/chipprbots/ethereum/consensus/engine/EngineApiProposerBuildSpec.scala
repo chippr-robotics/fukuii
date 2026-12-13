@@ -24,6 +24,7 @@ import com.chipprbots.ethereum.domain.BloomFilter
 import com.chipprbots.ethereum.ledger.*
 import com.chipprbots.ethereum.testing.EngineTestChain
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.transactions.BlobSidecarFixtures
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
@@ -164,11 +165,17 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
           ByteString.empty,
           Nil,
           maxFeePerBlobGas,
-          List.tabulate(blobs)(i => BlobVersionedHash(ByteString(Array(0x01.toByte) ++ Array.fill(31)(i.toByte))))
+          // the hashes of BlobSidecarFixtures' shape-only commitments, so that blobForm(blobs) is their sidecar
+          List.tabulate(blobs)(i => BlobSidecarFixtures.versionedHash(BlobSidecarFixtures.fakeCommitment(i)))
         ),
         key,
         Some(chainId)
       )
+
+    /** The version-0 sidecar of a `blob(_, _, blobs, _)` transaction, as the pool holds it: what the build's sidecar
+      * check reads (B-754), its proofs verifying nothing.
+      */
+    def blobForm(blobs: Int): ByteString = BlobSidecarFixtures.shapeOnlyV0(Transaction.Type03, blobs)._2
 
     /** An EIP-7002 withdrawal request: 1 wei (the fee while the queue is empty) and pubkey48 || amount8 to the queue
       * predeploy. The block's end-of-block system call turns it into a 0x01 execution request.
@@ -440,7 +447,7 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       val transfer: SignedTransaction = legacy(bob, 0)
       poolContents.set(Seq(pricedOut -> 1L, transfer -> 2L))
       // a sidecar is held, so the blob base fee is what leaves it out
-      poolBlobBytes.set(Map(pricedOut.hash.value -> ByteString(0x03.toByte)))
+      poolBlobBytes.set(Map(pricedOut.hash.value -> blobForm(6)))
 
       val block1: Block = buildOn(genesisHeader)
       block1.body.transactionList shouldBe Seq(transfer)
@@ -454,17 +461,8 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       // Cell proofs are for BlobsBundleV2 (engine_getPayloadV5, Osaka onwards) only. Computing them here, one c-kzg call
       // per blob, made each 6-blob Cancun build take ~4.3 s (hive `In-Order Consecutive Payload Execution (Cancun)`).
       val payable: SignedTransaction = blob(alice, 0, blobs = 6, maxFeePerBlobGas = 2)
-      val zeroBlob: Array[Byte] = Array.fill[Byte](ethereum.ckzg4844.CKZG4844JNI.BYTES_PER_BLOB)(0)
-      val networkForm: Array[Byte] = com.chipprbots.ethereum.rlp.encode(
-        com.chipprbots.ethereum.rlp.RLPList(
-          com.chipprbots.ethereum.rlp.RLPValue(Array.empty[Byte]),
-          com.chipprbots.ethereum.rlp.RLPList(Seq.fill(6)(com.chipprbots.ethereum.rlp.RLPValue(zeroBlob))*),
-          com.chipprbots.ethereum.rlp.RLPList(Seq.fill(6)(com.chipprbots.ethereum.rlp.RLPValue(new Array[Byte](48)))*),
-          com.chipprbots.ethereum.rlp.RLPList(Seq.fill(6)(com.chipprbots.ethereum.rlp.RLPValue(new Array[Byte](48)))*)
-        )
-      )
       poolContents.set(Seq(payable -> 1L))
-      poolBlobBytes.set(Map(payable.hash.value -> ByteString(0x03.toByte +: networkForm)))
+      poolBlobBytes.set(Map(payable.hash.value -> blobForm(6)))
 
       val (payloadId, block1) = buildOnWithId(genesisHeader)
       block1.body.transactionList shouldBe Seq(payable)
@@ -478,7 +476,7 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       (new CancunSetup:
         val payable: SignedTransaction = blob(alice, 0, blobs = 6, maxFeePerBlobGas = 2)
         poolContents.set(Seq(payable -> 1L))
-        poolBlobBytes.set(Map(payable.hash.value -> ByteString(0x03.toByte)))
+        poolBlobBytes.set(Map(payable.hash.value -> blobForm(6)))
 
         val block1: Block = buildOn(genesisHeader)
         block1.body.transactionList shouldBe Seq(payable)
@@ -594,6 +592,174 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       getPayloadCall(3, payloadId).error.map(_.code) shouldBe Some(-38005) // a Paris payload asked for as V3
       servedV1(getPayloadCall(1, payloadId))._2 shouldBe 1
       stored(payloadId).body.transactionList shouldBe Seq(transfer)
+  }
+
+  /** B-902: a forkchoiceUpdated build that fails keeps the empty block under the id, as go-ethereum's `buildPayload`
+    * starts from (miner/payload_building.go), and hands out no id when the empty block fails too. Before, the id was
+    * handed out with nothing stored for it, and engine_getPayload answered "unknown payload": a missed slot.
+    *
+    * The full build is made to fail by data, as a pool could: an Osaka blob transaction whose sidecar passes the
+    * build's shape check (B-754) but whose blob is no field element, so its cell proofs cannot be computed and the
+    * blobs bundle faults ([[BlobsBundleFault]]). Both builds are made to fail by a service whose builder always throws.
+    */
+  "forkchoiceUpdated, when its build fails" should {
+
+    def unbundleable(setup: OsakaSetup): SignedTransaction =
+      import setup.*
+      // the cell proofs are computed by c-kzg, which fails for this blob only once it is loaded
+      crypto.KzgTestSetup.ensureLoaded()
+      val stx = blob(alice, 0, blobs = 1, maxFeePerBlobGas = 1_000_000)
+      // past the BLS modulus: no cell proof can be computed for it
+      val notAFieldElement = Array.fill[Byte](ethereum.ckzg4844.CKZG4844JNI.BYTES_PER_BLOB)(0xff.toByte)
+      val form = BlobSidecarFixtures.v0Form(
+        Transaction.Type03,
+        Seq(notAFieldElement),
+        Seq(BlobSidecarFixtures.fakeCommitment(0)),
+        Seq(BlobSidecarFixtures.fakeProof(0))
+      )
+      poolContents.set(Seq(stx -> 1L))
+      poolBlobBytes.set(Map(stx.hash.value -> form))
+      stx
+
+    "keep the empty block under the id, which engine_getPayload serves and a node validates" taggedAs (
+      UnitTest,
+      ConsensusTest,
+      CryptoTest
+    ) in new OsakaSetup:
+      unbundleable(this)
+      val payloadId: ByteString = requestPayload(genesisHeader)
+
+      val (servedHash, _, requests, bundle) = envelope(getPayloadCall(5, payloadId))
+      val served: Block = stored(payloadId)
+      servedHash shouldBe hexOf(served)
+      served.body.transactionList shouldBe empty
+      requests shouldBe Nil
+      bundle should include("(blobs,JArray(List()))")
+      // what a build from an empty pool gives: the attributes' withdrawals and beacon root, an Osaka header
+      val attrs: PayloadAttributes = attrsFor(genesisHeader)
+      served.body.withdrawals shouldBe Some(Nil)
+      served.header.parentBeaconBlockRoot.map(_.value) shouldBe attrs.parentBeaconBlockRoot
+      served.header.blobGasUsed shouldBe Some(BigInt(0))
+      served.header.requestsHash shouldBe defined
+      expectValid(served)
+
+    "serve the full block once a rebuild at engine_getPayload succeeds" taggedAs (
+      UnitTest,
+      ConsensusTest,
+      CryptoTest
+    ) in
+      (new OsakaSetup:
+        unbundleable(this)
+        val payloadId: ByteString = requestPayload(genesisHeader)
+        stored(payloadId).body.transactionList shouldBe empty
+
+        // the transaction that made the build fail leaves the pool, another arrives
+        val transfer: SignedTransaction = dynamic(bob, 0, maxFeePerGas = BigInt("30000000000"))
+        poolContents.set(Seq(transfer -> 1L))
+        poolBlobBytes.set(Map.empty)
+
+        val (servedHash, _, _, _) = envelope(getPayloadCall(5, payloadId))
+        val served: Block = stored(payloadId)
+        servedHash shouldBe hexOf(served)
+        served.body.transactionList shouldBe Seq(transfer)
+        expectValid(served)
+      )
+
+    "answer invalid payload attributes with no id when the empty block fails too" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in (new OsakaSetup:
+      override lazy val engineApi: EngineApiService =
+        new EngineApiService(blockchainReader, blockchainWriter, blockExec, forkChoiceManager, Some(pendingTxManager))(
+          using
+          blockchainConfig,
+          typedScheduler
+        ):
+          // every build, the full one and the empty block alike
+          override def buildBlockOnParent(
+              parent: Block,
+              attrs: PayloadAttributes,
+              transactions: Seq[SignedTransaction],
+              extraData: ByteString,
+              gasLimit: GasAmount,
+              strict: Boolean
+          ): Either[String, BuiltBlock] = throw new IllegalStateException(s"injected (${transactions.size} txs)")
+
+      val zero: ByteString = ByteString(new Array[Byte](32))
+      val attrs: PayloadAttributes = attrsFor(genesisHeader)
+      val response: Either[String, ForkchoiceUpdatedResponse] = engineApi
+        .forkchoiceUpdated(ForkChoiceState(genesisHeader.hash.value, zero, zero), Some(attrs))
+        .unsafeRunSync()
+      response match
+        case Left(reason) =>
+          reason should startWith("ATTR:")
+          reason should include("injected (0 txs)")
+        case Right(answer) => fail(s"answered $answer, with an id getPayload could not serve")
+      // nothing either build may have left is kept under the id the attributes name
+      engineApi
+        .getPayload(EngineApiService.payloadId(genesisHeader.hash.value, attrs))
+        .unsafeRunSync() shouldBe a[Left[?, ?]]
+    )
+
+    // B-902 review: nothing else serialises forkchoiceUpdated, and two calls for one id each built. The later store
+    // replaced a payload engine_getPayload may have served, and a call whose builds both failed removed what the other
+    // had stored under the id it had answered with.
+    "run one build for two calls that name the same id at once, and answer both with it" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in (new OsakaSetup:
+      val builds = new java.util.concurrent.atomic.AtomicInteger(0)
+      val aSecondBuild = new java.util.concurrent.CountDownLatch(1)
+      val second = new java.util.concurrent.atomic.AtomicReference[
+        scala.concurrent.Future[Either[String, ForkchoiceUpdatedResponse]]
+      ]()
+      val zero: ByteString = ByteString(new Array[Byte](32))
+      val attrs: PayloadAttributes = attrsFor(genesisHeader)
+      def call: cats.effect.IO[Either[String, ForkchoiceUpdatedResponse]] =
+        engineApi.forkchoiceUpdated(ForkChoiceState(genesisHeader.hash.value, zero, zero), Some(attrs))
+
+      override lazy val engineApi: EngineApiService =
+        new EngineApiService(blockchainReader, blockchainWriter, blockExec, forkChoiceManager, Some(pendingTxManager))(
+          using
+          blockchainConfig,
+          typedScheduler
+        ):
+          override def buildBlockOnParent(
+              parent: Block,
+              attrs: PayloadAttributes,
+              transactions: Seq[SignedTransaction],
+              extraData: ByteString,
+              gasLimit: GasAmount,
+              strict: Boolean
+          ): Either[String, BuiltBlock] =
+            if builds.incrementAndGet() == 1 then
+              // the second call arrives while the first is building, and is given the time to start a build of its
+              // own: it must not, so the wait runs out
+              second.set(call.unsafeToFuture())
+              aSecondBuild.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            else aSecondBuild.countDown()
+            super.buildBlockOnParent(parent, attrs, transactions, extraData, gasLimit, strict)
+
+      val first: Either[String, ForkchoiceUpdatedResponse] = call.unsafeRunSync()
+      val other: Either[String, ForkchoiceUpdatedResponse] =
+        scala.concurrent.Await.result(second.get(), scala.concurrent.duration.Duration(30, "s"))
+      builds.get() shouldBe 1
+      val id: ByteString = EngineApiService.payloadId(genesisHeader.hash.value, attrs)
+      first.map(_.payloadId) shouldBe Right(Some(id))
+      other.map(_.payloadId) shouldBe Right(Some(id))
+      engineApi.getPayload(id).unsafeRunSync() shouldBe a[Right[?, ?]]
+    )
+
+    "store what it built, and nothing else, when the build succeeds" taggedAs (UnitTest, ConsensusTest) in
+      (new OsakaSetup:
+        val transfer: SignedTransaction = dynamic(bob, 0, maxFeePerGas = BigInt("30000000000"))
+        poolContents.set(Seq(transfer -> 1L))
+        val payloadId: ByteString = requestPayload(genesisHeader)
+
+        val built: Block = stored(payloadId)
+        built.body.transactionList shouldBe Seq(transfer)
+        envelope(getPayloadCall(5, payloadId))._1 shouldBe hexOf(built)
+      )
   }
 
   /** The EIP-7685 execution requests are part of the served payload: the header's requestsHash commits to them, so a CL
