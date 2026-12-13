@@ -1083,6 +1083,49 @@ object TxAdmission:
 
   private def isBlob(tx: Transaction): Boolean = tx.isInstanceOf[BlobTransaction]
 
+  /** The pool-state rules that read only the pool, for a peer's transaction the pool takes while the head's state
+    * cannot be read (B-907): before, none applied there, and one sender could hold transactions of two subpools.
+    * go-ethereum has no such path: its legacypool reads `pool.currentState`, its framepool refuses with
+    * `errUnreconciled`, and its reserver (`core/txpool/reserver.go`, hegota-devnet-0 @ 94a7e8fa) is an address map that
+    * reads no state at all, held in `add` whatever the state (legacypool.go:686-697, blobpool.go:2187).
+    *
+    *   - the subpool reservation ([[reservationRejection]]): a frame transaction pooled holds its sender, and a blob
+    *     and a non-blob transaction hold each other. Against a blob transaction the sender's executable run needs the
+    *     account's nonce; without it any pooled blob transaction holds the sender: a nonce-gapped one, which
+    *     go-ethereum's gapped buffer does not reserve, over-refuses until the state is read again;
+    *   - an authority of a set-code transaction already holding two pooled transactions or a blob one
+    *     ([[authorityRejection]]), where type 0x04 is active at `head`; no head, not applied.
+    *
+    * The rules that need the state stay off: the overdraft (the balance), the delegation limit (the sender's code and
+    * nonce). A replacement is not taken without the state, nor a frame transaction
+    * (`PendingTransactionsManager.validateAgainstState`), so the price bump and the frame rules have nothing to judge
+    * here.
+    */
+  /** Whether [[poolOnlyRejection]]'s reservation holds `tx` only for its sender's pooled blob transactions: a tx of
+    * neither the blob nor the frame subpool, with no frame transaction pooled for the sender (B-907 review N1). This is
+    * the one case the head's state would decide: there a blob transaction holds a non-blob one only while it is
+    * executable ([[executableRun]]), and without the state any pooled blob holds it. The refusal is the node's
+    * conservative choice for its own unreadable state, not the peer's doing.
+    */
+  def reservedOnlyByBlob(tx: Transaction, pool: PoolView): Boolean =
+    !isBlob(tx) && !tx.isInstanceOf[FrameTransaction] &&
+      !pool.senderTxs.exists(_.isInstanceOf[FrameTransaction]) && pool.senderTxs.exists(isBlob)
+
+  def poolOnlyRejection(tx: Transaction, pool: PoolView, head: Option[BlockHeader])(using
+      cfg: BlockchainConfig
+  ): Option[Rejection] =
+    val held =
+      pool.senderTxs.exists(_.isInstanceOf[FrameTransaction]) ||
+        (tx.isInstanceOf[FrameTransaction] && pool.senderTxs.nonEmpty) ||
+        (if isBlob(tx) then pool.senderTxs.exists(!isBlob(_)) else pool.senderTxs.exists(isBlob))
+    Option
+      .when(held)(Rejection.AlreadyReserved)
+      .orElse(
+        head
+          .filter(h => TxTypeGate.activeTypes(ForkPoint.admission(h)).contains(Transaction.Type04))
+          .flatMap(_ => authorityRejection(tx, pool))
+      )
+
   /** The sender's pooled transactions with consecutive nonces from `next`, in nonce order: go-ethereum's executable
     * ("pending") run. Its length past `next` is the pool's next nonce for the sender (legacypool `pendingNonces`).
     */

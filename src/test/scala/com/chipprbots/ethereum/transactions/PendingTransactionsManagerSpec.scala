@@ -2995,7 +2995,21 @@ class PendingTransactionsManagerSpec
     val known: SignedTransactionWithSender = newStx()
     floodPtm ! AddTransactions(known)
     eventually(pooledHashes should contain(known.tx.hash))
+    // B-912: the set reaches the pool from the bus, as the replay of the pool's own subscription, not from this
+    // thread; nothing above orders it before the refusals below, and under load the bus ran after them. The pool has
+    // answered, so its setup ran and its subscription is on the bus; a subscription made now is answered after it, so
+    // once this one's replay is back the pool's is in the pool's mailbox, ahead of anything sent from here on. That
+    // relies on floodPtm's default FIFO mailbox: a priority or other custom mailbox would break the ordering
+    val replayed: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[PeerEvent] =
+      testKit.createTestProbe[PeerEvent]()
+    bus ! PeerEventBusActor.SubscribeCmd(
+      PeerEventBusActor.SubscriptionClassifier.MaintainedPeersClassifier,
+      replayed.ref
+    )
+    replayed.expectMessageType[PeerEvent.MaintainedPeersChanged]
     (1 to 5).foreach(_ => refuse(maintained, known))
+    // the pool has handled the refusals once it answers this, so a disconnect would already be on its way
+    pooledHashes should contain(known.tx.hash)
     disconnectCmds() shouldBe empty
     floodMetrics.snapshot.floodDisconnected shouldBe empty
   )

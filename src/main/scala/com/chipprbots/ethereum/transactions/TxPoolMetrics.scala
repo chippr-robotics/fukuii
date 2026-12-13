@@ -47,6 +47,8 @@ final class TxPoolMetrics:
   private val headMovedTwice = new LongAdder
   private val expiresSoon = new LongAdder
   private val expiryCharged = new LongAdder
+  private val givenUp = new LongAdder
+  private val executorReplaced = new LongAdder
 
   /** A transaction was refused: `reason` is the rule's name (`NonceTooLow`, `ReplaceUnderpriced`). */
   def rejected(reason: String): Unit = rejections.computeIfAbsent(reason, _ => new LongAdder).increment()
@@ -159,6 +161,12 @@ final class TxPoolMetrics:
   /** A peer's frame transaction expired in the pool unmined, and its debtor was charged (B-858 S3). */
   def frameExpiryCharged(): Unit = expiryCharged.increment()
 
+  /** Peers' frame transactions whose evaluation the watchdog gave up, not back in `job-timeout` (B-892, B-908). */
+  def framesGivenUp(count: Int): Unit = if count > 0 then givenUp.add(count.toLong)
+
+  /** The pool's own frame evaluator's executor was replaced after a give-up (B-908). */
+  def frameExecutorReplaced(): Unit = executorReplaced.increment()
+
   /** Every counter at this instant. */
   def snapshot: TxPoolMetrics.Snapshot =
     TxPoolMetrics.Snapshot(
@@ -190,7 +198,9 @@ final class TxPoolMetrics:
       redispatched.sum(),
       headMovedTwice.sum(),
       expiresSoon.sum(),
-      expiryCharged.sum()
+      expiryCharged.sum(),
+      givenUp.sum(),
+      executorReplaced.sum()
     )
 
 object TxPoolMetrics:
@@ -261,6 +271,10 @@ object TxPoolMetrics:
     *   peers' frame transactions refused for a deadline within `peer-expiry-margin` of the head
     * @param frameExpiryCharged
     *   peers' frame transactions that expired in the pool unmined and charged their debtor
+    * @param frameGivenUp
+    *   peers' frame transactions whose evaluation the watchdog gave up, not back in `job-timeout` (B-892)
+    * @param frameExecutorReplaced
+    *   times the pool's own frame evaluator's executor was replaced after a give-up (B-908)
     */
   final case class Snapshot(
       rejected: Map[String, Long],
@@ -291,5 +305,7 @@ object TxPoolMetrics:
       frameRedispatched: Long = 0L,
       frameHeadMovedTwice: Long = 0L,
       frameExpiresSoon: Long = 0L,
-      frameExpiryCharged: Long = 0L
+      frameExpiryCharged: Long = 0L,
+      frameGivenUp: Long = 0L,
+      frameExecutorReplaced: Long = 0L
   )
