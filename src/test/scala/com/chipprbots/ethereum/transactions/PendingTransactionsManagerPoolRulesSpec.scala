@@ -81,10 +81,14 @@ class PendingTransactionsManagerPoolRulesSpec
   private val cancunHead: BlockHeader = pragueHead.copy(unixTimestamp = Timestamp(ts(_.cancunTimestamp)))
   private val mordorHead: BlockHeader = Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(10_000_000))
 
-  def poolConfigWith(bump: Int): TxPoolConfig = new TxPoolConfig:
-    override val txPoolSize: Int = 300
+  def poolConfigWith(
+      bump: Int,
+      size: Int = 300,
+      timeout: FiniteDuration = Timeouts.veryLongTimeout
+  ): TxPoolConfig = new TxPoolConfig:
+    override val txPoolSize: Int = size
     override val pendingTxManagerQueryTimeout: FiniteDuration = Timeouts.veryLongTimeout
-    override val transactionTimeout: FiniteDuration = Timeouts.veryLongTimeout
+    override val transactionTimeout: FiniteDuration = timeout
     override val getTransactionFromPoolTimeout: FiniteDuration = Timeouts.veryLongTimeout
     override val priceBump: Int = bump
 
@@ -93,7 +97,10 @@ class PendingTransactionsManagerPoolRulesSpec
       val cfg: BlockchainConfig,
       val head: BlockHeader,
       bump: Int = TxPoolConfig.DefaultPriceBump,
-      state: Map[Address, Account] = Map.empty
+      state: Map[Address, Account] = Map.empty,
+      capacity: Int = 300,
+      timeout: FiniteDuration = Timeouts.veryLongTimeout,
+      clock: () => Long = () => System.currentTimeMillis()
   ):
     given BlockchainConfig = cfg
 
@@ -121,7 +128,7 @@ class PendingTransactionsManagerPoolRulesSpec
 
     val ref: ActorRef[Command] = spawn(
       PendingTransactionsManager(
-        poolConfigWith(bump),
+        poolConfigWith(bump, capacity, timeout),
         createTestProbe[PeerManagerActor.Command]().ref,
         network.ref,
         createTestProbe[PeerEventBusActor.Command]().ref,
@@ -129,7 +136,8 @@ class PendingTransactionsManagerPoolRulesSpec
         blockchainReader = reader,
         stateStorage = if state.isEmpty then null else stateStorage,
         chainConfig = cfg,
-        metrics = metrics
+        metrics = metrics,
+        clock = clock
       )
     )
 
@@ -753,20 +761,97 @@ class PendingTransactionsManagerPoolRulesSpec
     pool.pooled shouldBe Seq(plus21)
   }
 
-  it should "still be dropped at a used nonce the pool holds no tx at" taggedAs UnitTest in {
+  // B-895: below the gate at a nonce the pool holds no tx at, the account's nonce at the head decides, as in go-ethereum
+  // and core-geth, which have no such gate. Before, the tx was dropped until a block spent the nonce.
+  for (cfg, head, name) <- Seq((sepolia, pragueHead, "ETH"), (mordor, mordorHead, "ETC")) do
+    it should s"be taken at a nonce the pool holds no tx at, where the account's nonce allows it ($name)" taggedAs UnitTest in {
+      given BlockchainConfig = cfg
+      val k = newKey()
+      val pool = new Pool(cfg, head, state = Map(Address(k) -> funded()))
+      val txs = (0 to 1).map(n => signed(legacy(nonce = n), k))
+      pool.fromPeer("a", txs*)
+      pool.ref ! RemoveTransactions(Seq(txs(0)))
+      // the sender's later tx is still pooled, so its gate stands above nonce 0; the account's nonce is 0
+      val again = signed(legacy(nonce = 0, value = 2), k)
+      pool.fromPeer("b", again)
+      pool.pooled.toSet shouldBe Set(txs(1), again)
+      pool.rejected shouldBe Map.empty
+    }
+
+  it should "be refused by the account's nonce at a nonce the chain used, below the gate" taggedAs UnitTest in {
     given BlockchainConfig = sepolia
     val k = newKey()
-    val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded()))
-    val txs = (0 to 1).map(n => signed(dynamic(sepolia, nonce = n, maxFee = 20 * Gwei, tip = 10 * Gwei), k))
+    val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded(nonce = 1)))
+    val txs = (1 to 2).map(n => signed(dynamic(sepolia, nonce = n), k))
     pool.fromPeer("a", txs*)
-    pool.ref ! RemoveTransactions(Seq(txs(0)))
-    // the account's nonce is still 0, so only the gate stands in its way
-    pool.fromPeer("b", signed(dynamic(sepolia, nonce = 0, maxFee = 40 * Gwei, tip = 20 * Gwei), k))
-    pool.pooled shouldBe Seq(txs(1))
-    pool.rejected shouldBe Map("NonceBelowPending" -> 1L)
+    pool.fromPeer("b", signed(dynamic(sepolia, nonce = 0), k))
+    pool.pooled.toSet shouldBe txs.toSet
+    pool.rejected shouldBe Map("NonceTooLow" -> 1L)
   }
 
-  it should "be refused at a nonce below the account's, the stale pooled tx kept for the head to remove" taggedAs UnitTest in {
+  it should "not be taken at a nonce the pool holds no tx at while the head's state cannot be read, uncounted" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val pool = new Pool(sepolia, pragueHead) // no state: the pool reads none
+    pool.connectPeer("b")
+    val txs = (0 to 1).map(n => signed(dynamic(sepolia, nonce = n), k))
+    pool.fromPeer("a", txs*)
+    pool.ref ! RemoveTransactions(Seq(txs(0)))
+    // the gate is set again from what is left of the sender, nonce 1: it stands, so nonce 0 may be one the chain used
+    pool.fromPeer("b", signed(dynamic(sepolia, nonce = 0, value = 2), k))
+    pool.pooled shouldBe Seq(txs(1))
+    pool.rejected shouldBe Map("NonceBelowPending" -> 1L)
+    // and a tx at the pooled nonce is still a replacement, which is not judged without state either
+    pool.fromPeer("b", signed(dynamic(sepolia, nonce = 1, maxFee = 40 * Gwei, tip = 20 * Gwei), k))
+    pool.pooled shouldBe Seq(txs(1))
+    pool.rejected shouldBe Map("NonceBelowPending" -> 1L, "ReplacementWithoutState" -> 1L)
+    pool.metrics.snapshot.floodCounted shouldBe 0L
+  }
+
+  // B-895: the gate is set again from what the pool holds of a sender whose tx left unmined. Each of these pools reads
+  // no state, where a tx below a gate left standing is not taken: taken again, the gate is gone.
+  "a sender's pending-nonce gate" should "go with its last tx when that ages out" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val now = new java.util.concurrent.atomic.AtomicLong(1_000_000L)
+    val pool = new Pool(sepolia, pragueHead, timeout = 1.minute, clock = () => now.get())
+    val tx = signed(dynamic(sepolia, nonce = 5), k)
+    pool.fromPeer("a", tx)
+    pool.pooled shouldBe Seq(tx)
+    now.addAndGet(1.minute.toMillis)
+    pool.fromPeer("b", tx)
+    pool.pooled shouldBe Seq(tx)
+    pool.rejected shouldBe Map.empty
+    pool.metrics.snapshot.expired shouldBe 1L
+  }
+
+  it should "go with its last tx when the pool's size pushes that out" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val pool = new Pool(sepolia, pragueHead, capacity = 2)
+    val first = signed(dynamic(sepolia, nonce = 5), newKey())
+    val others = (1 to 2).map(_ => signed(dynamic(sepolia), newKey()))
+    pool.fromPeer("a", first)
+    others.foreach(pool.fromPeer("a", _))
+    pool.pooled.toSet shouldBe others.toSet
+    pool.metrics.snapshot.evicted shouldBe 1L
+    pool.fromPeer("b", first)
+    pool.pooled.toSet shouldBe Set(others(1), first)
+    pool.rejected shouldBe Map.empty
+  }
+
+  it should "go with its last tx when that is removed" taggedAs UnitTest in {
+    given BlockchainConfig = sepolia
+    val k = newKey()
+    val pool = new Pool(sepolia, pragueHead)
+    val tx = signed(dynamic(sepolia, nonce = 5), k)
+    pool.fromPeer("a", tx)
+    pool.ref ! RemoveTransactions(Seq(tx))
+    pool.fromPeer("b", tx)
+    pool.pooled shouldBe Seq(tx)
+    pool.rejected shouldBe Map.empty
+  }
+
+  "a peer's tx at the nonce of a pooled one" should "be refused at a nonce below the account's, the stale pooled tx kept for the head to remove" taggedAs UnitTest in {
     given BlockchainConfig = sepolia
     val k = newKey()
     val pool = new Pool(sepolia, pragueHead, state = Map(Address(k) -> funded(nonce = 1)))

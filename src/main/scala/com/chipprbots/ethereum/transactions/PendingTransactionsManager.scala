@@ -707,6 +707,24 @@ object PendingTransactionsManager:
         blobSidecarBytes -= networkForm.length
       }
 
+    /** High-water mark of the next expected nonce per sender address. Once nonce N is accepted, pendingNonces(sender) =
+      * max(current, N+1). Every sender with a tx pooled has one. It is cleared on ClearPendingTransactions, and set
+      * again from what the pool holds of a sender when a tx of that sender leaves: for the senders of a [[HeadReset]],
+      * and for a tx that aged out, was pushed out by the pool's size or was removed ([[settlePendingNonces]], B-895), so
+      * a sender with nothing pooled has none. A tx below it is taken only once the head's state is read
+      * ([[validateAgainstState]]): at the nonce of a pooled tx it may replace that one under the price bump (B-875);
+      * at a nonce the pool holds no tx at, the account's nonce at the head decides, as in go-ethereum and core-geth,
+      * which have no such mark (B-895). Without the head's state neither is taken, so a used nonce is not pooled or
+      * gossiped then (it was added for hive's devp2p `InvalidTxs`, whose used nonce the state check refuses and whose
+      * same-fee same-nonce tx is refused as underpriced).
+      */
+    var pendingNonces: Map[Address, BigInt] = Map.empty
+
+    /** The senders of transactions that left the pool unmined since the last [[settlePendingNonces]]: aged out
+      * ([[refresh]]), pushed out by the pool's size (the removal listener) or removed ([[RemoveTransactions]]).
+      */
+    var gatesToSettle: Set[Address] = Set.empty
+
     /** stores all pending transactions. Not aged by the cache (B-712): [[refresh]] ages out the transactions peers
       * sent, never the ones submitted here.
       */
@@ -740,6 +758,8 @@ object PendingTransactionsManager:
                     .debug("Evicting transaction: {} due to {}", notification.getKey.toHex, notification.getCause)
                 // Counted, for the dashboard (spec 029 FR-034): pushed out for room. Aged out is counted by `refresh`.
                 if notification.getCause == RemovalCause.SIZE then metrics.evicted()
+                // its sender's pending-nonce gate is set again from what is left of it, at the next [[refresh]] (B-895)
+                Option(notification.getValue).foreach(left => gatesToSettle += left.stx.senderAddress)
               knownTransactions.remove(notification.getKey)
               dropSidecar(notification.getKey)
               authoritiesByTx -= notification.getKey
@@ -761,6 +781,30 @@ object PendingTransactionsManager:
       * it does not age out as a peer's would (B-712 review).
       */
     var minedLocal: VectorMap[ByteString, Unit] = VectorMap.empty
+
+    /** Set the pending-nonce gate of each sender in [[gatesToSettle]] again from what the pool holds of it: the next
+      * nonce after its highest pooled one, or none for a sender with nothing pooled (B-895). Before this the gate was
+      * lowered only for the senders of a [[HeadReset]], so a tx that left unmined kept its sender's gate raised: a
+      * peer's tx at that nonce was dropped until a block spent it, and the map grew by every such sender. One pass
+      * over the pool, and only when a tx has left.
+      */
+    def settlePendingNonces(): Unit =
+      if gatesToSettle.nonEmpty then
+        val senders = gatesToSettle
+        gatesToSettle = Set.empty
+        // as [[updatePendingNonces]] sets it: the next nonce after the highest pooled
+        val held = pendingTransactions
+          .asMap()
+          .values()
+          .asScala
+          .iterator
+          .map(_.stx)
+          .filter(stx => senders(stx.senderAddress))
+          .foldLeft(Map.empty[Address, BigInt]) { (gates, stx) =>
+            val next = stx.tx.tx.nonce + 1
+            gates.updated(stx.senderAddress, gates.get(stx.senderAddress).fold(next)(_.max(next)))
+          }
+        pendingNonces = (pendingNonces -- senders) ++ held
 
     /** The pool's cache maintenance, then the peers' transactions older than `transaction-timeout` aged out (B-712).
       *
@@ -799,6 +843,8 @@ object PendingTransactionsManager:
           // Counted, for the dashboard (spec 029 FR-034): aged out unmined.
           stale.foreach(_ => metrics.expired())
           pendingTransactions.invalidateAll(stale.map(_._1).asJava)
+          gatesToSettle ++= stale.iterator.map(_._2.stx.senderAddress)
+      settlePendingNonces()
 
     /** The EIP-8151 signer uses of frame transaction `ft` (hash `hash`), from the dependency set its last simulation
       * recorded ([[frameDependencies]]); none for a prefix that was not simulated, or that recovered no address but its
@@ -981,16 +1027,6 @@ object PendingTransactionsManager:
         while !gone && ordered.hasNext do
           val (outcome, n) = ordered.next()
           gone = flood.disconnects(flood.report(peerId, outcome, n))
-
-    /** High-water mark of the next expected nonce per sender address. Once nonce N is accepted, pendingNonces(sender) =
-      * max(current, N+1). Never decremented on removal; cleared on ClearPendingTransactions, and rebuilt for the
-      * senders of a [[HeadReset]] from what the pool holds of them. Applied before MPT state validation so it works
-      * even when state trie is unavailable: a peer's tx below it is dropped unless the pool holds another tx at its
-      * sender and nonce, which it may then replace under the price bump, and only once the head's state is read (B-875;
-      * [[validateAgainstState]]). It was added for hive's devp2p `InvalidTxs`, whose used nonce and same-fee same-nonce
-      * txs must not be pooled or gossiped: the first is still dropped here, the second is refused as underpriced.
-      */
-    var pendingNonces: Map[Address, BigInt] = Map.empty
 
     /** Tracks announced tx metadata (type, size) from NewPooledTransactionHashes. Used to validate PooledTransactions
       * responses — disconnect peers that send txs with type/size mismatched from their announcement (EIP-4844 blob
@@ -1236,12 +1272,11 @@ object PendingTransactionsManager:
       }
 
     /** Whether `sender`'s pending-nonce mark no longer stands for anything pooled, for a frame transaction below it
-      * (B-889 review W1): where the pool-state rules apply and the sender has nothing in the pool. The mark is lowered
-      * only by [[evictFrames]], the EIP-7851 removal, a head's inclusion and `Clear`, not when a transaction ages out
-      * (`transaction-timeout`), is pushed out by the cache's size or is removed; without this, a frame transaction at
-      * the nonce such a transaction left was dropped until a block spent it. The head's state then decides its nonce
-      * (`FramePoolAdmission.stateRejection`: the account's nonce exactly). Frame transactions only: every type's case
-      * is B-895. The index is by name: it is not built where the rules do not apply (ETC).
+      * (B-889 review W1): where the pool-state rules apply and the sender has nothing in the pool. The head's state
+      * then decides its nonce (`FramePoolAdmission.stateRejection`: the account's nonce exactly). Since B-895 the mark
+      * of such a sender is taken away when its last transaction leaves ([[settlePendingNonces]]), at the next
+      * [[refresh]]; this holds for the time between, and for a job that waited in the queue across it. The index is
+      * by name: it is not built where the rules do not apply (ETC).
       */
     def frameMarkStale(sender: Address, index: => PoolSenderIndex): Boolean =
       TxAdmission.poolStateRulesApply && index.pooledFrom(sender).isEmpty
@@ -1287,15 +1322,20 @@ object PendingTransactionsManager:
         claimsVerified: Set[ByteString] = Set.empty,
         index: PoolSenderIndex.Deferred = PoolSenderIndex.Deferred(() => poolSenderIndex())
     ): StateChecked =
-      // 1. The pending-nonce gate first (no MPT state needed). A tx below it may only replace the pooled tx at its
-      // sender and nonce (B-875: go-ethereum's and core-geth's `list.Add`, which takes a remote replacement as a local
-      // one); without one it is a used or stale nonce, dropped. A frame transaction below it may replace only a pooled
+      // 1. The pending-nonce gate first (no MPT state needed). A tx below it at the nonce of a pooled tx of its sender
+      // may replace that one (B-875: go-ethereum's and core-geth's `list.Add`, which takes a remote replacement as a
+      // local one). One at a nonce the pool holds no tx at (a tx that left the pool unmined while a later one of its
+      // sender stayed, or a used nonce) is left to the account's nonce at the head (B-895: go-ethereum and core-geth
+      // have no such gate, `txpool.ValidateTransactionWithState`), and is not taken without the head's state, as a
+      // replacement is not. A frame transaction below it may replace only a pooled
       // frame transaction at its sender and nonce (B-889, EIP-8141 "Replacement and Eviction", go-ethereum framepool
       // `checkReplacement`), and only where the pool-state rules apply, which hold its price bump
       // ([[poolRuleRejection]]). Where they apply, a frame transaction whose sender has nothing pooled is not held by
       // the mark either ([[frameMarkStale]]); any other frame transaction below it is dropped uncounted, as before
       // (B-871's accounting pins it). The price bump is [[admit]]'s, once the head's state is read below.
       val replacing = Set.newBuilder[ByteString]
+      // below the gate at a nonce the pool holds no tx at: the head's state decides (B-895)
+      val belowGate = Set.newBuilder[ByteString]
       val afterPendingNonceCheck = txs.filter { stx =>
         pendingNonces.get(stx.senderAddress) match
           case Some(nextExpected) if stx.tx.tx.nonce < nextExpected && stx.tx.tx.isInstanceOf[FrameTransaction] =>
@@ -1305,22 +1345,25 @@ object PendingTransactionsManager:
             replaces || frameMarkStale(stx.senderAddress, index.get)
           case Some(nextExpected) if stx.tx.tx.nonce < nextExpected =>
             val replaces = index.get.pooledAt(stx.senderAddress, stx.tx.tx.nonce, stx.tx.hash.value).isDefined
-            if replaces then replacing += stx.tx.hash.value
-            else metrics.rejected(TxPoolMetrics.NonceBelowPending)
-            replaces
+            if replaces then replacing += stx.tx.hash.value else belowGate += stx.tx.hash.value
+            true
           case _ => true
       }
       val replacements = replacing.result()
-      // Without the head's state a replacement is not taken: its balance and nonce cannot be checked. Nor is a frame
+      val unplaced = belowGate.result()
+      // Without the head's state a replacement is not taken: its balance and nonce cannot be checked. Nor is a tx below
+      // the gate at a nonce the pool holds no tx at (B-895), whose nonce may be one the chain used. Nor is a frame
       // transaction (B-858 review W3): its nonce, balance, expiry and prefix are checked only against the head's state,
       // and a peer's would reach its simulation with an empty account. Not the sender's fault: uncounted, unremembered.
       def withoutState(candidates: Set[SignedTransactionWithSender]): Set[SignedTransactionWithSender] =
         candidates.filter { stx =>
           val replaces = replacements.contains(stx.tx.hash.value)
           val frame = stx.tx.tx.isInstanceOf[FrameTransaction]
+          val below = unplaced.contains(stx.tx.hash.value)
           if replaces then metrics.rejected(TxPoolMetrics.ReplacementWithoutState)
-          if replaces || frame then noteFlood(stx.tx.hash.value, TxFloodControl.Outcome.NotCounted)
-          !replaces && !frame
+          if below then metrics.rejected(TxPoolMetrics.NonceBelowPending)
+          if replaces || frame || below then noteFlood(stx.tx.hash.value, TxFloodControl.Outcome.NotCounted)
+          !replaces && !frame && !below
         }
 
       // 2. Minimum tip: the pool's rule for the head, stated once in TxAdmission.tipRejection (ETH: tip cap >= minTip,
@@ -3895,7 +3938,13 @@ object PendingTransactionsManager:
           Behaviors.same
 
         case RemoveTransactions(signedTransactions) =>
+          val pool = pendingTransactions.asMap()
+          // read before the removal; their senders' gates are set again from what is left of them (B-895)
+          gatesToSettle ++= signedTransactions.iterator
+            .flatMap(tx => Option(pool.get(tx.hash.value)))
+            .map(_.stx.senderAddress)
           remove(signedTransactions)
+          settlePendingNonces()
           Behaviors.same
 
         case HeadReset(included, reinject) =>
