@@ -24,10 +24,10 @@ import com.chipprbots.ethereum.domain.BloomFilter
 import com.chipprbots.ethereum.ledger.*
 import com.chipprbots.ethereum.testing.EngineTestChain
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.transactions.BlobSidecar
 import com.chipprbots.ethereum.transactions.BlobSidecarFixtures
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.utils.BlockchainConfig
-import com.chipprbots.ethereum.transactions.BlobSidecar
 
 /** The engine producer path end to end — forkchoiceUpdated(head, attrs) -> getPayload -> newPayload — for the pool
   * transactions go-ethereum's miner leaves out, and for a transaction the execution itself rejects.
@@ -110,6 +110,12 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
             replyTo ! PendingTransactionsManager.PendingTransactionsResponse(entries, poolBlobBytes.get())
             Behaviors.same
           case other =>
+            // a removal is applied, as the pool applies it, before it is seen told
+            other match
+              case PendingTransactionsManager.RemoveTransactions(gone) =>
+                val hashes = gone.map(_.hash).toSet
+                poolContents.updateAndGet(_.filterNot((stx, _) => hashes(stx.hash)))
+              case _ => ()
             poolTold.add(other)
             Behaviors.same
         },
@@ -868,6 +874,18 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       poolToldToDropIt()
       servesBobs(payloadId)
 
+    // B-903 review N3: what the build blamed leaves the pool, and that is no change in the pool to rebuild for
+    "not rebuild at engine_getPayload for the transaction it told the pool to drop" taggedAs (
+      UnitTest,
+      ConsensusTest,
+      CryptoTest
+    ) in new UnbundleableSetup:
+      poolAll()
+      val payloadId: ByteString = requestPayload(genesisHeader)
+      poolToldToDropIt()
+      servesBobs(payloadId)
+      handed.size shouldBe 1
+
     "leave it out of the rebuild at engine_getPayload, keep the rest, and tell the pool" taggedAs (
       UnitTest,
       ConsensusTest,
@@ -880,6 +898,79 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       poolAll()
       servesBobs(payloadId)
       poolToldToDropIt()
+  }
+
+  /** B-903 review: the bundle is the BLOCK's, and blame is bounded. */
+  "a payload build's blobs bundle (B-903 review)" should {
+
+    // N5(a): a blob transaction selected and given its share, which the lenient build then leaves out (its sender cannot
+    // pay), must be in neither the block nor the bundle
+    "hold the shares of the block's blob transactions only, when execution leaves one out" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new OsakaSetup:
+      val unfunded: SignedTransaction = blob(broke, 0, blobs = 1, maxFeePerBlobGas = 1_000_000)
+      val funded: SignedTransaction = blob(bob, 0, blobs = 2, maxFeePerBlobGas = 1_000_000)
+      poolContents.set(Seq(unfunded -> 1L, funded -> 2L))
+      poolBlobBytes.set(
+        Map(
+          unfunded.hash.value -> BlobSidecarFixtures.shapeOnlyV1(Transaction.Type03, 1)._2,
+          funded.hash.value -> BlobSidecarFixtures.shapeOnlyV1(Transaction.Type03, 2)._2
+        )
+      )
+      val payloadId: ByteString = requestPayload(genesisHeader)
+
+      val served: Block = stored(payloadId)
+      served.body.transactionList shouldBe Seq(funded)
+      val bundle: BlobsBundleData = engineApi.getPayloadBlobsBundle(payloadId)
+      bundle.commitments shouldBe Seq(0, 1).map(i => ByteString(BlobSidecarFixtures.fakeCommitment(i)))
+      bundle.cellProofsPerBlob.map(_.size) shouldBe Seq(128, 128)
+      expectValid(served)
+
+    /** Past the selection's decode (B-754), which refuses an undecodable sidecar first from the pool. */
+    class DecodeSetup extends OsakaSetup:
+      override lazy val engineApi: EngineApiService =
+        new EngineApiService(blockchainReader, blockchainWriter, blockExec, forkChoiceManager, Some(pendingTxManager))(
+          using
+          blockchainConfig,
+          typedScheduler
+        ):
+          override def unbundleable(
+              stx: SignedTransaction,
+              forms: Map[ByteString, ByteString],
+              timestamp: Timestamp
+          ): Option[String] = None
+      val undecodable: ByteString = ByteString(Transaction.Type03, 0xc0.toByte)
+
+    // N1: the pool's admission decoded each one, so every one failing to decode is the decoder's fault
+    "blame no transaction when every blob transaction it tries fails to decode" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new DecodeSetup:
+      val a: SignedTransaction = blob(alice, 0, blobs = 1, maxFeePerBlobGas = 1_000_000)
+      val b: SignedTransaction = blob(bob, 0, blobs = 1, maxFeePerBlobGas = 1_000_000)
+      poolContents.set(Seq(a -> 1L, b -> 2L))
+      poolBlobBytes.set(Map(a.hash.value -> undecodable, b.hash.value -> undecodable))
+      val payloadId: ByteString = requestPayload(genesisHeader)
+
+      stored(payloadId).body.transactionList shouldBe empty
+      // asked of the pool after anything the build told it
+      envelope(getPayloadCall(5, payloadId))
+      poolTold.isEmpty shouldBe true
+      poolContents.get().map(_._1) shouldBe Seq(a, b)
+
+    "still blame the one blob transaction it tries when its sidecar alone fails to decode" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new DecodeSetup:
+      val a: SignedTransaction = blob(alice, 0, blobs = 1, maxFeePerBlobGas = 1_000_000)
+      val transfer: SignedTransaction = dynamic(bob, 0, maxFeePerGas = BigInt("30000000000"))
+      poolContents.set(Seq(a -> 1L, transfer -> 2L))
+      poolBlobBytes.set(Map(a.hash.value -> undecodable))
+      val payloadId: ByteString = requestPayload(genesisHeader)
+
+      nextTold() shouldBe PendingTransactionsManager.RemoveTransactions(Seq(a))
+      stored(payloadId).body.transactionList shouldBe Seq(transfer)
   }
 
   /** B-910: an Osaka payload's bundle serves a version-1 sidecar's own cell proofs, verified by the pool's admission,

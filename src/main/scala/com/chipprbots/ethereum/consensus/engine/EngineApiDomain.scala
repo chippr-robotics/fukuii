@@ -128,11 +128,15 @@ case class BlobsBundleData(
   *   network form, or carrying a blob or commitment c-kzg refuses as an argument (C_KZG_BADARGS). Those bytes do not
   *   change, so the payload build leaves the transaction out and tells the pool. None when c-kzg could not run at all
   *   (no trusted setup, an allocation failure): no transaction explains that.
+  * @param undecodable
+  *   the sidecar did not decode: when every blob transaction a build tries fails that way, the decoder is blamed, not
+  *   them (B-903 review N1)
   */
 final class BlobsBundleFault(
     message: String,
     cause: Throwable,
-    val culprit: Option[com.chipprbots.ethereum.domain.TxHash] = None
+    val culprit: Option[com.chipprbots.ethereum.domain.TxHash] = None,
+    val undecodable: Boolean = false
 ) extends IllegalStateException(message, cause)
 
 /** Result of a proposer-side block build: the sealed block plus the derived artefacts callers need but that are not

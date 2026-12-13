@@ -214,8 +214,14 @@ class EngineApiService(
   /** The payloads held now: built and not yet evicted. */
   def payloadsHeld: Int = pendingPayloadTimestamps.size
 
-  /** One version of a payload: what engine_getPayload serves for it. */
-  final private case class EnginePayload(built: BuiltBlock, blobsBundle: BlobsBundleData)
+  /** One version of a payload: what engine_getPayload serves for it; with the pool transactions its build blamed and
+    * told the pool to drop (B-903), which the build process does not count as pool contents (B-903 review N3).
+    */
+  final private case class EnginePayload(
+      built: BuiltBlock,
+      blobsBundle: BlobsBundleData,
+      leftOut: Set[ByteString] = Set.empty
+  )
 
   /** Build a payload on `parent` from `attrs` and the pool contents `pool`: the engine path's policy — the gas limit of
     * [[enginePayloadGasLimit]], the configured header extra-data, and LENIENT handling of a failed transaction —
@@ -248,7 +254,7 @@ class EngineApiService(
     // controller refuses V5 for anything earlier. See buildBlobsBundle for what they cost. The payload's header carries
     // the attributes' timestamp.
     val withCellProofs = blockchainConfig.isOsakaTimestamp(Timestamp(attrs.timestamp))
-    val (pendingTxsForBlock, parts) =
+    val (pendingTxsForBlock, parts, blamed) =
       leaveOutUnbundleable(parent.header, selected, blobTxRawBytesFromPool, withCellProofs)
     val built = buildBlockOnParent(
       parent,
@@ -270,7 +276,7 @@ class EngineApiService(
         throw new IllegalStateException(s"the build included ${stx.hash.toHex}, which it was not handed")
       )
     })
-    EnginePayload(built, bundle)
+    EnginePayload(built, bundle, blamed.map(_.hash.value).toSet)
 
   /** `selected` without each transaction whose share of the blobs bundle ([[blobsBundlePart]]) faults for its own
     * sidecar's sake, nor its sender's later transactions; with the share of every transaction kept (B-903).
@@ -279,41 +285,63 @@ class EngineApiService(
     * own bytes, which its admission verified and which do not change, so it could never be in a payload of this node.
     * Its sender's later transactions stay pooled and wait on the nonce gap, as after any removal. A fault no
     * transaction explains is thrown.
+    *
+    * The removal is all the pool is told: it does not remember the hash, so a peer's announcement of the same
+    * transaction is fetched again, and admitted again if it passes, and the next slot's build blames it again. Each
+    * slot then costs one WARN and one removal, and the rest of its payload is built (B-903 review N2).
+    *
+    * Blame is bounded (B-903 review N1): when two or more blob transactions are tried and every one of them fails to
+    * decode, the decoder is what disagrees with the pool's admission, which decoded each of them. That is this node's
+    * fault: no transaction is blamed, the pool is told nothing, it is said at ERROR and thrown, and forkchoiceUpdated
+    * keeps the empty block. One undecodable sidecar of one is still that transaction's.
+    *
+    * @return
+    *   the transactions kept, each one's share, and the transactions blamed
     */
   private def leaveOutUnbundleable(
       parent: BlockHeader,
       selected: Seq[SignedTransaction],
       blobTxRawBytes: Map[ByteString, ByteString],
       withCellProofs: Boolean
-  ): (Seq[SignedTransaction], Map[TxHash, BlobsBundleData]) =
+  ): (Seq[SignedTransaction], Map[TxHash, BlobsBundleData], Seq[SignedTransaction]) =
     val kept = Seq.newBuilder[SignedTransaction]
     val parts = Map.newBuilder[TxHash, BlobsBundleData]
-    val faulted = Seq.newBuilder[SignedTransaction]
+    val faulted = Seq.newBuilder[(SignedTransaction, BlobsBundleFault)]
+    var blobTxsTried = 0
     // Per sender, `selected` holds its transactions in nonce order (selectFromPool), so a sender's transactions after
     // its faulted one are left out with it, untried, as the lenient build leaves out a failed transaction's.
     val faultedSenders = scala.collection.mutable.Set.empty[Option[Address]]
     selected.foreach { stx =>
       val sender = SignedTransaction.getSender(stx)
       if !faultedSenders(sender) then
+        if Transaction.blobVersionedHashes(stx.tx).nonEmpty then blobTxsTried += 1
         try
           parts += stx.hash -> blobsBundlePart(stx, blobTxRawBytes, withCellProofs)
           kept += stx
         catch
           case fault: BlobsBundleFault if fault.culprit.contains(stx.hash) =>
             faultedSenders += sender
-            faulted += stx
-            log.warn(
-              "[ENGINE-API] Payload build on block {}: leaving out {} with its sender's later transactions, and " +
-                "telling the pool to drop it: {}",
-              parent.number,
-              stx.hash.toHex,
-              fault.getMessage
-            )
+            faulted += stx -> fault
     }
     val unbundleable = faulted.result()
-    if unbundleable.nonEmpty then
-      pendingTransactionsManager.foreach(_ ! PendingTransactionsManager.RemoveTransactions(unbundleable))
-    (kept.result(), parts.result())
+    if unbundleable.size >= 2 && unbundleable.size == blobTxsTried && unbundleable.forall(_._2.undecodable) then
+      val said = s"none of the ${unbundleable.size} blob transactions tried decodes, though the pool's admission " +
+        s"decoded each: this node's decoder is at fault, and no transaction is blamed"
+      log.error("[ENGINE-API] Payload build on block {}: {}", parent.number, said)
+      throw BlobsBundleFault(said, unbundleable.head._2)
+    unbundleable.foreach { (stx, fault) =>
+      log.warn(
+        "[ENGINE-API] Payload build on block {}: leaving out {} with its sender's later transactions, and " +
+          "telling the pool to drop it: {}",
+        parent.number,
+        stx.hash.toHex,
+        fault.getMessage
+      )
+    }
+    val blamed = unbundleable.map(_._1)
+    if blamed.nonEmpty then
+      pendingTransactionsManager.foreach(_ ! PendingTransactionsManager.RemoveTransactions(blamed))
+    (kept.result(), parts.result(), blamed)
 
   /** Make `payload` what engine_getPayload serves for `payloadId`, replacing every part of an earlier version. */
   private def storeEnginePayload(payloadId: ByteString, payload: EnginePayload): Unit =
@@ -345,7 +373,10 @@ class EngineApiService(
     evictOldestIfAtCapacity()
     pendingPayloadTimestamps.put(payloadId, System.nanoTime())
     storeEnginePayload(payloadId, payload)
-    payloadBuildProcesses.put(payloadId, PayloadBuildProcess(parent, attrs, poolTxHashes(pool), System.nanoTime()))
+    payloadBuildProcesses.put(
+      payloadId,
+      PayloadBuildProcess(parent, attrs, poolTxHashes(pool) -- payload.leftOut, System.nanoTime())
+    )
     servedPayloads.remove(payloadId)
     // Noted for the dashboard (spec 029 FR-040): two atomic writes, which cannot throw.
     EngineCallLog.Node.payloadBuilt(
@@ -2998,7 +3029,8 @@ class EngineApiService(
                 // Not if eviction dropped the entry meanwhile: that would re-create it without a timestamp.
                 if pendingPayloadTimestamps.containsKey(payloadId) then
                   storeEnginePayload(payloadId, payload)
-                  payloadBuildProcesses.put(payloadId, process.copy(poolTxs = poolTxs))
+                  // what the build blamed is leaving the pool, and does not make the pool differ (B-903 review N3)
+                  payloadBuildProcesses.put(payloadId, process.copy(poolTxs = poolTxs -- payload.leftOut))
                 log.info(
                   "Rebuilt payload {} for block {} with the pool as it is now: {} transaction(s)",
                   hexOf(payloadId),
@@ -3138,20 +3170,20 @@ class EngineApiService(
         // admission verified its proofs, so from the pool only a pool bug reaches here. c-kzg refusing a blob or a
         // commitment as an argument (C_KZG_BADARGS) is the tx's; c-kzg failing for any other reason (no trusted setup,
         // an allocation) is no tx's, and the build is failed as before.
-        def fault(cause: String, e: Option[Throwable] = None): Nothing =
+        def fault(cause: String, e: Option[Throwable] = None, undecodable: Boolean = false): Nothing =
           val theTxs = e.forall {
             case kzg: ethereum.ckzg4844.CKZGException =>
               kzg.getError == ethereum.ckzg4844.CKZGException.CKZGError.C_KZG_BADARGS
             case _ => false
           }
-          throw BlobsBundleFault(s"blob tx 0x${hex(h.value)}: $cause", e.orNull, Option.when(theTxs)(h))
+          throw BlobsBundleFault(s"blob tx 0x${hex(h.value)}: $cause", e.orNull, Option.when(theTxs)(h), undecodable)
         blobTxRawBytes.get(h.value) match
           case Some(raw) if raw.length > 1 && raw(0) == txType =>
             val parsed =
               try BlobSidecar.fromNetworkForm(raw.toArray)
               catch case e: Exception => Left(why(e))
             parsed match
-              case Left(problem) => fault(s"its sidecar does not decode: $problem")
+              case Left(problem) => fault(s"its sidecar does not decode: $problem", undecodable = true)
               case Right(sidecar) =>
                 val proofs: Seq[ByteString] =
                   if sidecar.version == BlobSidecar.Version0 then sidecar.proofs

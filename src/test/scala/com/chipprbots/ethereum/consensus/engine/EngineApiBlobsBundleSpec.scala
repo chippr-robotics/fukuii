@@ -245,6 +245,15 @@ class EngineApiBlobsBundleSpec extends AnyWordSpec with Matchers with BeforeAndA
       fault.getMessage should include("holds 127 cell proofs, want 128")
       fault.culprit shouldBe Some(v1BlobTx.hash)
     }
+
+    // B-903 review N5(b): c-kzg failing for want of its trusted setup is no transaction's fault
+    "blame no transaction when c-kzg cannot run at all" taggedAs UnitTest in {
+      val noKzg = new NoKzgService
+      val fault =
+        intercept[BlobsBundleFault](noKzg.buildBlobsBundle(Seq(blobTx), networkBytes, withCellProofs = true))
+      fault.getMessage should include("Trusted Setup is not loaded")
+      fault.culprit shouldBe None
+    }
   }
 
   // EIP-8141 "Blob handling" (B-741): a frame tx's blobs are named by the payload's versioned hashes as a type-3 tx's
