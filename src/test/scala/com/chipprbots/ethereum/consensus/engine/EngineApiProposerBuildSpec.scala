@@ -139,6 +139,7 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
     val alice: AsymmetricCipherKeyPair = crypto.generateKeyPair(random)
     val bob: AsymmetricCipherKeyPair = crypto.generateKeyPair(random)
     val broke: AsymmetricCipherKeyPair = crypto.generateKeyPair(random) // never funded
+    val carol: AsymmetricCipherKeyPair = crypto.generateKeyPair(random)
 
     private def address(key: AsymmetricCipherKeyPair): Address =
       Address(crypto.kec256(crypto.pubKeyFromKeyPair(key)))
@@ -224,7 +225,7 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
         noEmptyAccounts = false,
         ethCompatibleStorage = true
       )
-      val funded = Seq(alice, bob).foldLeft(world) { (w, key) =>
+      val funded = Seq(alice, bob, carol).foldLeft(world) { (w, key) =>
         w.saveAccount(address(key), Account(balance = UInt256(BigInt("1000000000000000000"))))
       }
       val deployed = genesisContracts.foldLeft(funded) { case (w, (contract, code)) =>
@@ -911,20 +912,24 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
     ) in new OsakaSetup:
       val unfunded: SignedTransaction = blob(broke, 0, blobs = 1, maxFeePerBlobGas = 1_000_000)
       val funded: SignedTransaction = blob(bob, 0, blobs = 2, maxFeePerBlobGas = 1_000_000)
-      poolContents.set(Seq(unfunded -> 1L, funded -> 2L))
+      val fundedToo: SignedTransaction = blob(alice, 0, blobs = 3, maxFeePerBlobGas = 1_000_000)
+      poolContents.set(Seq(unfunded -> 1L, funded -> 2L, fundedToo -> 3L))
       poolBlobBytes.set(
         Map(
           unfunded.hash.value -> BlobSidecarFixtures.shapeOnlyV1(Transaction.Type03, 1)._2,
-          funded.hash.value -> BlobSidecarFixtures.shapeOnlyV1(Transaction.Type03, 2)._2
+          funded.hash.value -> BlobSidecarFixtures.shapeOnlyV1(Transaction.Type03, 2)._2,
+          fundedToo.hash.value -> BlobSidecarFixtures.shapeOnlyV1(Transaction.Type03, 3)._2
         )
       )
       val payloadId: ByteString = requestPayload(genesisHeader)
 
       val served: Block = stored(payloadId)
-      served.body.transactionList shouldBe Seq(funded)
+      served.body.transactionList.toSet shouldBe Set(funded, fundedToo)
       val bundle: BlobsBundleData = engineApi.getPayloadBlobsBundle(payloadId)
-      bundle.commitments shouldBe Seq(0, 1).map(i => ByteString(BlobSidecarFixtures.fakeCommitment(i)))
-      bundle.cellProofsPerBlob.map(_.size) shouldBe Seq(128, 128)
+      // in block order: each commitment hashes to the versioned hash it stands at in the block (2 and 3 blobs)
+      bundle.commitments.map(c => BlobSidecarFixtures.versionedHash(c.toArray)) shouldBe
+        served.body.transactionList.flatMap(stx => Transaction.blobVersionedHashes(stx.tx))
+      bundle.cellProofsPerBlob.map(_.size) shouldBe Seq.fill(5)(128)
       expectValid(served)
 
     /** Past the selection's decode (B-754), which refuses an undecodable sidecar first from the pool. */
@@ -940,24 +945,42 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
               forms: Map[ByteString, ByteString],
               timestamp: Timestamp
           ): Option[String] = None
+          override def buildBlockOnParent(
+              parent: Block,
+              attrs: PayloadAttributes,
+              transactions: Seq[SignedTransaction],
+              extraData: ByteString,
+              gasLimit: GasAmount,
+              strict: Boolean
+          ): Either[String, BuiltBlock] =
+            builds.incrementAndGet()
+            super.buildBlockOnParent(parent, attrs, transactions, extraData, gasLimit, strict)
+      val builds = new java.util.concurrent.atomic.AtomicInteger(0)
       val undecodable: ByteString = ByteString(Transaction.Type03, 0xc0.toByte)
 
-    // N1: the pool's admission decoded each one, so every one failing to decode is the decoder's fault
-    "blame no transaction when every blob transaction it tries fails to decode" taggedAs (
+    // N1: the pool's admission decoded each one, so every one failing to decode is the decoder's fault; N-B: the
+    // payload is built from the rest, and engine_getPayload does not rebuild for the blob transactions still pooled
+    "blame no transaction when every blob transaction it tries fails to decode, and build the rest" taggedAs (
       UnitTest,
       ConsensusTest
     ) in new DecodeSetup:
       val a: SignedTransaction = blob(alice, 0, blobs = 1, maxFeePerBlobGas = 1_000_000)
+      val aLater: SignedTransaction = dynamic(alice, 1, maxFeePerGas = BigInt("30000000000"))
       val b: SignedTransaction = blob(bob, 0, blobs = 1, maxFeePerBlobGas = 1_000_000)
-      poolContents.set(Seq(a -> 1L, b -> 2L))
+      val transfer: SignedTransaction = dynamic(carol, 0, maxFeePerGas = BigInt("30000000000"))
+      poolContents.set(Seq(a -> 1L, aLater -> 2L, b -> 3L, transfer -> 4L))
       poolBlobBytes.set(Map(a.hash.value -> undecodable, b.hash.value -> undecodable))
       val payloadId: ByteString = requestPayload(genesisHeader)
 
-      stored(payloadId).body.transactionList shouldBe empty
-      // asked of the pool after anything the build told it
-      envelope(getPayloadCall(5, payloadId))
+      stored(payloadId).body.transactionList shouldBe Seq(transfer)
+      engineApi.getPayloadBlobsBundle(payloadId).blobs shouldBe empty
+      builds.get shouldBe 1
+      // asked of the pool after anything the build told it; the same pool: no rebuild
+      envelope(getPayloadCall(5, payloadId))._1 shouldBe hexOf(stored(payloadId))
+      builds.get shouldBe 1
       poolTold.isEmpty shouldBe true
-      poolContents.get().map(_._1) shouldBe Seq(a, b)
+      poolContents.get().map(_._1) shouldBe Seq(a, aLater, b, transfer)
+      expectValid(stored(payloadId))
 
     "still blame the one blob transaction it tries when its sidecar alone fails to decode" taggedAs (
       UnitTest,

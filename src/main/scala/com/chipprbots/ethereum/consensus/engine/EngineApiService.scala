@@ -292,8 +292,12 @@ class EngineApiService(
     *
     * Blame is bounded (B-903 review N1): when two or more blob transactions are tried and every one of them fails to
     * decode, the decoder is what disagrees with the pool's admission, which decoded each of them. That is this node's
-    * fault: no transaction is blamed, the pool is told nothing, it is said at ERROR and thrown, and forkchoiceUpdated
-    * keeps the empty block. One undecodable sidecar of one is still that transaction's.
+    * fault: no transaction is blamed, the pool is told nothing, and it is said at ERROR. The payload is still built,
+    * from the rest: those blob transactions are left out with their senders' later ones, as for any left-out sender,
+    * and the bundle is empty (B-903 review N-B). Throwing instead kept the empty block, so a decoder regression lost
+    * every proposal's transactions for as long as it lasted. They stay pooled and are not reported as left out, so the
+    * build process counts them as pool contents: engine_getPayload rebuilds only once the pool really changes. One
+    * undecodable sidecar of one is still that transaction's.
     *
     * @return
     *   the transactions kept, each one's share, and the transactions blamed
@@ -325,23 +329,29 @@ class EngineApiService(
     }
     val unbundleable = faulted.result()
     if unbundleable.size >= 2 && unbundleable.size == blobTxsTried && unbundleable.forall(_._2.undecodable) then
-      val said = s"none of the ${unbundleable.size} blob transactions tried decodes, though the pool's admission " +
-        s"decoded each: this node's decoder is at fault, and no transaction is blamed"
-      log.error("[ENGINE-API] Payload build on block {}: {}", parent.number, said)
-      throw BlobsBundleFault(said, unbundleable.head._2)
-    unbundleable.foreach { (stx, fault) =>
-      log.warn(
-        "[ENGINE-API] Payload build on block {}: leaving out {} with its sender's later transactions, and " +
-          "telling the pool to drop it: {}",
+      log.error(
+        "[ENGINE-API] Payload build on block {}: none of the {} blob transactions tried decodes, though the pool's " +
+          "admission decoded each: this node's decoder is at fault. Building without them; no transaction is blamed " +
+          "({})",
         parent.number,
-        stx.hash.toHex,
-        fault.getMessage
+        unbundleable.size,
+        unbundleable.head._2.getMessage
       )
-    }
-    val blamed = unbundleable.map(_._1)
-    if blamed.nonEmpty then
-      pendingTransactionsManager.foreach(_ ! PendingTransactionsManager.RemoveTransactions(blamed))
-    (kept.result(), parts.result(), blamed)
+      (kept.result(), parts.result(), Nil)
+    else
+      unbundleable.foreach { (stx, fault) =>
+        log.warn(
+          "[ENGINE-API] Payload build on block {}: leaving out {} with its sender's later transactions, and " +
+            "telling the pool to drop it: {}",
+          parent.number,
+          stx.hash.toHex,
+          fault.getMessage
+        )
+      }
+      val blamed = unbundleable.map(_._1)
+      if blamed.nonEmpty then
+        pendingTransactionsManager.foreach(_ ! PendingTransactionsManager.RemoveTransactions(blamed))
+      (kept.result(), parts.result(), blamed)
 
   /** Make `payload` what engine_getPayload serves for `payloadId`, replacing every part of an earlier version. */
   private def storeEnginePayload(payloadId: ByteString, payload: EnginePayload): Unit =
