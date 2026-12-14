@@ -3,7 +3,7 @@
 # Pre-configured as a bootnode with high peer capacity and in-memory pruning
 FROM eclipse-temurin:25.0.5.1_2-jdk-noble AS builder
 
-# Install required build tools including SBT
+# Install required build tools (gnupg2 is for the sbt apt fallback below)
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && \
@@ -12,11 +12,42 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         git \
         gnupg2 \
         ca-certificates \
-        unzip \
-    && curl -sL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x2EE0EA64E40A89B84B2DF73499E82A75642AC823" | gpg --dearmor -o /usr/share/keyrings/sbt-archive-keyring.gpg \
-    && echo "deb [signed-by=/usr/share/keyrings/sbt-archive-keyring.gpg] https://repo.scala-sbt.org/scalasbt/debian all main" | tee /etc/apt/sources.list.d/sbt.list \
-    && apt-get update \
-    && apt-get install -y sbt
+        unzip
+
+# sbt (B-927): the GitHub release tarball of the version in project/build.properties, as
+# .github/actions/setup-sbt and release.yml install it. The 1.x tarball bundles bin/sbt-launch.jar, so sbt never
+# downloads its launcher. The apt package (repo.scala-sbt.org, runner 2.x) does not bundle it: on a cache miss its
+# runner fetches sbt-launch and its .sha1 from repo1.maven.org once, with no retry and an unchecked status, and a
+# Maven Central 429 fails the build as "shasum mismatch". apt is the fallback for a GitHub outage only, and then that
+# risk is back. project/build.properties is bind-mounted, not copied: this layer is rebuilt when the file changes (an
+# sbt bump) and the file stays out of the image. The build context must be the repository root.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    --mount=type=bind,source=project/build.properties,target=/tmp/sbt-build.properties \
+    set -eu; \
+    v="$(sed -n 's/^[[:space:]]*sbt\.version[[:space:]]*=[[:space:]]*\([0-9A-Za-z.-]*\)[[:space:]]*$/\1/p' /tmp/sbt-build.properties)"; \
+    test -n "$v" || { echo "no sbt.version in project/build.properties" >&2; exit 1; }; \
+    if curl -L --fail --retry 5 --retry-delay 5 --retry-all-errors \
+            -o /tmp/sbt.tgz "https://github.com/sbt/sbt/releases/download/v${v}/sbt-${v}.tgz" \
+        && tar xzf /tmp/sbt.tgz --no-same-owner -C /opt \
+        && test -f /opt/sbt/bin/sbt-launch.jar; then \
+        rm -f /opt/sbt/bin/sbt.bat /opt/sbt/bin/sbtn-*-apple-darwin /opt/sbt/bin/sbtn-*-win32.exe; \
+        ln -sf /opt/sbt/bin/sbt /usr/local/bin/sbt; \
+        echo "sbt ${v} installed from the GitHub release"; \
+    else \
+        echo "WARNING: GitHub release download of sbt ${v} failed; falling back to repo.scala-sbt.org" >&2; \
+        rm -rf /opt/sbt; \
+        curl -fsSL --retry 3 -o /tmp/sbt-archive-key.asc \
+            "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x2EE0EA64E40A89B84B2DF73499E82A75642AC823"; \
+        gpg --batch --yes --dearmor -o /usr/share/keyrings/sbt-archive-keyring.gpg /tmp/sbt-archive-key.asc; \
+        echo "deb [signed-by=/usr/share/keyrings/sbt-archive-keyring.gpg] https://repo.scala-sbt.org/scalasbt/debian all main" \
+            > /etc/apt/sources.list.d/sbt.list; \
+        apt-get update -o Acquire::Retries=3; \
+        apt-get install -y sbt; \
+    fi; \
+    rm -f /tmp/sbt.tgz /tmp/sbt-archive-key.asc; \
+    command -v sbt; \
+    sbt --script-version
 
 # Set up build environment
 WORKDIR /build
