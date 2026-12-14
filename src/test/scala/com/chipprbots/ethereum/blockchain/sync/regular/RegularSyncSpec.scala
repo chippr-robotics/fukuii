@@ -5178,17 +5178,29 @@ class RegularSyncSpec
         SyncTest
       ) in {
         def hash(name: String) = com.chipprbots.ethereum.domain.BlockHash(ByteString(name))
-        val held = Map(hash("head") -> BigInt(94), hash("ahead") -> BigInt(120), hash("ancestor") -> BigInt(90))
+        val held = Map(
+          hash("head") -> BigInt(94),
+          hash("ahead") -> BigInt(120),
+          hash("ancestor") -> BigInt(90),
+          hash("sibling") -> BigInt(94),
+          hash("side") -> BigInt(90)
+        )
+        val nodesChain = Set(BigInt(94) -> hash("head"), BigInt(90) -> hash("ancestor"))
         // regular sync imported block 63 last; a peer announced block 95
         val frozen =
           ProgressState(startedFetching = true, initialBlock = 60, currentBlock = 63, bestKnownNetworkBlock = 95)
         def at(nodeHead: Int, named: Option[String]) =
-          frozen.copy(consensusHead = named.map(hash)).measuredBy(nodeHead, held.get).toStatus
+          frozen.copy(consensusHead = named.map(hash))
+            .measuredBy(nodeHead, held.get, (number, named) => nodesChain(number -> named))
+            .toStatus
         Future.successful {
           assert(frozen.toStatus === Status.Syncing(60, Progress(63, 95), None))
           // at the named head, or above a named ancestor of it: caught up, whatever peers announce
           assert(at(94, Some("head")) === Status.SyncDone)
           assert(at(94, Some("ancestor")) === Status.SyncDone)
+          // a branch the node has not moved to, at its height or below: not caught up
+          assert(at(94, Some("sibling")) === Status.Syncing(60, Progress(94, 95), None))
+          assert(at(94, Some("side")) === Status.Syncing(60, Progress(94, 95), None))
           // below it: syncing toward it, from where the node is
           assert(at(94, Some("ahead")) === Status.Syncing(60, Progress(94, 120), None))
           // a named head not held: above the node's, at the best block announced or one above

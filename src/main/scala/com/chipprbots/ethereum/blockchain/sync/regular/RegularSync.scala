@@ -244,7 +244,8 @@ object RegularSync:
             progress =>
               progress.measuredBy(
                 nodeHead = blockchainReader.getBestBlockNumber,
-                numberOf = hash => blockchainReader.getBlockHeaderByHash(hash).map(_.number.value)
+                numberOf = hash => blockchainReader.getBlockHeaderByHash(hash).map(_.number.value),
+                onNodesChain = (number, hash) => blockchainReader.getBlockHeaderByNumber(number).exists(_.hash == hash)
               )
         new Logic(
           ctx,
@@ -444,8 +445,6 @@ object RegularSync:
           if seen.consensusHead.isDefined then
             RegularSyncMetrics.setCurrentBlock(seen.currentBlock)
             RegularSyncMetrics.setBestKnownNetworkBlock(seen.bestKnownNetworkBlock)
-            // The Engine API may be what closed the gap, with no import and no announce here to notice it
-            if seen.toStatus == Status.SyncDone then onCaughtUp()
           val lag = seen.bestKnownNetworkBlock - seen.currentBlock
           val now = System.currentTimeMillis()
           val dtSecs =
@@ -510,11 +509,21 @@ object RegularSync:
       * @param numberOf
       *   the number of a block this node holds the header of. A named head it does not hold is above its own by one
       *   block at least; before the consensus layer names any, the target is the best block peers announced
+      * @param onNodesChain
+      *   whether the block of that number on this node's chain is that one. A named head at or below this node's on
+      *   another branch is one the node has not moved to: syncing, as for a head it does not hold
       */
-    def measuredBy(nodeHead: BigInt, numberOf: BlockHash => Option[BigInt]): ProgressState =
+    def measuredBy(
+        nodeHead: BigInt,
+        numberOf: BlockHash => Option[BigInt],
+        onNodesChain: (BigInt, BlockHash) => Boolean
+    ): ProgressState =
       val target = consensusHead match
-        case Some(hash) => numberOf(hash).getOrElse(bestKnownNetworkBlock.max(nodeHead + 1))
-        case None       => bestKnownNetworkBlock
+        case Some(hash) =>
+          numberOf(hash)
+            .filter(number => number > nodeHead || onNodesChain(number, hash))
+            .getOrElse(bestKnownNetworkBlock.max(nodeHead + 1))
+        case None => bestKnownNetworkBlock
       // a head named below this node's (an ancestor: the head is kept) leaves nothing to sync
       copy(
         currentBlock = nodeHead,
