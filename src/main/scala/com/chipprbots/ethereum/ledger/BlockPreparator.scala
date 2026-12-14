@@ -285,7 +285,7 @@ class BlockPreparator(
         val blockchainConfigForEvm = BlockchainConfigForEvm(blockchainConfig)
         val etcFork = blockchainConfigForEvm.etcForkForBlockNumber(blockNumber)
         // EIP-3529: post-London refund cap is gasUsed/5 (not gasUsed/2). London on ETH (the fee market); on ETC,
-        // Mystique only (above). ETC Fork 1 does not carry EIP-3529 (its fee market is EIP-1559 and 3198), and
+        // Mystique only (above). ETC Fork 1 does not carry EIP-3529 (its fee market is EIP-1559 with the base fee pinned to 0), and
         // Olympia, whose fee market this arm also read on ETC, is retired (spec 032 slice 6). Every ETC chain that
         // schedules Fork 1 has Mystique before it, so this moves nothing there; it keeps a devnet that puts Fork 1
         // first honest.

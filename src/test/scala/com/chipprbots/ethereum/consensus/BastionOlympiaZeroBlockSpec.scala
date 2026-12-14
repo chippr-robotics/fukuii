@@ -78,7 +78,8 @@ class BastionOlympiaZeroBlockSpec extends AnyFlatSpec with Matchers:
     val evmBefore = EvmConfig.forBlock(before.number.value, before.unixTimestamp, config)
     val evmAt = EvmConfig.forBlock(at.number.value, at.unixTimestamp, config)
     (evmBefore.eip1153Enabled, evmBefore.eip3198Enabled, evmBefore.eip2537Enabled) shouldBe (false, false, false)
-    (evmAt.eip1153Enabled, evmAt.eip3198Enabled, evmAt.eip2537Enabled) shouldBe (true, true, true)
+    // EIP-3198 and EIP-2537 are deferred by the Fork 1 Meta draft (B-924): off on both sides
+    (evmAt.eip1153Enabled, evmAt.eip3198Enabled, evmAt.eip2537Enabled) shouldBe (true, false, false)
   }
 
   "A heavier branch crossing a timestamp activation" should "replace one that does not, re-executed under its rules" taggedAs (

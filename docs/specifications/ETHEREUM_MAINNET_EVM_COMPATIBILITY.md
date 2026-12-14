@@ -114,7 +114,7 @@ This document provides a comprehensive analysis of the Ethereum Improvement Prop
 | EIP | Title | Status | Notes |
 |-----|-------|--------|-------|
 | EIP-1559 | Fee market change | ✅ Implemented | Via ETC Olympia (ECIP-1111) — baseFee, Type-2 transactions |
-| EIP-3198 | BASEFEE opcode | ✅ Implemented | Via ETC Olympia (ECIP-1111) — Opcode 0x48 |
+| EIP-3198 | BASEFEE opcode | ✅ Implemented | ETH London. Not on ETC: ETC Fork 1 defers it (ECIPs PR #592, B-924), so 0x48 stays invalid — Opcode 0x48 |
 | EIP-3529 | Reduce refunds | ✅ Implemented | SELFDESTRUCT refund = 0 |
 | EIP-3541 | Reject new contracts starting with 0xEF | ✅ Implemented | EOF preparation |
 
@@ -150,7 +150,7 @@ This document provides a comprehensive analysis of the Ethereum Improvement Prop
 | EIP | Title | Status | Notes |
 |-----|-------|--------|-------|
 | **Execution Layer EIPs** | | | |
-| EIP-2537 | BLS12-381 precompiles | ⚠️ Stubs | Via ETC Olympia (ECIP-1121) — gas-consuming stubs, full crypto TBD |
+| EIP-2537 | BLS12-381 precompiles | ⚠️ Stubs | ETH Prague; deferred on ETC (B-924) |
 | EIP-2935 | Serve historical block hashes from state | ✅ Implemented (ETH) | ETH Prague. Not on ETC: neither ETC Fork 1 nor Fork 2 includes it (spec 032 Q2, B-760) |
 | EIP-6110 | Supply validator deposits on chain | ❌ N/A | Validator deposits not applicable to ETC (PoW) |
 | EIP-7002 | Execution layer triggerable exits | ❌ N/A | Validator exits not applicable to ETC (PoW) |
@@ -508,7 +508,7 @@ Implemented via ETC Olympia (ECIP-1121). Type-4 transactions with authorization 
 | 0x45 | GASLIMIT | 2 | ✅ | |
 | 0x46 | CHAINID | 2 | ✅ | |
 | 0x47 | SELFBALANCE | 5 | ✅ | |
-| 0x48 | BASEFEE | 2 | ✅ | EIP-3198 via Olympia (ECIP-1111) |
+| 0x48 | BASEFEE | 2 | ✅ | EIP-3198, ETH only; deferred on ETC (B-924) |
 
 #### Stack, Memory, Storage, Flow Operations (0x50-0x5F)
 | Opcode | Name | Gas | Status |
@@ -579,7 +579,7 @@ All LOG0-LOG4 opcodes: ✅ Implemented
 | 0x07 | BN128MUL | EIP-196 | ✅ |
 | 0x08 | BN128PAIRING | EIP-197 | ✅ |
 | 0x09 | BLAKE2F | EIP-152 | ✅ |
-| 0x0100 | P256VERIFY | EIP-7951 | ✅ | Via Olympia (ECIP-1121) |
+| 0x0100 | P256VERIFY | EIP-7951 | ✅ | ETH Osaka; deferred on ETC (B-924) |
 
 ### BLS12-381 Precompiles (Stubs)
 

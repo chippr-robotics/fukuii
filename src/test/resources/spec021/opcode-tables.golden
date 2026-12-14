@@ -1398,7 +1398,7 @@
 0xfe INVALID        delta=0 alpha=0 gas=0
 0xff SELFDESTRUCT   delta=1 alpha=0 gas=5000
 
-== ETC Bastion + Olympia Zero (test block) block=20000000: fee=MystiqueFeeSchedule opcodes=148
+== ETC Bastion + Olympia Zero (test block) block=20000000: fee=MystiqueFeeSchedule opcodes=146
    subGasCapDivisor=64 exceptionalFailedCodeDeposit=true chargeSelfDestructForNewAccount=true noEmptyAccounts=true eip3541=true eip3651=true eip3860=true eip6049=true eip6780=true eip7702=true amsterdam=false
 0x00 STOP           delta=0 alpha=0 gas=0
 0x01 ADD            delta=2 alpha=1 gas=3
@@ -1426,7 +1426,6 @@
 0x1b SHL            delta=2 alpha=1 gas=3
 0x1c SHR            delta=2 alpha=1 gas=3
 0x1d SAR            delta=2 alpha=1 gas=3
-0x1e CLZ            delta=1 alpha=1 gas=5
 0x20 SHA3           delta=2 alpha=1 gas=30
 0x30 ADDRESS        delta=0 alpha=1 gas=2
 0x31 BALANCE        delta=1 alpha=1 gas=700
@@ -1452,7 +1451,6 @@
 0x45 GASLIMIT       delta=0 alpha=1 gas=2
 0x46 CHAINID        delta=0 alpha=1 gas=2
 0x47 SELFBALANCE    delta=0 alpha=1 gas=5
-0x48 BASEFEE        delta=0 alpha=1 gas=2
 0x50 POP            delta=1 alpha=0 gas=2
 0x51 MLOAD          delta=1 alpha=1 gas=3
 0x52 MSTORE         delta=2 alpha=0 gas=3
