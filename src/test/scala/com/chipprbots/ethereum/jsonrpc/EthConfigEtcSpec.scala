@@ -54,17 +54,9 @@ class EthConfigEtcSpec
   private val SpiralNames: Set[String] =
     Set("ECREC", "SHA256", "RIPEMD160", "ID", "MODEXP", "BN254_ADD", "BN254_MUL", "BN254_PAIRING", "BLAKE2F")
 
-  /** ETC Fork 1's: Spiral's, EIP-2537's seven and EIP-7951's P256VERIFY. No KZG on ETC. */
-  private val Fork1Names: Set[String] = SpiralNames ++ Set(
-    "BLS12_G1ADD",
-    "BLS12_G1MSM",
-    "BLS12_G2ADD",
-    "BLS12_G2MSM",
-    "BLS12_PAIRING_CHECK",
-    "BLS12_MAP_FP_TO_G1",
-    "BLS12_MAP_FP2_TO_G2",
-    "P256VERIFY"
-  )
+  /** ETC Fork 1's: Spiral's. The Fork 1 Meta draft (ECIPs PR #592) defers EIP-2537 and EIP-7951 (B-924). No KZG on ETC.
+    */
+  private val Fork1Names: Set[String] = SpiralNames
 
   private val Etc: BlockchainConfig = Config.blockchains.blockchains("etc")
   private val Mordor: BlockchainConfig = Config.blockchains.blockchains("mordor")

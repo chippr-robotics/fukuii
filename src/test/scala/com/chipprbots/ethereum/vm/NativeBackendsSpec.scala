@@ -170,18 +170,16 @@ class NativeBackendsSpec extends AnyFlatSpec with Matchers:
     NativeBackends.required(shipped("mordor")) shouldBe empty
   }
 
-  it should "be BLS12-381 only on ETC and Mordor once ETC Fork 1 is scheduled: ETC defers EIP-4844, so no KZG" taggedAs (
+  it should "stay none on ETC and Mordor once ETC Fork 1 is scheduled: Fork 1 defers EIP-2537 (B-924), and ETC defers EIP-4844" taggedAs (
     UnitTest,
     VMTest
   ) in {
-    def bastionAt(at: ForkActivation) = EtcForkSchedule(fork1 = Some(at))
-    NativeBackends.required(withSchedule(shipped("etc"), bastionAt(ForkActivation.AtBlock(25_000_000)))) shouldBe
-      Set(Backend.Bls12381)
-    NativeBackends.required(withSchedule(shipped("mordor"), bastionAt(ForkActivation.AtBlock(15_000_000)))) shouldBe
-      Set(Backend.Bls12381)
+    def fork1At(at: ForkActivation) = EtcForkSchedule(fork1 = Some(at))
+    NativeBackends.required(withSchedule(shipped("etc"), fork1At(ForkActivation.AtBlock(25_000_000)))) shouldBe empty
+    NativeBackends.required(withSchedule(shipped("mordor"), fork1At(ForkActivation.AtBlock(15_000_000)))) shouldBe empty
     NativeBackends.required(
-      withSchedule(shipped("mordor"), bastionAt(ForkActivation.AtTimestamp(1_900_000_000L)))
-    ) shouldBe Set(Backend.Bls12381)
+      withSchedule(shipped("mordor"), fork1At(ForkActivation.AtTimestamp(1_900_000_000L)))
+    ) shouldBe empty
   }
 
   "The startup self-check" should "name each required backend whose probe fails" taggedAs (UnitTest, VMTest) in {

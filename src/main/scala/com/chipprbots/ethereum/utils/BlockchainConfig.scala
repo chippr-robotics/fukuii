@@ -555,7 +555,7 @@ object BlockchainConfig extends Logger:
             throw new IllegalArgumentException(
               s"$OlympiaKey = $raw on a network-type = etc chain: the Olympia bundle is retired (spec 032) and its " +
                 "rules no longer exist. Schedule its successor instead: etc-fork-1-block-number or etc-fork-1-timestamp " +
-                "(the EVM set, the zero-base-fee fee market and EIP-7702); or remove the " +
+                "(EIP-1153, 5656 and 6780, the zero-base-fee fee market and EIP-7702); or remove the " +
                 s"key (only $OlympiaUnscheduled, unscheduled, is accepted)"
             )
         unscheduled

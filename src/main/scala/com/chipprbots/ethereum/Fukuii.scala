@@ -93,7 +93,7 @@ object Fukuii extends Logger:
     NodeStatusReporter.report()
     MilestoneLog.logMilestones(Config.blockchains.blockchainConfig)
 
-    // The native libraries behind the precompiles of every configured fork (BLS12-381 from ETH Prague or ETC Fork 1,
+    // The native libraries behind the precompiles of every configured fork (BLS12-381 from ETH Prague; no ETC fork since B-924,
     // KZG from ETH Cancun only: ETC defers EIP-4844, so ETC Fork 1 has no 0x0a). A missing one would make this
     // node compute different results from the network, so it must not start without them (B-135).
     NativeBackends.BlsChoice.parse(Config.config.getString("vm.bls12-381-backend")) match

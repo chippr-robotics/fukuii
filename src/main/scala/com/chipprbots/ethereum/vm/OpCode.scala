@@ -157,13 +157,13 @@ object OpCodes:
   val SpiralOpCodes: List[OpCode] =
     PUSH0 +: PhoenixOpCodes
 
-  /** ETC Fork 1 over Spiral (B-760): CLZ (EIP-7939), TLOAD/TSTORE (EIP-1153), MCOPY (EIP-5656) and BASEFEE (EIP-3198).
-    * The same list as the two tables spec 032 split it into, and before that the Olympia table (ECIP-1121). Excludes
-    * EIP-4844 (BLOBHASH) and EIP-7516 (BLOBBASEFEE), which are ETH-only: core-geth's ETC configs have no EIP4844FBlock
-    * or EIP7516FBlock, and Besu's ClassicEVMs agree. Selected by `EvmConfig.Fork1Overlay`.
+  /** ETC Fork 1 over Spiral (B-924, ECIPs PR #592 Fork 1 Meta draft efbf20d): TLOAD/TSTORE (EIP-1153) and MCOPY
+    * (EIP-5656). The draft defers CLZ (EIP-7939) and BASEFEE (EIP-3198), which B-760's Fork 1 carried: 0x1e and 0x48
+    * stay invalid. Excludes EIP-4844 (BLOBHASH) and EIP-7516 (BLOBBASEFEE), which are ETH-only: core-geth's ETC configs
+    * have no EIP4844FBlock or EIP7516FBlock, and Besu's ClassicEVMs agree. Selected by `EvmConfig.Fork1Overlay`.
     */
   val EtcFork1OpCodes: List[OpCode] =
-    CLZ :: (List(BASEFEE, TLOAD, TSTORE, MCOPY) ++ SpiralOpCodes)
+    List(TLOAD, TSTORE, MCOPY) ++ SpiralOpCodes
 
   // ── ETH-only opcode tables (never selected on an ETC chain) ─────────────────────────────────
   //
