@@ -5190,7 +5190,8 @@ class RegularSyncSpec
         val frozen =
           ProgressState(startedFetching = true, initialBlock = 60, currentBlock = 63, bestKnownNetworkBlock = 95)
         def at(nodeHead: Int, named: Option[String]) =
-          frozen.copy(consensusHead = named.map(hash))
+          frozen
+            .copy(consensusHead = named.map(hash))
             .measuredBy(nodeHead, held.get, (number, named) => nodesChain(number -> named))
             .toStatus
         Future.successful {
