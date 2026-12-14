@@ -1,0 +1,120 @@
+# hegota-devnet-0 test plan
+
+How we check that fukuii is compatible with hegota-devnet-0, ethPandaOps' first devnet for the Hegotá upgrade (Bogotá on
+the execution layer). It covers the follow of the chain, EIP-8141 frame transactions, leanSPHINCS proofs, account upgrades,
+key revocation, and staking and unstaking (spec 033, T010 and T012; B-929, B-930).
+
+The cases run from
+[`scripts/hegota-devnet/check.py`](https://github.com/chippr-robotics/fukuii/blob/main/scripts/hegota-devnet/README.md),
+whose README has the setup.
+
+## Target
+
+| | |
+|---|---|
+| Chain id | 705632405 |
+| Genesis | 2026-12-14 11:19:00 UTC, `0x5007c225…48a758` |
+| Amsterdam / Bogotá | at genesis / 2026-12-14 13:28:00 UTC (Heze epoch 20) |
+| Network configuration | [ethpandaops/hegota-devnets](https://github.com/ethpandaops/hegota-devnets) |
+| EIP pins | 8141 @ `2a8d5a46`, 7851 @ `3e077bf4`, 8151 @ `78597b80`, 8483 @ `03b1c726` |
+| Node under test | fukuii v0.14.82 with Lighthouse `ethpandaops/lighthouse:hegota-devnet-0` |
+| Reference | the devnet's public RPC (it answered as erigon) |
+
+## Method
+
+- **One way in.** Every transaction goes to the fukuii node only. The node builds no blocks, so a mined transaction
+  shows that fukuii admitted it, relayed it, and that another client accepted it.
+- **Independent tools.** Transactions, hashes and proofs are made without fukuii's code: `rlp`, libsecp256k1, and leanVM
+  (`py-lean-pq==0.23.0b3`, the version the execution specs pin).
+- **Two answers for each receipt.** fukuii's receipt and raw transaction are compared with the reference's, field by
+  field: payer, status and gas of each frame, logs. State is read back: code, nonce, balance, storage.
+- **Both directions.** Each thing that must work has a counterpart that must be refused.
+- **Throwaway accounts.** Turning off an account's ECDSA key cannot be undone, so it only happens to accounts made for
+  the run.
+
+## Cases
+
+Status: **pass** and **fail** have run; **ready** is written and has not run against the devnet yet.
+
+### A. Follow (T010)
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| A1 | Execute every block from genesis, across Bogotá | no block refused | pass, to block 3,057 |
+| A2 | Follow the head for 24 hours | at every check, block hash, state root and receipts root equal the reference's | running since 21:35 UTC on 2026-12-14 |
+| A3 | `eth_config` at the head | equal to the reference's, fork id `0x055bc917` | pass |
+| A4 | `eth_syncing` at the head | `false` | **fail** on v0.14.82: the current block stays at the last one regular sync imported (B-931) |
+
+### B. Preflight (`preflight`, no funds)
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| B1 | Decode, encode and hash live frame transactions | the same bytes and the same hash | pass |
+| B2 | Verify their secp256k1 and leanSPHINCS proofs outside fukuii | every proof verifies | pass |
+| B3 | Frame transaction from an absent account, without state gas for its creation | refused, naming the state gas | pass |
+| B4 | Valid frame transaction from an unfunded account | refused for its balance only | pass |
+
+### C. Frame transactions (`frames`)
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| C1 | EIP-1559 transfer (baseline) | mined | ready |
+| C2 | Frame transfer approved by the default code | frames 1, 1, 1; the hash is EIP-8141's two-part hash | ready |
+| C3 | The same with a leanSPHINCS proof as well | mined | ready |
+| C4 | Expiry verifier frame, deadline ahead | mined | ready |
+| C5 | Atomic batch, all frames succeed | both transfers applied | ready |
+| C6 | Atomic batch, the second frame fails | frames 1, 0, 2 (skipped); the first transfer is rolled back | ready |
+| C7 | Sponsored: another account pays | `payer` is the sponsor; the sender's balance does not change | ready |
+| C8 | One bit changed in a leanSPHINCS signature, its key, or a secp256k1 proof | refused | ready |
+| C9 | Body changed after signing; no proof of the sender | refused | ready |
+| C10 | Used nonce, non-empty `nonce_keys`, another chain's id | refused | ready |
+| C11 | Deadline in the past; more than 100,000 verification gas | refused | ready |
+| C12 | Frame transaction that carries a blob | refused: a known deviation, see [Limits](#limits) | ready |
+
+### D. Accounts and keys (`keys`)
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| D1 | Upgrade whose wallet setup fails | the delegation is undone and the ECDSA key still works | ready |
+| D2 | **Upgrade:** set-delegate and a leanSPHINCS key in one atomic batch | code is `0xef0101 ‖ wallet` on both clients | ready |
+| D3 | **Revoked ECDSA key:** EIP-1559 transaction | refused | ready |
+| D4 | Revoked ECDSA key: frame transaction proven by it alone | refused | ready |
+| D5 | Revoked ECDSA key: `ecRecover` of its signature (EIP-8151) | the address before the upgrade, empty after | ready |
+| D6 | Revoked ECDSA key: EIP-7702 authorization | transaction mined, authorization skipped, code and nonce unchanged | ready |
+| D7 | The leanSPHINCS key alone sends | mined | ready |
+| D8 | **Rotate** the leanSPHINCS key, the new key proving itself | the new key works | ready |
+| D9 | **Revoked leanSPHINCS key:** frame transaction proven by the old one | refused | ready |
+| D10 | Redelegate with `SETSELFDELEGATE` | new delegate, ECDSA still off, the key survives | ready |
+| D11 | The other route: EIP-7702 delegation first, ECDSA turned off later | D3 to D7 hold for it too | ready |
+
+### E. Staking and unstaking (`stake`, `unstake`)
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| E1 | Deposit 32 ETH or more (EIP-6110) | a deposit request in the block; the validator activates | ready |
+| E2 | Partial withdrawal (EIP-7002) | a request in the block; the amount reaches the withdrawal address | ready |
+| E3 | Consolidation of one validator into another (EIP-7251) | a request in the block; the balance moves | ready |
+| E4 | Full exit (EIP-7002) | the validator exits; the balance returns | ready |
+
+For E1 to E4, `requestsHash` must not be the empty one and must equal the reference's. The deposit encoding was first
+checked against 8 deposits already on the chain: data root and BLS signature reproduce.
+
+A validator cannot leave until it has been active for 256 epochs, about 27.3 hours, and its funds are released about
+27.3 hours after that. E1 therefore goes first.
+
+## Exit criteria
+
+1. A2 completes 24 hours with no refused block and no difference.
+2. Every case passes, C12 excepted.
+3. Any difference between fukuii and another client is traced to its cause in the specification before it is called
+   fukuii's bug or theirs, and gets a regression test.
+
+## Limits
+
+- **Invalid transactions never reach a block on a public devnet.** A refusal here tests the transaction pool. That fukuii
+  rejects a *block* with such a transaction is covered by the execution-spec-tests fixtures.
+- **One reference RPC.** The other clients' RPCs need credentials. Agreement with them comes from A1 and A2: fukuii
+  imports the blocks they build and gets the same roots.
+- **Blob-carrying frame transactions.** fukuii executes them in blocks, and its pool refuses them (B-901).
+- **Not covered here:** fukuii proposing blocks (T011); builder deposits and exits (EIP-8282); post-quantum key
+  registration for validators (EIP-8483).
