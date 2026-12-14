@@ -562,12 +562,13 @@ object ETHPackets:
       * leading zero (`0x0001`) or `0x00` for zero is refused, and fukuii serves the network form it took byte for byte.
       * (Type 3's [[validateBlobTxWrapperVersion]] reads it as an integer and accepts `0x0001`; not changed here.)
       *
-      * NOT VALIDATED YET (spec 033 T088 must add it, with type-6 pool admission): beyond the version, the wrapper's
-      * shape is checked only by [[validateBlobCommitments]] (one commitment per versioned hash, each hashing to it).
-      * The number of blobs (one per commitment, or none in eth/72's blob-less form), the number of cell proofs
-      * (CELLS_PER_EXT_BLOB = 128 per blob), the per-tx blob cap, and the KZG cell-proof check are not. For type 3 the
-      * pool does them (`TxAdmission.peerSidecarRejection`, `PendingTransactionsManager.withValidSidecars`); both match
-      * `BlobTransaction` only, and the pool refuses type 6 until T088. `FrameTxBlobSidecarSpec` pins the gap.
+      * NOT VALIDATED HERE (the pool refuses a peer's whatever its sidecar): beyond the version, the wrapper's shape is
+      * checked only by [[validateBlobCommitments]] (one commitment per versioned hash, each hashing to it). The number
+      * of blobs (one per commitment, or none in eth/72's blob-less form), the number of cell proofs (128 per blob,
+      * CELLS_PER_EXT_BLOB), the per-tx blob cap, and the KZG cell-proof check are not. For type 3 the pool does them
+      * (`TxAdmission.peerSidecarRejection`, `PendingTransactionsManager.withValidSidecars`); both match
+      * `BlobTransaction` only. `FrameTxBlobSidecarSpec` pins the gap. A blob-carrying type 6 submitted to this node is
+      * checked in full at its admission (`TxAdmission.frameSidecarRejection`, B-901).
       */
     private[messages] def frameTxNetworkWrapper(outer: RLPList): Option[RLPList] =
       outer.items.headOption match

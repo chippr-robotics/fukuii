@@ -89,7 +89,8 @@ class EthTxServiceAdmissionSpec
       stateMissing: Boolean = false,
       stateNotHeld: Boolean = false,
       rpc: RpcTxSubmission = RpcTxSubmission.Default,
-      fence: com.chipprbots.ethereum.utils.FenceState = com.chipprbots.ethereum.utils.FenceState.Never
+      fence: com.chipprbots.ethereum.utils.FenceState = com.chipprbots.ethereum.utils.FenceState.Never,
+      localBlobFrames: Boolean = false
   ):
     val pool: TestProbe[PendingTransactionsManager.Command] = createTestProbe[PendingTransactionsManager.Command]()
     var accounts: Map[Address, Account] = Map.empty
@@ -122,7 +123,8 @@ class EthTxServiceAdmissionSpec
         null,
         system.scheduler,
         rpc,
-        fence = fence
+        fence = fence,
+        localBlobFrames = localBlobFrames
       )(using
         cfg
       )
@@ -874,6 +876,42 @@ class EthTxServiceAdmissionSpec
       v1(List(blobA), List(commitmentA), cellProofsA).networkEncoding(blobs).toArray,
       "frame transaction not supported by this pool yet: a blob-carrying frame transaction"
     )
+  }
+
+  // B-901: with txPool.local-blob-frame-transactions, one sent in its EIP-7594 network form is taken once its sidecar
+  // is verified. Without it, refused as above.
+  it should "be admitted with blobs and a sidecar that verifies where the node takes them, and refused without" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    import com.chipprbots.ethereum.transactions.FrameTestTxs
+    val bogotaTs = ts(sepolia, _.amsterdamTimestamp) + 1_000
+    val bogota = sepolia.copy(forkTimestamps = sepolia.forkTimestamps.copy(bogotaTimestamp = Some(bogotaTs)))
+    val f = new Fixture(bogota, 9_000_000, bogotaTs + 12, headGasLimit = 60_000_000, localBlobFrames = true)
+    val k = newKey()
+    f.fund(k)
+    val stx = SignedTransaction(
+      FrameTestTxs.signed(
+        k,
+        bogota.chainId.value,
+        Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()),
+        blobs = List(vhash(commitmentA))
+      )
+    )
+    f.refused(stx, "missing sidecar in blob transaction")
+    f.refusedRaw(
+      v1(List(blobA), List(commitmentA), cellProofsB).networkEncoding(stx).toArray,
+      "KZG verification error: invalid proof"
+    )
+    // the EIP-4844 form, which is no network form of type 6: undecodable, and not converted as type 3's is
+    f.submitRaw(v0(List(blobA), List(commitmentA), List(blobProofA)).networkEncoding(stx).toArray) shouldBe
+      Left(JsonRpcError.InvalidRequest)
+    f.pool.expectNoMessage(100.millis)
+    val raw = v1(List(blobA), List(commitmentA), cellProofsA).networkEncoding(stx)
+    f.submitRaw(raw.toArray) shouldBe Right(stx.hash.value)
+    val submitted = f.pool.expectMessageType[SubmitLocalTransaction]
+    submitted.signedTransaction shouldBe stx
+    submitted.blobTxRawBytes shouldBe Some(raw)
   }
 
   it should "refuse versioned hashes that do not match the commitments" taggedAs (UnitTest, RPCTest) in {
