@@ -22,8 +22,8 @@ whose README has the setup.
 
 ## Method
 
-- **One way in.** Every transaction goes to the fukuii node only. The node builds no blocks, so a mined transaction
-  shows that fukuii admitted it, relayed it, and that another client accepted it.
+- **One way in.** Every transaction goes to the fukuii node only. The node had no validators when C and D ran, so a
+  mined transaction shows that fukuii admitted it, relayed it, and that another client accepted it.
 - **Independent tools.** Transactions, hashes and proofs are made without fukuii's code: `rlp`, libsecp256k1, and leanVM
   (`py-lean-pq==0.23.0b3`, the version the execution specs pin).
 - **Two answers for each receipt.** fukuii's receipt and transaction are compared with the reference's, field by field:
@@ -42,9 +42,9 @@ Status on 2026-12-14: **pass** and **fail** have run; **ready** is written and h
 | # | Case | Expected | Status |
 |---|---|---|---|
 | A1 | Execute every block from genesis, across Bogotá | no block refused | pass, to block 3,057 |
-| A2 | Follow the head for 24 hours | at every check, block hash, state root and receipts root equal the reference's | running since 21:35 UTC on 2026-12-14 |
+| A2 | Follow the head for 24 hours | at every check, block hash, state root and receipts root equal the reference's | running since 22:23 UTC on 2026-12-14, on v0.14.82 with the fix for A4 |
 | A3 | `eth_config` at the head | equal to the reference's, fork id `0x055bc917` | pass |
-| A4 | `eth_syncing` at the head | `false` | **fail** on v0.14.82: the current block stays at the last one regular sync imported (B-931) |
+| A4 | `eth_syncing` at the head | `false` | fail on v0.14.82, pass with the fix (B-931, #2345) |
 
 ### B. Preflight (`preflight`, no funds)
 
@@ -97,6 +97,16 @@ Status on 2026-12-14: **pass** and **fail** have run; **ready** is written and h
 | E3 | Consolidation of one validator into another (EIP-7251) | a request in the block; the balance moves | ready |
 | E4 | Full exit (EIP-7002) | the validator exits; the balance returns | ready |
 
+### F. Proposing blocks (T011)
+
+The three validators of E1 run on Lighthouse's validator client against the fukuii node. With 3 of about 4,200
+validators, one proposal is expected every 5 hours or so.
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| F1 | Build a block on the head through the Engine API and import it, without publishing it | `VALID`, with frame transactions from the pool | pass: 3 blocks of 23 to 30 frame transactions |
+| F2 | Propose a block | on the canonical chain, with fukuii's payload; the reference has the same block | waiting for the validators to activate |
+
 For E1 to E4, `requestsHash` must not be the empty one and must equal the reference's. The deposit encoding was first
 checked against 8 deposits already on the chain: data root and BLS signature reproduce.
 
@@ -117,5 +127,5 @@ A validator cannot leave until it has been active for 256 epochs, about 27.3 hou
 - **One reference RPC.** The other clients' RPCs need credentials. Agreement with them comes from A1 and A2: fukuii
   imports the blocks they build and gets the same roots.
 - **Blob-carrying frame transactions.** fukuii executes them in blocks, and its pool refuses them (B-901).
-- **Not covered here:** fukuii proposing blocks (T011); builder deposits and exits (EIP-8282); post-quantum key
+- **Not covered here:** builder deposits and exits (EIP-8282); post-quantum key
   registration for validators (EIP-8483).

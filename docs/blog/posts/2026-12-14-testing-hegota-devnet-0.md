@@ -21,14 +21,14 @@ for testing that.
 
 ![The fukuii console on hegota-devnet-0: the peer radar and the list of connected clients](../images/hegota-devnet-0-peers.svg)
 
-The node runs fukuii v0.14.82 with Lighthouse. The console shows its peers shortly after a restart: Geth, Besu, Erigon,
-Reth, ethrex and Nimbus nodes, with Nethermind connected at other times. It has refused no block, and at each check, once
+The node runs fukuii v0.14.82, with the fix below, and Lighthouse. The console shows it at the head with its peers:
+Geth, Besu, Erigon, Reth, ethrex and Nimbus nodes, with Nethermind connected at other times. It has refused no block, and at each check, once
 a minute, its block hash, state root and receipts root were the same as the devnet's public RPC. The longer run, 24
 hours at the head, has started.
 
 It has already found a bug. At the head, where blocks arrive from the consensus client, `eth_syncing` still reported the
 node as syncing, from a block number that had stopped moving. The chain itself was right; the answer about it was not.
-That is now a failing case in the plan, and it has to pass before we call fukuii compatible.
+The node on the devnet runs the [fix](https://github.com/chippr-robotics/fukuii/pull/2345), and the case now passes.
 
 The chain is a good test on its own. In a sample of one block in five after the fork, 95% of the transactions were
 frame transactions (EIP-8141), many of them carrying leanSPHINCS post-quantum proofs.
@@ -69,8 +69,8 @@ Each step needs the one before it.
 - **The test tools are not fukuii.** The script builds and signs transactions with separate libraries, with leanVM for
   leanSPHINCS. Before sending anything, we used them to re-encode and re-hash 5,310 live frame transactions: all of them
   came out identical.
-- **fukuii gets every transaction, and builds no blocks.** If one is mined, fukuii accepted and relayed it, and another
-  client included it.
+- **fukuii gets every transaction, and had no validators when these tests ran.** If one was mined, fukuii accepted and
+  relayed it, and another client included it. Our three validators will let fukuii propose blocks once they activate.
 - **Every receipt is compared** with another client's, down to the gas of each frame.
 
 The plan also says what it cannot show. An invalid transaction never reaches a block on a public devnet, so these tests show

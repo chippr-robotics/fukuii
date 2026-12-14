@@ -6,7 +6,7 @@ EIP-7702), key revocation (EIP-7851, EIP-8151), and staking and unstaking (EIP-6
 
 ## What a PASS means
 
-- The transaction is sent to fukuii only. The node under test builds no blocks, so inclusion shows that fukuii admitted
+- The transaction is sent to fukuii only. With no validators, the node builds no blocks, so inclusion shows that fukuii admitted
   the transaction and relayed it, and that another client built it into a block.
 - fukuii's receipt and raw transaction equal the reference RPC's, field by field, and the state changed as expected.
 - Transactions, hashes and signatures are made without fukuii's code: `rlp`, libsecp256k1, and leanVM

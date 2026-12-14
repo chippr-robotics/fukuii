@@ -9,7 +9,7 @@
   check.py staking-status       the validators of this wallet on the consensus layer
 
 Every transaction goes to the fukuii node only, so its inclusion shows that fukuii admitted it and relayed it: the node
-under test builds no blocks. Each receipt is then compared with the reference RPC's, field by field.
+under test builds no blocks while it has no validators. Each receipt is then compared with the reference RPC's, field by field.
 """
 
 import argparse
