@@ -27,7 +27,7 @@
     
     
       
-        <title>fukuii is on hegota-devnet-0: what we test next - Fukuii Documentation</title>
+        <title>fukuii is on hegota-devnet-0: how we test it - Fukuii Documentation</title>
       
     
     
@@ -90,7 +90,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#fukuii-is-on-hegota-devnet-0-what-we-test-next" class="md-skip">
+        <a href="#fukuii-is-on-hegota-devnet-0-how-we-test-it" class="md-skip">
           Skip to content
         </a>
       
@@ -125,7 +125,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              fukuii is on hegota-devnet-0: what we test next
+              fukuii is on hegota-devnet-0: how we test it
             
           </span>
         </div>
@@ -6229,7 +6229,7 @@
   
 
 
-<h1 id="fukuii-is-on-hegota-devnet-0-what-we-test-next">fukuii is on hegota-devnet-0: what we test next<a class="headerlink" href="#fukuii-is-on-hegota-devnet-0-what-we-test-next" title="Permanent link">&para;</a></h1>
+<h1 id="fukuii-is-on-hegota-devnet-0-how-we-test-it">fukuii is on hegota-devnet-0: how we test it<a class="headerlink" href="#fukuii-is-on-hegota-devnet-0-how-we-test-it" title="Permanent link">&para;</a></h1>
 <p>hegota-devnet-0, the first devnet for Ethereum's Hegotá upgrade, started today. A fukuii node has executed it from
 genesis, across the Bogotá fork, to the head. Following a chain shows that a client agrees with blocks other clients
 made. It does not show that your own transaction gets in, or that a key you retired stays retired. This post is the plan
@@ -6291,8 +6291,10 @@ does not yet accept frame transactions that carry blobs.</p>
 <p>Nothing to switch on. Bogotá is not scheduled on any chain fukuii ships, and Ethereum Classic is not part of this
 devnet. If you work on another client, the script is a plain Python program that talks JSON-RPC, so you can point it at
 your own node.</p>
-<p>The preflight checks, which send nothing to the chain, have passed. The transaction, key and staking tests are written
-and have not run yet. We will publish what they find, including what breaks.</p>
+<p>Steps 1 to 4 have had their first run, and every case gave the expected result: the transactions were mined, and the
+retired keys were refused in every place we tried them. Three validator deposits are in the beacon chain's queue; the
+unstaking tests wait for them to activate. The plan has the status of each case, and we will publish what the rest
+finds, including what breaks.</p>
 <p>Test plan: <a href="../../../../../testing/HEGOTA_DEVNET_0_TEST_PLAN/">hegota-devnet-0 test plan</a> · Spec:
 <a href="https://github.com/chippr-robotics/fukuii/blob/main/specs/033-bogota-devnet-3/spec.md">033 hegota-devnet-0 participation</a></p>
 

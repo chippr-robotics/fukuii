@@ -6487,14 +6487,15 @@ whose README has the setup.</p>
   shows that fukuii admitted it, relayed it, and that another client accepted it.</li>
 <li><strong>Independent tools.</strong> Transactions, hashes and proofs are made without fukuii's code: <code>rlp</code>, libsecp256k1, and leanVM
   (<code>py-lean-pq==0.23.0b3</code>, the version the execution specs pin).</li>
-<li><strong>Two answers for each receipt.</strong> fukuii's receipt and raw transaction are compared with the reference's, field by
-  field: payer, status and gas of each frame, logs. State is read back: code, nonce, balance, storage.</li>
+<li><strong>Two answers for each receipt.</strong> fukuii's receipt and transaction are compared with the reference's, field by field:
+  payer, status and gas of each frame, logs. Where a client still uses an earlier draft's field names for a frame's
+  gas, the values are compared, not the names. State is read back: code, nonce, balance, storage.</li>
 <li><strong>Both directions.</strong> Each thing that must work has a counterpart that must be refused.</li>
 <li><strong>Throwaway accounts.</strong> Turning off an account's ECDSA key cannot be undone, so it only happens to accounts made for
   the run.</li>
 </ul>
 <h2 id="cases">Cases<a class="headerlink" href="#cases" title="Permanent link">&para;</a></h2>
-<p>Status: <strong>pass</strong> and <strong>fail</strong> have run; <strong>ready</strong> is written and has not run against the devnet yet.</p>
+<p>Status on 2026-12-14: <strong>pass</strong> and <strong>fail</strong> have run; <strong>ready</strong> is written and has not run against the devnet yet.</p>
 <h3 id="a-follow-t010">A. Follow (T010)<a class="headerlink" href="#a-follow-t010" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -6584,73 +6585,73 @@ whose README has the setup.</p>
 <td>C1</td>
 <td>EIP-1559 transfer (baseline)</td>
 <td>mined</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>C2</td>
 <td>Frame transfer approved by the default code</td>
 <td>frames 1, 1, 1; the hash is EIP-8141's two-part hash</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>C3</td>
 <td>The same with a leanSPHINCS proof as well</td>
 <td>mined</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>C4</td>
 <td>Expiry verifier frame, deadline ahead</td>
 <td>mined</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>C5</td>
 <td>Atomic batch, all frames succeed</td>
 <td>both transfers applied</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>C6</td>
 <td>Atomic batch, the second frame fails</td>
 <td>frames 1, 0, 2 (skipped); the first transfer is rolled back</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>C7</td>
 <td>Sponsored: another account pays</td>
 <td><code>payer</code> is the sponsor; the sender's balance does not change</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>C8</td>
 <td>One bit changed in a leanSPHINCS signature, its key, or a secp256k1 proof</td>
 <td>refused</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>C9</td>
 <td>Body changed after signing; no proof of the sender</td>
 <td>refused</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>C10</td>
 <td>Used nonce, non-empty <code>nonce_keys</code>, another chain's id</td>
 <td>refused</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>C11</td>
 <td>Deadline in the past; more than 100,000 verification gas</td>
 <td>refused</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>C12</td>
 <td>Frame transaction that carries a blob</td>
 <td>refused: a known deviation, see <a href="#limits">Limits</a></td>
-<td>ready</td>
+<td>refused, as expected</td>
 </tr>
 </tbody>
 </table>
@@ -6669,67 +6670,67 @@ whose README has the setup.</p>
 <td>D1</td>
 <td>Upgrade whose wallet setup fails</td>
 <td>the delegation is undone and the ECDSA key still works</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>D2</td>
 <td><strong>Upgrade:</strong> set-delegate and a leanSPHINCS key in one atomic batch</td>
 <td>code is <code>0xef0101 ‖ wallet</code> on both clients</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>D3</td>
 <td><strong>Revoked ECDSA key:</strong> EIP-1559 transaction</td>
 <td>refused</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>D4</td>
 <td>Revoked ECDSA key: frame transaction proven by it alone</td>
 <td>refused</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>D5</td>
 <td>Revoked ECDSA key: <code>ecRecover</code> of its signature (EIP-8151)</td>
 <td>the address before the upgrade, empty after</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>D6</td>
 <td>Revoked ECDSA key: EIP-7702 authorization</td>
 <td>transaction mined, authorization skipped, code and nonce unchanged</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>D7</td>
 <td>The leanSPHINCS key alone sends</td>
 <td>mined</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>D8</td>
 <td><strong>Rotate</strong> the leanSPHINCS key, the new key proving itself</td>
 <td>the new key works</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>D9</td>
 <td><strong>Revoked leanSPHINCS key:</strong> frame transaction proven by the old one</td>
 <td>refused</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>D10</td>
 <td>Redelegate with <code>SETSELFDELEGATE</code></td>
 <td>new delegate, ECDSA still off, the key survives</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 <tr>
 <td>D11</td>
 <td>The other route: EIP-7702 delegation first, ECDSA turned off later</td>
 <td>D3 to D7 hold for it too</td>
-<td>ready</td>
+<td>pass</td>
 </tr>
 </tbody>
 </table>
@@ -6748,7 +6749,7 @@ whose README has the setup.</p>
 <td>E1</td>
 <td>Deposit 32 ETH or more (EIP-6110)</td>
 <td>a deposit request in the block; the validator activates</td>
-<td>ready</td>
+<td>running: 3 deposits of 34 ETH mined and queued on the beacon chain, not active yet</td>
 </tr>
 <tr>
 <td>E2</td>
