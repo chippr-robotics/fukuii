@@ -1643,7 +1643,11 @@ class PendingTransactionsManagerSpec
         )
       )
 
-  class BlobDeliverySetup(headTimestamp: Long) extends TestSetupWithHead(headTimestamp):
+  class BlobDeliverySetup(
+      headTimestamp: Long,
+      poolTimeout: Option[FiniteDuration] = None,
+      clock: () => Long = () => System.currentTimeMillis()
+  ) extends TestSetupWithHead(headTimestamp, poolTimeout, clock):
     def realBlobTx(versionedHash: ByteString = RealSidecar.versionedHash): SignedTransaction =
       val keyPair = crypto.generateKeyPair(secureRandom)
       SignedTransaction.sign(
@@ -2257,6 +2261,52 @@ class PendingTransactionsManagerSpec
     peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
     pooled shouldBe empty
 
+  // B-910: the payload build serves a version-1 sidecar's cell proofs as the pool holds them, so every sidecar the pool
+  // stores must have been verified. A peer's re-delivery of a pooled tx skipped the check; admission then aged the tx
+  // out first and, where nothing held its nonce (the sender's gate lifted by a head reset), took it again, as new,
+  // with the re-delivered sidecar, unverified. This spec pins the check itself: the bad sidecar is refused and its
+  // peer dropped before admission is reached, whatever the nonce gate would then have said.
+  it should "verify the sidecar of a pooled tx a peer delivers again past its lifetime, and refuse a bad one" taggedAs (
+    UnitTest
+  ) in new BlobDeliverySetup(
+    headTimestamp = 200L,
+    poolTimeout = Some(2.minutes),
+    clock = () => BlobRedelivery.now.get()
+  ):
+    val blob: SignedTransaction = realBlobTx()
+    val good: ByteString = RealSidecar.version1(blob, Seq(RealSidecar.blob), RealSidecar.cellProofs(RealSidecar.blob))
+    deliver(Seq(blob), Map(blob.hash.value -> good))
+    eventually(pooled shouldBe Seq(blob.hash.value))
+
+    // past its lifetime, and nothing has aged it out yet: the same tx, its cell proofs another blob's
+    BlobRedelivery.now.addAndGet(3.minutes.toMillis)
+    deliver(
+      Seq(blob),
+      Map(
+        blob.hash.value -> RealSidecar.version1(
+          blob,
+          Seq(RealSidecar.blob),
+          RealSidecar.cellProofs(RealSidecar.otherBlob)
+        )
+      )
+    )
+    peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
+    pooled shouldBe empty
+
+  it should "not verify the same bytes again for a pooled tx delivered again past its lifetime" taggedAs UnitTest in
+    (new BlobDeliverySetup(headTimestamp = 200L, poolTimeout = Some(2.minutes), clock = () => BlobRedelivery.now.get()):
+      val blob: SignedTransaction = realBlobTx()
+      val good: ByteString = RealSidecar.version1(blob, Seq(RealSidecar.blob), RealSidecar.cellProofs(RealSidecar.blob))
+      deliver(Seq(blob), Map(blob.hash.value -> good))
+      eventually(pooled shouldBe Seq(blob.hash.value))
+      sidecarChecks.get() shouldBe 1
+      BlobRedelivery.now.addAndGet(3.minutes.toMillis)
+      deliver(Seq(blob), Map(blob.hash.value -> good))
+      peerManager.expectNoMessage(200.millis)
+      // verified once, on its first delivery: the same bytes again are not
+      sidecarChecks.get() shouldBe 1
+    )
+
   it should "ask for the cells of, and keep the peer of, a blob tx delivered without its blobs (ETH72 form), at an Osaka head" taggedAs (
     UnitTest
   ) in new CellSetup(headTimestamp = 200L):
@@ -2480,7 +2530,12 @@ class PendingTransactionsManagerSpec
   /** A pool on an ETH chain with the Amsterdam fixture schedule (Prague 120, Osaka 180, Amsterdam 360), whose best
     * block header sits at `headTimestamp`. No state storage, so admission ends at the tip check.
     */
-  class TestSetupWithHead(headTimestamp: Long) extends TestSetup:
+  class TestSetupWithHead(
+      headTimestamp: Long,
+      // a peer tx's lifetime, and the pool's clock (B-910)
+      poolTimeout: Option[FiniteDuration] = None,
+      clock: () => Long = () => System.currentTimeMillis()
+  ) extends TestSetup:
     val chainConfig: BlockchainConfig = com.chipprbots.ethereum.utils.Config.blockchains.blockchainConfig
       .copy(
         networkType = com.chipprbots.ethereum.utils.NetworkType.ETH,
@@ -2509,6 +2564,9 @@ class PendingTransactionsManagerSpec
         )
       )
 
+    /** How many times the pool has verified a peer's blob sidecar (the full check, KZG proofs included). */
+    val sidecarChecks: java.util.concurrent.atomic.AtomicInteger = new java.util.concurrent.atomic.AtomicInteger(0)
+
     private val head: Block = Block(
       header = com.chipprbots.ethereum.Fixtures.Blocks.ValidBlock.header.copy(
         unixTimestamp = com.chipprbots.ethereum.domain.Timestamp(headTimestamp),
@@ -2524,14 +2582,19 @@ class PendingTransactionsManagerSpec
 
     override val pendingTransactionsManager: org.apache.pekko.actor.typed.ActorRef[Command] = testKit.spawn(
       PendingTransactionsManager(
-        txPoolConfig,
+        poolTimeout.fold(txPoolConfig)(t => poolConfig(timeout = t)),
         peerManager.ref,
         etcPeerManager.ref,
         peerMessageBus.ref,
         pendingTxTopic,
         blockchainReader = readerAtHead,
         stateStorage = null,
-        chainConfig = chainConfig
+        chainConfig = chainConfig,
+        clock = clock,
+        peerSidecarCheck = Some { (tx, sidecar, at) =>
+          sidecarChecks.incrementAndGet()
+          TxAdmission.peerSidecarRejection(tx, sidecar, at)(using chainConfig)
+        }
       ),
       s"ptm-test-head-${java.util.UUID.randomUUID()}"
     )
@@ -2704,3 +2767,9 @@ class PendingTransactionsManagerSpec
 
     /** Stand-in for a blob tx's network form: only its length matters to the pool. */
     def networkForm(length: Int): ByteString = ByteString(Array.fill[Byte](length)(0))
+
+/** The pool clock of the re-delivery tests (B-910), moved by hand. Top level: a member of the spec, read in a setup's
+  * constructor argument, made the JVM refuse the class (VerifyError, the outer instance read before it is set).
+  */
+private object BlobRedelivery:
+  val now = new java.util.concurrent.atomic.AtomicLong(1_000_000L)

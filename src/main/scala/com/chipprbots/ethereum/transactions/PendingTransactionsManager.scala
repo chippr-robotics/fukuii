@@ -208,7 +208,12 @@ object PendingTransactionsManager:
       // The clock the pool reads, in epoch milliseconds: when a request was sent, and so when it times out; when a tx
       // was pooled (`addTimestamp`), and so when a peer's tx ages out (B-712). A spec moves it by hand, so that a request
       // times out, or a tx ages out, when the spec says and not when a thread gets to it.
-      clock: () => Long = () => System.currentTimeMillis()
+      clock: () => Long = () => System.currentTimeMillis(),
+      // The pool's sidecar check of a peer's blob tx, KZG proofs included (TxAdmission.peerSidecarRejection, B-910).
+      // None: that check. A spec wraps it to count how often a sidecar is verified.
+      peerSidecarCheck: Option[
+        (com.chipprbots.ethereum.domain.Transaction, Option[BlobSidecar], Timestamp) => Option[TxAdmission.Rejection]
+      ] = None
   ): Behavior[Command] = Behaviors.setup { context =>
 
     given blockchainConfig: BlockchainConfig = chainConfig
@@ -800,12 +805,21 @@ object PendingTransactionsManager:
       val pool = pendingTransactions.asMap()
       txs.foreach(stx => if pool.containsKey(stx.tx.hash.value) then setTxKnown(stx.tx, peerId))
 
+    /** Whether `form` is the sidecar the pool holds for the pooled tx `hash`: every sidecar the pool stores was
+      * verified on its way in, so the same bytes need not be verified again.
+      */
+    def alreadyVerified(hash: ByteString, form: Option[ByteString]): Boolean =
+      pendingTransactions.asMap().containsKey(hash) && form.exists(blobTxNetworkBytes.get(hash).contains)
+
     /** The checks a peer's blob txs from a PooledTransactions reply get before admission, in go-ethereum's order:
       *   1. its handler's, on every blob tx ([[TxAdmission.peerDeliveryRejection]]): a sidecar present, commitments
       *      matching the versioned hashes, and the blob count, none from an ETH72 peer;
       *   1. the pool's sidecar checks ([[TxAdmission.peerSidecarRejection]]): blob and proof counts and KZG proofs
-      *      verified, as go-ethereum's tx fetcher adds a reply's txs through the pool's full validation. Only for a tx
-      *      the pool does not already hold (admission leaves it out anyway).
+      *      verified, as go-ethereum's tx fetcher adds a reply's txs through the pool's full validation. Skipped only
+      *      for a tx the pool holds with these very bytes as its sidecar ([[alreadyVerified]]), which were verified on
+      *      the way in. Holding the tx is not enough (B-910): [[admit]] first ages peer txs out ([[refresh]]), so a tx
+      *      held here and past its lifetime was admitted again, as new, with the sidecar this reply brought,
+      *      unverified.
       *
       * Both only from Cancun at the head: before it the type gate refuses every blob tx on a real chain.
       *
@@ -850,7 +864,8 @@ object PendingTransactionsManager:
                     .peerDeliveryRejection(bt, sidecar, blobless)
                     .orElse(
                       if blobless then sidecar.flatMap(TxAdmission.bloblessSidecarRejection(bt, _))
-                      else if !pool.containsKey(hash) then TxAdmission.peerSidecarRejection(bt, sidecar, head)
+                      else if !alreadyVerified(hash, networkForms.get(hash)) then
+                        peerSidecarCheck.fold(TxAdmission.peerSidecarRejection(bt, sidecar, head))(_(bt, sidecar, head))
                       else None
                     )
               rejection match
