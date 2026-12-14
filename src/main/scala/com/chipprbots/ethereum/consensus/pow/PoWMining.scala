@@ -71,11 +71,22 @@ class PoWMining private (
   // Written under `mutex` at start, read by RPC threads (hasInternalMiner, sendMiner): volatile (forge, B-279).
   @volatile private[pow] var minerCoordinatorRef: Option[ActorRef[CoordinatorProtocol]] = None
   @volatile private[pow] var mockedMinerRef: Option[ActorRef[MockedMiner.Command]] = None
+
+  // B-583: whether this instance's coordinator mines (recurrent mode), for `eth_mining`. It was read from the JVM-wide
+  // `pow_miner_running` gauge, which every node in one JVM (tests) shares. Set on the coordinator's thread and in its
+  // PostStop handler: an atomic set only.
+  private val minerRunning = new java.util.concurrent.atomic.AtomicBoolean(false)
+
   // Captured at spawn time to provide the Typed Scheduler (ask) and ignoreRef (fire-and-forget).
   private var minerSystem: Option[org.apache.pekko.actor.typed.ActorSystem[Nothing]] = None
 
   final val BlockForgerDispatcherId = "fukuii.async.dispatchers.block-forger"
   implicit private val timeout: Timeout = 20.seconds
+
+  // Spec 023 S5b-2: whether the built-in miner was last told to mine (StartMining) rather than to stop (StopMining): what
+  // the fence records, so that the unfence starts it again only if it ran. Set as the command is sent, not when the
+  // coordinator acts on it (isMinerRunning), and for the mocked miner too, which records nothing.
+  private val toldToMine = new java.util.concurrent.atomic.AtomicBoolean(false)
 
   override def sendMiner(msg: MinerProtocol): Unit =
     msg match
@@ -83,11 +94,13 @@ class PoWMining private (
         // Fire-and-forget MineBlocks: no reply target needed.
         for ref <- mockedMinerRef; sys <- minerSystem do ref ! MockedMiner.Send(mineBlocks, sys.ignoreRef)
       case MinerProtocol.StartMining =>
+        toldToMine.set(true)
         for ref <- mockedMinerRef; sys <- minerSystem do ref ! MockedMiner.Send(MockedMiner.StartMining, sys.ignoreRef)
         minerCoordinatorRef.foreach(
           _ ! PoWMiningCoordinator.SetMiningMode(PoWMiningCoordinator.MiningMode.RecurrentMining)
         )
       case MinerProtocol.StopMining =>
+        toldToMine.set(false)
         for ref <- mockedMinerRef; sys <- minerSystem do ref ! MockedMiner.Send(MockedMiner.StopMining, sys.ignoreRef)
         minerCoordinatorRef.foreach(_ ! PoWMiningCoordinator.StopMining)
       case _ => log.warn("SendMiner method received unexpected message {}", msg)
@@ -107,6 +120,22 @@ class PoWMining private (
     * is disabled in the configuration, or on an Engine API node (B-279: miner_start and miner_stop say so).
     */
   def hasInternalMiner: Boolean = minerCoordinatorRef.isDefined || mockedMinerRef.isDefined
+
+  /** Whether this node's built-in miner is mining now, as its coordinator last recorded (B-279, B-583). */
+  def isMinerRunning: Boolean = minerRunning.get()
+
+  /** Whether this node has a built-in miner (a coordinator or the mocked miner) that was last told to mine and not to
+    * stop since (spec 023 S5b-2): at the node's start, by `miner_start`, or by the unfence. What the fence records
+    * before it stops the miner.
+    */
+  def builtInMinerStarted: Boolean = hasInternalMiner && toldToMine.get()
+
+  /** The coordinator started (`true`) or stopped (`false`) mining: kept for this instance, and written to the
+    * `pow_miner_running` gauge as before. Atomic sets only, so it cannot throw in the coordinator's PostStop.
+    */
+  private[pow] def recordMinerRunning(running: Boolean): Unit =
+    minerRunning.set(running)
+    PoWMiningMetrics.recordMinerRunning(running)
 
   /** Whether the configuration enables the built-in miner: with it, a node with no miner yet has not started it. */
   def miningEnabled: Boolean = config.miningEnabled
@@ -131,7 +160,8 @@ class PoWMining private (
                   work = () => node.pendingSource.work,
                   // B-648: the etherbase an operator chose, as `eth_getWork` reads it; none (or the zero address,
                   // which core-geth treats as unset): no mining
-                  etherbase = () => node.coinbaseProvider.workEtherbase
+                  etherbase = () => node.coinbaseProvider.workEtherbase,
+                  recordRunning = recordMinerRunning
                 ),
                 "PoWMinerCoordinator",
                 DispatcherSelector.fromConfig(BlockForgerDispatcherId)

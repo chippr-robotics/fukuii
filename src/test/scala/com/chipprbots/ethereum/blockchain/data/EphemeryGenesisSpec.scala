@@ -80,12 +80,13 @@ class EphemeryGenesisSpec extends AnyFlatSpec with Matchers:
 
   private class Env extends EphemBlockchainTestSetup
 
-  "the shipped conf/ephemery.conf" should "select the ephemery network and engine-api, with no default custom-chains-dir" taggedAs (
+  "the shipped conf/ephemery.conf" should "select the ephemery network, leave the protocol to the chain, and set no default custom-chains-dir" taggedAs (
     UnitTest
   ) in {
     val conf = ConfigFactory.load(ConfigFactory.parseResources("conf/ephemery.conf"))
     conf.getString("fukuii.blockchains.network") shouldBe "ephemery"
-    conf.getString("fukuii.mining.protocol") shouldBe "engine-api"
+    // engine-api, derived from the generated entry's consensus (spec 024 DC-5; ChainConfRenderer writes it).
+    conf.hasPath("fukuii.mining.protocol") shouldBe false
     // The startup resolver chooses the iteration; the directory counts only when an operator sets it (spec 028 R5).
     conf.hasPath("fukuii.blockchains.custom-chains-dir") shouldBe false
     conf.getBoolean("fukuii.ephemery.refresh") shouldBe true
@@ -106,11 +107,13 @@ class EphemeryGenesisSpec extends AnyFlatSpec with Matchers:
     UnitTest
   ) in {
     // Ephemery never reaches this error: the resolver gives it an iteration first. Any other unknown network does.
+    // A custom-chains-dir that does not exist is refused by the chain registry (spec 024) before any network is looked
+    // up, naming the directory.
     val missing = new File(fixtureDir, "does-not-exist").getAbsolutePath
-    val absent = intercept[NoSuchElementException](blockchainsFor("nowhere", missing))
-    absent.getMessage should include("'nowhere' is not configured")
-    absent.getMessage should include(s"<custom-chains-dir>/nowhere-chain.conf; that directory is $missing")
-    absent.getMessage should include("(it does not exist)")
+    val absent =
+      intercept[com.chipprbots.ethereum.chainspec.ChainSpecLoadException](blockchainsFor("nowhere", missing))
+    absent.getMessage should include("[RegistryDirectoryMissing]")
+    absent.getMessage should include(missing)
 
     val noFile = intercept[NoSuchElementException](blockchainsFor("nowhere", fixtureDir))
     noFile.getMessage should include(s"that directory is $fixtureDir (it has no nowhere-chain.conf)")

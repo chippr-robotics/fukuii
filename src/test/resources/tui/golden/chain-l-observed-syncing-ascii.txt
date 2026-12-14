@@ -22,9 +22,9 @@
  [7] System       |---------------------------------------------------------------------------------------------------------------------------------------------
  [8] Logs         | Fees    gas price 1.00 gwei / 1.70 gwei / 3.00 gwei (p10 / p50 / p90) . over 15 blocks with transactions                                    
  [9] Ops          |---------------------------------------------------------------------------------------------------------------------------------------------
-                  | Reorgs  1 since the TUI started (9m 0s)                                                                                                     
- graphics text    |   11:59:30Z  depth 64 or more 18,401,613 0x3ed3..c94d > 18,402,074 0x28b9..cb1a                                                             
-                  |---------------------------------------------------------------------------------------------------------------------------------------------
+ [0] Mining       | Reorgs  1 since the TUI started (9m 0s)                                                                                                     
+                  |   11:59:30Z  depth 64 or more 18,401,613 0x3ed3..c94d > 18,402,074 0x28b9..cb1a                                                             
+ graphics text    |---------------------------------------------------------------------------------------------------------------------------------------------
                   | Blocks   the newest 64 seen . a sample: blocks arrive faster than they are read . Up Down select, Enter open                                
                   |   gas used =*:=_-+.-*.=#:+_-+.=*:=#*.=#:+_-+.=*:=#:+_-*.=*:=_-+.-*.=#:+_-+.                                                                 
                   |   block            age   txs  gas used        size  by                                                                                      
@@ -45,4 +45,4 @@
                   | 11:59:34 INFO  Imported block 21,884,101 0x9b0c..ff31 with 9 txs in 17ms                                                                    
                   | 11:59:47 INFO  Imported block 21,884,102 0x6d21..1a0e with 14 txs in 22ms                                                                   
                   | 12:00:00 INFO  RegularSync: at head, block 21884102                                                                                         
- 1-9 view  [ ] next view  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                     
+ 1-9, 0 view  [ ] next  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                       

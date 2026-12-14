@@ -95,6 +95,40 @@ object AdminService:
   case class AdminUnblockIPRequest(ip: String)
   case class AdminUnblockIPResponse(success: Boolean)
 
+  // Spec 031 S6 (contracts/pool-rpc.md): the stratum ban list's operator edits.
+  case class AdminStratumBanRequest(key: String, durationSeconds: BigInt, reason: Option[String])
+  case class AdminStratumBanResponse(success: Boolean)
+  case class AdminStratumUnbanRequest(key: String)
+  case class AdminStratumUnbanResponse(success: Boolean)
+  // Spec 031 S8 (contracts/pool-rpc.md): the operator's session and drain controls.
+  case class AdminStratumKickRequest(sessionId: String)
+  case class AdminStratumKickResponse(success: Boolean)
+  case class AdminStratumDrainRequest()
+  case class AdminStratumDrainResponse(success: Boolean)
+  case class AdminStratumResumeRequest()
+  case class AdminStratumResumeResponse(success: Boolean)
+
+  /** A stratum session id (data-model § Session): 16 bytes as 32 lower-case hex digits. */
+  def isStratumSessionId(id: String): Boolean =
+    id.length == 32 && id.forall(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))
+
+  /** `-32052 stratum disabled` (`contracts/pool-rpc.md`): a stratum method on a node whose stratum server is off;
+    * `data.reason` is `disabled`.
+    */
+  val StratumDisabled: JsonRpcError =
+    JsonRpcError(
+      -32052,
+      "stratum disabled",
+      Some(org.json4s.JsonAST.JObject("reason" -> org.json4s.JsonAST.JString("disabled")))
+    )
+
+  /** The operator's ban table is full (`AbusePolicy.MaxAdminBans` keys banned): a server-side limit, not a bad param.
+    */
+  val StratumBanTableFull: Int = -32053
+
+  /** The longest operator ban, in seconds: 30 days. */
+  val MaxStratumBanSeconds: Long = 30L * 24 * 3600
+
   case class AdminListBlockedIPsRequest()
   case class AdminListBlockedIPsResponse(ips: List[String])
 
@@ -272,7 +306,14 @@ class AdminService(
     // B-093: the name admin_nodeInfo gives (go-ethereum: the node's client id, as its Hello says it), and where
     // admin_peers learns each peer's own (the Hello clientId the handshake read). None: the peers' names are not known.
     clientId: String = "fukuii",
-    networkPeerManager: Option[typed.ActorRef[com.chipprbots.ethereum.network.NetworkPeerManagerActor.Command]] = None
+    networkPeerManager: Option[typed.ActorRef[com.chipprbots.ethereum.network.NetworkPeerManagerActor.Command]] = None,
+    // Spec 031 S6: the stratum server's abuse policy; None where stratum is off (admin_stratumBan answers -32052)
+    stratumAbuse: Option[com.chipprbots.ethereum.stratum.AbusePolicy] = None,
+    // Spec 031 S8: the running stratum service, for admin_stratumKick/Drain/Resume; None where stratum is off
+    stratumPool: Option[com.chipprbots.ethereum.stratum.StratumPool] = None,
+    // Spec 023 S5b-2 and S5b-4: the node's fence; while it is up admin_stratumDrain, admin_stratumResume and
+    // admin_importChain answer -32021 (the fence stopped the stratum server, and the unfence starts it again)
+    fence: com.chipprbots.ethereum.utils.FenceState = com.chipprbots.ethereum.utils.FenceState.Never
 )(implicit scheduler: typed.Scheduler)
     extends Logger:
   import AdminService.*
@@ -527,6 +568,11 @@ class AdminService(
     * logged. The offline `import` command is the better route for large files.
     */
   def importChain(req: AdminImportChainRequest): ServiceResponse[AdminImportChainResponse] =
+    // spec 023 S5b-4: no new import while the node is fenced; one under way stops at its next block (ChainImporter)
+    if fence.isFenced then refusedWhileFenced("admin_importChain")
+    else importChainUnfenced(req)
+
+  private def importChainUnfenced(req: AdminImportChainRequest): ServiceResponse[AdminImportChainResponse] =
     syncStatus().attempt.flatMap {
       case Right(SyncProtocol.Status.Syncing(_, blocks, _)) =>
         IO.pure(
@@ -548,6 +594,10 @@ class AdminService(
             .left
             .map { failure =>
               failure.fault match
+                // the fence stopped it at a block boundary, and it says how far it got; any other failure is said as
+                // it is, fenced or not (forge N3)
+                case _ if failure.fenced =>
+                  JsonRpcError.IngestFenced.copy(data = Some(org.json4s.JString(failure.describe)))
                 // another thread's adoption holds the head: nothing of the block was written, ask again (B-462)
                 case Some(_: com.chipprbots.ethereum.db.storage.pathstate.StateBusy) =>
                   JsonRpcError.HeadBusy.copy(data = Some(org.json4s.JString(failure.describe)))
@@ -571,6 +621,97 @@ class AdminService(
           if added then log.info(s"Blocked IP: $ip")
           disconnectPeersAt(ip).map(_ => Right(AdminBlockIPResponse(added)))
         }
+
+  /** Bans a stratum key (spec 031 S6, `contracts/pool-rpc.md`): `ip:<address>` (an IP literal, never resolved) or
+    * `login:<0x address>`, for `durationSeconds` (1 s to 30 days), with an optional reason. The connections open that
+    * it covers are closed, and new ones (an IP) or logins (a login) are refused until it ends. It lasts until it ends
+    * or the node restarts. An operator's ban applies to a whitelisted address too.
+    */
+  def stratumBan(req: AdminStratumBanRequest): ServiceResponse[AdminStratumBanResponse] =
+    stratumAbuse match
+      case None => IO.pure(Left(StratumDisabled))
+      case Some(policy) =>
+        com.chipprbots.ethereum.stratum.BanKey.parse(req.key) match
+          case Left(why) => IO.pure(Left(JsonRpcError.InvalidParams(s"Not a stratum ban key: $why")))
+          case Right(_) if req.durationSeconds < 1 || req.durationSeconds > MaxStratumBanSeconds =>
+            IO.pure(Left(JsonRpcError.InvalidParams(s"durationSeconds must be within 1 and $MaxStratumBanSeconds")))
+          case Right(key) =>
+            val reason = loggable(req.reason.getOrElse("operator"))
+            // the policy logs the ban; past its cap of operator bans the call is refused with -32053, naming why
+            IO {
+              policy
+                .tryBan(key, scala.concurrent.duration.Duration(req.durationSeconds.toLong, "seconds"), reason)
+                .left
+                .map(why => JsonRpcError(StratumBanTableFull, why, None))
+                .map(_ => AdminStratumBanResponse(true))
+            }
+
+  /** Lifts a stratum ban (spec 031 S6); `true` where the key was banned, `false` where it was not. */
+  def stratumUnban(req: AdminStratumUnbanRequest): ServiceResponse[AdminStratumUnbanResponse] =
+    stratumAbuse match
+      case None => IO.pure(Left(StratumDisabled))
+      case Some(policy) =>
+        com.chipprbots.ethereum.stratum.BanKey.parse(req.key) match
+          case Left(why) => IO.pure(Left(JsonRpcError.InvalidParams(s"Not a stratum ban key: $why")))
+          case Right(key) =>
+            IO {
+              val lifted = policy.unban(key)
+              if lifted then log.info(s"Stratum unban: $key")
+              Right(AdminStratumUnbanResponse(lifted))
+            }
+
+  /** Closes one stratum session (spec 031 S8), as a ban closes one: its replies already queued are written, then it
+    * ends (its `session.closed` says `abuse`). `true` where it was open, `false` where no session has that id. The
+    * miner may connect again: a ban keeps it out.
+    */
+  def stratumKick(req: AdminStratumKickRequest): ServiceResponse[AdminStratumKickResponse] =
+    stratumPool match
+      case None => IO.pure(Left(StratumDisabled))
+      case Some(_) if !isStratumSessionId(req.sessionId) =>
+        IO.pure(Left(JsonRpcError.InvalidParams("sessionId must be 32 lower-case hex digits")))
+      case Some(pool) =>
+        IO {
+          val kicked = pool.kick(req.sessionId)
+          if kicked then log.info(s"Stratum session ${req.sessionId} kicked by the operator")
+          Right(AdminStratumKickResponse(kicked))
+        }
+
+  /** Drains the stratum service (spec 031 S8): new connections are refused (`refused_drain`) until
+    * `admin_stratumResume`, and the sessions open keep their work, for a planned restart behind a failover pair. `true`
+    * where it was accepting, `false` where it was drained already. Held in memory: a restart accepts again.
+    */
+  def stratumDrain(req: AdminStratumDrainRequest): ServiceResponse[AdminStratumDrainResponse] =
+    val _ = req
+    stratumPool match
+      case None                      => IO.pure(Left(StratumDisabled))
+      case Some(_) if fence.isFenced => refusedWhileFenced("admin_stratumDrain")
+      case Some(pool) =>
+        IO {
+          val changed = pool.drain()
+          if changed then log.info("Stratum drained by the operator: new connections are refused")
+          Right(AdminStratumDrainResponse(changed))
+        }
+
+  /** Accepts stratum connections again after `admin_stratumDrain` (spec 031 S8); `true` where it was drained. */
+  def stratumResume(req: AdminStratumResumeRequest): ServiceResponse[AdminStratumResumeResponse] =
+    val _ = req
+    stratumPool match
+      case None                      => IO.pure(Left(StratumDisabled))
+      case Some(_) if fence.isFenced => refusedWhileFenced("admin_stratumResume")
+      case Some(pool) =>
+        IO {
+          val changed = pool.resume()
+          if changed then log.info("Stratum resumed by the operator: new connections are accepted")
+          Right(AdminStratumResumeResponse(changed))
+        }
+
+  // spec 023 S5b-2: answered -32021; said at debug, as the getWork refusal is: a client polling through a long fence
+  // would flood the log at WARN, and the fence itself is said where it is raised
+  private def refusedWhileFenced[A](method: String): IO[Either[JsonRpcError, A]] =
+    IO {
+      log.debug(s"$method refused: the node is fenced")
+      Left(JsonRpcError.IngestFenced)
+    }
 
   /** Disconnects every peer connected from `ip` (canonical form), by the same command `admin_removePeer` uses. A
     * failure to reach the peer manager is logged: the block stands, and refuses the next connection anyway.

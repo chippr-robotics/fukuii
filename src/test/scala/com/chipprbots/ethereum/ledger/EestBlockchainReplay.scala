@@ -41,10 +41,20 @@ import com.chipprbots.ethereum.utils.NetworkType
   */
 object EestBlockchainReplay:
 
+  /** execution-specs' BPO scenarios (`forks.py` `add_bpo_scenarios`, tests-hegota-devnet): every fork from Amsterdam on
+    * gets an `<Fork>BPOIncrease` and an `<Fork>BPODecrease` child, `fork`'s rules with the next free client BPO slot
+    * applied on top. Amsterdam's scenarios have no Bogotá.
+    */
+  private val BpoScenarioParents: Map[String, String] =
+    (for
+      parent <- List("Amsterdam", "Bogota")
+      kind <- List("Increase", "Decrease")
+    yield s"${parent}BPO$kind" -> parent).toMap
+
   /** Each timestamp fork's parent in execution-specs' fork tree. A fixture network is a fork with all its ancestors
     * active at genesis, or an `XToYAtTime15k` transition from a fork to its child, the child activating at timestamp
     * 15,000. BPO2 has two children: Amsterdam, and the BPO3 -> BPO4 line (tests@v21.0.0 `BPO2ToBPO3AtTime15k`,
-    * `BPO3ToBPO4AtTime15k`), which has no Amsterdam.
+    * `BPO3ToBPO4AtTime15k`), which has no Amsterdam. Bogota is Amsterdam's child (tests-hegota-devnet, spec 033).
     */
   private val Parent: Map[String, String] = Map(
     "Shanghai" -> "Paris",
@@ -54,23 +64,34 @@ object EestBlockchainReplay:
     "BPO1" -> "Osaka",
     "BPO2" -> "BPO1",
     "Amsterdam" -> "BPO2",
+    "Bogota" -> "Amsterdam",
     "BPO3" -> "BPO2",
     "BPO4" -> "BPO3"
-  )
+  ) ++ BpoScenarioParents
+
+  /** A BPO scenario's client fork: `BPO<n>`, n being one more than the BPO forks among its ancestors
+    * (`first_free_bpo_slot`). Any other fork is its own. BPO3 for every scenario this release has.
+    */
+  private def ruleset(fork: String): String =
+    if BpoScenarioParents.contains(fork) then s"BPO${lineage(Parent(fork)).count(_.startsWith("BPO")) + 1}"
+    else fork
 
   /** `fork`'s timestamp forks, oldest first, `fork` included (Paris has none). */
   private def lineage(fork: String): List[String] =
     Parent.get(fork).fold(List.empty[String])(parent => lineage(parent) :+ fork)
 
+  /** `XToYAtTime15k`. A BPO scenario's transition names it without its parent: `BogotaToBPOIncreaseAtTime15k`. */
   private val Transition = "(\\w+)To(\\w+)AtTime15k".r
 
-  private def schedule(active: Map[String, Long]): ForkTimestamps =
+  private def schedule(forks: Map[String, Long]): ForkTimestamps =
+    val active = forks.map((fork, ts) => ruleset(fork) -> ts)
     ForkTimestamps(
       shanghaiTimestamp = active.get("Shanghai"),
       cancunTimestamp = active.get("Cancun"),
       pragueTimestamp = active.get("Prague"),
       osakaTimestamp = active.get("Osaka"),
       amsterdamTimestamp = active.get("Amsterdam"),
+      bogotaTimestamp = active.get("Bogota"),
       bpo1Timestamp = active.get("BPO1"),
       bpo2Timestamp = active.get("BPO2"),
       bpo3Timestamp = active.get("BPO3"),
@@ -85,6 +106,8 @@ object EestBlockchainReplay:
       case "Paris" => Some(ForkTimestamps())
       case Transition(from, to) if Parent.get(to).contains(from) =>
         Some(schedule(lineage(from).map(_ -> 0L).toMap + (to -> 15000L)))
+      case Transition(from, to) if Parent.get(from + to).contains(from) =>
+        Some(schedule(lineage(from).map(_ -> 0L).toMap + ((from + to) -> 15000L)))
       case fork if Parent.contains(fork) => Some(schedule(lineage(fork).map(_ -> 0L).toMap))
       case _                             => None
 
@@ -133,20 +156,25 @@ object EestBlockchainReplay:
     t \ "config" \ "blobSchedule" match
       case JObject(entries) =>
         import scala.jdk.CollectionConverters.*
-        val hocon: java.util.Map[String, AnyRef] = entries
-          .map { case (fork, params) =>
+        // A BPO scenario's entry is keyed by the scenario's name (`AmsterdamBPOIncrease`): its client fork's.
+        val keyed = entries.map((fork, params) => s"blob-schedule.${ruleset(fork).toLowerCase}" -> params)
+        val clashing = keyed.groupBy(_._1).collect { case (key, list) if list.size > 1 => key }
+        val hocon: java.util.Map[String, AnyRef] = keyed
+          .map { case (key, params) =>
             val fields =
               Seq("target" -> "target", "max" -> "max", "baseFeeUpdateFraction" -> "base-fee-update-fraction")
                 .flatMap((json, key) => (params \ json).toOption.map(v => key -> (bi(str(v)).toString: AnyRef)))
-            s"blob-schedule.${fork.toLowerCase}" -> (fields.toMap.asJava: AnyRef)
+            key -> (fields.toMap.asJava: AnyRef)
           }
           .toMap
           .asJava
-        Try(
-          BlobSchedule.fromConfig(com.typesafe.config.ConfigFactory.parseMap(hocon), config.forkTimestamps)
-        ).toEither.left
-          .map(e => s"fixture blobSchedule: ${e.getMessage}")
-          .map(schedule => config.copy(blobSchedule = schedule))
+        if clashing.nonEmpty then Left(s"fixture blobSchedule: two entries for ${clashing.toSeq.sorted.mkString(", ")}")
+        else
+          Try(
+            BlobSchedule.fromConfig(com.typesafe.config.ConfigFactory.parseMap(hocon), config.forkTimestamps)
+          ).toEither.left
+            .map(e => s"fixture blobSchedule: ${e.getMessage}")
+            .map(schedule => config.copy(blobSchedule = schedule))
       case _ => Right(config)
 
   private def hx(s: String): Array[Byte] = Hex.decode(s.stripPrefix("0x"))
@@ -226,7 +254,7 @@ object EestBlockchainReplay:
       */
     def ended(stateRoot: Option[ByteString], load: Array[Byte] => Array[Byte]): Unit = ()
 
-  private object Unobserved extends StorageObserver
+  private[ethereum] object Unobserved extends StorageObserver
 
   /** `delegate`, with the storage the genesis load builds into seen by `observer`. */
   final private class ObservedGenesisStorage(delegate: StateStorage, observer: StorageObserver) extends StateStorage:
@@ -272,6 +300,19 @@ object EestBlockchainReplay:
 
   /** Replays one fixture and returns its divergences from the release; empty means the fixture passes. */
   def replay(t: JValue): Seq[String] = replay(t, Unobserved)
+
+  /** Prefix of a rejection that came from a check on the executed block: gas used, state root, receipts, requests hash,
+    * block access list.
+    */
+  private val AfterExecution = "after execution: "
+
+  /** Whether a rejection is not the one the fixture expects. A fixture that expects only `TransactionException.*` holds
+    * a transaction the client must refuse before it runs. The fixture's header is filled as if that transaction were
+    * absent, so a client that lacks the rule runs it and then fails on gas used or the state root. Counting that as the
+    * expected rejection hid a missing EIP-3607 (B-762). The exception names themselves are not matched (B-848).
+    */
+  private def rejectedForAnotherReason(error: String, expectException: String): Boolean =
+    error.startsWith(AfterExecution) && expectException.split('|').forall(_.startsWith("TransactionException."))
 
   /** Loads the genesis of fixture `t` into `env`'s datadir by the node's own loader, under the fixture's own genesis
     * header: on the hash store as a node stores a genesis there, on the unified state layout as the genesis commit
@@ -565,7 +606,13 @@ object EestBlockchainReplay:
   /** [[replay]] with `observer` on the storage of the genesis load and of every block's execution. Each world is still
     * built by the production code, over the storage it would have used with the observer's in front.
     */
-  def replay(t: JValue, observer: StorageObserver): Seq[String] =
+  def replay(t: JValue, observer: StorageObserver): Seq[String] = replay(t, observer, (_, _) => Nil)
+
+  /** [[replay]] that also hands every ACCEPTED block, with the receipts execution produced, to `afterBlock` (called
+    * once the block is saved); what it returns is added to the fixture's divergences. For checks on what a block leaves
+    * behind beyond its state, e.g. that its receipts survive the eth wire.
+    */
+  def replay(t: JValue, observer: StorageObserver, afterBlock: (Block, Seq[Receipt]) => Seq[String]): Seq[String] =
     val observed = observer ne Unobserved
     val env = new Env
     import env.{blockQueue, blockchain, blockchainReader, blockchainWriter, mining, storagesInstance}
@@ -636,6 +683,8 @@ object EestBlockchainReplay:
                             .left
                             .map(err => err.describe + accessListDiff(b \ "blockAccessList", accessList))
                         }
+                        .left
+                        .map(AfterExecution + _)
                         .map(_ => (block, receipts))
                   }
                 }
@@ -649,7 +698,9 @@ object EestBlockchainReplay:
               case (Right((block, receipts)), None) =>
                 val w = blockchainReader.getChainWeightByHash(block.header.parentHash).getOrElse(ChainWeight.zero)
                 blockchainWriter.save(block, receipts, w.increase(block.header), saveAsBestBlock = true)
-                Nil
+                afterBlock(block, receipts).map(d => s"block[$i] $d")
+              case (Left(err), Some(ex)) if rejectedForAnotherReason(err, ex) =>
+                Seq(s"block[$i] rejected only by a check after execution, fixture expects $ex: $err")
               case (Left(_), Some(_))   => Nil
               case (Right(_), Some(ex)) => Seq(s"block[$i] accepted, fixture expects $ex")
               case (Left(err), None)    => Seq(s"block[$i] rejected: $err")

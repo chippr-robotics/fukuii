@@ -152,6 +152,7 @@ nav:
     - Disk Management: runbooks/disk-management.md
     - Backup & Restore: runbooks/backup-restore.md
     - TLS Operations: runbooks/tls-operations.md
+    - Stratum: runbooks/stratum.md
     - Troubleshooting: runbooks/known-issues.md
   
   - For Operators/SRE:
@@ -162,6 +163,7 @@ nav:
     - Test Network: deployment/test-network.md
     - Metrics & Monitoring: operations/metrics-and-monitoring.md
     - Log Triage: runbooks/log-triage.md
+    - Fleet Fencing: runbooks/fleet-fencing.md
     - Logging: operations/LOGGING.md
   
   - For Developers:
@@ -192,6 +194,7 @@ nav:
     - api/README.md
     - Interactive API Reference: api/interactive-api-reference.md
     - JSON-RPC Reference: api/JSON_RPC_API_REFERENCE.md
+    - Admin API: api/admin-api.md
     - RPC Coverage Analysis: api/JSON_RPC_COVERAGE_ANALYSIS.md
     - Insomnia Workspace: api/INSOMNIA_WORKSPACE_GUIDE.md
     - MCP Integration: api/MCP_INTEGRATION_GUIDE.md
@@ -242,6 +245,7 @@ nav:
         - Logging Levels: adr/operations/OPS-002-logging-level-categorization.md
         - TUI Operator Actions: adr/operations/OPS-004-tui-operator-actions.md
         - Zero-Trust Listeners: adr/operations/OPS-005-zero-trust-listeners.md
+        - Stratum in the Node: adr/operations/OPS-006-stratum-in-node-rewards-out.md
       - Protocols:
         - SNAP Protocol Infra: adr/protocols/ADR-SNAP-001-protocol-infrastructure.md
         - SNAP Integration: adr/protocols/ADR-SNAP-002-integration-architecture.md

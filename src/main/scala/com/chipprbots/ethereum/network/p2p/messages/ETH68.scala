@@ -2,7 +2,7 @@ package com.chipprbots.ethereum.network.p2p.messages
 
 /** ETH/68 wire protocol packet definitions.
   *
-  * See https://github.com/ethereum/devp2p/blob/master/caps/eth.md#eth68
+  * See https://github.com/ethereum/network-specs/blob/master/execution/archive/eth.68.md
   *
   * MESSAGE CODE TABLE (Fukuii offsets: wire code = std + 0x10 due to capability framing)
   *

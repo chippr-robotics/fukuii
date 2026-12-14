@@ -9,137 +9,226 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.crypto.leansphincs.LeanSphincsParams.*
 import com.chipprbots.ethereum.testing.Tags.*
 
-/** leanSPHINCS against the ethereum/EthLib known answers at commit f0e41b61 (EIP-8141 PR-12714 @ 75fa26cc's pin), read
-  * verbatim from `crypto/src/test/resources/leansphincs/ethlib-f0e41b61/` (provenance in its SOURCE.md).
+/** leanSPHINCS against the known answers of ethereum/lean-sphincs at e03316d (the scheme EIP-8141 @ 2a8d5a46 names),
+  * read from `crypto/src/test/resources/leansphincs/lean-sphincs-e03316d/` (provenance in its SOURCE.md):
   *
-  *   - 26 `verify` cases: 3 accepted, 19 rejected (one changed input each), 4 malformed lengths (EthLib `null`).
-  *   - 2 `key_gen` and 3 `sign` cases, through the test-only reference signer: they check the hash, the address layout
-  *     and the tree order the verifier shares with the signer, end to end.
-  *   - Negative cases beyond the vectors (watchword rule 2): a valid signature over another message, under another key,
-  *     one byte too long or short, and a flipped bit in every 16-byte field and every counter of a fresh signature.
+  *   - `spec-lean.txt`: the 6 verify vectors of `formal/Tests/Spec.lean`, and its 2 length cases;
+  *   - `spec-lean-keygen.txt`: its key generation and randomizer parts, checked through the test-only signer, which
+  *     then reproduces Spec.lean's standard signature byte for byte;
+  *   - `evm-t-sol.txt`: the 35 `test_python_*` vectors of `evm/test/LeanSphincs.t.sol` (10 valid, 25 refused);
+  *   - `fixtures-hegota-devnet-v0.1.0.txt`: the 45 distinct scheme inputs of the `LEANSPHINCS_VERIFIER` proof frames in
+  *     `tests-hegota-devnet@v0.1.0`, which EELS filled with leanVM (py-lean-pq 0.23.0b3), not with Spec.lean.
+  *
+  * And the negative cases of watchword rule 2 on a signature of the standard vector: every length off by one, each
+  * section of the signature tampered, a bit of every byte, another key, another message, a non-zero padding byte.
   */
 class LeanSphincsSpec extends AnyFlatSpec with Matchers:
 
-  private val dir = "leansphincs/ethlib-f0e41b61"
+  private val dir = "leansphincs/lean-sphincs-e03316d"
 
-  /** The YAML is EthLib's dumper output: `key: '0x…'` lines and `output: true|false|null|'0x…'`. */
-  private def readCase(handler: String, name: String): Map[String, String] =
-    val src = Source.fromResource(s"$dir/$handler/$name.yaml")
-    try
-      src
-        .getLines()
-        .map(_.trim)
-        .filter(_.contains(": "))
-        .map { line =>
-          val (k, v) = line.splitAt(line.indexOf(": "))
-          k -> v.drop(2).stripPrefix("'").stripSuffix("'")
-        }
-        .toMap
+  final private case class Kat(label: String, expected: Boolean, pk: Array[Byte], msg: Array[Byte], sig: Array[Byte])
+
+  private def lines(file: String): Seq[Array[String]] =
+    val src = Source.fromResource(s"$dir/$file")
+    try src.getLines().filter(_.nonEmpty).map(_.split(' ')).toVector
     finally src.close()
 
-  private def bytes(hex: String): Array[Byte] = Hex.decode(hex.stripPrefix("0x"))
+  private def flag(s: String): Boolean = s match
+    case "1"   => true
+    case "0"   => false
+    case other => fail(s"bad flag $other")
 
-  private val verifyCases = Seq(
-    "valid_known_answer" -> Some(true),
-    "valid_zero_message" -> Some(true),
-    "valid_zero_seed" -> Some(true),
-    "zeroed_top_last_sibling" -> Some(false),
-    "zeroed_fors_secret" -> Some(false),
-    "wrong_message" -> Some(false),
-    "tampered_randomizer" -> Some(false),
-    "tampered_fors_secret" -> Some(false),
-    "tampered_fors_path_node" -> Some(false),
-    "tampered_bottom_counter" -> Some(false),
-    "tampered_bottom_chain_value" -> Some(false),
-    "tampered_bottom_sibling" -> Some(false),
-    "tampered_middle_counter" -> Some(false),
-    "tampered_middle_chain_value" -> Some(false),
-    "tampered_middle_sibling" -> Some(false),
-    "tampered_top_counter" -> Some(false),
-    "tampered_top_chain_value" -> Some(false),
-    "tampered_top_sibling" -> Some(false),
-    "tampered_top_last_sibling" -> Some(false),
-    "wrong_pk_seed" -> Some(false),
-    "wrong_root" -> Some(false),
-    "other_key" -> Some(false),
-    "short_public_key" -> None,
-    "short_message" -> None,
-    "short_signature" -> None,
-    "long_signature" -> None
-  )
+  /** `label expected pk msg sig`. */
+  private def vectors(file: String): Seq[Kat] =
+    lines(file).map(r => Kat(r(0), flag(r(1)), Hex.decode(r(2)), Hex.decode(r(3)), Hex.decode(r(4))))
 
-  "LeanSphincsParams" should "give the sizes EIP-8141 fixes (7740-byte signature, 32-byte key)" taggedAs (
-    UnitTest,
-    CryptoTest
-  ) in {
-    SignatureSize shouldBe 7740
-    PublicKeySize shouldBe 32
-    DigestBytes shouldBe 34
-    LeanSphincs.TopOffset shouldBe 6552
-  }
+  private lazy val keygenParts: Map[String, Array[Byte]] =
+    lines("spec-lean-keygen.txt").map(r => r(0) -> Hex.decode(r(1))).toMap
 
-  "LeanSphincs.verify" should "match all 26 EthLib verify vectors" taggedAs (UnitTest, CryptoTest) in {
-    verifyCases.foreach { case (name, expected) =>
-      val c = readCase("verify", s"verify_$name")
-      c("output") shouldBe expected.fold("null")(_.toString)
-      val result = LeanSphincs.verify(bytes(c("public_key")), bytes(c("message")), bytes(c("signature")))
-      withClue(name)(result.toOption shouldBe expected)
-    }
-  }
+  private def hex(b: Array[Byte]): String = Hex.toHexString(b)
 
-  "the reference signer" should "reproduce the EthLib key_gen known answers" taggedAs (UnitTest, CryptoTest) in {
-    Seq("key_gen_known_answer", "key_gen_zero_seed").foreach { name =>
-      val c = readCase("key_gen", name)
-      Hex.toHexString(LeanSphincsReferenceSigner.keyGen(bytes(c("seed"))).publicKey) shouldBe c("output").drop(2)
-    }
-  }
-
-  it should "reproduce the EthLib sign known answers, which verify" taggedAs (UnitTest, CryptoTest) in {
-    val keys = Map(
-      "sign_known_answer" -> "key_gen_known_answer",
-      "sign_zero_message" -> "key_gen_known_answer",
-      "sign_zero_seed" -> "key_gen_zero_seed"
+  private def check(vs: Seq[Kat]): Unit =
+    val wrong = vs.flatMap(v =>
+      val got = LeanSphincs.verify(v.pk, v.msg, v.sig)
+      Option.when(got != Right(v.expected))(s"${v.label}: expected ${v.expected}, got $got")
     )
-    keys.foreach { case (name, keyCase) =>
-      val c = readCase("sign", name)
-      val sig = LeanSphincsReferenceSigner.sign(bytes(c("seed")), bytes(c("message")))
-      Hex.toHexString(sig) shouldBe c("output").drop(2)
-      val pk = bytes(readCase("key_gen", keyCase)("output"))
-      LeanSphincs.verify(pk, bytes(c("message")), sig) shouldBe Right(true)
-    }
-  }
+    wrong shouldBe empty
 
-  "negative vectors" should "reject wrong message, wrong key, wrong lengths and every tampered field" taggedAs (
+  private lazy val specLean = vectors("spec-lean.txt")
+  private lazy val standard = specLean.find(_.label == "standard").get
+  private lazy val high = specLean.find(_.label == "high_top_leaf").get
+
+  "LeanSphincsParams" should "give the sizes of Spec.lean and EIP-8141 (5,646-byte signature, 36-byte key)" taggedAs (
     UnitTest,
     CryptoTest
   ) in {
-    val seed = Array.tabulate[Byte](32)(i => (i * 13 + 5).toByte)
-    val msg = Array.tabulate[Byte](32)(i => (255 - i).toByte)
-    val pk = LeanSphincsReferenceSigner.keyGen(seed).publicKey
-    val sig = LeanSphincsReferenceSigner.sign(seed, msg)
-    LeanSphincs.verify(pk, msg, sig) shouldBe Right(true)
+    SignatureSize shouldBe 5646
+    PublicKeySize shouldBe 36
+    MessageLen shouldBe 36
+    Frame.length shouldBe 42
+    LeanSphincs.LayerOffsets shouldBe IndexedSeq(3186, 3928, 4670)
+    LeanSphincs.adrs(1, 2, 3, 4, 5, 6).length shouldBe 22
+  }
 
-    val otherMsg = msg.clone(); otherMsg(31) = (otherMsg(31) ^ 0x80).toByte
-    LeanSphincs.verify(pk, otherMsg, sig) shouldBe Right(false)
-    val otherPk = LeanSphincsReferenceSigner.keyGen(Array.fill[Byte](32)(7)).publicKey
-    LeanSphincs.verify(otherPk, msg, sig) shouldBe Right(false)
+  "LeanSphincs.verify" should "match the 6 verify vectors of formal/Tests/Spec.lean" taggedAs (
+    UnitTest,
+    CryptoTest
+  ) in {
+    specLean.map(v => v.label -> v.expected) shouldBe Seq(
+      "standard" -> true,
+      "standard_reversed_message" -> false,
+      "standard_last_bit_flipped" -> false,
+      "high_top_leaf" -> true,
+      "high_sum341_layer1" -> false,
+      "root_bit" -> false
+    )
+    check(specLean)
+  }
 
-    LeanSphincs.verify(pk, msg, sig :+ 0.toByte) shouldBe Left(LeanSphincsError.BadSignatureSize(7741))
-    LeanSphincs.verify(pk, msg, sig.dropRight(1)) shouldBe Left(LeanSphincsError.BadSignatureSize(7739))
-    LeanSphincs.verify(pk :+ 0.toByte, msg, sig) shouldBe Left(LeanSphincsError.BadPublicKeySize(33))
-    LeanSphincs.verify(pk, msg.drop(1), sig) shouldBe Left(LeanSphincsError.BadMessageSize(31))
+  it should "reject Spec.lean's truncated and extended high signature by length" taggedAs (UnitTest, CryptoTest) in {
+    LeanSphincs.verify(high.pk, high.msg, high.sig.dropRight(1)) shouldBe Left(LeanSphincsError.BadSignatureSize(5645))
+    LeanSphincs.verify(high.pk, high.msg, high.sig :+ 0.toByte) shouldBe Left(LeanSphincsError.BadSignatureSize(5647))
+  }
 
-    // A flipped bit every 16 bytes across the whole signature, plus one in the last byte of each layer's 4-byte counter;
-    // a strongly unforgeable scheme accepts none of them. Up to the bottom layer (offset 4240) the stride lands on the
-    // first byte of each field. From there each layer's 4-byte counter shifts the fields off the stride, so it lands
-    // part-way into each field (12 bytes into the bottom layer's, 8 into the middle's, 4 into the top's). The stride hits
-    // the bottom counter at 4240; the middle and top counters are hit only by the explicit `+ 3` flips. Every 16-byte
-    // field still takes exactly one flip.
-    val fieldStarts = (0 until SignatureSize by N) ++
-      Seq(LeanSphincs.BottomOffset, LeanSphincs.MiddleOffset, LeanSphincs.TopOffset).map(_ + 3)
-    fieldStarts.foreach { at =>
-      val tampered = sig.clone()
-      tampered(at) = (tampered(at) ^ 1).toByte
-      withClue(s"flip at $at")(LeanSphincs.verify(pk, msg, tampered) shouldBe Right(false))
+  it should "find Spec.lean's index 0xffffe21 in the high signature's digest" taggedAs (UnitTest, CryptoTest) in {
+    val (index, _) =
+      LeanSphincs.digest(new LeanSphincs.Hasher, high.sig.take(N), high.pk.take(N), high.pk.drop(N), high.msg)
+    index shouldBe 0xffffe21L
+    LeanSphincs.positionLeaf(index, 2) shouldBe (1 << 18) - 1
+    LeanSphincs.positionTree(index, 2) shouldBe 0L
+  }
+
+  it should "match the 35 vectors of evm/test/LeanSphincs.t.sol" taggedAs (UnitTest, CryptoTest) in {
+    val vs = vectors("evm-t-sol.txt")
+    vs should have size 35
+    vs.count(_.expected) shouldBe 10
+    check(vs)
+  }
+
+  it should "accept every input of a block tests-hegota-devnet@v0.1.0 accepts, and match the rest" taggedAs (
+    UnitTest,
+    CryptoTest
+  ) in {
+    // label verdict expected pk msg sig source; `expected` is sphincs.py's answer, and an accepted block forces true.
+    val rows = lines("fixtures-hegota-devnet-v0.1.0.txt")
+    rows should have size 45
+    val vs = rows.map { r =>
+      if r(1) == "accepted-block" then r(2) shouldBe "1" else r(1) shouldBe "rejected-only"
+      Kat(r(0), flag(r(2)), Hex.decode(r(3)), Hex.decode(r(4)), Hex.decode(r(5)))
     }
+    rows.count(_(1) == "accepted-block") shouldBe 17
+    vs.count(_.expected) shouldBe 18
+    check(vs)
+  }
+
+  it should "make at most 812 Keccak-256 calls, exactly 812 on a valid signature" taggedAs (UnitTest, CryptoTest) in {
+    // 1 digest + 16 x 11 FORS + 1 roots + per layer (1 digits + V (W - 1) - T = 200 chain steps + 1 key + h path).
+    def calls(pk: Array[Byte], msg: Array[Byte], sig: Array[Byte]): (Boolean, Long) =
+      val h = new LeanSphincs.Hasher
+      (LeanSphincs.verifyWith(h, pk, msg, sig), h.calls)
+    calls(standard.pk, standard.msg, standard.sig) shouldBe (true, 812L)
+    calls(high.pk, high.msg, high.sig) shouldBe (true, 812L)
+    (specLean ++ vectors("evm-t-sol.txt")).foreach(v => calls(v.pk, v.msg, v.sig)._2 should be <= 812L)
+  }
+
+  "the reference signer" should "reproduce Spec.lean's key generation parts and its standard signature" taggedAs (
+    UnitTest,
+    CryptoTest
+  ) in {
+    val k = keygenParts
+    val sk = LeanSphincsReferenceSigner.keygen(k("seed"))
+    hex(sk.p) shouldBe hex(k("P"))
+    hex(sk.prf) shouldBe hex(k("prf"))
+    hex(sk.root) shouldBe hex(k("root"))
+    hex(sk.kept(StandardProfileB)(0)) shouldBe hex(k("keptRoot"))
+    hex(sk.surrogates.toArray.flatten) shouldBe hex(k("surrogates"))
+    hex(sk.publicKey) shouldBe hex(k("publicKey"))
+    hex(LeanSphincsReferenceSigner.wotsSecrets(sk.p, k("seed"), 2, 0, 0).head) shouldBe hex(k("wotsSecret_2_0_0_head"))
+    hex(LeanSphincsReferenceSigner.wotsPk(sk.p, k("seed"), 2, 0, 0)) shouldBe hex(k("wotsPk_2_0_0"))
+    hex(LeanSphincsReferenceSigner.wotsPk(sk.p, k("seed"), 2, 0, 1023)) shouldBe hex(k("wotsPk_2_0_1023"))
+    // The randomizer: R0 from prf, then 53 attempts to R.
+    hex(LeanSphincsReferenceSigner.randomizerBase(sk, k("message"))) shouldBe hex(k("R0"))
+    hex(LeanSphincsReferenceSigner.randomizer(sk, k("message"))._1) shouldBe hex(k("R"))
+    BigInt(1, k("R")) - BigInt(1, k("R0")) shouldBe 52
+    val sig = LeanSphincsReferenceSigner.sign(sk, k("message"))
+    hex(sig) shouldBe hex(standard.sig)
+    hex(standard.pk) shouldBe hex(k("publicKey"))
+    hex(standard.msg) shouldBe hex(k("message"))
+  }
+
+  // ── Negative vectors (watchword rule 2), on Spec.lean's standard signature ──
+
+  private def flipped(sig: Array[Byte], at: Int, mask: Int = 1): Array[Byte] =
+    val out = sig.clone()
+    out(at) = (out(at) ^ mask).toByte
+    out
+
+  "negative vectors" should "reject every length off by one, and the 32-byte message of the old pin" taggedAs (
+    UnitTest,
+    CryptoTest
+  ) in {
+    import LeanSphincsError.*
+    val Kat(_, _, pk, msg, sig) = standard
+    LeanSphincs.verify(pk :+ 0.toByte, msg, sig) shouldBe Left(BadPublicKeySize(37))
+    LeanSphincs.verify(pk.dropRight(1), msg, sig) shouldBe Left(BadPublicKeySize(35))
+    LeanSphincs.verify(pk.take(32), msg, sig) shouldBe Left(BadPublicKeySize(32))
+    LeanSphincs.verify(pk, msg :+ 0.toByte, sig) shouldBe Left(BadMessageSize(37))
+    LeanSphincs.verify(pk, msg.dropRight(1), sig) shouldBe Left(BadMessageSize(35))
+    LeanSphincs.verify(pk, msg.take(32), sig) shouldBe Left(BadMessageSize(32))
+    LeanSphincs.verify(pk, msg, sig :+ 0.toByte) shouldBe Left(BadSignatureSize(5647))
+    LeanSphincs.verify(pk, msg, sig.dropRight(1)) shouldBe Left(BadSignatureSize(5645))
+    LeanSphincs.verify(pk, msg, Array.emptyByteArray) shouldBe Left(BadSignatureSize(0))
+    LeanSphincs.verify(pk, msg, new Array[Byte](7740)) shouldBe Left(BadSignatureSize(7740))
+  }
+
+  it should "reject another key, another message and a non-zero padding byte" taggedAs (UnitTest, CryptoTest) in {
+    val Kat(_, _, pk, msg, sig) = standard
+    LeanSphincs.verify(pk, msg, sig) shouldBe Right(true)
+    LeanSphincs.verify(high.pk, msg, sig) shouldBe Right(false)
+    LeanSphincs.verify(flipped(pk, 0), msg, sig) shouldBe Right(false) // P
+    LeanSphincs.verify(flipped(pk, N), msg, sig) shouldBe Right(false) // root
+    LeanSphincs.verify(flipped(pk, 2 * N - 1, 0x80), msg, sig) shouldBe Right(false)
+    LeanSphincs.verify(pk, flipped(msg, 0), sig) shouldBe Right(false)
+    LeanSphincs.verify(pk, flipped(msg, 31), sig) shouldBe Right(false)
+    // EIP-8141 pads its 32-byte msg with four zero bytes; any other padding is another message.
+    (32 until 36).foreach(at => LeanSphincs.verify(pk, flipped(msg, at), sig) shouldBe Right(false))
+    // A valid signature of the high key over the same message is not one for the standard key, and vice versa.
+    LeanSphincs.verify(pk, msg, high.sig) shouldBe Right(false)
+    LeanSphincs.verify(high.pk, high.msg, sig) shouldBe Right(false)
+  }
+
+  it should "reject each section of the signature tampered" taggedAs (UnitTest, CryptoTest) in {
+    val Kat(_, _, pk, msg, sig) = standard
+    val fors = LeanSphincs.ForsOffset
+    val sections = Seq(
+      "randomizer" -> 0,
+      "fors tree 0 secret" -> fors,
+      "fors tree 0 path, first" -> (fors + N),
+      "fors tree 0 path, last" -> (fors + TreeOpeningSize - 1),
+      "fors tree 15 secret" -> (fors + 15 * TreeOpeningSize),
+      "fors tree 15 path, last" -> (fors + 16 * TreeOpeningSize - 1)
+    ) ++ (0 until 3).flatMap { layer =>
+      val at = LeanSphincs.LayerOffsets(layer)
+      val pathAt = at + WotsSigSize
+      Seq(
+        s"layer $layer counter, high byte" -> at,
+        s"layer $layer counter, low byte" -> (at + CounterLen - 1),
+        s"layer $layer chain 0" -> (at + CounterLen),
+        s"layer $layer chain 35" -> (at + CounterLen + 35 * N + N - 1),
+        s"layer $layer path, first sibling" -> pathAt,
+        s"layer $layer path, last sibling" -> (pathAt + LayerHeights(layer) * N - 1)
+      )
+    }
+    sections.foreach { (name, at) =>
+      withClue(name)(LeanSphincs.verify(pk, msg, flipped(sig, at)) shouldBe Right(false))
+    }
+    // The top layer's last siblings are the key's surrogates: flipping one is still a different root.
+    LeanSphincs.verify(pk, msg, flipped(sig, SignatureSize - 8 * N)) shouldBe Right(false)
+  }
+
+  it should "reject a flipped bit in every byte of the signature" taggedAs (UnitTest, CryptoTest) in {
+    val Kat(_, _, pk, msg, sig) = standard
+    val accepted =
+      (0 until SignatureSize).filter(at => LeanSphincs.verify(pk, msg, flipped(sig, at, 1 << (at % 8))) != Right(false))
+    accepted shouldBe empty
   }

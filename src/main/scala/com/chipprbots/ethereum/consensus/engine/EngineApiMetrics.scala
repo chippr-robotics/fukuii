@@ -123,6 +123,18 @@ object EngineApiMetrics extends MetricsContainer:
   def recordStateHole(kind: String): Unit =
     Counter.builder("engine.state.hole").tag("kind", kind).register(metrics.registry).increment()
 
+  /** A forkchoiceUpdated payload build that failed and was replaced by the empty block (B-902). */
+  val PayloadFallbackEmptyKept: String = "empty_kept"
+
+  /** A forkchoiceUpdated payload build that failed, and whose empty block failed too: no payload id was handed out. */
+  val PayloadFallbackFailed: String = "failed"
+
+  /** One forkchoiceUpdated build that failed, as `engine_payload_build_fallback_total{outcome}`:
+    * [[PayloadFallbackEmptyKept]] or [[PayloadFallbackFailed]] (B-902).
+    */
+  def recordPayloadBuildFallback(outcome: String): Unit =
+    Counter.builder("engine.payload.build.fallback").tag("outcome", outcome).register(metrics.registry).increment()
+
   /** One block reported consensus-invalid by the p2p import path (not by an engine_newPayload call). */
   def recordImportPathInvalidReport(): Unit =
     _importPathInvalidReports.incrementAndGet()

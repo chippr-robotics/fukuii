@@ -22,9 +22,9 @@
  [7] System       │                                   The node process ends: block import stops and every peer is                                               
  [8] Logs         │                                   disconnected.                                                                                             
  [9] Ops          │                                   Mining stops.                                                                                             
-                  │                                   Every RPC client loses its connection: HTTP.                                                              
- graphics text    │                                   The TUI cannot start the node again.                                                                      
-                  │                                   Undo: start the node again, from outside the dashboard.                                                   
+ [0] Mining       │                                   Every RPC client loses its connection: HTTP.                                                              
+                  │                                   The TUI cannot start the node again.                                                                      
+ graphics text    │                                   Undo: start the node again, from outside the dashboard.                                                   
                   │                                                                                                                                             
                   │                                   type stop then Enter: _      Esc  cancel                                                                  
                   │                                   ──────────────────────────────────────────────────────────────────────                                    

@@ -48,7 +48,7 @@ class StorageBuilderTrustSpec extends AnyFlatSpec with Matchers:
       .withValue("pruning.mode", ConfigValueFactory.fromAnyRef("basic"))
       .withValue("pruning.history", ConfigValueFactory.fromAnyRef(history))
     val builder = new StorageBuilder with InstanceConfigProvider:
-      override lazy val instanceConfig: InstanceConfig = new InstanceConfig(config, s"storage-trust-$network")
+      override lazy val instanceConfig: InstanceConfig = new InstanceConfig(config)
     try check(builder.storagesInstance)
     finally
       builder.storagesInstance.dataSource.close()

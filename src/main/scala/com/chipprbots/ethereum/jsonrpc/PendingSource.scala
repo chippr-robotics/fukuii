@@ -194,6 +194,14 @@ abstract class HeadBoundPendingSource(
     */
   protected def refusalDropsLastBlock: Boolean = false
 
+  /** Why no block is served now, where the source knows it without asking (the PoW source's: the node is fenced, spec
+    * 023 S5b-2). Unlike [[refusal]], which is asked only before a build, it is read before the block kept is served: a
+    * fenced node's head does not move, so a block kept on it would be served for the whole fence. Every read is then
+    * answered as a refused build is (`Left(why)`, none for `pending` and `peek`), and the block kept is let go where
+    * [[refusalDropsLastBlock]] says so. A cheap, synchronous read: it is made on every call.
+    */
+  protected def refusedOutright: Option[String] = None
+
   /** Whether the last block built is kept after the head has left it, and served while the next is built (core-geth's
     * pending snapshot), [[peek]] too. Off: a block the head has left is let go at once (geth >= 1.14).
     */
@@ -228,17 +236,28 @@ abstract class HeadBoundPendingSource(
   private val rebuilding = new AtomicBoolean(false)
 
   def peek(): Option[PendingBlock] =
-    (if servesLastSnapshot then held.get else onTheHeadNow()).map(_.built.block.pendingBlock)
+    refusedOutright match
+      case Some(why) =>
+        dropRefused(why)
+        None
+      case None => (if servesLastSnapshot then held.get else onTheHeadNow()).map(_.built.block.pendingBlock)
 
   def pending(): Option[PendingBlockAndState] =
-    fresh().orElse(buildAndWait())
+    refusedOutright match
+      case Some(why) =>
+        dropRefused(why)
+        None
+      case None => fresh().orElse(buildAndWait())
 
   def template: IO[Either[String, PendingBlockAndState]] =
     IO.defer(
-      fresh() match
-        case Some(block)                                     => IO.pure(Right(block))
-        case None if servesLastSnapshot && held.get.nonEmpty => rebuiltOrLast
-        case None                                            => joinOrBuild
+      refusedOutright match
+        case Some(why) => refused(why)
+        case None =>
+          fresh() match
+            case Some(block)                                     => IO.pure(Right(block))
+            case None if servesLastSnapshot && held.get.nonEmpty => rebuiltOrLast
+            case None                                            => joinOrBuild
     )
 
   /** The current block or none: the rebuild is joined (begun when none is under way) for at most `readerWait`, and what
@@ -246,15 +265,18 @@ abstract class HeadBoundPendingSource(
     */
   override def work: IO[Either[String, PendingBlockAndState]] =
     IO.defer(
-      fresh() match
-        case Some(block) => IO.pure(Right(block))
+      refusedOutright match
+        case Some(why) => refused(why)
         case None =>
-          joinOrBuild
-            .timeoutTo(readerWait, IO.pure(Left("no block was built on the head in time")))
-            .map {
-              case Right(_) => fresh().toRight("the block built is not on the head, or not for the etherbase, now")
-              case left     => left
-            }
+          fresh() match
+            case Some(block) => IO.pure(Right(block))
+            case None =>
+              joinOrBuild
+                .timeoutTo(readerWait, IO.pure(Left("no block was built on the head in time")))
+                .map {
+                  case Right(_) => fresh().toRight("the block built is not on the head, or not for the etherbase, now")
+                  case left     => left
+                }
     )
 
   /** The head has moved (told by whatever watches the chain, and once at the start, to a snapshot source): a build
@@ -324,10 +346,14 @@ abstract class HeadBoundPendingSource(
 
   private def refused(why: String): IO[Either[String, PendingBlockAndState]] =
     IO {
-      if refusalDropsLastBlock && held.getAndSet(None).nonEmpty then
-        log.debug("The pending block kept is let go, as no block is built now: {}", why)
+      dropRefused(why)
       Left(why)
     }
+
+  // the block kept is let go on a refusal, where the source says so
+  private def dropRefused(why: String): Unit =
+    if refusalDropsLastBlock && held.getAndSet(None).nonEmpty then
+      log.debug("The pending block kept is let go, as no block is built now: {}", why)
 
   private def single(force: Boolean): IO[Either[String, PendingBlockAndState]] =
     IO.defer {

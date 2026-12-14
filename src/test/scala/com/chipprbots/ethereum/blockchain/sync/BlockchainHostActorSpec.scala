@@ -26,6 +26,8 @@ import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.domain.BloomFilter
+import com.chipprbots.ethereum.domain.FrameReceipt
+import com.chipprbots.ethereum.domain.FrameTxReceipt
 import com.chipprbots.ethereum.domain.LegacyReceipt
 import com.chipprbots.ethereum.domain.PlatabergetBalVectors
 import com.chipprbots.ethereum.domain.PlatabergetBalVectors.LiveAccessList
@@ -254,6 +256,36 @@ class BlockchainHostActorSpec extends AnyFlatSpec with Matchers:
         peerId,
         ETHPackets.Receipts70(BigInt(0), lastBlockIncomplete = false, RLPList(RLPList(), receiptsListRLP(nextReceipts)))
       )
+
+    // EIP-8141 (B-906): a stored frame transaction receipt goes out as go-ethereum writes it,
+    // [6, gasUsed, payer, frames] with no bloom (eth/protocols/eth/receipt.go, hegota-devnet-0 @ 94a7e8fa).
+    // Derivation by hand: frame 0 is [1, [100, 0], []] = c5 01 c2 64 80 c0, frame 1 [2, [0, 0], []] = c5 02 c2 80 80 c0,
+    // so the frames are cc + those 12 bytes; the receipt is 06, 82 5208, 94 + 20 x 11, cc ...: payload 1 + 3 + 21 + 13
+    // = 38 -> e6 (39 bytes). A block list holding it: e7 <39>; the block list of the response: e8 <40>.
+    // Receipts69 [requestId 5, blocks]: payload 1 + 41 = 42 -> ea. Receipts70 [5, false = 80, blocks]: payload 43 -> eb.
+    it should s"serve a frame transaction receipt as go-ethereum's [6, gasUsed, payer, frames] over eth/69 and eth/70 ${EphemOnLayout.name(pathLive)}" taggedAs (
+      UnitTest
+    ) in new TestSetup(pathLive):
+      val hash: ByteString = ByteString(Hex.decode("a1" * 32))
+      val frameReceipt: Receipt = FrameTxReceipt(
+        BigInt(0x5208),
+        Address(ByteString(Array.fill[Byte](20)(0x11))),
+        Vector(FrameReceipt(FrameReceipt.Success, 100, 0, Nil), FrameReceipt(FrameReceipt.Skipped, 0, 0, Nil))
+      )
+      blockchainWriter.storeReceipts(BlockHash(hash), Seq(frameReceipt)).commit()
+      val wireReceipt: String = "e6" + "06" + "825208" + "94" + "11" * 20 + "cc" + "c501c26480c0" + "c502c28080c0"
+
+      blockchainHost ! BlockchainHostActor.PeerEventReceived(
+        MessageFromPeer(ETHPackets.GetReceipts69(BigInt(5), Seq(hash)), peerId)
+      )
+      val eth69: SendMessageCmd = networkPeerManager.expectMsgType[NetworkPeerManagerActor.SendMessageCmd]
+      Hex.toHexString(eth69.message.toBytes) shouldBe "ea" + "05" + "e8" + "e7" + wireReceipt
+
+      blockchainHost ! BlockchainHostActor.PeerEventReceived(
+        MessageFromPeer(ETHPackets.GetReceipts70(BigInt(5), firstBlockReceiptIndex = 0L, Seq(hash)), peerId)
+      )
+      val eth70: SendMessageCmd = networkPeerManager.expectMsgType[NetworkPeerManagerActor.SendMessageCmd]
+      Hex.toHexString(eth70.message.toBytes) shouldBe "eb" + "05" + "80" + "e8" + "e7" + wireReceipt
 
     it should s"return BlockBodies for block hashes ${EphemOnLayout.name(pathLive)}" taggedAs (UnitTest) in new TestSetup(
       pathLive

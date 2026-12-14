@@ -19,6 +19,7 @@ import com.chipprbots.ethereum.db.storage.TransactionMappingStorage
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.jsonrpc.mcp.McpPromptRegistry
 import com.chipprbots.ethereum.jsonrpc.mcp.McpResourceRegistry
+import com.chipprbots.ethereum.jsonrpc.mcp.McpStratum
 import com.chipprbots.ethereum.jsonrpc.mcp.McpToolRegistry
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.utils.BlockchainConfig
@@ -60,6 +61,7 @@ object McpService:
   case class McpToolAnnotations(
       title: Option[String] = None,
       readOnlyHint: Option[Boolean] = None,
+      destructiveHint: Option[Boolean] = None,
       idempotentHint: Option[Boolean] = None,
       openWorldHint: Option[Boolean] = None
   )
@@ -114,7 +116,8 @@ class McpService(
     blockchainReader: BlockchainReader,
     blockchainConfig: BlockchainConfig,
     nodeStatusHolder: AtomicReference[NodeStatus],
-    transactionMappingStorage: TransactionMappingStorage
+    transactionMappingStorage: TransactionMappingStorage,
+    stratum: McpStratum = McpStratum.Off
 )(implicit val executionContext: ExecutionContext, scheduler: typed.Scheduler):
 
   import McpService.*
@@ -129,7 +132,8 @@ class McpService(
     blockchainConfig,
     nodeStatusHolder,
     transactionMappingStorage,
-    scheduler
+    scheduler,
+    stratum
   )
 
   def initialize(@unused request: McpInitializeRequest): ServiceResponse[McpInitializeResponse] =
@@ -243,5 +247,6 @@ case class McpDependencies(
     blockchainConfig: BlockchainConfig,
     nodeStatusHolder: AtomicReference[NodeStatus],
     transactionMappingStorage: TransactionMappingStorage,
-    scheduler: typed.Scheduler
+    scheduler: typed.Scheduler,
+    stratum: McpStratum = McpStratum.Off
 )

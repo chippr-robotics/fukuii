@@ -22,9 +22,9 @@
  [7] System       |                                   The HTTP server on 127.0.0.1:8546 stops listening.                                                        
  [8] Logs         |                                   It serves eth, net, web3. Nothing sensitive is served to other hosts.                                     
  [9] Ops          |                                   Its open connections are not counted by this server: in-flight                                            
-                  |                                   requests finish, then every connection is closed within 3 s.                                              
- graphics text    |                                   Readiness and health probes on that port fail until rpc start http.                                       
-                  |                                   Undo: rpc start.                                                                                          
+ [0] Mining       |                                   requests finish, then every connection is closed within 3 s.                                              
+                  |                                   Readiness and health probes on that port fail until rpc start http.                                       
+ graphics text    |                                   Undo: rpc start.                                                                                          
                   |                                                                                                                                             
                   |                                   y  run it      n or Esc  cancel                                                                           
                   |                                   ----------------------------------------------------------------------                                    

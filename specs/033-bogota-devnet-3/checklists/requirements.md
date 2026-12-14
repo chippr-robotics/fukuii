@@ -1,4 +1,4 @@
-# Specification Quality Checklist: bogota-devnet-3 Participation
+# Specification Quality Checklist: hegota-devnet-0 Participation
 
 **Purpose**: Validate specification completeness and quality before proceeding to planning
 **Created**: 2026-12-06
@@ -33,7 +33,7 @@
 
 - Protocol names (EIP numbers, opcodes, Engine API, hive, execution-apis PRs) are the domain's own vocabulary, not
   implementation choices, so they stay. The spec names no fukuii class or module.
-- The pins are as of the note's 2026-12-04 status. `tests-bogota-devnet@v3.0.0` was not cut on 2026-12-06; the plan
-  re-reads the EELS commit it is filled from before any code (FR-016).
-- Dependency on spec 032 slice 8 (EIP-8141 core, leanSPHINCS) is in Assumptions; this spec cannot pass its P1 story
-  without it.
+- Re-checked on 2026-12-11, when the spec was retargeted from bogota-devnet-3 to hegota-devnet-0. The pins are the
+  hegota-devnet-0 note's as read that day, and `research.md` records them with the fixture release and the EELS commit
+  (FR-016).
+- Spec 032 slice 8 (EIP-8141 core, leanSPHINCS) is merged, at an older pin. The re-pin is this spec's (FR-018).

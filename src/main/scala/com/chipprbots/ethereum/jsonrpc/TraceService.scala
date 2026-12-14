@@ -24,6 +24,7 @@ import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 import com.chipprbots.ethereum.utils.Config
+import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.vm.CallTracer
 import com.chipprbots.ethereum.vm.ExecutionTracer
 import com.chipprbots.ethereum.vm.VmTracer
@@ -100,6 +101,112 @@ object TraceService:
 
   val MaxTraceFilterRange: Long = 1000L
 
+  /** Flattens a nested CallTracer result (JObject) into a flat Parity trace array.
+    *
+    * Besu reference: FlatTraceGenerator.java — walks call tree, assigns traceAddress arrays.
+    *
+    * Each frame becomes one trace entry:
+    * {{{
+    * {
+    *   "type": "call" | "create",
+    *   "action": { "callType": "call", "from": "0x...", "to": "0x...", "gas": "0x...",
+    *               "value": "0x...", "input": "0x..." },
+    *   "result": { "gasUsed": "0x...", "output": "0x..." },
+    *   "subtraces": N,
+    *   "traceAddress": [0, 1, ...],
+    *   "transactionHash": "0x...",
+    *   "transactionPosition": N,
+    *   "blockHash": "0x...",
+    *   "blockNumber": N
+    * }
+    * }}}
+    */
+  private[ethereum] def flattenCallTree(
+      root: JValue,
+      txHash: ByteString,
+      txIndex: Int,
+      blockHash: ByteString,
+      blockNumber: BigInt,
+      frameTx: Boolean
+  ): Seq[JValue] =
+    val buf = scala.collection.mutable.ArrayBuffer[JValue]()
+
+    // A frame transaction's root (trace address []) and frame entries (trace address [i]) follow execution-apis PR-909;
+    // the calls below the frames are rendered as for any transaction.
+    def walk(node: JValue, addr: List[Int]): Unit = node match
+      case obj: JObject =>
+        val calls = (obj \ "calls") match
+          case JArray(cs) => cs
+          case _          => Nil
+        val traceType = (obj \ "type") match
+          case JString(s) if s.toUpperCase.startsWith("CREATE") => "create"
+          case _                                                => "call"
+        val frameLevel = frameTx && addr.size <= 1
+        // a static frame's `value` is 0x0, as for any staticcall; the callTracer leaves it out
+        val actionValue: JValue = (obj \ "value") match
+          case JNothing if frameLevel => JString("0x0")
+          case other                  => other
+        val action: JValue =
+          if traceType == "create" then
+            ("from" -> (obj \ "from")) ~
+              ("gas" -> (obj \ "gas")) ~
+              ("value" -> (obj \ "value")) ~
+              ("init" -> (obj \ "input"))
+          else
+            ("callType" -> ((obj \ "type") match
+              case JString(s) => s.toLowerCase; case _ => "call"
+            )) ~
+              ("from" -> (obj \ "from")) ~
+              ("to" -> (obj \ "to")) ~
+              ("gas" -> (obj \ "gas")) ~
+              ("value" -> actionValue) ~
+              ("input" -> (obj \ "input"))
+        val errorText: Option[String] = (obj \ "error") match
+          case JString(e) => Some(e)
+          case _          => None
+        val output: JValue = (obj \ "output") match
+          case JString(o) => JString(o)
+          case _          => JString("0x")
+        val resultField: JValue =
+          if frameLevel then
+            errorText match
+              // the root keeps its result when it fails; a reverted frame keeps its result and its revert data
+              case _ if addr.isEmpty          => ("gasUsed" -> (obj \ "gasUsed")) ~ ("output" -> JString("0x"))
+              case Some("execution reverted") => ("gasUsed" -> (obj \ "gasUsed")) ~ ("output" -> output)
+              case Some(_)                    => JNull
+              case None                       => ("gasUsed" -> (obj \ "gasUsed")) ~ ("output" -> output)
+          else
+            (obj \ "error") match
+              case JString(_) | JNull => JNull
+              case _ =>
+                if traceType == "create" then
+                  ("gasUsed" -> (obj \ "gasUsed")) ~ ("address" -> (obj \ "to")) ~ ("code" -> (obj \ "output"))
+                else ("gasUsed" -> (obj \ "gasUsed")) ~ ("output" -> (obj \ "output"))
+        val errorField: JObject =
+          if !frameLevel then JObject()
+          else
+            errorText match
+              case Some("execution reverted") => JObject("error" -> JString("Reverted"))
+              case Some(e)                    => JObject("error" -> JString(e))
+              case None                       => JObject()
+        val txHashField: JValue = if txHash.nonEmpty then JString(s"0x${txHash.toHex}") else JNull
+        val traceAddrField: JValue = JArray(addr.map(i => JInt(i)))
+        val entry: JObject =
+          ("type" -> traceType) ~
+            ("action" -> action) ~
+            ("result" -> resultField) ~
+            ("subtraces" -> calls.length) ~
+            ("traceAddress" -> traceAddrField) ~
+            ("transactionHash" -> txHashField) ~
+            ("transactionPosition" -> txIndex) ~
+            ("blockHash" -> s"0x${blockHash.toHex}") ~
+            ("blockNumber" -> blockNumber)
+        buf += JObject(entry.obj ++ errorField.obj)
+        calls.zipWithIndex.foreach { case (child, i) => walk(child, addr :+ i) }
+      case _ => // not an object, skip
+    walk(root, Nil)
+    buf.toSeq
+
 class TraceService(
     val blockchain: Blockchain,
     val blockchainReader: BlockchainReader,
@@ -113,7 +220,8 @@ class TraceService(
     private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
     // where "pending" comes from (B-624): NodeBuilder passes the node's one source
     val pendingSource: PendingSource = PendingSource.Unavailable
-) extends ResolveBlock:
+) extends ResolveBlock
+    with Logger:
 
   // "safe" and "finalized" are the consensus client's, as in EthBlocksService (B-489)
   final override def forkChoiceManagerOpt: Option[ForkChoiceManager] = _forkChoiceManagerOpt
@@ -150,13 +258,14 @@ class TraceService(
           targetStx = stxs(txIndex)
           world = stxLedger.advanceWorldToTx(block.header, stxs, txIndex, parentHeader)
           tracer = new CallTracer(onlyTopCall = false)
-          _ = stxLedger.replayTransaction(targetStx, block.header, world, Some(tracer))
+          _ <- replayOrInvalid(targetStx, block.header, world, tracer)
           flat = flattenCallTree(
             tracer.getResult,
             req.txHash,
             txIndex,
             block.header.hash.value,
-            block.header.number.value
+            block.header.number.value,
+            isFrameTx(targetStx)
           )
         yield TraceTransactionResponse(flat)
       }
@@ -213,7 +322,7 @@ class TraceService(
           )
           targetStx = stxs(txIndex)
           world = stxLedger.advanceWorldToTx(block.header, stxs, txIndex, parentHeader)
-          result = buildReplayResult(block, req.txHash, txIndex, req.options)(tracer =>
+          result <- buildReplayResult(block, req.txHash, txIndex, req.options, isFrameTx(targetStx))(tracer =>
             stxLedger.replayTransaction(targetStx, block.header, world, Some(tracer))
           )
         yield TraceReplayTransactionResponse(result)
@@ -242,9 +351,9 @@ class TraceService(
           stxs = SignedTransactionWithSender.getSignedTransactionsOfBlock(block.header, block.body.transactionList)
           results = stxs.zipWithIndex.map { case (stx, txIndex) =>
             val world = stxLedger.advanceWorldToTx(block.header, stxs, txIndex, parentHeader)
-            buildReplayResult(block, stx.tx.hash.value, txIndex, req.options)(tracer =>
+            buildReplayResult(block, stx.tx.hash.value, txIndex, req.options, isFrameTx(stx))(tracer =>
               stxLedger.replayTransaction(stx, block.header, world, Some(tracer))
-            )
+            ).fold(invalidEntry(stx.tx.hash.value, txIndex, _), identity)
           }
         yield TraceReplayBlockTransactionsResponse(results)
       }
@@ -305,9 +414,45 @@ class TraceService(
     stxs.zipWithIndex.flatMap { case (stx, txIndex) =>
       val world = stxLedger.advanceWorldToTx(block.header, stxs, txIndex, parentHeader)
       val tracer = new CallTracer(onlyTopCall = false)
-      stxLedger.replayTransaction(stx, block.header, world, Some(tracer))
-      flattenCallTree(tracer.getResult, stx.tx.hash.value, txIndex, block.header.hash.value, block.header.number.value)
+      replayOrInvalid(stx, block.header, world, tracer) match
+        case Right(_) =>
+          flattenCallTree(
+            tracer.getResult,
+            stx.tx.hash.value,
+            txIndex,
+            block.header.hash.value,
+            block.header.number.value,
+            isFrameTx(stx)
+          )
+        // a frame transaction that no longer runs has no trace: its entry is the error (execution-apis PR-909)
+        case Left(error) => Seq(invalidEntry(stx.tx.hash.value, txIndex, error))
     }
+
+  private def isFrameTx(stx: SignedTransactionWithSender): Boolean =
+    stx.tx.tx.isInstanceOf[com.chipprbots.ethereum.domain.FrameTransaction]
+
+  /** The replay, with a frame transaction that is invalid on replay (no receipt, so nothing to trace) turned into an
+    * error.
+    */
+  private def replayOrInvalid(
+      stx: SignedTransactionWithSender,
+      header: BlockHeader,
+      world: com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy,
+      tracer: ExecutionTracer
+  ): Either[JsonRpcError, Unit] =
+    try
+      stxLedger.replayTransaction(stx, header, world, Some(tracer))
+      Right(())
+    catch
+      case e: com.chipprbots.ethereum.ledger.InvalidFrameTransaction =>
+        log.error(
+          s"Replay diverged from import: frame transaction ${e.txHash} of block ${header.number} (${header.hashAsHexString}) is " +
+            s"invalid on replay (${e.reason}); a stored block cannot hold one, so its trace is an error"
+        )
+        Left(JsonRpcError.LogicError(e.getMessage))
+
+  private def invalidEntry(txHash: ByteString, txIndex: Int, error: JsonRpcError): JValue =
+    ("error" -> error.message) ~ ("transactionHash" -> s"0x${txHash.toHex}") ~ ("transactionPosition" -> txIndex)
 
   /** Builds a replay result bundle: { trace, vmTrace, stateDiff } based on options.
     *
@@ -319,7 +464,24 @@ class TraceService(
       block: Block,
       txHash: ByteString,
       txIndex: Int,
-      options: TraceOptions
+      options: TraceOptions,
+      frameTx: Boolean
+  )(execute: ExecutionTracer => Any): Either[JsonRpcError, JValue] =
+    try Right(buildReplayResultUnchecked(block, txHash, txIndex, options, frameTx)(execute))
+    catch
+      case e: com.chipprbots.ethereum.ledger.InvalidFrameTransaction =>
+        log.error(
+          s"Replay diverged from import: frame transaction ${e.txHash} of block ${block.header.number} (${block.header.hashAsHexString}) is " +
+            s"invalid on replay (${e.reason}); a stored block cannot hold one, so its trace is an error"
+        )
+        Left(JsonRpcError.LogicError(e.getMessage))
+
+  private def buildReplayResultUnchecked(
+      block: Block,
+      txHash: ByteString,
+      txIndex: Int,
+      options: TraceOptions,
+      frameTx: Boolean
   )(execute: ExecutionTracer => Any): JValue =
     // Always run CallTracer for the trace field (even if options.trace=false, needed for vmTrace sub selection)
     val callTracer = new CallTracer(onlyTopCall = false)
@@ -333,7 +495,8 @@ class TraceService(
             txHash,
             txIndex,
             block.header.hash.value,
-            block.header.number.value
+            block.header.number.value,
+            frameTx
           ).toList
         )
       else JNull
@@ -350,82 +513,6 @@ class TraceService(
       ("vmTrace" -> vmTraceField) ~
       ("stateDiff" -> (JNull: JValue)) ~
       ("transactionHash" -> txHashField)
-
-  /** Flattens a nested CallTracer result (JObject) into a flat Parity trace array.
-    *
-    * Besu reference: FlatTraceGenerator.java — walks call tree, assigns traceAddress arrays.
-    *
-    * Each frame becomes one trace entry:
-    * {{{
-    * {
-    *   "type": "call" | "create",
-    *   "action": { "callType": "call", "from": "0x...", "to": "0x...", "gas": "0x...",
-    *               "value": "0x...", "input": "0x..." },
-    *   "result": { "gasUsed": "0x...", "output": "0x..." },
-    *   "subtraces": N,
-    *   "traceAddress": [0, 1, ...],
-    *   "transactionHash": "0x...",
-    *   "transactionPosition": N,
-    *   "blockHash": "0x...",
-    *   "blockNumber": N
-    * }
-    * }}}
-    */
-  private def flattenCallTree(
-      root: JValue,
-      txHash: ByteString,
-      txIndex: Int,
-      blockHash: ByteString,
-      blockNumber: BigInt
-  ): Seq[JValue] =
-    val buf = scala.collection.mutable.ArrayBuffer[JValue]()
-
-    def walk(node: JValue, addr: List[Int]): Unit = node match
-      case obj: JObject =>
-        val calls = (obj \ "calls") match
-          case JArray(cs) => cs
-          case _          => Nil
-        val traceType = (obj \ "type") match
-          case JString(s) if s.toUpperCase.startsWith("CREATE") => "create"
-          case _                                                => "call"
-        val action: JValue =
-          if traceType == "create" then
-            ("from" -> (obj \ "from")) ~
-              ("gas" -> (obj \ "gas")) ~
-              ("value" -> (obj \ "value")) ~
-              ("init" -> (obj \ "input"))
-          else
-            ("callType" -> ((obj \ "type") match
-              case JString(s) => s.toLowerCase; case _ => "call"
-            )) ~
-              ("from" -> (obj \ "from")) ~
-              ("to" -> (obj \ "to")) ~
-              ("gas" -> (obj \ "gas")) ~
-              ("value" -> (obj \ "value")) ~
-              ("input" -> (obj \ "input"))
-        val resultField: JValue = (obj \ "error") match
-          case JString(_) | JNull => JNull
-          case _ =>
-            if traceType == "create" then
-              ("gasUsed" -> (obj \ "gasUsed")) ~ ("address" -> (obj \ "to")) ~ ("code" -> (obj \ "output"))
-            else ("gasUsed" -> (obj \ "gasUsed")) ~ ("output" -> (obj \ "output"))
-        val txHashField: JValue = if txHash.nonEmpty then JString(s"0x${txHash.toHex}") else JNull
-        val traceAddrField: JValue = JArray(addr.map(i => JInt(i)))
-        val entry: JObject =
-          ("type" -> traceType) ~
-            ("action" -> action) ~
-            ("result" -> resultField) ~
-            ("subtraces" -> calls.length) ~
-            ("traceAddress" -> traceAddrField) ~
-            ("transactionHash" -> txHashField) ~
-            ("transactionPosition" -> txIndex) ~
-            ("blockHash" -> s"0x${blockHash.toHex}") ~
-            ("blockNumber" -> blockNumber)
-        buf += entry
-        calls.zipWithIndex.foreach { case (child, i) => walk(child, addr :+ i) }
-      case _ => // not an object, skip
-    walk(root, Nil)
-    buf.toSeq
 
   /** Implements trace_filter.
     *
@@ -527,7 +614,7 @@ class TraceService(
   ): Either[JsonRpcError, JValue] =
     buildCallMessage(callTx, resolved.block).flatMap { msg =>
       var failure: Option[JsonRpcError] = None
-      val json = buildReplayResult(resolved.block, ByteString.empty, 0, options)(tracer =>
+      val json = buildReplayResultUnchecked(resolved.block, ByteString.empty, 0, options, frameTx = false)(tracer =>
         if failure.isEmpty then
           stxLedger
             .simulateCall(msg.stx, msg.header, callWorld(resolved, msg), msg.options, Some(tracer))

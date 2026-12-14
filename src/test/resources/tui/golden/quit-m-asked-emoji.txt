@@ -22,9 +22,9 @@
  [7] System       │               The TUI cannot start the node again.                                                  
  [8] Logs         │               Undo: start the node again, from outside the dashboard.                               
  [9] Ops          │                                                                                                     
-                  │               type stop then Enter: _      Esc  cancel                                              
- graphics text    │               ──────────────────────────────────────────────────────────────────────                
-                  │ 12:00:00 INFO  RegularSync: at head, block 21884102                                    at head      
+ [0] Mining       │               type stop then Enter: _      Esc  cancel                                              
+                  │               ──────────────────────────────────────────────────────────────────────                
+ graphics text    │ 12:00:00 INFO  RegularSync: at head, block 21884102                                    at head      
                   │                                                                                                     
                   │                                                                                                     
                   │                                                                                                     

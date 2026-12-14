@@ -10,6 +10,7 @@ import org.bouncycastle.crypto.digests.SHA256Digest
 import org.bouncycastle.crypto.params.ECPublicKeyParameters
 import org.bouncycastle.crypto.signers.ECDSASigner
 import org.bouncycastle.crypto.signers.HMacDSAKCalculator
+import org.bouncycastle.math.ec.ECAlgorithms
 import org.bouncycastle.math.ec.ECCurve
 import org.bouncycastle.math.ec.ECPoint
 
@@ -106,20 +107,25 @@ object ECDSASignature:
 
       checkPointSignValidity(recId).flatMap { recovery =>
         if xCoordinate.compareTo(prime) < 0 then
+          // R is on the curve: decodePoint takes y = sqrt(x^3 + 7) and throws when x^3 + 7 is not a square. secp256k1's
+          // cofactor is 1, so every point of the curve other than O has order n, and R (never O from a compressed
+          // encoding) needs no R * n = O subgroup check (B-870 removed it; it could not fail).
           val R = constructPoint(xCoordinate, recovery)
-          if R.multiply(order).isInfinity then
-            val e = BigInt(1, messageHash)
-            val rInv = r.modInverse(order)
-            // Q = r^(-1)(sR - eG)
-            val q = R.multiply(s.bigInteger).subtract(curve.getG.multiply(e.bigInteger)).multiply(rInv.bigInteger)
-            // Q = O is not a public key. libsecp256k1 secp256k1_ecdsa_sig_recover returns 0 for it, so core-geth and
-            // go-ethereum crypto.Ecrecover fail (transaction_signing.go recoverPlain: invalid sender; tx_setcode.go
-            // Authority: authorization skipped). BouncyCastle encodes O as the single byte 0x00, whose tail is empty —
-            // every caller would then hash an empty key into the fake address keccak256("")[12:].
-            if q.isInfinity then None
-            // byte 0 of encoded ECC point indicates that it is uncompressed point, it is part of bouncycastle encoding
-            else Some(q.getEncoded(false).tail)
-          else None
+          val e = BigInt(1, messageHash).bigInteger
+          // Throws for r = 0 mod n, which the Try turns into None.
+          val rInv = r.bigInteger.modInverse(order)
+          // Q = r^(-1)(sR - eG) = (s r^(-1) mod n) R + (-e r^(-1) mod n) G, in one interleaved multiplication. R and G
+          // have order n, so reducing the scalars mod n gives the same point as the unreduced integers (B-870).
+          val u1 = s.bigInteger.multiply(rInv).mod(order)
+          val u2 = e.negate().multiply(rInv).mod(order)
+          val q = ECAlgorithms.sumOfTwoMultiplies(R, u1, curve.getG, u2)
+          // Q = O is not a public key. libsecp256k1 secp256k1_ecdsa_sig_recover returns 0 for it, so core-geth and
+          // go-ethereum crypto.Ecrecover fail (transaction_signing.go recoverPlain: invalid sender; tx_setcode.go
+          // Authority: authorization skipped). BouncyCastle encodes O as the single byte 0x00, whose tail is empty —
+          // every caller would then hash an empty key into the fake address keccak256("")[12:].
+          if q.isInfinity then None
+          // byte 0 of encoded ECC point indicates that it is uncompressed point, it is part of bouncycastle encoding
+          else Some(q.getEncoded(false).tail)
         else None
       }
     }.toOption.flatten

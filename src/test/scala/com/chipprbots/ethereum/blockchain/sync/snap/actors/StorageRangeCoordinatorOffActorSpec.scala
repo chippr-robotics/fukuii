@@ -14,6 +14,7 @@ import scala.concurrent.duration.*
 import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.*
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
 import com.chipprbots.ethereum.crypto.kec256
@@ -130,6 +131,7 @@ class StorageRangeCoordinatorOffActorSpec extends ScalaTestWithActorTestKit() wi
       def snapProgress: SnapSyncProgressStorage = notReached("snapProgress")
       def storageDone: SnapStorageDoneStorage = notReached("storageDone")
       def bfsQueue: Option[BfsQueueStorage] = notReached("bfsQueue")
+      def writes: OffActorWrites = OffActorWrites.Unwatched
 
   private def notReached(member: String): Nothing =
     throw new UnsupportedOperationException(s"StorageRangeCoordinator read StateIngest.$member")

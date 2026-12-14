@@ -94,7 +94,15 @@ class StateRecovery(
   // a reset under way ([[reset]]): as stopping, for the recoveries that wait and the one that runs, and then over
   @volatile private var draining = false
 
-  private def closed: Boolean = shut || draining
+  // the fence (spec 023 S5b-3): from [[refuseNew]] no request is taken; from [[drain]] the one that runs ends after its
+  // block, as when the node stops. Both until [[reopen]]
+  @volatile private var refusing = false
+  @volatile private var quiesced = false
+
+  private def closed: Boolean = shut || draining || quiesced
+
+  // whether a request is answered Closed with nothing done
+  private def refusesRequests: Boolean = closed || refusing
 
   // requests are taken under its read lock; a reset begins under its write lock
   private val taking = new java.util.concurrent.locks.ReentrantReadWriteLock()
@@ -143,7 +151,7 @@ class StateRecovery(
     finally taking.readLock().unlock()
 
   private def requestNow(head: ByteString, sink: Sink, why: String, authority: Authority): Ticket =
-    if closed then Ticket.done(head, Outcome.Closed)
+    if refusesRequests then Ticket.done(head, Outcome.Closed)
     else
       coolingDown(head, authority) match
         case Some(outcome) =>
@@ -167,7 +175,7 @@ class StateRecovery(
                 catch
                   case _: RejectedExecutionException =>
                     running.remove((head, authority), ticket)
-                    val outcome = if closed then Outcome.Closed else Outcome.Busy
+                    val outcome = if refusesRequests then Outcome.Closed else Outcome.Busy
                     log.info(s"[STATE-RECOVERY] Head ${hex(head)} ($why) not recovered: $outcome")
                     ticket.finish(outcome)
                     ticket
@@ -187,6 +195,93 @@ class StateRecovery(
 
   /** Whether a [[reset]] is under way: no recovery is taken, and the one that runs ends after its block. */
   def isResetting: Boolean = draining
+
+  /** Whether the fence has it refuse new requests ([[refuseNew]]), until [[reopen]]. */
+  def isRefusingNew: Boolean = refusing
+
+  // refuseNew, drain and reopen are serialised by the caller: spec 023 S5b-4's fence and unfence hold the lifecycle's
+  // lock across their steps. Each is safe against the requests and the recovery thread on its own.
+
+  /** The fence's step 3 (spec 023 S5b-3; `s5b-fence-impact.md`, amended after beacon W1): no new request is taken; each
+    * is answered [[Outcome.Closed]], with nothing done. The recovery under way and those already queued are left alone
+    * until [[drain]], which comes after the sync controller has paused. Idempotent.
+    *
+    * Taken under the requests' write lock, as a reset begins: a request that saw no refusal is queued before this
+    * returns, and [[drain]] ends it.
+    */
+  def refuseNew(): Unit =
+    taking.writeLock().lock()
+    try refusing = true
+    finally taking.writeLock().unlock()
+    log.info(s"[FENCE] State recovery refuses new requests; under way or queued: ${running.size}")
+
+  /** The fence's step 4b, after the sync controller answered `Paused` (spec 023 S5b-3): the recoveries that wait are
+    * answered [[Outcome.Closed]], and the one under way ends after the block, the chunk or the move it is at, as when
+    * the node stops ([[close]]): each of those ends is one a crash could leave. Then nothing runs until [[reopen]].
+    *
+    * It stops at the first of these it reaches: between two blocks executed again; between two blocks committed in
+    * place (one block's commit is not cut short); between two batches of a move of the head in place, where the head is
+    * left on a block a batch reached, as a crash leaves it, and not moved back. The recovery ends [[Outcome.Closed]],
+    * with no cool-down. A block executed as the drain began keeps what any executed block keeps. What does not reach
+    * one of those points within `deadline` (one block's execution or commit, one batch) fails the drain with
+    * [[StateRecovery.DrainTimedOut]]; it still stops there, and a drain retried awaits it again.
+    *
+    * Fails, doing nothing, unless [[refuseNew]] came first: a recovery queued after the drain would run.
+    */
+  def drain(deadline: FiniteDuration): cats.effect.IO[Unit] =
+    cats.effect.IO.defer {
+      if !refusing then
+        cats.effect.IO.raiseError(new IllegalStateException("state recovery is drained only after it refuses new work"))
+      else
+        cats.effect.IO.interruptible {
+          val began = System.nanoTime()
+          quiesced = true
+          val waiting = new java.util.ArrayList[Runnable]()
+          executor.getQueue.drainTo(waiting)
+          waiting.forEach {
+            case recovery: Recovery => recovery.closedBeforeItRan()
+            case _                  => ()
+          }
+          // one thread: what is submitted now runs once the recovery under way has ended
+          val ended =
+            try
+              executor.submit((() => ()): Runnable).get(deadline.toMillis, TimeUnit.MILLISECONDS)
+              true
+            catch
+              case _: java.util.concurrent.TimeoutException => false
+              case _: RejectedExecutionException            => shut
+          val took = (System.nanoTime() - began).nanos.toMillis
+          if !ended then
+            log.warn(s"[FENCE] A state recovery was still executing $deadline after the drain began")
+            throw new StateRecovery.DrainTimedOut(deadline, running.size)
+          else if !running.isEmpty then
+            throw new IllegalStateException(
+              s"${running.size} state recoveries are still listed after the drain: one was taken after the refusal"
+            )
+          else
+            log.info(
+              s"[FENCE] State recovery drained in $took ms: ${waiting.size} waiting answered closed, none running"
+            )
+        }
+    }
+
+  /** The unfence (spec 023 S5b-3): requests are taken again. Idempotent. Nothing the drain ended is resumed: the
+    * consensus client's next fork choice asks again.
+    *
+    * Fails, changing nothing, while a recovery is still listed (a drain that timed out left it running): reopened, it
+    * would go on after the unfence with no fence step waiting for it. The fence's drain is retried until it ends.
+    */
+  def reopen(): Unit =
+    taking.writeLock().lock()
+    try
+      if !running.isEmpty then
+        throw new IllegalStateException(
+          s"state recovery is not reopened: ${running.size} recovery still listed, the drain has not ended it"
+        )
+      quiesced = false
+      refusing = false
+    finally taking.writeLock().unlock()
+    log.info("[FENCE] State recovery takes requests again")
 
   /** Stops: a recovery under way ends after the block it is executing, and those that wait are answered
     * [[Outcome.Closed]]. Before the data source closes.
@@ -426,8 +521,17 @@ class StateRecovery(
             catch case fault: StateFault => Left(fault)
           result match
             case Left(_) => Moved
-            // the node is stopping: nothing more is written, the data source is closed after this
-            case Right(Right(_)) if closed => Done(Outcome.Closed)
+            // the node is stopping, or a reset clears the state: nothing more is written, the data source is closed or
+            // the state cleared after this
+            case Right(Right(_)) if shut || draining => Done(Outcome.Closed)
+            // the fence drains it (spec 023 S5b-3): the node goes on, and so does the layer this execution kept. What
+            // an executed block keeps with it (receipts, access list, chain weight) is kept too, as for any executed
+            // payload, before the drain returns: a layer without them would be walked as held and never executed
+            // again, and a commit on it would find no chain weight for its parent
+            case Right(Right((receipts, _, accessList))) if closed =>
+              sink.executed(block, receipts, accessList)
+              StateMetrics.reexecuted(1)
+              Done(Outcome.Closed)
             case Right(Right((receipts, _, accessList))) =>
               sink.executed(block, receipts, accessList)
               StateMetrics.reexecuted(1)
@@ -534,7 +638,11 @@ class StateRecovery(
                       catch
                         // nothing was written: the head is past `held` on the branch, and the next fork choice goes on
                         case _: StateFault if ahead.met => Some(Outcome.Superseded)
-                        case refused: StateFault        =>
+                        // refused because the node stops or the fence drains it (spec 023 S5b-3): Closed, no verdict on
+                        // the branch and no cool-down, and no move back. A move of more than one batch leaves the head
+                        // on a block one of its batches reached, a consistent head, as a crash between them would
+                        case _: StateFault if closed => Some(Outcome.Closed)
+                        case refused: StateFault     =>
                           // a move of more than one batch may have written some of them: the head goes back, unless
                           // the consensus client has named another head, whose fork choice moves it
                           if asked() && state.anchor != from then moveBack(sink, from)
@@ -666,6 +774,8 @@ class StateRecovery(
             // again at once, and not counted (beacon)
             case _: StateBusy                            => Some(Outcome.Superseded)
             case busy: StateUnavailable if busy.askAgain => Some(Outcome.Superseded)
+            // the node stops or the fence drains it (spec 023 S5b-3): Closed, no verdict and no cool-down
+            case _: StateFault if closed => Some(Outcome.Closed)
             case fault: StateFault => Some(if asked() then Outcome.NotAdopted(fault.getMessage) else Outcome.Superseded)
         }
         refused.getOrElse(next(chain, 0))
@@ -864,6 +974,12 @@ class StateRecovery(
       case other => log.warn(s"[STATE-RECOVERY] Head ${hex(head)} ($why) not recovered: $other")
 
 object StateRecovery:
+
+  /** A drain ([[StateRecovery.drain]]) whose recovery under way did not end within `deadline`. */
+  final class DrainTimedOut(val deadline: FiniteDuration, val listed: Int)
+      extends java.util.concurrent.TimeoutException(
+        s"a state recovery was still executing $deadline after the drain began ($listed listed)"
+      )
 
   /** The name of the one thread recoveries run on. */
   val ThreadName: String = "state-recovery"

@@ -21,4 +21,4 @@
    eth_getLogs                 1,204       17   96.0 ms    1.24 s      40s ago  
    eth_getBlockByNumber          880        0   2.40 ms   31.0 ms       5s ago  
    eth_chainId                   412        0   0.12 ms   0.41 ms   3m 10s ago  
- 1-9 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit      
+ 1-9, 0 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit   

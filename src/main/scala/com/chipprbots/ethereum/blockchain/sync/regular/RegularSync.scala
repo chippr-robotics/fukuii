@@ -127,7 +127,9 @@ object RegularSync:
       exhausts: BlockImporter.ExhaustCount = new BlockImporter.ExhaustCount,
       pipelineBackoff: PipelineBackoff = PipelineBackoff.default,
       // the head the pool was last reset to, the node's one, handed to every importer this session spawns (B-515)
-      txPoolHead: com.chipprbots.ethereum.transactions.TxPoolHead = new com.chipprbots.ethereum.transactions.TxPoolHead
+      txPoolHead: com.chipprbots.ethereum.transactions.TxPoolHead = new com.chipprbots.ethereum.transactions.TxPoolHead,
+      // Spec 023 S5b-2: the node's fence, handed to every importer this session spawns (the sealed-block refusal)
+      fence: com.chipprbots.ethereum.utils.FenceState = com.chipprbots.ethereum.utils.FenceState.Never
   ): Behavior[Command] =
     Behaviors.setup { ctx =>
       Behaviors.withTimers { timers =>
@@ -217,7 +219,8 @@ object RegularSync:
               reorgState,
               exhausts = exhausts,
               importLock = importLock,
-              txPoolHead = txPoolHead
+              txPoolHead = txPoolHead,
+              fence = fence
             ),
             s"block-importer-$epoch"
           )

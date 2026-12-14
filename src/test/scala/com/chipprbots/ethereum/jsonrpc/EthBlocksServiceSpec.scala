@@ -34,6 +34,10 @@ import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.domain.BloomFilter
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.Difficulty
+import com.chipprbots.ethereum.domain.Frame
+import com.chipprbots.ethereum.domain.FrameReceipt
+import com.chipprbots.ethereum.domain.FrameTransaction
+import com.chipprbots.ethereum.domain.FrameTxReceipt
 import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.GasPrice
 import com.chipprbots.ethereum.domain.LegacyReceipt
@@ -166,6 +170,58 @@ class EthBlocksServiceSpec
     blockResponse.nonce shouldBe None
     blockResponse.miner shouldBe None
     blockResponse.number shouldBe blockToRequest.header.number.value
+
+  /** Frame transactions (distinct nonces, so distinct hashes) and a receipt per case: the status each should read. */
+  private def frameStatusCases: Seq[(SignedTransaction, FrameTxReceipt, Int)] =
+    val frame = Frame(Frame.ModeSender, 0, None, 50_000, 0, 0, ByteString.empty)
+    val cases: Seq[(Seq[Int], Int)] = Seq(
+      (Seq(FrameReceipt.Success, FrameReceipt.Success), 1), // all success
+      (Seq(FrameReceipt.Success, FrameReceipt.Failure), 0), // one failed frame
+      (Seq(FrameReceipt.Success, FrameReceipt.Skipped), 0), // one skipped frame
+      (Seq.empty, 1) // no frames: go-ethereum's FrameTxStatus finds no failure
+    )
+    cases.zipWithIndex.map { case ((statuses, expected), i) =>
+      val tx = SignedTransaction(
+        FrameTransaction(
+          1,
+          Vector.empty,
+          BigInt(i),
+          Address(0xaa),
+          Vector.fill(statuses.size)(frame),
+          1_000_000,
+          3,
+          Nil
+        )
+      )
+      val receipt = FrameTxReceipt(
+        BigInt(21_000 * (i + 1)),
+        Address(0xee),
+        statuses.map(FrameReceipt(_, 21_000, 0, Nil)).toVector
+      )
+      (tx, receipt, expected)
+    }
+
+  it should "answer eth_getBlockReceipts for frame transactions with status 1 only if every frame succeeded (B-877)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val cases = frameStatusCases
+    val block: Block = Block(blockToRequest.header, BlockBody(cases.map(_._1), Nil))
+    blockchainWriter.storeBlock(block).commit()
+    blockchainWriter.storeReceipts(block.header.hash, cases.map(_._2)).commit()
+    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+
+    val receipts: Seq[TransactionReceiptResponse] = ethBlocksService
+      .getBlockReceipts(GetBlockReceiptsRequest(BlockParam.Latest))
+      .unsafeRunSync()
+      .toOption
+      .get
+      .receipts
+      .get
+    receipts.map(_.status) shouldBe cases.map(c => Some(BigInt(c._3)))
+    // the frame statuses themselves are untouched
+    receipts.map(_.frameReceipts.map(_.map(_.status.toInt))) shouldBe
+      cases.map(c => Some(c._2.frames.map(_.status)))
 
   // B-624, geth `BlockByNumber`: with no pending block "pending" is null, never the latest block (D-4 of spec 031
   // Phase 0: it was the head, one block behind what a pool mines on)

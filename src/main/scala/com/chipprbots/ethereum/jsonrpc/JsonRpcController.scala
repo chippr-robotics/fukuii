@@ -25,6 +25,7 @@ import com.chipprbots.ethereum.jsonrpc.FukuiiService.GetAccountTransactionsRespo
 import com.chipprbots.ethereum.jsonrpc.McpService.*
 import com.chipprbots.ethereum.jsonrpc.NetService.*
 import com.chipprbots.ethereum.jsonrpc.PersonalService.*
+import com.chipprbots.ethereum.jsonrpc.PoolService.*
 import com.chipprbots.ethereum.jsonrpc.ProofService.GetProofRequest
 import com.chipprbots.ethereum.jsonrpc.ProofService.GetProofResponse
 import com.chipprbots.ethereum.jsonrpc.TestService.*
@@ -33,7 +34,10 @@ import com.chipprbots.ethereum.jsonrpc.Web3Service.*
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController.JsonRpcConfig
 import com.chipprbots.ethereum.nodebuilder.ApisBuilder
+import com.chipprbots.ethereum.transactions.TxForwarder
+import com.chipprbots.ethereum.utils.FenceState
 import com.chipprbots.ethereum.utils.Logger
+import com.chipprbots.ethereum.utils.Role
 
 case class JsonRpcController(
     web3Service: Web3Service,
@@ -69,7 +73,21 @@ case class JsonRpcController(
     // The transport this instance serves, for the dashboard's per-transport totals (see `onTransport`).
     transport: String = RpcCallStats.OtherTransport,
     // The client-certificate identity this instance serves (see `forCaller`); None: not an identity's controller.
-    callerIdentity: Option[String] = None
+    callerIdentity: Option[String] = None,
+    // spec 031 S7: the `pool` namespace; a node without stratum answers -32052 (pool_status: enabled false)
+    poolService: PoolService = new PoolService(None),
+    // spec 023 S3: the process's role; a method it does not serve answers -32020 (RoleMethodPolicy). Every copy
+    // (`forApis`, `forCaller`, `onTransport`) keeps it.
+    override val role: Role = Role.Ingest,
+    // spec 023 S5b-4 (B-824): while the node is fenced, the methods that write the chain (`testing_*`, the chain-writing
+    // `test_*`) answer -32021 "ingest is fenced"; reads are served. Every copy keeps it.
+    fence: FenceState = FenceState.Never,
+    // spec 023 S6 (FR-010): on a non-ingest role, where eth_sendRawTransaction goes (`fukuii.tx-forward`); None: it
+    // answers -32020. Every copy keeps it.
+    override val txForwarder: Option[TxForwarder] = None,
+    // B-887: this copy serves a request another process forwarded; a non-ingest role answers -32020 rather than forward
+    // it again (`asForwardedHop`)
+    override val receivedForwarded: Boolean = false
 ) extends ApisBuilder
     with Logger
     with JsonRpcBaseController:
@@ -78,6 +96,7 @@ case class JsonRpcController(
 
   import AdminJsonMethodsImplicits.given
   import TxPoolJsonMethodsImplicits.given
+  import PoolJsonMethodsImplicits.given
   import DebugJsonMethodsImplicits.given
   import EthJsonMethodsImplicits.given
   import EthBlocksJsonMethodsImplicits.given
@@ -108,6 +127,7 @@ case class JsonRpcController(
     Apis.Qa -> handleQARequest,
     Apis.Admin -> handleAdminRequest.orElse(handleNetAdminRequest),
     Apis.TxPool -> handleTxPoolRequest,
+    Apis.Pool -> handlePoolRequest,
     Apis.Trace -> handleTraceRequest
   )
 
@@ -137,6 +157,8 @@ case class JsonRpcController(
     * namespace under that label.
     */
   def forCaller(label: String): JsonRpcController = copy(callerIdentity = Some(label))
+
+  override def asForwardedHop: JsonRpcController = copy(receivedForwarded = true)
 
   /** One controller per transport, each answering the namespaces of that transport's key (`network.rpc.http.apis`,
     * `ws.apis`, `ipc.apis`, each falling back to `network.rpc.apis`). The node gives each server its own.
@@ -524,8 +546,17 @@ case class JsonRpcController(
     */
   private def handleTestingRequest: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] =
     testingServiceOpt match
-      case Some(testingService) => handleTestingRequest(testingService)
+      case Some(testingService) => refusedWhileFenced.orElse(handleTestingRequest(testingService))
       case None                 => PartialFunction.empty
+
+  /** Spec 023 S5b-4 (B-824): a method that writes the chain ([[JsonRpcController.ChainWritingTestMethods]]) answers
+    * -32021 while the node is fenced, before it is decoded. Said at debug, as the other fenced refusals are.
+    */
+  private lazy val refusedWhileFenced: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] = {
+    case req if fence.isFenced && JsonRpcController.ChainWritingTestMethods(req.method) =>
+      log.debug(s"${req.method} refused: the node is fenced")
+      IO.pure(errorResponse(req, JsonRpcError.IngestFenced))
+  }
 
   private def handleTestingRequest(
       testingService: TestingService
@@ -538,7 +569,7 @@ case class JsonRpcController(
 
   private def handleTestRequest: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] =
     testServiceOpt match
-      case Some(testService) => handleTestRequest(testService)
+      case Some(testService) => refusedWhileFenced.orElse(handleTestRequest(testService))
       case None              => PartialFunction.empty
 
   private def handleTestRequest(testService: TestService): PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] = {
@@ -666,6 +697,16 @@ case class JsonRpcController(
       handle[AdminBlockIPRequest, AdminBlockIPResponse](adminService.blockIP, req)
     case req @ JsonRpcRequest(_, "admin_unblockIP", _, _) =>
       handle[AdminUnblockIPRequest, AdminUnblockIPResponse](adminService.unblockIP, req)
+    case req @ JsonRpcRequest(_, "admin_stratumBan", _, _) =>
+      handle[AdminStratumBanRequest, AdminStratumBanResponse](adminService.stratumBan, req)
+    case req @ JsonRpcRequest(_, "admin_stratumUnban", _, _) =>
+      handle[AdminStratumUnbanRequest, AdminStratumUnbanResponse](adminService.stratumUnban, req)
+    case req @ JsonRpcRequest(_, "admin_stratumKick", _, _) =>
+      handle[AdminStratumKickRequest, AdminStratumKickResponse](adminService.stratumKick, req)
+    case req @ JsonRpcRequest(_, "admin_stratumDrain", _, _) =>
+      handle[AdminStratumDrainRequest, AdminStratumDrainResponse](adminService.stratumDrain, req)
+    case req @ JsonRpcRequest(_, "admin_stratumResume", _, _) =>
+      handle[AdminStratumResumeRequest, AdminStratumResumeResponse](adminService.stratumResume, req)
     case req @ JsonRpcRequest(_, "admin_listBlockedIPs", _, _) =>
       handle[AdminListBlockedIPsRequest, AdminListBlockedIPsResponse](adminService.listBlockedIPs, req)
     // ── Geth-compatible methods ──────────────────────────────────────────
@@ -717,6 +758,22 @@ case class JsonRpcController(
       handle[TxPoolInspectRequest, TxPoolInspectResponse](txPoolService.inspect, req)
   }
 
+  private def handlePoolRequest: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] = {
+    case req @ JsonRpcRequest(_, "pool_status", _, _) =>
+      handle[PoolStatusRequest, PoolStatusResponse](poolService.status, req)
+    case req @ JsonRpcRequest(_, "pool_workers", _, _) =>
+      handle[PoolWorkersRequest, PoolWorkersResponse](poolService.workers, req)
+    case req @ JsonRpcRequest(_, "pool_foundBlocks", _, _) =>
+      handle[PoolFoundBlocksRequest, PoolFoundBlocksResponse](poolService.foundBlocks, req)
+    case req @ JsonRpcRequest(_, "pool_bans", _, _) =>
+      handle[PoolBansRequest, PoolBansResponse](poolService.bans, req)
+    case req @ JsonRpcRequest(_, "pool_events", _, _) =>
+      handle[PoolEventsRequest, PoolEventsResponse](poolService.events, req)
+  }
+
+  /** The `pool` namespace's service, for the WebSocket server's `pool_subscribe` (spec 031 S7). */
+  def pool: PoolService = poolService
+
   private def handleRpcRequest: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] = {
     case req @ JsonRpcRequest(_, "rpc_modules", _, _) =>
       val result = enabledApis.map(_ -> "1.0").toMap
@@ -724,6 +781,19 @@ case class JsonRpcController(
   }
 
 object JsonRpcController:
+
+  /** The `testing_*` and `test_*` methods that build, import, rewind or reset the chain: refused while the node is
+    * fenced (spec 023 S5b-4). The `test_*` reads (`test_getLogHash`) are served.
+    */
+  val ChainWritingTestMethods: Set[String] = Set(
+    "testing_buildBlockV1",
+    "testing_commitBlockV1",
+    "test_setChainParams",
+    "test_mineBlocks",
+    "test_modifyTimestamp",
+    "test_rewindToBlock",
+    "test_importRawBlock"
+  )
 
   /** The controllers of the three JSON-RPC transports. */
   final case class PerTransport(http: JsonRpcController, ws: JsonRpcController, ipc: JsonRpcController)

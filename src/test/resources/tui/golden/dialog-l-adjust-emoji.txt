@@ -22,9 +22,9 @@
  [7] System       │                                   Adjust: loglevel level=DEBUG logger=ROOT                                                                  
  [8] Logs         │                                   ROOT: logs at INFO now (set on it: INFO), DEBUG after.                                                    
  [9] Ops          │                                   Every logger with no level of its own follows it.                                                         
-                  │                                   It lasts until the node restarts; loglevel reset puts it back.                                            
- graphics text    │                                   Undo: loglevel reset returns every changed logger to the level it had.                                    
-                  │                                                                                                                                             
+ [0] Mining       │                                   It lasts until the node restarts; loglevel reset puts it back.                                            
+                  │                                   Undo: loglevel reset returns every changed logger to the level it had.                                    
+ graphics text    │                                                                                                                                             
                   │                                   [ Cancel ]     Apply        Tab moves  Enter accepts  Esc cancels                                         
                   │                                   ──────────────────────────────────────────────────────────────────────                                    
                   │ 11:58:34 INFO  RegularSync: current=21884097 best=21884102 lag=5                                                                            

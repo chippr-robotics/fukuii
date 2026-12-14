@@ -17,6 +17,7 @@ import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.consensus.mining.MiningConfigs
 import com.chipprbots.ethereum.consensus.mining.TestMining
 import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGenerator
+import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.Timestamp
@@ -149,9 +150,10 @@ class EthConfigForkSelectionSpec
     response shouldBe ConfigResponse(None, None, None)
 
   // Spec 032 slice 7 (T071): a chain that sets `bogota-timestamp` (no shipped chain does) lists Bogotá as a fork of its
-  // own, with Amsterdam's precompiles and system contracts and the BPO2 blob entry it inherits (go-ethereum
-  // `BlobConfig(forks.Bogota)` has no Bogota entry and walks down the BPO chain).
-  it should "list a scheduled Bogota after Amsterdam, inheriting Amsterdam's contracts and BPO2's blobs" in new TestSetup:
+  // own, with Amsterdam's precompiles and the BPO2 blob entry it inherits (go-ethereum `BlobConfig(forks.Bogota)` has
+  // no Bogota entry and walks down the BPO chain). Its system contracts are Amsterdam's plus EIP-8483's two PQ
+  // registration predeploys (spec 033 T020), under the EIP's constant names, at the default (provisional) addresses.
+  it should "list a scheduled Bogota after Amsterdam, with Amsterdam's contracts plus EIP-8483's, and BPO2's blobs" in new TestSetup:
     override def headTime: Long = 570L
     override def forkTimestamps: ForkTimestamps =
       super.forkTimestamps.copy(amsterdamTimestamp = Some(570L), bogotaTimestamp = Some(600L))
@@ -164,10 +166,28 @@ class EthConfigForkSelectionSpec
     response.last.value shouldBe bogota
     bogota.blobSchedule.value shouldBe BlobScheduleConfig(BigInt(14), BigInt(21), BigInt(11684671))
     bogota.precompiles shouldBe amsterdam.precompiles
-    bogota.systemContracts shouldBe amsterdam.systemContracts
+    bogota.systemContracts shouldBe amsterdam.systemContracts ++ Map(
+      "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS" -> Address("0x0000A087e18201ADFAb5f03b33Cb571F7E158344"),
+      "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS" -> Address("0x00001d225e8c1148b8f9C412a514727f9808ee20")
+    )
     bogota.systemContracts.keySet should contain("BUILDER_DEPOSIT_CONTRACT_ADDRESS")
+    amsterdam.systemContracts.keySet should not contain "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS"
+    amsterdam.systemContracts.keySet should not contain "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS"
     // The fork-id value is not compared here: this fixture's base config keeps unpassed block forks at head 0, where
     // the fold stops, so every entry carries one hash. ForkIdBogotaSpec pins Bogota's checksum.
+
+  // The advertised PQ registration contracts are the ones execution calls: a chain conf's override reaches both.
+  it should "advertise a chain's own EIP-8483 contract addresses at Bogota" in new TestSetup:
+    override def headTime: Long = 600L
+    override def forkTimestamps: ForkTimestamps =
+      super.forkTimestamps.copy(amsterdamTimestamp = Some(570L), bogotaTimestamp = Some(600L))
+    override def validatorPq: Option[Address] = Some(Address("0x00000000000000000000000000000000000a8483"))
+    override def builderPq: Option[Address] = Some(Address("0x00000000000000000000000000000000000b8483"))
+
+    val contracts: Map[String, Address] =
+      ethService.config(ConfigRequest()).unsafeRunSync().toOption.value.current.value.systemContracts
+    contracts("VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS") shouldBe validatorPq.value
+    contracts("BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS") shouldBe builderPq.value
 
   it should "report Bogota as current once the head reaches it, with nothing after it" in new TestSetup:
     override def headTime: Long = 600L
@@ -193,10 +213,16 @@ class EthConfigForkSelectionSpec
       bpo2Timestamp = Some(540L)
     )
 
+    /** EIP-8483 `*-pq-registration-request-predeploy-address`; `None` (not declared) takes the default. */
+    def validatorPq: Option[Address] = None
+    def builderPq: Option[Address] = None
+
     override lazy val blockchainConfig: BlockchainConfig = super.blockchainConfig.copy(
       networkType = NetworkType.ETH,
       forkTimestamps = forkTimestamps,
-      blobSchedule = blobSchedule
+      blobSchedule = blobSchedule,
+      validatorPqRegistrationAddress = validatorPq,
+      builderPqRegistrationAddress = builderPq
     )
 
     val blockGenerator: PoWBlockGenerator = mock[PoWBlockGenerator]

@@ -66,6 +66,36 @@ class ChainSpecValidatorSpec extends AnyFlatSpec with Matchers:
     e.render should include("etc-fork-1-block-number")
   }
 
+  "olympia-block-number" should "stay readable for its deprecation release (B-702): London's alias on ETH, the sentinel on ETC" taggedAs
+    UnitTest in {
+      // hive's fukuii.sh sets it next to london-block-number for images that predate that key.
+      valid("sepolia", entry("sepolia").set("olympia-block-number", "0"))
+      valid("etc", entry("etc").set("olympia-block-number", "1000000000000000000"))
+      single(
+        "sepolia",
+        entry("sepolia").set("olympia-block-number", "5"),
+        "InvalidChainParameter",
+        "olympia-block-number"
+      )
+      single("etc", entry("etc").set("olympia-block-number", "5"), "InvalidChainParameter", "olympia-block-number")
+    }
+
+  "a list written as indexed keys" should "be read as the list it is, as -D properties write one (hive's DAO drain list)" taggedAs
+    UnitTest in {
+      val dao = entry("hive")
+        .set("homestead-block-number", "0")
+        .set("dao.fork-block-number", "1920000")
+        .set("dao.fork-block-hash", "00" * 32)
+        .set("dao.block-extra-data", "dao-hard-fork")
+        .set("dao.block-extra-data-range", 10)
+        .set("dao.refund-contract-address", "bf4ed7b27f1d666546e30d74d50d173d20bca754")
+        .set("dao.include-on-fork-id-list", true)
+        .set("dao.drain-list.0", "d4fe7bc31cedb7bfb8a345f31e668033056b2728")
+        .set("dao.drain-list.1", "b3fb0e5aba0e20e5c49d252dfd30e102b171a425")
+      valid("hive", dao).blockchainConfig.daoForkConfig.map(_.drainList.size) shouldBe Some(2)
+      single("hive", entry("hive").set("dao.drain-list.x", "00"), "UnknownField", "'dao.drain-list.x'")
+    }
+
   "DeploymentKeyInChainSpec" should "send a profile key back to the profile" taggedAs UnitTest in {
     single("etc", entry("etc").set("mining.protocol", "pow"), "DeploymentKeyInChainSpec", "'mining.protocol'")
     single("etc", entry("etc").set("sync.snap-sync.storage-scheme", "hash"), "DeploymentKeyInChainSpec", "storage")

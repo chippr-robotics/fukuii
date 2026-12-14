@@ -5,7 +5,8 @@ classpath (`conf/base/chains/*.conf`, included by `conf/base/blockchains.conf:17
 `scripts/ephemery/fetch-genesis.sh` generates into the operator directory. Operator entries live in
 `fukuii.blockchains.custom-chains-dir` and are named `<chainKey>-chain.conf`; a genesis JSON sits beside them. The
 machine-readable shape is [chainspec.schema.json](./chainspec.schema.json) (JSON Schema draft 2020-12, the HOCON
-rendered as JSON); `ChainSpecSchemaSyncSpec` keeps it equal to the loader's tables.
+rendered as JSON); `ChainSpecSchemaSyncSpec` keeps it equal to the loader's tables. Each release attaches the copy
+it validates against as `fukuii-chainspec-schema-<version>.json` (T068).
 
 Rules of thumb:
 - **Chain keys** describe the chain: consensus, forks, genesis, bootnodes, MESS, the default sync mode, optional
@@ -32,6 +33,7 @@ Rules of thumb:
 | `*-timestamp` (`shanghai`, `cancun`, `prague`, `osaka`, `amsterdam`, `bpo1`, `bpo2`) | integer seconds | optional | eth only | Timestamp fork activations. Any of them on an ethash-pow entry is an error. |
 | `blob-schedule.{cancun,prague,bpo1,bpo2}` | `{ target, max, base-fee-update-fraction }` | when a blob fork is declared | eth | EIP-7840/7892 blob parameters. |
 | `deposit-contract-address` | address | optional | eth | EIP-6110 deposit contract. |
+| `validator-pq-registration-request-predeploy-address`, `builder-pq-registration-request-predeploy-address` | address | optional | eth | EIP-8483 PQ registration predeploys, called from Bogotá. Provisional; absent → the execution-specs devnet value. A declared value that is not a 20-byte address refuses to start. |
 | `*-block-number` (see schema `required`) | decimal string; `"1000000000000000000"` = never | yes (the 24 the loader reads unconditionally) | both | Block-number fork activations. ETH entries carry the ETC forks as sentinels and vice versa. |
 | `olympia-block-number`, `arrow-glacier-block-number`, `gray-glacier-block-number` | decimal string | optional | both / eth | Optional block forks (absent → never). |
 | `spiral-gas-target`, `olympia-gas-target` | integer or decimal string | optional | etc | Fork-embedded gas-limit targets (ECIP-1121). |

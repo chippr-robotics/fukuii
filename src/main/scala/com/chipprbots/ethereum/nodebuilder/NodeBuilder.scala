@@ -32,11 +32,13 @@ import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
 import com.chipprbots.ethereum.blockchain.sync.OperatorBlockingBlacklist
 import com.chipprbots.ethereum.blockchain.sync.ScoringBlacklist
 import com.chipprbots.ethereum.blockchain.sync.SyncController
+import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.consensus.Consensus
 import com.chipprbots.ethereum.consensus.ConsensusAdapter
 import com.chipprbots.ethereum.consensus.ConsensusImpl
 import com.chipprbots.ethereum.consensus.mess.MESSConfig
 import com.chipprbots.ethereum.consensus.mining.MiningBuilder
+import com.chipprbots.ethereum.consensus.mining.MiningConfig
 import com.chipprbots.ethereum.consensus.mining.MiningConfigBuilder
 import com.chipprbots.ethereum.db.components.*
 import com.chipprbots.ethereum.db.components.Storages.PruningModeComponent
@@ -110,7 +112,7 @@ trait ActorSystemBuilder:
   // Physical Classic ActorSystem. Not implicit — callers use classicSystem directly.
   // Test builders inherit this without getting a Typed system: ActorSystem[Nothing] collision.
   lazy val classicSystem: org.apache.pekko.actor.ActorSystem =
-    org.apache.pekko.actor.ActorSystem(s"fukuii_${instanceConfig.instanceId}", ConfigFactory.load())
+    org.apache.pekko.actor.ActorSystem(s"fukuii_${instanceConfig.blockchains.network}", ConfigFactory.load())
 
 // Mixed into production Node only. Wraps the Classic system as the Typed surface used by builders.
 trait TypedActorSystemProvider:
@@ -166,8 +168,8 @@ trait StorageBuilder:
           with Storages.DefaultStorages
           with InstanceConfigProvider:
           override def instanceConfig: InstanceConfig = self.instanceConfig
-          // The guard as this instance's configuration has it, the value its capabilities are made from: the default
-          // reads the process-wide configuration, which another instance of a multi-instance run does not share.
+          // The guard as the node's configuration has it, the value its capabilities are made from, not the
+          // process-wide `Config` the default reads (a node built from another config, as in tests, differs).
           override protected def statePathLive: Boolean = self.instanceConfig.statePathLive
           override protected def stateMayBeDestroyed: Boolean = self.instanceConfig.testmode
           override protected def stateConfig: com.chipprbots.ethereum.db.storage.pathstate.StateConfig =
@@ -382,6 +384,14 @@ trait ConsensusBuilder:
   import com.chipprbots.ethereum.consensus.engine.InvalidChainReporter
 
   lazy val blockValidation = new BlockValidation(mining, blockchainReader, blockQueue)
+
+  /** The process's Ethash light caches (spec 031 S1): the one provider the seal validator reads, for the stratum share
+    * verification to share (S4) instead of building its own. The validators are objects, so the provider is the
+    * process-wide [[com.chipprbots.ethereum.consensus.pow.EthashCacheProvider.shared]]; this names it for the node.
+    */
+  lazy val ethashCacheProvider: com.chipprbots.ethereum.consensus.pow.EthashCacheProvider =
+    com.chipprbots.ethereum.consensus.pow.EthashCacheProvider.shared
+
   lazy val blockExecution = new BlockExecution(
     blockchain,
     blockchainReader,
@@ -462,8 +472,16 @@ trait ConsensusBuilder:
       // on the unified layout, a block after the merge that is not built on the head is adopted on layers (B-220)
       Some(ChainImporter.adoptingOnLayers(blockchainReader, blockchainWriter, blockExecution, blockchain)),
       // on the hash store, a block after the merge stored with its state is made the head without being executed again
-      Some(ChainImporter.knownBlockAsHead(blockchainReader, blockchainWriter, blockchain))
+      Some(ChainImporter.knownBlockAsHead(blockchainReader, blockchainWriter, blockchain)),
+      // spec 023 S5b-4: admin_importChain stops at a block boundary once the node is fenced
+      fence = chainImportFence
     )
+
+  /** The fence a strict chain import looks at before each block: the node's fence signal ([[Node]]), none in a cake
+    * that has no fence (a test's).
+    */
+  protected def chainImportFence: com.chipprbots.ethereum.utils.FenceState =
+    com.chipprbots.ethereum.utils.FenceState.Never
 
   /** The count of what the node could not follow, on the unified layout (spec 018 C5a part 6): 64 refused fork choices
     * in a row for a fault of this node, and no less than 64 slots; at once for a chain that cannot be reached. '''It
@@ -771,6 +789,8 @@ object PendingTransactionsManagerBuilder:
       TxPoolConfigBuilder & BlockchainBuilder & StorageBuilder & EventTopicsBuilder & TxGossipGateBuilder =>
 
     lazy val pendingTransactionsManager: org.apache.pekko.actor.typed.ActorRef[PendingTransactionsManager.Command] =
+      // the objects the pool's frame evaluation threads would otherwise make on first use, made here first (TL3)
+      com.chipprbots.ethereum.transactions.FrameClaimEvaluator.prepare()
       classicSystem.spawn(
         Behaviors
           .supervise(
@@ -782,7 +802,14 @@ object PendingTransactionsManagerBuilder:
               pendingTxTopic,
               blockchainReader,
               storagesInstance.storages.stateStorage,
-              txGossipGate = txGossipGate
+              txGossipGate = txGossipGate,
+              codeByHash = hash => storagesInstance.storages.evmCodeStorage.get(hash.value),
+              framePrefixSimulator = Some(
+                new com.chipprbots.ethereum.ledger.FramePrefixSimulator(
+                  blockchainReader,
+                  storagesInstance.storages.evmCodeStorage
+                )
+              )
             )
           )
           .onFailure[Throwable](
@@ -810,7 +837,7 @@ object TransactionHistoryServiceBuilder:
 trait PendingSourceBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & MiningConfigBuilder & OmmersPoolBuilder &
     PendingTransactionsManagerBuilder & TxPoolConfigBuilder & ActorSystemBuilder & EngineApiBuilder &
-    EventTopicsBuilder & SyncControllerRefBuilder & SecureRandomBuilder & InstanceConfigProvider =>
+    EventTopicsBuilder & SyncControllerRefBuilder & SecureRandomBuilder & InstanceConfigProvider & FenceSignalBuilder =>
 
   /** Whether the node is syncing, as `eth_syncing` says it (B-649): the PoW pending block builds nothing while it is,
     * and `eth_getWork` gives no work. One probe for both, which keeps its answer for a second.
@@ -848,7 +875,9 @@ trait PendingSourceBuilder:
             syncing = syncingProbe,
             workNotifyTls = notifyTls,
             // B-627, B-650: the pool's new transactions are built into the template again
-            pendingTxTopic = Some(pendingTxTopic)
+            pendingTxTopic = Some(pendingTxTopic),
+            // spec 023 S5b-2: nothing is built or served while the node is fenced
+            fence = fenceSignal
           )
         )(PendingSource.Unavailable)
       // B-624: go-ethereum >= 1.14's `Miner.getPending`: a block built on demand on the head by the Engine API's own
@@ -866,6 +895,533 @@ trait PendingSourceBuilder:
           // go-ethereum's `miner.ExtraData` (B-631)
           extraData = miningConfig.headerExtraData
         )
+
+/** The stratum server's abuse policy and worker statistics (spec 031 S6), made where `fukuii.mining.stratum.enabled` is
+  * true: the policy is always on with stratum (the operator's opt-out is `abuse.whitelist`), and `admin_stratumBan`
+  * edits the same instance the server enforces.
+  */
+trait StratumAbuseBuilder:
+  self: InstanceConfigProvider =>
+
+  private lazy val enabledStratum: Option[com.chipprbots.ethereum.stratum.StratumConfig] =
+    com.chipprbots.ethereum.stratum.StratumConfig.from(instanceConfig.config).toOption.filter(_.enabled)
+
+  lazy val stratumAbuse: Option[com.chipprbots.ethereum.stratum.AbusePolicy] =
+    enabledStratum.map(c => new com.chipprbots.ethereum.stratum.AbusePolicy(c.abuse))
+
+  lazy val stratumWorkerStats: Option[com.chipprbots.ethereum.stratum.WorkerStats] =
+    enabledStratum.map(c => new com.chipprbots.ethereum.stratum.WorkerStats(c.statsRetention))
+
+  /** The running stratum service as the `pool` namespace reads it (spec 031 S7): the same policy and statistics the
+    * server's sessions use, and the event outbox once it opens.
+    */
+  lazy val stratumPool: Option[com.chipprbots.ethereum.stratum.StratumPool] =
+    for
+      config <- enabledStratum
+      abuse <- stratumAbuse
+      stats <- stratumWorkerStats
+    yield new com.chipprbots.ethereum.stratum.StratumPool(config, stats, abuse)
+
+  /** The operator's managed miners (spec 031 S8c, FR-068), with stratum enabled and a `managed-miners` list: polled
+    * from the start of the stratum server (`StdNode`), on threads of their own. Whether a miner's pool is this node is
+    * decided against the listeners, the configured public address and this host's own addresses, read once here.
+    */
+  lazy val stratumMiners: Option[com.chipprbots.ethereum.stratum.miners.ManagedMiners] =
+    enabledStratum.filter(_.managedMiners.nonEmpty).map { config =>
+      import com.chipprbots.ethereum.stratum.miners.StratumEndpoints
+      new com.chipprbots.ethereum.stratum.miners.ManagedMiners(
+        config.managedMiners,
+        StratumEndpoints(
+          config.listeners,
+          instanceConfig.Network.Server.advertisedAddress,
+          StratumEndpoints.localAddresses()
+        )
+      )
+    }
+
+/** The `pool` JSON-RPC namespace (spec 031 S7, research R-12). */
+trait PoolServiceBuilder:
+  self: StratumAbuseBuilder =>
+
+  lazy val poolService: com.chipprbots.ethereum.jsonrpc.PoolService =
+    new com.chipprbots.ethereum.jsonrpc.PoolService(stratumPool)
+
+/** The stratum service's JobManager (spec 031 S2, B-771): dark. It runs only where `fukuii.mining.stratum.internal`
+  * turns it on ([[com.chipprbots.ethereum.stratum.job.JobManagerConfig]]); `StdNode` calls [[spawnStratumJobManager]]
+  * only then, so a node without those keys makes none of it. It never touches the node's block generator, pending block
+  * or sync probe: `eth_getWork` and `eth_submitWork` answer as they do without it.
+  */
+trait StratumJobsBuilder:
+  self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & MiningConfigBuilder & OmmersPoolBuilder &
+    PendingTransactionsManagerBuilder & TxPoolConfigBuilder & ActorSystemBuilder & EventTopicsBuilder &
+    SyncControllerRefBuilder & InstanceConfigProvider & SecureRandomBuilder & RpcIdentityBuilder & StratumAbuseBuilder &
+    NodeKeyBuilder =>
+
+  /** `fukuii.mining.stratum` (spec 031 S3); Left where a key is out of range. */
+  lazy val stratumConfig: Either[String, com.chipprbots.ethereum.stratum.StratumConfig] =
+    com.chipprbots.ethereum.stratum.StratumConfig.from(instanceConfig.config)
+
+  // set as the server stops: a session that ends then is closed for `shutdown` (its session.closed event)
+  private val stratumStopping = new java.util.concurrent.atomic.AtomicBoolean(false)
+
+  // the event outbox, its found-block tracker and the tracker's head subscription, for the close (spec 031 S7)
+  @volatile private var stratumEventsOpen: Option[
+    (
+        com.chipprbots.ethereum.stratum.events.EventOutbox,
+        com.chipprbots.ethereum.stratum.FoundBlockTracker,
+        org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.jsonrpc.NewBlockImported]
+    )
+  ] = None
+
+  /** Opens the event outbox at `<datadir>/pool-events` and its found-block tracker, where `events.enabled` (spec 031
+    * S7, research R-11, R-13): before the stratum server binds, so the first session's events have somewhere to go.
+    * Left, naming why, where the store cannot be opened or is not this node's or this chain's; the store is closed
+    * then.
+    */
+  def openStratumEvents(config: com.chipprbots.ethereum.stratum.StratumConfig): Either[String, Unit] =
+    import com.chipprbots.ethereum.stratum.events.*
+    if !config.events.enabled then Right(())
+    else
+      val dir = java.nio.file.Paths.get(instanceConfig.config.getString("datadir"), "pool-events")
+      val opened =
+        try
+          java.nio.file.Files.createDirectories(dir)
+          Right(
+            com.chipprbots.ethereum.db.dataSource
+              .RocksDbDataSource(EventOutbox.storeConfig(dir), EventOutbox.Namespaces)
+          )
+        catch
+          case scala.util.control.NonFatal(e) =>
+            Left(s"Refusing to start: the stratum event store at $dir cannot be opened (${e.getMessage})")
+      opened.flatMap { store =>
+        val nodeId = org.bouncycastle.util.encoders.Hex.toHexString(
+          nodeKey.getPublic.asInstanceOf[org.bouncycastle.crypto.params.ECPublicKeyParameters].toNodeId
+        )
+        val settings = OutboxSettings(config.events.retentionCount, config.events.retentionAge)
+        val outbox =
+          try EventOutbox.open(store, nodeId, blockchainConfig.chainId.value, settings)
+          catch case scala.util.control.NonFatal(e) => Left(s"it cannot be read (${e.getMessage})")
+        outbox match
+          case Left(why) =>
+            try store.close()
+            catch case scala.util.control.NonFatal(_) => ()
+            Left(
+              s"Refusing to start: the stratum event store at $dir: $why. Set " +
+                s"${com.chipprbots.ethereum.stratum.StratumConfig.Prefix}.events.enabled = false to start without it."
+            )
+          case Right(outbox) =>
+            // B-845: a consumer upgrading from a node that wrote share events must be told they stopped
+            if !config.events.shares then
+              log.info(
+                s"Stratum events: share and session events are off (${com.chipprbots.ethereum.stratum.StratumConfig.Prefix}" +
+                  ".events.shares = false); only block events are written. A payout consumer that reads pool_events " +
+                  "or pool_subscribe sets it to true."
+              )
+            try attachStratumEvents(config, outbox, nodeId, dir)
+            catch
+              case scala.util.control.NonFatal(e) =>
+                // the store is never left open, holding its LOCK, where the start is refused
+                outbox.close()
+                Left(s"Refusing to start: the stratum event store at $dir cannot be read (${e.getMessage})")
+      }
+
+  // the found-block tracker on an open outbox, its head subscription, and the pool's view of both
+  private def attachStratumEvents(
+      config: com.chipprbots.ethereum.stratum.StratumConfig,
+      outbox: com.chipprbots.ethereum.stratum.events.EventOutbox,
+      nodeId: String,
+      dir: java.nio.file.Path
+  ): Either[String, Unit] =
+    import com.chipprbots.ethereum.stratum.FoundBlockTracker
+    val restored = outbox.foundAtOpen.flatMap { (k, v) =>
+      val block = FoundBlockTracker.decode(k, v)
+      // a record that does not decode is a found block no longer followed: said, with its key, never silently
+      if block.isEmpty then
+        log.warn(
+          s"A stratum found-block record does not decode and is skipped: key ${org.bouncycastle.util.encoders.Hex.toHexString(k)}"
+        )
+      block
+    }
+    val chain = new FoundBlockTracker.Chain:
+      def canonicalHash(height: BigInt): Option[ByteString] =
+        blockchainReader.getCanonicalHashByNumber(height).map(_.value)
+      def ommersOf(hash: org.apache.pekko.util.ByteString): Seq[ByteString] =
+        blockchainReader
+          .getBlockBodyByHash(com.chipprbots.ethereum.domain.BlockHash(hash))
+          .fold(Seq.empty[org.apache.pekko.util.ByteString])(_.uncleNodesList.map(_.hash.value))
+    val tracker = new FoundBlockTracker(
+      (body, found) => outbox.appendDurable(body, found),
+      chain,
+      config.events.statusFinalDepth,
+      restored
+    )
+    val heads = classicSystem.spawn(
+      org.apache.pekko.actor.typed.scaladsl.Behaviors.receiveMessage[com.chipprbots.ethereum.jsonrpc.NewBlockImported] {
+        event =>
+          if event.head then tracker.onHead(event.block.number.value)
+          org.apache.pekko.actor.typed.scaladsl.Behaviors.same
+      },
+      "stratum-found-blocks"
+    )
+    blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Subscribe(heads)
+    // a restart resumes the blocks it followed from the head as it is now
+    tracker.onHead(blockchainReader.getBestBlockNumber)
+    stratumEventsOpen = Some((outbox, tracker, heads))
+    stratumPool.foreach(_.attach(outbox, tracker))
+    log.info(
+      s"Stratum event outbox open at $dir (node $nodeId): seqs ${outbox.oldestSeq} to ${outbox.nextSeq - 1} " +
+        s"held, ${tracker.following} found blocks following (unsettled, not yet at the final depth)"
+    )
+    Right(())
+
+  /** Drains and closes the event outbox, once the stratum server and the actor system no longer write to it; nothing
+    * where it never opened. Never throws.
+    */
+  def closeStratumEvents(): Unit =
+    // Option(...).flatten: a start refused while a parent trait initialises runs the stop before this field is set (B-399)
+    Option(stratumEventsOpen).flatten.foreach { (outbox, _, heads) =>
+      blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Unsubscribe(heads)
+      Option(stratumPool).flatten.foreach(_.detach())
+      outbox.close()
+    }
+    stratumEventsOpen = None
+
+  // the running server and its verification and DAG-generation threads, for the stop; closed by the shutdown, so that
+  // a restore racing it never binds (spec 023 S5b-2)
+  private val stratumSlot =
+    new com.chipprbots.ethereum.stratum.StratumServerSlot[com.chipprbots.ethereum.stratum.StratumServer](_.stop())
+
+  // the configuration and JobManager the server was last started with, for a start again in this process (spec 023
+  // S5b-2: the unfence)
+  @volatile private var stratumStartedWith: Option[
+    (
+        com.chipprbots.ethereum.stratum.StratumConfig,
+        org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.stratum.job.JobManager.Command]
+    )
+  ] = None
+
+  /** Starts the stratum server of `config` on the JobManager `jobs` (spec 031 S3): each TLS listener's context is
+    * loaded and registered with the reload loop, and every listener bound. The future fails where one cannot bind.
+    *
+    * Submitted work is judged by a [[com.chipprbots.ethereum.stratum.share.ShareValidator]] (S4, T047): the hashimoto
+    * of the job's own epoch, from the shared `EthashCacheProvider` (light, the default) or, in `full-dag` mode, from an
+    * `EthashDatasetProvider` of the pool's own DAG directory where its DAG is ready, classifies it, and a solution
+    * within the network target is handed to import (`SyncProtocol.MinedBlock`), one per parent, only after the header
+    * check `eth_submitWork` makes (`blockHeaderValidator.validateHeaderOnly`, the Ethash seal on PoW).
+    */
+  def startStratumServer(
+      config: com.chipprbots.ethereum.stratum.StratumConfig,
+      jobs: org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.stratum.job.JobManager.Command]
+  ): scala.concurrent.Future[Seq[org.apache.pekko.stream.scaladsl.Tcp.ServerBinding]] =
+    given scala.concurrent.ExecutionContext = classicSystem.dispatcher
+    stratumSlot.ensureOpen()
+    // the threads built for it: shut down where the build throws, so that a restore retried does not leak them
+    val built = scala.collection.mutable.ListBuffer.empty[java.util.concurrent.ExecutorService]
+    val server =
+      try buildStratumServer(config, jobs, built)
+      catch
+        case scala.util.control.NonFatal(e) =>
+          built.foreach(_.shutdownNow(): Unit)
+          throw e
+    stratumStopping.set(false)
+    // refused, with the threads shut down, where the shutdown has closed the slot meanwhile
+    stratumSlot.record(server, built.toList)
+    stratumStartedWith = Some(config -> jobs)
+    server
+      .start()
+      .map(Option(_))
+      .recoverWith {
+        // a stop overtook the bind (B-897): the server unbound its listeners itself. The shutdown's close is refused
+        // as ever; a fence's stop is not a failure of the start (its restore binds a new server): not served now
+        case _: com.chipprbots.ethereum.stratum.StratumServer.StoppedWhileStarting if stratumSlot.isClosed =>
+          scala.concurrent.Future.failed(com.chipprbots.ethereum.stratum.StratumServerSlot.Closed())
+        case _: com.chipprbots.ethereum.stratum.StratumServer.StoppedWhileStarting =>
+          log.info("The stratum server was stopped while its listeners bound: not serving until it is started again")
+          scala.concurrent.Future.successful(None)
+      }
+      .flatMap {
+        case None        => scala.concurrent.Future.successful(Nil)
+        case Some(bound) =>
+          // the shutdown closed the slot while the listeners bound: its stop may have found none bound, so unbind them
+          // here
+          if stratumSlot.isClosed then
+            server
+              .stop()
+              .transformWith(_ =>
+                scala.concurrent.Future.failed(com.chipprbots.ethereum.stratum.StratumServerSlot.Closed())
+              )
+          else
+            // only while this server is the one recorded, under the slot's lock: a stop that took it (and unbound its
+            // listeners) clears served after this, or this does not run
+            stratumSlot.whileCurrent(server)(stratumPool.foreach(_.served(true))): Unit
+            scala.concurrent.Future.successful(bound)
+      }
+
+  // the server of startStratumServer, not started; each thread pool it builds is added to `built` as it is made
+  private def buildStratumServer(
+      config: com.chipprbots.ethereum.stratum.StratumConfig,
+      jobs: org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.stratum.job.JobManager.Command],
+      built: scala.collection.mutable.ListBuffer[java.util.concurrent.ExecutorService]
+  ): com.chipprbots.ethereum.stratum.StratumServer =
+    import com.chipprbots.ethereum.stratum.*
+    import com.chipprbots.ethereum.stratum.job.JobManager
+    import com.chipprbots.ethereum.consensus.mining.ifEthash
+    import org.apache.pekko.actor.typed.scaladsl.AskPattern.*
+    val tls = config.listeners
+      .filter(_.tls)
+      .map { l =>
+        com.chipprbots.ethereum.tls.TlsServerEngine.stratum(instanceConfig.config, l.index, secureRandom) match
+          case Right(Some(ctx)) =>
+            tlsReloader.register(l.reloadName, ctx)
+            l.index -> ctx
+          case Right(None) => throw new IllegalStateException(s"${l.path}.tls: TLS is not configured")
+          case Left(error) => throw new IllegalStateException(error.message)
+      }
+      .toMap
+    val ethash = mining.ifEthash[com.chipprbots.ethereum.consensus.pow.PoWMining](identity)(
+      throw new IllegalStateException("stratum mining needs the Ethash mining protocol")
+    )
+    import com.chipprbots.ethereum.stratum.share.*
+    val ecip1099 = blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
+    val verification = ShareValidator.verificationPool(config.verificationThreads, config.verificationQueue)
+    built += verification
+    StratumMetrics.verifyQueue(() => verification.getQueue.size)
+    StratumMetrics.verifyQueueCapacity(config.verificationQueue)
+    val light = ShareValidator.lightPow(ecip1099)
+    val pow: ShareValidator.Pow = config.verification.mode match
+      case VerificationMode.Light => light
+      case VerificationMode.FullDag =>
+        val dagDir = config.verification
+          .dagDirectory(instanceConfig.config.getString("datadir"), ethash.config.specific.ethashDir)
+          .fold(error => throw new IllegalStateException(error), identity)
+        java.nio.file.Files.createDirectories(dagDir)
+        val generation = ShareValidator.dagGenerationPool()
+        built += generation
+        val datasets = new com.chipprbots.ethereum.consensus.pow.EthashDatasetProvider(
+          dagDir,
+          config.verification.dagLookahead,
+          generation,
+          retryBackoff = config.verification.dagRetryBackoff
+        )
+        datasets.onHead(blockchainReader.getBestBlockNumber.toLong, ecip1099)
+        val rotation = ShareValidator.dagRotationPool()
+        built += rotation
+        val follow = ShareValidator.headFollower(datasets, ecip1099, rotation)
+        val full = ShareValidator.fullPow(ecip1099, datasets.lookup, light)
+        (job, nonce) =>
+          follow(job)
+          full(job, nonce)
+    given org.apache.pekko.actor.typed.Scheduler = classicSystem.toTyped.scheduler
+    given org.apache.pekko.util.Timeout =
+      org.apache.pekko.util.Timeout(scala.concurrent.duration.Duration(10, "seconds"))
+    given scala.concurrent.ExecutionContext = classicSystem.dispatcher
+    val validator = new ShareValidator(
+      lookup = id => jobs.ask[JobManager.LookupResult](JobManager.Lookup(id, _)),
+      pow = pow,
+      sealCheck = header =>
+        ethash.validators.blockHeaderValidator
+          .validateHeaderOnly(header)(using blockchainConfig)
+          .left
+          .map(_.toString)
+          .map(_ => ()),
+      submitBlock = block =>
+        syncController ! com.chipprbots.ethereum.blockchain.sync.SyncController.WrappedSyncProtocol(
+          com.chipprbots.ethereum.blockchain.sync.SyncProtocol.MinedBlock(block)
+        )
+        com.chipprbots.ethereum.consensus.pow.PoWMiningMetrics.recordBlockMined(0L)
+      ,
+      isKnown = hash => blockchainReader.getBlockHeaderByHash(hash).isDefined,
+      currentWorkNumber = () => blockchainReader.getBestBlockNumber + 1,
+      staleThreshold = ethash.config.generic.staleThreshold,
+      verification = verification,
+      siblingRearm = config.verification.siblingRearm
+    )
+    // S6: the one policy admin_stratumBan edits; a second instance here would split the bans in two, so none is made
+    val abuse = stratumAbuse.getOrElse(
+      throw new IllegalStateException("the stratum abuse policy is not built: fukuii.mining.stratum.enabled is false")
+    )
+    StratumMetrics.bans(abuse.banCount)
+    val deps = StratumConnection.Deps(
+      Session.Settings(
+        dialects = config.listeners.flatMap(_.dialects).toSet,
+        shareDifficulty = config.difficulty.ethproxy,
+        maxLineBytes = config.maxLineBytes,
+        malformedLimit = config.malformedLimit,
+        invalidShareLimit = config.invalidShareLimit,
+        minShareDifficulty = config.minShareDifficulty,
+        vardiff = config.difficulty.vardiff(config.minShareDifficulty),
+        throttleDifficultyFactor = config.abuse.throttleDifficultyFactor,
+        throttleInterval = config.abuse.throttleInterval,
+        maxRequestsPerSecond = config.abuse.maxRequestsPerSecond,
+        es1ShareDifficulty = config.difficulty.es1
+      ),
+      config.idleTimeout,
+      jobs,
+      (job, nonce, mix, difficulty, dialect) => validator.submitJudged(job, nonce, mix, difficulty, dialect.label),
+      abuse = abuse,
+      stats = stratumWorkerStats.getOrElse(
+        throw new IllegalStateException("the stratum worker statistics are not built: stratum is not enabled")
+      ),
+      perLogin = new PerLoginMetrics(config.perLogin, config.maxLogins),
+      // one for the node: every listener's ES1 sessions draw from it
+      extranonces = new ExtranonceAllocator(config.extranonceBytes),
+      firstRequestTimeout = config.firstRequestTimeout,
+      quietResend = config.quietResend,
+      verifyDeadline = config.verification.deadline,
+      // S7: the mining events, into the outbox where it is open; the share rate of pool_status either way
+      events =
+        val sink = stratumEventsOpen.fold[EventSink](EventSink.Off) { (outbox, tracker, _) =>
+          new com.chipprbots.ethereum.stratum.events.OutboxEventSink(
+            outbox,
+            tracker,
+            config.events.includeRemoteAddr,
+            shares = config.events.shares
+          )
+        }
+        stratumPool.fold(sink)(pool => new CountingEventSink(sink, pool.shareRate))
+      ,
+      shuttingDown = () => stratumStopping.get(),
+      // S8: admin_stratumDrain refuses new connections through the same pool the admin service edits
+      draining = () => stratumPool.exists(_.isDraining)
+    )
+    val server = new StratumServer(config, tls, deps)(using classicSystem)
+    stratumPool.foreach(_.countConnections(() => server.limits.open))
+    server
+
+  /** Whether the stratum server runs: started, and not stopped since. */
+  def stratumServerRunning: Boolean = Option(stratumSlot).exists(_.running)
+
+  /** Whether a stratum server was started once in this process: [[restartStratumServer]] binds a new one on its
+    * JobManager.
+    */
+  def stratumServerStarted: Boolean = Option(stratumStartedWith).flatten.isDefined
+
+  /** Starts the stratum server again after [[stopStratumServer]], in this process (spec 023 S5b-2, the unfence): a new
+    * server, with new verification threads and TLS contexts, on the JobManager and configuration of the last start; the
+    * event outbox, the abuse policy, the worker statistics and the managed miners are the ones that stayed open. The
+    * future fails where the server never started, runs already, or a listener cannot bind; after a failed bind the
+    * half-started server is stopped, so that a retry starts clean. It fails at once, with
+    * [[com.chipprbots.ethereum.stratum.StratumServerSlot.Closed]], once the shutdown has stopped the server: nothing
+    * binds on a node going down.
+    */
+  def restartStratumServer(): scala.concurrent.Future[Seq[org.apache.pekko.stream.scaladsl.Tcp.ServerBinding]] =
+    given scala.concurrent.ExecutionContext = classicSystem.dispatcher
+    Option(stratumStartedWith).flatten match
+      case _ if Option(stratumSlot).forall(_.isClosed) =>
+        scala.concurrent.Future.failed(com.chipprbots.ethereum.stratum.StratumServerSlot.Closed())
+      case None =>
+        scala.concurrent.Future.failed(new IllegalStateException("the stratum server was never started"))
+      case Some(_) if stratumServerRunning =>
+        scala.concurrent.Future.failed(new IllegalStateException("the stratum server runs already"))
+      case Some((config, jobs)) =>
+        scala.concurrent.Future
+          .fromTry(scala.util.Try(startStratumServer(config, jobs)))
+          .flatten
+          .recoverWith { case e =>
+            stopStratumServer(MiningQuiesceBuilder.StratumStopWait)
+            scala.concurrent.Future.failed(e)
+          }
+
+  /** Unbinds the stratum listeners and stops the verification threads; nothing where the server never started. The
+    * server is no longer recorded as running even where the stop throws (a `TimeoutException` after `wait`): the
+    * failure is the caller's, and a restore starts a new server.
+    */
+  def stopStratumServer(wait: scala.concurrent.duration.FiniteDuration): Unit =
+    // Option(...): a start refused while a parent trait initialises runs the stop before this field is set (B-399)
+    Option(stratumSlot).foreach(_.stop(wait)(() => stratumStopsNow(), () => stratumStopped()): Unit)
+
+  /** The shutdown's stratum step: [[stopStratumServer]], after which no server starts again in this process (a restore
+    * racing the shutdown fails with [[com.chipprbots.ethereum.stratum.StratumServerSlot.Closed]]).
+    */
+  def closeStratumServer(wait: scala.concurrent.duration.FiniteDuration): Unit =
+    Option(stratumSlot).foreach(_.close(wait)(() => stratumStopsNow(), () => stratumStopped()): Unit)
+
+  private def stratumStopsNow(): Unit =
+    stratumStopping.set(true)
+    Option(stratumPool).flatten.foreach(_.served(false))
+
+  private def stratumStopped(): Unit =
+    com.chipprbots.ethereum.stratum.StratumMetrics.verifyQueue(() => 0)
+    com.chipprbots.ethereum.stratum.StratumMetrics.verifyQueueCapacity(0)
+    com.chipprbots.ethereum.stratum.StratumMetrics.bans(_ => 0)
+
+  /** The JobManager's settings; None where it is off; Left where a key is out of range. */
+  lazy val stratumJobsConfig: Either[String, Option[com.chipprbots.ethereum.stratum.job.JobManagerConfig]] =
+    com.chipprbots.ethereum.stratum.job.JobManagerConfig.from(instanceConfig.config)
+
+  /** Whether this node can run the JobManager: Left where it cannot (an ETH-family chain, a protocol other than plain
+    * PoW, FR-013, or a block generator other than the plain proof-of-work one), else its Ethash mining and the sibling
+    * generator its templates are built by. `StdNode` asks it before any listener binds.
+    */
+  def stratumJobsRunnable: Either[
+    String,
+    (
+        com.chipprbots.ethereum.consensus.pow.PoWMining,
+        com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGeneratorImpl
+    )
+  ] =
+    import com.chipprbots.ethereum.consensus.mining.ifEthash
+    import com.chipprbots.ethereum.stratum.job.*
+    JobManagerConfig
+      .refusal(blockchainConfig.networkType, miningConfig.protocol)
+      .toLeft(())
+      .flatMap { _ =>
+        mining.ifEthash[Either[String, com.chipprbots.ethereum.consensus.pow.PoWMining]](Right(_))(
+          Left("stratum jobs need the Ethash mining protocol")
+        )
+      }
+      .flatMap(ethash => TemplateSource.siblingGenerator(ethash.blockGenerator).map(generator => (ethash, generator)))
+
+  /** Spawns the JobManager with `config`, supervised (it restarts with backoff); Left where this node cannot run it
+    * ([[stratumJobsRunnable]]).
+    */
+  def spawnStratumJobManager(
+      config: com.chipprbots.ethereum.stratum.job.JobManagerConfig
+  ): Either[String, org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.stratum.job.JobManager.Command]] =
+    import com.chipprbots.ethereum.stratum.job.*
+    stratumJobsRunnable.map { case (ethash, generator) =>
+      val scheduler = classicSystem.toTyped.scheduler
+      // its own probe: the node's keeps its answer for a second, which eth_getWork reads
+      val syncing = com.chipprbots.ethereum.jsonrpc.SyncingProbe.fromController(syncController, scheduler)
+      def source(buildContext: scala.concurrent.ExecutionContext): TemplateSource =
+        new GeneratorTemplateSource(
+          blockchainReader,
+          generator,
+          syncing,
+          pendingTransactionsManager,
+          txPoolConfig.getTransactionFromPoolTimeout,
+          ommersPool,
+          ethash.config.specific.ommerPoolQueryTimeout,
+          scheduler,
+          buildContext,
+          blockchainConfig
+        )
+      val settings = JobManager.Settings(
+        staleThreshold = ethash.config.generic.staleThreshold,
+        recommitInterval = com.chipprbots.ethereum.jsonrpc.PoWPendingSource
+          .recommitIntervalOf(ethash.config.generic.recommitInterval),
+        ecip1099BlockNumber = blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong,
+        config = config
+      )
+      classicSystem.spawn(
+        JobManager(
+          settings,
+          source,
+          () => coinbaseProvider.workEtherbase,
+          blockTopic,
+          Some(pendingTxTopic),
+          () => Some(blockchainReader.getBestBlockNumber),
+          () => blockchainReader.getBestBlock,
+          new java.util.concurrent.atomic.AtomicLong(0L),
+          // the cake's `ioRuntime` is on the discovery and port-forwarding builders, both `IORuntime.global`; the
+          // pending source passes the same
+          IORuntime.global,
+          // S7: pool_status' current job
+          onIssued = job => stratumPool.foreach(_.jobIssued(job))
+        ),
+        "stratum-job-manager"
+      )
+    }
 
 trait FilterManagerBuilder:
   self: ActorSystemBuilder & BlockchainBuilder & StorageBuilder & KeyStoreBuilder & PendingTransactionsManagerBuilder &
@@ -952,7 +1508,7 @@ trait EthSimulateServiceBuilder:
 
 trait EthMiningServiceBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & JSONRpcConfigBuilder & SyncControllerBuilder &
-    ActorSystemBuilder & SecureRandomBuilder & InstanceConfigProvider & PendingSourceBuilder =>
+    ActorSystemBuilder & SecureRandomBuilder & InstanceConfigProvider & PendingSourceBuilder & FenceSignalBuilder =>
 
   lazy val ethMiningService = new EthMiningService(
     blockchainReader,
@@ -965,7 +1521,9 @@ trait EthMiningServiceBuilder:
     // one (B-652)
     pendingSource,
     // no work while the node is syncing (B-649)
-    syncingProbe
+    syncingProbe,
+    // spec 023 S5b-2: no work, no solution taken and no miner_start while the node is fenced
+    fence = fenceSignal
   )
 
 /** The node's one gas price oracle (go-ethereum `eth/gasprice`), shared by eth_gasPrice, eth_maxPriorityFeePerGas,
@@ -983,7 +1541,7 @@ trait GasPriceOracleBuilder:
 trait EthTxServiceBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & PendingTransactionsManagerBuilder & MiningBuilder &
     TxPoolConfigBuilder & StorageBuilder & ActorSystemBuilder & InstanceConfigProvider & GasPriceOracleBuilder &
-    EthBlocksServiceBuilder & PendingSourceBuilder =>
+    EthBlocksServiceBuilder & PendingSourceBuilder & FenceSignalBuilder =>
 
   lazy val ethTxService = new EthTxService(
     blockchain,
@@ -996,7 +1554,16 @@ trait EthTxServiceBuilder:
     com.chipprbots.ethereum.jsonrpc.RpcTxSubmission.fromConfig(instanceConfig.config),
     gasPriceOracleOpt = Some(gasPriceOracle),
     _forkChoiceManagerOpt = forkChoiceManagerForRpc,
-    pendingSource = pendingSource
+    pendingSource = pendingSource,
+    codeByHash = hash => storagesInstance.storages.evmCodeStorage.get(hash.value),
+    framePrefixSimulator = Some(
+      new com.chipprbots.ethereum.ledger.FramePrefixSimulator(
+        blockchainReader,
+        storagesInstance.storages.evmCodeStorage
+      )
+    ),
+    // spec 023 S5b-4 (T066): transactions answer -32021 while the node is fenced
+    fence = fenceSignal
   )
 
 trait EthBlocksServiceBuilder:
@@ -1059,11 +1626,13 @@ trait PersonalServiceBuilder:
   )
 
 trait QaServiceBuilder:
-  self: MiningBuilder =>
+  self: MiningBuilder & FenceSignalBuilder =>
 
   lazy val qaService =
     new QAService(
-      mining
+      mining,
+      // spec 023 S5b-2: qa_mineBlocks refused while the node is fenced
+      fence = fenceSignal
     )
 
 trait SyncControllerRefBuilder:
@@ -1076,7 +1645,26 @@ trait FukuiiServiceBuilder:
 
 trait McpServiceBuilder:
   self: PeerManagerActorBuilder & SyncControllerBuilder & ActorSystemBuilder & BlockchainBuilder &
-    BlockchainConfigBuilder & NodeStatusBuilder & StorageBuilder =>
+    BlockchainConfigBuilder & NodeStatusBuilder & StorageBuilder & StratumAbuseBuilder & MiningBuilder &
+    InstanceConfigProvider =>
+
+  /** The stratum service and managed miners the MCP stratum tools read and write (B-896): stratum only on ETC and on a
+    * role that mines; the miner writes only with `fukuii.network.rpc.mcp.miner-writes = true`.
+    */
+  lazy val mcpStratum: com.chipprbots.ethereum.jsonrpc.mcp.McpStratum =
+    val role = instanceConfig.role
+    val refusal =
+      if !com.chipprbots.ethereum.console.TuiView.miningOn(blockchainConfig.networkType) then
+        Some("stratum runs on ETC proof-of-work chains only")
+      else if !RoleProfile.of(role).mayMine then Some(s"the ${role.key} role does not run stratum (only ingest does)")
+      else None
+    com.chipprbots.ethereum.jsonrpc.mcp.McpStratum(
+      pool = stratumPool,
+      miners = stratumMiners,
+      refusal = refusal,
+      coinbase = () => coinbaseProvider.workEtherbase,
+      minerWrites = com.chipprbots.ethereum.jsonrpc.mcp.McpStratum.minerWritesOf(instanceConfig.config)
+    )
 
   lazy val mcpService = new McpService(
     peerManager,
@@ -1084,7 +1672,8 @@ trait McpServiceBuilder:
     blockchainReader,
     blockchainConfig,
     nodeStatusHolder,
-    storagesInstance.storages.transactionMappingStorage
+    storagesInstance.storages.transactionMappingStorage,
+    mcpStratum
   )(using classicSystem.dispatcher, classicSystem.toTyped.scheduler)
 
 trait KeyStoreBuilder:
@@ -1114,15 +1703,18 @@ trait ApisBuilder extends ApisBase:
     val TxPool = "txpool"
     val Trace = "trace"
     val Subscribe = "subscribe"
+    // spec 031 S7: the stratum service's status, workers, found blocks, bans and events. Opt-in on every transport
+    // (in no default list): it carries miners' addresses, and their IPs where opted in
+    val Pool = "pool"
 
   import Apis.*
   override def available: List[String] =
-    List(Eth, Miner, Web3, Net, Personal, Fukuii, Mcp, Debug, Test, Testing, Qa, Admin, TxPool, Trace, Subscribe)
+    List(Eth, Miner, Web3, Net, Personal, Fukuii, Mcp, Debug, Test, Testing, Qa, Admin, TxPool, Trace, Subscribe, Pool)
 
 trait AdminServiceBuilder:
   this: PeerManagerActorBuilder & NodeStatusBuilder & BlockchainBuilder & BlockchainConfigBuilder &
     InstanceConfigProvider & ActorSystemBuilder & ConsensusBuilder & SyncControllerRefBuilder & BlacklistBuilder &
-    NodeAllowlistBuilder & NetworkPeerManagerActorBuilder =>
+    NodeAllowlistBuilder & NetworkPeerManagerActorBuilder & StratumAbuseBuilder & FenceSignalBuilder =>
 
   lazy val adminService: AdminService = new AdminService(
     nodeStatusHolder,
@@ -1154,7 +1746,11 @@ trait AdminServiceBuilder:
       )
     ),
     allowlist = nodeAllowlist,
-    allowlistStore = nodeAllowlistStore
+    allowlistStore = nodeAllowlistStore,
+    stratumAbuse = stratumAbuse,
+    stratumPool = stratumPool,
+    // spec 023 S5b-2: admin_stratumDrain and admin_stratumResume refused while the node is fenced
+    fence = fenceSignal
   )(using classicSystem.toTyped.scheduler)
 
 trait TxPoolServiceBuilder:
@@ -1206,13 +1802,44 @@ trait JSONRpcConfigBuilder:
   lazy val jsonRpcConfig: JsonRpcConfig = JsonRpcConfig(instanceConfig.config, availableApis)
 
 trait JSONRpcControllerBuilder:
-  this: Web3ServiceBuilder & EthInfoServiceBuilder & EthProofServiceBuilder & EthSimulateServiceBuilder &
-    EthMiningServiceBuilder & EthBlocksServiceBuilder & EthTxServiceBuilder & EthUserServiceBuilder &
-    EthFilterServiceBuilder & NetServiceBuilder & PersonalServiceBuilder & DebugServiceBuilder & JSONRpcConfigBuilder &
-    QaServiceBuilder & FukuiiServiceBuilder & McpServiceBuilder & AdminServiceBuilder & TxPoolServiceBuilder &
-    DebugTracingServiceBuilder & TraceServiceBuilder & ActorSystemBuilder =>
+  this: InstanceConfigProvider & Web3ServiceBuilder & EthInfoServiceBuilder & EthProofServiceBuilder &
+    EthSimulateServiceBuilder & EthMiningServiceBuilder & EthBlocksServiceBuilder & EthTxServiceBuilder &
+    EthUserServiceBuilder & EthFilterServiceBuilder & NetServiceBuilder & PersonalServiceBuilder & DebugServiceBuilder &
+    JSONRpcConfigBuilder & QaServiceBuilder & FukuiiServiceBuilder & McpServiceBuilder & AdminServiceBuilder &
+    TxPoolServiceBuilder & PoolServiceBuilder & DebugTracingServiceBuilder & TraceServiceBuilder & ActorSystemBuilder &
+    FenceSignalBuilder & SecureRandomBuilder =>
 
   protected def testService: Option[TestService] = None
+
+  /** Where a non-ingest role sends `eth_sendRawTransaction` (spec 023 S6, FR-010): `fukuii.tx-forward`. `None` on the
+    * ingest, which admits transactions itself, and where no endpoint is configured (-32020). An https endpoint's TLS
+    * profile that does not load stops the start, as for every outbound client (spec 030 FR-012).
+    */
+  lazy val txForwarder: Option[com.chipprbots.ethereum.transactions.TxForwarder] =
+    import com.chipprbots.ethereum.transactions.*
+    import com.chipprbots.ethereum.tls.OutboundTls
+    if instanceConfig.role == com.chipprbots.ethereum.utils.Role.Ingest then None
+    else
+      val config = TxForwardConfig(instanceConfig.config)
+      config.endpoint match
+        case None =>
+          log.warn(
+            s"role ${instanceConfig.role.key}: fukuii.tx-forward.endpoint is not set, so eth_sendRawTransaction " +
+              "answers -32020; set it to the chain's ingest JSON-RPC URL"
+          )
+          None
+        case Some(endpoint) =>
+          val https = Option.when(endpoint.scheme == "https")(
+            OutboundTls
+              .forSite(instanceConfig.config, TxForwardConfig.TlsProfileKey, secureRandom)
+              .fold(e => throw new IllegalStateException(e.message), OutboundTls.pekkoHttpsContext)
+          )
+          log.info(
+            s"role ${instanceConfig.role.key}: eth_sendRawTransaction is forwarded to " +
+              s"${endpoint.copy(rawQueryString = None, fragment = None)}, at most ${config.maxPerSecond} a second"
+          )
+          val bucket = new TokenBucket(config.maxPerSecond, config.maxPerSecond, () => System.nanoTime())
+          Some(new TxForwarder(endpoint, config.timeout, https, bucket)(using classicSystem))
 
   /** execution-apis `testing_*` namespace. None by default — the spec requires it be off unless explicitly enabled.
     * Overridden in [[Node]], the only place where EngineApiBuilder's engineApiService and forkChoiceManager are both in
@@ -1244,7 +1871,14 @@ trait JSONRpcControllerBuilder:
       debugTracingService,
       traceService,
       jsonRpcConfig,
-      classicSystem
+      classicSystem,
+      poolService = poolService,
+      // spec 023 S3: a method this role does not serve answers -32020 (RoleMethodPolicy)
+      role = instanceConfig.role,
+      // spec 023 S5b-4: testing_* and the chain-writing test_* answer -32021 while the node is fenced
+      fence = fenceSignal,
+      // spec 023 S6: a non-ingest role forwards eth_sendRawTransaction to its ingest
+      txForwarder = txForwarder
     )
 
   // One controller per transport, each answering only the namespaces enabled for that transport
@@ -1271,14 +1905,22 @@ trait JSONRpcHealthcheckerBuilder:
 trait EngineApiBuilder extends Logger:
   self: ActorSystemBuilder & BlockchainBuilder & BlockchainConfigBuilder & ConsensusBuilder & StorageBuilder &
     MiningBuilder & PendingTransactionsManagerBuilder & InstanceConfigProvider & JSONRpcControllerBuilder &
-    TxGossipGateBuilder & SecureRandomBuilder & RpcIdentityBuilder & EventTopicsBuilder =>
+    TxGossipGateBuilder & SecureRandomBuilder & RpcIdentityBuilder & EventTopicsBuilder & FenceSignalBuilder =>
 
   import com.chipprbots.ethereum.consensus.engine.*
 
+  /** The Engine API's settings. Only `ingest` binds it (spec 023 S3): on any other role a configured Engine API is off,
+    * and so are its consumers on the import path (`bindInvalidChainReporter`, `bindDesignatedHead`,
+    * `bindBranchHandOff`), the JWT secret and the server, which all read `enabled`.
+    */
   lazy val engineApiConfig: EngineApiHttpServer.Config =
     val engineConf = scala.util.Try(instanceConfig.config.getConfig("network.engine-api")).toOption
+    val configured = engineConf.flatMap(c => scala.util.Try(c.getBoolean("enabled")).toOption).getOrElse(false)
+    val byRole = RoleProfile.of(instanceConfig.role).bindsEngineApi
+    if configured && !byRole then
+      log.info(s"[Role] network.engine-api.enabled is set, but the ${instanceConfig.role.key} role binds no Engine API")
     EngineApiHttpServer.Config(
-      enabled = engineConf.flatMap(c => scala.util.Try(c.getBoolean("enabled")).toOption).getOrElse(false),
+      enabled = configured && byRole,
       interface = engineConf.flatMap(c => scala.util.Try(c.getString("interface")).toOption).getOrElse("localhost"),
       port = engineConf.flatMap(c => scala.util.Try(c.getInt("port")).toOption).getOrElse(8551),
       jwtSecretPath = engineConf.flatMap(c => scala.util.Try(c.getString("jwt-secret-path")).toOption)
@@ -1339,13 +1981,15 @@ trait EngineApiBuilder extends Logger:
     )(using blockchainConfig, typedScheduler)
 
   // The controller's fork gates read the same schedule its service executes with (not the process-global config, which
-  // a ChainInstance with its own InstanceConfig does not share).
+  // a node built from its own InstanceConfig does not share).
   lazy val engineApiController: EngineApiController =
     // The pass-through's calls are counted as the Engine port's, for the dashboard (spec 029 FR-038).
+    // Its engine_* methods answer -32021 while the node is fenced (spec 023 S5b-3), whichever listener carries them.
     new EngineApiController(
       engineApiService,
       Some(jsonRpcController.onTransport(com.chipprbots.ethereum.jsonrpc.RpcCallStats.Engine)),
-      blockchainConfig
+      blockchainConfig,
+      fenceSignal
     )
 
   /** Bind the p2p import path's invalid-chain channel to this node's Engine API registry. Called once, from
@@ -1391,7 +2035,11 @@ trait EngineApiBuilder extends Logger:
     */
   def bindBranchHandOff(): Unit =
     if engineApiConfig.enabled && blockchainConfig.terminalTotalDifficulty.isDefined && stateRecovery.isDefined then
-      branchHandOff.bind((tip, why) => engineApiService.handOffBranch(tip, why))
+      // Unbound in effect while the node is fenced (spec 023 S5b-3, from the fence's step 1): the import path keeps its
+      // old path and stores no branch for a recovery that refuses it.
+      branchHandOff.bind(
+        BranchHandOff.unlessFenced(fenceSignal)((tip, why) => engineApiService.handOffBranch(tip, why))
+      )
       log.info(
         "Post-merge chain on the unified layout: the consensus layer's branch is handed to the fork choice's recovery"
       )
@@ -1416,29 +2064,47 @@ trait EngineApiBuilder extends Logger:
       )
     else None
 
-  lazy val maybeEngineApiServer: Option[EngineApiHttpServer] =
+  /** The Engine API's listener, where the Engine API is on (spec 023 S5b-3): it binds a server at the start, the fence
+    * closes it gracefully and the unfence binds a new one around the same controller. Each server reuses the
+    * authenticator built at the start (the secret is not read again) and reads its TLS context at its bind, registering
+    * the context's watch again by name. Force it, with `EngineApiMetrics`, on the start-up thread before the first
+    * bind.
+    */
+  lazy val engineApiListener: Option[EngineApiListener] =
     engineApiJwtAuthenticator.map(jwtAuth =>
-      new EngineApiHttpServer(
-        engineApiController,
-        jwtAuth,
-        engineApiConfig,
-        tls = () =>
-          com.chipprbots.ethereum.tls.TlsServerEngine
-            .engineApi(instanceConfig.config, secureRandom)
-            .map(_.map { ctx =>
-              tlsReloader.register(com.chipprbots.ethereum.tls.ListenerId.EngineApi.label, ctx)
-              ctx
-            })
+      new EngineApiListener(() =>
+        new EngineApiHttpServer(
+          engineApiController,
+          jwtAuth,
+          engineApiConfig,
+          tls = () =>
+            com.chipprbots.ethereum.tls.TlsServerEngine
+              .engineApi(instanceConfig.config, secureRandom)
+              .map(_.map { ctx =>
+                tlsReloader.register(com.chipprbots.ethereum.tls.ListenerId.EngineApi.label, ctx)
+                ctx
+              })
+        )
       )
     )
 
+  /** The Engine API's payload-build state forgotten (spec 023 S5b-3): at the unfence, before the fence is lowered. A
+    * payload built before the fence stands on a head the consensus client may since have moved past elsewhere. Where
+    * the Engine API is on only, never by chain: elsewhere the service backs the `testing_*` namespace alone.
+    *
+    * @return
+    *   how many payloads were forgotten
+    */
+  def clearEnginePayloads(): Int = if engineApiListener.isDefined then engineApiService.clearPayloadBuildState() else 0
+
 trait GraphQLServiceBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & StorageBuilder & EthBlocksServiceBuilder &
-    EthTxServiceBuilder & EthInfoServiceBuilder & EthUserServiceBuilder & EthFilterServiceBuilder &
-    ActorSystemBuilder =>
+    EthTxServiceBuilder & EthInfoServiceBuilder & EthUserServiceBuilder & EthFilterServiceBuilder & ActorSystemBuilder &
+    InstanceConfigProvider =>
 
+  // B-796: the node's own network.rpc.graphql, not the process-global `Config`'s
   private lazy val graphQLConfig: com.chipprbots.ethereum.utils.GraphQLConfig =
-    com.chipprbots.ethereum.utils.GraphQLConfig(com.chipprbots.ethereum.utils.Config.config)
+    com.chipprbots.ethereum.utils.GraphQLConfig(instanceConfig.config)
 
   lazy val maybeGraphQLService: Option[com.chipprbots.ethereum.jsonrpc.graphql.GraphQLService] =
     if !graphQLConfig.enabled then None
@@ -1536,9 +2202,74 @@ trait RpcIdentityBuilder:
         )
     }
 
+/** The node's one fence signal (spec 023 S5b-2, B-828): handed to every consumer that refuses work while the node is
+  * fenced (the import sink, the PoW pending source, the mining RPC, `qa_mineBlocks`, the stratum admin methods, and
+  * since S5b-4 the transaction submissions, `testing_*`, the chain-writing `test_*` and `admin_importChain`). Raised by
+  * `LifecycleController.fence` (through `NodeFenceSteps`) and by a fenced start, lowered by the unfence.
+  */
+trait FenceSignalBuilder:
+  lazy val fenceSignal: com.chipprbots.ethereum.utils.FenceSignal = new com.chipprbots.ethereum.utils.FenceSignal
+
+  /** Test mode's block imports, which the fence drains before its barrier (B-876); idle on a node without test mode. */
+  lazy val testImportGate: com.chipprbots.ethereum.utils.FencedWorkGate =
+    new com.chipprbots.ethereum.utils.FencedWorkGate(fenceSignal)
+
+  /** The work a fence cannot pause part-way (B-860), each marking itself while it runs: a fence asked meanwhile is
+    * refused `busy`.
+    */
+  lazy val unpausableWork: com.chipprbots.ethereum.utils.UnpausableWork =
+    new com.chipprbots.ethereum.utils.UnpausableWork
+
+/** The ETC mining side of the fence (spec 023 S5b-2): the built-in miner, where mining is enabled, and the stratum
+  * server, where `fukuii.mining.stratum.enabled`; each gated on its own condition, never on the chain. Called by
+  * `NodeFenceSteps` (S5b-4, B-824) at the fence's step 1, after the fence signal is raised, and at the unfence, after
+  * it is lowered.
+  */
+trait MiningQuiesceBuilder:
+  self: MiningBuilder & StratumJobsBuilder & PendingSourceBuilder & FenceSignalBuilder =>
+
+  lazy val miningQuiesce: com.chipprbots.ethereum.consensus.pow.MiningQuiesce =
+    import com.chipprbots.ethereum.consensus.mining.ifEthash
+    import com.chipprbots.ethereum.consensus.pow.MiningQuiesce
+    val miner = mining.ifEthash[Option[MiningQuiesce.Miner]](ethash =>
+      Option.when(ethash.miningEnabled)(new MiningQuiesce.Miner:
+        def started: Boolean = ethash.builtInMinerStarted
+        def stop(): Unit = ethash.stopProtocol()
+        def start(): Unit =
+          // as miner_start does (EthMiningService.startMiner): the miner told to mine, and work serving begun (B-688)
+          ethash.sendMiner(com.chipprbots.ethereum.consensus.pow.miners.MinerProtocol.StartMining)
+          pendingSource.minerStarted()
+      )
+    )(None)
+    val stratum = Option.when(stratumConfig.exists(_.enabled))(new MiningQuiesce.Stratum:
+      def running: Boolean = stratumServerRunning
+      def stop(): Unit = stopStratumServer(MiningQuiesceBuilder.StratumStopWait)
+      def restart(): cats.effect.IO[Unit] = cats.effect.IO.fromFuture(cats.effect.IO(restartStratumServer())).void
+    )
+    new MiningQuiesce(fenceSignal, miner, stratum)
+
+object MiningQuiesceBuilder:
+  /** How long the fence waits for the stratum listeners to unbind: the bound of the server's start. */
+  val StratumStopWait: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.Duration(10, "seconds")
+
+/** The node's lifecycle state and signals (spec 023 S5a), shared by the JSON-RPC listeners, which refuse new work while
+  * it drains, and the admin listener, which signals it.
+  */
+trait LifecycleControllerBuilder:
+  self: InstanceConfigProvider =>
+
+  /** What the fence and the unfence drive (spec 023 S5b-4): the node's subsystems, which a node that can be fenced
+    * (`BaseNode`) gives; read at the first fence, once the node is built. Unwired elsewhere: a fence is refused.
+    */
+  protected def fenceSteps: com.chipprbots.ethereum.admin.FenceSteps = com.chipprbots.ethereum.admin.FenceSteps.Unwired
+
+  lazy val lifecycleController: com.chipprbots.ethereum.admin.LifecycleController =
+    new com.chipprbots.ethereum.admin.LifecycleController(instanceConfig.role, steps = () => fenceSteps)
+
 trait JSONRpcHttpServerBuilder:
   self: ActorSystemBuilder & BlockchainBuilder & JSONRpcControllerBuilder & JSONRpcHealthcheckerBuilder &
-    SecureRandomBuilder & JSONRpcConfigBuilder & GraphQLServiceBuilder & InstanceConfigProvider & RpcIdentityBuilder =>
+    SecureRandomBuilder & JSONRpcConfigBuilder & GraphQLServiceBuilder & InstanceConfigProvider & RpcIdentityBuilder &
+    LifecycleControllerBuilder =>
 
   lazy val maybeJsonRpcHttpServer: Either[String, JsonRpcHttpServer] =
     given org.apache.pekko.actor.ActorSystem = classicSystem
@@ -1552,13 +2283,15 @@ trait JSONRpcHttpServerBuilder:
           com.chipprbots.ethereum.tls.TlsServerEngine.rpcHttp(instanceConfig.config, secureRandom)
         ),
       maybeGraphQLService,
-      rpcHttpCallers
+      rpcHttpCallers,
+      lifecycleController
     )
 
 trait JSONRpcIpcServerBuilder:
-  self: ActorSystemBuilder & JSONRpcControllerBuilder & JSONRpcConfigBuilder =>
+  self: ActorSystemBuilder & JSONRpcControllerBuilder & JSONRpcConfigBuilder & LifecycleControllerBuilder =>
 
-  lazy val jsonRpcIpcServer = new JsonRpcIpcServer(jsonRpcIpcController, jsonRpcConfig.ipcServerConfig)
+  lazy val jsonRpcIpcServer =
+    new JsonRpcIpcServer(jsonRpcIpcController, jsonRpcConfig.ipcServerConfig, lifecycleController)
 
 trait SubscriptionManagerBuilder:
   self: ActorSystemBuilder & BlockchainBuilder & EventTopicsBuilder =>
@@ -1577,7 +2310,7 @@ trait SubscriptionManagerBuilder:
 
 trait JSONRpcWsServerBuilder:
   self: ActorSystemBuilder & JSONRpcControllerBuilder & JSONRpcConfigBuilder & SubscriptionManagerBuilder &
-    SecureRandomBuilder & InstanceConfigProvider & RpcIdentityBuilder =>
+    SecureRandomBuilder & InstanceConfigProvider & RpcIdentityBuilder & LifecycleControllerBuilder =>
 
   lazy val jsonRpcWsServer: com.chipprbots.ethereum.jsonrpc.server.http.JsonRpcWsServer =
     new com.chipprbots.ethereum.jsonrpc.server.http.JsonRpcWsServer(
@@ -1591,7 +2324,8 @@ trait JSONRpcWsServerBuilder:
             tlsReloader.register(com.chipprbots.ethereum.tls.ListenerId.RpcWs.label, ctx)
             ctx
           }),
-      rpcWsCallers
+      rpcWsCallers,
+      rpcGate = lifecycleController
     )(using classicSystem)
 
 trait OmmersPoolBuilder:
@@ -1629,7 +2363,7 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
     NodeStatusBuilder & StorageBuilder & StxLedgerBuilder & PeerEventBusBuilder & PendingTransactionsManagerBuilder &
     OmmersPoolBuilder & NetworkPeerManagerActorBuilder & SyncConfigBuilder & ShutdownHookBuilder & MiningBuilder &
     BlacklistBuilder & MESSBuilder & EventTopicsBuilder & TxGossipGateBuilder & SecureRandomBuilder &
-    InstanceConfigProvider =>
+    InstanceConfigProvider & FenceSignalBuilder =>
 
   /** Override in concrete builders that also mix in [[EngineApiBuilder]] to enable CL-driven SNAP pivot selection.
     * Defaults to `None` for setups without an Engine API (e.g. ETC mainnet pre-merge wiring). Closes #1207.
@@ -1773,10 +2507,10 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
     // subscribed now, with the port, not at the first count
     val added = maintainedPeerIds
     val snapConfig = scala.util
-      .Try(SNAPSyncConfig.fromConfig(com.chipprbots.ethereum.utils.Config.config.getConfig("sync")))
+      .Try(SNAPSyncConfig.fromConfig(instanceConfig.config.getConfig("sync")))
       .getOrElse(SNAPSyncConfig())
     val staticNodes = scala.util
-      .Try(com.chipprbots.ethereum.utils.Config.config.getString("datadir"))
+      .Try(instanceConfig.config.getString("datadir"))
       .toOption
       .toSeq
       .flatMap(com.chipprbots.ethereum.network.StaticNodesLoader.load(_))
@@ -1832,10 +2566,19 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
               .left
               .map(_.message),
           txPoolHead = txPoolHead,
+          // B-796: SNAP's settings and the background audit's switch from the node's own configuration
+          backgroundAuditEnabled =
+            com.chipprbots.ethereum.blockchain.sync.BackgroundAudit.enabledIn(instanceConfig.config.getConfig("sync")),
+          nodeConfig = instanceConfig.config,
           historyStores = Some(
             com.chipprbots.ethereum.db.storage.history.HistoryStores(storagesInstance.storages)
           ),
-          historySettings = historySettings
+          historySettings = historySettings,
+          // spec 023 S5b-2: the import sink refuses a sealed block while the node is fenced
+          fence = fenceSignal,
+          unpausable = unpausableWork,
+          // B-860: the Path publish, run through the sync's counted writes, marks itself in the same work
+          offActorWrites = new com.chipprbots.ethereum.blockchain.sync.OffActorWrites(unpausableWork)
         ),
         "sync-controller"
       )
@@ -1958,6 +2701,117 @@ trait GenesisDataLoaderBuilder:
   lazy val genesisDataLoader: GenesisDataLoader =
     GenesisDataLoader.over(blockchainReader, blockchainWriter, storagesInstance.storages)
 
+/** The admin listener (spec 023 S4): `GET /health` and `GET /ready` on `fukuii.admin.interface:port`, on every role.
+  *
+  * The server has an actor system of its own, as the Engine API server has, so that it is the last thing the stop
+  * closes (`StdNode`'s "admin server" step, after the database) and a process that is stopping can still be observed.
+  * Spec 025 and 026 register the exporter, retention and fault sources the health body leaves `null` until then. It
+  * also serves `POST /lifecycle/drain` and `/lifecycle/stop` (spec 023 S5a) over the [[LifecycleControllerBuilder]]'s
+  * controller.
+  */
+trait AdminServerBuilder:
+  self: InstanceConfigProvider & ActorSystemBuilder & BlockchainBuilder & BlockchainConfigBuilder &
+    SyncControllerBuilder & NetServiceBuilder & EngineApiBuilder & JSONRpcConfigBuilder & AsyncConfigBuilder &
+    LifecycleControllerBuilder =>
+
+  import com.chipprbots.ethereum.admin.AdminConfig
+  import com.chipprbots.ethereum.admin.AdminHttpServer
+  import com.chipprbots.ethereum.admin.BlockRef
+  import com.chipprbots.ethereum.admin.ExporterHealthSource
+  import com.chipprbots.ethereum.admin.FleetMetrics
+  import com.chipprbots.ethereum.admin.FollowerFaultSource
+  import com.chipprbots.ethereum.admin.HealthReporter
+  import com.chipprbots.ethereum.admin.HealthSources
+  import com.chipprbots.ethereum.admin.LifecycleState
+  import com.chipprbots.ethereum.admin.RetentionWindowSource
+
+  lazy val adminConfig: AdminConfig = AdminConfig(instanceConfig.config)
+
+  /** What `POST /lifecycle/stop` runs on a thread of its own, once it has answered: given the drain bound, wait for the
+    * requests in flight, stop the node and exit the process. A node that can stop itself (`BaseNode`) overrides it.
+    */
+  protected def stopFromAdmin(drainBound: scala.concurrent.duration.FiniteDuration): Unit = ()
+
+  // What 025 and 026 register; none does yet, so the health body carries these as null
+  private val exporterSource = new AtomicReference[Option[ExporterHealthSource]](None)
+  private val retentionSource = new AtomicReference[Option[RetentionWindowSource]](None)
+  private val followerFaultSource = new AtomicReference[Option[FollowerFaultSource]](None)
+
+  def registerExporter(source: ExporterHealthSource): Unit = exporterSource.set(Some(source))
+  def registerRetention(source: RetentionWindowSource): Unit = retentionSource.set(Some(source))
+  def registerFollowerFault(source: FollowerFaultSource): Unit = followerFaultSource.set(Some(source))
+
+  // The head and finalized block as they were when the stop began: once the stop begins (the first shutdown step sets
+  // Stopping, before the database closes) the store is not read again
+  private val lastHead = new AtomicReference[Option[BlockRef]](None)
+  private val lastFinalized = new AtomicReference[Option[BlockRef]](None)
+  private val lastGenesis = new AtomicReference[Option[BlockRef]](None)
+  private def stopping: Boolean = lifecycleController.state == LifecycleState.Stopping
+
+  lazy val healthSources: HealthSources = new HealthSources:
+    private val typedScheduler = classicSystem.toTyped.scheduler
+    def role: Role = instanceConfig.role
+    def chainKey: String = instanceConfig.chainKey
+    def chainId: BigInt = blockchainConfig.chainId.value
+    def version: String = instanceConfig.clientVersion
+    def ethFamily: Boolean = blockchainConfig.networkType == NetworkType.ETH
+    def head: () => Option[BlockRef] = () =>
+      if stopping then lastHead.get()
+      else
+        val read = blockchainReader.getBestBlock.map(b => BlockRef(b.header.number.value, b.header.hash.value))
+        lastHead.set(read)
+        read
+    // genesis never changes: read once, before the stop, and never from the store again
+    def genesis: () => Option[BlockRef] = () =>
+      lastGenesis.get().orElse {
+        if stopping then None
+        else
+          val header = blockchainReader.genesisHeader
+          val read = Some(BlockRef(header.number.value, header.hash.value))
+          lastGenesis.set(read)
+          read
+      }
+    def forkChoiceFinalized: () => Option[BlockRef] = () =>
+      if stopping then lastFinalized.get()
+      else
+        val read = forkChoiceManager.getFinalizedBlockHash
+          .filter(_ != com.chipprbots.ethereum.consensus.engine.ForkChoiceManager.ZeroHash)
+          .flatMap(hash => blockchainReader.getBlockHeaderByHash(BlockHash(hash)))
+          .map(h => BlockRef(h.number.value, h.hash.value))
+        lastFinalized.set(read)
+        read
+    def syncStatus: IO[SyncProtocol.Status] =
+      given org.apache.pekko.util.Timeout = asyncConfig.askTimeout
+      given org.apache.pekko.actor.typed.Scheduler = typedScheduler
+      import com.chipprbots.ethereum.jsonrpc.AkkaTaskOps.*
+      syncController.askForTyped[SyncProtocol.Status](replyTo =>
+        SyncController.WrappedSyncProtocol(SyncProtocol.GetStatus(replyTo))
+      )
+    def peerCount: IO[Int] =
+      netService.peerCount(NetService.PeerCountRequest()).map(_.fold(_ => 0, _.value))
+    def engineApiEnabled: Boolean = engineApiConfig.enabled
+    // a `forkchoiceUpdated` the fork choice applied; EngineApiMetrics is not read here, it may not be started yet
+    def forkchoiceSeen: () => Boolean = () => forkChoiceManager.isActive
+    def lifecycle: () => LifecycleState = () => lifecycleController.state
+    val headAdvance: HeadAdvanceTracker = new HeadAdvanceTracker(jsonRpcConfig.healthConfig.noUpdateDurationThreshold)
+    override def exporter: Option[ExporterHealthSource] = exporterSource.get()
+    override def retention: Option[RetentionWindowSource] = retentionSource.get()
+    override def followerFault: Option[FollowerFaultSource] = followerFaultSource.get()
+
+  /** The admin server; none when `fukuii.admin.enabled = false`. */
+  lazy val adminHttpServer: Option[AdminHttpServer] =
+    Option.when(adminConfig.enabled) {
+      val system = org.apache.pekko.actor.ActorSystem(
+        s"fukuii_admin_${instanceConfig.blockchains.network}",
+        AdminHttpServer.SystemConfig.withFallback(ConfigFactory.load())
+      )
+      // each read of the body, by a request or by the tick, refreshes the gauges
+      val snapshot = HealthReporter.snapshot(healthSources, adminConfig).flatTap(s => IO(FleetMetrics.update(s)))
+      new AdminHttpServer(adminConfig, snapshot, lifecycleController, stopFromAdmin(_), terminateSystemOnStop = true)(
+        using system
+      )
+    }
+
 /** Provides the basic functionality of a Node, except the mining algorithm. The latter is loaded dynamically based on
   * configuration.
   *
@@ -1990,6 +2844,8 @@ trait Node
     with EthSimulateServiceBuilder
     with EthMiningServiceBuilder
     with PendingSourceBuilder
+    with StratumAbuseBuilder
+    with StratumJobsBuilder
     with GasPriceOracleBuilder
     with EthBlocksServiceBuilder
     with EthTxServiceBuilder
@@ -2003,6 +2859,7 @@ trait Node
     with McpServiceBuilder
     with AdminServiceBuilder
     with TxPoolServiceBuilder
+    with PoolServiceBuilder
     with DebugTracingServiceBuilder
     with TraceServiceBuilder
     with KeyStoreBuilder
@@ -2047,9 +2904,15 @@ trait Node
     with AsyncConfigBuilder
     with TransactionHistoryServiceBuilder.Default
     with PortForwardingBuilder
+    with LifecycleControllerBuilder
+    with FenceSignalBuilder
+    with MiningQuiesceBuilder
+    with AdminServerBuilder
     with BlacklistBuilder:
   // The node's own `secure-random-algo`, not the process's (B-339).
   override protected def secureRandomAlgo: Option[String] = instanceConfig.secureRandomAlgo
+  // The node's own mining protocol, derived from its own chain (spec 024 DC-5), not the process-global `Config`'s.
+  override protected def buildMiningConfig(): MiningConfig = MiningConfig(instanceConfig.config)
 
   // Resolve conflicting ioRuntime from PeerDiscoveryManagerBuilder and PortForwardingBuilder
   implicit override lazy val ioRuntime: IORuntime = IORuntime.global
@@ -2069,6 +2932,9 @@ trait Node
 
   override def stateRecoveryForSync: Option[com.chipprbots.ethereum.ledger.StateRecovery] = stateRecovery
 
+  // spec 023 S5b-4: admin_importChain stops at a block boundary once the node is fenced
+  override protected def chainImportFence: com.chipprbots.ethereum.utils.FenceState = fenceSignal
+
   // execution-apis `testing_*` block-production namespace. Constructed here because this is the
   // only assembly point where EngineApiBuilder (engineApiService, forkChoiceManager) and the
   // JSON-RPC controller meet. Constructing it does NOT expose it: JsonRpcBaseController only
@@ -2087,6 +2953,8 @@ trait Node
       miningConfig.gasLimitTarget,
       Option.when(blockchainReader.holdsStateInPlace)(
         TestingService.importInPlace(blockchainReader, blockExecution)(using blockchainConfig)
-      )
+      ),
+      // spec 023 S5b-4 (beacon W2): the commit's store and head move under the fence's barrier
+      fence = fenceSignal
     )(using blockchainConfig)
   )

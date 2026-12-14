@@ -166,6 +166,9 @@ object TestService:
   val RewindRefused: String =
     "the unified state layout (fukuii.state.path-live) could not move its head back to that block"
 
+  /** A test-mode import or mined block that found the node fenced as it began (spec 023 S5b-4): answered -32021. */
+  final class FencedMeanwhile(method: String) extends RuntimeException(s"$method refused: the node is fenced")
+
   /** A block that was mined on the unified state layout and was not made the head. */
   final class NotImportedToTheHead(result: BlockImportResult)
       extends RuntimeException(
@@ -186,7 +189,13 @@ class TestService(
     scheduler: Scheduler,
     // The head the tx pool was last reset to (B-253, B-515): the node's one, shared with regular sync's importer and the
     // Engine API's fork choice. Test mode's moves of the head reset the pool from it, as theirs do (B-498).
-    txPoolHead: TxPoolHead = new TxPoolHead
+    txPoolHead: TxPoolHead = new TxPoolHead,
+    // spec 023 S5b-4 (beacon W2): a rewind is made under the fence's barrier, and an import or a mined block looks at
+    // the fence again before it starts, so that one let through the controller's gate before the fence does not write
+    fence: com.chipprbots.ethereum.utils.FenceState = com.chipprbots.ethereum.utils.FenceState.Never,
+    // B-876: `test_importRawBlock` and `test_mineBlocks` run whole inside this gate, which the fence drains before its
+    // barrier: each block takes the chain insert lock on its own, and the head is settled outside it
+    importGate: com.chipprbots.ethereum.utils.FencedWorkGate = com.chipprbots.ethereum.utils.FencedWorkGate.never
 )(implicit ioRuntime: IORuntime)
     extends Logger:
   import node.*
@@ -385,7 +394,7 @@ class TestService(
     // Deferred: each block is built on the head as it is when its turn comes. Read when this is defined, the head is
     // read once for the whole request, and `test_mineBlocks(n)` mined one block and n - 1 siblings of it.
     def mineBlock(): IO[Unit] =
-      builtOnTheSettledHead(TestService.BuildsOnAMovingHead)
+      refusedIfFenced("test_mineBlocks") >> builtOnTheSettledHead(TestService.BuildsOnAMovingHead)
         .flatMap { blockForMining =>
           testModeComponentsProvider
             .getConsensus(preimageCache)
@@ -415,9 +424,11 @@ class TestService(
       else doNTimesF(n - 1)(fn)
     }
 
-    doNTimesF(request.num)(mineBlock())
-      .as[Either[JsonRpcError, MineBlocksResponse]](Right(MineBlocksResponse()))
-      .recover(notOnTheUnifiedLayout)
+    importGate.guarded(refusedAtTheGate[MineBlocksResponse]("test_mineBlocks")) {
+      doNTimesF(request.num)(mineBlock())
+        .as[Either[JsonRpcError, MineBlocksResponse]](Right(MineBlocksResponse()))
+        .recover(notOnTheUnifiedLayout.orElse(fencedMeanwhile))
+    }
 
   def modifyTimestamp(
       request: ModifyTimestampRequest
@@ -426,7 +437,8 @@ class TestService(
     ModifyTimestampResponse().rightNow
 
   def rewindToBlock(request: RewindToBlockRequest): ServiceResponse[RewindToBlockResponse] =
-    if blockchainReader.holdsStateInPlace then rewindInPlace(request.blockNum) else rewindOnTheHashStore(request)
+    if blockchainReader.holdsStateInPlace then rewindInPlace(request.blockNum)
+    else IO.blocking(FencedChainWrite(fence, "test_rewindToBlock")(rewindOnTheHashStore(request)))
 
   /** A rewind on the unified state layout (spec 018 C4b part 3b).
     *
@@ -443,12 +455,15 @@ class TestService(
     if blockchainReader.getBestBlockNumber <= blockNum then
       clearedOnTheHead()
       RewindToBlockResponse().rightNow
-    else if blockNum > 0 then IO.blocking(moveBackInPlace(blockNum)).recover(notOnTheUnifiedLayout)
+    else if blockNum > 0 then
+      IO.blocking(FencedChainWrite(fence, "test_rewindToBlock")(moveBackInPlace(blockNum)))
+        .recover(notOnTheUnifiedLayout)
     else
       genesisOfThisChain match
         case None => IO.pure(Left(JsonRpcError.LogicError("no chain was set: test_setChainParams comes first")))
         case Some(genesisData) =>
-          setGenesis(genesisData) match
+          FencedChainWrite(fence, "test_rewindToBlock")(setGenesis(genesisData)) match
+            case Left(JsonRpcError.IngestFenced) => IO.pure(Left(JsonRpcError.IngestFenced))
             case Left(refused) =>
               pendingTransactionsManager ! PendingTransactionsManager.ClearPendingTransactions
               IO.pure(Left(refused))
@@ -481,14 +496,14 @@ class TestService(
             log.warn("Test mode on the unified state layout: {}", unavailable.getMessage)
             Left(JsonRpcError.LogicError(s"${TestService.RewindRefused} (${unavailable.reason})"))
 
-  private def rewindOnTheHashStore(request: RewindToBlockRequest): ServiceResponse[RewindToBlockResponse] =
+  private def rewindOnTheHashStore(request: RewindToBlockRequest): Either[JsonRpcError, RewindToBlockResponse] =
     (blockchainReader.getBestBlockNumber until request.blockNum by -1).foreach { n =>
       blockchainReader.getBlockHeaderByNumber(n).foreach { header =>
         blockchain.removeBlock(header.hash)
       }
     }
     clearedOnTheHead()
-    RewindToBlockResponse().rightNow
+    Right(RewindToBlockResponse())
 
   def importRawBlock(
       request: ImportRawBlockRequest
@@ -497,17 +512,19 @@ class TestService(
       case Failure(_) =>
         IO.pure(Left(JsonRpcError(-1, "block validation failed!", None)))
       case Success(value) =>
-        testModeComponentsProvider
-          .getConsensus(preimageCache)
-          .evaluateBranchBlock(value)
-          // the head the import left, whatever the answer: the pool is reset onto it (B-498)
-          .flatTap(_ => IO(resetThePool()))
-          .map {
-            case partial: ImportedPartially => partial.answeredAsBefore
-            case other                      => other
-          }
-          .flatMap(handleResult(value))
-          .recover(notOnTheUnifiedLayout)
+        importGate.guarded(refusedAtTheGate[ImportRawBlockResponse]("test_importRawBlock")) {
+          testModeComponentsProvider
+            .getConsensus(preimageCache)
+            .evaluateBranchBlock(value)
+            // the head the import left, whatever the answer: the pool is reset onto it (B-498)
+            .flatTap(_ => IO(resetThePool()))
+            .map {
+              case partial: ImportedPartially => partial.answeredAsBefore
+              case other                      => other
+            }
+            .flatMap(handleResult(value))
+            .recover(notOnTheUnifiedLayout.orElse(fencedMeanwhile))
+        }
 
   /** What the unified state layout refuses, said as that and not as a fault of the block: the state of a block that is
     * not held was asked for, and refused before anything was written (a heavier branch that leaves the chain below what
@@ -536,6 +553,24 @@ class TestService(
     case notImported: TestService.NotImportedToTheHead =>
       log.warn("Test mode on the unified state layout: {}", notImported.getMessage)
       Left(JsonRpcError.LogicError(notImported.getMessage))
+
+  /** -32021 for an import or a mined block the gate refused: the fence was up as it began (B-876). */
+  private def refusedAtTheGate[A](method: String): Either[JsonRpcError, A] =
+    log.debug(s"$method refused: the node is fenced")
+    Left(JsonRpcError.IngestFenced)
+
+  /** The fence looked at again before each mined block, inside the import gate (B-876): `test_mineBlocks(n)` begun
+    * before the fence stops at the next block rather than mine all `n` while the fence's drain waits. An import begun
+    * before the fence ends, its head move included, before the fence's barrier: the barrier waits for the gate, since
+    * each block takes the chain insert lock on its own and the head is settled outside it.
+    */
+  private def refusedIfFenced(method: String): IO[Unit] =
+    IO.defer(if fence.isFenced then IO.raiseError(new TestService.FencedMeanwhile(method)) else IO.unit)
+
+  private def fencedMeanwhile[A]: PartialFunction[Throwable, Either[JsonRpcError, A]] =
+    case fenced: TestService.FencedMeanwhile =>
+      log.debug(s"${fenced.getMessage}")
+      Left(JsonRpcError.IngestFenced)
 
   private def answeredBusy[A](busy: com.chipprbots.ethereum.db.storage.pathstate.StateBusy): Either[JsonRpcError, A] =
     log.warn("[STATE-BUSY] Test mode: {}", busy.getMessage)

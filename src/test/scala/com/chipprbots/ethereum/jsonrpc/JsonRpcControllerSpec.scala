@@ -147,6 +147,154 @@ class JsonRpcControllerSpec
       case Some(JObject(fields)) => fields.map(_._1).toSet
       case other                 => fail(s"unexpected rpc_modules result: $other")
 
+  it should "route admin_stratumBan and admin_stratumUnban where admin is granted, and only there (spec 031 S6)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new JsonRpcControllerFixture:
+    val admin = new AdminService(
+      new java.util.concurrent.atomic.AtomicReference(null),
+      null,
+      null,
+      com.chipprbots.ethereum.utils.Config.blockchains.blockchainConfig,
+      5.seconds,
+      "/tmp",
+      new com.chipprbots.ethereum.network.BlockedIPRegistry(Set.empty),
+      null,
+      () => cats.effect.IO.pure(com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status.NotSyncing),
+      stratumAbuse = Some(
+        new com.chipprbots.ethereum.stratum.AbusePolicy(com.chipprbots.ethereum.stratum.AbuseSettings())
+      )
+    )(using system.scheduler)
+    val controller: JsonRpcController = jsonRpcController.copy(adminService = admin)
+    val ban: JsonRpcRequest = newJsonRpcRequest(
+      "admin_stratumBan",
+      List(org.json4s.JString("ip:192.0.2.10"), org.json4s.JInt(60), org.json4s.JString("flood"))
+    )
+    val unban: JsonRpcRequest = newJsonRpcRequest("admin_stratumUnban", List(org.json4s.JString("ip:192.0.2.10")))
+    controller.forApis(Seq("admin")).handleRequest(ban).unsafeRunSync().result shouldBe Some(org.json4s.JBool(true))
+    controller.forApis(Seq("admin")).handleRequest(unban).unsafeRunSync().result shouldBe Some(org.json4s.JBool(true))
+    Seq(ban, unban).foreach { request =>
+      controller.forApis(Seq("eth", "net", "web3", "miner")).handleRequest(request).unsafeRunSync() should
+        haveError(JsonRpcError.MethodNotFound)
+    }
+    // a 0x hex quantity as the duration; a param of the wrong type is -32602 naming it
+    val hexBan: JsonRpcRequest =
+      newJsonRpcRequest("admin_stratumBan", List(org.json4s.JString("ip:192.0.2.10"), org.json4s.JString("0x3c")))
+    controller.forApis(Seq("admin")).handleRequest(hexBan).unsafeRunSync().result shouldBe Some(org.json4s.JBool(true))
+    val doubleBan: JsonRpcRequest =
+      newJsonRpcRequest("admin_stratumBan", List(org.json4s.JString("ip:192.0.2.10"), org.json4s.JDouble(1.5)))
+    val refused: Option[JsonRpcError] = controller.forApis(Seq("admin")).handleRequest(doubleBan).unsafeRunSync().error
+    refused.map(_.code) shouldBe Some(-32602)
+    refused.map(_.message).getOrElse("") should include("durationSeconds")
+    // stratum off: -32052 through the controller
+    val off: JsonRpcController = jsonRpcController.copy(adminService =
+      new AdminService(
+        new java.util.concurrent.atomic.AtomicReference(null),
+        null,
+        null,
+        com.chipprbots.ethereum.utils.Config.blockchains.blockchainConfig,
+        5.seconds,
+        "/tmp",
+        new com.chipprbots.ethereum.network.BlockedIPRegistry(Set.empty),
+        null,
+        () => cats.effect.IO.pure(com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status.NotSyncing)
+      )(using system.scheduler)
+    )
+    Seq(ban, unban).foreach { request =>
+      off.forApis(Seq("admin")).handleRequest(request).unsafeRunSync() should haveError(AdminService.StratumDisabled)
+    }
+
+  it should "answer -32020 for a method its role does not serve, before the namespace check (spec 023 S3)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new JsonRpcControllerFixture:
+    import com.chipprbots.ethereum.utils.Role
+    val replica: JsonRpcController = jsonRpcController.copy(role = Role.Replica).forApis(Seq("admin", "web3", "net"))
+    val refused: JsonRpcResponse = replica.handleRequest(newJsonRpcRequest("admin_addPeer")).unsafeRunSync()
+    refused should haveError(JsonRpcError.NotServedByRole(Role.Replica, "admin_addPeer"))
+    refused.error.map(_.code) shouldBe Some(-32020)
+    refused.error.flatMap(_.data) shouldBe Some(
+      JObject("role" -> JString("replica"), "method" -> JString("admin_addPeer"))
+    )
+    // not configured and not served: the role's answer, which says why
+    replica.handleRequest(newJsonRpcRequest("txpool_status")).unsafeRunSync() should
+      haveError(JsonRpcError.NotServedByRole(Role.Replica, "txpool_status"))
+    // served and not configured: as before
+    replica.handleRequest(newJsonRpcRequest("eth_protocolVersion")).unsafeRunSync() should
+      haveError(JsonRpcError.MethodNotFound)
+    // served and configured: as before
+    replica.handleRequest(newJsonRpcRequest("web3_clientVersion")).unsafeRunSync() should haveStringResult(version)
+    // a client identity denied the namespace (spec 030 FR-024) gets its denial, not the role, as before
+    replica.forCaller("auditor").handleRequest(newJsonRpcRequest("txpool_status")).unsafeRunSync() should
+      haveError(JsonRpcError.MethodNotFound)
+    // ingest, the default, answers as it did: a namespace that is not configured does not exist for the caller
+    jsonRpcController.role shouldBe Role.Ingest
+    jsonRpcController
+      .forApis(Seq("admin", "web3", "net"))
+      .handleRequest(newJsonRpcRequest("txpool_status"))
+      .unsafeRunSync() should
+      haveError(JsonRpcError.MethodNotFound)
+
+  it should "forward eth_sendRawTransaction on a non-ingest role, and answer -32020 with no endpoint (spec 023 S6)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new JsonRpcControllerFixture:
+    import com.chipprbots.ethereum.transactions.FakeIngest
+    import com.chipprbots.ethereum.transactions.TokenBucket
+    import com.chipprbots.ethereum.transactions.TxForwarder
+    import com.chipprbots.ethereum.utils.Role
+    given org.apache.pekko.actor.ActorSystem = system.toClassic
+    val ingest: FakeIngest = FakeIngest.start()
+    try
+      ingest.answer("""{"jsonrpc":"2.0","id":1,"result":"0xfeed"}""")
+      val forwarder = new TxForwarder(ingest.uri, 5.seconds, None, new TokenBucket(2, 2, () => 0L))
+      val send = newJsonRpcRequest("eth_sendRawTransaction", List(JString("0x01")))
+
+      // no endpoint: not served by the role
+      val bare = jsonRpcController.copy(role = Role.Replica).forApis(Seq("eth"))
+      bare.handleRequest(send).unsafeRunSync() should haveError(
+        JsonRpcError.NotServedByRole(Role.Replica, "eth_sendRawTransaction")
+      )
+
+      // an endpoint: the ingest's answer, on every copy of the controller
+      val replica = jsonRpcController.copy(role = Role.Replica, txForwarder = Some(forwarder))
+      replica.forApis(Seq("eth")).handleRequest(send).unsafeRunSync() should haveStringResult("0xfeed")
+      replica.forApis(Seq("eth")).onTransport("ws").handleRequest(send).unsafeRunSync() should
+        haveStringResult("0xfeed")
+      ingest.bodies should have size 2
+
+      // eth not configured on this transport: the method does not exist for the caller, and nothing is sent
+      replica.forApis(Seq("web3")).handleRequest(send).unsafeRunSync() should haveError(JsonRpcError.MethodNotFound)
+      // signing submissions are not forwarded: their key is the ingest's
+      replica
+        .forApis(Seq("eth", "personal"))
+        .handleRequest(newJsonRpcRequest("eth_sendTransaction", List(JObject())))
+        .unsafeRunSync() should haveError(JsonRpcError.NotServedByRole(Role.Replica, "eth_sendTransaction"))
+      ingest.bodies should have size 2
+
+      // a request another process forwarded is refused, not forwarded again (B-887); the ingest admits it as before
+      replica.forApis(Seq("eth")).asForwardedHop.handleRequest(send).unsafeRunSync() should haveError(
+        JsonRpcError.NotServedByRole(Role.Replica, "eth_sendRawTransaction")
+      )
+      ingest.bodies should have size 2
+      jsonRpcController.asForwardedHop.receivedForwarded shouldBe true
+      jsonRpcController.asForwardedHop.role shouldBe Role.Ingest
+
+      // a client identity denied eth (spec 030 FR-024) gets its denial, and nothing is sent
+      replica.forApis(Seq("web3")).forCaller("auditor").handleRequest(send).unsafeRunSync() should
+        haveError(JsonRpcError.MethodNotFound)
+      ingest.bodies should have size 2
+
+      // the bucket (two, never refilled on this clock) is empty: -32022, nothing sent
+      replica.forApis(Seq("eth")).handleRequest(send).unsafeRunSync() should
+        haveError(JsonRpcError.ForwardRateCapExceeded(2))
+      ingest.bodies should have size 2
+
+      // the ingest never forwards: it admits, as before
+      jsonRpcController.copy(txForwarder = Some(forwarder)).role shouldBe Role.Ingest
+      RoleMethodPolicy.forwardedBy(Role.Ingest, "eth_sendRawTransaction") shouldBe false
+    finally ingest.stop()
+
   it should "serve the allowlist methods where admin is granted, and only there (spec 030 FR-059)" taggedAs (
     UnitTest,
     RPCTest
@@ -194,6 +342,13 @@ class JsonRpcControllerSpec
       "admin_addNodesToAllowlist",
       "admin_removeNodesFromAllowlist",
       "admin_getNodesAllowlist",
+      // spec 031 S6: the stratum ban list's edits
+      "admin_stratumBan",
+      "admin_stratumUnban",
+      // spec 031 S8: the operator's session and drain controls
+      "admin_stratumKick",
+      "admin_stratumDrain",
+      "admin_stratumResume",
       "qa_mineBlocks",
       "txpool_status",
       "trace_block",
@@ -371,6 +526,49 @@ class JsonRpcControllerSpec
     // without the test namespace the same request reaches the node's mining
     base.forApis(Seq("eth", "miner")).handleRequest(setEtherbase).unsafeRunSync().error shouldBe None
     coinbase.handleRequest(newJsonRpcRequest("eth_coinbase")).unsafeRunSync() should haveStringResult(address)
+
+  // Spec 023 S5b-4 (B-824): while the ingest is fenced, testing_* and the chain-writing test_* answer -32021 before they
+  // reach their service; a test_ method that writes no chain is served, and every copy of the controller keeps the gate
+  it should "refuse testing_* and the chain-writing test_* with -32021 while fenced, and serve the rest" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new JsonRpcControllerFixture:
+    override def config: JsonRpcConfig = ShippedRpcConfig.jsonRpcConfig()
+
+    val testService = new TestService(
+      null: BlockchainImpl,
+      null: BlockchainReader,
+      null: BlockchainWriter,
+      null: StateStorage,
+      null: EvmCodeStorage,
+      null: ActorRef[PendingTransactionsManager.Command],
+      miningConfig,
+      null: TestModeComponentsProvider,
+      null: TransactionMappingStorage,
+      null: TestNode,
+      null: Scheduler
+    )(using IORuntime.global)
+    val fence = new com.chipprbots.ethereum.utils.FenceSignal
+    // the refusal comes before the service is reached: a testing service that is never called
+    val fenced: JsonRpcController = jsonRpcController
+      .copy(testServiceOpt = Some(testService), testingServiceOpt = Some(null: TestingService), fence = fence)
+      .forApis(Seq("eth", "test", "testing"))
+    fence.raise()
+    JsonRpcController.ChainWritingTestMethods.foreach { method =>
+      withClue(method)(
+        fenced.handleRequest(newJsonRpcRequest(method)).unsafeRunSync() should haveError(JsonRpcError.IngestFenced)
+      )
+    }
+    val setEtherbase: JsonRpcRequest =
+      newJsonRpcRequest("miner_setEtherbase", JString("0x00000000000000000000000000000000000000aa") :: Nil)
+    fenced.handleRequest(setEtherbase).unsafeRunSync().error shouldBe None
+    fenced.onTransport("http").handleRequest(newJsonRpcRequest("test_mineBlocks")).unsafeRunSync() should haveError(
+      JsonRpcError.IngestFenced
+    )
+    fence.lower()
+    fenced.handleRequest(newJsonRpcRequest("test_mineBlocks")).unsafeRunSync().error should not be Some(
+      JsonRpcError.IngestFenced
+    )
 
   // Spec 018 Track C, C2b: a state that is not held, where the method did not answer it itself, is the error that says
   // so, and not an internal error. C4a part 4: and not an execution error, which a client takes for a revert.

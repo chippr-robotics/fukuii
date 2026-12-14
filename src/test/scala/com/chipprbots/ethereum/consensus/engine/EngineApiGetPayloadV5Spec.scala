@@ -25,6 +25,7 @@ import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.TrieRoot
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
+import com.chipprbots.ethereum.testing.EngineTestChain
 import com.chipprbots.ethereum.testing.Tags.*
 
 // scalastyle:off magic.number
@@ -83,7 +84,7 @@ class EngineApiGetPayloadV5Spec extends AnyWordSpec with Matchers:
   "engine_getPayloadV4" should {
 
     "reject an Osaka payload with -38005 UNSUPPORTED_FORK" taggedAs UnitTest in {
-      val controller = new EngineApiController(stubService(makeBlock(OsakaTs)))
+      val controller = new EngineApiController(stubService(makeBlock(OsakaTs)), None, EngineTestChain.config)
       val response = controller.handleRequest(getPayloadRequest("engine_getPayloadV4")).unsafeRunSync()
 
       response.error.map(_.code) shouldBe Some(-38005)
@@ -94,7 +95,7 @@ class EngineApiGetPayloadV5Spec extends AnyWordSpec with Matchers:
   "engine_getPayloadV5" should {
 
     "reject a pre-Osaka (Prague) payload with -38005 UNSUPPORTED_FORK" taggedAs UnitTest in {
-      val controller = new EngineApiController(stubService(makeBlock(PragueTs)))
+      val controller = new EngineApiController(stubService(makeBlock(PragueTs)), None, EngineTestChain.config)
       val response = controller.handleRequest(getPayloadRequest("engine_getPayloadV5")).unsafeRunSync()
 
       response.error.map(_.code) shouldBe Some(-38005)
@@ -102,7 +103,7 @@ class EngineApiGetPayloadV5Spec extends AnyWordSpec with Matchers:
     }
 
     "return a BlobsBundleV2 envelope for an Osaka payload" taggedAs UnitTest in {
-      val controller = new EngineApiController(stubService(makeBlock(OsakaTs)))
+      val controller = new EngineApiController(stubService(makeBlock(OsakaTs)), None, EngineTestChain.config)
       val response = controller.handleRequest(getPayloadRequest("engine_getPayloadV5")).unsafeRunSync()
 
       response.error.shouldBe(None)

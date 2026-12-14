@@ -132,20 +132,3 @@ class NodeStartupSpec extends AnyFlatSpec with Matchers:
       events.exists(e => e.getLevel == Level.ERROR && e.getFormattedMessage.contains("did not finish")) shouldBe true
     finally release.countDown()
   }
-
-  "NodeStartup.startOrShutDown" should "shut down and return the error when start throws" taggedAs UnitTest in {
-    var shutdowns = 0
-    val boom = new IllegalStateException("bind failed")
-    val (failure, events) =
-      logged(NodeStartup.startOrShutDown(() => throw boom, () => shutdowns += 1, 5.seconds))
-
-    failure shouldBe Some(boom)
-    shutdowns shouldBe 1
-    events.exists(_.getLevel == Level.ERROR) shouldBe true
-  }
-
-  it should "not shut down when start returns" taggedAs UnitTest in {
-    var shutdowns = 0
-    NodeStartup.startOrShutDown(() => (), () => shutdowns += 1, 5.seconds) shouldBe None
-    shutdowns shouldBe 0
-  }

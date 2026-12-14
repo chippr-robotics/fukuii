@@ -94,7 +94,7 @@ class EphemeryPropertyHandoverSpec extends AnyFlatSpec with Matchers with Before
     Files.isRegularFile(secret) shouldBe true
     java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(secret)) shouldBe "rw-------"
     Files.exists(root.resolve("ephemery-165/jwt.hex")) shouldBe false
-    after.getString("fukuii.blockchains.custom-chains-dir") shouldBe s"$root/releases/ephemery-165/chains"
+    after.getString("fukuii.blockchains.managed-chains-dir") shouldBe s"$root/releases/ephemery-165/chains"
     after.getInt("fukuii.ephemery.active.iteration") shouldBe 165
     after.getLong("fukuii.ephemery.active.reset-time") shouldBe 1795114800L
     after.getString("fukuii.ephemery.active.genesis-hash") shouldBe

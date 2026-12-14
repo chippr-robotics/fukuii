@@ -8,6 +8,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.Role
 
 /** Integration tests for launcher configurations.
   *
@@ -25,11 +26,6 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
   // Cached reflection methods for efficiency
   private lazy val isModifierMethod =
     val method = App.getClass.getDeclaredMethod("isModifier", classOf[String])
-    method.setAccessible(true)
-    method
-
-  private lazy val isNetworkMethod =
-    val method = App.getClass.getDeclaredMethod("isNetwork", classOf[String])
     method.setAccessible(true)
     method
 
@@ -51,8 +47,8 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
   private def isModifier(arg: String): Boolean =
     isModifierMethod.invoke(App, arg).asInstanceOf[Boolean]
 
-  private def isNetwork(arg: String): Boolean =
-    isNetworkMethod.invoke(App, arg).asInstanceOf[Boolean]
+  // Any well-formed chain key that is not a command, modifier or flag: the registry decides whether it exists.
+  private def isNetwork(arg: String): Boolean = App.isChainKeyCandidate(arg)
 
   private def isOptionFlag(arg: String): Boolean =
     isOptionFlagMethod.invoke(App, arg).asInstanceOf[Boolean]
@@ -67,6 +63,7 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
     System.clearProperty("config.file")
     System.clearProperty("config.resource")
     System.clearProperty("fukuii.conf.dir")
+    System.clearProperty("fukuii.blockchains.network")
 
   private def withTempDirectory(testCode: File => Any): Unit =
     val dir = Files.createTempDirectory("launcher-config-test").toFile
@@ -134,6 +131,88 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
         isNetwork(network) shouldBe true
       }
     }
+  }
+
+  it should "read any other chain key as a registry entry, and no command, modifier or flag" taggedAs (UnitTest) in {
+    Seq("mynet", "my-net2", "ephemery").foreach { key =>
+      withClue(s"'$key': ")(isNetwork(key) shouldBe true)
+    }
+    (Seq("chains", "keytool", "cli", "checkpoint", "export", "import", "public", "enterprise", "--tui") ++
+      Seq("Bad_Key", "-Dx=y", "")).foreach(arg => withClue(s"'$arg': ")(isNetwork(arg) shouldBe false))
+  }
+
+  it should "leave the arguments of 'chains' alone, a directory called 'public' included" taggedAs (UnitTest) in {
+    val (mods, rest) = App.splitLauncherArgs(Array("enterprise", "chains", "validate", "public", "--json"))
+    mods shouldBe Set("enterprise")
+    rest.toSeq shouldBe Seq("chains", "validate", "public", "--json")
+    val (mods2, rest2) = App.splitLauncherArgs(Array("public", "mordor", App.AllowShadowFlag, "--tui"))
+    mods2 shouldBe Set("public")
+    rest2.toSeq shouldBe Seq("mordor", "--tui")
+  }
+
+  it should "answer 'runtime' with the removal error and exit 2, starting no node (spec 023 FR-006)" taggedAs (
+    UnitTest
+  ) in {
+    var exits = List.empty[Int]
+    val deps = com.chipprbots.ethereum.ephemery.StartupDeps(
+      java.time.Clock.systemUTC(),
+      (_: com.chipprbots.ethereum.ephemery.SourcePolicy) => Left("no network in this test"),
+      code => exits = exits :+ code,
+      com.chipprbots.ethereum.ephemery.Sleeper.real
+    )
+    App.run(Array("runtime"), deps)
+    exits shouldBe List(2)
+    App.RuntimeRemovedMessage should include("one process per chain")
+    App.commands should contain("runtime")
+  }
+
+  it should "read --chain as the positional chain key and --role as the role (spec 023)" taggedAs UnitTest in {
+    def read(args: String*) = App.fleetArgs(args.toArray).map(f => (f.role, f.args.toList))
+    read("sepolia") shouldBe Right((None, List("sepolia")))
+    read("--chain", "mordor", "--role", "replica") shouldBe Right((Some(Role.Replica), List("mordor")))
+    read("--chain=mordor", "--role=SIM", "--tui") shouldBe Right((Some(Role.Sim), List("mordor", "--tui")))
+    read("public", "--chain", "mordor") shouldBe Right((None, List("mordor", "public")))
+    read("mordor", "--chain", "mordor") shouldBe Right((None, List("mordor")))
+    read("--chain-registry-allow-shadow", "mordor") shouldBe Right(
+      (None, List("--chain-registry-allow-shadow", "mordor"))
+    )
+    // `chains` takes its own arguments
+    read("chains", "validate", "--role", "x") shouldBe Right((None, List("chains", "validate", "--role", "x")))
+  }
+
+  it should "refuse a bad role, a disagreeing or missing chain, and a repeated flag" taggedAs UnitTest in {
+    def refused(args: String*) = App.fleetArgs(args.toArray).swap.getOrElse(fail(s"accepted: ${args.mkString(" ")}"))
+    refused("--role", "bogus") should include("unknown role 'bogus'")
+    refused("etc", "--chain", "mordor") should include("disagree")
+    refused("--chain") should include("needs a value")
+    refused("--role", "ingest", "--role=sim") should include("more than once")
+    refused("--chain", "Not_A_Key") should include("not a chain key")
+  }
+
+  it should "exit 2 on a bad role, starting no node" taggedAs UnitTest in {
+    var exits = List.empty[Int]
+    val deps = com.chipprbots.ethereum.ephemery.StartupDeps(
+      java.time.Clock.systemUTC(),
+      (_: com.chipprbots.ethereum.ephemery.SourcePolicy) => Left("no network in this test"),
+      code => exits = exits :+ code,
+      com.chipprbots.ethereum.ephemery.Sleeper.real
+    )
+    App.run(Array("--role", "bogus"), deps)
+    exits shouldBe List(2)
+  }
+
+  it should "reserve every launcher command and modifier as a chain key" taggedAs (UnitTest) in {
+    com.chipprbots.ethereum.chainspec.ChainSpec.ReservedKeys shouldBe App.commands ++ App.knownModifiers
+  }
+
+  it should "select a chain with no profile of its own on the default configuration" taggedAs (UnitTest) in {
+    clearConfigOverrides()
+    try
+      setNetworkConfig("mynet")
+      System.getProperty("fukuii.blockchains.network") shouldBe "mynet"
+      Option(System.getProperty("config.resource")) shouldBe None
+      Option(System.getProperty("config.file")) shouldBe None
+    finally clearConfigOverrides()
   }
 
   behavior.of("Public discovery configurations")
@@ -351,9 +430,9 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "resolve every launcher network to its bundled conf/<network>.conf resource" taggedAs (UnitTest) in {
-    // A name in App.knownNetworks without a bundled conf file does not fail: setNetworkConfig
-    // logs a warning and the node starts on the default (ETC) config. Assert the pairing directly
-    // so adding a network (e.g. plataberget) without shipping its launcher config fails here.
+    // A key with no bundled conf file does not fail: setNetworkConfig selects it on the default configuration (an
+    // operator's registry entry). Assert the pairing for the shipped networks directly, so adding one (e.g.
+    // plataberget) without shipping its launcher config fails here.
     clearConfigOverrides()
     Seq("etc", "eth", "mordor", "sepolia", "hoodi", "plataberget", "ephemery", "hive", "bootnode", "gorgoroth")
       .foreach { network =>

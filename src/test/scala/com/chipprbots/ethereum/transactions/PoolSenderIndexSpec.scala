@@ -8,6 +8,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.GasPrice
 import com.chipprbots.ethereum.domain.LegacyTransaction
@@ -70,6 +71,22 @@ class PoolSenderIndexSpec extends AnyFlatSpec with Matchers:
     val index = PoolSenderIndex(pool(2), _ => true)
     index.add(alice, hash(0), tx(0))
     index.pooledFrom(alice) shouldBe Seq(tx(0))
+  }
+
+  it should "find a sender's pooled frame tx at a nonce, and no tx of another type there (B-889)" taggedAs UnitTest in {
+    val frame = FrameTransaction(1, Vector.empty, 3, alice, Vector.empty, 1, 1, Nil)
+    val inPool = mutable.Set(hash(0), hash(1), hash(2))
+    val index =
+      PoolSenderIndex(Seq((alice, hash(0), tx(0)), (alice, hash(1), frame), (bob, hash(2), tx(3))), inPool.contains)
+    index.pooledFrameAt(alice, 3, excluding = hash(9)) shouldBe Some(hash(1))
+    // not the one being admitted, nor another nonce, nor a legacy tx at the nonce
+    index.pooledFrameAt(alice, 3, excluding = hash(1)) shouldBe None
+    index.pooledFrameAt(alice, 0, excluding = hash(9)) shouldBe None
+    index.pooledAt(alice, 0, excluding = hash(9)) shouldBe Some(hash(0))
+    index.pooledFrameAt(bob, 3, excluding = hash(9)) shouldBe None
+    // nor one that has left the pool
+    inPool -= hash(1)
+    index.pooledFrameAt(alice, 3, excluding = hash(9)) shouldBe None
   }
 
   it should "not be built until a tx reaches the pool-state rules, and then once" taggedAs UnitTest in {

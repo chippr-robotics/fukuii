@@ -31,15 +31,31 @@ enum RiskClass(val label: String, val meaning: String):
   */
 final case class ActionSpec(name: String, usage: String, changes: String, risk: RiskClass, undo: String)
 
-/** One attempt at an action: the action and its parameters, as the audit line states them. No parameter of any action
-  * is a secret (contracts/actions.md).
+/** One attempt at an action: the action and its parameters, as the audit line states them. One parameter is a secret, a
+  * pool's password (`miner <name> addpool`, spec 031 FR-068): its value is never written, `***` in its place, in the
+  * dialog, the Ops view and the audit line ([[shown]]). No other parameter of any action is (contracts/actions.md).
   */
 final case class ActionRequest(action: String, params: Vector[(String, String)] = Vector.empty):
 
   def param(name: String): Option[String] = params.collectFirst { case (`name`, value) => value }
 
+  /** The parameters as they may be shown and logged: a secret's value is `***`. */
+  def shown: Vector[(String, String)] =
+    params.map((k, v) => if ActionRequest.Secret.contains(k) then k -> ActionRequest.Masked else k -> v)
+
   /** `peer drop id=0x1f3a…`, for a dialog's title and a notice. */
-  def text: String = (action +: params.map((k, v) => s"$k=$v")).mkString(" ")
+  def text: String = (action +: shown.map((k, v) => s"$k=$v")).mkString(" ")
+
+  /** Never a secret: a request may be logged whole. */
+  override def toString: String = s"ActionRequest($text)"
+
+object ActionRequest:
+
+  /** The parameters whose values are never shown or logged. */
+  val Secret: Set[String] = Set("pass")
+
+  /** What is written in place of a secret. */
+  val Masked: String = "***"
 
 /** What a dialog shows before the operator confirms (FR-050): what will change, in terms that can be checked
   * afterwards, read from the node when the dialog opened.

@@ -22,9 +22,9 @@
  [7] System       |               Undo: restart the node.                                                               
  [8] Logs         |                                                                                                     
  [9] Ops          |               type stop then Enter: st_      Esc  cancel                                            
-                  |               ----------------------------------------------------------------------                
- graphics text    | 11:59:52 INFO  Peers: 41 handshaked . 14 in . 27 out                                                
-                  | 12:00:00 INFO  RegularSync: at head, block 21884102                                    at head      
+ [0] Mining       |               ----------------------------------------------------------------------                
+                  | 11:59:52 INFO  Peers: 41 handshaked . 14 in . 27 out                                                
+ graphics text    | 12:00:00 INFO  RegularSync: at head, block 21884102                                    at head      
                   |                                                                                                     
                   |                                                                                                     
                   |                                                                                                     

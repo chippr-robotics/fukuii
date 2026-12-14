@@ -7,18 +7,26 @@ import org.apache.pekko.actor.typed.SupervisorStrategy
 import org.apache.pekko.actor.typed.scaladsl.Behaviors
 import org.apache.pekko.util.ByteString
 
+import cats.effect.unsafe.IORuntime
+
 import scala.concurrent.Await
 import scala.concurrent.duration.*
 import scala.util.Failure
 import scala.util.Success
 import scala.util.Try
 
+import com.chipprbots.ethereum.admin.AdminHttpServer
+import com.chipprbots.ethereum.admin.FleetMetrics
+import com.chipprbots.ethereum.admin.LifecycleError
+import com.chipprbots.ethereum.admin.LifecycleState
 import com.chipprbots.ethereum.blockchain.sync.BackgroundAudit
 import com.chipprbots.ethereum.blockchain.sync.StoredBodyCheck
 import com.chipprbots.ethereum.blockchain.sync.StoredBodyRepair
 import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncMetrics
+import com.chipprbots.ethereum.chainspec.DatadirCompatibility
+import com.chipprbots.ethereum.consensus.engine.EngineApiHttpServer
 import com.chipprbots.ethereum.consensus.engine.EngineApiMetrics
 import com.chipprbots.ethereum.consensus.mining.StdMiningBuilder
 import com.chipprbots.ethereum.consensus.mining.ifEthash
@@ -29,6 +37,7 @@ import com.chipprbots.ethereum.console.ChainFacts
 import com.chipprbots.ethereum.console.ChainLookups
 import com.chipprbots.ethereum.console.ChainReads
 import com.chipprbots.ethereum.console.ForkChoiceHashes
+import com.chipprbots.ethereum.console.MinerRow
 import com.chipprbots.ethereum.console.NodeSettings
 import com.chipprbots.ethereum.console.NodeStatusSnapshot
 import com.chipprbots.ethereum.console.StartupPhase
@@ -36,10 +45,13 @@ import com.chipprbots.ethereum.console.StorageRead
 import com.chipprbots.ethereum.console.StorageReader
 import com.chipprbots.ethereum.console.StorageSample
 import com.chipprbots.ethereum.console.StorageSources
+import com.chipprbots.ethereum.console.StratumReader
+import com.chipprbots.ethereum.console.StratumSample
 import com.chipprbots.ethereum.console.Tui
 import com.chipprbots.ethereum.console.TuiProbeThread
 import com.chipprbots.ethereum.console.TuiStatusProbe
 import com.chipprbots.ethereum.console.TuiUpdater
+import com.chipprbots.ethereum.console.TuiView
 import com.chipprbots.ethereum.db.dataSource.RocksDbCacheMetrics
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
@@ -81,6 +93,11 @@ abstract class BaseNode extends Node:
   @volatile private var tuiUpdater: Option[TuiUpdater] = None
   @volatile private var tuiProbe: Option[TuiProbeThread] = None
 
+  /** The admin server once its start began: the stop closes it, and a node whose start was refused earlier has none to
+    * close (it must not be built for the stop).
+    */
+  @volatile private var adminServerStarted: Option[AdminHttpServer] = None
+
   /** The TUI's latest status snapshot: [[TuiProbeThread]] publishes it, the frame loop reads it (spec 027 FR-011). */
   private val tuiSnapshots = new AtomicReference[Option[NodeStatusSnapshot]](None)
 
@@ -88,116 +105,224 @@ abstract class BaseNode extends Node:
   // Retained so shutdown() can terminate it — otherwise its dispatcher threads outlive node death.
   private var periodicConsistencyCheckSystem: Option[ActorSystem[?]] = None
 
+  /** What this process's role binds and starts (spec 023 S3, `contracts/role-matrix.md`). */
+  private lazy val roleProfile: RoleProfile = RoleProfile.of(instanceConfig.role)
+
+  /** The start: [[StartPlan.steps]] for this role, executed in order. On `ingest` it is the start as it was before
+    * roles; why each step is where it is, is said at its case in [[execute]] and in [[StartPlan.steps]].
+    */
   def start(): Unit =
-    // Phase -1 (B-246): the Engine API's JWT secret is resolved before anything starts. A refused file is an
+    // spec 023 T065: an ingest datadir with `fleet.fenced` starts fenced; read before anything starts
+    val fenced = roleProfile.role == com.chipprbots.ethereum.utils.Role.Ingest &&
+      storagesInstance.storages.appStateStorage.isFenced()
+    if roleProfile.startsSync then registerSyncPauseOnDrain()
+    StartPlan
+      .steps(roleProfile, StdNode.engineApiBindsLast(readinessPort, engineApiConfig.port), fenced)
+      .foreach(execute)
+
+  /** The node's fence steps (spec 023 S5b-4): what `LifecycleController.fence` and `unfence` drive. */
+  override protected lazy val fenceSteps: NodeFenceSteps =
+    new NodeFenceSteps(
+      fenceSignal,
+      miningQuiesce,
+      engineApiListener,
+      () => clearEnginePayloads(),
+      stateRecovery,
+      pause = deadline => askSync[SyncProtocol.Paused.type](deadline)(SyncProtocol.Pause(_)),
+      resume = deadline => askSync[SyncProtocol.Resumed.type](deadline)(SyncProtocol.Resume(_)),
+      // step 5: no writer is inside the chain insert lock; with `pruning.mode = inmemory` the state cache is persisted
+      // under it, before the hooks save their positions (forge W4)
+      exclusively = wait =>
+        com.chipprbots.ethereum.ledger.ChainInsertLock.tryExclusive(wait) {
+          storagesInstance.storages.stateStorage
+            .forcePersist(com.chipprbots.ethereum.db.storage.StateStorage.FleetFence): Unit
+        },
+      appState = storagesInstance.storages.appStateStorage,
+      testImports = testImportGate,
+      unpausable = unpausableWork
+    )
+
+  /** Asks the sync controller, and waits for its answer at most `deadline` (a timeout is a `TimeoutException`). */
+  private def askSync[A](deadline: FiniteDuration)(
+      make: org.apache.pekko.actor.typed.ActorRef[A] => SyncProtocol.SyncProtocolMsg
+  ): cats.effect.IO[Unit] =
+    import com.chipprbots.ethereum.jsonrpc.AkkaTaskOps.*
+    syncController
+      .askForTyped[A](replyTo => SyncController.WrappedSyncProtocol(make(replyTo)))(using
+        org.apache.pekko.util.Timeout(deadline),
+        system.scheduler
+      )
+      .void
+
+  /** The drain's pause (contracts/admin-api.md, drain: "on `ingest`, `SyncProtocol.Pause` is sent"; the Pause half of
+    * T067): the block being imported finishes and no new import starts. Sent, not awaited: the drain waits for the RPC
+    * requests in flight, and the stop that follows stops the sync whatever it is doing.
+    */
+  private def registerSyncPauseOnDrain(): Unit =
+    lifecycleController.registerDrainable(new com.chipprbots.ethereum.admin.Drainable:
+      def name: String = "sync pause"
+      def onDrain: cats.effect.IO[Unit] = cats.effect.IO {
+        syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Pause(system.ignoreRef))
+      }
+    )
+
+  /** A fenced start (spec 023 T065), after the metrics client and before any repair, P2P or RPC: the fence signal up,
+    * the lifecycle `Fenced` (so the admin listener's first answer says so), and the state recovery refusing requests.
+    * The sync, the Engine API listener, the miner and stratum are left for the first unfence; the chain file import is
+    * not run.
+    */
+  private def enterFence(): Unit =
+    fenceSignal.raise(): Unit
+    lifecycleController.startFenced(): Unit
+    stateRecovery.foreach(_.refuseNew())
+    log.warn("starting FENCED: no import, no export, Engine API not bound; POST /lifecycle/unfence to resume")
+    // the start-up repairs still run (they finish what a crash left, fetching nothing); the chain file does not (N4)
+    scala.util.Try(instanceConfig.config.getString("import-chain-file")).toOption.foreach { path =>
+      log.warn(
+        s"starting FENCED: the chain file $path (fukuii.import-chain-file) is not imported; unfencing does not import it"
+      )
+    }
+
+  // the fence's step 1 may have run while the miner or stratum started: stopped here, recorded as running, so that the
+  // unfence starts them again
+  private def quiesceIfFencedMeanwhile(what: String): Unit =
+    if fenceSignal.isFenced then
+      log.warn(s"The node was fenced while $what started: stopping it until the unfence")
+      // an unfence that lowered the fence meanwhile refuses the quiesce: then nothing is to be stopped
+      miningQuiesce.quiesce().attempt.unsafeRunSync()(using IORuntime.global) match
+        case Left(e) if fenceSignal.isFenced => log.error(s"$what could not be stopped while the node is fenced", e)
+        case _                               => ()
+
+  private def execute(step: StartStep): Unit = step match
+    // B-246: the Engine API's JWT secret is resolved before anything starts. A refused file is an
     // EngineApiStartupRefusal here, which the caller turns into one clear line and exit 1, not a stack trace from
     // phase 3 with P2P and discovery already up.
-    StdNode.failIfRefused(engineApiJwtAuthenticator)
+    case StartStep.CheckEngineApiSecret => StdNode.failIfRefused(engineApiJwtAuthenticator)
     // A static node or bootnode that is not on the enabled node allowlist refuses the start too (spec 030 FR-053),
     // before any listener or the P2P server starts.
-    StdNode.failIfRefused(nodeAllowlistStore)
+    case StartStep.CheckNodeAllowlist => StdNode.failIfRefused(nodeAllowlistStore)
+    // spec 024 DC-6: a datadir made for another chain, or one whose recorded fork schedule moved an activation the head
+    // has passed, refuses the start here, before any repair or store writer touches it.
+    case StartStep.CheckDatadirChainRecord => checkDatadirChainRecord()
     // The history policy (spec 018 C9 decision 3, Bc-B1): a refused policy, or one this datadir cannot keep, refuses the
     // start here, before the metrics listener, any start-up repair or store writer, P2P and the RPC servers. Only the
     // datadir's open and AppState reads have happened. On a start, the cutoff is recorded here, before the stored-body
     // repair and the chain import, which read the floor.
-    checkHistoryAtStart()
-
-    // Phase -1 (spec 030 FR-010): every TLS listener's material is validated before the first port binds. The first
-    // failure is the refusal, so a listener never comes up half-configured next to one that did.
-    checkTlsAtStart()
+    case StartStep.CheckHistory => checkHistoryAtStart()
+    // spec 030 FR-010: every TLS listener's material is validated before the first port binds. The first failure is the
+    // refusal, so a listener never comes up half-configured next to one that did.
+    case StartStep.CheckTls => checkTlsAtStart()
+    // spec 031 S2 (B-771): the dark stratum JobManager's keys, and the chain it may run on, before anything binds
+    case StartStep.CheckStratumJobs => checkStratumJobsAtStart()
     // the identity-rules file reloads from here on (spec 030 FR-033); each TLS listener registers itself as it binds
-    startIdentityReload()
-
+    case StartStep.StartIdentityReload => startIdentityReload()
     // Phase 0: the TUI's frames, so its splash and "starting node" move while the node starts. The probe that feeds it
     // starts in phase 6, once the actors it asks exist.
-    startTuiFrames()
-
-    // Phase 1: Essential initialization (must complete before anything else)
-    startMetricsClient()
+    case StartStep.StartTuiFrames => startTuiFrames()
+    // Phase 1: essential initialization (must complete before anything else)
+    case StartStep.StartMetricsClient => startMetricsClient()
     // On the unified state layout the best block and the index are the held block's, made so before anything reads
     // them (spec 018 C4b part 4): the hash layout's two repairs trust the best block or the index, and would undo it.
-    StdNode.repairsAtStart(blockchainReader.holdsStateInPlace)(
-      onUnified = () =>
-        // a clear of the state that a kill interrupted is finished first: its rows are deleted before the state is
-        // looked at (spec 018 C5a part 3). It refuses a datadir that has the mark of one and a state.
-        refuseSnapRepairOnTheGuard()
-        finishPendingStateClear()
-        forgetGivenUpBranchesIfAsked()
-        reconcileState()
-      ,
-      onHash = () =>
-        fixDatabase()
-        repairBestBlockMapping() // before any server binds, so no newPayload/FCU races the read-then-write
-    )
-    loadGenesisData()
-    repairStoredBodies() // after genesis is loaded, before the sync controller reads the backfill cursors
-    deriveHistoryRange() // after the body repair (it may lower the body cursor), before P2P and RPC read the range
-    importChainData() // Must complete before APIs so queries return chain data
-    refuseRegularSyncWithNoStateOnTheGuard() // after the genesis and a chain file: what they leave is what syncs
-    tuiStarted(StartupPhase.Storage)
-
-    // Phase 2: P2P networking — bind discovery + TCP server BEFORE the user-facing
-    // APIs come up. Hive's client readiness check is on the RPC port (8545); if we
-    // bring up RPC first, hive starts probing UDP 30303 (discovery) before our
-    // discovery service has bound. Race is small but real and shows up as
-    // i/o-timeout failures in the discv4 hive suite.
-    startAllowlistReload()
-    startServer()
-    loadStaticNodes()
-    startPortForwarding()
-    startPeerManager()
-    startDiscoveryManager()
-    tuiStarted(StartupPhase.Network)
-
+    case StartStep.RepairsAtStart =>
+      StdNode.repairsAtStart(blockchainReader.holdsStateInPlace)(
+        onUnified = () =>
+          // a clear of the state that a kill interrupted is finished first: its rows are deleted before the state is
+          // looked at (spec 018 C5a part 3). It refuses a datadir that has the mark of one and a state.
+          refuseSnapRepairOnTheGuard()
+          finishPendingStateClear()
+          forgetGivenUpBranchesIfAsked()
+          reconcileState()
+        ,
+        onHash = () =>
+          fixDatabase()
+          repairBestBlockMapping() // before any server binds, so no newPayload/FCU races the read-then-write
+      )
+    case StartStep.LoadGenesisData => loadGenesisData()
+    // after the genesis is stored: a first start, or a datadir from before spec 024
+    case StartStep.RecordDatadirChain => recordDatadirChain()
+    // after genesis is loaded, before the sync controller reads the backfill cursors
+    case StartStep.RepairStoredBodies => repairStoredBodies()
+    // after the body repair (it may lower the body cursor), before P2P and RPC read the range
+    case StartStep.DeriveHistoryRange => deriveHistoryRange()
+    // must complete before APIs so queries return chain data
+    case StartStep.ImportChainData => importChainData()
+    // after the genesis and a chain file: what they leave is what syncs
+    case StartStep.RefuseRegularSyncWithNoState => refuseRegularSyncWithNoStateOnTheGuard()
+    // the admin listener (spec 023 S4): every role, before P2P and the RPC servers; a bind failure refuses the start
+    case StartStep.StartAdminServer => startAdminServer()
+    // Phase 2: P2P networking — bind discovery + TCP server BEFORE the user-facing APIs come up. Hive's client
+    // readiness check is on the RPC port (8545); if we bring up RPC first, hive starts probing UDP 30303 (discovery)
+    // before our discovery service has bound. Race is small but real and shows up as i/o-timeout failures in the discv4
+    // hive suite.
+    case StartStep.StartAllowlistReload  => startAllowlistReload()
+    case StartStep.StartServer           => startServer()
+    case StartStep.LoadStaticNodes       => loadStaticNodes()
+    case StartStep.StartPortForwarding   => startPortForwarding(): Unit
+    case StartStep.StartPeerManager      => startPeerManager()
+    case StartStep.StartDiscoveryManager => startDiscoveryManager()
     // Phase 3: API servers (user-facing, ready as early as possible).
-    // The Engine API (8551) and ETH JSON-RPC (8545) both bind here, each awaited, in the order chosen further
-    // down. The history matters because this ordering was flipped twice, each flip fixing one hive simulator and
-    // breaking another:
+    //
+    // Bind the p2p import path's invalid-chain channel first. It must be live before startSyncController(), or a
+    // consensus-invalid block imported in the first moments of sync would be rejected with no way to tell the CL. A
+    // no-op when the Engine API is disabled, and for the same reason: see EngineApiBuilder.bindInvalidChainReporter.
+    case StartStep.BindInvalidChainReporter => bindInvalidChainReporter()
+    // And the read side, for the same reason and with the same timing constraint: branch resolution must already know
+    // to follow the CL's head before the first peer branch arrives. Also a no-op off a post-merge chain with a live
+    // Engine API — see EngineApiBuilder.bindDesignatedHead.
+    case StartStep.BindDesignatedHead => bindDesignatedHead()
+    // the consensus layer's branch the import path does not adopt goes to the fork choice's recovery (B-297)
+    case StartStep.BindBranchHandOff       => bindBranchHandOff()
+    case StartStep.WarnOnExposedNamespaces => warnOnExposedNamespaces()
+    // The Engine API (8551) and ETH JSON-RPC (8545) both bind in phase 3, each awaited, and whichever port the
+    // supervisor probes for readiness binds LAST, so that "that port accepts a connection" implies the other one already
+    // does (StartPlan orders the two by StdNode.engineApiBindsLast). The history matters because this ordering was
+    // flipped twice, each flip fixing one hive simulator and breaking another:
     //   * 8545 probed, 8551 bound after it: the sim's engine_newPayloadV3 hit 8551 before it had bound (2026-06-01);
     //   * 8551 bound first, 8545 fire-and-forget: the harness's first eth_getBlockByNumber raced the 8545 bind;
     //   * 8551 then 8545, both awaited: correct for every simulator that probes 8545, wrong for `ethereum/sync`,
     //     whose sink node is probed on 8551 (hive sync.go:97). hive/fukuii/Dockerfile's HIVE_CHECK_LIVE_PORT was
     //     believed to pin the probe to 8545; it does not — libhive reads the port from the simulator's per-client
     //     parameters only (internal/libhive/api.go), defaulting to 8545.
-    //
-    // No-op when the Engine API is disabled (e.g. ETC mainnet).
-    //
-    // Bind the p2p import path's invalid-chain channel first. It must be live before
-    // startSyncController() below, or a consensus-invalid block imported in the first moments of
-    // sync would be rejected with no way to tell the CL. Also a no-op when the Engine API is
-    // disabled, and for the same reason: see EngineApiBuilder.bindInvalidChainReporter.
-    bindInvalidChainReporter()
-    // And the read side, for the same reason and with the same timing constraint: branch resolution must already know
-    // to follow the CL's head before the first peer branch arrives. Also a no-op off a post-merge chain with a live
-    // Engine API — see EngineApiBuilder.bindDesignatedHead.
-    bindDesignatedHead()
-    // the consensus layer's branch the import path does not adopt goes to the fork choice's recovery (B-297)
-    bindBranchHandOff()
-    warnOnExposedNamespaces()
-    // Whichever port the supervisor probes for readiness must bind LAST, so that "that port accepts a connection"
-    // implies the other one already does. hive decides per simulator which port it probes (libhive defaults to 8545;
-    // the `ethereum/sync` sink node overrides it to 8551), so a fixed order is always wrong for one of them — see
-    // StdNode.engineApiBindsLast. Both starts Await their binding, which is what makes the order a guarantee.
-    if StdNode.engineApiBindsLast(readinessPort, engineApiConfig.port) then
-      startJsonRpcHttpServer()
-      startEngineApiServer()
-    else
-      startEngineApiServer()
-      startJsonRpcHttpServer()
-    startJsonRpcWsServer()
-    startJsonRpcIpcServer()
-    tuiStarted(StartupPhase.Api)
-
-    // Phase 5: Background work
-    startSyncController()
-    startMining()
-    tuiStarted(StartupPhase.Sync)
-
-    // Phase 6: Non-critical maintenance
-    runDBConsistencyCheck()
-    startPeriodicDBConsistencyCheck()
-    startTuiUpdater()
-    tuiStarted(StartupPhase.Checks)
+    // The Engine API server is a no-op when the Engine API is disabled (e.g. ETC mainnet).
+    case StartStep.StartJsonRpcHttpServer => startJsonRpcHttpServer()
+    case StartStep.StartEngineApiServer   => startEngineApiServer()
+    case StartStep.StartJsonRpcWsServer   => startJsonRpcWsServer()
+    case StartStep.StartJsonRpcIpcServer  => startJsonRpcIpcServer()
+    // Phase 5: background work
+    case StartStep.StartSyncController => startSyncController()
+    // a fence taken while the node starts (the admin listener is up from phase 1) defers them as a fenced start does
+    // (S5b-4 review, forge W1); one taken while they start is caught after them, and stops them as the fence's step 1
+    case StartStep.StartMining | StartStep.StartStratumJobs if fenceSignal.isFenced =>
+      log.warn(s"The node was fenced while it started: $step is left for the first unfence")
+      execute(StdNode.deferredWhileFenced(step))
+    case StartStep.StartMining =>
+      startMining()
+      quiesceIfFencedMeanwhile("the mining protocol")
+    case StartStep.StartStratumJobs =>
+      startStratumJobs()
+      quiesceIfFencedMeanwhile("the stratum JobManager")
+    // A fenced start (spec 023 T065): the fence first; the Engine API's objects made on this thread (TL3), its listener
+    // bound by the first unfence; the miner and stratum started by it, their metrics objects made here (TL3)
+    case StartStep.EnterFence => enterFence()
+    case StartStep.InitialiseEngineApi =>
+      engineApiListener.foreach { _ =>
+        StdNode.initialiseEngineApiObjects()
+        log.warn("Engine API not bound: the node starts fenced, and the first unfence binds it")
+      }
+    case StartStep.DeferMining =>
+      mining.ifEthash { _ =>
+        val _ = PoWMiningMetrics
+      }(())
+      fenceSteps.defer("the mining protocol", () => startMining())
+    case StartStep.DeferStratumJobs =>
+      stratumJobsConfig.toOption.flatten.foreach(_ => com.chipprbots.ethereum.stratum.StratumMetrics: Unit)
+      val progress = new StdNode.StratumStartProgress
+      fenceSteps.defer("the stratum JobManager", () => startStratumJobs(progress))
+    // Phase 6: non-critical maintenance
+    case StartStep.RunDBConsistencyCheck           => runDBConsistencyCheck()
+    case StartStep.StartPeriodicDBConsistencyCheck => startPeriodicDBConsistencyCheck()
+    case StartStep.StartTuiUpdater                 => startTuiUpdater()
+    case StartStep.TuiStarted(phase)               => tuiStarted(phase)
 
   /** The Storage view's reader (spec 029 FR-043), on a node whose database is RocksDB; none on any other.
     *
@@ -327,14 +452,16 @@ abstract class BaseNode extends Node:
       TxPoolMetrics.Node
     )
     val metricsConfig = MetricsConfig(instanceConfig.config)
-    Metrics.configure(metricsConfig, instanceConfig.instanceId) match
+    Metrics.configure(metricsConfig) match
       case Success(_) =>
         log.info("Metrics started")
+        // Recorded into on the JSON-RPC path (an admission, a forwarded transaction), so made here (TL3)
+        val _ = com.chipprbots.ethereum.transactions.TxIngressMetrics
         if metricsConfig.enabled && metricsConfig.tlsEnabled then startMetricsTlsServer(metricsConfig)
 
         if metricsConfig.enabled then
-          val snapSyncEnabled =
-            Try(instanceConfig.config.getConfig("sync").getBoolean("do-snap-sync")).getOrElse(false)
+          // Always present: derived from the chain where the profile is silent (spec 024 DC-5).
+          val snapSyncEnabled = instanceConfig.config.getBoolean("sync.do-snap-sync")
 
           if snapSyncEnabled then
             // Ensure app_snapsync_* series exist even before SNAP sync starts.
@@ -378,6 +505,53 @@ abstract class BaseNode extends Node:
 
   private def loadGenesisData(): Unit =
     if !Config.testmode then genesisDataLoader.loadGenesisData()
+
+  /** The datadir's chain record against the chain and schedule this start asks for (spec 024 DC-6). Off in test mode,
+    * where the chain is the test's own and `testing_newChain` replaces it at will.
+    */
+  private def checkDatadirChainRecord(): Unit =
+    if !Config.testmode then
+      DatadirCompatibility.atStart(
+        storagesInstance.storages.appStateStorage,
+        blockchainReader,
+        instanceConfig.blockchains.network,
+        blockchainConfig
+      ) match
+        case Left(message) => throw StdNode.startupRefusal(message)
+        case Right(Some(changed)) =>
+          log.info(
+            s"[DatadirChainRecord] fork schedule changed ahead of the head; recorded ${changed.renderedSchedule}"
+          )
+        case Right(None) => ()
+      // spec 023 data-model §4: a datadir made for one role is not opened by a process of another
+      DatadirCompatibility
+        .roleAtStart(storagesInstance.storages.appStateStorage, instanceConfig.role)
+        .swap
+        .foreach(message => throw StdNode.startupRefusal(message))
+
+  /** The record, written once the genesis is stored (spec 024 DC-6): a first start, or a datadir from before 024. */
+  private def recordDatadirChain(): Unit =
+    if !Config.testmode then
+      DatadirCompatibility
+        .recordIfAbsent(
+          storagesInstance.storages.appStateStorage,
+          blockchainReader,
+          instanceConfig.blockchains.network,
+          blockchainConfig
+        )
+        .foreach { r =>
+          val best = storagesInstance.storages.appStateStorage.getBestBlockNumber()
+          if best == 0 then log.info(s"[DatadirChainRecord] recorded chain '${r.chainKey}' for this datadir")
+          else
+            // a datadir from before spec 024: the schedule it was synced under is not known, so this start's is recorded
+            log.warn(
+              s"[DatadirChainRecord] recorded chain '${r.chainKey}' for this datadir (head $best) from this start's " +
+                "fork schedule: a schedule an older release synced it under is not checked"
+            )
+        }
+      // The role beside it (spec 023 data-model §4).
+      if DatadirCompatibility.recordRoleIfAbsent(storagesInstance.storages.appStateStorage, instanceConfig.role) then
+        log.info(s"[DatadirChainRecord] recorded role '${instanceConfig.role.key}' for this datadir")
 
   private def importChainData(): Unit =
     val chainFile = scala.util.Try(instanceConfig.config.getString("import-chain-file")).toOption
@@ -456,11 +630,22 @@ abstract class BaseNode extends Node:
         log.debug("Static peer added: {}", uri)
       }
 
-  private def startServer(): Unit = server ! ServerActor.StartServer(
-    networkConfig.Server.listenAddress,
-    networkConfig.Server.advertisedAddress.map(java.net.InetAddress.getByName),
-    networkConfig.Server.externalIpDetectionMode
-  )
+  private def startServer(): Unit =
+    // `txPoolConfig` is a lazy val read when the pool is first built, which no earlier step forces: read here, before
+    // P2P binds, so that a refused value of `txPool.flood-control` (or `frame-evaluation`, `frame-signers`,
+    // `frame-unpaid-builds`, B-878: one object) stops the start, not the first peer's transaction (B-873).
+    val flood = txPoolConfig.floodControl
+    val peerLimit = peerConfiguration.maxOutgoingPeers + peerConfiguration.maxIncomingPeers
+    require(
+      !flood.enabled || flood.maxTrackedPeers >= peerLimit,
+      s"fukuii.txPool.flood-control.max-tracked-peers (${flood.maxTrackedPeers}) must be at least the peer limit " +
+        s"($peerLimit = max-outgoing-peers + max-incoming-peers): a flooding peer would be forgotten by the others'"
+    )
+    server ! ServerActor.StartServer(
+      networkConfig.Server.listenAddress,
+      networkConfig.Server.advertisedAddress.map(java.net.InetAddress.getByName),
+      networkConfig.Server.externalIpDetectionMode
+    )
 
   /** The port an external supervisor probes to decide this node is ready, if one was configured
     * (`fukuii.network.readiness-port`; the hive adapter sets it from `HIVE_CHECK_LIVE_PORT`). `None` keeps the default
@@ -487,6 +672,102 @@ abstract class BaseNode extends Node:
     }(())
     mining.startProtocol(this)
 
+  /** Spec 031 (B-771, B-772): the stratum block and the JobManager's keys are in range, and where they turn stratum on,
+    * this node may run it: Ethereum Classic plain proof of work only (FR-013), with the plain proof-of-work block
+    * generator. A node with stratum off is not looked at further: its mining is not built here.
+    */
+  private def checkStratumJobsAtStart(): Unit =
+    val stratum = stratumConfig.fold(message => throw StdNode.startupRefusal(message), identity)
+    com.chipprbots.ethereum.stratum.StratumConfig
+      .poolApiRefusal(
+        blockchainConfig.networkType,
+        Seq(
+          "network.rpc.http" -> jsonRpcConfig.httpApis,
+          "network.rpc.ws" -> jsonRpcConfig.wsApis,
+          "network.rpc.ipc" -> jsonRpcConfig.ipcApis
+        ) ++
+          // the TLS client-identity rules grant namespaces too (conduit L3); a rules file reloaded later is not
+          // re-checked, and its pool there answers -32052, since stratum cannot run on this chain
+          // a rules file that does not parse is refused by checkTlsAtStart; here it is said, not passed over
+          com.chipprbots.ethereum.tls.IdentityRules
+            .parse(instanceConfig.config, availableApis)
+            .fold[Seq[com.chipprbots.ethereum.tls.IdentityRule]](
+              { e =>
+                log.warn(s"The pool namespace check could not read the client-identity rules: ${e.message}")
+                Nil
+              },
+              _.rules
+            )
+            .map(rule => s"the client-identity rule ${rule.name}" -> rule.apis)
+      )
+      .foreach(message => throw StdNode.startupRefusal(s"Refusing to start: $message"))
+    if stratum.enabled then
+      com.chipprbots.ethereum.stratum.StratumConfig
+        .chainRefusal(blockchainConfig.networkType, miningConfig.protocol)
+        .foreach(message => throw StdNode.startupRefusal(message))
+    // FR-068: a managed-miners list off ETC refuses the start whether or not stratum is enabled, as ConfigValidator does
+    com.chipprbots.ethereum.stratum.StratumConfig
+      .managedMinersRefusal(blockchainConfig.networkType, stratum.managedMiners)
+      .foreach(message => throw StdNode.startupRefusal(message))
+    stratumJobsConfig match
+      case Left(message) => throw StdNode.startupRefusal(message)
+      case Right(None)   => ()
+      case Right(Some(_)) =>
+        stratumJobsRunnable.left.foreach(message => throw StdNode.startupRefusal(message))
+
+  /** Spec 031: the stratum JobManager, and with `enabled = true` the stratum server on it (S3, B-772). With stratum off
+    * the JobManager runs only for the S2 measurement (`internal.measure-coinbases`), and no listener binds. The metrics
+    * object is made first, off any IO path (TL3), and only then, so a node without stratum exposes none of it. A
+    * listener that cannot bind refuses the start.
+    */
+  private def startStratumJobs(progress: StdNode.StratumStartProgress = new StdNode.StratumStartProgress): Unit =
+    stratumConfig.toOption
+      .filter(c => !c.enabled && c.managedMiners.nonEmpty)
+      .foreach(_ =>
+        log.warn(
+          "fukuii.mining.stratum.managed-miners is ignored: the managed miners are polled only while stratum is " +
+            "enabled (fukuii.mining.stratum.enabled = true)"
+        )
+      )
+    stratumJobsConfig.toOption.flatten.foreach { config =>
+      val _ = com.chipprbots.ethereum.stratum.StratumMetrics
+      // each part once, so that the unfence's retry of a deferred start goes on from the part that failed (forge W2)
+      val jobs = progress.jobs.get().getOrElse {
+        spawnStratumJobManager(config) match
+          case Left(message) => throw StdNode.startupRefusal(message)
+          case Right(jobs) =>
+            progress.jobs.set(Some(jobs))
+            log.info(
+              "Stratum JobManager started (spec 031): build parallelism {}, at most {} solo coinbases a block, " +
+                "{} synthetic coinbases measured",
+              config.buildParallelism,
+              config.maxCoinbases,
+              config.measureCoinbases
+            )
+            jobs
+      }
+      stratumConfig.toOption.filter(_.enabled).foreach { stratum =>
+        // S7: the event outbox opens before the listeners bind, so the first session's events have a home
+        if !progress.eventsOpen.get() then
+          openStratumEvents(stratum).left.foreach(message => throw StdNode.startupRefusal(message))
+          progress.eventsOpen.set(true)
+        if !stratumServerRunning then
+          try
+            val bound = if stratumServerStarted then restartStratumServer() else startStratumServer(stratum, jobs)
+            Await.result(bound, 10.seconds): Unit
+          catch
+            case scala.util.control.NonFatal(e) =>
+              // not left recorded as running: a retry binds it again
+              scala.util.Try(stopStratumServer(MiningQuiesceBuilder.StratumStopWait))
+              throw StdNode.startupRefusal(
+                s"Refusing to start: the stratum server cannot start (${e.getClass.getSimpleName}: " +
+                  s"${e.getMessage}). Fix fukuii.mining.stratum.listeners, or set fukuii.mining.stratum.enabled = false."
+              )
+        // S8c (FR-068): the operator's managed miners, polled on threads of their own
+        if progress.minersStarted.compareAndSet(false, true) then stratumMiners.foreach(_.start())
+      }
+    }
+
   /** The pre-bind TLS pass: refuses the start on the first misconfiguration, logs one line per TLS listener. */
   private def checkTlsAtStart(): Unit =
     val config = instanceConfig.config
@@ -498,6 +779,27 @@ abstract class BaseNode extends Node:
         lines.flatMap(_.renderAll).foreach(line => log.info(line))
 
   private def startDiscoveryManager(): Unit = peerDiscoveryManagerTyped ! PeerDiscoveryManager.Start
+
+  /** Starts the admin server and BLOCKS until the socket is listening, as [[startJsonRpcHttpServer]] does; none when
+    * `fukuii.admin.enabled = false`. A bind failure refuses the start: an orchestrator that cannot probe the node could
+    * not tell it is up.
+    *
+    * [[FleetMetrics]] is initialised here, on the start thread (protocol TL3: a metrics object's initialiser must not
+    * run on an IO fiber, where a failure is fatal to every IORuntime), after the metrics client and before the first
+    * request.
+    */
+  private def startAdminServer(): Unit =
+    adminHttpServer.foreach { server =>
+      FleetMetrics.register(instanceConfig.role.key, instanceConfig.chainKey)
+      adminServerStarted = Some(server)
+      StdNode.awaitAdminBind(server.run(), adminConfig.interface, adminConfig.port, 10.seconds) match
+        case Right(binding) => log.info(s"Admin server bound to ${binding.localAddress}")
+        case Left(message)  =>
+          // its ActorSystem is closed here, not left to a stop the refused start may never run
+          adminServerStarted = None
+          scala.util.Try(Await.ready(server.stop(), StdNode.QuickStepBudget))
+          throw StdNode.startupRefusal(message)
+    }
 
   /** Starts the JSON-RPC HTTP server and BLOCKS until the socket is listening.
     *
@@ -613,14 +915,16 @@ abstract class BaseNode extends Node:
   private def warnOnExposedNamespaces(): Unit =
     val http = jsonRpcConfig.httpServerConfig
     val ws = jsonRpcConfig.wsServerConfig
-    RpcExposureCheck
-      .warnings(
-        Seq(
-          RpcExposureCheck.Transport("HTTP", "http", http.enabled, http.interface, jsonRpcConfig.httpApis),
-          RpcExposureCheck.Transport("WebSocket", "ws", ws.enabled, ws.interface, jsonRpcConfig.wsApis)
-        )
-      )
-      .foreach(warning => log.warn(warning))
+    val transports = Seq(
+      RpcExposureCheck.Transport("HTTP", "http", http.enabled, http.interface, jsonRpcConfig.httpApis),
+      RpcExposureCheck.Transport("WebSocket", "ws", ws.enabled, ws.interface, jsonRpcConfig.wsApis)
+    )
+    RpcExposureCheck.warnings(transports).foreach(warning => log.warn(warning))
+    // B-896: the MCP miner writes, said at every start they are on, and warned where `mcp` reaches other hosts
+    val mcpExposed = transports.filter(t => RpcExposureCheck.exposedNamespaces(t).contains("mcp")).map(_.name)
+    com.chipprbots.ethereum.jsonrpc.mcp.McpStratum
+      .writesNotices(com.chipprbots.ethereum.jsonrpc.mcp.McpStratum.minerWritesOf(instanceConfig.config), mcpExposed)
+      .foreach(_.fold(warning => log.warn(warning), line => log.info(line)))
 
   /** Starts the WebSocket server. Over TLS it waits for the bind, and a bind that fails stops the node (spec 030
     * FR-011): a node that ran on would leave the operator believing WSS is served. Plaintext keeps its asynchronous
@@ -641,14 +945,22 @@ abstract class BaseNode extends Node:
     * bind is fatal: a node that logs it and runs on would look healthy and never sync.
     */
   private def startEngineApiServer(): Unit =
-    maybeEngineApiServer.foreach { server =>
+    engineApiListener.foreach { listener =>
       // engine_newPayload, engine_forkchoiceUpdated and the JWT check record into EngineApiMetrics on an IO fiber.
       // Initialise it here, after startMetricsClient and before the first request can arrive, so that a failed
-      // initialiser surfaces at start-up (B-194: a LinkageError on an IO fiber is fatal to every IORuntime).
-      val _ = EngineApiMetrics
-      StdNode.awaitEngineApiBind(server.start(), engineApiConfig.interface, engineApiConfig.port, 10.seconds) match
+      // initialiser surfaces at start-up (B-194: a LinkageError on an IO fiber is fatal to every IORuntime). The
+      // listener's binds, this one included, run on an IO path (spec 023 S5b-3): every object a bind and a close touch
+      // is initialised here, on the start-up thread, first (TL3).
+      StdNode.initialiseEngineApiObjects()
+      val bind = listener.bind().unsafeToFuture()(using IORuntime.global)
+      StdNode.awaitEngineApiBind(bind, engineApiConfig.interface, engineApiConfig.port, 10.seconds) match
         case Right(binding) => log.info(s"Engine API server bound to ${binding.localAddress}")
-        case Left(message)  => throw StdNode.startupRefusal(message)
+        case Left(message)  =>
+          // a bind that failed tore its server down; one still binding is closed here, and nothing binds after, not
+          // left to a stop the refused start may never run
+          adminServerStarted = None
+          scala.util.Try(listener.shutdown(StdNode.QuickStepBudget).unsafeRunSync()(using IORuntime.global))
+          throw StdNode.startupRefusal(message)
     }
 
   def startPeriodicDBConsistencyCheck(): Unit =
@@ -666,7 +978,7 @@ abstract class BaseNode extends Node:
               )
             )
             .onFailure[Throwable](SupervisorStrategy.restart.withLimit(3, 1.minute)),
-          s"PeriodicDBConsistencyCheck_${instanceConfig.instanceId}"
+          "PeriodicDBConsistencyCheck"
         )
       )
 
@@ -747,6 +1059,18 @@ abstract class BaseNode extends Node:
         // database's properties, read without waiting, and the node's markers. Display only: nothing is written.
         system = TuiStatusProbe.LocalSources.systemReader(),
         storage = tuiStorageReader(),
+        // Spec 031 S8, the Mining view: the stratum service's own objects, on ETC with stratum enabled; its lists only
+        // while the view is on screen.
+        stratum = stratumPool
+          .filter(_ => TuiView.miningOn(blockchainConfig.networkType))
+          .fold(() => Option.empty[StratumSample])(pool =>
+            new StratumReader(
+              pool,
+              () => tui.stratumWant,
+              // S8c: the managed miners, as their own poller last found them
+              miners = stratumMiners.fold(() => Vector.empty[MinerRow])(m => () => StratumReader.minerRows(m))
+            )
+          ),
         // The fork id the handshake tells a peer (EIP-2124, EIP-6122), computed the same way, for display.
         forkId = () =>
           blockchainReader.getBestBlockHeader.map { head =>
@@ -858,6 +1182,47 @@ abstract class BaseNode extends Node:
       StopSignal.stopThenExitAside("the store failed", () => stopForExit(), code => sys.exit(code))
     _ => stop()
 
+  /** The drain half of a stop: [[LifecycleController.drain]] within `bound`, from `Running` or `Draining`; from
+    * `Stopping` (an admin stop) it waits for the same count, which is zero if that stop drained already. A drain that
+    * ends in a timeout is logged, not thrown: the stop goes on with requests still in flight, as it always did.
+    */
+  private def drainBeforeStop(bound: FiniteDuration): Unit =
+    import cats.effect.unsafe.IORuntime
+    // From `Stopping` (an admin stop answered, and may still be waiting) the wait is not skipped: a SIGTERM in that
+    // window would otherwise close the node under requests in flight. When the admin stop has drained already the
+    // count is zero and the wait returns at once.
+    val waited =
+      if lifecycleController.state == LifecycleState.Stopping then lifecycleController.awaitDrained(bound)
+      else lifecycleController.drain(bound).map(_.map(_ => ()))
+    Try(waited.unsafeRunSync()(using IORuntime.global)).fold(
+      e => log.warn("[SHUTDOWN] the drain failed; the stop goes on", e),
+      {
+        case Right(_) => log.info("[SHUTDOWN] drained: no request in flight")
+        case Left(LifecycleError.Timeout) =>
+          log.warn(
+            s"[SHUTDOWN] the drain gave up after $bound with ${lifecycleController.inFlight} request(s) in flight"
+          )
+        case Left(other) => log.warn(s"[SHUTDOWN] the drain ended with $other")
+      }
+    )
+
+  /** `POST /lifecycle/stop`, on the admin stop thread: waits for the requests in flight (at most `drainBound`; the
+    * state is `Stopping`, so new ones are refused already), then the same stop as SIGTERM's, then exits the process
+    * with the stop's status (0 when the database closed).
+    */
+  override protected def stopFromAdmin(drainBound: FiniteDuration): Unit =
+    import cats.effect.unsafe.IORuntime
+    // whatever the drain does, the stop runs: a throw here would leave the node `Stopping` (503, not ready) for good
+    try
+      lifecycleController.awaitDrained(drainBound).unsafeRunSync()(using IORuntime.global) match
+        case Right(_) => log.info("[SHUTDOWN] drained: no request in flight")
+        case Left(error) =>
+          log.warn(
+            s"[SHUTDOWN] the drain before the stop ended with $error; requests in flight: ${lifecycleController.inFlight}"
+          )
+    catch case scala.util.control.NonFatal(e) => log.warn("[SHUTDOWN] the drain before the stop failed; stopping", e)
+    StopSignal.stopThenExit("admin stop", () => stopForExit(), code => sys.exit(code))
+
   private def shutDownOnce(): ShutdownSequence.Outcome =
     import ShutdownSequence.Budget
     import ShutdownSequence.Step
@@ -865,26 +1230,47 @@ abstract class BaseNode extends Node:
     // A step that bounds its own wait by `shutdown-timeout` is given that much and a little more, so its own wait, not
     // the sequence's, is what ends it.
     val ownWait: Budget = Budget.upTo(shutdownTimeoutDuration + StdNode.OwnWaitMargin)
+    val drainBound = StdNode.sigtermDrainBound(adminConfig.drainTimeout, shutdownTimeoutDuration)
     val steps = Seq(
+      // New JSON-RPC work is refused (HTTP 503) and the requests in flight are waited for, at most `sigtermDrainBound`
+      // (spec 023 T068). It is the first step: nothing is stopped while a request still uses it. No-op once a drain or a
+      // stop through the admin API has already waited.
+      Step("drain", Budget.Bounded(drainBound + StdNode.OwnWaitMargin), () => drainBeforeStop(drainBound)),
+      // the admin surface reports `stopping` from here, and reads no more of the store than it already has (spec 023)
+      Step("admin lifecycle", quick, () => lifecycleController.stop(): Unit),
       Step("TLS reloader", quick, () => tlsReloader.shutdown()),
+      // the stratum listeners stop taking connections first (spec 031 S3); the sessions open end with the actor system
+      // closed, so that a restore racing the shutdown (spec 023 S5b-2) never binds again
+      Step("stratum server", quick, () => closeStratumServer(StdNode.QuickStepBudget)),
+      // S8c: the managed miners' polling threads; Option(...).flatten as below (B-399)
+      Step("stratum miners", quick, () => Option(stratumMiners).flatten.foreach(_.stop())),
       // Option(...).flatten: a start refused while a parent trait initialises runs this stop before BaseNode's
       // constructor has set these fields, so they are still null, not None (B-399).
       Step("TUI probe", quick, () => Option(tuiProbe).flatten.foreach(_.stop())),
       Step("TUI updater", quick, () => Option(tuiUpdater).flatten.foreach(_.stop())),
       Step("TUI", quick, () => Tui.current.foreach(_.shutdown())),
-      Step("discovery stop", quick, () => peerDiscoveryManagerTyped ! PeerDiscoveryManager.Stop),
-      Step("miner", quick, () => mining.stopProtocol()),
+      // a role that never started discovery or the miner does not build them to stop them (spec 023 S3)
+      Step(
+        "discovery stop",
+        quick,
+        () => if roleProfile.bindsDiscovery then peerDiscoveryManagerTyped ! PeerDiscoveryManager.Stop
+      ),
+      Step("miner", quick, () => if roleProfile.mayMine then mining.stopProtocol()),
       // Stop the Engine API server first: it owns its own Http() binding (port 8551) on a dedicated ActorSystem +
       // IORuntime. Terminate them before the main ActorSystem so the port is released and its dispatcher/compute pools
       // don't outlive node death. It is also the one writer from outside: no newPayload executes a block after it.
+      // Graceful (B-826): the requests in flight are answered and their handlers awaited within the bound; past it the
+      // pools are torn down all the same and the timeout is this step's failure, reported, never swallowed. Nothing
+      // binds after it (a rebind racing it fails).
       Step(
         "Engine API server",
         ownWait,
         () =>
-          maybeEngineApiServer.foreach { engineServer =>
-            shutdownTimeoutDuration match
-              case fd: FiniteDuration => engineServer.stopSync(fd)
-              case _                  => engineServer.stopSync()
+          engineApiListener.foreach { listener =>
+            val bound = shutdownTimeoutDuration match
+              case fd: FiniteDuration => fd
+              case _                  => EngineApiHttpServer.DefaultCloseDeadline
+            listener.shutdown(bound).unsafeRunSync()(using IORuntime.global)
           }
       ),
       // The recovery of a state that is no longer held stops once nothing can ask for one, and before the data source
@@ -923,6 +1309,9 @@ abstract class BaseNode extends Node:
                 .fold("no busy thread of the actor system")(stacks => s"its busy threads:\n$stacks")
           )
       ),
+      // S7: after the stratum server, the miner and every actor (the sessions' session.closed events), before the
+      // database: drains the outbox's pending events into its own store, then closes it
+      Step("stratum events", Budget.upTo(shutdownTimeoutDuration), () => closeStratumEvents()),
       Step(
         "port forwarding",
         Budget.upTo(shutdownTimeoutDuration),
@@ -942,6 +1331,16 @@ abstract class BaseNode extends Node:
             StdNode.ImportWait,
             wait => close => com.chipprbots.ethereum.ledger.ChainInsertLock.tryExclusive(wait)(close()),
             () => storagesInstance.dataSource.close()
+          )
+      ),
+      // The admin listener goes last, with an actor system of its own, so that a stopping process can be observed to the
+      // end (spec 023 contracts/admin-api.md). It is not the database's close: a clean stop does not depend on it.
+      Step(
+        "admin server",
+        quick,
+        () =>
+          Option(adminServerStarted).flatten.foreach(server =>
+            Await.ready(server.stop(), StdNode.QuickStepBudget): Unit
           )
       )
     )
@@ -1125,6 +1524,22 @@ class StdNode(
 
 object StdNode:
 
+  /** How far a stratum start got (spec 023 S5b-4, forge W2): a deferred start that the unfence retries goes on from the
+    * part that failed, the JobManager spawned once.
+    */
+  final class StratumStartProgress:
+    val jobs = new AtomicReference[
+      Option[org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.stratum.job.JobManager.Command]]
+    ](None)
+    val eventsOpen = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val minersStarted = new java.util.concurrent.atomic.AtomicBoolean(false)
+
+  /** What a production start step becomes on a node fenced while it starts (forge W1): its deferred form. */
+  def deferredWhileFenced(step: StartStep): StartStep = step match
+    case StartStep.StartMining      => StartStep.DeferMining
+    case StartStep.StartStratumJobs => StartStep.DeferStratumJobs
+    case other                      => other
+
   /** The TUI's `q` (B-452): the terminal is restored first (its raw mode and alternate screen, whatever the stop then
     * does), then the node stops through [[StopSignal.stopThenExit]], and `exit` comes only once that stop has ended,
     * with its status (or `halt` when the stop died of a [[VirtualMachineError]]). `stop` is [[BaseNode.stopForExit]].
@@ -1142,6 +1557,18 @@ object StdNode:
 
   /** The budget of a stop step that only signals or closes something in memory (B-426): milliseconds when it works. */
   val QuickStepBudget: FiniteDuration = 5.seconds
+
+  /** How long a SIGTERM waits for the requests in flight (spec 023 T068): the configured `admin.drain-timeout`, but at
+    * most half of `shutdown-timeout`. The stop's steps are each bounded by `shutdown-timeout` and the supervisor's
+    * grace period is sized for them, so the drain, the first of fifteen, may not take as much as a step of its own. Its
+    * usual cost is nothing (no request in flight); half is what a long `eth_call` gets. With `shutdown-timeout = Inf`
+    * it is `admin.drain-timeout` alone. `POST /lifecycle/stop` is not capped: it drains before the stop begins, bounded
+    * by `admin.drain-timeout` or its own `timeoutSeconds`.
+    */
+  def sigtermDrainBound(drainTimeout: FiniteDuration, shutdownTimeout: Duration): FiniteDuration =
+    shutdownTimeout match
+      case finite: FiniteDuration => drainTimeout.min(finite / 2)
+      case _                      => drainTimeout
 
   /** What a step that bounds its own wait is given on top of it, so its own wait ends it (B-426). */
   val OwnWaitMargin: FiniteDuration = 2.seconds
@@ -1224,7 +1651,7 @@ object StdNode:
     */
   def fullSyncCertain(doSnapSync: Boolean, checkpointImport: Boolean): Boolean = !doSnapSync && !checkpointImport
 
-  /** The refusal to start, for the caller (`Fukuii.run`, or one instance of the multi-instance runtime) to report. */
+  /** The refusal to start, for the caller (`Fukuii.run`) to report. */
   def startupRefusal(message: String): EngineApiStartupRefusal = new EngineApiStartupRefusal(message)
 
   /** Forces the Engine API secret and throws [[EngineApiStartupRefusal]] if it is refused. */
@@ -1239,6 +1666,20 @@ object StdNode:
     catch
       case e @ (_: IllegalStateException | _: java.io.IOException | _: IllegalArgumentException) =>
         Some(e.getMessage)
+
+  /** The objects the Engine API listener's bind and close touch on an IO fibre, initialised on the calling thread (the
+    * start-up thread; pekko-typed-api TL3, B-194): a failed initialiser surfaces at start-up, never on a fibre.
+    */
+  def initialiseEngineApiObjects(): Unit =
+    val _ = (
+      EngineApiMetrics,
+      com.chipprbots.ethereum.consensus.engine.EngineApiHttpServer,
+      com.chipprbots.ethereum.consensus.engine.EngineApiListener,
+      com.chipprbots.ethereum.consensus.engine.EngineCallLog.Node,
+      com.chipprbots.ethereum.jsonrpc.RpcCallStats.Node,
+      com.chipprbots.ethereum.tls.TlsServerEngine,
+      com.chipprbots.ethereum.tls.ListenerId.EngineApi
+    )
 
   /** Waits for the Engine API bind. A failure, or no answer in `timeout`, is a message naming the address and the key
     * to change, for the caller to log before it exits.
@@ -1275,6 +1716,22 @@ object StdNode:
           s"Refusing to start: the JSON-RPC WebSocket server cannot start on $interface:$port " +
             s"(${e.getClass.getSimpleName}: ${e.getMessage}). Fix network.rpc.ws (interface, port, tls), or set " +
             "network.rpc.ws.enabled = false."
+        )
+
+  /** Waits for the admin listener's bind: a failure, or no answer in `timeout`, is the refusal's message. */
+  def awaitAdminBind[A](
+      bind: => scala.concurrent.Future[A],
+      interface: String,
+      port: Int,
+      timeout: scala.concurrent.duration.FiniteDuration
+  ): Either[String, A] =
+    try Right(scala.concurrent.Await.result(bind, timeout))
+    catch
+      case scala.util.control.NonFatal(e) =>
+        Left(
+          s"Refusing to start: the admin server cannot bind $interface:$port " +
+            s"(${e.getClass.getSimpleName}: ${e.getMessage}). Free the port, change admin.port, or set " +
+            "admin.enabled = false."
         )
 
   def awaitJsonRpcHttpBind[A](

@@ -40,7 +40,7 @@ The RLPx handshake is a cryptographic ceremony that establishes a secure, encryp
 
 ### Protocol Specification
 
-**Reference**: https://github.com/ethereum/devp2p/blob/master/rlpx.md
+**Reference**: https://github.com/ethereum/network-specs/blob/master/transport/rlpx.md
 
 The handshake consists of:
 1. **Auth** message (initiator → responder)
@@ -674,7 +674,7 @@ Based on this analysis, peer connection issues are **NOT** caused by fundamental
 
 ## References
 
-- **RLPx Specification**: https://github.com/ethereum/devp2p/blob/master/rlpx.md
+- **RLPx Specification**: https://github.com/ethereum/network-specs/blob/master/transport/rlpx.md
 - **Snappy Compression**: https://google.github.io/snappy/
 - **Fukuii Implementation**: `src/main/scala/com/chipprbots/ethereum/network/rlpx/`
 - **Core-Geth Implementation**: https://github.com/etclabscore/core-geth/tree/master/p2p/rlpx

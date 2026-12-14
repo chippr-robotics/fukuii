@@ -8,6 +8,11 @@ description: "Task list for spec 023 fleet topology"
 **Input**: `specs/023-fleet-topology/` — spec.md (Clarified 2026-10-31), plan.md, research.md (§2 inventory,
 §"Phase 0 (plan) — decisions"), data-model.md, contracts/admin-api.md, contracts/role-matrix.md, quickstart.md.
 
+**Re-based 2026-12-11 (B-811)**: plan.md § "Amendment 2026-12-11" overrides this file where they disagree, and
+[citation-audit-2026-12-11.md](./citation-audit-2026-12-11.md) §B gives every task's current line numbers. T001 is
+closed (spec 020 is past PR 5), T043 is superseded by spec 024's datadir record, and S1 ships in 0.14.x (user, 2026-12-11: the
+multi-instance mode has no users).
+
 **Prerequisites**: plan.md §Sequencing — Phase B tasks (T005–T018, T028–T052, T062–T075) open only after spec 022's
 release gates and in the spec 020 PR 5 window rules; Phase C (T019–T027, T057–T061, T076–T080) needs an image built
 from Phase B; US2 (T053–T058) is **blocked on spec 018 Track R slice R1**.
@@ -36,7 +41,7 @@ Single sbt project: `src/main/scala/...`, `src/test/scala/...`, `src/it/scala/..
 
 **Purpose**: establish the facts every later task compares against. No code change.
 
-- [ ] T001 Resolve the spec 020 PR 5 window: list the PR 5 rewrite set (`git diff --stat <pr5-base>..<pr5-head>` if the
+- [x] T001 (closed 2026-12-11 by plan.md § "Amendment 2026-12-11": PR 5, 6 and 7 have landed) Resolve the spec 020 PR 5 window: list the PR 5 rewrite set (`git diff --stat <pr5-base>..<pr5-head>` if the
       branch exists, else a one-off `sbt -Dscalac.source=3.7-migration compile-all` grepping implicit-`using` warnings)
       for these files under `src/main/scala/com/chipprbots/ethereum/`: `App.scala`, `utils/Config.scala`,
       `utils/InstanceConfig.scala`, `nodebuilder/NodeBuilder.scala`, `nodebuilder/StdNode.scala`,
@@ -59,11 +64,11 @@ Single sbt project: `src/main/scala/...`, `src/test/scala/...`, `src/it/scala/..
 
 ### 2A — code foundations (phase B; needed by every story)
 
-- [ ] T005 Create `src/main/scala/com/chipprbots/ethereum/utils/Role.scala`: `enum Role(val key: String, val isFollower:
+- [x] T005 (B-813) Create `src/main/scala/com/chipprbots/ethereum/utils/Role.scala`: `enum Role(val key: String, val isFollower:
       Boolean)`
       with `Ingest/Replica/Archive/Sim` and `object Role { def fromString(s: String): Either[String, Role] }` exactly
       as data-model.md §1.
-- [ ] T006 [P] Create `src/test/scala/com/chipprbots/ethereum/utils/RoleSpec.scala`: `fromString` accepts the four
+- [x] T006 [P] (B-813) Create `src/test/scala/com/chipprbots/ethereum/utils/RoleSpec.scala`: `fromString` accepts the four
       keys case-insensitively with surrounding whitespace, rejects `"relay"` and `""` with the message listing the
       keys, `values.map(_.key)` are distinct, `isFollower` true only for Replica/Archive.
 - [ ] T007 Add config keys to `src/main/resources/conf/base/fukuii.conf` per data-model.md §5: `chain =
@@ -82,18 +87,18 @@ Single sbt project: `src/main/scala/...`, `src/test/scala/...`, `src/it/scala/..
 - [ ] T010 [P] Extend `src/test/scala/com/chipprbots/ethereum/ConfigValidatorSpec.scala` with one case per T009 rule
       (admin/RPC port clash, bad role, non-loopback admin WARN present in `removedKeyWarnings`-style output, mining on a
       replica is fatal).
-- [ ] T011 Create `src/main/scala/com/chipprbots/ethereum/admin/LifecycleController.scala`: `enum LifecycleState {
+- [x] T011 (B-823; fence/unfence methods with B-824) Create `src/main/scala/com/chipprbots/ethereum/admin/LifecycleController.scala`: `enum LifecycleState {
       Running, Draining, Fenced, Stopping }`; `final class LifecycleController(role: Role, clock: () => Long)` holding
       an `AtomicReference[LifecycleState]`; `drain(timeout): IO[LifecycleState]`, `fence(): IO[Either[LifecycleError,
       Unit]]`, `unfence()`, `stop()`; `registerFenceable(hook: Fenceable)` and `registerDrainable(hook: Drainable)`
       (traits with `onFence/onUnfence: IO[Unit]`, `onDrain: IO[Unit]`); `LifecycleError = NotSupportedByRole |
       InvalidTransition(from, signal) | HookFailed(name, cause) | Timeout`. Transition table = data-model.md §2.
       Persistence and subsystem hooks are injected (T063), not referenced here.
-- [ ] T012 [P] Create `src/test/scala/com/chipprbots/ethereum/admin/LifecycleControllerSpec.scala`: every allowed and
+- [x] T012 [P] Create `src/test/scala/com/chipprbots/ethereum/admin/LifecycleControllerSpec.scala`: every allowed and
       refused transition of data-model.md §2; `fence` on `Role.Replica` → `NotSupportedByRole`; hook order is
       registration order; a failing hook restores the previous state and runs no later hook; uses a fake clock and
       `IO` run with `unsafeRunSync()` (no sleeps; timeouts via `TestControl.executeEmbed`).
-- [ ] T013 Create `src/main/scala/com/chipprbots/ethereum/admin/HealthReporter.scala`: `case class HealthSnapshot(...)`
+- [x] T013 Create `src/main/scala/com/chipprbots/ethereum/admin/HealthReporter.scala`: `case class HealthSnapshot(...)`
       mirroring data-model.md §3 (all fields, `Option` for nullable ones); `trait HealthSources` with `role`,
       `chainKey`,
       `chainId`, `head: () => Option[(BigInt, ByteString)]`, `finalized: () => Option[(BigInt, ByteString)]`,
@@ -102,7 +107,7 @@ Single sbt project: `src/main/scala/...`, `src/test/scala/...`, `src/it/scala/..
       (sim); `HealthReporter.snapshot(sources, config): IO[HealthSnapshot]` with the per-role readiness rules of
       contracts/role-matrix.md §Readiness and the ETC rule "finalized = block 0". json4s serialisation to the documented
       field names; exporter fields emitted only for `Ingest`, `retentionWindow` only for followers.
-- [ ] T014 [P] Create `src/test/scala/com/chipprbots/ethereum/admin/HealthReporterSpec.scala`: fake `HealthSources`
+- [x] T014 [P] Create `src/test/scala/com/chipprbots/ethereum/admin/HealthReporterSpec.scala`: fake `HealthSources`
       per role; asserts field presence/absence per role, `ready` truth table (follower ready with `peerCount = 0`;
       ingest not ready in `Draining`; sim ready iff follower ready ∧ lag ≤ bound), ETC finalized is genesis, JSON keys
       match data-model.md §3 exactly (golden string compare on a fixed snapshot); follower snapshots carry `fault` and
@@ -113,12 +118,12 @@ Single sbt project: `src/main/scala/...`, `src/test/scala/...`, `src/it/scala/..
       `Http(actorSystem).newServerAt(config.interface, config.port).bind(route)` (pattern:
       `src/main/scala/com/chipprbots/ethereum/jsonrpc/server/http/InsecureJsonRpcHttpServer.scala:25-35`); `def stop():
       Future[Unit]` unbinds. Serialise with `org.json4s.native.Serialization` as `JsonRpcHttpServer.scala:52-54`.
-- [ ] T016 [P] Create `src/test/scala/com/chipprbots/ethereum/admin/AdminHttpServerSpec.scala` with Pekko HTTP
+- [x] T016 [P] Create `src/test/scala/com/chipprbots/ethereum/admin/AdminHttpServerSpec.scala` with Pekko HTTP
       `ScalatestRouteTest` (add `pekko-http-testkit` to the test dependencies in `build.sbt` if absent): GET /health 200
       body = reporter output; GET /ready 503 when not ready; POST drain 202; POST fence on replica 400
       `not_supported_by_role`; POST unfence from Running 409 `invalid_transition`; `POST /` with a JSON-RPC body 404;
       unknown path 404.
-- [ ] T017 Add `trait AdminServerBuilder` to `src/main/scala/com/chipprbots/ethereum/nodebuilder/NodeBuilder.scala`
+- [x] T017 Add `trait AdminServerBuilder` to `src/main/scala/com/chipprbots/ethereum/nodebuilder/NodeBuilder.scala`
       (self-type `ActorSystemBuilder & InstanceConfigProvider & BlockchainBuilder & SyncControllerBuilder &
       NetServiceBuilder & EngineApiBuilder & Logger`): `lazy val lifecycleController`, `lazy val healthSources:
       HealthSources` (head from `blockchainReader.getBestBlock`, finalized from `forkChoiceManager` on ETH family,
@@ -126,7 +131,7 @@ Single sbt project: `src/main/scala/...`, `src/test/scala/...`, `src/it/scala/..
       `trait Node` (line 1299-1381); in `nodebuilder/StdNode.scala` `BaseNode.start()` call `startAdminServer()`
       (awaited bind, 10 s, pattern of `startJsonRpcHttpServer` lines 232-249) right after Phase 1 and before any RPC
       server; in `shutdown` stop it **last**, after `storagesInstance.dataSource.close()`.
-- [ ] T018 [P] Create `src/main/scala/com/chipprbots/ethereum/admin/FleetMetrics.scala` (`extends MetricsContainer`):
+- [x] T018 [P] Create `src/main/scala/com/chipprbots/ethereum/admin/FleetMetrics.scala` (`extends MetricsContainer`):
       gauges `fleet.head.number`, `fleet.finalized.number`, `fleet.source.lag`, `fleet.ready`, `fleet.fenced`,
       `fleet.lifecycle.state` with tags `role`, `chain`, registered from `AdminServerBuilder` against the latest
       `HealthSnapshot` (an `AtomicReference` refreshed by each `GET /health` and by a 5 s scheduler tick on
@@ -191,30 +196,30 @@ and `./scripts/fukuii-test only "*ConfigValidatorSpec*"`.
 
 ### Slice S1 — runtime retirement (research §2, exactly)
 
-- [ ] T028 [US1] `git rm src/main/scala/com/chipprbots/ethereum/runtime/FukuiiRuntime.scala
+- [x] T028 [US1] (B-812) `git rm src/main/scala/com/chipprbots/ethereum/runtime/FukuiiRuntime.scala
       src/main/scala/com/chipprbots/ethereum/runtime/ChainInstance.scala` (research §2.1 rows 1-2; `isMultiInstance`
       has no other caller — re-grep first).
-- [ ] T029 [US1] In `src/main/scala/com/chipprbots/ethereum/App.scala` replace lines 264-271 (`case Some("runtime")`)
+- [x] T029 [US1] (B-812) In `src/main/scala/com/chipprbots/ethereum/App.scala` replace lines 264-271 (`case Some("runtime")`)
       with `case Some("runtime") => log.error("fukuii runtime was removed: run one process per chain and role
       (fukuii <network> is --chain <network> --role ingest); see docs/runbooks/operating-modes.md"); sys.exit(2)`.
-- [ ] T030 [US1] Add `ConfigValidator.validateRoot(root: TypesafeConfig): List[String]` in
+- [x] T030 [US1] (B-812) Add `ConfigValidator.validateRoot(root: TypesafeConfig): List[String]` in
       `src/main/scala/com/chipprbots/ethereum/ConfigValidator.scala` returning the fatal message of data-model.md §5
       when `root.hasPath("fukuii-runtime.instances")`; call it from
       `src/main/scala/com/chipprbots/ethereum/Fukuii.scala`
       next to `ConfigValidator.validate(Config.config)` (line ~55) with `ConfigFactory.load()`; exit 1 on errors.
       Add the case to `src/test/scala/com/chipprbots/ethereum/ConfigValidatorSpec.scala`.
-- [ ] T031 [US1] `src/main/scala/com/chipprbots/ethereum/utils/InstanceConfig.scala`: remove the `instanceId`
+- [x] T031 [US1] (B-812) `src/main/scala/com/chipprbots/ethereum/utils/InstanceConfig.scala`: remove the `instanceId`
       constructor parameter (line 29) and its doc lines (26-27); line 67 becomes
       `config.getString("blockchains.network")`
       (no fallback). `src/main/scala/com/chipprbots/ethereum/utils/Config.scala:27` → `extends
       InstanceConfig(ConfigFactory.load().getConfig("fukuii"))`; delete the sentence "For multi-instance mode, create
       new `InstanceConfig` instances instead." (lines 25-26). Fix every test constructing `new InstanceConfig(_, _)`
       (`grep -rn "new InstanceConfig(" src/test src/it`).
-- [ ] T032 [US1] Rewire: `src/main/scala/com/chipprbots/ethereum/nodebuilder/NodeBuilder.scala:112` →
+- [x] T032 [US1] (B-812) Rewire: `src/main/scala/com/chipprbots/ethereum/nodebuilder/NodeBuilder.scala:112` →
       `ActorSystem(s"fukuii_${instanceConfig.chainKey}", ConfigFactory.load())`;
       `src/main/scala/com/chipprbots/ethereum/nodebuilder/StdNode.scala:121` → `Metrics.configure(metricsConfig)`;
       `StdNode.scala:284` → `"PeriodicDBConsistencyCheck"`.
-- [ ] T033 [US1] `src/main/scala/com/chipprbots/ethereum/metrics/Metrics.scala`: delete lines 79-142's registry
+- [x] T033 [US1] (B-812) `src/main/scala/com/chipprbots/ethereum/metrics/Metrics.scala`: delete lines 79-142's registry
       (`instances`, `forInstance`, the Bug 29 WARN, `closeInstance`); keep `get()`, a `configure(config: MetricsConfig):
       Try[Unit]` that builds and starts one `Metrics` and sets `defaultRef` (second call: close the new one, no-op), and
       `close`. Delete the comment block `src/main/scala/com/chipprbots/ethereum/metrics/MetricsContainer.scala:6-11`.
@@ -222,19 +227,19 @@ and `./scripts/fukuii-test only "*ConfigValidatorSpec*"`.
       "Address already in use" reason as "when another exporter already holds 9095"). Reword
       `src/main/scala/com/chipprbots/ethereum/jsonrpc/EthTxService.scala:89-94` to "taken as an implicit constructor
       parameter so callers supply the chain's config explicitly rather than reading the global singleton".
-- [ ] T034 [US1] `git rm src/test/scala/com/chipprbots/ethereum/metrics/MetricsMultiInstanceSpec.scala`.
-- [ ] T035 [US1] `git rm src/main/resources/conf/multi-instance.conf
+- [x] T034 [US1] (B-812) `git rm src/test/scala/com/chipprbots/ethereum/metrics/MetricsMultiInstanceSpec.scala`.
+- [x] T035 [US1] (B-812) `git rm src/main/resources/conf/multi-instance.conf
       ops/barad-dur/sepolia/fukuii-conf/multi-network.conf
       ops/barad-dur/sepolia/docker-compose-multi.yml ops/barad-dur/multi-etc-mordor/conf/multi-network.conf`; rewrite
       `ops/barad-dur/multi-etc-mordor/docker-compose.yml` as two services `fukuii-etc` (`etc`, ports 8545/30303/9095,
       `-Xmx4g`) and `fukuii-mordor` (`mordor`, ports 8547/30304/9096, `-Xmx3g`) each with its own data mount and
       `command: ["<network>"]`; reword `ops/barad-dur/sepolia/docker-compose.yml:19` ("the runtime image" → "the
       fukuii image").
-- [ ] T036 [US1] Verify the banner at the top of `docs/architecture/pluggable-consensus-vision.md` (lines 7-14) is
+- [x] T036 [US1] (B-812) Verify the banner at the top of `docs/architecture/pluggable-consensus-vision.md` (lines 7-14) is
       present (it is on this tree) and add a changelog.d fragment (`changelog.d/<id>.removed.md`; see
       `changelog.d/README.md`): "Removed: `fukuii runtime`, `conf/multi-instance.conf`, the in-process multi-instance
       runtime (spec 023 FR-006, D-1)".
-- [ ] T037 [P] [US1] Create `src/test/scala/com/chipprbots/ethereum/utils/ProfileLoadSpec.scala`: for every
+- [ ] T037 [P] [US1] (moved to S2, B-812: it asserts `role == Role.Ingest`, which needs T005; extend `chainspec/ProfileCommentSpec` per the citation audit rather than adding a spec) Create `src/test/scala/com/chipprbots/ethereum/utils/ProfileLoadSpec.scala`: for every
       `src/main/resources/conf/*.conf` except `faucet.conf`, `testmode.conf`, `enterprise-template.conf`:
       `ConfigFactory.parseResources("conf/<name>.conf").withFallback(ConfigFactory.load()).resolve()`
       `.getConfig("fukuii")` constructs an `InstanceConfig` without throwing and `role == Role.Ingest`,
@@ -244,7 +249,7 @@ and `./scripts/fukuii-test only "*ConfigValidatorSpec*"`.
 
 ### Slice S2 — `--chain` / `--role`, datadir, first-start identity
 
-- [ ] T039 [US1] `src/main/scala/com/chipprbots/ethereum/App.scala`: add `private def extractFleetFlags(args):
+- [x] T039 [US1] (B-813) `src/main/scala/com/chipprbots/ethereum/App.scala`: add `private def extractFleetFlags(args):
       (Option[String] chain, Option[String] role, remaining)` accepting `--chain X`, `--chain=X`, `--role Y`,
       `--role=Y`;
       in `main` (line 233) call it first; `Role.fromString(role)` failure → `log.error(...)`, `sys.exit(2)` before
@@ -252,7 +257,7 @@ and `./scripts/fukuii-test only "*ConfigValidatorSpec*"`.
       System.setProperty("fukuii.chain",
       c); setNetworkConfig(c) }`; a positional network also sets `fukuii.chain`; update `showHelp()` (lines 139-231)
       with the two flags, the role list, and `fukuii <network>` ≡ `--chain <network> --role ingest`.
-- [ ] T040 [P] [US1] Extend `src/test/scala/com/chipprbots/ethereum/AppSpec.scala` (reflection pattern of lines 46-71)
+- [x] T040 [P] [US1] (B-813; the cases are in LauncherIntegrationSpec over `App.fleetArgs`) Extend `src/test/scala/com/chipprbots/ethereum/AppSpec.scala` (reflection pattern of lines 46-71)
       and `src/test/scala/com/chipprbots/ethereum/LauncherIntegrationSpec.scala`: `fukuii sepolia` sets
       `fukuii.chain=sepolia`, `fukuii.role=ingest`; `--chain=mordor --role replica` sets both; `--role bogus` is
       rejected (assert on the parsed `Either`, not on `sys.exit`); modifiers still work with the flags.
@@ -273,7 +278,7 @@ and `./scripts/fukuii-test only "*ConfigValidatorSpec*"`.
       `Files.createTempDirectory` fixtures covering: ingest with legacy only → `AdoptedLegacy`; ingest with the role
       path present → `Configured`; explicit non-default datadir → `Configured`; replica, archive and sim with legacy
       only → `Left(LegacyDatadirLayout)` (a follower never adopts an ingest store).
-- [ ] T043 [US1] `src/main/scala/com/chipprbots/ethereum/db/storage/AppStateStorage.scala`: add `Keys.FleetChainKey =
+- [x] T043 [US1] (B-813, reduced by the 2026-12-11 amendment: `fleet.role` only, beside 024's record, via `DatadirCompatibility.roleAtStart`/`recordRoleIfAbsent`) `src/main/scala/com/chipprbots/ethereum/db/storage/AppStateStorage.scala`: add `Keys.FleetChainKey =
       "fleet.chainKey"`, `Keys.FleetRole = "fleet.role"`, `fleetIdentity()`, `recordFleetIdentity(chainKey, roleKey)`
       (one `update` batch; this is the one write path for first-start identity, which spec 024 extends with the genesis
       hash and fork-schedule digest in the same synced batch; the read path is shared); in `nodebuilder/StdNode.scala`
@@ -292,29 +297,29 @@ and `./scripts/fukuii-test only "*ConfigValidatorSpec*"`.
 
 ### Slice S3 — role-gated start and the "not served by this role" error
 
-- [ ] T045 [US1] Create `src/main/scala/com/chipprbots/ethereum/nodebuilder/RoleProfile.scala`: `final case class
+- [x] T045 (B-815) [US1] Create `src/main/scala/com/chipprbots/ethereum/nodebuilder/RoleProfile.scala`: `final case class
       RoleProfile(role: Role, bindsP2P: Boolean, bindsDiscovery: Boolean, bindsEngineApi: Boolean, startsSync: Boolean,
       mayMine: Boolean, opensStore: Boolean)` with `RoleProfile.of(role)` per contracts/role-matrix.md; `enum StartStep`
       (one case per `BaseNode.start()` step, `StdNode.scala:55-117`) and `object StartPlan { def steps(profile:
       RoleProfile, engineApiEnabled: Boolean, miningEnabled: Boolean, engineApiBindsLast: Boolean, fenced: Boolean):
       List[StartStep] }` preserving today's order and the hive bind-order rule (`StdNode.engineApiBindsLast`).
-- [ ] T046 [US1] Refactor `src/main/scala/com/chipprbots/ethereum/nodebuilder/StdNode.scala` `BaseNode.start()` to
+- [x] T046 (B-815) [US1] Refactor `src/main/scala/com/chipprbots/ethereum/nodebuilder/StdNode.scala` `BaseNode.start()` to
       `StartPlan.steps(...).foreach(execute)` with a `private def execute(step: StartStep): Unit` mapping each step to
       the existing private method (no behaviour change for `Ingest` with `fenced = false`); gate `shutdown` (lines
       319-362) with the same profile: skip `peerDiscoveryManagerTyped ! Stop`, `mining.stopProtocol()`,
       `maybeEngineApiServer`, `shutdownDiscoveryIoRuntime`, `stopPortForwarding()` when the profile never started them.
-- [ ] T047 [US1] `src/main/scala/com/chipprbots/ethereum/nodebuilder/NodeBuilder.scala:956-963` (`engineApiConfig`):
+- [x] T047 (B-815) [US1] `src/main/scala/com/chipprbots/ethereum/nodebuilder/NodeBuilder.scala:956-963` (`engineApiConfig`):
       `enabled = <configured> && instanceConfig.role == Role.Ingest`; log at INFO when a configured Engine API is
       disabled by role. No other change: `bindInvalidChainReporter` (997), `bindDesignatedHead` (1013),
       `maybeEngineApiServer` (1024) already check this flag.
-- [ ] T048 [US1] `nodebuilder/StdNode.scala` `startMining()` (lines 209-213) runs only when `RoleProfile.mayMine`
+- [x] T048 (B-815) [US1] `nodebuilder/StdNode.scala` `startMining()` (lines 209-213) runs only when `RoleProfile.mayMine`
       (T009 already makes the misconfiguration fatal; this is the belt).
-- [ ] T049 [P] [US1] `src/main/scala/com/chipprbots/ethereum/jsonrpc/JsonRpcError.scala`: add
+- [x] T049 (B-815: -32020 only; -32021 lands with S5, -32022 with S6) [P] [US1] `src/main/scala/com/chipprbots/ethereum/jsonrpc/JsonRpcError.scala`: add
       `def NotServedByRole(role: Role, method: String): JsonRpcError` (-32020, data `{role, method}`),
       `val IngestFenced` (-32021), `def ForwardRateCapExceeded(maxPerSecond: Int)` (-32022) per data-model.md §6
       (the fleet registry; -32023..-32026 are 026's and are added by 026); add
       the json4s encoders where `RateLimitInformation` has its (line 33 pattern).
-- [ ] T050 [US1] Create `src/main/scala/com/chipprbots/ethereum/jsonrpc/RoleMethodPolicy.scala`: `def
+- [x] T050 (B-815) [US1] Create `src/main/scala/com/chipprbots/ethereum/jsonrpc/RoleMethodPolicy.scala`: `def
       servedBy(role: Role, method: String): Boolean` implemented as a table of namespace prefixes and method names from
       contracts/role-matrix.md §"RPC namespaces" (`Ingest` serves everything; followers/sim per the table;
       `eth_sendRawTransaction`/`eth_sendTransaction` are "served" on every role because the forwarder (T079) handles
@@ -324,13 +329,13 @@ and `./scripts/fukuii-test only "*ConfigValidatorSpec*"`.
       fold; `role` comes from a new abstract `def role: Role` on the controller, supplied by `JSONRpcControllerBuilder`
       (NodeBuilder.scala:894) from `instanceConfig.role` and by test fixtures (`JsonRpcControllerFixture.scala`) as
       `Role.Ingest`.
-- [ ] T051 [P] [US1] Create `src/test/scala/com/chipprbots/ethereum/jsonrpc/RoleMethodPolicySpec.scala` asserting
+- [x] T051 (B-815) [P] [US1] Create `src/test/scala/com/chipprbots/ethereum/jsonrpc/RoleMethodPolicySpec.scala` asserting
       every row of contracts/role-matrix.md §"RPC namespaces" (table-driven: method → expected served set), and add to
       `src/test/scala/com/chipprbots/ethereum/jsonrpc/JsonRpcControllerSpec.scala` two cases: controller with
       `role = Role.Replica` answers `admin_addPeer` with code -32020 and data
       `{"role":"replica","method":"admin_addPeer"}`;
       `role = Role.Ingest` behaviour unchanged for the same request.
-- [ ] T052 [P] [US1] Create `src/test/scala/com/chipprbots/ethereum/nodebuilder/StartPlanSpec.scala`: for
+- [x] T052 (B-815) [P] [US1] Create `src/test/scala/com/chipprbots/ethereum/nodebuilder/StartPlanSpec.scala`: for
       `Role.Ingest` with `engineApiEnabled = true/false` and both `engineApiBindsLast` values the step list equals
       today's order (golden list, including the RPC/Engine bind-order rule of `RpcBindOrderSpec`); for
       `Replica`/`Archive`/`Sim` the list contains none of `StartServer`, `LoadStaticNodes`, `StartPortForwarding`,
@@ -425,12 +430,13 @@ fence in AppState, `SIGTERM` = drain then stop, fenced start-up, fenced transact
 **Independent Test**: quickstart.md §4; `LifecycleControllerSpec`, `SyncControllerPauseSpec`,
 `AppStateStorageFleetSpec`.
 
-- [ ] T062 [US4] `src/main/scala/com/chipprbots/ethereum/db/storage/AppStateStorage.scala`: `Keys.FleetFenced =
+- [x] T062 (B-824) [US4] `src/main/scala/com/chipprbots/ethereum/db/storage/AppStateStorage.scala`: `Keys.FleetFenced =
       "fleet.fenced"`, `isFenced()`, `fencedAt(): Option[Long]`, `setFenced(nowMillis)`, `clearFenced()` as single
       batches; extend `src/test/scala/com/chipprbots/ethereum/db/storage/AppStateStorageFleetSpec.scala`: set →
       `isFenced` true and `fencedAt` equals the value; `clearFenced` → false; the marker survives constructing a second
       `AppStateStorage` over the same `EphemDataSource`. `vault` reviews (one synced batch per write).
-- [ ] T063 [US4] Wire persistence and subsystems into `LifecycleController` from `AdminServerBuilder`
+- [x] T063 (B-824; the order and the subsystems as in contracts/admin-api.md and s5b-fence-impact.md, wired
+      through `admin.FenceSteps` / `nodebuilder.NodeFenceSteps`, not as written here) [US4] Wire persistence and subsystems into `LifecycleController` from `AdminServerBuilder`
       (`nodebuilder/NodeBuilder.scala`): `fence` on `Ingest` runs, in order, (1) state → `Fenced`, (2) `syncController !
       SyncController.WrappedSyncProtocol(SyncProtocol.Pause)` and await the `Paused` reply (ask,
       `asyncConfig.askTimeout`),
@@ -440,7 +446,7 @@ fence in AppState, `SIGTERM` = drain then stop, fenced start-up, fenced transact
       with reply, hooks' `onUnfence`. Replace `lazy val maybeEngineApiServer` (NodeBuilder.scala:1024-1030) with
       `def buildEngineApiServer(): Option[EngineApiHttpServer]` plus `val engineApiServerRef:
       AtomicReference[Option[EngineApiHttpServer]]` that `StdNode.start/shutdown` use (`StdNode.scala:256-267,331-337`).
-- [ ] T064 [US4] `src/main/scala/com/chipprbots/ethereum/blockchain/sync/SyncProtocol.scala`: add `final case class
+- [x] T064 (B-827, #2289) [US4] `src/main/scala/com/chipprbots/ethereum/blockchain/sync/SyncProtocol.scala`: add `final case class
       Pause(replyTo: ActorRef[Paused.type])`, `case object Paused`, `final case class Resume(replyTo:
       ActorRef[Resumed.type])`, `case object Resumed` as `SyncProtocolMsg`s; in
       `src/main/scala/com/chipprbots/ethereum/blockchain/sync/SyncController.scala` (and `regular/RegularSync.scala` if
@@ -450,17 +456,18 @@ fence in AppState, `SIGTERM` = drain then stop, fenced start-up, fenced transact
       `src/test/scala/com/chipprbots/ethereum/blockchain/sync/SyncControllerPauseSpec.scala` with Pekko TestKit probes:
       Pause replies once the in-flight import completes; no import after Pause; Resume replies and imports again;
       `GetStatus` answers while paused. `eye` validates; no consensus file touched.
-- [ ] T065 [US4] Fenced start-up: in `nodebuilder/StdNode.scala` `BaseNode.start()` compute `fenced =
+- [x] T065 (B-824; mining and stratum are deferred to the first unfence) [US4] Fenced start-up: in `nodebuilder/StdNode.scala` `BaseNode.start()` compute `fenced =
       instanceConfig.role == Role.Ingest && appStateStorage.isFenced()` and pass it to `StartPlan.steps` (T045 already
       removes `StartSyncController` and `StartEngineApiServer`); set `lifecycleController` initial state `Fenced`; log
       WARN `"starting FENCED: no import, no export, Engine API not bound; POST /lifecycle/unfence to resume"`.
-- [ ] T066 [US4] Fenced transaction refusal: in `src/main/scala/com/chipprbots/ethereum/jsonrpc/EthTxService.scala`
+- [x] T066 (B-824; the gate is in `EthTxService` and `admitLocal`, plus `admin_importChain`, the chain-writing
+      `testing_*`/`test_*` methods and `ChainImporter`) [US4] Fenced transaction refusal: in `src/main/scala/com/chipprbots/ethereum/jsonrpc/EthTxService.scala`
       `sendRawTransaction` (line 229) and the `eth_sendTransaction` path, and in
       `src/main/scala/com/chipprbots/ethereum/transactions/TxAdmission.scala` (object at line 95) check an injected
       `isFenced: () => Boolean` before admission and answer `JsonRpcError.IngestFenced`; add cases to
       `src/test/scala/com/chipprbots/ethereum/jsonrpc/JsonRpcControllerEthSpec.scala` (fenced → -32021; not fenced →
       unchanged) and to the `TxAdmission` spec.
-- [ ] T067 [US4] Drain: `LifecycleController.drain` sets `Draining`, sends `Pause` on `Ingest`, runs drainable hooks,
+- [x] T067 (B-823; the Pause half with B-824) [US4] Drain: `LifecycleController.drain` sets `Draining`, sends `Pause` on `Ingest`, runs drainable hooks,
       and completes when in-flight RPC counts reach zero or the timeout elapses; in
       `src/main/scala/com/chipprbots/ethereum/jsonrpc/server/http/JsonRpcHttpServer.scala` wrap the `route` (line 78)
       in a directive that answers HTTP 503 with `{"jsonrpc":"2.0","error":{"code":-32000,"message":"node is
@@ -469,11 +476,11 @@ fence in AppState, `SIGTERM` = drain then stop, fenced start-up, fenced transact
       handling. Extend `src/test/scala/com/chipprbots/ethereum/admin/AdminHttpServerSpec.scala` and add
       `src/test/scala/com/chipprbots/ethereum/jsonrpc/JsonRpcHttpServerHealthRoutesSpec.scala` case: RPC `POST /`
       returns 503 while draining, `GET /healthcheck` still 200.
-- [ ] T068 [US4] SIGTERM mapping: `nodebuilder/StdNode.scala` `shutdown` (line 319) begins with
+- [x] T068 [US4] SIGTERM mapping: `nodebuilder/StdNode.scala` `shutdown` (line 319) begins with
       `lifecycleController.drainAndAwait(instanceConfig.Admin.drainTimeout)` (no-op if already `Draining`/`Stopping`),
       then the existing sequence; `POST /lifecycle/stop` calls `shutdown()` on a separate thread and then
       `sys.exit(0)`. Document the relation to `shutdown-timeout` (15 s) in `docs/runbooks/fleet-fencing.md` (T071).
-- [ ] T069 [P] [US4] Extend `src/test/scala/com/chipprbots/ethereum/admin/LifecycleControllerSpec.scala` with the
+- [x] T069 (B-824; fail closed per the contract: a failure leaves `Fenced`, not `Running`) [P] [US4] Extend `src/test/scala/com/chipprbots/ethereum/admin/LifecycleControllerSpec.scala` with the
       wired order: a recording fake for pause/hook/engine-close/marker proves order (1)→(5); a hook failure leaves the
       marker unwritten and the state `Running`; `unfence` clears the marker before rebinding; `drain` timeout returns
       `Timeout` without throwing.
@@ -482,7 +489,7 @@ fence in AppState, `SIGTERM` = drain then stop, fenced start-up, fenced transact
       production; restart primary fenced; unfence); record `primary head frozen`, `fenced after restart`, `engine port
       closed/reopened` booleans and `"notes": "record-stream checker pending spec 025"` until 025 SC-003's checker
       exists; write `results/sc004-*.json`.
-- [ ] T071 [P] [US4] Create `docs/runbooks/fleet-fencing.md`: when Orbita fences, the six fence steps, what a fenced
+- [x] T071 (B-824) [P] [US4] Create `docs/runbooks/fleet-fencing.md`: when Orbita fences, the six fence steps, what a fenced
       process does and does not do, restart-while-fenced, unfence, SIGTERM/drain timings vs `shutdown-timeout`, and
       the two-ingest edge case fukuii cannot detect (spec §Edge cases; DC-4). Link from `docs/runbooks/README.md`.
 
@@ -497,7 +504,7 @@ peers for roles without them (FR-004, SC-005), plus metric twins.
 
 **Independent Test**: quickstart.md §3; `HealthReporterSpec`; `sc005`.
 
-- [ ] T072 [US5] Finalise the per-role readiness rules in
+- [x] T072 [US5] Finalise the per-role readiness rules in
       `src/main/scala/com/chipprbots/ethereum/admin/HealthReporter.scala`
       per contracts/role-matrix.md §Readiness: `Ingest` = `Running` ∧ best block present ∧ head advanced within
       `rpc.health.no-update-duration-threshold` (reuse the predicate of `NodeJsonRpcHealthChecker.scala:118-124`,
@@ -505,16 +512,16 @@ peers for roles without them (FR-004, SC-005), plus metric twins.
       forkchoiceUpdated seen, or `peerCount > 0`) ∧ `sourceLag <= readyLagBlocks`; followers = `Running` ∧ store open
       ∧ `sourceLag <= readyLagBlocks`; readiness false in every non-`Running` state. Add the ETH/ETC branch cases to
       `HealthReporterSpec`.
-- [ ] T073 [US5] Define `trait ExporterHealthSource { def exportLag: Option[Long]; def exportQueueDepth: Option[Long];
+- [x] T073 [US5] Define `trait ExporterHealthSource { def exportLag: Option[Long]; def exportQueueDepth: Option[Long];
       def exportBufferBytes: Option[Long]; def exportLastError: Option[String] }` in `admin/HealthReporter.scala` and a
       `registerExporter(src)` on `AdminServerBuilder`; add `def exportState: Option[Int]` (0 running, 1 halted, 2
       fenced); with none registered an `Ingest` emits the four fields and `exportState` as `null` (spec 025 T-007
       registers the real one). Golden JSON case in `HealthReporterSpec`.
-- [ ] T074 [US5] Define `trait RetentionWindowSource { def window: Option[(BigInt, BigInt)] }` and `registerRetention`
+- [x] T074 [US5] Define `trait RetentionWindowSource { def window: Option[(BigInt, BigInt)] }` and `registerRetention`
       likewise, plus `FollowerFaultSource { def fault: Option[String]; def seedBlock: Option[(BigInt, ByteString)] }`
       for `fault` and `seedBlock`; followers emit `retentionWindow: null` until 026 registers; `archive` reports
       `fromBlock = 0` when registered. Golden JSON case in `HealthReporterSpec`.
-- [ ] T075 [P] [US5] Create `src/test/scala/com/chipprbots/ethereum/jsonrpc/JsonRpcHttpServerHealthRoutesSpec.scala`
+- [x] T075 [P] [US5] Create `src/test/scala/com/chipprbots/ethereum/jsonrpc/JsonRpcHttpServerHealthRoutesSpec.scala`
       (`ScalatestRouteTest` over `JsonRpcHttpServer.route` with a stub controller and health checker): `GET /health`,
       `/readiness`, `/healthcheck`, `/buildinfo` keep today's status codes and bodies (hive and
       `ops/*/docker-compose.yml`
@@ -527,7 +534,7 @@ peers for roles without them (FR-004, SC-005), plus metric twins.
       write `results/sc005-*.json`.
 - [ ] T077 [P] [US5] In `sc005` also scrape `/metrics` of one container per role and assert the six `app_fleet_*`
       series exist with `role`/`chain` tags equal to the health body.
-- [ ] T078 [P] [US5] Docs: add the `app_fleet_*` rows to `docs/operations/metrics-reference.md`; create
+- [x] T078 [P] [US5] Docs: add the `app_fleet_*` rows to `docs/operations/metrics-reference.md`; create
       `docs/api/admin-api.md` as the operator copy of `specs/023-fleet-topology/contracts/admin-api.md` (same tables),
       linked from `docs/api/README.md` or the API index that exists there.
 
@@ -537,7 +544,7 @@ peers for roles without them (FR-004, SC-005), plus metric twins.
 
 ## Phase 8: Polish & Cross-Cutting Concerns
 
-- [ ] T079 Transaction ingress (FR-010, S6): create
+- [x] T079 (B-885) Transaction ingress (FR-010, S6). Done as: the forwarder is asked in `JsonRpcBaseController.handleRequest`, ahead of the role refusal (`RoleMethodPolicy.forwardedBy`), so the ingest's answer passes through as it came rather than through `EthTxService`'s types; `eth_sendRawTransaction` only (`eth_sendTransaction`/`personal_sendTransaction` sign with the ingest's key and stay -32020, `contracts/role-matrix.md`); `tx-forward.tls-profile` added for an https endpoint; a failure says no host. Original text: create
       `src/main/scala/com/chipprbots/ethereum/transactions/TxForwarder.scala`
       — Pekko HTTP `Http().singleRequest` JSON-RPC client posting `eth_sendRawTransaction` to
       `instanceConfig.TxForward.endpoint` with `timeout`; a token bucket (`maxPerSecond` capacity and refill, monotonic
@@ -549,7 +556,7 @@ peers for roles without them (FR-004, SC-005), plus metric twins.
       (`Http().newServerAt("localhost", 0)`): passthrough of result, passthrough of the ingest's -32021, bucket
       exhaustion → -32022 with a fake clock, no endpoint → -32020, timeout → `-32603`-class error with the cause. No
       sleeps. `conduit` reviews.
-- [ ] T080 SC-006: add a Micrometer timer `txpool.admission.duration` in
+- [ ] T080 (timer done in S6, B-885: `app_txpool_admission_duration_seconds{outcome}` around `EthTxService.sendRawTransaction`, as `TxAdmission` is the pure rules and the pool's answer is part of admission; `app_txforward_requests_total{outcome}` on the forwarder. `sc006` and D-11 remain, S8) SC-006: add a Micrometer timer `txpool.admission.duration` in
       `src/main/scala/com/chipprbots/ethereum/transactions/TxAdmission.scala` around admission (metrics only);
       implement `sc006` in `ops/fleet-harness/harness.py` (load-gen from two followers and one sim at `--tps`, record
       ingest admission p99 and import p99, count -32022); run once; summarise the figures in

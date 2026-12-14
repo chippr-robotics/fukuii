@@ -16,8 +16,7 @@ class ExternalIpDetectionModeConfigSpec extends AnyFlatSpec with Matchers:
       ConfigFactory
         .load()
         .getConfig("fukuii")
-        .withValue("network.server-address.external-ip-detection", ConfigValueFactory.fromAnyRef(value)),
-      "test-detection-mode"
+        .withValue("network.server-address.external-ip-detection", ConfigValueFactory.fromAnyRef(value))
     )
 
   "DetectionMode.fromString" should "parse 'none'" taggedAs (UnitTest, NetworkTest) in {
@@ -51,7 +50,7 @@ class ExternalIpDetectionModeConfigSpec extends AnyFlatSpec with Matchers:
     UnitTest,
     NetworkTest
   ) in {
-    val ic = new InstanceConfig(ConfigFactory.load().getConfig("fukuii"), "test-default")
+    val ic = new InstanceConfig(ConfigFactory.load().getConfig("fukuii"))
     ic.Network.Server.externalIpDetectionMode shouldBe DetectionMode.Upnp
   }
 

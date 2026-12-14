@@ -21,6 +21,7 @@ import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
 import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.ledger.BlockQueue
 import com.chipprbots.ethereum.ledger.BlockValidation
+import com.chipprbots.ethereum.testing.EngineTestChain
 import com.chipprbots.ethereum.testing.Tags.*
 
 // scalastyle:off magic.number
@@ -56,6 +57,9 @@ class EngineApiForkchoiceErrorCodeSpec extends AnyWordSpec with Matchers:
 
   private trait Setup extends EphemBlockchainTestSetup:
 
+    implicit override def blockchainConfig: com.chipprbots.ethereum.utils.BlockchainConfig =
+      EngineTestChain.withEthForks(initBlockchainConfig)
+
     override lazy val blockQueue: BlockQueue = BlockQueue(blockchainReader, syncConfig)
     override lazy val blockValidation = new BlockValidation(mining, blockchainReader, blockQueue)
 
@@ -75,7 +79,7 @@ class EngineApiForkchoiceErrorCodeSpec extends AnyWordSpec with Matchers:
       blockchainConfig,
       typedScheduler
     )
-    lazy val controller = new EngineApiController(engineApi)
+    lazy val controller = new EngineApiController(engineApi, None, blockchainConfig)
 
     private def posBlock(block: Block): Block =
       block.copy(header = block.header.copy(difficulty = Difficulty.Zero), body = block.body.copy(uncleNodesList = Nil))

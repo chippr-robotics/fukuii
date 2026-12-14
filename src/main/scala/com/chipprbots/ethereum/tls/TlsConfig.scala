@@ -31,6 +31,7 @@ object TlsConfig:
   private val WsKey = "network.rpc.ws"
   private val EngineKey = "network.engine-api"
   private val MetricsKey = "metrics"
+  private val StratumKey = "mining.stratum.listeners"
 
   /** `fukuii.tls.profiles`, every profile parsed (not yet loaded from disk). */
   def profiles(config: Config): Either[TlsConfigError, Map[String, TlsProfile]] =
@@ -182,6 +183,23 @@ object TlsConfig:
       if Try(metrics.getBoolean("tls.enabled")).getOrElse(false) then
         tlsBlock(config, metrics, key, ListenerId.Metrics).map(Some(_))
       else clientAuth(metrics, s"$key.tls").map(_ => None)
+
+  /** The TLS of stratum listener `index` (spec 031 R-14): its `tls` block under `fukuii.mining.stratum.listeners`, with
+    * the profile it names, as the RPC listeners read theirs. `Right(None)` is a plaintext listener. A listener index
+    * the list does not hold is plaintext.
+    */
+  def stratum(config: Config, index: Int): Either[TlsConfigError, Option[ResolvedListener]] =
+    val key = s"$Prefix.$StratumKey.$index"
+    if !config.hasPath(StratumKey) then Right(None)
+    else
+      guard(s"$Prefix.$StratumKey")(config.getConfigList(StratumKey).asScala.toList).flatMap { listeners =>
+        listeners.lift(index) match
+          case None => Right(None)
+          case Some(listener) =>
+            if Try(listener.getBoolean("tls.enabled")).getOrElse(false) then
+              tlsBlock(config, listener, key, ListenerId.Stratum).map(Some(_))
+            else clientAuth(listener, s"$key.tls").map(_ => None)
+      }
 
   /** A listener's `tls { enabled = true, profile, client-auth }`, with the profile it names. */
   private def tlsBlock(

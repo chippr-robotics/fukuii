@@ -128,5 +128,54 @@ trait ExecutionTracer:
     */
   def onCallExit(gasUsed: BigInt, output: ByteString, error: Option[String]): Unit = ()
 
+  /** A log the VM seeded into the call that is starting, before any of its code runs: the EIP-7708 transfer log of a
+    * value-carrying CALL, or of a CREATE's endowment. It belongs to that call and precedes every log its code emits, as
+    * go-ethereum's `OnLog` for the transfer does. A LOG opcode's log is not told here: it is read from its step.
+    */
+  def onLog(entry: com.chipprbots.ethereum.domain.TxLogEntry): Unit = ()
+
+  // ── EIP-8141 frame transactions (execution-apis PR-909 @ 5ff22acc, docs-api/docs/frame-transaction-traces.md) ──
+  // A frame transaction has no single top-level call: each frame runs as a top-level call of its own. These hooks, all
+  // called from `FrameTxExecutor`'s frame loop, observe it and change nothing: they carry what the loop already
+  // decided. A tracer that ignores them sees the frames' opcode steps and nested calls only, and `onTxEnd` carries the
+  // receipt's `gasUsed` and a failure when the receipt status is 0.
+
+  /** A frame transaction starts: `gasLimit` is the transaction's (intrinsic plus every frame's limits, or the calldata
+    * floor plus the state limits), `beneficiary` the block's. By default it is the root of the trace: a call from the
+    * sender to ENTRY_POINT with no value and no input.
+    */
+  def onFrameTxStart(sender: Address, @scala.annotation.unused beneficiary: Address, gasLimit: BigInt): Unit =
+    onTxStart(sender, Some(Address(0xaa)), gasLimit, BigInt(0), ByteString.empty)
+
+  /** The frame that approved payment named `payer`; called once the frames have run, before `onTxEnd`. */
+  def onFramePayer(payer: Address): Unit = ()
+
+  /** Frame `index` is about to run (or, for a frame an atomic batch skipped, to be reported skipped). `opCode` is
+    * `STATICCALL` for a frame run as a static call (VERIFY, and a proof frame's pure context), else `CALL`; `from` is
+    * its caller, `to` its resolved target, `gas` its execution limit, `value` its value (0 when static), `input` its
+    * data. The calls the frame makes follow as `onCallEnter` / `onCallExit` and its opcode steps as `onStep`, at depth
+    * \1.
+    */
+  def onFrameStart(
+      index: Int,
+      opCode: String,
+      from: Address,
+      to: Address,
+      gas: BigInt,
+      value: BigInt,
+      input: ByteString
+  ): Unit = ()
+
+  /** Frame `index` ended. `gasUsed` is its execution gas as its receipt records it (`gas_used.execution`), `error` set
+    * exactly when its status is not 1 (a skipped frame's is "frame skipped"), `output` what the EVM returned (empty
+    * when it never entered), `enteredEvm` whether it ran code.
+    */
+  def onFrameEnd(index: Int, gasUsed: BigInt, output: ByteString, error: Option[String], enteredEvm: Boolean): Unit = ()
+
+  /** An atomic batch was rolled back after frame `index` ended with status 1: its receipt keeps the status and the
+    * execution gas, and drops the logs and the state gas.
+    */
+  def onFrameRolledBack(index: Int): Unit = ()
+
   /** Returns the tracer-specific result as a JSON value for the RPC response. */
   def getResult: org.json4s.JValue

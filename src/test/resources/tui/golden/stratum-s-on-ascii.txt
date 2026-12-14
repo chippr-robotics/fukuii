@@ -1,0 +1,24 @@
+ # FUKUII  etc (61) . PoW . up 12d 7h                                    Mining 
+--------------------------------------------------------------------------------
+ + no alerts                                                                    
+ Peers   41/50 ##########         Block  21,884,102 (at head)                   
+ Sync    + at head                                                              
+--------------------------------------------------------------------------------
+ Stratum 2 listeners . connections 4/10,000 . 4 sessions                        
+   0.0.0.0:8008           TLS . es1, ethproxy . + bound                         
+   127.0.0.1:8009         plaintext, loopback . ethproxy . + bound              
+--------------------------------------------------------------------------------
+ Job     height 21,884,103 . 4s old . clean . notify p99 480 ms                 
+--------------------------------------------------------------------------------
+ Shares  48/min accepted . pool 1.2 GH/s . stale 1.0%                           
+   Rate     #########################################  accepted/min over 10 min 
+   10 min   accepted 480 . stale 5 . duplicate 0 . low-diff 0 . invalid 0 . m.. 
+--------------------------------------------------------------------------------
+ Workers 3 by hashrate . Up/Down select . Enter opens one                       
+   Login          Worker       Sess  Hashrate     Acc/Stale/Inv    Last         
+   ..00000c0ffe   rig1         2     800.0 MH/s   4,210/12/0       3s ago       
+   ..00000c0ffe   rig2         1     300.0 MH/s   1,580/5/1        9s ago       
+   ..0000c0ffe2   nicehash     1     100.0 MH/s   512/2/0          21s ago      
+                                                                                
+                                                                                
+ 1-9, 0 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit   

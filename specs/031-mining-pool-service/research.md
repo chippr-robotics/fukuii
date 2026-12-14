@@ -20,15 +20,16 @@ and is rejected. A pool-side header builder: forbidden by proposer–import pari
 
 ## R-02 The job registry is the pool's own, not the generator cache
 
-**Decision.** `JobManager` keeps its own map `jobId → Job` holding the `PendingBlockAndState`, for jobs on the last
+**Decision.** `JobManager` keeps its own map `jobId → Job` holding the `PendingBlock`, for jobs on the last
 `stale-threshold` heads. It does not use `PoWBlockGenerator.getPrepared`.
 
-**Rationale.** `getPrepared` is **take-once**: it removes the entry it returns (`BlockGeneratorSkeleton.scala:42`,
-`getAndUpdate` + `filterNot`), and the cache is a 30-entry list scanned linearly. A pool looks a job up on every
-share and must keep it until the head moves past the stale window.
+**Rationale.** The generator's cache is `eth_getWork`'s: a 30-entry list scanned linearly, sized and evicted for
+one miner's work, which a pool's jobs would evict. A pool looks a job up on every share and must keep it until the
+head moves past the stale window. (When this was written `getPrepared` was take-once; it has been non-destructive
+since B-625/B-637, which does not change the decision.)
 
-**Alternatives.** Enlarge `block-cache-size` and make `getPrepared` non-destructive. Rejected: it changes
-`eth_getWork` semantics that external users rely on, and the linear scan does not scale to many jobs.
+**Alternatives.** Enlarge `block-cache-size` and share the generator's cache. Rejected: the pool's jobs would evict
+`eth_getWork`'s work, which external users rely on, and the linear scan does not scale to many jobs.
 
 ## R-03 Solo mode: one template per distinct coinbase (main design risk)
 
@@ -124,11 +125,15 @@ Separate ports per dialect are allowed by config, but not required.
   the same unit as block difficulty, so the network target and the share target compare directly.
 - **EthProxy:** the job's third element is the share target as 32-byte hex.
 - **ES/1.0.0:** `mining.set_difficulty` sends `D = diff1Target / shareTarget` as a double, where the spec's
-  `diff1Target = 0x00000000ffff0000…0000` (64 hex chars). Since diff1Target ≈ 2²²⁴·0xffff, one NiceHash difficulty
-  unit ≈ 2³² hashes.
+  `diff1Target = 0x00000000ffff0000…0000` (64 hex chars). Since diff1Target = 0xffff·2²⁰⁸ ≈ 2²²⁴, one NiceHash
+  difficulty unit ≈ 2³² hashes.
   - Shares are checked against the **integer** target the node derived and remembered for that session's job, never
     against a re-parsed double.
-  - Rounding is conservative: the node's target ≤ the miner's.
+  - Rounding is conservative: the node's target ≤ the miner's. **Amended in S5 (2026-12-10):** the opposite way. The
+    node judges shares against the integer target of the job's difficulty, and `D` is rounded **up** to the smallest
+    double whose target ⌊diff1Target / D⌋ is not easier than it, so the miner's target ≤ the node's and a miner never
+    finds a share the node rejects as low. The two differ by less than one unit in the last place of `D`; the node
+    credits the job's difficulty, never more.
 
 **Source.** NiceHash `EthereumStratum_NiceHash_v1.0.0.txt`. It gives diff1 and says "same way as with Bitcoin";
 the formula is the Bitcoin convention. Pinned by a property test against worked values.

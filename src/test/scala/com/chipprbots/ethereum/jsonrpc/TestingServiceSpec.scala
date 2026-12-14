@@ -276,6 +276,33 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
         .unsafeRunSync() shouldBe Left(JsonRpcError.HeadBusy)
       blockchainReader.getBestBlockNumber shouldBe BigInt(0)
 
+    // spec 023 S5b-4 (beacon W2): a commit that passed the controller's -32021 gate before the fence went up finds it
+    // under the fence's barrier, and writes nothing; with the fence down, it commits as before, under the locks
+    "answer -32021 when the node was fenced after the controller's gate, storing nothing" taggedAs UnitTest in new Setup:
+      val fence = new com.chipprbots.ethereum.utils.FenceSignal
+      val fenced = new TestingService(
+        engineApi,
+        blockchainReader,
+        blockchainWriter,
+        forkChoiceManager,
+        blockTopic = None,
+        gasLimitTarget = GasLimitTarget,
+        fence = fence
+      )(using blockchainConfig)
+      fence.raise()
+      fenced
+        .commitBlock(CommitBlockRequest(attrs(), Some(Nil), Some(ByteString.empty)))
+        .unsafeRunSync() shouldBe Left(JsonRpcError.IngestFenced)
+      blockchainReader.getBestBlockNumber shouldBe BigInt(0)
+      blockchainReader.getBlockHeaderByNumber(1) shouldBe None
+      fence.lower()
+      val res: CommitBlockResponse = fenced
+        .commitBlock(CommitBlockRequest(attrs(), Some(Nil), Some(ByteString.empty)))
+        .unsafeRunSync()
+        .getOrElse(fail("commit failed"))
+      blockchainReader.getBestBlockNumber shouldBe BigInt(1)
+      blockchainReader.getBestBlock.map(_.header.hash.value) shouldBe Some(res.blockHash)
+
     // B-498: the commit resets the pool as engine_forkchoiceUpdated does (B-253), from the node's one record of the
     // pool's head (B-515), and records the block it committed there. A bare removal of the block's transactions left
     // the record where it was, and the next fork choice or import reset the pool from a head the chain had left.

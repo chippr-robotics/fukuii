@@ -105,6 +105,7 @@ class StorageRecoveryActorSpec extends ScalaTestWithActorTestKit() with AnyFlatS
       def snapProgress: SnapSyncProgressStorage = progress.getOrElse(notReached("snapProgress"))
       def storageDone: SnapStorageDoneStorage = notReached("storageDone")
       def bfsQueue: Option[BfsQueueStorage] = notReached("bfsQueue")
+      def writes: OffActorWrites = OffActorWrites.Unwatched
 
   private def notReached(member: String): Nothing =
     throw new UnsupportedOperationException(s"recovery actor read StateIngest.$member")

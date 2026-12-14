@@ -8,8 +8,8 @@ import cats.data.NonEmptyList
   * one line, `[<Name>] <message>`, that names the field or file it is about. Tests match the `[<Name>]` prefix and the
   * named field, never the whole line.
   *
-  * Slice 2 holds the registry-load, selection and entry errors. The profile-derivation errors arrive with slice 4 and
-  * the datadir errors with slice 5, where something raises them.
+  * Registry-load, selection and entry errors (slices 2–3), and the profile-derivation errors (slice 4,
+  * [[DeploymentDerivation]]), and the datadir errors (slice 5, [[DatadirCompatibility]]).
   */
 sealed trait ChainSpecError extends Product:
   /** The error's name, as it appears between brackets: the case's own name. */
@@ -33,6 +33,11 @@ object ChainSpecError:
     def message: String = s"${source.render}: cannot parse HOCON: $hoconMessage"
 
   /** A file's name, before `-chain.conf`, is not a usable chain key. */
+  final case class ReservedChainKey(source: ChainSpecSource, key: String) extends ChainSpecError:
+    def message: String =
+      s"${source.render}: '$key' is a launcher command or modifier, so a chain under that key could not be started by name; " +
+        "rename the file <key>-chain.conf"
+
   final case class InvalidChainKey(source: ChainSpecSource, key: String) extends ChainSpecError:
     def message: String =
       s"${source.render}: '$key' is not a chain key (lower case letters, digits and '-', starting with a letter, " +
@@ -63,7 +68,8 @@ object ChainSpecError:
 
   final case class UnknownChainKey(chainKey: String, known: Seq[String]) extends ChainSpecError:
     def message: String =
-      s"'$chainKey' is not a chain in the registry (known: ${known.sorted.mkString(", ")})"
+      s"'$chainKey' is not a chain in the registry (known: ${known.sorted.mkString(", ")}). An unrecognised " +
+        "launcher word is read as a chain key; run 'fukuii chains list' or 'fukuii --help'."
 
   // ---- entry validation ----------------------------------------------------------------------------------------
 
@@ -131,10 +137,90 @@ object ChainSpecError:
   final case class InvalidChainParameter(source: ChainSpecSource, detail: String) extends ChainSpecError:
     def message: String = s"${source.render}: $detail"
 
-/** Thrown where a caller cannot return the errors: the `BlockchainsConfig` adapter, behind
-  * `fukuii.blockchains.registry.enabled`. The message holds every rendered error, one per line.
+  // ---- profile derivation (DC-5, slice 4) ----------------------------------------------------------------------
+
+  /** The profile's `mining.protocol` contradicts the selected chain's consensus: the node would validate the chain's
+    * headers with the wrong rules (`pow` on post-merge headers, or `engine-api` skipping the seal check on a
+    * proof-of-work chain).
+    *
+    * @param origin
+    *   where the value was set, as HOCON describes it (a file and line, or a system property)
+    */
+  final case class ProfileConsensusMismatch(
+      chainKey: String,
+      consensus: ConsensusType,
+      protocol: String,
+      accepted: Seq[String],
+      origin: String
+  ) extends ChainSpecError:
+    def message: String =
+      s"""fukuii.mining.protocol = "$protocol" ($origin) contradicts chain '$chainKey', consensus = """ +
+        s""""${consensus.key}", which accepts ${accepted.mkString(", ")}. Remove the line: the protocol is derived """ +
+        "from the chain (spec 024 DC-5)"
+
+  /** A post-merge `engine-api` chain (one with a terminal total difficulty) with the Engine API switched off: no
+    * consensus client could drive the node, so it would never choose a pivot or follow the head.
+    */
+  final case class EngineApiNotConfigured(chainKey: String) extends ChainSpecError:
+    def message: String =
+      s"chain '$chainKey' follows its consensus client over the Engine API, but fukuii.network.engine-api.enabled " +
+        "is false; set it to true and give the consensus client the JWT secret"
+
+  /** `restricted-pow` on a chain that lists no `allowed-miners` (B-795): the restricted header validator accepts every
+    * header when the list is empty, so the node would run as plain `pow` while the operator believes mining is
+    * permissioned.
+    */
+  final case class RestrictedPowWithoutAllowedMiners(chainKey: String, origin: String) extends ChainSpecError:
+    def message: String =
+      s"""fukuii.mining.protocol = "restricted-pow" ($origin), but chain '$chainKey' lists no allowed-miners, so any """ +
+        "miner's block would be accepted; add the permitted miners' public keys to the entry's allowed-miners, or " +
+        "remove the line"
+
+  // ---- datadir compatibility (DC-6, slice 5) -------------------------------------------------------------------
+
+  /** The datadir was synced on another chain: its record names a different chain key. */
+  final case class DatadirChainKeyMismatch(recorded: String, requested: String) extends ChainSpecError:
+    def message: String =
+      s"this datadir holds chain '$recorded', not '$requested'; start '$recorded', or give '$requested' a datadir of " +
+        "its own"
+
+  /** An activation changed that the datadir has already synced past (go-ethereum's `CheckCompatible`). fukuii refuses
+    * where go-ethereum rewinds: a rewind on a SNAP-synced datadir has no state to rewind to.
+    *
+    * @param head
+    *   the datadir's head, as the comparison saw it (a block number, or a timestamp)
+    * @param rewindTo
+    *   for a block activation, the last block both schedules agree on: the head a fresh sync of the new schedule would
+    *   have to be cut back to
+    */
+  final case class ForkScheduleIncompatible(
+      fork: String,
+      recorded: String,
+      requested: String,
+      head: String,
+      rewindTo: Option[BigInt]
+  ) extends ChainSpecError:
+    def message: String =
+      val rewind = rewindTo.fold("")(b => s"; the datadir would have to be cut back to block $b")
+      s"'$fork' was $recorded when this datadir synced and is now $requested, but the datadir is already at $head" +
+        s"$rewind. Restore the old value, or sync the changed chain into a new datadir"
+
+  /** A timestamp activation changed and the head's header, whose timestamp the check needs, is not in the datadir. */
+  final case class DatadirHeadHeaderMissing(fork: String, headNumber: BigInt) extends ChainSpecError:
+    def message: String =
+      s"'$fork' changed, and the header of this datadir's head (block $headNumber) is missing, so its timestamp cannot " +
+        "be compared; restore the old value, or sync the changed chain into a new datadir"
+
+  /** The datadir's record cannot be read: damaged, or written by a newer release. */
+  final case class DatadirRecordUnreadable(key: String, detail: String) extends ChainSpecError:
+    def message: String = s"this datadir's $key cannot be read: $detail"
+
+/** Thrown where a caller cannot return the errors: the `BlockchainsConfig` adapter. The message holds every rendered
+  * error, one per line. `errors` is transient: a source holds a `java.nio.file.Path`, which is not serializable, and an
+  * exception that cannot be serialized breaks sbt's channel to a forked test JVM. A deserialized copy keeps the
+  * message.
   */
-final class ChainSpecLoadException(val errors: NonEmptyList[ChainSpecError])
+final class ChainSpecLoadException(@transient val errors: NonEmptyList[ChainSpecError])
     extends IllegalArgumentException(
       s"the chain registry refused ${errors.size} problem(s):\n" + errors.toList.map(_.render).mkString("\n")
     )

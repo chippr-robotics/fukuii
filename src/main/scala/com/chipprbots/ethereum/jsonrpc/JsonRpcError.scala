@@ -8,6 +8,7 @@ import org.json4s.JValue
 
 import com.chipprbots.ethereum.consensus.mining.Protocol
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonEncoder
+import com.chipprbots.ethereum.utils.Role
 
 case class JsonRpcError(code: Int, message: String, data: Option[JValue])
 
@@ -28,6 +29,37 @@ object JsonRpcError extends JsonMethodsImplicits:
       List("code" -> JsonEncoder.encode(err.code), "message" -> JsonEncoder.encode(err.message)) ++
         err.data.map("data" -> _)
     )
+
+  /** The method and the role of [[NotServedByRole]]'s `data` (spec 023 data-model §6). */
+  case class RoleMethod(role: String, method: String)
+
+  given roleMethod: JsonEncoder[RoleMethod] = (rm: RoleMethod) =>
+    JObject("role" -> JString(rm.role), "method" -> JString(rm.method))
+
+  /** -32020 (spec 023, the fleet registry of data-model §6): this process's role does not serve the method
+    * (`RoleMethodPolicy`). A structural answer, not -32601: the method exists, on another role.
+    */
+  def NotServedByRole(role: Role, method: String): JsonRpcError =
+    JsonRpcError(-32020, s"method $method is not served by role ${role.key}", RoleMethod(role.key, method))
+
+  /** -32021 (spec 023 S5b-2, the fleet registry of data-model §6): the node is fenced. A chain-writing method that
+    * would seal or import a block is refused while the fence is up: `eth_submitWork` (before the solution is looked up,
+    * so none is recorded as taken), `miner_start`, `qa_mineBlocks`, `admin_stratumDrain` and `admin_stratumResume`.
+    * S5b-4 (B-824) answers it to the other write methods and to transaction submission.
+    */
+  val IngestFenced: JsonRpcError = JsonRpcError(-32021, "ingest is fenced", None)
+
+  /** The cap of [[ForwardRateCapExceeded]]'s `data` (spec 023 data-model §6). */
+  case class ForwardRateCap(maxPerSecond: Int)
+
+  given forwardRateCap: JsonEncoder[ForwardRateCap] = (cap: ForwardRateCap) =>
+    JObject("maxPerSecond" -> JInt(cap.maxPerSecond))
+
+  /** -32022 (spec 023 S6, the fleet registry of data-model §6): this process's transaction forwarding bucket
+    * (`fukuii.tx-forward.max-per-second`) is empty; the transaction was not sent to the ingest.
+    */
+  def ForwardRateCapExceeded(maxPerSecond: Int): JsonRpcError =
+    JsonRpcError(-32022, "transaction forwarding rate cap exceeded", ForwardRateCap(maxPerSecond))
 
   case class RateLimitInformation(backoffSeconds: Long)
   def RateLimitError(backoffSeconds: Long): JsonRpcError =

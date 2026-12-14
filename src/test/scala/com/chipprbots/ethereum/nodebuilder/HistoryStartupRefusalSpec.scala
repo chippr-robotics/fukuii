@@ -256,12 +256,12 @@ class HistoryStartupRefusalSpec extends AnyFlatSpec with Matchers:
         .withValue("history.transactions", ConfigValueFactory.fromAnyRef(transactions))
 
     final class RefusedNode(chainName: String, layout: Boolean, transactions: Int = 0)
-        extends StdNode(new InstanceConfig(refusedConfig(chainName, transactions), "history-refusal"))
+        extends StdNode(new InstanceConfig(refusedConfig(chainName, transactions)))
         with EphemOnLayout:
       def pathLive: Boolean = layout
       // EphemBlockchainTestSetup's provider would put the test suite's shared config back
       override lazy val instanceConfig: InstanceConfig =
-        new InstanceConfig(refusedConfig(chainName, transactions), "history-refusal")
+        new InstanceConfig(refusedConfig(chainName, transactions))
       val steps = new ConcurrentLinkedQueue[String]()
       override lazy val ioRuntime: cats.effect.unsafe.IORuntime = cats.effect.unsafe.IORuntime.global
       implicit override def blockchainConfig: BlockchainConfig = Config.blockchains.blockchainConfig

@@ -26,3 +26,39 @@ class BindPolicySpec extends AnyFlatSpec with Matchers:
     BindPolicy.isLoopback("no-such-host.invalid").isLeft shouldBe true
     BindPolicy.isLoopback("  ").isLeft shouldBe true
   }
+
+  private def conf(hocon: String) = com.typesafe.config.ConfigFactory.parseString(hocon)
+
+  "the admin listener" should "be a policy listener, plain HTTP, enabled by default on localhost:8560 (spec 023)" taggedAs
+    UnitTest in {
+      val admin = BindPolicy.listeners(conf("")).find(_.id == ListenerId.Admin).get
+      (admin.key, admin.scheme, admin.enabled, admin.interface, admin.port) shouldBe
+        ("admin", "http", true, "localhost", 8560)
+      (admin.tls, admin.allowInsecure, admin.optOut) shouldBe (false, false, "fukuii.admin.allow-insecure-bind")
+      BindPolicy.check(conf("")) shouldBe Right(())
+    }
+
+  it should "never be TLS, whatever its configuration says" taggedAs UnitTest in {
+    val admin = BindPolicy.listeners(conf("admin.tls.enabled = true")).find(_.id == ListenerId.Admin).get
+    admin.tls shouldBe false
+    BindPolicy.check(conf("admin.interface = \"0.0.0.0\"\nadmin.tls.enabled = true")).isLeft shouldBe true
+  }
+
+  it should "refuse a non-loopback interface without allow-insecure-bind, naming the key" taggedAs UnitTest in {
+    val refusal = BindPolicy.check(conf("admin.interface = \"0.0.0.0\"")).left.getOrElse("")
+    refusal should startWith(TlsStartupCheck.RefusalPrefix)
+    refusal should include("fukuii.admin binds 0.0.0.0")
+    refusal should include("fukuii.admin.allow-insecure-bind = true")
+    refusal should include("the admin listener has no TLS")
+    (refusal should not).include("tls.enabled = true")
+  }
+
+  it should "accept a non-loopback interface with allow-insecure-bind, and warn" taggedAs UnitTest in {
+    val c = conf("admin.interface = \"0.0.0.0\"\nadmin.allow-insecure-bind = true")
+    BindPolicy.check(c) shouldBe Right(())
+    BindPolicy.insecureWarnings(c).exists(_.contains("admin http://0.0.0.0:8560")) shouldBe true
+  }
+
+  it should "not be checked when disabled" taggedAs UnitTest in {
+    BindPolicy.check(conf("admin.enabled = false\nadmin.interface = \"0.0.0.0\"")) shouldBe Right(())
+  }

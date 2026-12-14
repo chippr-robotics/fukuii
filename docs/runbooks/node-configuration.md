@@ -543,8 +543,10 @@ fukuii {
     # Extra data in mined blocks
     header-extra-data = "fukuii"
 
-    # "pow" (Ethash), "mocked", "restricted-pow"; the ETH-family presets set "engine-api"
-    protocol = "pow"
+    # Derived from the chain when unset (spec 024): "pow" on an ethash-pow chain, "engine-api" on an Engine API
+    # chain. Set it only for a variant the chain accepts ("restricted-pow" or "mocked" on ethash-pow); any
+    # other value stops the node at start with [ProfileConsensusMismatch].
+    # protocol = "pow"
 
     # Gas limit the miner moves toward
     gas-limit-target = 60000000
@@ -634,6 +636,15 @@ and uses only `static-nodes.json` unless your config sets `use-bootstrap-nodes` 
 [Enterprise Deployment](enterprise-deployment.md)).
 
 **Options**: `--tui` starts the terminal dashboard; `--help` lists commands.
+
+**Chain and role** (spec 023): one process serves one chain in one role. `--chain <network>` (or `--chain=<network>`)
+is the positional network as a flag: `./bin/fukuii mordor` and `./bin/fukuii --chain mordor` are the same launch, and
+giving both with different chains is refused. `--role <role>` sets `fukuii.role`: `ingest` (the default: sync, import
+and serve RPC) or, in later releases, `replica`, `archive` (serve a store; no P2P, discovery, Engine API, sync or
+mining) and `sim`; this release refuses them at start. A datadir records the role it was first started with (`fleet.role`, beside the chain record), and a
+process of another role refuses to open it. A miner or stratum server on a role other than `ingest` is refused at start,
+and a configured Engine API is off there. A bad `--chain` or `--role` exits 2 before any configuration is read. The
+roles are in [Operating Modes](operating-modes.md#roles).
 
 **Examples**:
 ```bash

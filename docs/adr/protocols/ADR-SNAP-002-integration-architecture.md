@@ -344,7 +344,7 @@ Watch for:
 
 ## References
 
-- [SNAP Protocol Specification](https://github.com/ethereum/devp2p/blob/master/caps/snap.md)
+- [SNAP Protocol Specification](https://github.com/ethereum/network-specs/blob/master/execution/snap.md)
 - [Core-Geth Syncer Implementation](https://github.com/etclabscore/core-geth/blob/master/eth/sync.go)
 - [Geth Snap Sync Implementation](https://github.com/ethereum/go-ethereum/tree/master/eth/protocols/snap)
 - [ADR-SNAP-001: Protocol Infrastructure](./ADR-SNAP-001-protocol-infrastructure.md)

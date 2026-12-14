@@ -19,6 +19,8 @@ private[console] object Views:
         case Some(Screen.Deps)            => OpsPanels.deps(c)
         case Some(Screen.Art(page))       => ArtPanel.panels(c, page)
         case Some(Screen.Explore(q, at))  => ExplorerPanels.panels(c, q, at)
+        case Some(Screen.WorkerDetail(k)) => StratumPanels.detail(c, k)
+        case Some(Screen.MinerDetail(n))  => StratumPanels.minerDetail(c, n)
         case None =>
           c.state.view match
             case TuiView.Overview => OverviewPanels.panels(c)
@@ -30,3 +32,4 @@ private[console] object Views:
             case TuiView.System   => SystemPanels.panels(c)
             case TuiView.Logs     => LogsPanel.panels(c)
             case TuiView.Ops      => OpsPanels.panels(c)
+            case TuiView.Mining   => StratumPanels.panels(c)

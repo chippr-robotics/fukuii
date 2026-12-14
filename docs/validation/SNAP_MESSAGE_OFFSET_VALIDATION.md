@@ -25,7 +25,7 @@ The initial SNAP implementation used message codes 0x00-0x07 directly from the S
 
 ### devp2p Capability Offset Specification
 
-According to the RLPx specification (https://github.com/ethereum/devp2p/blob/master/rlpx.md):
+According to the RLPx specification (https://github.com/ethereum/network-specs/blob/master/transport/rlpx.md):
 
 > Message IDs are assumed to be compact from ID 0x10 onwards (0x00-0x0f is reserved for the "p2p" capability) and given peers' common subset of capabilities, two connected peers calculate the starting offset for each protocol.
 
@@ -192,8 +192,8 @@ val decoderWithSnap =
 
 ## References
 
-- **devp2p RLPx Spec**: https://github.com/ethereum/devp2p/blob/master/rlpx.md#capability-messaging
-- **SNAP Protocol Spec**: https://github.com/ethereum/devp2p/blob/master/caps/snap.md
+- **devp2p RLPx Spec**: https://github.com/ethereum/network-specs/blob/master/transport/rlpx.md#capability-messaging
+- **SNAP Protocol Spec**: https://github.com/ethereum/network-specs/blob/master/execution/snap.md
 - **Core-Geth SNAP Handler**: https://github.com/etclabscore/core-geth/blob/master/eth/protocols/snap/handler.go
 - **Besu SNAP Protocol**: https://github.com/besu-eth/besu/tree/main/ethereum/eth/src/main/java/org/hyperledger/besu/ethereum/eth/sync/snapsync
 

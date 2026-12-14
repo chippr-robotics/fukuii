@@ -13,6 +13,7 @@ import com.chipprbots.ethereum.consensus.pow.PoWMiningMetrics
 import com.chipprbots.ethereum.console.AlertThresholds
 import com.chipprbots.ethereum.console.BundleInputs
 import com.chipprbots.ethereum.console.StorageReader
+import com.chipprbots.ethereum.console.StratumReader
 import com.chipprbots.ethereum.console.TuiState
 import com.chipprbots.ethereum.console.ops.ActionHandler
 import com.chipprbots.ethereum.console.ops.Actions
@@ -24,6 +25,7 @@ import com.chipprbots.ethereum.console.ops.MiningActions
 import com.chipprbots.ethereum.console.ops.PeerActions
 import com.chipprbots.ethereum.console.ops.ReportActions
 import com.chipprbots.ethereum.console.ops.RpcServerActions
+import com.chipprbots.ethereum.console.ops.StratumActions
 import com.chipprbots.ethereum.console.ops.SupportBundle
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
 import com.chipprbots.ethereum.domain.Address
@@ -37,6 +39,7 @@ import com.chipprbots.ethereum.network.DetectionMode
 import com.chipprbots.ethereum.network.ExternalIPDetector
 import com.chipprbots.ethereum.network.IpSource
 import com.chipprbots.ethereum.nodebuilder.tooling.StorageConsistencyChecker
+import com.chipprbots.ethereum.stratum.miners.ManagedMiners
 import com.chipprbots.ethereum.utils.BuildInfo
 import com.chipprbots.ethereum.utils.NetworkType
 import com.chipprbots.ethereum.utils.ServerStatus
@@ -148,6 +151,61 @@ object TuiActions:
             .flatMap(r => done(r.success, "the miner refused the address"))
       )
     )
+
+    // ---- the stratum service (spec 031 S8: ETC, with stratum enabled) ----------------------------------------------
+    // Each action runs the function its admin method runs: the same checks, the same log line, the same effect.
+    val etc = com.chipprbots.ethereum.console.TuiView.miningOn(node.blockchainConfig.networkType)
+    val stratum = node.stratumPool.filter(_ => etc).map { pool =>
+      StratumActions.Node(
+        sessions = () =>
+          pool.abuse.open.map(l =>
+            StratumActions.Session(
+              l.id,
+              l.login().map(_.toString),
+              l.worker,
+              l.remote.fold(l.ip.getHostAddress)(r => s"${r.getAddress.getHostAddress}:${r.getPort}"),
+              l.ip
+            )
+          ),
+        bans = () => pool.abuse.bans.map(b => b.key.toString -> b.until),
+        draining = () => pool.isDraining,
+        connections = () => pool.connectionsOpen,
+        ban = (key, seconds, reason) =>
+          run(admin.stratumBan(AdminStratumBanRequest(key, BigInt(seconds), Some(reason))))
+            .flatMap(r => done(r.success, "admin_stratumBan refused it")),
+        unban = key => run(admin.stratumUnban(AdminStratumUnbanRequest(key))).map(_.success),
+        kick = id => run(admin.stratumKick(AdminStratumKickRequest(id))).map(_.success),
+        drain = () => run(admin.stratumDrain(AdminStratumDrainRequest())).map(_.success),
+        resume = () => run(admin.stratumResume(AdminStratumResumeRequest())).map(_.success)
+      )
+    }
+    val stratumActions =
+      Seq(Actions.StratumBan, Actions.StratumUnban, Actions.StratumKick, Actions.StratumDrain, Actions.StratumResume)
+
+    // ---- the managed miners (spec 031 FR-068: ETC, stratum enabled, a managed-miners list) --------------------------
+    val miners = node.stratumMiners.filter(_ => etc).map { managed =>
+      StratumActions.Miners(
+        miner = name => managed.status(name).map(StratumReader.minerRow(managed, _)),
+        pointUrl = name =>
+          managed
+            .find(name)
+            .toRight(s"no managed miner is named $name")
+            .flatMap(m => managed.endpoints.pointUrl(m.address)),
+        // the coinbase an operator chose (configured, or miner_setEtherbase), never the shipped default or zero: the
+        // login address is the coinbase of the blocks the miner finds
+        defaultUser = name =>
+          node.coinbaseProvider.workEtherbase
+            .map(coinbase => ManagedMiners.defaultUser(coinbase.toString, name))
+            .toRight(
+              "the node's coinbase is not chosen (fukuii.mining.coinbase is the shipped default): give the user, " +
+                s"miner $name point-here <url> <0x address>.<worker>"
+            ),
+        write = (name, write, expected) => managed.command(name, write, expected),
+        pointHere = (name, url, user, before) => managed.pointHere(name, url, user, before),
+        restore = name => managed.restore(name),
+        forget = managed.forget
+      )
+    }
 
     // ---- the HTTP and WebSocket servers, where they were enabled at the start ------------------------------------
     val http = node.jsonRpcConfig.httpServerConfig
@@ -395,6 +453,19 @@ object TuiActions:
            .map(_.name -> MiningActions.NotProofOfWork)
            .toMap
       ) ++
+        (if stratum.isDefined then Map.empty[String, String]
+         else
+           stratumActions
+             .map(_.name -> (if etc then StratumActions.StratumOff else StratumActions.NotEtc))
+             .toMap
+        ) ++
+        Option.when(miners.isEmpty)(
+          Actions.Miner.name -> (
+            if !etc then StratumActions.NotEtc
+            else if stratum.isEmpty then StratumActions.StratumOff
+            else StratumActions.NoMiners
+          )
+        ) ++
         Option.when(compaction.isEmpty)(Actions.Compact.name -> "this node's database is not RocksDB") ++
         Option.when(dataDir.isEmpty)(Actions.Bundle.name -> "this node has no data directory to write under")
 
@@ -402,6 +473,8 @@ object TuiActions:
       PeerActions.handlers(peers, state) ++
         Map(Actions.LogLevel.name -> LogLevelAction.handler(logLevels)) ++
         mining.fold(Map.empty[String, ActionHandler])(MiningActions.handlers) ++
+        stratum.fold(Map.empty[String, ActionHandler])(StratumActions.handlers) ++
+        miners.fold(Map.empty[String, ActionHandler])(m => Map(Actions.Miner.name -> StratumActions.minerHandler(m))) ++
         RpcServerActions.handlers(servers, serversNotMade) ++
         DatabaseActions.handlers(database) ++
         compaction.fold(Map.empty[String, ActionHandler])(DatabaseActions.compactHandlers) ++

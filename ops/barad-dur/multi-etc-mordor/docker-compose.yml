@@ -1,10 +1,10 @@
-# Multi-Network Fukuii: ETC mainnet + Mordor testnet in a single process.
+# Fukuii: ETC mainnet + Mordor testnet on one host, one process per chain (spec 023).
 #
 # Usage:
 #   docker compose -f ops/barad-dur/multi-etc-mordor/docker-compose.yml up -d
 #
-# Data mounts reuse existing directories so progress from the previous
-# single-instance runs continues without re-syncing.
+# Data mounts reuse existing directories so progress from the previous runs continues without re-syncing. Until spec
+# 023 removed it, this file ran both chains in one JVM (`fukuii runtime`); the host directories and ports are the same.
 
 networks:
   multi-etc-mordor-net:
@@ -16,45 +16,69 @@ volumes:
     external: true
 
 services:
-  fukuii-multi:
+  fukuii-etc:
     image: ${FUKUII_IMAGE:-chipprbots/fukuii:latest}
     # B-444: room for the bounded stop steps (up to ~119 s) and the RocksDB close after them; Docker's
     # default 10 s SIGKILLs the node mid-close.
     stop_grace_period: 180s
-    container_name: fukuii-multi
+    container_name: fukuii-etc
     restart: unless-stopped
     ports:
-      # ETC mainnet
       - "127.0.0.1:8545:8545"  # JSON-RPC HTTP (host loopback only)
       - "30303:30303/tcp"    # P2P TCP
       - "30303:30303/udp"    # P2P Discovery
       - "9095:9095"          # Metrics
-      # Mordor testnet
+    volumes:
+      - /chipprbots/blockchain/chain-data/etc/fukuii-primary:/app/data
+      - ./conf/etc.conf:/app/conf/etc.conf:ro
+    command:
+      - "-Xmx5g"
+      - "-Xms2g"
+      - "-Xss10M"
+      - "-XX:+UseG1GC"
+      - "-XX:MaxGCPauseMillis=200"
+      - "-Dconfig.file=/app/conf/etc.conf"
+      - "-jar"
+      - "/app/fukuii/lib/fukuii-assembly.jar"
+      - "etc"
+    networks:
+      - multi-etc-mordor-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8545/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 180s
+
+  fukuii-mordor:
+    image: ${FUKUII_IMAGE:-chipprbots/fukuii:latest}
+    # B-444: room for the bounded stop steps (up to ~119 s) and the RocksDB close after them; Docker's
+    # default 10 s SIGKILLs the node mid-close.
+    stop_grace_period: 180s
+    container_name: fukuii-mordor
+    restart: unless-stopped
+    ports:
       - "127.0.0.1:8547:8547"  # JSON-RPC HTTP (host loopback only)
       - "30304:30304/tcp"    # P2P TCP
       - "30304:30304/udp"    # P2P Discovery
       - "9096:9096"          # Metrics
     volumes:
-      # ETC data carries over from fukuii-primary harness.
-      - /chipprbots/blockchain/chain-data/etc/fukuii-primary:/app/data/etc
-      # Mordor data carries over from cirith-ungol named volume.
-      - cirith-ungol_fukuii-cirith-ungol-data:/app/data/mordor
-      # Multi-instance runtime config
-      - ./conf/multi-network.conf:/app/conf/multi-network.conf:ro
+      - cirith-ungol_fukuii-cirith-ungol-data:/app/data
+      - ./conf/mordor.conf:/app/conf/mordor.conf:ro
     command:
-      - "-Xmx8g"
+      - "-Xmx3g"
       - "-Xms2g"
       - "-Xss10M"
       - "-XX:+UseG1GC"
       - "-XX:MaxGCPauseMillis=200"
-      - "-Dconfig.file=/app/conf/multi-network.conf"
+      - "-Dconfig.file=/app/conf/mordor.conf"
       - "-jar"
       - "/app/fukuii/lib/fukuii-assembly.jar"
-      - "runtime"
+      - "mordor"
     networks:
       - multi-etc-mordor-net
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8545/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:8547/health"]
       interval: 30s
       timeout: 10s
       retries: 10

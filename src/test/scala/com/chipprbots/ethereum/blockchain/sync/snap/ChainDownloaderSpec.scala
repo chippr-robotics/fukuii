@@ -28,6 +28,7 @@ import com.chipprbots.ethereum.consensus.validators.std.MptListValidator
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHash
@@ -37,11 +38,14 @@ import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.domain.BloomFilter
 import com.chipprbots.ethereum.domain.ChainWeight
+import com.chipprbots.ethereum.domain.FrameReceipt
+import com.chipprbots.ethereum.domain.FrameTxReceipt
 import com.chipprbots.ethereum.domain.LegacyReceipt
 import com.chipprbots.ethereum.domain.Receipt
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.SuccessOutcome
 import com.chipprbots.ethereum.domain.TrieRoot
+import com.chipprbots.ethereum.domain.TxLogEntry
 import com.chipprbots.ethereum.ledger
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
@@ -58,6 +62,7 @@ import com.chipprbots.ethereum.network.p2p.messages.Capability
 import com.chipprbots.ethereum.network.p2p.messages.Codes
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets
 import com.chipprbots.ethereum.rlp.RLPList
+import com.chipprbots.ethereum.rlp.RLPValue
 import com.chipprbots.ethereum.rlp.rawDecode
 import com.chipprbots.ethereum.testing.Tags.*
 
@@ -211,6 +216,69 @@ class ChainDownloaderSpec
     req.storage.blockchainReader.getReceiptsByHash(req.header.hash) shouldBe None
     expectProgress(req.downloader).receiptsDownloaded shouldBe BigInt(0)
 
+    testKit.stop(req.downloader)
+  }
+
+  // EIP-8141 frame transaction receipts (B-906): a frame receipt is [6, gasUsed, payer, frames] on the eth/69 wire,
+  // go-ethereum's shape, and the list must hash to the header's receiptsRoot with the consensus form of that receipt.
+  private val fixtureFrameReceipt: Receipt =
+    FrameTxReceipt(
+      BigInt(30000),
+      Address(ByteString(Array.fill[Byte](20)(0xaa.toByte))),
+      Vector(
+        FrameReceipt(
+          FrameReceipt.Success,
+          BigInt(21000),
+          BigInt(5),
+          Seq(TxLogEntry(Address(0xbb), Seq(ByteString(Array.fill[Byte](32)(0xcc.toByte))), ByteString(Array[Byte](1))))
+        ),
+        FrameReceipt(FrameReceipt.Skipped, BigInt(0), BigInt(0), Nil)
+      )
+    )
+
+  it should "store a frame transaction's receipt served by an eth/69 peer, after the receiptsRoot check" taggedAs UnitTest in {
+    val block = Seq[Receipt](fixtureReceipt, fixtureFrameReceipt)
+    val req = receiptRequest(Capability.ETH69, receiptsRootOf(block), blacklistDuration = 5.seconds)
+
+    req.prhAdapter ! PeerEvent.MessageFromPeer(
+      ETHPackets.Receipts69(
+        req.requestId,
+        RLPList(RLPList(block.map(r => ETHPackets.ReceiptBloomFreeEnc(r).toRLPEncodable)*))
+      ),
+      req.peerId
+    )
+
+    eventually {
+      req.storage.blockchainReader.getReceiptsByHash(req.header.hash) shouldBe Some(block)
+    }
+    testKit.stop(req.downloader)
+  }
+
+  it should "blacklist a peer whose frame receipt is malformed, store nothing and request the block again" taggedAs UnitTest in {
+    val req = receiptRequest(
+      Capability.ETH69,
+      receiptsRootOf(Seq(fixtureFrameReceipt)),
+      blacklistDuration = 50.millis
+    )
+    // the right receipt, but with a 19-byte payer (go-ethereum: "invalid payer length")
+    val shortPayer = RLPList(
+      RLPValue(Array[Byte](6)),
+      RLPValue(Array[Byte](0x75, 0x30)),
+      RLPValue(Array.fill[Byte](19)(0xaa.toByte)),
+      RLPList()
+    )
+
+    req.prhAdapter ! PeerEvent.MessageFromPeer(
+      ETHPackets.Receipts69(req.requestId, RLPList(RLPList(shortPayer))),
+      req.peerId
+    )
+
+    val again = req.networkPeerManager.expectMsgType[NetworkPeerManagerActor.SendMessageCmd](5.seconds)
+    again.message.underlyingMsg match
+      case ETHPackets.GetReceipts(_, hashes) => hashes shouldBe Seq(req.header.hash.value)
+      case other                             => fail(s"expected the block's receipts to be requested again, got $other")
+    req.storage.blockchainReader.getReceiptsByHash(req.header.hash) shouldBe None
+    expectProgress(req.downloader).receiptsDownloaded shouldBe BigInt(0)
     testKit.stop(req.downloader)
   }
 

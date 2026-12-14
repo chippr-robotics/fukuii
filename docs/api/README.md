@@ -29,6 +29,13 @@ Welcome to the Fukuii JSON-RPC API documentation. This directory contains compre
    - Recommendations for completeness
    - **Use this for**: Understanding what's implemented, planning enhancements
 
+### Node health and readiness
+
+- **[Admin API](./admin-api.md)**
+  - `GET /health` and `GET /ready` on `localhost:8560`, the same on every role
+  - Per-role readiness rules and the health body's fields
+  - **Use this for**: orchestrator probes, load-balancer health checks, fleet monitoring
+
 ### MCP & Agent Control Documentation
 
 4. **[MCP Analysis Summary](./MCP_ANALYSIS_SUMMARY.md)** 🆕

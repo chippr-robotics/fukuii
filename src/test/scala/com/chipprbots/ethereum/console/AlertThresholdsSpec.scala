@@ -32,6 +32,8 @@ class AlertThresholdsSpec extends AnyFlatSpec with Matchers:
     d.reorgDepth shouldBe 3
     d.lowPeersFraction shouldBe 0.25
     (d.heapWarnFraction, d.gcShareWarn, d.rpcErrorRateWarn, d.writeStall) shouldBe ((0.90, 0.20, 0.10, true))
+    // spec 031 S8's two, at the contract's defaults
+    (d.stratumJobLatencyWarn, d.stratumBadShareWarn) shouldBe ((Duration.ofSeconds(1), 0.10))
   }
 
   "A block with no alerts" should "be the defaults, and so should an empty one" taggedAs (UnitTest) in {
@@ -63,6 +65,8 @@ class AlertThresholdsSpec extends AnyFlatSpec with Matchers:
       gc-share-warn = 0.05
       rpc-error-rate-warn = 1
       write-stall = false
+      stratum-job-latency-warn = 750ms
+      stratum-bad-share-warn = 0.05
     """)
     all shouldBe AlertThresholds(
       zeroPeersAfter = Duration.ofSeconds(45),
@@ -79,7 +83,9 @@ class AlertThresholdsSpec extends AnyFlatSpec with Matchers:
       heapWarnFraction = 0.8,
       gcShareWarn = 0.05,
       rpcErrorRateWarn = 1.0,
-      writeStall = false
+      writeStall = false,
+      stratumJobLatencyWarn = Duration.ofMillis(750),
+      stratumBadShareWarn = 0.05
     )
     // One key set leaves the others at their defaults.
     parsed("disk-warn = 50 GiB") shouldBe AlertThresholds.Default.copy(diskWarnBytes = 50L * 1024 * 1024 * 1024)
@@ -99,7 +105,9 @@ class AlertThresholdsSpec extends AnyFlatSpec with Matchers:
       "disk-error = lots" -> "disk-error",
       "reorg-depth = 0" -> "reorg-depth",
       "reorg-depth = deep" -> "reorg-depth",
-      "write-stall = maybe" -> "write-stall"
+      "write-stall = maybe" -> "write-stall",
+      "stratum-job-latency-warn = 0s" -> "stratum-job-latency-warn",
+      "stratum-bad-share-warn = 1.5" -> "stratum-bad-share-warn"
     )
     for (alerts, key) <- cases do withClue(s"$alerts: ")(refused(alerts) should include(s"fukuii.tui.alerts.$key"))
   }

@@ -69,7 +69,7 @@ Neither issue is caused by protocol non-compliance in fukuii's implementation.
 
 ### SNAP/1 Protocol ✅
 
-**Validated Against:** https://github.com/ethereum/devp2p/blob/master/caps/snap.md
+**Validated Against:** https://github.com/ethereum/network-specs/blob/master/execution/snap.md
 
 All 8 message types fully compliant:
 - GetAccountRange (0x00) ✓

@@ -6,6 +6,7 @@ import org.apache.pekko.util.ByteString
 
 import scala.concurrent.ExecutionContext
 
+import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.*
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
 import com.chipprbots.ethereum.crypto.kec256
@@ -81,6 +82,7 @@ object HealingTrieFixtures:
       def snapProgress: SnapSyncProgressStorage = progressStore.getOrElse(notReached("snapProgress"))
       def storageDone: SnapStorageDoneStorage = notReached("storageDone")
       def bfsQueue: Option[BfsQueueStorage] = bfsQueueStore
+      def writes: OffActorWrites = OffActorWrites.Unwatched
 
   private def notReached(member: String): Nothing =
     throw new UnsupportedOperationException(s"TrieNodeHealingCoordinator read StateIngest.$member")

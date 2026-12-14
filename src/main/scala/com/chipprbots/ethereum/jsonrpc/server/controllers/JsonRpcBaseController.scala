@@ -24,6 +24,7 @@ import com.chipprbots.ethereum.jsonrpc.JsonRpcError.MethodNotFound
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
 import com.chipprbots.ethereum.jsonrpc.NodeJsonRpcHealthChecker.JsonRpcHealthConfig
+import com.chipprbots.ethereum.jsonrpc.RoleMethodPolicy
 import com.chipprbots.ethereum.jsonrpc.RpcCallStats
 import com.chipprbots.ethereum.jsonrpc.RpcNamespaceDenials
 import com.chipprbots.ethereum.jsonrpc.StateRead
@@ -32,7 +33,9 @@ import com.chipprbots.ethereum.jsonrpc.serialization.JsonMethodDecoder
 import com.chipprbots.ethereum.jsonrpc.server.http.JsonRpcHttpServer.JsonRpcHttpServerConfig
 import com.chipprbots.ethereum.jsonrpc.server.http.JsonRpcWsServer.JsonRpcWsServerConfig
 import com.chipprbots.ethereum.jsonrpc.server.ipc.JsonRpcIpcServer.JsonRpcIpcServerConfig
+import com.chipprbots.ethereum.transactions.TxForwarder
 import com.chipprbots.ethereum.utils.Logger
+import com.chipprbots.ethereum.utils.Role
 
 trait ApisBase:
   def available: List[String]
@@ -64,6 +67,22 @@ trait JsonRpcBaseController:
     */
   def identityRule: Option[String] = None
 
+  /** The process's role (spec 023 S3): a method it does not serve answers -32020 ([[RoleMethodPolicy]]) before the
+    * configured namespaces are looked at. `ingest`, which serves everything, on every controller that does not say.
+    */
+  def role: Role = Role.Ingest
+
+  /** Where a non-ingest role sends `eth_sendRawTransaction` (spec 023 S6, FR-010); `None` answers -32020. */
+  def txForwarder: Option[TxForwarder] = None
+
+  /** This controller serves a request another process forwarded ([[TxForwarder.ForwardedHeader]], B-887): a non-ingest
+    * role does not forward it again.
+    */
+  def receivedForwarded: Boolean = false
+
+  /** This controller, serving a request that carries [[TxForwarder.ForwardedHeader]]; itself where nothing forwards. */
+  def asForwardedHop: JsonRpcBaseController = this
+
   /** Where this controller's calls are counted for the dashboard: the node's own. */
   protected def callStats: RpcCallStats = RpcCallStats.Node
 
@@ -94,9 +113,31 @@ trait JsonRpcBaseController:
       IO.pure(errorResponse(request, MethodNotFound))
     }
 
-    // The handler of the namespace folded in last is tried first
-    val handleFn: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] =
+    // The handler of the namespace folded in last is tried first. A method the role does not serve is refused before
+    // it: -32020 says why, where -32601 would say it does not exist (spec 023 contracts/role-matrix.md, precedence).
+    // Not for a client identity denied the namespace (spec 030 FR-024): its denial is counted and answered as before,
+    // and it learns nothing of the role.
+    val deniedToIdentity =
+      identityRule.isDefined && !enabledApis.contains(RpcNamespaceDenials.namespaceOf(request.method))
+    // A transaction given to a non-ingest role goes to the chain's ingest, whose answer is the caller's (FR-010): with
+    // the `eth` namespace configured here and an endpoint; with no endpoint it is not served (-32020).
+    val served =
       enabledApis.foldLeft(notFoundFn)((fn, api) => apisHandleFns.getOrElse(api, PartialFunction.empty).orElse(fn))
+    val handleFn: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] =
+      if deniedToIdentity then served
+      else if RoleMethodPolicy.forwardedBy(role, request.method) then
+        txForwarder match
+          case _ if receivedForwarded => { case _ =>
+            JsonRpcBaseController.warnForwardedHop(role)
+            IO.pure(errorResponse(request, JsonRpcError.NotServedByRole(role, request.method)))
+          }
+          case Some(forwarder) if enabledApis.contains("eth") => { case req => forwarder.forward(req) }
+          case Some(_)                                        => served
+          case None => { case _ => IO.pure(errorResponse(request, JsonRpcError.NotServedByRole(role, request.method))) }
+      else if !RoleMethodPolicy.servedBy(role, request.method) then { case _ =>
+        IO.pure(errorResponse(request, JsonRpcError.NotServedByRole(role, request.method)))
+      }
+      else served
 
     handleFn(request)
       .flatTap {
@@ -167,6 +208,18 @@ trait JsonRpcBaseController:
 
 object JsonRpcBaseController:
 
+  private val forwardedHopWarned = new java.util.concurrent.atomic.AtomicBoolean(false)
+
+  /** Said once a process: a misconfiguration (another follower's `tx-forward.endpoint` points here), not an event. */
+  private def warnForwardedHop(role: Role): Unit =
+    if forwardedHopWarned.compareAndSet(false, true) then
+      org.slf4j.LoggerFactory
+        .getLogger(classOf[JsonRpcBaseController])
+        .warn(
+          s"role ${role.key} received a forwarded eth_sendRawTransaction and refused it (-32020): another process's " +
+            "fukuii.tx-forward.endpoint points here; point it at the chain's ingest. Said once."
+        )
+
   trait JsonRpcConfig:
     /** The shared set, `network.rpc.apis`: the namespaces of every transport that has no key of its own, and of the
       * Engine API's eth_, net_ and web3_ pass-through.
@@ -194,13 +247,14 @@ object JsonRpcBaseController:
     /** HTTP and WebSocket serve these namespaces until an operator sets `network.rpc.http.apis` / `network.rpc.ws.apis`
       * or `network.rpc.apis`: the standard chain namespaces and fukuii's own account-history method. `personal`,
       * `debug`, `admin` (which also carries the non-standard `net_` peer methods), `qa`, `txpool`, `trace`, `miner`,
-      * `test`, `testing` and `mcp` are opt-in, as in go-ethereum.
+      * `test`, `testing`, `mcp` and `pool` are opt-in, as in go-ethereum.
       */
     val DefaultHttpWsApis: Seq[String] = Seq("eth", "net", "web3", "fukuii")
 
     /** IPC serves every production namespace by default, as go-ethereum does: the socket is protected by file
       * permissions, not by the network. Left out: `qa` (qa_mineBlocks, a dev-network tool), `test` and `testing` (test
-      * mode and test harness tools), `mcp` (an opt-in feature), and `rpc`, which is always on.
+      * mode and test harness tools), `mcp` (an opt-in feature), `pool` (stratum's miners' addresses, spec 031), and
+      * `rpc`, which is always on.
       */
     val DefaultIpcApis: Seq[String] =
       Seq("eth", "net", "web3", "fukuii", "personal", "debug", "admin", "miner", "txpool", "trace")

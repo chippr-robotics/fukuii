@@ -76,6 +76,14 @@ object TlsServerEngine:
   def metrics(config: Config, secureRandom: SecureRandom): Either[TlsConfigError, Option[TlsServerContext]] =
     optional(TlsConfig.metrics(config), secureRandom)
 
+  /** Stratum listener `index`'s server context (spec 031 R-14); `Right(None)` where its TLS is off. */
+  def stratum(
+      config: Config,
+      index: Int,
+      secureRandom: SecureRandom
+  ): Either[TlsConfigError, Option[TlsServerContext]] =
+    optional(TlsConfig.stratum(config, index), secureRandom)
+
   private def optional(
       resolved: Either[TlsConfigError, Option[ResolvedListener]],
       secureRandom: SecureRandom

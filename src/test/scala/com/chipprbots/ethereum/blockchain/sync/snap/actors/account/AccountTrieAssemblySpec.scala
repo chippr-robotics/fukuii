@@ -19,6 +19,7 @@ import scala.collection.mutable
 import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.AccountTask
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
@@ -147,6 +148,7 @@ private[actors] class StubAccountTrieAssemblyState(
     def snapProgress: SnapSyncProgressStorage = notReached("snapProgress")
     def storageDone: SnapStorageDoneStorage = notReached("storageDone")
     def bfsQueue: Option[BfsQueueStorage] = notReached("bfsQueue")
+    def writes: OffActorWrites = OffActorWrites.Unwatched
 
   private def notReached(member: String): Nothing =
     throw new UnsupportedOperationException(s"AccountTrieAssembly read StateIngest.$member")

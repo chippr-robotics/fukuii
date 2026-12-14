@@ -97,6 +97,7 @@ network` or `test network` in words under it; its last row names the graphics mo
 | `7` | System | The **health bars**, one a subsystem, selected with `Up`/`Down` and opened with `Enter`; then a **meter** a row, each a chart of the last ten minutes with the figure now and the highest: the process's uptime, CPU, heap, P2P bytes in and out, GC, threads, the machine's CPU and load, memory outside the heap, P2P messages in and out |
 | `8` `L` | Logs | The newest log lines (1,000 by default, INFO and above), with their time and level; `Up`/`Down` scroll a line, `-` and `+` a page, `/` filters by text |
 | `9` | Ops | The **actions**: each with its class and what it changes, those running, the last attempts and how they ended, and what the dashboard does not offer and why. `Up`/`Down` select one, `a` puts it at the prompt. See [Ops](#ops) |
+| `0` | Mining | ETC with stratum (spec 031 S8); on an ETH-family chain `0` is no key and the view is not listed. The stratum service: its **listeners**, the current **job** and its head-to-push latency, the **shares** of the last ten minutes as a chart with the pool hashrate; from M the **verification** queue, the **found blocks** and the **abuse** policy's bans; at L the **event outbox**. The **workers** by hashrate (5 at S, 12 at M, all that fit at L): `Up`/`Down` select one, `Enter` opens its detail (its sessions, its last ten minutes, its found blocks), `a` types a ban of its login. From M, where `fukuii.mining.stratum.managed-miners` lists any, the **Miners**: each one's state, five-minute hash rate, accepted/rejected/hardware errors, temperatures and fans (`n/r` where it reports none) and active pool, marked where it is this node; `miner <name>` opens one (its pools, devices, uptime, and what `point-here` recorded). The Overview's mining panel gains a Stratum row |
 | `?` `H` `F1` | Help | Every key, and the legend of the glyph set on screen |
 
 ### Alert row
@@ -264,6 +265,33 @@ has nothing of Olympia, a treasury or a base fee: Olympia is deferred on every c
 New series, read by the panel and exported on `/metrics` beside the ones that were there: `app_engine_newpayload_accepted_total`,
 `app_engine_auth_failures_total` (counters since B-200, as are the other Engine API counts), and `app_pow_dag_epoch` (`-1` before the first build), `app_pow_dag_phase` (0 not yet known,
 1 loading, 2 generating), `app_pow_dag_progress` and `app_pow_dag_loaded`. None of them has a tag.
+
+### Mining view (stratum)
+
+Key `0`, ETC and Mordor only; its design is `specs/031-mining-pool-service/contracts/observability.md` and the operator's
+side is the [Stratum runbook](../runbooks/stratum.md). Each panel is read in-process, as the other views are, and the same metrics feed the Grafana dashboard
+`fukuii-stratum`.
+
+| Panel | Contents | Tier |
+|---|---|---|
+| Listeners | Each listener: address, TLS or plaintext (and the `allow-plaintext-public` warning), dialects, connections against the limit | S |
+| Job | Current job height, age, clean flag; head-to-notify p50 and p99 over 10 minutes; template build p99 by kind; solo coinbases used and the cap | S |
+| Shares | The last 10 minutes: accepted, stale, duplicate, low-difficulty, invalid, malformed and busy a minute as a chart, and the pool hashrate from the sum of accepted difficulty | S |
+| Verification | Mode, threads, queue depth against its capacity, p99 verify time | M |
+| Workers | Top workers by hashrate estimate: login (shortened), worker, sessions, hashrate, accepted, stale and invalid, difficulty, last share age. `Up`/`Down` select, `Enter` opens the worker detail | S (5 rows), M (12), L (all that fit) |
+| Found blocks | Newest first: height, hash (short), finder, status, depth. Opening one in the explorer is not built: `Enter` on the view opens the selected worker | M |
+| Abuse | Bans by kind with expiry, the last abuse actions | M |
+| Event outbox | Next and oldest seq, retention used, commit p99, subscribers, gaps refused | L |
+
+The **worker detail** overlay shows the worker's sessions (dialect, remote address, connected for, difficulty), its
+share chart for the last 10 minutes and its found blocks; `a` types a ban of its login. The Overview's mining panel gains one stratum row: sessions,
+pool hashrate, shares a minute, stale share and the last found block. The view has a golden frame at each tier in both
+glyph sets.
+
+The alerts are listed in `contracts/observability.md`: a listener not bound while stratum is enabled, head-to-notify
+p99 above `stratum-job-latency-warn` (1 s), stale plus invalid above `stratum-bad-share-warn` (10 %, with at least 100
+shares in ten minutes), any busy refusal in the last minute, a found block that turned orphaned, and an event
+subscriber dropped as lagging or a gap read.
 
 ### Log tail and Recent strips
 
@@ -452,6 +480,11 @@ so and cannot be confirmed.
 | `peer drop <id>` | Disrupt | Disconnects a peer and stops dialling it; it may dial back. `a` on a peer in the Peers view types this |
 | `peer block <address>`, `peer unblock <address>` | Disrupt | Refuses an IP address, in both directions, until restart, and disconnects the peers at it |
 | `coinbase <address>` (ETC) | Disrupt | The address blocks mined from now on pay |
+| `stratum ban <ip or login> <length>`, `stratum unban <ip or login>` (ETC) | Disrupt | Bans an IP address or a login from the stratum service, for 1 s to 30 days (`90s`, `30m`, `12h`, `7d`), as `admin_stratumBan` does: its sessions close. `stratum unban` lifts it |
+| `stratum kick <session>` (ETC) | Disrupt | Closes one stratum session, named by six or more hex digits of its id, as `admin_stratumKick` does. The miner may reconnect |
+| `stratum drain`, `stratum resume` (ETC) | Disrupt | Refuses new stratum connections, the sessions open finishing, until `stratum resume` or a restart; as `admin_stratumDrain` and `admin_stratumResume` do |
+| `miner <name> addpool <url> <user> <pass>`, `switchpool <n>`, `enablepool <n>`, `disablepool <n>`, `removepool <n>`, `restart` (ETC) | Disrupt | A managed miner's cgminer command, sent once, for a miner registered with `write = true` (`fukuii.mining.stratum.managed-miners`) that answered its last poll. A pool's number is bound to the pool it named when the line was typed: where the miner's list moved since, nothing is sent. The password is shown and logged as `***`; a comma or a backslash in addpool's words is refused. `miner <name>` alone opens its detail |
+| `miner <name> point-here [<url>] [<user>]`, `miner <name> restore`, `miner <name> restore forget` (ETC) | Disrupt | `point-here` adds this node's stratum to the miner (by default the first plaintext EthProxy listener, as `<coinbase>.<name>` for a coinbase the operator chose), unless it lists it already, and switches to it, recording the pool it worked for. `restore` switches back to that pool and removes this node's where `point-here` added it. `restore forget` drops a record that cannot be restored and sends the miner nothing. The record is held until the node restarts |
 | `rpc stop <http or ws>`, `rpc start <http or ws>` | Disrupt | Stops a JSON-RPC server: HTTP requests in flight finish, WebSocket connections are closed at once and their subscriptions dropped. `rpc start` binds it again. Only a server that was enabled when the node started can be started: the dashboard enables nothing |
 | `dbcheck` | Disrupt | The start-up database check, run now: it reads every thousandth block's number-to-hash entry and header, reports what is missing, and stops nothing. On a node that took its state by SNAP, or takes its blocks from a consensus client, it says the check means nothing there |
 | `compact` | Disrupt | Compacts every column family, the largest first, one at a time (B-371). Heavy disk I/O: import, sync and RPC slow, and on a large database it takes hours; it needs free disk (about the size of the largest store, worst case the whole database). No lock is held across it, it ends when the node stops (quitting the console does not stop it), a failing store ends it and is reported with its error and the stores done and not reached, and a second request while one runs is answered `already running`. Always confirmed with `y` |

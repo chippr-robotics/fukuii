@@ -10,7 +10,9 @@ import scala.util.Failure
 import scala.util.Success
 import scala.util.Try
 
+import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.consensus.engine.BlobsBundleData
+import com.chipprbots.ethereum.consensus.engine.BlobsBundleFault
 import com.chipprbots.ethereum.consensus.engine.BuiltBlock
 import com.chipprbots.ethereum.consensus.engine.EngineApiService
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
@@ -25,7 +27,10 @@ import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.domain.Receipt
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.Timestamp
+import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.ledger.BlockExecutionError
+import com.chipprbots.ethereum.transactions.BlobSidecar
+import com.chipprbots.ethereum.transactions.TxAdmission
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Logger
 
@@ -105,7 +110,10 @@ class TestingService(
     // On the unified state layout a build writes no state, so a block that was built is committed by importing it:
     // executed again and written with its state in one batch ([[TestingService.importInPlace]]). `None` with the
     // in-development guard off, where the build's own writes to the hash store are the block's state.
-    importInPlace: Option[Block => Either[String, Unit]] = None
+    importInPlace: Option[Block => Either[String, Unit]] = None,
+    // spec 023 S5b-4 (beacon W2): the store and the head's move are made under the fence's barrier, and refused with
+    // -32021 when the fence came up after the request passed the controller's gate
+    fence: com.chipprbots.ethereum.utils.FenceState = com.chipprbots.ethereum.utils.FenceState.Never
 )(implicit blockchainConfig: BlockchainConfig)
     extends Logger:
 
@@ -144,79 +152,87 @@ class TestingService(
           val block = built.block
           val hash = block.header.hash
 
-          val stored: Either[JsonRpcError, Unit] = importInPlace match
-            case Some(importBlock) =>
-              // The unified state layout: the block, its receipts, its access list, the head and its state are one
-              // batch, written by the import that executes it. A block the builder made and import refuses is a
-              // difference between the two, which is this node's fault and never the caller's.
-              // Refused, with nothing written, because another thread's adoption holds the head (B-294): no fault
-              // of this node and no difference between builder and import. Answered as a state to ask for again
-              // (B-462); any other state fault is thrown, and answered by the controllers' backstop
-              try
-                importBlock(block).left.map { refused =>
-                  log.error(
-                    "testing_commitBlockV1: the block that was built ({}, number={}) was refused by import: {}",
-                    hex(hash.value),
-                    block.header.number,
-                    refused
-                  )
-                  JsonRpcError.LogicError(s"the block that was built was refused by import: $refused")
-                }
-              catch
-                case busy: StateBusy =>
-                  log.warn(
-                    "[STATE-BUSY] testing_commitBlockV1: the block that was built was not committed: {}",
-                    busy.getMessage
-                  )
-                  Left(JsonRpcError.HeadBusy)
-            case None =>
-              // The block and its receipts are stored, then the head is promoted, as engine_newPayload and
-              // engine_forkchoiceUpdated do for a canonical-extending payload. The world state is already persisted:
-              // buildBlockOnParent ran executeForProposer, which writes it straight through to the hash store. Its
-              // code it does not write (B-230): that goes in the ONE batch that stores the block, its receipts and,
-              // on an Amsterdam block, the access list the header commits to (EIP-7928; engine_getPayloadBodies*V2
-              // and eth/71 serve it), so a kill leaves all of them or none (B-466).
-              val records = blockchainWriter.storeBlock(block).and(blockchainWriter.storeReceipts(hash, built.receipts))
-              val withList = built.blockAccessList.fold(records)(bal =>
-                records.and(blockchainWriter.storeBlockAccessList(hash, bal))
+          FencedChainWrite(fence, s"testing_commitBlockV1 of block ${block.header.number}")(
+            storeAndFollow(block, hash, built)
+          )
+            .map { _ =>
+              // The pool is reset onto the new head as engine_forkchoiceUpdated resets it (B-253, B-498): the committed
+              // transactions leave it, so the next build does not re-queue them (they would fail with
+              // NONCE_MISMATCH_TOO_LOW), and the head is recorded as the pool's in the node's one record of it (B-515).
+              // A bare removal left that record on the head before, and the next fork choice or import reset the pool
+              // from there, taking back the transactions of the blocks committed here.
+              engineApiService.resetThePoolOnto(hash.value)
+
+              // "emit the same chain events it would for any new head" — BlockImporter publishes
+              // NewBlockImported on the same topic; eth_subscribe newHeads/logs read it from there.
+              blockTopic.foreach(_ ! Topic.Publish(NewBlockImported(block)))
+
+              log.info(
+                "testing_commitBlockV1: committed block {} (number={}, txs={})",
+                hex(hash.value),
+                block.header.number,
+                block.body.transactionList.size
               )
-              engineApiService.builtCodeWrite(built).fold(withList)(_.and(withList)).commit()
-              Right(())
-          stored.map { _ =>
-            forkChoiceManager.applyForkChoiceState(
-              ForkChoiceState(
-                headBlockHash = hash.value,
-                // no safe or finalized block: this namespace has no beacon chain behind it. A finalized block
-                // names what a move of the head must not reverse on the unified layout (spec 018 C4d part 1), and
-                // naming each committed head would refuse every later rewind (beacon).
-                safeBlockHash = ForkChoiceManager.ZeroHash,
-                finalizedBlockHash = ForkChoiceManager.ZeroHash
-              )
-            ) match
-              case Left(err) =>
-                log.error("testing_commitBlockV1: fork choice rejected freshly stored head: {}", err.describe)
-              case Right(()) => ()
+              CommitBlockResponse(hash.value)
+            }
+        })
 
-            // The pool is reset onto the new head as engine_forkchoiceUpdated resets it (B-253, B-498): the committed
-            // transactions leave it, so the next build does not re-queue them (they would fail with
-            // NONCE_MISMATCH_TOO_LOW), and the head is recorded as the pool's in the node's one record of it (B-515).
-            // A bare removal left that record on the head before, and the next fork choice or import reset the pool
-            // from there, taking back the transactions of the blocks committed here.
-            engineApiService.resetThePoolOnto(hash.value)
-
-            // "emit the same chain events it would for any new head" — BlockImporter publishes
-            // NewBlockImported on the same topic; eth_subscribe newHeads/logs read it from there.
-            blockTopic.foreach(_ ! Topic.Publish(NewBlockImported(block)))
-
-            log.info(
-              "testing_commitBlockV1: committed block {} (number={}, txs={})",
+  /** testing_commitBlockV1's writes: the block stored (or imported, on the unified layout), then the head moved onto
+    * it. Under the fence's barrier ([[FencedChainWrite]]).
+    */
+  private def storeAndFollow(block: Block, hash: BlockHash, built: BuiltBlock): Either[JsonRpcError, Unit] =
+    val stored: Either[JsonRpcError, Unit] = importInPlace match
+      case Some(importBlock) =>
+        // The unified state layout: the block, its receipts, its access list, the head and its state are one
+        // batch, written by the import that executes it. A block the builder made and import refuses is a
+        // difference between the two, which is this node's fault and never the caller's.
+        // Refused, with nothing written, because another thread's adoption holds the head (B-294): no fault
+        // of this node and no difference between builder and import. Answered as a state to ask for again
+        // (B-462); any other state fault is thrown, and answered by the controllers' backstop
+        try
+          importBlock(block).left.map { refused =>
+            log.error(
+              "testing_commitBlockV1: the block that was built ({}, number={}) was refused by import: {}",
               hex(hash.value),
               block.header.number,
-              block.body.transactionList.size
+              refused
             )
-            CommitBlockResponse(hash.value)
+            JsonRpcError.LogicError(s"the block that was built was refused by import: $refused")
           }
-        })
+        catch
+          case busy: StateBusy =>
+            log.warn(
+              "[STATE-BUSY] testing_commitBlockV1: the block that was built was not committed: {}",
+              busy.getMessage
+            )
+            Left(JsonRpcError.HeadBusy)
+      case None =>
+        // The block and its receipts are stored, then the head is promoted, as engine_newPayload and
+        // engine_forkchoiceUpdated do for a canonical-extending payload. The world state is already persisted:
+        // buildBlockOnParent ran executeForProposer, which writes it straight through to the hash store. Its
+        // code it does not write (B-230): that goes in the ONE batch that stores the block, its receipts and,
+        // on an Amsterdam block, the access list the header commits to (EIP-7928; engine_getPayloadBodies*V2
+        // and eth/71 serve it), so a kill leaves all of them or none (B-466).
+        val records = blockchainWriter.storeBlock(block).and(blockchainWriter.storeReceipts(hash, built.receipts))
+        val withList =
+          built.blockAccessList.fold(records)(bal => records.and(blockchainWriter.storeBlockAccessList(hash, bal)))
+        engineApiService.builtCodeWrite(built).fold(withList)(_.and(withList)).commit()
+        Right(())
+    stored.map { _ =>
+      forkChoiceManager.applyForkChoiceState(
+        ForkChoiceState(
+          headBlockHash = hash.value,
+          // no safe or finalized block: this namespace has no beacon chain behind it. A finalized block
+          // names what a move of the head must not reverse on the unified layout (spec 018 C4d part 1), and
+          // naming each committed head would refuse every later rewind (beacon).
+          safeBlockHash = ForkChoiceManager.ZeroHash,
+          finalizedBlockHash = ForkChoiceManager.ZeroHash
+        )
+      ) match
+        case Left(err) =>
+          log.error("testing_commitBlockV1: fork choice rejected freshly stored head: {}", err.describe)
+        case Right(()) => ()
+    }
 
   /** Shared body of both methods: resolve the transaction list, then build. */
   private def buildOn(
@@ -225,66 +241,101 @@ class TestingService(
       rawTransactions: Option[Seq[ByteString]],
       extraData: Option[ByteString]
   ): IO[Either[JsonRpcError, (BuiltBlock, BlobsBundleData)]] =
-    resolveTransactions(parent.header, attrs, rawTransactions).map(_.flatMap { case (txs, sidecars) =>
-      // go-ethereum's miner converges the gas limit toward --miner.gaslimit via core.CalcGasLimit.
-      // The execution-apis fixtures are generated against it (hive's rpc-compat sets
-      // HIVE_TARGET_GAS_LIMIT=60000000 explicitly "so all clients build the same next-block gas
-      // limit"), so a proposer that simply inherits the parent's gas limit produces a different
-      // block hash on every fixture. The engine path moves toward the same ceiling (enginePayloadGasLimit).
-      //
-      // From Amsterdam, PayloadAttributesV4's `targetGasLimit`, when given, replaces that configured target, exactly
-      // as go-ethereum's miner does (`prepareWork`, which the testing API reaches with `TargetGasLimit` from the
-      // attributes) and as engine_forkchoiceUpdatedV4 does here (enginePayloadGasLimit). The Amsterdam rpc-compat
-      // vectors name 200,000,000 — the parent's own limit — so building toward the configured 60,000,000 instead would
-      // change the gas limit, and with it every hash, of each built block.
-      val target =
-        attrs.targetGasLimit
-          .filter(_ => blockchainConfig.isAmsterdamTimestamp(Timestamp(attrs.timestamp)))
-          // core.CalcGasLimit raises a desired limit below the minimum first, as enginePayloadGasLimit does.
-          .map(_.max(com.chipprbots.ethereum.consensus.validators.BlockHeaderValidator.MinGasLimit))
-          .getOrElse(gasLimitTarget)
-      val gasLimit = engineApiService.proposerGasLimit(
-        parent.header,
-        parent.header.number.value + 1,
-        Timestamp(attrs.timestamp),
-        Some(target)
-      )
-      engineApiService
-        .buildBlockOnParent(
-          parent,
-          attrs,
-          txs,
-          // "If `extraData` is provided, the client MUST set the `extraData` field of the
-          // resulting payload to this value." Absent/null -> empty, matching go-ethereum's
-          // testing namespace, NOT the miner's configured header-extra-data.
-          extraData.getOrElse(ByteString.empty),
-          gasLimit,
-          strict = true
+    // the build executes a block: on the blocking pool, as the Engine API's builds run (B-916)
+    resolveTransactions(parent.header, attrs, rawTransactions).flatMap(resolved =>
+      IO.blocking(resolved.flatMap { case (txs, bundleOf) =>
+        // go-ethereum's miner converges the gas limit toward --miner.gaslimit via core.CalcGasLimit.
+        // The execution-apis fixtures are generated against it (hive's rpc-compat sets
+        // HIVE_TARGET_GAS_LIMIT=60000000 explicitly "so all clients build the same next-block gas
+        // limit"), so a proposer that simply inherits the parent's gas limit produces a different
+        // block hash on every fixture. The engine path moves toward the same ceiling (enginePayloadGasLimit).
+        //
+        // From Amsterdam, PayloadAttributesV4's `targetGasLimit`, when given, replaces that configured target, exactly
+        // as go-ethereum's miner does (`prepareWork`, which the testing API reaches with `TargetGasLimit` from the
+        // attributes) and as engine_forkchoiceUpdatedV4 does here (enginePayloadGasLimit). The Amsterdam rpc-compat
+        // vectors name 200,000,000 — the parent's own limit — so building toward the configured 60,000,000 instead would
+        // change the gas limit, and with it every hash, of each built block.
+        val target =
+          attrs.targetGasLimit
+            .filter(_ => blockchainConfig.isAmsterdamTimestamp(Timestamp(attrs.timestamp)))
+            // core.CalcGasLimit raises a desired limit below the minimum first, as enginePayloadGasLimit does.
+            .map(_.max(com.chipprbots.ethereum.consensus.validators.BlockHeaderValidator.MinGasLimit))
+            .getOrElse(gasLimitTarget)
+        val gasLimit = engineApiService.proposerGasLimit(
+          parent.header,
+          parent.header.number.value + 1,
+          Timestamp(attrs.timestamp),
+          Some(target)
         )
-        .left
-        .map { err =>
-          // -32000 (not -32603): go-ethereum reports an unapplicable transaction as a generic
-          // server error, and the execution-apis fixtures record that code. hive's rpc-compat
-          // redacts `message` before comparing but NOT `code`, so the code has to match.
-          JsonRpcError.LogicError(err)
-        }
-        .map(built => (built, engineApiService.blobsBundleFor(built.block.body.transactionList, sidecars)))
-    })
+        engineApiService
+          .buildBlockOnParent(
+            parent,
+            attrs,
+            txs,
+            // "If `extraData` is provided, the client MUST set the `extraData` field of the
+            // resulting payload to this value." Absent/null -> empty, matching go-ethereum's
+            // testing namespace, NOT the miner's configured header-extra-data.
+            extraData.getOrElse(ByteString.empty),
+            gasLimit,
+            strict = true
+          )
+          .left
+          .map { err =>
+            // -32000 (not -32603): go-ethereum reports an unapplicable transaction as a generic
+            // server error, and the execution-apis fixtures record that code. hive's rpc-compat
+            // redacts `message` before comparing but NOT `code`, so the code has to match.
+            JsonRpcError.LogicError(err)
+          }
+          .flatMap { built =>
+            // Every sidecar handed in passed decodeTransactions' full check, and the pool's were taken before the build,
+            // so a bundle that cannot be built is this node's fault (-32603), not the caller's (B-754).
+            try Right((built, bundleOf(built.block.body.transactionList)))
+            catch case fault: BlobsBundleFault => Left(bundleFailed(fault))
+          }
+      })
+    )
 
-  /** `null` -> mempool; `[]` -> empty block; non-empty -> exactly these, in order, no mempool txs. */
+  /** `null` -> mempool; `[]` -> empty block; non-empty -> exactly these, in order, no mempool txs. With the
+    * transactions, how the blobs bundle of the block built from them is made.
+    *
+    * From the mempool, a blob tx whose share of the bundle cannot be given for its own sidecar's sake is left out with
+    * its sender's later transactions, and the pool is told to drop it, as the Engine API build does (B-903, B-915).
+    * Before, one such pooled tx made every call answer -32603. That is the only leniency here: the block is still built
+    * strictly, so a pooled tx that fails execution refuses the whole call with -32000, where go-ethereum's
+    * `fillTransactions` skips its sender and builds the rest (B-918). And unlike `fillTransactions`, the blamed tx is
+    * removed from the pool although testing_buildBlockV1 commits nothing, as the Engine API build removes it. A share
+    * that faults for no tx's sake (c-kzg without its trusted setup) still answers -32603 ([[bundleFailed]]). A list the
+    * caller hands in is built exactly or refused, as go-ethereum's `overrideTxs` are (miner/worker.go `generateWork`).
+    */
   private def resolveTransactions(
       parent: BlockHeader,
       attrs: PayloadAttributes,
       rawTransactions: Option[Seq[ByteString]]
-  ): IO[Either[JsonRpcError, (Seq[SignedTransaction], Map[ByteString, ByteString])]] =
+  ): IO[Either[JsonRpcError, (Seq[SignedTransaction], Seq[SignedTransaction] => BlobsBundleData)]] =
     rawTransactions match
       case None =>
-        engineApiService.selectMempoolTransactions(parent, Timestamp(attrs.timestamp), attrs.withdrawals).map(Right(_))
+        engineApiService
+          .selectBundleableMempoolTransactions(parent, Timestamp(attrs.timestamp), attrs.withdrawals)
+          .map((txs, parts) => Right((txs, built => engineApiService.blobsBundleOf(built, parts))))
+          // a fault no tx explains is thrown by the selection, before the build: the same answer as after it
+          .recover { case fault: BlobsBundleFault => Left(bundleFailed(fault)) }
       case Some(raws) =>
-        IO.pure(decodeTransactions(raws))
+        IO.pure(decodeTransactions(raws, Timestamp(attrs.timestamp)).map { (txs, sidecars) =>
+          (txs, built => engineApiService.blobsBundleFor(built, sidecars))
+        })
 
+  /** A blobs bundle that could not be built: this node's fault (-32603), said at ERROR. */
+  private def bundleFailed(fault: BlobsBundleFault): JsonRpcError =
+    log.error("testing_*: the blobs bundle of the block that was built failed: {}", fault.getMessage)
+    JsonRpcError(-32603, s"the blobs bundle could not be built: ${fault.getMessage}", None)
+
+  /** The transactions a caller handed in, and the sidecar each network-wrapped blob tx brought. A sidecar goes into the
+    * block's blobs bundle only after [[sidecarRefusal]]'s full check, for type 3 and a blob-carrying EIP-8141 frame tx
+    * alike: it is the caller's, and nothing else checks it (B-754).
+    */
   private def decodeTransactions(
-      raws: Seq[ByteString]
+      raws: Seq[ByteString],
+      timestamp: Timestamp
   ): Either[JsonRpcError, (Seq[SignedTransaction], Map[ByteString, ByteString])] =
     import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.SignedTransactions.*
     val decoded = raws.zipWithIndex.map { case (raw, idx) =>
@@ -304,7 +355,42 @@ class TestingService(
         // sidecar. A blob tx supplied in its canonical form has none, and its blobsBundle will be
         // empty — there is nothing to reconstruct it from. That is a property of the input, not a
         // bug here; callers that need the bundle must send the wrapped form.
-        val sidecars = ok.collect { case (stx, Some(raw)) => stx.hash.value -> ByteString(raw) }.toMap
-        Right((ok.map(_._1), sidecars))
+        val refused = ok.iterator.zipWithIndex.collectFirst(Function.unlift { case ((stx, form), idx) =>
+          form.flatMap(sidecarRefusal(stx, _, idx, timestamp))
+        })
+        refused match
+          case Some(err) => Left(err)
+          case None =>
+            val sidecars = ok.collect { case (stx, Some(raw)) => stx.hash.value -> ByteString(raw) }.toMap
+            Right((ok.map(_._1), sidecars))
+
+  /** Why the sidecar `form` the caller wrapped transaction `idx` in cannot go into a block at `timestamp`:
+    * [[TxAdmission.sidecarRejection]], every proof verified, under the payload's per-transaction blob cap. -32602, as
+    * for any transaction the caller got wrong; -32603 when this node cannot run the KZG verifier.
+    */
+  private def sidecarRefusal(
+      stx: SignedTransaction,
+      form: Array[Byte],
+      idx: Int,
+      timestamp: Timestamp
+  ): Option[JsonRpcError] =
+    BlobSidecar.fromNetworkForm(form) match
+      case Left(problem) =>
+        Some(JsonRpcError.InvalidParams(s"transaction at index $idx: its blob sidecar does not decode: $problem"))
+      case Right(sidecar) =>
+        TxAdmission
+          .sidecarRejection(
+            Transaction.blobVersionedHashes(stx.tx).map(_.value),
+            sidecar,
+            BlobGasUtils.maxBlobsPerTx(timestamp, blockchainConfig)
+          )
+          .map {
+            case unavailable: TxAdmission.Rejection.KzgUnavailable =>
+              JsonRpcError(-32603, s"the blob sidecar could not be checked: ${unavailable.message}", None)
+            case rejection =>
+              JsonRpcError.InvalidParams(
+                s"transaction at index $idx: its blob sidecar is refused: ${rejection.message}"
+              )
+          }
 
   private def hex(bs: ByteString): String = "0x" + bs.map("%02x".format(_)).mkString

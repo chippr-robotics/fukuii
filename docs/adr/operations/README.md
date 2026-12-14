@@ -11,6 +11,7 @@ Examples:
 - `OPS-002-logging-level-categorization.md`
 - `OPS-004-tui-operator-actions.md`
 - `OPS-005-zero-trust-listeners.md`
+- `OPS-006-stratum-in-node-rewards-out.md`
 
 ## Current ADRs
 
@@ -19,6 +20,7 @@ Examples:
 - [OPS-003: Migration from CLI Tools to Claude Code Skills](OPS-003-skill-based-operations.md) - Accepted
 - [OPS-004: Operator Actions in the Terminal Dashboard](OPS-004-tui-operator-actions.md) - Accepted
 - [OPS-005: Zero-Trust Listeners](OPS-005-zero-trust-listeners.md) - Accepted
+- [OPS-006: Stratum in the Node, Rewards out of the Node](OPS-006-stratum-in-node-rewards-out.md) - Accepted
 
 ## Creating a New Operations ADR
 

@@ -86,7 +86,7 @@ object BundleInputs:
       alerts = () => alerts(state()),
       views = () =>
         val now = state()
-        TuiView.values.toSeq.map(v => v.title -> view(renderer, now, v))
+        now.views.map(v => v.title -> view(renderer, now, v))
       ,
       database = () => database(state())
     )

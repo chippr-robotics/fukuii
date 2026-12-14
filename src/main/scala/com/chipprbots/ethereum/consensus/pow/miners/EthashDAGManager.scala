@@ -31,19 +31,28 @@ class EthashDAGManager(ethashDir: Path, segmentShift: Int = EthashDagFile.Defaul
 
   def this(blockCreator: PoWBlockCreator) = this(Paths.get(blockCreator.miningConfig.ethashDir))
 
-  private var current: Option[(Long, MappedDag)] = None
+  // the DAG held, by its epoch number and seed: after ECIP-1099 an epoch number names two epochs (B-785)
+  private var current: Option[(Long, ByteString, MappedDag)] = None
 
   /** The DAG of `epoch` (of the block `blockNumber`), with its size in bytes. */
   def calculateDagSize(blockNumber: Long, epoch: Long)(implicit
       blockchainConfig: BlockchainConfig
   ): (MappedDag, Long) =
     val dagSize = EthashUtils.dagSize(epoch)
+    val seed = EthashUtils.seed(blockNumber, blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong)
+    (dagOf(epoch, seed, (dagSize / EthashUtils.HASH_BYTES).toInt, EthashUtils.makeCache(epoch, seed)), dagSize)
+
+  /** The DAG of the epoch `epoch` whose seed is `seed`: the one held where both match, else [[dagFor]]'s.
+    *
+    * The seed, not the epoch number alone, names an epoch. ECIP-1099 doubles the epoch length at its activation block,
+    * so the epoch numbers after it repeat numbers used before it (ETC 195 to 389, Mordor 42 to 83) for other epochs
+    * with other seeds and caches. A DAG matched by its number alone would be the wrong epoch's, and every hash the
+    * miner computed with it wasted (B-785). `EthashCacheProvider` and `EthashDatasetProvider` key on both already.
+    */
+  private[miners] def dagOf(epoch: Long, seed: ByteString, numItems: Int, cache: => Array[Int]): MappedDag =
     current match
-      case Some((`epoch`, dag)) => (dag, dagSize)
-      case _ =>
-        val seed = EthashUtils.seed(blockNumber, blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong)
-        val dag = dagFor(epoch, seed, (dagSize / EthashUtils.HASH_BYTES).toInt, EthashUtils.makeCache(epoch, seed))
-        (dag, dagSize)
+      case Some((`epoch`, `seed`, dag)) => dag
+      case _                            => dagFor(epoch, seed, numItems, cache)
 
   /** Makes `epoch`'s DAG of `numItems` items current: the existing file if it checks out against `cache`, a new one
     * otherwise. `cache` is the epoch's light cache, made at most once.
@@ -89,8 +98,8 @@ class EthashDAGManager(ethashDir: Path, segmentShift: Int = EthashDagFile.Defaul
     }
 
     val previous = current
-    current = Some((epoch, dag))
-    previous.foreach { case (oldEpoch, oldDag) =>
+    current = Some((epoch, seed, dag))
+    previous.foreach { case (oldEpoch, _, oldDag) =>
       if oldDag.path != dag.path then
         // The mapping goes with the last reference to `oldDag`; on Linux the file's blocks are freed when it does.
         if Files.deleteIfExists(oldDag.path) then

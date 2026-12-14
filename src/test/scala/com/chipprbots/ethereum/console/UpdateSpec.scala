@@ -37,13 +37,59 @@ class UpdateSpec extends AnyFlatSpec with Matchers:
   }
 
   "Help" should "list every key that is bound, and bind every key it lists (FR-006)" taggedAs (UnitTest) in {
-    val listed = Bindings.helpRows.map(_._1).mkString(" ")
+    val listed = Bindings.helpRows(TuiView.values.toSeq).map(_._1).mkString(" ")
     for b <- Bindings.Global do
       b.action match
         case Action.OpenView(v) if v != TuiView.Logs || b.label != "l" =>
-          listed should (include("1-5").and(include("6-9")))
+          listed should (include("1-5").and(include("6-9, 0")))
         case _ => listed should include(b.label)
     Bindings.Global.flatMap(_.keys).distinct.size shouldBe Bindings.Global.flatMap(_.keys).size // no key bound twice
+  }
+
+  "The Mining view" should "be key 0 on ETC, and on an ETH-family chain no key, no view, no Help row (spec 031 S8)" taggedAs (
+    UnitTest
+  ) in {
+    press(synced, Key.Char('0')).view shouldBe TuiView.Mining
+    val sepolia = TuiFixtures.sepoliaNearHead()
+    sepolia.offers(TuiView.Mining) shouldBe false
+    sepolia.views should not contain TuiView.Mining
+    Bindings.actionFor(Key.Char('0'), sepolia.offers) shouldBe None
+    press(sepolia, Key.Char('0')) shouldBe sepolia.copy(notice = None)
+    sepolia.withView(TuiView.Mining) shouldBe sepolia
+    // ] and [ go round the views offered: Ops wraps to Overview on ETH, and reaches Mining on ETC.
+    press(sepolia.withView(TuiView.Ops), Key.Char(']')).view shouldBe TuiView.Overview
+    press(synced.withView(TuiView.Ops), Key.Char(']')).view shouldBe TuiView.Mining
+    press(synced, Key.Char('[')).view shouldBe TuiView.Mining
+    Bindings.helpRows(sepolia.views).map(_._1) should contain("6-9")
+    (Bindings.helpRows(sepolia.views).map(_._2).mkString should not).include("Mining")
+    // :mining is the view on ETC, and a notice on ETH
+    run(synced, "mining")._1.view shouldBe TuiView.Mining
+    val (eth, _) = run(sepolia, "mining")
+    eth.view shouldBe sepolia.view
+    eth.notice.getOrElse("") should include("no Mining view here")
+  }
+
+  "The Mining view's workers" should "take Up and Down, open a worker's detail on Enter, and a type its ban" taggedAs (
+    UnitTest
+  ) in {
+    val s = TuiFixtures.stratumEtc()
+    val first = press(s, Key.Down)
+    first.selectedWorker shouldBe Some(s"${TuiFixtures.StratumLogin}/rig1")
+    val second = press(first, Key.Down)
+    second.selectedWorker shouldBe Some(s"${TuiFixtures.StratumLogin}/rig2")
+    val opened = press(second, Key.Enter)
+    opened.screen shouldBe Some(Screen.WorkerDetail(s"${TuiFixtures.StratumLogin}/rig2"))
+    opened.stratumWant shouldBe StratumWant.Worker(TuiFixtures.StratumLogin, "rig2")
+    opened.viewTitle shouldBe "Worker"
+    press(opened, Key.Esc).screen shouldBe None
+    press(second, Key.Char('a')).overlay shouldBe {
+      val text = s"stratum ban login:${TuiFixtures.StratumLogin} 1h"
+      Overlay.Prompt(text, text.length, None)
+    }
+    // the lists are read only while the view is on screen
+    s.stratumWant shouldBe StratumWant.Lists
+    s.withView(TuiView.Overview).stratumWant shouldBe StratumWant.Counters
+    s.openHelp.stratumWant shouldBe StratumWant.Counters
   }
 
   // ---- the Peers list -----------------------------------------------------------------------------------------------
@@ -141,7 +187,7 @@ class UpdateSpec extends AnyFlatSpec with Matchers:
 
   ":" should "open the prompt, and a view's name open the view (FR-007)" taggedAs (UnitTest) in {
     press(synced, Key.Char(':')).overlay shouldBe Overlay.Prompt("", 0, None)
-    for v <- TuiView.values do
+    for v <- synced.views do
       val (s, effects) = run(synced, v.title.toLowerCase)
       s.view shouldBe v
       s.overlay shouldBe Overlay.None

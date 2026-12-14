@@ -4,7 +4,7 @@
 
 **Created**: 2026-11-30
 
-**Status**: Planned (2026-12-02). `plan.md`, `research.md`, `data-model.md`, `contracts/` and `quickstart.md` exist; no R1 code. Phase 0 (B-606) ran on fukuii-fc: the getwork/submitWork/pending defects it found are fixed for core-geth parity (#2207, #2209), and every case that needs no external GPU miner passes; P0-2's miner half and P0-3 are handed over (`phase0-report.md`). No slice starts until the user rules on the gate.
+**Status**: Active (2026-12-13). R1, the in-node stratum service, is complete: slices S1–S8 merged (#2258, #2260, #2262, #2263, #2266, #2268, #2270, #2273, #2275, #2276, #2278), the R1 gate passed on 2026-12-12 (`gate-r1.md`, with B-818/B-855/B-856 fixed in #2285, #2299, #2300), and the pre-release reviews (T086) were fixed in #2326. R1 ships in 0.15.0. Open: R2, the rewards sidecar (T087 onward), and the NiceHash half of Q11 (B-810). Stratum V2 is spec 035 (B-888).
 
 **Input**: User description: "Investigate the work needed to add a mining pool service as a core service for fukuii.
 This would allow a miner to run their node and have it serve shares to others, track payouts, and other services
@@ -341,6 +341,13 @@ and alerts where `contracts/observability.md` says.
 - **FR-066**: The rewards service MUST expose its own metrics endpoint, with the node's TLS options.
 - **FR-067**: The metrics, TUI panels, alerts, actions and dashboards are specified in `contracts/observability.md`; a
   slice that adds a capability MUST add its metrics and TUI rows in the same PR.
+- **FR-068**: Where a connected miner exposes a management API the node can reach (first: the cgminer-style JSON API
+  on TCP 4028 that Etchash ASIC firmware ships, e.g. iPollo), the TUI SHOULD let the operator read its state (summary,
+  pools, devices, temperatures, fans) and change its configuration (add, switch, enable, disable and remove pools;
+  restart) from the Mining view. Miners are registered by the operator (address and API type); nothing is
+  discovered or contacted unregistered. Read-only access is the default; each write is a Disrupt-class Ops action
+  that asks for confirmation and is logged in the action log. A miner without a supported API is shown as "no
+  management API" and works as before. Miner API credentials, if any, never leave the node's config.
 
 ### Cross-cutting
 
@@ -395,7 +402,11 @@ and alerts where `contracts/observability.md` says.
   real external miner. ASIC and NiceHash validation (SC-002) may need borrowed or rented hashrate.
 - The node's existing block template, light-cache verification (including ECIP-1099), DAG generation, reward
   calculation and WebSocket subscription mechanisms are reused rather than replaced.
-- EthereumStratum/2.0 is out of scope (little Etchash use).
+- EthereumStratum/2.0 (NiceHash's EIP-1571 protocol, not Stratum V2) is out of scope (little Etchash use).
+- Stratum V2 (Noise encryption, Job Declaration, an Etchash mining message set) is out of scope for this spec. It is
+  tracked as its own spec (backlog B-888, ethereumclassic discussion #597), after R1 ships. It builds on R1's job
+  manager, share verification and event contract (a new `dialect` value is an additive change), and an SV2 pool's
+  accounting and payouts are R2's.
 - A public web frontend for miners is out of scope; operator observability is the TUI and Grafana (FR-060..067), and
   any miner-facing site is a separate project.
 - The R2 rewards service lives in a separate process; whether it lives in this repository or its own is decided at

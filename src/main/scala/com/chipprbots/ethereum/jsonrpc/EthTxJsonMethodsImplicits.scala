@@ -180,8 +180,8 @@ object EthTxJsonMethodsImplicits extends JsonMethodsImplicits:
     val blockTimestampField = tx.blockTimestamp.map(v => "blockTimestamp" -> encodeAsHex(v)).toList
 
     // EIP-8141 frame transaction (execution-apis PR-907 `Transaction8141`): no ECDSA signature (sigFields is empty);
-    // the sender is `from` (no separate `sender` key); `maxFee` is the total fee budget (`maxFeePerGas` above carries the
-    // same value, as go-ethereum's RPC input names it); frames carry `executionGas` / `stateGas`.
+    // the sender is `from` (no separate `sender` key); `maxFee` is the total fee budget, and there is no `maxFeePerGas`
+    // (go-ethereum's RPCTransaction omits it for this type); frames carry `executionGas` / `stateGas`.
     val frameFields = List(
       tx.maxFee.map(v => "maxFee" -> encodeAsHex(v)),
       tx.nonceKeys.map(ks => "nonceKeys" -> JArray(ks.toList.map(encodeAsHex))),

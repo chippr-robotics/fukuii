@@ -187,7 +187,7 @@ class NetworkProtocolConfigSpec extends AnyFlatSpec with Matchers with ParallelT
       .withValue("network.protocols.eth68", ConfigValueFactory.fromAnyRef(false))
       .withValue("network.protocols.eth69", ConfigValueFactory.fromAnyRef(false))
       .withValue("network.protocols.snap1", ConfigValueFactory.fromAnyRef(false))
-    val ic = new InstanceConfig(allOff, "test-all-off")
+    val ic = new InstanceConfig(allOff)
     ic.supportedCapabilities shouldBe empty
   }
 
@@ -199,7 +199,7 @@ class NetworkProtocolConfigSpec extends AnyFlatSpec with Matchers with ParallelT
       val cfg = base
         .withValue("network.protocols.eth70", ConfigValueFactory.fromAnyRef(true))
         .withValue("network.protocols.eth69", ConfigValueFactory.fromAnyRef(false))
-      noException should be thrownBy new InstanceConfig(cfg, "test-warn-eth70")
+      noException should be thrownBy new InstanceConfig(cfg)
     }
 
   it should "not throw when eth71=true and eth70=false" taggedAs UnitTest in {
@@ -207,7 +207,7 @@ class NetworkProtocolConfigSpec extends AnyFlatSpec with Matchers with ParallelT
     val cfg = base
       .withValue("network.protocols.eth71", ConfigValueFactory.fromAnyRef(true))
       .withValue("network.protocols.eth70", ConfigValueFactory.fromAnyRef(false))
-    noException should be thrownBy new InstanceConfig(cfg, "test-warn-eth71")
+    noException should be thrownBy new InstanceConfig(cfg)
   }
 
   // ── Helper ────────────────────────────────────────────────────────────────
@@ -237,7 +237,4 @@ class NetworkProtocolConfigSpec extends AnyFlatSpec with Matchers with ParallelT
   }
 
   private def instanceWithOverride(path: String, value: Boolean): InstanceConfig =
-    new InstanceConfig(
-      ConfigFactory.load().getConfig("fukuii").withValue(path, ConfigValueFactory.fromAnyRef(value)),
-      "test-override"
-    )
+    new InstanceConfig(ConfigFactory.load().getConfig("fukuii").withValue(path, ConfigValueFactory.fromAnyRef(value)))

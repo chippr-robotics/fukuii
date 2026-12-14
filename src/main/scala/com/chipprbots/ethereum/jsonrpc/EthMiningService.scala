@@ -35,6 +35,7 @@ import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController.
 import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
 import com.chipprbots.ethereum.utils.ByteStringUtils
 import com.chipprbots.ethereum.utils.ByteUtils
+import com.chipprbots.ethereum.utils.FenceState
 import com.chipprbots.ethereum.utils.Logger
 
 object EthMiningService:
@@ -129,6 +130,9 @@ object EthMiningService:
   *   the clock of the log of a refusal for want of an etherbase
   * @param onBlockMined
   *   told once for each sealhash a solution was taken for (B-639): the node's counter of the blocks mined
+  * @param fence
+  *   the node's fence (spec 023 S5b-2): while it is up no work is given, and a solution or a start of the miner is
+  *   refused with -32021
   */
 class EthMiningService(
     blockchainReader: BlockchainReader,
@@ -140,7 +144,8 @@ class EthMiningService(
     pendingSource: PendingSource,
     syncing: SyncingProbe = SyncingProbe.Never,
     nanoTime: () => Long = () => System.nanoTime(),
-    onBlockMined: () => Unit = () => PoWMiningMetrics.recordBlockMined(0L) // duration tracked at coordinator level
+    onBlockMined: () => Unit = () => PoWMiningMetrics.recordBlockMined(0L), // duration tracked at coordinator level
+    fence: FenceState = FenceState.Never
 ) extends Logger:
   import configBuilder.*
   import EthMiningService.*
@@ -165,13 +170,26 @@ class EthMiningService(
         }
       }.isDefined
       // B-279: the built-in miner's own state, at once, not only "an external miner asked for work recently", which
-      // lagged a start or a stop by minerActiveTimeout.
-      IO.pure(Right(GetMiningResponse(externalActive || (ethash.hasInternalMiner && PoWMiningMetrics.isMinerRunning))))
+      // lagged a start or a stop by minerActiveTimeout. B-583: this node's miner, not a JVM-wide flag.
+      IO.pure(Right(GetMiningResponse(externalActive || (ethash.hasInternalMiner && ethash.isMinerRunning))))
     }(IO.pure(Left(JsonRpcError.MiningIsNotEthash)))
 
   def getWork(req: GetWorkRequest): ServiceResponse[GetWorkResponse] = workFor(req)
 
-  def submitWork(req: SubmitWorkRequest): ServiceResponse[SubmitWorkResponse] = workSubmitted(req)
+  // Spec 023 S5b-2: refused while fenced before the work is looked up (`getPrepared`), so no solution is recorded as
+  // taken and no `true` is answered for a block the import sink would refuse. Not counted as a miner being active.
+  def submitWork(req: SubmitWorkRequest): ServiceResponse[SubmitWorkResponse] =
+    mining.ifEthash[ServiceResponse[SubmitWorkResponse]] { _ =>
+      if fence.isFenced then
+        IO {
+          log.warn(
+            "Work submitted while the node is fenced is refused (sealhash {})",
+            ByteStringUtils.hash2string(req.powHeaderHash)
+          )
+          Left(JsonRpcError.IngestFenced)
+        }
+      else workSubmitted(req)
+    }(IO.pure(Left(JsonRpcError.MiningIsNotEthash)))
 
   // The work is the pending block (B-624; core-geth: the block handed to `Seal` is the worker's pending block): the one
   // block built on each head, which the `pending` tag shows too, and built again, with its timestamp, at
@@ -196,6 +214,12 @@ class EthMiningService(
         // being active.
         warnNoEtherbase()
         IO.pure(Left(JsonRpcError.LogicError(EthMiningService.NoWorkYet)))
+      else if fence.isFenced then
+        // spec 023 S5b-2: a fenced node gives no work, as while it syncs (the pending source refuses too); a pool takes
+        // the answer as passing. Not counted as a miner being active.
+        IO(log.debug("No work is given while the node is fenced")).as(
+          Left(JsonRpcError.LogicError(EthMiningService.NoWorkYet))
+        )
       else
         syncing.isSyncing.flatMap {
           case true =>
@@ -317,7 +341,7 @@ class EthMiningService(
     IO.pure(Right(GetCoinbaseResponse(coinbaseProvider.get())))
 
   def submitHashRate(req: SubmitHashRateRequest): ServiceResponse[SubmitHashRateResponse] =
-    ifEthash(req) { req =>
+    whenEthash(req) { req =>
       reportActive()
       val now = new Date
       removeObsoleteHashrates(now)
@@ -327,7 +351,7 @@ class EthMiningService(
     }
 
   def getHashRate(req: GetHashRateRequest): ServiceResponse[GetHashRateResponse] =
-    ifEthash(req) { _ =>
+    whenEthash(req) { _ =>
       removeObsoleteHashrates(new Date)
       // sum all reported hashRates
       GetHashRateResponse(hashRate.map { case (_, (hr, _)) => hr }.sum)
@@ -345,6 +369,10 @@ class EthMiningService(
     mining.ifEthash[ServiceResponse[StartMinerResponse]] { ethash =>
       IO {
         if !ethash.hasInternalMiner then Left(noInternalMiner(ethash))
+        // spec 023 S5b-2: the fence stopped the miner, and the unfence restarts it if it ran; none starts it between
+        else if fence.isFenced then
+          log.warn("miner_start refused: the node is fenced")
+          Left(JsonRpcError.IngestFenced)
         else
           ethash.sendMiner(MinerProtocol.StartMining)
           // core-geth's worker.start: the clock's timestamp for the template, and a block built at once (B-688)
@@ -377,7 +405,7 @@ class EthMiningService(
     * metric.
     */
   def getMinerStatus(req: GetMinerStatusRequest): ServiceResponse[GetMinerStatusResponse] =
-    ifEthash(req) { _ =>
+    whenEthash(req) { _ =>
       val now = new Date
       val isMining = lastActive.updateAndGet { (e: Option[Date]) =>
         e.filter { time =>
@@ -397,7 +425,7 @@ class EthMiningService(
     }
 
   def setEtherbase(req: SetEtherbaseRequest): ServiceResponse[SetEtherbaseResponse] =
-    ifEthash(req) { request =>
+    whenEthash(req) { request =>
       coinbaseProvider.update(request.address)
       // a node with notify URLs that now has an etherbase begins to push its work: the start of a worker (B-688)
       pendingSource.etherbaseChanged()
@@ -415,7 +443,8 @@ class EthMiningService(
     val now = new Date()
     lastActive.updateAndGet(_ => Some(now))
 
-  private[jsonrpc] def ifEthash[Req, Res](req: Req)(f: Req => Res): ServiceResponse[Res] =
+  // Not named `ifEthash` (B-087): that name shadowed the imported `Mining.ifEthash` extension inside this class.
+  private[jsonrpc] def whenEthash[Req, Res](req: Req)(f: Req => Res): ServiceResponse[Res] =
     mining.ifEthash[ServiceResponse[Res]](_ => IO.pure(Right(f(req))))(
       IO.pure(Left(JsonRpcError.MiningIsNotEthash))
     )

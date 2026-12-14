@@ -22,6 +22,7 @@ Examples:
 - [INF-007: JDK 25 Baseline and the C2 ReduceAllocationMerges Workaround](INF-007-jdk-25-baseline.md) - Accepted
 - INF-008: reserved by spec 018 (storage layout)
 - [INF-009: Scala 3.9 LTS Toolchain](INF-009-scala-3-9-lts.md) - Accepted
+- [INF-010: The Chain Registry — A Chain Is Data](INF-010-chain-registry.md) - Accepted
 
 ## Creating a New Infrastructure ADR
 

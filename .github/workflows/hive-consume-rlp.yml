@@ -60,9 +60,15 @@ jobs:
       # Declared in .github/gates.yml (gate `hive-consume-rlp`). A run emitting fewer
       # than this many results is a truncated run, not a pass.
       min_tests: 50
-      # 80m, raised from 60m. This does NOT let the suite finish, and cannot: pytest collects
-      # 47,589 items for this simulator, and at --sim.parallelism 4 a 60m run launched only
-      # 1,702 of them (~3.6%). Measured on 501368ec9. Finishing would take on the order of a day.
+      # 80m, raised from 60m. This does NOT let the suite finish, and cannot: pytest collected
+      # 47,589 items for this simulator when measured on 501368ec9, and at --sim.parallelism 4 a
+      # 60m run launched only 1,702 of them (~3.6%). Finishing would take on the order of a day.
+      #
+      # UNPINNED: no `fixtures` or `tag` build argument is passed, so hive builds from
+      # ghcr.io/ethereum/execution-specs/hive/consume-rlp:latest, which follows each EELS mainnet
+      # release (tests@v21.x since late 2026; its index lists 104,901 blockchain tests, so the
+      # 47,589 above is out of date). The sampled corpus can change with no commit here. Pinning a
+      # release tag is a follow-up (B-857); hive-full.yml pins its own corpus.
       #
       # What the extra time buys is coverage: ~1/3 more tests exercised per run. Every run still
       # ends with `simulation timed out` and ~4 tests killed mid-launch, scored "Test was terminated

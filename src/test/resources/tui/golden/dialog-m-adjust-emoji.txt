@@ -22,9 +22,9 @@
  [7] System       │               Undo: loglevel reset returns every changed logger to the level it had.                
  [8] Logs         │                                                                                                     
  [9] Ops          │               [ Cancel ]     Apply        Tab moves  Enter accepts  Esc cancels                     
-                  │               ──────────────────────────────────────────────────────────────────────                
- graphics text    │ 11:59:52 INFO  Peers: 41 handshaked · 14 in · 27 out                                                
-                  │ 12:00:00 INFO  RegularSync: at head, block 21884102                                    at head      
+ [0] Mining       │               ──────────────────────────────────────────────────────────────────────                
+                  │ 11:59:52 INFO  Peers: 41 handshaked · 14 in · 27 out                                                
+ graphics text    │ 12:00:00 INFO  RegularSync: at head, block 21884102                                    at head      
                   │                                                                                                     
                   │                                                                                                     
                   │                                                                                                     

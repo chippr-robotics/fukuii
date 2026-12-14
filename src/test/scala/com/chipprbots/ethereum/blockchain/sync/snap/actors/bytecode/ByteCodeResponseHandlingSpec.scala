@@ -14,6 +14,7 @@ import scala.concurrent.duration.*
 import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.ByteCodeTask
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
@@ -101,6 +102,7 @@ private[actors] class StubByteCodeResponseHandlingState(
     def snapProgress: SnapSyncProgressStorage = progressStore
     def storageDone: SnapStorageDoneStorage = notUsed("storageDone")
     def bfsQueue: Option[BfsQueueStorage] = notUsed("bfsQueue")
+    def writes: OffActorWrites = OffActorWrites.Unwatched
 
   // ByteCodeDispatchApi and ByteCodeCompletionApi, recorded
   val calls: mutable.ArrayBuffer[String] = mutable.ArrayBuffer.empty

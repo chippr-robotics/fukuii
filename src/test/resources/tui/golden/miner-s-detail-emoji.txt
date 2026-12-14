@@ -1,0 +1,24 @@
+ ◆ FUKUII  etc (61) · PoW · up 12d 7h                                     Miner 
+────────────────────────────────────────────────────────────────────────────────
+ ✓ no alerts                                                                    
+ Peers   41/50 ◆◆◆◆◆◆◆◆◆◆         Block  21,884,102 (at head)                   
+ Sync    ✓ at head                                                              
+────────────────────────────────────────────────────────────────────────────────
+ Miner   Esc returns to the view                                                
+ Name    ipollo · 192.0.2.20:4028 · cgminer 4.11.1, API 3.7                     
+ Access  writes allowed (write = true): the miner actions may change it         
+ State   ✓ answers · polled 4s ago                                              
+ Uptime  15h 13m                                                                
+ Rate    139.0 MH/s (5 min, as it reports it)                                   
+ Shares  accepted 4,168 · rejected 6 · stale 5,171 · hardware errors 483        
+ Temps   not reported                                                           
+ Fans    not reported                                                           
+ Here    point-here recorded: restore goes back to 198.51.100.7:4444            
+ Pools   2 · ▶ the one it works for                                             
+ ▶ 0   192.0.2.10:8008                 …0000000000000c0ffe.ipollo  Alive     pr 
+   1   198.51.100.7:4444               …000000000000c0ffe2.backup  Alive     pr 
+ Devices 1                                                                      
+   0   ASC VX            Alive       temp not reported   70.2 MH/s              
+                                                                                
+                                                                                
+ 1-9, 0 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit   

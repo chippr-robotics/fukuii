@@ -132,6 +132,61 @@ object AdminJsonMethodsImplicits extends JsonMethodsImplicits:
 
       override def encodeJson(t: AdminUnblockIPResponse): JValue = JBool(t.success)
 
+  // Spec 031 S6 (contracts/pool-rpc.md): `[key, durationSeconds, reason?]` and `[key]`
+  // the key of admin_stratumBan and admin_stratumUnban: a string, read by the service (BanKey.parse)
+  private def stratumBanKey(key: JValue): Either[JsonRpcError, String] = key match
+    case JString(k) => Right(k)
+    case _          => Left(InvalidParams("key must be a string: ip:<address> or login:<0x address>"))
+
+  given admin_stratumBan: (JsonMethodDecoder[AdminStratumBanRequest] & JsonEncoder[AdminStratumBanResponse]) =
+    new JsonMethodDecoder[AdminStratumBanRequest] with JsonEncoder[AdminStratumBanResponse]:
+      override def decodeJson(params: Option[JsonAST.JArray]): Either[JsonRpcError, AdminStratumBanRequest] =
+        params match
+          case Some(JArray(key :: seconds :: rest)) if rest.sizeIs <= 1 =>
+            for
+              k <- stratumBanKey(key)
+              // a number, or a 0x hex quantity as the eth_ methods take one; its range is the service's
+              d <- extractQuantity(seconds).left.map(_ =>
+                InvalidParams("durationSeconds must be a whole number of seconds, or a 0x hex quantity")
+              )
+              r <- rest match
+                case Nil | List(JNull) => Right(None)
+                case List(JString(r))  => Right(Some(r))
+                case _                 => Left(InvalidParams("reason must be a string or null"))
+            yield AdminStratumBanRequest(k, d, r)
+          case _ => Left(InvalidParams("Expected [key, durationSeconds, reason?]: two or three params"))
+
+      override def encodeJson(t: AdminStratumBanResponse): JValue = JBool(t.success)
+
+  given admin_stratumUnban: (JsonMethodDecoder[AdminStratumUnbanRequest] & JsonEncoder[AdminStratumUnbanResponse]) =
+    new JsonMethodDecoder[AdminStratumUnbanRequest] with JsonEncoder[AdminStratumUnbanResponse]:
+      override def decodeJson(params: Option[JsonAST.JArray]): Either[JsonRpcError, AdminStratumUnbanRequest] =
+        params match
+          case Some(JArray(key :: Nil)) => stratumBanKey(key).map(AdminStratumUnbanRequest(_))
+          case _                        => Left(InvalidParams("Expected [key]: one param"))
+
+      override def encodeJson(t: AdminStratumUnbanResponse): JValue = JBool(t.success)
+
+  // Spec 031 S8 (contracts/pool-rpc.md): `[sessionId]`, `[]` and `[]`
+  given admin_stratumKick: (JsonMethodDecoder[AdminStratumKickRequest] & JsonEncoder[AdminStratumKickResponse]) =
+    new JsonMethodDecoder[AdminStratumKickRequest] with JsonEncoder[AdminStratumKickResponse]:
+      override def decodeJson(params: Option[JsonAST.JArray]): Either[JsonRpcError, AdminStratumKickRequest] =
+        params match
+          case Some(JArray(JString(id) :: Nil)) => Right(AdminStratumKickRequest(id))
+          case Some(JArray(_ :: Nil))           => Left(InvalidParams("sessionId must be a string"))
+          case _                                => Left(InvalidParams("Expected [sessionId]: one param"))
+
+      override def encodeJson(t: AdminStratumKickResponse): JValue = JBool(t.success)
+
+  given admin_stratumDrain: (NoParamsMethodDecoder[AdminStratumDrainRequest] & JsonEncoder[AdminStratumDrainResponse]) =
+    new NoParamsMethodDecoder(AdminStratumDrainRequest()) with JsonEncoder[AdminStratumDrainResponse]:
+      override def encodeJson(t: AdminStratumDrainResponse): JValue = JBool(t.success)
+
+  given admin_stratumResume
+      : (NoParamsMethodDecoder[AdminStratumResumeRequest] & JsonEncoder[AdminStratumResumeResponse]) =
+    new NoParamsMethodDecoder(AdminStratumResumeRequest()) with JsonEncoder[AdminStratumResumeResponse]:
+      override def encodeJson(t: AdminStratumResumeResponse): JValue = JBool(t.success)
+
   given admin_listBlockedIPs
       : (NoParamsMethodDecoder[AdminListBlockedIPsRequest] & JsonEncoder[AdminListBlockedIPsResponse]) =
     new NoParamsMethodDecoder(AdminListBlockedIPsRequest()) with JsonEncoder[AdminListBlockedIPsResponse]:

@@ -192,5 +192,5 @@ To fully test this fix in a real environment:
 
 ## References
 
-- ETH66 Specification: https://github.com/ethereum/devp2p/blob/master/caps/eth.md#eth66
+- ETH66 Specification: https://github.com/ethereum/network-specs/blob/master/execution/archive/eth.66.md
 - ECIP Discussion: https://github.com/ethereumclassic/ECIPs

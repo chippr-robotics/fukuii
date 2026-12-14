@@ -176,16 +176,99 @@ class EngineApiBlobsBundleSpec extends AnyWordSpec with Matchers with BeforeAndA
     }
   }
 
+  /** A service whose c-kzg proof computations all fail as c-kzg does without its trusted setup, and are counted. */
+  private class NoKzgService extends EngineApiService(null, null, null, null, None)(using null, null):
+    val computed = new java.util.concurrent.atomic.AtomicInteger(0)
+    override def computeCellProofs(blob: ByteString): Seq[ByteString] =
+      computed.incrementAndGet()
+      throw new RuntimeException("Trusted Setup is not loaded.")
+    override def computeBlobProof(blob: ByteString, commitment: ByteString): ByteString =
+      computed.incrementAndGet()
+      throw new RuntimeException("Trusted Setup is not loaded.")
+
+  /** EIP-7594 `verify_cell_kzg_proof_batch` of a bundle's cell proofs against its commitments. */
+  private def cellProofsVerify(bundle: BlobsBundleData): Boolean =
+    KzgCellProofs.verifyCellProofs(
+      bundle.blobs.map(_.toArray),
+      bundle.commitments.map(_.toArray),
+      bundle.cellProofsPerBlob.flatten.map(_.toArray)
+    )
+
+  // B-910: a version-1 sidecar's cell proofs were verified against its commitments on the way in (the pool's admission,
+  // the testing_* namespace's check), so the bundle serves them as held, as go-ethereum's BlockToExecutableData does.
+  "buildBlobsBundle's cell proofs (B-910)" should {
+
+    "be a version-1 sidecar's own, byte for byte, and verify against its commitments" taggedAs (
+      UnitTest,
+      CryptoTest
+    ) in {
+      val bundle = service.buildBlobsBundle(Seq(v1BlobTx), v1NetworkBytes, withCellProofs = true)
+      bundle.cellProofsPerBlob.flatten shouldBe cellProofs.map(ByteString(_))
+      cellProofsVerify(bundle) shouldBe true
+    }
+
+    "be served without any proof computation for a version-1 sidecar" taggedAs (UnitTest, CryptoTest) in {
+      val noKzg = new NoKzgService
+      val bundle = noKzg.buildBlobsBundle(Seq(v1BlobTx), v1NetworkBytes, withCellProofs = true)
+      bundle.cellProofsPerBlob.flatten shouldBe cellProofs.map(ByteString(_))
+      noKzg.computed.get shouldBe 0
+    }
+
+    "be computed, and verify, for a version-0 sidecar held across the Osaka boundary" taggedAs (
+      SlowTest,
+      CryptoTest
+    ) in {
+      val forms = Map(
+        blobTx.hash.value -> com.chipprbots.ethereum.transactions.BlobSidecarFixtures.v0Form(
+          Transaction.Type03,
+          Seq(zeroBlob),
+          Seq(realCommitment),
+          Seq(CKZG4844JNI.computeBlobKzgProof(zeroBlob, realCommitment))
+        )
+      )
+      val bundle = service.buildBlobsBundle(Seq(blobTx), forms, withCellProofs = true)
+      bundle.cellProofsPerBlob.map(_.size) shouldBe Seq(KzgCellProofs.CELLS_PER_EXT_BLOB)
+      cellProofsVerify(bundle) shouldBe true
+    }
+
+    "blame a version-1 sidecar whose cell-proof count is not CELLS_PER_EXT_BLOB a blob" taggedAs UnitTest in {
+      // one proof short
+      val forms = Map(
+        v1BlobTx.hash.value -> com.chipprbots.ethereum.transactions.BlobSidecarFixtures.v1Form(
+          Transaction.Type03,
+          Seq(zeroBlob),
+          Seq(realCommitment),
+          cellProofs.drop(1)
+        )
+      )
+      val fault = intercept[BlobsBundleFault](service.buildBlobsBundle(Seq(v1BlobTx), forms, withCellProofs = true))
+      fault.getMessage should include("holds 127 cell proofs, want 128")
+      fault.culprit shouldBe Some(v1BlobTx.hash)
+    }
+
+    // B-903 review N5(b): c-kzg failing for want of its trusted setup is no transaction's fault
+    "blame no transaction when c-kzg cannot run at all" taggedAs UnitTest in {
+      val noKzg = new NoKzgService
+      val fault =
+        intercept[BlobsBundleFault](noKzg.buildBlobsBundle(Seq(blobTx), networkBytes, withCellProofs = true))
+      fault.getMessage should include("Trusted Setup is not loaded")
+      fault.culprit shouldBe None
+    }
+  }
+
   // EIP-8141 "Blob handling" (B-741): a frame tx's blobs are named by the payload's versioned hashes as a type-3 tx's
   // are, so the bundle carries them in block order; its sidecar is the EIP-7594 form under the frame type byte.
   private lazy val oneBlob: Array[Byte] = zeroBlob.updated(31, 1.toByte) // field element 1: a valid, distinct blob
   private lazy val oneCommitment: Array[Byte] = CKZG4844JNI.blobToKzgCommitment(oneBlob)
+  // its first field element past the BLS modulus: no proof can be computed for it
+  private val invalidBlob: Array[Byte] = Array.fill[Byte](CKZG4844JNI.BYTES_PER_BLOB)(0xff.toByte)
 
   private def frameTx(nonce: Int, hashes: List[BlobVersionedHash]): SignedTransaction =
     SignedTransaction(
       FrameTransaction(
         chainId = blockchainConfig.chainId.value,
-        frameNonce = FrameNonce.Account(nonce),
+        nonceKeys = Vector.empty,
+        nonce = nonce,
         sender = Address(ByteString(Array.fill[Byte](20)(0x51))),
         frames = Vector(Frame(Frame.ModeSender, 0, None, 50000, 0, 0, ByteString.empty)),
         maxFee = BigInt(10).pow(15),
@@ -248,8 +331,68 @@ class EngineApiBlobsBundleSpec extends AnyWordSpec with Matchers with BeforeAndA
       bundle shouldBe BlobsBundleData(Nil, Nil, Nil, Nil)
     }
 
-    "not read a frame tx's blobs from a sidecar held under another type byte" taggedAs UnitTest in {
+    "not read a frame tx's blobs from a sidecar held under another type byte, and fail the bundle" taggedAs UnitTest in {
       val forms = Map(blobFrame.hash.value -> v1Form(Transaction.Type03, oneBlob, oneCommitment))
-      service.buildBlobsBundle(Seq(blobFrame), forms, withCellProofs = false).blobs shouldBe empty
+      val fault = intercept[BlobsBundleFault](service.buildBlobsBundle(Seq(blobFrame), forms, withCellProofs = false))
+      fault.getMessage should include(blobFrame.hash.toHex.stripPrefix("0x"))
+      fault.getMessage should include("network form of a type-0x06")
+    }
+  }
+
+  // B-754: a bundle that would not cover every versioned hash of its payload is a fault of this node, never a quiet
+  // omission. selectFromPool keeps every such tx out of a build from the pool (EngineApiBlobTransactionRulesSpec).
+  "buildBlobsBundle on a sidecar it cannot use (B-754)" should {
+
+    "fail for a blob tx whose sidecar is not held" taggedAs UnitTest in {
+      val fault = intercept[BlobsBundleFault](service.buildBlobsBundle(Seq(blobTx), Map.empty, withCellProofs = false))
+      fault.getMessage should include("no sidecar is held")
+      fault.getMessage should include(blobTx.hash.toHex.stripPrefix("0x"))
+      // B-903: the tx's own; a payload build leaves it out
+      fault.culprit shouldBe Some(blobTx.hash)
+    }
+
+    "fail for a sidecar that does not decode" taggedAs UnitTest in {
+      val forms = Map(blobTx.hash.value -> ByteString(0x03.toByte, 0xc0.toByte))
+      intercept[BlobsBundleFault](
+        service.buildBlobsBundle(Seq(blobTx), forms, withCellProofs = false)
+      ).getMessage should
+        include("does not decode")
+    }
+
+    "fail when a blob's EIP-4844 proof cannot be computed (pre-Osaka bundle of a version-1 sidecar)" taggedAs (
+      UnitTest,
+      CryptoTest
+    ) in {
+      val forms = Map(blobFrame.hash.value -> v1Form(FrameTransaction.Type, invalidBlob, oneCommitment))
+      intercept[BlobsBundleFault](
+        service.buildBlobsBundle(Seq(blobFrame), forms, withCellProofs = false)
+      ).getMessage should
+        include("EIP-4844 blob proof computation failed")
+    }
+
+    "fail when a blob's cell proofs cannot be computed, rather than carry an empty list for it" taggedAs (
+      UnitTest,
+      CryptoTest
+    ) in {
+      // version 0: its cell proofs are computed (a version-1 sidecar's are served as held, B-910)
+      val forms = Map(
+        blobFrame.hash.value -> com.chipprbots.ethereum.transactions.BlobSidecarFixtures
+          .v0Form(FrameTransaction.Type, Seq(invalidBlob), Seq(oneCommitment), Seq(proof))
+      )
+      val fault = intercept[BlobsBundleFault](service.buildBlobsBundle(Seq(blobFrame), forms, withCellProofs = true))
+      fault.getMessage should include("EIP-7594 cell-proof computation failed")
+      // B-903: c-kzg refuses the blob as an argument (C_KZG_BADARGS), so the fault is the tx's own
+      fault.culprit shouldBe Some(blobFrame.hash)
+    }
+
+    "name the transaction whose blob c-kzg refuses, not the one before it (B-903)" taggedAs (UnitTest, CryptoTest) in {
+      val forms = v1NetworkBytes + (blobFrame.hash.value -> v1Form(FrameTransaction.Type, invalidBlob, oneCommitment))
+      intercept[BlobsBundleFault](
+        service.buildBlobsBundle(Seq(v1BlobTx, blobFrame), forms, withCellProofs = false)
+      ).culprit shouldBe Some(blobFrame.hash)
+    }
+
+    "leave a sidecarless blob tx out of a testing_* bundle (handed in canonical form), as before" taggedAs UnitTest in {
+      service.blobsBundleFor(Seq(blobTx), Map.empty) shouldBe BlobsBundleData(Nil, Nil, Nil, Nil)
     }
   }

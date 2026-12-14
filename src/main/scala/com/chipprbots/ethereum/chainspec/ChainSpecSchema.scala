@@ -66,7 +66,12 @@ object ChainSpecSchema:
   /** Keys an ETC-family (`ethash-pow`) entry may not hold: the ETH timestamp forks, the merge and the blob schedule. */
   val EthOnlyKeys: Set[String] =
     TimestampForks.map(f => s"$f-timestamp").toSet ++
-      Set("terminal-total-difficulty", "deposit-contract-address") ++
+      Set(
+        "terminal-total-difficulty",
+        "deposit-contract-address",
+        "validator-pq-registration-request-predeploy-address",
+        "builder-pq-registration-request-predeploy-address"
+      ) ++
       BlobForks.flatMap(blobParamKeys)
 
   private def blobParamKeys(fork: String): Seq[String] =
@@ -97,8 +102,8 @@ object ChainSpecSchema:
     "dao.include-on-fork-id-list"
   )
 
-  /** The roles of spec 023 (`ingest | replica | archive | sim`), by name until 023 brings a `Role` type. */
-  val Roles: Seq[String] = Seq("ingest", "replica", "archive", "sim")
+  /** The keys of spec 023's [[com.chipprbots.ethereum.utils.Role]]: a resource profile is keyed by one. */
+  val Roles: Seq[String] = com.chipprbots.ethereum.utils.Role.keys
 
   /** Object keys an entry may set to `null` to mean "none": `dao = null` on a chain without the DAO fork. */
   val NullableObjects: Set[String] = Set("dao")
@@ -129,6 +134,10 @@ object ChainSpecSchema:
         "allowed-miners",
         "spiral-gas-target",
         "olympia-gas-limit-elasticity",
+        // Deprecated for one release (B-702), not retired: on an ETH chain it is read as London's alias, and must agree
+        // with london-block-number; on ETC only the unscheduled sentinel is accepted. fromRawConfig enforces both, and
+        // hive's fukuii.sh still sets it for images that predate london-block-number.
+        "olympia-block-number",
         "treasury-address",
         "base-fee-floor",
         "min-tip",
@@ -184,7 +193,6 @@ object ChainSpecSchema:
     EtcForkSchedule.RetiredForkKeys.flatMap { (old, replacement) =>
       Seq("block-number", "timestamp").map(kind => s"$old-$kind" -> s"$replacement-$kind")
     }.toMap ++ Map(
-      "olympia-block-number" -> "london-block-number (ETH family); no ETC fork reads it",
       "olympia-gas-target" -> "nothing (removed by spec 032)"
     )
 

@@ -89,6 +89,16 @@ class ChainRegistrySpec extends AnyFlatSpec with Matchers with BeforeAndAfterEac
       refused(withOperator()).map(_.name) should contain theSameElementsAs Seq("EntryParseError", "InvalidChainKey")
     }
 
+  it should "refuse an entry keyed by a launcher command, which could never be started by name" taggedAs UnitTest in {
+    writeEntry(operatorDir, "chains", copied)
+    refused(withOperator()).loneElement shouldBe a[ReservedChainKey]
+  }
+
+  it should "refuse a registry.enabled that is not a boolean" taggedAs UnitTest in {
+    refused(shippedBlockchains.set("registry.enabled", "maybe")).loneElement.render should
+      startWith("[RegistrySettingInvalid] fukuii.blockchains.registry.enabled")
+  }
+
   it should "report the problems of every entry together" taggedAs UnitTest in {
     writeEntry(operatorDir, "one", copied.set("foo", 1))
     writeEntry(operatorDir, "two", copied.unset("chain-id"))
@@ -145,11 +155,10 @@ class ChainRegistrySpec extends AnyFlatSpec with Matchers with BeforeAndAfterEac
   // unselected chain (ca4385bb), warns on a missing directory, and lets an operator file replace a built-in silently.
   // With the registry every chain the node knows is valid or the node does not start (spec 024 DC-1, FR-001).
   "registry.enabled" should "turn the legacy tolerances into refusals" taggedAs UnitTest in {
-    def legacy(c: TypesafeConfig) = BlockchainsConfig(c.set("network", "etc"))
+    def legacy(c: TypesafeConfig) = BlockchainsConfig(c.set("network", "etc").set("registry.enabled", false))
+    // The registry is the default (slice 3): no setting at all selects it.
     def registry(c: TypesafeConfig) =
-      an[ChainSpecLoadException] should be thrownBy BlockchainsConfig(
-        c.set("network", "etc").set("registry.enabled", true)
-      )
+      an[ChainSpecLoadException] should be thrownBy BlockchainsConfig(c.set("network", "etc"))
 
     val missing = shippedBlockchains.set("custom-chains-dir", operatorDir.resolve("absent").toString)
     legacy(missing).blockchains.keySet should contain("etc")

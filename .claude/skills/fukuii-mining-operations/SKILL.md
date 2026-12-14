@@ -20,6 +20,10 @@ check `rpc_modules` first. `eth_mining`, `eth_hashrate`, `eth_coinbase` and the
 external-miner methods stay in `eth`. `eth_setEtherbase` is a deprecated alias of
 `miner_setEtherbase` (served only where `miner` is enabled).
 
+For the **stratum service** (ASICs and NiceHash connecting to the node) and the
+operator's cgminer miners (point-here, restore, restart), use
+`fukuii-stratum-operations`.
+
 ## When to use
 - Start or stop block production without restarting the node.
 - Confirm the node is actually mining and earning to the right address.
@@ -63,6 +67,7 @@ external-miner methods stay in `eth`. `eth_setEtherbase` is a deprecated alias o
 
 ## Deep reference
 - `docs/runbooks/mining-operations.md` (config, external-miner integration)
+- `../fukuii-stratum-operations/SKILL.md` and `docs/runbooks/stratum.md` (the stratum service, managed miners)
 - `src/main/resources/conf/base/mining.conf`, `base/pow.conf`
 
 ## Output

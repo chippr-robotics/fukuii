@@ -97,6 +97,8 @@ memtable flush or compaction stall inside RocksDB is held under that lock and **
 Engine API and RPC together** (spec 015 R2; one flush measured at 30 s on the Sepolia SSD). A range delete of about 140M
 keys ground for 30 minutes and pushed the container to its memory cgroup edge. The 16 GiB target host has seen I/O
 stalls and OOM kills on both Sepolia and Platåberget (spec 013 §1, spec 015).
+*Note (2026-12-11):* dbLock is per database since 2026-12-11 (B-776, spec 031 S7a); `createDB` alone is serialised by a
+static openLock. Within one database a write still blocks its reads.
 
 **Data model (how fukuii lays state out).** Execution reads every account and slot by walking the hexary trie, one point
 read per level (research F3); the flat account and slot stores exist but are written by SNAP only and **never read by
@@ -693,6 +695,8 @@ Sepolia node needed 1,400 GB to finish EG-4's 24 h follow.
   mode on ingest writes only (DC-3).
 - **FR-006** A read MUST never wait on a write in progress (DC-4); the process-wide read/write lock MUST be reduced to
   a close-fence.
+  *Note (2026-12-11):* dbLock is per database since 2026-12-11 (B-776, spec 031 S7a); `createDB` alone is serialised by
+  a static openLock. Within one database a write still blocks its reads.
 - **FR-007** Every read transaction MUST be bounded (DC-5); the system MUST export an oldest-reader lag gauge and log a
   reader past the configured threshold with its origin.
 - **FR-008** The system MUST export engine-neutral storage gauges through a `StorageMetrics` seam that replaces
@@ -1046,6 +1050,8 @@ after Track C's gate has reported; none of them has merged code.
 - **T-010 (standalone fix PR, after GT-0 reports; FR-031)** Replace `RocksDbDataSource.dbLock` with a close-fence (an
   open/closed state plus in-flight count); SC-004-style saturating-write test; `vault` owns, `eye` validates on
   Mordor and Platåberget. Ships on the RocksDB engine, independent of GT-1.
+  *Note (2026-12-11):* dbLock is per database since 2026-12-11 (B-776, spec 031 S7a); `createDB` alone is serialised by
+  a static openLock. Within one database a write still blocks its reads.
 - **T-011** *(moved)* Fixed-width `UInt256` is spec 021 (T-000..T-007 there).
 - **T-012 (Track R)** Bounded read executors and per-method caps (FR-027); circe streaming codecs for traces and logs
   (FR-029); `conduit` owns, `flow` reviews the streams, `prism` reviews.

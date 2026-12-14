@@ -72,12 +72,23 @@ object Bindings:
     case Key.Char(c) => byKey.get(Key.Char(c.toLower))
     case other       => byKey.get(other)
 
-  /** The key table as Help shows it: the keys, then what they do. The nine view keys are one row. */
-  def helpRows: Seq[(String, String)] =
+  /** What `key` does on a node that offers `views`: a view key of a view not offered is no key (the Mining view's `0`
+    * on an ETH-family chain, spec 031 S8).
+    */
+  def actionFor(key: Key, offered: TuiView => Boolean): Option[Action] = actionFor(key).filter {
+    case Action.OpenView(v) => offered(v)
+    case _                  => true
+  }
+
+  /** The key table as Help shows it: the keys, then what they do. The view keys of `offered` are two rows, `0 Mining`
+    * on the second where the node offers it.
+    */
+  def helpRows(offered: Seq[TuiView]): Seq[(String, String)] =
     def views(of: Seq[TuiView]) = of.map(v => s"${v.key} ${v.title}").mkString("  ")
-    val (first, second) = TuiView.values.toSeq.splitAt(5)
+    val (first, second) = offered.splitAt(5)
+    val keys = if second.exists(_.key == '0') then "6-9, 0" else "6-9"
     val rest = Global.filter(_.action match
       case Action.OpenView(_) => false
       case _                  => true
     )
-    (Seq("1-5" -> views(first), "6-9" -> views(second)) ++ rest.map(b => b.label -> b.what)) :+ ("l", "the Logs view")
+    (Seq("1-5" -> views(first), keys -> views(second)) ++ rest.map(b => b.label -> b.what)) :+ ("l", "the Logs view")

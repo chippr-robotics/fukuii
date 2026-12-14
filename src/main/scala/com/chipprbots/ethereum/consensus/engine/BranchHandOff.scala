@@ -4,6 +4,8 @@ import java.util.concurrent.atomic.AtomicReference
 
 import org.apache.pekko.util.ByteString
 
+import com.chipprbots.ethereum.utils.FenceState
+
 /** The hand-off of the consensus layer's branch from the p2p import path to the fork choice's recovery (spec 018 C5a,
   * B-297).
   *
@@ -38,6 +40,15 @@ object BranchHandOff:
 
     def bind(target: BranchHandOff): Unit = delegate.set(Some(target))
 
-    override def isBound: Boolean = delegate.get().isDefined
+    override def isBound: Boolean = delegate.get().exists(_.isBound)
 
     override def handOff(tip: ByteString, why: String): Boolean = delegate.get().exists(_.handOff(tip, why))
+
+  /** `handOff`, unbound in effect while the node is fenced (spec 023 S5b-3; `s5b-fence-impact.md`, beacon W1): from the
+    * fence's step 1 [[isBound]] is false, so the import path keeps its old path and stores no branch for a recovery
+    * that refuses new work at step 3, and a branch handed off all the same is answered false, not taken.
+    */
+  def unlessFenced(fence: FenceState)(deliver: (ByteString, String) => Boolean): BranchHandOff =
+    new BranchHandOff:
+      def handOff(tip: ByteString, why: String): Boolean = !fence.isFenced && deliver(tip, why)
+      override def isBound: Boolean = !fence.isFenced

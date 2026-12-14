@@ -2,7 +2,14 @@ package com.chipprbots.ethereum
 
 import com.typesafe.config.Config as TypesafeConfig
 
+import com.chipprbots.ethereum.chainspec.ChainRegistry
+import com.chipprbots.ethereum.chainspec.DeploymentDerivation
+import com.chipprbots.ethereum.consensus.mining.Protocol
+import com.chipprbots.ethereum.stratum.StratumConfig
+import com.chipprbots.ethereum.stratum.job.JobManagerConfig
+import com.chipprbots.ethereum.utils.BlockchainsConfig
 import com.chipprbots.ethereum.utils.Logger
+import com.chipprbots.ethereum.utils.NetworkType
 
 /** Validates critical configuration at startup, logging warnings for misconfigurations.
   *
@@ -47,17 +54,162 @@ object ConfigValidator extends Logger:
     "state-sync-persist-batch-size"
   )
 
+  /** Errors of `fukuii.role` (spec 023): a role that is not one of [[com.chipprbots.ethereum.utils.Role]]'s keys, and a
+    * miner or stratum server on a role other than `ingest`, the only role that imports blocks (DC-3, single writer).
+    */
+  def roleErrors(config: TypesafeConfig): List[String] =
+    import com.chipprbots.ethereum.utils.Role
+    if !config.hasPath("role") then Nil
+    else
+      Role.fromString(config.getString("role")) match
+        case Left(message)      => List(s"fukuii.role: $message")
+        case Right(Role.Ingest) => Nil
+        case Right(role) =>
+          def on(path: String) = config.hasPath(path) && config.getBoolean(path)
+          List(
+            Option.when(on("mining.mining-enabled"))(
+              s"fukuii.mining.mining-enabled = true needs role ingest, the only role that imports blocks; this process " +
+                s"runs role ${role.key}"
+            ),
+            Option.when(on("mining.stratum.enabled"))(
+              s"fukuii.mining.stratum.enabled = true needs role ingest, the only role that imports blocks; this " +
+                s"process runs role ${role.key}"
+            )
+          ).flatten :+ (role match
+            // sim holds no store: it reads a follower's state at a pinned block, on spec 018 Track R's bounded
+            // executors (spec 023 S9), neither of which this release has
+            case Role.Sim =>
+              "fukuii.role = sim: the sim role reads a follower's state on spec 018 Track R's executors (spec 023 " +
+                "S9), which this release does not have; run ingest"
+            // The start is gated on the role (S3), but a follower does not yet answer what the node asks of it: its
+            // head does not move without spec 026's apply loop, and the peer, sync and transaction queries an ingest
+            // answers wait on a peer manager and a sync that never start (B-816)
+            case _ =>
+              s"fukuii.role = ${role.key}: a follower starts once it follows the chain (spec 026) and answers the " +
+                "node's peer, sync and transaction queries without them (B-816); run ingest"
+          )
+
+  /** Errors of `fukuii.admin` (spec 023 S5a): a `drain-timeout` that is not positive, which would make every drain give
+    * up before it began. A value that is not a duration is a read failure of the configuration itself.
+    */
+  def adminErrors(config: TypesafeConfig): List[String] =
+    if !config.hasPath("admin.drain-timeout") then Nil
+    else
+      val drain = config.getDuration("admin.drain-timeout")
+      if drain.isZero || drain.isNegative then
+        List(s"fukuii.admin.drain-timeout = ${config.getString("admin.drain-timeout")}: it must be longer than zero")
+      else Nil
+
+  /** Errors of the root configuration, outside `fukuii`: a `fukuii-runtime.instances` block, which configured the
+    * multi-instance runtime that spec 023 removed (FR-006). Refused rather than ignored, so an operator who reuses that
+    * file is not left guessing which instance's settings the node read.
+    */
+  def validateRoot(root: TypesafeConfig): List[String] =
+    if root.hasPath("fukuii-runtime.instances") then
+      List(
+        "fukuii-runtime.instances: the multi-instance runtime was removed (spec 023). Run one process per chain " +
+          "(`fukuii <chain>`), each with its own configuration file; see docs/runbooks/operating-modes.md"
+      )
+    else Nil
+
   /** Returns the fatal errors in `config`. Warnings, including [[removedKeyWarnings]], are logged and do not stop
     * startup.
+    *
+    * The chain comes first: the checks after it read the configuration as the node will, with `mining.protocol` and
+    * `sync.do-snap-sync` derived from the chain (spec 024 DC-5).
+    *
+    * @param offline
+    *   the process is a tool that opens the database with the node stopped (`export`, `import`): no consensus client
+    *   drives it
     */
-  def validate(config: TypesafeConfig): List[String] =
-    removedKeyWarnings(config).foreach(warning => log.warn(warning))
+  def validate(
+      config: TypesafeConfig,
+      networkType: Option[NetworkType] = None,
+      offline: Boolean = false
+  ): List[String] =
+    val (chainErrors, derived) = chainChecks(config, offline)
+    removedKeyWarnings(derived).foreach(warning => log.warn(warning))
 
     val errors = List.newBuilder[String]
-    checkPortClash(config, errors)
-    errors ++= stateGuardErrors(config)
-    errors ++= ephemeryErrors(config)
+    errors ++= chainErrors
+    checkPortClash(derived, errors)
+    errors ++= stateGuardErrors(derived)
+    errors ++= ephemeryErrors(derived)
+    errors ++= stratumErrors(derived, networkType)
+    errors ++= roleErrors(derived)
+    errors ++= adminErrors(derived)
+    errors ++= com.chipprbots.ethereum.transactions.TxForwardConfig.errors(derived)
     errors.result()
+
+  /** The chain registry (spec 024): every entry valid, no key defined twice, the selected network one of its keys, and
+    * a profile that does not contradict it (DC-5). Each problem is one `[<Name>] <message>` line; shadowing notices are
+    * logged as warnings. Runs on the raw configuration, before `utils.Config` is read, so a refused chain stops the
+    * process before a datadir or port exists (SC-003). With `registry.enabled = false` (the legacy opt-out) nothing is
+    * refused.
+    *
+    * @param offline
+    *   as for [[validate]]; the default suits the offline tools that call this alone (`checkpoint`)
+    */
+  def registryErrors(config: TypesafeConfig, offline: Boolean = true): List[String] =
+    chainChecks(config, offline)._1
+
+  /** The chain errors, and `config` as the node will read it. With errors, or when the chain cannot be loaded at all,
+    * `config` comes back as it is: `utils.Config` then fails with the loader's own message.
+    */
+  private def chainChecks(config: TypesafeConfig, offline: Boolean): (List[String], TypesafeConfig) =
+    if !config.hasPath("blockchains") then (Nil, config)
+    else
+      val blockchains = config.getConfig("blockchains")
+      if !ChainRegistry.enabled(blockchains) then
+        (Nil, scala.util.Try(DeploymentDerivation.inject(config, BlockchainsConfig(blockchains))).getOrElse(config))
+      else
+        ChainRegistry.load(blockchains) match
+          case Left(errors) => (errors.toList.map(_.render), config)
+          case Right(registry) =>
+            registry.warnings.foreach(w => log.warn(w))
+            val network = if blockchains.hasPath("network") then blockchains.getString("network") else "etc"
+            registry.spec(network) match
+              case Left(unknown) => (List(unknown.render), config)
+              case Right(_) =>
+                val chains = registry.toBlockchainsConfig(network)
+                val errors = DeploymentDerivation.errors(config, chains, offline).map(_.render)
+                (errors, DeploymentDerivation.inject(config, chains))
+
+  /** The family of the selected chain, from the chain registry, where the registry is on and its entry is valid. */
+  def registryNetworkType(config: TypesafeConfig): Option[NetworkType] =
+    if !config.hasPath("blockchains") then None
+    else
+      val blockchains = config.getConfig("blockchains")
+      if !ChainRegistry.enabled(blockchains) then None
+      else
+        val network = if blockchains.hasPath("network") then blockchains.getString("network") else "etc"
+        // the selected entry's own result: another entry's error is registryErrors' to report
+        ChainRegistry
+          .report(blockchains)
+          .entries
+          .filter(_.chainKey == network)
+          .flatMap(_.result.toOption)
+          .headOption
+          .map(_.family.networkType)
+
+  /** `fukuii.mining.stratum` (spec 031 S3): its bounds, and, where it is enabled and the chain is known, the refusal of
+    * every chain but Ethereum Classic proof of work (FR-013). A `managed-miners` list (S8c, FR-068: unique names, valid
+    * addresses and ports, `api = "cgminer"`) is refused on any chain but ETC whether or not stratum is enabled. The
+    * node's own start checks the chain again before any listener binds, for the launchers that do not call
+    * [[validate]].
+    */
+  def stratumErrors(config: TypesafeConfig, networkType: Option[NetworkType]): List[String] =
+    StratumConfig.from(config) match
+      case Left(error) => List(error)
+      case Right(stratum) =>
+        lazy val network = networkType.orElse(registryNetworkType(config))
+        val protocol =
+          Protocol.find(if config.hasPath("mining.protocol") then config.getString("mining.protocol") else "pow")
+        val chain =
+          if stratum.enabled then network.flatMap(n => protocol.flatMap(StratumConfig.chainRefusal(n, _))) else None
+        // FR-068: a managed-miners list is refused off ETC whether or not stratum is enabled
+        val miners = network.flatMap(StratumConfig.managedMinersRefusal(_, stratum.managedMiners))
+        (chain.toList ++ miners.toList).distinct
 
   /** The bounds of `ephemery.refresh-timeout` (spec 028 SC-002): 10 s to 300 s. Fatal, like any configuration error. */
   def ephemeryErrors(config: TypesafeConfig): List[String] =
@@ -123,7 +275,10 @@ object ConfigValidator extends Logger:
     RemovedFastSyncKeys.filter(key => config.hasPath(s"sync.$key")).map {
       case "do-fast-sync" => doFastSyncWarning(config)
       case key            => s"fukuii.sync.$key is ignored: fast sync, the only reader of this key, was removed."
-    } ++ legacyRecoveryScanWarning(config)
+    } ++ legacyRecoveryScanWarning(config) ++ JobManagerConfig.RetiredKeys.collect {
+      case (key, replacement) if config.hasPath(key) =>
+        s"fukuii.$key is ignored: it was the stratum JobManager's hidden key in spec 031 S2. Use $replacement."
+    }
 
   /** `false` asked for the two legacy per-phase recovery scans. They were retired (B-217): they stopped at the first
     * absent node and settled the recovery flags on that partial walk, where the combined scan counts the hole and walks
@@ -152,7 +307,7 @@ object ConfigValidator extends Logger:
 
   /** Besu reference: BesuCommand.checkPortClash() (line 2711) — Set-based duplicate detection. Collects all enabled
     * service ports into a Set; any port appearing more than once is a conflict. Checks P2P, JSON-RPC HTTP, JSON-RPC WS,
-    * and Engine API ports.
+    * Engine API, admin, metrics and stratum ports.
     */
   private def checkPortClash(config: TypesafeConfig, errors: collection.mutable.Builder[String, List[String]]): Unit =
     val seen = collection.mutable.Set.empty[Int]
@@ -185,3 +340,10 @@ object ConfigValidator extends Logger:
     addIfEnabled(httpPort, httpEnabled, "JSON-RPC HTTP")
     addIfEnabled(wsPort, wsEnabled, "JSON-RPC WS")
     addIfEnabled(enginePort, engineEnabled, "Engine API")
+    // the admin listener (spec 023) and the metrics endpoint (the audit of 2026-12-11: it was never checked)
+    addIfEnabled(getInt("admin.port", default = 0), getBool("admin.enabled", default = false), "admin")
+    addIfEnabled(getInt("metrics.port", default = 0), getBool("metrics.enabled", default = false), "metrics")
+    // every stratum listener (spec 031 S3); a config whose stratum block does not parse is refused by stratumErrors
+    StratumConfig.from(config).foreach { stratum =>
+      stratum.listeners.foreach(l => addIfEnabled(l.port, stratum.enabled, s"stratum listener ${l.index}"))
+    }

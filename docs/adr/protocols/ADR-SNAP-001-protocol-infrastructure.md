@@ -154,8 +154,8 @@ See `docs/architecture/SNAP_SYNC_IMPLEMENTATION.md` for detailed roadmap.
 
 - **Issue**: Block sync issue (peer disconnects due to bestBlock=0)
 - **Issue Comment**: "continue on this plan and implement snap sync into fukuii to improve sync"
-- **SNAP Protocol Spec**: https://github.com/ethereum/devp2p/blob/master/caps/snap.md
-- **ETH Protocol Spec**: https://github.com/ethereum/devp2p/blob/master/caps/eth.md
+- **SNAP Protocol Spec**: https://github.com/ethereum/network-specs/blob/master/execution/snap.md
+- **ETH Protocol Spec**: https://github.com/ethereum/network-specs/blob/master/execution/eth.md
 - **Geth SNAP Implementation**: https://github.com/ethereum/go-ethereum/tree/master/eth/protocols/snap
 - **Performance Data**: SNAP sync is 80.6% faster, 99.26% less upload, 53.33% less download
 

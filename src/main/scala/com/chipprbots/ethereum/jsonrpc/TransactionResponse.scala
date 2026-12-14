@@ -115,12 +115,12 @@ object TransactionResponse:
             Some(encodeAuthorizationList(tx.authorizationList))
           )
         case tx: FrameTransaction =>
-          // EIP-8141: `maxFeePerGas` carries `max_fee` (the budget, kept as before); the frames and `maxFee` are added
-          // below; the sender is `from` (execution-apis PR-907).
+          // EIP-8141: `maxFee` (the budget, a total in wei, added below) is not a per-gas `maxFeePerGas`, which
+          // go-ethereum's RPCTransaction leaves out for this type; the sender is `from` (execution-apis PR-907).
           (
             BigInt(6),
             Some(tx.chainId),
-            Some(tx.maxFee),
+            None,
             Some(tx.maxPriorityFeePerGas),
             None,
             None,
@@ -170,10 +170,8 @@ object TransactionResponse:
       // uint64 bit pattern -> unsigned BigInt; see BlockResponse.scala for the sign-extension bug this avoids.
       blockTimestamp = blockHeader.map(h => h.unixTimestamp.toUnsignedBigInt),
       maxFee = frameTx.map(_.maxFee),
-      nonceKeys = frameTx.flatMap(_.frameNonce match
-        case FrameNonce.Keyed(keys, _) => Some(keys)
-        case _                         => None
-      ),
+      // EIP-8141 @ 2a8d5a46: every type 0x06 object carries `nonceKeys`, `[]` for any valid transaction.
+      nonceKeys = frameTx.map(_.nonceKeys),
       frames = frameTx.map(_.frames)
     )
 

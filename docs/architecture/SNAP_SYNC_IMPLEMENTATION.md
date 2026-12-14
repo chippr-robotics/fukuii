@@ -231,7 +231,7 @@ To complete SNAP sync implementation, the following work is needed (in priority 
 
 ## Technical References
 
-- **SNAP Protocol Specification**: https://github.com/ethereum/devp2p/blob/master/caps/snap.md
+- **SNAP Protocol Specification**: https://github.com/ethereum/network-specs/blob/master/execution/snap.md
 - **Geth Implementation**: https://github.com/ethereum/go-ethereum/tree/master/eth/protocols/snap
 - **EIP-2124 Fork ID**: https://eips.ethereum.org/EIPS/eip-2124
 

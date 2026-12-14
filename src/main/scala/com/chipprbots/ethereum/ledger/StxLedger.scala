@@ -30,6 +30,7 @@ import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
 import com.chipprbots.ethereum.transactions.ForkPoint
 import com.chipprbots.ethereum.transactions.TxTypeGate
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.vm.CodeStoreOutOfGas
 import com.chipprbots.ethereum.vm.EvmConfig
 import com.chipprbots.ethereum.vm.ExecutionTracer
@@ -43,7 +44,7 @@ class StxLedger(
     evmCodeStorage: EvmCodeStorage,
     blockPreparator: BlockPreparator,
     configBuilder: BlockchainConfigBuilder
-):
+) extends Logger:
   import configBuilder.*
 
   /** Runs `stx` on the bare VM: the upfront charge at `gasPrice`, the intrinsic cost, and the top-level frame, with no
@@ -97,11 +98,14 @@ class StxLedger(
       // What block execution does before each transaction (BlockPreparator.executeTransactions): the sender exists.
       val worldWithSender =
         world.saveAccount(sender, world.getAccount(sender).getOrElse(Account.empty(blockchainConfig.accountStartNonce)))
-      tracer.foreach(_.onTxStart(sender, tx.receivingAddress, tx.gasLimit.value, tx.value, tx.payload))
+      // A frame transaction has no top-level call: its frame loop starts and ends the trace itself (PR-909).
+      val framed = tx.isInstanceOf[FrameTransaction]
+      if !framed then tracer.foreach(_.onTxStart(sender, tx.receivingAddress, tx.gasLimit.value, tx.value, tx.payload))
       val result = blockPreparator.executeTransaction(stx.tx, sender, blockHeader, worldWithSender, tracer = tracer)
-      tracer.foreach(
-        _.onTxEnd(result.gasUsed, result.vmReturnData, result.vmError.map(ProgramErrorText.vmErrorMessage))
-      )
+      if !framed then
+        tracer.foreach(
+          _.onTxEnd(result.gasUsed, result.vmReturnData, result.vmError.map(ProgramErrorText.vmErrorMessage))
+        )
       result
 
   /** Like `simulateTransaction` but threads an optional EVM tracer into the run. Used by `debug_traceTransaction` /
@@ -166,9 +170,10 @@ class StxLedger(
       tracer: ExecutionTracer
   ): TxResult = stx.tx.tx match
     // EIP-8141: a frame transaction (only ever one replayed from a block; no RPC builds one) runs the block's frame loop,
-    // so the world the replay hands on is the one import produced. Its frames are not traced yet (B-733).
+    // so the world the replay hands on is the one import produced. The tracer sees every frame (execution-apis PR-909):
+    // the frame loop tells it the transaction's start and end itself, with the receipt's figures.
     case _: FrameTransaction =>
-      blockPreparator.executeTransaction(stx.tx, stx.senderAddress, blockHeader, world)
+      blockPreparator.executeTransaction(stx.tx, stx.senderAddress, blockHeader, world, tracer = Some(tracer))
     case _ => simulateSingleCallWithTracer(stx, blockHeader, world, tracer)
 
   private def simulateSingleCallWithTracer(
@@ -268,7 +273,17 @@ class StxLedger(
       val afterPreamble =
         BlockExecution.applyBlockPreamble(preambleBlock, blockHeader.number.value, world0, accessList = None)
       (0 until txIndex).foldLeft(afterPreamble) { (world, i) =>
-        replayTransaction(txs(i), blockHeader, world, tracer = None).worldState
+        try replayTransaction(txs(i), blockHeader, world, tracer = None).worldState
+        catch
+          // A stored block cannot hold an invalid frame transaction (import rejects it), so this replay has diverged
+          // from import. The transaction has no receipt and changed nothing: the world carries on, so the transactions
+          // after it still trace (execution-apis PR-909), and the divergence is said here.
+          case e: InvalidFrameTransaction =>
+            log.error(
+              s"Replay diverged from import: frame transaction ${e.txHash} of block ${blockHeader.number} " +
+                s"(${blockHeader.hashAsHexString}) is invalid on replay (${e.reason}); the world is carried forward unchanged"
+            )
+            world
       }
 
   // ─── Message calls (eth_call, eth_estimateGas, eth_createAccessList, debug_traceCall, trace_call, GraphQL) ───────

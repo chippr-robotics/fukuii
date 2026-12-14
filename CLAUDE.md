@@ -44,8 +44,8 @@ config uses `OsakaOpCodes` / `forTimestamp()`.
 | `sbt "testOnly *Foo*"` | Single test class (seconds) | After each phase that changes logic — not compile-only phases |
 | `./scripts/fukuii-test only "*Foo*"` | Wrapper for targeted test | Same as testOnly — prefer this form |
 | `./scripts/fukuii-test essential` | Full testEssential via wrapper | **End of thread only, once** — 24 min, do not run between phases |
-| `./scripts/fukuii-test quick` | `crypto / test` only (~20 s) | Fast smoke check of the crypto sub-module |
-| `sbt testEssential` | Tier 1 full suite (24 min, 7,219 root tests plus rlp 46, bytes 11, crypto 80) | End of thread only — stalls development if run mid-thread |
+| `./scripts/fukuii-test quick` | `crypto / testOnly -- -l DifferentialTest` (~35 s); plain `crypto / test` adds the full recovery differential (B-870, ~3.5 min), which CI runs in its own step on PRs touching `ECDSASignature.scala` and weekly in `testComprehensive` | Fast smoke check of the crypto sub-module |
+| `sbt testEssential` | Tier 1 full suite (24 min, 7,219 root tests plus rlp 46, bytes 11, crypto 101) | End of thread only — stalls development if run mid-thread |
 | `sbt testStandard` | Tier 2 tests | Before opening a PR |
 | `sbt testComprehensive` | Tier 3 full compliance suite (<3 h) | Release gate only |
 | `sbt testVM testCrypto` | Tagged test subsets | Targeted validation of specific subsystem |
@@ -240,6 +240,10 @@ For comprehensive changes, cycle through:
 
 ## Conventions
 
+- **Every PR targets `staging`, never `main`.** `main` receives only promotions from staging (`.github/VERSIONING.md`).
+  A PR into `main` skips staging's version bump and leaves staging behind, which breaks other sessions branching from
+  it. Cut branches from `origin/staging`; a commit that reached `main` some other way goes back to staging first
+  (VERSIONING.md, "Releasing a minor version", step 0).
 - Add files to git individually; know what you're committing (avoid `git add .`).
 - Agents joining or leaving: adding a file to `.claude/agents/` (or retiring one) comes with a crier-drafted "Meet <name>" (or farewell) blog post and Discord note, posted on the maintainer's approval. The agents have characters; the community should know who they are.
 - Changelog: add a fragment, `changelog.d/<id>.<section>.md` (see `changelog.d/README.md`); never edit `CHANGELOG.md`, which `scripts/changelog/assemble.py` writes at release prep.
