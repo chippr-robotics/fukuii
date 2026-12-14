@@ -21,14 +21,10 @@ for testing that.
 
 ![The fukuii console on hegota-devnet-0: the peer radar and the list of connected clients](../images/hegota-devnet-0-peers.svg)
 
-The node runs fukuii v0.14.82, with the fix below, and Lighthouse. The console shows it at the head with its peers:
+The node runs a fukuii 0.14.82 development build with Lighthouse. The console shows it at the head with its peers:
 Geth, Besu, Erigon, Reth, ethrex and Nimbus nodes, with Nethermind connected at other times. It has refused no block, and at each check, once
 a minute, its block hash, state root and receipts root were the same as the devnet's public RPC. The longer run, 24
 hours at the head, has started.
-
-It has already found a bug. At the head, where blocks arrive from the consensus client, `eth_syncing` still reported the
-node as syncing, from a block number that had stopped moving. The chain itself was right; the answer about it was not.
-The node on the devnet runs the [fix](https://github.com/chippr-robotics/fukuii/pull/2345), and the case now passes.
 
 The chain is a good test on its own. In a sample of one block in five after the fork, 95% of the transactions were
 frame transactions (EIP-8141), many of them carrying leanSPHINCS post-quantum proofs.
