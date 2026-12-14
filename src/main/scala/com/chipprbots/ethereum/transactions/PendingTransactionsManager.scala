@@ -282,7 +282,9 @@ object PendingTransactionsManager:
     */
   case class ServePooledTransactions(requestId: BigInt, hashes: Seq[ByteString], peerId: PeerId) extends Command
 
-  /** The network forms (full sidecars) the pool holds for `hashes`: what answers an eth/72 GetCells. */
+  /** The network forms (full sidecars) the pool holds for the blob transactions among `hashes`: what answers an eth/72
+    * GetCells. A blob-carrying frame transaction's is left out, as it is from every reply to a peer (B-901).
+    */
   case class GetBlobSidecarsReq(hashes: Seq[ByteString], replyTo: ActorRef[BlobSidecarsResponse]) extends Command
 
   case class BlobSidecarsResponse(networkForms: Map[ByteString, ByteString])
@@ -783,8 +785,9 @@ object PendingTransactionsManager:
       * hashes and commitments; the payload build serves a version-1 sidecar's cell proofs from here as they are. Its
       * two writers, both through [[storeSidecar]]: [[admit]], with the forms a peer's reply brought, each checked by
       * [[withValidSidecars]] first (skipped only for the very bytes already held, [[alreadyVerified]]); and
-      * [[addOrOverride]], from [[SubmitLocalTransaction]] (checked by `TxAdmission.admitLocal` before it is sent) and
-      * from [[AddOrOverrideTransaction]], which stores its bytes unverified and is for the specs only.
+      * [[addOrOverride]], from [[SubmitLocalTransaction]] (checked by `TxAdmission.admitLocal` before it is sent: a
+      * blob transaction's, and a blob-carrying frame transaction's, B-901) and from [[AddOrOverrideTransaction]], which
+      * stores its bytes unverified and is for the specs only.
       */
     var blobTxNetworkBytes: VectorMap[ByteString, ByteString] = VectorMap.empty
 
@@ -1268,9 +1271,8 @@ object PendingTransactionsManager:
 
         // EIP-8141 frame transactions (spec 033 T007 P4): announced by hash only, as a blob tx is, and only one the pool
         // holds now (an `AnnounceTransactions` for a peer's Transactions message names txs before admission, and an
-        // evicted or refused one must not be re-propagated), with no blob versioned hashes (a blob-carrying frame tx
-        // travels only in its EIP-7594 wrapper, which this pool does not take yet: slice P8) and only while type 6 is
-        // active at the head.
+        // evicted or refused one must not be re-propagated), with no blob versioned hashes ([[frameServable]]: a
+        // blob-carrying one stays on this node, B-901) and only while type 6 is active at the head.
         val announceFrames = txs.exists(_.tx.isInstanceOf[FrameTransaction]) && frameGossipActive()
         val txSeq = txs
           .groupBy(_.hash)
@@ -2401,6 +2403,26 @@ object PendingTransactionsManager:
             )
             Left(TxAdmission.Rejection.FrameRetry("the head's state could not be read"))
 
+    /** Whether `networkForm` is an EIP-8141 frame transaction's (its type byte leads it), not a blob transaction's. */
+    def isFrameForm(networkForm: ByteString): Boolean = networkForm.headOption.contains(FrameTransaction.Type)
+
+    /** The pool's own guard on a blob-carrying frame transaction a local submission hands it (B-901): refused where
+      * this node takes none, and one without its sidecar's network form wherever it does. Admission
+      * ([[TxAdmission.frameSidecarRejection]]) has verified the sidecar before it is sent here; this only keeps a
+      * caller that skipped it from pooling one that a payload could not carry.
+      */
+    def blobFrameRejection(
+        stx: SignedTransaction,
+        networkForm: Option[ByteString],
+        head: BlockHeader
+    ): Option[TxAdmission.Rejection] =
+      stx.tx match
+        case ft: FrameTransaction if ft.blobVersionedHashes.nonEmpty =>
+          if !TxAdmission.blobFramesTaken(txPoolConfig.localBlobFrames, head.unixTimestamp) then
+            FramePoolAdmission.notYetRejection(ft)
+          else Option.unless(networkForm.exists(isFrameForm))(TxAdmission.Rejection.MissingSidecar)
+        case _ => None
+
     /** [[submitLocal]] at the head its admission read. */
     def submitLocalAt(msg: SubmitLocalTransaction): Unit =
       val SubmitLocalTransaction(stx, sender, account, head, blobRawBytesOpt, replyTo, deps) = msg
@@ -2412,7 +2434,7 @@ object PendingTransactionsManager:
         case (ft: FrameTransaction, Some(d)) =>
           FramePoolAdmission.classify(ft).fold(_ => Set.empty, FrameSignerLimit.uses(d, _))
         case _ => Set.empty
-      val rejection =
+      def poolRules: Option[TxAdmission.Rejection] =
         if !TxAdmission.poolStateRulesApply then
           // ETC (B-880, owner's decision 2026-12-12): of the pool-state rules only the two a replacement meets, as
           // core-geth applies them to a local tx too: the price bump (legacypool `list.Add`) and the overdraft of
@@ -2432,6 +2454,7 @@ object PendingTransactionsManager:
             txPoolConfig.priceBump,
             txPoolConfig.blobPriceBump
           )
+      val rejection = blobFrameRejection(stx, blobRawBytesOpt, head).orElse(poolRules)
       // EIP-8141 step 8 (slice P6): the payer's exposure, the paymaster cap and the frame capacity
       val frameVictims: Either[TxAdmission.Rejection, Seq[(SignedTransactionWithSender, TxAdmission.Rejection)]] =
         (rejection, stx.tx) match
@@ -3357,8 +3380,9 @@ object PendingTransactionsManager:
         .exists(head => TxTypeGate.activeTypes(ForkPoint.admission(head)).contains(FrameTransaction.Type))
 
     /** Whether the pooled frame transaction `hash` may be announced or served: pooled, and without blob versioned
-      * hashes. A blob-carrying frame transaction goes in the EIP-7594 wrapper only, and the pool does not take one
-      * (slice P8; admission is B-901), so none is pooled; this is the guard that keeps it so on the wire.
+      * hashes. A blob-carrying one is pooled only when submitted to this node (`txPool.local-blob-frame-transactions`,
+      * B-901), for the node's own payloads: the pool's support for it is not agreed between clients yet, so it stays
+      * off the wire in every form, its cells among them ([[GetBlobSidecarsReq]]).
       */
     def frameServable(ft: FrameTransaction, hash: ByteString): Boolean =
       ft.blobVersionedHashes.isEmpty && pendingTransactions.asMap().containsKey(hash)
@@ -4209,7 +4233,11 @@ object PendingTransactionsManager:
           Behaviors.same
 
         case GetBlobSidecarsReq(hashes, replyTo) =>
-          replyTo ! BlobSidecarsResponse(hashes.iterator.flatMap(h => blobTxNetworkBytes.get(h).map(h -> _)).toMap)
+          // what answers a peer's GetCells: a blob transaction's sidecar only, never a frame transaction's
+          // ([[frameServable]], B-901)
+          replyTo ! BlobSidecarsResponse(
+            hashes.iterator.flatMap(h => blobTxNetworkBytes.get(h).filterNot(isFrameForm).map(h -> _)).toMap
+          )
           Behaviors.same
 
         // The pool's size without a copy of it (B-196): what a once-a-second watcher needs.
