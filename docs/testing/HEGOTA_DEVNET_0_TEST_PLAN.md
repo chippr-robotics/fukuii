@@ -26,15 +26,16 @@ whose README has the setup.
   shows that fukuii admitted it, relayed it, and that another client accepted it.
 - **Independent tools.** Transactions, hashes and proofs are made without fukuii's code: `rlp`, libsecp256k1, and leanVM
   (`py-lean-pq==0.23.0b3`, the version the execution specs pin).
-- **Two answers for each receipt.** fukuii's receipt and raw transaction are compared with the reference's, field by
-  field: payer, status and gas of each frame, logs. State is read back: code, nonce, balance, storage.
+- **Two answers for each receipt.** fukuii's receipt and transaction are compared with the reference's, field by field:
+  payer, status and gas of each frame, logs. Where a client still uses an earlier draft's field names for a frame's
+  gas, the values are compared, not the names. State is read back: code, nonce, balance, storage.
 - **Both directions.** Each thing that must work has a counterpart that must be refused.
 - **Throwaway accounts.** Turning off an account's ECDSA key cannot be undone, so it only happens to accounts made for
   the run.
 
 ## Cases
 
-Status: **pass** and **fail** have run; **ready** is written and has not run against the devnet yet.
+Status on 2026-12-14: **pass** and **fail** have run; **ready** is written and has not run against the devnet yet.
 
 ### A. Follow (T010)
 
@@ -58,40 +59,40 @@ Status: **pass** and **fail** have run; **ready** is written and has not run aga
 
 | # | Case | Expected | Status |
 |---|---|---|---|
-| C1 | EIP-1559 transfer (baseline) | mined | ready |
-| C2 | Frame transfer approved by the default code | frames 1, 1, 1; the hash is EIP-8141's two-part hash | ready |
-| C3 | The same with a leanSPHINCS proof as well | mined | ready |
-| C4 | Expiry verifier frame, deadline ahead | mined | ready |
-| C5 | Atomic batch, all frames succeed | both transfers applied | ready |
-| C6 | Atomic batch, the second frame fails | frames 1, 0, 2 (skipped); the first transfer is rolled back | ready |
-| C7 | Sponsored: another account pays | `payer` is the sponsor; the sender's balance does not change | ready |
-| C8 | One bit changed in a leanSPHINCS signature, its key, or a secp256k1 proof | refused | ready |
-| C9 | Body changed after signing; no proof of the sender | refused | ready |
-| C10 | Used nonce, non-empty `nonce_keys`, another chain's id | refused | ready |
-| C11 | Deadline in the past; more than 100,000 verification gas | refused | ready |
-| C12 | Frame transaction that carries a blob | refused: a known deviation, see [Limits](#limits) | ready |
+| C1 | EIP-1559 transfer (baseline) | mined | pass |
+| C2 | Frame transfer approved by the default code | frames 1, 1, 1; the hash is EIP-8141's two-part hash | pass |
+| C3 | The same with a leanSPHINCS proof as well | mined | pass |
+| C4 | Expiry verifier frame, deadline ahead | mined | pass |
+| C5 | Atomic batch, all frames succeed | both transfers applied | pass |
+| C6 | Atomic batch, the second frame fails | frames 1, 0, 2 (skipped); the first transfer is rolled back | pass |
+| C7 | Sponsored: another account pays | `payer` is the sponsor; the sender's balance does not change | pass |
+| C8 | One bit changed in a leanSPHINCS signature, its key, or a secp256k1 proof | refused | pass |
+| C9 | Body changed after signing; no proof of the sender | refused | pass |
+| C10 | Used nonce, non-empty `nonce_keys`, another chain's id | refused | pass |
+| C11 | Deadline in the past; more than 100,000 verification gas | refused | pass |
+| C12 | Frame transaction that carries a blob | refused: a known deviation, see [Limits](#limits) | refused, as expected |
 
 ### D. Accounts and keys (`keys`)
 
 | # | Case | Expected | Status |
 |---|---|---|---|
-| D1 | Upgrade whose wallet setup fails | the delegation is undone and the ECDSA key still works | ready |
-| D2 | **Upgrade:** set-delegate and a leanSPHINCS key in one atomic batch | code is `0xef0101 ‖ wallet` on both clients | ready |
-| D3 | **Revoked ECDSA key:** EIP-1559 transaction | refused | ready |
-| D4 | Revoked ECDSA key: frame transaction proven by it alone | refused | ready |
-| D5 | Revoked ECDSA key: `ecRecover` of its signature (EIP-8151) | the address before the upgrade, empty after | ready |
-| D6 | Revoked ECDSA key: EIP-7702 authorization | transaction mined, authorization skipped, code and nonce unchanged | ready |
-| D7 | The leanSPHINCS key alone sends | mined | ready |
-| D8 | **Rotate** the leanSPHINCS key, the new key proving itself | the new key works | ready |
-| D9 | **Revoked leanSPHINCS key:** frame transaction proven by the old one | refused | ready |
-| D10 | Redelegate with `SETSELFDELEGATE` | new delegate, ECDSA still off, the key survives | ready |
-| D11 | The other route: EIP-7702 delegation first, ECDSA turned off later | D3 to D7 hold for it too | ready |
+| D1 | Upgrade whose wallet setup fails | the delegation is undone and the ECDSA key still works | pass |
+| D2 | **Upgrade:** set-delegate and a leanSPHINCS key in one atomic batch | code is `0xef0101 ‖ wallet` on both clients | pass |
+| D3 | **Revoked ECDSA key:** EIP-1559 transaction | refused | pass |
+| D4 | Revoked ECDSA key: frame transaction proven by it alone | refused | pass |
+| D5 | Revoked ECDSA key: `ecRecover` of its signature (EIP-8151) | the address before the upgrade, empty after | pass |
+| D6 | Revoked ECDSA key: EIP-7702 authorization | transaction mined, authorization skipped, code and nonce unchanged | pass |
+| D7 | The leanSPHINCS key alone sends | mined | pass |
+| D8 | **Rotate** the leanSPHINCS key, the new key proving itself | the new key works | pass |
+| D9 | **Revoked leanSPHINCS key:** frame transaction proven by the old one | refused | pass |
+| D10 | Redelegate with `SETSELFDELEGATE` | new delegate, ECDSA still off, the key survives | pass |
+| D11 | The other route: EIP-7702 delegation first, ECDSA turned off later | D3 to D7 hold for it too | pass |
 
 ### E. Staking and unstaking (`stake`, `unstake`)
 
 | # | Case | Expected | Status |
 |---|---|---|---|
-| E1 | Deposit 32 ETH or more (EIP-6110) | a deposit request in the block; the validator activates | ready |
+| E1 | Deposit 32 ETH or more (EIP-6110) | a deposit request in the block; the validator activates | running: 3 deposits of 34 ETH mined and queued on the beacon chain, not active yet |
 | E2 | Partial withdrawal (EIP-7002) | a request in the block; the amount reaches the withdrawal address | ready |
 | E3 | Consolidation of one validator into another (EIP-7251) | a request in the block; the balance moves | ready |
 | E4 | Full exit (EIP-7002) | the validator exits; the balance returns | ready |

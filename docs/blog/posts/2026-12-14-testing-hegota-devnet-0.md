@@ -8,7 +8,7 @@ slug: testing-hegota-devnet-0
 description: fukuii follows hegota-devnet-0, the first Hegotá devnet, from genesis. This is the plan to test frame transactions, post-quantum keys, key revocation and staking on it.
 ---
 
-# fukuii is on hegota-devnet-0: what we test next
+# fukuii is on hegota-devnet-0: how we test it
 
 hegota-devnet-0, the first devnet for Ethereum's Hegotá upgrade, started today. A fukuii node has executed it from
 genesis, across the Bogotá fork, to the head. Following a chain shows that a client agrees with blocks other clients
@@ -83,8 +83,10 @@ Nothing to switch on. Bogotá is not scheduled on any chain fukuii ships, and Et
 devnet. If you work on another client, the script is a plain Python program that talks JSON-RPC, so you can point it at
 your own node.
 
-The preflight checks, which send nothing to the chain, have passed. The transaction, key and staking tests are written
-and have not run yet. We will publish what they find, including what breaks.
+Steps 1 to 4 have had their first run, and every case gave the expected result: the transactions were mined, and the
+retired keys were refused in every place we tried them. Three validator deposits are in the beacon chain's queue; the
+unstaking tests wait for them to activate. The plan has the status of each case, and we will publish what the rest
+finds, including what breaks.
 
 Test plan: [hegota-devnet-0 test plan](../../testing/HEGOTA_DEVNET_0_TEST_PLAN.md) · Spec:
 [033 hegota-devnet-0 participation](https://github.com/chippr-robotics/fukuii/blob/main/specs/033-bogota-devnet-3/spec.md)

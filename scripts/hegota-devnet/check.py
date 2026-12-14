@@ -17,6 +17,7 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.request
 from dataclasses import replace
 from pathlib import Path
@@ -46,6 +47,14 @@ class Rpc:
             try:
                 out = json.load(urllib.request.urlopen(req, timeout=30))
                 return sorted(out, key=lambda r: r["id"])
+            except urllib.error.HTTPError as e:
+                try:  # a proxy may answer a JSON-RPC error with an HTTP error status
+                    out = json.loads(e.read())
+                    return sorted(out if isinstance(out, list) else [out] * len(q), key=lambda x: x.get("id") or 0)
+                except ValueError:
+                    if attempt == 3:
+                        raise e from None
+                    time.sleep(2)
             except (OSError, ValueError):
                 if attempt == 3:
                     raise
@@ -143,13 +152,30 @@ class Run:
         return None
 
     def reference_agrees(self, h):
-        """The reference's receipt and transaction for `h`, against the node's. Returns the differences."""
+        """The reference's receipt and transaction for `h`, against the node's. Returns the differences. Clients add
+        fields of their own, so the fields both report are compared, and the ones that matter must be there."""
+        must = {"status", "type", "from", "gasUsed", "cumulativeGasUsed", "effectiveGasPrice", "blockHash", "logs", "logsBloom"}
         for _ in range(30):
-            calls = [("eth_getTransactionReceipt", h), ("eth_getRawTransactionByHash", h)]
-            theirs = [x.get("result") for x in self.ref.batch(calls)]
-            if theirs[0]:
-                ours = [x.get("result") for x in self.node.batch(calls)]
-                return diff(norm(ours[0]), norm(theirs[0]), "receipt") + diff(ours[1], theirs[1], "raw")
+            theirs = [norm(self.ref(m, h)) for m in ("eth_getTransactionReceipt", "eth_getTransactionByHash")]
+            if theirs[0] and theirs[1].get("blockHash"):
+                ours = [norm(self.node(m, h)) for m in ("eth_getTransactionReceipt", "eth_getTransactionByHash")]
+                for f in theirs[0].get("frameReceipts") or []:
+                    # Some clients answer gasUsed: [execution, state]. execution-apis PR-907, go-ethereum and fukuii
+                    # have three numbers. The values are compared, not the form.
+                    if isinstance(f.get("gasUsed"), list):
+                        e, st = (int(x, 16) for x in f["gasUsed"])
+                        f |= {"gasUsed": hex(e + st), "executionGasUsed": hex(e), "stateGasUsed": hex(st)}
+                for f in theirs[1].get("frames") or []:  # older names of the same two fields, in some clients
+                    for old, new in (("gasLimit", "executionGas"), ("stateGasLimit", "stateGas")):
+                        if old in f and new not in f:
+                            f[new] = f.pop(old)
+                if ours[0]["type"] == "0x6":
+                    must |= {"payer", "frameReceipts"}
+                bad = [f"{n} receipt lacks {sorted(must - set(x))}" for n, x in (("node", ours[0]), ("reference", theirs[0])) if must - set(x)]
+                for name, a, b in zip(("receipt", "tx"), ours, theirs):
+                    both = set(a) & set(b)
+                    bad += diff({k: a[k] for k in both}, {k: b[k] for k in both}, name)
+                return bad
             time.sleep(2)
         return ["the reference has no receipt"]
 
