@@ -252,6 +252,14 @@ trait TxPoolConfig:
     */
   val blobSidecarBudgetBytes: Long = TxPoolConfig.DefaultBlobSidecarBudgetBytes
 
+  /** Whether the pool takes an EIP-8141 frame transaction that carries blobs (type 0x06 with blob versioned hashes)
+    * submitted to this node in its EIP-7594 network form (`local-blob-frame-transactions`, B-901). It is checked as a
+    * blob transaction is, KZG cell proofs included, and can go into the node's own payloads; it is never announced or
+    * served to a peer, and a peer's is refused whatever this says. Used only where type 0x06 is active (Bogotá on an
+    * ETH chain).
+    */
+  val localBlobFrames: Boolean = false
+
   /** Most transaction hashes whose per-peer "known" sets are tracked, and how long an entry lives untouched. */
   val knownTxMaxEntries: Int = TxPoolConfig.DefaultKnownTxMaxEntries
   val knownTxTtl: FiniteDuration = TxPoolConfig.DefaultKnownTxTtl
@@ -364,6 +372,9 @@ object TxPoolConfig:
       override val blobSidecarBudgetBytes: Long =
         if txPoolConfig.hasPath("blob-sidecar-budget") then txPoolConfig.getBytes("blob-sidecar-budget").longValue
         else TxPoolConfig.DefaultBlobSidecarBudgetBytes
+      override val localBlobFrames: Boolean =
+        txPoolConfig.hasPath("local-blob-frame-transactions") &&
+          txPoolConfig.getBoolean("local-blob-frame-transactions")
       override val knownTxMaxEntries: Int =
         if txPoolConfig.hasPath("known-tx-max-entries") then txPoolConfig.getInt("known-tx-max-entries")
         else TxPoolConfig.DefaultKnownTxMaxEntries

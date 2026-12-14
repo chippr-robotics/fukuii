@@ -57,3 +57,14 @@ class ConfigSpec extends AnyFlatSpec with Matchers:
     // the shipped base configuration carries the default
     TxPoolConfig(shipped).frameUnpaidBuilds shouldBe 3
   }
+
+  "txPool.local-blob-frame-transactions" should "be off unless the operator sets it (B-901)" taggedAs (UnitTest) in {
+    val shipped = ConfigFactory.load().getConfig("fukuii")
+    def pool(body: String): TxPoolConfig =
+      TxPoolConfig(ConfigFactory.parseString(s"txPool { $body }").withFallback(shipped))
+    // shipped, and in a configuration that predates the key
+    TxPoolConfig(shipped).localBlobFrames shouldBe false
+    TxPoolConfig(shipped.withoutPath("txPool.local-blob-frame-transactions")).localBlobFrames shouldBe false
+    pool("local-blob-frame-transactions = true").localBlobFrames shouldBe true
+    pool("local-blob-frame-transactions = false").localBlobFrames shouldBe false
+  }
