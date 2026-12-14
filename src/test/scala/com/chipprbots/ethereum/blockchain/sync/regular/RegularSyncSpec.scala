@@ -336,6 +336,25 @@ class RegularSyncSpec
       while importLock.waiting == 0 && System.nanoTime() < deadline do Thread.onSpinWait()
       importLock.waiting > 0
 
+  /** Regular sync on a chain that follows a consensus layer (`merged`; proof of work otherwise), told by a peer of
+    * block 5, with no import of its own: the blocks reach the store as `engine_newPayload` and the fork choice bring
+    * them.
+    */
+  abstract class FollowingTheConsensusLayer(merged: Boolean = true) extends Fixture:
+    implicit override def blockchainConfig: BlockchainConfig =
+      super.blockchainConfig.copy(terminalTotalDifficulty = Option.when(merged)(BigInt(0)))
+
+    regularSync ! SyncProtocol.ProgressProtocol.StartedFetching
+    regularSync ! SyncProtocol.ProgressProtocol.GotNewBlock(5)
+
+    def storeAsHead(block: Block): Unit =
+      blockchainWriter.save(block, Nil, ChainWeight.totalDifficultyOnly(20000), saveAsBestBlock = true)
+
+    def name(block: Block, held: Boolean): Unit =
+      regularSync ! SyncProtocol.NewCanonicalHead(block.hash.value, Option.when(held)(block.header))
+
+    def status(): SyncProtocol.Status = getSyncStatus.unsafeRunSync()(using IORuntime.global)
+
   /** A node at the head, block 20 imported, stored as its best block and the best block told (B-682). Every peer it
     * would sync from is heavier than its head by far, as the peer that announces a block 21 is; and the import of any
     * block 21 (`newBlock`, on the head, or `siblingTop`, on a sibling of block 20) is held until `release` is
@@ -5016,6 +5035,38 @@ class RegularSyncSpec
           now(pollForStatus(_ == Status.SyncDone)) shouldBe Status.SyncDone
       )
 
+      // B-931 (live on hegota-devnet-0): after a restart regular sync imported to block 3063, then engine_newPayload
+      // brought every block, and eth_syncing went on saying current 3063 for as long as the node ran
+      "say SyncDone at the consensus layer's head when the Engine API brought the blocks (B-931)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          status() shouldBe Status.Syncing(0, Progress(0, 5), None)
+          storeAsHead(testBlocks(4))
+          name(testBlocks(4), held = true)
+          status() shouldBe Status.SyncDone
+          // a peer tells of the next block before the consensus layer does
+          regularSync ! SyncProtocol.ProgressProtocol.GotNewBlock(6)
+          status() shouldBe Status.SyncDone
+      )
+
+      "say Syncing while the consensus layer names a head this node does not hold (B-931)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          storeAsHead(testBlocks(4))
+          name(testBlocks(7), held = false)
+          status() shouldBe Status.Syncing(0, Progress(5, 6), None)
+      )
+
+      "keep to its own imports on proof of work (B-931)" taggedAs (UnitTest, SyncTest) in sync(
+        new FollowingTheConsensusLayer(merged = false):
+          storeAsHead(testBlocks(4))
+          status() shouldBe Status.Syncing(0, Progress(0, 5), None)
+      )
+
       // B-682 (forge): a block 21 on another parent than the head (a sibling of block 20 under it) leaves the heavier
       // peer heavier at its parent: core-geth downloads, and its miner waits. Here the peers decide, as further behind
       "say Syncing for a block a heavier peer announces one above the head on another parent (B-682)" taggedAs (
@@ -5118,6 +5169,47 @@ class RegularSyncSpec
           assert(!twoBehind.oneBehindAnnouncedTop && !twoBehind.followingTheHead(head))
           assert(twoBehind.toStatusWith(peerAhead = true, head) === Status.Syncing(0, Progress(20, 22), None))
           assert(twoBehind.toStatusWith(peerAhead = false, head) === Status.NotSyncing)
+        }
+      }
+
+      // B-931: after the merge, the node's stored head against the one the consensus layer names
+      "measure by the node's head and the consensus layer's, not by imports and announces (B-931)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in {
+        def hash(name: String) = com.chipprbots.ethereum.domain.BlockHash(ByteString(name))
+        val held = Map(
+          hash("head") -> BigInt(94),
+          hash("ahead") -> BigInt(120),
+          hash("ancestor") -> BigInt(90),
+          hash("sibling") -> BigInt(94),
+          hash("side") -> BigInt(90)
+        )
+        val nodesChain = Set(BigInt(94) -> hash("head"), BigInt(90) -> hash("ancestor"))
+        // regular sync imported block 63 last; a peer announced block 95
+        val frozen =
+          ProgressState(startedFetching = true, initialBlock = 60, currentBlock = 63, bestKnownNetworkBlock = 95)
+        def at(nodeHead: Int, named: Option[String]) =
+          frozen
+            .copy(consensusHead = named.map(hash))
+            .measuredBy(nodeHead, held.get, (number, named) => nodesChain(number -> named))
+            .toStatus
+        Future.successful {
+          assert(frozen.toStatus === Status.Syncing(60, Progress(63, 95), None))
+          // at the named head, or above a named ancestor of it: caught up, whatever peers announce
+          assert(at(94, Some("head")) === Status.SyncDone)
+          assert(at(94, Some("ancestor")) === Status.SyncDone)
+          // a branch the node has not moved to, at its height or below: not caught up
+          assert(at(94, Some("sibling")) === Status.Syncing(60, Progress(94, 95), None))
+          assert(at(94, Some("side")) === Status.Syncing(60, Progress(94, 95), None))
+          // below it: syncing toward it, from where the node is
+          assert(at(94, Some("ahead")) === Status.Syncing(60, Progress(94, 120), None))
+          // a named head not held: above the node's, at the best block announced or one above
+          assert(at(94, Some("unknown")) === Status.Syncing(60, Progress(94, 95), None))
+          assert(at(95, Some("unknown")) === Status.Syncing(60, Progress(95, 96), None))
+          // none named yet: the peers' word, as before
+          assert(at(94, None) === Status.Syncing(60, Progress(94, 95), None))
+          assert(at(95, None) === Status.SyncDone)
         }
       }
 
