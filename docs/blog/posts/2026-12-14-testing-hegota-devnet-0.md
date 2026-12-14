@@ -22,9 +22,9 @@ for testing that.
 ![The fukuii console on hegota-devnet-0: the peer radar and the list of connected clients](../images/hegota-devnet-0-peers.svg)
 
 The node runs a fukuii 0.14.82 development build with Lighthouse. The console shows it at the head with its peers:
-Geth, Besu, Erigon, Reth, ethrex and Nimbus nodes, with Nethermind connected at other times. It has refused no block, and at each check, once
-a minute, its block hash, state root and receipts root were the same as the devnet's public RPC. The longer run, 24
-hours at the head, has started.
+Geth, Besu, Erigon, Reth, ethrex and Nimbus nodes, with Nethermind connected at other times.
+It has refused no block, and at each check, once a minute, its block hash, state root and receipts root were the same as
+the devnet's public RPC. The longer run, 24 hours at the head, has started.
 
 The chain is a good test on its own. In a sample of one block in five after the fork, 95% of the transactions were
 frame transactions (EIP-8141), many of them carrying leanSPHINCS post-quantum proofs.
@@ -66,7 +66,7 @@ Each step needs the one before it.
   leanSPHINCS. Before sending anything, we used them to re-encode and re-hash 5,310 live frame transactions: all of them
   came out identical.
 - **fukuii gets every transaction, and had no validators when these tests ran.** If one was mined, fukuii accepted and
-  relayed it, and another client included it. Our three validators will let fukuii propose blocks once they activate.
+  relayed it, and another client included it. Our three validators are active now, so fukuii can propose blocks too.
 - **Every receipt is compared** with another client's, down to the gas of each frame.
 
 The plan also says what it cannot show. An invalid transaction never reaches a block on a public devnet, so these tests show
@@ -80,8 +80,8 @@ devnet. If you work on another client, the script is a plain Python program that
 your own node.
 
 Steps 1 to 4 have had their first run, and every case gave the expected result: the transactions were mined, and the
-retired keys were refused in every place we tried them. Three validator deposits are in the beacon chain's queue; the
-unstaking tests wait for them to activate. The plan has the status of each case, and we will publish what the rest
+retired keys were refused in every place we tried them. Our three validators are active and
+attesting; the unstaking tests wait for the 27 hours. The plan has the status of each case, and we will publish what the rest
 finds, including what breaks.
 
 Test plan: [hegota-devnet-0 test plan](../../testing/HEGOTA_DEVNET_0_TEST_PLAN.md) · Spec:

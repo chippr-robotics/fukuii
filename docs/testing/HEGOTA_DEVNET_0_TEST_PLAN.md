@@ -92,7 +92,7 @@ Status on 2026-12-14: **pass** and **fail** have run; **ready** is written and h
 
 | # | Case | Expected | Status |
 |---|---|---|---|
-| E1 | Deposit 32 ETH or more (EIP-6110) | a deposit request in the block; the validator activates | running: 3 deposits of 34 ETH mined and queued on the beacon chain, not active yet |
+| E1 | Deposit 32 ETH or more (EIP-6110) | a deposit request in the block; the validator activates | pass: 3 deposits of 34 ETH, active at epoch 107 and attesting |
 | E2 | Partial withdrawal (EIP-7002) | a request in the block; the amount reaches the withdrawal address | ready |
 | E3 | Consolidation of one validator into another (EIP-7251) | a request in the block; the balance moves | ready |
 | E4 | Full exit (EIP-7002) | the validator exits; the balance returns | ready |
@@ -105,7 +105,7 @@ validators, one proposal is expected every 5 hours or so.
 | # | Case | Expected | Status |
 |---|---|---|---|
 | F1 | Build a block on the head through the Engine API and import it, without publishing it | `VALID`, with frame transactions from the pool | pass: 3 blocks of 23 to 30 frame transactions |
-| F2 | Propose a block | on the canonical chain, with fukuii's payload; the reference has the same block | waiting for the validators to activate |
+| F2 | Propose a block | on the canonical chain, with fukuii's payload; the reference has the same block | waiting for a proposal slot |
 
 For E1 to E4, `requestsHash` must not be the empty one and must equal the reference's. The deposit encoding was first
 checked against 8 deposits already on the chain: data root and BLS signature reproduce.
