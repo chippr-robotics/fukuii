@@ -189,6 +189,7 @@ nav:
       - Ethereum Tests: testing/ETHEREUM_TESTS_CI_INTEGRATION.md
       - KPI Monitoring: testing/KPI_MONITORING_GUIDE.md
       - Performance Baselines: testing/PERFORMANCE_BASELINES.md
+      - hegota-devnet-0 Test Plan: testing/HEGOTA_DEVNET_0_TEST_PLAN.md
   
   - API Reference:
     - api/README.md
