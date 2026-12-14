@@ -65,7 +65,8 @@ object EvmConfig:
       schedule: EtcForkSchedule
   ): EvmConfig =
     val afterFork1 = if schedule.isFork1Active(blockNumber, timestamp) then Fork1Overlay(config) else config
-    if schedule.isFork2Active(blockNumber, timestamp) then Fork2Overlay(afterFork1) else afterFork1
+    val afterFork2 = if schedule.isFork2Active(blockNumber, timestamp) then Fork2Overlay(afterFork1) else afterFork1
+    if schedule.isElysiumActive(blockNumber, timestamp) then afterFork2.copy(mldsa65Enabled = true) else afterFork2
 
   /** ETC Fork 1 (B-760, user decision 2026-12-08 on ECIPs discussion #593), its EVM part:
     *   - the EVM set: TLOAD/TSTORE (EIP-1153), MCOPY (EIP-5656) and CLZ (EIP-7939) in the opcode table; SELFDESTRUCT
@@ -408,6 +409,8 @@ case class EvmConfig(
     eip2537Enabled: Boolean = false,
     /** EIP-7951 P256VERIFY (0x100): ETH Osaka, ETC Fork 1. */
     eip7951Enabled: Boolean = false,
+    /** Draft Elysium ML-DSA-65 verification (0x13), independently activated on ETC. */
+    mldsa65Enabled: Boolean = false,
     /** EIP-7823 MODEXP operand bound (1024 bytes): ETH Osaka, ETC Fork 1. */
     eip7823Enabled: Boolean = false,
     /** EIP-7883 MODEXP repricing: ETH Osaka, ETC Fork 1. */

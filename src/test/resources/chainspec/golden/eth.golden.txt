@@ -212,3 +212,4 @@ historyPoints["prague"].number = 22431084
 historyPoints["prague"].hash = 0x50c8cab760b2948349c590461b166773c45d8f4858cccf5a43025ab2960152e8
 etcForkSchedule.fork1 = none
 etcForkSchedule.fork2 = none
+etcForkSchedule.elysium = none
