@@ -94,9 +94,18 @@ object FramePoolAdmission:
     * `MAX_VERIFY_GAS`. A protocol verifier runs only in a frame whose limit covers its gas (3,000 for secp256k1, 21,200
     * for leanSPHINCS, each plus the warm access), so one transaction makes the node verify at most 32 secp256k1
     * signatures or 4 leanSPHINCS ones.
+    *
+    * @param sidecarVerified
+    *   the caller has verified the sidecar of a blob-carrying `tx`, KZG cell proofs included
+    *   ([[TxAdmission.frameSidecarRejection]]); only then is one let through. Local submission alone says so (B-901): a
+    *   peer's frame transaction and one a reorganisation takes back come here without a verified sidecar.
     */
-  def admission(tx: FrameTransaction, at: ForkPoint)(using cfg: BlockchainConfig): Either[Rejection, Prefix] =
-    preClaimAdmission(tx, at).flatMap(prefix => claimRejection(tx, claimRules(at).warmAccess).toLeft(prefix))
+  def admission(tx: FrameTransaction, at: ForkPoint, sidecarVerified: Boolean = false)(using
+      cfg: BlockchainConfig
+  ): Either[Rejection, Prefix] =
+    preClaimAdmission(tx, at, sidecarVerified).flatMap(prefix =>
+      claimRejection(tx, claimRules(at).warmAccess).toLeft(prefix)
+    )
 
   /** [[admission]] up to, not including, the claims: the static constraints, the prefix and its caps, and the prefixes
     * this pool does not take yet. Linear in the frames, no signature verified. The pool runs it on its own thread
@@ -104,12 +113,14 @@ object FramePoolAdmission:
     * back, at the head it then holds (go-ethereum's `admission.go` `add` likewise rechecks its policy at a new head
     * "without verifying claims").
     */
-  def preClaimAdmission(tx: FrameTransaction, at: ForkPoint)(using cfg: BlockchainConfig): Either[Rejection, Prefix] =
+  def preClaimAdmission(tx: FrameTransaction, at: ForkPoint, sidecarVerified: Boolean = false)(using
+      cfg: BlockchainConfig
+  ): Either[Rejection, Prefix] =
     val config = EvmConfig.forBlock(at.number, at.timestamp, cfg)
     for
       _ <- FrameTransaction.staticViolation(tx, config.eip7906Enabled).map(Rejection.FrameStatic(_)).toLeft(())
       prefix <- classify(tx)
-      _ <- notYetRejection(tx).toLeft(())
+      _ <- Option.unless(sidecarVerified)(notYetRejection(tx)).flatten.toLeft(())
     yield prefix
 
   /** What [[claimRejection]] reads of the fork: the warm account-access charge a proof frame pays before its verifier
@@ -122,11 +133,12 @@ object FramePoolAdmission:
   def claimRules(at: ForkPoint)(using cfg: BlockchainConfig): ClaimRules =
     ClaimRules(EvmConfig.forBlock(at.number, at.timestamp, cfg).feeSchedule.G_warm_storage_read)
 
-  /** The prefixes this pool does not take yet: a blob-carrying frame transaction (slice P8). Every recognised prefix
-    * shape is taken since slice P6: `[self_verify]` and `[deploy, self_verify]`, `[only_verify, pay]` and `[deploy,
-    * only_verify, pay]`, each after any proof frames and an optional expiry verifier frame. A prefix every frame of
-    * which is protocol-defined is evaluated directly ([[stateRejection]]); one that runs code, deploys or names a payer
-    * other than the sender is simulated ([[simulationRejection]], [[runsCode]]).
+  /** What this pool does not take yet: a blob-carrying frame transaction (slice P8), but for one submitted to this node
+    * with a sidecar [[TxAdmission.admitLocal]] verified (B-901, off by default). Every recognised prefix shape is taken
+    * since slice P6: `[self_verify]` and `[deploy, self_verify]`, `[only_verify, pay]` and `[deploy, only_verify,
+    * pay]`, each after any proof frames and an optional expiry verifier frame. A prefix every frame of which is
+    * protocol-defined is evaluated directly ([[stateRejection]]); one that runs code, deploys or names a payer other
+    * than the sender is simulated ([[simulationRejection]], [[runsCode]]).
     */
   def notYetRejection(tx: FrameTransaction): Option[Rejection] =
     Option.when(tx.blobVersionedHashes.nonEmpty)(Rejection.FrameNotYet("a blob-carrying frame transaction", "P8"))

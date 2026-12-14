@@ -12,6 +12,7 @@ import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.SignedTransaction
+import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.utils.Logger
 
 /** What the transaction pool is told when the head moves (B-253): go-ethereum's `LegacyPool.reset(oldHead, newHead)`
@@ -173,10 +174,11 @@ object TxPoolReset extends Logger:
                 Walked.Unrooted(s"the parent of block ${add.number.value} of the new chain is not stored")
     loop(old, to, Nil, Nil, 0)
 
-  /** The transactions of `discarded`, in block order and once each, that `included` does not hold, but for blob
-    * transactions: a block carries no sidecar, and a blob transaction pooled without one would be built into a payload
-    * whose blobs bundle lacks its blobs, and handed to peers without them. go-ethereum's legacy pool never takes one
-    * back (`LegacyPool.Filter` refuses type 3), and its blob pool keeps the sidecars of the transactions it drops.
+  /** The transactions of `discarded`, in block order and once each, that `included` does not hold, but for the
+    * transactions that carry blobs, type 3 and EIP-8141 frame transactions with blob versioned hashes (B-901): a block
+    * carries no sidecar, and a blob transaction pooled without one would be built into a payload whose blobs bundle
+    * lacks its blobs, and handed to peers without them. go-ethereum's legacy pool never takes one back
+    * (`LegacyPool.Filter` refuses type 3), and its blob pool keeps the sidecars of the transactions it drops.
     */
   private def difference(
       discarded: Seq[Seq[SignedTransaction]],
@@ -184,5 +186,8 @@ object TxPoolReset extends Logger:
   ): Seq[SignedTransaction] =
     val inNewChain: Set[ByteString] = included.iterator.flatten.map(_.hash.value).toSet
     discarded.flatten
-      .filterNot(tx => inNewChain(tx.hash.value) || tx.tx.isInstanceOf[BlobTransaction])
+      .filterNot { tx =>
+        inNewChain(tx.hash.value) || tx.tx.isInstanceOf[BlobTransaction] ||
+        Transaction.blobVersionedHashes(tx.tx).nonEmpty
+      }
       .distinctBy(_.hash.value)

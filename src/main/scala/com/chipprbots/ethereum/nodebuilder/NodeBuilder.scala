@@ -1563,7 +1563,8 @@ trait EthTxServiceBuilder:
       )
     ),
     // spec 023 S5b-4 (T066): transactions answer -32021 while the node is fenced
-    fence = fenceSignal
+    fence = fenceSignal,
+    localBlobFrames = txPoolConfig.localBlobFrames
   )
 
 trait EthBlocksServiceBuilder:

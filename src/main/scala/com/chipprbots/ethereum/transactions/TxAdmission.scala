@@ -5,6 +5,7 @@ import org.apache.pekko.util.ByteString
 import ethereum.ckzg4844.CKZG4844JNI
 import org.bouncycastle.util.encoders.Hex
 
+import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.consensus.validators.std.StdSignedTransactionValidator
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.crypto.ECDSASignature
@@ -537,6 +538,9 @@ object TxAdmission:
     * @param framePrefixSimulator
     *   the simulation of an EIP-8141 validation prefix that runs code ([[FramePoolAdmission.simulationRejection]]); a
     *   caller without one refuses such a frame transaction
+    * @param localBlobFrames
+    *   whether a blob-carrying frame transaction is taken, with its sidecar checked by [[frameSidecarRejection]]
+    *   (`txPool.local-blob-frame-transactions`, B-901); false refuses every one
     * @return
     *   the sender and its account at the head (the empty account if it has none), which the pool's own rules read
     */
@@ -546,9 +550,11 @@ object TxAdmission:
       head: BlockHeader,
       accountAt: Address => Option[Account],
       codeByHash: CodeHash => Option[ByteString],
-      framePrefixSimulator: Option[FramePrefixSimulator] = None
+      framePrefixSimulator: Option[FramePrefixSimulator] = None,
+      localBlobFrames: Boolean = false
   )(using cfg: BlockchainConfig): Either[Rejection, (Address, Account)] =
-    admitLocal(stx, sidecar, head, accountAt, codeByHash, framePrefixSimulator).map(a => (a.sender, a.account))
+    admitLocal(stx, sidecar, head, accountAt, codeByHash, framePrefixSimulator, localBlobFrames)
+      .map(a => (a.sender, a.account))
 
   /** What [[admitLocal]] found: the sender, its account at the head, and, for a frame transaction whose prefix was
     * simulated, the prefix's dependency set, which the pool keeps (its EIP-8151 signers among them, spec 033 T007 P7).
@@ -566,9 +572,11 @@ object TxAdmission:
       head: BlockHeader,
       accountAt: Address => Option[Account],
       codeByHash: CodeHash => Option[ByteString],
-      framePrefixSimulator: Option[FramePrefixSimulator]
+      framePrefixSimulator: Option[FramePrefixSimulator],
+      localBlobFrames: Boolean = false
   )(using cfg: BlockchainConfig): Either[Rejection, LocalAdmitted] =
     val tx = stx.tx
+    val blobFrames = blobFramesTaken(localBlobFrames, head.unixTimestamp)
     val at = ForkPoint.admission(head)
     val evmConfig = EvmConfig.forBlock(at.number, at.timestamp, cfg)
     def check(failure: Option[Rejection]): Either[Rejection, Unit] = failure.toLeft(())
@@ -584,13 +592,15 @@ object TxAdmission:
       _ <- check(statelessRejection(stx, head))
       _ <- check(tipRejection(tx, Some(head)))
       _ <- check(blobRejection(tx, sidecar, head.unixTimestamp))
+      _ <- check(if blobFrames then frameSidecarRejection(tx, sidecar, head.unixTimestamp) else None)
       _ <- check(tx match
         case sct: SetCodeTransaction if sct.authorizationList.isEmpty => Some(Rejection.EmptyAuthList)
         case _                                                        => None
       )
       // EIP-8141's rules that read no state, before any state is read ("Acceptance Algorithm", steps 2, 3 and 5)
       prefix <- tx match
-        case ft: FrameTransaction => FramePoolAdmission.admission(ft, at).map(Some(_))
+        // with `blobFrames` the sidecar of one that carries blobs was verified just above
+        case ft: FrameTransaction => FramePoolAdmission.admission(ft, at, sidecarVerified = blobFrames).map(Some(_))
         case _                    => Right(None)
       account = accountAt(sender).getOrElse(Account.empty(cfg.accountStartNonce))
       _ <- check(tx match
@@ -925,7 +935,8 @@ object TxAdmission:
 
   /** [[sidecarShapeRejection]], then the proofs verified in the sidecar's own version: each blob proof (version 0) or
     * every cell proof (version 1). For a sidecar a caller hands in to be built into a block (the `testing_*`
-    * namespace); the pool's admission ([[peerSidecarRejection]], [[validateLocal]]) has its own fork rules.
+    * namespace), and a locally submitted frame transaction's ([[frameSidecarRejection]]); the pool's blob admission
+    * ([[peerSidecarRejection]], [[validateLocal]]) has its own fork rules.
     */
   def sidecarRejection(hashes: Seq[ByteString], sc: BlobSidecar, maxBlobs: Int): Option[Rejection] =
     sidecarShapeRejection(hashes, sc, maxBlobs).orElse(
@@ -945,6 +956,35 @@ object TxAdmission:
           }
           .collectFirst { case Some(r) => r }
     )
+
+  /** Whether this node's pool takes a blob-carrying EIP-8141 frame transaction submitted to it at a head with
+    * `headTimestamp` (B-901): the operator asked for it (`txPool.local-blob-frame-transactions`), and type 0x06 is
+    * active, from Bogotá on an ETH chain. Never on ETC, whatever the setting.
+    */
+  def blobFramesTaken(localBlobFrames: Boolean, headTimestamp: Timestamp)(using cfg: BlockchainConfig): Boolean =
+    localBlobFrames && cfg.networkType == NetworkType.ETH && cfg.isBogotaTimestamp(headTimestamp)
+
+  /** The sidecar a blob-carrying EIP-8141 frame transaction was submitted with (B-901). EIP-8141 @ 2a8d5a46
+    * "Networking": the wrapper "is validated with the same rules as EIP-7594: matching counts, `commitments`
+    * corresponding to `blob_versioned_hashes` via `kzg_to_versioned_hash`, and cell proof verification". A sidecar must
+    * be there, in wrapper version 1 (EIP-8141 names no other), with at most the blobs a transaction may carry at
+    * `headTimestamp`, and pass [[sidecarRejection]]. `None` for any other transaction, a frame transaction without blob
+    * versioned hashes among them.
+    */
+  def frameSidecarRejection(tx: Transaction, sidecar: Option[BlobSidecar], headTimestamp: Timestamp)(using
+      cfg: BlockchainConfig
+  ): Option[Rejection] =
+    tx match
+      case ft: FrameTransaction if ft.blobVersionedHashes.nonEmpty =>
+        sidecar match
+          case None => Some(Rejection.MissingSidecar)
+          case Some(sc) if sc.version != BlobSidecar.Version1 =>
+            Some(
+              Rejection.SidecarFormat(s"unexpected sidecar version, want: ${BlobSidecar.Version1}, got: ${sc.version}")
+            )
+          case Some(sc) =>
+            sidecarRejection(ft.blobVersionedHashes.map(_.value), sc, BlobGasUtils.maxBlobsPerTx(headTimestamp, cfg))
+      case _ => None
 
   /** types BlobTxSidecar.ValidateBlobCommitmentHashes: one commitment per versioned hash, each hash
     * `kzg_to_versioned_hash` of its commitment.

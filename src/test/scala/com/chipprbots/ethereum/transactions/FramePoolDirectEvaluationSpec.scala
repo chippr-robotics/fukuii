@@ -34,9 +34,11 @@ import com.chipprbots.ethereum.network.PeerEventBusActor.PeerEvent
 import com.chipprbots.ethereum.network.PeerId
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.network.handshaker.Handshaker.HandshakeResult
+import com.chipprbots.ethereum.network.p2p.messages.Capability
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets
 import com.chipprbots.ethereum.security.SecureRandomBuilder
 import com.chipprbots.ethereum.testing.Tags.UnitTest
+import com.chipprbots.ethereum.transactions.BlobSidecarFixtures.shapeOnlyV1
 import com.chipprbots.ethereum.transactions.FrameTestTxs.*
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.*
 import com.chipprbots.ethereum.transactions.TxAdmission.Rejection
@@ -363,8 +365,28 @@ class FramePoolDirectEvaluationSpec
     override val transactionTimeout: FiniteDuration = Timeouts.veryLongTimeout
     override val getTransactionFromPoolTimeout: FiniteDuration = Timeouts.veryLongTimeout
 
+  /** [[poolConfig]] with `txPool.local-blob-frame-transactions` on (B-901). */
+  private def takingBlobFrames: TxPoolConfig = new TxPoolConfig:
+    override val txPoolSize: Int = 300
+    override val pendingTxManagerQueryTimeout: FiniteDuration = Timeouts.veryLongTimeout
+    override val transactionTimeout: FiniteDuration = Timeouts.veryLongTimeout
+    override val getTransactionFromPoolTimeout: FiniteDuration = Timeouts.veryLongTimeout
+    override val localBlobFrames: Boolean = true
+
+  /** A self-relay of `k`'s carrying one blob, and a network form of its type. The form is shape-only: admission, which
+    * verifies it (FrameBlobLocalAdmissionSpec), runs before the pool is handed one.
+    */
+  private def blobFrame(k: AsymmetricCipherKeyPair): (FrameTransaction, ByteString) =
+    val (hashes, form) = shapeOnlyV1(FrameTransaction.Type, 1)
+    (signed(k, chainId, Seq(selfVerify(), call()), blobs = hashes), form)
+
   /** A pool for `cfg` over `state` at `head`; [[moveTo]] makes another state (and timestamp) the best block's. */
-  class Pool(val cfg: BlockchainConfig, head: BlockHeader, state: Map[Address, Account]):
+  class Pool(
+      val cfg: BlockchainConfig,
+      head: BlockHeader,
+      state: Map[Address, Account],
+      txPool: TxPoolConfig = poolConfig
+  ):
     given BlockchainConfig = cfg
     private val stateStorage = StateStorage.createTestStateStorage(EphemDataSource())._1
     private def blockOver(s: Map[Address, Account], number: BigInt, ts: Timestamp): Block =
@@ -391,7 +413,7 @@ class FramePoolDirectEvaluationSpec
     val metrics = new TxPoolMetrics
     val ref: ActorRef[Command] = spawn(
       PendingTransactionsManager(
-        poolConfig,
+        txPool,
         peerManager.ref,
         network.ref,
         createTestProbe[PeerEventBusActor.Command]().ref,
@@ -403,10 +425,19 @@ class FramePoolDirectEvaluationSpec
       )
     )
 
-    def connectPeer(id: String): Peer =
+    /** `capability`: the protocol version it negotiated; none is read as one before eth/72. */
+    def connectPeer(id: String, capability: Option[Capability] = None): Peer =
       val peer =
         Peer(PeerId(id), new InetSocketAddress("127.0.0.1", 9000), createTestProbe[PeerActor.Command]().ref, false)
-      ref ! WrappedPeerEvent(PeerEvent.PeerHandshakeSuccessful(peer, new HandshakeResult {}))
+      val zero32 = ByteString(new Array[Byte](32))
+      val handshake: HandshakeResult = capability match
+        case Some(c) =>
+          NetworkPeerManagerActor.PeerInfo(
+            NetworkPeerManagerActor.RemoteStatus(c, 1L, ChainWeight.totalDifficultyOnly(0), zero32, zero32),
+            forkAccepted = true
+          )
+        case None => new HandshakeResult {}
+      ref ! WrappedPeerEvent(PeerEvent.PeerHandshakeSuccessful(peer, handshake))
       peer
 
     def submit(tx: FrameTransaction, sender: Address, account: Account): Either[Rejection, Unit] =
@@ -418,6 +449,26 @@ class FramePoolDirectEvaluationSpec
       val probe = createTestProbe[Either[Rejection, Unit]]()
       ref ! SubmitLocalTransaction(stx, sender, account, best.header, None, probe.ref)
       probe.receiveMessage(5.seconds)
+
+    /** [[submit]] with the network form the transaction came in. */
+    def submitWithForm(tx: FrameTransaction, account: Account, form: Option[ByteString]): Either[Rejection, Unit] =
+      val probe = createTestProbe[Either[Rejection, Unit]]()
+      ref ! SubmitLocalTransaction(SignedTransaction(tx), tx.sender, account, best.header, form, probe.ref)
+      probe.receiveMessage(5.seconds)
+
+    /** The sidecars the pool hands a payload build, by transaction hash. */
+    def sidecars: Map[ByteString, ByteString] =
+      val probe = createTestProbe[PendingTransactionsResponse]()
+      ref ! GetPendingTransactionsReq(probe.ref)
+      probe.receiveMessage(5.seconds).blobTxNetworkBytes
+
+    /** The next message the pool sent, which must be an announcement: the peer told, and the hashes. */
+    def nextAnnouncement(): (PeerId, Seq[ByteString]) =
+      val sent = network.expectMessageType[NetworkPeerManagerActor.SendMessageCmd](5.seconds)
+      sent.message.underlyingMsg match
+        case ETHPackets.NewPooledTransactionHashes(_, _, hashes)      => (sent.peerId, hashes)
+        case ETHPackets.NewPooledTransactionHashes72(_, _, hashes, _) => (sent.peerId, hashes)
+        case other                                                    => fail(s"unexpected $other")
 
     /** One block on, onto `next` at `ts`; the pool is told, with `included` as that block's transactions. */
     def moveTo(next: Map[Address, Account], ts: Long, included: Seq[SignedTransaction] = Nil): Unit =
@@ -573,21 +624,136 @@ class FramePoolDirectEvaluationSpec
       case other => fail(s"unexpected $other")
   }
 
-  it should "serve no blob-carrying frame tx and announce none, even one the pool is made to hold" taggedAs UnitTest in {
-    val k = newKey()
+  // B-901: with `txPool.local-blob-frame-transactions` the pool holds a blob-carrying frame tx submitted to this node,
+  // for the node's own payloads. It stays off the wire in every form. A type-3 blob tx beside it is the control: what
+  // each answer holds is that one alone.
+  it should "announce and serve no blob-carrying frame tx it holds, whole, without its blobs or as cells" taggedAs UnitTest in {
+    val (k, b) = (newKey(), newKey())
     val sender = Address(k)
-    val pool = new Pool(bogota, ethHead, Map(sender -> funded()))
-    val blobFrame = SignedTransaction(signed(k, chainId, Seq(selfVerify(), call()), blobs = OneBlob))
-    // admission refuses it (TxAdmission.validateLocal, and the peer path above); SubmitLocalTransaction does not run
-    // that, so this puts one into the pool, to show the wire guard on its own
-    pool.submitSigned(blobFrame, sender, funded()) shouldBe Right(())
-    pool.pooled shouldBe Set(blobFrame)
-    val peer = pool.connectPeer("p1")
-    pool.ref ! ServePooledTransactions(3, Seq(blobFrame.hash.value), peer.id)
-    // the first message the probe gets is the reply, so no announcement came before it
-    pool.network.expectMessageType[NetworkPeerManagerActor.SendMessageCmd](5.seconds).message.underlyingMsg match
-      case ETHPackets.PooledTransactions(_, txs, _, _) => txs shouldBe empty
-      case other                                       => fail(s"unexpected $other")
+    val pool = new Pool(bogota, ethHead, Map(sender -> funded(), Address(b) -> funded()), takingBlobFrames)
+    val early = pool.connectPeer("early")
+    val (held, form) = blobFrame(k)
+    pool.submitWithForm(held, funded(), Some(form)) shouldBe Right(())
+    val heldHash = SignedTransaction(held).hash.value
+    pool.pooled shouldBe Set(SignedTransaction(held))
+    pool.sidecars shouldBe Map(heldHash -> form)
+    val (hashes, blobForm) = shapeOnlyV1(Transaction.Type03, 1, seed = 1)
+    val blob = SignedTransaction.sign(
+      BlobTransaction(
+        chainId,
+        nonce = 0,
+        maxPriorityFeePerGas = Gwei,
+        maxFeePerGas = 2 * Gwei,
+        gasLimit = GasAmount(21_000),
+        receivingAddress = Some(Address(0x42)),
+        value = 0,
+        payload = ByteString.empty,
+        accessList = Nil,
+        maxFeePerBlobGas = Gwei,
+        blobVersionedHashes = hashes
+      ),
+      b,
+      Some(chainId)
+    )
+    pool.ref ! AddOrOverrideTransaction(blob, Some(blobForm))
+    // announced as they are pooled, as a named announcement, and to a peer that connects later
+    pool.nextAnnouncement() shouldBe (early.id, Seq(blob.hash.value))
+    pool.ref ! AnnounceTransactions(Seq(SignedTransaction(held)), PeerId("other"))
+    val late = pool.connectPeer("late", Some(Capability.ETH72))
+    pool.nextAnnouncement() shouldBe (late.id, Seq(blob.hash.value))
+    // asked for by its hash, on eth/72 and before
+    Seq(early.id, late.id).foreach { peer =>
+      pool.ref ! ServePooledTransactions(3, Seq(heldHash, blob.hash.value), peer)
+      val reply = pool.network.expectMessageType[NetworkPeerManagerActor.SendMessageCmd](5.seconds)
+      reply.peerId shouldBe peer
+      reply.message.underlyingMsg match
+        case ETHPackets.PooledTransactions(_, txs, _, forms) =>
+          txs.map(_.hash) shouldBe Seq(blob.hash)
+          forms.keySet shouldBe Set(blob.hash.value)
+        case other => fail(s"unexpected $other")
+    }
+    // and what answers a GetCells
+    val cells = createTestProbe[BlobSidecarsResponse]()
+    pool.ref ! GetBlobSidecarsReq(Seq(heldHash, blob.hash.value), cells.ref)
+    cells.receiveMessage(5.seconds).networkForms shouldBe Map(blob.hash.value -> blobForm)
+    // it is still there for the payload build
+    pool.sidecars.get(heldHash) shouldBe Some(form)
+  }
+
+  it should "pool no blob-carrying frame tx without its own network form, nor any while the setting is off" taggedAs UnitTest in {
+    val k = newKey()
+    val accounts = Map(Address(k) -> funded())
+    val (tx, form) = blobFrame(k)
+    val off = new Pool(bogota, ethHead, accounts)
+    off.submitWithForm(tx, funded(), Some(form)) shouldBe
+      Left(Rejection.FrameNotYet("a blob-carrying frame transaction", "P8"))
+    off.pooled shouldBe empty
+    off.sidecars shouldBe empty
+    val on = new Pool(bogota, ethHead, accounts, takingBlobFrames)
+    on.submitWithForm(tx, funded(), None) shouldBe Left(Rejection.MissingSidecar)
+    on.submitWithForm(tx, funded(), Some(ByteString.empty)) shouldBe Left(Rejection.MissingSidecar)
+    on.submitWithForm(tx, funded(), Some(shapeOnlyV1(Transaction.Type03, 1)._2)) shouldBe Left(Rejection.MissingSidecar)
+    on.pooled shouldBe empty
+    on.sidecars shouldBe empty
+    on.submitWithForm(tx, funded(), Some(form)) shouldBe Right(())
+  }
+
+  it should "refuse a peer's blob-carrying frame tx with its sidecar, whichever way it comes, with the setting on" taggedAs UnitTest in {
+    val keys = Vector.fill(3)(newKey())
+    val pool = new Pool(bogota, ethHead, keys.map(k => Address(k) -> funded()).toMap, takingBlobFrames)
+    pool.connectPeer("from")
+    val txs = keys.map(blobFrame(_))
+    val senders = keys.map(Address(_))
+    val stxs = txs.map { case (tx, _) => SignedTransaction(tx) }
+    pool.ref ! WrappedPeerEvent(
+      PeerEvent.MessageFromPeer(
+        ETHPackets.PooledTransactions(1, Seq(stxs(0)), blobTxRawBytes = Map(stxs(0).hash.value -> txs(0)._2)),
+        PeerId("from")
+      )
+    )
+    eventually(pool.rejected shouldBe Map("FrameNotYet" -> 1L))
+    pool.fromPeer(SignedTransactionWithSender(stxs(1), senders(1)))
+    eventually(pool.rejected shouldBe Map("FrameNotYet" -> 2L))
+    pool.ref ! AddTransactions(SignedTransactionWithSender(stxs(2), senders(2)))
+    eventually(pool.rejected shouldBe Map("FrameNotYet" -> 3L))
+    pool.pooled shouldBe empty
+    pool.sidecars shouldBe empty
+    pool.peerManager.expectNoMessage(200.millis)
+    // the same transaction submitted to this node is taken: the refusal was for where it came from
+    pool.submitWithForm(txs(0)._1, funded(), Some(txs(0)._2)) shouldBe Right(())
+    pool.pooled shouldBe Set(stxs(0))
+  }
+
+  it should "not take a blob-carrying frame tx back at a reorganisation, whose block holds no sidecar" taggedAs UnitTest in {
+    val (k, c) = (newKey(), newKey())
+    val accounts = Map(Address(k) -> funded(), Address(c) -> funded())
+    val pool = new Pool(bogota, ethHead, accounts, takingBlobFrames)
+    val (tx, form) = blobFrame(k)
+    val blobs = SignedTransaction(tx)
+    val plain = SignedTransaction(selfRelay(c))
+    pool.submitWithForm(tx, funded(), Some(form)) shouldBe Right(())
+    pool.submitSigned(plain, Address(c), funded()) shouldBe Right(())
+    // both mined: they leave, the sidecar with its transaction
+    pool.moveTo(accounts.map { case (a, _) => a -> funded(nonce = 1) }, headTs + 12, included = Seq(blobs, plain))
+    pool.pooled shouldBe empty
+    pool.sidecars shouldBe empty
+    // and their block taken off the chain, with the pool handed both back (TxPoolReset leaves the first out already)
+    pool.moveTo(accounts, headTs + 13)
+    pool.reorgBack(Seq(blobs, plain))
+    eventually(pool.pooled shouldBe Set(plain))
+    pool.sidecars shouldBe empty
+    pool.rejected.get("FrameNotYet") shouldBe Some(1L)
+  }
+
+  it should "drop the sidecar of a blob-carrying frame tx that another replaces" taggedAs UnitTest in {
+    val k = newKey()
+    val pool = new Pool(bogota, ethHead, Map(Address(k) -> funded()), takingBlobFrames)
+    val (tx, form) = blobFrame(k)
+    pool.submitWithForm(tx, funded(), Some(form)) shouldBe Right(())
+    val plain = signed(k, chainId, Seq(selfVerify(), call()), maxFee = tx.maxFee * 2, tip = tx.maxPriorityFeePerGas * 2)
+    pool.submit(plain, Address(k), funded()) shouldBe Right(())
+    pool.pooled shouldBe Set(SignedTransaction(plain))
+    pool.sidecars shouldBe empty
   }
 
   it should "fetch an announced type-6 hash, and not again one it refused" taggedAs UnitTest in {

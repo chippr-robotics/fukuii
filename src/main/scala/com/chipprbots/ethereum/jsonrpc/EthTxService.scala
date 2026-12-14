@@ -102,7 +102,10 @@ class EthTxService(
     // a service built without it refuses such a frame transaction
     framePrefixSimulator: Option[FramePrefixSimulator] = None,
     // spec 023 S5b-4 (T066): while the node is fenced, every local submission answers -32021 "ingest is fenced"
-    fence: FenceState = FenceState.Never
+    fence: FenceState = FenceState.Never,
+    // B-901: whether a blob-carrying EIP-8141 frame transaction is taken with its sidecar
+    // (txPool.local-blob-frame-transactions). NodeBuilder passes the node's; a service built without it refuses one
+    localBlobFrames: Boolean = false
 )(implicit val blockchainConfig: BlockchainConfig)
     extends TransactionPicker
     with ResolveBlock
@@ -385,7 +388,8 @@ class EthTxService(
           head,
           address => blockchainReader.accountAt(head, address),
           codeByHash,
-          framePrefixSimulator
+          framePrefixSimulator,
+          localBlobFrames
         )
         try
           StateRead

@@ -22,6 +22,7 @@ import com.chipprbots.ethereum.consensus.mining.Protocol
 import com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor
 import com.chipprbots.ethereum.consensus.validators.Validators
 import com.chipprbots.ethereum.crypto
+import com.chipprbots.ethereum.crypto.KzgTestSetup
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.Block.toBlock
 import com.chipprbots.ethereum.ledger.BlockExecution
@@ -29,6 +30,8 @@ import com.chipprbots.ethereum.ledger.BlockValidation
 import com.chipprbots.ethereum.ledger.EestBlockchainReplay
 import com.chipprbots.ethereum.ledger.VMImpl
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.transactions.BlobSidecar
+import com.chipprbots.ethereum.transactions.BlobSidecarFixtures
 import com.chipprbots.ethereum.transactions.FrameTestTxs
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.*
@@ -179,10 +182,30 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
         .map(_.message)
         .map((sender, _) => PendingTransaction(SignedTransactionWithSender(stx, sender), 0L))
 
-    /** The engine payload build on the genesis: the pool selection, then the lenient build. */
-    def buildPayload(pool: Seq[PendingTransaction]): Block =
+    /** [[admit]] for one submitted in its network form to a node that takes blob-carrying frame transactions (B-901).
+      */
+    def admitWithSidecar(stx: SignedTransaction, form: ByteString): Either[String, PendingTransaction] =
+      BlobSidecar.fromNetworkForm(form.toArray).flatMap { sidecar =>
+        TxAdmission
+          .validateLocal(
+            stx,
+            Some(sidecar),
+            genesis.header,
+            blockchainReader.accountAt(genesis.header, _),
+            _ => None,
+            localBlobFrames = true
+          )(using config.copy(minTip = 0))
+          .left
+          .map(_.message)
+          .map((sender, _) => PendingTransaction(SignedTransactionWithSender(stx, sender), 0L))
+      }
+
+    /** The engine payload build on the genesis: the pool selection, then the lenient build. `forms`: the sidecars the
+      * pool holds.
+      */
+    def buildPayload(pool: Seq[PendingTransaction], forms: Map[ByteString, ByteString] = Map.empty): Block =
       val (selected, _) =
-        service.selectFromPool(PendingTransactionsResponse(pool), genesis.header, Timestamp(BlockTs), Some(Nil))
+        service.selectFromPool(PendingTransactionsResponse(pool, forms), genesis.header, Timestamp(BlockTs), Some(Nil))
       val attrs = PayloadAttributes(
         timestamp = BlockTs,
         prevRandao = zero32,
@@ -322,6 +345,67 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
 
       val validator = new Node
       validator.genesis.header.hash shouldBe builder.genesis.header.hash
+      validator.importBlock(payload) shouldBe Right(())
+      validator.bestHash shouldBe payload.header.hash
+    }
+
+    // B-901: the pool takes one submitted to this node with its sidecar, so that it reaches this node's payloads. The
+    // block counts its blobs, and the bundle the consensus client gets holds exactly the blobs the block names.
+    "build a blob-carrying frame transaction admitted from this node, its blobs counted and bundled, and import" taggedAs (
+      UnitTest,
+      ConsensusTest,
+      CryptoTest
+    ) in {
+      KzgTestSetup.ensureLoaded()
+      val builder = new Node
+      val chainId = builder.config.chainId.value
+      def carrying(key: org.bouncycastle.crypto.AsymmetricCipherKeyPair, blobs: Seq[Array[Byte]], tip: BigInt) =
+        val commitments = blobs.map(BlobSidecarFixtures.commitment)
+        val stx = SignedTransaction(
+          FrameTestTxs.signed(
+            key,
+            chainId,
+            Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()),
+            tip = tip,
+            blobs = commitments.map(BlobSidecarFixtures.versionedHash).toList
+          )
+        )
+        val form = BlobSidecarFixtures.v1Form(
+          FrameTransaction.Type,
+          blobs,
+          commitments,
+          blobs.flatMap(BlobSidecarFixtures.cellProofs)
+        )
+        (stx, form)
+      val (two, formOfTwo) =
+        carrying(keyA, Seq(BlobSidecarFixtures.blob(1), BlobSidecarFixtures.blob(2)), 3 * FrameTestTxs.Gwei)
+      val (one, formOfOne) = carrying(keyB, Seq(BlobSidecarFixtures.blob(3)), 2 * FrameTestTxs.Gwei)
+      val plain = SignedTransaction(
+        FrameTestTxs.signed(keyC, chainId, Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()), tip = 1)
+      )
+      val pool =
+        Seq(builder.admitWithSidecar(two, formOfTwo), builder.admitWithSidecar(one, formOfOne), builder.admit(plain))
+          .map(_.fold(why => fail(s"refused: $why"), identity))
+      val forms = Map(two.hash.value -> formOfTwo, one.hash.value -> formOfOne)
+
+      val payload = builder.buildPayload(pool, forms)
+      payload.body.transactionList.map(_.hash) shouldBe Seq(two.hash, one.hash, plain.hash)
+      payload.header.blobGasUsed shouldBe Some(BlobGasUtils.GAS_PER_BLOB * 3)
+
+      // the bundle as the engine build makes it: each transaction's share, joined in the block's order
+      val shares = pool.map(_.stx.tx).map(t => t.hash -> builder.service.blobsBundlePart(t, forms, true)).toMap
+      val bundle = builder.service.blobsBundleOf(payload.body.transactionList, shares)
+      bundle.blobs shouldBe Seq(1, 2, 3).map(i => ByteString(BlobSidecarFixtures.blob(i)))
+      bundle.commitments.map(c => BlobSidecarFixtures.versionedHash(c.toArray).value) shouldBe
+        payload.body.transactionList.flatMap(t => Transaction.blobVersionedHashes(t.tx).map(_.value))
+      bundle.cellProofsPerBlob shouldBe
+        Seq(1, 2, 3).map(i => BlobSidecarFixtures.cellProofs(BlobSidecarFixtures.blob(i)).map(ByteString(_)))
+
+      // a pool that held one without its sidecar would not have it built
+      builder.buildPayload(pool, forms - two.hash.value).body.transactionList.map(_.hash) shouldBe
+        Seq(one.hash, plain.hash)
+
+      val validator = new Node
       validator.importBlock(payload) shouldBe Right(())
       validator.bestHash shouldBe payload.header.hash
     }

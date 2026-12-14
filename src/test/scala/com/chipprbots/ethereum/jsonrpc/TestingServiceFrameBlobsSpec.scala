@@ -46,10 +46,11 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * handling"), through `testing_buildBlockV1` with the transaction in its EIP-7594 network form (EIP-8141
   * "Networking"), and the checks a caller's sidecar meets first.
   *
-  * The pool does not take a blob-carrying frame transaction (go-ethereum hegota-devnet-0 @ 94a7e8fa refuses it,
-  * core/txpool/validation.go:90-95; admission is B-901), so `testing_*` is the one way such a transaction reaches a
-  * build here, with the sidecar the caller wraps it in. The selection's fee rule for one is in
-  * `EngineApiBlobTransactionRulesSpec`, on `selectFromPool` with the pool's response built by hand.
+  * By default the pool does not take a blob-carrying frame transaction (go-ethereum hegota-devnet-0 @ 94a7e8fa refuses
+  * it, core/txpool/validation.go:90-95; `txPool.local-blob-frame-transactions`, B-901, takes one submitted to this
+  * node: `EngineApiFrameLenientBuildSpec` builds it), so `testing_*` is how such a transaction reaches a build here,
+  * with the sidecar the caller wraps it in. The selection's fee rule for one is in `EngineApiBlobTransactionRulesSpec`,
+  * on `selectFromPool` with the pool's response built by hand.
   *
   * The chain is the vendored tests-hegota-devnet@v0.1.0 Bogotá genesis (`eest-regression/bogota-frame-pool.json`), with
   * one sender of this spec's own funded in it, as in `EngineApiFrameLenientBuildSpec`.
