@@ -6238,13 +6238,10 @@ for testing that.</p>
 
 <h2 id="where-we-are">Where we are<a class="headerlink" href="#where-we-are" title="Permanent link">&para;</a></h2>
 <p><img alt="The fukuii console on hegota-devnet-0: the peer radar and the list of connected clients" src="../../../../images/hegota-devnet-0-peers.svg" /></p>
-<p>The node runs fukuii v0.14.82, with the fix below, and Lighthouse. The console shows it at the head with its peers:
-Geth, Besu, Erigon, Reth, ethrex and Nimbus nodes, with Nethermind connected at other times. It has refused no block, and at each check, once
-a minute, its block hash, state root and receipts root were the same as the devnet's public RPC. The longer run, 24
-hours at the head, has started.</p>
-<p>It has already found a bug. At the head, where blocks arrive from the consensus client, <code>eth_syncing</code> still reported the
-node as syncing, from a block number that had stopped moving. The chain itself was right; the answer about it was not.
-The node on the devnet runs the <a href="https://github.com/chippr-robotics/fukuii/pull/2345">fix</a>, and the case now passes.</p>
+<p>The node runs a fukuii 0.14.82 development build with Lighthouse. The console shows it at the head with its peers:
+Geth, Besu, Erigon, Reth, ethrex and Nimbus nodes, with Nethermind connected at other times.
+It has refused no block, and at each check, once a minute, its block hash, state root and receipts root were the same as
+the devnet's public RPC. The longer run, 24 hours at the head, has started.</p>
 <p>The chain is a good test on its own. In a sample of one block in five after the fork, 95% of the transactions were
 frame transactions (EIP-8141), many of them carrying leanSPHINCS post-quantum proofs.</p>
 <h2 id="the-problem">The problem<a class="headerlink" href="#the-problem" title="Permanent link">&para;</a></h2>
@@ -6281,7 +6278,7 @@ somewhere, and the owner finds out when someone uses it.</p>
   leanSPHINCS. Before sending anything, we used them to re-encode and re-hash 5,310 live frame transactions: all of them
   came out identical.</li>
 <li><strong>fukuii gets every transaction, and had no validators when these tests ran.</strong> If one was mined, fukuii accepted and
-  relayed it, and another client included it. Our three validators will let fukuii propose blocks once they activate.</li>
+  relayed it, and another client included it. Our three validators are active now, so fukuii can propose blocks too.</li>
 <li><strong>Every receipt is compared</strong> with another client's, down to the gas of each frame.</li>
 </ul>
 <p>The plan also says what it cannot show. An invalid transaction never reaches a block on a public devnet, so these tests show
@@ -6292,8 +6289,8 @@ does not yet accept frame transactions that carry blobs.</p>
 devnet. If you work on another client, the script is a plain Python program that talks JSON-RPC, so you can point it at
 your own node.</p>
 <p>Steps 1 to 4 have had their first run, and every case gave the expected result: the transactions were mined, and the
-retired keys were refused in every place we tried them. Three validator deposits are in the beacon chain's queue; the
-unstaking tests wait for them to activate. The plan has the status of each case, and we will publish what the rest
+retired keys were refused in every place we tried them. Our three validators are active and
+attesting; the unstaking tests wait for the 27 hours. The plan has the status of each case, and we will publish what the rest
 finds, including what breaks.</p>
 <p>Test plan: <a href="../../../../../testing/HEGOTA_DEVNET_0_TEST_PLAN/">hegota-devnet-0 test plan</a> · Spec:
 <a href="https://github.com/chippr-robotics/fukuii/blob/main/specs/033-bogota-devnet-3/spec.md">033 hegota-devnet-0 participation</a></p>
