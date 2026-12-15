@@ -180,9 +180,9 @@ object ChainFacts:
     val named = MilestoneLog.namedMilestones(ForkBlockNumbers.Empty, EtcForkSchedule.Empty, forks, NetworkType.ETH)
     // The optional forks, Bogota and BPO3..BPO5 (B-443), are listed when a chain schedules them and are never "not
     // scheduled": unlike the named forks, no network is expected to reach them, as go-ethereum's banner prints a BPO fork
-    // only when it is set. Bogotá (Hegotá's EL fork, spec 032 FR-012) is listed the same way while it is dormant: no
-    // shipped chain schedules it, and naming it "not scheduled" on every ETH chain would announce a fork whose scope is
-    // not yet decided.
+    // only when it is set. Bogotá (Hegotá's EL fork, spec 032 FR-012) is listed the same way: of the shipped chains
+    // only hegota-devnet-0 schedules it, and naming it "not scheduled" on every other ETH chain would announce a fork
+    // whose scope is not yet decided.
     val timestampForks =
       named.filter(m => m.group == MilestoneGroup.EthTimestamp || m.group == MilestoneGroup.EthOptional)
     val scheduled = timestampForks
