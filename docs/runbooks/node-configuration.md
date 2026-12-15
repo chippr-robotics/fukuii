@@ -57,6 +57,7 @@ conf/
 ├── sepolia.conf
 ├── hoodi.conf
 ├── plataberget.conf
+├── hegota-devnet-0.conf
 ├── ephemery.conf
 ├── bootnode.conf, hive.conf, testmode.conf, faucet.conf, ...   # special-purpose presets
 ├── enterprise-template.conf   # A commented starting point for private networks
@@ -73,6 +74,7 @@ conf/
     └── chains/
         ├── etc-chain.conf, mordor-chain.conf, gorgoroth-chain.conf, test-chain.conf
         ├── eth-chain.conf, sepolia-chain.conf, hoodi-chain.conf, plataberget-chain.conf, hive-chain.conf
+        ├── hegota-devnet-0-chain.conf
         └── *-genesis.json # Genesis files of the chains that are not built in
 ```
 
@@ -143,6 +145,7 @@ at its directory (see [Custom Networks](custom-networks.md)) instead of editing 
 | `sepolia-chain.conf` | Sepolia (ETH testnet) | 11155111 | 0xaa36a7 (11155111) |
 | `hoodi-chain.conf` | Hoodi (ETH testnet) | 560048 | 0x88bb0 (560048) |
 | `plataberget-chain.conf` | Platåberget (Glamsterdam testnet) | 7091047534 | 0x1a6a8cc6e (7091047534) |
+| `hegota-devnet-0-chain.conf` | hegota-devnet-0 (short-lived Hegotá devnet) | 705632405 | 0x2a0f1895 (705632405) |
 | `test-chain.conf` | Test mode | 1 | 0x3d (61) |
 
 Ephemery's chain is resolved at start-up from its current iteration ([Ephemery](ephemery.md)).
@@ -476,11 +479,11 @@ fukuii {
 }
 ```
 
-#### Engine API (Ethereum networks, Ephemery, Platåberget)
+#### Engine API (Ethereum networks, Ephemery, Platåberget, hegota-devnet-0)
 
-The chains that need a consensus client to sync (`eth`, `sepolia`, `hoodi`, `ephemery`, `plataberget`) have the
-Engine API on by default, on `localhost:8551` (`fukuii.network.engine-api.enabled = true` in their confs). The ETC
-chains (`etc`, `mordor`, `gorgoroth`) leave it off.
+The chains that need a consensus client to sync (`eth`, `sepolia`, `hoodi`, `ephemery`, `plataberget`,
+`hegota-devnet-0`) have the Engine API on by default, on `localhost:8551` (`fukuii.network.engine-api.enabled = true`
+in their confs). The ETC chains (`etc`, `mordor`, `gorgoroth`) leave it off.
 
 The JWT secret is `<datadir>/jwt.hex` unless `fukuii.network.engine-api.jwt-secret-path` is set. Fukuii loads the file
 if it exists, and creates it at the first start if not (32 random bytes as 64 hex characters, mode 0600). It refuses to
@@ -629,6 +632,7 @@ Fukuii provides several command line options for launching the node with differe
 | `sepolia` | Sepolia, ETH testnet (needs a consensus client) |
 | `hoodi` | Hoodi, ETH testnet (needs a consensus client) |
 | `plataberget` | Platåberget, the public Glamsterdam testnet (needs a consensus client) |
+| `hegota-devnet-0` | hegota-devnet-0, a short-lived ethPandaOps devnet for Hegotá (needs a consensus client; [runbook](hegota-devnet-0.md)) |
 | `ephemery` | Ephemery, ETH testnet that resets every 28 days ([Ephemery](ephemery.md)) |
 | `bootnode` | A discovery-only bootnode |
 
@@ -681,7 +685,7 @@ preset of the network you run, from the classpath, so the include works wherever
 
 ```hocon
 # The network preset: conf/base defaults plus that network's settings
-include classpath("conf/etc.conf")   # or mordor, gorgoroth, eth, sepolia, hoodi, plataberget
+include classpath("conf/etc.conf")   # or mordor, gorgoroth, eth, sepolia, hoodi, plataberget, hegota-devnet-0
 
 # Then only the settings you change
 fukuii {

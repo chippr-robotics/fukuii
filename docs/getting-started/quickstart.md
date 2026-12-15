@@ -1,7 +1,8 @@
 # Quick Start
 
 Pick one install path, start a network, and check the node answers. Every path runs the same `fukuii` launcher; the
-first argument picks the network: `etc`, `mordor`, `eth`, `sepolia`, `hoodi`, `ephemery` or `plataberget`.
+first argument picks the network: `etc`, `mordor`, `eth`, `sepolia`, `hoodi`, `ephemery` or `plataberget`, or
+`hegota-devnet-0`, a short-lived devnet for the Hegotá upgrade ([runbook](../runbooks/hegota-devnet-0.md)).
 
 ## :package: Ubuntu (PPA)
 
