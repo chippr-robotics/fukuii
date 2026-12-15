@@ -43,9 +43,9 @@ object NetworkType:
   * `bpo5-timestamp`); [[bpoTimestamps]] is the same five in fork order, for code that treats them alike.
   *
   * `bogotaTimestamp` is Hegotá's execution-layer fork, go-ethereum's `BogotaTime` (genesis `bogotaTime`, chain conf
-  * `bogota-timestamp`; spec 032 FR-012). Dormant: no shipped chain declares it, and its rules are Amsterdam's until
-  * EIP-8141 lands. A chain conf that declares it must declare Amsterdam at or before it (`BlockchainConfig` and
-  * `BlobSchedule.validate` refuse otherwise).
+  * `bogota-timestamp`; spec 032 FR-012). One shipped chain declares it, the hegota-devnet-0 devnet (spec 033 T009);
+  * every other shipped chain leaves it unset. A chain conf that declares it must declare Amsterdam at or before it
+  * (`BlockchainConfig` and `BlobSchedule.validate` refuse otherwise).
   */
 case class ForkTimestamps(
     shanghaiTimestamp: Option[Long] = None,
@@ -251,10 +251,10 @@ case class BlockchainConfig(
   def isAmsterdamTimestamp(timestamp: Timestamp): Boolean =
     forkTimestamps.amsterdamTimestamp.exists(ts => timestamp.isAtOrAfter(ts))
 
-  /** Bogotá, Hegotá's execution-layer fork (ETH-family only; go-ethereum `ChainConfig.IsBogota`). Dormant (spec 032
-    * FR-012): no shipped config declares `bogota-timestamp`, so this reads `None` and returns `false` on every shipped
-    * chain, ETC and Mordor included. A chain conf that declares it declares Amsterdam at or before it, so every Bogotá
-    * timestamp is also an Amsterdam timestamp.
+  /** Bogotá, Hegotá's execution-layer fork (ETH-family only; go-ethereum `ChainConfig.IsBogota`). Of the shipped
+    * configs only hegota-devnet-0 declares `bogota-timestamp` (spec 033 T009); on every other shipped chain, ETC and
+    * Mordor included, this reads `None` and returns `false` (spec 032 FR-012). A chain conf that declares it declares
+    * Amsterdam at or before it, so every Bogotá timestamp is also an Amsterdam timestamp.
     */
   def isBogotaTimestamp(timestamp: Timestamp): Boolean =
     forkTimestamps.bogotaTimestamp.exists(ts => timestamp.isAtOrAfter(ts))
@@ -262,7 +262,7 @@ case class BlockchainConfig(
   /** Whether EIP-8483's two PQ registration system calls (request types 0x05 and 0x06) run at the end of the block at
     * `timestamp`: from Bogotá (spec 033 FR-008, FR-019; the hegota-devnet-0 set). Its own predicate, so that a later
     * devnet can schedule the EIP apart from the rest of Bogotá by changing this one line. Dormant on every shipped
-    * chain, which declares no `bogota-timestamp`.
+    * chain but hegota-devnet-0, the only one that declares `bogota-timestamp`.
     */
   def isEip8483Active(timestamp: Timestamp): Boolean = isBogotaTimestamp(timestamp)
 

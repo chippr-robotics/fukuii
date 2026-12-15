@@ -32,6 +32,12 @@
       chainId: "7091047534",
       note: "Public Glamsterdam testnet · needs a consensus client",
     },
+    "hegota-devnet-0": {
+      label: "hegota-devnet-0",
+      family: "eth",
+      chainId: "705632405",
+      note: "Short-lived Hegotá devnet (ethPandaOps) · needs a consensus client",
+    },
   };
 
   const SECTIONS = {
@@ -1189,7 +1195,9 @@
       const port = getText("fukuii.network.engine-api.port");
       const own = getText("fukuii.network.engine-api.jwt-secret-path");
       const net = state.network === "eth" ? "mainnet" : state.network;
-      const cl = (endpoint, jwt) => `lighthouse bn --network ${net} --execution-endpoint ${endpoint} --execution-jwt ${jwt} --checkpoint-sync-url <a checkpoint sync provider>`;
+      // A devnet is no Lighthouse built-in: its testnet directory is the published metadata (ethpandaops/hegota-devnets).
+      const lhNet = state.network === "hegota-devnet-0" ? "--testnet-dir <hegota-devnets/network-configs/devnet-0/metadata>" : `--network ${net}`;
+      const cl = (endpoint, jwt) => `lighthouse bn ${lhNet} --execution-endpoint ${endpoint} --execution-jwt ${jwt} --checkpoint-sync-url <a checkpoint sync provider>`;
       parts.push("");
       if (own) {
         parts.push("# Create the JWT secret first: a configured jwt-secret-path is never created by the node.");
@@ -1257,7 +1265,7 @@
       if (!line) continue;
       const inc = line.match(/^include\s+(?:required\()?(?:classpath\(|file\()?"([^"]+)"/);
       if (inc) {
-        const m = inc[1].match(/(?:^|\/)([a-z]+)\.conf$/);
+        const m = inc[1].match(/(?:^|\/)([a-z][a-z0-9-]*)\.conf$/);
         if (m && NETWORKS[m[1]]) result.network = m[1];
         continue;
       }

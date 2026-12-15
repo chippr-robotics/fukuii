@@ -124,7 +124,18 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
 
   it should "validate all known networks are recognized" taggedAs (UnitTest) in {
     val knownNetworks =
-      Seq("etc", "eth", "mordor", "sepolia", "hoodi", "plataberget", "ephemery", "bootnode", "gorgoroth")
+      Seq(
+        "etc",
+        "eth",
+        "mordor",
+        "sepolia",
+        "hoodi",
+        "plataberget",
+        "hegota-devnet-0",
+        "ephemery",
+        "bootnode",
+        "gorgoroth"
+      )
 
     knownNetworks.foreach { network =>
       withClue(s"Network '$network' should be recognized: ") {
@@ -434,7 +445,19 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
     // operator's registry entry). Assert the pairing for the shipped networks directly, so adding one (e.g.
     // plataberget) without shipping its launcher config fails here.
     clearConfigOverrides()
-    Seq("etc", "eth", "mordor", "sepolia", "hoodi", "plataberget", "ephemery", "hive", "bootnode", "gorgoroth")
+    Seq(
+      "etc",
+      "eth",
+      "mordor",
+      "sepolia",
+      "hoodi",
+      "plataberget",
+      "hegota-devnet-0",
+      "ephemery",
+      "hive",
+      "bootnode",
+      "gorgoroth"
+    )
       .foreach { network =>
         withClue(s"network '$network': ") {
           isNetwork(network) shouldBe true

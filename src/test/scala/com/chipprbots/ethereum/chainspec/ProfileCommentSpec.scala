@@ -29,6 +29,7 @@ class ProfileCommentSpec extends AnyFlatSpec with Matchers:
       "etc",
       "eth",
       "gorgoroth",
+      "hegota-devnet-0",
       "hive",
       "hoodi",
       "mordor",
