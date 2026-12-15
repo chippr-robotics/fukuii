@@ -1,8 +1,8 @@
 # Frame transactions (EIP-8141) — conformance matrix
 
 EIP-8141 frame transactions on ETH, at the Bogotá fork (`bogota-timestamp`, Hegotá's execution layer; spec 032 slice 8).
-Every rule is gated on Bogotá. No shipped chain declares `bogota-timestamp` (ETH mainnet, Sepolia, Hoodi, Platåberget,
-Ephemery, ETC, Mordor), so none of this is active on any of them. ETC's profile (the Frames fork, T086) is not built
+Every rule is gated on Bogotá. Of the shipped chains only hegota-devnet-0 declares `bogota-timestamp`; ETH mainnet,
+Sepolia, Hoodi, Platåberget, Ephemery, ETC and Mordor do not, so none of this is active on any of them. ETC's profile (the Frames fork, T086) is not built
 yet.
 
 ## The pinned triple

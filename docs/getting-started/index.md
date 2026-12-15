@@ -187,8 +187,8 @@ Expected response:
 
 ## Ethereum networks need a consensus client
 
-On `eth`, `sepolia`, `hoodi`, `ephemery` and `plataberget` the Engine API is on by default on `localhost:8551`. At first
-start Fukuii writes a secret to `<datadir>/jwt.hex`. Point your consensus client at it:
+On `eth`, `sepolia`, `hoodi`, `ephemery`, `plataberget` and `hegota-devnet-0` the Engine API is on by default on
+`localhost:8551`. At first start Fukuii writes a secret to `<datadir>/jwt.hex`. Point your consensus client at it:
 
 ```bash
 fukuii sepolia

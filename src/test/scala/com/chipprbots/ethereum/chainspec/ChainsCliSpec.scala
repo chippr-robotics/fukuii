@@ -37,7 +37,8 @@ class ChainsCliSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach:
   private val copied =
     entry("sepolia").set("genesis-hash", "0x25a5cc106eea7138acab33231d7160d69cb777ee0c2c553fcddf5138993e6dd9")
 
-  private val builtIns = Seq("etc", "eth", "gorgoroth", "hive", "hoodi", "mordor", "plataberget", "sepolia", "test")
+  private val builtIns =
+    Seq("etc", "eth", "gorgoroth", "hegota-devnet-0", "hive", "hoodi", "mordor", "plataberget", "sepolia", "test")
 
   "chains list" should "print one row per chain, sorted by key, under the contract's columns" taggedAs UnitTest in {
     val r = run(shippedBlockchains, "list")

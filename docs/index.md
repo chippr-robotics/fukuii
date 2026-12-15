@@ -46,7 +46,8 @@ IOHK's Mantis client for Ethereum Classic and now runs two chain families from o
 - **Ethereum Classic and Mordor, natively** — proof of work with Ethash, block-number forks, a built-in miner, SNAP
   sync and checkpoint bootstrap.
 - **Ethereum mainnet, Sepolia, Hoodi, Ephemery and Platåberget** — proof of stake behind any consensus client
-  (Lighthouse, Prysm, Teku, Lodestar, Nimbus) over the Engine API, with timestamp forks.
+  (Lighthouse, Prysm, Teku, Lodestar, Nimbus) over the Engine API, with timestamp forks. Also built in, for testing
+  the Hegotá upgrade: hegota-devnet-0, a short-lived ethPandaOps devnet.
 
 What it provides:
 
@@ -98,6 +99,7 @@ Each network is one argument to the launcher, for example `fukuii etc` or `fukui
 | Hoodi | 560048 | PoS (Engine API) | Built in (`fukuii hoodi`); Amsterdam at 2026-12-15 19:12:24 UTC ([runbook](runbooks/hoodi.md)) |
 | Ephemery | 39438000 + iteration | PoS (Engine API) | Built in (`fukuii ephemery`); resets every 28 days, the node exits 75 and a restart fetches the next iteration ([runbook](runbooks/ephemery.md)) |
 | Platåberget | 7091047534 | PoS (Engine API) | Built in (`fukuii plataberget`); the public Glamsterdam testnet, Amsterdam active since 2026-08-20 ([details](specifications/GLAMSTERDAM.md)) |
+| hegota-devnet-0 | 705632405 | PoS (Engine API) | Built in (`fukuii hegota-devnet-0`); a short-lived ethPandaOps devnet for the Hegotá upgrade, Bogotá active since 2026-12-14; it can be reset or end without notice ([runbook](runbooks/hegota-devnet-0.md)) |
 | Gorgoroth and custom chains | your genesis | PoW or PoS | Private test network, or a custom genesis with no source changes ([runbook](runbooks/custom-networks.md)) |
 
 ## Documentation Organization

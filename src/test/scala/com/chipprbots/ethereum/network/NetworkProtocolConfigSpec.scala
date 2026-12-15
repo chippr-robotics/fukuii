@@ -114,10 +114,10 @@ class NetworkProtocolConfigSpec extends AnyFlatSpec with Matchers with ParallelT
       ConfigFactory.load(s"conf/$network.conf").getConfig("fukuii.network.protocols")
     )
 
-  "The shipped ETH-family configs (eth, sepolia, plataberget)" should
+  "The shipped ETH-family configs (eth, sepolia, plataberget, hegota-devnet-0)" should
     "advertise eth/70 and eth/71 but keep eth/72 and snap/2 off" taggedAs UnitTest in {
       ConfigFactory.invalidateCaches()
-      Seq("eth", "sepolia", "plataberget").foreach { network =>
+      Seq("eth", "sepolia", "plataberget", "hegota-devnet-0").foreach { network =>
         withClue(s"conf/$network.conf: ") {
           val p = shippedProtocols(network)
           p.eth68 shouldBe true
