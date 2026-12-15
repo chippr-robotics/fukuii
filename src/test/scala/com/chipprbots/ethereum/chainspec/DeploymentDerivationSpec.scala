@@ -48,7 +48,7 @@ class DeploymentDerivationSpec extends AnyFlatSpec with Matchers:
     DeploymentDerivation.errors(fukuii, c, offline).map(_.name)
 
   private val EtcChains = Seq("etc", "mordor", "gorgoroth", "test")
-  private val EthChains = Seq("eth", "sepolia", "hoodi", "plataberget", "hive")
+  private val EthChains = Seq("eth", "sepolia", "hoodi", "plataberget", "hegota-devnet-0", "hive")
 
   /** Each built-in's own `sync.do-snap-sync`, as shipped. */
   private val SnapDefault = Map(
@@ -60,6 +60,7 @@ class DeploymentDerivationSpec extends AnyFlatSpec with Matchers:
     "sepolia" -> false,
     "hoodi" -> false,
     "plataberget" -> false,
+    "hegota-devnet-0" -> false,
     "hive" -> false
   )
 
