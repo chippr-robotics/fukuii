@@ -19,7 +19,7 @@ the 23-field header. Check any new iteration the same way: the hash fukuii compu
 from genesis found 3 transactions in 2,666 blocks, and the last 2,000 blocks had none (no blobs). Importing
 Ephemery exercises empty-block processing, system calls and withdrawals; anything that needs real
 execution load (e.g. an import differential) must generate it — fund an account from
-<https://faucet.bordel.wtf> or <https://ephemery-faucet.pk910.de> and send your own transactions.
+<https://ephemery-faucet.pk910.de> and send your own transactions.
 
 fukuii ships the current iteration inside the jar (spec 028), so `fukuii ephemery` needs no setup, and after a reset a
 restarted node fetches, validates and starts the next iteration itself; see

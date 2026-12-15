@@ -12,6 +12,7 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlobTransaction
+import com.chipprbots.ethereum.domain.BlobVersionedHash
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHash
@@ -172,6 +173,21 @@ class TxPoolResetSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike wit
     (TxPoolReset
       .between(Some(withBlob.last.header), added.last.header, chain.get(_).map(_.header), chain.get(_).map(_.body))
       .reinject should contain).theSameElementsInOrderAs(lost)
+
+  // B-901: a frame transaction that carries blobs travels with a sidecar no block holds, as a blob transaction does
+  it should "never take back a blob-carrying frame transaction, and take back one without blobs" taggedAs UnitTest in new Fork:
+    def frame(blobs: List[BlobVersionedHash]): SignedTransaction = SignedTransaction(
+      FrameTestTxs.signed(BlockHelpers.keyPair, 1, Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()), blobs = blobs)
+    )
+    val plain: SignedTransaction = frame(Nil)
+    val withFrames: List[Block] = old.updated(
+      2,
+      BlockHelpers.withTransactions(
+        old(2),
+        old(2).body.transactionList.toList ::: List(frame(FrameTestTxs.OneBlob), plain)
+      )
+    )
+    (TxPoolReset.ofBranches(added, withFrames).reinject should contain).theSameElementsInOrderAs(lost :+ plain)
 
   it should "tell no removal for a block that holds no transaction" taggedAs UnitTest in new Fork:
     val empty: Block = BlockHelpers.withTransactions(BlockHelpers.generateBlock(added.last), Nil)

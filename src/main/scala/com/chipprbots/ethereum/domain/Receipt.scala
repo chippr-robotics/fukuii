@@ -120,13 +120,17 @@ object FrameReceipt:
   * The payload carries no bloom and no transaction-level status. The transaction's logs are its frames' logs
   * concatenated in frame order; the bloom is derived from them for the header's `logsBloom`. The single status that
   * [[Receipt]] (and the RPC) needs is derived too, as the EIP leaves to each interface ("An interface that has to
-  * present a single status ... derives it"). Decided (user, 2026-12-06): 1 iff the transaction was not reverted as a
-  * whole. A frame transaction that fails as a whole is invalid and never in a block, so an included one is always 1; a
-  * failed or skipped frame shows in its own frame status. To be revisited against EELS when the `tests-bogota-devnet`
-  * fixtures are cut.
+  * present a single status ... derives it"). Rule (replaced 2026-12-12; the owner's rule of 2026-12-06, "always 1 for
+  * an included transaction", is superseded): 1 only if every frame's status is [[FrameReceipt.Success]], else 0. A
+  * skipped frame, a failed frame and any status that is not 1 count as failure, and an empty frame list is a success
+  * (vacuously). This follows go-ethereum hegota-devnet-0 @ 94a7e8fa `core/types/receipt.go` `FrameTxStatus` and the
+  * execution-apis PR-907 @ 8e187368 receipt schema ("derived as 1 if every entry of frameReceipts has status 1,
+  * otherwise 0"). The status is for presentation only (JSON-RPC, GraphQL, the console): no encoder, the receipts root,
+  * the bloom or the wire reads it for this receipt type, which they encode from `frames`.
   */
 final case class FrameTxReceipt(cumulativeGasUsed: BigInt, payer: Address, frames: Vector[FrameReceipt])
     extends Receipt:
   def logs: Seq[TxLogEntry] = frames.flatMap(_.logs)
   lazy val logsBloomFilter: BloomFilter = BloomFilter(com.chipprbots.ethereum.ledger.BloomFilter.create(logs))
-  def postTransactionStateHash: TransactionOutcome = SuccessOutcome
+  def postTransactionStateHash: TransactionOutcome =
+    if frames.forall(_.status == FrameReceipt.Success) then SuccessOutcome else FailureOutcome

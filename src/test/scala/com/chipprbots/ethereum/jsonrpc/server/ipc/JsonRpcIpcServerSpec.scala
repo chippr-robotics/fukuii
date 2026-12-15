@@ -83,6 +83,38 @@ class JsonRpcIpcServerSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "answer a request with the draining error, over the open connection, once the node drains (spec 023 T067)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    assume(posixFileSystem, "needs a POSIX file system")
+    import com.chipprbots.ethereum.admin.LifecycleController
+    import com.chipprbots.ethereum.utils.Role
+    withTempDir { dir =>
+      val socket = dir.resolve("fukuii.ipc")
+      assume(socket.toString.length < 100, s"temp dir path too long for a socket: $socket")
+      val lifecycle = new LifecycleController(Role.Ingest)
+      val server = new JsonRpcIpcServer(new MockableJsonRpcController, ipcConfig(socket), lifecycle)
+      server.run()
+      val client = new org.scalasbt.ipcsocket.UnixDomainSocket(socket.toString)
+      try
+        lifecycle.beginDrain()
+        client.getOutputStream.write("""{"jsonrpc":"2.0","id":9,"method":"eth_blockNumber","params":[]}""".getBytes)
+        client.getOutputStream.flush()
+        val reply = new java.io.BufferedReader(new java.io.InputStreamReader(client.getInputStream)).readLine()
+        import org.json4s.*
+        import org.json4s.native.JsonMethods.parse
+        val json = parse(reply)
+        (json \ "error" \ "code") shouldBe JInt(-32000)
+        (json \ "error" \ "message") shouldBe JString("node is draining")
+        (json \ "id") shouldBe JInt(9)
+        lifecycle.inFlight shouldBe 0
+      finally
+        client.close()
+        server.close()
+    }
+  }
+
   // ---- reading requests -----------------------------------------------------------------------------------------
 
   private def values(input: String): List[String] =

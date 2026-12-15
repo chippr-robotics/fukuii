@@ -204,9 +204,9 @@ grep "PROTOCOL_NEGOTIATION_FAILED\|IncompatibleP2pProtocolVersion" fukuii.log
 
 ## References
 
-- [Ethereum DevP2P Specification](https://github.com/ethereum/devp2p)
-- [ETH Protocol Specification](https://github.com/ethereum/devp2p/blob/master/caps/eth.md)
-- [SNAP Protocol Specification](https://github.com/ethereum/devp2p/blob/master/caps/snap.md)
+- [Ethereum DevP2P Specification](https://github.com/ethereum/network-specs)
+- [ETH Protocol Specification](https://github.com/ethereum/network-specs/blob/master/execution/eth.md)
+- [SNAP Protocol Specification](https://github.com/ethereum/network-specs/blob/master/execution/snap.md)
 - [Geth Implementation](https://github.com/ethereum/go-ethereum)
 
 ## Related Documents

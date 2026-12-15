@@ -28,6 +28,12 @@ TIER_BADGE = {
 }
 
 
+def issue_ref(issue) -> str:
+    """`#1402` for a GitHub issue number; a backlog id such as `B-857` as written."""
+    s = str(issue)
+    return f"#{s}" if s.isdigit() else s
+
+
 def render(doc: dict) -> str:
     canonical = doc.get("canonical", {})
     gates = doc.get("gates", [])
@@ -104,7 +110,7 @@ def render(doc: dict) -> str:
     for g in by_tier["informational"]:
         note = " ".join(str(g.get("status_note", "")).split())
         A(f"| `{g['id']}` | {' '.join(str(g.get('covers','')).split())} "
-          f"| {g.get('promote_by')} | #{g.get('issue')} | {note} |")
+          f"| {g.get('promote_by')} | {issue_ref(g.get('issue'))} | {note} |")
     A("")
 
     if by_tier["quarantined"]:
@@ -114,7 +120,7 @@ def render(doc: dict) -> str:
         A("|---|---|---|---|")
         for g in by_tier["quarantined"]:
             A(f"| `{g['id']}` | {' '.join(str(g.get('status_note') or g.get('covers','')).split())} "
-              f"| {g.get('promote_by')} | #{g.get('issue')} |")
+              f"| {g.get('promote_by')} | {issue_ref(g.get('issue'))} |")
         A("")
 
     if slice_:
@@ -135,7 +141,7 @@ def render(doc: dict) -> str:
     A("## Active waivers")
     A("")
     if waivers:
-        A("A waiver suppresses one known-failing test inside an otherwise-gated subset. Every one")
+        A("A waiver suppresses known-failing tests by name inside a gate. Every one")
         A("has an owner, an issue, and an expiry date; CI fails the day it expires. There is no")
         A("bypass — extending a waiver means editing the matrix in a reviewed PR.")
         A("")
@@ -143,7 +149,7 @@ def render(doc: dict) -> str:
         A("|---|---|---|---|---|---|")
         for w in waivers:
             A(f"| `{w['id']}` | `{w.get('gate')}` | `{w.get('pattern')}` | {w.get('owner')} "
-              f"| #{w.get('issue')} | {w.get('expires')} |")
+              f"| {issue_ref(w.get('issue'))} | {w.get('expires')} |")
     else:
         A("_None._")
     A("")

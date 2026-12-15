@@ -1,7 +1,6 @@
 package com.chipprbots.ethereum.jsonrpc
 
 import java.time.Duration
-import java.time.Instant
 
 import org.apache.pekko.actor.typed.ActorRef as TypedActorRef
 import org.apache.pekko.actor.typed.Scheduler
@@ -36,7 +35,7 @@ class NodeJsonRpcHealthChecker(
 
   protected def mainService: String = "node health"
 
-  private var previousBestFetchingBlock: Option[(Instant, BigInt)] = None
+  private val headAdvance = new HeadAdvanceTracker(config.noUpdateDurationThreshold)
 
   private val peerCountHC = JsonRpcHealthcheck
     .fromServiceResponse("peerCount", netService.peerCount(PeerCountRequest()))
@@ -125,13 +124,7 @@ class NodeJsonRpcHealthChecker(
 
     handleResponse(responseTask)
 
-  private def blockNumberHasChanged(newBestFetchingBlock: BigInt) =
-    previousBestFetchingBlock match
-      case Some((firstSeenAt, value)) if value == newBestFetchingBlock =>
-        Instant.now().minus(config.noUpdateDurationThreshold).isBefore(firstSeenAt)
-      case _ =>
-        previousBestFetchingBlock = Some((Instant.now(), newBestFetchingBlock))
-        true
+  private def blockNumberHasChanged(newBestFetchingBlock: BigInt) = headAdvance.advanced(newBestFetchingBlock)
 
   /** Try to fetch best block number from the sync controller or fallback to ethBlocksService */
   private def getBestKnownBlockTask =

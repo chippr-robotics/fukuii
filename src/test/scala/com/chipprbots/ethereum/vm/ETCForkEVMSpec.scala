@@ -313,49 +313,29 @@ class ETCForkEVMSpec extends AnyWordSpec with Matchers:
     }
   }
 
-  // ── Olympia Zero: BASEFEE opcode ──────────────────────────────────────────
+  // ── ETC Fork 1: BASEFEE deferred (B-924) ────────────────────────────
 
-  "Olympia Zero EVM (block 1000)" when {
+  "ETC Fork 1 EVM (block 1000)" when {
 
     "BASEFEE opcode availability" should {
 
-      "be present in opCodes under Olympia Zero" taggedAs (UnitTest, VMTest) in {
-        configZero.opCodes should contain(BASEFEE)
+      "be absent under ETC Fork 1: the Fork 1 Meta draft (ECIPs PR #592) defers EIP-3198" taggedAs (
+        UnitTest,
+        VMTest
+      ) in {
+        configZero.opCodes should not contain BASEFEE
       }
 
-      "be absent in opCodes before Olympia Zero (Spiral block 900)" taggedAs (UnitTest, VMTest) in {
+      "be absent before ETC Fork 1 (Spiral block 900)" taggedAs (UnitTest, VMTest) in {
         configSpiral.opCodes should not contain BASEFEE
       }
     }
 
     "BASEFEE is executed with a fee-market header" should {
 
-      "return the block's base fee (1 Gwei = 1_000_000_000)" taggedAs (UnitTest, VMTest) in {
-        val code = Assembly(
-          BASEFEE,
-          PUSH1,
-          0,
-          MSTORE,
-          PUSH1,
-          32,
-          PUSH1,
-          0,
-          RETURN
-        )
-        val result = runCode(code, hdrZero, configZero)
-        result.error shouldBe None
-        result.returnData shouldBe bytes32(BigInt("1000000000"))
-      }
-
-      "return 0 when header has no baseFee field (Spiral header at an Olympia Zero config)" taggedAs (
-        UnitTest,
-        VMTest
-      ) in {
-        // Legacy header has no extraFields → baseFee = None → BASEFEE opcode returns 0
+      "be an invalid opcode, although the header carries a base fee" taggedAs (UnitTest, VMTest) in {
         val code = Assembly(BASEFEE, PUSH1, 0, MSTORE, PUSH1, 32, PUSH1, 0, RETURN)
-        val result = runCode(code, hdrSpiral, configZero) // Spiral header, Olympia Zero config
-        result.error shouldBe None
-        result.returnData shouldBe bytes32(BigInt(0))
+        runCode(code, hdrZero, configZero).error shouldBe Some(InvalidOpCode(BASEFEE.code))
       }
     }
   }

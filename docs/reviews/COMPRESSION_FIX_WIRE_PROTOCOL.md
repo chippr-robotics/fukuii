@@ -239,7 +239,7 @@ These logs will help:
   - `p2p/transport.go:150` - SetSnappy activation
   - `p2p/rlpx/rlpx.go:100-230` - Compression implementation
 - Herald Agent Instructions: Previous fix for NewPooledTransactionHashes (similar encoding issue)
-- DevP2P RLPx Spec: https://github.com/ethereum/devp2p/blob/master/rlpx.md
+- DevP2P RLPx Spec: https://github.com/ethereum/network-specs/blob/master/transport/rlpx.md
 
 ## Conclusion
 

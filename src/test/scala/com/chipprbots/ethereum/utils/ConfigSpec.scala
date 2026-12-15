@@ -37,3 +37,34 @@ class ConfigSpec extends AnyFlatSpec with Matchers:
     peerConfig.hasPath("p2p-version") shouldBe false
     p2pVersion shouldBe 5
   }
+
+  "txPool.frame-unpaid-builds" should "default to 3, honour another value, and refuse to start below 2 (B-878)" taggedAs (
+    UnitTest
+  ) in {
+    val shipped = ConfigFactory.load().getConfig("fukuii")
+    def pool(body: String): TxPoolConfig =
+      TxPoolConfig(ConfigFactory.parseString(s"txPool { $body }").withFallback(shipped))
+    // absent: the default
+    TxPoolConfig.frameUnpaidBuildsFrom(ConfigFactory.empty()) shouldBe TxPoolConfig.DefaultFrameUnpaidBuilds
+    TxPoolConfig.DefaultFrameUnpaidBuilds shouldBe 3
+    pool("frame-unpaid-builds = 5").frameUnpaidBuilds shouldBe 5
+    pool("frame-unpaid-builds = 2").frameUnpaidBuilds shouldBe 2
+    // EIP-8141 @ 2a8d5a46 "Replacement and Eviction": "the bound SHOULD permit more than one attempt before eviction"
+    Seq(1, 0, -1).foreach { n =>
+      val e = the[IllegalArgumentException] thrownBy pool(s"frame-unpaid-builds = $n")
+      e.getMessage should include("frame-unpaid-builds")
+    }
+    // the shipped base configuration carries the default
+    TxPoolConfig(shipped).frameUnpaidBuilds shouldBe 3
+  }
+
+  "txPool.local-blob-frame-transactions" should "be off unless the operator sets it (B-901)" taggedAs (UnitTest) in {
+    val shipped = ConfigFactory.load().getConfig("fukuii")
+    def pool(body: String): TxPoolConfig =
+      TxPoolConfig(ConfigFactory.parseString(s"txPool { $body }").withFallback(shipped))
+    // shipped, and in a configuration that predates the key
+    TxPoolConfig(shipped).localBlobFrames shouldBe false
+    TxPoolConfig(shipped.withoutPath("txPool.local-blob-frame-transactions")).localBlobFrames shouldBe false
+    pool("local-blob-frame-transactions = true").localBlobFrames shouldBe true
+    pool("local-blob-frame-transactions = false").localBlobFrames shouldBe false
+  }

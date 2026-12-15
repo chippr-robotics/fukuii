@@ -4,6 +4,7 @@ import org.apache.pekko.util.ByteString
 
 import cats.effect.IO
 
+import org.json4s.JNull
 import org.json4s.JValue
 
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
@@ -12,16 +13,19 @@ import com.chipprbots.ethereum.db.storage.TransactionMappingStorage
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHash
+import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.Blockchain
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
+import com.chipprbots.ethereum.ledger.InvalidFrameTransaction
 import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.ledger.TxResult
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 import com.chipprbots.ethereum.utils.Config
+import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.vm.CallTracer
 import com.chipprbots.ethereum.vm.ExecutionTracer
 import com.chipprbots.ethereum.vm.PrestateTracer
@@ -136,7 +140,7 @@ object DebugTracingService:
     * go-ethereum's traceBlock wraps every per-tx trace the same way so callers can correlate a result with the
     * transaction that produced it without re-deriving hashes.
     */
-  case class TxTraceResult(txHash: ByteString, result: JValue)
+  case class TxTraceResult(txHash: ByteString, result: JValue, error: Option[String] = None)
 
   /** debug_intermediateRoots params — block hash, optional trace config (ignored for root computation). */
   case class IntermediateRootsRequest(blockHash: ByteString, config: TraceConfig = TraceConfig())
@@ -161,7 +165,8 @@ class DebugTracingService(
     private val _forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
     // where "pending" comes from (B-624): NodeBuilder passes the node's one source
     val pendingSource: PendingSource = PendingSource.Unavailable
-) extends ResolveBlock:
+) extends ResolveBlock
+    with Logger:
 
   // "safe" and "finalized" are the consensus client's, as in EthBlocksService (B-489)
   final override def forkChoiceManagerOpt: Option[ForkChoiceManager] = _forkChoiceManagerOpt
@@ -209,7 +214,7 @@ class DebugTracingService(
                 .map(_.take(txIndex).map(r => BigInt(r.logs.size)).sum)
                 .getOrElse(BigInt(0))
           tracer = selectTracer(req.config, Some(world), TracedTx.of(targetStx, logsBefore))
-          _ = stxLedger.replayTransaction(targetStx, block.header, world, Some(tracer))
+          _ <- replayOrInvalid(targetStx, block.header, world, tracer)
         yield TraceTransactionResponse(tracer.getResult)
       }
       .recover { case _: MissingNodeException =>
@@ -341,13 +346,43 @@ class DebugTracingService(
           var logsBefore = BigInt(0)
           stxs.foreach { stx =>
             val tracer = selectTracer(config, Some(currentWorld), TracedTx.of(stx, logsBefore))
-            val txResult = stxLedger.replayTransaction(stx, block.header, currentWorld, Some(tracer))
-            resultsBuf += TxTraceResult(stx.tx.hash.value, tracer.getResult)
-            currentWorld = txResult.worldState
-            if config.withLog then logsBefore += txResult.logs.size
+            try
+              val txResult = stxLedger.replayTransaction(stx, block.header, currentWorld, Some(tracer))
+              resultsBuf += TxTraceResult(stx.tx.hash.value, tracer.getResult)
+              currentWorld = txResult.worldState
+              if config.withLog then logsBefore += txResult.logs.size
+            catch
+              // a frame transaction with no receipt has no trace: its entry carries the error and the world stays as
+              // it was (execution-apis PR-909)
+              case e: InvalidFrameTransaction =>
+                log.error(
+                  s"Replay diverged from import: frame transaction ${e.txHash} of block ${block.header.number} (${block.header.hashAsHexString}) is " +
+                    s"invalid on replay (${e.reason}); a stored block cannot hold one, so its trace is an error"
+                )
+                resultsBuf += TxTraceResult(stx.tx.hash.value, JNull, Some(e.getMessage))
           }
           resultsBuf.toSeq
       }
+
+  /** The replay of one transaction, with a frame transaction that is invalid on replay (it has no receipt, so no trace)
+    * turned into an error (execution-apis PR-909).
+    */
+  private def replayOrInvalid(
+      stx: SignedTransactionWithSender,
+      header: BlockHeader,
+      world: InMemoryWorldStateProxy,
+      tracer: ExecutionTracer
+  ): Either[JsonRpcError, Unit] =
+    try
+      stxLedger.replayTransaction(stx, header, world, Some(tracer))
+      Right(())
+    catch
+      case e: InvalidFrameTransaction =>
+        log.error(
+          s"Replay diverged from import: frame transaction ${e.txHash} of block ${header.number} (${header.hashAsHexString}) is " +
+            s"invalid on replay (${e.reason}); a stored block cannot hold one, so its trace is an error"
+        )
+        Left(JsonRpcError.LogicError(e.getMessage))
 
   /** Selects and constructs a tracer based on config.tracer.
     *

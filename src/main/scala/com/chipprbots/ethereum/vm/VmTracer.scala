@@ -55,7 +55,9 @@ class VmTracer extends ExecutionTracer:
       exPush: Seq[UInt256], // immutable words, owned by the op
       exMem: Option[(BigInt, ByteString)], // (offset, data written)
       exStore: Option[(BigInt, BigInt)], // (key, value written)
-      var sub: Option[JValue] = None
+      var sub: Option[JValue] = None,
+      // a frame transaction's synthetic operation names the frame's call (PR-909); an opcode's op carries no name
+      op: Option[String] = None
   )
 
   private val frameStack = mutable.Stack[VmFrame]()
@@ -117,6 +119,46 @@ class VmTracer extends ExecutionTracer:
         exStore = exStore
       )
 
+  // ── EIP-8141 frame transactions (execution-apis PR-909): the root has code `0x` and one synthetic operation per frame
+  // that entered the EVM, in frame order: `pc` the frame index, `cost` the frame's execution limit, `ex.used` the
+  // limit minus the gas the frame used, `sub` the frame's own trace; `op` is CALL or STATICCALL.
+  private var frameOpCode = "CALL"
+  private var frameLimit = BigInt(0)
+
+  override def onFrameStart(
+      index: Int,
+      opCode: String,
+      from: Address,
+      to: Address,
+      gas: BigInt,
+      value: BigInt,
+      input: ByteString
+  ): Unit =
+    frameOpCode = opCode
+    frameLimit = gas
+    frameStack.push(VmFrame())
+
+  override def onFrameEnd(
+      index: Int,
+      gasUsed: BigInt,
+      output: ByteString,
+      error: Option[String],
+      enteredEvm: Boolean
+  ): Unit =
+    if frameStack.size > 1 then
+      val frame = frameStack.pop()
+      if enteredEvm then
+        frameStack.top.ops += VmOp(
+          pc = index,
+          cost = frameLimit,
+          exUsed = frameLimit - gasUsed,
+          exPush = Seq.empty,
+          exMem = None,
+          exStore = None,
+          sub = Some(encodeFrame(frame)),
+          op = Some(frameOpCode)
+        )
+
   override def onCallEnter(
       opCode: String,
       from: Address,
@@ -158,10 +200,11 @@ class VmTracer extends ExecutionTracer:
           .getOrElse(JNull: JValue)) ~
         ("used" -> JInt(op.exUsed.bigInteger))
 
-    ("cost" -> JInt(op.cost.bigInteger)) ~
+    val fields: JObject = ("cost" -> JInt(op.cost.bigInteger)) ~
       ("ex" -> ex) ~
       ("pc" -> JInt(op.pc)) ~
       ("sub" -> op.sub.getOrElse(JNull: JValue))
+    op.op.fold(fields)(name => JObject(fields.obj :+ JField("op", JString(name))))
 
   private def encodeHexBytes(bs: ByteString): JString =
     if bs.isEmpty then JString("0x")

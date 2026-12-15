@@ -7,6 +7,911 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-15
+
+### Security
+- **The transaction pool verifies a blob sidecar delivered again for a pooled transaction (B-910).** It skips the
+  check only when the bytes are the ones it already stores. Before, in one case, such a sidecar could be stored without
+  verification, then served to peers and to the Engine API payload build.
+
+### Breaking
+- **The chain registry is on by default, and a bad chain stops the node at start (B-792, spec 024 slice 3).** Every
+  chain loads through the registry, which `ConfigValidator` checks before a datadir, a port or an actor system exists:
+  a refused entry or an unknown network exits 1 with every problem listed.
+  - A file in `custom-chains-dir` that reuses a built-in key (`etc-chain.conf`, `sepolia-chain.conf`, ...) no longer
+    overrides it: the node refuses to start with `[ChainKeyCollision]`. Rename the key, or start with
+    `--chain-registry-allow-shadow` (development only).
+  - A broken file in `custom-chains-dir` is refused even when another network is selected, instead of being skipped
+    with an ERROR line; a `custom-chains-dir` that does not exist is refused too. Every custom entry must declare
+    `consensus` (`ethash-pow` or `engine-api`) and `sync.do-snap-sync`; `fukuii chains validate <dir>` checks a
+    directory without starting a node.
+  - `fukuii.blockchains.registry.enabled = false` keeps the old loader for this release only.
+- **`mining.protocol` and `sync.do-snap-sync` follow from the chain (B-794, spec 024 slice 4).** A profile that leaves
+  them unset gets the chain's values: `pow` on an `ethash-pow` chain, `engine-api` on an Engine API chain, and the
+  entry's own `sync.do-snap-sync`. The base configuration no longer sets either key, and the shipped ETH profiles no
+  longer repeat them. A node started on an ETH chain by `-Dfukuii.blockchains.network=<chain>` alone now runs the
+  Engine API header validator and regular sync, where it ran `pow` and SNAP before; `gorgoroth` started that way
+  (without `conf/gorgoroth.conf`) now runs regular sync, its entry's value.
+  - A `mining.protocol` the chain does not accept stops the node at start with `[ProfileConsensusMismatch]`, naming the
+    file and line: `ethash-pow` accepts `pow`, `restricted-pow` and `mocked`; a merged Engine API chain accepts
+    `engine-api` only; one that has not merged (no `terminal-total-difficulty`) also accepts `mocked` and `pow`.
+  - A merged Engine API chain with `network.engine-api.enabled = false` stops with `[EngineApiNotConfigured]`, except
+    under `export`/`import`/`checkpoint`.
+
+### Changed
+- **ETH no longer treats a contract creation onto an account that has storage but no nonce and no code as an address
+  collision (B-723).** The rule is now EIP-684's alone (non-zero nonce or non-empty code) on every chain, as in
+  go-ethereum master, which has dropped EIP-7610's storage condition; ETC never applied it. Reaching such an account
+  takes a CREATE or CREATE2 address collision, so the change shows in test vectors, not in known chain history: the
+  ethereum/legacytests vectors refilled for EIP-7610 are now known failures of the nightly legacy job, as go-ethereum
+  skips the same test families.
+- **EIP-8141 frame transactions follow the hegota-devnet-0 pin (B-744).** The type `0x06` payload is now
+  `[chain_id, nonce_keys, nonce, sender, frames, fees, blob_versioned_hashes]` with `nonce_keys` empty, and the older
+  six-item payload is refused. A `PROOF` frame's flags must be zero, the P-256 protocol verifier is gone, and the
+  floor is 12,000 plus 64 gas per encoded frame byte. `eth_getTransactionByHash` returns `nonceKeys: []` for a frame
+  transaction. The leanSPHINCS protocol verifier (`0x81a3`) now runs the scheme the pin names, ethereum/lean-sphincs
+  at `e03316d`: its `key` is `keccak256(pk)`, its proof is the 36-byte public key followed by the 5,646-byte signature
+  (a 5,746-byte input in all), the signed message is `msg` followed by four zero bytes, and it costs 21,200 gas (was
+  13,200). Only chains with `bogota-timestamp` set are affected.
+- **The execution-spec replay no longer takes any rejection for the expected one (B-762).** For a fixture that
+  expects a transaction-level exception, the block must be refused before it is executed. A rejection on gas used or
+  the state root, which is what a client missing the rule produces, is now a failure. This is how the two fixes above
+  were found. Matching the exception name itself is B-848.
+- **ETC bootnodes lead with core-geth's (B-790).** `etc-chain.conf`'s `bootstrap-nodes` was only a peer-table dump
+  from March, mostly on ephemeral ports, written by the retired update script; it never held core-geth's
+  `ClassicBootnodes`. Those three now come first, and the 30 old entries stay as extra fallback behind DNS discovery.
+- **Unit tests load their chains through the registry (B-793).** The test configuration's `test` chain was a hybrid:
+  proof-of-work with ETH timestamp forks and a blob schedule, which the registry refuses, so the unit tests ran on the
+  legacy loader. The chain is now proof-of-work only, the Engine API specs add Shanghai–Osaka and the blob schedule
+  in code (`testing.EngineTestChain`), and the test configuration no longer sets `registry.enabled = false`. This
+  unblocks removing the legacy loader (B-801, 0.15.0).
+- **`restricted-pow` needs `allowed-miners` (B-795).** A profile that sets `mining.protocol = "restricted-pow"` on a
+  chain whose entry lists no `allowed-miners` is refused at start (`[RestrictedPowWithoutAllowedMiners]`, exit 1):
+  with an empty list the restricted validator accepted every miner's block.
+- **Stratum: the found-block count at startup says what it counts (B-819, spec 031).** The line "N found blocks
+  followed" counted the found blocks not yet settled at `status-final-depth`, never the total, and now reads "N found
+  blocks following (unsettled, not yet at the final depth)". The total is `app_stratum_blocks_found_total`.
+- **Stratum: the quiet re-send check starts at a session's first login (B-831, spec 031).** It used to be started when
+  a connection was accepted, so a connection that never logged in (a port scanner, a health probe) held a repeating
+  timer until it closed. Nothing changes for a miner.
+- **`pool_bans` is paged (B-832, spec 031).** It returned the whole ban table, unbounded. It now takes optional
+  `[{ limit?, offset? }]`, decoded as `pool_workers` does (`limit` 1 to 1000, default 100; `offset` at least 0), and
+  pages after sorting the bans soonest-to-end first; `[]` means the defaults. A caller that relied on the whole table
+  now gets the first 100 bans and must page with `offset`.
+- **Stratum share events are off until a consumer is configured (B-845, spec 031).** Every judged share wrote one
+  event to `<datadir>/pool-events` (a farm's store could reach 10 GB or more within days) even where nothing read it.
+  `fukuii.mining.stratum.events.shares` now defaults to `false`: `share.*` and `session.*` events are written only
+  when it is on. `block.*` events are still written, so found-block tracking, the orphan alert and `pool_foundBlocks`
+  work by default. A pool that credits shares from `pool_events` or `pool_subscribe` sets `events.shares = true`.
+- **Hive full pass: exact-name waivers for the EIP-7610 vectors (B-857).** `_hive-sim.yml` now applies
+  `gate_exclude` when no `gate_pattern` is set: a failure the waiver names is tolerated, and a waived test that passes
+  fails the shard. `scripts/hive/aggregate-full.py` reads the `hive-full` waivers in `.github/gates.yml` and fails the
+  pass when a waived test passes, a waiver matches no test that ran, or a waiver's match count differs from its
+  declared `cases`. Ten waivers cover the 111 consensus legacy vectors that expect EIP-7610's storage condition, which
+  fukuii no longer applies on ETH (B-723). The verdict logic moved to `scripts/ci/hive_tabulate.jq` and
+  `scripts/ci/hive_gate_verdict.sh`, unchanged for every gate that sets neither input or both, with tests run by Gate
+  Integrity.
+  The owner kept the consume suites on `stable@v5.4.0` and had their 50 EIP-7610 vectors per suite waived the same
+  way (ten more waivers, consume-rlp's measured, consume-engine's inferred), so a full pass can go green again.
+- **The frame transaction pool re-checks its transactions at a new head off the pool's thread, and a verification job
+  can run a validation prefix (B-858, first part).** Only where type 0x06 is active, which no shipped chain config
+  activates. A peer's frame transaction whose prefix runs code is still refused at intake; this change builds what
+  opening that needs. At each new head the pooled frame transactions are re-checked in one batch on a separate thread:
+  one batch runs, the latest head's waits, and a finished batch is applied if its head is still on the chain. While a
+  batch is out, a peer's frame transactions are parked (not counted) and judged once the batch is applied, a verdict is
+  held until then, and a local submission waits for it (at most 16 of them, for at most 10 seconds) before it is
+  answered. After a failed batch, or past those bounds, a local submission gets a retryable error ("frame transaction
+  not decided now"). A state the node cannot read is the node's fault on both state schemes: no transaction is evicted
+  for it and no peer is charged. A hole in one transaction's state leaves that transaction undecided, not the batch;
+  after three heads in a row it is dropped, and not remembered, so it can be sent again. A transaction whose evaluation
+  met such a hole is not fetched again until the next head. Without state no frame transaction is judged or pooled.
+  Charges after a verdict: a claim that does not hold costs the measured time times `charge-factor`; a refusal for this
+  node's signer cap costs the measured time; a refusal because the pool moved costs `charge-floor` (`charge-moved-pool`,
+  default true); a refusal after the head changed is not charged, counted or remembered. New key under
+  `fukuii.txPool.frame-evaluation`: `charge-moved-pool`; the revalidation runs on one thread, with no key. A WARN says
+  when a batch finishes with a newer head already waiting. New `TxPoolMetrics` counters for revalidation batches
+  (applied, coalesced, failed, dropped, undecided decisions, duration) and for peers' frame transactions parked,
+  unparked, or left undelivered while a batch was out.
+- **The pool refuses a transaction whose sender has code, on every chain (EIP-3607, B-859).** Block validation has
+  refused such a transaction from genesis, so the pool held one it could never include: it relayed a peer's until it
+  timed out, and kept a local one forever, blocking that sender's nonce. `eth_sendRawTransaction` now answers
+  `sender not an eoa: address 0x…` (go-ethereum's text), and a peer's is left out without penalty to the peer. A
+  sender whose code is an EIP-7702 delegation is admitted wherever EIP-7702 is active (ETH from Prague; on ETC from
+  ETC Fork 1, which no shipped chain schedules). On ETC and Mordor this refuses nothing an honest sender can sign:
+  there a key-holding address gets code only by an address collision. core-geth's pool does not apply the rule;
+  Besu's and go-ethereum's do.
+- **EXTCODEHASH reads the account's code hash (B-869).** EXTCODEHASH returns the account's stored code hash instead of
+  hashing the code on each call, and code deployed earlier in the same transaction is hashed once; no behaviour change.
+- **secp256k1 public-key recovery uses one combined multiplication instead of four (B-870),** with no behaviour change:
+  every input recovers the same key, or none, as before.
+- **Same-nonce transaction replacements follow the 10% price bump on both chain families (B-875, B-879, B-880).**
+  - The pool now accepts a transaction from a peer that replaces a pooled one with the same sender and nonce, on ETC and
+    ETH alike, when it raises both the fee cap and the tip cap by at least `txPool.price-bump` (10% by default; 100% on
+    all three fees for a blob transaction). Before, every such replacement from a peer was dropped. Frame transactions
+    are not covered yet.
+  - On ETC and Mordor, a locally submitted replacement (`eth_sendRawTransaction`, `eth_sendTransaction`,
+    `personal_sendTransaction`, GraphQL `sendRawTransaction`) now needs the same 10% bump on its gas price, or on both
+    caps for a type-2 transaction; otherwise it is refused with `replacement transaction underpriced`. Before, any local
+    transaction with the same nonce replaced the pooled one, even a cheaper one. A wallet that speeds up or cancels a
+    transaction on ETC must raise the price by at least 10%.
+  - On ETC a replacement, local or from a peer, must also be affordable together with the sender's later pending
+    transactions; otherwise it is refused as insufficient funds, as on ETH.
+  - After a reorganisation on ETC, a transaction taken back from the abandoned chain replaces a pooled one at its nonce
+    only when it carries the bump, and on both families the pooled one now stays if the new head refuses the one taken
+    back.
+  - Two transactions at one sender and nonce in one peer message are judged against each other: the second replaces
+    the first only with the bump.
+  - A replacement in a full pool no longer pushes out another sender's transaction, and the pool evicts by size only
+    once it holds `txPool.tx-pool-size` transactions (it used to evict a little earlier).
+- **A frame transaction's receipt `status` is 1 only if every frame succeeded (B-877).** The derived `status` of an
+  EIP-8141 (type `0x06`) receipt in `eth_getTransactionReceipt`, `eth_getBlockReceipts` and GraphQL was 1 for every
+  included transaction; it is now 1 only if every frame's status is 1, and 0 when any frame failed or was skipped, as
+  go-ethereum hegota-devnet-0 (`FrameTxStatus`) and execution-apis PR-907 derive it. `frameReceipts`, the receipt
+  encoding, the receipts root and the wire are unchanged. Only chains with type `0x06` active are affected, which is
+  none of the shipped ones.
+- **The bound on a frame transaction's unpaid builds is a setting (B-878).** Where type 0x06 is active on an ETH
+  chain, the pool evicts a frame transaction that payload builds on that many distinct parents found unpaid; that was
+  a fixed 3 and is now `txPool.frame-unpaid-builds`, default 3. The same number bounds how many head revalidations in
+  a row may leave one undecided. EIP-8141 says the bound SHOULD permit more than one attempt, so the node refuses to
+  start below 2. The peer that delivered the transaction is not charged for the eviction. No shipped chain activates
+  frame transactions, so nothing changes on ETC, Mordor, Sepolia or mainnet.
+- **A peer's frame transaction refused for the pool's state at the moment its evaluation starts is no longer
+  remembered (B-893).** After a new head, the pool's rules read a waiting frame transaction again when it starts. A
+  refusal there is now remembered only where go-ethereum's fetcher keeps it (the frame capacity, an underpriced
+  replacement). A payer's exposure, the paymaster cap, a delegated sender's in-flight limit, a pending frame
+  transaction or another subpool's reservation is forgotten, so a later announcement is fetched again, and no other
+  announcer is asked meanwhile. The type gate at a head before the fork is forgotten too. While type 0x06 is not active
+  at the best block (a reorganisation onto a chain before the fork) no other announcer is asked for a frame
+  transaction at all, whatever ended its evaluation: the announcer's delivery would meet the type gate, be counted
+  against it and be remembered, leaving the transaction unfetchable once the chain is past the fork again.
+  Dormant: type 0x06 is active on no shipped chain.
+- **A payload build leaves out frame transactions that are already past their deadline at the block's timestamp
+  (B-904).** A frame transaction (EIP-8141) with an expiry verifier frame stays in the pool until the head's timestamp
+  passes its deadline, so one whose deadline lies between the head's timestamp and the next block's was selected,
+  failed in the block, and cost the build a full re-execution, on every build on that head. The selection now reads
+  the deadline and leaves such a transaction out, as the EIP allows without executing the verifier. Frame transactions
+  are active on no shipped chain.
+- **Frame transaction receipts read as `uint64` on the eth/69+ wire (B-906).** A type-0x06 receipt in a `Receipts`
+  message (eth/69 to eth/72) now refuses an integer wider than 8 bytes (`cumulative_gas_used`, each frame's `status` and
+  execution and state gas), as go-ethereum's network decoder does; the stored form keeps its `uint256` bound. Serving
+  and decoding frame receipts already followed go-ethereum's `[6, gasUsed, payer, frames]`; new tests pin that: the
+  hand-derived bytes, eth/69 and eth/70 round trips with the receipts root re-derived, each refusal rule, and (with
+  `EEST_FIXTURES`) every `tests-hegota-devnet` frame-transaction block. Not verified against a live peer.
+- **A hung frame-evaluation thread no longer stops frame evaluation (B-908).** On an ETH chain where type 0x06 is
+  active, when the watchdog gives a peer's frame transaction up, the pool now replaces its own evaluator's executor
+  (the old one shut down at once, the jobs it had not started moved to the new one), at most three times per pool
+  incarnation; past that an ERROR says so. Before, at the default `parallelism` of 1, a thread that hung held every
+  later job until restart. A thread stuck in native code or in a computation is not stopped by the interrupt and is
+  left behind, so the bound caps those threads. A new ERROR says when the evaluator looks wedged (three give-ups in a
+  row with every slot taken), and the pool's metrics count give-ups and replacements. No configuration changes; ETC is
+  unchanged.
+- **A peer's frame transaction refused for its payer's state at the moment is fetched again later (B-909).** A
+  frame transaction a peer delivers that the pool refuses for its payer's exposure, the paymaster cap, a delegated
+  sender's in-flight limit, a pending frame transaction of its sender or another subpool's reservation is no longer
+  remembered for five minutes, at its delivery and at its verdict as at the re-stamp since B-893: another peer's
+  later announcement of it is fetched, and it is pooled once the payer can cover it. go-ethereum's fetcher keeps none
+  of these either. Flood control takes each such
+  refusal as deferred, as it takes a full queue: it counts toward the delivering peer's throttle, and never
+  toward its disconnect, because a relay cannot see this node's pool. Charges are as before, and the frame capacity
+  and an underpriced replacement stay remembered, as does a transaction evicted for its payer at a new head.
+  Dormant: type 0x06 is active on no shipped chain.
+- **The Engine API's first payload build in forkchoiceUpdated, its empty-block fallback and the `testing_*` builds run
+  on the blocking thread pool (B-916).** A build executes a block, about a second for a full block, and held a compute
+  thread meanwhile. engine_getPayload's rebuild and engine_newPayload already ran there. Nothing else changes.
+- **ETC Fork 1 follows the ECIPs PR #592 Fork 1 Meta draft (B-924).** `etc-fork-1-*` now enables EIP-1153, EIP-5656,
+  EIP-6780, EIP-7702 and the zero-base-fee EIP-1559, and no longer EIP-3198 (`BASEFEE`), EIP-7939 (`CLZ`), EIP-2537,
+  EIP-7951, EIP-7823 or EIP-7883, which the draft defers: 0x48 and 0x1e stay invalid, 0x0b-0x11 and 0x100 stay empty
+  accounts, and MODEXP keeps its EIP-2565 pricing. Fork 1 is scheduled on no network.
+- **`etc-fork-2-*` is refused at load (B-925).** fukuii's ETC Fork 2 is only EIP-7623 and EIP-7825, not the ECIPs
+  PR #592 Fork 2 draft (EIP-8141's ETC profile, EIP-7851, 7976, 2780, 7708, 7778, 8037, 8038, 8246 and 7928's access
+  tracking), so a chain scheduled with it would follow no other client. Setting `etc-fork-2-block-number` or
+  `etc-fork-2-timestamp` now stops the node with an error naming the key; `null` is accepted. No shipped chain sets it.
+
+### Added
+- **Node Configurator on the docs site (B-756).** `docs.fukuii.com/tools/configurator/`, linked from the Node
+  Configuration runbook, lists every setting in `conf/base` (generated from the shipped files by
+  `scripts/docs/config-schema.sh`, checked for drift in the docs workflow) with its default and documentation, starts
+  from nine examples (Mordor quick start, ETC full, archive and miner, Sepolia with a consensus client, ETH mainnet,
+  RPC behind a proxy, low-resource host, consortium), checks the result against the node's start-up refusals, and
+  exports a `.conf` that includes the network preset, with its start command for the release launcher or Docker. It
+  replaces the configuration wizard and `fukuii-configurator.html`, whose output used keys the node does not read and a
+  `--config` flag the launcher does not have.
+- **EEST Hegota CI gate (B-761, spec 033 T002).** A new informational workflow, `eest-hegota.yml` (check `EEST Hegota`,
+  gate `eest-hegota`), fetches the hegota-devnet-0 fixtures, `tests-hegota-devnet@v0.1.0`, pinned by the root hash of
+  their release index. It replays the 3,963 Bogotá and Amsterdam→Bogotá blockchain tests through block import, and
+  fails on any divergence or on fewer than 3,963 tests. It then puts the 9,527 Bogotá tests whose one block holds one
+  frame transaction through the pool and the payload builder, and checks the release's exact counts: 113 built to
+  the fixture's block hash and 9,414 refused by pool policy. The fixtures come from a devnet release and are re-pinned
+  when a new one is cut.
+- **Shared Ethash light-cache and full-DAG providers (B-770, spec 031 S1).** The proof-of-work seal check now takes its
+  light cache from one process-wide `EthashCacheProvider` instead of a private cache in the validator; the pool's share
+  verification (spec 031 S4) will share it. It holds two epochs as before and builds an epoch's cache once, outside the
+  atomic update, so concurrent first callers no longer build the same 16–70 MiB cache twice. Its entries are keyed by
+  epoch and seed, as core-geth keys them: a pre-ECIP-1099 and a post-ECIP-1099 epoch with the same number (ETC
+  195–389, Mordor 42–83) no longer share an entry. A new `EthashDatasetProvider` holds the memory-mapped DAGs of the
+  current and the next epoch around a boundary; nothing uses it yet. Golden Etchash vectors from Mordor and ETC
+  mainnet headers on both sides of the ECIP-1099 activation and of an epoch boundary pin the seed, the light cache
+  (against core-geth's `makecache`), the mix digest and the result.
+- **Stratum JobManager, shipped dark (B-771, spec 031 S2).** A new JobManager builds the mining pool's block templates:
+  one per (head, coinbase), pushed by each new head the importer publishes instead of polled, built again at
+  `mining.recommit-interval` when the pool has new transactions, and kept in the pool's own job registry until core-geth's
+  stale rule (the one `eth_submitWork` applies) lets them go. Every template is built by the node's proof-of-work block
+  generator code, in an instance of its own, so a block sealed from one is the block import computes, and `eth_getWork`
+  and `eth_submitWork` answer exactly as before: the stratum templates never reach the generator's prepared work or the
+  pending block. A solo template is built per coinbase (the coinbase changes the executed state), at most 64 distinct
+  coinbases a block. Nothing starts unless the hidden keys `fukuii.mining.stratum.internal.job-manager = true` or
+  `fukuii.mining.stratum.internal.measure-coinbases = N` are set; the second serves N synthetic coinbases and logs the
+  head-to-job latency and per-coinbase build time, with no miner. It refuses to start on an ETH-family chain or a
+  protocol other than plain proof of work. New metrics, made only when it runs: `app_stratum_jobs_total{clean}`,
+  `app_stratum_template_build_seconds{kind}` and `app_stratum_solo_coinbases{bound}`.
+- **Native stratum server, EthProxy dialect (B-772, spec 031 S3).** ASIC and GPU miners can mine Ethereum Classic
+  against fukuii directly, with no pool software between them. `fukuii.mining.stratum.enabled = true` (off by default)
+  binds the listeners of `fukuii.mining.stratum.listeners` (default `127.0.0.1:8008`) and serves the EthProxy dialect:
+  `eth_submitLogin` (`address`, `address.worker` or a `worker` field), `eth_getWork`, `eth_submitWork`,
+  `eth_submitHashrate`, and a push of every new job (`{"id":0,…,"result":[sealHash, seedHash, target, height]}`). Each
+  session mines solo: a block it finds pays its login address. Work is checked on its own threads
+  (`verification.threads`, busy past `verification.queue`), and a block reaches import only after the same header check
+  `eth_submitWork` makes. Enabling stratum on an ETH-family chain, or with a protocol other than pow, refuses the start.
+  A listener off loopback needs TLS (`tls { enabled, profile }`, the node's TLS profiles, reloaded like the RPC
+  listeners), or `allow-plaintext-public = true`, which logs a warning at every start (most ASIC firmware cannot speak
+  TLS). Connections are bounded by `max-connections`, `max-connections-per-ip`, `idle-timeout`,
+  `first-request-timeout` (a connection must log in within 10 s of its accept) and `max-line-bytes` (4 KiB); a
+  connection is closed at `abuse.malformed-limit` protocol errors, or `abuse.invalid-share-limit` invalid submits in a
+  row, and every socket has TCP keepalive on. S2's hidden `internal.job-manager` and `internal.max-coinbases` keys are replaced by `enabled` and
+  `solo.max-coinbases` (a config that still sets them is warned of); the `internal.measure-*` keys work as before. New
+  metrics: `app_stratum_listener_up{listener}`, `app_stratum_sessions{dialect,mode}`,
+  `app_stratum_connections_total{outcome}` and `app_stratum_job_latency_seconds` (head to the job's push, SC-003).
+- **Verified shares, one block per parent, per-session vardiff (B-773, spec 031 S4).** The stratum server recomputes
+  every share's hashimoto against the job's own DAG (looked up by epoch and seed, shared with header validation)
+  before it credits it, and hands at most one block per parent to import. Each session starts at
+  `difficulty.initial-ethproxy` or `difficulty.initial-es1` and its vardiff aims at one share per
+  `target-share-interval` (5 s), retargeting after `retarget-shares` (16) shares or `retarget-time` (60 s), by at most
+  x2 or x0.5 a step, within `[difficulty.min, difficulty.max]` and never below the listener's `min-share-difficulty`.
+- **EthereumStratum/1.0.0 (NiceHash) on the stratum port (B-774, spec 031 S5).** The stratum server now speaks
+  NiceHash's dialect beside EthProxy, on the same port: the first message picks it (`mining.subscribe` naming
+  `EthereumStratum/1.0.0`). The default listener lists both dialects. A session subscribes and gets an extranonce
+  (`extranonce-bytes`, 2 or 3, unique among the node's live ES1 sessions and given back when the session ends),
+  authorizes with `address.worker` (the password may carry `d=<n>` in NiceHash units, clamped to the operator's bounds,
+  and `solo`), and is sent `mining.set_difficulty` before its first job and before any job whose difficulty changed,
+  then `mining.notify`. `mining.set_difficulty` is rounded up so the target a miner derives is never easier than the
+  one the node checks. A `mining.submit` carries `8 − extranonce` bytes of nonce (any other length is malformed); the
+  full nonce is the extranonce then the miner's bytes. ES1 sends no mix digest, so the node recomputes it before any
+  block goes to import. ES1 sessions share everything EthProxy sessions have: share verification
+  (`app_stratum_shares_total{dialect="es1"}`), vardiff (`difficulty.initial-es1`), the abuse policy, worker statistics
+  and the session gauge. A listener may set its own `min-share-difficulty`, so an ASIC that needs a hard floor and a
+  miner that needs an easy one can share a node on two ports. `verification.sibling-rearm` (default 15 s, formerly a
+  constant) makes the one-block-per-parent safety valve configurable.
+- **Stratum abuse policy, solo for outside miners, worker statistics, ban RPC (B-775, spec 031 S6).** With
+  `fukuii.mining.stratum.enabled = true` an abuse policy is always on: it scores each remote IP address across its
+  connections (its invalid-share ratio of verified submits and stale-share ratio, each every
+  `abuse.check-after-shares` submits and at most one strike a window, stale submits within 5 s of a new head not
+  counted; malformed requests, never unknown methods; a session over `abuse.max-requests-per-second` (50, burst
+  twice it) in 3 seconds in a row; bad logins,
+  refusals at `max-connections-per-ip`, and sessions closed for invalid submits in a row), and each strike within
+  `abuse.window` (10 min) goes one step further: throttle (share difficulty x`abuse.throttle.difficulty-factor`,
+  verified submits capped at `abuse.throttle.submits-per-minute`, the rest answered busy), then disconnect, then a ban
+  of `abuse.ban-duration` (30 min) that closes the address's connections and refuses new ones (`refused_ban`). An IPv6
+  client is scored, banned and held to `max-connections-per-ip` by its /64. Every client behind one NAT or load
+  balancer shares its address's throttle and ban (no proxy protocol is read). Busy
+  answers throttle and never ban; logins are never banned automatically. `abuse.whitelist` (CIDR blocks, e.g. a farm
+  LAN) is never banned automatically and its shares are still verified. One address may have at most
+  `abuse.max-coinbases-per-ip` (8) login addresses at once (error 27), so it cannot take every solo slot of a head.
+  Every table is bounded (`abuse.max-tracked`). New admin methods `admin_stratumBan [key, durationSeconds, reason?]`
+  and `admin_stratumUnban [key]` (`ip:<address>` or `login:<0x address>`; `-32052` while stratum is off). Worker
+  statistics per (login, worker), kept `stats-retention` (1 h) after the last session closes, with a 10-minute
+  hashrate estimate. New metrics: `app_stratum_bans{kind}`, `app_stratum_abuse_actions_total{action}`,
+  `app_stratum_shares_total{outcome="malformed"}`, and, opt-in with `metrics.per-login = true`,
+  `app_stratum_login_share_difficulty_total{login}` and `app_stratum_login_shares_total{login,outcome}` for at most
+  `metrics.max-logins` (200) logins, the rest as `login="other"`.
+- **Pool event outbox and the `pool` JSON-RPC namespace (B-776, spec 031 S7).** The node records mining events
+  (`block.*` always; `share.*` and `session.*` only with `fukuii.mining.stratum.events.shares = true`) in an ordered,
+  durable store of its own at `<datadir>/pool-events`, never the chain DB, with `retention-count` and `retention-age`
+  limits. The opt-in `pool` namespace serves it: `pool_status`, `pool_workers`, `pool_foundBlocks`, `pool_bans`,
+  `pool_events` (catch-up from a sequence number) and `pool_subscribe` (live, over WebSocket). A found block's status is
+  told again at depths 1, 7, 32, 64 and 128. Errors: -32050 gap, -32051 lagging, -32052 events unavailable.
+- **Stratum in the TUI, and the operator's stratum controls (B-777, spec 031 S8).** On an ETC node, key `0` opens the
+  Mining view (on an ETH-family chain `0` is no key and the view is not listed): the stratum listeners, the current
+  job and its head-to-push latency, ten minutes of shares as a chart with the pool hashrate, the verification queue,
+  the workers by hashrate (`Enter` opens a worker: its sessions, its last ten minutes, its found blocks), the found
+  blocks, the abuse policy's bans and the event outbox, by tier. The Overview's mining panel gains a Stratum row. New
+  alerts under the Mining health bar: a listener not bound (error); the job p99 over ten minutes above
+  `fukuii.tui.alerts.stratum-job-latency-warn` (1s); stale and invalid shares above `stratum-bad-share-warn` (10 %, of
+  100 or more); a `busy` refusal in the last minute; a found block orphaned (ten minutes); an event `gap` read or a
+  subscriber closed `lagging`. New Ops actions, each a Disrupt with its preview and `y`: `stratum ban <ip|login>
+  <length>`, `stratum unban`, `stratum kick <session>`, `stratum drain`, `stratum resume`. New admin methods
+  `admin_stratumKick [sessionId]`, `admin_stratumDrain []` and `admin_stratumResume []` (`-32052` while stratum is off):
+  a drained service refuses new connections (`refused_drain`) until a resume or a restart, the sessions open finishing;
+  `pool_status` gains `draining`. New metrics: `app_stratum_found_block_status{status}` (found blocks not yet
+  settled, by status), `app_stratum_verify_queue_capacity` and
+  `app_stratum_connections_total{outcome="refused_drain"}`.
+- **Managed miners in the Mining view (B-777, spec 031 FR-068).** An ETC node with stratum on can register miners
+  that serve the cgminer API (TCP 4028, as Etchash ASIC firmware ships it) in `fukuii.mining.stratum.managed-miners`
+  (`[{ name, address, port = 4028, api = "cgminer", write = false }]`, empty by default; a list on any other chain
+  refuses the start). The node polls each one every 10 s on threads of its own. The Mining view gains, from M, a
+  Miners panel: each miner's state, five-minute hash rate, shares, hardware errors, temperatures and fans (`n/r` where
+  it reports none), and active pool, marked where it is this node's stratum. `miner <name>` opens its detail: pools,
+  devices, uptime. For a miner registered with `write = true`, new Ops actions, each a Disrupt with its preview and
+  `y` and each cgminer command sent once: `miner <name> addpool <url> <user> <pass>` (the password is shown and
+  logged as `***`), `switchpool`, `enablepool`, `disablepool`, `removepool <n>`, `restart`; and `point-here`, which
+  adds this node's stratum and switches to it, and `restore`, which switches back to the pool from before and removes
+  this node's. New metrics: `app_stratum_managed_miner_up{miner}` and `app_stratum_managed_miner_hashrate{miner}` (H/s).
+- **Golden configuration capture for every built-in chain (B-787, spec 024 GT-1).** A test renders each chain's
+  `BlockchainConfig` to committed text (`src/test/resources/chainspec/golden/`), so the coming chain registry must
+  reproduce all nine built-ins exactly and any change to a chain's parameters shows up as a reviewed one-line diff.
+- **Chain registry loader, off by default (B-791, spec 024 slice 2).** With
+  `fukuii.blockchains.registry.enabled = true`, every chain loads through the registry, which checks each entry for
+  unknown, retired, missing and misplaced keys, its `consensus` and family, and a declared `genesis-hash`, and reports
+  every problem at once instead of dropping a broken custom chain with a log line. A custom chain that reuses a
+  built-in key is refused unless `registry.allow-shadow = true`. Every built-in entry now declares `consensus` and its
+  default `sync.do-snap-sync`, and only ETC-family entries declare `mess {}`; no chain's parameters change.
+- **`fukuii chains list|validate`, and any registry key as a launcher word (B-792, spec 024 slice 3).**
+  `fukuii chains list [--json] [--verbose]` prints every chain the node would load, with its chain id, family,
+  consensus, finality rule, SNAP default and source; `fukuii chains validate [<dir>] [--json]` reports every error of
+  every entry (exit 0 valid, 1 refused, 2 usage). `fukuii <key>` starts any chain in the registry, so an operator's
+  chain runs without a release: a key with no `conf/<key>.conf` profile runs on the default configuration.
+  `fukuii --help` lists the registry's chains.
+- **A datadir records its chain and fork schedule, and refuses a schedule it has synced past (B-797, spec 024 slice 5).**
+  On its first start (or the first start of this release on an existing datadir) the node writes three AppState keys:
+  the chain key, the genesis hash and the fork schedule. On every later start it compares the schedule the chain now
+  asks for with the recorded one, by go-ethereum's `CheckCompatible` rule: an activation (block number, or timestamp
+  against the head's header) that moved is refused when the recorded or the new value is at or below the head; one
+  still ahead of both is accepted and the record rewritten. Where go-ethereum would rewind, fukuii refuses: the error
+  names the fork, both values, the head and the block a rewind would need. Reward, nonce, code-size and DAO values
+  are refused on any change once the head has passed the block they hold from. A datadir started for another chain
+  key stops with `[DatadirChainKeyMismatch]`. The terminal total difficulty is recorded, not compared. The check runs
+  before any start-up repair or listener, and is off under `testmode`.
+  - An existing datadir is recorded from this start's schedule, with a warning: a schedule an older release synced it
+    under is not checked.
+  - The refusal exits 1 through the start-up refusal path, not 3 as the spec planned.
+- **`fukuii chains validate --datadir <path>` checks a datadir against the selected chain without a node (B-798, spec 024
+  T062).** It opens `<path>/rocksdb` read-only (RocksDB's read-only open: no `LOCK`, no `LOG`, nothing created, migrated
+  or repaired, so it works while a node has the datadir open) and runs the datadir compatibility check a node start
+  runs, on the chain `fukuii.blockchains.network` selects. It reports compatible, no record yet, or compatible with the
+  record to be updated on the next start (nothing is written), or the refusal; `--json` adds a `datadir` object. Exit
+  `3` when the datadir check refuses (incompatible, no database at the path, or unreadable); a registry with errors
+  still exits `1` and the datadir is not opened.
+- **Each release now attaches the chain registry schema (B-800, spec 024 T068)**: `fukuii-chainspec-schema-<version>.json`, the JSON Schema of a chain registry entry
+  (`<key>-chain.conf`), for operator tooling.
+- **`--chain` and `--role` (B-813, spec 023 S2).** `fukuii --chain <network>` is the positional network as a flag, and
+  `--role <role>` sets the new `fukuii.role` (default `ingest`, the single-node profile: every existing launch is one).
+  A datadir now records its role (`fleet.role`) beside its chain record at first start, or on the first start after the
+  upgrade, and a process of another role refuses it (`[DatadirOwnedByOtherRole]`). A miner or stratum server on
+  any role but `ingest` is refused at start. A bad `--chain` or `--role` exits 2. The startup log's capability line now
+  reads `chain=<key> role=<role>`.
+- **The start and the JSON-RPC methods are gated on the role (B-815, spec 023 S3).** The node's start is now a plan per
+  role, and a JSON-RPC method the process's role does not serve answers `-32020` with `data: {role, method}`, before
+  the namespace check: peers, the transaction pool, transaction submission, mining, `engine_*` and `testing_*` are
+  `ingest`'s, and traces `archive`'s. `ingest`, the default, starts and answers exactly as before. `replica`, `archive`
+  and `sim` are still refused at start: the followers until they follow the chain (spec 026, B-816), `sim` until spec
+  018 Track R.
+- **Admin listener with `GET /health` and `GET /ready` on every role (B-817, spec 023 S4).** A node now starts a small
+  HTTP listener on `localhost:8560` (before P2P and the JSON-RPC servers; closed last when the process stops) that
+  answers one health body on every role: head, finalized block, `sourceLag`, `ready`, `lifecycle`, and the exporter or
+  follower fields of the role, `null` where not known. `ready` follows the role's rules: an ingest node needs a stored
+  block that is still advancing, a peer (ETH family: the Engine API and a `forkchoiceUpdated`, or a peer) and a lag
+  within `fukuii.admin.ready-lag-blocks` (64); a follower never depends on peers. The gauges `app_fleet_head_number`,
+  `app_fleet_finalized_number`, `app_fleet_source_lag`, `app_fleet_ready`, `app_fleet_fenced` and
+  `app_fleet_lifecycle_state` (tags `role`, `chain`) carry the same figures. The listener is plain HTTP with no
+  authentication: it is one of the bind policy's listeners, so an `interface` that is not loopback refuses the start
+  unless `fukuii.admin.allow-insecure-bind = true`. It serves no chain JSON-RPC (`POST /` answers 404), and the
+  lifecycle paths come with B-823 and B-824. The port check now also covers the admin and the metrics ports. To turn it off,
+  set `fukuii.admin.enabled = false`; to move it, set `fukuii.admin.port`. **Two nodes on one host (or one network
+  namespace) now need distinct `fukuii.admin.port` values**, as they already needed distinct P2P and RPC ports; a
+  port in use refuses the start. The JSON-RPC server's own `/health`,
+  `/readiness`, `/healthcheck` and `/buildinfo` are unchanged. See `docs/api/admin-api.md`.
+- **Drain and stop through the admin API (B-823, spec 023 S5a).** `POST /lifecycle/drain` on the admin listener
+  (`localhost:8560`) turns readiness off and makes the JSON-RPC HTTP, WebSocket and IPC servers refuse new requests
+  with `-32000 "node is draining"` (HTTP `503` on HTTP and GraphQL) while requests in flight finish; the legacy
+  `/health`, `/readiness`, `/healthcheck` and `/buildinfo` keep answering. `POST /lifecycle/stop` answers `202`, then
+  drains and runs the node's stop and exits, as SIGTERM does. Both take an optional `{"timeoutSeconds": n}`; a new key,
+  `fukuii.admin.drain-timeout` (default `30.seconds`), bounds the wait. SIGTERM now drains first, for at most half of
+  `shutdown-timeout` (7.5 s by default), so a request in flight at the signal is answered where it used to be cut. A drain
+  does not pause block import yet (that comes with `fence`), and `fence`/`unfence` are not served yet. See
+  `docs/api/admin-api.md`.
+- **Fleet fencing: `POST /lifecycle/fence` and `/unfence` (B-824, spec 023 S5b).** On an `ingest` node, `fence`
+  stops every chain write, durably: transactions and chain-writing RPC answer `-32021 ingest is fenced`, the miner and
+  stratum stop where enabled, the Engine API listener closes where enabled, the sync pauses, the chain-insert lock is
+  passed, and `fleet.fenced` is written to the datadir last. It is synchronous and fails closed: a step that fails
+  answers `500 hook_failed` or `504 timeout` and leaves the node fenced without the marker, and a retry re-runs the
+  steps. A node whose datadir carries the marker starts fenced (no sync, no Engine API listener, no miner); `unfence`
+  removes it, binds the Engine API again and resumes; one that fails is rolled back to fully fenced, the marker
+  written back. `/health` reports `"fenced": true`, `"lifecycle": "fenced"`; a drain of a fenced node now answers
+  JSON-RPC with `503`, and a drain on `ingest` pauses the sync. Runbook: `docs/runbooks/fleet-fencing.md`.
+- **Sync pause and resume (B-827, spec 023 S5b-1).** The sync controller takes `Pause` and `Resume`, the mechanism
+  the admin API's `fence` and `unfence` will use (nothing sends them yet). A pause closes regular sync's import lock (an
+  import, rewind or discard that asks for it is refused and runs nothing), stops every sync actor (a SNAP or heal sync is
+  stopped as a crash would stop it, which spec 022 makes safe), the audit, the history prune and the chain-weight pass,
+  and is answered only once they have terminated, their writes off the actor threads have returned and the holder of the
+  import lock has ended. The wait is bounded (5 minutes): past it nothing is answered, and a later pause waits again.
+  While paused, nothing the sync controller imports runs, `eth_syncing` still answers, and the state is never cleared. A
+  resume starts the sync again from idle without the first start's one-shot overrides: `-Dfukuii.snap.clearDoneOnStart`
+  and the checkpoint import apply once per process. `regularsync.mined.dropped.total` now carries a `reason` label
+  (`import-under-way`, or `paused` for a mined block dropped while sync is paused).
+- **Fence quiesce for mining and stratum (B-828, spec 023 S5b-2).** The mechanisms the admin API's `fence` and
+  `unfence` will use on an ETC ingest (nothing raises the fence yet; with it down the node behaves as before). One
+  fence signal, built once by the node, is read by: the import sink, which refuses a sealed block from any producer
+  (built-in or mocked miner, `eth_submitWork`, stratum) with a WARN and `regularsync.mined.dropped.total{reason=fenced}`,
+  and never keeps it; the PoW pending source, which builds and serves nothing (`eth_getWork` answers "no mining work
+  available yet", the built-in miner finds no template, no recommit or notify push, `pending` answers none) and lets
+  its kept block go; and `eth_submitWork` (refused before the work is looked up, so no solution is recorded as taken),
+  `miner_start`, `qa_mineBlocks`, `admin_stratumDrain` and `admin_stratumResume`, which answer the new JSON-RPC error
+  -32021 `ingest is fenced`. `MiningQuiesce` stops the built-in miner (recording whether it was told to mine) and then the
+  stratum server, and after the unfence starts again only what ran; the stratum server can now be started again in the
+  same process on the same JobManager (`restartStratumServer`).
+- **Fence quiesce for the Engine API and state recovery (B-829, spec 023 S5b-3).** The mechanisms the admin API's
+  `fence` and `unfence` will use on an ETH ingest (nothing raises the fence yet; with it down the node behaves as
+  before). While the node is fenced every `engine_*` method that reads or moves the chain answers the JSON-RPC error
+  -32021 `ingest is fenced`, never a payload status (`engine_exchangeCapabilities` and `engine_getClientVersionV1` are
+  still answered), and the p2p import path hands no branch to the fork choice's recovery. `EngineApiListener` closes
+  the Engine API listener gracefully and binds a new one around the same controller, so the fork choice, the service
+  and the late bindings survive; the JWT secret is not read again, the TLS context is read again and its watch
+  registered by name, a failed bind leaves nothing behind, and nothing binds once the shutdown has begun.
+  `EngineApiService.clearPayloadBuildState` forgets every payload built. `StateRecovery` refuses new requests
+  (`refuseNew`), drains (`drain`: the queued answered closed, the one under way ended after its block and awaited, a
+  timeout raised) and takes requests again (`reopen`).
+- **Stratum: `app_stratum_quiet_resends_total` counts the jobs sent again to quiet sessions (B-830, spec 031).** Each
+  increment is a session that shared, then went quiet for `quiet-resend`, and was sent its latest job again (B-818).
+- **Stratum event writer health is visible (B-837, spec 031).** When the outbox's writer thread dies, appends are refused
+  and counted as dropped, shares keep being credited, and the consumer's feed stops with only one ERROR line logged.
+  A new gauge `app_stratum_events_writer_up` (1 while it runs, 0 once it died or the outbox failed) now says so; alert on
+  `app_stratum_events_writer_up == 0` for 1m. `pool_status`' `outbox.healthy` agrees with it, and the TUI Mining view
+  shows "events: writer down" and raises an error alert.
+- **Stratum: a listener's accept backlog is configurable (B-838, spec 031).** It was fixed at 100, which a farm
+  reconnecting all at once after a restart can overflow. Each entry of `fukuii.mining.stratum.listeners` takes
+  `backlog` (1 to 65535, default 1024). The kernel caps it at `net.core.somaxconn`, so raise that too for a larger one.
+- **EIP-7851 code-controlled delegation at Bogotá (B-841).** From Bogotá, an ECDSA-disabled delegation
+  `0xef0101 ‖ address` is a delegation indicator like EIP-7702's `0xef0100 ‖ address`: calls run the delegate's code
+  and pay for its access. The key of an account holding one can neither send a transaction nor sign an EIP-7702
+  authorization (the authorization is skipped). The new instruction `SETSELFDELEGATE` (provisionally `0xA7`) lets
+  delegated wallet code record `0xef0101 ‖ delegate` for its own account, for 100 gas plus 9,000 when the indicator
+  changes; the indicator is written when the transaction's top-level frame (or the frame transaction's frame, or the
+  system call) ends successfully, and a revert discards it. An EIP-8141 frame transaction can give a sender without
+  code the same delegation through the default code's set-delegate operation (selector `0xca5eb5e1`). Only chains
+  with `bogota-timestamp` set are affected.
+- **EIP-8151 account-code-restricted ecRecover at Bogotá (B-842).** From Bogotá, the `ecRecover` precompile (`0x01`)
+  returns the recovered address only when that account's raw code is empty or exactly an EIP-7702 delegation
+  indicator (`0xef0100 ‖ address`), or when the account vouches for the signature with a non-zero value in its own
+  transient storage at `keccak256(keccak256("EIP-8151 vouch") ‖ hash ‖ v ‖ r ‖ s)`; otherwise it returns empty
+  output, as for a failed recovery. A successful recovery costs the account access (3,000 cold, 100 warm) plus 100
+  for the code read on top of the base 3,000, warms the account and records it in the block access list. A
+  `STATICCALL` to `ecRecover` halts in an EIP-8141 proof frame's pure context. Only chains with `bogota-timestamp`
+  set are affected; `ecRecover` on every earlier fork is unchanged.
+- **EIP-8483 post-quantum registration requests at Bogotá (B-843).** After the EIP-8282 builder queues, a Bogotá
+  block makes two more checked system calls, to the validator and builder PQ registration contracts, and their output
+  becomes execution requests of type `0x05` and `0x06` in the requests hash and the Engine API. A missing contract or
+  a failed call makes the block invalid. The addresses are the execution-specs devnet values by default and can be
+  set per chain with `validator-pq-registration-request-predeploy-address` and
+  `builder-pq-registration-request-predeploy-address`. `eth_config` lists both at Bogotá. Only chains with
+  `bogota-timestamp` set are affected.
+- **The pool refuses and evicts transactions from ECDSA-disabled senders (EIP-7851, B-844).** On chains where
+  EIP-7851 is active (ETH from `bogota-timestamp`; dormant on every shipped chain), the pool refuses an
+  ECDSA-authenticated transaction (types 0-4) whose sender's code is an `0xef0101` delegation, from
+  `eth_sendRawTransaction` and from peers, with go-ethereum's `sender not an eoa` message. At each new head it evicts
+  the pending transactions of a sender that the head has made ECDSA-disabled. ETC, Mordor, mainnet and Sepolia are
+  unchanged (spec 033 T021).
+- **Blob-less EIP-8141 frame transactions are gossiped (type 0x06, B-844).** From `bogota-timestamp` (ETH only;
+  dormant on every shipped chain) the pool takes a peer's frame transaction through the admission local submission
+  applies (static constraints, validation prefix, proof claims, then the sender's account), announces what it holds
+  by hash with type byte `0x06` and its size, serves it in `PooledTransactions`, and fetches an announced type-6
+  hash. A refusal never drops the peer and is counted under its rule; a refused or evicted frame transaction is
+  neither announced, served nor fetched again for five minutes. A blob-carrying frame transaction is still refused
+  (spec 033 T007 P4; the per-peer validation debt and the blob wrapper remain).
+- **The pool takes EIP-8141 paymasters and deploy frames, and evicts in the EIP's order (B-844).** From
+  `bogota-timestamp` (ETH only; dormant on every shipped chain) a frame transaction whose validation prefix pays
+  through a `pay` frame, or deploys the sender's code in a `deploy` frame, is admitted from local submission or a
+  reorganisation once its prefix passes the simulation: inside the deploy frame only, a creation of the sender and
+  writes to the sender's storage are allowed, and the sender must end with code. Every payer's pending `max_fee` is
+  reserved against its balance; a paymaster with code is used by one pending transaction at most; a sponsor without
+  code is bound by the reservation alone. The reservation moves with a replacement that changes the payer, is
+  released when the transaction leaves the pool (mined, replaced, evicted) and taken again by a reorganisation, also
+  for a sender that has no account yet; a replacement the pool refuses leaves the transaction it would replace
+  pooled. At a new head each payer keeps its highest-ranked transactions its balance covers; a full frame capacity
+  (1,024 slots of 32 KiB) evicts the nearest expiry, then the lowest tip; and a transaction three consecutive payload
+  builds find unpaid, on three parents, is evicted (a payload that includes it starts the count again). A peer's
+  paymaster or deploy prefix is refused, without dropping the peer, until peers' code-running prefixes are opened
+  (spec 033 T007 P6; B-858).
+- **The pool takes EIP-8141 frame transactions from local submission (B-844, spec 033 T007 P3).** Where Bogotá is
+  active (ETH from `bogota-timestamp`; dormant on every shipped chain), `eth_sendRawTransaction` admits a type-0x06
+  transaction whose validation prefix the pool can evaluate without running code: proof frames to a protocol verifier,
+  an optional expiry verifier frame at its canonical code, and the sender's `self_verify` by the default code, from a
+  sender without code that pays for itself. The pool keeps one pending frame transaction per sender, replaced only with
+  both `max_fee` and the tip raised 10%, needs a balance of `max_fee`, and drops one at a new head past its deadline or
+  that spends its nonce or gives its sender code. It returns the transaction hash, and the payload builder includes
+  it. Deploy frames, paymasters, contract verifiers, senders with code and blob-carrying frame transactions are refused
+  with a message saying what the pool does not take yet. Frame transactions are not gossiped yet: the node neither
+  announces, serves nor fetches them, and refuses one from a peer. The pool no longer prices a frame transaction's gas
+  as a call's intrinsic gas, and holds its execution and state reservations against the block gas limit apart, as
+  block validation does. ETC, Mordor, mainnet and Sepolia are unchanged.
+  The payload builder selects a frame transaction only when its `max_fee` covers the block's base fee (and blob base
+  fee), and prunes one after a failed build by its own two gas reservations, not its `max_gas`.
+- **The pool simulates an EIP-8141 validation prefix that runs code (B-844).** From `bogota-timestamp` (ETH only;
+  dormant on every shipped chain) a frame transaction from a sender with code, or with a proof frame to a contract
+  verifier, is admitted from local submission or a reorganisation once its prefix runs, through the frame loop block
+  import runs, under the mempool's trace rules: banned opcodes (`SETSELFDELEGATE` included), no state write, no
+  storage read outside the sender, no call to an empty or delegated (`0xef0100`, `0xef0101`) account, and the
+  required approvals. Its dependency set is recorded, and a pooled one is simulated again at a head that changes it.
+  A peer's such transaction is refused, without dropping the peer, until peers' code-running prefixes are opened
+  (spec 033 T007 P5; B-858).
+- **The pool tracks the addresses a frame transaction's validation prefix recovers with ECRECOVER, and limits how many
+  pending transactions depend on one (B-844).** From `bogota-timestamp` (ETH only; dormant on every shipped chain),
+  under EIP-8151, each address a simulated prefix's ECRECOVER recovers (but `tx.sender`) is recorded with its code
+  class: permitted (no code, or an EIP-7702 delegation) or rejected (any other code, an ECDSA-disabled `0xef0101`
+  delegation included). At a new head the prefix is simulated again only when a recorded class changed, either way;
+  before, a prefix that called ECRECOVER was simulated again at every head. Pending transactions per recovered address
+  are capped in two shares: recoveries over the transaction's own signature hash (`txPool.frame-signers.sig-hash-share`,
+  16) and a smaller share for any other digest (`other-digest-share`, 4), where a higher-ranked transaction may displace
+  the lowest; a `pay` frame's recoveries are counted the same way, once per paymaster. A transaction over the limit is
+  refused ("in-flight transaction limit reached for recovered signer"), without dropping a peer, and its count is
+  released however it leaves the pool. The numbers are fukuii's policy, pending the maintainers' decision: EIP-8151
+  gives none, and go-ethereum has no such limit. A peer's prefix that runs code is refused until B-858 lands (spec 033
+  T007 P7).
+- **Peers' frame transactions whose validation prefix runs code are accepted (B-858).** Where type 0x06 is active,
+  a peer's frame transaction whose prefix runs contract code, deploys the sender or names a paymaster is now
+  simulated off the pool's thread and pooled, then announced and served like any other; it was refused before.
+  A transaction whose evaluation the chain head overtook is evaluated once more at the new head; if the head moves
+  again it is refused with a retryable reason, and the peer is not charged.
+  - Two new keys under `fukuii.txPool.frame-evaluation`, both fukuii policy, each disabled by 0:
+    `peer-expiry-margin` (default 12 s) refuses a peer's frame transaction whose expiry deadline is less than that
+    past the head's timestamp, with the new reason "frame transaction expires too soon" (not charged, not counted
+    toward flood control); `expiry-charge-window` (default 96 s) charges the delivering peer its measured evaluation
+    time, at least 40 ms, when a frame transaction it sent with that little time left expires in the pool unmined.
+  - A prefix the simulation refuses charges the peer: ten times the measured time (at least 40 ms) for a rule the
+    peer could have checked itself (a banned opcode, a forbidden write or read), the measured time once (at least
+    40 ms) for a refusal that depends on chain state, which an honest peer one block behind can relay.
+  - A peer whose transactions keep failing on this node's state reads at one head is charged 40 ms from the third.
+  - Local submissions are unaffected by both keys and keep the EIP's expiry rule.
+- **Fence answers `409 busy` during work it cannot pause (B-860, spec 023).** A `fence` asked while a checkpoint
+  import, the combined recovery scan or the Path publish on a SNAP hand-off runs is refused before its first step,
+  with nothing changed, and the answer names the work. Before, the fence waited for it at the sync pause and answered
+  `504` at its bound.
+- **A peer's EIP-8141 frame transactions are verified off the pool actor, with per-peer validation debt (B-871).**
+  From `bogota-timestamp` (ETH only; dormant on every shipped chain), a peer's frame transaction first meets, on the
+  pool actor and uncharged, every check that verifies no signature, in go-ethereum's order: the static rules, the
+  sender's state, direct evaluation and the pool's own rules. It then waits in a bounded queue for its proof claims
+  to be verified on the pool's own threads, one transaction of a sender per peer at a time. A claim that does not hold is the
+  only refusal charged: the peer, by node id, pays `max(charge-floor, charge-factor x the measured time)`, and the
+  node a share of it. go-ethereum charges claims nothing, and charges a flat 40 ms after a prefix simulation; fukuii's
+  floor borrows that 40 ms. Once the claims hold, the pool decides at the head it then holds, uncharged. Above the
+  ceiling a peer's frame transactions are neither fetched nor verified, and are left for other announcers until the
+  debt decays. No peer is disconnected for debt. The numbers are configuration (`txPool.frame-evaluation`;
+  go-ethereum's where it has the knob) and policy, pending the owner's decision. A peer's validation prefix that runs
+  code is still refused (B-858). Spec 033 T007.
+- **Peers that flood the txpool with transactions the node refuses are throttled, then disconnected (B-873).** Every
+  transaction type, on both chain families, now follows Nethermind's `TxFloodController`. Per peer, in a 60 second
+  window: past 10 refused transactions a second the peer is throttled (its Transactions and announcements are mostly
+  dropped, 11 in 99 kept; answers to our own requests are still read); past 100 a second it is disconnected; one
+  transaction malformed on every fork (a wrong chain id, a tip above the fee cap, a nonce of 2^64-1, an empty
+  authorization list, a blob transaction without blobs) disconnects it at once. A blob transaction with the wrong number
+  of proofs throttles the peer at once; the disconnect for a bad sidecar or cell proof is the earlier behaviour,
+  unchanged. A frame transaction withheld for a peer's validation debt counts like any refusal. Faults of this node (a
+  full verification queue, no state yet, no KZG library) never disconnect and the full queue only throttles. Trusted and
+  maintained peers are exempt. Keys under `fukuii.txPool.flood-control` in `txpool.conf` (`enabled`, `window`,
+  `throttle-per-second`, `disconnect-per-second`, `throttle-keep-percent`, `max-tracked-peers`, `exempt-trusted`,
+  `observe-only`); `observe-only = true` counts and logs what would happen and acts on nothing. Defaults follow
+  Nethermind. Metrics: flood throttled, disconnected, counted and deferred in `TxPoolMetrics`. A transaction refused for
+  a reason that stays true (malformed, a signature that does not recover, an init code over its limit, a nonce below the
+  account's) is remembered for a while, so the node does not fetch it again when it is announced again (B-884).
+- **Transaction forwarding for non-ingest roles (B-885, spec 023 S6).** A `replica`, `archive` or `sim` process
+  forwards `eth_sendRawTransaction` to its chain's ingest (`fukuii.tx-forward.endpoint`) and returns the ingest's
+  answer unchanged, its errors included; it never sends a transaction to a peer. A per-process token bucket
+  (`tx-forward.max-per-second`, default 50) answers `-32022 transaction forwarding rate cap exceeded` and sends
+  nothing; with no endpoint the method answers `-32020`; an ingest that does not answer within `tx-forward.timeout`
+  (default 5 s), cannot be reached or answers something that is not JSON-RPC gives `-32603`. `eth_sendTransaction` and
+  `personal_sendTransaction` are not forwarded. New metrics: `app_txforward_requests_total{outcome}` and, on the ingest,
+  `app_txpool_admission_duration_seconds{outcome}`. Only `ingest` starts in this release, so the forwarder is reached
+  once followers do (spec 026).
+- **Forwarding-loop guard (B-887, spec 023).** A transaction a non-ingest role forwards now carries
+  `X-Fukuii-Forwarded: 1`; a `replica`, `archive` or `sim` process that receives one answers `-32020` rather than
+  forward it again, and logs once that another process's `fukuii.tx-forward.endpoint` points at it. Two followers
+  pointed at each other fail at once instead of looping until the timeout.
+- **A peer's replacement of a pooled frame transaction is taken (B-889).** Where type 0x06 is active on an ETH chain,
+  a peer's frame transaction at the sender and nonce of a pooled frame transaction now replaces it, as a local one
+  does, instead of being dropped. It must raise both `max_fee` and the tip cap by `txPool.price-bump` (10%), which is
+  checked before any claim is verified, so an underpriced one costs no verification. The original stays pooled and
+  served until the replacement passes its evaluation, and a refused replacement leaves it as it was. The replaced
+  transaction's payer reservation, paymaster count, signer uses and frame slot are credited to its replacement. The
+  replaced transaction is neither served nor announced again. A peer's replacement of a transaction submitted through
+  this node's RPC is said at INFO, and ages out as a peer's transaction. A frame transaction is no longer turned away
+  at a nonce whose pooled transaction aged out or was removed unmined. No shipped chain activates type 0x06.
+- **MCP tools, prompts and a skill for the stratum service and its managed miners (B-896, spec 031).** On an ETC node
+  with stratum enabled, the MCP server has six read tools: `stratum_status`, which is `pool_status` plus the workers'
+  hashrate estimate and the quiet re-send and fresh-job counters; `stratum_workers`, `stratum_found_blocks` and
+  `stratum_bans`, which answer as their `pool_*` methods; and `stratum_miners` and `stratum_miner`, which show the
+  managed cgminer miners as their last poll found them. Where stratum is off, the chain or role does not run it, or no
+  miner is registered, they say so instead of failing. Five miner write tools, `stratum_miner_point_here`, `_restore`,
+  `_restart`, `_enable_pool` and `_disable_pool`, run the functions the TUI's `miner` action runs. They are off unless
+  the new `fukuii.network.rpc.mcp.miner-writes` is true (default false), and are annotated `destructiveHint`. A miner
+  with `write = false` still refuses them, and each write names the pool the caller saw and sends nothing where the
+  miner's pools differ. Point-here always adds this node's own listener as `<coinbase>.<name>`. Each write has a 15 s
+  deadline and refuses a second write to the same miner while one runs. With `miner-writes = true` each start logs it,
+  and warns where `mcp` is served on a non-loopback endpoint. `tools/list` now returns each tool's annotations. The new prompts are
+  `mcp_stratum_health_check` and `mcp_stratum_miner_window`. The new skill `fukuii-stratum-operations` covers
+  enabling and checking stratum, a bounded point-here window with restore, and quiet-miner triage. `mcp` now counts as
+  a sensitive namespace: serving it on a non-loopback HTTP or WebSocket endpoint logs a warning at startup.
+- **This node can take blob-carrying EIP-8141 frame transactions submitted to it (B-901, first slice).** The new setting
+  `txPool.local-blob-frame-transactions` (default `false`) lets `eth_sendRawTransaction` pool a type `0x06` transaction
+  with blob versioned hashes, sent in its EIP-7594 network form. Its sidecar is checked as a blob transaction's is:
+  wrapper version 1, one blob, one commitment and 128 cell proofs per hash, at most six blobs, each commitment against
+  its hash, then the KZG cell proofs; without a sidecar it is refused. The node can include it in the payloads it
+  builds, with its blobs in the blobs bundle. Such a transaction stays on the node: it is not announced or served to
+  peers, and it is not taken back into the pool after a reorganisation, so submit it again then. One from a peer is
+  still refused. Only chains with `bogota-timestamp` set are affected, and with the setting off nothing changes.
+- **Frame transactions are traced (B-921).** `debug_traceTransaction`, `debug_traceBlockByNumber`/`ByHash`,
+  `trace_transaction`, `trace_block`, `trace_filter` and `trace_replayTransaction` now show the frames of an EIP-8141
+  transaction, as execution-apis PR-909 describes them (unmerged, read 2026-12-13; go-ethereum does not implement it
+  yet). `callTracer` returns one root call from the sender to the entry point `0x…aa`, with the transaction's gas
+  limit, the receipt's gas used and an error when the receipt status is 0, over one call per frame in order: a verify
+  or proof frame is a `STATICCALL`, a skipped frame says `frame skipped`, a frame that fails shows the error that ended
+  it, a frame rolled back by an atomic batch shows no logs, and a frame's logs are its receipt's. The Parity trace has
+  the same tree at trace address `[]` and `[i]`, `vmTrace` has one operation per frame that ran code, the opcode
+  logger lists the steps of every frame at depth 1 with the receipt's gas used and `failed` when the receipt status is
+  0, and `prestateTracer` includes the payer and every frame's target except a protocol verifier. A frame transaction
+  that no longer replays has no trace: the method returns an error, a block trace puts the error in that
+  transaction's entry, and the node logs it as an error. Before this, the callTracer showed a contract creation at an
+  address that was never created, with no frames.
+- **hegota-devnet-0 built in (B-929, spec 033 T009).** `fukuii hegota-devnet-0` runs ethPandaOps' devnet for the
+  Hegotá upgrade (ETH only; chain id 705632405) with no files to fetch for the execution client: the chain entry, its
+  genesis (hash `0x5007c225…a758`), Bogotá at 1797254880 (fork id `0x155f9ff5` before it, `0x055bc917` after) and the
+  devnet's published bootnodes. The profile `conf/hegota-devnet-0.conf` is Platåberget's: Engine API on at
+  `localhost:8551`, eth/70 and eth/71 on, eth/72 off (the devnet's clients disagree on type-6 transactions there),
+  path storage scheme. Pair it with a Hegotá consensus client, such as `ethpandaops/lighthouse:hegota-devnet-0`, given
+  the testnet directory `network-configs/devnet-0/metadata` from ethpandaops/hegota-devnets; the
+  [runbook](https://docs.fukuii.com/runbooks/hegota-devnet-0/) shows the commands. The devnet is short-lived and can be
+  reset or end without notice. A node that ran it from an operator entry under the same key must drop that entry
+  (`custom-chains-dir`): an operator entry may not reuse a built-in key. ETC, Mordor, mainnet, Sepolia and Hoodi are
+  unchanged.
+- `scripts/hegota-devnet/check.py` validates a node on hegota-devnet-0 with real transactions: frame transactions,
+  leanSPHINCS proofs, account upgrades, key revocation, and staking and unstaking (B-930).
+  The test plan, `docs/testing/HEGOTA_DEVNET_0_TEST_PLAN.md`, lists the cases and their status.
+- **Hive · hegota, an informational Hive run of the hegota-devnet-0 fixtures (spec 033 T006).** `hive-hegota.yml`
+  runs the EELS consume-rlp and consume-engine simulators from the published `hegota-devnet-v0.1.0` images (pinned
+  by digest) against `hive/fukuii`: tests/bogota/ on Bogota plus the Amsterdam->Bogota and Bogota blob-schedule
+  scenario networks, 4,392 tests per simulator, on workflow_dispatch; a 54-test smoke on PRs that change
+  it, `_hive-sim.yml` or the adapter. The hive adapter now maps `HIVE_BPO3_TIMESTAMP`
+  and `HIVE_BPO3_BLOB_*`, which the simulators export for those scenario networks (gate `hive-hegota`).
+
+### Removed
+- **The Olympia EIP-2935 deployment runbook is no longer published (B-758).** Spec 032 superseded it: ETC does not
+  carry EIP-2935, and Olympia Zero needs no deployment, so the page only invited a transaction no fork needs. The file
+  stays in the repository for an ECIP that re-adds EIP-2935.
+- **The multi-instance runtime is removed (B-812, spec 023 FR-006).** One fukuii process serves one chain: run
+  `fukuii <chain>` once per chain, each with its own configuration file, datadir and ports. `fukuii runtime` now exits 2
+  with a message saying so, and a configuration that still holds a `fukuii-runtime.instances` block is refused at
+  start, so a reused multi-instance file is never half-read. `conf/multi-instance.conf` and the per-instance metrics
+  registry (the "Bug 29" warning) are gone with it. A datadir a runtime instance used is a single-chain datadir already:
+  point one process at it and it continues without a resync. `ops/barad-dur/multi-etc-mordor` now runs two services.
+
+### Fixed
+- **A payload's blobs bundle covers every blob it names, or the build fails (B-754).** The proposer's selection now
+  takes a blob transaction, type 3 or a blob-carrying EIP-8141 frame transaction, only with a pooled sidecar its
+  blobs bundle can be built from: one blob and one commitment per versioned hash, each commitment hashing to its hash,
+  the proof count of the sidecar's version, the payload fork's per-transaction blob cap and c-kzg sizes. Proofs are
+  not verified again. A transaction left out is logged at WARN. `buildBlobsBundle` used to log and drop a sidecar it
+  could not decode or compute proofs for, and returned a payload whose bundle missed those blobs. It now fails the
+  build. `testing_buildBlockV1` and `testing_commitBlockV1` check a caller's wrapped sidecar in full, KZG proofs
+  included, and refuse a bad one with -32602. Nothing changes for valid type-3 transactions: the bundle's order, V1
+  proofs, cell proofs and `blobGasUsed` stay the same. The pool still refuses blob-carrying frame transactions, as
+  go-ethereum's hegota-devnet-0 pool does (B-901).
+- **Custom configuration file docs (B-756).** The Node Configuration and First Start runbooks started a custom file
+  with `--config` (no such flag) or `-Dconfig.file=… <network>` (the network argument loads `conf/<network>.conf` in
+  place of the file), and began the file with `include "base.conf"` (no such file). They now use
+  `-Dconfig.file=<file>` with no network argument and `include classpath("conf/<network>.conf")`.
+- **Node Configuration runbook checked against `conf/base` (B-757).** Every key and default in it now matches the
+  shipped files: it named keys the node does not read (`mining.num-threads`, `sync.max-concurrent-requests`,
+  `blockchain.checkpoint-interval`, a chain-level `capabilities`), stale defaults (block cache 32 MiB for 512 MiB,
+  headers per request 128 for 1024, interfaces `0.0.0.0` for `::`, peer timeouts), a file layout and load order that
+  no longer exist (`base.conf`, `conf/chains/`), a `testnet-internal` network the launcher refuses, and environment
+  variables nothing reads (`FUKUII_TESTMODE`). Its examples now start without a network argument, expose RPC with the
+  `allow-insecure-bind` spec 030 requires, and tune with `rocksdb.memory-budget`; the chain table lists the ETH chains.
+- **A transaction whose sender has deployed code is now invalid, on every chain (EIP-3607, B-762).** fukuii had no
+  such check, so block import accepted these transactions; go-ethereum and core-geth have refused them, with no fork
+  condition, since 2021. From EIP-7702's activation on the chain (Prague on ETH, ETC Fork 1 on ETC) a sender whose
+  code is exactly a delegation designator (`0xef0100` and an address) is exempt. `eth_call`, `eth_estimateGas` and
+  `eth_simulateV1` are unchanged. No block of a public chain is affected. On a private chain, a genesis that gives
+  code to an account that also signs transactions will have those transactions refused.
+- **ETH mainnet carried ETC's DAO fork hash (B-789).** `eth-chain.conf` named block 1,920,000 of ETC
+  (`0x94365e…`) as the DAO fork header, so the handshake disconnected every ETH peer that served the real one
+  (`0x4985f5…`) and kept the rest out of sync. The entry now carries ETH's hash. A datadir that v0.14.8 to v0.14.10
+  recorded with the old hash has its record corrected on start instead of being refused. The entry also names the ETH
+  deposit contract explicitly (B-790); it is the address the node already fell back to.
+- **`conf/enterprise-template.conf` loads again (B-800, spec 024 slice 6a).** Its inline chain entry declared no
+  `consensus`, `mess.enabled`, `sync.do-snap-sync` or `eip106-block-number`, so the chain registry (default since
+  0.14.6) refused it at start, and the legacy loader could not read it either. The entry now declares all four
+  (`ethash-pow`, MESS off, regular sync, EIP-106 never), and the profile no longer sets `mining.protocol`, which follows
+  from the chain; uncomment `protocol = restricted-pow` for permissioned mining. `conf/gorgoroth.conf` no longer
+  repeats the `mining.protocol` and `sync.do-snap-sync` its chain entry implies. A new test loads every shipped
+  profile through the registry and its start-up checks.
+- **Docs links to the devp2p specs work again (B-802).** `ethereum/devp2p` became `ethereum/network-specs` and its
+  files moved (`caps/eth.md` to `execution/eth.md`, `rlpx.md` to `transport/rlpx.md`, and so on); the docs and source
+  comments now point at the new paths. The Ephemery runbook drops a faucet that no longer answers.
+- **Stratum: a miner that ignores its job after a found block is sent it again (B-818, spec 031).** An Etchash ASIC
+  (cgminer, EthProxy) could stop hashing right after it found a block: it dropped the next head's job and idled until a
+  later head, which on a chain it mines alone may take minutes. A session that has submitted shares, and then has
+  submitted none and been sent no job for `fukuii.mining.stratum.quiet-resend` (15s; `0` turns it off), is now sent its
+  latest job again, once per job; the miner takes it and goes on. A submit's answer is also written before any job that
+  came while it was judged, as open-etc-pool and core-geth do (held at most 2 s).
+- **The Engine API server stops gracefully (B-826).** Its stop unbound the listener and terminated its ActorSystem and
+  IORuntime at once, so a handler in flight (an `engine_newPayload` executing a block) could be cut off, and a
+  `servedPayloads` answer left incomplete kept a later `engine_getPayload` waiting; a stop that did not end in time was
+  swallowed. The shutdown now answers the requests in flight (`ServerBinding.terminate`), awaits every handler still
+  running, then tears the pools down, within `shutdown-timeout`; past it the pools are torn down all the same and the
+  timeout is reported as the shutdown step's failure.
+- **`pool_foundBlocks` no longer answers `[]` without a tracker (B-833, spec 031).** Where no found-block tracker
+  exists (events off, the outbox not yet open, or the node stopping) the method answered an empty list, which a
+  consumer reads as "no blocks found". It now answers `-32052` with the `data.reason` the events methods use
+  (`events-disabled`, `starting`, `stopping`).
+- **Stratum: a share's verification has a deadline (B-836, spec 031).** A verification thread that wedged, or a
+  light-cache build that never ended, left the session waiting for its answer for ever: it read no request, kept being
+  sent jobs (which kept it from idling out) and was never answered. A verification now has
+  `fukuii.mining.stratum.verification.deadline` (30s; at least 1s and below `idle-timeout`); past it the session is
+  answered busy (error 26), logs a WARN and counts `app_stratum_verification_timeouts_total`, and a result that
+  arrives later is ignored.
+- **`pool_workers` with a huge `offset` (B-840, spec 031).** `offset + limit` was added in 32-bit arithmetic, so an
+  `offset` near 2147483647 wrapped to a negative bound; the page is now taken with `drop`/`take` and is empty.
+- **A typed transaction for another chain is now invalid in a block (B-849).** Block import accepted a type 1 to 4
+  transaction whose `chain_id` was not the chain's: the signature covers the carried id, so the sender recovered and
+  the transaction ran. go-ethereum and core-geth refuse it when they recover the sender. The pool already refused
+  it; now block import, the miner and the payload builder do too.
+- **Frame transaction (type 0x06) JSON-RPC, closer to go-ethereum's hegota-devnet-0 branch (B-853).** The object no
+  longer reports its `maxFee` budget as a per-gas `maxFeePerGas`; `eth_signTransaction` and `eth_fillTransaction`
+  return `sender`, `frames`, `maxFee` and a null `maxFeePerGas`, which they lacked. The `newPendingTransactions`
+  full-object subscription sends the same transaction object as `eth_getTransactionByHash`, with `type`, `chainId`
+  and the fee fields, for every type.
+- **Frame transactions keep their warm set and pending deletions across a precompile frame (B-854, B-851).** The
+  EIP-8141 frame loop replaced the transaction's warm addresses, warm storage slots, pending deletions and created
+  addresses with each frame's result. A precompile frame returns only what it added, so the frame after it started
+  cold and paid cold access again, and earlier deletions were lost. The sets are now merged. Also, a transaction
+  sent to a protocol verifier's address halts, and that halt now forfeits the EIP-8037 new-account state gas as
+  execution gas, so the block's gas used is right. Only chains with `bogota-timestamp` set are affected.
+- **Stratum: a miner that ignores its job even when it is sent again now gets a freshly built job (B-855, spec 031).**
+  On the Mordor soak an Etchash ASIC (cgminer, EthProxy) ignored both the next head's job and the same job sent again
+  (B-818), and idled for 18 minutes until a new head came. A session still quiet one more
+  `fukuii.mining.stratum.quiet-resend` after the re-send is now sent a job for the same head with a later timestamp, so
+  it has a new seal hash. ES1 miners get it with `clean_jobs` true, and a share for the earlier job still counts. This
+  happens once per quiet episode, which ends at a share on the latest job or a new head. Work on an older job does not
+  end it: on the soak the ASIC kept submitting the job of the block it had just found, which hid that it ignored the
+  next one. The node rebuilds the head's templates at most
+  once per `quiet-resend`, and `0` turns both steps off. `app_stratum_quiet_fresh_jobs_total` counts these jobs, and the
+  log line `still quiet after the re-send; a freshly built job was sent` names the worker.
+- **Regular sync no longer stalls one block behind on a peer that answers empty (B-856).** Headers were always asked
+  of the peer of highest chain weight, and an empty answer was asked again of the same peer every retry interval. On
+  Mordor, after the in-node miner sealed a block, such a peer held the node one block behind for 20 minutes and more
+  while the peer that announced the next block was never asked, and the miner's job did not change. Headers are now
+  asked of a peer that may hold the block, and a peer that answers empty or fails is passed over for that block until
+  every peer has been asked; then all are asked again, at the same retry interval.
+- **Fence waits for test-mode block imports (B-876, spec 023).** `test_importRawBlock` and `test_mineBlocks` take the
+  chain-insert lock once per block and move the head outside it, so a fence could pass its barrier between two blocks
+  and the import would write after the fence. Each whole import now runs inside a gate that the fence's barrier step
+  drains first, within the same bound: an import admitted before the fence ends before the barrier, and none is
+  admitted after.
+- **A payload is no longer cut short when many pooled frame transactions fail at one head (B-891).** The engine
+  payload build drops a transaction that fails at inclusion and executes again, up to eight times; from the ninth
+  failure it kept only the transactions that ran before it. One block can make many pooled frame transactions
+  (EIP-8141) valid at the head and invalid in the block built on it, by draining the sponsor they share or because
+  their deadlines lie between the two timestamps, and nine of them ranked first then emptied the payload of every
+  valid transaction behind them. When the retries are spent on a frame transaction, the build now leaves out the
+  frame transactions it has not tried, with their senders' later transactions, and keeps every other transaction that
+  still fits. Frame transactions are active on no shipped chain.
+- **A watchdog for a peer's frame-transaction evaluation that never comes back (B-892).** The pool verifies a peer's
+  EIP-8141 frame transaction off its own thread, `parallelism` (default 1) at a time, and released the slot only
+  when the result came back. The evaluator completes its result on every way out, so a slot could leak if an
+  `OutOfMemoryError` was thrown again inside its own handlers, and at parallelism 1 that stopped every peer's frame
+  evaluation. Now a job under way for `txPool.frame-evaluation.job-timeout` (new, default 30 s, at least 1 s) is given
+  up on the pool's fetch-timeout tick: its slot is released, its transaction is remembered as refused (so bytes that
+  hang the evaluator are not fetched and run again for free) but neither charged nor counted by flood control, an
+  ERROR names it, and a result that comes back later is ignored, so the slot is not released twice and a stale
+  verdict pools nothing, even after a restart of the pool. The watchdog frees the slot, not a thread that hangs: jobs
+  behind such a thread are given up in turn. Used only where type 0x06 is active (Bogota on an ETH chain), which no
+  shipped chain config activates.
+- **A transaction that left the pool unmined no longer blocks its nonce (B-895).** The pool keeps, per sender, the
+  next nonce after the highest it holds, and dropped a peer's transaction below it unless it replaced a pooled one.
+  That mark was lowered only when a block included the sender's transaction, so after a transaction aged out
+  (`transaction-timeout`, 2 minutes), was pushed out by the pool's size or was removed, a peer's transaction at that
+  nonce was dropped, and counted against the peer, until a block spent the nonce; the marks of such senders were
+  also never released. The mark is now set again from what the pool holds of the sender whenever one of its
+  transactions leaves. A transaction below the mark at a nonce the pool holds no transaction at is checked against
+  the account's nonce at the head, as go-ethereum and core-geth do, and is not taken while the head's state cannot be
+  read (then it is not counted against the peer). Every transaction type but type 0x06, on every chain; the drop
+  came with B-875.
+- **In-node stratum: pre-release review fixes (spec 031 R1, B-897).**
+  - A found block is now always reported. A block was handed to import but missing from `block.found`,
+    `pool_events` and `pool_foundBlocks` if its session ended while the block was verified. A disconnect, kick, ban,
+    timeout or server stop could cause this. The event is still emitted after the share's `share.accepted` while
+    the session is open. A block reported twice is recorded once.
+  - Blank lines now count against `abuse.max-requests-per-second`, so a client flooding them is closed for a flood.
+  - Only an accepted share turns on the quiet re-send (`quiet-resend`). Before, a stale submit from a login without
+    hardware could trigger the re-send and the fresh-job requests, which rebuild every miner's job.
+  - A stop during the listener bind (a fence during start) now unbinds the listeners, and completes only once they
+    are unbound. An unfence right after it no longer fails with "address in use", and a stopped server never marks
+    the pool as serving.
+  - `session.closed` now reports `abuse`, not `error`, for a request line over `max-line-bytes`.
+  - Text from managed miners is sanitized before it is logged.
+  - A managed miner's `restart` succeeds only on cgminer's own reply or a dropped connection.
+- **A blob transaction pushed out by the sidecar budget no longer leaves its sender's nonce mark behind (B-898).** The
+  pool sets a sender's pending-nonce mark again whenever one of its transactions leaves unmined (B-895), but a blob
+  transaction removed for the blob sidecar byte budget (`blob-sidecar-budget-bytes`), whether it was the oldest
+  pushed out for room or one whose sidecar alone exceeded the budget, was not counted as leaving. Its sender kept the
+  mark with nothing pooled under it, so while the head's state could not be read the sender's next transaction at
+  that nonce was refused (`NonceBelowPending`), and a transaction above it was taken as if the sender had one
+  pooled. Both removals now settle the mark. ETH only (blob transactions); with the head's state readable the
+  account's nonce decided, as before. The eviction of a frame
+  transaction (unpaid builds, the frame capacity, a payer's overflow, revalidation) and the EIP-7851 eviction of an
+  ECDSA-disabled sender's transactions now settle the mark too, where they lifted it: a peer's transaction taken
+  while the head's state could not be read skips the subpool reservation, so a sender can hold a legacy transaction
+  beside a frame transaction, and a lifted mark let a second transaction at that legacy transaction's nonce into the
+  pool beside it instead of judging it as its replacement. Frame transactions are dormant on every shipped chain.
+- **A failed payload build keeps the empty block instead of handing out an id with nothing behind it (B-902).** When
+  the build `engine_forkchoiceUpdated` starts failed (other than for state the unified layout no longer holds), the
+  node logged it, answered VALID with a payload id, and stored nothing under it, so `engine_getPayload` answered
+  "unknown payload" and the validator missed its slot. The block with no pool transaction is now built through the
+  same builder and kept under the id, as go-ethereum's `buildPayload` starts every payload from its empty block, and a
+  later `engine_getPayload` can still improve it from the pool. If that build fails too, no id is handed out:
+  `forkchoiceUpdated` answers invalid payload attributes (-38003) with both reasons. A successful build is unchanged.
+  Two `forkchoiceUpdated` calls that name the same payload at once now run one build and get the same answer; each
+  used to build, and the later one replaced a payload that may already have been served.
+  New metric: `engine_payload_build_fallback_total{outcome}`.
+- **One pooled blob transaction whose blobs bundle cannot be built no longer empties every payload (B-903).** The
+  Engine API build assembled the bundle after the block, so a fault in one transaction's sidecar failed the whole
+  build. forkchoiceUpdated then kept the empty block, and every engine_getPayload rebuild failed the same way, until
+  the transaction left the pool. The build now computes each selected transaction's share of the bundle before it
+  executes the block. A transaction whose own sidecar explains the fault is left out with its sender's later
+  transactions, logged at WARN, and the pool is told to drop it (`RemoveTransactions`). That covers a missing,
+  undecodable or wrongly typed sidecar, and a blob or commitment c-kzg refuses as an argument. The rest of the payload
+  is built as before. go-ethereum's miner likewise drops the sender when a transaction cannot be committed. A fault
+  no transaction explains, such as c-kzg running without its trusted setup, still falls back to the empty block.
+  `BlobsBundleFault` now names its culprit. The pool's admission verifies blob proofs, so only a pool bug could
+  reach this. Blame is bounded: when two or more blob transactions are tried and none decodes, the node's decoder is
+  at fault. Nothing is blamed and it is logged at ERROR. The payload is built from the other transactions with an
+  empty bundle. A transaction the build told the pool to drop no longer makes the next engine_getPayload rebuild.
+  ETH only.
+- **The subpool reservation holds while the head's state cannot be read (B-907).** On an ETH chain, a peer's
+  transaction from a sender the pool already holds was taken without any of the pool's rules when the head's state
+  could not be read, so one sender could hold a blob transaction beside another type, or a legacy transaction beside
+  an EIP-8141 frame transaction. The rules that read only the pool now apply on that path too: the subpool
+  reservation (a blob and a non-blob transaction hold each other, a frame transaction holds its sender; a pooled
+  nonce-gapped blob transaction holds the sender there until the state is read again) and, where set-code
+  transactions are active, the authority rule. The rules that need the state (the overdraft, the delegation limit)
+  still wait for it. go-ethereum's reservation reads no state either. A refusal only the missing state causes (a
+  non-blob transaction held by blob transactions alone) is not counted against the delivering peer. ETC is unchanged.
+- **An Osaka payload's blobs bundle serves each version-1 sidecar's own cell proofs (B-910).** The Engine API build
+  computed EIP-7594 cell proofs for every blob it carried, at about 340 ms a blob. That came to 7.3 s for BPO2's 21
+  blobs before any execution, at or past the consensus client's 8 s forkchoiceUpdated timeout. Every version-1 sidecar
+  the build reads was verified against its commitments on the way in: by the pool's admission (local and peer), or by
+  the `testing_*` namespace's check. So the bundle now carries those cell proofs as held, as go-ethereum's
+  `BlockToExecutableData` does. A sidecar whose proof count is not 128 a blob is left out and blamed, as in B-903. A
+  version-0 sidecar held from before Osaka still has its cell proofs computed. On a 4-core 2.1 GHz Xeon, a 9-blob
+  forkchoiceUpdated build went from 3.1–3.8 s to under 0.1 s.
+- **A flood-control test no longer depends on thread timing (B-912).** The test that a maintained peer named before
+  the pool started is exempt from flood control sent its refusals before the peer-event bus had replayed the set to
+  the pool, so on a loaded machine the pool counted them against the peer and disconnected it. The test now waits for
+  the bus's replay before refusing, and for the pool to handle the refusals before it checks. Test only.
+- **The VM allocation gate M15 (c) judges a pair of input sizes by its median round (B-914).** `MemoryAllocationSpec`
+  kept each frame's least figure over all its rounds and differenced the two sizes. A change of the JVM's compiled
+  state late in the last round then differenced them across two states, and the gate failed once in CI with no copy:
+  1,101 bytes of gap against a limit of 1,024. Each of nine rounds now keeps its own figures and the median round
+  decides, so one changed round is not seen and a per-CALL copy, which is in every round, still is. Test only.
+- **testing_buildBlockV1 and testing_commitBlockV1 from the mempool leave out a blob transaction whose blobs bundle
+  cannot be built (B-915).** One such pooled transaction made every call that builds from the pool answer -32603. The
+  build now shares the Engine API build's handling (B-903): the transaction is left out with its sender's later
+  transactions, the pool is told to drop it, and the block and bundle are built from the rest. Unlike go-ethereum's
+  miner, the pool drops it even though testing_buildBlockV1 commits nothing, as the Engine API build does. This is the
+  only leniency: a pooled transaction that fails execution still refuses the whole call with -32000, where go-ethereum
+  skips its sender (B-918). A transaction list the caller hands in is still built exactly or refused, as go-ethereum
+  does.
+- **`callTracer` shows EIP-7708 transfer logs (B-921).** Since Amsterdam, a call or contract creation that moves value
+  emits a transfer log, which the receipt kept but `callTracer` with `withLog` left out, so the trace's logs and their
+  indexes did not match the receipt. The transfer log now appears in the call that moved the value, before that
+  call's own logs.
+- **Docker image builds no longer fetch the sbt launcher from Maven Central (B-927).** Every Dockerfile that builds
+  fukuii now installs sbt from the GitHub release tarball of the version in `project/build.properties`, with retries
+  and the apt repository as fallback, so a Maven Central 429 can no longer fail an image build with "shasum
+  mismatch".
+- **`eth_syncing` no longer reports a node at the head as syncing (B-931).** On chains that follow a consensus layer
+  (ETH, Sepolia), `eth_syncing` and the console measured progress by the blocks regular sync imported itself. At the
+  head the blocks arrive through the Engine API, so the current block stood still and the node said it was syncing for
+  as long as it ran. The status now compares the node's stored head with the head the consensus layer names. The
+  regular sync progress line and metrics follow the same numbers (B-261). ETC and Mordor are unchanged.
+
 ## [0.14.0] - 2026-12-09
 
 ### Security

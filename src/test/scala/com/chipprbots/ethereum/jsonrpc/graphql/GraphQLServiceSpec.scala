@@ -48,6 +48,10 @@ import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.domain.BloomFilter
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.Difficulty
+import com.chipprbots.ethereum.domain.Frame
+import com.chipprbots.ethereum.domain.FrameReceipt
+import com.chipprbots.ethereum.domain.FrameTransaction
+import com.chipprbots.ethereum.domain.FrameTxReceipt
 import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.GasPrice
 import com.chipprbots.ethereum.domain.LegacyReceipt
@@ -515,6 +519,56 @@ class GraphQLServiceSpec
       transactions.map(_.hcursor.downField("status").as[String].toOption.get).distinct shouldBe List("0x1")
       transactions.map(_.hcursor.downField("gasUsed").as[String].toOption.get).distinct shouldBe List("0x5208")
       transactions.map(_.hcursor.downField("cumulativeGasUsed").as[String].toOption.get).head shouldBe "0x5208"
+    }
+
+  /** Frame transactions (distinct nonces, so distinct hashes) and a receipt per case: the status each should read. */
+  private def frameStatusCases: Seq[(SignedTransaction, FrameTxReceipt, Int)] =
+    val frame = Frame(Frame.ModeSender, 0, None, 50_000, 0, 0, ByteString.empty)
+    val cases: Seq[(Seq[Int], Int)] = Seq(
+      (Seq(FrameReceipt.Success, FrameReceipt.Success), 1), // all success
+      (Seq(FrameReceipt.Success, FrameReceipt.Failure), 0), // one failed frame
+      (Seq(FrameReceipt.Success, FrameReceipt.Skipped), 0), // one skipped frame
+      (Seq.empty, 1) // no frames: go-ethereum's FrameTxStatus finds no failure
+    )
+    cases.zipWithIndex.map { case ((statuses, expected), i) =>
+      val tx = SignedTransaction(
+        FrameTransaction(
+          1,
+          Vector.empty,
+          BigInt(i),
+          Address(0xaa),
+          Vector.fill(statuses.size)(frame),
+          1_000_000,
+          3,
+          Nil
+        )
+      )
+      val receipt = FrameTxReceipt(
+        BigInt(21_000 * (i + 1)),
+        Address(0xee),
+        statuses.map(FrameReceipt(_, 21_000, 0, Nil)).toVector
+      )
+      (tx, receipt, expected)
+    }
+
+  it should "answer the status of a frame transaction as 1 only if every frame succeeded (B-877)" in new GraphQLTestSetup:
+    val cases = frameStatusCases
+    val frameBlock: Block = block.copy(body = BlockBody(cases.map(_._1), Nil))
+    blockchainWriter
+      .storeBlock(frameBlock)
+      .and(blockchainWriter.storeChainWeight(frameBlock.header.hash, weight))
+      .commit()
+    blockchainWriter.saveBestKnownBlocks(frameBlock.hash, frameBlock.number.value)
+    blockchainWriter.storeReceipts(frameBlock.header.hash, cases.map(_._2)).commit()
+
+    val (status, body) = service.execute("{ block { transactions { status } } }", None, None).unsafeRunSync()
+    withClue(body.toString) {
+      status shouldBe 200
+      body.hcursor.downField("errors").focus shouldBe None
+      val transactions: List[Json] =
+        body.hcursor.downField("data").downField("block").downField("transactions").as[List[Json]].toOption.get
+      transactions.map(_.hcursor.downField("status").as[String].toOption.get) shouldBe
+        cases.map(c => s"0x${c._3}")
     }
 
   it should "answer null for the receipt fields of a transaction that is not mined, as go-ethereum (B-674)" in new GraphQLTestSetup:

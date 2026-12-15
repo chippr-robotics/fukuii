@@ -25,9 +25,9 @@ object RegularSyncMetrics extends MetricsContainer:
     metrics.registry.gauge("regularsync.block.bestKnown.number.gauge", new AtomicDouble(0d))
   final private val BlocksImportedCounter =
     metrics.registry.counter("regularsync.blocks.imported.total")
-  // a block this node mined, dropped because an import was under way (spec 018 B-293, forge)
-  final private val MinedBlocksDroppedCounter =
-    metrics.registry.counter("regularsync.mined.dropped.total")
+  // a block this node mined and dropped, tagged with why: an import was under way (spec 018 B-293, forge), or sync was
+  // paused (spec 023 S5b-1)
+  final private val MinedBlocksDroppedCounter = "regularsync.mined.dropped.total"
 
   final private val BranchReorgTotalCounter =
     metrics.registry.counter("regularsync.reorg.total")
@@ -102,7 +102,16 @@ object RegularSyncMetrics extends MetricsContainer:
   def setCurrentBlock(blockNumber: BigInt): Unit = CurrentBlockGauge.set(blockNumber.toDouble)
   def setBestKnownNetworkBlock(blockNumber: BigInt): Unit = BestKnownNetworkBlockGauge.set(blockNumber.toDouble)
   def incrementBlocksImported(): Unit = BlocksImportedCounter.increment()
-  def incrementMinedBlocksDropped(): Unit = MinedBlocksDroppedCounter.increment()
+
+  /** `reason`: [[MinedDroppedImportUnderWay]], [[MinedDroppedPaused]] or [[MinedDroppedFenced]]. */
+  def incrementMinedBlocksDropped(reason: String): Unit =
+    metrics.registry.counter(MinedBlocksDroppedCounter, "reason", reason).increment()
+  private[ethereum] def minedBlocksDropped(reason: String): Double =
+    metrics.registry.counter(MinedBlocksDroppedCounter, "reason", reason).count()
+  final val MinedDroppedImportUnderWay = "import-under-way"
+  final val MinedDroppedPaused = "paused"
+  // spec 023 S5b-2: a sealed block refused by the import sink while the node is fenced
+  final val MinedDroppedFenced = "fenced"
   def incrementReorgTotal(): Unit = BranchReorgTotalCounter.increment()
   def incrementBranchResolutionRounds(): Unit = BranchResolutionRoundsCounter.increment()
   def setLastReorgDepth(n: Int): Unit = ReorgLastDepth.set(n.toDouble)

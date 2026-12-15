@@ -1,0 +1,150 @@
+name: Hive · hegota
+
+# The EELS consume simulators (ethereum/eels/consume-rlp and consume-engine) on the hegota-devnet-0 fixtures,
+# against this checkout's hive/fukuii adapter (spec 033 T006, FR-011). Declared in .github/gates.yml as
+# `hive-hegota`, tier informational. EEST Hegota (eest-hegota.yml) replays the same release in sbt; this is the
+# hive path: the HIVE_* fork environment the simulators hand the client, fukuii.sh's mapping of it, the
+# client's start-up, and block import over RLP and over the Engine API.
+#
+# Fixtures. The simulator images execution-specs publishes for the devnet release tests-hegota-devnet@v0.1.0
+# (branch devnets/hegota/0): ghcr.io/ethereum/execution-specs/hive/consume-{rlp,engine}:hegota-devnet-v0.1.0,
+# pinned by digest. hive's eels Dockerfiles take the image through the `tag` build argument
+# (simulators/ethereum/eels/README.md); `tag` overrides the deprecated `fixtures`/`branch` arguments the other
+# consume workflows pass. `:latest` follows the mainnet line and carries no Bogota fixtures. Re-pin the two
+# digests, the release and the counts when a new hegota release is cut.
+#
+# Selection: every test that execution-specs fills for a Bogota network outside the fork-agnostic suites, the
+# same scope as EEST Hegota plus the blob-schedule scenarios:
+#   - tests/bogota/ (EIP-8141, 7851, 8151, 8483) on fork_Bogota, and
+#   - every test on AmsterdamToBogotaAtTime15k, BogotaBPOIncrease, BogotaBPODecrease,
+#     BogotaToBPOIncreaseAtTime15k and BogotaToBPODecreaseAtTime15k.
+# 4,392 tests per simulator in the release's .meta/index.json (blockchain_test for rlp, blockchain_test_engine
+# for engine). The other ~34,300 tests per simulator that v0.1.0 fills for Bogota (cancun/, prague/, ... rerun
+# on fork_Bogota) are not selected: a dispatch can pass its own sim_limit for them.
+#
+# min_tests is that exact count, so a run the time limit cut short fails rather than passes. A dispatch with an
+# explicit sim_limit is an ad-hoc run with a floor of 20. 4,392 tests at the full pass's measured pace
+# (~3,300-3,700 tests per 170 min at --sim.parallelism 4) is ~3.5-4 h, so the hive-full limits apply: 300m
+# --sim.timelimit, a 350-minute job.
+#
+# The full run is dispatch only: two jobs of ~4 h each are not a per-PR or per-push cost (see hive-full.yml's
+# header).
+#   gh workflow run hive-hegota.yml --ref <branch>
+#
+# A pull request that changes this workflow, _hive-sim.yml or the adapter runs a SMOKE selection instead, so the
+# image, the selection regex and the adapter are shown working before the workflow reaches `main` (where a dispatch
+# needs it). 54 tests per simulator, every one also in the full selection, counted in v0.1.0's .meta/index.json
+# (blockchain_test for rlp, blockchain_test_engine for engine; the same 54 in each):
+#   - fork_Bogota, 38: eip8141 test_frame_transactions.py (28), eip8151 test_code_controlled_delegation.py (6,
+#     with EIP-7851's indicator), eip8483 test_block_access_lists.py (4, the PQ registration system calls);
+#   - AmsterdamToBogotaAtTime15k, 9: the three tests/bogota/*/test_fork_transition.py files (eip7851 2, eip8141 3,
+#     eip8151 3) and eip8483 test_pq_registrations_during_fork.py (1), i.e. HIVE_BOGOTA_TIMESTAMP=15000;
+#   - BogotaToBPOIncreaseAtTime15k, 7: osaka test_reserve_price_at_transition (6) and cancun
+#     test_fork_transition_blob_count_above_new_max (1), the only evidence for fukuii.sh's HIVE_BPO3_* mapping.
+# min_tests is 54, so an empty or partial collection fails; any failing test fails the job (_hive-sim.yml's
+# Enforce gate, no gate_pattern). The trigger and its branches copy hive-rpc-compat.yml, the informational hive
+# suite with a path-filtered pull_request trigger; like every hive workflow it needs only `contents: read`, so
+# fork PRs need no guard. Not a required context (.github/gates.yml, gate hive-hegota).
+
+on:
+  pull_request:
+    branches: [main, master, staging]
+    paths:
+      - '.github/workflows/hive-hegota.yml'
+      - '.github/workflows/_hive-sim.yml'
+      - 'hive/fukuii/**'
+  workflow_dispatch:
+    inputs:
+      hive_ref:
+        description: 'ethereum/hive git ref'
+        required: false
+        default: 'master'
+      sim_limit:
+        description: 'Optional --sim.limit regex, replacing the hegota selection (min_tests then drops to 20)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hive-hegota-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      sim_limit: ${{ steps.p.outputs.sim_limit }}
+      min_tests: ${{ steps.p.outputs.min_tests }}
+      sim_timelimit: ${{ steps.p.outputs.sim_timelimit }}
+      timeout_minutes: ${{ steps.p.outputs.timeout_minutes }}
+    steps:
+      - id: p
+        env:
+          EVENT: ${{ github.event_name }}
+          OVERRIDE: ${{ github.event.inputs.sim_limit || '' }}
+          # Matched by consume against each test id; the leading `.*` makes it work whether consume anchors the
+          # match or searches. `fork_Bogota-` (with the dash) does not match `fork_BogotaBPOIncrease-`.
+          HEGOTA: '.*tests/bogota/.*\[fork_Bogota-|.*\[fork_(?:AmsterdamToBogotaAtTime15k|BogotaBPO(?:Increase|Decrease)|BogotaToBPO(?:Increase|Decrease)AtTime15k)-'
+          HEGOTA_TESTS: '4392'
+          # The pull_request smoke: the files named in the header, 54 tests per simulator.
+          SMOKE: '.*tests/bogota/(?:eip8141_frame_transactions/test_frame_transactions\.py|eip8151_account_code_restricted_ecrecover/test_code_controlled_delegation\.py|eip8483_pq_material_registration/test_block_access_lists\.py)::.*\[fork_Bogota-|.*tests/bogota/(?:[^/]+/test_fork_transition\.py|eip8483_pq_material_registration/test_pq_registrations_during_fork\.py)::.*\[fork_AmsterdamToBogotaAtTime15k-|.*(?:test_blob_reserve_price_with_bpo_transitions\.py::test_reserve_price_at_transition|test_excess_blob_gas_fork_transition\.py::test_fork_transition_blob_count_above_new_max)\[fork_BogotaToBPOIncreaseAtTime15k-'
+          SMOKE_TESTS: '54'
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = pull_request ]; then
+            # The smoke: ~54 client starts, minutes of tests; 30m and _hive-sim.yml's default 105-minute job.
+            sim_limit=$SMOKE
+            min_tests=$SMOKE_TESTS
+            sim_timelimit=30m
+            timeout_minutes=105
+          elif [ -n "$OVERRIDE" ]; then
+            sim_limit=$OVERRIDE
+            min_tests=20
+            sim_timelimit=300m
+            timeout_minutes=350
+          else
+            sim_limit=$HEGOTA
+            min_tests=$HEGOTA_TESTS
+            sim_timelimit=300m
+            timeout_minutes=350
+          fi
+          {
+            echo "sim_limit=$sim_limit"
+            echo "min_tests=$min_tests"
+            echo "sim_timelimit=$sim_timelimit"
+            echo "timeout_minutes=$timeout_minutes"
+          } >> "$GITHUB_OUTPUT"
+          echo "$EVENT: sim_limit=$sim_limit; min_tests=$min_tests; sim_timelimit=$sim_timelimit; timeout_minutes=$timeout_minutes"
+
+  rlp:
+    needs: plan
+    uses: ./.github/workflows/_hive-sim.yml
+    with:
+      sim: ethereum/eels/consume-rlp
+      label: hegota-consume-rlp
+      min_tests: ${{ fromJSON(needs.plan.outputs.min_tests) }}
+      sim_limit: ${{ needs.plan.outputs.sim_limit }}
+      # tests-hegota-devnet@v0.1.0, image index digest read from ghcr.io on 2026-12-12.
+      sim_buildarg: tag=hegota-devnet-v0.1.0@sha256:386b7ed319fc572ca8ee6f74dbf9564c9c41b9e6259004d2d298f34fa3791332
+      sim_timelimit: ${{ needs.plan.outputs.sim_timelimit }}
+      timeout_minutes: ${{ fromJSON(needs.plan.outputs.timeout_minutes) }}
+      hive_ref: ${{ github.event.inputs.hive_ref || 'master' }}
+
+  engine:
+    needs: plan
+    uses: ./.github/workflows/_hive-sim.yml
+    with:
+      sim: ethereum/eels/consume-engine
+      label: hegota-consume-engine
+      min_tests: ${{ fromJSON(needs.plan.outputs.min_tests) }}
+      sim_limit: ${{ needs.plan.outputs.sim_limit }}
+      # tests-hegota-devnet@v0.1.0, image index digest read from ghcr.io on 2026-12-12. The exception-matching
+      # exemption is the one hive-consume-engine.yml passes.
+      sim_buildarg: |
+        tag=hegota-devnet-v0.1.0@sha256:7e62eb185498b03e031c5c249ed3de6e23d2ef2711ca07a08d8b759d00ece258
+        disable_strict_exception_matching=nimbus-el,fukuii
+      sim_timelimit: ${{ needs.plan.outputs.sim_timelimit }}
+      timeout_minutes: ${{ fromJSON(needs.plan.outputs.timeout_minutes) }}
+      hive_ref: ${{ github.event.inputs.hive_ref || 'master' }}

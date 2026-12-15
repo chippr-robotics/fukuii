@@ -72,7 +72,12 @@ case class ProgramResult[W <: WorldStateProxy[W, S], S <: Storage[S]](
     /** EIP-8141: the frame journal as a SUCCESSFUL call frame of a frame transaction leaves it; `None` means unchanged
       * (every failed call, every precompile, every other transaction).
       */
-    frameJournal: Option[FrameJournal] = None
+    frameJournal: Option[FrameJournal] = None,
+    /** EIP-7851: the pending delegation indicators (authority -> delegate) as this frame leaves them. A parent adopts
+      * them from a successful frame only, as it adopts `transientStorage`; `VM.run` writes them to the world when the
+      * top-level frame succeeds, and returns the result with this map empty.
+      */
+    pendingDelegations: Map[Address, Address] = Map.empty
 ):
 
   /** Roll this frame's state gas back to its baseline. See `ProgramState.restoreStateGasToBaseline`; this is the same

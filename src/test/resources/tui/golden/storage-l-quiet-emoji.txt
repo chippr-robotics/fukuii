@@ -22,9 +22,9 @@
  [7] System       │ headers                             11.0G        21,884,103             2.7%                                                                
  [8] Logs         │ transaction index                    9.0G       188,204,771             2.2%                                                                
  [9] Ops          │ contract code                        3.0G         1,204,882             0.7%                                                                
-                  │ canonical hash by number             812M        21,884,103             0.2%                                                                
- graphics text    │ chain weights                        640M        21,884,103             0.2%                                                                
-                  │ known peers                            2M             1,912             0.0%                                                                
+ [0] Mining       │ canonical hash by number             812M        21,884,103             0.2%                                                                
+                  │ chain weights                        640M        21,884,103             0.2%                                                                
+ graphics text    │ known peers                            2M             1,912             0.0%                                                                
                   │ node state                            12K                41             0.0%                                                                
                   │─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                   │ Integrity                                                                                                                                   
@@ -45,4 +45,4 @@
                   │                                                                                                                                             
                   │                                                                                                                                             
                   │                                                                                                                                             
- 1-9 view  [ ] next view  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                     
+ 1-9, 0 view  [ ] next  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  p pause  r redraw  d detach  q quit                       

@@ -13,11 +13,6 @@ class AppSpec extends AnyFlatSpec with Matchers:
     method.setAccessible(true)
     method
 
-  private def getIsNetworkMethod =
-    val method = App.getClass.getDeclaredMethod("isNetwork", classOf[String])
-    method.setAccessible(true)
-    method
-
   private def getIsOptionFlagMethod =
     val method = App.getClass.getDeclaredMethod("isOptionFlag", classOf[String])
     method.setAccessible(true)
@@ -74,12 +69,14 @@ class AppSpec extends AnyFlatSpec with Matchers:
     getIsModifierMethod.invoke(App, "--tui").asInstanceOf[Boolean] shouldBe false
   }
 
-  it should "recognize network names" taggedAs (UnitTest) in {
-    getIsNetworkMethod.invoke(App, "etc").asInstanceOf[Boolean] shouldBe true
-    getIsNetworkMethod.invoke(App, "mordor").asInstanceOf[Boolean] shouldBe true
-    getIsNetworkMethod.invoke(App, "gorgoroth").asInstanceOf[Boolean] shouldBe true
-    getIsNetworkMethod.invoke(App, "public").asInstanceOf[Boolean] shouldBe false
-    getIsNetworkMethod.invoke(App, "unknown").asInstanceOf[Boolean] shouldBe false
+  it should "read a chain-key-shaped word as a network, and a modifier or flag not" taggedAs (UnitTest) in {
+    // Any key in the registry is a network (spec 024); whether it exists is the registry's answer, at start.
+    App.isChainKeyCandidate("etc") shouldBe true
+    App.isChainKeyCandidate("mordor") shouldBe true
+    App.isChainKeyCandidate("gorgoroth") shouldBe true
+    App.isChainKeyCandidate("unknown") shouldBe true
+    App.isChainKeyCandidate("public") shouldBe false
+    App.isChainKeyCandidate("--tui") shouldBe false
   }
 
   it should "recognize option flags" taggedAs (UnitTest) in {

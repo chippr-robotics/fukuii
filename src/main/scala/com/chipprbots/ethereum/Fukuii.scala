@@ -45,6 +45,19 @@ object Fukuii extends Logger:
     // A thread that dies of a missing precompile backend halts the node; any other VirtualMachineError is logged (B-135).
     FatalErrors.installUncaughtHandler()
 
+    // Validate the configuration before anything is created or `utils.Config` is read: `Config` loads the chain
+    // registry and would throw from its initialiser, and the tmpdir below lives in the datadir, so a refused chain must
+    // stop here to leave no datadir behind (spec 024 SC-003).
+    // `export` / `import` run with the node stopped and no consensus client (spec 024 EngineApiNotConfigured).
+    val rootConfig = ConfigFactory.load()
+    val configErrors = ConfigValidator.validateRoot(rootConfig) ++ ConfigValidator.validate(
+      rootConfig.getConfig("fukuii"),
+      offline = args.headOption.exists(ChainTool.isCommand)
+    )
+    if configErrors.nonEmpty then
+      configErrors.foreach(err => log.error("Configuration error: {}", err))
+      System.exit(1)
+
     // Redirect all JVM temp files to the configured tmpdir (defaults to <datadir>/tmp).
     // Prevents root SSD from filling up during SNAP sync — RocksDB JNI .so extraction,
     // contract account temp files, and JFR profiles all land on the same volume as the database.
@@ -80,12 +93,7 @@ object Fukuii extends Logger:
     NodeStatusReporter.report()
     MilestoneLog.logMilestones(Config.blockchains.blockchainConfig)
 
-    val configErrors = ConfigValidator.validate(Config.config)
-    if configErrors.nonEmpty then
-      configErrors.foreach(err => log.error("Configuration error: {}", err))
-      System.exit(1)
-
-    // The native libraries behind the precompiles of every configured fork (BLS12-381 from ETH Prague or ETC Fork 1,
+    // The native libraries behind the precompiles of every configured fork (BLS12-381 from ETH Prague; no ETC fork since B-924,
     // KZG from ETH Cancun only: ETC defers EIP-4844, so ETC Fork 1 has no 0x0a). A missing one would make this
     // node compute different results from the network, so it must not start without them (B-135).
     NativeBackends.BlsChoice.parse(Config.config.getString("vm.bls12-381-backend")) match

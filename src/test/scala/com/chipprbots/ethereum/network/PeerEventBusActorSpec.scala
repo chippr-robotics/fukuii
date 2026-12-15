@@ -10,6 +10,7 @@ import org.apache.pekko.testkit.TestProbe
 import org.apache.pekko.util.ByteString
 
 import scala.concurrent.Future
+import scala.concurrent.duration.*
 
 import org.scalatest.concurrent.ScalaFutures
 import org.scalatest.flatspec.AnyFlatSpecLike
@@ -107,6 +108,20 @@ class PeerEventBusActorSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     val msgFromPeer2: MessageFromPeer = MessageFromPeer(Pong(), PeerId("1"))
     peerEventBusActor ! PublishCmd(msgFromPeer2)
     probe1.expectNoMessage()
+
+  it should "tell a late subscriber the maintained and trusted sets published before it came (B-873)" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in new TestSetup:
+    peerEventBusActor ! PublishCmd(PeerEvent.MaintainedPeersChanged(Set("aa")))
+    peerEventBusActor ! PublishCmd(PeerEvent.MaintainedPeersChanged(Set("aa", "bb")))
+    peerEventBusActor ! PublishCmd(PeerEvent.TrustedPeersChanged(Set("cc")))
+    val late: TestProbe = TestProbe()
+    peerEventBusActor ! SubscribeCmd(MaintainedPeersClassifier, late.ref.toTyped[PeerEvent])
+    late.expectMsg(PeerEvent.MaintainedPeersChanged(Set("aa", "bb")))
+    peerEventBusActor ! SubscribeCmd(TrustedPeersClassifier, late.ref.toTyped[PeerEvent])
+    late.expectMsg(PeerEvent.TrustedPeersChanged(Set("cc")))
+    late.expectNoMessage(200.millis)
 
   it should "relay peers disconnecting to its subscribers" taggedAs (UnitTest, NetworkTest) in new TestSetup:
 

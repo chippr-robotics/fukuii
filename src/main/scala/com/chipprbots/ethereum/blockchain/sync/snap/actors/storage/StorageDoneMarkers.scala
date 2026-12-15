@@ -111,25 +111,28 @@ private[actors] trait StorageDoneMarkers extends StorageCompletedTaskApi:
       val storage = stateIngest.flatSlots // capture for Future
       val doneStorage = storageDoneStorage
       val ec = flatBatchEc
-      import scala.concurrent.{Future, blocking}
-      Future {
-        blocking {
-          val startMs = System.currentTimeMillis()
-          var combined: FlatSlotBatch = storage.emptyBatchUpdate
-          batchAccounts.foreach { case (accountHash, slots) =>
-            combined = combined.and(storage.putSlotsBatch(accountHash, slots))
+      import scala.concurrent.blocking
+      // Spec 023 S5b-1: counted, so that a pause waits for the batch (stopping the coordinator does not stop it)
+      stateIngest.writes
+        .run {
+          blocking {
+            val startMs = System.currentTimeMillis()
+            var combined: FlatSlotBatch = storage.emptyBatchUpdate
+            batchAccounts.foreach { case (accountHash, slots) =>
+              combined = combined.and(storage.putSlotsBatch(accountHash, slots))
+            }
+            // Same WriteBatch as the slots: the markers commit atomically with them, never before.
+            if doneMarkers.nonEmpty then doneStorage.foreach(d => combined = combined.and(d.markDone(doneMarkers)))
+            combined.commit()
+            System.currentTimeMillis() - startMs
           }
-          // Same WriteBatch as the slots: the markers commit atomically with them, never before.
-          if doneMarkers.nonEmpty then doneStorage.foreach(d => combined = combined.and(d.markDone(doneMarkers)))
-          combined.commit()
-          System.currentTimeMillis() - startMs
-        }
-      }(using ec).onComplete {
-        case scala.util.Success(elapsedMs) =>
-          selfRef ! FlatBatchFlushComplete(forStateRoot, entries, elapsedMs, batchSeq)
-        case scala.util.Failure(e) =>
-          selfRef ! FlatBatchFlushFailed(forStateRoot, entries, e.getMessage)
-      }(using ec)
+        }(using ec)
+        .onComplete {
+          case scala.util.Success(elapsedMs) =>
+            selfRef ! FlatBatchFlushComplete(forStateRoot, entries, elapsedMs, batchSeq)
+          case scala.util.Failure(e) =>
+            selfRef ! FlatBatchFlushFailed(forStateRoot, entries, e.getMessage)
+        }(using ec)
 
   /** Aggregate-counter sink for completed StorageTask objects. Previously this appended into an unbounded
     * `mutable.ArrayBuffer[StorageTask]` (one of the leak vectors behind the May 13 sepolia OOM at ~22M completed

@@ -230,7 +230,7 @@ class StdSignedTransactionValidatorSpec extends AnyFlatSpec with Matchers:
 
   private def signedBlobTx(maxFeePerBlobGas: BigInt): SignedTransaction = SignedTransaction(
     BlobTransaction(
-      chainId = BigInt(1),
+      chainId = sepoliaCancunConfig.chainId.value,
       nonce = 0,
       maxPriorityFeePerGas = BigInt(0),
       maxFeePerGas = BigInt(2_000_000_000L),

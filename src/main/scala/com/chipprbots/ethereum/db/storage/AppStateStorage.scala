@@ -6,6 +6,9 @@ import org.apache.pekko.util.ByteString
 
 import scala.collection.immutable.ArraySeq
 
+import com.chipprbots.ethereum.chainspec.DatadirChainRecord
+import com.chipprbots.ethereum.chainspec.GenesisHash
+import com.chipprbots.ethereum.chainspec.StoredDatadirRecord
 import com.chipprbots.ethereum.db.dataSource.DataSource
 import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
 import com.chipprbots.ethereum.db.storage.AppStateStorage.*
@@ -737,6 +740,55 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
 
   def clearChainWeightSnapPending(): DataSourceBatchUpdate =
     remove(Keys.ChainWeightSnapPending)
+
+  /** The chain this datadir was made for and the fork schedule it was last opened with (spec 024 DC-6): all three keys,
+    * or none on a datadir from before spec 024. Kept across a state clear: the chain does not change with it.
+    */
+  def getDatadirChainRecord(): Option[StoredDatadirRecord] =
+    for
+      key <- get(Keys.ChainSpecChainKey)
+      genesis <- get(Keys.ChainSpecGenesisHash)
+      schedule <- get(Keys.ChainSpecForkSchedule)
+    yield StoredDatadirRecord(key, genesis, schedule)
+
+  /** The three keys in one batch; commit it with `commitSync`, so a crash cannot leave a record half written. */
+  def putDatadirChainRecord(r: DatadirChainRecord): DataSourceBatchUpdate =
+    update(
+      Nil,
+      Seq(
+        Keys.ChainSpecChainKey -> r.chainKey,
+        Keys.ChainSpecGenesisHash -> GenesisHash.render(r.genesisHash),
+        Keys.ChainSpecForkSchedule -> r.renderedSchedule
+      )
+    )
+
+  /** The role this datadir was made for (spec 023 data-model §4), a [[com.chipprbots.ethereum.utils.Role]] key; none on
+    * a datadir from before spec 023 S2. Kept across a state clear, as the chain record is.
+    */
+  def getFleetRole(): Option[String] = get(Keys.FleetRole)
+
+  /** Commit it with `commitSync`, as the chain record. */
+  def putFleetRole(roleKey: String): DataSourceBatchUpdate = put(Keys.FleetRole, roleKey)
+
+  /** Whether this datadir is fenced (spec 023 data-model §4, `fleet.fenced`): an ingest node that starts with it comes
+    * up `Fenced`, with no import, no export and no Engine API listener, until `POST /lifecycle/unfence`. Kept across a
+    * state clear, as the role is.
+    */
+  def isFenced(): Boolean = get(Keys.FleetFenced).isDefined
+
+  /** When the fence's marker was written, in epoch milliseconds; none when the datadir is not fenced. A value this
+    * build cannot read throws: an unreadable marker is not an absent one, and a node that took it for absent would
+    * import.
+    */
+  def fencedAt(): Option[Long] = get(Keys.FleetFenced).map(_.toLong)
+
+  /** The fence's step 7 (spec 023 contracts/admin-api.md): one write, synced (`commitSync`), the last step of a fence,
+    * so that a crash before it restarts unfenced. Writes no other key.
+    */
+  def setFenced(nowMillis: Long): Unit = put(Keys.FleetFenced, nowMillis.toString).commitSync()
+
+  /** The unfence's first step: the marker removed in one synced write. A datadir with none is left as it is. */
+  def clearFenced(): Unit = remove(Keys.FleetFenced).commitSync()
 
   /** `ChainWeightReconcile`'s saved place, in its own encoding (`ChainWeightReconcile.Progress`). */
   def getChainWeightReconcileProgress(): Option[String] =
@@ -1502,3 +1554,10 @@ object AppStateStorage:
     val ChainWeightInvariant = "chain.weight.invariant"
     val ChainWeightReconcileProgress = "chain.weight.reconcileProgress"
     val ChainWeightSnapPending = "chain.weight.snapPending"
+    val ChainSpecChainKey = "chain.spec.chainKey"
+    val ChainSpecGenesisHash = "chain.spec.genesisHash"
+    val ChainSpecForkSchedule = "chain.spec.forkSchedule"
+    // spec 023 data-model §4: the role the datadir was made for, beside 024's chain record
+    val FleetRole = "fleet.role"
+    // spec 023 data-model §4: the durable fence of an ingest node, epoch milliseconds of the fence's marker write
+    val FleetFenced = "fleet.fenced"

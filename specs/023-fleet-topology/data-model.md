@@ -145,7 +145,8 @@ records `(chainKey, role)` from its own `InstanceConfig` (the operator's declare
 | `fukuii.admin.ready-lag-blocks` | int | `64` | — | follower/sim readiness bound (026 adjusts the default from its window W) |
 | `fukuii.tx-forward.endpoint` | string or `null` | `null` | per deployment | the chain's ingest JSON-RPC URL (e.g. `http://sepolia-ingest:8545`); `null` on a non-ingest role ⇒ `eth_sendRawTransaction` answers -32020 |
 | `fukuii.tx-forward.max-per-second` | int | `50` | — | token-bucket refill rate per process; empty bucket ⇒ -32022 |
-| `fukuii.tx-forward.timeout` | duration | `5.seconds` | — | per forwarded request |
+| `fukuii.tx-forward.timeout` | duration | `5.seconds` | — | per forwarded request, connection to the answer's last byte; past it -32603 |
+| `fukuii.tx-forward.tls-profile` | string | `system` | — | the `fukuii.tls.profiles` entry of an `https` endpoint (spec 030 FR-044); added in S6 |
 
 Removed keys (S1): the root block `fukuii-runtime.instances` — presence is a **fatal** configuration error:
 `fukuii-runtime.instances is no longer supported: run one process per chain and role (fukuii <network> is
@@ -161,7 +162,7 @@ This table is the registry for every fleet role and every fleet spec (023 to 026
 | Code | Name | Owner | Message | When |
 | --- | --- | --- | --- | --- |
 | `-32020` | `NotServedByRole` | 023 | `method <m> is not served by role <r>` ; `data: { "role": "<r>", "method": "<m>" }` | `RoleMethodPolicy` refuses the method for this role; also `eth_sendRawTransaction` on a non-ingest role with no `tx-forward.endpoint` |
-| `-32021` | `IngestFenced` | 023 | `ingest is fenced; transactions are not accepted` | any transaction submission (local or forwarded) while `Fenced` |
+| `-32021` | `IngestFenced` | 023 | `ingest is fenced` | while `Fenced`: any transaction submission (local or forwarded), and the methods that would build or import a block (`eth_submitWork`, `miner_start`, `qa_mineBlocks`, `admin_stratumDrain`, `admin_stratumResume`; S5b-2, B-828) or write state (S5b-4) |
 | `-32022` | `ForwardRateCapExceeded` | 023 | `transaction forwarding rate cap exceeded` ; `data: { "maxPerSecond": n }` | `TxForwarder` bucket empty |
 | `-32023` | outside retention window | 026 | defined by 026 `data-model.md` | a block-pinned read below the follower's `retentionWindow.fromBlock` |
 | `-32024` | follower halted | 026 | defined by 026 `data-model.md` | the follower's apply loop is halted (health `fault` is non-null) |

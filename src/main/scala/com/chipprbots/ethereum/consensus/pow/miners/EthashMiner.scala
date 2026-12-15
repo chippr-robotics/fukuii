@@ -73,7 +73,8 @@ class EthashMiner(
       }
       .handleError { ex =>
         log.error("Error occurred while mining: ", ex)
-        PoWMiningCoordinator.MiningUnsuccessful
+        // B-428: told apart from a search that found no nonce, so the coordinator backs off before the next round
+        PoWMiningCoordinator.MiningFailed(ex.toString)
       }
       .unsafeToFuture()
 

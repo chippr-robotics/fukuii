@@ -134,7 +134,7 @@ object EphemeryResolver extends LazyLogger:
 
   /** Every property the resolver may set, for a caller that must clear them again. */
   val PropertyKeys: List[String] = List(
-    "fukuii.blockchains.custom-chains-dir",
+    "fukuii.blockchains.managed-chains-dir",
     "fukuii.datadir",
     "logging.logs-dir",
     "fukuii.network.engine-api.jwt-secret-path",
@@ -174,8 +174,8 @@ object EphemeryResolver extends LazyLogger:
           settings.customChainsDir.foreach(d =>
             lines += Line(
               Level.Info,
-              s"Ephemery: ignoring custom-chains-dir $d: it holds no ${EphemeryRelease.ChainConfFileName}; " +
-                "using the built-in iteration"
+              s"Ephemery: custom-chains-dir $d holds no ${EphemeryRelease.ChainConfFileName}; " +
+                "using the built-in iteration; the directory's other entries load as usual"
             )
           )
           managed(settings, deps, bundle, now, lines)
@@ -469,7 +469,7 @@ object EphemeryResolver extends LazyLogger:
   ): (Resolution, Map[String, String]) =
     val entry = chosen.entry
     // The entry's files were validated above (cache: on load; bundle: before it was placed), and the node reads them
-    // again from `custom-chains-dir` when `Config` loads. Between the two, the files are operator-trusted local state:
+    // again from `managed-chains-dir` when `Config` loads. Between the two, the files are operator-trusted local state:
     // whoever can rewrite `<root>/releases` can already rewrite the node's datadir and keys, so that window is accepted
     // and not closed with a second read of the text (spec 028 review B2). Nothing else in the hand-over names a path.
     val held: Either[ReleaseRefusal, ReleaseStore.Held] = chosen.held match
@@ -496,7 +496,9 @@ object EphemeryResolver extends LazyLogger:
         store.pointCurrent(entry.iteration).left.foreach(w => lines += Line(Level.Warn, s"Ephemery: $w"))
         report(entry, chosen.origin, h, dir, store, now, lines)
         val properties = Map(
-          "fukuii.blockchains.custom-chains-dir" -> h.chainsDir.toString,
+          // The registry's managed source (spec 024 D-4), not custom-chains-dir: the operator's own entries stay loaded,
+          // and a key they share with the release is refused rather than silently replaced.
+          "fukuii.blockchains.managed-chains-dir" -> h.chainsDir.toString,
           "fukuii.datadir" -> dir.toString,
           "logging.logs-dir" -> settings.logsDir,
           s"${Prefix}iteration" -> entry.iteration.toString,

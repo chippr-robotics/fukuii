@@ -15,7 +15,9 @@ import org.bouncycastle.util.encoders.Hex
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.blockchain.sync.snap.PowHeaderFixtures
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.network.ForkResolver
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** The DAO fork under hive and on ETH mainnet.
@@ -34,6 +36,16 @@ import com.chipprbots.ethereum.testing.Tags.*
 class HiveDaoForkConfigSpec extends AnyFlatSpec with Matchers:
 
   private val RefundContract = "bf4ed7b27f1d666546e30d74d50d173d20bca754"
+
+  /** Block 1,920,000 on each side of the split (B-789). ETH's, the block that applied the DAO state change:
+    * OpenEthereum `foundation.json` `forkCanonHash`, IOHK Mantis `eth-chain.conf`. ETC's, the block that rejected it:
+    * OpenEthereum `classic.json` `forkCanonHash`, and the real ETC header in `etc/headers-fork-boundaries.txt`.
+    * `eth-chain.conf` carried ETC's hash until B-789, so ForkResolver disconnected every ETH peer serving the header.
+    */
+  private val EthDaoForkBlockHash =
+    ByteString(Hex.decode("4985f5ca3d2afbec36529aa96f74de3cc10a2a4a6c44f2157a57d2c6059a11bb"))
+  private val EtcDaoForkBlockHash =
+    ByteString(Hex.decode("94365e3a8c0b35089c1d1195081fe7489b528a84b22199c916180db8b28ade7f"))
   private val DaoExtraData = ByteString(Hex.decode("64616f2d686172642d666f726b")) // "dao-hard-fork"
 
   private lazy val shippedRoot: TypesafeConfig =
@@ -109,9 +121,7 @@ class HiveDaoForkConfigSpec extends AnyFlatSpec with Matchers:
   ) in {
     val dao = shipped("eth").daoForkConfig.getOrElse(fail("ETH has no DAO fork"))
     dao.forkBlockNumber shouldBe BigInt(1920000)
-    dao.forkBlockHash shouldBe ByteString(
-      Hex.decode("94365e3a8c0b35089c1d1195081fe7489b528a84b22199c916180db8b28ade7f")
-    )
+    dao.forkBlockHash shouldBe EthDaoForkBlockHash
     dao.blockExtraData shouldBe Some(DaoExtraData)
     dao.range shouldBe 10
     dao.refundContract shouldBe Some(Address(RefundContract))
@@ -129,4 +139,69 @@ class HiveDaoForkConfigSpec extends AnyFlatSpec with Matchers:
       d.drainList shouldBe empty
       d.blockExtraData shouldBe None
     }
+  }
+
+  "the DAO fork block hash" should "be each chain's own, so ETH and ETC cannot be swapped" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val eth = shipped("eth").daoForkConfig.getOrElse(fail("ETH has no DAO fork"))
+    val etc = shipped("etc").daoForkConfig.getOrElse(fail("ETC has no DAO fork config"))
+    eth.forkBlockHash shouldBe EthDaoForkBlockHash
+    etc.forkBlockHash shouldBe EtcDaoForkBlockHash
+    eth.forkBlockNumber shouldBe etc.forkBlockNumber
+  }
+
+  it should "accept ETC's real block 1,920,000 on ETC and refuse it on ETH" taggedAs (UnitTest, ConsensusTest) in {
+    // PowHeaderFixtures rebuilds each header and checks its hash against the one recorded with it.
+    val etcForkHeader = PowHeaderFixtures.etcForkBoundaries
+      .find(_.number.value == BigInt(1920000))
+      .getOrElse(fail("no ETC block 1,920,000 in etc/headers-fork-boundaries.txt"))
+    etcForkHeader.hash.value shouldBe EtcDaoForkBlockHash
+    def resolver(chain: String) =
+      new ForkResolver.IrregularStateChangeDaoForkResolver(
+        shipped(chain).daoForkConfig.getOrElse(fail(s"$chain has no DAO fork config"))
+      )
+    val onEtc = resolver("etc")
+    onEtc.isAccepted(onEtc.recognizeFork(etcForkHeader)) shouldBe true
+    val onEth = resolver("eth")
+    onEth.isAccepted(onEth.recognizeFork(etcForkHeader)) shouldBe false
+  }
+
+  // Spec 024: the node validates the hive entry through the chain registry before it starts. fukuii.sh writes the DAO
+  // drain list as indexed keys and London under both london-block-number and its deprecated alias (B-702); the
+  // registry must read both the way fromRawConfig does, or the hive image's AOT training run cannot boot.
+  "the chain registry" should "accept the hive entry fukuii.sh writes" taggedAs (UnitTest, ConsensusTest) in {
+    val p = hiveDaoProps(0)
+    // aot-train.sh's environment: every fork through Prague at genesis.
+    Seq(
+      "eip150",
+      "eip155",
+      "eip160",
+      "eip161",
+      "byzantium",
+      "constantinople",
+      "petersburg",
+      "istanbul",
+      "muir-glacier",
+      "berlin"
+    ).foreach(f => p.setProperty(s"fukuii.blockchains.hive.$f-block-number", "0"))
+    Seq(
+      "chain-id" -> "1",
+      "network-id" -> "1",
+      "london-block-number" -> "0",
+      "olympia-block-number" -> "0",
+      "terminal-total-difficulty" -> "0",
+      "shanghai-timestamp" -> "0",
+      "cancun-timestamp" -> "0",
+      "prague-timestamp" -> "0"
+    ).foreach((k, v) => p.setProperty(s"fukuii.blockchains.hive.$k", v))
+    val blockchains =
+      ConfigFactory.parseProperties(p).withFallback(shippedRoot).resolve().getConfig("fukuii.blockchains")
+    com.chipprbots.ethereum.chainspec.ChainRegistry.load(blockchains) match
+      case Left(errors) => fail(errors.toList.map(_.render).mkString("\n"))
+      case Right(registry) =>
+        val hive = registry.specs("hive").blockchainConfig
+        hive.daoForkConfig.map(_.drainList.size) shouldBe Some(116)
+        hive.forkBlockNumbers.londonBlockNumber shouldBe 0
   }

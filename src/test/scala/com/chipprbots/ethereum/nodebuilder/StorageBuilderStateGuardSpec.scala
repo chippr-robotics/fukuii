@@ -18,10 +18,10 @@ import com.chipprbots.ethereum.utils.StateLayoutConfig
   *
   * With the in-development guard `state.path-live` on, a node's storages hold the position store. Until spec 018 C5a
   * part 10 the node did not advertise SNAP with it; since then it does, the guard or not. The two were read from two
-  * places: the storages from the process-wide configuration, the capabilities from the instance's. In a multi-instance
-  * run those differ, and a node could have held the position store while offering SNAP, or the reverse (herald). The
-  * production `StorageBuilder` now takes the guard from its instance's configuration, which this builds, on a real
-  * RocksDB in a temporary directory.
+  * places: the storages from the process-wide configuration, the capabilities from the node's. When those differ (a
+  * node built from its own config), a node could have held the position store while offering SNAP, or the reverse
+  * (herald). The production `StorageBuilder` now takes the guard from the node's configuration, which this builds, on a
+  * real RocksDB in a temporary directory.
   */
 class StorageBuilderStateGuardSpec extends AnyFlatSpec with Matchers:
 
@@ -43,7 +43,7 @@ class StorageBuilderStateGuardSpec extends AnyFlatSpec with Matchers:
       .withValue("state.path-live", ConfigValueFactory.fromAnyRef(guard))
       .withValue("testmode", ConfigValueFactory.fromAnyRef(testMode))
     val builder = new StorageBuilder with InstanceConfigProvider:
-      override lazy val instanceConfig: InstanceConfig = new InstanceConfig(config, s"guard-$guard")
+      override lazy val instanceConfig: InstanceConfig = new InstanceConfig(config)
     try check(builder)
     finally
       builder.storagesInstance.dataSource.close()
@@ -57,7 +57,7 @@ class StorageBuilderStateGuardSpec extends AnyFlatSpec with Matchers:
       .withValue("db.rocksdb.path", ConfigValueFactory.fromAnyRef(dir.toString))
       .withValue("state.path-live", ConfigValueFactory.fromAnyRef(guard))
     new StorageBuilder with InstanceConfigProvider:
-      override lazy val instanceConfig: InstanceConfig = new InstanceConfig(config, s"layout-$guard")
+      override lazy val instanceConfig: InstanceConfig = new InstanceConfig(config)
 
   // Spec 018 C5a part 1 (T194, T203): the layout guard is asked where the storages are built, so that whoever takes
   // them has passed it, and a directory it refuses is not held open.

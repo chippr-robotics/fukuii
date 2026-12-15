@@ -311,7 +311,7 @@ As part of investigating this issue, we also verified that the pivot block offse
 
 ## References
 
-- SNAP Protocol Specification: https://github.com/ethereum/devp2p/blob/master/caps/snap.md
+- SNAP Protocol Specification: https://github.com/ethereum/network-specs/blob/master/execution/snap.md
 - go-ethereum trie implementation: https://github.com/ethereum/go-ethereum/tree/master/trie
 - core-geth SNAP implementation: https://github.com/etclabscore/core-geth/tree/master/eth/protocols/snap
 - go-ethereum trie commit: https://github.com/ethereum/go-ethereum/blob/master/trie/trie.go#L194

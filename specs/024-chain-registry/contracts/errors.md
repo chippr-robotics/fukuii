@@ -30,6 +30,7 @@ field, not on the whole line).
 | `GenesisMismatch` | `<source>: genesis-hash <declared> does not match the genesis built from '<path>' (<computed>)` — or, from the datadir: `datadir <datadir> holds genesis <recorded>; chain '<key>' has genesis <computed>` | 1 (entry) / 3 (datadir) | entry validation / datadir open |
 | `ProfileConsensusMismatch` | `chain '<key>' (consensus <consensus>) derives <key> = <derived>, but the profile sets <profileValue> at <profileOrigin>; remove the key from the profile` | 1 | profile derivation |
 | `EngineApiNotConfigured` | `chain '<key>' is engine-api but <missingKeys> are not set (fukuii.network.engine-api.enabled / jwt-secret-path); an ingest node needs a consensus client` | 1 | profile derivation (skipped by `chains validate`, `import`, `export`) |
+| `RestrictedPowWithoutAllowedMiners` | `fukuii.mining.protocol = "restricted-pow" (<origin>), but chain '<key>' lists no allowed-miners, so any miner's block would be accepted; …` (B-795) | 1 | profile derivation |
 | `DatadirChainKeyMismatch` | `datadir <datadir> was created for chain '<recorded>', not '<requested>'; use a different datadir` | 3 | datadir open |
 | `ForkScheduleIncompatible` | `datadir <datadir> has synced past <fork> (head <head>); recorded activation <recorded>, ChainSpec says <requested>. Refusing: a fork already applied cannot move. Fix the entry or use a fresh datadir.` | 3 | datadir open |
 

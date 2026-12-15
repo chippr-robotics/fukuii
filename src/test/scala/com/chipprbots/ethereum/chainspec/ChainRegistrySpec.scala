@@ -45,9 +45,9 @@ class ChainRegistrySpec extends AnyFlatSpec with Matchers with BeforeAndAfterEac
   private val copied =
     entry("sepolia").set("genesis-hash", "0x25a5cc106eea7138acab33231d7160d69cb777ee0c2c553fcddf5138993e6dd9")
 
-  "the built-in set" should "be the nine chains blockchains.conf mounts" taggedAs UnitTest in {
+  "the built-in set" should "be the ten chains blockchains.conf mounts" taggedAs UnitTest in {
     loaded(shippedBlockchains).keys shouldBe
-      Seq("etc", "eth", "gorgoroth", "hive", "hoodi", "mordor", "plataberget", "sepolia", "test")
+      Seq("etc", "eth", "gorgoroth", "hegota-devnet-0", "hive", "hoodi", "mordor", "plataberget", "sepolia", "test")
   }
 
   it should "ignore the registry's own settings" taggedAs UnitTest in {
@@ -89,6 +89,16 @@ class ChainRegistrySpec extends AnyFlatSpec with Matchers with BeforeAndAfterEac
       refused(withOperator()).map(_.name) should contain theSameElementsAs Seq("EntryParseError", "InvalidChainKey")
     }
 
+  it should "refuse an entry keyed by a launcher command, which could never be started by name" taggedAs UnitTest in {
+    writeEntry(operatorDir, "chains", copied)
+    refused(withOperator()).loneElement shouldBe a[ReservedChainKey]
+  }
+
+  it should "refuse a registry.enabled that is not a boolean" taggedAs UnitTest in {
+    refused(shippedBlockchains.set("registry.enabled", "maybe")).loneElement.render should
+      startWith("[RegistrySettingInvalid] fukuii.blockchains.registry.enabled")
+  }
+
   it should "report the problems of every entry together" taggedAs UnitTest in {
     writeEntry(operatorDir, "one", copied.set("foo", 1))
     writeEntry(operatorDir, "two", copied.unset("chain-id"))
@@ -124,7 +134,7 @@ class ChainRegistrySpec extends AnyFlatSpec with Matchers with BeforeAndAfterEac
   "selection" should "name the known chains, sorted, for a key that is not one" taggedAs UnitTest in {
     val err = loaded(shippedBlockchains).spec("nope").left.toOption.get
     err.render should startWith("[UnknownChainKey] 'nope'")
-    err.render should include("etc, eth, gorgoroth, hive, hoodi, mordor, plataberget, sepolia, test")
+    err.render should include("etc, eth, gorgoroth, hegota-devnet-0, hive, hoodi, mordor, plataberget, sepolia, test")
   }
 
   "a failure no check foresaw" should "be that entry's error, not an exception out of load" taggedAs UnitTest in {
@@ -145,11 +155,10 @@ class ChainRegistrySpec extends AnyFlatSpec with Matchers with BeforeAndAfterEac
   // unselected chain (ca4385bb), warns on a missing directory, and lets an operator file replace a built-in silently.
   // With the registry every chain the node knows is valid or the node does not start (spec 024 DC-1, FR-001).
   "registry.enabled" should "turn the legacy tolerances into refusals" taggedAs UnitTest in {
-    def legacy(c: TypesafeConfig) = BlockchainsConfig(c.set("network", "etc"))
+    def legacy(c: TypesafeConfig) = BlockchainsConfig(c.set("network", "etc").set("registry.enabled", false))
+    // The registry is the default (slice 3): no setting at all selects it.
     def registry(c: TypesafeConfig) =
-      an[ChainSpecLoadException] should be thrownBy BlockchainsConfig(
-        c.set("network", "etc").set("registry.enabled", true)
-      )
+      an[ChainSpecLoadException] should be thrownBy BlockchainsConfig(c.set("network", "etc"))
 
     val missing = shippedBlockchains.set("custom-chains-dir", operatorDir.resolve("absent").toString)
     legacy(missing).blockchains.keySet should contain("etc")

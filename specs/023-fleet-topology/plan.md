@@ -6,8 +6,173 @@
 [alignment review](./alignment-review.md) (§4 sequencing is binding) and [research.md](./research.md) §2 (the T-001
 retirement inventory, followed exactly by slice S1).
 
-**Status**: Planned (2026-10-31). Nothing here is implemented. Phase B slices wait on spec 022's release gates and the
-spec 020 PR 5 window (§Sequencing).
+**Status**: Planned (2026-10-31). Nothing here is implemented. Re-based on 0.14.20 by § "Amendment 2026-12-11" below
+(B-811): the spec 020 and 022 gates are cleared, and Phase B may start.
+
+## Amendment 2026-12-11 — re-based on 0.14.20 (B-811)
+
+The documents in this directory were written against 0.10.17/0.10.18 (2026-10-31). This section records what changed
+by 0.14.20 (`staging` 3d475f6fc, 480 commits later) and **overrides** spec.md, research.md, data-model.md, contracts/,
+quickstart.md and tasks.md where they disagree. Line citations elsewhere are as of 2026-10-31; the current ones, task by
+task, are in [citation-audit-2026-12-11.md](./citation-audit-2026-12-11.md), which an implementing slice reads first.
+
+**Gates cleared**
+
+- **Spec 020 is past PR 5**: 5a #1713, 5b #1714, PR 6 #1717 (`-source:3.9`), PR 7 #1722. The "never beside PR 5"
+  window no longer exists; T001 is closed by this amendment and §Sequencing's PR 5 paragraph is historical.
+- **Spec 022 slices 1–6 are merged** (#1682 … #1701). Phase B no longer waits on it.
+- Baseline (T002): `testEssential` is about 7,219 root tests (CLAUDE.md), not 3,621; T002 re-records it at the first
+  code slice.
+- Still blocked: **S9 (`sim`) on spec 018 Track R slice R1**, which is planned only (018 plan.md:1534).
+
+**Spec 024 shipped first and owns part of S2**
+
+- **First-start identity.** 024 slice 5 writes `chain.spec.chainKey`, `chain.spec.genesisHash` and
+  `chain.spec.forkSchedule` in one synced batch (`AppStateStorage.putDatadirChainRecord`) and refuses a mismatched
+  chain (`DatadirChainKeyMismatch`, DC-6). 023's `fleet.chainKey` and `DatadirOwnedByOtherChain` are **dropped**
+  (T043 superseded). 023 adds only **`fleet.role`**, written in the same batch as 024's record at first start, with
+  the backfill rule of data-model §4 (absent ⇒ record the configured role); the mismatch refusal
+  `DatadirOwnedByOtherRole` stays. `fleet.fenced` is unchanged. `vault` reviews the batch.
+- **Chain key and launcher.** `App.knownNetworks` is gone: any registry key is a launcher word (024 FR-002), and
+  `InstanceConfig` already derives its deployment from the registry (`DeploymentDerivation.inject`). `--chain X` is
+  the flag form of the positional key; every "until 024 lands" note in these documents is void.
+- **Roles as data.** `ChainSpecSchema.Roles` (`Seq("ingest", "replica", "archive", "sim")`) and
+  `ChainSpec.resourceProfiles: Map[String, ResourceProfile]` were left "keyed by role name until spec 023 brings a
+  `Role` type". T005's `Role` enum replaces `ChainSpecSchema.Roles`, and the validator rejects a profile key that is
+  not a `Role` key (same message as `Role.fromString`).
+- **Engine API × role.** `DeploymentDerivation` refuses a merged chain with the Engine API off
+  (`EngineApiNotConfigured`). T047's `enabled && role == Ingest` gate must teach the derivation the role: a follower
+  or `sim` of a merged chain runs without the Engine API and is not refused.
+- **`runtime` stays a reserved word** (`App.commands`, `ChainSpec.ReservedKeys`) after S1, so the named removal
+  error stays reachable and no registry entry can take the name.
+
+**Other specs that landed since**
+
+- **Spec 030 (TLS, bind policy).** A non-loopback plaintext listener is refused unless `allow-insecure-bind = true`
+  (`tls/BindPolicy`). T009's "WARN when `admin.interface` is not loopback" becomes **the same `BindPolicy` rule** as
+  every other listener (refuse, or TLS, or the explicit opt-out). The harness's `0.0.0.0` RPC binds (T020) set
+  `allow-insecure-bind = true` inside the container network. `RoleMethodPolicy` (T050) composes with 030's identity
+  rules in `JsonRpcBaseController.handleRequest`: identity first, then role.
+- **Spec 031 (mining pool service).** The stratum listener and the pool event store are ingest-only subsystems: S3's
+  role gate and the mining × role validator (T009, T048) cover `mining.stratum.enabled` as well as `mining.mining-enabled`. 031's
+  rewards service is a separate process that reads the node's event stream (FR-030): the same shape as DC-2/DC-7, and
+  a precedent for 025's exporter.
+- **Spec 018 C9 (history expiry).** A follower's `retentionWindow` in `/health` (data-model §3) reports the C9a cutoff
+  when history expiry is on.
+- **Spec 028 (Ephemery, Hoodi).** Nine built-in chains, five of them ETH-family. Ephemery is resolved at start; a
+  harness devnet never needs it.
+- **Container images** set `FUKUII_DATADIR=/app/data` (`fukuii.conf:9`). D-4's role-path default applies only when
+  neither `fukuii.datadir` nor `FUKUII_DATADIR` is set; T041/T042 treat the variable as an explicit datadir.
+
+**S2 as built (B-813, 2026-12-11)**
+
+- **No `fukuii.chain` key.** `InstanceConfig.chainKey` is `blockchains.network`, the registry key every profile already
+  sets; a second key with the same value would be a second source of truth. `--chain X` is rewritten to the
+  positional `X` before the launcher reads its arguments.
+- **`fukuii.role`** (default `ingest`) and `--role`; `ConfigValidator.roleErrors` refuses an unknown role, a miner or a
+  stratum server on a non-ingest role, and, **until S3 lands, every role but `ingest`**: without the role-gated start
+  such a process would run everything an ingest runs and record another role in its datadir.
+- **`fleet.role`** is recorded beside 024's chain record, in its own synced write after it (a crash between the two
+  leaves no role, which the next start records, as for a pre-S2 datadir).
+- **T041/T042 (D-4, the role-path datadir default) are not in S2.** They change the default datadir of every launch
+  and every `~/.fukuii/<chain>` reference in docs and scripts (20 files), and only matter once two roles of one chain
+  share a host, which needs S3 and spec 026. Their placement is the user's decision.
+
+**S3 as built (B-815, 2026-12-11)**
+
+- **The start plan** is `StartPlan.steps(RoleProfile.of(role), engineApiBindsLast)` over 37 `StartStep`s re-derived
+  from the start of 0.14.20 (citation audit T045/T046), executed by `BaseNode.execute`. On `ingest` it is the old start,
+  step for step (`StartPlanSpec`'s golden list, both bind orders). No `fenced` parameter: there is no fence until S5,
+  which adds it.
+- **No role but `ingest` starts yet.** The plan for `replica` and `archive` skips the Engine API secret, the node
+  allowlist, the stratum check, P2P, discovery, port forwarding, the Engine API and its three import-path consumers, the
+  sync controller, mining and the stratum JobManager, and keeps every store step, the TLS check and the RPC servers. The
+  reviews of #2282 (herald, conduit) found that such a process does not yet answer what the node asks of it: the peer
+  manager it never starts stashes every `net_peerCount`, health and TUI peer query until its stash overflows and it
+  stops; an unstarted sync controller answers `eth_syncing` as syncing forever; GraphQL's `sendRawTransaction` and pool
+  fields bypass the policy. With no apply loop (026) its head does not move either. So `ConfigValidator.roleErrors`
+  still refuses `replica` and `archive`, and B-816 lists what must hold before it stops; prism added to that list the
+  stratum JobManager keys (`stratum.internal`, `managed-miners`) a follower would ignore silently, the Engine API TLS check
+  that still reads the raw `enabled` key, and a runtime test that `engineApiConfig.enabled` is false off ingest. The
+  node allowlist check runs on every role (the RPC services read it), and a chain file is imported only by `ingest`. `sim` is refused until S9 (018
+  R1).
+- **The Engine API** is `configured && RoleProfile.bindsEngineApi`, and `DeploymentDerivation` raises
+  `EngineApiNotConfigured` on `ingest` only (the audit's T047 blocker). Shutdown no longer builds discovery or the
+  miner to stop them on a role that never started them; the other stop steps were already no-ops when unstarted.
+- **`RoleMethodPolicy`** runs before the `enabledApis` fold, inside the call accounting, and after a client identity's
+  denied namespace (spec 030 FR-024: that denial is still counted and answered -32601). The WebSocket subscriptions
+  (`eth_subscribe`, `pool_subscribe`), which do not reach the controller, ask it the same way. Transaction submission is
+  ingest-only until S6's forwarder (the matrix's "no endpoint ⇒ -32020"). A method the table does not name is served.
+- **Error codes:** only -32020 is added. -32021 comes with S5's fence and -32022 with S6's forwarder, each with its
+  first user.
+- Not in S3: T084 (`RoleMatrixSpec`, which parses the contract's markdown); `RoleMethodPolicySpec` holds the namespace
+  rows as code.
+
+**S4 as built (B-817, 2026-12-11)**
+
+- **The admin listener** (`fukuii.admin`, default `localhost:8560`, enabled) serves `GET /health` and `GET /ready` on
+  every role, from its own ActorSystem, so it can bind before P2P and RPC (`StartStep.StartAdminServer`, right after
+  the storage phase) and close last, after the database. A bind that fails refuses the start. It is spec 030's
+  `ListenerId.Admin` in `BindPolicy`: a non-loopback bind needs `admin.allow-insecure-bind`, and it has no TLS (the
+  body carries no secret; an operator who exposes it puts a proxy in front). Two nodes on one host need distinct
+  `admin.port`s; `ConfigValidator`'s port-clash check covers it.
+- **T011 and T015 are split.** S4 ships `LifecycleState` (reported as `running`, and `stopping` from the first shutdown
+  step) and the GET routes; the `LifecycleController`, its hooks and `POST /lifecycle/*` come with S5, which is their
+  first user. Until then those paths are `404`, like every path but the two.
+- **Readiness** follows contracts/role-matrix.md §Readiness. `ingest`: running, a live sync controller, the head
+  advanced within `rpc.health.no-update-duration-threshold` (`HeadAdvanceTracker`, extracted from
+  `NodeJsonRpcHealthChecker`, whose behaviour is unchanged: `JsonRpcHttpServerHealthRoutesSpec` pins its routes), a
+  peer (ETC) or a peer or the Engine API with a `forkchoiceUpdated` seen (ETH), and a lag within `admin.ready-lag-blocks`
+  where one is known (`NotSyncing` has none). Followers and `sim` have no lag source until spec 026 registers one, so
+  they report `sourceLag: null` and are not ready. A source that fails counts as unknown; a snapshot that fails answers
+  `500 internal_error`.
+- **The registration points** for 025's exporter and 026's retention window and fault are on `AdminServerBuilder`;
+  nothing registers yet, so those fields are `null`.
+- **`app_fleet_*`**: six gauges tagged `role` and `chain`, read from the latest snapshot, refreshed by each request and
+  a 5 s tick.
+- **prism's security review** (before the PR) found the body frozen at its first read (the IO was built once and its
+  reads were in the builder's body) and store reads after the database closed. As built: the snapshot reads every
+  source when it runs, its store reads on the blocking pool; one read answers every request for 1 s, so a burst costs
+  one store read and one sync-controller ask; from the first stop step no source reads the store (the head, finalized
+  block and genesis read last are served); the admin ActorSystem runs two daemon threads, at most 64 connections and a
+  10 s request timeout, and a refused bind closes it before the start fails.
+- Not in S4: T076/T077 (`sc005` and the health schema in the fleet harness) are Phase C, S8.
+
+**S5a as built (B-823, 2026-12-11)**
+
+- **`admin/LifecycleController`** owns the state (`AtomicReference`) and the in-flight count (`AtomicInteger`, it is the
+  `RpcGate` of every JSON-RPC listener); `LifecycleController.next` is the whole data-model §2 table including the
+  `fence`/`unfence` rows and `NotSupportedByRole`, but only `drain` and `stop` have methods: the fence, its marker, the
+  Engine API rebind, `SyncProtocol.Pause`/`Resume` and `-32021` are S5b (B-824). A drain here refuses new RPC work and
+  waits for the requests in flight; it does not pause import.
+- **`POST /lifecycle/drain|stop`** on the admin listener (bodies capped at 1 KiB; `invalid_request` 400 and
+  `payload_too_large` 413 are added to the contract's error table). `fence`/`unfence` stay `404`.
+- **Refusal**: HTTP `503` + `-32000 "node is draining"` on `POST /` (single, batch) and GraphQL; the same error inside
+  the frame on WS (new requests and subscriptions; unsubscribes still work) and IPC. The legacy health routes are not
+  gated. The listeners take the gate as a defaulted constructor parameter (`RpcGate.Open` for tests and the faucet).
+- **SIGTERM**: `StdNode.shutDownOnce` starts with a `drain` step, bounded by `min(admin.drain-timeout, shutdown-timeout / 2)`
+  (7.5 s with the defaults) and given that plus the own-wait margin as its step budget; a no-op once `Stopping`.
+  `POST /lifecycle/stop` is not capped: it sets `Stopping`, answers, then on a non-daemon thread waits up to
+  `admin.drain-timeout` (or `timeoutSeconds`), runs `StopSignal.stopThenExit` (the SIGTERM path) and exits.
+
+**S1 grew after the inventory**
+
+The runtime was fixed, not frozen, after research §2 was written (B-339, B-794, B-796), so S1 also removes:
+`NodeStartup.startOrShutDown` and its `NodeStartupSpec` cases (the runtime is its only caller), the per-instance
+refusal of B-794, the per-instance config reads of B-796 and `PerInstanceConfigRatchetSpec`, the
+`FukuiiRuntime.fromConfig` case in `ConfigValidatorSpec`, and about 15 per-instance comment sites. `Metrics`'
+deletion is no longer one range: the B-427/B-200 default-registry code between `instances` and `forInstance` stays,
+and the four IntegrationTest callers of `Metrics.closeInstance("default")` move to the default-registry API. The
+SC-001 grep also matches "fukuii runtime", "Bug 29" and "multi-network". Full row list: citation audit §A.
+
+**Release placement (replaces §Sequencing's version column)**
+
+S1 removes `fukuii runtime` and `conf/multi-instance.conf`, which is a breaking change for anyone who runs them. **The
+user decided on 2026-12-11 that S1 ships now, in 0.14.x: the multi-instance mode has no users.** Nothing waits for
+0.15.0. B-801 (`registry.enabled`) is a separate decision and stays at 0.15.0. The order is that of tasks.md
+Phase 3: S1, S2 (with D-4's role-path datadir default; Docker images are unaffected because `FUKUII_DATADIR` is an
+explicit datadir, and an existing `ingest` store is adopted), S3, S4, S5; Phase C (S6–S8) after an image with S2–S5;
+S9 when 018 R1 lands. S1 still ships the rewritten `ops/barad-dur/multi-etc-mordor` compose and its upgrade note.
 
 ## Summary
 

@@ -4,7 +4,7 @@
 
 **Created**: 2026-10-30
 
-**Status**: Planned (2026-11-03). Clarified 2026-10-31; plan, data model, contracts, quickstart and 84 tasks written; cross-spec analysis `analysis-2026-10-31.md` applied. Phase B start (after spec 020 PR 5); T001 checks the PR 5 file list first.
+**Status**: Planned (2026-11-03). Clarified 2026-10-31; plan, data model, contracts, quickstart and 84 tasks written; cross-spec analysis `analysis-2026-10-31.md` applied. Re-based on 0.14.20 on 2026-12-11 (B-811, plan.md § "Amendment 2026-12-11"): the spec 020 and 022 gates are cleared, spec 024's datadir record replaces `fleet.chainKey`, and Phase B started 2026-12-11: S1, the runtime retirement (B-812, #2280), merged; S2 (B-813, #2281: `Role`, `--chain`/`--role`, `fleet.role` in the datadir record) merged; S3 (B-815, #2282: the role-gated start plan, `RoleMethodPolicy` and -32020; non-ingest roles still refused, B-816) merged; S4 (B-817, #2283: the admin listener, `GET /health` and `GET /ready`, `app_fleet_*`) merged; S5 is split: S5a (B-823, #2287: drain, stop, RPC 503 while draining, SIGTERM drain) merged; S5b (fence, fail closed by the user's decision of 2026-12-11) in four PRs: S5b-1 (B-827, #2289: SyncController Pause/Resume), S5b-2 (B-828, #2292: mining and stratum quiesce), S5b-3 (B-829 with B-826, #2294: Engine API close and rebind, StateRecovery quiesce) merged, S5b-4 (B-824, #2308: fence/unfence, the `fleet.fenced` marker, fenced start, -32021 write gates, runbook) merged, completing Phase B. Phase C started 2026-12-12: S6 (B-885: `TxForwarder`, -32022, the admission timer) in review; the role-path datadir default (T041/T042) awaits the user's placement decision.
 
 **Input**: User direction, 2026-10-30: "the eventual goal will be to have a scalable fukuii 'cluster' running that is
 capable of syncing and managing multiple EVM networks", feeding a larger pipeline for **analytics and transactional
@@ -424,6 +424,8 @@ for `vault` and the user to accept or reject. 025 and 026 cite the ones they dep
    adapter. Removes node egress to an analytics database and avoids two writers for one schema (025 DC-7).
 4. **T-010 close-fence: schedule early.** Merge-able on RocksDB, independent of the engine choice; removes the `dbLock`
    read stall that limits concurrent reads today (018 research §16). Followers and `sim` need it.
+   *Note (2026-12-11):* dbLock is per database since 2026-12-11 (B-776, spec 031 S7a); `createDB` alone is serialised by
+   a static openLock. Within one database a write still blocks its reads.
 5. **Pruning must support an archive mode.** 018's pruning decisions (its OQ-3, OQ-5) must leave a mode that retains
    every changeset, so the `archive` role (026 FR-005) does not need a second storage layout (026 GT-2).
 6. **FR-018: drop `multi-instance.conf` from the runbook list.** Retired by 023 FR-006.

@@ -161,6 +161,7 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     "sepolia" -> Address("0x7f02c3e3c98b133055b8b348b2ac625669ed295d"),
     "plataberget" -> MainnetDepositContract,
     "hoodi" -> Address("0x00000000219ab540356cBB839Cbe05303d7705Fa"), // eth-clients/hoodi, go-ethereum HoodiChainConfig
+    "hegota-devnet-0" -> MainnetDepositContract, // devnet-0 genesis.json depositContractAddress
     "hive" -> MainnetDepositContract
   )
 
@@ -211,17 +212,27 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     parsed.isAmsterdamTimestamp(Timestamp(360L)) shouldBe true
   }
 
-  // ── Bogotá stays dormant (spec 032 FR-012, slice 7) ──────────────────────────
+  // ── Bogotá stays dormant (spec 032 FR-012, slice 7), but on hegota-devnet-0 (spec 033 T009) ──
   //
-  // Hegotá's execution-layer fork has no scope decision and no testnet date, so no shipped chain may set it: a node
-  // that did would fork off its chain at that timestamp with Amsterdam's rules where peers run Hegotá's.
+  // Hegotá's execution-layer fork has no mainnet or public-testnet date, so no shipped chain but the hegota-devnet-0
+  // devnet may set it: a node that did would fork off its chain at that timestamp with Amsterdam's rules where peers
+  // run Hegotá's. The devnet runs Bogotá since 1797254880 (its genesis.json `bogotaTime`).
+  private val BogotaScheduled: Map[String, Long] = Map("hegota-devnet-0" -> 1797254880L)
 
-  "every shipped chain config" should "leave bogota-timestamp unset (FR-012: dormant)" taggedAs (UnitTest) in {
-    shippedChainNames should not be empty
-    shippedChainNames.foreach { name =>
+  "every shipped chain config" should "leave bogota-timestamp unset, but hegota-devnet-0's (FR-012)" taggedAs (
+    UnitTest
+  ) in {
+    shippedChainNames should contain("hegota-devnet-0")
+    shippedChainNames.filterNot(BogotaScheduled.contains).foreach { name =>
       withClue(s"$name-chain.conf declared a Bogota activation timestamp: ") {
         shippedChain(name).forkTimestamps.bogotaTimestamp shouldBe None
         shippedChain(name).isBogotaTimestamp(Timestamp(Long.MaxValue)) shouldBe false
+      }
+    }
+    BogotaScheduled.foreach { (name, bogota) =>
+      withClue(s"$name-chain.conf: ") {
+        shippedChain(name).networkType shouldBe NetworkType.ETH
+        shippedChain(name).forkTimestamps.bogotaTimestamp shouldBe Some(bogota)
       }
     }
   }
@@ -466,7 +477,16 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
             .find(conf.getString("fukuii.mining.protocol")) should not be empty
         }
     }
-    ConfigFactory.parseResources("conf/gorgoroth.conf").getString("fukuii.mining.protocol") shouldBe "pow"
+    // B-398: gorgoroth's miner is "pow" ("ethash" is refused at start). Since spec 024 DC-5 conf/gorgoroth.conf
+    // names none and the protocol is derived from the chain, so the pin goes through the derivation.
+    import com.chipprbots.ethereum.chainspec.{ChainRegistry, ChainSpecFixtures, DeploymentDerivation}
+    val gorgoroth = ChainRegistry
+      .load(ChainSpecFixtures.shippedBlockchains)
+      .fold(e => fail(e.toList.map(_.render).mkString("\n")), _.toBlockchainsConfig("gorgoroth"))
+    val profile = ConfigFactory.parseResources("conf/gorgoroth.conf").withoutPath("fukuii.blockchains")
+    val derived = DeploymentDerivation.inject(profile.getConfig("fukuii"), gorgoroth).getString("mining.protocol")
+    derived shouldBe "pow"
+    com.chipprbots.ethereum.consensus.mining.Protocol.find(derived) should not be empty
   }
 
   "the enterprise network template" should "schedule no fork after Spiral and set no olympia-block-number" taggedAs (
@@ -474,8 +494,7 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
   ) in {
     // conf/enterprise-template.conf is the ETC-type starting point for private networks; it set
     // Olympia at genesis until the deferral, and at 10^18 until spec 032 slice 6 retired the key on ETC. Read at the
-    // HOCON level: the template declares no eip106-block-number, so BlockchainConfig.fromRawConfig cannot read its
-    // chain as shipped.
+    // HOCON level, as the template is shipped. That it loads through the registry is ProfileCommentSpec (spec 024 T072).
     val template = ConfigFactory.parseResources("conf/enterprise-template.conf").resolve()
     template.getString("fukuii.blockchains.network") shouldBe "enterprise-network"
     val chain = template.getConfig("fukuii.blockchains.enterprise-network")

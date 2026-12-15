@@ -49,7 +49,7 @@ class ChainToolExitSpec extends AnyFlatSpec with Matchers:
       .withValue("datadir", ConfigValueFactory.fromAnyRef(dir.toString))
       .withValue("db.rocksdb.path", ConfigValueFactory.fromAnyRef(dir.resolve("rocksdb").toString))
       .withValue("node-key-file", ConfigValueFactory.fromAnyRef(dir.resolve("node.key").toString))
-    val node = new ObservedToolNode(new InstanceConfig(config, s"chain-tool-$name"))
+    val node = new ObservedToolNode(new InstanceConfig(config))
     try check(node)
     finally
       node.close()

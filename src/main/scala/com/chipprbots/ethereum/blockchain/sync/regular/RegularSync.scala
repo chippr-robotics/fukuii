@@ -127,7 +127,9 @@ object RegularSync:
       exhausts: BlockImporter.ExhaustCount = new BlockImporter.ExhaustCount,
       pipelineBackoff: PipelineBackoff = PipelineBackoff.default,
       // the head the pool was last reset to, the node's one, handed to every importer this session spawns (B-515)
-      txPoolHead: com.chipprbots.ethereum.transactions.TxPoolHead = new com.chipprbots.ethereum.transactions.TxPoolHead
+      txPoolHead: com.chipprbots.ethereum.transactions.TxPoolHead = new com.chipprbots.ethereum.transactions.TxPoolHead,
+      // Spec 023 S5b-2: the node's fence, handed to every importer this session spawns (the sealed-block refusal)
+      fence: com.chipprbots.ethereum.utils.FenceState = com.chipprbots.ethereum.utils.FenceState.Never
   ): Behavior[Command] =
     Behaviors.setup { ctx =>
       Behaviors.withTimers { timers =>
@@ -217,7 +219,8 @@ object RegularSync:
               reorgState,
               exhausts = exhausts,
               importLock = importLock,
-              txPoolHead = txPoolHead
+              txPoolHead = txPoolHead,
+              fence = fence
             ),
             s"block-importer-$epoch"
           )
@@ -233,7 +236,29 @@ object RegularSync:
 
         // B-682: the hash of this node's head, read when the status asks whether the block announced on top is built on it
         val headHash: () => Option[BlockHash] = () => blockchainReader.getBestBlockHeader.map(_.hash)
-        new Logic(ctx, timers, supervisor, broadcaster, spawnPipeline, pipelineBackoff, onCaughtUp, peerAhead, headHash)
+        // B-931: after the merge blocks arrive through the Engine API too, which regular sync does not import: the head is
+        // read from the store, and measured against the one the consensus layer names. Proof of work keeps its count
+        val atHead: ProgressState => ProgressState =
+          if isPoWChain then identity
+          else
+            progress =>
+              progress.measuredBy(
+                nodeHead = blockchainReader.getBestBlockNumber,
+                numberOf = hash => blockchainReader.getBlockHeaderByHash(hash).map(_.number.value),
+                onNodesChain = (number, hash) => blockchainReader.getBlockHeaderByNumber(number).exists(_.hash == hash)
+              )
+        new Logic(
+          ctx,
+          timers,
+          supervisor,
+          broadcaster,
+          spawnPipeline,
+          pipelineBackoff,
+          onCaughtUp,
+          peerAhead,
+          headHash,
+          atHead
+        )
           .awaitingStart(
             ProgressState(startedFetching = false, initialBlock = 0, currentBlock = 0, bestKnownNetworkBlock = 0)
           )
@@ -262,7 +287,9 @@ object RegularSync:
       // B-655: whether a peer this node would sync from has more total difficulty than its head (see `peerAhead`)
       peerAhead: () => Boolean,
       // B-682: the hash of this node's head
-      headHash: () => Option[BlockHash]
+      headHash: () => Option[BlockHash],
+      // B-931: the progress measured now, by this node's head and the consensus layer's (after the merge only)
+      atHead: ProgressState => ProgressState
   ):
 
     def awaitingStart(progress: ProgressState): Behavior[Command] =
@@ -332,9 +359,10 @@ object RegularSync:
         case msg: SyncProtocol.GetStatus =>
           // B-682: the head is read only when it decides (one block below a top announced whole); B-655: the weights only
           // when they decide (behind the best block told, and not following the head)
-          val head = if progress.oneBehindAnnouncedTop then headHash() else None
-          msg.replyTo ! progress.toStatusWith(
-            peerAhead = !progress.behindAnnounced || progress.followingTheHead(head) || peerAhead(),
+          val now = atHead(progress)
+          val head = if now.oneBehindAnnouncedTop then headHash() else None
+          msg.replyTo ! now.toStatusWith(
+            peerAhead = !now.behindAnnounced || now.followingTheHead(head) || peerAhead(),
             head = head
           )
           Behaviors.same
@@ -392,56 +420,60 @@ object RegularSync:
           supervisor ! SyncController.WrappedSyncProtocol(msg)
           Behaviors.same
 
-        case SyncProtocol.NewCanonicalHead(_, Some(header)) =>
+        case SyncProtocol.NewCanonicalHead(hash, Some(header)) =>
           // PoS/post-merge only: CL advanced its canonical head via forkchoiceUpdated. Announce to all
           // already-connected eth peers so downloaders that handshaked before the FCU learn about our
           // advanced head (fixes Hive "fukuii as sync server" bug). On PoW chains (ETC/Mordor) this
           // message is never emitted — clPivotEnabled=false means BeaconHead is never published.
           broadcaster ! BlockBroadcasterActor.AnnounceCanonicalHead(header)
-          Behaviors.same
+          next(progress.copy(consensusHead = Some(BlockHash(hash))))
 
-        case SyncProtocol.NewCanonicalHead(_, None) =>
+        case SyncProtocol.NewCanonicalHead(hash, None) =>
           // Header was not yet in storage at FCU time. The next forkchoiceUpdated will retry with a
           // populated knownHeader once engine_newPayload has stored the block. This is the routine
           // FCU-races-ahead-of-newPayload case (CL moves its head before the EL has the payload), not
           // an error — log at info and skip; do NOT crash.
           ctx.log.info("NewCanonicalHead: canonical head header not yet in storage — skipping peer announcement")
-          Behaviors.same
+          next(progress.copy(consensusHead = Some(BlockHash(hash))))
 
         case SyncProtocol.FetcherStatusTick =>
           pipeline.foreach(_.fetcher ! BlockFetcher.PrintStatus)
           Behaviors.same
 
         case SyncProtocol.PrintStatusTick =>
-          val lag = progress.bestKnownNetworkBlock - progress.currentBlock
+          val seen = atHead(progress)
+          if seen.consensusHead.isDefined then
+            RegularSyncMetrics.setCurrentBlock(seen.currentBlock)
+            RegularSyncMetrics.setBestKnownNetworkBlock(seen.bestKnownNetworkBlock)
+          val lag = seen.bestKnownNetworkBlock - seen.currentBlock
           val now = System.currentTimeMillis()
           val dtSecs =
-            if progress.lastPrintTimeMs > 0 then (now - progress.lastPrintTimeMs) / 1000.0 else 0.0
-          val deltaBlocks = progress.currentBlock - progress.lastPrintBlock
+            if seen.lastPrintTimeMs > 0 then (now - seen.lastPrintTimeMs) / 1000.0 else 0.0
+          val deltaBlocks = seen.currentBlock - seen.lastPrintBlock
           val rate =
-            if dtSecs > 0 && progress.lastPrintTimeMs > 0 then deltaBlocks.toDouble / dtSecs else 0.0
+            if dtSecs > 0 && seen.lastPrintTimeMs > 0 then deltaBlocks.toDouble / dtSecs else 0.0
           val etaStr =
             if rate > 0.1 && lag > 0 then f"${lag.toDouble / rate / 3600}%.1fh"
             else if lag == 0 then "at head"
             else "unknown"
           ctx.log.info(
             "RegularSync: current={} best={} lag={} rate={}/s eta={}",
-            progress.currentBlock,
-            progress.bestKnownNetworkBlock,
+            seen.currentBlock,
+            seen.bestKnownNetworkBlock,
             lag,
             f"$rate%.1f",
             etaStr
           )
           val wormBar =
-            if progress.bestKnownNetworkBlock == 0 then WormToBrainBar.renderUnknown(WormToBrainBar.WormState.Active)
-            else if progress.currentBlock >= progress.bestKnownNetworkBlock then
+            if seen.bestKnownNetworkBlock == 0 then WormToBrainBar.renderUnknown(WormToBrainBar.WormState.Active)
+            else if seen.currentBlock >= seen.bestKnownNetworkBlock then
               WormToBrainBar.renderUnknown(WormToBrainBar.WormState.Complete)
             else
-              val p = (progress.currentBlock - progress.initialBlock).toDouble /
-                (progress.bestKnownNetworkBlock - progress.initialBlock).toDouble
+              val p = (seen.currentBlock - seen.initialBlock).toDouble /
+                (seen.bestKnownNetworkBlock - seen.initialBlock).toDouble
               WormToBrainBar.renderKnown(p)
           ctx.log.info("{} — RegularSync", wormBar)
-          next(progress.copy(lastPrintBlock = progress.currentBlock, lastPrintTimeMs = now))
+          next(progress.copy(lastPrintBlock = seen.currentBlock, lastPrintTimeMs = now))
 
         case SyncProtocol.PipelineComponentStopped(epoch, component) =>
           // From a pipeline already replaced: the part the replacement stopped, or a part that stopped with it.
@@ -460,8 +492,45 @@ object RegularSync:
       lastPrintBlock: BigInt = BigInt(0),
       lastPrintTimeMs: Long = 0L,
       // B-682: the parents of the blocks announced whole (NewBlock) at `bestKnownNetworkBlock`, empty when none was
-      topParents: Set[BlockHash] = Set.empty
+      topParents: Set[BlockHash] = Set.empty,
+      // B-931: the head the consensus layer named last (after the merge), empty before the first
+      consensusHead: Option[BlockHash] = None
   ):
+    /** This progress with the two numbers that decide the status read now, on a chain that follows a consensus layer
+      * (B-931). `currentBlock` counts what regular sync imports, and stands still while `engine_newPayload` brings the
+      * blocks, so `eth_syncing` said "syncing" at the head for as long as the node ran. The node is at `nodeHead`, its
+      * stored head, and its target is the head the consensus layer named: go-ethereum too measures a beacon sync by
+      * that head, not by what peers announce (`eth/downloader/downloader.go` `syncToHead`: the height is the beacon
+      * skeleton's head). An announce of the next block, which a peer may send before this node's consensus layer names
+      * it, therefore does not make it syncing.
+      *
+      * @param nodeHead
+      *   the number of this node's head
+      * @param numberOf
+      *   the number of a block this node holds the header of. A named head it does not hold is above its own by one
+      *   block at least; before the consensus layer names any, the target is the best block peers announced
+      * @param onNodesChain
+      *   whether the block of that number on this node's chain is that one. A named head at or below this node's on
+      *   another branch is one the node has not moved to: syncing, as for a head it does not hold
+      */
+    def measuredBy(
+        nodeHead: BigInt,
+        numberOf: BlockHash => Option[BigInt],
+        onNodesChain: (BigInt, BlockHash) => Boolean
+    ): ProgressState =
+      val target = consensusHead match
+        case Some(hash) =>
+          numberOf(hash)
+            .filter(number => number > nodeHead || onNodesChain(number, hash))
+            .getOrElse(bestKnownNetworkBlock.max(nodeHead + 1))
+        case None => bestKnownNetworkBlock
+      // a head named below this node's (an ancestor: the head is kept) leaves nothing to sync
+      copy(
+        currentBlock = nodeHead,
+        bestKnownNetworkBlock = if target == 0 then target else target.max(nodeHead),
+        topParents = Set.empty
+      )
+
     /** The status with a peer ahead taken as given and no head known: what decides whether the node has caught up
       * ([[Status.SyncDone]]), which no peer's weight changes.
       */

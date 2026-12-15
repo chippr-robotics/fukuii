@@ -6,7 +6,7 @@
                   |-----------------------------------------------------------------------------------------------------
                   | Keys                                                                                                
        ETC        |   1-5        1 Overview  2 Chain  3 Peers  4 Mempool  5 RPC                                         
-                  |   6-9        6 Storage  7 System  8 Logs  9 Ops                                                     
+                  |   6-9, 0     6 Storage  7 System  8 Logs  9 Ops  0 Mining                                           
                   |   ]          the next view (wraps)                                                                  
                   |   [          the previous view (wraps)                                                              
  etc              |   Tab        the next panel of the view                                                             
@@ -22,9 +22,9 @@
  [7] System       |   Enter      open the selected row                                                                  
  [8] Logs         |   Esc Bksp   back; clear a filter                                                                   
  [9] Ops          |   :          the prompt: a view's name, peer <id>, an action (the Ops view lists them), detach, q.. 
-                  |   /          filter the list on screen as you type                                                  
- graphics text    |   ? h F1     this help; any key but q, r and d returns                                              
-                  |   g          switch the glyph set: emoji / ascii                                                    
+ [0] Mining       |   /          filter the list on screen as you type                                                  
+                  |   ? h F1     this help; any key but q, r and d returns                                              
+ graphics text    |   g          switch the glyph set: emoji / ascii                                                    
                   |   v          switch the graphics: pixel / block / text                                              
                   |   p          pause or resume the motion (polling continues)                                         
                   |   r          redraw the screen                                                                      
@@ -37,4 +37,4 @@
                   |   ~o worm (progress)   @@ brain (done)   z  stalled   + done / active   # peer   ! warning          
                   |   x error   > next fork   . to come   [S] SNAP phase   ^ v - score trend   - no score yet           
                   |                                                                                                     
- 1-9 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                        
+ 1-9, 0 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit                     

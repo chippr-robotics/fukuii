@@ -14,7 +14,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="$ROOT/docs/tools/configurator-app/schema.json"
 # The presets a generated file may include: the networks a plain `-Dconfig.file` start supports (ephemery needs the
 # launcher's network argument, bootnode and hive are not operator nodes).
-NETWORKS="etc,mordor,gorgoroth,eth,sepolia,hoodi,plataberget"
+NETWORKS="etc,mordor,gorgoroth,eth,sepolia,hoodi,plataberget,hegota-devnet-0"
 CONFIG_VERSION="1.4.3"
 
 jar="$(find "${COURSIER_CACHE:-$HOME/.cache/coursier}" "$HOME/.ivy2" "$HOME/.sbt" -name "config-${CONFIG_VERSION}.jar" 2>/dev/null | head -1 || true)"

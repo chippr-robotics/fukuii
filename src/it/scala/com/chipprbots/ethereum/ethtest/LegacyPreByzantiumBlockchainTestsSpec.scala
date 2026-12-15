@@ -32,7 +32,9 @@ import com.chipprbots.ethereum.utils.NetworkType
   * Do not use the `ets/tests/LegacyTests` tree: the submodule is pinned at ethereum/tests 5490db3 (May 2021), whose
   * copy predates legacytests 7cee603/1938508 (PR #5, April 2024), the EIP-7610 refill of 10 CREATE/CREATE2 collision
   * fixtures (InitCollision, create2collisionStorage, RevertInCreateInInit(Create2), dynamicAccountOverwriteEmpty), so
-  * 21 of its vectors expect the pre-EIP-7610 result and fail (B-619). The spec refuses such a root.
+  * its copies of those expect the pre-EIP-7610 result (B-619). Since B-723 that is fukuii's result too, and the pinned
+  * legacytests' refilled vectors are the known failures; the spec still refuses such a root, as a stale corpus is not
+  * the one the ratchet is kept against.
   *
   * CI runs it nightly (`.github/workflows/ethereum-tests-nightly.yml`, job `legacy-blockchain-tests`) over a sparse
   * checkout of legacytests pinned by commit, with `FUKUII_LEGACY_TESTS_REQUIRED=1`.
@@ -63,8 +65,8 @@ class LegacyPreByzantiumBlockchainTestsSpec extends EthereumTestsSpec:
     sys.env.get("FUKUII_LEGACY_TESTS_NETWORKS").map(_.split(",").map(_.trim).filter(_.nonEmpty).toSet)
 
   /** `FUKUII_LEGACY_TESTS_NETWORK_TYPE=ETC` re-runs a slice under the ETC network type (TestConverter forces ETH), i.e.
-    * the configuration ETC history is executed with. The fixtures encode ETH rules (e.g. EIP-7610, which ETC does not
-    * apply), so such runs are report-only; compare their report with the ETH run's.
+    * the configuration ETC history is executed with. The fixtures encode ETH rules, so such runs are report-only;
+    * compare their report with the ETH run's.
     */
   private val etcNetworkType: Boolean = sys.env.get("FUKUII_LEGACY_TESTS_NETWORK_TYPE").contains("ETC")
 
@@ -140,7 +142,8 @@ class LegacyPreByzantiumBlockchainTestsSpec extends EthereumTestsSpec:
         listed.filterNot(_.isDirectory).map(_.getPath) shouldBe empty
       }
     // B-619: the ets/tests submodule's LegacyTests copy (ethereum/tests 5490db3) predates the EIP-7610 refill of
-    // legacytests, so it fails 21 collision vectors that the pinned legacytests passes. Refuse it loudly.
+    // legacytests, so its collision vectors disagree with the pinned legacytests the ratchet below is kept against
+    // (since B-723 the pinned copy's refilled vectors are the known failures). Refuse it loudly.
     withClue("FUKUII_LEGACY_TESTS_DIRS points into the stale ets/tests/LegacyTests copy; use ethereum/legacytests: ") {
       listed.map(_.getCanonicalPath).filter(_.contains("/ets/tests/LegacyTests")) shouldBe empty
     }
@@ -271,11 +274,82 @@ object LegacyPreByzantiumBlockchainTestsSpec:
   val HeapBound: Set[String] =
     Seq("Homestead", "Byzantium", "Constantinople", "ConstantinopleFix").map(n => s"randomStatetest94_$n").toSet
 
-  /** Pre-existing divergences of the Byzantium..Berlin slice (legacytests 1f581b8c, Constantinople + Cancun
-    * BlockchainTests). Empty: the 63 it held, the EIP-2681 CREATE/CREATE2 nonce-cap class, pass now that `VM.create`
-    * applies the cap on every fork; spec 018 C0 recorded every vector of both slices passing (B-432).
+  /** Divergences of the Byzantium..Berlin slice (legacytests 1f581b8c, Constantinople + Cancun BlockchainTests). The 63
+    * it held before, the EIP-2681 CREATE/CREATE2 nonce-cap class, pass since `VM.create` applies the cap on every fork
+    * (B-432).
+    *
+    * The 61 below are the vectors legacytests PR #5 refilled for EIP-7610 (a CREATE onto an account with storage but no
+    * nonce or code collides). fukuii applies EIP-684's rule alone (nonce or code) since B-723, the owner's decision of
+    * 2026-12-12 to follow go-ethereum master, which has dropped EIP-7610's storage condition and skips the same
+    * families as "Broken tests" (tests/state_test.go, tests/block_test.go). Every one fails on the block's gas used.
+    * The names are the failures of this slice run over those fixture files at 1f581b8c (Constantinople tree:
+    * stSStoreTest/InitCollision_d0..3, stCreate2/create2collisionStorage_d0..2 and RevertInCreateInInitCreate2_d0,
+    * stRevertTest/RevertInCreateInInit_d0, stExtCodeHash/dynamicAccountOverwriteEmpty_d0; Cancun tree: the same five
+    * families and their Paris copies). The pre-Byzantium slice passes them all.
     */
-  val KnownFailuresPostByzantium: Set[String] = Set.empty
+  val KnownFailuresPostByzantium: Set[String] = Set(
+    "InitCollisionParis_d0g0v0_Berlin",
+    "InitCollisionParis_d0g0v0_Istanbul",
+    "InitCollisionParis_d1g0v0_Berlin",
+    "InitCollisionParis_d1g0v0_Istanbul",
+    "InitCollisionParis_d2g0v0_Berlin",
+    "InitCollisionParis_d2g0v0_Istanbul",
+    "InitCollisionParis_d3g0v0_Berlin",
+    "InitCollisionParis_d3g0v0_Istanbul",
+    "InitCollision_d0g0v0_Berlin",
+    "InitCollision_d0g0v0_Constantinople",
+    "InitCollision_d0g0v0_ConstantinopleFix",
+    "InitCollision_d0g0v0_Istanbul",
+    "InitCollision_d1g0v0_Berlin",
+    "InitCollision_d1g0v0_Constantinople",
+    "InitCollision_d1g0v0_ConstantinopleFix",
+    "InitCollision_d1g0v0_Istanbul",
+    "InitCollision_d2g0v0_Berlin",
+    "InitCollision_d2g0v0_Constantinople",
+    "InitCollision_d2g0v0_ConstantinopleFix",
+    "InitCollision_d2g0v0_Istanbul",
+    "InitCollision_d3g0v0_Berlin",
+    "InitCollision_d3g0v0_Constantinople",
+    "InitCollision_d3g0v0_ConstantinopleFix",
+    "InitCollision_d3g0v0_Istanbul",
+    "RevertInCreateInInitCreate2Paris_d0g0v0_Berlin",
+    "RevertInCreateInInitCreate2Paris_d0g0v0_Istanbul",
+    "RevertInCreateInInitCreate2_d0g0v0_Berlin",
+    "RevertInCreateInInitCreate2_d0g0v0_Constantinople",
+    "RevertInCreateInInitCreate2_d0g0v0_ConstantinopleFix",
+    "RevertInCreateInInitCreate2_d0g0v0_Istanbul",
+    "RevertInCreateInInit_Paris_d0g0v0_Berlin",
+    "RevertInCreateInInit_Paris_d0g0v0_Istanbul",
+    "RevertInCreateInInit_d0g0v0_Berlin",
+    "RevertInCreateInInit_d0g0v0_Byzantium",
+    "RevertInCreateInInit_d0g0v0_Constantinople",
+    "RevertInCreateInInit_d0g0v0_ConstantinopleFix",
+    "RevertInCreateInInit_d0g0v0_Istanbul",
+    "create2collisionStorageParis_d0g0v0_Berlin",
+    "create2collisionStorageParis_d0g0v0_Istanbul",
+    "create2collisionStorageParis_d1g0v0_Berlin",
+    "create2collisionStorageParis_d1g0v0_Istanbul",
+    "create2collisionStorageParis_d2g0v0_Berlin",
+    "create2collisionStorageParis_d2g0v0_Istanbul",
+    "create2collisionStorage_d0g0v0_Berlin",
+    "create2collisionStorage_d0g0v0_Constantinople",
+    "create2collisionStorage_d0g0v0_ConstantinopleFix",
+    "create2collisionStorage_d0g0v0_Istanbul",
+    "create2collisionStorage_d1g0v0_Berlin",
+    "create2collisionStorage_d1g0v0_Constantinople",
+    "create2collisionStorage_d1g0v0_ConstantinopleFix",
+    "create2collisionStorage_d1g0v0_Istanbul",
+    "create2collisionStorage_d2g0v0_Berlin",
+    "create2collisionStorage_d2g0v0_Constantinople",
+    "create2collisionStorage_d2g0v0_ConstantinopleFix",
+    "create2collisionStorage_d2g0v0_Istanbul",
+    "dynamicAccountOverwriteEmpty_Paris_d0g0v0_Berlin",
+    "dynamicAccountOverwriteEmpty_Paris_d0g0v0_Istanbul",
+    "dynamicAccountOverwriteEmpty_d0g0v0_Berlin",
+    "dynamicAccountOverwriteEmpty_d0g0v0_Constantinople",
+    "dynamicAccountOverwriteEmpty_d0g0v0_ConstantinopleFix",
+    "dynamicAccountOverwriteEmpty_d0g0v0_Istanbul"
+  )
 
   /** Pre-existing divergences of the Frontier/Homestead/EIP150/EIP158 slice (legacytests 1f581b8c). Empty: the 22 it
     * held, the same EIP-2681 class, pass (B-432). A new divergence is added here by name, each a separate consensus

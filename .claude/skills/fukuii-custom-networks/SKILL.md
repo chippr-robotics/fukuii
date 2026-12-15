@@ -29,9 +29,13 @@ that part (`fukuii-key-management`); the rest is config + 🟢 verification.
    `fukuii cli generate-key-pairs` / `derive-address`, then
    `fukuii cli generate-allocs --balance <wei> --address <addr> …` to emit the
    `alloc` JSON. Safeguard the funding keys.
-3. **Author the network config** — point the node at your genesis and set chain
-   id, consensus (PoW/PoA per deployment), and any custom params in your override
-   config. Don't edit shipped `base/*.conf`; layer your own file.
+3. **Write the chain's registry entry** — `<dir>/<key>-chain.conf` with its
+   genesis, under a key no built-in uses (`fukuii chains list`); declare
+   `consensus` (`ethash-pow` | `engine-api`), `sync.do-snap-sync` and, for PoW,
+   `mess.enabled`. Check it with `fukuii chains validate <dir>` (exit 0), then
+   start with `-Dfukuii.blockchains.custom-chains-dir=<dir> fukuii <key>`. A file
+   named after a built-in is refused, not an override. Don't edit shipped
+   `base/*.conf`.
 4. **Wire peers** — for a closed network, configure bootstrap/static nodes so the
    members find each other (`fukuii-peer-management`,
    `docs/for-operators/static-nodes-configuration.md`; `fukuii-cli` has multi-node

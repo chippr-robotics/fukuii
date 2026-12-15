@@ -32,7 +32,14 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
     * 10^18 is now an absent key, Long.MaxValue: both unscheduled; see the hive tests below).
     */
   private val ShippedLondon: Seq[(String, BigInt)] =
-    Seq("eth" -> BigInt(12_965_000), "sepolia" -> 0, "hoodi" -> 0, "plataberget" -> 0, "hive" -> Unscheduled)
+    Seq(
+      "eth" -> BigInt(12_965_000),
+      "sepolia" -> 0,
+      "hoodi" -> 0,
+      "plataberget" -> 0,
+      "hegota-devnet-0" -> 0,
+      "hive" -> Unscheduled
+    )
 
   private val EtcFamilyChains: Seq[String] = Seq("etc", "mordor", "gorgoroth")
 

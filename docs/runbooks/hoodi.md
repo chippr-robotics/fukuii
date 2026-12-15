@@ -22,11 +22,13 @@ java -Xmx4g -Dfukuii.datadir=/chipprbots/blockchain/hoodi \
 
 Without `-Dfukuii.datadir` the datadir is `~/.fukuii/hoodi`. This loads `conf/hoodi.conf`:
 - `storage-scheme = "path"`;
+- eth/70 and eth/71 offered;
+- `network.engine-api.enabled = true`.
+
+From the `hoodi` chain entry, as the profile sets neither (spec 024 DC-5):
 - `do-snap-sync = false` (SNAP is off, as on Sepolia; blocks come from the CL and the EL fetches state and bodies from
   peers);
-- eth/70 and eth/71 offered;
-- `mining.protocol = "engine-api"`;
-- `network.engine-api.enabled = true`.
+- `mining.protocol = "engine-api"`, from the entry's `consensus = "engine-api"`.
 
 Peers come from four static enodes and DNS discovery (`all.hoodi.ethdisco.net`).
 

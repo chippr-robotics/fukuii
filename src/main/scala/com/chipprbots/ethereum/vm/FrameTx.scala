@@ -11,7 +11,7 @@ import com.chipprbots.ethereum.domain.UInt256
 final case class CompletedFrame(status: Int, executionGasUsed: BigInt, stateGasUsed: BigInt)
 
 /** The transaction-scoped, read-only part of an EIP-8141 frame transaction, as every EVM call frame of one transaction
-  * frame sees it (EIP-8141 @ 75fa26cc, "Behavior" and "Introspection"). Present on [[ProgramContext]] and [[ExecEnv]]
+  * frame sees it (EIP-8141 @ 2a8d5a46, "Behavior" and "Introspection"). Present on [[ProgramContext]] and [[ExecEnv]]
   * only while a frame transaction executes; `None` on every other transaction, where the frame opcodes and APPROVE
   * halt.
   *
@@ -91,7 +91,11 @@ object FrameApproval:
       val creation = if world.isAccountDead(sender) then FrameTransaction.NewAccountStateGas else BigInt(0)
       if creation > stateGasLeft then Halted
       else
-        val bumped = world.increaseNonce(sender)
+        // execution-specs `increment_nonce` creates an absent sender (the creation charge above pays for it);
+        // `increaseNonce` reads a guaranteed account, so the sender is created first.
+        val withSender =
+          if world.getAccount(sender).isEmpty then world.saveAccount(sender, world.getEmptyAccount) else world
+        val bumped = withSender.increaseNonce(sender)
         val payerAccount = bumped.getAccount(target).getOrElse(bumped.getEmptyAccount)
         val debited = bumped.saveAccount(target, payerAccount.increaseBalance(UInt256(-env.maxCost)))
         // execution-specs `attempt_approval` collects with `set_account_balance` -> `modify_state`, which destroys an

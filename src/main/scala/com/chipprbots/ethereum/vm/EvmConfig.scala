@@ -6,6 +6,7 @@ import com.chipprbots.ethereum
 
 import com.chipprbots.ethereum.domain.AccessListItem
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.utils.BlockchainConfig
@@ -67,17 +68,20 @@ object EvmConfig:
     val afterFork1 = if schedule.isFork1Active(blockNumber, timestamp) then Fork1Overlay(config) else config
     if schedule.isFork2Active(blockNumber, timestamp) then Fork2Overlay(afterFork1) else afterFork1
 
-  /** ETC Fork 1 (B-760, user decision 2026-12-08 on ECIPs discussion #593), its EVM part:
-    *   - the EVM set: TLOAD/TSTORE (EIP-1153), MCOPY (EIP-5656) and CLZ (EIP-7939) in the opcode table; SELFDESTRUCT
-    *     only in the creating transaction (EIP-6780); BLS12-381 at EIP-2537's final addresses 0x0b-0x11, the
-    *     `blsContracts` set ETH Prague runs (spec 032 Q9); the MODEXP bound and repricing (EIP-7823, EIP-7883);
-    *     P256VERIFY at 0x100 (EIP-7951);
-    *   - BASEFEE (EIP-3198), which returns the header's base fee, pinned to 0 from the fork block on
-    *     (`BaseFeeCalculator`, header validation). The rest of the fee market is not the EVM's: the header field,
-    *     type-2 admission and the fee payment follow `BlockchainConfig.isFeeMarketActive`;
+  /** ETC Fork 1, its EVM part, as the ECIPs PR #592 Fork 1 Meta draft (efbf20d) lists it (B-924):
+    *   - TLOAD/TSTORE (EIP-1153) and MCOPY (EIP-5656) in the opcode table; SELFDESTRUCT only in the creating
+    *     transaction (EIP-6780);
     *   - EIP-7702's delegation rules (`eip7702Enabled`: calls, EXTCODE* and the authorization's code read follow a
     *     delegation designator), the same flag the Prague overlay sets on ETH. Type-4 admission follows
     *     `BlockchainConfig.isEip7702Active`; authorization processing is driven by the transaction type.
+    *
+    * The fee market (EIP-1559 with the base fee pinned to 0, the Zero Base Fee ECIP) is not the EVM's: the header
+    * field, type-2 admission and the fee payment follow `BlockchainConfig.isFeeMarketActive`.
+    *
+    * Deferred by the draft to a later fork, and so NOT here: BASEFEE (EIP-3198; 0x48 stays an invalid opcode, so a
+    * contract that reads `block.basefee` reverts, although the header carries a base fee of 0), CLZ (EIP-7939),
+    * BLS12-381 (EIP-2537), P256VERIFY (EIP-7951) and the MODEXP bound and repricing (EIP-7823, EIP-7883: MODEXP keeps
+    * its EIP-2565 pricing). B-760's Fork 1 carried all six; they stay implemented, behind their flags, for that fork.
     *
     * No fee schedule change: none of these reprices an existing operation.
     */
@@ -85,15 +89,11 @@ object EvmConfig:
     config.copy(
       opCodeList = withEtcOpCodes(config.opCodeList, Fork1OpCodes),
       eip6780Enabled = true,
-      eip2537Enabled = true,
-      eip7951Enabled = true,
-      eip7823Enabled = true,
-      eip7883Enabled = true,
       eip7702Enabled = true
     )
 
-  /** ETC Fork 1's opcodes: EIP-1153, EIP-5656, EIP-7939, EIP-3198. */
-  private val Fork1OpCodes: List[OpCode] = List(CLZ, BASEFEE, TLOAD, TSTORE, MCOPY)
+  /** ETC Fork 1's opcodes: EIP-1153 and EIP-5656. */
+  private val Fork1OpCodes: List[OpCode] = List(TLOAD, TSTORE, MCOPY)
 
   /** `base` with `ops` added, as a table built once where the base is Spiral's: the config is built for every
     * transaction, and an opcode table is not cheap to build. Any other base (a devnet that activates Fork 1 before
@@ -105,7 +105,7 @@ object EvmConfig:
     // General case: `OpCodeList` builds its byte table with `toMap`, so on a byte both lists define the later entry,
     // the BASE table's, wins: an overlay opcode cannot replace one the base already maps at that byte. Reached only
     // when Fork 1 is active on a pre-Spiral table (a schedule placing it before Spiral). No pre-Spiral table maps
-    // 0x1e, 0x48 or 0x5c-0x5e (CLZ, BASEFEE, TLOAD, TSTORE, MCOPY), so nothing is shadowed. Review N5.
+    // 0x5c-0x5e (TLOAD, TSTORE, MCOPY), so nothing is shadowed. Review N5.
     else OpCodeList(ops.filterNot(op => base.opCodeFor(op.code).contains(op)) ++ base.opCodes)
 
   /** ETC Fork 2 (B-760), its EVM part: empty. EIP-7623's floor and EIP-7825's cap are transaction rules, gated by
@@ -168,16 +168,18 @@ object EvmConfig:
       config = config
         .copy(feeSchedule = new FeeSchedule.AmsterdamFeeSchedule, opCodeList = AmsterdamOpCodes)
         .withAmsterdamEips
-    // Bogotá, Hegotá's execution-layer fork (ETH-family only, spec 032 FR-012). Dormant: no shipped config declares
-    // `bogota-timestamp`. Its rules are Amsterdam's until EIP-8141 (slice 8), as go-ethereum's
-    // `newBogotaInstructionSet` is `newAmsterdamInstructionSet` (core/vm/jump_table.go, master 91bc0a9). A chain conf
-    // that declares Bogotá declares Amsterdam at or before it (BlockchainConfig refuses otherwise), so on any loaded
-    // chain this overlay restates the Amsterdam one above; EIP-8141 adds its rules here.
+    // Bogotá, Hegotá's execution-layer fork (ETH-family only, spec 032 FR-012). Of the shipped configs only
+    // hegota-devnet-0 declares `bogota-timestamp` (spec 033 T009). Its rules are Amsterdam's until EIP-8141 (slice 8),
+    // as go-ethereum's `newBogotaInstructionSet` is `newAmsterdamInstructionSet` (core/vm/jump_table.go, master
+    // 91bc0a9). A chain conf that declares Bogotá declares Amsterdam at or before it (BlockchainConfig refuses
+    // otherwise), so on any loaded chain this overlay restates the Amsterdam one above; EIP-8141, EIP-8151 (spec 033
+    // T019) and EIP-7851 (T018: the `0xef0101` indicator and SETSELFDELEGATE, which is in `BogotaOpCodes`) add their
+    // rules here.
     if blockchainConfig.isBogotaTimestamp(timestamp) then
       config = config
         .copy(feeSchedule = new FeeSchedule.AmsterdamFeeSchedule, opCodeList = BogotaOpCodes)
         .withAmsterdamEips
-        .copy(eip8141Enabled = true)
+        .copy(eip8141Enabled = true, eip8151Enabled = true, eip7851Enabled = true)
     config
 
   /** returns the evm config that should be used for given block
@@ -233,7 +235,7 @@ object EvmConfig:
   val PhoenixOpCodes: OpCodeList = OpCodeList(OpCodes.PhoenixOpCodes)
   val MagnetoOpCodes: OpCodeList = PhoenixOpCodes
   val SpiralOpCodes: OpCodeList = OpCodeList(OpCodes.SpiralOpCodes)
-  // ETC Fork 1's table on Spiral (B-760): CLZ, BASEFEE, TLOAD, TSTORE and MCOPY over Spiral, the retired Olympia's.
+  // ETC Fork 1's table on Spiral (B-924): TLOAD, TSTORE and MCOPY over Spiral.
   val EtcFork1OpCodes: OpCodeList = OpCodeList(OpCodes.EtcFork1OpCodes)
   // ETH-only tables — see OpCodes.LondonOpCodes for why none of these is reachable on ETC.
   val LondonOpCodes: OpCodeList = OpCodeList(OpCodes.LondonOpCodes)
@@ -404,13 +406,13 @@ case class EvmConfig(
     /** EIP-4844's KZG point evaluation precompile (0x0a): ETH Cancun on. Never on ETC (ECIP-1121 defers 4844, B-548).
       */
     eip4844PrecompileEnabled: Boolean = false,
-    /** EIP-2537 BLS12-381 precompiles (0x0b-0x11): ETH Prague, ETC Fork 1. */
+    /** EIP-2537 BLS12-381 precompiles (0x0b-0x11): ETH Prague. No ETC fork (ETC Fork 1 defers it, B-924). */
     eip2537Enabled: Boolean = false,
-    /** EIP-7951 P256VERIFY (0x100): ETH Osaka, ETC Fork 1. */
+    /** EIP-7951 P256VERIFY (0x100): ETH Osaka. No ETC fork (B-924). */
     eip7951Enabled: Boolean = false,
-    /** EIP-7823 MODEXP operand bound (1024 bytes): ETH Osaka, ETC Fork 1. */
+    /** EIP-7823 MODEXP operand bound (1024 bytes): ETH Osaka. No ETC fork (B-924). */
     eip7823Enabled: Boolean = false,
-    /** EIP-7883 MODEXP repricing: ETH Osaka, ETC Fork 1. */
+    /** EIP-7883 MODEXP repricing: ETH Osaka. No ETC fork (B-924). */
     eip7883Enabled: Boolean = false,
     // ── Amsterdam's execution EIPs (ETH Amsterdam; on ETC, the subset ETC Fork 2's EIP-8141 profile carries) ────────
     // One flag each, not one `amsterdamEnabled`: ETC Fork 2 may reuse some (EIP-8037, 7976, 2780) and not others (EIP-7954,
@@ -442,18 +444,26 @@ case class EvmConfig(
     eip8038Enabled: Boolean = false,
     /** EIP-8246: SELFDESTRUCT no longer burns a same-transaction contract's balance sent to itself. */
     eip8246Enabled: Boolean = false,
-    /** EIP-8141 frame transactions (ETH Bogotá; spec 032 slice 8), pinned at EIPs PR-12714 @ 75fa26cc: type 0x06, the
+    /** EIP-8141 frame transactions (ETH Bogotá; spec 032 slice 8), pinned at 2a8d5a46 (spec 033 FR-018): type 0x06, the
       * frame opcodes, APPROVE, PROOF frames and the claim-only protocol verifiers. Set by the Bogotá overlay only.
       */
     eip8141Enabled: Boolean = false,
     /** Seam for EIP-7906 (spec 033): frame mode 4 (ASSERT). Off on every config; while off, mode 4 is invalid. */
     eip7906Enabled: Boolean = false,
-    /** Seam for EIP-8151 (spec 033): ECRECOVER halts inside a PROOF frame's pure context. Off on every config. */
-    eip8151Enabled: Boolean = false,
-    /** Seam for EIP-8250 (spec 033): the keyed-nonce form of the type-0x06 nonce field. Off on every config; while off,
-      * a frame transaction in the keyed form is invalid (the codec still reads it, so the hash stays computable).
+    /** EIP-8151 (ETH Bogotá; spec 033 T019): ECRECOVER returns the recovered address only when its raw code is empty or
+      * exactly an EIP-7702 delegation indicator, or when the account vouches for the input in its transient storage; a
+      * successful recovery pays the account access and code read, and warms and records the account
+      * (`EllipticCurveRecovery.run`). ECRECOVER is a state-reading precompile, so a STATICCALL to it halts in a PROOF
+      * frame's pure context (`FrameOpCodes.pureForbids`). Set by the Bogotá overlay only.
       */
-    eip8250Enabled: Boolean = false
+    eip8151Enabled: Boolean = false,
+    /** EIP-7851 (ETH Bogotá; spec 033 T018), pinned at EIPs 3e077bf4 and execution-specs hegota-devnet-0 58942c65: an
+      * ECDSA-disabled delegation `0xef0101 || address` is a delegation indicator for execution ([[delegationTarget]]),
+      * an authority whose code is one authorizes nothing, its key sends no transaction, and SETSELFDELEGATE records a
+      * pending indicator that the top-level frame writes when it ends successfully (`VM.run`). Set by the Bogotá
+      * overlay only.
+      */
+    eip7851Enabled: Boolean = false
 ):
 
   import feeSchedule.*
@@ -471,16 +481,28 @@ case class EvmConfig(
 
   private def hasOpCode(op: OpCode): Boolean = opCodeList.opCodeFor(op.code).contains(op)
 
+  /** The delegate an account's code names, if the code is a delegation indicator this fork recognises: `0xef0100 ||
+    * address` (EIP-7702), and from EIP-7851 (`eip7851Enabled`) also `0xef0101 || address`. Whether EIP-7702 is active
+    * at all stays with each caller, as it was. One Boolean test on top of the EIP-7702 parse, so a CALL on any other
+    * fork pays nothing more.
+    */
+  def delegationTarget(code: ByteString): Option[Address] =
+    if eip7851Enabled then SetCodeTransaction.parseAnyDelegation(code) else SetCodeTransaction.parseDelegation(code)
+
+  /** Whether `code` is a delegation indicator this fork recognises; see [[delegationTarget]]. */
+  def isDelegationIndicator(code: ByteString): Boolean =
+    if eip7851Enabled then SetCodeTransaction.isAnyDelegation(code) else SetCodeTransaction.isDelegation(code)
+
   /** EIP-1153 TLOAD/TSTORE: in the opcode table (ETH Cancun, ETC Fork 1). */
   def eip1153Enabled: Boolean = hasOpCode(TLOAD) && hasOpCode(TSTORE)
 
   /** EIP-5656 MCOPY: in the opcode table (ETH Cancun, ETC Fork 1). */
   def eip5656Enabled: Boolean = hasOpCode(MCOPY)
 
-  /** EIP-3198 BASEFEE: in the opcode table (ETH London, ETC Fork 1). */
+  /** EIP-3198 BASEFEE: in the opcode table (ETH London; no ETC fork, B-924). */
   def eip3198Enabled: Boolean = hasOpCode(BASEFEE)
 
-  /** EIP-7939 CLZ: in the opcode table (ETH Osaka, ETC Fork 1). */
+  /** EIP-7939 CLZ: in the opcode table (ETH Osaka; no ETC fork, B-924). */
   def eip7939Enabled: Boolean = hasOpCode(CLZ)
 
   /** EIP-7843 SLOTNUM: in the opcode table (ETH Amsterdam). */

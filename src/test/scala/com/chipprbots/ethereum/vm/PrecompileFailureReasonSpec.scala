@@ -32,8 +32,10 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EthForks
 
-/** #1727 PR 7b: a precompile that fails says why in go-ethereum v1.17.9's words (core/vm/contracts.go), on ETC Bastion
-  * and ETH Osaka, where every precompile with a failure mode is active.
+/** #1727 PR 7b: a precompile that fails says why in go-ethereum v1.17.9's words (core/vm/contracts.go), on ETC Fork 1
+  * and ETH Osaka. ETH Osaka has every precompile with a failure mode. ETC Fork 1 has BN254 and BLAKE2F only: the Fork 1
+  * Meta draft (ECIPs PR #592) defers EIP-2537 and EIP-7823 (B-924), and ETC defers EIP-4844, so the BLS12-381, MODEXP
+  * bound and KZG cases run on ETH Osaka alone.
   *
   * Each case runs the precompile and checks, on both chains:
   *   - what consensus sees, which does not change: all the frame's gas consumed, no output, the world untouched;
@@ -54,7 +56,7 @@ class PrecompileFailureReasonSpec extends AnyFlatSpec with Matchers with BeforeA
   final private case class Chain(name: String, evmConfig: EvmConfig, header: BlockHeader)
 
   private val etcBastion = Chain(
-    "ETC Bastion",
+    "ETC Fork 1",
     Fixtures.etcFork1Config,
     BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.PostSpiralBlockNumber))
   )
@@ -104,6 +106,9 @@ class PrecompileFailureReasonSpec extends AnyFlatSpec with Matchers with BeforeA
 
   private def check(failing: Failing): Unit = checkOn(Seq(etcBastion, ethOsaka))(failing)
 
+  /** The precompiles ETC Fork 1 does not have: EIP-2537 and EIP-7823 are deferred by its Meta draft (B-924). */
+  private val EthOnly: Seq[Chain] = Seq(ethOsaka)
+
   /** KZG point evaluation is an ETH precompile only: ETC defers EIP-4844, so ETC Bastion has no 0x0a (B-548). */
   private def checkOn(chains: Seq[Chain])(failing: Failing): Unit =
     for chain <- chains do
@@ -136,7 +141,7 @@ class PrecompileFailureReasonSpec extends AnyFlatSpec with Matchers with BeforeA
       Failing("modulus 1025", modexpAddr, modexp(1, 1, 1025), Plenty, ModExpTooLong),
       // EIP-7883 prices base 1025 at 2 * ceil(1025 / 8)^2 = 33,282: exactly enough gas reaches the length check
       Failing("base 1025 with exactly its gas", modexpAddr, modexp(1025, 1, 1), 33_282, ModExpTooLong)
-    ).foreach(check)
+    ).foreach(checkOn(EthOnly))
   }
 
   it should "run out of gas first when its gas does not cover the price, as go-ethereum charges before it runs" taggedAs (
@@ -148,10 +153,10 @@ class PrecompileFailureReasonSpec extends AnyFlatSpec with Matchers with BeforeA
       Failing("base 1025, one gas short", modexpAddr, modexp(1025, 1, 1), 33_281, "out of gas"),
       Failing("base 1025, little gas", modexpAddr, modexp(1025, 1, 1), 10_000, "out of gas"),
       Failing("a 2^32 length word", modexpAddr, modexp(BigInt(1) << 32, 1, 1), Plenty, "out of gas")
-    ).foreach(check)
+    ).foreach(checkOn(EthOnly))
   }
 
-  it should "still run an operand longer than 1024 bytes before ETC Bastion and ETH Osaka" taggedAs (
+  it should "still run an operand longer than 1024 bytes where EIP-7823 is off: ETC Spiral, ETC Fork 1, ETH Prague" taggedAs (
     VMTest,
     OlympiaTest
   ) in {
@@ -163,7 +168,8 @@ class PrecompileFailureReasonSpec extends AnyFlatSpec with Matchers with BeforeA
     val prague =
       val header = preAmsterdamHeader(500, 120)
       Chain("ETH Prague", EvmConfig.forBlock(header.number.value, header.unixTimestamp, preAmsterdamConfig), header)
-    for chain <- Seq(spiral, prague) do
+    // ETC Fork 1 defers EIP-7823 and EIP-7883 (B-924): MODEXP keeps EIP-2565 pricing and no operand bound
+    for chain <- Seq(spiral, etcBastion, prague) do
       withClue(s"${chain.name}: ") {
         // EIP-2565: ceil(1025 / 8)^2 / 3 = 5,547
         val (_, result) = run(chain, PrecompiledContracts.ModExpAddr, modexp(1025, 1, 1), 5_547)
@@ -500,7 +506,7 @@ class PrecompileFailureReasonSpec extends AnyFlatSpec with Matchers with BeforeA
   ) in {
     val all = GethFailVectors.flatMap(gethFailures)
     all should have size 59
-    all.foreach(check)
+    all.foreach(checkOn(EthOnly))
   }
 
   private val G1Subgroup = "g1 point is not on correct subgroup"
@@ -589,7 +595,7 @@ class PrecompileFailureReasonSpec extends AnyFlatSpec with Matchers with BeforeA
         Plenty,
         NotCanonical
       )
-    ).foreach(check)
+    ).foreach(checkOn(EthOnly))
   }
 
   it should "price fewer than one MSM or pairing pair as EIP-2537 does, so its error is its length" taggedAs (
@@ -619,7 +625,7 @@ class PrecompileFailureReasonSpec extends AnyFlatSpec with Matchers with BeforeA
       Failing("PAIRING 383 bytes, 37,700 gas", pairing, zeros(383), 37_700, "invalid input length"),
       Failing("PAIRING empty, 37,699 gas", pairing, ByteString.empty, 37_699, "out of gas"),
       Failing("G1MSM 161 bytes, one pair's price less one", g1Msm, zeros(161), 11_999, "out of gas")
-    ).foreach(check)
+    ).foreach(checkOn(EthOnly))
   }
 
   // ── An input go-ethereum would run ───────────────────────────────────────────────────────────────────────────

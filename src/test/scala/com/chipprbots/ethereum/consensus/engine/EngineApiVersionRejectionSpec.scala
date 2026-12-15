@@ -25,6 +25,7 @@ import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.TrieRoot
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
+import com.chipprbots.ethereum.testing.EngineTestChain
 import com.chipprbots.ethereum.testing.Tags.*
 
 // scalastyle:off magic.number
@@ -103,7 +104,7 @@ class EngineApiVersionRejectionSpec extends AnyWordSpec with Matchers:
 
     // Guard: getPayloadV2 must not serve a Cancun payload; the CL must use V3.
     "return -38005 when getPayloadV2 is called for a Cancun-era block" taggedAs (UnitTest, ConsensusTest) in {
-      val controller = new EngineApiController(stubServiceWithBlock(cancunBlock))
+      val controller = new EngineApiController(stubServiceWithBlock(cancunBlock), None, EngineTestChain.config)
       val response = controller.handleRequest(getPayloadRequest("engine_getPayloadV2")).unsafeRunSync()
 
       response.error.map(_.code) shouldBe Some(-38005)
@@ -116,7 +117,7 @@ class EngineApiVersionRejectionSpec extends AnyWordSpec with Matchers:
       UnitTest,
       ConsensusTest
     ) in {
-      val controller = new EngineApiController(stubServiceWithBlock(shanghaiBlock))
+      val controller = new EngineApiController(stubServiceWithBlock(shanghaiBlock), None, EngineTestChain.config)
       val response = controller.handleRequest(getPayloadRequest("engine_getPayloadV3")).unsafeRunSync()
 
       response.error.map(_.code) shouldBe Some(-38005)
@@ -126,7 +127,7 @@ class EngineApiVersionRejectionSpec extends AnyWordSpec with Matchers:
 
     // Guard: getPayloadV1 must not serve a Shanghai-or-later payload; the CL must use V2.
     "return -38005 when getPayloadV1 is called for a Shanghai-era block" taggedAs (UnitTest, ConsensusTest) in {
-      val controller = new EngineApiController(stubServiceWithBlock(shanghaiBlock))
+      val controller = new EngineApiController(stubServiceWithBlock(shanghaiBlock), None, EngineTestChain.config)
       val response = controller.handleRequest(getPayloadRequest("engine_getPayloadV1")).unsafeRunSync()
 
       response.error.map(_.code) shouldBe Some(-38005)
@@ -164,7 +165,7 @@ class EngineApiVersionRejectionSpec extends AnyWordSpec with Matchers:
         Some(JArray(List(preCancunPayload, JArray(Nil), JString(zeroHash32)))),
         Some(JInt(1))
       )
-      val controller = new EngineApiController(stubService)
+      val controller = new EngineApiController(stubService, None, EngineTestChain.config)
       val response = controller.handleRequest(request).unsafeRunSync()
 
       response.error.map(_.code) shouldBe Some(-32602)
@@ -202,7 +203,7 @@ class EngineApiVersionRejectionSpec extends AnyWordSpec with Matchers:
         Seq("excessBlobGas" -> JString("0x0")),
         Seq("blobGasUsed" -> JString("0x0"), "excessBlobGas" -> JString("0x0"))
       )
-      val controller = new EngineApiController(stubService)
+      val controller = new EngineApiController(stubService, None, EngineTestChain.config)
       variants.foreach { fields =>
         val request =
           JsonRpcRequest("2.0", "engine_newPayloadV2", Some(JArray(List(shanghaiPayload(fields*)))), Some(JInt(1)))
@@ -238,7 +239,7 @@ class EngineApiVersionRejectionSpec extends AnyWordSpec with Matchers:
         Some(JArray(List(fcs, attrs))),
         Some(JInt(1))
       )
-      val controller = new EngineApiController(stubService)
+      val controller = new EngineApiController(stubService, None, EngineTestChain.config)
       val response = controller.handleRequest(request).unsafeRunSync()
 
       response.error.map(_.code) shouldBe Some(-38005)

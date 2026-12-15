@@ -191,8 +191,8 @@ class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
       OpCodes.EtcFork1OpCodes.contains(BLOBBASEFEE) shouldBe false
     }
 
-    "include CLZ (EIP-7939 / ECIP-1121)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcFork1OpCodes.contains(CLZ) shouldBe true
+    "exclude CLZ (EIP-7939, deferred by the Fork 1 Meta draft, B-924)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
+      OpCodes.EtcFork1OpCodes.contains(CLZ) shouldBe false
     }
 
     "include TLOAD (EIP-1153)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
@@ -207,8 +207,8 @@ class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
       OpCodes.EtcFork1OpCodes.contains(MCOPY) shouldBe true
     }
 
-    "include BASEFEE (EIP-3198)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      OpCodes.EtcFork1OpCodes.contains(BASEFEE) shouldBe true
+    "exclude BASEFEE (EIP-3198, deferred by the Fork 1 Meta draft, B-924)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
+      OpCodes.EtcFork1OpCodes.contains(BASEFEE) shouldBe false
     }
   }
 
@@ -233,8 +233,12 @@ class Eip4844BlobOpcodeSpec extends AnyWordSpec with Matchers:
       etcOlympiaConfig.byteToOpCode.get(0x4a.toByte) shouldBe None
     }
 
-    "include CLZ in jump table" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-      etcOlympiaConfig.byteToOpCode.get(0x1e.toByte) shouldBe Some(CLZ)
+    "not include CLZ in jump table (EIP-7939, deferred by the Fork 1 Meta draft, B-924)" taggedAs (
+      UnitTest,
+      VMTest,
+      OlympiaTest
+    ) in {
+      etcOlympiaConfig.byteToOpCode.get(0x1e.toByte) shouldBe None
     }
   }
 

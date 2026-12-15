@@ -184,7 +184,7 @@ class TuiRenderer(config: TuiConfig, art: ArtStore = ArtStore.Empty):
               new AttributedString(s" ${c.g.warn.text} ${TuiText.external(notice, c.g)}", c.t.warn.bold()),
               width
             )
-          case None => band(c, FooterKeys(c.tier), width)
+          case None => band(c, FooterKeys(c.tier, c.state.offers(TuiView.Mining)), width)
 
   /** A row of text on the accent band. */
   private def band(c: Ctx, text: String, width: Int): AttributedString =
@@ -225,13 +225,19 @@ class TuiRenderer(config: TuiConfig, art: ArtStore = ArtStore.Empty):
 final case class Frame(lines: Seq[AttributedString], animated: Boolean, regions: Seq[GraphicRegion] = Nil)
 
 object TuiRenderer:
-  /** The footer's keys by tier: the essentials at S, more as the screen widens. Every key is in Help. */
-  private[console] def FooterKeys(tier: Tier): String = tier match
-    case Tier.S => " 1-9 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit"
-    case Tier.M => " 1-9 view  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit"
-    case Tier.L =>
-      " 1-9 view  [ ] next view  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  " +
-        "p pause  r redraw  d detach  q quit"
+  /** The footer's keys by tier: the essentials at S, more as the screen widens. Every key is in Help. `mining`: the
+    * node offers the Mining view, on `0` (spec 031 S8).
+    */
+  private[console] def FooterKeys(tier: Tier, mining: Boolean = false): String =
+    val views = if mining then " 1-9, 0 view" else " 1-9 view"
+    tier match
+      case Tier.S => s"$views  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit"
+      case Tier.M => s"$views  Enter open  Esc back  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit"
+      case Tier.L =>
+        // with 0, "[ ] next view" says "[ ] next": the row then still fits the narrowest L screen (140)
+        val next = if mining then "[ ] next" else "[ ] next view"
+        s"$views  $next  Up Down select  Enter open  Esc back  : prompt  / filter  ? help  v graphics  " +
+          "p pause  r redraw  d detach  q quit"
 
   /** Connection statuses that are waiting for something, each with the word the Peers cell shows: a spinner turns
     * beside it (§4.2).

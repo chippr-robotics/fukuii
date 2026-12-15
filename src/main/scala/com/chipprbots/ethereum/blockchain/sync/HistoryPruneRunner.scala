@@ -94,9 +94,14 @@ final class HistoryPruneRunner(
 
   /** No step starts after this returns; the batch under way is atomic and ends. */
   def stop(): Unit =
+    val _ = stopAwaited()
+
+  /** [[stop]], completing once the run has ended, the batch under way with it (spec 023 S5b-1: a pause waits for it).
+    */
+  def stopAwaited(): Future[Unit] =
     stoppedFlag.set(true)
     maintenance.stop()
-    val _ = cancel()
+    cancel()
 
 /** The downloader the prune's intent is acknowledged by (V-B6): the standalone backfill resumer, while one is alive.
   * The acknowledgement is a message asked of it after the intent is written: its answer says every message it was

@@ -224,7 +224,7 @@ class StdBlockValidatorBlobGasSpec extends AnyFlatSpec with Matchers:
   // ── EIP-8141 "Blob handling": a frame transaction's blobs count like a blob transaction's ──
 
   private def frameTxWithBlobs(n: Int): SignedTransaction =
-    val src = Source.fromResource("eip8141/eips-75fa26cc/tx-hash-vectors.json")
+    val src = Source.fromResource("eip8141/eips-2a8d5a46/tx-hash-vectors.json")
     val raw =
       try
         parse(src.mkString).children.head \ "rawTransaction" match

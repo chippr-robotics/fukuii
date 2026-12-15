@@ -40,6 +40,7 @@ import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.domain.Transaction
 import com.chipprbots.ethereum.domain.TransactionWithAccessList
 import com.chipprbots.ethereum.domain.TransactionWithDynamicFee
+import com.chipprbots.ethereum.domain.TxHash
 import com.chipprbots.ethereum.jsonrpc.NewPendingTransaction
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.SendMessageCmd
@@ -56,6 +57,7 @@ import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.NewPooledTransact
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.NewPooledTransactionHashes72
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.PooledTransactions
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.SignedTransactions
+import com.chipprbots.ethereum.network.p2p.messages.WireProtocol.Disconnect
 import com.chipprbots.ethereum.security.SecureRandomBuilder
 import com.chipprbots.ethereum.testing.NoRandomAccessSeq
 import com.chipprbots.ethereum.testing.Tags.OlympiaTest
@@ -507,12 +509,12 @@ class PendingTransactionsManagerSpec
         .map(_.stx)
         .toSet
 
-  // go-ethereum list.Add: a reinjected tx at a pooled tx's sender and nonce replaces it only past the price bump (ETH);
-  // on ETC, with no such rule, the pooled one is kept. Exactly one tx at that nonce either way.
+  // go-ethereum's and core-geth's list.Add: a reinjected tx at a pooled tx's sender and nonce replaces it only past the
+  // price bump, on both chains (B-875; ETC used to keep the pooled one). Exactly one tx at that nonce either way.
   for (eth, bumped, kept) <- Seq(
       (true, true, "reinjected"),
       (true, false, "pooled"),
-      (false, true, "pooled"),
+      (false, true, "reinjected"),
       (false, false, "pooled")
     )
   do
@@ -598,7 +600,7 @@ class PendingTransactionsManagerSpec
         .toSet
     val (first, second) = (signed(1), signed(2))
     pendingTransactionsManager ! AddTransactions(first, second)
-    // the gate is 3: another tx at nonce 2 is refused
+    // the gate is 3: another tx at nonce 2 is refused (as a replacement of the pooled one: this pool reads no state)
     pendingTransactionsManager ! ProperSignedTransactions(Set(signed(2, value = 11)), PeerId("1"))
     pooled() shouldBe Set(first, second)
     // the second leaves on a reset: the gate is the next nonce after the first, the highest held, as go-ethereum's
@@ -1578,12 +1580,46 @@ class PendingTransactionsManagerSpec
     response.pendingTransactions shouldBe empty
     response.blobTxNetworkBytes shouldBe empty
 
+  // B-898: the sidecar budget removes a blob tx explicitly, which the cache's removal listener does not queue for its
+  // sender's pending-nonce gate (B-895). The gate stayed raised with nothing pooled under it, and this pool reads no
+  // state, so the sender's next tx at the nonce the blob tx left was refused as below the gate (NonceBelowPending).
+  it should "set again the pending-nonce gate of a sender whose blob tx the sidecar budget pushed out (B-898)" taggedAs (
+    UnitTest
+  ) in new TestSetup:
+    val metrics = new TxPoolMetrics
+    val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(sidecarBudget = 300000L), metrics = metrics)
+    val keyPair3: AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
+    val blobs: Seq[SignedTransaction] = Seq(keyPair1, keyPair2, keyPair3).map(blobStx(_))
+    blobs.foreach(blob => ptm ! AddOrOverrideTransaction(blob, Some(networkForm(131330))))
+    pool(this, ptm).pendingTransactions.map(_.stx.tx.hash).toSet shouldBe blobs.drop(1).map(_.hash).toSet
+    // keyPair1 has nothing pooled: its tx at nonce 0 is taken
+    val next: SignedTransactionWithSender = newStx(0, tx.copy(nonce = 0), keyPair1)
+    ptm ! AddTransactions(Set(next))
+    pool(this, ptm).pendingTransactions.map(_.stx.tx.hash) should contain(next.tx.hash)
+    metrics.snapshot.rejected shouldBe empty
+
+  it should "set again the pending-nonce gate of a sender whose blob tx alone exceeds the sidecar budget (B-898)" taggedAs (
+    UnitTest
+  ) in new TestSetup:
+    val metrics = new TxPoolMetrics
+    val ptm: ActorRef[Command] = spawnPtm(config = poolConfig(sidecarBudget = 100000L), metrics = metrics)
+    ptm ! AddOrOverrideTransaction(blobStx(keyPair1), Some(networkForm(131330)))
+    pool(this, ptm).pendingTransactions shouldBe empty
+    val next: SignedTransactionWithSender = newStx(0, tx.copy(nonce = 0), keyPair1)
+    ptm ! AddTransactions(Set(next))
+    pool(this, ptm).pendingTransactions.map(_.stx.tx.hash) shouldBe Seq(next.tx.hash)
+    metrics.snapshot.rejected shouldBe Map("SidecarOverBudget" -> 1L)
+
   // ---- PooledTransactions: blob sidecar checks before admission ------------------------------------------------------
   //
   // go-ethereum adds a reply's txs through the pool's full validation, the sidecar's KZG proofs included, and drops the
   // peer whose tx fails with a KZG or sidecar-format error (eth/fetcher/tx_fetcher.go Enqueue). The rows use real
   // sidecars: one zero blob, its commitment and proofs, against a head at Cancun (version-0 sidecar, blob proof) or at
   // Osaka (version-1 sidecar, cell proofs).
+
+  /** The sender of the blob replacement test: its account is in the pool's state, so it is fixed before the pool. */
+  private object BlobReplacement:
+    val keyPair: AsymmetricCipherKeyPair = crypto.generateKeyPair(new java.security.SecureRandom())
 
   private object RealSidecar:
     import ethereum.ckzg4844.CKZG4844JNI
@@ -1645,9 +1681,10 @@ class PendingTransactionsManagerSpec
 
   class BlobDeliverySetup(
       headTimestamp: Long,
+      state: Map[Address, com.chipprbots.ethereum.domain.Account] = Map.empty,
       poolTimeout: Option[FiniteDuration] = None,
       clock: () => Long = () => System.currentTimeMillis()
-  ) extends TestSetupWithHead(headTimestamp, poolTimeout, clock):
+  ) extends TestSetupWithHead(headTimestamp, state, poolTimeout, clock):
     def realBlobTx(versionedHash: ByteString = RealSidecar.versionedHash): SignedTransaction =
       val keyPair = crypto.generateKeyPair(secureRandom)
       SignedTransaction.sign(
@@ -2212,6 +2249,60 @@ class PendingTransactionsManagerSpec
     eventually(pooled shouldBe Seq(blob.hash.value))
     peerManager.expectNoMessage(200.millis)
 
+  // B-875 review N6c: a peer's blob replacement, delivered with its sidecar, takes the old tx's place and sidecar: the
+  // old one is not served again, the new one is, with its own.
+  it should "replace a pooled blob tx with a peer's delivered one at blobpool's 100% bump, sidecar and all" taggedAs (
+    UnitTest
+  ) in new BlobDeliverySetup(
+    headTimestamp = 100L,
+    state = Map(
+      Address(BlobReplacement.keyPair) -> com.chipprbots.ethereum.domain
+        .Account(balance = com.chipprbots.ethereum.domain.UInt256(BigInt(10).pow(24)))
+    )
+  ):
+    def blobTx(tip: BigInt, maxFee: BigInt, blobFee: BigInt): SignedTransaction =
+      SignedTransaction.sign(
+        BlobTransaction(
+          chainId = chainConfig.chainId.value,
+          nonce = 0,
+          maxPriorityFeePerGas = tip,
+          maxFeePerGas = maxFee,
+          gasLimit = GasAmount(21000),
+          receivingAddress = Some(Address(42)),
+          value = 0,
+          payload = ByteString.empty,
+          accessList = Nil,
+          maxFeePerBlobGas = blobFee,
+          blobVersionedHashes = List(BlobVersionedHash(RealSidecar.versionedHash))
+        ),
+        BlobReplacement.keyPair,
+        Some(chainConfig.chainId.value)
+      )
+    def form(stx: SignedTransaction): ByteString =
+      RealSidecar.version0(stx, Seq(RealSidecar.blob), Seq(RealSidecar.blobProof(RealSidecar.blob)))
+    val base = BaseFeeCalculator.InitialBaseFee
+    val original: SignedTransaction = blobTx(1, base * 2, BigInt(10).pow(9))
+    deliver(Seq(original), Map(original.hash.value -> form(original)))
+    eventually(pooled shouldBe Seq(original.hash.value))
+    // one wei short of doubling the blob fee cap: refused, the original kept
+    val short: SignedTransaction = blobTx(2, base * 4, BigInt(10).pow(9) * 2 - 1)
+    deliver(Seq(short), Map(short.hash.value -> form(short)))
+    pooled shouldBe Seq(original.hash.value)
+    val replacement: SignedTransaction = blobTx(2, base * 4, BigInt(10).pow(9) * 2)
+    deliver(Seq(replacement), Map(replacement.hash.value -> form(replacement)))
+    eventually(pooled shouldBe Seq(replacement.hash.value))
+    def served(hash: ByteString): ETHPackets.PooledTransactions =
+      pendingTransactionsManager ! ServePooledTransactions(BigInt(7), Seq(hash), peer1.id)
+      etcPeerManager.expectMsgType[SendMessageCmd].message.underlyingMsg match
+        case reply: ETHPackets.PooledTransactions => reply
+        case other                                => fail(s"Unexpected: $other")
+    val forOld: PooledTransactions = served(original.hash.value)
+    forOld.txs shouldBe empty
+    forOld.blobTxRawBytes shouldBe empty
+    val forNew: PooledTransactions = served(replacement.hash.value)
+    forNew.txs.map(_.hash) shouldBe Seq(replacement.hash)
+    forNew.blobTxRawBytes.get(replacement.hash.value) shouldBe Some(form(replacement))
+
   it should "not admit a peer's blob tx whose blob proof does not verify, and drop the peer, at a Cancun head" taggedAs (
     UnitTest
   ) in new BlobDeliverySetup(headTimestamp = 100L):
@@ -2263,9 +2354,7 @@ class PendingTransactionsManagerSpec
 
   // B-910: the payload build serves a version-1 sidecar's cell proofs as the pool holds them, so every sidecar the pool
   // stores must have been verified. A peer's re-delivery of a pooled tx skipped the check; admission then aged the tx
-  // out first and, where nothing held its nonce (the sender's gate lifted by a head reset), took it again, as new,
-  // with the re-delivered sidecar, unverified. This spec pins the check itself: the bad sidecar is refused and its
-  // peer dropped before admission is reached, whatever the nonce gate would then have said.
+  // out first and took it again, as new, with the re-delivered sidecar, unverified.
   it should "verify the sidecar of a pooled tx a peer delivers again past its lifetime, and refuse a bad one" taggedAs (
     UnitTest
   ) in new BlobDeliverySetup(
@@ -2293,18 +2382,47 @@ class PendingTransactionsManagerSpec
     peerManager.expectMsg(PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id))
     pooled shouldBe empty
 
-  it should "not verify the same bytes again for a pooled tx delivered again past its lifetime" taggedAs UnitTest in
+  it should "take the same bytes again without verifying them twice, past the tx's lifetime" taggedAs UnitTest in
     (new BlobDeliverySetup(headTimestamp = 200L, poolTimeout = Some(2.minutes), clock = () => BlobRedelivery.now.get()):
       val blob: SignedTransaction = realBlobTx()
       val good: ByteString = RealSidecar.version1(blob, Seq(RealSidecar.blob), RealSidecar.cellProofs(RealSidecar.blob))
       deliver(Seq(blob), Map(blob.hash.value -> good))
       eventually(pooled shouldBe Seq(blob.hash.value))
-      sidecarChecks.get() shouldBe 1
+      sidecarChecks.get shouldBe 1
       BlobRedelivery.now.addAndGet(3.minutes.toMillis)
       deliver(Seq(blob), Map(blob.hash.value -> good))
+      eventually(pooled shouldBe Seq(blob.hash.value))
       peerManager.expectNoMessage(200.millis)
-      // verified once, on its first delivery: the same bytes again are not
-      sidecarChecks.get() shouldBe 1
+      // the bytes it stores: verified once, on their way in
+      sidecarChecks.get shouldBe 1
+    )
+
+  // The complement of the skip: other bytes for a pooled tx, valid ones, are verified, and the stored bytes stay.
+  it should "verify once, and keep the stored bytes of, a pooled tx a peer delivers again with other valid bytes" taggedAs UnitTest in
+    (new BlobDeliverySetup(headTimestamp = 150L):
+      val blob: SignedTransaction = realBlobTx()
+      // at a Prague head, the EIP-4844 form
+      val legacy: ByteString =
+        RealSidecar.version0(blob, Seq(RealSidecar.blob), Seq(RealSidecar.blobProof(RealSidecar.blob)))
+      deliver(Seq(blob), Map(blob.hash.value -> legacy))
+      eventually(pooled shouldBe Seq(blob.hash.value))
+      sidecarChecks.get shouldBe 1
+
+      // at an Osaka head, the same tx again in the EIP-7594 form: other bytes, valid
+      headNow.set(200L)
+      deliver(
+        Seq(blob),
+        Map(
+          blob.hash.value -> RealSidecar.version1(blob, Seq(RealSidecar.blob), RealSidecar.cellProofs(RealSidecar.blob))
+        )
+      )
+      eventually(sidecarChecks.get shouldBe 2)
+      peerManager.expectNoMessage(200.millis)
+      pooled shouldBe Seq(blob.hash.value)
+      pendingTransactionsManager
+        .ask[BlobSidecarsResponse](ref => GetBlobSidecarsReq(Seq(blob.hash.value), ref))
+        .futureValue
+        .networkForms shouldBe Map(blob.hash.value -> legacy)
     )
 
   it should "ask for the cells of, and keep the peer of, a blob tx delivered without its blobs (ETH72 form), at an Osaka head" taggedAs (
@@ -2530,8 +2648,12 @@ class PendingTransactionsManagerSpec
   /** A pool on an ETH chain with the Amsterdam fixture schedule (Prague 120, Osaka 180, Amsterdam 360), whose best
     * block header sits at `headTimestamp`. No state storage, so admission ends at the tip check.
     */
+  /** A pool at a head at `headTimestamp`; with `state`, the head's state holds it and the pool reads it (the peer
+    * path's state check, and a replacement's rules, B-875).
+    */
   class TestSetupWithHead(
       headTimestamp: Long,
+      state: Map[Address, com.chipprbots.ethereum.domain.Account] = Map.empty,
       // a peer tx's lifetime, and the pool's clock (B-910)
       poolTimeout: Option[FiniteDuration] = None,
       clock: () => Long = () => System.currentTimeMillis()
@@ -2564,19 +2686,43 @@ class PendingTransactionsManagerSpec
         )
       )
 
+    private val stateStorage =
+      com.chipprbots.ethereum.db.storage.StateStorage
+        .createTestStateStorage(com.chipprbots.ethereum.db.dataSource.EphemDataSource())
+        ._1
+    private val stateRoot: Array[Byte] =
+      import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
+      import MerklePatriciaTrie.defaultByteArraySerializable
+      state
+        .foldLeft(
+          MerklePatriciaTrie[Array[Byte], com.chipprbots.ethereum.domain.Account](stateStorage.getBackingStorage(0))(
+            using
+            defaultByteArraySerializable,
+            com.chipprbots.ethereum.domain.Account.accountSerializer
+          )
+        ) { case (trie, (address, account)) => trie.put(crypto.kec256(address.toArray), account) }
+        .getRootHash
+
+    /** The head's timestamp, which a spec may move (B-910: a sidecar delivered at one fork, again at the next). */
+    val headNow: java.util.concurrent.atomic.AtomicLong = new java.util.concurrent.atomic.AtomicLong(headTimestamp)
+
     /** How many times the pool has verified a peer's blob sidecar (the full check, KZG proofs included). */
     val sidecarChecks: java.util.concurrent.atomic.AtomicInteger = new java.util.concurrent.atomic.AtomicInteger(0)
 
-    private val head: Block = Block(
-      header = com.chipprbots.ethereum.Fixtures.Blocks.ValidBlock.header.copy(
-        unixTimestamp = com.chipprbots.ethereum.domain.Timestamp(headTimestamp),
-        extraFields = HefPostOlympia(BaseFeeCalculator.InitialBaseFee)
-      ),
+    private def head: Block = Block(
+      header = locally {
+        val header = com.chipprbots.ethereum.Fixtures.Blocks.ValidBlock.header.copy(
+          unixTimestamp = com.chipprbots.ethereum.domain.Timestamp(headNow.get()),
+          extraFields = HefPostOlympia(BaseFeeCalculator.InitialBaseFee)
+        )
+        if state.isEmpty then header
+        else header.copy(stateRoot = com.chipprbots.ethereum.domain.TrieRoot(ByteString(stateRoot)))
+      },
       body = BlockBody(transactionList = Nil, uncleNodesList = Nil)
     )
 
     private val readerAtHead: BlockchainReader =
-      new BlockchainReader(null, null, null, null, null, null, null, null):
+      new BlockchainReader(null, null, null, stateStorage, null, null, null, null):
         override def getBestBlockHeader: Option[com.chipprbots.ethereum.domain.BlockHeader] = Some(head.header)
         override def getBestBlock: Option[Block] = Some(head)
 
@@ -2588,7 +2734,7 @@ class PendingTransactionsManagerSpec
         peerMessageBus.ref,
         pendingTxTopic,
         blockchainReader = readerAtHead,
-        stateStorage = null,
+        stateStorage = if state.isEmpty then null else stateStorage,
         chainConfig = chainConfig,
         clock = clock,
         peerSidecarCheck = Some { (tx, sidecar, at) =>
@@ -2664,6 +2810,288 @@ class PendingTransactionsManagerSpec
         keyPair: AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
     ): SignedTransactionWithSender =
       SignedTransactionWithSender(SignedTransaction.sign(tx, keyPair, Some(0x3d)), Address(keyPair))
+
+  // ---- B-873: flood control on the manager's judged deliveries -------------------------------------------------
+
+  /** A pool whose flood window is 1 s and whose thresholds are 1 and 2 refusals a second: two refusals throttle a peer,
+    * a third disconnects it. The clock is moved by hand and the keep draw always drops.
+    */
+  trait FloodSetup extends TestSetup:
+    val floodNow = new java.util.concurrent.atomic.AtomicLong(1_000L)
+    val floodMetrics = new TxPoolMetrics
+    def floodPoolSize: Int = 300
+    def floodConfig: TxFloodConfig =
+      TxFloodConfig.Default.copy(
+        window = 1.second,
+        throttlePerSecond = 1,
+        disconnectPerSecond = 2,
+        throttleKeepPercent = 0
+      )
+    def floodBus: org.apache.pekko.actor.typed.ActorRef[PeerEventBusActor.Command] = peerMessageBus.ref
+    lazy val floodPtm: org.apache.pekko.actor.typed.ActorRef[Command] = testKit.spawn(
+      PendingTransactionsManager(
+        new TxPoolConfig:
+          override val txPoolSize: Int = floodPoolSize
+          override val pendingTxManagerQueryTimeout: FiniteDuration = Timeouts.veryLongTimeout
+          override val transactionTimeout: FiniteDuration = Timeouts.veryLongTimeout
+          override val getTransactionFromPoolTimeout: FiniteDuration = Timeouts.veryLongTimeout
+          override val floodControl: TxFloodConfig = floodConfig
+        ,
+        peerManager.ref,
+        etcPeerManager.ref,
+        floodBus,
+        pendingTxTopic,
+        txGossipGate = TxGossipGate.alwaysOpen,
+        metrics = floodMetrics,
+        clock = () => floodNow.get,
+        floodRandom = _ => 0
+      ),
+      s"ptm-flood-${java.util.UUID.randomUUID()}"
+    )
+    def handshake(peer: Peer): Unit =
+      floodPtm ! WrappedPeerEvent(PeerEvent.PeerHandshakeSuccessful(peer, new HandshakeResult {}))
+    def announce(peer: Peer, stx: SignedTransactionWithSender): Unit =
+      floodPtm ! WrappedPeerEvent(
+        PeerEvent.MessageFromPeer(
+          ETHPackets.NewPooledTransactionHashes(Seq(0.toByte), Seq(BigInt(100)), Seq(stx.tx.hash.value)),
+          peer.id
+        )
+      )
+    def pooledHashes: Set[TxHash] =
+      floodPtm
+        .ask[PendingTransactionsResponse](ref => GetPendingTransactionsReq(ref))
+        .futureValue
+        .pendingTransactions
+        .map(_.stx.tx.hash)
+        .toSet
+
+    /** `peer` re-delivers `stx`, already pooled: a refusal that counts. */
+    def refuse(peer: Peer, stx: SignedTransactionWithSender): Unit =
+      floodPtm ! ProperSignedTransactions(Set(stx), peer.id)
+    def requestsTo(peer: Peer, within: FiniteDuration = Timeouts.shortTimeout): Boolean =
+      etcPeerManager
+        .receiveWhile(within) { case m => m }
+        .exists {
+          case NetworkPeerManagerActor.SendMessageCmd(enc, id) =>
+            id == peer.id && enc.underlyingMsg.isInstanceOf[ETHPackets.GetPooledTransactions]
+          case _ => false
+        }
+    def disconnectCmds(
+        within: FiniteDuration = Timeouts.shortTimeout
+    ): Seq[PeerManagerActor.DisconnectPeerFireAndForgetCmd] =
+      peerManager.receiveWhile(within) { case c: PeerManagerActor.DisconnectPeerFireAndForgetCmd => c }
+
+  "PendingTransactionsManager flood control" should "count a refused delivery, and disconnect the peer once past the rate" taggedAs (
+    UnitTest
+  ) in (new FloodSetup:
+    handshake(peer1)
+    val known: SignedTransactionWithSender = newStx()
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    refuse(peer1, known)
+    refuse(peer1, known)
+    disconnectCmds() shouldBe empty
+    refuse(peer1, known)
+    eventually(floodMetrics.snapshot.floodCounted shouldBe 3L)
+    disconnectCmds() shouldBe Seq(
+      PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer1.id, Disconnect.Reasons.UselessPeer)
+    )
+    floodMetrics.snapshot.floodDisconnected shouldBe Map("flood" -> 1L)
+  )
+
+  it should "not request what a throttled peer announces, and request it from another peer" taggedAs (UnitTest) in (new FloodSetup:
+    handshake(peer1)
+    handshake(peer2)
+    val known: SignedTransactionWithSender = newStx()
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    refuse(peer1, known)
+    refuse(peer1, known) // 2 in a 1 s window: above 1 a second
+    val wanted: SignedTransactionWithSender = newStx()
+    announce(peer1, wanted)
+    eventually(floodMetrics.snapshot.floodThrottled shouldBe Map("announcements" -> 1L))
+    requestsTo(peer1) shouldBe false
+    announce(peer2, wanted)
+    requestsTo(peer2) shouldBe true
+  )
+
+  it should "still process a PooledTransactions reply from a throttled peer" taggedAs (UnitTest) in (new FloodSetup:
+    handshake(peer1)
+    val known: SignedTransactionWithSender = newStx()
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    val wanted: SignedTransactionWithSender = newStx(tx = tx.copy(gasLimit = GasAmount(21000)))
+    announce(peer1, wanted) // asked for while the peer is in good standing
+    val requestId: BigInt = etcPeerManager
+      .receiveWhile(Timeouts.shortTimeout) { case m => m }
+      .collectFirst {
+        case NetworkPeerManagerActor.SendMessageCmd(enc, id)
+            if id == peer1.id && enc.underlyingMsg.isInstanceOf[ETHPackets.GetPooledTransactions] =>
+          enc.underlyingMsg.asInstanceOf[ETHPackets.GetPooledTransactions].requestId
+      }
+      .get
+    refuse(peer1, known)
+    refuse(peer1, known)
+    floodPtm ! WrappedPeerEvent(
+      PeerEvent.MessageFromPeer(ETHPackets.PooledTransactions(requestId, Seq(wanted.tx), Seq(100)), peer1.id)
+    )
+    eventually(pooledHashes should contain(wanted.tx.hash))
+  )
+
+  it should "leave a trusted peer alone" taggedAs (UnitTest) in (new FloodSetup:
+    val nodeId: ByteString = ByteString(Array.fill[Byte](64)(7))
+    val trusted: Peer = peer1.copy(nodeId = Some(nodeId))
+    floodPtm ! WrappedPeerEvent(
+      PeerEvent.TrustedPeersChanged(Set(com.chipprbots.ethereum.utils.ByteStringUtils.toHex(nodeId)))
+    )
+    handshake(trusted)
+    val known: SignedTransactionWithSender = newStx()
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    (1 to 5).foreach(_ => refuse(trusted, known))
+    disconnectCmds() shouldBe empty
+    floodMetrics.snapshot.floodDisconnected shouldBe empty
+  )
+
+  it should "act on nothing in observe-only mode, and still count" taggedAs (UnitTest) in (new FloodSetup:
+    override def floodConfig: TxFloodConfig = super.floodConfig.copy(observeOnly = true)
+    handshake(peer1)
+    val known: SignedTransactionWithSender = newStx()
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    (1 to 3).foreach(_ => refuse(peer1, known))
+    eventually(floodMetrics.snapshot.floodDisconnected shouldBe Map("flood" -> 1L))
+    disconnectCmds() shouldBe empty
+    announce(peer1, newStx())
+    requestsTo(peer1) shouldBe true
+  )
+
+  it should "forget a peer when it disconnects" taggedAs (UnitTest) in (new FloodSetup:
+    handshake(peer1)
+    val known: SignedTransactionWithSender = newStx()
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    refuse(peer1, known)
+    refuse(peer1, known)
+    announce(peer1, newStx())
+    eventually(floodMetrics.snapshot.floodThrottled shouldBe Map("announcements" -> 1L))
+    floodPtm ! WrappedPeerEvent(PeerEvent.PeerDisconnected(peer1.id))
+    handshake(peer1)
+    announce(peer1, newStx())
+    requestsTo(peer1) shouldBe true
+  )
+
+  it should "exempt a peer named by a set published before the pool was spawned (B-873)" taggedAs (UnitTest) in (new FloodSetup:
+    val nodeId: ByteString = ByteString(Array.fill[Byte](64)(9))
+    val bus: ActorRef[com.chipprbots.ethereum.network.PeerEventBusActor.Command] =
+      testKit.spawn(PeerEventBusActor.behavior(), s"flood-bus-${java.util.UUID.randomUUID()}")
+    override def floodBus = bus
+    // the static nodes of a node's start, published while nothing was listening
+    bus ! PeerEventBusActor.PublishCmd(
+      PeerEvent.MaintainedPeersChanged(Set(com.chipprbots.ethereum.utils.ByteStringUtils.toHex(nodeId)))
+    )
+    val maintained: Peer = peer1.copy(nodeId = Some(nodeId))
+    handshake(maintained)
+    val known: SignedTransactionWithSender = newStx()
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    // B-912: the set reaches the pool from the bus, as the replay of the pool's own subscription, not from this
+    // thread; nothing above orders it before the refusals below, and under load the bus ran after them. The pool has
+    // answered, so its setup ran and its subscription is on the bus; a subscription made now is answered after it, so
+    // once this one's replay is back the pool's is in the pool's mailbox, ahead of anything sent from here on. That
+    // relies on floodPtm's default FIFO mailbox: a priority or other custom mailbox would break the ordering
+    val replayed: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[PeerEvent] =
+      testKit.createTestProbe[PeerEvent]()
+    bus ! PeerEventBusActor.SubscribeCmd(
+      PeerEventBusActor.SubscriptionClassifier.MaintainedPeersClassifier,
+      replayed.ref
+    )
+    replayed.expectMessageType[PeerEvent.MaintainedPeersChanged]
+    (1 to 5).foreach(_ => refuse(maintained, known))
+    // the pool has handled the refusals once it answers this, so a disconnect would already be on its way
+    pooledHashes should contain(known.tx.hash)
+    disconnectCmds() shouldBe empty
+    floodMetrics.snapshot.floodDisconnected shouldBe empty
+  )
+
+  it should "count nothing for a replacement it cannot judge without state" taggedAs (UnitTest) in (new FloodSetup:
+    handshake(peer1)
+    val key: AsymmetricCipherKeyPair = crypto.generateKeyPair(secureRandom)
+    def replacement(value: Int): SignedTransactionWithSender = newStx(tx = tx.copy(value = value), keyPair = key)
+    floodPtm ! ProperSignedTransactions(Set(replacement(1)), peer2.id)
+    (2 to 8).foreach(v => floodPtm ! ProperSignedTransactions(Set(replacement(v)), peer1.id))
+    eventually(pooledHashes should have size 1)
+    disconnectCmds() shouldBe empty
+    floodMetrics.snapshot.floodCounted shouldBe 0L
+    floodMetrics.snapshot.floodDisconnected shouldBe empty
+  )
+
+  it should "do nothing at all when flood control is off" taggedAs (UnitTest) in (new FloodSetup:
+    override def floodConfig: TxFloodConfig = super.floodConfig.copy(enabled = false)
+    handshake(peer1)
+    val known: SignedTransactionWithSender = newStx()
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    (1 to 6).foreach(_ => refuse(peer1, known))
+    // the pool has answered every refusal by now: a query queued behind them
+    pooledHashes should contain(known.tx.hash)
+    disconnectCmds() shouldBe empty
+    floodMetrics.snapshot.floodCounted shouldBe 0L
+    floodMetrics.snapshot.floodDisconnected shouldBe empty
+    announce(peer1, newStx())
+    requestsTo(peer1) shouldBe true
+  )
+
+  it should "count nothing for a tx that passed every rule and that the pool's size bound pushed out" taggedAs (
+    UnitTest
+  ) in (new FloodSetup:
+    override def floodPoolSize: Int = 0 // every put is evicted at once: the newcomer is the one pushed out
+    handshake(peer1)
+    val stx: SignedTransactionWithSender = newStx(tx = tx.copy(gasLimit = GasAmount(21000)))
+    floodPtm ! ProperSignedTransactions(Set(stx), peer1.id)
+    pooledHashes shouldBe empty // answered behind the delivery
+    floodMetrics.snapshot.floodCounted shouldBe 0L
+    disconnectCmds() shouldBe empty
+  )
+
+  it should "count a tx the stateless filter dropped once, and not again with the rest of its message" taggedAs (
+    UnitTest
+  ) in (new FloodSetup:
+    handshake(peer1)
+    val known: SignedTransactionWithSender = newStx(tx = tx.copy(gasLimit = GasAmount(21000)))
+    floodPtm ! AddTransactions(known)
+    eventually(pooledHashes should contain(known.tx.hash))
+    // one tx the filter refuses for its gas, one the pool then refuses as already pooled: two refusals, not three
+    val cheap: SignedTransaction = newStx(tx = tx.copy(gasLimit = GasAmount(1))).tx
+    val toPool: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[Command] =
+      testKit.createTestProbe[PendingTransactionsManager.Command]()
+    val bus: org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[PeerEventBusActor.Command] =
+      testKit.createTestProbe[PeerEventBusActor.Command]()
+    val filterFlood = new TxFloodEnforcer(
+      new TxFloodControl(floodConfig, () => floodNow.get, _ => 0),
+      floodMetrics,
+      (_, _) => ()
+    )
+    val filter: ActorRef[com.chipprbots.ethereum.transactions.SignedTransactionsFilterActor.Command] = testKit.spawn(
+      SignedTransactionsFilterActor(
+        toPool.ref,
+        bus.ref,
+        () => com.chipprbots.ethereum.domain.Timestamp.Zero,
+        _ => (),
+        () => true,
+        flood = filterFlood
+      )
+    )
+    filter ! SignedTransactionsFilterActor.PeerSignedTransactions(
+      ETHPackets.SignedTransactions(Seq(cheap, known.tx)),
+      peer1.id
+    )
+    val forwarded: ProperSignedTransactions = toPool.expectMessageType[ProperSignedTransactions](Timeouts.normalTimeout)
+    forwarded.signedTransactions.map(_.tx) shouldBe Set(known.tx)
+    floodPtm ! forwarded
+    pooledHashes should contain(known.tx.hash) // the pool has judged the delivery
+    floodMetrics.snapshot.floodCounted shouldBe 2L
+  )
 
   trait TestSetup extends SecureRandomBuilder:
     implicit val classicSystem: org.apache.pekko.actor.ActorSystem = testKit.system.classicSystem

@@ -26,7 +26,9 @@ Understanding these modes helps operators:
 8. [Mode Selection Guide](#mode-selection-guide)
 9. [Configuration Examples](#configuration-examples)
 10. [Migration Between Modes](#migration-between-modes)
-11. [Troubleshooting](#troubleshooting)
+11. [Several Chains on One Host](#several-chains-on-one-host)
+12. [Roles](#roles)
+13. [Troubleshooting](#troubleshooting)
 
 ## Operating Mode Overview
 
@@ -1357,6 +1359,91 @@ fukuii.mining.coinbase = "0xYOUR_ADDRESS"
 | Mining → Full | ✅ Keep data | ❌ No re-sync needed | Minutes |
 | Any → Boot | ❌ Remove blockchain data | ❌ No blockchain sync | Minutes |
 | Boot → Any | ❌ No blockchain data | ✅ Full sync required | Varies |
+
+## Several Chains on One Host
+
+One fukuii process serves one chain (spec 023). To run ETC and Mordor, or Mordor and Sepolia, on one host, start one
+process per chain, each with its own datadir, P2P and discovery port, JSON-RPC port, metrics port and, for an Engine
+API chain, its own `network.engine-api.port` and JWT secret:
+
+```bash
+./bin/fukuii etc                                        # ~/.fukuii/etc, P2P 30303, RPC 8545, metrics 9095
+./bin/fukuii -Dconfig.file=/etc/fukuii/mordor-host.conf # second process: moved datadir and ports
+```
+
+where `mordor-host.conf` is:
+
+```hocon
+include classpath("conf/mordor.conf")
+fukuii {
+  datadir = ${user.home}"/.fukuii/mordor"
+  network.server-address.port = 30304
+  network.discovery.port = 30304
+  network.rpc.http.port = 8547
+  metrics.port = 9096
+}
+```
+
+In Docker, that is one service per chain; `ops/barad-dur/multi-etc-mordor/docker-compose.yml` is a worked example.
+
+The in-process multi-instance runtime (`fukuii runtime`, `conf/multi-instance.conf`) was removed in 0.14.x. `fukuii
+runtime` exits 2 with a pointer here, and a configuration that holds a `fukuii-runtime.instances` block is refused at
+start. To migrate, move each `instances.<chain> { fukuii { ... } }` block into its own file under `fukuii { ... }` and
+start one process with it (`-Dconfig.file=<file>`). Each instance already had its own datadir, so the data carries over with no resync; give
+each process its own heap (`-Xmx`) where one JVM's covered both.
+
+## Roles
+
+A fukuii process runs one chain in one **role** (spec 023): `ingest` syncs, imports, serves RPC and (on ETC) mines; it
+is the single-node profile and every launch without `--role` is one.
+
+| | `ingest` | `replica`, `archive` | `sim` |
+| --- | --- | --- | --- |
+| P2P (30303), discovery, port forwarding | yes | no | no |
+| Engine API (8551) | if enabled | never | never |
+| Sync | yes | no: the follower apply loop is spec 026's | no |
+| Mining, stratum | if enabled | never (a config error) | never |
+| JSON-RPC HTTP, WS, IPC | yes | yes | yes |
+
+A role serves only the JSON-RPC methods it can answer truthfully; any other answers `-32020` ("method m is not served
+by role r", with `data: {role, method}`), before the namespace check: peers and P2P control, the transaction pool,
+transaction submission, mining and the stratum pool, `engine_*` and `testing_*` are `ingest`'s; traces are `archive`'s
+(and `sim`'s); a follower serves blocks, receipts, logs and state. The full table is spec 023's
+`contracts/role-matrix.md`.
+
+Transactions enter the chain through `ingest` only. A `replica`, `archive` or `sim` process forwards each
+`eth_sendRawTransaction` to the URL in `fukuii.tx-forward.endpoint`, the chain's ingest JSON-RPC listener, and returns
+the ingest's answer unchanged, its errors included (`-32021` while the ingest is fenced). It never sends a transaction to
+a peer. Each process forwards at most `tx-forward.max-per-second` a second (default 50); a request over the cap answers
+`-32022` ("transaction forwarding rate cap exceeded", `data: {maxPerSecond}`) and is not sent. With no endpoint the
+method answers `-32020`. When the ingest does not answer within `tx-forward.timeout` (default 5 s), cannot be reached or
+answers something that is not JSON-RPC, the caller gets `-32603` "transaction forwarding to the ingest failed: <reason>"
+and the transaction may or may not be in the ingest's pool: resend it. Point the endpoint at the
+ingest itself: each forwarded request carries `X-Fukuii-Forwarded: 1`, and a non-ingest process that receives one answers
+`-32020` instead of forwarding it again, with one WARN line that names the misconfiguration. `eth_sendTransaction` and
+`personal_sendTransaction` are not forwarded: they sign with a key the ingest holds, so send them to the ingest. An
+`https` endpoint uses the TLS profile `tx-forward.tls-profile` (default `system`). The counter
+`app_txforward_requests_total{outcome=answered|capped|failed}` counts what the forwarder did, and on the ingest
+`app_txpool_admission_duration_seconds{outcome=admitted|refused}` times each local admission.
+
+```hocon
+fukuii.tx-forward {
+  endpoint = "http://mordor-ingest:8545"
+  max-per-second = 50
+  timeout = "5.seconds"
+}
+```
+
+In this release only `ingest` starts: `replica` and `archive` are refused at start until they follow the chain (spec
+026), and `sim` until spec 018 Track R lands. The table is what each role binds once it does.
+
+```bash
+./bin/fukuii mordor                          # ingest
+./bin/fukuii --chain mordor --role ingest    # the same launch
+```
+
+A datadir records the role it was made for; a process of another role refuses it (`[DatadirOwnedByOtherRole]`), so a
+follower's store is never opened by an ingest and the reverse.
 
 ## Troubleshooting
 

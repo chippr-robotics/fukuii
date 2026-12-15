@@ -58,6 +58,9 @@ class McpServiceSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
     null.asInstanceOf[TransactionMappingStorage]
   )
 
+  private val McpToolRegistryNames: Set[String] =
+    com.chipprbots.ethereum.jsonrpc.mcp.McpToolRegistry.getAllTools().map(_.name).toSet
+
   "McpService" should {
 
     "initialize with correct protocol version and server info" in {
@@ -79,14 +82,35 @@ class McpServiceSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
 
       response.isRight shouldBe true
       val result = response.getOrElse(throw new Exception("Expected Right"))
-      result.tools.length should be >= 5
+      // 15 node and chain tools, and the 11 stratum tools of B-896 (6 reads, 5 miner writes)
+      result.tools.length shouldBe 26
+      result.tools.map(_.name).distinct.length shouldBe result.tools.length
       (result.tools.map(_.name) should contain).allOf(
         "mcp_node_status",
         "mcp_node_info",
         "mcp_blockchain_info",
         "mcp_sync_status",
-        "mcp_peer_list"
+        "mcp_peer_list",
+        "stratum_status",
+        "stratum_workers",
+        "stratum_found_blocks",
+        "stratum_bans",
+        "stratum_miners",
+        "stratum_miner",
+        "stratum_miner_point_here",
+        "stratum_miner_restore",
+        "stratum_miner_restart",
+        "stratum_miner_enable_pool",
+        "stratum_miner_disable_pool"
       )
+      result.tools.count(_.annotations.exists(_.destructiveHint.contains(true))) shouldBe 5
+    }
+
+    "answer the stratum tools with stratum not enabled where the node has none" in {
+      val response = service.toolsCall(McpToolsCallRequest("stratum_status", None)).unsafeRunSync()
+      val result = response.getOrElse(throw new Exception("Expected Right"))
+      result.content.head.text should include("Stratum is not enabled")
+      result.isError shouldBe None
     }
 
     "execute node_info tool successfully" in {
@@ -138,11 +162,14 @@ class McpServiceSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
 
       response.isRight shouldBe true
       val result = response.getOrElse(throw new Exception("Expected Right"))
-      result.prompts.length should be >= 3
+      result.prompts.length shouldBe 6
       (result.prompts.map(_.name) should contain).allOf(
         "mcp_node_health_check",
         "mcp_sync_troubleshooting",
-        "mcp_peer_management"
+        "mcp_peer_management",
+        "mcp_mining_operations",
+        "mcp_stratum_health_check",
+        "mcp_stratum_miner_window"
       )
     }
 
@@ -154,6 +181,18 @@ class McpServiceSpec extends ScalaTestWithActorTestKit with AnyWordSpecLike with
       val result = response.getOrElse(throw new Exception("Expected Right"))
       result.description shouldBe defined
       result.messages should not be empty
+    }
+
+    "get the stratum prompts, which name only tools that exist" in {
+      val tools = McpToolRegistryNames
+      Seq("mcp_stratum_health_check", "mcp_stratum_miner_window").foreach { name =>
+        val result = service.promptsGet(McpPromptsGetRequest(name, None)).unsafeRunSync().toOption.get
+        result.messages should not be empty
+        val text = org.json4s.native.JsonMethods.compact(org.json4s.native.JsonMethods.render(result.messages.head))
+        val named = "stratum_[a-z_]+".r.findAllIn(text).toSet
+        named should not be empty
+        named.diff(tools) shouldBe empty
+      }
     }
 
     "return error for unknown prompt" in {

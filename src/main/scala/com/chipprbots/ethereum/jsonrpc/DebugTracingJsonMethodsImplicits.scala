@@ -158,8 +158,10 @@ object DebugTracingJsonMethodsImplicits extends JsonMethodsImplicits:
     * and `result`. debug_traceTransaction / debug_traceCall are NOT wrapped this way — they correctly return the bare
     * result object.
     */
-  private def encodeTxTraceResult(r: TxTraceResult): JValue =
-    JObject("txHash" -> encodeAsHex(r.txHash), "result" -> r.result)
+  private[ethereum] def encodeTxTraceResult(r: TxTraceResult): JValue =
+    r.error match
+      case Some(message) => JObject("txHash" -> encodeAsHex(r.txHash), "error" -> JString(message))
+      case None          => JObject("txHash" -> encodeAsHex(r.txHash), "result" -> r.result)
 
   /** Decodes an optional TraceConfig from a JSON object parameter. Absent or JNull → default TraceConfig(), which must
     * match go-ethereum's zero-value logger.Config: memory and returnData OFF, stack and storage ON.

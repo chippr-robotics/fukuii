@@ -10,6 +10,7 @@ import scala.concurrent.Future
 
 import org.bouncycastle.util.encoders.Hex
 
+import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncMetrics
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.GcPressureSampler
@@ -85,6 +86,9 @@ private[actors] trait FrontierRebuildBfsState:
   def HealingTraversalParallelism: Int
   def HealingMinParallelism: Int
   def HealingReservedCores: Int
+
+  /** Spec 023 S5b-1: the count a walk runs under, so that a pause waits for it to end (it writes the BFS queue). */
+  def offActorWrites: OffActorWrites = OffActorWrites.Unwatched
 
 /** What the verification launchers (C-H3, `HealVerification`) call in `FrontierRebuildBfs`: the walk's launcher, from
   * one seed. A separate trait, so the C-H2 interfaces stay as recorded. `onComplete` gets the walk's token (its
@@ -551,7 +555,8 @@ private[actors] trait FrontierRebuildBfs extends FrontierRebuildApi:
     verificationBFSRunning = true
     currentWalk = Some(walk)
     walkSkips.set(0L)
-    val running = Future {
+    // Spec 023 S5b-1: counted, so that a pause waits for the walk to end; a cancelled walk ends at its next check
+    val running = offActorWrites.run {
       // The missing-node count, or why the walk ended without one: what it threw, or `None` when it was cancelled.
       val outcome: Either[Option[Throwable], Long] =
         try

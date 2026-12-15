@@ -180,7 +180,7 @@ class GraphicsRenderSpec extends AnyFlatSpec with Matchers with OptionValues wit
   "v" should "ask for the next graphics mode, and be in Help and in the widest footer" taggedAs (UnitTest) in {
     press(TuiFixtures.syncedEtc(), Key.Char('v'))._2 shouldBe Seq(Effect.CycleGraphics)
     press(TuiFixtures.syncedEtc(), Key.Char('V'))._2 shouldBe Seq(Effect.CycleGraphics)
-    Bindings.helpRows.map(_._1) should contain("v")
+    Bindings.helpRows(TuiView.values.toSeq).map(_._1) should contain("v")
     TuiRenderer.FooterKeys(Tier.L) should include("v graphics")
   }
 

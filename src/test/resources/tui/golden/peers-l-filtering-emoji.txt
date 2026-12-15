@@ -22,9 +22,9 @@
  [7] System       │                                                                                                                                             
  [8] Logs         │                 ·                                                                                                                           
  [9] Ops          │─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-                  │ Peers   8 handshaked of 50 max · 3 in · 5 out · filter 'besu'                                                                               
- graphics text    │   id          dir  address                 client                best        score  trend  age                                              
-                  │   0x11a2…9b   out  203.0.113.36:30303      besu/v24.1.2          21,884,100  0.930  ↓      1h 43m                                           
+ [0] Mining       │ Peers   8 handshaked of 50 max · 3 in · 5 out · filter 'besu'                                                                               
+                  │   id          dir  address                 client                best        score  trend  age                                              
+ graphics text    │   0x11a2…9b   out  203.0.113.36:30303      besu/v24.1.2          21,884,100  0.930  ↓      1h 43m                                           
                   │   0x28b7…10   out  203.0.113.41:30303      besu/v24.1.2          21,884,101  0.880  →      1h 15m                                           
                   │   0x3fcd…85   in   203.0.113.46:30303      besu/v24.1.2          21,884,102  0.830  ↑      47m 48s                                          
                   │   0x9e37…52   out  203.0.113.11:30303      besu/v24.1.2          21,884,101  0.580  →      4h 4m                                            

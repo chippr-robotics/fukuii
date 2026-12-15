@@ -24,8 +24,11 @@ import com.chipprbots.ethereum.utils.ByteUtils.bigIntToBytes
   */
 class EtcForkScheduleSpec extends AnyWordSpec with Matchers:
 
+  /** The reading and ordering rules, Fork 2's included: `fromConfigAllowingFork2`, as a node's `fromConfig` refuses any
+    * Fork 2 key (B-925, tested below).
+    */
   private def parse(conf: String, networkType: NetworkType = NetworkType.ETC): EtcForkSchedule =
-    EtcForkSchedule.fromConfig(ConfigFactory.parseString(conf), networkType)
+    EtcForkSchedule.fromConfigAllowingFork2(ConfigFactory.parseString(conf), networkType)
 
   private def rejects(conf: String, networkType: NetworkType = NetworkType.ETC): String =
     intercept[IllegalArgumentException](parse(conf, networkType)).getMessage
@@ -60,7 +63,42 @@ class EtcForkScheduleSpec extends AnyWordSpec with Matchers:
     }
   }
 
-  "EtcForkSchedule.fromConfig" should {
+  "EtcForkSchedule.fromConfig, a node's path" should {
+    def load(conf: String) = EtcForkSchedule.fromConfig(ConfigFactory.parseString(conf), NetworkType.ETC)
+
+    "refuse an ETC Fork 2 key by block number or by timestamp, naming it (B-925)" in {
+      for conf <- Seq(
+          "etc-fork-1-block-number = 10\netc-fork-2-block-number = 20",
+          s"etc-fork-1-block-number = 10\netc-fork-2-timestamp = $T",
+          s"etc-fork-1-timestamp = $T\netc-fork-2-timestamp = ${T + 10}",
+          "etc-fork-1-block-number = 10\netc-fork-2-block-number = 10"
+        )
+      do
+        withClue(s"$conf: ") {
+          val message = intercept[IllegalArgumentException](load(conf)).getMessage
+          message should include(
+            if conf.contains("etc-fork-2-block-number") then "etc-fork-2-block-number" else "etc-fork-2-timestamp"
+          )
+          message should include("B-925")
+          message should include("cannot be scheduled yet")
+        }
+    }
+
+    "refuse Fork 2 before checking its order, so the reason is the refusal" in {
+      intercept[IllegalArgumentException](load("etc-fork-2-block-number = 2")).getMessage should include("B-925")
+    }
+
+    "accept Fork 2 left null (unscheduled) beside Fork 1" in {
+      load("etc-fork-1-block-number = 10\netc-fork-2-block-number = null") shouldBe
+        EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(10)))
+    }
+
+    "still read Fork 1 alone" in {
+      load(s"etc-fork-1-timestamp = $T") shouldBe EtcForkSchedule(fork1 = Some(ForkActivation.AtTimestamp(T)))
+    }
+  }
+
+  "EtcForkSchedule's reading and ordering rules (fromConfigAllowingFork2)" should {
     "be empty when no key is set (every shipped chain)" in {
       parse("") shouldBe EtcForkSchedule.Empty
     }
@@ -262,13 +300,17 @@ class EtcForkScheduleSpec extends AnyWordSpec with Matchers:
 
     "accept a timestamp schedule beside the 10^18 sentinel, which is no fork" in {
       val conf = ConfigFactory
-        .parseString(
-          s"etc-fork-1-timestamp = $T\netc-fork-2-timestamp = $T\nolympia-block-number = \"1000000000000000000\""
-        )
+        .parseString(s"etc-fork-1-timestamp = $T\nolympia-block-number = \"1000000000000000000\"")
         .withFallback(etcRaw)
-      BlockchainConfig.fromRawConfig(conf).etcForkSchedule shouldBe EtcForkSchedule(
-        Some(ForkActivation.AtTimestamp(T)),
-        Some(ForkActivation.AtTimestamp(T))
+      BlockchainConfig.fromRawConfig(conf).etcForkSchedule shouldBe EtcForkSchedule(Some(ForkActivation.AtTimestamp(T)))
+    }
+
+    "refuse ETC Fork 2 in a full chain conf (B-925)" in {
+      val conf = ConfigFactory
+        .parseString(s"etc-fork-1-timestamp = $T\netc-fork-2-timestamp = ${T + 10}")
+        .withFallback(etcRaw)
+      intercept[IllegalArgumentException](BlockchainConfig.fromRawConfig(conf)).getMessage should include(
+        "etc-fork-2-timestamp is set"
       )
     }
 

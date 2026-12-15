@@ -26,13 +26,14 @@ import com.chipprbots.ethereum.vm.MockWorldState.PS
   *   - F04 (C13): pre-EIP-150 CALL, CALLCODE and DELEGATECALL with a request of 2^64 + 5 or 2^256 - 1: out of gas in
   *     `calcGas`, the stack unchanged, the full request charged (`gasCap` returns the raw request when
   *     `subGasCapDivisor` is `None`).
-  *   - F05 (C15): the Bastion + Olympia Zero opcodes on the ETC table (Olympia's until spec 032 slice 6 retired it):
-  *     MCOPY, CLZ, BASEFEE, TLOAD and TSTORE.
+  *   - F05 (C15): ETC Fork 1's opcodes on the ETC table: MCOPY, TLOAD and TSTORE; CLZ and BASEFEE are absent, as the
+  *     Fork 1 Meta draft (ECIPs PR #592) defers them (B-924).
   *
   * RP-2 added, at S0 level (landing in S1's tests-first commit, as S0 has merged):
   *   - F08 and L10's opcode half: SHL, SHR and SAR on every shift, on each era from Agharta on (ShiftOpcodeRows);
   *   - F09: EXP's charged gas on every era, 10 per exponent byte to Homestead and 50 from EIP-160 on;
-  *   - P23: NUMBER, GASLIMIT, DIFFICULTY, CHAINID and BASEFEE at ETC mainnet and Mordor magnitudes.
+  *   - P23: NUMBER, GASLIMIT, DIFFICULTY and CHAINID at ETC mainnet and Mordor magnitudes; BASEFEE invalid on ETC Fork
+  *     1 (B-924).
   *
   * RP-3 added F10 (forge C12): SLOAD then SLOAD, and SLOAD then SSTORE, at Magneto, cold then warm.
   *
@@ -214,14 +215,16 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
   // ── F05 ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
   test(
-    "F05 the Bastion + Olympia Zero opcodes on the ETC table: MCOPY, CLZ, BASEFEE, TLOAD, TSTORE",
+    "F05 ETC Fork 1's opcodes on the ETC table: MCOPY, TLOAD, TSTORE; no CLZ or BASEFEE (B-924)",
     UnitTest,
     VMTest
   ) {
     val era = EtcForkMatrix.BastionZero
     val config = era.evmConfig
     config.opCodeList shouldBe EvmConfig.EtcFork1OpCodes
-    for op <- Seq(MCOPY, CLZ, BASEFEE, TLOAD, TSTORE) do config.opCodeFor(op.code) shouldBe Some(op)
+    for op <- Seq(MCOPY, TLOAD, TSTORE) do config.opCodeFor(op.code) shouldBe Some(op)
+    // the Fork 1 Meta draft defers EIP-7939 and EIP-3198: 0x1e and 0x48 stay invalid
+    for op <- Seq(CLZ, BASEFEE) do config.opCodeFor(op.code) shouldBe None
     def run(op: OpCode, stack: Stack, gas: BigInt = StartGas, memory: Memory = Memory.empty): PS =
       op.execute(state(config, era.header, stack, gas = gas, memory = memory))
 
@@ -244,19 +247,6 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
     val copied = run(MCOPY, operands(u(32), Zero, u(32)), memory = memoryOf(word.bytes))
     copied.memory shouldBe memoryOf(word.bytes ++ word.bytes)
     (StartGas - copied.gas) shouldBe 9 // 3 + one copied word 3 + expansion from 32 to 64 bytes 3
-
-    // CLZ (EIP-7939).
-    for (value, count) <- Seq(Zero -> 256, u(1) -> 255, u(pow2(64)) -> 191, u(pow2(255)) -> 0, Max -> 0) do
-      withClue(s"CLZ ${value.toHexString}: ") {
-        val out = run(CLZ, operands(value))
-        words(out.stack) shouldBe Seq(u(count))
-        (StartGas - out.gas) shouldBe 5
-      }
-
-    // BASEFEE (EIP-3198): the header's base fee.
-    val baseFee = run(BASEFEE, Stack.empty())
-    words(baseFee.stack) shouldBe Seq(u(EtcForkMatrix.TestHeaderBaseFee))
-    (StartGas - baseFee.gas) shouldBe 2
 
     // TSTORE then TLOAD (EIP-1153), with keys on the sign bit and at the top.
     for (key, value) <- Seq(u(pow2(255)) -> Max, Max -> u(pow2(255)), u(1) -> u(1)) do
@@ -349,9 +339,8 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
 
   // ── P23 (RP-2): the ETC header words ──────────────────────────────────────────────────────────────────────────
 
-  test("P23 NUMBER, GASLIMIT, DIFFICULTY, CHAINID and BASEFEE at ETC mainnet and Mordor magnitudes", UnitTest, VMTest) {
+  test("P23 NUMBER, GASLIMIT, DIFFICULTY and CHAINID at ETC mainnet and Mordor magnitudes", UnitTest, VMTest) {
     import com.chipprbots.ethereum.domain.BlockHeader
-    import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
     import com.chipprbots.ethereum.domain.BlockNumber
     import com.chipprbots.ethereum.domain.Difficulty
     import com.chipprbots.ethereum.domain.GasAmount
@@ -411,12 +400,6 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
       }
     mordorConfig.blockchainConfig.chainId.value shouldBe 63
 
-    // BASEFEE at the Bastion + Olympia Zero test block, at the header's value and at large ones. The opcode reads the
-    // header; a valid Zero header holds 0 (BastionOlympiaZeroMatrixSpec), these are the word edges.
-    val olympia = EtcForkMatrix.BastionZero
-    push(BASEFEE, olympia.evmConfig, olympia.header) shouldBe Seq(u(EtcForkMatrix.TestHeaderBaseFee))
-    for fee <- Seq(BigInt(1), pow2(63), pow2(64) - 1, pow2(64), pow2(255), pow2(256) - 1) do
-      withClue(s"BASEFEE $fee: ") {
-        push(BASEFEE, olympia.evmConfig, olympia.header.copy(extraFields = HefPostOlympia(fee))) shouldBe Seq(u(fee))
-      }
+    // BASEFEE at the ETC Fork 1 test block: not in the table, although the header carries a base fee (B-924).
+    EtcForkMatrix.BastionZero.evmConfig.opCodeFor(BASEFEE.code) shouldBe None
   }

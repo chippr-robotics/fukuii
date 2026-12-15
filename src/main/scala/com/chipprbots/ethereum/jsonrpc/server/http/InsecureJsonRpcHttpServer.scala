@@ -4,6 +4,7 @@ import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.http.cors.scaladsl.model.HttpOriginMatcher
 import org.apache.pekko.http.scaladsl.Http
 
+import com.chipprbots.ethereum.admin.RpcGate
 import com.chipprbots.ethereum.jsonrpc.*
 import com.chipprbots.ethereum.jsonrpc.graphql.GraphQLService
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController
@@ -14,7 +15,8 @@ class InsecureJsonRpcHttpServer(
     val jsonRpcController: JsonRpcBaseController,
     val jsonRpcHealthChecker: JsonRpcHealthChecker,
     val config: JsonRpcHttpServerConfig,
-    override val graphQLService: Option[GraphQLService] = None
+    override val graphQLService: Option[GraphQLService] = None,
+    override val rpcGate: RpcGate = RpcGate.Open
 )(implicit val actorSystem: ActorSystem)
     extends JsonRpcHttpServer
     with Logger:

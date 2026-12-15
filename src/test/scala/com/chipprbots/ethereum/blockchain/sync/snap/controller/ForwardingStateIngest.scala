@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.blockchain.sync.snap.controller
 
+import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
@@ -27,7 +28,8 @@ final private[snap] class ForwardingStateIngest(
     reader: => BlockchainReader,
     writer: => BlockchainWriter,
     validators: => MptStorage => StateValidator,
-    bfs: => Option[BfsQueueStorage] = ForwardingStateIngest.notReached("bfsQueue")
+    bfs: => Option[BfsQueueStorage] = ForwardingStateIngest.notReached("bfsQueue"),
+    offActorWrites: => OffActorWrites = OffActorWrites.Unwatched
 ) extends StateIngest:
   def appState: AppStateStorage = app
   def stateTries: StateStorage = tries
@@ -48,6 +50,8 @@ final private[snap] class ForwardingStateIngest(
   def storageDone: SnapStorageDoneStorage = ForwardingStateIngest.notReached("storageDone")
   // The healing store (spec 016 C-H1): the healing spawn reads it; by-name like the rest.
   def bfsQueue: Option[BfsQueueStorage] = bfs
+  // spec 023 S5b-1: no controller waits on a module stub's off-actor writes.
+  def writes: OffActorWrites = offActorWrites
 
 private[snap] object ForwardingStateIngest:
   def notReached(member: String): Nothing =
@@ -70,3 +74,4 @@ final private[snap] class ForwardingStateIngestForProgress(progress: SnapSyncPro
   def snapProgress: SnapSyncProgressStorage = progress
   def storageDone: SnapStorageDoneStorage = ForwardingStateIngest.notReached("storageDone")
   def bfsQueue: Option[BfsQueueStorage] = ForwardingStateIngest.notReached("bfsQueue")
+  def writes: OffActorWrites = OffActorWrites.Unwatched

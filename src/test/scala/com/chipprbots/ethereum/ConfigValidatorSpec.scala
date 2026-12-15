@@ -12,7 +12,7 @@ import org.slf4j.LoggerFactory
 import com.chipprbots.ethereum.testing.Tags.*
 
 // scalastyle:off magic.number
-class ConfigValidatorSpec extends AnyFlatSpec with Matchers:
+class ConfigValidatorSpec extends AnyFlatSpec with Matchers with org.scalatest.LoneElement:
 
   /** Minimal valid config with no port conflicts. */
   private val baseConfig: String =
@@ -152,6 +152,42 @@ class ConfigValidatorSpec extends AnyFlatSpec with Matchers:
     errors.exists(_.contains("multiple times")) shouldBe true
   }
 
+  it should "report error when the admin port equals an enabled JSON-RPC port (spec 023)" taggedAs UnitTest in {
+    val errors = ConfigValidator.validate(
+      cfg("admin.enabled = true\nadmin.port = 8546\nnetwork.rpc.http.enabled = true")
+    )
+    errors should have size 1
+    errors.head should include("8546")
+    errors.head should include("(admin)")
+  }
+
+  it should "report error when the admin port equals the P2P port" taggedAs UnitTest in {
+    val errors = ConfigValidator.validate(cfg("admin.enabled = true\nadmin.port = 30303"))
+    errors.loneElement should include("30303")
+  }
+
+  it should "report error when the metrics port equals the admin port, and not when metrics is off" taggedAs
+    UnitTest in {
+      val clash = ConfigValidator.validate(
+        cfg("admin.enabled = true\nadmin.port = 13798\nmetrics.enabled = true\nmetrics.port = 13798")
+      )
+      clash.loneElement should include("13798")
+      ConfigValidator.validate(
+        cfg("admin.enabled = true\nadmin.port = 13798\nmetrics.enabled = false\nmetrics.port = 13798")
+      ) shouldBe empty
+    }
+
+  it should "report error when the metrics port equals the Engine API port" taggedAs UnitTest in {
+    val errors = ConfigValidator.validate(
+      cfg("metrics.enabled = true\nmetrics.port = 8551\nnetwork.engine-api.enabled = true")
+    )
+    errors.loneElement should include("(metrics)")
+  }
+
+  it should "not check the admin port when the admin listener is disabled" taggedAs UnitTest in {
+    ConfigValidator.validate(cfg("admin.enabled = false\nadmin.port = 30303")) shouldBe empty
+  }
+
   it should "not report conflict when HTTP port equals P2P port but HTTP is disabled" taggedAs UnitTest in {
     val errors = ConfigValidator.validate(
       cfg("network.rpc.http.enabled = false\nnetwork.rpc.http.port = 30303")
@@ -229,7 +265,7 @@ class ConfigValidatorSpec extends AnyFlatSpec with Matchers:
         .getConfig("fukuii")
         .withValue("state.path-live", com.typesafe.config.ConfigValueFactory.fromAnyRef(true))
         .withValue("sync.do-snap-sync", com.typesafe.config.ConfigValueFactory.fromAnyRef(true))
-    Seq("etc", "mordor", "sepolia", "eth", "hoodi", "plataberget").foreach { network =>
+    Seq("etc", "mordor", "sepolia", "eth", "hoodi", "plataberget", "hegota-devnet-0").foreach { network =>
       withClue(network)(ConfigValidator.stateGuardErrors(guarded(network)) shouldBe empty)
     }
     ConfigValidator.stateGuardErrors(cfg("state.path-live = false\nsync.snap-sync.storage-scheme = \"hash\"")) shouldBe
@@ -264,11 +300,46 @@ class ConfigValidatorSpec extends AnyFlatSpec with Matchers:
     ConfigValidator.stateGuardErrors(ConfigFactory.load().getConfig("fukuii")) shouldBe empty
   }
 
-  it should "refuse it for an instance of a multi-instance run too" taggedAs UnitTest in {
-    val instance = cfg("state.path-live = true\nsync.snap-sync.storage-scheme = \"hash\"")
-    val root = ConfigFactory.empty().withValue("fukuii-runtime.instances.guarded.fukuii", instance.root())
-    val refused = the[IllegalArgumentException] thrownBy com.chipprbots.ethereum.runtime.FukuiiRuntime.fromConfig(root)
-    refused.getMessage should (include("Instance guarded").and(include("fukuii.state.path-live")))
+  "fukuii.role" should "be refused when it is not a role, and accepted for each role" taggedAs UnitTest in {
+    ConfigValidator.roleErrors(cfg("role = relay")).head should (include("fukuii.role").and(include("ingest, replica")))
+    ConfigValidator.roleErrors(cfg("role = ingest")) shouldBe empty
+    // the followers wait for spec 026 and B-816, sim for spec 018 Track R (S9)
+    List("replica", "archive").foreach { r =>
+      ConfigValidator.roleErrors(cfg(s"role = $r")).loneElement should
+        (include(s"fukuii.role = $r").and(include("spec 026")).and(include("B-816")))
+    }
+    ConfigValidator.roleErrors(cfg("role = sim")).loneElement should (include("fukuii.role = sim").and(include("S9")))
+    ConfigValidator.validate(cfg("role = relay")).exists(_.contains("fukuii.role")) shouldBe true
+  }
+
+  it should "refuse a miner or a stratum server on any role but ingest" taggedAs UnitTest in {
+    ConfigValidator
+      .roleErrors(cfg("role = replica\nmining.mining-enabled = true"))
+      .exists(_.contains("mining-enabled")) shouldBe true
+    ConfigValidator
+      .roleErrors(cfg("role = sim\nmining.stratum.enabled = true"))
+      .exists(_.contains("stratum.enabled")) shouldBe true
+    ConfigValidator.roleErrors(cfg("role = ingest\nmining.mining-enabled = true")) shouldBe empty
+  }
+
+  "fukuii.admin.drain-timeout" should "be accepted when positive, absent, and as shipped, and refused otherwise" taggedAs
+    UnitTest in {
+      ConfigValidator.adminErrors(cfg("admin.drain-timeout = 30s")) shouldBe empty
+      ConfigValidator.adminErrors(cfg("admin.drain-timeout = 1ms")) shouldBe empty
+      ConfigValidator.adminErrors(cfg("")) shouldBe empty
+      ConfigValidator.adminErrors(ConfigFactory.load().getConfig("fukuii")) shouldBe empty
+      List("0s", "0", "-5s").foreach { t =>
+        ConfigValidator.validate(cfg(s"admin.drain-timeout = $t")).loneElement should
+          (include("fukuii.admin.drain-timeout").and(include("longer than zero")))
+      }
+    }
+
+  "a fukuii-runtime block" should "be refused, naming the removed runtime" taggedAs UnitTest in {
+    val root = ConfigFactory.empty().withValue("fukuii-runtime.instances.etc.fukuii", cfg("").root())
+    val errors = ConfigValidator.validateRoot(root)
+    errors should have size 1
+    errors.head should (include("fukuii-runtime.instances").and(include("one process per chain")))
+    ConfigValidator.validateRoot(ConfigFactory.load()) shouldBe empty
   }
 
   "the Ephemery refresh-timeout" should "be accepted from 10 s to 300 s, and refused outside" taggedAs UnitTest in {
@@ -293,4 +364,57 @@ class ConfigValidatorSpec extends AnyFlatSpec with Matchers:
       errors should have size 1
       errors.head should include("fukuii.ephemery.refresh-timeout")
     }
+  }
+
+  // Spec 024 T027 (SC-003): a refused registry is a fatal startup error, found on the raw configuration before any
+  // datadir is created. Fukuii.start runs validate first, so the datadir below never exists.
+  "ConfigValidator.registryErrors" should "refuse an invalid operator entry, naming the file, before the datadir exists" taggedAs
+    UnitTest in {
+      import com.chipprbots.ethereum.chainspec.ChainSpecFixtures.*
+      val chains = java.nio.file.Files.createTempDirectory("chains-failfast")
+      val datadir = chains.resolve("datadir-never-created")
+      try
+        val file = writeEntry(chains, "mynet", entry("sepolia").unset("chain-id"))
+        val fukuii = cfg(s"db.rocksdb.path = \"$datadir\"")
+          .withFallback(shippedBlockchains.set("custom-chains-dir", chains.toString).atPath("blockchains"))
+        val errors = ConfigValidator.validate(fukuii)
+        errors.loneElement should startWith("[MissingRequiredField]")
+        errors.head should include(file.toAbsolutePath.toString)
+        java.nio.file.Files.exists(datadir) shouldBe false
+      finally
+        java.nio.file.Files
+          .walk(chains)
+          .sorted(java.util.Comparator.reverseOrder[java.nio.file.Path]())
+          .forEach(p => java.nio.file.Files.deleteIfExists(p))
+    }
+
+  it should "refuse a selected network the registry does not hold" taggedAs UnitTest in {
+    import com.chipprbots.ethereum.chainspec.ChainSpecFixtures.*
+    val errors = ConfigValidator.registryErrors(shippedBlockchains.set("network", "nosuchnet").atPath("blockchains"))
+    errors.loneElement should startWith("[UnknownChainKey]")
+  }
+
+  // Spec 024 slice 4 (DC-5): the profile is checked against the selected chain before anything starts.
+  it should "refuse a profile whose mining.protocol contradicts the chain" taggedAs UnitTest in {
+    import com.chipprbots.ethereum.chainspec.ChainSpecFixtures.*
+    val fukuii = cfg("""mining.protocol = "pow"
+                       |network.engine-api.enabled = true""".stripMargin)
+      .withFallback(shippedBlockchains.set("network", "sepolia").atPath("blockchains"))
+    ConfigValidator.validate(fukuii).loneElement should startWith("[ProfileConsensusMismatch]")
+  }
+
+  it should "refuse a merged engine-api chain with the Engine API off, unless the process is an offline tool" taggedAs
+    UnitTest in {
+      import com.chipprbots.ethereum.chainspec.ChainSpecFixtures.*
+      val fukuii = cfg("").withFallback(shippedBlockchains.set("network", "sepolia").atPath("blockchains"))
+      ConfigValidator.validate(fukuii).loneElement should startWith("[EngineApiNotConfigured]")
+      ConfigValidator.validate(fukuii, offline = true) shouldBe empty
+      ConfigValidator.registryErrors(fukuii) shouldBe empty
+    }
+
+  it should "check nothing when the registry is switched off" taggedAs UnitTest in {
+    import com.chipprbots.ethereum.chainspec.ChainSpecFixtures.*
+    ConfigValidator.registryErrors(
+      shippedBlockchains.set("network", "nosuchnet").set("registry.enabled", false).atPath("blockchains")
+    ) shouldBe empty
   }

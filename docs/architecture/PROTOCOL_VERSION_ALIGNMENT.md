@@ -125,6 +125,6 @@ The implementation ensures:
 
 ## References
 
-- [DevP2P Specification](https://github.com/ethereum/devp2p)
-- [ETH Protocol Specification](https://github.com/ethereum/devp2p/blob/master/caps/eth.md)
+- [DevP2P Specification](https://github.com/ethereum/network-specs)
+- [ETH Protocol Specification](https://github.com/ethereum/network-specs/blob/master/execution/eth.md)
 - [Geth Implementation](https://github.com/ethereum/go-ethereum)

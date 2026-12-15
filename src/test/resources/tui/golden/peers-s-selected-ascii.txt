@@ -21,4 +21,4 @@
    0x5384..78  out  Geth/v1.13.5          21,884,101  3h 30m                    
    0x6526..72  in   fukuii/v0.11.0        21,884,102  1h 4m                     
    + 27 more                                                                    
- 1-9 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit      
+ 1-9, 0 view  : prompt  / filter  ? help  p pause  r redraw  d detach  q quit   

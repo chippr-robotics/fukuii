@@ -721,7 +721,7 @@ private[actors] class StorageRangeCoordinatorImpl(
       case (Some(done), Some((file, expected))) =>
         val record = excludedRecorder.recordNow
         val selfRef = self
-        val token = taskFileSweep.start(flatBatchEc)(work =>
+        val token = taskFileSweep.start(flatBatchEc, stateIngest.writes)(work =>
           ExcludedTaskFile.recordUnfinished(file, expected, done, record, work.cancelled, chunkDone = work.chunkDone)
         )((t, outcome) => selfRef ! TaskFileSwept(t, outcome))
         timers.startSingleTimer(TaskFileSweepTimedOut(token), ExcludedSweep.NoChunkLimit)

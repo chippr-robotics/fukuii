@@ -161,7 +161,10 @@ object BackgroundAudit:
       readEc: Option[ExecutionContext] = None,
       settings: Settings = Settings(),
       nanoTime: () => Long = () => System.nanoTime(),
-      positions: Option[PositionRepairs] = None
+      positions: Option[PositionRepairs] = None,
+      // Spec 023 S5b-1: the repairs and deletes by position, the writes this audit runs off its thread, are counted here
+      // so that SyncController's pause waits for them
+      writes: OffActorWrites = OffActorWrites.Unwatched
   )
 
   sealed trait Command
@@ -222,7 +225,8 @@ object BackgroundAudit:
       networkPeerManager: ActorRef[NetworkPeerManagerActor.Command],
       peerEventBus: ActorRef[PeerEventBusActor.Command],
       syncConfig: SyncConfig,
-      positions: Option[PositionRepairs] = None
+      positions: Option[PositionRepairs] = None,
+      writes: OffActorWrites = OffActorWrites.Unwatched
   ): Behavior[Command] =
     apply(
       Deps(
@@ -238,7 +242,8 @@ object BackgroundAudit:
           )
         ),
         privateFetcher(networkPeerManager, peerEventBus, syncConfig),
-        positions = positions
+        positions = positions,
+        writes = writes
       )
     )
 
@@ -773,7 +778,8 @@ object BackgroundAudit:
                   // store that has failed closed throws.
                   writing = true
                   val gen = generation
-                  val work = Future(repairs.repairNodeAt(hole.position.key, hole.hash, bytes.toArray))(using readEc)
+                  val work =
+                    deps.writes.run(repairs.repairNodeAt(hole.position.key, hole.hash, bytes.toArray))(using readEc)
                   ctx.pipeToSelf(work)(outcome => PositionRepaired(gen, hole, outcome))
                   Behaviors.same
                 case _ =>
@@ -896,7 +902,7 @@ object BackgroundAudit:
           // Off the actor, as the repair is: it waits for a head move under way.
           writing = true
           val gen = generation
-          val work = Future(repairs.deleteBadNodeAt(hole.position.key, hole.hash))(using readEc)
+          val work = deps.writes.run(repairs.deleteBadNodeAt(hole.position.key, hole.hash))(using readEc)
           ctx.pipeToSelf(work)(outcome => PositionDeleted(gen, hole, where, outcome))
           true
         case _ =>

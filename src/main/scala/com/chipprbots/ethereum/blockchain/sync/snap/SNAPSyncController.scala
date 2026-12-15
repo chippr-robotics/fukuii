@@ -114,7 +114,11 @@ private class SNAPSyncControllerImpl(
     peerScoringManager: Option[PeerScoringManager] = None,
     // Implements `SnapFinalizationState.handoff` (spec 018 C5a part 10): the end of a sync on the unified state layout,
     // built from the node's path state storage when the guard is on. None on the hash layout.
-    val handoff: Option[SyncHandoff] = None
+    val handoff: Option[SyncHandoff] = None,
+    // Spec 023 S5b-1: the writes this sync runs off its actors' threads, counted for SyncController, which waits for
+    // them before it answers a pause. Handed to the modules through `stateIngest.writes`.
+    offActorWrites: com.chipprbots.ethereum.blockchain.sync.OffActorWrites =
+      com.chipprbots.ethereum.blockchain.sync.OffActorWrites.Unwatched
 )(implicit val ec: ExecutionContext)
     extends CoordinatorHandles
     with PhaseFlags
@@ -255,7 +259,8 @@ private class SNAPSyncControllerImpl(
     StateIngest.Durability.Default,
     snapProgressStorage,
     storageDoneStorage,
-    bfsQueueStorageOpt
+    bfsQueueStorageOpt,
+    offActorWrites
   )
 
   // Storage-task completion markers (prefixed keys in the app-state column family): written by StorageRangeCoordinator
@@ -1621,7 +1626,10 @@ object SNAPSyncController:
       headerChainCheck: HeaderChainCheck = HeaderChainCheck.LinkOnly,
       peerScoringManager: Option[PeerScoringManager] = None,
       // Spec 018 C5a part 10: the hand-off onto the unified state layout. None on the hash layout.
-      handoff: Option[SyncHandoff] = None
+      handoff: Option[SyncHandoff] = None,
+      // Spec 023 S5b-1: SyncController's count of the writes this sync runs off its actors' threads.
+      offActorWrites: com.chipprbots.ethereum.blockchain.sync.OffActorWrites =
+        com.chipprbots.ethereum.blockchain.sync.OffActorWrites.Unwatched
   )(implicit ec: ExecutionContext): Behavior[Command] =
     Behaviors.setup[Command] { ctx =>
       Behaviors.withTimers[Command] { timers =>
@@ -1650,7 +1658,8 @@ object SNAPSyncController:
           terminalTotalDifficultyOverride,
           headerChainCheck,
           peerScoringManager,
-          handoff
+          handoff,
+          offActorWrites
         )
         impl.withHistoryIntent(impl.start()) // #1378: start() arms the 5s PollHandshakedPeers timer that populates the
         //          controller's peerListHelper. Calling startSnapSync() directly bypasses it,

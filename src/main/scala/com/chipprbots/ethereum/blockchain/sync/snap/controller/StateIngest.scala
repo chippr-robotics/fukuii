@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.blockchain.sync.snap.controller
 
+import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
@@ -140,6 +141,11 @@ private[sync] trait StateIngest:
     */
   def bfsQueue: Option[BfsQueueStorage]
 
+  /** The writes SNAP runs off its actors' threads, counted for the controller that waits on them before it answers a
+    * pause (spec 023 S5b-1): the controller's own in production, an unwatched one in a fixture that stands in for it.
+    */
+  def writes: OffActorWrites
+
 private[sync] object StateIngest:
 
   /** Durability policies for ingest writes (FR-045). `Default` is today's behaviour: the WAL on for every write, plain
@@ -161,7 +167,8 @@ private[sync] object StateIngest:
       durability: Durability,
       snapProgress: SnapSyncProgressStorage,
       storageDoneStorage: => SnapStorageDoneStorage,
-      bfsQueueStorageOpt: => Option[BfsQueueStorage]
+      bfsQueueStorageOpt: => Option[BfsQueueStorage],
+      writes: OffActorWrites
   ): StateIngest =
     new Stores(
       appState,
@@ -175,7 +182,8 @@ private[sync] object StateIngest:
       durability,
       snapProgress,
       storageDoneStorage,
-      bfsQueueStorageOpt
+      bfsQueueStorageOpt,
+      writes
     )
 
   /** A final class of constructor `val`s and pure forwarders: the controller makes one at construction. Every member is
@@ -195,7 +203,8 @@ private[sync] object StateIngest:
       val durability: Durability,
       val snapProgress: SnapSyncProgressStorage,
       storageDoneStorage: => SnapStorageDoneStorage,
-      bfsQueueStorageOpt: => Option[BfsQueueStorage]
+      bfsQueueStorageOpt: => Option[BfsQueueStorage],
+      override val writes: OffActorWrites
   ) extends StateIngest:
     def trieStore(pivot: BigInt): MptStorage = stateTries.getBackingStorage(pivot)
     def storageDone: SnapStorageDoneStorage = storageDoneStorage

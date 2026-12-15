@@ -2,6 +2,7 @@ package com.chipprbots.ethereum.nodebuilder
 
 import com.typesafe.config.Config
 import com.typesafe.config.ConfigFactory
+import com.typesafe.config.ConfigValueFactory
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -103,4 +104,73 @@ class BindPolicyStartupSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
       s"""mode = "https", certificate { keystore-path = "${store.store}", keystore-type = "pkcs12", password-file = "${store.passwordFile}" }"""
     )
     TlsStartupCheck.run(legacy).isRight shouldBe true
+  }
+
+  // ── spec 031 S3 (T031, Q8, research R-14): the stratum listeners ─────────────
+
+  /** Every RPC listener on loopback, and stratum on `interface` with `listenerExtra` and `blockExtra`. */
+  private def stratum(interface: String, listenerExtra: String = "", blockExtra: String = ""): Config =
+    ConfigFactory
+      .parseString(s"""mining.stratum { enabled = true, $blockExtra
+                      |  listeners = [ { interface = "$interface", port = 8008, dialects = ["ethproxy"], $listenerExtra } ] }
+                      |${listeners.map((k, _) => s"$k.enabled = false").mkString("\n")}
+                      |tls.profiles { ${TlsTestSupport.profile("p", store)} }""".stripMargin)
+      .withFallback(
+        ConfigFactory.parseString("network.rpc.http { mode = \"http\", interface = \"127.0.0.1\", port = 0 }")
+      )
+
+  "A plaintext stratum listener on a non-loopback interface" should "refuse the start, naming allow-plaintext-public" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    nonLoopback.foreach { interface =>
+      withClue(interface) {
+        TlsStartupCheck.run(stratum(interface)) shouldBe Left(
+          s"Refusing to start: fukuii.mining.stratum.listeners.0 binds $interface (not loopback) without TLS. Set " +
+            "fukuii.mining.stratum.listeners.0.tls.enabled = true with a profile, or " +
+            "fukuii.mining.stratum.allow-plaintext-public = true to accept plaintext on that interface " +
+            "(docs/runbooks/tls-operations.md#migration)"
+        )
+      }
+    }
+  }
+
+  it should "start with allow-plaintext-public, and say so in a WARN line at every start" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    nonLoopback.foreach { interface =>
+      val c = stratum(interface, blockExtra = "allow-plaintext-public = true")
+      withClue(interface)(TlsStartupCheck.run(c).isRight shouldBe true)
+      val warnings = BindPolicy.insecureWarnings(c)
+      warnings should have size 1
+      warnings.head should include(s"stratum stratum+tcp://$interface:8008 allow-plaintext-public=true")
+    }
+  }
+
+  it should "start with TLS on, log no warning, and log its TLS line" taggedAs (UnitTest, RPCTest) in {
+    val c = stratum("0.0.0.0", """tls { enabled = true, profile = "p" }""")
+    val lines = TlsStartupCheck.run(c).fold(fail(_), identity)
+    BindPolicy.insecureWarnings(c) shouldBe empty
+    lines.map(_.listener) shouldBe Seq(ListenerId.Stratum)
+    lines.head.render should startWith("TLS listener stratum stratum+ssl://0.0.0.0:8008 client-auth=none profile=p")
+  }
+
+  it should "refuse a TLS listener whose profile does not exist, before anything binds" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    TlsStartupCheck.run(stratum("0.0.0.0", """tls { enabled = true, profile = "nope" }""")) shouldBe Left(
+      "Refusing to start: fukuii.mining.stratum.listeners.0.tls.profile: there is no profile 'nope' under " +
+        "fukuii.tls.profiles"
+    )
+  }
+
+  "A stratum listener" should "be ignored by the bind policy while stratum is off, and start on loopback" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val off = stratum("0.0.0.0").withValue("mining.stratum.enabled", ConfigValueFactory.fromAnyRef(false))
+    TlsStartupCheck.run(off) shouldBe Right(Nil)
+    TlsStartupCheck.run(stratum("127.0.0.1")) shouldBe Right(Nil)
   }

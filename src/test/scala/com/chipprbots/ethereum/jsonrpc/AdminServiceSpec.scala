@@ -266,7 +266,7 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
   ):
     service.blockIP(AdminService.AdminBlockIPRequest("203.0.113.9")).unsafeRunSync() shouldBe
       Right(AdminBlockIPResponse(true))
-    sentToPeerManager().collect { case PeerManagerActor.DisconnectPeerFireAndForgetCmd(id) => id }.toSet shouldBe
+    sentToPeerManager().collect { case PeerManagerActor.DisconnectPeerFireAndForgetCmd(id, _) => id }.toSet shouldBe
       Set(PeerId("p-out"), PeerId("p-in"))
 
   it should "disconnect the peers at an address that was already blocked" taggedAs UnitTest in new FakePeerSetup(
@@ -275,7 +275,7 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     registry.block("203.0.113.9") shouldBe true
     service.blockIP(AdminService.AdminBlockIPRequest("203.0.113.9")).unsafeRunSync() shouldBe
       Right(AdminBlockIPResponse(false))
-    sentToPeerManager().collect { case PeerManagerActor.DisconnectPeerFireAndForgetCmd(id) => id } shouldBe
+    sentToPeerManager().collect { case PeerManagerActor.DisconnectPeerFireAndForgetCmd(id, _) => id } shouldBe
       List(PeerId("p-late"))
 
   "AdminService.unblockIP" should "unblock by canonical form and clear the automatic blacklist entry of the address" taggedAs UnitTest in new FakePeerSetup():

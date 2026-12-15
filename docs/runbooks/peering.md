@@ -705,9 +705,9 @@ Example Prometheus alert:
 
 ## Further Reading
 
-- [Ethereum Node Discovery Protocol](https://github.com/ethereum/devp2p/blob/master/discv4.md)
-- [RLPx Transport Protocol](https://github.com/ethereum/devp2p/blob/master/rlpx.md)
-- [ETH Wire Protocol](https://github.com/ethereum/devp2p/blob/master/caps/eth.md)
+- [Ethereum Node Discovery Protocol](https://github.com/ethereum/network-specs/blob/master/discovery/discv4/discv4.md)
+- [RLPx Transport Protocol](https://github.com/ethereum/network-specs/blob/master/transport/rlpx.md)
+- [ETH Wire Protocol](https://github.com/ethereum/network-specs/blob/master/execution/eth.md)
 
 ---
 

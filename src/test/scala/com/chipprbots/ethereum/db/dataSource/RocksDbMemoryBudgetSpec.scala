@@ -69,7 +69,7 @@ class RocksDbMemoryBudgetSpec extends AnyFlatSpec with Matchers:
   private def shippedRocksDbConfig(overrides: (String, AnyRef)*): RocksDbConfig =
     val base = ConfigFactory.load().getConfig("fukuii")
     val cfg = overrides.foldLeft(base) { case (c, (k, v)) => c.withValue(k, ConfigValueFactory.fromAnyRef(v)) }
-    new InstanceConfig(cfg, "rocksdb-budget-test").Db.RocksDb
+    new InstanceConfig(cfg).Db.RocksDb
 
   "The shipped db.conf" should "keep the write stall and partitioned index/filters opt-in (default off)" taggedAs (
     UnitTest,

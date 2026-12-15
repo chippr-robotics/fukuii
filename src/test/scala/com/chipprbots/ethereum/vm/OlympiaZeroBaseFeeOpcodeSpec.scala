@@ -16,13 +16,12 @@ import com.chipprbots.ethereum.testing.Tags.*
 
 import Fixtures.blockchainConfig
 
-/** Tests for EIP-3198: BASEFEE opcode (0x48) https://eips.ethereum.org/EIPS/eip-3198
+/** EIP-3198 (BASEFEE, 0x48) on ETC: invalid on both sides of ETC Fork 1 (B-924).
   *
-  * BASEFEE pushes the current block's baseFee onto the stack. Returns 0 if baseFee is not set (pre-Olympia Zero
-  * blocks).
-  *
-  * Spec 032 slice 6: this was OlympiaBaseFeeOpcodeSpec, run on the retired Olympia bundle; Olympia Zero carries the EIP
-  * now.
+  * The Fork 1 Meta draft (ECIPs PR #592, efbf20d) defers EIP-3198: "Until it is enabled, 0x48 remains an invalid
+  * opcode, so a contract that reads block.basefee reverts." The Zero Base Fee ECIP puts `baseFeePerGas = 0` in every
+  * Fork 1 header and "does not itself activate EIP-3198". So under Fork 1 the opcode is invalid whatever the header
+  * carries. (B-760's Fork 1 carried it, and this spec ran it there; before spec 032 slice 6, on the Olympia bundle.)
   */
 class OlympiaZeroBaseFeeOpcodeSpec extends AnyWordSpec with Matchers:
 
@@ -58,9 +57,6 @@ class OlympiaZeroBaseFeeOpcodeSpec extends AnyWordSpec with Matchers:
 
     // BASEFEE followed by STOP — pushes baseFee to stack
     val codeBaseFee: Assembly = Assembly(BASEFEE, STOP)
-
-    // BASEFEE, BASEFEE, ADD, STOP — pushes baseFee twice and adds them
-    val codeBaseFeeDouble: Assembly = Assembly(BASEFEE, BASEFEE, ADD, STOP)
 
     // BASEFEE, PUSH1 0, MSTORE, STOP — store baseFee in memory
     val codeBaseFeeToMemory: Assembly = Assembly(
@@ -105,78 +101,41 @@ class OlympiaZeroBaseFeeOpcodeSpec extends AnyWordSpec with Matchers:
 
   "BASEFEE opcode" when {
 
-    "Olympia Zero fork is active" should {
+    "ETC Fork 1 is active" should {
 
-      "push baseFee value onto the stack" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeBaseFee.code, headerWithBaseFee, configZero)
-        val vm = new VM[MockWorldState, MockStorage]
-        val result = vm.run(context)
-
-        result.error shouldBe None
-        result.returnData shouldBe empty
+      "be an invalid opcode, whatever base fee the header carries (0, 7 wei, 1 Gwei)" taggedAs (
+        UnitTest,
+        VMTest,
+        OlympiaTest
+      ) in {
+        for header <- Seq(headerWithZeroBaseFee, headerWithBaseFee, headerWithLargeBaseFee) do
+          withClue(s"base fee ${header.baseFee}: ") {
+            val result = new VM[MockWorldState, MockStorage].run(createContext(codeBaseFee.code, header, configZero))
+            result.error shouldBe Some(InvalidOpCode(0x48.toByte))
+          }
       }
 
-      "return correct baseFee value (7 wei)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeBaseFeeToMemory.code, headerWithBaseFee, configZero)
-        val vm = new VM[MockWorldState, MockStorage]
-        val result = vm.run(context)
-
-        result.error shouldBe None
-      }
-
-      "return zero when baseFee is zero" taggedAs (UnitTest, VMTest, OlympiaTest) in {
+      "consume all the gas, as any invalid opcode does" taggedAs (UnitTest, VMTest, OlympiaTest) in {
         val context = createContext(codeBaseFeeToMemory.code, headerWithZeroBaseFee, configZero)
-        val vm = new VM[MockWorldState, MockStorage]
-        val result = vm.run(context)
-
-        result.error shouldBe None
-      }
-
-      "handle large baseFee values (1 Gwei)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeBaseFee.code, headerWithLargeBaseFee, configZero)
-        val vm = new VM[MockWorldState, MockStorage]
-        val result = vm.run(context)
-
-        result.error shouldBe None
-      }
-
-      "be usable in arithmetic operations" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeBaseFeeDouble.code, headerWithBaseFee, configZero)
-        val vm = new VM[MockWorldState, MockStorage]
-        val result = vm.run(context)
-
-        result.error shouldBe None
-      }
-
-      "cost G_base gas (2)" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        val context = createContext(codeBaseFee.code, headerWithBaseFee, configZero)
-        val vm = new VM[MockWorldState, MockStorage]
-        val result = vm.run(context)
-
-        val expectedGas = configZero.feeSchedule.G_base // BASEFEE = G_base
-        val gasUsed = context.startGas - result.gasRemaining
-
-        gasUsed shouldEqual expectedGas
+        val result = new VM[MockWorldState, MockStorage].run(context)
+        result.error shouldBe Some(InvalidOpCode(0x48.toByte))
+        result.gasRemaining shouldBe 0
       }
     }
 
-    "pre-Olympia Zero (baseFee not in header)" should {
+    "before ETC Fork 1 (no base fee in the header)" should {
 
       "not be recognized as valid opcode" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        // Pre-Olympia Zero config does NOT include BASEFEE in the opcode list
         val context = createContext(codeBaseFee.code, headerPreZero, configPreZero)
-        val vm = new VM[MockWorldState, MockStorage]
-        val result = vm.run(context)
-
-        // BASEFEE (0x48) should be treated as invalid opcode pre-Olympia Zero
+        val result = new VM[MockWorldState, MockStorage].run(context)
         result.error shouldBe Some(InvalidOpCode(0x48.toByte))
       }
     }
 
     "opcode list configuration" should {
 
-      "include BASEFEE in Olympia Zero opcode list" taggedAs (UnitTest, VMTest, OlympiaTest) in {
-        configZero.byteToOpCode.get(0x48.toByte) shouldBe Some(BASEFEE)
+      "not include BASEFEE in ETC Fork 1's opcode list" taggedAs (UnitTest, VMTest, OlympiaTest) in {
+        configZero.byteToOpCode.get(0x48.toByte) shouldBe None
       }
 
       "not include BASEFEE in Spiral opcode list" taggedAs (UnitTest, VMTest, OlympiaTest) in {

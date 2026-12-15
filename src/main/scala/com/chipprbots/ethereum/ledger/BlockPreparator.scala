@@ -5,6 +5,7 @@ import org.apache.pekko.util.ByteString
 import scala.annotation.tailrec
 
 import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
+import com.chipprbots.ethereum.consensus.validators.SignedTransactionError
 import com.chipprbots.ethereum.consensus.validators.SignedTransactionError.TransactionSignatureError
 import com.chipprbots.ethereum.consensus.validators.SignedTransactionValidator
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
@@ -284,7 +285,7 @@ class BlockPreparator(
         val blockchainConfigForEvm = BlockchainConfigForEvm(blockchainConfig)
         val etcFork = blockchainConfigForEvm.etcForkForBlockNumber(blockNumber)
         // EIP-3529: post-London refund cap is gasUsed/5 (not gasUsed/2). London on ETH (the fee market); on ETC,
-        // Mystique only (above). ETC Fork 1 does not carry EIP-3529 (its fee market is EIP-1559 and 3198), and
+        // Mystique only (above). ETC Fork 1 does not carry EIP-3529 (its fee market is EIP-1559 with the base fee pinned to 0), and
         // Olympia, whose fee market this arm also read on ETC, is retired (spec 032 slice 6). Every ETC chain that
         // schedules Fork 1 has Mystique before it, so this moves nothing there; it keeps a devnet that puts Fork 1
         // first honest.
@@ -458,12 +459,13 @@ class BlockPreparator(
   )(implicit blockchainConfig: BlockchainConfig): TxResult = stx.tx match
     // EIP-8141: a frame transaction replayed outside block execution (trace replays of an imported block) runs the
     // same frame loop as `executeTransactions`. It was valid when its block was imported, so a Left here means the
-    // replay diverged from import: fail loudly. No tracer sees inside frames yet.
+    // replay diverged from import: fail loudly. A tracer rides on a VM of its own, as for every other transaction, and
+    // sees each frame (execution-apis PR-909); without one the loop runs on `vm` exactly as import does.
     case ft: FrameTransaction =>
-      FrameTxExecutor.execute(this, vm, ft, blockHeader, world, accessRecorder) match
+      val frameVm = tracer.fold(vm)(t => new VMImpl(Some(t)))
+      FrameTxExecutor.execute(this, frameVm, ft, blockHeader, world, accessRecorder) match
         case Right(outcome) => outcome.result
-        case Left(why) =>
-          throw new IllegalStateException(s"frame transaction ${stx.hash.toHex} is invalid on replay: $why")
+        case Left(why)      => throw new InvalidFrameTransaction(stx.hash.toHex, why)
     case _ => executeSingleCallTransaction(stx, senderAddress, blockHeader, world, overrides, accessRecorder, tracer)
 
   private def executeSingleCallTransaction(
@@ -767,7 +769,8 @@ class BlockPreparator(
           checkpointWorldState,
           paidWrites,
           executionGrant,
-          reservoir
+          reservoir,
+          evmConfigForTx.eip7851Enabled
         )
         AuthorizationPhase(
           world = applied.world,
@@ -864,8 +867,40 @@ class BlockPreparator(
         case None => recorder.recordAccount(worldAfterAuths.createAddress(senderAddress))
         case Some(recipient) =>
           recorder.recordAccount(recipient)
-          if !context.preExecutionOutOfGas && context.evmConfig.eip7702Enabled then
-            SetCodeTransaction.parseDelegation(worldAfterAuths.getCode(recipient)).foreach(recorder.recordAccount)
+          // EIP-8141: a delegation at a protocol verifier's address is not followed (execution-specs
+          // `resolve_delegated_code_address`), so its delegate is not accessed.
+          val atVerifier = context.evmConfig.eip8141Enabled && FrameTransaction.ProtocolVerifiers.contains(recipient)
+          if !context.preExecutionOutOfGas && context.evmConfig.eip7702Enabled && !atVerifier then
+            context.evmConfig.delegationTarget(worldAfterAuths.getCode(recipient)).foreach(recorder.recordAccount)
+
+  /** EIP-3607: a transaction whose sender has deployed code is invalid, and so is its block. The rule has no fork: the
+    * EIP applies it from genesis, as go-ethereum and core-geth do (`preCheck`, `ErrSenderNoEOA`) and execution-specs
+    * does in every fork. From EIP-7702's activation on the chain, an account whose code is exactly a delegation
+    * designator (`0xef0100 || address`) is exempt. Any other code is refused, an EIP-7851 `0xef0101` indicator
+    * included.
+    *
+    * A frame transaction (EIP-8141) names its sender, which may have code, and is not checked here. The simulation and
+    * trace paths do not come through [[executeTransactions]] and stay unchecked, as go-ethereum's `skipEOACheck`.
+    *
+    * The code is read from the world, not from the account's `codeHash`: code set earlier in the same block is not in
+    * the hash yet. `getCodeSize` reads nothing for an account with no code.
+    */
+  private[ledger] def validateSenderIsEoa(
+      stx: SignedTransaction,
+      sender: Address,
+      world: InMemoryWorldStateProxy,
+      blockHeader: BlockHeader
+  )(implicit blockchainConfig: BlockchainConfig): Either[SignedTransactionError, Unit] =
+    stx.tx match
+      case _: FrameTransaction => Right(())
+      case _ =>
+        val codeSize = world.getCodeSize(sender)
+        val delegated =
+          codeSize == SetCodeTransaction.DelegationCodeLength &&
+            blockchainConfig.isEip7702Active(blockHeader.number.value, blockHeader.unixTimestamp) &&
+            SetCodeTransaction.isDelegation(world.getCode(sender))
+        if codeSize == 0 || delegated then Right(())
+        else Left(SignedTransactionError.TransactionSenderNotEoaError(sender, codeSize))
 
   // scalastyle:off method.length
   /** This functions executes all the signed transactions from a block (till one of those executions fails)
@@ -948,6 +983,7 @@ class BlockPreparator(
             acumExecutionGas,
             acumStateGas
           )
+          _ <- validateSenderIsEoa(stx, accData._2, world, blockHeader)
         yield accData
 
         // EIP-8141: a frame transaction runs the frame loop, which can still find it invalid. The world passed in is the
@@ -1133,7 +1169,8 @@ class BlockPreparator(
       world: InMemoryWorldStateProxy
   )(implicit blockchainConfig: BlockchainConfig): (InMemoryWorldStateProxy, BigInt, Set[Address]) =
     authList.foldLeft((world, BigInt(0), Set.empty[Address])) { case ((w, refund, warm), auth) =>
-      processAuthorization(auth, w) match
+      // Pre-Amsterdam only (`applyAuthorizationPhase`), and EIP-7851 is a Bogotá rule: no `0xef0101` skip here.
+      processAuthorization(auth, w, eip7851Enabled = false) match
         case AuthorizationOutcome.Skipped            => (w, refund, warm)
         case AuthorizationOutcome.Invalid(authority) => (w, refund, warm + authority)
         case AuthorizationOutcome.Applied(authority, newWorld, existed) =>
@@ -1167,7 +1204,8 @@ class BlockPreparator(
       world: InMemoryWorldStateProxy,
       paidWrites: Set[Address],
       gasLeft: BigInt,
-      reservoir: BigInt
+      reservoir: BigInt,
+      eip7851Enabled: Boolean
   )(implicit blockchainConfig: BlockchainConfig): AmsterdamAuthorizations =
 
     @tailrec
@@ -1199,7 +1237,7 @@ class BlockPreparator(
       remaining match
         case Nil => applied
         case auth :: rest =>
-          processAuthorization(auth, applied.world) match
+          processAuthorization(auth, applied.world, eip7851Enabled) match
             case AuthorizationOutcome.Skipped => loop(rest, applied, meter, paid, delegationSetFor)
             case AuthorizationOutcome.Invalid(authority) =>
               loop(
@@ -1217,8 +1255,11 @@ class BlockPreparator(
                   if paid.contains(authority) then BigInt(0) else AmsterdamGas.AccountWrite
                 ),
                 AuthorizationCharge.State(
+                  // EIP-7851: "held an indicator before the transaction" counts either prefix (execution-specs
+                  // `delegated_before_tx`). Parity only: an authority that held `0xef0101` was skipped above.
                   if setsIndicator && !delegationSetFor.contains(authority) &&
-                    !SetCodeTransaction.isDelegation(world.getCode(authority))
+                    !(if eip7851Enabled then SetCodeTransaction.isAnyDelegation(world.getCode(authority))
+                      else SetCodeTransaction.isDelegation(world.getCode(authority)))
                   then AmsterdamGas.GasAuthBase
                   else BigInt(0)
                 )
@@ -1296,14 +1337,23 @@ class BlockPreparator(
   /** One EIP-7702 authorization tuple, processed against the world as it stands after the tuples before it. */
   private def processAuthorization(
       auth: SetCodeAuthorization,
-      world: InMemoryWorldStateProxy
+      world: InMemoryWorldStateProxy,
+      eip7851Enabled: Boolean
   )(implicit blockchainConfig: BlockchainConfig): AuthorizationOutcome =
     recoverAuthority(auth) match
       case None                => AuthorizationOutcome.Skipped
       case Some(authorityAddr) =>
         // Step 5: the authority has no code, or only a delegation indicator.
         val code = world.getCode(authorityAddr)
-        if code.nonEmpty && !SetCodeTransaction.isDelegation(code) then AuthorizationOutcome.Invalid(authorityAddr)
+        val indicator =
+          if eip7851Enabled then SetCodeTransaction.isAnyDelegation(code) else SetCodeTransaction.isDelegation(code)
+        if code.nonEmpty && !indicator then AuthorizationOutcome.Invalid(authorityAddr)
+        // EIP-7851 Validation: "if `authority` currently has code that is exactly 23 bytes long and starts with
+        // `0xef0101`, any authorization signed by `authority` must be considered invalid and skipped" (execution-specs
+        // `validate_authorization`: after the authority is added to `accessed_authorities`, so it stays warm and in the
+        // block access list, as an authorization invalid for its code or nonce does).
+        else if eip7851Enabled && SetCodeTransaction.isEcdsaDisabledDelegation(code) then
+          AuthorizationOutcome.Invalid(authorityAddr)
         else
           // Step 6: the authority's nonce equals the tuple's.
           val existing = world.getAccount(authorityAddr)

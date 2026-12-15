@@ -15,6 +15,8 @@ import com.chipprbots.ethereum.crypto.zksnark.PairingCheck
 import com.chipprbots.ethereum.crypto.zksnark.PairingCheck.G1G2Pair
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlockHeader
+import com.chipprbots.ethereum.domain.SetCodeTransaction
+import com.chipprbots.ethereum.domain.StorageKey
 import com.chipprbots.ethereum.utils.ByteStringUtils.*
 import com.chipprbots.ethereum.utils.ByteUtils
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks
@@ -73,7 +75,7 @@ object PrecompiledContracts:
     KzgPointEvalAddr -> KzgPointEvaluation
   )
 
-  /** BLS12-381 precompiles (EIP-2537), 0x0b-0x11: ETH from Prague, ETC from ETC Fork 1. */
+  /** BLS12-381 precompiles (EIP-2537), 0x0b-0x11: ETH from Prague; on ETC no fork yet (ETC Fork 1 defers it, B-924). */
   private val blsContracts: Map[Address, PrecompiledContract] = Map(
     BlsG1AddAddr -> BlsG1Add,
     BlsG1MultiExpAddr -> BlsG1MultiExp,
@@ -92,8 +94,10 @@ object PrecompiledContracts:
     P256VerifyAddr -> P256Verify
   )
 
-  /** ETC Fork 1 (B-760; spec 032 Q9): the Phoenix set plus BLS12-381 (EIP-2537, at its final addresses) and P256VERIFY
-    * (EIP-7951), and no KZG point evaluation. It was the retired Olympia bundle's set (ECIP-1121), the same map, until
+  /** B-760's ETC Fork 1 (spec 032 Q9): the Phoenix set plus BLS12-381 (EIP-2537, at its final addresses) and P256VERIFY
+    * (EIP-7951), and no KZG point evaluation. Since B-924 ETC Fork 1 follows the ECIPs PR #592 Fork 1 Meta draft, which
+    * defers both EIPs, so no shipped or schedulable ETC config reaches this set (Fork 1 keeps the Phoenix set); it is
+    * kept for the ETC fork that adopts them. It was the retired Olympia bundle's set (ECIP-1121), the same map, until
     * spec 032 slice 6. ETC defers EIP-4844, so 0x0a stays an ordinary empty account on ETC: a CALL to it runs no code
     * and it is not pre-warmed (EIP-2929). Besu's ETC registry (Istanbul, BLS12-381, MODEXP bounds, P256VERIFY) and
     * core-geth (0x0a only on an EIP-4844 transition, which no ETC config sets) agree (#1444, B-548).
@@ -154,13 +158,18 @@ object PrecompiledContracts:
     * transient storage (`CallOp.exec`: `copy(transientStorage = result.transientStorage)`), and a precompile neither
     * reads nor writes it. Left at the default (empty), a successful precompile call wiped every TSTORE the transaction
     * had made so far — TSTORE(k, 42); CALL 0x04; TLOAD(k) gave 0 where execution-specs gives 42 (#1439). The access
-    * sets, logs and deletions stay empty: the caller MERGES those, so empty is exact.
+    * sets, logs and deletions stay empty: the caller MERGES those, so empty is exact. The one exception is EIP-8151's
+    * ECRECOVER (Bogotá), which warms the address it recovers: it hands back the accessed set it started with plus that
+    * address. A CALL-family caller merges it into a set that already holds the rest, and so does the EIP-8141 frame
+    * loop for a frame that targets a precompile (`FrameTxExecutor.completed`, B-854): a top-level precompile frame's
+    * empty sets do not cool, or drop the deletions of, anything earlier in the transaction.
     */
   private def frameResult[W <: WorldStateProxy[W, S], S <: Storage[S]](
       context: ProgramContext[W, S],
       returnData: ByteString,
       gasRemaining: BigInt,
-      error: Option[ProgramError]
+      error: Option[ProgramError],
+      accessedAddresses: Set[Address] = Set.empty
   ): ProgramResult[W, S] =
     val completed = ProgramResult[W, S](
       returnData = returnData,
@@ -171,9 +180,11 @@ object PrecompiledContracts:
       internalTxs = Nil,
       gasRefund = 0,
       error = error,
-      accessedAddresses = Set.empty,
+      accessedAddresses = accessedAddresses,
       accessedStorageKeys = Set.empty,
       transientStorage = context.transientStorage,
+      // EIP-7851: likewise for the pending delegation indicators, which a precompile cannot record.
+      pendingDelegations = context.pendingDelegations,
       stateGasReservoir = context.stateGasReservoir,
       evmStateGasUsed = context.evmStateGasUsed,
       stateGasFromGasLeft = context.stateGasFromGasLeft,
@@ -199,9 +210,9 @@ object PrecompiledContracts:
     */
   def getContracts(evmConfig: EvmConfig, blockNumber: BigInt): Map[Address, PrecompiledContract] =
     // The EIPs that differ between ETC and ETH are read off the block's config (spec 032 FR-009): KZG point evaluation
-    // (EIP-4844, ETH Cancun on, never ETC), BLS12-381 (EIP-2537, ETH Prague, ETC Fork 1) and P256VERIFY (EIP-7951, ETH
-    // Osaka, ETC Fork 1). The config is built from the block's own number and timestamp, never from the header's
-    // shape: a header built for an eth_call time override into Cancun has no blob fields, and go-ethereum
+    // (EIP-4844, ETH Cancun on, never ETC), BLS12-381 (EIP-2537, ETH Prague) and P256VERIFY (EIP-7951, ETH Osaka);
+    // ETC Fork 1 defers both (B-924). The config is built from the block's own number and timestamp, never from the
+    // header's shape: a header built for an eth_call time override into Cancun has no blob fields, and go-ethereum
     // (`ActivePrecompiledContracts(rules)`) still has 0x0a there (B-155, B-159). Each of those sets contains the
     // Istanbul / Phoenix set. Below them, the historical forks both families share by block number.
     val bits =
@@ -220,7 +231,8 @@ object PrecompiledContracts:
 
   /** The precompile set for each combination of the three flags [[getContracts]] reads, built once: a CALL asks for the
     * set, so it must not be assembled per call. Bit 0 is the EIP-4844 precompile, bit 1 EIP-2537, bit 2 EIP-7951. The
-    * combinations every chain conf reaches are the named sets: Cancun (1), Prague (3), ETC Fork 1 (6), Osaka (7).
+    * combinations every chain conf reaches are the named sets: Cancun (1), Prague (3), Osaka (7); 6 is B-760's ETC Fork
+    * 1 set, unreached since B-924.
     */
   private val forkContracts: Vector[Map[Address, PrecompiledContract]] =
     Vector.tabulate(8) {
@@ -276,6 +288,66 @@ object PrecompiledContracts:
 
   object EllipticCurveRecovery extends PrecompiledContract:
     private val secp256k1n: BigInt = BigInt(curve.getN)
+
+    private val BaseGas: BigInt = BigInt(3000)
+
+    /** EIP-8151: `keccak256("EIP-8151 vouch")`, the domain separator of the vouch slot. */
+    val VouchPrefix: ByteString = kec256(ByteString("EIP-8151 vouch".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+
+    /** EIP-8151: the transient-storage slot under which the recovered account vouches for this input,
+      * `keccak256(VOUCH_PREFIX ‖ hash ‖ v ‖ r ‖ s)` over the four words recovery read (the input zero-padded or
+      * truncated to 128 bytes). `v` is 27 or 28 whenever it is asked, so its word is EELS `U256(v).to_be_bytes32()`.
+      */
+    def vouchSlot(inputData: ByteString): StorageKey =
+      StorageKey(BigInt(1, kec256(VouchPrefix ++ inputData.padToByteString(128, 0.toByte).take(128)).toArray))
+
+    /** Every fork before Bogotá runs the inherited, input-only body untouched: one flag read, no state access. */
+    override def run[W <: WorldStateProxy[W, S], S <: Storage[S]](context: ProgramContext[W, S]): ProgramResult[W, S] =
+      if context.evmConfig.eip8151Enabled then runEip8151(context) else super.run(context)
+
+    /** EIP-8151 (ETH Bogotá), as EELS `forks/bogota/vm/precompiled_contracts/ecrecover.py` (devnets/hegota/0):
+      *   1. charge 3,000; short of it, out of gas;
+      *   1. recover; a failed recovery returns empty output and success, with no further charge and no account access;
+      *   1. charge the code check before any access: COLD_ACCOUNT_ACCESS or WARM_ACCESS by the frame's accessed set,
+      *      plus WARM_ACCESS for the code read; short of it, out of gas, nothing warmed and nothing recorded;
+      *   1. warm the address (the caller adopts it only if this frame succeeds), record it in the block access list
+      *      (which no later revert undoes), read its raw code;
+      *   1. empty code or exactly `0xef0100 ‖ address` returns the address; otherwise a non-zero value in the account's
+      *      transient storage at [[vouchSlot]] returns it (free: no warmth, no access-list record), and anything else
+      *      is empty output with success.
+      */
+    private def runEip8151[W <: WorldStateProxy[W, S], S <: Storage[S]](
+        context: ProgramContext[W, S]
+    ): ProgramResult[W, S] =
+      if context.startGas < BaseGas then frameResult(context, ByteString.empty, BigInt(0), Some(OutOfGas))
+      else
+        val afterBase = context.startGas - BaseGas
+        // `exec` never fails: it gives the left-padded address, or empty output when recovery fails.
+        val word = exec(context.inputData).getOrElse(ByteString.empty)
+        // The accessed set this frame starts with, as a code frame would: a top-level call (a transaction or a frame
+        // that targets 0x01) gets its precompiles, recipient, ORIGIN and COINBASE from here, not from the caller.
+        val accessed = ProgramState.initialAccessedAddresses(context)
+        if word.isEmpty then frameResult(context, ByteString.empty, afterBase, None, accessed)
+        else
+          val address = Address(word)
+          val fees = context.evmConfig.feeSchedule
+          val codeCheck =
+            (if accessed.contains(address) then fees.G_warm_storage_read else fees.G_cold_account_access) +
+              fees.G_warm_storage_read
+          if afterBase < codeCheck then frameResult(context, ByteString.empty, BigInt(0), Some(OutOfGas))
+          else
+            BlockAccessRecorder.account(context.accessRecorder, address)
+            val code = context.world.getCode(address)
+            val permitted =
+              code.isEmpty || SetCodeTransaction.isDelegation(code) ||
+                context.transientStorage.getOrElse((address, vouchSlot(context.inputData)), BigInt(0)) != 0
+            frameResult(
+              context,
+              if permitted then word else ByteString.empty,
+              afterBase - codeCheck,
+              None,
+              accessed + address
+            )
 
     def exec(inputData: ByteString): Option[ByteString] =
       val data: ByteString = inputData.padToByteString(128, 0.toByte)
@@ -363,7 +435,7 @@ object PrecompiledContracts:
       val etcFork = context.evmConfig.blockchainConfig.etcForkForBlockNumber(context.blockHeader.number.value)
       val ethFork = context.evmConfig.blockchainConfig.ethForkForBlockNumber(context.blockHeader.number.value)
       // EIP-7823 (MODEXP input bounds, 1024-byte max) and EIP-7883 (repricing): ETH Osaka (execution-specs: prague →
-      // EIP-2565, osaka → EIP-7823/7883), ETC Fork 1. Read off the block's config (spec 032 FR-009); the
+      // EIP-2565, osaka → EIP-7823/7883); no ETC fork yet (B-924). Read off the block's config (spec 032 FR-009); the
       // forks below decide only the historical EIP-198 / EIP-2565 pricing.
       val useEip7823 = context.evmConfig.eip7823Enabled
       val g = gasFor(context.inputData, etcFork, ethFork, context.evmConfig.eip7883Enabled)
@@ -723,7 +795,8 @@ object PrecompiledContracts:
     * The bound and curve checks are the reference's own, made here rather than left to the JDK's ECDSA provider so that
     * the result cannot depend on which provider answers.
     *
-    * Active on ETH from Osaka (timestamp) and on ETC from ETC Fork 1; see [[getContracts]].
+    * Active on ETH from Osaka (timestamp) and on ETC by no fork yet (ETC Fork 1 defers it, B-924); see
+    * [[getContracts]].
     */
   object P256Verify extends PrecompiledContract:
     private val InputLength = 160 // hash(32) + r(32) + s(32) + qx(32) + qy(32)

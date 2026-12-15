@@ -9,12 +9,12 @@ import org.apache.pekko.util.ByteString
 
 import scala.annotation.tailrec
 import scala.concurrent.ExecutionContext
-import scala.concurrent.Future
 import scala.concurrent.duration.*
 import scala.util.Failure
 import scala.util.Success
 import scala.util.Try
 
+import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.GatedTaskFileReplay
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTaskFile
 import com.chipprbots.ethereum.db.storage.ExcludedAccount
@@ -159,20 +159,25 @@ final class ExcludedSweep:
 
   def lastRun: String = lastRunSummary
 
-  /** Start `work`. Returns its token. An executor that refuses it reports a failure. */
-  def start(ec: ExecutionContext)(work: Work => ExcludedTaskFile.Outcome)(
+  /** Start `work`, counted in `writes` until it has returned (spec 023 S5b-1: it records into the excluded set, and a
+    * pause waits for it; stopping the coordinator cancels it at its next chunk). Returns its token. An executor that
+    * refuses it reports a failure.
+    */
+  def start(ec: ExecutionContext, writes: OffActorWrites)(work: Work => ExcludedTaskFile.Outcome)(
       report: (Long, ExcludedTaskFile.Outcome) => Unit
   ): Long =
     val token = ExcludedSweep.nextToken.incrementAndGet()
     val handle = new Work
     current = Some(new Running(token, handle))
-    Future {
-      handle.begin()
-      work(handle)
-    }(using ec).onComplete {
-      case Success(outcome) => report(token, outcome)
-      case Failure(e)       => report(token, ExcludedTaskFile.Outcome.StoreFailed(e))
-    }(using ExecutionContext.parasitic)
+    writes
+      .run {
+        handle.begin()
+        work(handle)
+      }(using ec)
+      .onComplete {
+        case Success(outcome) => report(token, outcome)
+        case Failure(e)       => report(token, ExcludedTaskFile.Outcome.StoreFailed(e))
+      }(using ExecutionContext.parasitic)
     token
 
   /** A look by the sweep's watchdog: `Some(false)` when `token`, if it is the one running, has been at its work for the

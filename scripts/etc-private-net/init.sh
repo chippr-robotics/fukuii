@@ -47,8 +47,8 @@ Required:
 
 Options:
   --etc-fork-2-block never|N
-                            ETC Fork 2's activation block (EIP-7623, EIP-7825), or never (default). Requires
-                            --etc-fork-1-block at or before it.
+                            ETC Fork 2's activation block. Only never (the default) is accepted: fukuii refuses
+                            etc-fork-2-* at load until its Fork 2 matches the ECIPs PR #592 draft (B-925).
   --miners 2|3              fukuii miners (default 3).
   --geth-mines              core-geth mines too (default: it imports and serves only).
   --host IP                 Address every node binds and advertises (default 127.0.0.1: one host).
@@ -120,12 +120,9 @@ missing=()
 [ ${#missing[@]} -eq 0 ] || { usage >&2; die "missing required option(s): ${missing[*]}"; }
 
 [[ $FORK1_BLOCK == never ]] || is_uint "$FORK1_BLOCK" || die "--etc-fork-1-block takes never or a block number, got '$FORK1_BLOCK'"
-[[ $FORK2_BLOCK == never ]] || is_uint "$FORK2_BLOCK" || die "--etc-fork-2-block takes never or a block number, got '$FORK2_BLOCK'"
-if [ "$FORK2_BLOCK" != never ]; then
-  # fukuii refuses the same at load (EtcForkSchedule.validate): Fork 2 requires Fork 1, at or before it.
-  [ "$FORK1_BLOCK" != never ] || die "--etc-fork-2-block requires --etc-fork-1-block"
-  [ "$FORK2_BLOCK" -ge "$FORK1_BLOCK" ] || die "--etc-fork-2-block ($FORK2_BLOCK) is before --etc-fork-1-block ($FORK1_BLOCK)"
-fi
+# fukuii refuses etc-fork-2-* at load (EtcForkSchedule.fromConfig, B-925): its Fork 2 is not the ECIPs PR #592 draft's
+# yet, so every miner would refuse to start. Refused here first, with the same reason.
+[ "$FORK2_BLOCK" = never ] || die "--etc-fork-2-block takes only never: fukuii refuses etc-fork-2-* until its ETC Fork 2 matches the ECIPs PR #592 Fork 2 draft (B-925)"
 is_addr "$TREASURY" || die "--treasury-address must be a 0x-prefixed 20-byte address, got '$TREASURY'"
 [[ $MINERS == 2 || $MINERS == 3 ]] || die "--miners must be 2 or 3, got '$MINERS'"
 is_uint "$ERA_DURATION" && [ "$ERA_DURATION" -gt 0 ] || die "--era-duration must be a positive integer"

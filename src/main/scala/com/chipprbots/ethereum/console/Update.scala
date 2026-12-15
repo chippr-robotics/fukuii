@@ -52,7 +52,7 @@ object Update:
         key match
           case _: Key.Paste => (s, Nil)
           case _ =>
-            Bindings.actionFor(key) match
+            Bindings.actionFor(key, s.offers) match
               case Some(action) if !s.helpOpen || KeptInHelp.contains(action) => run(s, action, ctx)
               case _ if s.helpOpen                                            => (s.closeHelp, Nil)
               case _                                                          => (s, Nil)
@@ -142,7 +142,13 @@ object Update:
             s.selectedPeerIndex.map(i => s"peer drop ${s.orderedPeers(i).id.take(PeerIdChars)}")
           case (None, TuiView.Rpc) if s.snapshot.exists(_.local.mining.isDefined) => Some("mining stop")
           case (None, TuiView.Ops)                                                => s.selectedAction.map(_ + " ")
-          case _                                                                  => None
+          // A stratum worker: banning its login for an hour, typed and not entered (spec 031 S8).
+          case (Some(Screen.WorkerDetail(key)), _) => Some(s"stratum ban login:${key.takeWhile(_ != '/')} 1h")
+          // A managed miner: its commands, typed as far as its name (spec 031 FR-068).
+          case (Some(Screen.MinerDetail(name)), _) => Some(s"miner $name ")
+          case (None, TuiView.Mining) =>
+            s.selectedWorkerIndex.map(i => s"stratum ban login:${s.stratumWorkers(i).login} 1h")
+          case _ => None
     (typed.fold(s)(text => s.copy(overlay = Overlay.Prompt(text, text.length, None))), Nil)
 
   /** As much of a peer's id as the prompt is given: enough to name one peer among those connected. */
@@ -237,6 +243,17 @@ object Update:
             case Int.MaxValue => last
             case _            => s.selectedActionIndex.fold(0)(i => (i.toLong + by).max(0L).min(last.toLong).toInt)
           s.copy(selectedAction = Some(all(target).name))
+        case TuiView.Mining =>
+          // The stratum workers, by hashrate. The selection is a worker's key: the list reordering does not move it.
+          val workers = s.stratumWorkers.take(panels.StratumPanels.workerRows(Tier.L))
+          if workers.isEmpty then s
+          else
+            val last = workers.size - 1
+            val target = by match
+              case Int.MinValue => 0
+              case Int.MaxValue => last
+              case _            => s.selectedWorkerIndex.fold(0)(i => (i.toLong + by).max(0L).min(last.toLong).toInt)
+            s.copy(selectedWorker = Some(workers(target).key))
         case TuiView.Logs =>
           // Up is older: the scroll counts lines back from the newest.
           by match
@@ -273,6 +290,14 @@ object Update:
               s.selectedTxIndex.fold((s, Seq.empty[Effect]))(i => explore(s, LookupQuery.Tx(s.pendingTxs(i).hash)))
             // An action opens the prompt with its name typed: nothing runs before Enter there, and its dialog.
             case TuiView.Ops => actOnSelection(s)
+            // A stratum worker opens its detail (spec 031 S8).
+            case TuiView.Mining =>
+              (
+                s.selectedWorkerIndex.fold(s)(i =>
+                  s.copy(screens = Screen.WorkerDetail(s.stratumWorkers(i).key) :: s.screens)
+                ),
+                Nil
+              )
             // A health bar opens every check behind it (spec 029 FR-045).
             case TuiView.System =>
               (
@@ -430,17 +455,26 @@ object Update:
           case Seq() => (s.copy(notice = Some(s"no connected peer's id starts with '$typed'")), Nil)
           case several =>
             (s.copy(notice = Some(s"${several.size} peers' ids start with '$typed': type more of it")), Nil)
+      case _ if request.action == ops.Actions.Miner.name =>
+        // what the operator sees of the miner's pools now goes with the request: the run sends nothing where it moved
+        val miners = s.snapshot.flatMap(_.local.stratum).fold(Vector.empty[MinerRow])(_.miners)
+        ask(s, ctx, ops.StratumActions.pinMiner(request, miners))
       case _ => ask(s, ctx, request)
 
   private def submit(s: TuiState, line: String, ctx: UpdateCtx): (TuiState, Seq[Effect]) =
     val text = line.trim
+    // a pool's password is never kept: `miner … addpool` is remembered with *** in its place
+    val kept = Commands.forHistory(text)
     val history =
-      if text.isEmpty || s.promptHistory.lastOption.contains(text) then s.promptHistory
-      else (s.promptHistory :+ text).takeRight(MaxHistory)
+      if text.isEmpty || s.promptHistory.lastOption.contains(kept) then s.promptHistory
+      else (s.promptHistory :+ kept).takeRight(MaxHistory)
     val closed = s.copy(overlay = Overlay.None, promptHistory = history)
     if text.isEmpty then (closed, Nil)
     else
       Commands.parse(text) match
+        case Command.OpenView(view) if !closed.offers(view) =>
+          val why = if closed.chain.isEmpty then "the chain is not known yet" else ops.StratumActions.NotEtc
+          (closed.copy(notice = Some(s"no ${view.title} view here: $why")), Nil)
         case Command.OpenView(view) => (closed.withView(view), Nil)
         case Command.OpenPeer(prefix) =>
           val all = closed.copy(filters = closed.filters - TuiView.Peers).orderedPeers
@@ -460,6 +494,27 @@ object Update:
             case Seq() => (closed.copy(notice = Some(s"no connected peer's id starts with '$prefix'")), Nil)
             case several =>
               (closed.copy(notice = Some(s"${several.size} peers' ids start with '$prefix': type more of it")), Nil)
+        case Command.OpenMiner(name) =>
+          val miners = closed.snapshot.flatMap(_.local.stratum).fold(Vector.empty[MinerRow])(_.miners)
+          if !closed.offers(TuiView.Mining) then
+            val why = if closed.chain.isEmpty then "the chain is not known yet" else ops.StratumActions.NotEtc
+            (closed.copy(notice = Some(s"no miner here: $why")), Nil)
+          else
+            miners.find(_.name.equalsIgnoreCase(name)) match
+              case Some(m) =>
+                (
+                  closed.withView(TuiView.Mining).copy(helpOpen = false, screens = List(Screen.MinerDetail(m.name))),
+                  Nil
+                )
+              case None if miners.isEmpty =>
+                (closed.copy(notice = Some(s"no managed miner is registered (${ops.StratumActions.MinersKey})")), Nil)
+              case None =>
+                (
+                  closed.copy(notice =
+                    Some(s"no managed miner is named '$name': ${miners.map(_.name).mkString(", ")}")
+                  ),
+                  Nil
+                )
         case Command.Act(request) => act(closed.copy(helpOpen = false), ctx, request)
         case Command.Show(screen) =>
           // An Observe action changes nothing and asks nothing: it runs as its screen opens.

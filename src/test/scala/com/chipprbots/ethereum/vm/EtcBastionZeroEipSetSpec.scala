@@ -28,9 +28,9 @@ class EtcBastionZeroEipSetSpec extends AnyWordSpec with Matchers:
 
   "The ETC fork EIP sets" when {
 
-    "EIP-1153 (transient storage), EIP-5656 (MCOPY), EIP-7939 (CLZ) and EIP-3198 (BASEFEE)" should {
+    "EIP-1153 (transient storage) and EIP-5656 (MCOPY)" should {
       "be on under ETC Fork 1 and off on Spiral" taggedAs (UnitTest, OlympiaTest) in {
-        for op <- Seq(TLOAD, TSTORE, MCOPY, CLZ, BASEFEE) do
+        for op <- Seq(TLOAD, TSTORE, MCOPY) do
           withClue(s"$op: ") {
             has(configFork1, op) shouldBe true
             has(configFork2, op) shouldBe true
@@ -39,12 +39,24 @@ class EtcBastionZeroEipSetSpec extends AnyWordSpec with Matchers:
       }
     }
 
-    "EIP-6780, EIP-2537, EIP-7951, EIP-7823 and EIP-7883" should {
+    "EIP-7939 (CLZ) and EIP-3198 (BASEFEE), which the Fork 1 Meta draft defers (B-924)" should {
+      "be off under ETC Fork 1 and Fork 2, as on Spiral" taggedAs (UnitTest, OlympiaTest) in {
+        for op <- Seq(CLZ, BASEFEE); c <- Seq(configSpiral, configFork1, configFork2) do
+          withClue(s"$op: ")(has(c, op) shouldBe false)
+      }
+    }
+
+    "EIP-6780" should {
       "be on under ETC Fork 1 and off on Spiral" taggedAs (UnitTest, OlympiaTest) in {
-        def flags(c: EvmConfig) =
-          Seq(c.eip6780Enabled, c.eip2537Enabled, c.eip7951Enabled, c.eip7823Enabled, c.eip7883Enabled)
-        flags(configFork1).forall(identity) shouldBe true
-        flags(configSpiral).exists(identity) shouldBe false
+        configFork1.eip6780Enabled shouldBe true
+        configSpiral.eip6780Enabled shouldBe false
+      }
+    }
+
+    "EIP-2537, EIP-7951, EIP-7823 and EIP-7883, which the Fork 1 Meta draft defers (B-924)" should {
+      "be off under ETC Fork 1 and Fork 2, as on Spiral" taggedAs (UnitTest, OlympiaTest) in {
+        def flags(c: EvmConfig) = Seq(c.eip2537Enabled, c.eip7951Enabled, c.eip7823Enabled, c.eip7883Enabled)
+        for c <- Seq(configSpiral, configFork1, configFork2) do flags(c).exists(identity) shouldBe false
       }
     }
 
@@ -87,7 +99,7 @@ class EtcBastionZeroEipSetSpec extends AnyWordSpec with Matchers:
 
   "ETC Fork 1 precompile dispatch" when {
 
-    "etcFork1Contracts (ETC Fork 1's set, the retired Olympia one)" should {
+    "etcFork1Contracts (B-760's ETC Fork 1 set, unreached since B-924)" should {
       "include P256VERIFY at address 0x100" taggedAs (UnitTest, OlympiaTest) in {
         // Regression guard: the Olympia branch once routed to the BLS-only set, missing P256VERIFY (EIP-7951).
         (PrecompiledContracts.etcFork1Contracts should contain).key(PrecompiledContracts.P256VerifyAddr)
@@ -98,9 +110,12 @@ class EtcBastionZeroEipSetSpec extends AnyWordSpec with Matchers:
       ) in {
         PrecompiledContracts.etcFork1Contracts should not contain key(PrecompiledContracts.KzgPointEvalAddr)
       }
-      "be the set a Fork 1 config dispatches" taggedAs (UnitTest, OlympiaTest) in {
+      "not be the set a Fork 1 config dispatches: Fork 1 keeps the Phoenix set (B-924)" taggedAs (
+        UnitTest,
+        OlympiaTest
+      ) in {
         val header = com.chipprbots.ethereum.Fixtures.Blocks.ValidBlock.header
-        PrecompiledContracts.getContracts(configFork1, header) shouldBe PrecompiledContracts.etcFork1Contracts
+        PrecompiledContracts.getContracts(configFork1, header) shouldBe PrecompiledContracts.istanbulPhoenixContracts
       }
       "be the ETH Osaka set without 0x0a" taggedAs (UnitTest, OlympiaTest) in {
         PrecompiledContracts.etcFork1Contracts.keySet shouldBe
@@ -148,11 +163,12 @@ class EtcBastionZeroEipSetSpec extends AnyWordSpec with Matchers:
 
     "compared to Spiral opcode set" should {
 
-      "include all new opcodes: BASEFEE, TLOAD, TSTORE, MCOPY" taggedAs (UnitTest, OlympiaTest) in {
+      "include TLOAD, TSTORE and MCOPY, and not BASEFEE or CLZ (deferred, B-924)" taggedAs (UnitTest, OlympiaTest) in {
         val bothOps = configFork1.byteToOpCode
         val spiralOps = configSpiral.byteToOpCode
 
-        bothOps.get(0x48.toByte) shouldBe Some(BASEFEE) // EIP-3198
+        bothOps.get(0x48.toByte) shouldBe None // EIP-3198, deferred
+        bothOps.get(0x1e.toByte) shouldBe None // EIP-7939, deferred
         bothOps.get(0x5c.toByte) shouldBe Some(TLOAD) // EIP-1153
         bothOps.get(0x5d.toByte) shouldBe Some(TSTORE) // EIP-1153
         bothOps.get(0x5e.toByte) shouldBe Some(MCOPY) // EIP-5656

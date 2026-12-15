@@ -39,7 +39,9 @@ object ChainTool extends Logger:
   val Export = "export"
   val Import = "import"
 
-  def isCommand(arg: String): Boolean = arg == Export || arg == Import
+  val Commands: Set[String] = Set(Export, Import)
+
+  def isCommand(arg: String): Boolean = Commands.contains(arg)
 
   /** Runs `args` (`export ...` or `import ...`) and returns the process exit code. */
   def run(args: Seq[String], instanceConfig: InstanceConfig): Int =

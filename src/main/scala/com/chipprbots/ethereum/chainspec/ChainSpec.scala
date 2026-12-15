@@ -58,9 +58,9 @@ final case class ResourceProfile(
   * @param declaredGenesisHash
   *   `genesis-hash`, when the entry declares it; the validator has already checked it against [[genesis]]
   * @param defaultSnapSync
-  *   `sync.do-snap-sync`, the chain's default sync mode; inert until the profile derivation (slice 4)
+  *   `sync.do-snap-sync`, the chain's default sync mode: the profile's value when it sets none (DC-5)
   * @param resourceProfiles
-  *   keyed by role name until spec 023 brings a `Role` type
+  *   keyed by a [[com.chipprbots.ethereum.utils.Role]] key
   * @param blockchainConfig
   *   `BlockchainConfig.fromRawConfig` of the entry, unchanged: the value every consensus path reads
   */
@@ -84,3 +84,23 @@ object ChainSpec:
 
   /** Whether `key` may name a chain: what an operator types after `fukuii`, and a datadir path segment (spec 023). */
   def isValidKey(key: String): Boolean = KeyPattern.matches(key)
+
+  /** The launcher's command and modifier words (`App.commands`, `App.knownModifiers`): a chain under one of these keys
+    * could never be started by name, because the launcher reads the word first. Kept here so the registry can refuse
+    * such an entry; `LauncherIntegrationSpec` keeps the two lists equal.
+    */
+  val ReservedKeys: Set[String] = Set(
+    "fukuii",
+    "keytool",
+    "bootstrap",
+    "faucet",
+    "cli",
+    "signature-validator",
+    "chains",
+    "runtime",
+    "checkpoint",
+    "export",
+    "import",
+    "public",
+    "enterprise"
+  )

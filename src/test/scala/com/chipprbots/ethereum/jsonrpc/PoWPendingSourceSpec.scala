@@ -49,6 +49,7 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.GetPendingTransactionsReq
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.FenceSignal
 
 /** B-652, B-649, B-648, B-638: the pending block of a PoW node ([[PoWPendingSource]]) works as core-geth's miner worker
   * does: a template is built when the node starts and on each new head, with no reader asking; the last one is kept and
@@ -157,6 +158,9 @@ class PoWPendingSourceSpec
         stats.expectMessageType[Topic.TopicStats].localSubscriberCount shouldBe 1
       }
 
+    // the node's fence (spec 023 S5b-2): a test raises it
+    val fence: FenceSignal = new FenceSignal
+
     def newSource(withTopic: Boolean = true, snapshotWait: FiniteDuration = 5.seconds): PoWPendingSource =
       mining.ifEthash[PoWPendingSource](ethash =>
         new PoWPendingSource(
@@ -171,7 +175,8 @@ class PoWPendingSourceSpec
           runtime,
           blockTopic = if withTopic then Some(topic) else None,
           syncing = syncingProbe,
-          snapshotWait = snapshotWait
+          snapshotWait = snapshotWait,
+          fence = fence
         )
       )(throw new IllegalStateException("the test mining is not Ethash"))
 
@@ -285,6 +290,38 @@ class PoWPendingSourceSpec
     topic ! Topic.Publish(NewBlockImported(first))
     answerPools()
     eventually(peeked(source) shouldBe Some(ByteString("second")))
+
+  // spec 023 S5b-2 (forge): a fenced node's head does not move, so the block kept would stay fresh and be served as work
+  // for the whole fence; the fence refuses before it is served, and before any build
+  it should "serve and build nothing while the node is fenced, not even the block kept, and build again after the unfence (S5b-2)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    inSequence {
+      expectBuild(miningConfig.coinbase, madeOn(genesis, "first"))
+      expectBuild(miningConfig.coinbase, madeOn(first, "after the unfence"))
+    }
+    val source: PoWPendingSource = newSource()
+    awaitWatching()
+    answerPools()
+    eventually(peeked(source) shouldBe Some(ByteString("first")))
+
+    fence.raise() shouldBe true
+    // the block kept stands on the head, and is not served: the readers are answered at once, and none builds
+    source.work.unsafeRunSync() shouldBe Left(PoWPendingSource.Fenced)
+    source.template.unsafeRunSync() shouldBe Left(PoWPendingSource.Fenced)
+    source.pending() shouldBe None
+    source.peek() shouldBe None
+    // a head that moves under the fence (an import that ran before the pause) begins no build
+    importHead(first)
+    pendingTransactions.expectNoMessage(300.millis)
+    ommers.expectNoMessage(50.millis)
+
+    // the unfence: the next reader builds on the head as it is then
+    fence.lower() shouldBe true
+    val read: Future[Either[String, PendingBlockAndState]] = source.template.unsafeToFuture()
+    answerPools()
+    made(Await.result(read, 10.seconds)) shouldBe Some(ByteString("after the unfence"))
 
   it should "let go of the last block when a reader finds the node syncing, with no head told (B-657)" taggedAs (
     UnitTest,

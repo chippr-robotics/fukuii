@@ -276,6 +276,8 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
   val HealingMinParallelism: Int = healingMinParallelism
   val HealingReservedCores: Int = healingReservedCores
   val bfsQueue: BfsQueueStorage = stateIngest.bfsQueue.getOrElse(new InMemoryBfsQueueStorage())
+  // Spec 023 S5b-1: the healed-node flush and the frontier walk run under the controller's count of off-actor writes
+  override val offActorWrites: com.chipprbots.ethereum.blockchain.sync.OffActorWrites = stateIngest.writes
   // Track last known available peers for re-dispatch after failures
   val knownAvailablePeers: mutable.Set[Peer] = mutable.Set[Peer]()
 

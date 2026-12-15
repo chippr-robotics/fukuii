@@ -12,7 +12,7 @@ import com.chipprbots.ethereum.testing.Tags.*
 class RLPxCapabilityOffsetsSpec extends AnyFlatSpec with Matchers:
 
   // ── #1189: ETH/SNAP wire-id offsets follow alphabetical capability-name order ──
-  // Per devp2p RLPx (https://github.com/ethereum/devp2p/blob/master/rlpx.md#message-id-based-multiplexing),
+  // Per devp2p RLPx (https://github.com/ethereum/network-specs/blob/master/transport/rlpx.md#message-id-based-multiplexing),
   // shared cap ids start at 0x10 and are assigned in alphabetical capability-name order, NOT in the
   // order they appear in the peer's Hello list. The wire names are "eth" and "snap"
   // (Capability.scala:17-18); "eth" < "snap" lexicographically, so eth always gets the lower base

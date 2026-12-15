@@ -14,6 +14,7 @@ import com.typesafe.config.ConfigFactory
 
 import com.chipprbots.ethereum.chainspec.ChainRegistry
 import com.chipprbots.ethereum.chainspec.ChainSpecLoadException
+import com.chipprbots.ethereum.chainspec.ConsensusType
 import com.chipprbots.ethereum.db.storage.pruning.ArchivePruning
 import com.chipprbots.ethereum.db.storage.pruning.BasicPruning
 import com.chipprbots.ethereum.db.storage.pruning.PruningMode
@@ -22,10 +23,8 @@ import com.chipprbots.ethereum.utils.VmConfig.VmMode
 
 import ConfigUtils.*
 
-/** Singleton Config for backward compatibility. All existing code that references `Config.xxx` continues to work
-  * unchanged. For multi-instance mode, create new `InstanceConfig` instances instead.
-  */
-object Config extends InstanceConfig(ConfigFactory.load().getConfig("fukuii"), "default"):
+/** The node's configuration as a singleton: `InstanceConfig` over `ConfigFactory.load().getConfig("fukuii")`. */
+object Config extends InstanceConfig(ConfigFactory.load().getConfig("fukuii")):
 
   case class SyncConfig(
       doSnapSync: Boolean,
@@ -253,6 +252,14 @@ trait TxPoolConfig:
     */
   val blobSidecarBudgetBytes: Long = TxPoolConfig.DefaultBlobSidecarBudgetBytes
 
+  /** Whether the pool takes an EIP-8141 frame transaction that carries blobs (type 0x06 with blob versioned hashes)
+    * submitted to this node in its EIP-7594 network form (`local-blob-frame-transactions`, B-901). It is checked as a
+    * blob transaction is, KZG cell proofs included, and can go into the node's own payloads; it is never announced or
+    * served to a peer, and a peer's is refused whatever this says. Used only where type 0x06 is active (Bogotá on an
+    * ETH chain).
+    */
+  val localBlobFrames: Boolean = false
+
   /** Most transaction hashes whose per-peer "known" sets are tracked, and how long an entry lives untouched. */
   val knownTxMaxEntries: Int = TxPoolConfig.DefaultKnownTxMaxEntries
   val knownTxTtl: FiniteDuration = TxPoolConfig.DefaultKnownTxTtl
@@ -276,6 +283,33 @@ trait TxPoolConfig:
     */
   val blobPriceBump: Int = TxPoolConfig.DefaultBlobPriceBump
 
+  /** The evaluation of a peer's EIP-8141 frame transactions off the pool actor, and the per-peer debt that bounds it
+    * (`frame-evaluation`, B-871): [[com.chipprbots.ethereum.transactions.FrameEvaluationConfig]]. Read only where type
+    * 0x06 is active, which no shipped chain config has.
+    */
+  val frameEvaluation: com.chipprbots.ethereum.transactions.FrameEvaluationConfig =
+    com.chipprbots.ethereum.transactions.FrameEvaluationConfig.Default
+
+  /** EIP-8151's pending limit per recovered address (`frame-signers`, spec 033 T007 P7):
+    * [[com.chipprbots.ethereum.transactions.FrameSignerConfig]]. Read only where type 0x06 is active, which no shipped
+    * chain config has.
+    */
+  val frameSigners: com.chipprbots.ethereum.transactions.FrameSignerConfig =
+    com.chipprbots.ethereum.transactions.FrameSignerConfig.Default
+
+  /** EIP-8141 "Replacement and Eviction" (`frame-unpaid-builds`, B-878): a pooled frame transaction that fails to
+    * approve payment in this many consecutive payload builds, on as many distinct parents, is evicted; the same number
+    * of applied head revalidations in a row that cannot decide one evicts it too. At least
+    * [[TxPoolConfig.MinFrameUnpaidBuilds]]. Used only where type 0x06 is active, which no shipped chain config has.
+    */
+  val frameUnpaidBuilds: Int = TxPoolConfig.DefaultFrameUnpaidBuilds
+
+  /** What the pool does about a peer that sends it transactions it refuses (`flood-control`, B-873):
+    * [[com.chipprbots.ethereum.transactions.TxFloodConfig]]. Applies to every transaction type, on every chain.
+    */
+  val floodControl: com.chipprbots.ethereum.transactions.TxFloodConfig =
+    com.chipprbots.ethereum.transactions.TxFloodConfig.Default
+
 object TxPoolConfig:
 
   /** go-ethereum legacypool DefaultConfig.PriceBump. */
@@ -293,6 +327,27 @@ object TxPoolConfig:
   val DefaultAnnouncementTimeout: FiniteDuration = 2.minutes
   val DefaultAnnouncementFetchTimeout: FiniteDuration = 5.seconds
 
+  /** FUKUII POLICY (B-878): three builds. go-ethereum has no bound. */
+  val DefaultFrameUnpaidBuilds: Int = 3
+
+  /** EIP-8141 @ 2a8d5a46 "Replacement and Eviction": "the bound SHOULD permit more than one attempt before eviction".
+    */
+  val MinFrameUnpaidBuilds: Int = 2
+
+  /** `txPool.frame-unpaid-builds`, the default where it is absent; below [[MinFrameUnpaidBuilds]] the node refuses to
+    * start.
+    */
+  def frameUnpaidBuildsFrom(txPoolConfig: com.typesafe.config.Config): Int =
+    val configured =
+      if txPoolConfig.hasPath("frame-unpaid-builds") then txPoolConfig.getInt("frame-unpaid-builds")
+      else DefaultFrameUnpaidBuilds
+    require(
+      configured >= MinFrameUnpaidBuilds,
+      s"txPool.frame-unpaid-builds ($configured) must be at least $MinFrameUnpaidBuilds: EIP-8141 \"the bound SHOULD " +
+        "permit more than one attempt before eviction\""
+    )
+    configured
+
   def apply(etcClientConfig: com.typesafe.config.Config): TxPoolConfig =
     val txPoolConfig = etcClientConfig.getConfig("txPool")
 
@@ -307,9 +362,19 @@ object TxPoolConfig:
           val configured = txPoolConfig.getInt("blob-price-bump")
           if configured < 1 then TxPoolConfig.DefaultBlobPriceBump else configured
         else TxPoolConfig.DefaultBlobPriceBump
+      override val frameEvaluation: com.chipprbots.ethereum.transactions.FrameEvaluationConfig =
+        com.chipprbots.ethereum.transactions.FrameEvaluationConfig(txPoolConfig)
+      override val frameSigners: com.chipprbots.ethereum.transactions.FrameSignerConfig =
+        com.chipprbots.ethereum.transactions.FrameSignerConfig(txPoolConfig)
+      override val floodControl: com.chipprbots.ethereum.transactions.TxFloodConfig =
+        com.chipprbots.ethereum.transactions.TxFloodConfig(txPoolConfig)
+      override val frameUnpaidBuilds: Int = TxPoolConfig.frameUnpaidBuildsFrom(txPoolConfig)
       override val blobSidecarBudgetBytes: Long =
         if txPoolConfig.hasPath("blob-sidecar-budget") then txPoolConfig.getBytes("blob-sidecar-budget").longValue
         else TxPoolConfig.DefaultBlobSidecarBudgetBytes
+      override val localBlobFrames: Boolean =
+        txPoolConfig.hasPath("local-blob-frame-transactions") &&
+          txPoolConfig.getBoolean("local-blob-frame-transactions")
       override val knownTxMaxEntries: Int =
         if txPoolConfig.hasPath("known-tx-max-entries") then txPoolConfig.getInt("known-tx-max-entries")
         else TxPoolConfig.DefaultKnownTxMaxEntries
@@ -377,17 +442,33 @@ object DaoForkConfig:
 /** @param customChainsDir
   *   `fukuii.blockchains.custom-chains-dir` as configured, for the message of a network that is not found
   */
+/** The chains this node knows and the one it runs.
+  *
+  * @param consensus
+  *   the selected chain's consensus type, from which the profile's `mining.protocol` is derived (spec 024 DC-5,
+  *   [[com.chipprbots.ethereum.chainspec.DeploymentDerivation]]); `None` when the legacy loader finds no `consensus`
+  *   key
+  * @param defaultSnapSync
+  *   the selected chain's `sync.do-snap-sync`, the default of the profile's key of the same name
+  * @param fromRegistry
+  *   loaded through the chain registry, which refuses a profile that contradicts the chain; the legacy loader
+  *   (`registry.enabled = false`) only derives
+  */
 case class BlockchainsConfig(
     network: String,
     blockchains: Map[String, BlockchainConfig],
-    customChainsDir: Option[String] = None
+    customChainsDir: Option[String] = None,
+    consensus: Option[ConsensusType] = None,
+    defaultSnapSync: Option[Boolean] = None,
+    fromRegistry: Boolean = false
 ):
   // Same exception type as the plain `blockchains(network)` lookup this replaces; only the message is new (FR-023).
   val blockchainConfig: BlockchainConfig = blockchains.getOrElse(
     network,
     throw new NoSuchElementException(
       s"blockchain network '$network' is not configured (known: ${blockchains.keys.toSeq.sorted.mkString(", ")}). " +
-        s"A custom network is loaded from <custom-chains-dir>/$network-chain.conf; " + customChainsDirNote
+        s"A custom network is loaded from <custom-chains-dir>/$network-chain.conf; " + customChainsDirNote +
+        " Run 'fukuii chains list' for the chains this node knows."
     )
   )
 
@@ -405,18 +486,34 @@ object BlockchainsConfig extends Logger:
   private val customChainsDirKey = "custom-chains-dir"
 
   def apply(rawConfig: TypesafeConfig): BlockchainsConfig =
-    if rawConfig.hasPath("registry.enabled") && rawConfig.getBoolean("registry.enabled") then fromRegistry(rawConfig)
+    if ChainRegistry.enabled(rawConfig) then fromRegistry(rawConfig)
     else legacy(rawConfig)
 
-  /** Spec 024 slice 2: every chain through the registry, which validates each entry and refuses with every problem at
-    * once. Behind `fukuii.blockchains.registry.enabled` (default false) until the registry becomes the only path.
+  /** Every chain through the registry (spec 024), which validates each entry and refuses with every problem at once.
+    * The default since slice 3; `fukuii.blockchains.registry.enabled = false` keeps [[legacy]] for one release.
     */
   private def fromRegistry(rawConfig: TypesafeConfig): BlockchainsConfig =
     ChainRegistry.load(rawConfig) match
       case Left(errors) => throw new ChainSpecLoadException(errors)
       case Right(registry) =>
         registry.warnings.foreach(w => log.warn(w))
+        // An unknown network fails on `blockchainConfig`, with the custom-chains-dir note of FR-023 (spec 028).
         registry.toBlockchainsConfig(rawConfig.getString(networkKey))
+
+  /** The consensus of an entry written before spec 024, which has no `consensus` key (beacon, B-794 review): an ETH
+    * family chain or one with a terminal total difficulty follows the Engine API, anything else is proof of work. The
+    * bundled profiles used to pin `engine-api` for the ETH chains; without this, an old operator `sepolia-chain.conf`
+    * on the legacy loader would run the proof-of-work header validator on post-merge headers.
+    */
+  private def inferredConsensus(network: String, chain: BlockchainConfig): ConsensusType =
+    val inferred =
+      if chain.networkType == NetworkType.ETH || chain.terminalTotalDifficulty.isDefined then ConsensusType.EngineApi
+      else ConsensusType.EthashPow
+    log.warn(
+      s"Chain '$network' declares no consensus (or one this build does not know); taking '${inferred.key}' from its " +
+        "network-type and terminal-total-difficulty. Add consensus to the entry (spec 024)."
+    )
+    inferred
 
   private def legacy(rawConfig: TypesafeConfig): BlockchainsConfig =
     // Get the network name first
@@ -428,9 +525,10 @@ object BlockchainsConfig extends Logger:
       .map(name => name -> BlockchainConfig.fromRawConfig(rawConfig.getConfig(name)))
       .toMap
 
-    // Check for custom chains directory
-    val customBlockchains = if rawConfig.hasPath(customChainsDirKey) then
-      val customChainsDir = rawConfig.getString(customChainsDirKey)
+    // The operator's directory, then the one fukuii manages (Ephemery's iteration, spec 024 D-4): with the registry
+    // switched off, a managed entry must still load, or `fukuii ephemery` is "not configured".
+    def dirChains(dirKey: String): Map[String, BlockchainConfig] = if rawConfig.hasPath(dirKey) then
+      val customChainsDir = rawConfig.getString(dirKey)
       val chainsDir = new File(customChainsDir)
 
       if chainsDir.exists() && chainsDir.isDirectory then
@@ -470,6 +568,8 @@ object BlockchainsConfig extends Logger:
         Map.empty[String, BlockchainConfig]
     else Map.empty[String, BlockchainConfig]
 
+    val customBlockchains = dirChains(customChainsDirKey) ++ dirChains(ChainRegistry.ManagedChainsDirKey)
+
     // Merge blockchains, with custom configs taking precedence
     val allBlockchains = builtInBlockchains ++ customBlockchains
 
@@ -478,10 +578,28 @@ object BlockchainsConfig extends Logger:
         s"Loaded ${customBlockchains.size} custom chain configuration(s): ${customBlockchains.keys.mkString(", ")}"
       )
 
+    // What the profile derivation reads (spec 024 DC-5): the selected entry's own keys, from the directory file that
+    // supplies it (the managed one wins, as in the merge above), else from the built-in. Unreadable: nothing, and the
+    // derivation keeps the old defaults.
+    def dirEntry(dirKey: String): Option[TypesafeConfig] =
+      Option
+        .when(rawConfig.hasPath(dirKey))(new File(rawConfig.getString(dirKey), s"$network${ChainRegistry.FileSuffix}"))
+        .filter(_.isFile)
+        .flatMap(f => Try(ConfigFactory.parseFile(f)).toOption)
+    val entry =
+      if customBlockchains.contains(network) then
+        dirEntry(ChainRegistry.ManagedChainsDirKey).orElse(dirEntry(customChainsDirKey))
+      else Option.when(builtInBlockchains.contains(network))(rawConfig.getConfig(network))
     BlockchainsConfig(
       network,
       allBlockchains,
-      Option.when(rawConfig.hasPath(customChainsDirKey))(rawConfig.getString(customChainsDirKey))
+      Option.when(rawConfig.hasPath(customChainsDirKey))(rawConfig.getString(customChainsDirKey)),
+      consensus = entry
+        .filter(_.hasPath("consensus"))
+        .flatMap(e => ConsensusType.fromKey(e.getString("consensus")))
+        .orElse(allBlockchains.get(network).map(inferredConsensus(network, _))),
+      defaultSnapSync =
+        entry.filter(_.hasPath("sync.do-snap-sync")).flatMap(e => Try(e.getBoolean("sync.do-snap-sync")).toOption)
     )
 
 case class MonetaryPolicyConfig(

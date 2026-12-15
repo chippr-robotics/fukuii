@@ -1572,6 +1572,94 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       recovery.executedBlocks shouldBe Seq(BigInt(40))
     }
 
+  // Spec 023 S5b-3 (vault V2): a block executed again as the fence's drain begins keeps what any executed block keeps,
+  // with its layer: a layer without its receipts and chain weight is walked as held and never executed again.
+  it should "keep, when the fence drains it, what the block it just executed keeps, and end Closed" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node
+      val chain = blocks.take(39)
+      chain.foreach(on.imports)
+      val trigger = new java.util.concurrent.atomic.AtomicReference[Block => Unit](_ => ())
+      val recovery = new on.Recovery(maxBlocks = 8, after = (block, _) => trigger.get()(block))
+      val (newPayload, _) = recoveringEngine(on, recovery)
+      val (forty, fortyOne) = (blocks(39), blocks(40))
+      newPayload(forty).status shouldBe PayloadStatus.Valid
+      on.writer.dropForwardLayer(forty.header.hash.value)
+      val drained = new java.util.concurrent.atomic.AtomicReference[scala.concurrent.Future[Unit]]()
+      // the drain begins once block 41, never executed before, is executed, before the recovery looks at it
+      trigger.set { block =>
+        if block.header.number.value == 41 then
+          recovery.refuseNew()
+          drained.set(
+            recovery
+              .drain(scala.concurrent.duration.Duration(60, "seconds"))
+              .unsafeToFuture()(using cats.effect.unsafe.IORuntime.global)
+          )
+          val until = System.nanoTime() + 60_000_000_000L
+          while !recovery.isClosed && System.nanoTime() < until do Thread.onSpinWait()
+      }
+      on.reader.getReceiptsByHash(fortyOne.header.hash) shouldBe None
+      newPayload(fortyOne).status shouldBe PayloadStatus.Accepted
+      recovery.outcomes shouldBe Seq(StateRecovery.Outcome.Closed)
+      scala.concurrent.Await.result(drained.get, scala.concurrent.duration.Duration(60, "seconds"))
+      recovery.executedBlocks shouldBe Seq(BigInt(40), BigInt(41))
+      // its layer is kept, and with it what an executed block keeps
+      on.pathState.stateAvailable(refOf(fortyOne.header)) shouldBe true
+      on.reader.getReceiptsByHash(fortyOne.header.hash) shouldBe defined
+      on.reader.getChainWeightByHash(fortyOne.header.hash) shouldBe defined
+      recovery.reopen()
+    }
+
+  // Spec 023 S5b-3 (vault V1): the move of the head an adoption begins with, refused because the fence drains the
+  // recovery, is Closed: no verdict on the branch, no cool-down, nothing moved back. Reopened, the next fork choice
+  // adopts the branch.
+  it should "end an adoption whose move the fence's drain refuses as Closed, with nothing remembered against it" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node(overlay = _.copy(maxForwardLayers = 3))
+      val chain = blocks.take(39)
+      chain.foreach(on.imports)
+      val recovery = new on.Recovery(maxBlocks = 1)
+      val (newPayload, _) = recoveringEngine(on, recovery)
+      val branch = blocks.slice(39, 44) // blocks 40 to 44: 40 to 42 kept as layers, 43 not, 44 ACCEPTED
+      branch.take(4).foreach(block => newPayload(block).status shouldBe PayloadStatus.Valid)
+      newPayload(branch(4)).status shouldBe PayloadStatus.Accepted
+      val tip = branch(4).header.hash.value
+      val drained = new java.util.concurrent.atomic.AtomicReference[scala.concurrent.Future[Unit]]()
+      def sink(drainsFirst: Boolean): StateRecovery.Sink = new StateRecovery.Sink:
+        def executed(
+            block: Block,
+            receipts: Seq[com.chipprbots.ethereum.domain.Receipt],
+            accessList: Option[com.chipprbots.ethereum.domain.BlockAccessList]
+        ): Unit = ()
+        def rejected(block: Block, error: BlockExecutionError, above: List[Block]): Unit = fail("rejected")
+        override def requestedHead: Option[ByteString] = Some(tip)
+        // read by the adoption before it moves the head: the drain begins there
+        override def followedHead: Option[ByteString] =
+          if drainsFirst && drained.get == null then
+            recovery.refuseNew()
+            drained.set(
+              recovery
+                .drain(scala.concurrent.duration.Duration(60, "seconds"))
+                .unsafeToFuture()(using cats.effect.unsafe.IORuntime.global)
+            )
+            val until = System.nanoTime() + 60_000_000_000L
+            while !recovery.isClosed && System.nanoTime() < until do Thread.onSpinWait()
+          None
+      recovery
+        .requestFor(tip, sink(drainsFirst = true), "a fork choice", StateRecovery.Authority.ForkChoice)
+        .outcome
+        .get(60, java.util.concurrent.TimeUnit.SECONDS) shouldBe StateRecovery.Outcome.Closed
+      scala.concurrent.Await.result(drained.get, scala.concurrent.duration.Duration(60, "seconds"))
+      recovery.adoptedBlocks shouldBe empty
+      on.holds(chain.last.header, chain)
+      recovery.reopen()
+      recovery
+        .requestFor(tip, sink(drainsFirst = false), "the next fork choice", StateRecovery.Authority.ForkChoice)
+        .outcome
+        .get(60, java.util.concurrent.TimeUnit.SECONDS) shouldBe StateRecovery.Outcome.Adopted(2)
+      recovery.adoptedBlocks shouldBe Seq(BigInt(43), BigInt(44))
+    }
+
   // C4d part 4 (T159): a branch longer than the forward layers may hold is committed in place for a fork choice that
   // names its head, the head moved with it; a block found invalid on the way takes the head back to the last one
   // followed. The layers are three here, and a recovery as layers covers one block.

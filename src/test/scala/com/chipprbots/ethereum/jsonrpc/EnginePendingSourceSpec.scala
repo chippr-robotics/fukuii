@@ -27,10 +27,10 @@ import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
 import com.chipprbots.ethereum.domain.BloomFilter
 import com.chipprbots.ethereum.ledger.*
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MPTException
+import com.chipprbots.ethereum.testing.EngineTestChain
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
 import com.chipprbots.ethereum.utils.BlockchainConfig
-import com.chipprbots.ethereum.utils.Config
 import com.chipprbots.ethereum.utils.NetworkType
 
 /** B-624: the pending block of an Engine-API node ([[EnginePendingSource]]), go-ethereum >= 1.14's `Miner.getPending`
@@ -50,7 +50,7 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
   private val AmsterdamTs: Long = 10000000003L // declared on a copy below
   private val zero32 = ByteString(new Array[Byte](32))
 
-  private val testConfig: BlockchainConfig = Config.blockchains.blockchainConfig
+  private val testConfig: BlockchainConfig = EngineTestChain.config
   private val amsterdamConfig: BlockchainConfig =
     testConfig.copy(forkTimestamps = testConfig.forkTimestamps.copy(amsterdamTimestamp = Some(AmsterdamTs)))
 
@@ -69,7 +69,8 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
   ) extends EphemBlockchainTestSetup:
 
     implicit override def blockchainConfig: BlockchainConfig =
-      val config = initBlockchainConfig
+      val config = EngineTestChain
+        .withEthForks(initBlockchainConfig)
         .copy(networkType = com.chipprbots.ethereum.utils.NetworkType.ETH)
         .withUpdatedForkBlocks(
           _.copy(
