@@ -7126,7 +7126,8 @@ distribution ZIP kept as a 30-day workflow artifact. It publishes nothing; the n
 <p><strong>Container Security Features:</strong>
 - ✅ <strong>Image Signing:</strong> Uses <a href="https://docs.sigstore.dev/cosign/signing/overview/">Cosign</a> with keyless signing (GitHub OIDC)
 - ✅ <strong>SLSA Provenance:</strong> Generates <a href="https://slsa.dev/spec/v1.0/levels">SLSA Level 3</a> attestations for build integrity
-- ✅ <strong>SBOM:</strong> Includes Software Bill of Materials in SPDX format
+- ✅ <strong>SBOM:</strong> The image carries BuildKit's SBOM attestation (SPDX); the release's own SBOM,
+  <code>fukuii-sbom-&lt;version&gt;.json</code>, is CycloneDX and carries the CBOM
 - ✅ <strong>Immutable Digests:</strong> Outputs <code>sha256</code> digest for tamper-proof image references</p>
 <p><strong>Image Tags:</strong>
 - <code>v1.0.0</code> - Full semantic version

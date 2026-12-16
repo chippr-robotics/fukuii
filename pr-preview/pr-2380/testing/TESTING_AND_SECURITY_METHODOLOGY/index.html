@@ -6621,7 +6621,8 @@ project's backlog.</p>
   <a href="../../development/cbom/">Cryptography Bill of Materials</a>.</li>
 <li><strong>Image scan</strong>: every image is scanned with Trivy before it is pushed. An image with a CRITICAL vulnerability that
   has a fix available is not pushed, and the results go to code scanning.</li>
-<li><strong>Secret scanning and push protection</strong> are repository settings that the maintainer turns on (FR-011).</li>
+<li><strong>Secret scanning and push protection</strong> are on. They are repository settings, and only the maintainer changes
+  them (FR-011).</li>
 </ul>
 <h2 id="hostile-input-probing">Hostile-input probing<a class="headerlink" href="#hostile-input-probing" title="Permanent link">&para;</a></h2>
 <p>Unit tests check what the authors thought of. The probes look for what they did not. Every night, a throwaway node of
