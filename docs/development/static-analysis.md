@@ -232,63 +232,34 @@ OrganizeImports {
 
 **Purpose**: Static code analysis to detect common bugs, anti-patterns, and code smells.
 
-**Configuration**:
-- Configured in `build.sbt`
-
 **Version Information**:
-- **SBT Plugin**: com.sksamuel.scapegoat:sbt-scapegoat:1.2.13
-- **Scapegoat Version**: 1.4.11 (latest for Scala 2.13.6)
+- **SBT Plugin**: `com.sksamuel.scapegoat:sbt-scapegoat:1.2.13` (`project/plugins.sbt`)
+- **Scapegoat Version**: 3.4.1 (`build.sbt`; the analyzer is published per full Scala version, and 3.4.1 has `_3.9.0`)
 
-**Output Format**:
-- XML and HTML reports in `target/scala-2.13/scapegoat-report/`
-
-**Configuration Details**:
+**Configuration** (`build.sbt`):
 ```scala
-(ThisBuild / scapegoatVersion) := "1.4.11"
+(ThisBuild / scapegoatVersion) := "3.4.1"
 scapegoatReports := Seq("xml", "html")
-scapegoatConsoleOutput := false  // Reduce CI log verbosity
-scapegoatDisabledInspections := Seq("UnsafeTraversableMethods")  // Too many false positives
+scapegoatConsoleOutput := false
+scapegoatDisabledInspections := Seq("UnsafeTraversableMethods")  // false positives where a match guarantees safety
 scapegoatIgnoredFiles := Seq(
-  ".*/src_managed/.*",           // All generated sources
-  ".*/target/.*protobuf/.*",     // Protobuf generated code
-  ".*/BuildInfo\\.scala"         // BuildInfo generated code
+  ".*/src_managed/.*",
+  ".*/BuildInfo\\.scala"
 )
 ```
 
-**Current State**: ✅ **CONFIGURED AND PASSING**
-- Updated to latest versions (plugin 1.2.13, analyzer 1.4.11)
-- Configured exclusions for generated code
-- Integrated into CI pipeline
-- Generates both XML and HTML reports
-- Disabled `UnsafeTraversableMethods` inspection (produces false positives when pattern matching guarantees safety)
-- Console output disabled to reduce CI log noise
-- **Fixed legitimate issues**: 6 critical unsafe code issues resolved in crypto and rlp modules
+**How it runs** (spec 037 S4, B-952): every night, `scripts/ci/sast/run_scapegoat.sh` runs scapegoat on each module in
+its own sbt run, and `scripts/ci/sast/scapegoat_count.py` counts the findings by level against
+`.github/scapegoat-budget.txt`. A count above its budget turns the night's `scapegoat` row red; a count below it prints
+the lower budget to commit, so the ratchet only tightens. No report at all is a failure, not zero findings. The row is
+non-gating for two weeks from its first night, then gating. See
+[Testing and Security Methodology](../testing/TESTING_AND_SECURITY_METHODOLOGY.md#static-analysis).
 
 **SBT Commands**:
-- `sbt runScapegoat` - Run analysis on all modules and generate reports
-- `sbt scapegoat` - Run analysis on main module only
-- `sbt bytes/scapegoat`, `crypto/scapegoat`, `rlp/scapegoat` - Run analysis on individual modules
-
-**Analysis**:
-- ✅ **Version**: 1.2.13 (plugin) and 1.4.11 (analyzer) are up-to-date for Scala 2.13.6
-- ✅ **Appropriateness**: Excellent for finding bugs and code quality issues
-- ✅ **Configuration**: Properly excludes generated code directories
-- ✅ **Ordering**: Integrated into CI pipeline after formatting checks
-- ✅ **Reports**: Generates both XML and HTML for easy review
-
-**Note**: Scapegoat 3.x is only available for Scala 3. For Scala 2.13.6, version 1.4.11 is the latest.
-
-**Recommendation**: 
-- ✅ COMPLETED: Updated to Scapegoat 1.4.11 (latest for Scala 2.13.6)
-- ✅ COMPLETED: Added scapegoat to CI pipeline
-- ✅ COMPLETED: Configured to exclude generated code directories
-- ✅ COMPLETED: Fixed 6 legitimate unsafe code issues (4 in crypto, 2 in rlp)
-- ✅ COMPLETED: Configured to disable overly strict `UnsafeTraversableMethods` inspection
-- ✅ COMPLETED: Set console output to false for cleaner CI logs
-- Review scapegoat reports regularly to fix remaining legitimate issues
-- Consider upgrading to Scala 2.13.8+ to use newer Scapegoat versions
-
----
+- `sbt runScapegoat` - all modules in one run; it stops at the first module with an Error-level finding, which Scala 3
+  scapegoat raises as a compile error, so use the script above for a full count
+- `sbt scapegoat` - the root module only
+- `sbt bytes/scapegoat`, `crypto/scapegoat`, `rlp/scapegoat` - one module
 
 ### 5. Scoverage (Code Coverage)
 
@@ -493,7 +464,7 @@ compile-all → scapegoat (all modules)
 |------|---------|--------|-------|----------------|----------------|
 | Scalafmt | 3.8.3 / 2.5.2 | ✅ Passing | ✅ Yes | ✅ Yes | ✅ Complete |
 | Scalafix | 0.10.4 | ✅ Passing | ✅ Yes | ⚠️ Limited | ✅ Complete |
-| Scapegoat | 1.2.13 / 3.1.4 | ✅ Configured | ✅ Yes | ✅ Yes | ✅ Complete |
+| Scapegoat | 1.2.13 / 3.4.1 | ✅ Nightly ratchet | ✅ Yes | ✅ Yes | ✅ Complete |
 | Scoverage | 2.0.10 | ✅ Configured | ✅ Yes | ✅ Yes | ✅ Complete |
 | SBT Sonar | 2.2.0 | ⚠️ Inactive | ❌ No | ❓ Unknown | Low |
 

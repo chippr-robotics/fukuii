@@ -37,9 +37,11 @@ This directory contains comprehensive testing documentation for the Fukuii Ether
 
 ## Test Tier Classification
 
-Based on TEST-002, tests are organized into three tiers:
+Based on TEST-002, tests are organized into three tiers. Where each tier runs in CI, how the nightly and its
+verdict gate publication, and the static analysis, supply-chain and hostile-input checks around them are described in
+[Testing and Security Methodology](TESTING_AND_SECURITY_METHODOLOGY.md).
 
-### Tier 1: Essential Tests (< 5 minutes)
+### Tier 1: Essential Tests (about 24 minutes; four parallel shards in CI)
 **Purpose**: Fast feedback on core functionality
 
 **SBT Command**:
@@ -57,12 +59,12 @@ sbt testEssential
 - Slow tests
 - Benchmark tests
 
-### Tier 2: Standard Tests (< 30 minutes)
+### Tier 2: Standard Tests
 **Purpose**: Comprehensive validation before merge
 
 **SBT Command**:
 ```bash
-sbt testCoverage
+sbt testStandard
 ```
 
 **Includes**:
