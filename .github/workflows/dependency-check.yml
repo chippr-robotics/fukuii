@@ -57,7 +57,7 @@ jobs:
       - name: Submit the sbt dependency graph
         uses: scalacenter/sbt-dependency-submission@v3
         with:
-          configs-ignore: test it benchmark evm rpcTest scala-tool scala-doc-tool
+          configs-ignore: test it benchmark evm rpcTest probe scala-tool scala-doc-tool
           modules-ignore: >-
             fukuii-tests-snap_3 fukuii-tests-blockchain_3 fukuii-tests-consensus_3 fukuii-tests-vm_3
             fukuii-tests-jsonrpc_3 fukuii-tests-network_3 fukuii-tests-db_3 fukuii-tests-console_3

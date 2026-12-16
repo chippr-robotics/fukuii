@@ -293,6 +293,12 @@ lazy val node = {
 
   val Rpc = config("rpcTest").extend(Test)
 
+  // Spec 037 S7 (T044): the devp2p / RLPx / eth / snap / discovery hostile-input probe (src/probe/scala). It extends
+  // Test, as Rpc does, so it sees the node's own codecs (AuthHandshaker, FrameCodec, the message decoders, the
+  // scalanet discovery codec). Run it with `sbt "Probe / runMain com.chipprbots.ethereum.probe.DevP2PProbe ..."`, or
+  // through scripts/probe/devp2p_probe.py, which also builds the report.
+  val Probe = config("probe").extend(Test)
+
   val malletDeps = Seq(
     Dependencies.scopt
   ).flatten ++ Seq(
@@ -336,7 +342,7 @@ lazy val node = {
 
   val node = project
     .in(file("."))
-    .configs(Integration, Benchmark, Evm, Rpc)
+    .configs(Integration, Benchmark, Evm, Rpc, Probe)
     .enablePlugins(BuildInfoPlugin)
     .dependsOn(bytes, crypto, rlp, scalanet, scalanetDiscovery)
     // B-633: the root's test units (project/TestUnits.scala). Which tasks reach them is set in the root's settings
@@ -387,7 +393,7 @@ lazy val node = {
       },
       // Aggregation is opt-in, so a task the units must not run stays the root's alone, as before B-633: assembly,
       // dist, the Universal and Docker packages, run, publish, dependencyTree, coverageReport, and the it, benchmark,
-      // evm and rpcTest configs (they extend Test, so each is switched off by name).
+      // evm, rpcTest and probe configs (they extend Test, so each is switched off by name).
       aggregate := false,
       Test / aggregate := true, // test, testOnly, testQuick, Test / compile: every unit runs them too
       Test / run / aggregate := false, // Test / runMain runs the oracle seeders, which are root fixtures
@@ -397,6 +403,7 @@ lazy val node = {
       Benchmark / aggregate := false,
       Evm / aggregate := false,
       Rpc / aggregate := false,
+      Probe / aggregate := false,
       clean / aggregate := true,
       scalafmtAll / aggregate := true, // so formatAll, formatCheck, pp and autofix cover the units
       scalafmtCheckAll / aggregate := true,
@@ -405,6 +412,7 @@ lazy val node = {
     .settings(inConfig(Integration)(scalafixConfigSettings(Integration)))
     .settings(inConfig(Evm)(scalafixConfigSettings(Evm)))
     .settings(inConfig(Rpc)(scalafixConfigSettings(Rpc)))
+    .settings(inConfig(Probe)(scalafixConfigSettings(Probe)))
     .settings(
       libraryDependencies ++= dep
     )
@@ -443,11 +451,13 @@ lazy val node = {
     .settings(inConfig(Benchmark)(Defaults.testSettings :+ (Test / parallelExecution := true)): _*)
     .settings(inConfig(Evm)(Defaults.testSettings :+ (Test / parallelExecution := true)): _*)
     .settings(inConfig(Rpc)(Defaults.testSettings :+ (Test / parallelExecution := true)): _*)
+    .settings(inConfig(Probe)(Defaults.testSettings :+ (Test / parallelExecution := true)): _*)
     // B-082: scalafmt for src/benchmark, src/evmTest and src/rpcTest. sbt-scalafmt sets up Compile and Test only;
     // with these, the root's scalafmtAll and scalafmtCheckAll (and so formatAll, formatCheck and the autofix job)
     // format and check the three configurations too, as IntegrationTest's settings above do for src/it.
     .settings(inConfig(Benchmark)(org.scalafmt.sbt.ScalafmtPlugin.scalafmtConfigSettings(Benchmark)): _*)
     .settings(inConfig(Rpc)(org.scalafmt.sbt.ScalafmtPlugin.scalafmtConfigSettings(Rpc)): _*)
+    .settings(inConfig(Probe)(org.scalafmt.sbt.ScalafmtPlugin.scalafmtConfigSettings(Probe)): _*)
     .settings(inConfig(Evm)(org.scalafmt.sbt.ScalafmtPlugin.scalafmtConfigSettings(Evm)): _*)
     // Evm's own source directory is src/evm, which does not exist (the two settings above `val node` are inert), so
     // scalafmt is pointed at src/evmTest directly. Compiling it is a separate fix: src/evmTest predates GasAmount,
@@ -628,6 +638,7 @@ addCommandAlias(
     |; Evm / compile
     |; IntegrationTest / compile
     |; RpcTest / compile
+    |; Probe / compile
     |; Benchmark / compile
     |""".stripMargin
 )

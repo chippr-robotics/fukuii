@@ -6,7 +6,7 @@
 
 **Status**: Active (2026-12-16). User Stories 1 and 2 landed (#2361, #2362, #2363, #2364); plan.md and tasks.md settle the tooling (research.md R1–R16) and slice the rest (S0–S9).
 
-**In flight**: S6 RPC fuzzers (cloud session funny-allen)
+**In flight**: S7 devp2p probe (cloud session funny-allen)
 
 **Release**: v0.16.0 for User Stories 1 and 2 (tag target 2026-12-22); User Stories 3 to 5 in v0.17.0
 

@@ -154,6 +154,19 @@ are triaged privately (R12).
 - **Alternatives**: go-ethereum's `devp2p` tool (conformance tests, not mutation; already run by Hive `devp2p`); a
   Python RLPx (a second crypto stack to maintain).
 
+### First S7 results (T051, counts only)
+
+Seed 7, 5 minutes per profile, one control peer kept for the whole run, `scripts/probe/devp2p_probe.py`, at staging
+`621d38c85`:
+
+- etc: 752 cases in 2 rounds (eth-snap 578, handshake 60, discovery 84, framing 30). Failures: 15 `log_error`, and 3
+  outcome mismatches that were expectation errors in the probe, fixed before the eth run. Node alive, head advancing,
+  heap after GC 91 MB, then 95 MB.
+- eth: 743 cases in 2 rounds (eth-snap 569, handshake 60, discovery 84, framing 30). Failures: 15 `log_error`. Node
+  alive, head advancing, heap after GC 39 MB, then 41 MB.
+
+No crash, hang or blacklist failure, and no heap growth past the 1.5x rule. Findings are triaged privately (R12).
+
 ## R11. Exposure probe (User Story 4, scenario 4)
 
 - **Decision**: `scripts/probe/exposure.py` takes the node's configured `apis` per transport (read from the config the
@@ -226,4 +239,3 @@ are triaged privately (R12).
 - **Alternatives**: CBOMkit over the assembly JAR's bytecode (rejected for now: no Scala support, and library-internal
   uses would flood the inventory; revisit if it gains JVM bytecode analysis); a separate CBOM file (rejected: CycloneDX
   1.6 puts cryptographic assets in the same BOM, linked to the components that provide them).
-
