@@ -1,0 +1,15 @@
+{
+  "kicker": "CHIPPR ROBOTICS · RELEASE",
+  "title": "fukuii",
+  "highlight": "v0.15.0",
+  "subtitle": "EVM client · ETC · Mordor · ETH · Sepolia · Hoodi · hegota-devnet-0",
+  "tiles": [
+    {"heading": "STRATUM IN THE NODE", "lines": ["ETC and Mordor miners connect", "directly; off by default"], "color": "green"},
+    {"heading": "ETC FORK 1 / FORK 2", "lines": ["EIP sets defined;", "activation blocks come later"], "color": "purple"},
+    {"heading": "HEGOTA-DEVNET-0 (ETH)", "lines": ["Built in; frame transactions,", "a fukuii block on the devnet"], "color": "blue"},
+    {"heading": "SECURITY", "lines": ["Includes the 0.14.80 fix", "(GHSA-h8p4-7v37-4vc7)"], "color": "orange"}
+  ],
+  "groundwork": {"heading": "READ FIRST", "lines": ["Chain registry on;", "one process per chain;", "admin port 8560"]},
+  "footer_left": "github.com/chippr-robotics/fukuii/releases/tag/v0.15.0",
+  "footer_right": "Scala 3.9 · JDK 25"
+}

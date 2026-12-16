@@ -13,12 +13,21 @@ on:
       - '.github/workflows/docs-*.yml'
       - '.github/workflows/gh-pages.yml'
   pull_request:
+    # No paths-ignore here: a skipped workflow never reports its checks, and "Test and Build" is required on main. The
+    # `changes` job finds a docs-only PR instead, and the aggregator passes it without building (B-937).
     branches:
       - main
       - master
       - staging
       - develop
-      - staging
+  # B-937: run CI on a branch by hand, e.g. to run the full differentials, which a PR runs only when it touches their
+  # subjects.
+  workflow_dispatch:
+    inputs:
+      full_differentials:
+        description: Also run the spec 021 and B-870 full differentials
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,16 +37,105 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# B-937: the old single "Test and Build" job ran compile, checks, Tier 1, the differentials and packaging one after
+# another: 40-95 min on a staging PR. The work is now split into jobs that run side by side, and the job named
+# "Test and Build (JDK 25, Scala 3.9.0)" (required on main; gates.yml `ci-test-build`) is the aggregator at the end,
+# which fails when any of them failed or was cancelled.
+#
+#   changes          what the change touches: docs only, the spec 021 scripts, the differentials' subjects; the shards
+#   build            source checks, compile-all, bytecode checks, formatCheck, gating IT subset, assembly, dist
+#   tier1 (matrix)   testEssential, split by project/tier1-shards.txt (build.sbt: `testEssentialShard-<shard>`)
+#   tier2            testStandard, off the staging fast path (develop, PRs into main)
+#   differential-*   spec 021 GT-2 and memory, B-870 secp256k1: PRs that touch their subjects, or by hand
+#   test             the aggregator
+
 jobs:
-  test:
-    name: Test and Build (JDK 25, Scala 3.9.0)
-    # Skip pure version-bump pushes (auto-version) — the merge that caused the bump already
-    # ran full CI. pull_request events are unaffected (head_commit is empty there).
+  changes:
+    name: Changes
+    # Skip pure version-bump pushes (auto-version) — the merge that caused the bump already ran full CI. pull_request
+    # events are unaffected (head_commit is empty there).
     if: >-
       github.event_name != 'push' ||
       !startsWith(github.event.head_commit.message, 'chore: bump version to')
     runs-on: ubuntu-latest
-    
+    outputs:
+      code: ${{ steps.paths.outputs.code }}
+      spec021_scripts: ${{ steps.paths.outputs.spec021_scripts }}
+      gt2: ${{ steps.paths.outputs.gt2 }}
+      memory: ${{ steps.paths.outputs.memory }}
+      ecdsa: ${{ steps.paths.outputs.ecdsa }}
+      shards: ${{ steps.shards.outputs.shards }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # Every output is "true" when the changed files cannot be listed (a new branch, a force-push, a manual run): run
+      # everything rather than guess.
+      #   code             false only for a PR whose every file is docs/, changelog.d/, a top-level *.md or a docs
+      #                    workflow (the push trigger's paths-ignore). specs/ is NOT docs: suites read files under it.
+      #   spec021_scripts  scripts/spec021/: the javac self-tests of the bytecode checks (~11 min) run only then.
+      #   gt2              GT-2's subjects: UInt256 (domain/UInt256*, its RLP codec) and the word stack (vm/Stack.scala),
+      #                    and the suites and oracle. Not the rest of vm/: the suites exercise neither OpCode nor VM.
+      #   memory           S4's subjects: the frame memory (vm/Memory.scala), UInt256, and the suites and oracle.
+      #   ecdsa            B-870's: ECDSASignature.scala and the recovery differential suites.
+      # The nightly uint256-differential job (ethereum-tests-nightly.yml) runs GT-2 and memory every day whatever
+      # changed, and nightly.yml's weekly testComprehensive the secp256k1 one.
+      - name: Classify the changed files
+        id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+          FORCE_DIFFERENTIALS: ${{ github.event_name == 'workflow_dispatch' && inputs.full_differentials }}
+        run: |
+          set -euo pipefail
+          files=""
+          listed=false
+          if [ "$EVENT" = pull_request ]; then
+            files="$(git diff --name-only "origin/$BASE_REF...HEAD")" && listed=true
+          elif [ "$EVENT" = push ] && [ -n "$BEFORE" ] && ! [[ "$BEFORE" =~ ^0+$ ]] \
+               && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            files="$(git diff --name-only "$BEFORE" HEAD)" && listed=true
+          fi
+          # Here-strings, not printf | grep -q: under pipefail, grep -q exits at its first match and printf, still
+          # writing a list larger than the pipe buffer, dies of SIGPIPE (141), which fails the pipeline and turns a
+          # match into a miss (and, negated below, a code change into docs-only).
+          match() { [ "$listed" = false ] || grep -qE "$1" <<< "$files"; }
+          out() { if match "$2"; then echo "$1=true"; else echo "$1=false"; fi >> "$GITHUB_OUTPUT"; }
+
+          main='^src/main/scala/com/chipprbots/ethereum'
+          test='^src/test/scala/com/chipprbots/ethereum'
+          docs='^(docs/|changelog\.d/|[^/]+\.md$|\.github/workflows/(docs-[^/]*|gh-pages)\.yml$)'
+          if [ "$listed" = true ] && [ "$EVENT" = pull_request ] && [ -n "$files" ] \
+             && ! grep -qvE "$docs" <<< "$files"; then
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
+          out spec021_scripts '^scripts/spec021/'
+          # A manual run lists no files; it runs the differentials only when asked to.
+          if [ "$EVENT" = workflow_dispatch ]; then
+            for d in gt2 memory ecdsa; do echo "$d=$FORCE_DIFFERENTIALS" >> "$GITHUB_OUTPUT"; done
+            cat "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          out gt2 "$main/(domain/UInt256|vm/Stack\.scala$|rlp/UInt256RLP)|$test/domain/(UInt256Differential|UInt256AllocationSpec|oracle/)|$test/vm/WordStack|^scripts/spec021/"
+          out memory "$main/(domain/UInt256|vm/Memory\.scala$)|$test/vm/(MemoryDifferential|SubjectMemory|oracle/)|^scripts/spec021/"
+          out ecdsa '^crypto/src/main/scala/com/chipprbots/ethereum/crypto/ECDSASignature\.scala$|^crypto/src/test/scala/com/chipprbots/ethereum/crypto/ECDSARecoveryDifferential'
+          cat "$GITHUB_OUTPUT"
+
+      - name: Read the Tier 1 shards (project/tier1-shards.txt)
+        id: shards
+        run: echo "shards=$(python3 -I scripts/ci/tier1_shards.py)" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build and checks
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -63,10 +161,10 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-sbt-25-
             ${{ runner.os }}-sbt-
-      
+
       - name: Set up SBT
         uses: ./.github/actions/setup-sbt
-      
+
       - name: Check Scala 3 import syntax
         run: |
           scripts/ci/test_check_scala_imports.sh
@@ -122,6 +220,15 @@ jobs:
           scripts/spec021/test_check_tracer_no_prestate_memory.sh
           scripts/spec021/check_tracer_no_prestate_memory.sh
 
+      # B-937: the javac self-tests of the two bytecode checks below test the scripts, not fukuii's classes, and take
+      # ~11 min (each planted fixture compiles and javap's a synthetic vm package): they run when scripts/spec021/
+      # changes, and on every run whose changed files cannot be listed. The checks themselves run every time.
+      - name: Self-test the bytecode checks (spec 021 DC-5, DC-3)
+        if: needs.changes.outputs.spec021_scripts == 'true'
+        run: |
+          scripts/spec021/test_check_no_closures.sh
+          scripts/spec021/test_check_opcode_no_bigint.sh
+
       # sbt-retry.sh runs sbt again only when it failed to download something (sbt's launcher or a dependency
       # answered 429, 5xx or a reset); a compile, format or test failure fails at once (B-417).
       # B-635: the sbt JVM logs its GC to /tmp/sbt-gc-<pid>.log (one file per JVM, so a retried run writes another;
@@ -136,20 +243,16 @@ jobs:
           FUKUII_DEV: true
 
       # Spec 021 DC-5, research R-1 and R-16 (T037, mithril C15): javap on the UInt256 classes just compiled finds no
-      # LambdaMetafactory closure and no lazy val. Its self-test (javac fixtures) runs first. Here, on uninstrumented
-      # classes; never in the Coverage job, whose classes are instrumented.
+      # LambdaMetafactory closure and no lazy val. Here, on uninstrumented classes; never in the Coverage job, whose
+      # classes are instrumented.
       - name: Check the UInt256 classes hold no closure and no lazy val (spec 021 DC-5)
-        run: |
-          scripts/spec021/test_check_no_closures.sh
-          scripts/spec021/check_no_closures.sh
+        run: scripts/spec021/check_no_closures.sh
 
       # Spec 021 DC-3, the bytecode half of the opcode check (S2 review): javap on ADD$ to CLZ$ and the op classes finds
       # no BigInt outside baseGas and varGas. It catches the implicit UInt256 => BigInt conversion, which has no name in
-      # the source for check_uint256_bigint.sh to see. Its self-test (javac fixtures) runs first.
+      # the source for check_uint256_bigint.sh to see.
       - name: Check the arithmetic opcodes reach no BigInt in bytecode (spec 021 DC-3)
-        run: |
-          scripts/spec021/test_check_opcode_no_bigint.sh
-          scripts/spec021/check_opcode_no_bigint.sh
+        run: scripts/spec021/check_opcode_no_bigint.sh
 
       # B-635: compiling the root's test sources is the sbt JVM's peak, and it grows with every test file (B-632). This
       # warns when the heap left after a GC passed 85% of -Xmx, and writes the number to the job summary. Fail-soft: it
@@ -168,127 +271,9 @@ jobs:
         run: scripts/ci/sbt-retry.sh formatCheck
         env:
           FUKUII_DEV: true
-      
-      - name: Run Essential Tests (Tier 1)
-        run: |
-          echo "=========================================="
-          echo "Running Essential Tests (< 15 minutes)"
-          echo "=========================================="
-          set -o pipefail
-          sbt -v testEssential 2>&1 | tee /tmp/sbt-testEssential.log || {
-            echo "sbt testEssential failed — dumping 'last test'"
-            sbt 'last test' 2>&1 | tee /tmp/sbt-last-test-essential.log || true
-            exit 1
-          }
-        env:
-          FUKUII_DEV: true
-        timeout-minutes: 25  # Tier 1 runs ~11–15 min on GitHub runners (incl. ~1.5 min for scalanetDiscovery / test, B-416); 15 left no headroom (spec 016 S0d, #1514)
 
-      # Spec 021 T028: GT-2's full differential, UInt256DifferentialFullSpec (tag DifferentialTest, >= 10^7 cases per
-      # operation against the BigInt oracle), with S3's word-stack and S4's memory differentials (>= 10^6 sequences
-      # against vm.oracle.ImmutableMemory), on PRs that touch UInt256, vm/, the suite and its oracle, the allocation
-      # budgets, or scripts/spec021/. Tiers 1 and 2 exclude the tag. PR-only: a direct push to staging is not covered
-      # here, and the nightly uint256-differential job in ethereum-tests-nightly.yml is the backstop.
-      - name: Detect UInt256 or vm/ changes (spec 021 GT-2)
-        id: gt2_paths
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          if git diff --name-only "origin/$BASE_REF...HEAD" \
-               | grep -qE '^src/main/scala/com/chipprbots/ethereum/(domain/UInt256|vm/)|^src/test/scala/com/chipprbots/ethereum/domain/(UInt256Differential|UInt256AllocationSpec|oracle/)|^src/test/scala/com/chipprbots/ethereum/vm/(WordStack|MemoryDifferential|SubjectMemory|oracle/)|^scripts/spec021/'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          fi
+      # KPIBaselinesSpec is not run here on its own any more (B-937): it is untagged, so Tier 1's `node` shard runs it.
 
-      - name: GT-2 full differential (spec 021)
-        if: github.event_name == 'pull_request' && steps.gt2_paths.outputs.run == 'true'
-        run: |
-          set -o pipefail
-          sbt -v "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec" 2>&1 | tee /tmp/sbt-gt2-full.log
-        env:
-          FUKUII_DEV: true
-        timeout-minutes: 30  # about 17 min on a GitHub runner at S4 (UInt256 12, word stack 5; 2026-12-06)
-
-      # S4's memory differential in its own step, so its time is budgeted and a timeout names it: 10^6 sequences with a
-      # heap check after every operation, 22 min on 4 cores locally (1,330 s), more on a GitHub runner. In the step
-      # above it pushed GT-2 past 30 minutes (#2243).
-      - name: Memory differential full (spec 021 S4)
-        if: github.event_name == 'pull_request' && steps.gt2_paths.outputs.run == 'true'
-        run: |
-          set -o pipefail
-          sbt -v "testOnly com.chipprbots.ethereum.vm.MemoryDifferentialFullSpec" 2>&1 | tee /tmp/sbt-memory-full.log
-        env:
-          FUKUII_DEV: true
-        timeout-minutes: 50
-
-      # B-870: the full secp256k1 recovery differential, ECDSARecoveryDifferentialFullSpec (crypto module, tag
-      # DifferentialTest), which compares ECDSASignature's recovery with the pre-B-870 code, on PRs that touch
-      # ECDSASignature.scala or the differential suites. testEssential runs `crypto / testOnly -- -l DifferentialTest`.
-      # PR-only, like GT-2; the weekly testComprehensive in nightly.yml (`crypto / test`) is the backstop.
-      - name: Detect secp256k1 recovery changes (B-870)
-        id: ecdsa_paths
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          if git diff --name-only "origin/$BASE_REF...HEAD" \
-               | grep -qE '^crypto/src/main/scala/com/chipprbots/ethereum/crypto/ECDSASignature\.scala$|^crypto/src/test/scala/com/chipprbots/ethereum/crypto/ECDSARecoveryDifferential'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: secp256k1 recovery full differential (B-870)
-        if: github.event_name == 'pull_request' && steps.ecdsa_paths.outputs.run == 'true'
-        run: |
-          set -o pipefail
-          sbt -v "crypto / testOnly com.chipprbots.ethereum.crypto.ECDSARecoveryDifferentialFullSpec" 2>&1 | tee /tmp/sbt-ecdsa-recovery-full.log
-        env:
-          FUKUII_DEV: true
-        # About 3.5 min on 4 vCPU locally; a GitHub runner is slower (an estimate, not yet measured there), plus sbt
-        # startup and the crypto test compile. 20 leaves headroom.
-        timeout-minutes: 20
-      
-      - name: Run Standard Tests (Tier 2)
-        # Uninstrumented pass/fail gate: `testStandard` = compile-all + every non-Tier-3 suite (SlowTest included).
-        # Coverage is measured in the separate, non-required "Coverage" job below; scoverage instrumentation makes
-        # time-sensitive specs flaky and hot loops (Ethash) orders of magnitude slower, so it must not gate merges.
-        # Skipped on the staging fast-iteration branch (pushes to staging and PRs targeting staging); it still runs
-        # on develop and on the release gate (PRs into main).
-        if: github.base_ref != 'staging' && github.ref != 'refs/heads/staging'
-        run: |
-          echo "=========================================="
-          echo "Running Standard Tests (Tier 2, uninstrumented)"
-          echo "=========================================="
-          set -o pipefail
-          sbt -v testStandard 2>&1 | tee /tmp/sbt-testStandard.log || {
-            echo "sbt testStandard failed — dumping 'last test'"
-            sbt 'last test' 2>&1 | tee /tmp/sbt-last-test-standard.log || true
-            exit 1
-          }
-        env:
-          FUKUII_DEV: true
-        timeout-minutes: 90
-      
-      - name: Validate KPI Baselines
-        run: |
-          echo "=========================================="
-          echo "Validating KPI Baselines"
-          echo "=========================================="
-          echo ""
-          set -o pipefail
-          sbt -v "testOnly *KPIBaselinesSpec" 2>&1 | tee /tmp/sbt-kpi.log || {
-            echo "KPI baseline validation failed"
-            sbt 'last test' 2>&1 | tee /tmp/sbt-last-test-kpi.log || true
-            exit 1
-          }
-          echo ""
-          echo "✅ KPI baselines validated successfully"
-        env:
-          FUKUII_DEV: true
-      
       - name: Run Gating Integration Tests (deterministic subset)
         run: |
           echo "Running the deterministic, gate-able slice of the it/ suite..."
@@ -322,41 +307,45 @@ jobs:
           # default). 4g is what these suites had before, the JVM's default on this runner; not measured at 3g.
           FUKUII_TEST_HEAP: 4g
         timeout-minutes: 15
-      
+
       - name: Build assembly
         run: sbt assembly
         env:
           FUKUII_DEV: true
-      
+
+      # B-937: the universal zip (~4 min, a 470 MB artifact) is built after every merge to staging (the push run) and on
+      # the release gate (PRs into main), not on each staging PR: a packaging break shows on the staging push.
       - name: Build distribution
+        id: dist
+        if: github.event_name != 'pull_request' || github.base_ref != 'staging'
         run: sbt dist
         env:
           FUKUII_DEV: true
-      
-      - name: Upload test results
+
+      - name: Upload build logs
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: test-results-jdk25-scala-3.9.0
+          name: build-logs-jdk25-scala-3.9.0
           path: |
-            **/target/test-reports/**
-            **/target/scala-*/test-classes/**/*.log
             /tmp/sbt-*.log
           retention-days: 7
-          if-no-files-found: warn
-      
+          if-no-files-found: ignore
+
       - name: Upload ethereum/tests integration results
         if: always()
         uses: actions/upload-artifact@v6
         with:
           name: ethereum-tests-results-jdk25-scala-3.9.0
           path: |
+            **/target/test-reports/**
             **/target/scala-*/it-classes/**/*.log
             /tmp/fukuii-it-test/**/*.log
           retention-days: 7
           if-no-files-found: warn
-      
+
       - name: Upload build artifacts
+        if: steps.dist.outcome == 'success'
         uses: actions/upload-artifact@v6
         with:
           name: fukuii-distribution-jdk25-scala-3.9.0
@@ -365,6 +354,328 @@ jobs:
             **/target/scala-*/*-assembly-*.jar
           retention-days: 7
           if-no-files-found: warn
+
+  tier1:
+    name: Tier 1 (${{ matrix.shard }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      # Every shard reports, so one red shard does not hide another.
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.shards || '["none"]') }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+          cache: 'sbt'
+
+      - name: Cache Coursier
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/coursier
+            ~/.ivy2/cache
+            ~/.sbt
+          key: ${{ runner.os }}-sbt-25-${{ hashFiles('**/build.sbt', '**/build.properties', '**/Dependencies.scala', '**/plugins.sbt') }}
+          restore-keys: |
+            ${{ runner.os }}-sbt-25-
+            ${{ runner.os }}-sbt-
+
+      - name: Set up SBT
+        uses: ./.github/actions/setup-sbt
+
+      # `testEssentialShard-<shard>` (build.sbt, project/Tier1Shards.scala): testEssential's suites for the shard's
+      # members, with testEssential's tag exclusions. It compiles only what those members need.
+      - name: Run Essential Tests (Tier 1, ${{ matrix.shard }})
+        env:
+          FUKUII_DEV: true
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -o pipefail
+          sbt -v "testEssentialShard-$SHARD" 2>&1 | tee "/tmp/sbt-tier1-$SHARD.log" || {
+            echo "sbt testEssentialShard-$SHARD failed — dumping 'last test'"
+            sbt 'last test' 2>&1 | tee "/tmp/sbt-last-test-tier1-$SHARD.log" || true
+            exit 1
+          }
+        # The slowest shard ran ~6 min of tests (run 49686904293's per-suite times), plus its compile.
+        timeout-minutes: 30
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-results-tier1-${{ matrix.shard }}-jdk25-scala-3.9.0
+          path: |
+            **/target/test-reports/**
+            **/target/scala-*/test-classes/**/*.log
+            /tmp/sbt-*.log
+          retention-days: 7
+          if-no-files-found: warn
+
+  tier2:
+    name: Tier 2 (testStandard)
+    # Uninstrumented pass/fail gate: `testStandard` = compile-all + every non-Tier-3 suite (SlowTest included).
+    # Coverage is measured in the separate, non-required "Coverage" job below; scoverage instrumentation makes
+    # time-sensitive specs flaky and hot loops (Ethash) orders of magnitude slower, so it must not gate merges.
+    # Skipped on the staging fast-iteration branch (pushes to staging and PRs targeting staging); it still runs
+    # on develop and on the release gate (PRs into main).
+    needs: changes
+    if: >-
+      needs.changes.outputs.code == 'true' &&
+      github.base_ref != 'staging' && github.ref != 'refs/heads/staging'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+          cache: 'sbt'
+
+      - name: Cache Coursier
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/coursier
+            ~/.ivy2/cache
+            ~/.sbt
+          key: ${{ runner.os }}-sbt-25-${{ hashFiles('**/build.sbt', '**/build.properties', '**/Dependencies.scala', '**/plugins.sbt') }}
+          restore-keys: |
+            ${{ runner.os }}-sbt-25-
+            ${{ runner.os }}-sbt-
+
+      - name: Set up SBT
+        uses: ./.github/actions/setup-sbt
+
+      - name: Run Standard Tests (Tier 2, uninstrumented)
+        run: |
+          set -o pipefail
+          sbt -v testStandard 2>&1 | tee /tmp/sbt-testStandard.log || {
+            echo "sbt testStandard failed — dumping 'last test'"
+            sbt 'last test' 2>&1 | tee /tmp/sbt-last-test-standard.log || true
+            exit 1
+          }
+        env:
+          FUKUII_DEV: true
+        timeout-minutes: 90
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-results-tier2-jdk25-scala-3.9.0
+          path: |
+            **/target/test-reports/**
+            /tmp/sbt-*.log
+          retention-days: 7
+          if-no-files-found: warn
+
+  # Spec 021 T028: GT-2's full differential, UInt256DifferentialFullSpec (tag DifferentialTest, >= 10^7 cases per
+  # operation against the BigInt oracle), with S3's word-stack differential, on PRs that touch their subjects (the
+  # `changes` job lists them). Tiers 1 and 2 exclude the tag. PR-only: a direct push to staging is not covered here, and
+  # the nightly uint256-differential job in ethereum-tests-nightly.yml is the backstop. B-937: its own job, beside
+  # Tier 1, where it used to run after it.
+  differential-gt2:
+    name: GT-2 full differential (spec 021)
+    needs: changes
+    if: >-
+      (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
+      needs.changes.outputs.gt2 == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+          cache: 'sbt'
+
+      - name: Cache Coursier
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/coursier
+            ~/.ivy2/cache
+            ~/.sbt
+          key: ${{ runner.os }}-sbt-25-${{ hashFiles('**/build.sbt', '**/build.properties', '**/Dependencies.scala', '**/plugins.sbt') }}
+          restore-keys: |
+            ${{ runner.os }}-sbt-25-
+            ${{ runner.os }}-sbt-
+
+      - name: Set up SBT
+        uses: ./.github/actions/setup-sbt
+
+      - name: GT-2 full differential (spec 021)
+        run: |
+          set -o pipefail
+          sbt -v "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec" 2>&1 | tee /tmp/sbt-gt2-full.log
+        env:
+          FUKUII_DEV: true
+        timeout-minutes: 40  # about 17 min of tests on a GitHub runner at S4 (UInt256 12, word stack 5; 2026-12-06), plus the compile
+
+  # S4's memory differential: 10^6 sequences with a heap check after every operation, ~30 min on a GitHub runner. In
+  # one step with GT-2 it pushed past 30 minutes (#2243); B-937 gave it its own job, beside the others.
+  differential-memory:
+    name: Memory differential full (spec 021 S4)
+    needs: changes
+    if: >-
+      (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
+      needs.changes.outputs.memory == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+          cache: 'sbt'
+
+      - name: Cache Coursier
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/coursier
+            ~/.ivy2/cache
+            ~/.sbt
+          key: ${{ runner.os }}-sbt-25-${{ hashFiles('**/build.sbt', '**/build.properties', '**/Dependencies.scala', '**/plugins.sbt') }}
+          restore-keys: |
+            ${{ runner.os }}-sbt-25-
+            ${{ runner.os }}-sbt-
+
+      - name: Set up SBT
+        uses: ./.github/actions/setup-sbt
+
+      - name: Memory differential full (spec 021 S4)
+        run: |
+          set -o pipefail
+          sbt -v "testOnly com.chipprbots.ethereum.vm.MemoryDifferentialFullSpec" 2>&1 | tee /tmp/sbt-memory-full.log
+        env:
+          FUKUII_DEV: true
+        timeout-minutes: 60  # 29-31 min of tests on a GitHub runner (runs 49175631822, 49440548167), plus the compile
+
+  # B-870: the full secp256k1 recovery differential, ECDSARecoveryDifferentialFullSpec (crypto module, tag
+  # DifferentialTest), which compares ECDSASignature's recovery with the pre-B-870 code, on PRs that touch
+  # ECDSASignature.scala or the differential suites. testEssential runs `crypto / testOnly -- -l DifferentialTest`.
+  # PR-only, like GT-2; the weekly testComprehensive in nightly.yml (`crypto / test`) is the backstop.
+  differential-ecdsa:
+    name: secp256k1 recovery full differential (B-870)
+    needs: changes
+    if: >-
+      (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
+      needs.changes.outputs.ecdsa == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+          cache: 'sbt'
+
+      - name: Cache Coursier
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/coursier
+            ~/.ivy2/cache
+            ~/.sbt
+          key: ${{ runner.os }}-sbt-25-${{ hashFiles('**/build.sbt', '**/build.properties', '**/Dependencies.scala', '**/plugins.sbt') }}
+          restore-keys: |
+            ${{ runner.os }}-sbt-25-
+            ${{ runner.os }}-sbt-
+
+      - name: Set up SBT
+        uses: ./.github/actions/setup-sbt
+
+      - name: secp256k1 recovery full differential (B-870)
+        run: |
+          set -o pipefail
+          sbt -v "crypto / testOnly com.chipprbots.ethereum.crypto.ECDSARecoveryDifferentialFullSpec" 2>&1 | tee /tmp/sbt-ecdsa-recovery-full.log
+        env:
+          FUKUII_DEV: true
+        # About 3.5 min on 4 vCPU locally; a GitHub runner is slower (an estimate, not yet measured there), plus sbt
+        # startup and the crypto compile. 20 leaves headroom.
+        timeout-minutes: 20
+
+  # The required check (main's ruleset; gates.yml `ci-test-build`). It fails unless `changes` succeeded and every job
+  # that had to run succeeded: build and every Tier 1 shard whenever the change is code, and tier2 and the
+  # differentials whenever their conditions held. A job skipped by its own condition is fine; a failed or cancelled
+  # one is not. A docs-only PR passes here without building.
+  test:
+    name: Test and Build (JDK 25, Scala 3.9.0)
+    needs: [changes, build, tier1, tier2, differential-gt2, differential-memory, differential-ecdsa]
+    if: >-
+      always() &&
+      (github.event_name != 'push' ||
+      !startsWith(github.event.head_commit.message, 'chore: bump version to'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check every CI job's result
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 -I - <<'EOF'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS"])
+          result = {job: v["result"] for job, v in needs.items()}
+          for job, r in sorted(result.items()):
+              print(f"{job:20} {r}")
+          bad = []
+          if result.get("changes") != "success":
+              bad.append("changes did not succeed, so nothing can be trusted to have run")
+          else:
+              code = needs["changes"]["outputs"].get("code") == "true"
+              for job, r in result.items():
+                  if r in ("failure", "cancelled"):
+                      bad.append(f"{job}: {r}")
+                  elif code and job in ("build", "tier1") and r != "success":
+                      bad.append(f"{job}: {r}, but the change is code, so it had to run")
+              if not code:
+                  print("Docs-only change: nothing to build or test.")
+          if bad:
+              print("FAIL:\n  " + "\n  ".join(bad))
+              sys.exit(1)
+          print("OK")
+          EOF
 
   coverage:
     name: Coverage (JDK 25, Scala 3.9.0)

@@ -1,0 +1,15 @@
+# B-937: how CI splits Tier 1 (testEssential) into parallel jobs. One shard per line, `<shard>: <member> ...`.
+#
+# A member is `node` (the root's own suites, not its test units), a test unit id from project/TestUnits.scala, or one of
+# the sub-modules testEssential runs: rlp, bytes, crypto, scalanetDiscovery. build.sbt reads this file when the build
+# loads and fails it unless every one of those appears exactly once, so a new test unit cannot be left out of CI. Each
+# shard becomes the alias `testEssentialShard-<shard>`; ci.yml's matrix is read from here by scripts/ci/tier1_shards.py.
+#
+# Balanced by the minutes each member took in Tier 1 on a GitHub runner (run 49686904293, 2026-12-16): node 4.6,
+# consensus 2.9, jsonrpc 2.7, snap 2.6, vm 2.0, network 1.6, blockchain 1.6, db 1.3, scalanetDiscovery 1.2,
+# crypto 0.9, console 0.8, rlp and bytes under 0.1. Re-balance from a run's per-shard step times when one shard
+# finishes far later than the others.
+node: node console
+consensus: consensus vm blockchain
+rpc: jsonrpc snap
+network: network db scalanetDiscovery crypto rlp bytes

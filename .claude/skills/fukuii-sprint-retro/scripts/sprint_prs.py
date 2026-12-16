@@ -26,7 +26,13 @@ ROUTES = [
     ("mpt/", ["CONSENSUS"]), ("/rlp/", ["CONSENSUS"]), ("ledger/", ["CONSENSUS"]),
     ("domain/", ["CONSENSUS"]), ("consensus/", ["CONSENSUS"]),
     ("ommers/", ["forge"]), ("transactions/", ["CONSENSUS"]),
+    ("/.github/", ["marshal"]), ("/hive/", ["marshal"]), ("/docker/", ["marshal"]),
+    ("/scripts/changelog/", ["marshal"]), ("/scripts/backlog/", ["marshal"]), ("/scripts/specs/", ["marshal"]),
 ]
+# EIP-8141 frame transactions and post-quantum verification, by file name (they sit in vm/, ledger/, domain/,
+# transactions/ and crypto/); console's FrameWriter and rlpx's FrameCodec are terminal and wire frames, not these.
+WATCHWORD = re.compile(r"/(Frame(Tx|Transaction|OpCodes|Evaluation|PoolAdmission|Revalidation|SignerLimit|Prefix)"
+                       r"\w*|\w*(Sphincs|PostQuantum|MlDsa|SlhDsa|Falcon)\w*)\.scala$")
 ETH_KW = re.compile(r"\b(engine|sepolia|hoodi|ephemery|proof of stake|PoS|payload|blob|osaka|amsterdam|"
                     r"glamsterdam|withdrawal|timestamp|consensus (client|layer)|forkchoice|EIP-\d+)\b", re.I)
 ETC_KW = re.compile(r"\b(ETC|mordor|ethash|ECIP-?\d*|olympia|proof-of-work|proof of work|PoW|ommers?|"
@@ -80,6 +86,8 @@ def route(files, msg):
         for pre, owners in ROUTES:
             if rel.startswith(pre) or (pre.startswith("/") and ("/" + f).startswith(pre)):
                 agents.update(owners)
+        if WATCHWORD.search("/" + f):
+            agents.add("watchword")
     if "CONSENSUS" in agents:
         agents.discard("CONSENSUS")
         chain = "both" if eth == etc else ("ETH" if eth else "ETC")

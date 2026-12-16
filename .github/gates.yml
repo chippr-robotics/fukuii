@@ -136,10 +136,11 @@ gates:
     tier: required
     owner: realcodywburns
     covers: >-
+      The aggregator of ci.yml's jobs (B-937): fails unless every job that had to run succeeded.
       compile-all, formatCheck (scalafmt on every module; scalafix on root, bytes, crypto, rlp),
-      Tier-1 testEssential, Tier-2 testStandard
-      with coverage (develop + PRs into main), KPI baselines, ethereum/tests
-      integration job, assembly build.
+      Tier-1 testEssential (four parallel shards, project/tier1-shards.txt), Tier-2 testStandard
+      (develop + PRs into main), the spec 021 / B-870 full differentials (PRs touching their subjects),
+      ethereum/tests integration subset, assembly build. A docs-only PR passes without building.
 
   - id: docker-build
     workflow: docker.yml

@@ -170,9 +170,14 @@ def main():
         except subprocess.TimeoutExpired:
             check = dict(rc=-1, tail="check timed out")
 
+    # The CLI reports an API failure (no credit, a usage limit, an auth error) as a result event with
+    # subtype "success" and is_error true, at $0 (B-769). Record it as an error so score.py counts a hard failure,
+    # and exit 2 so a batch runner can stop instead of burning through the queue.
+    api_error = bool(res.get("is_error")) or not res
+    subtype = "error_api" if api_error else res.get("subtype")
     rec = dict(task=task["id"], type=task["type"], arm=a.arm, rep=a.rep, agent=name, model=model,
                agent_sha256=hashlib.sha256(agent_text.encode()).hexdigest()[:16],
-               rc=rc, subtype=res.get("subtype"), cost_usd=res.get("total_cost_usd"),
+               rc=rc, subtype=subtype, is_error=api_error, cost_usd=res.get("total_cost_usd"),
                turns=res.get("num_turns"), wall_s=round(time.time() - t0),
                result=text, files=field("FILES"), route=field("ROUTE"),
                verdict=(re.search(r"^VERDICT:\s*(.*)$", blk, re.M) or [None, ""])[1],
@@ -184,6 +189,9 @@ def main():
         shutil.rmtree(work, ignore_errors=True)
     print(f"{key}: subtype={rec['subtype']} cost=${rec['cost_usd']} files={rec['files']} leaks={rec['leaks']} "
           f"check={None if check is None else check['rc']}")
+    if api_error:
+        print(f"{key}: API error, not a trial result: {text[:300]}", file=sys.stderr)
+        sys.exit(2)
 
 
 if __name__ == "__main__":
