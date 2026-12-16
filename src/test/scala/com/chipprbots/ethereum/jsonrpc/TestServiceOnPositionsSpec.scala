@@ -311,13 +311,17 @@ class TestServiceOnPositionsSpec
     def allButCode: Map[ByteString, ByteString] =
       everything.filter((key, _) => key.head != Namespaces.CodeNamespace.head)
 
-    def storageAt(address: Address, block: BigInt): Either[JsonRpcError, StorageRangeResponse] =
-      run(service.storageRangeAt(StorageRangeRequest(StorageRangeParams(Left(block), 0, address.bytes, 0, 100))))
+    def storageAt(address: Address, block: BigInt, maxResults: Int = 100): Either[JsonRpcError, StorageRangeResponse] =
+      run(
+        service.storageRangeAt(StorageRangeRequest(StorageRangeParams(Left(block), 0, address.bytes, 0, maxResults)))
+      )
     def storageAt(address: Address): StorageRangeResponse = storageAt(address, head.header.number.value).toOption.get
-    def accountsAt(block: BigInt): Either[JsonRpcError, AccountsInRangeResponse] =
+    def accountsAt(block: BigInt, maxResults: Int = 100): Either[JsonRpcError, AccountsInRangeResponse] =
       run(
         service.getAccountsInRange(
-          AccountsInRangeRequest(AccountsInRangeRequestParams(Left(block), 0, ByteString(new Array[Byte](32)), 100))
+          AccountsInRangeRequest(
+            AccountsInRangeRequestParams(Left(block), 0, ByteString(new Array[Byte](32)), maxResults)
+          )
         )
       )
     def accountsAtHead: AccountsInRangeResponse = accountsAt(head.header.number.value).toOption.get
@@ -441,6 +445,33 @@ class TestServiceOnPositionsSpec
       Seq(onHashes, onPositions).foreach(
         _.storageAt(contract, 99) shouldBe Right(StorageRangeResponse(false, Map.empty, None))
       )
+    }
+
+  it should "cap maxResults of debug_accountRange and debug_storageRangeAt, whatever the caller asks (B-958)" taggedAs
+    UnitTest in {
+      val pair = new Pair(chainA)
+      import pair.*
+      step(Seq(transfer(0, Address(42), 9000), create(1), call(2, keeper, word(0xaa) ++ word(0xbb))))
+      val number = onHashes.head.header.number.value
+      val accounts = onHashes.accountsAt(number)
+      val storage = onHashes.storageAt(contract, number)
+      keysOf(storage.toOption.get) shouldBe Set(slot(0), slot(1), slot(2))
+      // Int.MaxValue + 1 once wrapped to a negative take, and the answer was empty
+      onHashes.accountsAt(number, Int.MaxValue) shouldBe accounts
+      onHashes.storageAt(contract, number, Int.MaxValue) shouldBe storage
+      // as geth: 0 or less is the most one call returns for accounts, and no entry for storage
+      onHashes.accountsAt(number, 0) shouldBe accounts
+      onHashes.accountsAt(number, -1) shouldBe accounts
+      val none = onHashes.storageAt(contract, number, 0).toOption.get
+      none.storage shouldBe empty
+      none.nextKey should not be empty
+      // a page of one has the next key
+      val one = onHashes.storageAt(contract, number, 1).toOption.get
+      one.storage should have size 1
+      one.nextKey should not be empty
+      TestService.MaxRangeResults shouldBe 256
+      TestJsonMethodsImplicits.asCount(BigInt(2).pow(32) + 5) shouldBe Int.MaxValue
+      TestJsonMethodsImplicits.asCount(BigInt(7)) shouldBe 7
     }
 
   it should "set a second chain on a datadir that holds nothing of the first" taggedAs UnitTest in {

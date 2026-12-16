@@ -71,6 +71,11 @@ repository at staging `3b9658e44` and from Maven Central / GitHub.
   fail unrelated PRs, because those compare with their own merge base.
 - **Not required at first**: the check reports for two weeks before it joins the required set (FR-013 forbids
   `continue-on-error`; being outside the required set is the advisory state).
+- **Baseline (T016, 2026-12-16)**: the first full scan on staging (a81831f5c, the six rules of S3, 1,074 Scala files)
+  found 3, all `fukuii.unbounded-collect` (WARNING), all in `TestService`'s `debug_accountRange` and
+  `debug_storageRangeAt`, which took a caller's `maxResults` (B-958). B-958 caps it at geth's 256, so the baseline is
+  0 findings on every rule. Run time: the full scan job took 78 s on staging; the PR job (baseline mode) took 48 to
+  50 s on three runs, inside the 5-minute budget.
 
 ## R8. Dev nodes for probing (User Story 4)
 
