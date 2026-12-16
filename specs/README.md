@@ -6,7 +6,7 @@
 Lifecycle, vocabulary and closure procedure: [docs/development/spec-lifecycle.md](../docs/development/spec-lifecycle.md). Directories are never moved or renumbered; the Spec Kit
 scripts allocate the next number from the highest `NNN-` prefix present here.
 
-**36 specs**: Draft 6, Planned 3, Active 10, Done 10, Superseded 5, Parked 2.
+**36 specs**: Draft 5, Planned 3, Active 11, Done 10, Superseded 5, Parked 2.
 
 ## Open
 
@@ -32,7 +32,7 @@ Tasks are `done / open` boxes in `tasks.md`; a closed spec keeps its boxes as th
 | [033](./033-bogota-devnet-3/spec.md) | hegota-devnet-0 Participation (ETH Bogotá PQ Set, Fixtures, Devnet) | Draft | 2026-12-11 | — | 26 / 14 | `claude/peaceful-cori-sfaurc` (B-725; B-761 is the umbrella item) | Retargeted from the skipped bogota-devnet-3 to hegota-devnet-0, from the ethpandaops hegota-devnet-0 note as fetched 2026-12-11; the pins are in `research.md`, and there is no plan yet. |
 | [034](./034-etc-frames-activation/spec.md) | ETC Frames Activation and Spec 032's Externally Blocked Work | Draft | 2026-12-06 | — | 1 / 10 | — | Holds the spec 032 work that waits on other teams (the Frames ECIP, core-geth, execution-apis and hive), moved here on 2026-12-06 so that spec 032 can close in 0.14.0; no part starts before its named blocker clears. |
 | [036](./036-fork-activation-banner/spec.md) | Fork Activation Banner | Draft | 2026-12-15 | targets the release before the next live fork fukuii follows (Glamsterdam on its remaining networks, Hegotá, or ETC Fork 1) | — | B-936 (cloud session zen-meitner), spec PR pending | Written after Amsterdam went live on Hoodi; the TUI presentation (User Story 3) is open for exploration before planning. |
-| [037](./037-comprehensive-and-security-testing/spec.md) | Comprehensive, Security and Protocol Testing | Draft | 2026-12-16 | v0.16.0 for User Stories 1 and 2 (tag target 2026-12-22); User Stories 3 to 5 in v0.17.0 | — | B-949 (dependency upgrades after User Story 2's first review), cloud session funny-allen; User Stories 1 and 2 landed in #2362 and #2361 | Written from the B-943 inventory; tooling choices and slice order are open for `/speckit-clarify`. |
+| [037](./037-comprehensive-and-security-testing/spec.md) | Comprehensive, Security and Protocol Testing | Active | 2026-12-16 | v0.16.0 for User Stories 1 and 2 (tag target 2026-12-22); User Stories 3 to 5 in v0.17.0 | 7 / 54 | plan and tasks (cloud session funny-allen); S2 Semgrep next | User Stories 1 and 2 landed (#2361, #2362, #2363, #2364); plan.md and tasks.md settle the tooling (research.md R1–R16) and slice the rest (S0–S9). |
 
 ## Closed
 
