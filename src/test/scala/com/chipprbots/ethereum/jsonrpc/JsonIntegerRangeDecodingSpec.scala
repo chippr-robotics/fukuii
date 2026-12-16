@@ -1,7 +1,6 @@
 package com.chipprbots.ethereum.jsonrpc
 
 import org.json4s.JsonAST.*
-
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
