@@ -10,12 +10,14 @@ the report says `withheld`.
 
     report.py validate probe-report.json
     report.py decrypt --identity key.txt reproducers.age      (the maintainer's side; prints the bundle)
+    report.py summary DIR [--markdown FILE]                    (every report under DIR, as a table of counts)
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -123,12 +125,39 @@ def decrypt(ciphertext: bytes, identity_text: str) -> bytes:
     return pyrage.decrypt(ciphertext, identities)
 
 
+def show_findings() -> bool:
+    """PROBE_SHOW_FINDINGS=1 prints findings in clear, for local triage only: refused (exit 2) under CI."""
+    if os.environ.get("PROBE_SHOW_FINDINGS") != "1":
+        return False
+    if os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"):
+        raise SystemExit("PROBE_SHOW_FINDINGS=1 is refused when CI or GITHUB_ACTIONS is set: findings stay private")
+    return True
+
+
 def validate(report: dict[str, Any]) -> None:
     """Raise if the report does not match the contract."""
     import jsonschema
 
     jsonschema.validate(report, json.loads(SCHEMA.read_text()),
                         format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER)
+
+
+def summary(root: Path) -> tuple[list[dict[str, Any]], str]:
+    """Every probe-report.json under `root` (validated), and a Markdown table of their counts."""
+    rows = []
+    for path in sorted(root.rglob(REPORT_NAME)):
+        rep = json.loads(path.read_text())
+        validate(rep)
+        rows.append({"name": str(path.parent.relative_to(root)) or ".", **rep})
+    lines = ["| Probe | Family | Cases | Failures | Alive after | Heap after GC (MB) | Reproducers | Verdict |",
+             "|-------|--------|------:|----------|:-----------:|-------------------:|-------------|---------|"]
+    for r in rows:
+        failures = ", ".join(f"{k} {v:,}" for k, v in sorted(r["failures"].items()) if v) or "none"
+        heap = r["health"].get("heap_after_gc_mb")
+        lines.append(f"| {r['name']} | {r['family']} | {r['cases']:,} | {failures} | "
+                     f"{'yes' if r['health'].get('alive_after') else 'NO'} | {'' if heap is None else f'{heap:.0f}'} | "
+                     f"{r['reproducers']} | {r['verdict']} |")
+    return rows, "\n".join(lines) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -139,7 +168,20 @@ def main(argv: list[str] | None = None) -> int:
     d = sub.add_parser("decrypt")
     d.add_argument("--identity", type=Path, required=True)
     d.add_argument("bundle", type=Path)
+    m = sub.add_parser("summary", help="a table of every report under DIR; exit 1 on a fail verdict or no report")
+    m.add_argument("dir", type=Path)
+    m.add_argument("--markdown", type=Path, help="also append the table to this file (a job summary)")
     a = ap.parse_args(argv)
+    if a.cmd == "summary":
+        rows, table = summary(a.dir)
+        print(table, end="")
+        if a.markdown:
+            with a.markdown.open("a") as f:
+                f.write(table)
+        if not rows:
+            print(f"no {REPORT_NAME} under {a.dir}", file=sys.stderr)
+            return 1
+        return 1 if any(r["verdict"] == "fail" for r in rows) else 0
     if a.cmd == "validate":
         validate(json.loads(a.report.read_text()))
         print(f"{a.report}: valid")

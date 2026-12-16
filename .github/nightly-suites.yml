@@ -7,6 +7,8 @@
 #   job      a job of nightly.yml itself (`needs` result), on the selected commit
 #   lookup   the newest run of another workflow on the selected commit (`event`), when one exists; `missing` otherwise
 #   latest   the newest completed run of a workflow on staging, whatever its commit (a weekly pass); shown with its age
+#
+# A `job` suite may name a `report` artifact (the probe cells): the verdict shows the counts of its probe reports.
 
 suites:
   - id: tier3
@@ -49,6 +51,38 @@ suites:
     kind: job
     job: publish
     gating: true
+
+  - id: probe-rpc-etc
+    name: "Probe, etc: JSON-RPC (HTTP, WebSocket), GraphQL fuzz and the exposure probe (profile and shipped defaults)"
+    kind: job
+    job: probe-rpc-etc
+    report: probe-report-rpc-etc
+    gating: false
+    note: Spec 037 S8 (B-956), 30 min, seed = run number; counts only, reproducers encrypted (R12). Non-gating for two weeks from its first night, then gating (T053).
+
+  - id: probe-rpc-eth
+    name: "Probe, eth: JSON-RPC (HTTP, WebSocket), GraphQL and Engine API fuzz and the exposure probe (profile and shipped defaults)"
+    kind: job
+    job: probe-rpc-eth
+    report: probe-report-rpc-eth
+    gating: false
+    note: Spec 037 S8 (B-956), 30 min, seed = run number; counts only, reproducers encrypted (R12). Non-gating for two weeks from its first night, then gating (T053).
+
+  - id: probe-devp2p-etc
+    name: "Probe, etc: devp2p, RLPx, eth, snap and discovery probe"
+    kind: job
+    job: probe-devp2p-etc
+    report: probe-report-devp2p-etc
+    gating: false
+    note: Spec 037 S8 (B-956), 30 min, seed = run number; counts only, reproducers encrypted (R12). Non-gating for two weeks from its first night, then gating (T053).
+
+  - id: probe-devp2p-eth
+    name: "Probe, eth: devp2p, RLPx, eth, snap and discovery probe"
+    kind: job
+    job: probe-devp2p-eth
+    report: probe-report-devp2p-eth
+    gating: false
+    note: Spec 037 S8 (B-956), 30 min, seed = run number; counts only, reproducers encrypted (R12). Non-gating for two weeks from its first night, then gating (T053).
 
   - id: ci
     name: PR gate on the staging push (build, Tier 1 shards, differentials)
@@ -100,5 +134,3 @@ excluded:
     reason: Checks of the repository (moves, art, links, gate matrix, hive definition), not of the node; they run on their own triggers.
   - suite: windows-bls.yml
     reason: Windows-only BLS precompiles, path-gated on the PRs that touch them; no Windows runner in the nightly yet (spec 037 follow-up).
-  - suite: network and protocol fuzzing, SAST
-    reason: Spec 037 User Stories 3 and 4, v0.17.0.

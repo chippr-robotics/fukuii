@@ -1,0 +1,123 @@
+name: Probe (nightly cell)
+
+# Spec 037 S8 (B-956, T052): one cell of the nightly probe matrix, called by nightly.yml four times
+# ({etc, eth} x {rpc, devp2p}) on the staging commit that run selected, against the assembly JAR its `distro` job
+# built. scripts/probe/nightly_cell.sh does the work: it starts a throwaway probe node (S5), runs the probe for the
+# budget (S6 or S7, and in the rpc cells the exposure probe against the probe profile and the shipped defaults), and
+# writes each probe's report.
+#
+# What leaves the runner is the reports only: probe-report.json (counts) and, when .github/security/probe-recipients.txt
+# lists a key and a probe has something to reproduce, reproducers.age (ciphertext). Never the node's log, which holds
+# the hostile input, and never a reproducer in clear (research R12). A cell is red when a report's verdict is fail.
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        description: 'Commit under test (its source tree; the node is the distro job''s JAR)'
+        required: true
+        type: string
+      family:
+        description: 'etc or eth'
+        required: true
+        type: string
+      probe:
+        description: 'rpc or devp2p'
+        required: true
+        type: string
+      seed:
+        description: 'Seed for the case generators (the nightly passes its run number)'
+        required: true
+        type: string
+      budget-seconds:
+        description: 'Time for the probe itself, not counting node start-up'
+        required: false
+        default: '1800'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  cell:
+    name: ${{ inputs.probe }} / ${{ inputs.family }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      FUKUII_PROBE_ETHASH_DIR: ${{ github.workspace }}/../ethash
+      PROBE_CACHE: ${{ github.workspace }}/../probe-cache
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+          cache: ${{ inputs.probe == 'devp2p' && 'sbt' || '' }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Install the probe tooling (pinned, hash-checked)
+        run: python -m pip install --disable-pip-version-check --require-hashes -r scripts/probe/requirements.txt
+
+      - name: Download the night's assembly JAR
+        uses: actions/download-artifact@v7
+        with:
+          name: nightly-distro
+          path: distro
+
+      # The ETC probe node mines with real Ethash: the epoch-0 DAG (1 GiB) takes about 5.5 min to build cold.
+      - name: Cache the epoch-0 Ethash DAG
+        if: inputs.family == 'etc'
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.FUKUII_PROBE_ETHASH_DIR }}
+          key: probe-ethash-epoch0-v1
+
+      - name: Set up SBT
+        if: inputs.probe == 'devp2p'
+        uses: ./.github/actions/setup-sbt
+
+      # The devp2p probe is Scala (the Probe configuration): build it once and hand its classpath to the wrapper, so
+      # the cell's budget is not spent in sbt and no probe output passes through sbt's task streams.
+      - name: Build the devp2p probe
+        if: inputs.probe == 'devp2p'
+        run: |
+          set -euo pipefail
+          sbt -batch -Dsbt.supershell=false "export Probe / fullClasspath" | tee probe-cp.log
+          CP=$(tail -n 1 probe-cp.log)
+          case "$CP" in /*) ;; *) echo "::error::no classpath from sbt export"; exit 1 ;; esac
+          echo "FUKUII_PROBE_CP=$CP" >> "$GITHUB_ENV"
+
+      - name: Run the cell
+        env:
+          FAMILY: ${{ inputs.family }}
+          PROBE: ${{ inputs.probe }}
+          SEED: ${{ inputs.seed }}
+          BUDGET: ${{ inputs.budget-seconds }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          JAR=$(find distro -maxdepth 1 -name 'fukuii-assembly-*.jar' | head -n 1)
+          [ -n "$JAR" ] || { echo "::error::no assembly JAR in the nightly-distro artifact"; exit 1; }
+          scripts/probe/nightly_cell.sh "$FAMILY" "$PROBE" --jar "$JAR" --seed "$SEED" --budget-seconds "$BUDGET" \
+            --commit "$SHA" --out probe-out
+
+      - name: Upload the reports (counts, and ciphertext only)
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: probe-report-${{ inputs.probe }}-${{ inputs.family }}
+          path: |
+            probe-out/**/probe-report.json
+            probe-out/**/reproducers.age
+          retention-days: 30
+          if-no-files-found: warn

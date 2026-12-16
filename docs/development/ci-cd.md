@@ -280,8 +280,8 @@ namespace runs it too.
 ### 🧨 Hostile-input probes (`scripts/probe/`)
 
 **Purpose:** spec 037 User Story 4. A throwaway node of each chain family, started from the assembly JAR, is probed
-with malformed and hostile input. S5 provides the node and the exposure probe, S6 the RPC fuzzers; the devp2p probe
-(S7) and the nightly jobs (S8) build on them.
+with malformed and hostile input. S5 provides the node and the exposure probe, S6 the RPC fuzzers, S7 the devp2p
+probe; S8 runs them every night.
 
 - **Profiles** (`scripts/probe/conf/`, never shipped): `etc-dev.conf`, a private PoW chain with every ETC fork through
   Spiral at block 0, mined by the node with real Ethash validation; `eth-dev.conf`, a post-merge chain on Amsterdam
@@ -331,13 +331,47 @@ with malformed and hostile input. S5 provides the node and the exposure probe, S
   the outcome (disconnect reason, silent close, held open, ignored) against the node's own decoder chain, by the new
   ERROR lines in the log, the control peer, the blacklist, liveness, head and heap. Same seed, same cases.
 
+- **Defaults exposure** (S8): `scripts/probe/defaults_exposure.sh <etc|sepolia> --jar JAR --commit SHA --report-dir DIR`
+  starts the node as an operator does (`java -jar fukuii.jar <network>`, a throwaway datadir) and runs
+  `exposure.py --defaults`: the default namespaces on HTTP only, WebSocket off, every socket of the process on
+  loopback. The P2P and discovery port (30303) is allowed beyond loopback (`--allow-public`), as a public node needs
+  it; UPnP port forwarding is switched off for the run, so its LAN-facing SSDP sockets are not covered.
+
+**Nightly** (S8, B-956). `nightly.yml` calls `probe-nightly.yml` four times, {etc, eth} × {rpc, devp2p}, on the
+night's staging commit and assembly JAR. Each cell runs `scripts/probe/nightly_cell.sh` for 30 minutes with the run
+number as the seed:
+
+- `rpc`: the exposure probe on the probe profile, the RPC fuzzer (HTTP and WebSocket), the GraphQL fuzzer and, on eth,
+  the Engine API fuzzer, sharing the budget; then the defaults exposure run (etc, or sepolia for eth).
+- `devp2p`: the devp2p probe, with the `Probe` classes built once by `sbt "export Probe / fullClasspath"`.
+
+A cell uploads `probe-report-<probe>-<family>`: each probe's `probe-report.json` and, when there is one,
+`reproducers.age`, nothing else (the node's log holds the hostile input and stays on the runner). The cell is red when
+a report's verdict is fail; its job summary and the night's verdict table show the counts (`report.py summary`,
+the registry's `report:` field). The four rows are non-gating for two weeks from their first night, then gating.
+
 **Findings stay private** (research R12). A probe's report, `probe-report.json`, holds counts only. The reproducers
 are written only as `reproducers.age`, encrypted to the age public keys in `.github/security/probe-recipients.txt`;
-with no key listed they are withheld and the counts are all that leaves the runner. A key holder decrypts with
-`python -I scripts/probe/report.py decrypt --identity key.txt reproducers.age`. A finding is triaged in the private
-backlog (or a draft security advisory), fixed through the specialist that owns the code, and its reproducer becomes a
-deterministic Tier 1 test in the fix PR. To see findings when running a probe locally, set `PROBE_SHOW_FINDINGS=1`;
-never set it in a workflow.
+with no key listed they are withheld and the counts are all that leaves the runner. To see findings when running a
+probe locally, set `PROBE_SHOW_FINDINGS=1`; the probes refuse it under `CI` or `GITHUB_ACTIONS`, and no workflow sets
+it.
+
+**Triage of a red probe cell**:
+
+1. **Decrypt.** Download the cell's `probe-report-*` artifact and, as a key holder,
+   `python -I scripts/probe/report.py decrypt --identity key.txt reproducers.age`. The bundle names the probe, family,
+   commit and seed, and for each reproducer the case, the failure class, the request and what was observed. With no
+   key listed, replay instead: the same seed on the same commit sends the same cases (the request digest in the job
+   log shows it), so run the cell locally with that seed and `PROBE_SHOW_FINDINGS=1`.
+2. **Record privately.** One item per root cause in the private backlog (constitution VIII), or a draft GitHub
+   security advisory when the finding is exploitable on a default node. Public issues, PR text, commit messages and
+   changelog fragments stay neutral until the fix is released: describe the change, not the attack.
+3. **Fix** through the specialist that owns the code (conduit for JSON-RPC, GraphQL and the Engine API transport,
+   herald for devp2p and discovery, beacon or forge where consensus is reached), on a branch whose PR body says only
+   what the change does.
+4. **Pin it** (FR-010): the reproducer becomes a deterministic Tier 1 test in the fix PR, the smallest request that
+   failed, sent to the component that failed (a route, a decoder, an actor), never a live node and never a sleep. The
+   probe keeps running the case every night, so a regression turns the cell red again.
 
 ---
 

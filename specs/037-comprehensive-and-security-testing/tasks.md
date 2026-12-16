@@ -111,9 +111,14 @@
 
 ### S8: nightly wiring (backlog item: nightly probes), depends on S5 to S7
 
-- [ ] T052 [US4] `nightly.yml` job `probe`: needs `select` and `distro`; matrix {etc, eth} × {rpc, devp2p}; downloads the selected commit's assembly JAR; `start_node.sh`, then 30 minutes of the probe with seed = the run number; exposure probe in the `rpc` cells; uploads the report and the encrypted bundle (never clear text); fails the cell on `verdict: fail`
-- [ ] T053 [US4] Registry rows `probe-rpc-etc`, `probe-rpc-eth`, `probe-devp2p-etc`, `probe-devp2p-eth` (job, non-gating for two weeks, then gating); verdict table shows the report counts
-- [ ] T054 [US4] `docs/development/ci-cd.md` and `.github/workflows/README.md`: how a finding is triaged privately (R12), how to decrypt a bundle, how a reproducer becomes a Tier 1 test (FR-010); changelog fragment
+- [x] T052 [US4] `nightly.yml` job `probe`: needs `select` and `distro`; matrix {etc, eth} × {rpc, devp2p}; downloads the selected commit's assembly JAR; `start_node.sh`, then 30 minutes of the probe with seed = the run number; exposure probe in the `rpc` cells; uploads the report and the encrypted bundle (never clear text); fails the cell on `verdict: fail`
+- [x] T053 [US4] Registry rows `probe-rpc-etc`, `probe-rpc-eth`, `probe-devp2p-etc`, `probe-devp2p-eth` (job, non-gating for two weeks, then gating); verdict table shows the report counts
+- [x] T054 [US4] `docs/development/ci-cd.md` and `.github/workflows/README.md`: how a finding is triaged privately (R12), how to decrypt a bundle, how a reproducer becomes a Tier 1 test (FR-010); changelog fragment
+  As built (B-956): `probe-nightly.yml` (a reusable workflow, called four times by `nightly.yml`) runs
+  `scripts/probe/nightly_cell.sh`, which also works locally. The rpc cells end with the exposure probe on the shipped
+  defaults (`defaults_exposure.sh`, etc and sepolia): P2P port 30303 allowed beyond loopback (`exposure.py
+  --allow-public`), UPnP off for the run. The verdict shows each cell's counts (`report:` in the registry,
+  `nightly_verdict.py --reports`). `PROBE_SHOW_FINDINGS` is refused under CI by every probe (`report.show_findings`).
 
 ## Phase 5: User Story 5, supply chain (v0.17.0)
 

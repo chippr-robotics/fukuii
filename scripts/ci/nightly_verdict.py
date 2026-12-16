@@ -9,7 +9,10 @@ and, through the GitHub API, the runs of the other workflows the registry names.
 
 Exits 1 when a suite marked `gating` is not green, so the nightly run itself is red; 0 otherwise.
 
-    nightly_verdict.py --registry R --needs-json J --sha S --repo O/N --run-id N [--out DIR] [--previous FILE]
+    nightly_verdict.py --registry R --needs-json J --sha S --repo O/N [--out DIR] [--previous FILE] [--reports DIR]
+
+A suite with `report: <artifact>` (the probe cells, spec 037 S8) also shows the counts of the probe reports in that
+artifact, under DIR/<artifact>/: never more than counts, which is all a report holds.
 
 Lookups use `gh api`; `--offline` skips them (each such suite then reads `not looked up`). Standard library and
 PyYAML only.
@@ -76,7 +79,23 @@ def latest(repo: str, workflow: str) -> tuple[str, str, str]:
     return run.get("conclusion") or "missing", run.get("html_url", ""), (run.get("head_sha") or "")[:9]
 
 
-def judge(registry: dict, needs: dict, sha: str, repo: str, offline: bool, previous: dict | None) -> list[Row]:
+def counts(reports: Path | None, artifact: str) -> str:
+    """The probe reports (probe-report.json, counts only) in one artifact, summed: cases and each failure class."""
+    paths = sorted((reports / artifact).rglob("probe-report.json")) if reports else []
+    if not paths:
+        return "no report"
+    cases, failures = 0, {}
+    for path in paths:
+        rep = json.loads(path.read_text(encoding="utf-8"))
+        cases += int(rep.get("cases", 0))
+        for name, n in (rep.get("failures") or {}).items():
+            failures[name] = failures.get(name, 0) + int(n)
+    found = ", ".join(f"{name} {n:,}" for name, n in sorted(failures.items()) if n) or "no failure"
+    return f"{len(paths)} report(s), {cases:,} cases; {found}"
+
+
+def judge(registry: dict, needs: dict, sha: str, repo: str, offline: bool, previous: dict | None,
+          reports: Path | None = None) -> list[Row]:
     before = {s["id"]: s for s in (previous or {}).get("suites", [])}
     rows: list[Row] = []
     for suite in registry.get("suites", []):
@@ -85,6 +104,9 @@ def judge(registry: dict, needs: dict, sha: str, repo: str, offline: bool, previ
         if kind == "job":
             row.result = (needs.get(suite["job"]) or {}).get("result", "missing")
             row.where = f"nightly job `{suite['job']}`"
+            if suite.get("report"):
+                row.extra["counts"] = counts(reports, suite["report"])
+                row.where += f"<br>{row.extra['counts']}"
         elif offline:
             row.result = "not looked up"
         elif kind == "lookup":
@@ -153,6 +175,7 @@ def main(argv: list[str]) -> int:
     p.add_argument("--out", default=".")
     p.add_argument("--previous")
     p.add_argument("--offline", action="store_true")
+    p.add_argument("--reports", help="downloaded probe-report-* artifacts, one directory each (spec 037 S8)")
     a = p.parse_args(argv)
 
     registry = yaml.safe_load(Path(a.registry).read_text(encoding="utf-8"))
@@ -165,7 +188,7 @@ def main(argv: list[str]) -> int:
     previous = None
     if a.previous and Path(a.previous).exists():
         previous = json.loads(Path(a.previous).read_text(encoding="utf-8"))
-    rows = judge(registry, needs, a.sha, a.repo, a.offline, previous)
+    rows = judge(registry, needs, a.sha, a.repo, a.offline, previous, Path(a.reports) if a.reports else None)
 
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
