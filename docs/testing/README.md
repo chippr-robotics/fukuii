@@ -161,7 +161,8 @@ Tracks heap consumption and GC overhead.
 **Timeout**: 15 minutes
 
 ### Nightly Workflow
-**File**: `.github/workflows/ethereum-tests-nightly.yml`
+**File**: `.github/workflows/ethereum-tests-nightly.yml`, called by `nightly.yml` on the night's staging commit
+(B-941); the night's suites and their verdict are listed in `.github/nightly-suites.yml`.
 
 **Runs**:
 - Comprehensive ethereum/tests
