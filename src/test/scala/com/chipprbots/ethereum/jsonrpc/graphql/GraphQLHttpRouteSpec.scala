@@ -109,6 +109,59 @@ class GraphQLHttpRouteSpec extends AnyFlatSpec with Matchers with ScalatestRoute
       }
     }
 
+  private def graphQLPost(body: String): HttpRequest =
+    HttpRequest(HttpMethods.POST, uri = "/graphql", entity = HttpEntity(ContentTypes.`application/json`, body))
+
+  private def queryBody(query: String): String = s"""{"query":"${query.replace("\"", "\\\"")}"}"""
+
+  private def expectRefusedQuickly(route: Route, query: String): Unit =
+    val started = System.nanoTime()
+    graphQLPost(queryBody(query)) ~> Route.seal(route) ~> check {
+      status shouldBe StatusCodes.BadRequest
+      parse(responseAs[String]).toOption.get.hcursor
+        .downField("errors")
+        .focus
+        .flatMap(_.asArray)
+        .exists(_.nonEmpty) shouldBe true
+    }
+    // refused on its size, not after a validation that grows with it
+    ((System.nanoTime() - started) / 1000000L) should be < 5000L
+
+  it should "refuse a document with a directive bomb, an alias bomb or a thousand operations, with 400 and an errors body" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    // 10k directives (190 KB: past the query size bound) and 1,000 (19 KB: within it, past the directive bound)
+    expectRefusedQuickly(server.route, "{ chainID " + "@include(if: true) " * 10000 + "}")
+    expectRefusedQuickly(server.route, "{ chainID " + "@include(if: true) " * 1000 + "}")
+    // 10k aliases
+    expectRefusedQuickly(
+      server.route,
+      "{ " + (0 until 10000).map(i => s"a$i: block(number: 0) { number hash }").mkString(" ") + " }"
+    )
+    // 1,000 operations in one document
+    expectRefusedQuickly(server.route, (0 until 1000).map(i => s"query q$i { chainID }").mkString(" "))
+
+  it should "return 400 with an errors body for a query past the depth limit and for variables that are not an object" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val deep: String = "{ block { " + "parent { " * 25 + "number" + " }" * 25 + " } }"
+    expectRefusedQuickly(server.route, deep)
+    Seq(
+      """{"query":"{ chainID }","variables":"notamap"}""",
+      """{"query":"{ chainID }","variables":[1,2]}"""
+    ).foreach { body =>
+      graphQLPost(body) ~> Route.seal(server.route) ~> check {
+        status shouldBe StatusCodes.BadRequest
+        (parse(responseAs[String]).toOption.get.hcursor
+          .downField("errors")
+          .focus
+          .flatMap(_.asArray))
+          .exists(_.nonEmpty) shouldBe true
+      }
+    }
+
   it should "return 400 for syntactically invalid GraphQL" taggedAs (UnitTest, RPCTest) in new TestSetup:
     val body = """{"query":"{ not valid graphql"}"""
     val req: HttpRequest = HttpRequest(
