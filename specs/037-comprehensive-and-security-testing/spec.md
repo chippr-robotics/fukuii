@@ -155,6 +155,11 @@ artifacts as the dependency graph for its tag; the image scan appears on the rel
 2. **Given** a release, **When** `release.yml` builds it, **Then** its SBOM is generated (CycloneDX) from the build.
 3. **Given** an image with a critical, fixable vulnerability in its base layer, **When** the nightly or release builds
    it, **Then** the scan reports it and the release does not tag it `latest`.
+4. **Given** a release or a nightly pre-release, **When** its SBOM is generated, **Then** it carries a CBOM: every
+   cryptographic algorithm, protocol and key or material type the node uses, as CycloneDX cryptographic assets linked
+   to the library that implements each. **Given** a change that reaches a cryptographic API or library the CBOM does
+   not list, **When** CI runs, **Then** it fails until the CBOM is updated (maintainer, 2026-12-16: CBOMs are about to
+   matter across the industry, and the post-quantum migration needs the inventory first).
 
 ### Edge Cases
 
@@ -193,6 +198,10 @@ artifacts as the dependency graph for its tag; the image scan appears on the rel
 - **FR-011**: Secret scanning and push protection MUST be enabled (a repository setting the maintainer turns on).
 - **FR-012**: Release SBOMs MUST be generated from the build, and published images MUST be scanned for known
   vulnerabilities, with the scan attached to the release.
+- **FR-014**: Every release and nightly pre-release MUST carry a cryptography bill of materials (CBOM), generated with
+  the SBOM in CycloneDX 1.6 (`cryptographic-asset` components with `cryptoProperties`: primitive, curve or parameter
+  set, implementing library, classical and NIST quantum security level), and CI MUST fail when the code reaches a
+  cryptographic API or library the CBOM does not list.
 - **FR-013**: No new check may use `continue-on-error` to hide a failure; a check that is not yet required reports
   as advisory by not being in the required set, not by passing when it fails.
 
@@ -202,6 +211,8 @@ artifacts as the dependency graph for its tag; the image scan appears on the rel
   commit.
 - **Exclusion**: a suite or test kept out of the nightly, with a reason and an owner.
 - **Advisory exception**: a dependency advisory accepted for a time, with a reason and an expiry date.
+- **Cryptographic asset**: an algorithm, protocol, certificate or key/material type in the CBOM, with the library that
+  implements it, where the node uses it, and its quantum security level.
 - **Finding**: a SAST, SCA or fuzz result, with its severity, reproducer and the backlog item that tracks it.
 
 ## Success Criteria *(mandatory)*
@@ -217,6 +228,8 @@ artifacts as the dependency graph for its tag; the image scan appears on the rel
 - **SC-005**: The RPC and devp2p fuzzers each run at least 30 minutes a night on both chain families, and every finding
   has a regression test.
 - **SC-006**: Every release carries a generated SBOM and an image scan.
+- **SC-007**: Every release carries a CBOM, and every cryptographic API or library the main sources reach is in it
+  (the drift check reports 0 unlisted uses).
 
 ## Assumptions
 

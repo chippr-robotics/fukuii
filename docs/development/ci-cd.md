@@ -66,7 +66,8 @@ This directory contains the GitHub Actions workflows for continuous integration,
 **Purpose:** The development build of staging. A push to staging no longer cuts a release (B-942); instead, each
 night that staging has moved, this workflow publishes the distribution ZIP and assembly JAR as the pre-release
 `nightly-YYYYMMDD-<sha7>`, pushes the images tagged `nightly` and `nightly-YYYYMMDD`, and runs the comprehensive
-suite (Tier 3) on the same commit. From v0.16.0, publishing waits for Tier 3 to pass (B-944). For a release, see `.github/VERSIONING.md`.
+suite (Tier 3) on the same commit, and scapegoat on every module counted against `.github/scapegoat-budget.txt`,
+a ratchet that only goes down (B-952). From v0.16.0, publishing waits for Tier 3 to pass (B-944). For a release, see `.github/VERSIONING.md`.
 
 ---
 
