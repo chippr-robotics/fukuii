@@ -116,11 +116,22 @@
 
 ### S10: CBOM (backlog item: CBOM), needs S9
 
-- [ ] T062 [US5] `security/cbom/crypto-assets.yaml` + schema: every algorithm, protocol and key/material type, with `cryptoProperties`, implementing SBOM component and usage sites. Inventory reviewed by watchword (quantum levels), forge and beacon (consensus primitives), herald (RLPx, discovery), conduit (JWT, TLS)
-- [ ] T063 [US5] `scripts/ci/cbom/render_cbom.py` + self-test: merges the registry into the S9 SBOM as CycloneDX 1.6 `cryptographic-asset` components and `dependencies`; validates the result against the CycloneDX 1.6 JSON schema
-- [ ] T064 [US5] Drift check: `.semgrep/cbom/` rules that find cryptographic API uses (JCA `getInstance`, BouncyCastle, jblst, ckzg, the project's own `crypto` package) plus an import scan; `scripts/ci/cbom/check_drift.py` fails on a use no registry entry names; runs in `sast.yml`
-- [ ] T065 [US5] `release.yml` and `nightly.yml`: the published SBOM is the merged SBOM + CBOM
-- [ ] T066 [US5] Docs (`docs/development/ci-cd.md`, a CBOM page under `docs/`), changelog fragment; registry row `cbom-drift`
+- [x] T062 [US5] `security/cbom/crypto-assets.yaml` + schema: every algorithm, protocol and key/material type, with `cryptoProperties`, implementing SBOM component and usage sites. Inventory reviewed by watchword (quantum levels), forge and beacon (consensus primitives), herald (RLPx, discovery), conduit (JWT, TLS)
+- [x] T063 [US5] `scripts/ci/cbom/render_cbom.py` + self-test: merges the registry into the S9 SBOM as CycloneDX 1.6 `cryptographic-asset` components and `dependencies`; validates the result against the CycloneDX 1.6 JSON schema
+- [x] T064 [US5] Drift check: `.semgrep/cbom/` rules that find cryptographic API uses (JCA `getInstance`, BouncyCastle, jblst, ckzg, the project's own `crypto` package) plus an import scan; `scripts/ci/cbom/check_drift.py` fails on a use no registry entry names; runs in `sast.yml`
+- [x] T065 [US5] `release.yml` and `nightly.yml`: the published SBOM is the merged SBOM + CBOM
+- [x] T066 [US5] Docs (`docs/development/ci-cd.md`, a CBOM page under `docs/`), changelog fragment; registry row `cbom-drift`
+  - As built (S10): 40 entries (26 algorithms, 9 protocols, 5 key and material types). The SBOM is CycloneDX 1.7 (S9),
+    so the CBOM is rendered and validated as 1.7, not 1.6 (the schema files are vendored under
+    `scripts/ci/cbom/schema/`). The drift check is a stdlib Python scanner (`scripts/ci/cbom/crypto_scan.py`: crypto
+    imports and qualified references, JCA `getInstance` algorithm names, `new SecureRandom`, every crypto-module file),
+    not Semgrep rules: exact tokens are what an entry's `detect` lists, and the check fails both ways (unnamed and
+    stale). It runs as the `cbom` job of `sast.yml`; the registry has no separate `cbom-drift` row, the `sast` row
+    names it. Pure-Scala implementations outside the crypto module (BLAKE2b F, Ethash, BLS12-381 map-to-curve, the
+    EIP-8141 verifiers) are named by hand in `sites`. Reviewed by watchword (levels; leanSPHINCS 143 classical,
+    quantum 1 by analogy, caveat in its description; HMAC-SHA256 128/1 by its weakest use, ECIES), forge, beacon,
+    herald and conduit; herald's 256/5 for the RLPx MAC was overruled in favour of watchword's 128/1. The scalanet
+    dynamic-TLS peer group is listed although the node never starts it (herald confirmed).
 
 ## Dependencies
 

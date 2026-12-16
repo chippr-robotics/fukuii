@@ -140,7 +140,9 @@ gh workflow run fast-distro.yml
 **Release Artifacts:**
 - ✅ **Distribution ZIP:** Complete package with scripts, configs, and dependencies
 - ✅ **Assembly JAR:** Standalone executable JAR file
-- ✅ **SBOM:** `fukuii-sbom-<version>.json`, CycloneDX JSON generated from the build, on every tier
+- ✅ **SBOM and CBOM:** `fukuii-sbom-<version>.json`, CycloneDX JSON generated from the build, on every tier, with
+  fukuii's cryptographic assets rendered into it (`security/cbom/crypto-assets.yaml`; see
+  `docs/development/cbom.md`)
 - ✅ **Image scan:** `fukuii-image-scan-<version>.txt`, Trivy's HIGH and CRITICAL report (full tier)
 - ✅ **Release notes:** generated from the commits since the last tag
 - ✅ **Docker Image:** Signed container image with SBOM and provenance
@@ -260,6 +262,11 @@ offline: no registry rules, no metrics.
 A deliberate exception is suppressed in the source with `// nosemgrep: <rule-id> (<reason>)` on the line before it.
 The rule contract is `specs/037-comprehensive-and-security-testing/contracts/semgrep-rules.md`. The check is not yet
 required; it joins the required set after two weeks without a false positive.
+
+A second job, **CBOM drift** (spec 037 S10, B-961), runs `scripts/ci/cbom/test_cbom.py` and
+`scripts/ci/cbom/check_drift.py`: every cryptographic API the main sources reach must be named by an entry of
+`security/cbom/crypto-assets.yaml`, and every token an entry names must still be used. The registry is rendered into
+the release and nightly SBOM as the CBOM; see `docs/development/cbom.md`.
 
 ---
 

@@ -109,6 +109,18 @@ jobs:
       - name: Build assembly JAR and distribution, and the SBOM (spec 037 S9)
         run: sbt assembly dist makeBom
 
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      # Spec 037 S10 (B-961): the published SBOM carries the CBOM, security/cbom/crypto-assets.yaml rendered as
+      # CycloneDX cryptographic assets, and is validated against the CycloneDX schema.
+      - name: Merge the CBOM into the SBOM
+        run: |
+          python -m pip install --disable-pip-version-check --require-hashes -r scripts/ci/cbom/requirements.txt
+          python -I scripts/ci/cbom/render_cbom.py --sbom target/fukuii-sbom.json --out target/fukuii-sbom.json
+
       - name: Collect artifacts
         env:
           NIGHTLY: ${{ needs.select.outputs.version }}-nightly-${{ needs.select.outputs.date }}

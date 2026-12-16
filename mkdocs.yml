@@ -178,6 +178,7 @@ nav:
       - Repository Structure: development/REPOSITORY_STRUCTURE.md
       - Static Analysis: development/static-analysis.md
       - CI/CD: development/ci-cd.md
+      - Cryptography Bill of Materials: development/cbom.md
       - Branch Protection: development/branch-protection.md
       - Codespaces: development/codespaces.md
       - Spec Lifecycle: development/spec-lifecycle.md

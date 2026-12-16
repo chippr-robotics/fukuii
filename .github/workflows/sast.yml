@@ -9,6 +9,10 @@ name: SAST (Semgrep)
 # - On a push to staging or main: the full scan is uploaded to code scanning (category semgrep-fukuii), which holds the
 #   baseline; the nightly reads this run on its commit (`sast` row in .github/nightly-suites.yml).
 #
+# The `cbom` job (spec 037 S10, B-961) checks that security/cbom/crypto-assets.yaml names every cryptographic API the
+# main sources reach, and nothing they no longer reach (scripts/ci/cbom/check_drift.py); the release and nightly render
+# that registry into the published SBOM.
+#
 # Semgrep runs offline and pinned (scripts/ci/sast/requirements.txt, hash-locked): no registry rules, no metrics. The
 # check is outside the required set until it has run two weeks without a false positive (tasks T024); it never uses
 # continue-on-error (FR-013).
@@ -20,6 +24,8 @@ on:
       - '.semgrep/**'
       - '.semgrepignore'
       - 'scripts/ci/sast/**'
+      - 'security/cbom/**'
+      - 'scripts/ci/cbom/**'
       - '.github/workflows/sast.yml'
   push:
     branches: [staging, main]
@@ -28,6 +34,8 @@ on:
       - '.semgrep/**'
       - '.semgrepignore'
       - 'scripts/ci/sast/**'
+      - 'security/cbom/**'
+      - 'scripts/ci/cbom/**'
       - '.github/workflows/sast.yml'
   workflow_dispatch:
 
@@ -89,3 +97,25 @@ jobs:
         with:
           sarif_file: semgrep.sarif
           category: semgrep-fukuii
+
+  cbom:
+    name: CBOM drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'  # requirements.txt was compiled with 3.13
+
+      - name: Install the CBOM tooling (pinned, hash-checked)
+        run: python -m pip install --disable-pip-version-check --require-hashes -r scripts/ci/cbom/requirements.txt
+
+      - name: Self-test
+        run: python -I scripts/ci/cbom/test_cbom.py
+
+      - name: Registry against the sources
+        run: python -I scripts/ci/cbom/check_drift.py

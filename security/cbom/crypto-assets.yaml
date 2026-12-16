@@ -1,0 +1,893 @@
+# fukuii's cryptographic assets: the registry the CBOM is rendered from (spec 037 S10, B-961; research R17).
+#
+# One entry per algorithm, protocol and key or material type the shipped code uses. scripts/ci/cbom/render_cbom.py
+# turns each entry into a CycloneDX `cryptographic-asset` component of the release SBOM, with the scan's use sites as
+# its evidence and a `provides` link from each SBOM component in `implementedBy`. scripts/ci/cbom/check_drift.py fails
+# when the main sources reach a cryptographic API that no entry's `detect` names, or when a `detect` token is no longer
+# found: the registry stays exact in both directions. Schema: security/cbom/crypto-assets.schema.json.
+#
+# Fields:
+#   id                kebab-case; the component's bom-ref is `crypto:<id>`
+#   name, description what a reader of the CBOM sees
+#   assetType         algorithm | protocol | related-crypto-material (CycloneDX cryptoProperties.assetType)
+#   algorithmProperties / protocolProperties / relatedCryptoMaterialProperties
+#                     copied into cryptoProperties as written (CycloneDX 1.7 field names); for a protocol,
+#                     `relatedAssets` names other entries and becomes relatedCryptographicAssets
+#   oid               optional
+#   implementedBy     SBOM components as group:name (`jdk` is the Java platform's JCA/JSSE providers, which the
+#                     SBOM does not list); the version comes from the SBOM
+#   uses              where it matters, in words (CycloneDX property fukuii:usage)
+#   detect            the scan tokens this entry accounts for (python3 -I scripts/ci/cbom/crypto_scan.py . lists
+#                     them); a token may belong to more than one entry
+#   sites             files the scan cannot see (fukuii's own implementations outside the crypto module), each a
+#                     path from the repository root; they become evidence occurrences too
+#
+# Security levels: classicalSecurityLevel in bits; nistQuantumSecurityLevel is NIST's PQC category (0 = broken by a
+# cryptographically relevant quantum computer: every elliptic-curve and pairing asset here). Hash functions are rated
+# by collision resistance. Reviewed: watchword (quantum levels, leanSPHINCS), forge and beacon (consensus primitives),
+# herald (RLPx, discovery), conduit (JWT, TLS); see tasks T062 in specs/037-comprehensive-and-security-testing.
+
+assets:
+  # ---------------------------------------------------------------- hashes
+  - id: keccak-256
+    name: Keccak-256
+    description: Keccak with the original padding (not FIPS 202 SHA3-256), 256-bit output.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: hash
+      parameterSetIdentifier: "256"
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [digest]
+      classicalSecurityLevel: 128
+      nistQuantumSecurityLevel: 2
+    implementedBy: [org.bouncycastle:bcprov-jdk18on, com.chipprbots:fukuii-crypto_3]
+    uses: >-
+      Block, transaction, receipt and state-trie hashing; the KECCAK256 opcode; addresses, CREATE and CREATE2; Ethash seeds; RLPx MAC state; discv4 packet
+      hash; ENR v4 node ids; the EIP-7928 block-access-list hash; EIP-1459 tree root signatures and entry labels; leanSPHINCS (truncated to 18 bytes);
+      keystore v3 MAC.
+    detect:
+      - import:org.bouncycastle.crypto.digests.KeccakDigest
+      - import:org.bouncycastle.jcajce.provider.digest.Keccak
+      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/package.scala
+
+  - id: keccak-512
+    name: Keccak-512
+    description: Keccak with the original padding, 512-bit output.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: hash
+      parameterSetIdentifier: "512"
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [digest]
+      classicalSecurityLevel: 256
+      nistQuantumSecurityLevel: 4
+    implementedBy: [org.bouncycastle:bcprov-jdk18on, com.chipprbots:fukuii-crypto_3]
+    uses: Ethash cache and dataset generation (ETC proof of work).
+    detect: []
+    sites:
+      - crypto/src/main/scala/com/chipprbots/ethereum/crypto/package.scala
+      - src/main/scala/com/chipprbots/ethereum/consensus/pow/EthashUtils.scala
+
+  - id: sha-256
+    name: SHA-256
+    description: FIPS 180-4 SHA-256.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: hash
+      algorithmFamily: SHA-2
+      parameterSetIdentifier: "256"
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [digest]
+      classicalSecurityLevel: 128
+      nistQuantumSecurityLevel: 2
+    oid: 2.16.840.1.101.3.4.2.1
+    implementedBy: [org.bouncycastle:bcprov-jdk18on, jdk]
+    uses: >-
+      Precompile 0x02; EIP-4844 versioned hashes; RFC 6979 deterministic ECDSA nonces; ECIES KDF and MAC; discv5
+      id-signature and key derivation; checksums of genesis, bootstrap, checkpoint and release downloads; TLS
+      certificate pinning; the node allowlist store; the EIP-7685 requests hash.
+    detect:
+      - import:org.bouncycastle.crypto.digests.SHA256Digest
+      - import:org.bouncycastle.jcajce.provider.digest.SHA256
+      - import:java.security.MessageDigest
+      - jca:MessageDigest:SHA-256
+
+  - id: sha-512
+    name: SHA-512
+    description: FIPS 180-4 SHA-512.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: hash
+      algorithmFamily: SHA-2
+      parameterSetIdentifier: "512"
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [digest]
+      classicalSecurityLevel: 256
+      nistQuantumSecurityLevel: 4
+    oid: 2.16.840.1.101.3.4.2.3
+    implementedBy: [jdk]
+    uses: Checksum of a bootstrap download.
+    detect:
+      - jca:MessageDigest:SHA-512
+      - import:java.security.DigestInputStream
+
+  - id: ripemd-160
+    name: RIPEMD-160
+    description: RIPEMD-160, 160-bit output.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: hash
+      algorithmFamily: RIPEMD
+      parameterSetIdentifier: "160"
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [digest]
+      classicalSecurityLevel: 80
+      nistQuantumSecurityLevel: 0
+    oid: 1.3.36.3.2.1
+    implementedBy: [org.bouncycastle:bcprov-jdk18on]
+    uses: Precompile 0x03 (consensus; kept for compatibility, never used for a security decision of the node).
+    detect:
+      - import:org.bouncycastle.crypto.digests.RIPEMD160Digest
+
+  - id: blake2b-f
+    name: BLAKE2b compression function F
+    description: The BLAKE2b F function with a caller-chosen round count (EIP-152), fukuii's own implementation.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: hash
+      algorithmFamily: BLAKE2
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [other]
+    implementedBy: [com.chipprbots:fukuii_3]
+    uses: Precompile 0x09 (EIP-152).
+    detect: []
+    sites:
+      - src/main/scala/com/chipprbots/ethereum/vm/Blake2bCompression.scala
+
+  # ---------------------------------------------------------------- secp256k1
+  - id: secp256k1-ecdsa
+    name: ECDSA over secp256k1, with public-key recovery
+    description: >-
+      Deterministic ECDSA (RFC 6979) over secp256k1 with a recovery id, over a 32-byte digest (Keccak-256; SHA-256
+      for the discv5 id-signature). Signing produces low-s; recovery accepts any s (precompile 0x01, pre-Homestead
+      transactions), and EIP-2 low-s is enforced from Homestead and in EIP-1459 verification.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: signature
+      algorithmFamily: ECDSA
+      ellipticCurve: secg/secp256k1
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [keygen, sign, verify, other]
+      classicalSecurityLevel: 128
+      nistQuantumSecurityLevel: 0
+    oid: 1.3.132.0.10
+    implementedBy: [org.bouncycastle:bcprov-jdk18on, com.chipprbots:fukuii-crypto_3, com.chipprbots:fukuii_3]
+    uses: >-
+      Transaction signatures and sender recovery (all transaction types, EIP-7702 authorizations); precompile 0x01
+      (ecrecover); node identity (RLPx, discv4, discv5, ENR v4); EIP-1459 DNS tree signatures; the restricted-PoW
+      block signer; keystore accounts and eth_sign; EIP-8141 SECP256K1_VERIFIER (protocol verifier).
+    detect:
+      - import:org.bouncycastle.crypto.signers.ECDSASigner
+      - import:org.bouncycastle.crypto.signers.HMacDSAKCalculator
+      - import:org.bouncycastle.math.ec.ECAlgorithms
+      - import:org.bouncycastle.math.ec.ECCurve
+      - import:org.bouncycastle.math.ec.ECPoint
+      - import:org.bouncycastle.asn1.x9.X9IntegerConverter
+      - import:org.bouncycastle.asn1.sec.SECNamedCurves
+      - import:org.bouncycastle.asn1.x9.X9ECParameters
+      - import:org.bouncycastle.crypto.params.ECDomainParameters
+      - import:org.bouncycastle.crypto.params.ECPublicKeyParameters
+      - import:org.bouncycastle.crypto.params.ECPrivateKeyParameters
+      - import:org.bouncycastle.crypto.params.ECKeyGenerationParameters
+      - import:org.bouncycastle.crypto.generators.ECKeyPairGenerator
+      - import:org.bouncycastle.crypto.AsymmetricCipherKeyPair
+      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/ECDSASignature.scala
+      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/package.scala
+    sites:
+      - src/main/scala/com/chipprbots/ethereum/vm/ProtocolVerifiers.scala
+
+  - id: secp256k1-ecdh
+    name: ECDH over secp256k1
+    description: Elliptic-curve Diffie-Hellman over secp256k1 (the x coordinate of the shared point).
+    assetType: algorithm
+    algorithmProperties:
+      primitive: key-agree
+      algorithmFamily: ECDH
+      ellipticCurve: secg/secp256k1
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [keyderive]
+      classicalSecurityLevel: 128
+      nistQuantumSecurityLevel: 0
+    implementedBy: [org.bouncycastle:bcprov-jdk18on, com.chipprbots:fukuii-scalanet-discovery_3]
+    uses: RLPx ephemeral and static key agreement; ECIES; discv5 session key agreement.
+    detect:
+      - import:org.bouncycastle.crypto.agreement.ECDHBasicAgreement
+    sites:
+      - scalanet/discovery/src/com/chipprbots/scalanet/discovery/ethereum/v5/Session.scala
+
+  - id: ecies-secp256k1
+    name: ECIES over secp256k1 (Ethereum profile)
+    description: >-
+      ECIES with secp256k1 ECDH, the NIST SP 800-56A concatenation KDF over SHA-256, AES-128-CTR and HMAC-SHA256
+      over SHA-256 of the MAC key (devp2p's profile, EIP-8 shared MAC data).
+    assetType: algorithm
+    algorithmProperties:
+      primitive: pke
+      algorithmFamily: ECIES
+      ellipticCurve: secg/secp256k1
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [encrypt, decrypt]
+      classicalSecurityLevel: 128
+      nistQuantumSecurityLevel: 0
+    implementedBy: [org.bouncycastle:bcprov-jdk18on, com.chipprbots:fukuii-crypto_3]
+    uses: RLPx auth and ack handshake messages.
+    detect:
+      - import:org.bouncycastle.crypto.parsers.ECIESPublicKeyParser
+      - import:org.bouncycastle.crypto.BufferedBlockCipher
+      - import:org.bouncycastle.crypto.InvalidCipherTextException
+      - import:org.bouncycastle.crypto.params.*
+      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/ECIESCoder.scala
+      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/EthereumIESEngine.scala
+      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/MGF1BytesGeneratorExt.scala
+
+  # ---------------------------------------------------------------- symmetric
+  - id: aes-128-ctr
+    name: AES-128-CTR
+    description: AES with a 128-bit key in counter mode.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: block-cipher
+      algorithmFamily: AES
+      parameterSetIdentifier: "128"
+      mode: ctr
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [encrypt, decrypt]
+      classicalSecurityLevel: 128
+      nistQuantumSecurityLevel: 1
+    oid: 2.16.840.1.101.3.4.1
+    implementedBy: [org.bouncycastle:bcprov-jdk18on, jdk]
+    uses: Keystore v3 cipher (written and read); the symmetric part of ECIES (RLPx handshake); discv5 header masking.
+    detect:
+      - import:org.bouncycastle.crypto.engines.AESEngine
+      - import:org.bouncycastle.crypto.modes.SICBlockCipher
+      - import:org.bouncycastle.crypto.params.ParametersWithIV
+      - import:org.bouncycastle.crypto.params.KeyParameter
+      - import:javax.crypto.Cipher
+      - import:javax.crypto.spec.IvParameterSpec
+      - jca:Cipher:AES/CTR/NoPadding
+      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/SymmetricCipher.scala
+
+  - id: aes-256-ctr
+    name: AES-256-CTR
+    description: AES with a 256-bit key in counter mode.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: block-cipher
+      algorithmFamily: AES
+      parameterSetIdentifier: "256"
+      mode: ctr
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [encrypt, decrypt]
+      classicalSecurityLevel: 256
+      nistQuantumSecurityLevel: 5
+    implementedBy: [org.bouncycastle:bcprov-jdk18on]
+    uses: RLPx frame encryption, ingress and egress.
+    detect:
+      - import:org.bouncycastle.crypto.StreamCipher
+      - import:org.bouncycastle.crypto.engines.AESEngine
+      - import:org.bouncycastle.crypto.modes.SICBlockCipher
+    sites:
+      - src/main/scala/com/chipprbots/ethereum/network/rlpx/FrameCodec.scala
+
+  - id: aes-256-ecb-rlpx-mac
+    name: AES-256 (single block) in the RLPx MAC
+    description: >-
+      One AES-256 block encryption of the Keccak-256 MAC state under the MAC secret, XORed back in: the devp2p frame
+      MAC update, not a general-purpose ECB use.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: block-cipher
+      algorithmFamily: AES
+      parameterSetIdentifier: "256"
+      mode: ecb
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [tag]
+      classicalSecurityLevel: 128
+      nistQuantumSecurityLevel: 1
+    implementedBy: [org.bouncycastle:bcprov-jdk18on]
+    uses: RLPx frame and header MACs.
+    detect:
+      - import:org.bouncycastle.crypto.engines.AESEngine
+      - import:org.bouncycastle.crypto.params.KeyParameter
+    sites:
+      - src/main/scala/com/chipprbots/ethereum/network/rlpx/FrameCodec.scala
+
+  - id: aes-128-gcm
+    name: AES-128-GCM
+    description: AES with a 128-bit key in Galois/counter mode (authenticated encryption).
+    assetType: algorithm
+    algorithmProperties:
+      primitive: ae
+      algorithmFamily: AES
+      parameterSetIdentifier: "128"
+      mode: gcm
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [encrypt, decrypt]
+      classicalSecurityLevel: 128
+      nistQuantumSecurityLevel: 1
+    implementedBy: [jdk]
+    uses: discv5 message encryption.
+    detect:
+      - jca:Cipher:AES/GCM/NoPadding
+      - import:javax.crypto.spec.GCMParameterSpec
+      - import:javax.crypto.Cipher
+
+  - id: aes-128-cbc
+    name: AES-128-CBC with PKCS#7 padding
+    description: AES with a 128-bit key in cipher block chaining mode.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: block-cipher
+      algorithmFamily: AES
+      parameterSetIdentifier: "128"
+      mode: cbc
+      padding: pkcs7
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [decrypt, encrypt]
+      classicalSecurityLevel: 128
+      nistQuantumSecurityLevel: 1
+    implementedBy: [org.bouncycastle:bcprov-jdk18on, com.chipprbots:fukuii-crypto_3]
+    uses: Reading keystore v3 files whose cipher is aes-128-cbc; fukuii writes aes-128-ctr.
+    detect:
+      - import:org.bouncycastle.crypto.modes.CBCBlockCipher
+      - import:org.bouncycastle.crypto.paddings.PKCS7Padding
+      - import:org.bouncycastle.crypto.paddings.PaddedBufferedBlockCipher
+      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/SymmetricCipher.scala
+
+  - id: hmac-sha256
+    name: HMAC-SHA256
+    description: HMAC (RFC 2104) over SHA-256.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: mac
+      algorithmFamily: HMAC
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [tag, verify]
+      classicalSecurityLevel: 128
+      nistQuantumSecurityLevel: 1
+    oid: 1.2.840.113549.2.9
+    implementedBy: [org.bouncycastle:bcprov-jdk18on, jdk]
+    uses: ECIES tag; RFC 6979 nonce generation; Engine API JWT (HS256).
+    detect:
+      - import:org.bouncycastle.crypto.macs.HMac
+      - import:org.bouncycastle.crypto.Mac
+      - import:javax.crypto.Mac
+      - import:javax.crypto.spec.SecretKeySpec
+      - jca:Mac:HmacSHA256
+
+  # ---------------------------------------------------------------- key derivation
+  - id: hkdf-sha256
+    name: HKDF-SHA256
+    description: HKDF (RFC 5869) over SHA-256.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: kdf
+      algorithmFamily: HKDF
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [keyderive]
+      classicalSecurityLevel: 128
+      nistQuantumSecurityLevel: 1
+    implementedBy: [org.bouncycastle:bcprov-jdk18on]
+    uses: discv5 session keys.
+    detect:
+      - import:org.bouncycastle.crypto.generators.HKDFBytesGenerator
+      - import:org.bouncycastle.crypto.params.HKDFParameters
+
+  - id: concat-kdf-sha256
+    name: Concatenation KDF over SHA-256
+    description: NIST SP 800-56A single-step KDF, fukuii's own implementation.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: kdf
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [keyderive]
+      classicalSecurityLevel: 128
+      nistQuantumSecurityLevel: 1
+    implementedBy: [com.chipprbots:fukuii-crypto_3]
+    uses: ECIES (RLPx handshake).
+    detect:
+      - import:org.bouncycastle.crypto.Digest
+      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/ConcatKDFBytesGenerator.scala
+
+  - id: scrypt
+    name: scrypt
+    description: scrypt (RFC 7914); fukuii writes n = 2^18, r = 8, p = 1, dklen = 32, as geth does.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: kdf
+      algorithmFamily: scrypt
+      parameterSetIdentifier: "N=262144,r=8,p=1,dkLen=32"
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [keyderive]
+    implementedBy: [org.bouncycastle:bcprov-jdk18on]
+    uses: Keystore v3 passphrase key derivation (the default).
+    detect:
+      - import:org.bouncycastle.crypto.generators.SCrypt
+
+  - id: pbkdf2-hmac-sha256
+    name: PBKDF2 with HMAC-SHA256
+    description: PBKDF2 (RFC 8018) with HMAC-SHA256.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: kdf
+      algorithmFamily: PBKDF2
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [keyderive]
+    oid: 1.2.840.113549.1.5.12
+    implementedBy: [org.bouncycastle:bcprov-jdk18on]
+    uses: Reading keystore v3 files whose KDF is pbkdf2.
+    detect:
+      - import:org.bouncycastle.crypto.generators.PKCS5S2ParametersGenerator
+
+  # ---------------------------------------------------------------- other curves and pairings
+  - id: p256-ecdsa-verify
+    name: ECDSA verification over NIST P-256
+    description: ECDSA signature verification over P-256 (secp256r1) of a caller-supplied 32-byte digest.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: signature
+      algorithmFamily: ECDSA
+      ellipticCurve: nist/P-256
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [verify]
+      classicalSecurityLevel: 128
+      nistQuantumSecurityLevel: 0
+    oid: 1.2.840.10045.3.1.7
+    implementedBy: [jdk]
+    uses: Precompile 0x100, P256VERIFY (EIP-7951), on ETH from Osaka.
+    detect:
+      - jca:KeyFactory:EC
+      - jca:AlgorithmParameters:EC
+      - jca:Signature:NONEwithECDSA
+      - import:java.security.KeyFactory
+      - import:java.security.AlgorithmParameters
+      - import:java.security.Signature
+      - import:java.security.spec.ECGenParameterSpec
+      - import:java.security.spec.ECParameterSpec
+      - import:java.security.spec.ECPoint
+      - import:java.security.spec.ECPublicKeySpec
+
+  - id: bn254
+    name: BN254 (alt_bn128) point addition, scalar multiplication and pairing check
+    description: Operations on the BN254 curve and its optimal ate pairing, fukuii's own implementation.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: other
+      ellipticCurve: bn/bn254
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [verify, other]
+      classicalSecurityLevel: 100
+      nistQuantumSecurityLevel: 0
+    implementedBy: [com.chipprbots:fukuii-crypto_3]
+    uses: Precompiles 0x06, 0x07 and 0x08 (EIP-196, EIP-197).
+    detect:
+      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/zksnark/BN128.scala
+      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/zksnark/FieldElement.scala
+      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/zksnark/FiniteField.scala
+      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/zksnark/PairingCheck.scala
+
+  - id: bls12-381
+    name: BLS12-381 curve operations and pairing check
+    description: >-
+      G1 and G2 addition, multi-scalar multiplication, field-to-curve mapping and the pairing check on BLS12-381,
+      through Besu's native eth_pairings, or supranational blst when libeth_pairings does not load or
+      fukuii.vm.bls12-381-backend names it; the field-to-curve mapping (SSWU and isogeny) is fukuii's own.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: other
+      ellipticCurve: bls/BLS12-381
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [verify, other]
+      classicalSecurityLevel: 117
+      nistQuantumSecurityLevel: 0
+    implementedBy: [org.hyperledger.besu:bls12-381, tech.pegasys:jblst, com.chipprbots:fukuii_3]
+    uses: Precompiles 0x0b to 0x11 (EIP-2537).
+    detect:
+      - import:org.hyperledger.besu.nativelib.bls12_381.LibEthPairings
+      - import:supranational.blst.P1
+      - import:supranational.blst.P1_Affine
+      - import:supranational.blst.P2
+      - import:supranational.blst.P2_Affine
+      - import:supranational.blst.PT
+    sites:
+      - src/main/scala/com/chipprbots/ethereum/vm/Bls12381MapToCurve.scala
+      - src/main/scala/com/chipprbots/ethereum/vm/BlstNative.scala
+
+  - id: kzg-bls12-381
+    name: KZG polynomial commitments over BLS12-381
+    description: >-
+      KZG commitments, proofs and cell proofs (c-kzg-4844 through jc-kzg-4844), over the Ethereum KZG ceremony's
+      trusted setup.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: other
+      ellipticCurve: bls/BLS12-381
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [verify, generate]
+      classicalSecurityLevel: 117
+      nistQuantumSecurityLevel: 0
+    implementedBy: [io.consensys.protocols:jc-kzg-4844]
+    uses: >-
+      Blob transaction admission (EIP-4844), cell proofs (EIP-7594), the Engine API blob bundles, precompile 0x0a
+      (point evaluation), commitments and proofs for eth_sendTransaction blob sidecars, blob-pool cells.
+    detect:
+      - import:ethereum.ckzg4844.CKZG4844JNI
+      - import:ethereum.ckzg4844.CKZGException
+
+  # ---------------------------------------------------------------- consensus and post-quantum
+  - id: ethash
+    name: Ethash (ETChash after ECIP-1099)
+    description: >-
+      The memory-hard proof-of-work function: Keccak-256/512 and FNV over a dataset regenerated each epoch, fukuii's
+      own implementation.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: other
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [digest, verify]
+    implementedBy: [com.chipprbots:fukuii_3]
+    uses: ETC and Mordor block validation and mining.
+    detect: []
+    sites:
+      - src/main/scala/com/chipprbots/ethereum/consensus/pow/EthashUtils.scala
+      - src/main/scala/com/chipprbots/ethereum/consensus/pow/validators/EthashBlockHeaderValidator.scala
+      - src/main/scala/com/chipprbots/ethereum/consensus/pow/miners/EthashMiner.scala
+
+  - id: leansphincs
+    name: leanSPHINCS signature verification
+    description: >-
+      The stateless hash-based signature EIP-8141 (@ 2a8d5a46) names for LEANSPHINCS_VERIFIER: SPHINCS+ family with
+      FIPS 205's structure, not a FIPS 205 parameter set. WOTS+C, FORS of 16 trees of height 10, a hypertree of
+      heights 5, 5 and 18, Keccak-256 truncated to 18 bytes (lean-sphincs e03316dff00781c6e11a9ddaba15d3f6b63a87d5).
+      Verification only. Classical level: lean-sphincs proves 143-bit SUF-CMA for one user in the random-permutation
+      model within its signing limit (143 - k bits for 2^k users). Quantum level 1 is by analogy (n = 144 bits above
+      SLH-DSA-128's 128); lean-sphincs claims no quantum level, has no quantum-model proof and is under audit.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: signature
+      parameterSetIdentifier: "leanSPHINCS:n18:h5.5.18:k16a10w16v36T340@e03316d"
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [verify]
+      classicalSecurityLevel: 143
+      nistQuantumSecurityLevel: 1
+    implementedBy: [com.chipprbots:fukuii-crypto_3, com.chipprbots:fukuii_3]
+    uses: >-
+      EIP-8141 @ 2a8d5a46 LEANSPHINCS_VERIFIER (21,200 gas): VERIFY frames and pool admission; verification only;
+      dormant, no shipped configuration activates Bogota or Frames.
+    detect:
+      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/leansphincs/LeanSphincs.scala
+      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/leansphincs/LeanSphincsParams.scala
+    sites:
+      - src/main/scala/com/chipprbots/ethereum/vm/ProtocolVerifiers.scala
+
+  - id: drbg
+    name: Java SecureRandom
+    description: >-
+      The JDK's SecureRandom (its default DRBG, or the algorithm named by secure-random-algo); the source of every key,
+      nonce and salt the node generates.
+    assetType: algorithm
+    algorithmProperties:
+      primitive: drbg
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [generate]
+    implementedBy: [jdk]
+    uses: >-
+      Node and account key generation; ECIES and handshake ephemeral keys and nonces; discv5 nonces and masking IVs;
+      keystore salts and IVs; the JWT secret; request ids.
+    detect:
+      - import:java.security.SecureRandom
+      - jca:SecureRandom:new
+      - jca:SecureRandom:<dynamic>
+
+  # ---------------------------------------------------------------- protocols
+  - id: eip-8141-frame-verifiers
+    name: EIP-8141 protocol verifiers
+    description: >-
+      The signature schemes a frame transaction's VERIFY frame may name: secp256k1 (the key is the address, recovered
+      as for a legacy transaction) and leanSPHINCS (the key is Keccak-256 of the public key).
+    assetType: protocol
+    protocolProperties:
+      type: other
+    relatedAssets: [secp256k1-ecdsa, leansphincs, keccak-256]
+    implementedBy: [com.chipprbots:fukuii_3]
+    uses: Frame transactions (ETH Hegota devnet; ETC Frames, not yet scheduled).
+    detect: []
+    sites:
+      - src/main/scala/com/chipprbots/ethereum/vm/ProtocolVerifiers.scala
+
+  - id: rlpx
+    name: RLPx transport (devp2p)
+    description: >-
+      Authenticated, encrypted transport between peers: ECIES auth and ack (EIP-8), an ECDSA signature over the static
+      shared secret XOR the nonce, ECDH ephemeral key agreement, AES-256-CTR frames with Keccak-256/AES MACs.
+    assetType: protocol
+    protocolProperties:
+      type: other
+      version: "5"
+    relatedAssets: [secp256k1-ecdsa, secp256k1-ecdh, ecies-secp256k1, keccak-256, aes-256-ctr, aes-256-ecb-rlpx-mac]
+    implementedBy: [com.chipprbots:fukuii_3]
+    uses: Every eth/snap peer connection.
+    detect: []
+    sites:
+      - src/main/scala/com/chipprbots/ethereum/network/rlpx/AuthHandshaker.scala
+      - src/main/scala/com/chipprbots/ethereum/network/rlpx/FrameCodec.scala
+
+  - id: discv4
+    name: Node discovery v4
+    description: UDP discovery with packets signed by the node key (secp256k1 over Keccak-256).
+    assetType: protocol
+    protocolProperties:
+      type: other
+      version: "4"
+    relatedAssets: [secp256k1-ecdsa, keccak-256]
+    implementedBy: [com.chipprbots:fukuii-scalanet-discovery_3, com.chipprbots:fukuii_3]
+    uses: Peer discovery; each packet carries a Keccak-256 integrity hash and a signature its sender is recovered from.
+    detect: []
+    sites:
+      - src/main/scala/com/chipprbots/ethereum/network/discovery/Secp256k1SigAlg.scala
+      - scalanet/discovery/src/com/chipprbots/scalanet/discovery/ethereum/v4/Packet.scala
+
+  - id: discv5
+    name: Node discovery v5
+    description: >-
+      UDP discovery with ECDH session keys (HKDF-SHA256), AES-128-GCM messages, AES-128-CTR header masking and
+      secp256k1 id-signatures over SHA-256.
+    assetType: protocol
+    protocolProperties:
+      type: other
+      version: "5.1"
+    relatedAssets: [secp256k1-ecdh, secp256k1-ecdsa, hkdf-sha256, aes-128-gcm, aes-128-ctr, sha-256]
+    implementedBy: [com.chipprbots:fukuii-scalanet-discovery_3]
+    uses: Peer discovery.
+    detect: []
+    sites:
+      - scalanet/discovery/src/com/chipprbots/scalanet/discovery/ethereum/v5/Session.scala
+      - scalanet/discovery/src/com/chipprbots/scalanet/discovery/ethereum/v5/Packet.scala
+
+  - id: enr-dns-discovery
+    name: ENR (EIP-778) and DNS node lists (EIP-1459)
+    description: >-
+      Node records under the v4 identity scheme, and DNS trees whose root is signed by a secp256k1 key over its
+      Keccak-256 hash; every entry label is Keccak-256 truncated to 16 bytes, checked on fetch.
+    assetType: protocol
+    protocolProperties:
+      type: other
+    relatedAssets: [secp256k1-ecdsa, keccak-256]
+    implementedBy: [com.chipprbots:fukuii_3, com.chipprbots:fukuii-scalanet-discovery_3]
+    uses: Bootstrapping peers from DNS; node records exchanged in discovery.
+    detect: []
+    sites:
+      - src/main/scala/com/chipprbots/ethereum/network/discovery/Eip1459.scala
+      - src/main/scala/com/chipprbots/ethereum/network/discovery/DnsDiscovery.scala
+      - scalanet/discovery/src/com/chipprbots/scalanet/discovery/ethereum/EthereumNodeRecord.scala
+
+  - id: tls
+    name: TLS (fukuii.tls profiles and outbound HTTPS)
+    description: >-
+      JSSE TLS, version 1.2 or above (a profile below TLSv1.2 is a startup error; a profile may pin TLSv1.3 and its
+      cipher suites, else the JDK's defaults apply), optional mutual TLS with identity rules, including SHA-256
+      certificate fingerprint pinning.
+    assetType: protocol
+    protocolProperties:
+      type: tls
+      version: "1.2, 1.3"
+    relatedAssets: [sha-256, drbg]
+    implementedBy: [jdk]
+    uses: >-
+      Listeners a profile secures: JSON-RPC HTTP and WebSocket, the Engine API (authrpc) port, the metrics endpoint,
+      the faucet HTTP, stratum. Outbound HTTPS: bootstrap, checkpoint and release downloads, transaction forwarding,
+      PoW work-notify URLs, the faucet and RPC clients, external IP detection. The console's endpoint probe. JSON-RPC
+      IPC uses no cryptography (an owner-only socket).
+    detect:
+      - jca:SSLContext:TLS
+      - jca:KeyStore:pkcs12
+      - jca:KeyStore:<dynamic>
+      - jca:KeyManagerFactory:<dynamic>
+      - jca:TrustManagerFactory:<dynamic>
+      - import:java.security.KeyStore
+      - import:java.security.PrivateKey
+      - import:java.security.Principal
+      - import:java.security.cert.CertificateException
+      - import:java.security.cert.CertificateExpiredException
+      - import:java.security.cert.CertificateNotYetValidException
+      - import:java.security.cert.X509Certificate
+      - import:javax.net.ssl.HttpsURLConnection
+      - import:javax.net.ssl.KeyManagerFactory
+      - import:javax.net.ssl.SSLContext
+      - import:javax.net.ssl.SSLEngine
+      - import:javax.net.ssl.SSLException
+      - import:javax.net.ssl.SSLHandshakeException
+      - import:javax.net.ssl.SSLParameters
+      - import:javax.net.ssl.SSLPeerUnverifiedException
+      - import:javax.net.ssl.SSLSession
+      - import:javax.net.ssl.SSLSessionContext
+      - import:javax.net.ssl.TrustManager
+      - import:javax.net.ssl.TrustManagerFactory
+      - import:javax.net.ssl.X509ExtendedKeyManager
+      - import:javax.net.ssl.X509ExtendedTrustManager
+
+  - id: scalanet-dynamic-tls
+    name: scalanet dynamic TLS peer group
+    description: >-
+      TLS with self-signed certificates carrying a secp256k1-signed node-identity extension. Shipped in the scalanet
+      module; the node does not start this peer group.
+    assetType: protocol
+    protocolProperties:
+      type: tls
+    relatedAssets: [secp256k1-ecdsa, drbg]
+    implementedBy:
+      - com.chipprbots:fukuii-scalanet_3
+      - org.bouncycastle:bcpkix-jdk18on
+      - org.bouncycastle:bcprov-jdk18on
+      - jdk
+    uses: None in the node (no reference from the main module).
+    detect:
+      - import:java.security.*
+      - import:java.security.KeyPair
+      - import:java.security.PublicKey
+      - import:java.security.interfaces.ECPublicKey
+      - import:java.security.spec.PKCS8EncodedKeySpec
+      - import:java.security.spec.X509EncodedKeySpec
+      - import:javax.net.ssl.*
+      - import:javax.net.ssl.SSLKeyException
+      - import:org.bouncycastle.asn1.*
+      - import:org.bouncycastle.asn1.ASN1Primitive
+      - import:org.bouncycastle.asn1.x500.X500Name
+      - import:org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
+      - import:org.bouncycastle.asn1.x9.X962Parameters
+      - import:org.bouncycastle.cert.X509v3CertificateBuilder
+      - import:org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+      - import:org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils
+      - import:org.bouncycastle.crypto.util.PrivateKeyInfoFactory
+      - import:org.bouncycastle.crypto.util.SubjectPublicKeyInfoFactory
+      - import:org.bouncycastle.jce.interfaces.ECPublicKey
+      - import:org.bouncycastle.jce.provider.BouncyCastleProvider
+      - import:org.bouncycastle.jce.spec.ECParameterSpec
+      - import:org.bouncycastle.jce.spec.ECPublicKeySpec
+      - import:org.bouncycastle.math.ec.custom.sec.SecP256K1Curve
+      - import:org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+      - jca:KeyFactory:<dynamic>
+      - jca:KeyPairGenerator:<dynamic>
+      - jca:Signature:<dynamic>
+
+  - id: engine-api-jwt
+    name: Engine API JWT authentication
+    description: >-
+      JWT with HS256 over a 256-bit shared secret, sent as a Bearer header, its iat claim checked to within 60 seconds.
+    assetType: protocol
+    protocolProperties:
+      type: other
+    relatedAssets: [hmac-sha256]
+    implementedBy: [com.chipprbots:fukuii_3, jdk]
+    uses: Every Engine API call from the consensus client (ETH networks), on the authrpc listener with or without TLS.
+    detect: []
+    sites:
+      - src/main/scala/com/chipprbots/ethereum/consensus/engine/JwtAuthenticator.scala
+
+  - id: keystore-v3
+    name: Web3 Secret Storage (keystore v3)
+    description: >-
+      Encrypted account keys: scrypt or PBKDF2 key derivation, AES-128-CTR (or CBC when read), a Keccak-256 MAC.
+    assetType: protocol
+    protocolProperties:
+      type: other
+      version: "3"
+    relatedAssets: [scrypt, pbkdf2-hmac-sha256, aes-128-ctr, aes-128-cbc, keccak-256]
+    implementedBy: [com.chipprbots:fukuii_3]
+    uses: personal_* accounts and the CLI's key commands.
+    detect: []
+    sites:
+      - src/main/scala/com/chipprbots/ethereum/keystore/EncryptedKey.scala
+      - src/main/scala/com/chipprbots/ethereum/keystore/KeyStore.scala
+
+  # ---------------------------------------------------------------- key material
+  - id: node-key
+    name: Node key
+    description: The node's secp256k1 private key, a hex file in the data directory, its identity in every protocol.
+    assetType: related-crypto-material
+    relatedCryptoMaterialProperties:
+      type: private-key
+      size: 256
+      format: hex
+    relatedAssets: [secp256k1-ecdsa, secp256k1-ecdh]
+    implementedBy: [com.chipprbots:fukuii_3]
+    uses: RLPx, discv4, discv5 and ENR identity.
+    detect: []
+    sites:
+      - src/main/scala/com/chipprbots/ethereum/network/package.scala
+
+  - id: account-keys
+    name: Account keys
+    description: secp256k1 private keys of the accounts the node manages, encrypted at rest as keystore v3.
+    assetType: related-crypto-material
+    relatedCryptoMaterialProperties:
+      type: private-key
+      size: 256
+    relatedAssets: [secp256k1-ecdsa, keystore-v3]
+    implementedBy: [com.chipprbots:fukuii_3]
+    uses: personal_* signing, the faucet, the restricted-PoW signer.
+    detect: []
+    sites:
+      - src/main/scala/com/chipprbots/ethereum/keystore/KeyStore.scala
+
+  - id: jwt-secret
+    name: Engine API JWT secret
+    description: >-
+      The 256-bit secret shared with the consensus client: a hex file, generated when absent at the default path
+      (<datadir>/jwt.hex); a path the operator configures is read, never created.
+    assetType: related-crypto-material
+    relatedCryptoMaterialProperties:
+      type: secret-key
+      size: 256
+      format: hex
+    relatedAssets: [engine-api-jwt, hmac-sha256, drbg]
+    implementedBy: [com.chipprbots:fukuii_3]
+    uses: Engine API authentication.
+    detect: []
+    sites:
+      - src/main/scala/com/chipprbots/ethereum/consensus/engine/JwtSecretFile.scala
+
+  - id: tls-key-material
+    name: TLS keys and certificates
+    description: >-
+      Private keys, certificates and trust anchors a TLS profile loads: PKCS#12 or JKS keystores and truststores, each
+      with a password file.
+    assetType: related-crypto-material
+    relatedCryptoMaterialProperties:
+      type: private-key
+    relatedAssets: [tls]
+    implementedBy: [com.chipprbots:fukuii_3, jdk]
+    uses: The listeners and clients a TLS profile secures.
+    detect: []
+    sites:
+      - src/main/scala/com/chipprbots/ethereum/tls/TlsMaterialLoader.scala
+
+  - id: kzg-trusted-setup
+    name: KZG trusted setup
+    description: The Ethereum KZG ceremony's powers of tau, loaded when a configured fork runs the point-evaluation precompile.
+    assetType: related-crypto-material
+    relatedCryptoMaterialProperties:
+      type: other
+    relatedAssets: [kzg-bls12-381]
+    implementedBy: [io.consensys.protocols:jc-kzg-4844, com.chipprbots:fukuii_3]
+    uses: Every KZG operation.
+    detect: []
+    sites:
+      - src/main/resources/trusted_setup.txt
+      - src/main/scala/com/chipprbots/ethereum/Fukuii.scala

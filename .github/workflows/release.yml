@@ -100,6 +100,18 @@ jobs:
       - name: Generate SBOM
         run: scripts/ci/sbt-retry.sh makeBom
 
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      # Spec 037 S10 (B-961): the SBOM carries the CBOM (security/cbom/crypto-assets.yaml as CycloneDX cryptographic
+      # assets), validated against the CycloneDX schema; an invalid result fails the release.
+      - name: Merge the CBOM into the SBOM
+        run: |
+          python -m pip install --disable-pip-version-check --require-hashes -r scripts/ci/cbom/requirements.txt
+          python -I scripts/ci/cbom/render_cbom.py --sbom target/fukuii-sbom.json --out target/fukuii-sbom.json
+
       # Spec 037 S9 (B-957): on the full tier, build the image and scan it here, so the report is one of the release's
       # assets (Immutable Releases take no asset once published, and the image job runs after publication). This scan
       # only reports; build-and-push-image scans again before it pushes and keeps `latest` off a failing image.
@@ -226,7 +238,7 @@ jobs:
           echo "| \`fukuii-${VERSION}.tgz\` | Distribution tarball | Linux/Mac |" >> release_notes.md
           echo "| \`fukuii-chainspec-schema-${VERSION}.json\` | JSON Schema of a chain registry entry (\`<key>-chain.conf\`) | - |" >> release_notes.md
           echo "| \`SHA256SUMS.txt\` | Checksums for all artifacts | - |" >> release_notes.md
-          echo "| \`fukuii-sbom-${VERSION}.json\` | Software Bill of Materials (CycloneDX, from the build) | - |" >> release_notes.md
+          echo "| \`fukuii-sbom-${VERSION}.json\` | Software and cryptography bill of materials (CycloneDX: the build's libraries and fukuii's cryptographic assets) | - |" >> release_notes.md
           if [ "$TIER" = "full" ]; then
             echo "| \`fukuii-image-scan-${VERSION}.txt\` | Trivy scan of the Docker image: HIGH and CRITICAL vulnerabilities | - |" >> release_notes.md
           fi
