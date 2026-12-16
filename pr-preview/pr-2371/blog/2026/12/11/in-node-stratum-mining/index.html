@@ -6,7 +6,7 @@
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width,initial-scale=1">
       
-        <meta name="description" content="fukuii can now serve stratum to miners directly from the node on ETC and Mordor, so a miner's work comes from the chain's own head and a found block goes straight to import, with no pool software in between. It is merged and off by default; its live release gate is still open.">
+        <meta name="description" content="Since fukuii 0.15.0, Ethereum Classic miners can connect straight to a fukuii node over stratum, with no pool software in between. What stratum is, why the node is the right place for it, and how to try it today.">
       
       
         <meta name="author" content="Chippr Robotics LLC">
@@ -29,7 +29,7 @@
     
     
       
-        <title>Point your miners at the node: in-node stratum in fukuii - Fukuii Documentation</title>
+        <title>Mine Ethereum Classic straight from your node: stratum is built into fukuii - Fukuii Documentation</title>
       
     
     
@@ -92,7 +92,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#point-your-miners-at-the-node-in-node-stratum-in-fukuii" class="md-skip">
+        <a href="#mine-ethereum-classic-straight-from-your-node-stratum-is-built-into-fukuii" class="md-skip">
           Skip to content
         </a>
       
@@ -127,7 +127,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              Point your miners at the node: in-node stratum in fukuii
+              Mine Ethereum Classic straight from your node: stratum is built into fukuii
             
           </span>
         </div>
@@ -6097,10 +6097,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#why-stratum-belongs-in-the-node" class="md-nav__link">
+  <a href="#what-stratum-is" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Why stratum belongs in the node
+        What stratum is
       
     </span>
   </a>
@@ -6108,10 +6108,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#non-custodial-by-construction" class="md-nav__link">
+  <a href="#how-it-worked-before" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Non-custodial by construction
+        How it worked before
       
     </span>
   </a>
@@ -6119,10 +6119,54 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#extending-it-for-pools-and-developers" class="md-nav__link">
+  <a href="#why-the-node-is-the-right-place-for-it" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Extending it: for pools and developers
+        Why the node is the right place for it
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tested-on-real-hardware" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tested on real hardware
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#who-it-is-for-today" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Who it is for today
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#try-it-today" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Try it today
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#where-to-go-deeper" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where to go deeper
       
     </span>
   </a>
@@ -6200,6 +6244,13 @@
                       </div>
                     </li>
                     
+                      <li class="md-nav__item">
+                        <div class="md-nav__link">
+                          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M15 13h1.5v2.82l2.44 1.41-.75 1.3L15 16.69zm4-5H5v11h4.67c-.43-.91-.67-1.93-.67-3a7 7 0 0 1 7-7c1.07 0 2.09.24 3 .67zM5 21a2 2 0 0 1-2-2V5c0-1.11.89-2 2-2h1V1h2v2h8V1h2v2h1a2 2 0 0 1 2 2v6.1c1.24 1.26 2 2.99 2 4.9a7 7 0 0 1-7 7c-1.91 0-3.64-.76-4.9-2zm11-9.85A4.85 4.85 0 0 0 11.15 16c0 2.68 2.17 4.85 4.85 4.85A4.85 4.85 0 0 0 20.85 16c0-2.68-2.17-4.85-4.85-4.85"/></svg>
+                          <time datetime="2026-12-16 00:00:00+00:00" class="md-ellipsis">December 16, 2026</time>
+                        </div>
+                      </li>
+                    
                     
                       <li class="md-nav__item">
                         <div class="md-nav__link">
@@ -6207,7 +6258,8 @@
                           <span class="md-ellipsis">
                             in
                             
-                              <a href="../../../../category/specs/">Specs</a></span>
+                              <a href="../../../../category/specs/">Specs</a>, 
+                              <a href="../../../../category/releases/">Releases</a></span>
                         </div>
                       </li>
                     
@@ -6218,7 +6270,7 @@
                           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 20a8 8 0 0 0 8-8 8 8 0 0 0-8-8 8 8 0 0 0-8 8 8 8 0 0 0 8 8m0-18a10 10 0 0 1 10 10 10 10 0 0 1-10 10C6.47 22 2 17.5 2 12A10 10 0 0 1 12 2m.5 5v5.25l4.5 2.67-.75 1.23L11 13V7z"/></svg>
                           <span class="md-ellipsis">
                             
-                              4 min read
+                              5 min read
                             
                           </span>
                         </div>
@@ -6250,82 +6302,125 @@
   
 
 
-<h1 id="point-your-miners-at-the-node-in-node-stratum-in-fukuii">Point your miners at the node: in-node stratum in fukuii<a class="headerlink" href="#point-your-miners-at-the-node-in-node-stratum-in-fukuii" title="Permanent link">&para;</a></h1>
-<p>Mining ETC with outside hardware has meant running a stack beside the node: a pool or proxy, a database such as Redis,
-and a <code>getWork</code> poller that asks the node for work on a timer. Each part adds a hop, a failure mode and a place where
-funds can sit.</p>
+<h1 id="mine-ethereum-classic-straight-from-your-node-stratum-is-built-into-fukuii">Mine Ethereum Classic straight from your node: stratum is built into fukuii<a class="headerlink" href="#mine-ethereum-classic-straight-from-your-node-stratum-is-built-into-fukuii" title="Permanent link">&para;</a></h1>
+<p>If you mine Ethereum Classic (ETC) with your own hardware, you have needed two things: a node that follows the chain,
+and a separate piece of software between that node and your miners. Since fukuii 0.15.0, the node can do that second
+job itself. You point your miners at your node, and nothing else sits in between.</p>
 <!-- more -->
 
-<div class="admonition note">
-<p class="admonition-title">Status</p>
-<p>This is merged code, not a release. Stratum is off by default and limited to ETC and Mordor. Its live release gate
-(R1) has not closed, and we do not call it production-ready yet. The post says what the code does today.</p>
-</div>
-<h2 id="why-stratum-belongs-in-the-node">Why stratum belongs in the node<a class="headerlink" href="#why-stratum-belongs-in-the-node" title="Permanent link">&para;</a></h2>
-<p>With <code>fukuii.mining.stratum</code> enabled, miners connect to the node itself. There is nothing to run between the miner and
-the chain.</p>
+<p>This post explains what stratum is, why moving it into the node helps, and how to try it today. The
+<a href="../../../../../runbooks/stratum/">stratum runbook</a> has the full operator detail.</p>
+<h2 id="what-stratum-is">What stratum is<a class="headerlink" href="#what-stratum-is" title="Permanent link">&para;</a></h2>
+<p>A mining rig does one thing: it tries billions of guesses per second, looking for one that seals the next block. To
+do that it needs to know what to work on, and it needs somewhere to send a good answer.</p>
+<p>Stratum is the language miners use for that conversation. The miner connects and logs in. The other side sends it a
+job (the block being built right now). Whenever the chain moves on, it sends a fresh job. The miner sends back
+"shares": answers that prove it is working, and, now and then, one good enough to become a real block.</p>
+<p>Almost all ETC mining hardware speaks stratum. A full node does not, out of the box. So until now something had to
+translate.</p>
+<h2 id="how-it-worked-before">How it worked before<a class="headerlink" href="#how-it-worked-before" title="Permanent link">&para;</a></h2>
+<p>Miners who wanted to mine against their own node, rather than a public pool, ran pool software next to it. That
+software asked the node for new work on a timer, kept its own database, handed jobs to the miners, checked their shares,
+and passed any block they found back to the node.</p>
+<pre class="mermaid"><code>flowchart LR
+    subgraph Before
+        M1[Miners] --&gt; P[Pool software] --&gt; D[(Database)]
+        P -- asks for work on a timer --&gt; N1[Node]
+    end
+    subgraph "With fukuii 0.15.0"
+        M2[Miners] --&gt; N2[fukuii node]
+    end</code></pre>
+<p>Each extra piece is one more thing to install, update and watch, one more place for work to arrive late, and one more
+thing that can fail when it matters.</p>
+<h2 id="why-the-node-is-the-right-place-for-it">Why the node is the right place for it<a class="headerlink" href="#why-the-node-is-the-right-place-for-it" title="Permanent link">&para;</a></h2>
+<p><strong>Fresher work.</strong> The node is the first to know when a new block arrives. With stratum inside it, the new job goes out
+to every connected miner the moment the node has it, instead of waiting for the next time a separate program asks. A
+miner working on an old block is wasting electricity, so speed here is money. In our release testing, new work reached
+miners within 30 milliseconds in 99 of every 100 cases.</p>
+<p><strong>Fewer moving parts.</strong> No pool software, no database, nothing to keep in step with the node. One program to upgrade,
+one log to read.</p>
+<p><strong>Your reward goes straight to you.</strong> Each miner logs in with its own ETC address. When it finds a block, that address
+is written into the block, and the network pays the block reward to it directly. The node never holds your coins,
+never holds a key, and has no payout step for you to trust.</p>
+<p><strong>Checked before it counts.</strong> The node checks every share a miner sends before counting it, and a block that meets the
+network's target is added to the node's own chain at once, then shared with the network. Misbehaving connections are
+slowed down, then cut off, then banned for a while, automatically.</p>
+<p><strong>One place to watch it all.</strong> fukuii's terminal dashboard has a Mining view (start the node with <code>--tui</code> and press
+<code>0</code>). It shows connected miners, their hash rate, accepted and rejected shares, and the blocks they found. If you run
+Grafana, the project ships a ready-made mining dashboard too.</p>
+<h2 id="tested-on-real-hardware">Tested on real hardware<a class="headerlink" href="#tested-on-real-hardware" title="Permanent link">&para;</a></h2>
+<p>Before 0.15.0 went out, the feature passed a release test on Mordor, ETC's test network. It ended with a lab mining rig
+(an Etchash ASIC) mining against the node for 9.5 hours without stalling. That test found three problems along the way,
+all fixed in the release.</p>
+<h2 id="who-it-is-for-today">Who it is for today<a class="headerlink" href="#who-it-is-for-today" title="Permanent link">&para;</a></h2>
+<p>Stratum works only on proof-of-work chains, so it is available on <strong>Ethereum Classic and Mordor</strong>. (Ethereum itself no
+longer uses mining.) It is <strong>off by default</strong>: a node that does not turn it on behaves exactly as before.</p>
+<p>It suits:</p>
 <ul>
-<li><strong>Work comes from the head.</strong> The job manager subscribes to the node's head topic and builds templates with the same
-  generator <code>eth_getWork</code> uses, so a job is built by the code import will check it with. A new head becomes a clean job
-  on every authorized session; there is no polling interval in the path. The target is under one second at the 99<sup>th</sup>
-  percentile, and <code>app_stratum_job_latency_seconds</code> measures it.</li>
-<li><strong>Found blocks go straight to import.</strong> Every share is verified by recomputing the hashimoto before it is credited.
-  A block that meets the network target is handed to import in the same process, one block per parent.</li>
-<li><strong>Vardiff and abuse protection are built in.</strong> Each session retargets toward one share per <code>target-share-interval</code>.
-  The abuse policy scores each IP address: a first strike throttles it, a second closes the connection, a third bans it.</li>
-<li><strong>Operators have controls.</strong> <code>admin_stratumBan</code>, <code>admin_stratumUnban</code>, <code>admin_stratumKick</code>, <code>admin_stratumDrain</code> and
-  <code>admin_stratumResume</code>, and the same actions in the terminal dashboard (<code>--tui</code>), where the Mining view is key <code>0</code>.
-  Drain refuses new connections and leaves open sessions alone, which is what you want before restarting one node of a
-  failover pair.</li>
-<li><strong>Managed miners.</strong> Register ASICs in <code>managed-miners</code> and the node reads their cgminer API: hashrate, temperatures,
-  the active pool, and whether that pool is this node. Writes (point a miner here, switch back) are opt-in per miner
-  with <code>write = true</code>.</li>
-<li><strong>Found blocks are tracked.</strong> <code>pool_foundBlocks</code> and the <code>app_stratum_found_block_status</code> metric follow each block
-  from pending to canonical, uncle or orphaned.</li>
-<li><strong>Metrics and a dashboard.</strong> <code>/metrics</code> carries the <code>app_stratum_*</code> series, and the repository ships a
-  <code>fukuii-stratum</code> Grafana dashboard in the "ETC Mining" folder.</li>
+<li><strong>Solo miners</strong> with one rig or a few, who want to mine against their own node instead of a public pool.</li>
+<li><strong>Farm operators</strong> who already run a node and want to drop the pool stack beside it.</li>
+<li><strong>Anyone curious</strong>, who can try it on Mordor first without real money at stake.</li>
 </ul>
-<h2 id="non-custodial-by-construction">Non-custodial by construction<a class="headerlink" href="#non-custodial-by-construction" title="Permanent link">&para;</a></h2>
-<p>Every session is solo. A miner logs in with its own address, and that address is the coinbase of the blocks that
-session finds. The protocol pays the block reward straight to the miner's address. No pool wallet or operator holds the
-funds, and there is no payout step to trust. The node holds no payout key, and plaintext stratum carries a login
-address, not a key.</p>
-<p>A node serves a bounded number of distinct coinbases per block (<code>solo.max-coinbases</code>, 64 by default), and one IP address
-may log in with at most 8 addresses unless you raise <code>abuse.max-coinbases-per-ip</code>. See the runbook before sizing a farm.</p>
-<h2 id="extending-it-for-pools-and-developers">Extending it: for pools and developers<a class="headerlink" href="#extending-it-for-pools-and-developers" title="Permanent link">&para;</a></h2>
-<p>The node records facts and pays nobody. <a href="https://github.com/chippr-robotics/fukuii/blob/main/docs/adr/operations/OPS-006-stratum-in-node-rewards-out.md">OPS-006</a>
-records that decision: stratum in the node, rewards out of it.</p>
-<ul>
-<li><strong><code>pool_*</code> JSON-RPC.</strong> <code>pool_status</code>, <code>pool_workers</code>, <code>pool_foundBlocks</code>, <code>pool_bans</code>, <code>pool_events</code> and
-  <code>pool_subscribe</code> (WebSocket). The namespace is opt-in on every transport. Add it to <code>apis</code> only for hosts you trust.</li>
-<li><strong>A durable event outbox.</strong> Sessions, shares, found blocks and block status changes are written to an ordered log in
-  <code>&lt;datadir&gt;/pool-events</code>, apart from the chain database. Each event has a <code>seq</code>, and <code>(nodeId, seq)</code> is the
-  idempotency key. Sequence numbers are contiguous within one node's store. Read with <code>pool_events(fromSeq)</code>, or replay
-  and then follow live with <code>pool_subscribe</code>. If retention has pruned what you asked for, you get error <code>-32050</code> with
-  the <code>oldestSeq</code>, never a silent hole. A live consumer that falls behind is disconnected with <code>-32051</code> and resumes
-  from its last seq. The contract is versioned (<code>events-v1</code>) and needs no broker.</li>
-<li><strong>Accounting and payouts live outside the node.</strong> Build them on the event stream. The planned rewards service (R2,
-  <code>fukuii rewards</code>) is a separate process with its own ledger and signer, and is not built yet. If you write your own,
-  read reward amounts from the node's rules and do not copy them.</li>
-<li><strong>Dialects.</strong> One port serves <code>ethproxy</code> (<code>eth_submitLogin</code>, <code>eth_getWork</code>, <code>eth_submitWork</code>), which most ASIC
-  firmware speaks, and <code>es1</code> (EthereumStratum/1.0.0). The first message of a connection picks the dialect. The <code>es1</code>
-  dialect is implemented, but we have not tested a live NiceHash order, so treat NiceHash as deferred.</li>
-<li><strong>Config.</strong> The keys are in the commented <code>fukuii.mining.stratum</code> block of <code>mining.conf</code>. The default listener is
-  <code>127.0.0.1:8008</code>. A plaintext listener on a non-loopback address refuses to start unless you enable TLS or set
-  <code>allow-plaintext-public</code>.</li>
-</ul>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>fukuii.mining.stratum {
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>  enabled = true
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>  listeners = [
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    { interface = "127.0.0.1", port = 8008, dialects = ["ethproxy", "es1"] }
-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>  ]
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>}
+<p>Be clear about what solo mining means. Every miner here mines for itself: you are paid only when your own hardware
+finds a block, and then you get the whole reward. With a small amount of hash power that can take a long time.
+A pool smooths that out by splitting rewards among many miners. fukuii does not do that part yet (see "What is next").</p>
+<h2 id="try-it-today">Try it today<a class="headerlink" href="#try-it-today" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong>Install fukuii 0.15.0</strong> from the <a href="https://github.com/chippr-robotics/fukuii/releases/tag/v0.15.0">release page</a> or
+   the package for your system. The <a href="../../../../../getting-started/quickstart/">quick start</a> covers each option.</li>
+<li><strong>Let the node sync</strong> to ETC, or to Mordor if you want to practise first.</li>
+<li>
+<p><strong>Turn stratum on</strong> with a small configuration file, say <code>stratum.conf</code>. Replace <code>192.0.2.10</code> with your node
+   machine's address on your network:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>include classpath("conf/etc.conf")   # or conf/mordor.conf
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>fukuii.mining.stratum {
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>  enabled = true
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>  # Most mining hardware cannot use an encrypted connection.
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>  # Allow plain connections only on a network you control.
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>  allow-plaintext-public = true
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>  listeners = [
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>    { interface = "192.0.2.10", port = 8008, dialects = ["ethproxy", "es1"] }
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>  ]
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>}
 </span></code></pre></div>
-<p>Point a miner at <code>192.0.2.10:8008</code> with a login such as <code>0x...c0ffe</code> for the reward address.</p>
+</li>
+<li>
+<p><strong>Start the node with that file</strong>: <code>fukuii -Dconfig.file=/path/to/stratum.conf --tui</code>.</p>
+</li>
+<li><strong>Point your miner at the node.</strong> In the miner's pool settings, use <code>stratum+tcp://192.0.2.10:8008</code> as the URL and
+   your own ETC address as the user name (add <code>.rig1</code> to name the rig). The password is not used.</li>
+<li><strong>Watch it work</strong> in the Mining view (press <code>0</code>). Within a minute you should see the miner and its first accepted
+   shares.</li>
+</ol>
+<p>A few things to know:</p>
+<ul>
+<li>If the miner runs on the same machine as the node, <code>enabled = true</code> is all step 3 needs: by default the node
+  listens on <code>127.0.0.1:8008</code>, which only that machine can reach.</li>
+<li>To accept miners across the internet, use an encrypted (TLS) listener instead of plain connections. The runbook
+  explains how.</li>
+<li>Some ASICs will not work on Mordor until you raise their share difficulty, because Mordor is much easier to mine than
+  ETC. The runbook covers that too.</li>
+</ul>
+<h2 id="where-to-go-deeper">Where to go deeper<a class="headerlink" href="#where-to-go-deeper" title="Permanent link">&para;</a></h2>
+<ul>
+<li><a href="../../../../../runbooks/stratum/">Stratum runbook</a>: every setting, sizing a farm, TLS, failover between two nodes,
+  monitoring and troubleshooting.</li>
+<li><a href="../../../../../runbooks/node-configuration/#custom-configuration-files">Node configuration</a>: how your own configuration
+  file fits together with the defaults.</li>
+<li><a href="../../../../../architecture/console-ui/#mining-view-stratum">The Mining view</a> in the terminal dashboard.</li>
+<li><a href="../../../../../adr/operations/OPS-006-stratum-in-node-rewards-out/">OPS-006</a>: why stratum lives in the node and payouts
+  stay out of it.</li>
+</ul>
 <h2 id="what-is-next">What is next<a class="headerlink" href="#what-is-next" title="Permanent link">&para;</a></h2>
-<p>The live release gate for R1 on Mordor with real hardware is still to be run, and the rewards service (R2) comes after
-it. No release version carries this yet. The full setup is in the
-<a href="../../../../../runbooks/stratum/">stratum runbook</a>.</p>
+<ul>
+<li><strong>Pool payouts.</strong> The node records what every miner does but pays nobody. A separate rewards service, which will
+  split rewards among miners the way a pool does, is planned and not built yet. Keeping it outside the node means the
+  node never has to hold a key that can spend money.</li>
+<li><strong>NiceHash.</strong> The node speaks NiceHash's version of stratum (EthereumStratum/1.0.0), and our tests cover it, but we
+  have not yet run it against a live NiceHash rental, so we do not call it supported.</li>
+<li><strong>Stratum V2</strong>, the newer version of the protocol, is in our plans but not started.</li>
+</ul>
 <p>Spec: <a href="https://github.com/chippr-robotics/fukuii/blob/main/specs/031-mining-pool-service/spec.md">031 mining-pool-service</a></p>
 
 
