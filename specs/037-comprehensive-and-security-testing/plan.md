@@ -142,6 +142,7 @@ Each slice is one backlog item and one PR into `staging`. Slices are independent
 | S7 | B-955 | devp2p, RLPx, eth, snap and discovery probe | US4 | S5 | herald | v0.17.0 |
 | S8 | B-956 | Nightly probe matrix, encryption, verdict rows | US4 | S5, S6, S7 | marshal | v0.17.0 |
 | S9 | B-957 | Generated SBOM and Trivy image scan | US5 | none | marshal | v0.17.0 |
+| S10 | B-961 | CBOM in the SBOM, and its drift check | US5 | S9 | watchword (inventory, PQ levels), forge and beacon (consensus crypto), marshal (wiring) | v0.17.0 |
 
 Findings from S3, S4, S6 and S7 are not part of these slices. Each is a backlog placeholder and a fix PR routed to its
 owner, with a regression test (FR-010).

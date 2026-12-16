@@ -1,0 +1,10 @@
+# scapegoat findings allowed, by level, over bytes, crypto, rlp and the root (spec 037 S4, B-952).
+# Read by scripts/ci/sast/scapegoat_count.py in the nightly's scapegoat job. A count above its line fails the night; a
+# count below it prints the lower number, which the next PR commits here. Lower these, never raise them: a new finding
+# is fixed, not budgeted.
+#
+# Seeded 2026-12-16 from staging (scapegoat 3.4.1, Scala 3.9.0): errors are OptionGet (78, one of them in crypto) and
+# ComparingFloatingPointTypes (53); every warning is AvoidRequire.
+error   131
+warning 219
+info    0

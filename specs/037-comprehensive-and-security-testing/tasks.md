@@ -47,9 +47,10 @@
 
 ### S4: scapegoat ratchet (backlog item: scapegoat nightly)
 
-- [ ] T025 [P] [US3] `scripts/ci/sast/scapegoat_count.py` + `scripts/ci/sast/test_scapegoat_count.py`: parse every module's `scapegoat.xml`, count by level, compare with `.github/scapegoat-budget.txt` (fail when above; print a lower budget when below)
-- [ ] T026 [US3] `.github/scapegoat-budget.txt` seeded from a staging run
-- [ ] T027 [US3] Nightly job `scapegoat` (on the selected commit: `sbt runScapegoat`, count, upload the HTML/XML reports) and registry row (job, non-gating for two weeks, then gating); docs; changelog fragment
+- [x] T025 [P] [US3] `scripts/ci/sast/scapegoat_count.py` + `scripts/ci/sast/test_scapegoat_count.py`: parse every module's `scapegoat.xml`, count by level, compare with `.github/scapegoat-budget.txt` (fail when above; print a lower budget when below)
+- [x] T026 [US3] `.github/scapegoat-budget.txt` seeded from a staging run
+- [x] T027 [US3] Nightly job `scapegoat` (on the selected commit: `sbt runScapegoat`, count, upload the HTML/XML reports) and registry row (job, non-gating for two weeks, then gating); docs; changelog fragment
+  - As built: `runScapegoat` stops at the first module with an Error-level finding (Scala 3 scapegoat raises them as compile errors), so the job runs `scripts/ci/sast/run_scapegoat.sh`, one sbt run per module. Seed: error 131, warning 219, info 0.
 
 ## Phase 4: User Story 4, hostile input (v0.17.0)
 
@@ -104,11 +105,19 @@
 - [ ] T060 [US5] Registry row `sbom` (job) and the Trivy result inside `images`; docs (`docs/deployment/docker.md`, `docs/development/ci-cd.md`, `.github/VERSIONING.md` if the release tiers change); changelog fragment
 - [ ] T061 [US5] FR-011, the maintainer's: turn on secret scanning and push protection; then run quickstart Q9's push test from a throwaway branch and record the result here
 
+### S10: CBOM (backlog item: CBOM), needs S9
+
+- [ ] T062 [US5] `security/cbom/crypto-assets.yaml` + schema: every algorithm, protocol and key/material type, with `cryptoProperties`, implementing SBOM component and usage sites. Inventory reviewed by watchword (quantum levels), forge and beacon (consensus primitives), herald (RLPx, discovery), conduit (JWT, TLS)
+- [ ] T063 [US5] `scripts/ci/cbom/render_cbom.py` + self-test: merges the registry into the S9 SBOM as CycloneDX 1.6 `cryptographic-asset` components and `dependencies`; validates the result against the CycloneDX 1.6 JSON schema
+- [ ] T064 [US5] Drift check: `.semgrep/cbom/` rules that find cryptographic API uses (JCA `getInstance`, BouncyCastle, jblst, ckzg, the project's own `crypto` package) plus an import scan; `scripts/ci/cbom/check_drift.py` fails on a use no registry entry names; runs in `sast.yml`
+- [ ] T065 [US5] `release.yml` and `nightly.yml`: the published SBOM is the merged SBOM + CBOM
+- [ ] T066 [US5] Docs (`docs/development/ci-cd.md`, a CBOM page under `docs/`), changelog fragment; registry row `cbom-drift`
+
 ## Dependencies
 
 - S0 waits on a green Tier 3 nightly; S1 on the tracker token.
 - S3 needs S2; S6 and S7 need S5; S8 needs S5, S6 and S7.
-- S2, S4, S5 and S9 can run in parallel.
+- S2, S4, S5 and S9 can run in parallel. S10 needs S9.
 
 ## Per-finding work (outside these slices)
 

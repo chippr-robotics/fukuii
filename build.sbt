@@ -690,6 +690,8 @@ addCommandAlias(
 )
 
 // runScapegoat - Run scapegoat analysis on all modules
+// It stops at the first module with an Error-level finding (Scala 3 scapegoat raises those as compile errors); the
+// nightly runs scripts/ci/sast/run_scapegoat.sh instead, one module per sbt run (spec 037 S4).
 // Re-enabled with Scala 3 compatible version 2.x/3.x
 addCommandAlias(
   "runScapegoat",
