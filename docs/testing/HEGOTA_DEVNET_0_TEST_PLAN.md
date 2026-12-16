@@ -107,6 +107,35 @@ validators, one proposal is expected every 5 hours or so.
 | F1 | Build a block on the head through the Engine API and import it, without publishing it | `VALID`, with frame transactions from the pool | pass: 3 blocks of 23 to 30 frame transactions |
 | F2 | Propose a block | on the canonical chain, with fukuii's payload; the reference has the same block | pass: block 5,152 (slot 5,164, 46 frame transactions) on the canonical chain; the reference has the same hash, state root and receipts root, and the next block builds on it |
 
+### G. Safe multisig with leanSPHINCS owners (`safe`, B-981)
+
+Will a Safe still work once its owners move to leanSPHINCS? Safe v1.4.1, unmodified (its runtime code equals the
+canonical deployments'), with three owners and a threshold of 2. Owners 1 and 2 then upgrade as in D2: their ECDSA
+keys are revoked and a leanSPHINCS key controls each account. Safe has no post-quantum signature type, so the question
+is which of its owner paths survive.
+
+No canonical deployer is on this chain (Arachnid's CREATE2 deployer, the Safe singleton factory, CreateX, Multicall3).
+Their presigned deployment transactions cannot be used: the deployer's creation needs 314,525 gas here and its
+presigned transaction carries 100,000. The contracts go to ordinary addresses instead. Deploying Safe takes
+36,746,941 gas, mostly state gas for its 23,579 bytes of code; the public RPC estimates the same.
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| G1 | Deploy Safe, SafeProxyFactory, CompatibilityFallbackHandler and MultiSendCallOnly | runtime code equals the canonical deployments' | pass (blocks 17,715 to 17,718) |
+| G2 | Create a 2-of-3 Safe through the factory; it receives ETH | three owners; the balance arrives | pass |
+| G3 | Baseline, ECDSA owners: a transfer; `safeTxGas` with a refund to `tx.origin`; a MultiSendCallOnly batch | `ExecutionSuccess`; the amounts arrive; the refund is paid | pass |
+| G4 | Owners 1 and 2 move to leanSPHINCS, ECDSA revoked | as D2 | pass |
+| G5 | **A revoked owner's ECDSA signature** | the Safe refuses it (`GS026`): `ecRecover` returns nothing (EIP-8151) | pass, on fukuii and the reference |
+| G6 | Owner 1 calls `approveHash` in a leanSPHINCS frame transaction; the transaction runs with owner 3's ECDSA signature | executes | pass |
+| G7 | **No ECDSA at all:** owner 1 approves the hash; owner 2 sends `execTransaction` in its own leanSPHINCS frame transaction | executes | pass |
+| G8 | An EIP-1271 signature for owner 1 | the test wallet has no `isValidSignature`, so it reverts | as expected (informational) |
+
+So an existing Safe keeps working after its owners move to leanSPHINCS, but only through on-chain approval: each owner
+approves the hash in its own transaction, or sends the execution. A signature collected off chain from an upgraded
+owner no longer counts, and the Safe has to be told nothing: it stops accepting the revoked key by itself. Off-chain
+collection would need a wallet that implements EIP-1271 over a leanSPHINCS claim; that is not tested. A Safe cannot
+itself send a frame transaction, since it has no `APPROVE`.
+
 For E1 to E4, `requestsHash` must not be the empty one and must equal the reference's. The deposit encoding was first
 checked against 8 deposits already on the chain: data root and BLS signature reproduce.
 
