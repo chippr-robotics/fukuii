@@ -1,0 +1,27 @@
+# Dependabot version updates (B-947, spec 037 FR-005). sbt is not an ecosystem Dependabot updates: the JVM
+# dependencies reach Dependabot alerts through dependency-check.yml's submission to the dependency graph, and their
+# updates stay a person's change (Dependencies.scala). This covers what Dependabot can update itself.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: staging
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ['*']
+    commit-message:
+      prefix: ci
+  - package-ecosystem: docker
+    directory: /docker
+    target-branch: staging
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      base-images:
+        patterns: ['*']
+    commit-message:
+      prefix: docker
