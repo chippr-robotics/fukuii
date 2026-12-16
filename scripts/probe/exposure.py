@@ -23,7 +23,8 @@ shipped defaults of JsonRpcBaseController.JsonRpcConfig instead (test_probe.py k
 Only counts are printed and reported; what answered is a reproducer, encrypted by report.py (research R12).
 
     exposure.py --expect FILE | --defaults  --http URL [--ws URL] [--ipc PATH] [--engine URL --jwt-secret FILE]
-                [--pid PID] [--check-bind PORT ...] [--family etc|eth --commit SHA --report-dir DIR]
+                [--pid PID [--allow-public PROTO:PORT ...]] [--check-bind PORT ...]
+                [--family etc|eth --commit SHA --report-dir DIR]
 """
 
 from __future__ import annotations
@@ -250,7 +251,19 @@ def process_sockets(pid: int, proc: Path = Path("/proc")) -> list[tuple[str, str
     return sorted(set(found))
 
 
-def check_process(pid: int, result: Result, proc: Path = Path("/proc")) -> None:
+def parse_allowed(specs: list[str]) -> set[tuple[str, int]]:
+    """`proto:port` pairs (`tcp:30303`) a node binds beyond loopback by design, as a public node's P2P port."""
+    allowed = set()
+    for spec in specs:
+        proto, _, port = spec.partition(":")
+        if proto not in ("tcp", "udp") or not port.isdigit():
+            raise SystemExit(f"--allow-public takes proto:port, as tcp:30303; not {spec!r}")
+        allowed.add((proto, int(port)))
+    return allowed
+
+
+def check_process(pid: int, result: Result, proc: Path = Path("/proc"),
+                  allowed: set[tuple[str, int]] = frozenset()) -> None:
     try:
         sockets = process_sockets(pid, proc)
     except OSError as e:
@@ -260,12 +273,13 @@ def check_process(pid: int, result: Result, proc: Path = Path("/proc")) -> None:
     if not sockets:
         result.add("control", "bind", f"process {pid} holds no listening socket")
     for proto, addr, port in sockets:
-        if not is_loopback(addr):
+        if not is_loopback(addr) and (proto, port) not in allowed:
             result.add("exposure", "bind", f"{proto} {addr}:{port} is bound beyond loopback")
 
 
 def run(expect: dict[str, Any], http: str | None, ws: str | None, ipc: str | None, engine: str | None,
-        jwt_secret: Path | None, bind_ports: list[int], timeout: float, pid: int | None = None) -> Result:
+        jwt_secret: Path | None, bind_ports: list[int], timeout: float, pid: int | None = None,
+        allowed: set[tuple[str, int]] = frozenset()) -> Result:
     result = Result()
     dormant = set(expect.get("dormant") or [])
     for kind, endpoint in (("http", http), ("ws", ws), ("ipc", ipc)):
@@ -278,7 +292,7 @@ def run(expect: dict[str, Any], http: str | None, ws: str | None, ipc: str | Non
             raise SystemExit("--engine needs --jwt-secret, for the positive control")
         check_engine(engine, read_jwt_secret(jwt_secret), result, timeout)
     if pid is not None:
-        check_process(pid, result)
+        check_process(pid, result, allowed=allowed)
     if bind_ports:
         check_bind(bind_ports, result)
     return result
@@ -296,6 +310,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--jwt-secret", type=Path)
     ap.add_argument("--pid", type=int, help="the node's process: every socket it holds must be on loopback")
     ap.add_argument("--check-bind", type=int, nargs="*", default=[], metavar="PORT")
+    ap.add_argument("--allow-public", action="append", default=[], metavar="PROTO:PORT",
+                    help="a socket the node binds beyond loopback by design (a public node's P2P port); repeatable")
     ap.add_argument("--timeout", type=float, default=5.0)
     ap.add_argument("--family", choices=["etc", "eth"])
     ap.add_argument("--commit")
@@ -305,7 +321,8 @@ def main(argv: list[str] | None = None) -> int:
 
     started = time.monotonic()
     alive_before = health.alive(a.http)[0] if a.http else None
-    result = run(expect, a.http, a.ws, a.ipc, a.engine, a.jwt_secret, a.check_bind, a.timeout, a.pid)
+    result = run(expect, a.http, a.ws, a.ipc, a.engine, a.jwt_secret, a.check_bind, a.timeout, a.pid,
+                 parse_allowed(a.allow_public))
     alive_after = health.alive(a.http)[0] if a.http else None
     exposed = sum(f.kind == "exposure" for f in result.findings)
     controls = sum(f.kind == "control" for f in result.findings)
@@ -323,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
         repros = [report.Reproducer(case=f"exposure/{f.where}", failure=f.kind, request=f.where, observed=f.detail)
                   for f in result.findings]
         print(f"report: {report.write(rep, a.report_dir, repros)}")
-    elif result.findings and os.environ.get("PROBE_SHOW_FINDINGS") == "1":
+    elif result.findings and report.show_findings():
         # local use only: a nightly never sets this, so findings stay out of public logs
         for f in result.findings:
             print(f"  {f.kind}: {f.where}: {f.detail}")

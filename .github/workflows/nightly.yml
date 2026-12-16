@@ -380,11 +380,58 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
+  # Spec 037 S8 (B-956): the hostile-input probes, 30 minutes per cell against a throwaway node running the night's
+  # JAR. Seed = the run number, so a night can be replayed. The artifacts hold counts and ciphertext only (R12).
+  probe-rpc-etc:
+    name: Probe (rpc, etc)
+    needs: [select, distro]
+    if: needs.select.outputs.build == 'true'
+    uses: ./.github/workflows/probe-nightly.yml
+    with:
+      sha: ${{ needs.select.outputs.sha }}
+      family: etc
+      probe: rpc
+      seed: ${{ github.run_number }}
+
+  probe-rpc-eth:
+    name: Probe (rpc, eth)
+    needs: [select, distro]
+    if: needs.select.outputs.build == 'true'
+    uses: ./.github/workflows/probe-nightly.yml
+    with:
+      sha: ${{ needs.select.outputs.sha }}
+      family: eth
+      probe: rpc
+      seed: ${{ github.run_number }}
+
+  probe-devp2p-etc:
+    name: Probe (devp2p, etc)
+    needs: [select, distro]
+    if: needs.select.outputs.build == 'true'
+    uses: ./.github/workflows/probe-nightly.yml
+    with:
+      sha: ${{ needs.select.outputs.sha }}
+      family: etc
+      probe: devp2p
+      seed: ${{ github.run_number }}
+
+  probe-devp2p-eth:
+    name: Probe (devp2p, eth)
+    needs: [select, distro]
+    if: needs.select.outputs.build == 'true'
+    uses: ./.github/workflows/probe-nightly.yml
+    with:
+      sha: ${{ needs.select.outputs.sha }}
+      family: eth
+      probe: devp2p
+      seed: ${{ github.run_number }}
+
   # Spec 037 User Story 1 (B-946): one table for the night, from .github/nightly-suites.yml. It is red when a gating
   # suite is, and it names a suite red two nights running. It reads the previous night's verdict.json to count.
   verdict:
     name: Nightly verdict
-    needs: [select, distro, images, publish, comprehensive, ethereum-tests, scapegoat]
+    needs: [select, distro, images, publish, comprehensive, ethereum-tests, scapegoat, probe-rpc-etc, probe-rpc-eth,
+            probe-devp2p-etc, probe-devp2p-eth]
     if: always() && needs.select.outputs.build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -421,6 +468,12 @@ jobs:
             echo "no previous verdict"
           fi
 
+      - name: Fetch the probe reports
+        uses: actions/download-artifact@v7
+        with:
+          pattern: probe-report-*
+          path: probe-reports
+
       - name: Judge the night
         env:
           GH_TOKEN: ${{ github.token }}
@@ -431,7 +484,8 @@ jobs:
           set -o pipefail
           status=0
           python3 scripts/ci/nightly_verdict.py --registry .github/nightly-suites.yml --needs-json "$NEEDS" \
-            --sha "$SHA" --repo "$REPO" --out verdict --previous previous/verdict.json || status=$?
+            --sha "$SHA" --repo "$REPO" --out verdict --previous previous/verdict.json --reports probe-reports \
+            || status=$?
           cat verdict/verdict.md >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 

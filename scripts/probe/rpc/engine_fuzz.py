@@ -162,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--report-dir")
     ap.add_argument("--skip-mutation", action="append", help="local triage only; the nightly never passes it")
     a = ap.parse_args(argv)
-    a.show = os.environ.get("PROBE_SHOW_FINDINGS") == "1"
+    a.show = report.show_findings()
     return run(a)
 
 

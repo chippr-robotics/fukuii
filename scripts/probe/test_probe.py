@@ -288,6 +288,36 @@ class ReportTest(unittest.TestCase):
             path = report.write(self.build(), Path(d), [], Path(d, "absent.txt"))
             self.assertEqual(json.loads(path.read_text())["reproducers"], "none")
 
+    def test_summary_tables_every_report_and_fails_on_a_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            none = Path(d, "none.txt")
+            report.write(self.build(), Path(d, "cell", "graphql"), [], none)
+            report.write(self.build(hang=3), Path(d, "cell", "rpc"), self.repro(), none)
+            out = Path(d, "summary.md")
+            self.assertEqual(report.main(["summary", str(Path(d, "cell")), "--markdown", str(out)]), 1)
+            table = out.read_text()
+            self.assertIn("| graphql | etc | 100 | none |", table)
+            self.assertIn("| rpc | etc | 100 | hang 3 |", table)
+            self.assertNotIn("deadbeefcafe", table)
+            report.write(self.build(), Path(d, "green", "rpc"), [], none)
+            self.assertEqual(report.main(["summary", str(Path(d, "green"))]), 0)
+            self.assertEqual(report.main(["summary", str(Path(d, "empty"))]), 1)
+
+    def test_show_findings_is_refused_under_ci(self) -> None:
+        saved = {k: os.environ.pop(k, None) for k in ("PROBE_SHOW_FINDINGS", "CI", "GITHUB_ACTIONS")}
+        try:
+            self.assertFalse(report.show_findings())
+            os.environ["PROBE_SHOW_FINDINGS"] = "1"
+            self.assertTrue(report.show_findings())
+            os.environ["GITHUB_ACTIONS"] = "true"
+            with self.assertRaises(SystemExit):
+                report.show_findings()
+        finally:
+            for k, v in saved.items():
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v
+
     def test_schema_rejects_a_report_with_a_body(self) -> None:
         bad = dict(self.build(), reproducers="none", request=self.SECRET_BODY)
         import jsonschema
@@ -428,6 +458,20 @@ class ExposureTest(unittest.TestCase):
             exposure.check_process(os.getpid(), result)
             self.assertEqual([f.detail for f in result.findings if f.kind == "exposure"],
                              [f"tcp 0.0.0.0:{wide.getsockname()[1]} is bound beyond loopback"])
+
+    def test_allowed_public_socket_is_not_a_finding(self) -> None:
+        with socket.socket() as p2p, socket.socket() as stray:
+            p2p.bind(("0.0.0.0", 0))
+            p2p.listen()
+            stray.bind(("0.0.0.0", 0))
+            stray.listen()
+            result = exposure.Result()
+            exposure.check_process(os.getpid(), result,
+                                   allowed=exposure.parse_allowed([f"tcp:{p2p.getsockname()[1]}"]))
+            self.assertEqual([f.detail for f in result.findings if f.kind == "exposure"],
+                             [f"tcp 0.0.0.0:{stray.getsockname()[1]} is bound beyond loopback"])
+        with self.assertRaises(SystemExit):
+            exposure.parse_allowed(["30303"])
 
     def test_proc_addresses(self) -> None:
         self.assertEqual(exposure._proc_address("0100007F:1F90"), ("127.0.0.1", 8080))

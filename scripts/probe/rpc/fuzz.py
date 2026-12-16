@@ -183,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="leave a mutation out, for local triage of a known finding; the nightly never passes it")
     ap.add_argument("--report-dir")
     a = ap.parse_args(argv)
-    a.show = os.environ.get("PROBE_SHOW_FINDINGS") == "1"
+    a.show = report.show_findings()
     return run(a)
 
 

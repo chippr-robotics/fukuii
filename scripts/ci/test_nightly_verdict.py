@@ -54,6 +54,25 @@ expect("the exclusions are listed with their reason", "subset of Tier 3" in md)
 expect("a two-night streak is called out", "Red two nights or more" in md and "red 2 nights" in md)
 expect("one night red is not called out", "Red two nights" not in markdown(list(rows.values()), REGISTRY, "a"))
 
+import json  # noqa: E402
+import tempfile  # noqa: E402
+
+with tempfile.TemporaryDirectory() as tmp:
+    for sub, rep in (("rpc", {"cases": 1000, "failures": {"hang": 2, "schema": 0}}),
+                     ("graphql", {"cases": 500, "failures": {}})):
+        d = Path(tmp, "probe-report-rpc-etc", sub)
+        d.mkdir(parents=True)
+        (d / "probe-report.json").write_text(json.dumps(rep))
+    probe_registry = {"suites": [{"id": "p", "name": "Probe", "kind": "job", "job": "probe-rpc-etc",
+                                  "report": "probe-report-rpc-etc"},
+                                 {"id": "q", "name": "Probe 2", "kind": "job", "job": "probe-rpc-eth",
+                                  "report": "probe-report-rpc-eth"}]}
+    prow = {r.id: r for r in judge(probe_registry, {"probe-rpc-etc": {"result": "failure"}}, "abc", "o/r",
+                                   offline=True, previous=None, reports=Path(tmp))}
+    expect("a probe row sums its reports' counts", prow["p"].extra["counts"] == "2 report(s), 1,500 cases; hang 2")
+    expect("the counts are shown in the table", "1,500 cases; hang 2" in markdown(list(prow.values()), {}, "a"))
+    expect("a probe row with no artifact says so", prow["q"].extra["counts"] == "no report")
+
 expect("the registry shape validates", validate(REGISTRY) == [])
 bad = {"suites": [{"id": "x", "name": "X", "kind": "lookup"}, {"id": "x", "name": "Y", "kind": "nope"}],
        "excluded": [{"suite": "Z"}]}
