@@ -112,7 +112,8 @@ See [Static Analysis](../development/static-analysis.md) for the toolchain inven
   [Cryptography Bill of Materials](../development/cbom.md).
 - **Image scan**: every image is scanned with Trivy before it is pushed. An image with a CRITICAL vulnerability that
   has a fix available is not pushed, and the results go to code scanning.
-- **Secret scanning and push protection** are repository settings that the maintainer turns on (FR-011).
+- **Secret scanning and push protection** are on. They are repository settings, and only the maintainer changes
+  them (FR-011).
 
 ## Hostile-input probing
 
