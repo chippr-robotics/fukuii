@@ -170,7 +170,7 @@ object Dependencies {
     "org.apache.httpcomponents.client5" % "httpclient5" % "5.7" // B-949: brings httpcore5 5.5.1 (5.4 has GHSA-v3jc-474w-2wm6, GHSA-hf6x-8p5f-cgmf). For JupnP UPnP transport without URLStreamHandlerFactory
   )
 
-  val jline = "org.jline" % "jline" % "3.30.13" // 4.x is a major API change — deferred
+  val jline = "org.jline" % "jline" % "3.30.17" // 4.x is a major API change — deferred
 
   val jna = "net.java.dev.jna" % "jna" % "5.19.1"
 
