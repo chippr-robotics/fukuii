@@ -42,6 +42,24 @@ if [ "$rc" -ne 0 ]; then
   exit 2
 fi
 
+# Semgrep writes a result suppressed in the source ("// nosemgrep: <id> (<reason>)") into the SARIF too, marked with
+# suppressions[kind=inSource], and code scanning raises it as an alert all the same. The suppression and its reason
+# live in the source; the SARIF carries only the findings that stand.
+if [ -n "$sarif" ]; then
+  python3 -I - "$sarif" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+dropped = 0
+for run in data.get("runs", []):
+    kept = [r for r in run.get("results", []) if not r.get("suppressions")]
+    dropped += len(run.get("results", [])) - len(kept)
+    run["results"] = kept
+json.dump(data, open(path, "w"))
+print(f"SARIF: {dropped} result(s) suppressed in the source left out")
+PY
+fi
+
 python3 -I - "$json" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
