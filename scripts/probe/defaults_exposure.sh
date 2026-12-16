@@ -47,7 +47,14 @@ done
 
 run=$(mktemp -d "${RUNNER_TEMP:-/tmp}/probe-defaults.XXXXXX")
 log="$run/node.log"
-java -Xmx2g -XX:-HeapDumpOnOutOfMemoryError -Dfukuii.datadir="$run/datadir" \
+# The JVM flags bin/fukuii and the Docker images set (application.ini, JDK-8385993): from JDK 23 the node refuses to
+# start without ReduceAllocationMerges off, so an operator's start includes them. The rest is the operator's command.
+jvm=(-Xmx2g -XX:-HeapDumpOnOutOfMemoryError)
+java_major=$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.specification.version = //p')
+if [[ ${java_major:-0} -ge 23 ]]; then
+  jvm+=(-XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges)
+fi
+java "${jvm[@]}" -Dfukuii.datadir="$run/datadir" \
   -Dfukuii.network.automatic-port-forwarding=false -jar "$jar" "$network" >"$log" 2>&1 &
 pid=$!
 stop() {
