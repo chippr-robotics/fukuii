@@ -8209,7 +8209,7 @@ otherwise use an <code>exec</code> probe that runs <code>curl</code> against <co
 - <code>latest</code> for the default branch</p>
 <p><strong>Note:</strong> Development images are not signed and do not include provenance attestations. Use release images for production deployments.</p>
 <h3 id="nightly-build-workflow-githubworkflowsnightlyyml">Nightly Build Workflow (<code>.github/workflows/nightly.yml</code>)<a class="headerlink" href="#nightly-build-workflow-githubworkflowsnightlyyml" title="Permanent link">&para;</a></h3>
-<p><strong>Triggered by:</strong> Scheduled daily at 03:30 UTC when staging has moved since the last nightly, or manually via workflow_dispatch. Images are pushed only after the comprehensive suite (Tier 3) passes on that commit.</p>
+<p><strong>Triggered by:</strong> Scheduled daily at 03:30 UTC when staging has moved since the last nightly, or manually via workflow_dispatch</p>
 <p><strong>Purpose:</strong> Builds every container image from the current staging commit (a scheduled run checks out staging, not main) for testing and development.</p>
 <p><strong>Registries:</strong>
 - <code>ghcr.io/chippr-robotics/fukuii</code> (Development builds)
