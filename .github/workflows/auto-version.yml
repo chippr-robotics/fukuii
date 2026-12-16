@@ -1,12 +1,13 @@
 name: Auto Version Increment
 
 on:
+  # B-942: a push to staging no longer bumps, tags or releases. Staging's development builds are
+  # the nightly (nightly.yml); a release, patch included, is a dispatch of this workflow on
+  # staging (.github/VERSIONING.md). A push to main still tags and releases what it merged.
   push:
     branches:
       - main
       - master
-      - develop
-      - staging
     paths-ignore:
       - 'docs/**'
       - '*.md'
@@ -45,12 +46,11 @@ jobs:
     #    was rejected (GH013, run 37559165800). main never gets a bot commit any more: the
     #    release version is set on staging BEFORE promotion, and the `tag-release` job below
     #    tags and releases main's version.sbt as merged.
+    #  - dispatch only (B-942, 2026-12-16): the push trigger no longer covers staging/develop, so
+    #    this job runs only when a release is asked for. The guards above stay true of it.
     if: >-
       github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (!startsWith(github.event.head_commit.message, 'chore: bump version to') &&
-        github.event.forced != true &&
-        github.event.created != true))
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -86,9 +86,8 @@ jobs:
           REF: ${{ github.ref }}
           MANUAL_INCREMENT: ${{ github.event.inputs.increment_type }}
         run: |
-          # Increment policy (this job never runs on main/master; see `tag-release`):
-          #   staging / develop → patch (0.0.+1)
-          #   workflow_dispatch → caller picks (major / minor / patch). Release prep for a
+          # Increment policy (this job never runs on main/master; see `tag-release`), dispatch only
+          # since B-942: the caller picks (major / minor / patch). Release prep for a
           #     minor/major release is a dispatch on staging BEFORE the promotion PR, e.g.
           #     gh workflow run auto-version.yml --ref staging -f increment_type=minor
           # Major bumps are intentionally manual-only — there is no automatic

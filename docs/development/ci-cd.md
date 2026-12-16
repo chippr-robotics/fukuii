@@ -59,30 +59,24 @@ This directory contains the GitHub Actions workflows for continuous integration,
 
 ---
 
+### 🌙 Nightly Build Workflow (`nightly.yml`)
+
+**Triggers:** Daily at 03:30 UTC, Manual dispatch
+
+**Purpose:** The development build of staging. A push to staging no longer cuts a release (B-942); instead, each
+night that staging has moved, this workflow publishes the distribution ZIP and assembly JAR as the pre-release
+`nightly-YYYYMMDD-<sha7>`, pushes the images tagged `nightly` and `nightly-YYYYMMDD`, and runs the comprehensive
+suite (Tier 3) on the same commit. For a release, see `.github/VERSIONING.md`.
+
+---
+
 ### ⚡ Fast Distro Workflow (`fast-distro.yml`)
 
-**Triggers:** Nightly schedule (2 AM UTC), Manual dispatch
+**Triggers:** Manual dispatch only
 
-**Purpose:** Creates distribution packages quickly without running the full test suite, suitable for nightly releases
-
-**Steps:**
-1. Compiles production code only (bytes, crypto, rlp, node) - skips test compilation
-2. Builds assembly JAR (standalone executable)
-3. Builds distribution package (ZIP)
-4. Creates timestamped artifacts
-5. Uploads artifacts with 30-day retention
-6. Creates nightly pre-release on GitHub (for scheduled runs)
-
-**Artifacts Published:**
-- Distribution ZIP with nightly version timestamp
-- Assembly JAR with nightly version timestamp
-
-**Use Cases:**
-- Nightly builds for testing and development
-- Quick distribution builds without waiting for full test suite
-- Intermediate builds for stakeholders
-
-**Note:** This workflow intentionally skips the full test suite and test compilation for faster builds. Uses `FUKUII_DEV: true` to speed up compilation by disabling production optimizations and fatal warnings. The full test suite has some tests that are excluded in `build.sbt`. This workflow is suitable for development and testing purposes only. For production releases, use the standard release workflow (`release.yml`).
+**Purpose:** A quick, untested build of any branch (`FUKUII_DEV: true`, no test compilation): assembly JAR and
+distribution ZIP kept as a 30-day workflow artifact. It publishes nothing; the nightly pre-release moved to
+`nightly.yml`.
 
 **Manual Trigger:**
 ```bash

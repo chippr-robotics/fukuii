@@ -63,37 +63,25 @@ above (but coverage) failed or was cancelled
 
 ---
 
+### 🌙 Nightly Build Workflow (`nightly.yml`)
+
+**Triggers:** Daily at 03:30 UTC, Manual dispatch (`force` rebuilds an unchanged staging)
+
+**Purpose:** The development build of staging (B-942), which replaced the release cut on every push to staging.
+If staging has moved since the newest nightly pre-release, it builds that commit (a schedule runs on main, so every
+job checks out the resolved staging SHA) and:
+1. publishes the distribution ZIP and assembly JAR, with `SHA256SUMS`, as the pre-release `nightly-YYYYMMDD-<sha7>`;
+2. pushes every image with tags `nightly` and `nightly-YYYYMMDD`;
+3. runs `testComprehensive` (Tier 3) on the same commit. The pre-release does not wait for it (B-941).
+
+---
+
 ### ⚡ Fast Distro Workflow (`fast-distro.yml`)
 
-**Triggers:** Nightly schedule (2 AM UTC), Manual dispatch
+**Triggers:** Manual dispatch only (its schedule and pre-release moved to `nightly.yml`, B-942)
 
-**Purpose:** Creates distribution packages quickly without running the full test suite, suitable for nightly releases
-
-**Steps:**
-1. Compiles production code only (bytes, crypto, rlp, node) - skips test compilation
-2. Builds assembly JAR (standalone executable)
-3. Builds distribution package (ZIP)
-4. Creates timestamped artifacts
-5. Uploads artifacts with 30-day retention
-6. Creates nightly pre-release on GitHub (for scheduled runs)
-
-**Artifacts Published:**
-- Distribution ZIP with nightly version timestamp
-- Assembly JAR with nightly version timestamp
-
-**Use Cases:**
-- Nightly builds for testing and development
-- Quick distribution builds without waiting for full test suite
-- Intermediate builds for stakeholders
-
-**Note:** This workflow intentionally skips the full test suite and test compilation for faster builds. Uses `FUKUII_DEV: true` to speed up compilation by disabling production optimizations and fatal warnings. The full test suite has some tests that are excluded in `build.sbt`. This workflow is suitable for development and testing purposes only. For production releases, use the standard release workflow (`release.yml`).
-
-**Manual Trigger:**
-```bash
-# Via GitHub UI: Actions → Fast Distro → Run workflow
-# Or use GitHub CLI:
-gh workflow run fast-distro.yml
-```
+**Purpose:** A quick, untested build of any branch: compiles production code with `FUKUII_DEV: true`, builds the
+assembly JAR and distribution ZIP, and keeps them as a 30-day workflow artifact. It publishes nothing.
 
 ---
 
