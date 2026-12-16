@@ -1,0 +1,27 @@
+rules:
+  - id: fukuii.tls-trust-all
+    languages: [scala]
+    severity: ERROR
+    message: >-
+      This disables TLS server verification: a trust manager whose checkServerTrusted neither throws nor delegates,
+      a hostname verifier that accepts every host, endpoint identification switched off, or Netty's
+      InsecureTrustManagerFactory. A connection made with it can be intercepted. If the context must trust everything
+      (a probe that only records the certificate), suppress it with `// nosemgrep: fukuii.tls-trust-all (<reason>)`.
+    metadata:
+      risk-class: tls-bypass
+      owner: prism, herald
+      spec: specs/037-comprehensive-and-security-testing/contracts/semgrep-rules.md
+    pattern-either:
+      # A checkServerTrusted that can return normally whatever the chain: its body never throws (`throw`, `???`, a
+      # `refuse()` helper) and never hands the chain to something that does (another trust manager, a validator).
+      - patterns:
+          - pattern: "def checkServerTrusted(...): Unit = $BODY"
+          - metavariable-regex:
+              metavariable: $BODY
+              regex: '^(?![\s\S]*(\bthrow\b|\?\?\?|checkServerTrusted|[Vv]alidat|refuse))'
+      - pattern: InsecureTrustManagerFactory.INSTANCE
+      - pattern: $PKG.InsecureTrustManagerFactory.INSTANCE
+      - pattern: $P.setEndpointIdentificationAlgorithm(null)
+      - pattern: $P.setEndpointIdentificationAlgorithm("")
+      - pattern: "def verify($H: String, $S: SSLSession): Boolean = true"
+      - pattern: "(_: String, _: SSLSession) => true"

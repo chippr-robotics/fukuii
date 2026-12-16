@@ -72,6 +72,14 @@ suites:
     gating: false
     note: As eest-amsterdam.
 
+  - id: sast
+    name: SAST, Semgrep with the project rules (spec 037 S2)
+    kind: lookup
+    workflow: sast.yml
+    event: push
+    gating: false
+    note: Runs on a staging push that touches Scala or the rules; missing on a night whose commits did not. Gating after two weeks without a false positive.
+
   - id: hive-full
     name: Hive full pass (weekly)
     kind: latest

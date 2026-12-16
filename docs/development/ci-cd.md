@@ -236,6 +236,26 @@ git push origin v1.0.0
 
 ---
 
+### 🔎 SAST Workflow (`sast.yml`)
+
+**Triggers:** pull requests and pushes to staging or main that touch Scala sources, `.semgrep/` or the SAST scripts;
+manual dispatch
+
+**Purpose:** Static analysis of the Scala sources with the project's own Semgrep rules (B-950, spec 037 User Story 3).
+CodeQL does not analyse Scala. Semgrep is pinned and hash-checked (`scripts/ci/sast/requirements.txt`) and runs
+offline: no registry rules, no metrics.
+1. **Rule fixtures**: `semgrep --test` runs every rule in `.semgrep/rules/` against its fixture in `.semgrep/tests/`.
+   A rule that misses a `// ruleid:` line, or matches an `// ok:` line, fails the job.
+2. **Scan**: `scripts/ci/sast/run_semgrep.sh` scans the main sources of every module. On a PR it reports only
+   findings that are new against the PR's base commit; a new `ERROR` finding fails the check, and a `WARNING` is
+   reported only. On a push, the full scan goes to code scanning (category `semgrep-fukuii`).
+
+A deliberate exception is suppressed in the source with `// nosemgrep: <rule-id> (<reason>)` on the line before it.
+The rule contract is `specs/037-comprehensive-and-security-testing/contracts/semgrep-rules.md`. The check is not yet
+required; it joins the required set after two weeks without a false positive.
+
+---
+
 ### 📦 Dependency Check Workflow (`dependency-check.yml`)
 
 **Triggers:** Push to staging or main, every pull request, weekly (Mondays 09:00 UTC), manual dispatch
