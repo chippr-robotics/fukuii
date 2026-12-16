@@ -41,6 +41,15 @@ else
   http_port=18545; ws_port=18546; admin_port=18560; metrics_port=19798; p2p_port=30403; engine_port=18551
 fi
 
+# A port already bound means another node (often a second probe node of the same family) would answer for this one:
+# the readiness waits below would pass on its answers while this JVM exits on BindException.
+for port in $http_port $ws_port $admin_port $metrics_port $p2p_port $engine_port; do
+  if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+    echo "start_node: port $port is already in use (another $family probe node?); stop it first" >&2
+    exit 1
+  fi
+done
+
 if [[ -z $jar ]]; then
   jar=$(find "$root/target" -name 'fukuii-assembly-*.jar' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n1 | cut -d' ' -f2- || true)
 fi
@@ -55,8 +64,10 @@ log="$run/node.log"
 ipc="$run/datadir/fukuii.ipc"
 (( ${#ipc} <= 107 )) || { echo "start_node: IPC path too long (${#ipc} > 107): $ipc" >&2; exit 1; }
 
+# No heap dump on OutOfMemoryError: a probe's OOM is a finding whose reproducer is the request, and the dump (~3 GB)
+# would fill the runner's disk and could hold key material.
 jvm=(-Xms1g -Xmx3g -Xss1M -XX:MaxDirectMemorySize=512M -XX:+UseG1GC -XX:MaxGCPauseMillis=200
-     -XX:+ExitOnOutOfMemoryError -XX:+HeapDumpOnOutOfMemoryError "-XX:HeapDumpPath=$run/heapdump.hprof")
+     -XX:+ExitOnOutOfMemoryError -XX:-HeapDumpOnOutOfMemoryError)
 # As the release launcher does (application.ini, JDK-8385993): from JDK 23 a consensus client runs with
 # ReduceAllocationMerges off, and the node logs an ERROR at startup without it, which the log oracle would count.
 java_major=$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.specification.version = //p')
@@ -113,6 +124,7 @@ fi
 
 python3 -I "$here/health.py" wait --rpc "$http" --block 3 --deadline "$deadline" >/dev/null \
   || fail "the chain did not reach block 3 within $deadline s"
+kill -0 "$pid" 2>/dev/null || fail "the node exited"
 
 cat >"$run/node.env" <<EOF
 PROBE_FAMILY=$family

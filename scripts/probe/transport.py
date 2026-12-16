@@ -184,7 +184,16 @@ def _frame(opcode: int, data: bytes) -> bytes:
     else:
         head += bytes([0x80 | 127]) + struct.pack("!Q", n)
     mask = os.urandom(4)
-    return head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+    return head + mask + _xor(data, mask)
+
+
+def _xor(data: bytes, mask: bytes) -> bytes:
+    """`data` XOR the repeated 4-byte `mask`, as one big-integer operation: a byte loop takes seconds on megabytes."""
+    if not data:
+        return b""
+    n = len(data)
+    key = (mask * (n // 4 + 1))[:n]
+    return (int.from_bytes(data, "big") ^ int.from_bytes(key, "big")).to_bytes(n, "big")
 
 
 def _read_message(s: socket.socket) -> bytes | str:
@@ -215,7 +224,7 @@ def _read_message(s: socket.socket) -> bytes | str:
         if data is None:
             return "closed mid-frame"
         if masked:
-            data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+            data = _xor(data, mask)
         if opcode == 0x9:  # ping
             s.sendall(_frame(0xA, data))
             continue

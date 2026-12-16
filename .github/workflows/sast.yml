@@ -15,7 +15,9 @@ name: SAST (Semgrep)
 #
 # The `probe-selftest` job (spec 037 S5, B-953) runs the self-tests of the hostile-input probe tooling (scripts/probe):
 # transports, health readings, the counts-only report and its encrypted reproducers, and the exposure probe against
-# fake nodes. Its method table is checked against JsonRpcController, so a Scala change that adds a namespace runs it.
+# fake nodes; and (S6, B-954) the RPC fuzzers' generator, oracle and schema overlays, with a fuzz run against a strictly
+# conforming fake server that must pass. Its method tables are checked against JsonRpcController, so a Scala change that
+# adds a namespace or a method runs it.
 #
 # Semgrep runs offline and pinned (scripts/ci/sast/requirements.txt, hash-locked): no registry rules, no metrics. The
 # check is outside the required set until it has run two weeks without a false positive (tasks T024); it never uses
@@ -145,4 +147,6 @@ jobs:
         run: python -m pip install --disable-pip-version-check --require-hashes -r scripts/probe/requirements.txt
 
       - name: Self-test
-        run: python -I -W error::ResourceWarning scripts/probe/test_probe.py
+        run: |
+          python -I -W error::ResourceWarning scripts/probe/test_probe.py
+          python -I -W error::ResourceWarning scripts/probe/rpc/test_rpc.py

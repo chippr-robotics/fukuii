@@ -280,8 +280,8 @@ namespace runs it too.
 ### 🧨 Hostile-input probes (`scripts/probe/`)
 
 **Purpose:** spec 037 User Story 4. A throwaway node of each chain family, started from the assembly JAR, is probed
-with malformed and hostile input. S5 provides the node and the exposure probe; the RPC fuzzer (S6), the devp2p probe
-(S7) and their nightly jobs (S8) build on it.
+with malformed and hostile input. S5 provides the node and the exposure probe, S6 the RPC fuzzers; the devp2p probe
+(S7) and the nightly jobs (S8) build on them.
 
 - **Profiles** (`scripts/probe/conf/`, never shipped): `etc-dev.conf`, a private PoW chain with every ETC fork through
   Spiral at block 0, mined by the node with real Ethash validation; `eth-dev.conf`, a post-merge chain on Amsterdam
@@ -299,6 +299,29 @@ with malformed and hostile input. S5 provides the node and the exposure probe; t
   shipped defaults instead.
 - **Health**: `scripts/probe/health.py snapshot` gives liveness, head, heap after a forced GC and ERROR lines in the
   node log; every probe reads it before and after.
+- **RPC fuzzers** (S6, `scripts/probe/rpc/`), every run seeded (`--seed`) and budgeted (`--budget-seconds`):
+  - `fuzz.py` fuzzes JSON-RPC over HTTP and WebSocket. It covers the methods of the pinned execution-apis OpenRPC
+    document (`v1.0.0-beta.7`, fetched once by URL and SHA-256, then cached) and fukuii's own methods from
+    `fukuii-methods.json`. The namespaces are the ones the node lists in `rpc_modules`, less `methods.DENY`: the calls
+    that would end the run, such as `admin_exportChain` or `miner_stop`. It sends valid calls, then the mutations of
+    research R9: boundary and 2^256 quantities, malformed hex, wrong types, huge and deep values, batches, bad
+    envelopes, notifications.
+  - The oracle (`oracle.py`) checks four things:
+    - every answer is JSON-RPC 2.0 shaped, with the request's id and an integer error code;
+    - an unmutated call's `result` matches its schema;
+    - no call takes longer than the timeout;
+    - the node is alive every 100 calls.
+    At the end, the heap after GC stays within 1.5x the warm baseline (or 64 MB above it), and the log holds no new
+    ERROR line.
+  - Schema overlays: the pinned schema is ETH's and states some things too strictly, so a small, commented overlay
+    corrects it (`openrpc.py`). It reads `oneOf` as `anyOf`, allows the nulls the Engine API spec allows, and on ETC
+    allows `activationBlock`.
+  - `graphql_fuzz.py` generates queries from `src/main/resources/graphql/schema.graphql`, plus depth, alias, range,
+    directive and parser bombs.
+  - `engine_fuzz.py` (ETH only) mutates the `engine_*` methods with a valid JWT, and sends every method with each of
+    12 bad tokens; an answer with a `result` is an exposure failure.
+  - A request digest is printed, so two runs with the same seed can be shown to have sent the same bytes.
+    `--skip-mutation` exists for local triage of a known finding only; the nightly never passes it.
 
 **Findings stay private** (research R12). A probe's report, `probe-report.json`, holds counts only. The reproducers
 are written only as `reproducers.age`, encrypted to the age public keys in `.github/security/probe-recipients.txt`;

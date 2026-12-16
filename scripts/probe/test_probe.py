@@ -208,12 +208,15 @@ class HealthTest(unittest.TestCase):
         with tempfile.NamedTemporaryFile("w", delete=False, suffix=".log") as f:
             f.write("17:59:20.916 INFO  c.c.e.Fukuii - started\n")
             f.write("17:59:21.001 ERROR c.c.e.n.PeerActor - boom\n")
+            # the node's own file format: date, comma before the milliseconds, bracketed logger
+            f.write("2026-12-16 19:58:06,282 ERROR [c.c.ethereum.network.PeerActor$Impl] - src is not a Seq\n")
+            f.write("2026-12-16 19:58:06,283 WARN  [c.c.ethereum.network.PeerActor$Impl] - fine\n")
             f.write("java.lang.IllegalStateException: no\n\tat a.b.C.d(C.scala:1)\n")
             f.write("Caused by: org.apache.pekko.stream.StreamTcpException: closed\n")
             path = f.name
         try:
             first = health.read_log(path)
-            self.assertEqual(first.errors, 1)
+            self.assertEqual(first.errors, 2)
             self.assertEqual(first.exceptions,
                              ["java.lang.IllegalStateException", "org.apache.pekko.stream.StreamTcpException"])
             with open(path, "a") as f:

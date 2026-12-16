@@ -320,9 +320,10 @@ A second job, **CBOM drift** (spec 037 S10, B-961), runs `scripts/ci/cbom/test_c
 `security/cbom/crypto-assets.yaml`, and every token an entry names must still be used. The registry is rendered into
 the release and nightly SBOM as the CBOM; see `docs/development/cbom.md`.
 
-A third job, **Probe self-test** (spec 037 S5, B-953), runs `scripts/probe/test_probe.py` on PRs that touch
-`scripts/probe/` or Scala sources: the hostile-input probe tooling (transports, node health, the counts-only report and
-its encrypted reproducers, the exposure probe, the CL driver) against fake nodes. The probes themselves are described in
+A third job, **Probe self-test** (spec 037 S5 and S6, B-953 and B-954), runs `scripts/probe/test_probe.py` and
+`scripts/probe/rpc/test_rpc.py` on PRs that touch `scripts/probe/` or Scala sources: the hostile-input probe tooling
+(transports, node health, the counts-only report and its encrypted reproducers, the exposure probe, the CL driver, and
+the RPC fuzzers' generator, oracle and schema overlays) against fake nodes. The probes themselves are described in
 `docs/development/ci-cd.md` ("Hostile-input probes").
 
 ---
