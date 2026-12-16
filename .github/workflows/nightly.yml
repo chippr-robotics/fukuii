@@ -10,11 +10,10 @@ name: Nightly Build
 #   - fast-distro.yml's scheduled pre-release, which built main's default-branch checkout.
 #
 # A schedule runs on the default branch (main), so every job checks out the staging commit the
-# `select` job resolved, never the triggering ref. Nothing is published unless Tier 3 passes on
-# that commit: the images and the pre-release wait for `comprehensive`. Tier 3 has been red since
-# 2026-11 (B-941, spec 037), so no nightly is published until it is green again; that is
-# deliberate (maintainer's decision, 2026-12-16): a nightly that failed the full suite is not one
-# to hand to testers.
+# `select` job resolved, never the triggering ref. Until v0.16.0 the pre-release and images do not
+# wait for Tier 3, which has been red since 2026-11 (B-941); its verdict is in the same run. From
+# v0.16.0 Tier 3 gates publishing (maintainer's decision, 2026-12-16; B-944): add `comprehensive`
+# to the `needs` of `images` and `publish`.
 
 on:
   schedule:
@@ -135,7 +134,7 @@ jobs:
 
   images:
     name: Image (${{ matrix.image.name }})
-    needs: [select, comprehensive]
+    needs: select
     if: needs.select.outputs.build == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -198,7 +197,7 @@ jobs:
 
   publish:
     name: Publish pre-release
-    needs: [select, distro, images, comprehensive]
+    needs: [select, distro, images]
     if: needs.select.outputs.build == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -224,8 +223,9 @@ jobs:
           cat > notes.md <<EOF
           Nightly build of staging at ${SHA} (version.sbt ${VERSION}).
 
-          Not a release: for testing and development only. This commit passed the
-          comprehensive suite (Tier 3) in ${RUN_URL}.
+          Not a release: for testing and development only. Every commit in it passed the
+          pull-request gate; the comprehensive suite (Tier 3) for this commit runs in
+          ${RUN_URL} and is not yet a condition of this pre-release (it will be from v0.16.0).
 
           Images: \`chipprbots/fukuii*:nightly-${DATE}\` and \`ghcr.io/${REPO}*:nightly-${DATE}\`
           (\`:nightly\` moves to the newest). Checksums are in \`SHA256SUMS\`.

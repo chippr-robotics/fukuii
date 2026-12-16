@@ -8,7 +8,7 @@
 
 **In flight**: B-943 (cloud session funny-allen), spec PR pending
 
-**Release**: none; each slice lands on its own as a workflow or job
+**Release**: v0.16.0 for User Stories 1 and 2 (tag target 2026-12-22); User Stories 3 to 5 in v0.17.0
 
 **Input**: User description: "We should create a spec for the comprehensive testing and security testing and network /
 protocol probing. We need to have active testing and dependency checking on the project to ensure our system protects
@@ -230,6 +230,9 @@ artifacts as the dependency graph for its tag; the image scan appears on the rel
   the project's own RLPx codec or on go-ethereum's `devp2p` tool; Trivy or Grype for images; `sbt-cyclonedx` for the
   SBOM.
 - B-941 (inventory of the scheduled runs) is folded into User Story 1.
+- Scope (maintainer, 2026-12-16): Stories 1 and 2 ship in v0.16.0; Stories 3 to 5 in v0.17.0. From v0.16.0 the
+  nightly publishes only when Tier 3 passes (B-944); the two Tier 3 failures are B-945. FR-011 (secret scanning and
+  push protection) is the maintainer's to enable.
 
 ## Out of Scope
 
