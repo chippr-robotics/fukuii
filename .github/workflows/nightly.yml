@@ -2,7 +2,9 @@ name: Nightly Build
 
 # The nightly build of staging (B-942). Each night it builds what staging holds, if staging has
 # moved since the last scheduled nightly, and publishes it as a dated pre-release and as the
-# `nightly` container images, then runs the comprehensive suite (Tier 3) against the same commit.
+# `nightly` container images, then runs the comprehensive suite (Tier 3) and ethereum-tests-nightly.yml (the
+# ethereum/tests and legacytests corpora, the full GT-2/stack/memory differentials) against the same commit. The
+# `verdict` job writes one table for the night from .github/nightly-suites.yml (spec 037 User Story 1, B-946).
 #
 # It replaces two things:
 #   - the release cut on every push to staging (auto-version.yml no longer bumps, tags or
@@ -17,7 +19,7 @@ name: Nightly Build
 
 on:
   schedule:
-    # 03:30 UTC daily: after ethereum-tests-nightly.yml (02:00) has started, clear of the hour.
+    # 03:30 UTC daily, clear of the hour.
     - cron: '30 3 * * *'
   workflow_dispatch:
     inputs:
@@ -277,3 +279,75 @@ jobs:
             **/target/scala-*/test-classes/**/*.log
           retention-days: 30
           if-no-files-found: warn
+
+  ethereum-tests:
+    name: ethereum/tests and full differentials
+    needs: select
+    if: needs.select.outputs.build == 'true'
+    uses: ./.github/workflows/ethereum-tests-nightly.yml
+    with:
+      sha: ${{ needs.select.outputs.sha }}
+
+  # Spec 037 User Story 1 (B-946): one table for the night, from .github/nightly-suites.yml. It is red when a gating
+  # suite is, and it names a suite red two nights running. It reads the previous night's verdict.json to count.
+  verdict:
+    name: Nightly verdict
+    needs: [select, distro, images, publish, comprehensive, ethereum-tests]
+    if: always() && needs.select.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.select.outputs.sha }}
+
+      - name: Install PyYAML
+        run: pip install --disable-pip-version-check 'pyyaml>=6'
+
+      - name: Self-test the verdict
+        run: python3 scripts/ci/test_nightly_verdict.py
+
+      - name: Fetch the previous night's verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # The newest earlier nightly run that left a verdict; none on the first night.
+          ART=$(gh api "repos/$REPO/actions/artifacts?name=nightly-verdict&per_page=10" \
+            --jq "[.artifacts[] | select(.workflow_run.id != $RUN_ID and (.expired | not))][0].id // empty")
+          if [ -n "$ART" ]; then
+            gh api "repos/$REPO/actions/artifacts/$ART/zip" > previous.zip
+            unzip -o -q previous.zip -d previous
+            echo "previous verdict: artifact $ART"
+          else
+            echo "no previous verdict"
+          fi
+
+      - name: Judge the night
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+          SHA: ${{ needs.select.outputs.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -o pipefail
+          status=0
+          python3 scripts/ci/nightly_verdict.py --registry .github/nightly-suites.yml --needs-json "$NEEDS" \
+            --sha "$SHA" --repo "$REPO" --out verdict --previous previous/verdict.json || status=$?
+          cat verdict/verdict.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Keep the verdict for the next night
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: nightly-verdict
+          path: verdict/verdict.json
+          retention-days: 14
+          if-no-files-found: error

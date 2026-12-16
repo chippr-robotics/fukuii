@@ -72,8 +72,11 @@ If staging has moved since the newest nightly pre-release, it builds that commit
 job checks out the resolved staging SHA) and:
 1. publishes the distribution ZIP and assembly JAR, with `SHA256SUMS`, as the pre-release `nightly-YYYYMMDD-<sha7>`;
 2. pushes every image with tags `nightly` and `nightly-YYYYMMDD`;
-3. runs `testComprehensive` (Tier 3) on the same commit. Publishing does not wait for it yet; from v0.16.0 it will
-   (B-944).
+3. runs `testComprehensive` (Tier 3) and `ethereum-tests-nightly.yml` (called, on the same commit). Publishing does
+   not wait for them yet; from v0.16.0 it will (B-944);
+4. writes one verdict for the night (B-946): every suite in `.github/nightly-suites.yml` with its result for that
+   commit, the PR gate and EEST runs on it, the latest weekly hive-full pass, every exclusion with its reason, and
+   the suites red two nights running. The run is red when a gating suite is.
 
 ---
 
