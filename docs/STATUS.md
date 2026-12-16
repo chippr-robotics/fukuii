@@ -40,7 +40,7 @@ nothing else.
 
 | Check | Covers | Owner |
 |---|---|---|
-| `ci-test-build` | compile-all, formatCheck (scalafmt on every module; scalafix on root, bytes, crypto, rlp), Tier-1 testEssential, Tier-2 testStandard with coverage (develop + PRs into main), KPI baselines, ethereum/tests integration job, assembly build. | realcodywburns |
+| `ci-test-build` | The aggregator of ci.yml's jobs (B-937): fails unless every job that had to run succeeded. compile-all, formatCheck (scalafmt on every module; scalafix on root, bytes, crypto, rlp), Tier-1 testEssential (four parallel shards, project/tier1-shards.txt), Tier-2 testStandard (develop + PRs into main), the spec 021 / B-870 full differentials (PRs touching their subjects), ethereum/tests integration subset, assembly build. A docs-only PR passes without building. | realcodywburns |
 | `docker-build` | Container images build and push for mainnet/mordor/bootnode variants. | realcodywburns |
 | `gate-integrity` | This matrix itself — undeclared checks, required-but-unfailable gates, expired/incomplete waivers, unmapped constitution principles, stale generated status doc, dead badges, and over-claiming documentation — plus committed keystores, private keys and `.env` files (C15). FR-029: the meta-check is itself required, or it guarantees nothing. | realcodywburns |
 | `hive-sync` | Cross-client sync interop. fukuii as sync CLIENT (fukuii syncs from go-ethereum/nethermind) and as sync SERVER (go-ethereum/nethermind sync from fukuii). Gated on the `fukuii` subset only, so upstream geth<->nethermind failures do not pollute this signal. | realcodywburns |

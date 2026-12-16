@@ -39,7 +39,8 @@ The standard CI pipeline runs:
    - Application logs from `/tmp/fukuii-it-test/`
    - **Retention:** 7 days
 
-2. **test-results-jdk25-scala-3.9.0**
+2. **test-results-tier1-<shard>-jdk25-scala-3.9.0**, one per Tier 1 shard (`project/tier1-shards.txt`), and
+   **test-results-tier2-jdk25-scala-3.9.0** when Tier 2 runs
    - Standard test reports
    - Test class outputs
    - **Retention:** 7 days

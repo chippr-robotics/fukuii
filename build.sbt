@@ -739,16 +739,23 @@ addCommandAlias(
 //   with the pre-B-870 code on over 100,000 recoveries; ECDSARecoveryDifferentialSpec, its subset, stays in this tier.
 //   The full suite runs in CI's own step (PRs touching ECDSASignature.scala or the suites) and weekly in
 //   testComprehensive (nightly.yml).
+// The exclusions and the sub-module commands live in project/Tier1Shards.scala, which CI's shards share.
 addCommandAlias(
   "testEssential",
-  """; compile-all
-    |; testOnly -- -l SlowTest -l IntegrationTest -l SyncTest -l DisabledTest -l DifferentialTest -l BenchmarkTest
-    |; rlp / test
-    |; bytes / test
-    |; crypto / testOnly -- -l DifferentialTest
-    |; scalanetDiscovery / test
-    |""".stripMargin
+  (Seq("compile-all", s"testOnly -- ${Tier1Shards.Exclusions}") ++ Tier1Shards.ModuleCommands.map(_._2))
+    .mkString("; ", "; ", "")
 )
+
+// B-937: Tier 1 split for CI. Each line of project/tier1-shards.txt becomes `testEssentialShard-<shard>`, which runs
+// testEssential's suites for that shard's members without compile-all (CI's build job compiles everything once).
+// Together the shards run what testEssential runs: the build does not load unless every member is in one shard.
+val tier1ShardsFile = file("project") / "tier1-shards.txt"
+val tier1Shards = {
+  val shards = Tier1Shards.load(tier1ShardsFile)
+  Tier1Shards.validate(tier1ShardsFile, shards)
+  shards
+}
+tier1Shards.flatMap(s => addCommandAlias(s"testEssentialShard-${s.id}", Tier1Shards.aliasFor(s)))
 
 // testStandard - Tier 2: Standard tests (< 30 minutes)
 // Runs unit and integration tests. Excludes only Tier 3 tests:

@@ -38,34 +38,28 @@ This directory contains the GitHub Actions workflows for continuous integration,
 
 ### 🧪 CI Workflow (`ci.yml`)
 
-**Triggers:** Push to main/master/develop branches, Pull Requests
+**Triggers:** Push to main/master/develop/staging (docs paths ignored), Pull Requests, manual dispatch (with an
+option to run the full differentials)
 
 **Purpose:** Ensures code quality and tests pass before merging
 
-**Matrix Build:**
-- **JDK Version:** 25
-- **Operating System:** ubuntu-latest
-- **Caching:** Coursier, Ivy, and SBT for faster builds
-
-**Steps:**
-1. Checks out code with submodules
-2. Sets up Java (25) with Temurin distribution
-3. Configures Coursier and Ivy caching
-4. Installs SBT
-5. Compiles all modules (bytes, crypto, rlp, node)
-6. Checks code formatting (scalafmt/scalafix)
-7. Runs scalastyle checks
-8. Executes all tests
-9. Builds assembly artifacts
-10. Builds distribution package
-11. Uploads test results and build artifacts
+**Jobs (B-937), side by side after `changes`:**
+- **changes** — classifies the changed files: docs only, `scripts/spec021/`, the differentials' subjects; reads the
+  Tier 1 shards from `project/tier1-shards.txt`
+- **build** — source checks, compile-all, the spec 021 bytecode checks (their javac self-tests only when
+  `scripts/spec021/` changes), formatCheck, the gating integration subset, assembly; `dist` on pushes and PRs into
+  main only
+- **tier1** — testEssential as a matrix, one job per shard (`sbt testEssentialShard-<shard>`)
+- **tier2** — testStandard, off the staging fast path (develop, PRs into main)
+- **differential-gt2 / -memory / -ecdsa** — spec 021 and B-870 full differentials, on PRs touching their subjects
+- **coverage** — informational, scoverage + Codecov (pushes, PRs into main)
 
 **Artifacts Published:**
-- Test results
-- Distribution packages
-- Assembly JARs
+- Test results, one artifact per Tier 1 shard
+- Distribution packages and assembly JARs (when `dist` runs)
 
-**Required Status Check:** Yes - Must pass before merging to protected branches
+**Required Status Check:** Yes — `Test and Build (JDK 25, Scala 3.9.0)`, the aggregator job, which fails if any job
+above (but coverage) failed or was cancelled
 
 ---
 
