@@ -7125,6 +7125,9 @@ offline: no registry rules, no metrics.
    findings that are new against the PR's base commit; a new <code>ERROR</code> finding fails the check, and a <code>WARNING</code> is
    reported only. On a push, the full scan goes to code scanning (category <code>semgrep-fukuii</code>).</p>
 <p>A deliberate exception is suppressed in the source with <code>// nosemgrep: &lt;rule-id&gt; (&lt;reason&gt;)</code> on the line before it.
+The reason is required: <code>fukuii.nosemgrep-needs-reason</code> fails a suppression without one, and a second pass with
+<code>--disable-nosem</code> catches a bare <code>// nosemgrep</code>. The rules: <code>alloc-from-untrusted-length</code>, <code>unbounded-collect</code>
+(warning), <code>bigint-from-untrusted</code>, <code>secret-in-log</code>, <code>tls-trust-all</code>, <code>nosemgrep-needs-reason</code>.
 The rule contract is <code>specs/037-comprehensive-and-security-testing/contracts/semgrep-rules.md</code>. The check is not yet
 required; it joins the required set after two weeks without a false positive.</p>
 <hr />
