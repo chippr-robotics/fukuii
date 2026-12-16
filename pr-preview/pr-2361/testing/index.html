@@ -6807,7 +6807,8 @@
 - Code coverage</p>
 <p><strong>Timeout</strong>: 15 minutes</p>
 <h3 id="nightly-workflow">Nightly Workflow<a class="headerlink" href="#nightly-workflow" title="Permanent link">&para;</a></h3>
-<p><strong>File</strong>: <code>.github/workflows/ethereum-tests-nightly.yml</code></p>
+<p><strong>File</strong>: <code>.github/workflows/ethereum-tests-nightly.yml</code>, called by <code>nightly.yml</code> on the night's staging commit
+(B-941); the night's suites and their verdict are listed in <code>.github/nightly-suites.yml</code>.</p>
 <p><strong>Runs</strong>:
 - Comprehensive ethereum/tests
 - KPI baseline validation

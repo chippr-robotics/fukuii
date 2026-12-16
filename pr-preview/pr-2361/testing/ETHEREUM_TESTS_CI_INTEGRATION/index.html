@@ -6888,8 +6888,9 @@
 <p>A comprehensive nightly workflow runs all ethereum/tests integration tests.</p>
 <h4 id="schedule">Schedule<a class="headerlink" href="#schedule" title="Permanent link">&para;</a></h4>
 <ul>
-<li><strong>Time:</strong> 02:00 GMT (2 AM UTC) daily</li>
-<li><strong>Manual Trigger:</strong> Available via workflow_dispatch</li>
+<li><strong>Nightly:</strong> called by <code>nightly.yml</code> (03:30 UTC) on the staging commit the night selected, beside Tier 3; its
+  result is a row of the nightly verdict (B-946). Until B-941 it ran on its own at 02:00 UTC and tested <code>main</code>.</li>
+<li><strong>Manual Trigger:</strong> workflow_dispatch tests the ref it is dispatched on.</li>
 </ul>
 <h4 id="comprehensive-test-suite">Comprehensive Test Suite<a class="headerlink" href="#comprehensive-test-suite" title="Permanent link">&para;</a></h4>
 <p>Runs all ethereum/tests integration test classes:
