@@ -89,8 +89,8 @@
     `JsonRpcController.scala` by the self-test; `methods.DENY` lists the calls that would end a run. The result-schema
     oracle reads the pinned schema through commented overlays: `oneOf` read as `anyOf`, the Engine API's nulls, and
     ETC's `eth_config`. A waiver skips pending blocks and `eth_feeHistory` over 0 blocks. The heap rule is 1.5x the
-    warm baseline or 64 MB above it, whichever is larger: a probe node's heap is ~100 MB. The probe JVM no longer
-    writes a heap dump on OOM (a 3 GB file; the request is the reproducer). The self-tests (25) run in the
+    warm baseline or 64 MB above it, whichever is larger: a probe node's heap is ~100 MB. The probe JVM writes no
+    heap dump on OOM (up to -Xmx, 3 GB, on the runner's disk; the request is the reproducer). The self-tests (25) run in the
     `probe-selftest` job, including a fuzz run that must pass against a strictly conforming fake server.
 - [ ] T043 [US4] Run S6 for 5 minutes per profile locally or by dispatch and record the first results (counts only) in research.md
 
