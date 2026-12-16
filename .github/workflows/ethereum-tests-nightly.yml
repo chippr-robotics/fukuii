@@ -1,10 +1,16 @@
 name: Ethereum/Tests Nightly
 
+# B-941/B-946: called by nightly.yml on the staging commit that run selected, so the corpora and the comprehensive
+# suite judge one commit and report in one run. Its own 02:00 schedule built main (a schedule checks out the default
+# branch). A dispatch tests the ref it is dispatched on.
 on:
-  schedule:
-    # Run at 02:00 GMT (2 AM UTC) every day
-    - cron: '0 2 * * *'
-  workflow_dispatch:  # Allow manual trigger
+  workflow_call:
+    inputs:
+      sha:
+        description: 'Commit to test'
+        required: true
+        type: string
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,6 +25,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.sha || github.sha }}
           submodules: recursive
           fetch-depth: 0
 
@@ -111,7 +118,7 @@ jobs:
           # Ethereum/Tests Nightly Run Summary
           
           **Date:** $(date -u +"%Y-%m-%d %H:%M:%S UTC")
-          **Commit:** ${{ github.sha }}
+          **Commit:** ${{ inputs.sha || github.sha }}
           **Branch:** ${{ github.ref_name }}
           
           ## Test Results
@@ -192,6 +199,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
 
       - name: Check out ethereum/legacytests at the pinned commit
         uses: actions/checkout@v5
@@ -281,6 +290,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
 
       - name: Set up JDK 25
         uses: actions/setup-java@v5
