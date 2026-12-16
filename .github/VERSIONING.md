@@ -40,7 +40,9 @@ Versions follow semantic versioning: `MAJOR.MINOR.PATCH`
     auto-version.yml --ref main` re-runs the same check, which is the retry path when a tag or
     dispatch failed.
 - **release.yml**: builds the release from the tag (`ref: v<version>`): distribution ZIP and assembly
-  JAR, release notes (not `CHANGELOG.md`), SBOM, and on the full tier signed Docker images with SLSA provenance.
+  JAR, release notes (not `CHANGELOG.md`), the CycloneDX SBOM generated from the build (every tier), and on the full
+  tier signed Docker images with SLSA provenance, scanned with Trivy before tagging: the report is a release asset, and
+  a CRITICAL vulnerability with a fix keeps `latest` off the image (spec 037 S9).
 - **nightly.yml**: each night, if staging has moved, the distribution ZIP and assembly JAR as a dated pre-release,
   the `:nightly` / `:nightly-YYYYMMDD` images, and the comprehensive suite (Tier 3) on the same commit. From v0.16.0
   Tier 3 gates the publishing (B-944).

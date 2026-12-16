@@ -97,12 +97,22 @@
 
 ### S9: SBOM and image scan (backlog item: SBOM and Trivy)
 
-- [ ] T055 [US5] `project/plugins.sbt`: `com.github.sbt` % `sbt-sbom` % `0.7.0`; `build.sbt`: `makeBom` on the root's `Runtime` configuration, CycloneDX 1.6 JSON, output `target/fukuii-sbom.json`
-- [ ] T056 [US5] `release.yml`: replace the hand-written `sbom.json` with `sbt makeBom`; attach it on every tier (closes the B-590 mismatch where the notes list an SBOM the patch tier never attaches)
-- [ ] T057 [US5] `nightly.yml` `distro`: generate the SBOM and attach it to the nightly pre-release
-- [ ] T058 [US5] `nightly.yml` `images`: build each image locally (`load: true`), scan with Trivy (pinned by SHA; `--ignore-unfixed --severity CRITICAL --exit-code 1`; full HIGH+ report as SARIF, category `trivy-<image>`), push only after the scan passes
-- [ ] T059 [US5] `release.yml`: the same scan before tagging; a failing scan keeps `latest` off the image and fails the job; the scan report attached to the release
-- [ ] T060 [US5] Registry row `sbom` (job) and the Trivy result inside `images`; docs (`docs/deployment/docker.md`, `docs/development/ci-cd.md`, `.github/VERSIONING.md` if the release tiers change); changelog fragment
+- [x] T055 [US5] `project/plugins.sbt`: `com.github.sbt` % `sbt-sbom` % `0.7.0`; `build.sbt`: `makeBom` on the root's `Runtime` configuration, CycloneDX 1.6 JSON, output `target/fukuii-sbom.json`
+- [x] T056 [US5] `release.yml`: replace the hand-written `sbom.json` with `sbt makeBom`; attach it on every tier (closes the B-590 mismatch where the notes list an SBOM the patch tier never attaches)
+- [x] T057 [US5] `nightly.yml` `distro`: generate the SBOM and attach it to the nightly pre-release
+- [x] T058 [US5] `nightly.yml` `images`: build each image locally (`load: true`), scan with Trivy (pinned by SHA; `--ignore-unfixed --severity CRITICAL --exit-code 1`; full HIGH+ report as SARIF, category `trivy-<image>`), push only after the scan passes
+- [x] T059 [US5] `release.yml`: the same scan before tagging; a failing scan keeps `latest` off the image and fails the job; the scan report attached to the release
+- [x] T060 [US5] Registry row `sbom` (job) and the Trivy result inside `images`; docs (`docs/deployment/docker.md`, `docs/development/ci-cd.md`, `.github/VERSIONING.md` if the release tiers change); changelog fragment
+  - As built (S9): the SBOM is CycloneDX 1.7 (sbt-sbom 0.7.0's default; 1.6 was the plan) of the root's `Runtime`
+    configuration; it is built in the nightly `distro` job, so the registry has no separate `sbom` row: the `distro`
+    and `images` rows say what they cover. Trivy runs from its image pinned by digest (0.77.0) through
+    `scripts/ci/trivy_scan.sh` (exit 0 pass, 1 a fixable CRITICAL, 2 a broken scan), not from `aquasecurity/trivy-action`,
+    whose tags were rewritten with malicious code in March 2026. The nightly pushes the scanned image itself
+    (`docker push`). In `release.yml` the image is published after the release, which Immutable Releases then close
+    to assets, so `create-release` builds and scans the image to attach the report, and `build-and-push-image` scans
+    again before it pushes (its push rebuilds from the cache for the provenance and SBOM attestations). First run
+    against the stale `:nightly` (0.14.0): 3 fixable CRITICALs, netty-handler 4.1.131 and bcprov 1.84, both already
+    upgraded on staging (4.1.142, 1.87).
 - [ ] T061 [US5] FR-011, the maintainer's: turn on secret scanning and push protection; then run quickstart Q9's push test from a throwaway branch and record the result here
 
 ### S10: CBOM (backlog item: CBOM), needs S9
