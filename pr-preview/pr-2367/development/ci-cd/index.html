@@ -6981,7 +6981,8 @@
 <p><strong>Purpose:</strong> The development build of staging. A push to staging no longer cuts a release (B-942); instead, each
 night that staging has moved, this workflow publishes the distribution ZIP and assembly JAR as the pre-release
 <code>nightly-YYYYMMDD-&lt;sha7&gt;</code>, pushes the images tagged <code>nightly</code> and <code>nightly-YYYYMMDD</code>, and runs the comprehensive
-suite (Tier 3) on the same commit. From v0.16.0, publishing waits for Tier 3 to pass (B-944). For a release, see <code>.github/VERSIONING.md</code>.</p>
+suite (Tier 3) on the same commit, and scapegoat on every module counted against <code>.github/scapegoat-budget.txt</code>,
+a ratchet that only goes down (B-952). From v0.16.0, publishing waits for Tier 3 to pass (B-944). For a release, see <code>.github/VERSIONING.md</code>.</p>
 <hr />
 <h3 id="fast-distro-workflow-fast-distroyml">⚡ Fast Distro Workflow (<code>fast-distro.yml</code>)<a class="headerlink" href="#fast-distro-workflow-fast-distroyml" title="Permanent link">&para;</a></h3>
 <p><strong>Triggers:</strong> Manual dispatch only</p>
