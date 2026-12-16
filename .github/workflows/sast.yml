@@ -13,6 +13,10 @@ name: SAST (Semgrep)
 # main sources reach, and nothing they no longer reach (scripts/ci/cbom/check_drift.py); the release and nightly render
 # that registry into the published SBOM.
 #
+# The `probe-selftest` job (spec 037 S5, B-953) runs the self-tests of the hostile-input probe tooling (scripts/probe):
+# transports, health readings, the counts-only report and its encrypted reproducers, and the exposure probe against
+# fake nodes. Its method table is checked against JsonRpcController, so a Scala change that adds a namespace runs it.
+#
 # Semgrep runs offline and pinned (scripts/ci/sast/requirements.txt, hash-locked): no registry rules, no metrics. The
 # check is outside the required set until it has run two weeks without a false positive (tasks T024); it never uses
 # continue-on-error (FR-013).
@@ -26,6 +30,8 @@ on:
       - 'scripts/ci/sast/**'
       - 'security/cbom/**'
       - 'scripts/ci/cbom/**'
+      - 'scripts/probe/**'
+      - 'specs/037-comprehensive-and-security-testing/contracts/probe-report.schema.json'
       - '.github/workflows/sast.yml'
   push:
     branches: [staging, main]
@@ -36,6 +42,8 @@ on:
       - 'scripts/ci/sast/**'
       - 'security/cbom/**'
       - 'scripts/ci/cbom/**'
+      - 'scripts/probe/**'
+      - 'specs/037-comprehensive-and-security-testing/contracts/probe-report.schema.json'
       - '.github/workflows/sast.yml'
   workflow_dispatch:
 
@@ -119,3 +127,22 @@ jobs:
 
       - name: Registry against the sources
         run: python -I scripts/ci/cbom/check_drift.py
+
+  probe-selftest:
+    name: Probe self-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Install the probe tooling (pinned, hash-checked)
+        run: python -m pip install --disable-pip-version-check --require-hashes -r scripts/probe/requirements.txt
+
+      - name: Self-test
+        run: python -I -W error::ResourceWarning scripts/probe/test_probe.py

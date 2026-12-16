@@ -1,0 +1,58 @@
+{
+  "_comment": "What scripts/probe/conf/eth-dev.conf serves without authentication (spec 037 R11): the namespaces per transport (null: the transport is off), GraphQL, and the namespaces that are enabled but have no service outside test mode, so may stay silent. Keep in step with the conf's http.apis / ws.apis / ipc.apis (test_probe.py checks).",
+  "http": [
+    "eth",
+    "net",
+    "web3",
+    "fukuii",
+    "personal",
+    "debug",
+    "admin",
+    "miner",
+    "txpool",
+    "trace",
+    "qa",
+    "test",
+    "testing",
+    "mcp",
+    "subscribe"
+  ],
+  "ws": [
+    "eth",
+    "net",
+    "web3",
+    "fukuii",
+    "personal",
+    "debug",
+    "admin",
+    "miner",
+    "txpool",
+    "trace",
+    "qa",
+    "test",
+    "testing",
+    "mcp",
+    "subscribe"
+  ],
+  "ipc": [
+    "eth",
+    "net",
+    "web3",
+    "fukuii",
+    "personal",
+    "debug",
+    "admin",
+    "miner",
+    "txpool",
+    "trace",
+    "qa",
+    "test",
+    "testing",
+    "mcp",
+    "subscribe"
+  ],
+  "graphql": true,
+  "dormant": [
+    "test"
+  ]
+}
