@@ -8,8 +8,10 @@ transport does not serve. It then checks:
 
   exposure   a namespace answers that the profile does not enable on that transport; `rpc_modules` lists one that
              is not expected; a transport the profile leaves off answers; GraphQL answers when it is off; the Engine
-             API answers a call that has no JWT, or a JWT signed with another secret; a port listens on an address that
-             is not loopback (with --check-bind)
+             API answers a call that has no JWT, or a JWT signed with another secret; the node's process holds a TCP or
+             UDP socket bound to an address that is not loopback (with --pid: every socket it has, read from /proc, so
+             a listener no profile names is found too); a port accepts a connection on a non-loopback address (with
+             --check-bind)
   control    a namespace the profile enables does not answer (the probe's method table has drifted from the node);
              the Engine API does not answer a call with the right JWT; a transport the profile enables cannot be
              reached. Counted as exposure failures too: a probe that cannot see is not a pass.
@@ -21,7 +23,7 @@ shipped defaults of JsonRpcBaseController.JsonRpcConfig instead (test_probe.py k
 Only counts are printed and reported; what answered is a reproducer, encrypted by report.py (research R12).
 
     exposure.py --expect FILE | --defaults  --http URL [--ws URL] [--ipc PATH] [--engine URL --jwt-secret FILE]
-                [--check-bind PORT ...] [--family etc|eth --commit SHA --report-dir DIR]
+                [--pid PID] [--check-bind PORT ...] [--family etc|eth --commit SHA --report-dir DIR]
 """
 
 from __future__ import annotations
@@ -206,8 +208,61 @@ def check_bind(ports: list[int], result: Result) -> None:
             pass
 
 
+# /proc/net/{tcp,tcp6,udp,udp6}: socket state 0A is LISTEN (TCP); an unconnected UDP socket is 07
+TCP_LISTEN, UDP_UNCONNECTED = "0A", "07"
+
+
+def _proc_address(hexaddr: str) -> tuple[str, int]:
+    """`0100007F:1F90` or a 32-digit IPv6 form, as /proc/net/* writes them (each 32-bit word little-endian)."""
+    host, port = hexaddr.split(":")
+    raw = bytes.fromhex(host)
+    words = b"".join(raw[i:i + 4][::-1] for i in range(0, len(raw), 4))
+    return socket.inet_ntop(socket.AF_INET if len(words) == 4 else socket.AF_INET6, words), int(port, 16)
+
+
+def is_loopback(addr: str) -> bool:
+    return addr.startswith("127.") or addr == "::1" or addr.startswith("::ffff:127.")
+
+
+def process_sockets(pid: int, proc: Path = Path("/proc")) -> list[tuple[str, str, int]]:
+    """(protocol, address, port) of every listening TCP socket and bound UDP socket the process holds."""
+    inodes = set()
+    for fd in (proc / str(pid) / "fd").iterdir():
+        try:
+            target = os.readlink(fd)
+        except OSError:
+            continue
+        if target.startswith("socket:["):
+            inodes.add(target[8:-1])
+    found = []
+    for proto, state in (("tcp", TCP_LISTEN), ("tcp6", TCP_LISTEN), ("udp", UDP_UNCONNECTED), ("udp6", UDP_UNCONNECTED)):
+        table = proc / str(pid) / "net" / proto
+        if not table.is_file():
+            continue
+        for line in table.read_text().splitlines()[1:]:
+            cols = line.split()
+            if len(cols) > 9 and cols[3] == state and cols[9] in inodes:
+                addr, port = _proc_address(cols[1])
+                found.append((proto.rstrip("6"), addr, port))
+    return sorted(set(found))
+
+
+def check_process(pid: int, result: Result, proc: Path = Path("/proc")) -> None:
+    try:
+        sockets = process_sockets(pid, proc)
+    except OSError as e:
+        result.add("control", "bind", f"cannot read the sockets of process {pid}: {e.__class__.__name__}")
+        return
+    result.calls += 1
+    if not sockets:
+        result.add("control", "bind", f"process {pid} holds no listening socket")
+    for proto, addr, port in sockets:
+        if not is_loopback(addr):
+            result.add("exposure", "bind", f"{proto} {addr}:{port} is bound beyond loopback")
+
+
 def run(expect: dict[str, Any], http: str | None, ws: str | None, ipc: str | None, engine: str | None,
-        jwt_secret: Path | None, bind_ports: list[int], timeout: float) -> Result:
+        jwt_secret: Path | None, bind_ports: list[int], timeout: float, pid: int | None = None) -> Result:
     result = Result()
     dormant = set(expect.get("dormant") or [])
     for kind, endpoint in (("http", http), ("ws", ws), ("ipc", ipc)):
@@ -219,6 +274,8 @@ def run(expect: dict[str, Any], http: str | None, ws: str | None, ipc: str | Non
         if jwt_secret is None:
             raise SystemExit("--engine needs --jwt-secret, for the positive control")
         check_engine(engine, read_jwt_secret(jwt_secret), result, timeout)
+    if pid is not None:
+        check_process(pid, result)
     if bind_ports:
         check_bind(bind_ports, result)
     return result
@@ -234,6 +291,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ipc", help="IPC socket path")
     ap.add_argument("--engine", help="Engine API URL (ETH)")
     ap.add_argument("--jwt-secret", type=Path)
+    ap.add_argument("--pid", type=int, help="the node's process: every socket it holds must be on loopback")
     ap.add_argument("--check-bind", type=int, nargs="*", default=[], metavar="PORT")
     ap.add_argument("--timeout", type=float, default=5.0)
     ap.add_argument("--family", choices=["etc", "eth"])
@@ -244,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
 
     started = time.monotonic()
     alive_before = health.alive(a.http)[0] if a.http else None
-    result = run(expect, a.http, a.ws, a.ipc, a.engine, a.jwt_secret, a.check_bind, a.timeout)
+    result = run(expect, a.http, a.ws, a.ipc, a.engine, a.jwt_secret, a.check_bind, a.timeout, a.pid)
     alive_after = health.alive(a.http)[0] if a.http else None
     exposed = sum(f.kind == "exposure" for f in result.findings)
     controls = sum(f.kind == "control" for f in result.findings)

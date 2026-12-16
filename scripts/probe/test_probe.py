@@ -26,6 +26,7 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import cl_driver  # noqa: E402
 import exposure  # noqa: E402
 import health  # noqa: E402
 import report  # noqa: E402
@@ -389,6 +390,29 @@ class ExposureTest(unittest.TestCase):
         finally:
             stop(open_server)
 
+    def test_process_sockets_finds_a_wildcard_listener_by_pid(self) -> None:
+        with socket.socket() as wide, socket.socket() as narrow, \
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+            wide.bind(("0.0.0.0", 0))
+            wide.listen()
+            narrow.bind(("127.0.0.1", 0))
+            narrow.listen()
+            udp.bind(("127.0.0.1", 0))
+            found = exposure.process_sockets(os.getpid())
+            self.assertIn(("tcp", "0.0.0.0", wide.getsockname()[1]), found)
+            self.assertIn(("tcp", "127.0.0.1", narrow.getsockname()[1]), found)
+            self.assertIn(("udp", "127.0.0.1", udp.getsockname()[1]), found)
+            result = exposure.Result()
+            exposure.check_process(os.getpid(), result)
+            self.assertEqual([f.detail for f in result.findings if f.kind == "exposure"],
+                             [f"tcp 0.0.0.0:{wide.getsockname()[1]} is bound beyond loopback"])
+
+    def test_proc_addresses(self) -> None:
+        self.assertEqual(exposure._proc_address("0100007F:1F90"), ("127.0.0.1", 8080))
+        self.assertEqual(exposure._proc_address("00000000000000000000000001000000:0050"), ("::1", 80))
+        self.assertTrue(exposure.is_loopback("::ffff:127.0.0.1"))
+        self.assertFalse(exposure.is_loopback("0.0.0.0"))
+
     def test_bind_check_finds_a_wildcard_listener(self) -> None:
         if exposure.non_loopback_ipv4() is None:
             self.skipTest("no non-loopback address on this host")
@@ -401,6 +425,133 @@ class ExposureTest(unittest.TestCase):
             exposure.check_bind([wide.getsockname()[1], narrow.getsockname()[1]], result)
             self.assertEqual([f.where for f in result.findings], ["bind"])
             self.assertIn(str(wide.getsockname()[1]), result.findings[0].detail)
+
+
+class FakeEngine:
+    """An execution client as the CL driver sees it: blocks by number, and the Engine API behind a JWT."""
+
+    def __init__(self, secret: bytes, amsterdam: bool) -> None:
+        self.secret, self.amsterdam = secret, amsterdam
+        genesis = {"number": "0x0", "hash": "0x" + "00" * 31 + "01", "timestamp": "0x0"}
+        if amsterdam:
+            genesis["slotNumber"] = "0x0"
+        self.chain = [genesis]
+        self.calls: list[tuple[str, list[Any]]] = []
+        self.pending: dict[str, Any] = {}
+
+    def handle(self, body: dict[str, Any], auth: str | None) -> tuple[int, Any]:
+        method, params = body["method"], body.get("params", [])
+        ok = {"jsonrpc": "2.0", "id": body.get("id")}
+        if method == "eth_getBlockByNumber":
+            tag = params[0]
+            return 200, dict(ok, result=self.chain[-1] if tag == "latest" else self.chain[int(tag, 16)])
+        if not _valid_jwt(auth, self.secret):
+            return 401, "unauthorized"
+        self.calls.append((method, params))
+        if method.startswith("engine_forkchoiceUpdated"):
+            if params[1] is None:
+                head = params[0]["headBlockHash"]
+                self.chain.append(self.pending.pop(head))
+                return 200, dict(ok, result={"payloadStatus": {"status": "VALID"}, "payloadId": None})
+            parent = self.chain[-1]
+            n = int(parent["number"], 16) + 1
+            block = {"number": hex(n), "hash": "0x" + f"{n:064x}", "timestamp": params[1]["timestamp"]}
+            if self.amsterdam:
+                block["slotNumber"] = params[1]["slotNumber"]
+            self.pending["id"] = block
+            return 200, dict(ok, result={"payloadStatus": {"status": "VALID"}, "payloadId": "0x01"})
+        if method.startswith("engine_getPayload"):
+            block = self.pending.pop("id")
+            self.pending[block["hash"]] = block
+            payload = {"blockHash": block["hash"], "blockNumber": block["number"]}
+            return 200, dict(ok, result={"executionPayload": payload,
+                                         "blobsBundle": {"commitments": ["0x" + "ab" * 48], "proofs": [], "blobs": []},
+                                         "executionRequests": ["0x0100"]})
+        if method.startswith("engine_newPayload"):
+            return 200, dict(ok, result={"status": "VALID"})
+        return 200, dict(ok, error={"code": -32601, "message": "no"})
+
+
+def serve_engine(engine: FakeEngine) -> tuple[socketserver.TCPServer, str]:
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_POST(self) -> None:  # noqa: N802
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            status, obj = engine.handle(body, self.headers.get("Authorization"))
+            data = obj.encode() if isinstance(obj, str) else json.dumps(obj).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+class ClDriverTest(unittest.TestCase):
+    def test_versioned_hash(self) -> None:
+        commitment = "0x" + "ab" * 48
+        h = cl_driver.versioned_hash(commitment)
+        self.assertEqual(len(h), 66)
+        self.assertTrue(h.startswith("0x01"))
+        self.assertEqual(h[4:], hashlib.sha256(bytes.fromhex("ab" * 48)).hexdigest()[2:])
+
+    def drive(self, amsterdam: bool) -> tuple[FakeEngine, cl_driver.Driver]:
+        secret = os.urandom(32)
+        engine = FakeEngine(secret, amsterdam)
+        server, url = serve_engine(engine)
+        self.addCleanup(stop, server)
+        driver = cl_driver.Driver(url, url, secret, timeout=2, seed=5)
+        driver.detect()
+        for _ in range(3):
+            driver.step()
+        return engine, driver
+
+    def test_amsterdam_sequence(self) -> None:
+        engine, driver = self.drive(amsterdam=True)
+        self.assertIs(driver.fork, cl_driver.AMSTERDAM)
+        self.assertEqual(len(engine.chain), 4)
+        methods = [m for m, _ in engine.calls]
+        self.assertEqual(methods[:4], ["engine_forkchoiceUpdatedV4", "engine_getPayloadV6", "engine_newPayloadV5",
+                                       "engine_forkchoiceUpdatedV4"])
+        attrs = engine.calls[0][1][1]
+        self.assertEqual(attrs["slotNumber"], "0x1")
+        self.assertEqual(attrs["withdrawals"], [])
+        self.assertEqual(engine.calls[4][1][1]["slotNumber"], "0x2")
+        payload, hashes, root, requests = engine.calls[2][1]
+        self.assertEqual(hashes, [cl_driver.versioned_hash("0x" + "ab" * 48)])
+        self.assertEqual(root, attrs["parentBeaconBlockRoot"])
+        self.assertEqual(requests, ["0x0100"])
+        stamps = [int(b["timestamp"], 16) for b in engine.chain]
+        self.assertEqual(stamps, sorted(set(stamps)))
+
+    def test_osaka_sequence_has_no_slot_number(self) -> None:
+        engine, driver = self.drive(amsterdam=False)
+        self.assertIs(driver.fork, cl_driver.OSAKA)
+        self.assertEqual([m for m, _ in engine.calls][:3],
+                         ["engine_forkchoiceUpdatedV3", "engine_getPayloadV5", "engine_newPayloadV4"])
+        self.assertNotIn("slotNumber", engine.calls[0][1][1])
+
+    def test_a_wrong_genesis_is_refused(self) -> None:
+        secret = os.urandom(32)
+        server, url = serve_engine(FakeEngine(secret, True))
+        self.addCleanup(stop, server)
+        with self.assertRaises(cl_driver.EngineError):
+            cl_driver.Driver(url, url, secret, timeout=2).detect("0x" + "ff" * 32)
+
+    def test_a_bad_secret_is_an_engine_error(self) -> None:
+        engine = FakeEngine(os.urandom(32), True)
+        server, url = serve_engine(engine)
+        self.addCleanup(stop, server)
+        driver = cl_driver.Driver(url, url, os.urandom(32), timeout=2)
+        driver.detect()
+        with self.assertRaises(cl_driver.EngineError):
+            driver.step()
+        self.assertEqual(engine.calls, [])
 
 
 if __name__ == "__main__":
