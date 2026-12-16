@@ -70,9 +70,10 @@ above (but coverage) failed or was cancelled
 **Purpose:** The development build of staging (B-942), which replaced the release cut on every push to staging.
 If staging has moved since the newest nightly pre-release, it builds that commit (a schedule runs on main, so every
 job checks out the resolved staging SHA) and:
-1. publishes the distribution ZIP and assembly JAR, with `SHA256SUMS`, as the pre-release `nightly-YYYYMMDD-<sha7>`;
-2. pushes every image with tags `nightly` and `nightly-YYYYMMDD`;
-3. runs `testComprehensive` (Tier 3) on the same commit. The pre-release does not wait for it (B-941).
+1. runs `testComprehensive` (Tier 3) on that commit;
+2. only if Tier 3 passed, pushes every image with tags `nightly` and `nightly-YYYYMMDD`;
+3. and publishes the distribution ZIP and assembly JAR, with `SHA256SUMS`, as the pre-release
+   `nightly-YYYYMMDD-<sha7>`. While Tier 3 is red (B-941, spec 037) no nightly is published.
 
 ---
 

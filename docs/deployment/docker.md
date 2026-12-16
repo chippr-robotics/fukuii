@@ -783,7 +783,7 @@ git push origin v1.0.0
 
 ### Nightly Build Workflow (`.github/workflows/nightly.yml`)
 
-**Triggered by:** Scheduled daily at 03:30 UTC when staging has moved since the last nightly, or manually via workflow_dispatch
+**Triggered by:** Scheduled daily at 03:30 UTC when staging has moved since the last nightly, or manually via workflow_dispatch. Images are pushed only after the comprehensive suite (Tier 3) passes on that commit.
 
 **Purpose:** Builds every container image from the current staging commit (a scheduled run checks out staging, not main) for testing and development.
 

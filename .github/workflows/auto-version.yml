@@ -16,10 +16,12 @@ on:
   workflow_dispatch:
     inputs:
       increment_type:
-        description: 'Version increment type. Major bumps must be run manually.'
+        description: 'Version increment type. Major bumps must be chosen explicitly.'
         required: true
         type: choice
-        default: major
+        # patch (B-942): a dispatch is now the only way to cut a release, so the default must be
+        # the smallest one; minor and major are chosen on purpose.
+        default: patch
         options:
           - major
           - minor

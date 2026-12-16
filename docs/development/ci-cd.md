@@ -64,9 +64,9 @@ This directory contains the GitHub Actions workflows for continuous integration,
 **Triggers:** Daily at 03:30 UTC, Manual dispatch
 
 **Purpose:** The development build of staging. A push to staging no longer cuts a release (B-942); instead, each
-night that staging has moved, this workflow publishes the distribution ZIP and assembly JAR as the pre-release
-`nightly-YYYYMMDD-<sha7>`, pushes the images tagged `nightly` and `nightly-YYYYMMDD`, and runs the comprehensive
-suite (Tier 3) on the same commit. For a release, see `.github/VERSIONING.md`.
+night that staging has moved, this workflow runs the comprehensive suite (Tier 3) on it and, only if that passes,
+publishes the distribution ZIP and assembly JAR as the pre-release `nightly-YYYYMMDD-<sha7>` and pushes the images
+tagged `nightly` and `nightly-YYYYMMDD`. For a release, see `.github/VERSIONING.md`.
 
 ---
 

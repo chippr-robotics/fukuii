@@ -10,9 +10,11 @@ name: Nightly Build
 #   - fast-distro.yml's scheduled pre-release, which built main's default-branch checkout.
 #
 # A schedule runs on the default branch (main), so every job checks out the staging commit the
-# `select` job resolved, never the triggering ref. The binaries are not gated on Tier 3: staging
-# has passed the PR gate commit by commit, and Tier 3 has been red since 2026-11 (B-941), which
-# would otherwise stop every nightly. Its verdict is in this run, beside the pre-release.
+# `select` job resolved, never the triggering ref. Nothing is published unless Tier 3 passes on
+# that commit: the images and the pre-release wait for `comprehensive`. Tier 3 has been red since
+# 2026-11 (B-941, spec 037), so no nightly is published until it is green again; that is
+# deliberate (maintainer's decision, 2026-12-16): a nightly that failed the full suite is not one
+# to hand to testers.
 
 on:
   schedule:
@@ -133,7 +135,7 @@ jobs:
 
   images:
     name: Image (${{ matrix.image.name }})
-    needs: select
+    needs: [select, comprehensive]
     if: needs.select.outputs.build == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -196,7 +198,7 @@ jobs:
 
   publish:
     name: Publish pre-release
-    needs: [select, distro, images]
+    needs: [select, distro, images, comprehensive]
     if: needs.select.outputs.build == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -222,9 +224,8 @@ jobs:
           cat > notes.md <<EOF
           Nightly build of staging at ${SHA} (version.sbt ${VERSION}).
 
-          Not a release: for testing and development only. Every commit in it passed the
-          pull-request gate; the comprehensive suite (Tier 3) for this commit runs in
-          ${RUN_URL} and is not a condition of this pre-release.
+          Not a release: for testing and development only. This commit passed the
+          comprehensive suite (Tier 3) in ${RUN_URL}.
 
           Images: \`chipprbots/fukuii*:nightly-${DATE}\` and \`ghcr.io/${REPO}*:nightly-${DATE}\`
           (\`:nightly\` moves to the newest). Checksums are in \`SHA256SUMS\`.

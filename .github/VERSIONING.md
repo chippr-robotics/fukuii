@@ -11,7 +11,7 @@ Versions follow semantic versioning: `MAJOR.MINOR.PATCH`
 1. **A push to staging releases nothing** (B-942, 2026-12-16). Until then every push bumped the patch version, tagged
    it and published a patch-tier release, which put a bot commit behind every merge and a release on every PR. The
    development build of staging is now the nightly (`nightly.yml`): a dated pre-release `nightly-YYYYMMDD-<sha>` and
-   the `:nightly` images, built only when staging has moved. `version.sbt` on staging names the last release until
+   the `:nightly` images, built only when staging has moved and published only when Tier 3 passes. `version.sbt` on staging names the last release until
    the next one is cut.
    **Patch (`0.0.+1`)**: dispatched by hand on staging, like a minor:
    ```bash
@@ -41,8 +41,8 @@ Versions follow semantic versioning: `MAJOR.MINOR.PATCH`
     dispatch failed.
 - **release.yml**: builds the release from the tag (`ref: v<version>`): distribution ZIP and assembly
   JAR, release notes (not `CHANGELOG.md`), SBOM, and on the full tier signed Docker images with SLSA provenance.
-- **nightly.yml**: each night, if staging has moved, the distribution ZIP and assembly JAR as a dated pre-release,
-  the `:nightly` / `:nightly-YYYYMMDD` images, and the comprehensive suite (Tier 3) on the same commit.
+- **nightly.yml**: each night, if staging has moved, the comprehensive suite (Tier 3) on it, and only if that passes,
+  the distribution ZIP and assembly JAR as a dated pre-release and the `:nightly` / `:nightly-YYYYMMDD` images.
 - **release-drafter.yml**: keeps a draft release updated with categorized changes as PRs merge.
 
 ## Releasing a minor version (checklist)
