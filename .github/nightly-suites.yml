@@ -23,6 +23,13 @@ suites:
     gating: true
     note: ethereum-tests-nightly.yml, called on the same commit. Its ethereum/tests steps still continue on error (gate ethereum-tests-nightly, informational).
 
+  - id: scapegoat
+    name: Scapegoat ratchet (all modules, against .github/scapegoat-budget.txt)
+    kind: job
+    job: scapegoat
+    gating: false
+    note: Spec 037 S4 (B-952). Non-gating for two weeks from its first night, then gating (T027).
+
   - id: distro
     name: Distribution build (zip, assembly JAR)
     kind: job

@@ -288,11 +288,54 @@ jobs:
     with:
       sha: ${{ needs.select.outputs.sha }}
 
+  # Spec 037 S4 (B-952): scapegoat's inspections on every module, counted against .github/scapegoat-budget.txt. More
+  # findings than the budget is red; fewer prints the lower budget to commit, so the count only goes down.
+  scapegoat:
+    name: Scapegoat ratchet
+    needs: select
+    if: needs.select.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.select.outputs.sha }}
+          submodules: recursive
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+          cache: 'sbt'
+
+      - name: Set up SBT
+        uses: ./.github/actions/setup-sbt
+
+      - name: Run scapegoat (one sbt run per module; see the script's header)
+        run: scripts/ci/sast/run_scapegoat.sh
+
+      - name: Count against the budget
+        run: >-
+          python3 -I scripts/ci/sast/scapegoat_count.py --budget .github/scapegoat-budget.txt
+          --summary "$GITHUB_STEP_SUMMARY" target bytes/target crypto/target rlp/target
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: scapegoat-reports-${{ github.run_number }}
+          path: |
+            **/target/scala-*/scapegoat-report/**
+          retention-days: 30
+          if-no-files-found: warn
+
   # Spec 037 User Story 1 (B-946): one table for the night, from .github/nightly-suites.yml. It is red when a gating
   # suite is, and it names a suite red two nights running. It reads the previous night's verdict.json to count.
   verdict:
     name: Nightly verdict
-    needs: [select, distro, images, publish, comprehensive, ethereum-tests]
+    needs: [select, distro, images, publish, comprehensive, ethereum-tests, scapegoat]
     if: always() && needs.select.outputs.build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -186,3 +186,22 @@ repository at staging `3b9658e44` and from Maven Central / GitHub.
 
 - **Decision**: the maintainer's to enable (Settings → Code security). No code. The plan only checks the result:
   quickstart Q9 pushes a dummy token from a throwaway branch after it is on.
+
+## R17. CBOM (FR-014, User Story 5 scenario 4)
+
+- **Decision**: a curated registry in the repository (`security/cbom/crypto-assets.yaml`): one entry per algorithm,
+  protocol and key/material type (secp256k1 ECDSA and recovery, Keccak-256, SHA-256, RIPEMD-160, the BLAKE2b F
+  function, BN254 and BLS12-381 precompiles, KZG, P-256, ECIES with AES-128-CTR and HMAC-SHA256 for RLPx, the keystore's
+  KDFs and cipher, JWT HS256 for the Engine API, the TLS profiles, Ethash, the post-quantum verifiers), each with its
+  CycloneDX `cryptoProperties`, the SBOM component (BouncyCastle, jblst, ckzg, the JCA) that implements it, and the code
+  that uses it. A script renders it as `cryptographic-asset` components and `dependencies` into the S9 SBOM, so one
+  CycloneDX 1.6 document carries both. A drift check (a Semgrep rule set over the main sources plus an import scan for
+  the crypto libraries) fails CI when code reaches a cryptographic API or library no entry names.
+- **Rationale**: the existing CBOM generators (IBM's sonar-cryptography and CBOMkit) analyse Java and Python source, not
+  Scala, and an inferred inventory would miss the consensus primitives fukuii implements itself. A curated registry
+  with a drift check stays exact and reviewable, and the quantum security levels in it are the input the
+  post-quantum migration (spec 032, watchword) needs.
+- **Alternatives**: CBOMkit over the assembly JAR's bytecode (rejected for now: no Scala support, and library-internal
+  uses would flood the inventory; revisit if it gains JVM bytecode analysis); a separate CBOM file (rejected: CycloneDX
+  1.6 puts cryptographic assets in the same BOM, linked to the components that provide them).
+
