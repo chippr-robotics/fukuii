@@ -186,6 +186,7 @@ nav:
       - Tracker: development/tracker/index.md
     - Testing:
       - testing/README.md
+      - Testing and Security Methodology: testing/TESTING_AND_SECURITY_METHODOLOGY.md
       - Test Tagging Guide: testing/TEST_TAGGING_GUIDE.md
       - Ethereum Tests: testing/ETHEREUM_TESTS_CI_INTEGRATION.md
       - KPI Monitoring: testing/KPI_MONITORING_GUIDE.md
