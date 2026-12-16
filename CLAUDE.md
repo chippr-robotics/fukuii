@@ -46,6 +46,7 @@ config uses `OsakaOpCodes` / `forTimestamp()`.
 | `./scripts/fukuii-test essential` | Full testEssential via wrapper | **End of thread only, once** — 24 min, do not run between phases |
 | `./scripts/fukuii-test quick` | `crypto / testOnly -- -l DifferentialTest` (~35 s); plain `crypto / test` adds the full recovery differential (B-870, ~3.5 min), which CI runs in its own step on PRs touching `ECDSASignature.scala` and weekly in `testComprehensive` | Fast smoke check of the crypto sub-module |
 | `sbt testEssential` | Tier 1 full suite (24 min, 7,219 root tests plus rlp 46, bytes 11, crypto 101) | End of thread only — stalls development if run mid-thread |
+| `sbt testEssentialShard-<shard>` | One CI shard of Tier 1 (`project/tier1-shards.txt`: node, consensus, rpc, network), no compile-all | Reproduce a red Tier 1 shard from CI (B-937) |
 | `sbt testStandard` | Tier 2 tests | Before opening a PR |
 | `sbt testComprehensive` | Tier 3 full compliance suite (<3 h) | Release gate only |
 | `sbt testVM testCrypto` | Tagged test subsets | Targeted validation of specific subsystem |
