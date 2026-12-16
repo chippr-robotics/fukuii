@@ -31,11 +31,11 @@ suites:
     note: Spec 037 S4 (B-952). Non-gating for two weeks from its first night, then gating (T027).
 
   - id: distro
-    name: Distribution build (zip, assembly JAR, CycloneDX SBOM)
+    name: Distribution build (zip, assembly JAR, CycloneDX SBOM with the CBOM)
     kind: job
     job: distro
     gating: true
-    note: Spec 037 S9 (B-957). The SBOM (sbt makeBom) is built in this job and attached to the pre-release.
+    note: Spec 037 S9 (B-957) and S10 (B-961). The SBOM (sbt makeBom), with the CBOM rendered into it and validated, is built in this job and attached to the pre-release.
 
   - id: images
     name: Container images (built, Trivy-scanned, pushed)
@@ -75,12 +75,12 @@ suites:
     note: As eest-amsterdam.
 
   - id: sast
-    name: SAST, Semgrep with the project rules (spec 037 S2)
+    name: SAST, Semgrep with the project rules (spec 037 S2), and the CBOM drift check (S10)
     kind: lookup
     workflow: sast.yml
     event: push
     gating: false
-    note: Runs on a staging push that touches Scala or the rules; missing on a night whose commits did not. Gating after two weeks without a false positive.
+    note: Runs on a staging push that touches Scala, the rules or the CBOM registry; missing on a night whose commits did not. Gating after two weeks without a false positive. Its `cbom` job fails when security/cbom/crypto-assets.yaml misses a cryptographic API the sources use (B-961).
 
   - id: hive-full
     name: Hive full pass (weekly)

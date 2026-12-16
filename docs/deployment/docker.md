@@ -604,7 +604,8 @@ Every published image is scanned with [Trivy](https://trivy.dev) before it is pu
 (`scripts/ci/trivy_scan.sh`, spec 037 S9). The nightly does not push an image that has a CRITICAL vulnerability with
 a fix; a release with one publishes its version tag but keeps `latest` on the previous image. The HIGH and CRITICAL
 report of a release image is a release asset, `fukuii-image-scan-<version>.txt`; the release's own SBOM,
-`fukuii-sbom-<version>.json` (CycloneDX, generated from the build), lists every library the distribution ships.
+`fukuii-sbom-<version>.json` (CycloneDX, generated from the build), lists every library the distribution ships and
+every cryptographic algorithm, protocol and key type fukuii uses (the CBOM, `docs/development/cbom.md`).
 
 To scan an image yourself:
 ```bash
