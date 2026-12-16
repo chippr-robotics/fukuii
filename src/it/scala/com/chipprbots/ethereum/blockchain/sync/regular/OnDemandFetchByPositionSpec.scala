@@ -127,7 +127,10 @@ class OnDemandFetchByPositionSpec extends AnyFlatSpec with Matchers:
       withClue("the import completed: block 1 is the head and the anchor: ") {
         node.blockchainReader.getBestBlockNumber shouldBe 1
         node.blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(block1.header.hash)
-        pathState.anchor shouldBe Some(refOf(block1.header))
+        // The batch that wrote the best block also wrote the anchor, but the in-memory anchor is set only once the
+        // batch has returned (`StateMoveLog.inFlight`), so a read between the two still sees genesis: the nightly of
+        // 2026-12-13 did, under load (B-945). Wait out the batch in flight, as a view does.
+        pathState.clock.awaitRest()._2 shouldBe Some(refOf(block1.header))
       }
       withClue("the repaired row is the node, at its position: ") {
         rows.read(hole).map(ByteString(_)) shouldBe Some(holeNode)
