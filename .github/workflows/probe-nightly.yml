@@ -87,12 +87,14 @@ jobs:
         uses: ./.github/actions/setup-sbt
 
       # The devp2p probe is Scala (the Probe configuration): build it once and hand its classpath to the wrapper, so
-      # the cell's budget is not spent in sbt and no probe output passes through sbt's task streams.
+      # the cell's budget is not spent in sbt and no probe output passes through sbt's task streams. sbt-retry.sh runs
+      # it again only when a download failed (Maven Central answers 429 to busy runners); on success the last line is
+      # still the classpath.
       - name: Build the devp2p probe
         if: inputs.probe == 'devp2p'
         run: |
           set -euo pipefail
-          sbt -batch -Dsbt.supershell=false "export Probe / fullClasspath" | tee probe-cp.log
+          scripts/ci/sbt-retry.sh -batch -Dsbt.supershell=false "export Probe / fullClasspath" | tee probe-cp.log
           CP=$(tail -n 1 probe-cp.log)
           case "$CP" in /*) ;; *) echo "::error::no classpath from sbt export"; exit 1 ;; esac
           echo "FUKUII_PROBE_CP=$CP" >> "$GITHUB_ENV"
