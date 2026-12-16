@@ -323,6 +323,14 @@ with malformed and hostile input. S5 provides the node and the exposure probe, S
   - A request digest is printed, so two runs with the same seed can be shown to have sent the same bytes.
     `--skip-mutation` exists for local triage of a known finding only; the nightly never passes it.
 
+- **devp2p probe** (S7): `scripts/probe/devp2p_probe.py --run-dir RUN --profile etc|eth --out DIR [--seed N]
+  [--budget-seconds N] [--families handshake,framing,eth-snap,discovery] [--only SUBSTR]` runs the Scala probe
+  (`src/probe/scala/.../probe/`, the `Probe` sbt configuration, so it reuses the node's own codecs; `FUKUII_PROBE_CP`
+  holds a classpath from `sbt "export Probe / fullClasspath"` to skip sbt start-up). It keeps one well-behaved control
+  peer connected throughout, runs each case from its own loopback source address `127.7.x.y`, and judges the node by
+  the outcome (disconnect reason, silent close, held open, ignored) against the node's own decoder chain, by the new
+  ERROR lines in the log, the control peer, the blacklist, liveness, head and heap. Same seed, same cases.
+
 **Findings stay private** (research R12). A probe's report, `probe-report.json`, holds counts only. The reproducers
 are written only as `reproducers.age`, encrypted to the age public keys in `.github/security/probe-recipients.txt`;
 with no key listed they are withheld and the counts are all that leaves the runner. A key holder decrypts with

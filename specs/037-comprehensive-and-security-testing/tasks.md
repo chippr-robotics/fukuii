@@ -96,14 +96,18 @@
 
 ### S7: devp2p, RLPx, eth, snap and discovery probe (backlog item: devp2p probe), depends on S5
 
-- [ ] T044 [US4] `Probe` configuration in `build.sbt` (sources `src/probe/scala`, extends `Test` for the node's classes, formatted by `formatAll`/`formatCheck`), like `RpcTest`
-- [ ] T045 [US4] `src/probe/scala/com/chipprbots/ethereum/probe/DevP2PProbe.scala`: CLI (`--profile`, `--seed`, `--budget-seconds`, `--out`), a control peer that completes Hello and Status and stays connected, the case runner, the health checks via `scripts/probe/health.py`'s RPC calls, and the report via the JSON contract
-- [ ] T046 [P] [US4] `HandshakeCases.scala`: truncated auth, bad ECIES MAC, wrong version, oversized auth body, slow-loris
-- [ ] T047 [P] [US4] `FramingCases.scala`: bad frame MAC, header size larger than the frame, zero-length frame, over-max frame, Snappy bomb, Snappy length mismatch
-- [ ] T048 [P] [US4] `EthSnapCases.scala`: truncated RLP, over-deep nesting, counts past protocol limits, wrong request ids, unsolicited responses, for every `eth/68`–`eth/71` and `snap/1` message
-- [ ] T049 [P] [US4] `DiscoveryCases.scala`: discv4 bad signature, expired timestamp, oversized `Neighbours`, ENR with a huge sequence number; discv5 truncated packets
-- [ ] T050 [US4] Expected outcomes per case (disconnect reason, penalty, ignore), reviewed by herald against `network/` and the peer-scoring rules; the probe fails a case whose outcome differs
-- [ ] T051 [US4] Run S7 for 5 minutes per profile and record the first results (counts only) in research.md
+- [x] T044 [US4] `Probe` configuration in `build.sbt` (sources `src/probe/scala`, extends `Test` for the node's classes, formatted by `formatAll`/`formatCheck`), like `RpcTest`
+- [x] T045 [US4] `src/probe/scala/com/chipprbots/ethereum/probe/DevP2PProbe.scala`: CLI (`--profile`, `--seed`, `--budget-seconds`, `--out`), a control peer that completes Hello and Status and stays connected, the case runner, the health checks via `scripts/probe/health.py`'s RPC calls, and the report via the JSON contract
+- [x] T046 [P] [US4] `HandshakeCases.scala`: truncated auth, bad ECIES MAC, wrong version, oversized auth body, slow-loris
+- [x] T047 [P] [US4] `FramingCases.scala`: bad frame MAC, header size larger than the frame, zero-length frame, over-max frame, Snappy bomb, Snappy length mismatch
+- [x] T048 [P] [US4] `EthSnapCases.scala`: truncated RLP, over-deep nesting, counts past protocol limits, wrong request ids, unsolicited responses, for every `eth/68`–`eth/71` and `snap/1` message
+- [x] T049 [P] [US4] `DiscoveryCases.scala`: discv4 bad signature, expired timestamp, oversized `Neighbours`, ENR with a huge sequence number; discv5 truncated packets
+- [x] T050 [US4] Expected outcomes per case (disconnect reason, penalty, ignore), reviewed by herald against `network/` and the peer-scoring rules; the probe fails a case whose outcome differs
+- [x] T051 [US4] Run S7 for 5 minutes per profile and record the first results (counts only) in research.md
+
+  As built (B-955): 621 seeded cases. eth/70 and eth/71 are not negotiated on the default capability set, so their
+  message shapes are sent on an eth/68 or eth/69 session; negotiated eth/70 and eth/71 runs, pending-slot exhaustion,
+  a per-peer score oracle and node-initiated discovery traffic are follow-ups in the backlog.
 
 ### S8: nightly wiring (backlog item: nightly probes), depends on S5 to S7
 
