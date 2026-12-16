@@ -8,9 +8,17 @@ Versions follow semantic versioning: `MAJOR.MINOR.PATCH`
 
 ## Version Increment Rules
 
-1. **Patch (`0.0.+1`)**: `auto-version.yml` bumps the patch version on every push to `staging` (and
-   `develop`). It commits `chore: bump version to X.Y.Z`, tags `vX.Y.Z` and dispatches a patch-tier
-   `release.yml` (JAR and zip only).
+1. **A push to staging releases nothing** (B-942, 2026-12-16). Until then every push bumped the patch version, tagged
+   it and published a patch-tier release, which put a bot commit behind every merge and a release on every PR. The
+   development build of staging is now the nightly (`nightly.yml`): a dated pre-release `nightly-YYYYMMDD-<sha>` and
+   the `:nightly` images, built only when staging has moved (gated on Tier 3 from v0.16.0). `version.sbt` on staging names the last release until
+   the next one is cut.
+   **Patch (`0.0.+1`)**: dispatched by hand on staging, like a minor:
+   ```bash
+   gh workflow run auto-version.yml --ref staging -f increment_type=patch
+   ```
+   It commits `chore: bump version to X.Y.Z`, tags `vX.Y.Z` and dispatches a patch-tier `release.yml` (JAR and zip
+   only).
 2. **Minor (`0.+1.0`) and major**: set **on staging, before the promotion to main**, by dispatching
    auto-version by hand:
    ```bash
@@ -24,8 +32,8 @@ Versions follow semantic versioning: `MAJOR.MINOR.PATCH`
 ## Automation
 
 - **auto-version.yml**
-  - Job `auto-version` (every branch except main/master): bumps, commits, tags and dispatches
-    `release.yml` as described above.
+  - Job `auto-version` (a dispatch on any branch except main/master; no push runs it since B-942): bumps, commits,
+    tags and dispatches `release.yml` as described above.
   - Job `tag-release` (main/master): never commits. On a push it reads `version.sbt`; if `vX.Y.Z` is
     not tagged yet it tags the pushed commit and dispatches a **full-tier** `release.yml` (Docker,
     signing, SBOM). If the version is already tagged it does nothing. `gh workflow run
@@ -33,6 +41,9 @@ Versions follow semantic versioning: `MAJOR.MINOR.PATCH`
     dispatch failed.
 - **release.yml**: builds the release from the tag (`ref: v<version>`): distribution ZIP and assembly
   JAR, release notes (not `CHANGELOG.md`), SBOM, and on the full tier signed Docker images with SLSA provenance.
+- **nightly.yml**: each night, if staging has moved, the distribution ZIP and assembly JAR as a dated pre-release,
+  the `:nightly` / `:nightly-YYYYMMDD` images, and the comprehensive suite (Tier 3) on the same commit. From v0.16.0
+  Tier 3 gates the publishing (B-944).
 - **release-drafter.yml**: keeps a draft release updated with categorized changes as PRs merge.
 
 ## Releasing a minor version (checklist)
@@ -51,9 +62,7 @@ Versions follow semantic versioning: `MAJOR.MINOR.PATCH`
    `[Unreleased]`, and deletes the fragments; commit `CHANGELOG.md` and the deletions. `release.yml` does not touch
    `CHANGELOG.md` (it builds from the tag, and main takes no bot commits), so this step is by hand.
 2. Once that PR has merged, dispatch the minor bump on staging (rule 2 above) and wait for the bump commit. It must be
-   staging's last commit before the promotion: the release-prep merge deletes `changelog.d/*.md` files, which
-   `auto-version`'s `paths-ignore` does not cover, so a bump made before it would be followed by a patch bump to
-   X.Y.1 (0.13.0 release, 2026-11-28).
+   staging's last commit before the promotion, so that the tagged release is what the promotion merges.
 3. Open the promotion PR `staging` → `main` and merge it with **"Create a merge commit"** once the required checks
    pass. Do not label it `hive-full`: the full hive pass no longer runs on pull requests (2026-12-06). It runs weekly
    on staging (`hive-full.yml`, Saturday 08:00 UTC); read its latest verdict before the bump in step 2, and if
@@ -63,8 +72,8 @@ Versions follow semantic versioning: `MAJOR.MINOR.PATCH`
    assets and images after step 2, not after the merge. The promotion merge must therefore add nothing that is not
    already on staging (step 0); a merge-conflict resolution or a docs fix made on the promotion branch is on main
    but not in the release.
-5. For a patch release after a minor one (X.Y.1), the push to staging bumps, tags and publishes it at the patch tier
-   (JAR and zip only). Its release is immutable once published, so a full-tier re-run cannot change it (0.13.1: the
+5. For a patch release after a minor one (X.Y.1), dispatch the patch bump on staging (rule 1), which tags and
+   publishes it at the patch tier (JAR and zip only). Its release is immutable once published, so a full-tier re-run cannot change it (0.13.1: the
    re-run failed with "Cannot delete asset from an immutable release" and skipped Docker). To publish Docker images
    for it, dispatch `release.yml` with `version=X.Y.1`, `release_tier=full` and `images_only=true`, which skips the
    release job and builds the images from the tag; then promote.
@@ -72,7 +81,7 @@ Versions follow semantic versioning: `MAJOR.MINOR.PATCH`
 ## Manual Version Updates
 
 Edit `(ThisBuild / version) := "X.Y.Z"` in `version.sbt` on a branch and merge it through a PR.
-The next automatic bump continues from that version. On main, the merged version is tagged and
+The next dispatched bump continues from that version. On main, the merged version is tagged and
 released by `tag-release` if it has no tag yet.
 
 ## Checking Current Version

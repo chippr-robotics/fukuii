@@ -1,40 +1,160 @@
 name: Nightly Build
 
+# The nightly build of staging (B-942). Each night it builds what staging holds, if staging has
+# moved since the last scheduled nightly, and publishes it as a dated pre-release and as the
+# `nightly` container images, then runs the comprehensive suite (Tier 3) against the same commit.
+#
+# It replaces two things:
+#   - the release cut on every push to staging (auto-version.yml no longer bumps, tags or
+#     releases on a push; a patch release is a dispatch, see .github/VERSIONING.md);
+#   - fast-distro.yml's scheduled pre-release, which built main's default-branch checkout.
+#
+# A schedule runs on the default branch (main), so every job checks out the staging commit the
+# `select` job resolved, never the triggering ref. Until v0.16.0 the pre-release and images do not
+# wait for Tier 3, which has been red since 2026-11 (B-941); its verdict is in the same run. From
+# v0.16.0 Tier 3 gates publishing (maintainer's decision, 2026-12-16; B-944): add `comprehensive`
+# to the `needs` of `images` and `publish`.
+
 on:
   schedule:
-    # Run at 00:00 GMT (midnight UTC) every Sunday
-    - cron: '0 0 * * 0'
-  workflow_dispatch:  # Allow manual trigger
+    # 03:30 UTC daily: after ethereum-tests-nightly.yml (02:00) has started, clear of the hour.
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Build even if the branch has not moved since the last scheduled nightly'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
   DOCKERHUB_IMAGE: chipprbots/fukuii
 
+permissions:
+  contents: read
+
 jobs:
-  nightly-build:
-    name: Nightly Docker Build
+  select:
+    name: Select commit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.pick.outputs.sha }}
+      build: ${{ steps.pick.outputs.build }}
+      date: ${{ steps.pick.outputs.date }}
+      version: ${{ steps.pick.outputs.version }}
+    steps:
+      - name: Resolve the commit and decide whether to build
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          set -euo pipefail
+          SHA=$(gh api "repos/$REPO/commits/staging" --jq .sha)
+          # The newest nightly pre-release names the commit it was built from (its target).
+          LAST=$(gh api "repos/$REPO/releases?per_page=30" \
+            --jq '[.[] | select(.prerelease and (.tag_name | startswith("nightly-")))][0].target_commitish // ""')
+          BUILD=true
+          # Skip when staging has not moved, unless a dispatch asks for a rebuild.
+          if [ "$LAST" = "$SHA" ] && { [ "$EVENT" = "schedule" ] || [ "$FORCE" != "true" ]; }; then
+            BUILD=false
+          fi
+          VERSION=$(gh api "repos/$REPO/contents/version.sbt?ref=$SHA" --jq .content | base64 -d \
+            | grep -oP '(?<=:= ")[^"]+(?=")')
+          DATE=$(date -u +%Y%m%d)
+          {
+            echo "sha=$SHA"
+            echo "build=$BUILD"
+            echo "date=$DATE"
+            echo "version=$VERSION"
+          } >> "$GITHUB_OUTPUT"
+          echo "staging is at $SHA (version.sbt $VERSION); last nightly built ${LAST:-nothing}; build=$BUILD"
+
+  distro:
+    name: Distribution (zip + assembly JAR)
+    needs: select
+    if: needs.select.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.select.outputs.sha }}
+          submodules: recursive
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+          cache: 'sbt'
+
+      - name: Set up SBT
+        uses: ./.github/actions/setup-sbt
+
+      - name: Build assembly JAR and distribution
+        run: sbt assembly dist
+
+      - name: Collect artifacts
+        env:
+          NIGHTLY: ${{ needs.select.outputs.version }}-nightly-${{ needs.select.outputs.date }}
+        run: |
+          set -euo pipefail
+          mkdir -p nightly-artifacts
+          ZIP=$(find target/universal -maxdepth 1 -name '*.zip' | head -n 1)
+          JAR=$(find target -name '*-assembly-*.jar' | head -n 1)
+          if [ -z "$ZIP" ] || [ -z "$JAR" ]; then
+            echo "::error::sbt dist or sbt assembly produced nothing (zip='$ZIP', jar='$JAR')"
+            exit 1
+          fi
+          cp "$ZIP" "nightly-artifacts/fukuii-${NIGHTLY}.zip"
+          cp "$JAR" "nightly-artifacts/fukuii-assembly-${NIGHTLY}.jar"
+          (cd nightly-artifacts && sha256sum * > SHA256SUMS)
+          ls -lh nightly-artifacts
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: nightly-distro
+          path: nightly-artifacts/*
+          retention-days: 14
+          if-no-files-found: error
+
+  images:
+    name: Image (${{ matrix.image.name }})
+    needs: select
+    if: needs.select.outputs.build == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     strategy:
+      fail-fast: false
       matrix:
         image:
-          - name: mainnet
-            file: Dockerfile.mainnet
-            suffix: -mainnet
-          - name: mordor
-            file: Dockerfile.mordor
-            suffix: -mordor
-          - name: bootnode
-            file: Dockerfile.bootnode
-            suffix: -bootnode
-
+          - { name: main,     file: Dockerfile,          suffix: '' }
+          - { name: dev,      file: Dockerfile-dev,      suffix: -dev }
+          - { name: base,     file: Dockerfile-base,     suffix: -base }
+          - { name: mainnet,  file: Dockerfile.mainnet,  suffix: -mainnet }
+          - { name: mordor,   file: Dockerfile.mordor,   suffix: -mordor }
+          - { name: bootnode, file: Dockerfile.bootnode, suffix: -bootnode }
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
         with:
+          ref: ${{ needs.select.outputs.sha }}
           submodules: recursive
 
       - name: Set up Docker Buildx
@@ -53,12 +173,6 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Generate nightly tag
-        id: nightly-tag
-        run: |
-          NIGHTLY_DATE=$(date -u +%Y%m%d)
-          echo "date=$NIGHTLY_DATE" >> $GITHUB_OUTPUT
-
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@v6
@@ -68,76 +182,7 @@ jobs:
             ${{ env.DOCKERHUB_IMAGE }}${{ matrix.image.suffix }}
           tags: |
             type=raw,value=nightly
-            type=raw,value=nightly-${{ steps.nightly-tag.outputs.date }}
-
-      - name: Build and push ${{ matrix.image.name }} image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: ./docker/${{ matrix.image.file }}
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.image.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}
-
-  nightly-build-standard:
-    name: Nightly Build - Standard Images
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    strategy:
-      matrix:
-        image:
-          - name: main
-            file: Dockerfile
-            suffix: ''
-          - name: dev
-            file: Dockerfile-dev
-            suffix: -dev
-          - name: base
-            file: Dockerfile-base
-            suffix: -base
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v5
-        with:
-          submodules: recursive
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Generate nightly tag
-        id: nightly-tag
-        run: |
-          NIGHTLY_DATE=$(date -u +%Y%m%d)
-          echo "date=$NIGHTLY_DATE" >> $GITHUB_OUTPUT
-
-      - name: Extract metadata
-        id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}${{ matrix.image.suffix }}
-            ${{ env.DOCKERHUB_IMAGE }}${{ matrix.image.suffix }}
-          tags: |
-            type=raw,value=nightly
-            type=raw,value=nightly-${{ steps.nightly-tag.outputs.date }}
+            type=raw,value=nightly-${{ needs.select.outputs.date }}
 
       - name: Build and push ${{ matrix.image.name }} image
         uses: docker/build-push-action@v7
@@ -150,49 +195,78 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.image.name }}-nightly
           cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}-nightly
 
-  nightly-comprehensive-tests:
-    name: Nightly Comprehensive Test Suite
+  publish:
+    name: Publish pre-release
+    needs: [select, distro, images]
+    if: needs.select.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v7
+        with:
+          name: nightly-distro
+          path: nightly-artifacts
+
+      - name: Create and publish the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ needs.select.outputs.sha }}
+          DATE: ${{ needs.select.outputs.date }}
+          VERSION: ${{ needs.select.outputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          TAG="nightly-${DATE}-${SHA:0:7}"
+          cat > notes.md <<EOF
+          Nightly build of staging at ${SHA} (version.sbt ${VERSION}).
+
+          Not a release: for testing and development only. Every commit in it passed the
+          pull-request gate; the comprehensive suite (Tier 3) for this commit runs in
+          ${RUN_URL} and is not yet a condition of this pre-release (it will be from v0.16.0).
+
+          Images: \`chipprbots/fukuii*:nightly-${DATE}\` and \`ghcr.io/${REPO}*:nightly-${DATE}\`
+          (\`:nightly\` moves to the newest). Checksums are in \`SHA256SUMS\`.
+          EOF
+          # Immutable releases reject uploads to a published release: create a draft with the
+          # assets, then publish it.
+          gh release create "$TAG" nightly-artifacts/* \
+            --repo "$REPO" --target "$SHA" \
+            --title "Nightly ${DATE}" --notes-file notes.md \
+            --prerelease --draft --latest=false
+          gh release edit "$TAG" --repo "$REPO" --draft=false
+
+  comprehensive:
+    name: Comprehensive Test Suite (Tier 3)
+    needs: select
+    if: needs.select.outputs.build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 240
-    
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
         with:
+          ref: ${{ needs.select.outputs.sha }}
           submodules: recursive
           fetch-depth: 0
-      
+
       - name: Set up JDK 25
         uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '25'
           cache: 'sbt'
-      
-      - name: Cache Coursier
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cache/coursier
-            ~/.ivy2/cache
-            ~/.sbt
-          key: ${{ runner.os }}-sbt-21-${{ hashFiles('**/build.sbt', '**/build.properties', '**/Dependencies.scala', '**/plugins.sbt') }}
-          restore-keys: |
-            ${{ runner.os }}-sbt-21-
-            ${{ runner.os }}-sbt-
-      
+
       - name: Set up SBT
         uses: ./.github/actions/setup-sbt
-      
+
       - name: Run Comprehensive Test Suite
-        run: |
-          echo "=========================================="
-          echo "Running Comprehensive Test Suite (< 3 hours)"
-          echo "=========================================="
-          sbt testComprehensive
+        run: sbt testComprehensive
         env:
           FUKUII_DEV: true
-      
+
       - name: Upload Test Results
         if: always()
         uses: actions/upload-artifact@v6
@@ -203,182 +277,3 @@ jobs:
             **/target/scala-*/test-classes/**/*.log
           retention-days: 30
           if-no-files-found: warn
-
-  nightly-statistics:
-    name: Nightly Statistics Report
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      issues: read
-      pull-requests: read
-    
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v5
-      - name: Collect GitHub Statistics
-        id: stats
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          echo "=== Collecting GitHub Statistics ==="
-          
-          # Get all milestones
-          MILESTONES=$(gh api repos/${{ github.repository }}/milestones?state=all --paginate | jq -r '.[] | "\(.number)|\(.title)|\(.state)"')
-          
-          # Create statistics report
-          cat > /tmp/github-stats.md <<EOF
-          # GitHub Statistics Report
-          **Generated**: $(date -u +"%Y-%m-%d %H:%M:%S UTC")
-          **Repository**: ${{ github.repository }}
-          
-          ## Pull Requests by Milestone
-          
-          EOF
-          
-          echo "$MILESTONES" | while IFS='|' read -r number title state; do
-            echo "Processing milestone: $title ($state)"
-            
-            # Add small delay to avoid rate limiting
-            sleep 1
-            
-            # Count PRs for this milestone
-            OPEN_PRS=$(gh api "repos/${{ github.repository }}/pulls?state=open&milestone=$number" --paginate | jq '. | length')
-            CLOSED_PRS=$(gh api "repos/${{ github.repository }}/pulls?state=closed&milestone=$number" --paginate | jq '. | length')
-            TOTAL_PRS=$((OPEN_PRS + CLOSED_PRS))
-            
-            cat >> /tmp/github-stats.md <<EOF
-          ### Milestone: $title ($state)
-          - **Open PRs**: $OPEN_PRS
-          - **Closed PRs**: $CLOSED_PRS
-          - **Total PRs**: $TOTAL_PRS
-          
-          EOF
-          done
-          
-          # Overall statistics
-          TOTAL_OPEN=$(gh api "repos/${{ github.repository }}/pulls?state=open" --paginate | jq '. | length')
-          TOTAL_CLOSED=$(gh api "repos/${{ github.repository }}/pulls?state=closed" --paginate | jq '. | length')
-          TOTAL_ISSUES_OPEN=$(gh api "repos/${{ github.repository }}/issues?state=open" --paginate | jq '. | length')
-          TOTAL_ISSUES_CLOSED=$(gh api "repos/${{ github.repository }}/issues?state=closed" --paginate | jq '. | length')
-          
-          cat >> /tmp/github-stats.md <<EOF
-          ## Overall Statistics
-          
-          ### Pull Requests
-          - **Open**: $TOTAL_OPEN
-          - **Closed**: $TOTAL_CLOSED
-          - **Total**: $((TOTAL_OPEN + TOTAL_CLOSED))
-          
-          ### Issues
-          - **Open**: $TOTAL_ISSUES_OPEN
-          - **Closed**: $TOTAL_ISSUES_CLOSED
-          - **Total**: $((TOTAL_ISSUES_OPEN + TOTAL_ISSUES_CLOSED))
-          
-          ## Recent Activity (Last 30 Days)
-          
-          EOF
-          
-          # PRs merged in last 30 days
-          THIRTY_DAYS_AGO=$(date -u -d '30 days ago' +%Y-%m-%dT%H:%M:%SZ)
-          RECENT_MERGED=$(gh api "repos/${{ github.repository }}/pulls?state=closed&sort=updated&direction=desc" --paginate | \
-            jq --arg date "$THIRTY_DAYS_AGO" '[.[] | select(.merged_at != null and .merged_at > $date)] | length')
-          
-          cat >> /tmp/github-stats.md <<EOF
-          - **PRs Merged**: $RECENT_MERGED
-          - **PR Merge Rate**: $(awk "BEGIN {printf \"%.2f\", $RECENT_MERGED / 30}") per day
-          EOF
-          
-          cat /tmp/github-stats.md
-      
-      - name: Collect Gorgoroth Validation Status
-        run: |
-          echo "=== Gorgoroth Validation Status ==="
-          
-          cat > /tmp/gorgoroth-status.md <<EOF
-          # Gorgoroth Validation Status
-          **Generated**: $(date -u +"%Y-%m-%d %H:%M:%S UTC")
-          
-          ## Available Documentation
-          
-          ### Status Tracking
-          - [Gorgoroth Status Tracker](docs/validation/GORGOROTH_STATUS.md)
-          - [Validation Status](docs/validation/GORGOROTH_VALIDATION_STATUS.md)
-          - [Compatibility Details](docs/validation/GORGOROTH_COMPATIBILITY.md)
-          
-          ### E2E Walkthroughs
-          - [3-Node Walkthrough](docs/validation/GORGOROTH_3NODE_WALKTHROUGH.md)
-          - [6-Node Walkthrough](docs/validation/GORGOROTH_6NODE_WALKTHROUGH.md)
-          - [Cirith Ungol Walkthrough](docs/validation/CIRITH_UNGOL_WALKTHROUGH.md)
-          
-          ### Testing Guides
-          - [Compatibility Testing](docs/testing/GORGOROTH_COMPATIBILITY_TESTING.md)
-          - [Cirith Ungol Testing](docs/testing/CIRITH_UNGOL_TESTING_GUIDE.md)
-          - [E2E Testing Guide](docs/testing/E2E_TESTING_GUIDE.md)
-          
-          ## Current Status Summary
-          
-          ### 3-Node Scenario
-          - ✅ Fukuii ↔ Fukuii: Network communication validated
-          - ✅ Fukuii ↔ Fukuii: Block propagation validated
-          - ✅ Fukuii ↔ Fukuii: Mining validated
-          - ⚠️ Fukuii ↔ Core-Geth: Ready for testing
-          - ⚠️ Fukuii ↔ Besu: Ready for testing
-          
-          ### 6-Node Scenario
-          - ✅ Network formation validated
-          - ✅ Mining distribution validated
-          - ⚠️ Per-node validation pending
-          - ⚠️ Long-running stability pending
-          
-          ### Cirith Ungol Scenario
-          - ⚠️ SNAP sync on mainnet: Ready for testing
-          - ⚠️ Fast sync on mainnet: Ready for testing
-          - ⚠️ Peer diversity: Ready for testing
-          - ⚠️ Long-term stability: Ready for testing
-          
-          ## Infrastructure Status
-          - ✅ Docker compose configurations complete
-          - ✅ Test scripts complete
-          - ✅ Documentation complete
-          - ✅ E2E walkthroughs complete
-          
-          ## Next Steps
-          1. Run 6-node per-node validation
-          2. Run Cirith Ungol mainnet sync test
-          3. Run multi-client tests (Core-Geth, Besu)
-          4. Extended stability testing (48h+)
-          
-          EOF
-          
-          cat /tmp/gorgoroth-status.md
-      
-      - name: Generate Combined Report
-        run: |
-          cat > /tmp/nightly-report.md <<EOF
-          # Fukuii Nightly Report
-          **Date**: $(date -u +"%Y-%m-%d")
-          **Run**: ${{ github.run_number }}
-          
-          ---
-          
-          EOF
-          
-          cat /tmp/github-stats.md >> /tmp/nightly-report.md
-          echo "" >> /tmp/nightly-report.md
-          echo "---" >> /tmp/nightly-report.md
-          echo "" >> /tmp/nightly-report.md
-          cat /tmp/gorgoroth-status.md >> /tmp/nightly-report.md
-          
-          echo "Combined report generated:"
-          cat /tmp/nightly-report.md
-      
-      - name: Upload Statistics Report
-        uses: actions/upload-artifact@v6
-        with:
-          name: nightly-statistics-${{ github.run_number }}
-          path: /tmp/nightly-report.md
-          retention-days: 90
-      
-      - name: Create Summary
-        run: |
-          cat /tmp/nightly-report.md >> $GITHUB_STEP_SUMMARY

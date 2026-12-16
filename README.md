@@ -19,7 +19,6 @@ Fukuii is an execution layer client for EVM-compatible networks — an independe
 **Release & docs**
 
 [![Release](https://github.com/chippr-robotics/fukuii/actions/workflows/release.yml/badge.svg)](https://github.com/chippr-robotics/fukuii/actions/workflows/release.yml)
-[![Fast Distro](https://github.com/chippr-robotics/fukuii/actions/workflows/fast-distro.yml/badge.svg)](https://github.com/chippr-robotics/fukuii/actions/workflows/fast-distro.yml)
 [![Docs Preview](https://github.com/chippr-robotics/fukuii/actions/workflows/docs-preview.yml/badge.svg)](https://github.com/chippr-robotics/fukuii/actions/workflows/docs-preview.yml)
 [![GitHub Pages](https://github.com/chippr-robotics/fukuii/actions/workflows/gh-pages.yml/badge.svg)](https://github.com/chippr-robotics/fukuii/actions/workflows/gh-pages.yml)
 

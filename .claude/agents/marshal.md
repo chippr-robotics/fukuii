@@ -40,9 +40,10 @@ status current.
 
 Read `.github/VERSIONING.md` before any release step. These facts decide the order:
 
-- **The release is cut on staging, at the bump.** A bump on staging tags `vX.Y.Z` and dispatches `release.yml` from
-  that commit: a patch bump at the patch tier (JAR/zip, pre-release), a dispatched minor or major bump at the full
-  tier (Docker, signing, SBOM).
+- **The release is cut on staging, at the bump.** Every bump is a dispatch of `auto-version.yml` on staging (since B-942
+  a push releases nothing; staging's development build is `nightly.yml`). It tags `vX.Y.Z` and dispatches
+  `release.yml` from that commit: a patch bump at the patch tier (JAR/zip, pre-release), a minor or major bump at
+  the full tier (Docker, signing, SBOM).
 - **The promotion to main ships nothing new.** `tag-release` on main skips any version that is already tagged. A
   conflict resolution or a fix made on a promotion branch reaches main but not the release.
 - **Back-merge before the bump.** Before a release bump, bring every main-only commit to staging and check

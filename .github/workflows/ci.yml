@@ -81,7 +81,7 @@ jobs:
       #   memory           S4's subjects: the frame memory (vm/Memory.scala), UInt256, and the suites and oracle.
       #   ecdsa            B-870's: ECDSASignature.scala and the recovery differential suites.
       # The nightly uint256-differential job (ethereum-tests-nightly.yml) runs GT-2 and memory every day whatever
-      # changed, and nightly.yml's weekly testComprehensive the secp256k1 one.
+      # changed, and nightly.yml's testComprehensive the secp256k1 one.
       - name: Classify the changed files
         id: paths
         env:
@@ -588,7 +588,7 @@ jobs:
   # B-870: the full secp256k1 recovery differential, ECDSARecoveryDifferentialFullSpec (crypto module, tag
   # DifferentialTest), which compares ECDSASignature's recovery with the pre-B-870 code, on PRs that touch
   # ECDSASignature.scala or the differential suites. testEssential runs `crypto / testOnly -- -l DifferentialTest`.
-  # PR-only, like GT-2; the weekly testComprehensive in nightly.yml (`crypto / test`) is the backstop.
+  # PR-only, like GT-2; the nightly testComprehensive in nightly.yml (`crypto / test`) is the backstop.
   differential-ecdsa:
     name: secp256k1 recovery full differential (B-870)
     needs: changes
