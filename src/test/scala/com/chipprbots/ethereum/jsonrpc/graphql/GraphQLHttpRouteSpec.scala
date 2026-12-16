@@ -92,6 +92,23 @@ class GraphQLHttpRouteSpec extends AnyFlatSpec with Matchers with ScalatestRoute
       status shouldBe StatusCodes.BadRequest
     }
 
+  it should "return 400 for a JSON body or a query nested far deeper than any request" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val deepVariables: String = s"""{"query":"{ chainID }","variables":{"v":${"[" * 20000}${"]" * 20000}}}"""
+    val deepQuery: String = s"""{"query":"${"{a" * 20000}${"}" * 20000}"}"""
+    Seq(deepVariables, deepQuery).foreach { body =>
+      val req: HttpRequest = HttpRequest(
+        method = HttpMethods.POST,
+        uri = "/graphql",
+        entity = HttpEntity(ContentTypes.`application/json`, body)
+      )
+      req ~> Route.seal(server.route) ~> check {
+        status shouldBe StatusCodes.BadRequest
+      }
+    }
+
   it should "return 400 for syntactically invalid GraphQL" taggedAs (UnitTest, RPCTest) in new TestSetup:
     val body = """{"query":"{ not valid graphql"}"""
     val req: HttpRequest = HttpRequest(

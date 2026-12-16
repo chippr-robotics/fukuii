@@ -20,6 +20,7 @@ import sangria.marshalling.circe.*
 import sangria.parser.QueryParser
 import sangria.parser.SyntaxError
 
+import com.chipprbots.ethereum.jsonrpc.serialization.JsonDepthGuard
 import com.chipprbots.ethereum.utils.Logger
 
 /** Executes GraphQL queries against the Fukuii `GraphQLSchema`.
@@ -43,7 +44,7 @@ class GraphQLService(
     * (200 for success, 400 for query errors).
     */
   def execute(query: String, variables: Option[Json], operationName: Option[String]): IO[(Int, Json)] =
-    val parsed: Either[Json, Document] = QueryParser.parse(query) match
+    val parsed: Either[Json, Document] = GraphQLService.guardedParse(query) match
       case Success(doc) => Right(doc)
       case Failure(e: SyntaxError) =>
         Left(errorEnvelope(e.getMessage))
@@ -140,6 +141,11 @@ class GraphQLService(
 
 object GraphQLService:
 
+  /** The query text, parsed once its nesting is within the shared bound (the parser recurses per selection set). */
+  private[graphql] def guardedParse(query: String): scala.util.Try[Document] =
+    if JsonDepthGuard.withinDepth(query) then QueryParser.parse(query)
+    else scala.util.Failure(new IllegalArgumentException(JsonDepthGuard.Message))
+
   /** Parses an incoming HTTP body into a GraphQL request. Accepts:
     *   - `application/json` with `{"query": "...", "variables": {...}, "operationName": "..."}`
     *   - Raw `application/graphql` where the body is just the query string.
@@ -147,6 +153,10 @@ object GraphQLService:
   final case class GraphQLRequest(query: String, variables: Option[Json], operationName: Option[String])
 
   def parseJsonBody(body: String): Either[String, GraphQLRequest] =
+    if !JsonDepthGuard.withinDepth(body) then Left(JsonDepthGuard.Message)
+    else parseBounded(body)
+
+  private def parseBounded(body: String): Either[String, GraphQLRequest] =
     io.circe.parser.parse(body) match
       case Left(err) => Left(s"invalid JSON body: ${err.message}")
       case Right(json) =>

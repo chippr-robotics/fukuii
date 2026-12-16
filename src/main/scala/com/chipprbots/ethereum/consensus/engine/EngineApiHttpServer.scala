@@ -27,6 +27,7 @@ import org.json4s.native.JsonMethods.*
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
+import com.chipprbots.ethereum.jsonrpc.serialization.JsonDepthGuard
 import com.chipprbots.ethereum.tls.ListenerId
 import com.chipprbots.ethereum.tls.TlsConfigError
 import com.chipprbots.ethereum.tls.TlsServerContext
@@ -172,42 +173,55 @@ class EngineApiHttpServer(
         entity(as[String]) { body =>
           val startedNanos = System.nanoTime()
           val response = counted {
-            try
-              val json = parse(body)
-              json match
-                case JArray(requests) =>
-                  // Batch request
-                  val responses = requests.map { reqJson =>
-                    processRequest(reqJson)
-                  }
-                  Future.sequence(responses).map { resps =>
-                    val jsonStr = compact(render(JArray(resps.map(responseToJson).toList)))
-                    HttpResponse(entity = HttpEntity(ContentTypes.`application/json`, jsonStr))
-                  }
-                case obj: JObject =>
-                  // Single request
-                  processRequest(obj).map { resp =>
-                    val jsonStr = compact(render(responseToJson(resp)))
-                    HttpResponse(entity = HttpEntity(ContentTypes.`application/json`, jsonStr))
-                  }
-                case _ =>
+            if !JsonDepthGuard.withinDepth(body) then
+              // refused before the recursive parser sees it; the JSON-RPC error of a body that is not parsed
+              calls.observeUnreadable(startedNanos)
+              Future.successful(
+                HttpResponse(
+                  StatusCodes.BadRequest,
+                  entity = HttpEntity(
+                    ContentTypes.`application/json`,
+                    compact(render(responseToJson(JsonRpcResponse("2.0", None, Some(JsonRpcError.ParseError), JNull))))
+                  )
+                )
+              )
+            else
+              try
+                val json = parse(body)
+                json match
+                  case JArray(requests) =>
+                    // Batch request
+                    val responses = requests.map { reqJson =>
+                      processRequest(reqJson)
+                    }
+                    Future.sequence(responses).map { resps =>
+                      val jsonStr = compact(render(JArray(resps.map(responseToJson).toList)))
+                      HttpResponse(entity = HttpEntity(ContentTypes.`application/json`, jsonStr))
+                    }
+                  case obj: JObject =>
+                    // Single request
+                    processRequest(obj).map { resp =>
+                      val jsonStr = compact(render(responseToJson(resp)))
+                      HttpResponse(entity = HttpEntity(ContentTypes.`application/json`, jsonStr))
+                    }
+                  case _ =>
+                    calls.observeUnreadable(startedNanos)
+                    Future.successful(
+                      HttpResponse(
+                        StatusCodes.BadRequest,
+                        entity = HttpEntity(ContentTypes.`application/json`, """{"error":"Invalid JSON"}""")
+                      )
+                    )
+              catch
+                case e: Exception =>
+                  log.error(s"Engine API parse error: ${e.getMessage}")
                   calls.observeUnreadable(startedNanos)
                   Future.successful(
                     HttpResponse(
                       StatusCodes.BadRequest,
-                      entity = HttpEntity(ContentTypes.`application/json`, """{"error":"Invalid JSON"}""")
+                      entity = HttpEntity(ContentTypes.`application/json`, s"""{"error":"${e.getMessage}"}""")
                     )
                   )
-            catch
-              case e: Exception =>
-                log.error(s"Engine API parse error: ${e.getMessage}")
-                calls.observeUnreadable(startedNanos)
-                Future.successful(
-                  HttpResponse(
-                    StatusCodes.BadRequest,
-                    entity = HttpEntity(ContentTypes.`application/json`, s"""{"error":"${e.getMessage}"}""")
-                  )
-                )
           }
           complete(response)
         }
