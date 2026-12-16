@@ -26,11 +26,11 @@
 
 ### S2: Semgrep job (backlog item: SAST job)
 
-- [ ] T011 [US3] `scripts/ci/sast/requirements.txt` pinning `semgrep==1.189.0` with hashes (`pip-compile --generate-hashes` from a `requirements.in`)
-- [ ] T012 [US3] `scripts/ci/sast/run_semgrep.sh`: offline (`--metrics=off`, `--disable-version-check`), `--config .semgrep/rules`, every module's main sources, `--sarif`; `--baseline <ref>` mode for PRs; exits 1 on a new ERROR finding only
-- [ ] T013 [US3] `.github/workflows/sast.yml`: on `pull_request` (paths `**/*.scala`, `.semgrep/**`, the workflow), on push to `staging` and `main`, and on `workflow_dispatch`. Steps: `semgrep --test .semgrep/`, scan with baseline on PRs (merge base), upload SARIF with `github/codeql-action/upload-sarif` category `semgrep-fukuii`. No `continue-on-error`
-- [ ] T014 [US3] `.semgrepignore`: generated and vendored code only (`target/`, `ets/`, `src/evmTest` fixtures), each line with a reason
-- [ ] T015 [US3] Registry row `sast` (lookup `sast.yml`, push, non-gating) in `.github/nightly-suites.yml`; docs in `.github/workflows/README.md`, `docs/development/ci-cd.md`, `docs/development/constitution-enforcement.md` (VI); changelog fragment
+- [x] T011 [US3] `scripts/ci/sast/requirements.txt` pinning `semgrep==1.189.0` with hashes (`pip-compile --generate-hashes` from a `requirements.in`)
+- [x] T012 [US3] `scripts/ci/sast/run_semgrep.sh`: offline (`--metrics=off`, `--disable-version-check`), `--config .semgrep/rules`, every module's main sources, `--sarif`; `--baseline <ref>` mode for PRs; exits 1 on a new ERROR finding only
+- [x] T013 [US3] `.github/workflows/sast.yml`: on `pull_request` (paths `**/*.scala`, `.semgrep/**`, the workflow), on push to `staging` and `main`, and on `workflow_dispatch`. Steps: `semgrep --test .semgrep/`, scan with baseline on PRs (merge base), upload SARIF with `github/codeql-action/upload-sarif` category `semgrep-fukuii`. No `continue-on-error`
+- [x] T014 [US3] `.semgrepignore`: generated and vendored code only (`target/`, `ets/`, `src/evmTest` fixtures), each line with a reason
+- [x] T015 [US3] Registry row `sast` (lookup `sast.yml`, push, non-gating) in `.github/nightly-suites.yml`; docs in `.github/workflows/README.md`, `docs/development/ci-cd.md`, `docs/development/constitution-enforcement.md` (VI); changelog fragment
 - [ ] T016 [US3] Run the first full scan on staging, record the baseline counts by rule in research.md, and check the PR job's run time is under 5 minutes
 
 ### S3: project rules (backlog item: SAST rules), depends on S2
@@ -39,7 +39,7 @@
 - [ ] T018 [P] [US3] `.semgrep/rules/bigint-from-untrusted.yml` + fixture
 - [ ] T019 [P] [US3] `.semgrep/rules/unbounded-collect.yml` + fixture (WARNING)
 - [ ] T020 [P] [US3] `.semgrep/rules/secret-in-log.yml` + fixture
-- [ ] T021 [P] [US3] `.semgrep/rules/tls-trust-all.yml` + fixture
+- [x] T021 [P] [US3] `.semgrep/rules/tls-trust-all.yml` + fixture
 - [ ] T022 [P] [US3] `.semgrep/rules/nosemgrep-needs-reason.yml` + fixture
 - [ ] T023 [US3] Triage the first findings of T017 to T021 on staging: true positives become backlog items (neutral wording where a fix is pending and the defect is remotely reachable, constitution VIII), routed to the rule's owner; false positives refine the rule, with the case added to its fixture as `// ok:`
 - [ ] T024 [US3] After two weeks of PR runs without a false positive, ask the maintainer to add `SAST (Semgrep)` to the required checks

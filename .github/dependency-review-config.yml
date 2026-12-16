@@ -11,4 +11,5 @@ license-check: false
 # Accepted advisories. Each entry is accepted for a time, never for good: write it as
 #   - GHSA-xxxx-xxxx-xxxx  # <why it does not reach fukuii, or what waits on what>; expires YYYY-MM-DD
 # scripts/ci/check_advisory_exceptions.py fails the review on an entry without a reason and an expiry, or past it.
-allow-ghsas: []
+allow-ghsas:
+  - GHSA-qx49-fqc8-xw99  # mcp 1.29.0 (OAuth client), pinned exactly by semgrep 1.189.0 in scripts/ci/sast; the SAST job runs semgrep scan and --test offline and never starts its MCP client; drop on a semgrep release that lifts the pin; expires 2027-03-16
