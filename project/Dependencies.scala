@@ -107,7 +107,8 @@ object Dependencies {
   )
 
   val netty: Seq[ModuleID] = {
-    val nettyVersion = "4.1.142.Final" // B-949: latest 4.1; 4.1.131 has GHSA-c4c3-7fpv-j4q5 (critical) and the codec/codec-http advisories
+    val nettyVersion =
+      "4.1.142.Final" // B-949: latest 4.1; 4.1.131 has GHSA-c4c3-7fpv-j4q5 (critical) and the codec/codec-http advisories
     Seq(
       "io.netty" % "netty-handler" % nettyVersion,
       "io.netty" % "netty-handler-proxy" % nettyVersion, // For Socks5ProxyHandler
