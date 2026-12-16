@@ -6,7 +6,7 @@
 
 **Status**: Draft (2026-12-16). Written from the B-943 inventory; tooling choices and slice order are open for `/speckit-clarify`.
 
-**In flight**: B-947 (User Story 2, #2361), cloud session funny-allen; User Story 1 landed in #2362 (B-946)
+**In flight**: B-949 (dependency upgrades after User Story 2's first review), cloud session funny-allen; User Stories 1 and 2 landed in #2362 and #2361
 
 **Release**: v0.16.0 for User Stories 1 and 2 (tag target 2026-12-22); User Stories 3 to 5 in v0.17.0
 

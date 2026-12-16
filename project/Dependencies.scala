@@ -33,7 +33,7 @@ object Dependencies {
   val json4s = Seq("org.json4s" %% "json4s-native" % "4.0.7") // Updated for Scala 3 support
 
   val circe: Seq[ModuleID] = {
-    val circeVersion = "0.14.15"
+    val circeVersion = "0.14.17" // B-949: brings jawn-parser 1.8.0 (1.6.0 has GHSA-cc4v-rvgp-2pf3, GHSA-w4cm-gvhj-cgw6)
 
     Seq(
       "io.circe" %% "circe-core" % circeVersion,
@@ -107,7 +107,8 @@ object Dependencies {
   )
 
   val netty: Seq[ModuleID] = {
-    val nettyVersion = "4.1.131.Final" // Updated for security (CVE-2024-29025, CVE-2024-47535 fixed)
+    val nettyVersion =
+      "4.1.142.Final" // B-949: latest 4.1; 4.1.131 has GHSA-c4c3-7fpv-j4q5 (critical) and the codec/codec-http advisories
     Seq(
       "io.netty" % "netty-handler" % nettyVersion,
       "io.netty" % "netty-handler-proxy" % nettyVersion, // For Socks5ProxyHandler
@@ -130,19 +131,24 @@ object Dependencies {
     "ch.qos.logback" % "logback-classic" % "1.5.34",
     "com.typesafe.scala-logging" %% "scala-logging" % "3.9.6",
     "net.logstash.logback" % "logstash-logback-encoder" % "8.1", // 9.x requires Jackson 3; blocked by json4s/circe transitive Jackson 2.x
+    // B-949: logstash 8.1 pulls Jackson 2.18.3, which has the jackson-core and jackson-databind advisories; pin the
+    // latest Jackson 2 (logstash needs only Jackson 2.x). Annotations follow databind's POM.
+    "com.fasterxml.jackson.core" % "jackson-core" % "2.23.1",
+    "com.fasterxml.jackson.core" % "jackson-databind" % "2.23.1",
     "org.codehaus.janino" % "janino" % "3.1.12",
     "org.typelevel" %% "log4cats-core" % "2.8.0",
     "org.typelevel" %% "log4cats-slf4j" % "2.8.0"
   )
 
   val crypto = Seq(
-    "org.bouncycastle" % "bcprov-jdk18on" % "1.84",
-    "org.bouncycastle" % "bcpkix-jdk18on" % "1.84",
+    "org.bouncycastle" % "bcprov-jdk18on" % "1.87", // B-949: 1.84 has GHSA-9pwp-9qqc-pr26 (critical), GHSA-qp49-qgx5-5m26
+    "org.bouncycastle" % "bcpkix-jdk18on" % "1.87",
     "io.consensys.protocols" % "jc-kzg-4844" % "2.0.0", // EIP-4844/7594 KZG ops (c-kzg-4844 JNI bindings, PeerDAS cell proofs)
     "org.hyperledger.besu" % "bls12-381" % "1.0.0", // EIP-2537 BLS12-381 precompiles (Matter Labs eth_pairings via JNA)
     // EIP-2537 where eth_pairings has no build, Windows above all (B-151, ADR VM-008): supranational blst, with natives
-    // for Windows x86_64, Linux and macOS. Its runtime Guava 18 is evicted by the build's Guava.
-    "tech.pegasys" % "jblst" % "0.3.18"
+    // for Windows x86_64, Linux and macOS. Its runtime Guava 18 (GHSA-xxph-c9ww-hj94) is excluded: the build's Guava
+    // serves it (B-949; it used to be evicted, which still left 18.0 in the dependency graph).
+    ("tech.pegasys" % "jblst" % "0.3.18").exclude("com.google.guava", "guava")
   )
 
   // TEST scope only (B-153): the EIP-2537 oracle Eip2537DifferentialSpec runs the production precompiles against.
@@ -161,7 +167,7 @@ object Dependencies {
   )
 
   val apacheHttpClient = Seq(
-    "org.apache.httpcomponents.client5" % "httpclient5" % "5.6.1" // For JupnP UPnP transport without URLStreamHandlerFactory
+    "org.apache.httpcomponents.client5" % "httpclient5" % "5.7" // B-949: brings httpcore5 5.5.1 (5.4 has GHSA-v3jc-474w-2wm6, GHSA-hf6x-8p5f-cgmf). For JupnP UPnP transport without URLStreamHandlerFactory
   )
 
   val jline = "org.jline" % "jline" % "3.30.13" // 4.x is a major API change — deferred
@@ -172,17 +178,21 @@ object Dependencies {
     jline,
     "org.scala-lang.modules" %% "scala-parser-combinators" % "2.4.0",
     "org.scala-sbt.ipcsocket" % "ipcsocket" % "1.6.3",
-    "org.xerial.snappy" % "snappy-java" % "1.1.10.8",
+    "org.xerial.snappy" % "snappy-java" % "1.1.10.12", // B-949: 1.1.10.8 has GHSA-q233-g92q-qxp6, GHSA-gwq9-9ffj-mvrv
     "org.web3j" % "core" % "4.14.0" % Test,
     "io.vavr" % "vavr" % "1.0.1",
-    "org.jupnp" % "org.jupnp" % "3.0.4",
-    "org.jupnp" % "org.jupnp.support" % "3.0.4",
-    "org.jupnp" % "org.jupnp.tool" % "3.0.4",
+    // B-949: jupnp's parent POM puts Jetty 9.4 (end of life, GHSA-q4rv-gq96-w7c5, GHSA-2fvj-hgj9-j2gr,
+    // GHSA-355h-qmc2-wpwf) on the compile classpath for its Jetty transport. Fukuii never loads it:
+    // ClientOnlyUpnpServiceConfiguration (PortForwarder.scala) replaces the stream client with ApacheHttpClientStreamClient
+    // and the stream server with NoStreamServer. So Jetty is excluded, not upgraded.
+    ("org.jupnp" % "org.jupnp" % "3.0.4").excludeAll(ExclusionRule("org.eclipse.jetty")),
+    ("org.jupnp" % "org.jupnp.support" % "3.0.4").excludeAll(ExclusionRule("org.eclipse.jetty")),
+    ("org.jupnp" % "org.jupnp.tool" % "3.0.4").excludeAll(ExclusionRule("org.eclipse.jetty")),
     "javax.servlet" % "javax.servlet-api" % "4.0.1"
   )
 
   val guava: Seq[ModuleID] = {
-    val version = "33.6.0-jre"
+    val version = "33.8.0-jre" // B-949: 33.6.0 has GHSA-xxph-c9ww-hj94
     Seq(
       "com.google.guava" % "guava" % version,
       "com.google.guava" % "guava-testlib" % version % "test"
