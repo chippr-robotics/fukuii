@@ -6778,7 +6778,7 @@ On successful responses, peer failure count is reduced:
 5. <strong>Error Handling</strong>: Retries, failures, peer performance</p>
 <p><strong>Access:</strong> Import the JSON file into Grafana or access via the ops dashboard.</p>
 <h3 id="metrics-for-prometheus">Metrics for Prometheus<a class="headerlink" href="#metrics-for-prometheus" title="Permanent link">&para;</a></h3>
-<p>Required metrics to expose (example with Kamon/Micrometer):</p>
+<p>Required metrics to expose (example with Micrometer):</p>
 <div class="language-scala highlight"><pre><span></span><code><span id="__span-23-1"><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="c1">// Phase gauge (0=Idle, 1=AccountRange, 2=ByteCode, 3=Storage, 4=Healing, 5=Validation, 6=Completed)</span>
 </span><span id="__span-23-2"><a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a><span class="n">metrics</span><span class="p">.</span><span class="n">gauge</span><span class="p">(</span><span class="s">"snapsync.current.phase"</span><span class="p">,</span><span class="w"> </span><span class="p">()</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="n">currentPhaseValue</span><span class="p">)</span>
 </span><span id="__span-23-3"><a id="__codelineno-23-3" name="__codelineno-23-3" href="#__codelineno-23-3"></a>
