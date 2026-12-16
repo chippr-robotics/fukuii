@@ -106,8 +106,8 @@ jobs:
       - name: Set up SBT
         uses: ./.github/actions/setup-sbt
 
-      - name: Build assembly JAR and distribution
-        run: sbt assembly dist
+      - name: Build assembly JAR and distribution, and the SBOM (spec 037 S9)
+        run: sbt assembly dist makeBom
 
       - name: Collect artifacts
         env:
@@ -123,6 +123,7 @@ jobs:
           fi
           cp "$ZIP" "nightly-artifacts/fukuii-${NIGHTLY}.zip"
           cp "$JAR" "nightly-artifacts/fukuii-assembly-${NIGHTLY}.jar"
+          cp target/fukuii-sbom.json "nightly-artifacts/fukuii-sbom-${NIGHTLY}.json"
           (cd nightly-artifacts && sha256sum * > SHA256SUMS)
           ls -lh nightly-artifacts
 
@@ -142,6 +143,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      security-events: write
     strategy:
       fail-fast: false
       matrix:
@@ -186,16 +188,51 @@ jobs:
             type=raw,value=nightly
             type=raw,value=nightly-${{ needs.select.outputs.date }}
 
-      - name: Build and push ${{ matrix.image.name }} image
+      # Spec 037 S9 (B-957): build into the local daemon, scan, and push the scanned image only when the scan passes
+      # (no CRITICAL vulnerability with a fix: scripts/ci/trivy_scan.sh). A failing image is not pushed, the job is
+      # red, and the pre-release waits for it, since its notes name the images.
+      - name: Build ${{ matrix.image.name }} image
         uses: docker/build-push-action@v7
         with:
           context: .
           file: ./docker/${{ matrix.image.file }}
-          push: true
+          load: true
+          push: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.image.name }}-nightly
           cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}-nightly
+
+      - name: Scan ${{ matrix.image.name }} image (Trivy)
+        env:
+          IMAGE: ${{ env.DOCKERHUB_IMAGE }}${{ matrix.image.suffix }}:nightly-${{ needs.select.outputs.date }}
+          NAME: ${{ matrix.image.name }}
+        run: scripts/ci/trivy_scan.sh "$IMAGE" "$NAME" image-scan
+
+      - name: Upload the scan to code scanning
+        if: ${{ !cancelled() && hashFiles(format('image-scan/trivy-{0}.sarif', matrix.image.name)) != '' }}
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: image-scan/trivy-${{ matrix.image.name }}.sarif
+          category: trivy-${{ matrix.image.name }}
+
+      - name: Upload the scan report
+        if: ${{ !cancelled() && hashFiles('image-scan/*.txt') != '' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: image-scan-${{ matrix.image.name }}
+          path: image-scan/*.txt
+          retention-days: 14
+
+      - name: Push ${{ matrix.image.name }} image
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            docker push "$tag"
+          done <<< "$TAGS"
 
   publish:
     name: Publish pre-release

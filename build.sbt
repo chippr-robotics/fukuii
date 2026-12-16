@@ -370,6 +370,13 @@ lazy val node = {
       (Compile / buildInfoOptions) += BuildInfoOption.ToMap
     )
     .settings(commonSettings("fukuii"): _*)
+    // Spec 037 S9 (B-957): `sbt makeBom` writes the CycloneDX SBOM of the resolved Runtime classpath (fukuii's own
+    // modules and every library the distribution ships, with hashes and licences) to target/fukuii-sbom.json. Release
+    // and nightly attach it; it replaced the hand-written release SBOM, whose component list was empty.
+    .settings(
+      bomFileName := "fukuii-sbom.json",
+      bomConfigurations := Seq(Runtime)
+    )
     .settings(
       // B-633: the root's Test compiles the shared fixtures and the suites no test unit takes; each rootTests* project
       // compiles its own suites (project/TestUnits.scala has the rule).

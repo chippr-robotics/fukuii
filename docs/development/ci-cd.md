@@ -67,7 +67,9 @@ This directory contains the GitHub Actions workflows for continuous integration,
 night that staging has moved, this workflow publishes the distribution ZIP and assembly JAR as the pre-release
 `nightly-YYYYMMDD-<sha7>`, pushes the images tagged `nightly` and `nightly-YYYYMMDD`, and runs the comprehensive
 suite (Tier 3) on the same commit, and scapegoat on every module counted against `.github/scapegoat-budget.txt`,
-a ratchet that only goes down (B-952). From v0.16.0, publishing waits for Tier 3 to pass (B-944). For a release, see `.github/VERSIONING.md`.
+a ratchet that only goes down (B-952). The pre-release carries the CycloneDX SBOM, and each image is scanned with
+Trivy before it is pushed: one with a CRITICAL vulnerability that has a fix is not pushed (spec 037 S9, B-957).
+From v0.16.0, publishing waits for Tier 3 to pass (B-944). For a release, see `.github/VERSIONING.md`.
 
 ---
 
@@ -122,10 +124,14 @@ gh workflow run fast-distro.yml
 1. Builds optimized production distribution (ZIP)
 2. Builds assembly JAR (standalone executable)
 3. Extracts version from tag
-4. Generates SBOM (Software Bill of Materials) in CycloneDX format
+4. Generates the SBOM from the resolved build (`sbt makeBom`, sbt-sbom: CycloneDX 1.7 JSON, every library the
+   distribution ships, with hashes and licences), on every tier (spec 037 S9, B-957)
 5. Writes the release notes from the commits since the last tag (it does not touch `CHANGELOG.md`)
 6. Creates GitHub release with all artifacts
-7. Builds and publishes Docker image to `ghcr.io/chippr-robotics/fukuii`
+7. Full tier: builds the Docker image, scans it with Trivy (`scripts/ci/trivy_scan.sh`) before tagging, and
+   publishes it to `ghcr.io/chippr-robotics/fukuii`. The HIGH and CRITICAL report is a release asset
+   (`fukuii-image-scan-<version>.txt`) and in code scanning (category `trivy-release`); a CRITICAL vulnerability with a
+   fix keeps `latest` on the previous image and fails the job
 8. Signs image with Cosign (keyless, using GitHub OIDC)
 9. Generates SLSA Level 3 provenance attestations
 10. Logs immutable image digest and tags
@@ -134,7 +140,8 @@ gh workflow run fast-distro.yml
 **Release Artifacts:**
 - ✅ **Distribution ZIP:** Complete package with scripts, configs, and dependencies
 - ✅ **Assembly JAR:** Standalone executable JAR file
-- ✅ **SBOM:** Software Bill of Materials in CycloneDX JSON format
+- ✅ **SBOM:** `fukuii-sbom-<version>.json`, CycloneDX JSON generated from the build, on every tier
+- ✅ **Image scan:** `fukuii-image-scan-<version>.txt`, Trivy's HIGH and CRITICAL report (full tier)
 - ✅ **Release notes:** generated from the commits since the last tag
 - ✅ **Docker Image:** Signed container image with SBOM and provenance
 
@@ -347,7 +354,8 @@ Each release automatically includes:
 - ✅ **Distribution ZIP** - Full package with scripts and configs
 - ✅ **Assembly JAR** - Standalone executable JAR
 - ✅ **Release notes** - generated from the commits since the last tag
-- ✅ **SBOM** - Software Bill of Materials (CycloneDX JSON)
+- ✅ **SBOM** - Software Bill of Materials (CycloneDX JSON, generated from the build)
+- ✅ **Image scan** - Trivy report of the Docker image (full tier)
 - ✅ **Docker Image** - Signed with Cosign, includes provenance
 
 ### Creating a Milestone

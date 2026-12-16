@@ -70,8 +70,11 @@ above (but coverage) failed or was cancelled
 **Purpose:** The development build of staging (B-942), which replaced the release cut on every push to staging.
 If staging has moved since the newest nightly pre-release, it builds that commit (a schedule runs on main, so every
 job checks out the resolved staging SHA) and:
-1. publishes the distribution ZIP and assembly JAR, with `SHA256SUMS`, as the pre-release `nightly-YYYYMMDD-<sha7>`;
-2. pushes every image with tags `nightly` and `nightly-YYYYMMDD`;
+1. publishes the distribution ZIP, the assembly JAR and the CycloneDX SBOM (`sbt makeBom`), with `SHA256SUMS`, as
+   the pre-release `nightly-YYYYMMDD-<sha7>`;
+2. builds every image, scans it with Trivy (`scripts/ci/trivy_scan.sh`: SARIF in code scanning as `trivy-<image>`,
+   the report as an artifact) and pushes it with tags `nightly` and `nightly-YYYYMMDD` only when it has no CRITICAL
+   vulnerability with a fix (spec 037 S9, B-957);
 3. runs `testComprehensive` (Tier 3) and `ethereum-tests-nightly.yml` (called, on the same commit). Publishing does
    not wait for them yet; from v0.16.0 it will (B-944). It also runs scapegoat on every module
    (`scripts/ci/sast/run_scapegoat.sh`) and counts the findings against `.github/scapegoat-budget.txt`: more than the
@@ -125,10 +128,14 @@ assembly JAR and distribution ZIP, and keeps them as a 30-day workflow artifact.
 1. Builds optimized production distribution (ZIP)
 2. Builds assembly JAR (standalone executable)
 3. Extracts version from tag
-4. Generates SBOM (Software Bill of Materials) in CycloneDX format
+4. Generates the SBOM from the resolved build (`sbt makeBom`, sbt-sbom: CycloneDX 1.7 JSON, every library the
+   distribution ships, with hashes and licences), on every tier (spec 037 S9, B-957)
 5. Writes the release notes from the commits since the last tag (it does not touch `CHANGELOG.md`)
 6. Creates GitHub release with all artifacts
-7. Builds and publishes Docker image to `ghcr.io/chippr-robotics/fukuii`
+7. Full tier: builds the Docker image, scans it with Trivy (`scripts/ci/trivy_scan.sh`) before tagging, and
+   publishes it to `ghcr.io/chippr-robotics/fukuii`. The HIGH and CRITICAL report is a release asset
+   (`fukuii-image-scan-<version>.txt`) and in code scanning (category `trivy-release`); a CRITICAL vulnerability with a
+   fix keeps `latest` on the previous image and fails the job
 8. Signs image with Cosign (keyless, using GitHub OIDC)
 9. Generates SLSA Level 3 provenance attestations
 10. Logs immutable image digest and tags
@@ -137,7 +144,8 @@ assembly JAR and distribution ZIP, and keeps them as a 30-day workflow artifact.
 **Release Artifacts:**
 - ✅ **Distribution ZIP:** Complete package with scripts, configs, and dependencies
 - ✅ **Assembly JAR:** Standalone executable JAR file
-- ✅ **SBOM:** Software Bill of Materials in CycloneDX JSON format
+- ✅ **SBOM:** `fukuii-sbom-<version>.json`, CycloneDX JSON generated from the build, on every tier
+- ✅ **Image scan:** `fukuii-image-scan-<version>.txt`, Trivy's HIGH and CRITICAL report (full tier)
 - ✅ **Release notes:** generated from the commits since the last tag
 - ✅ **Docker Image:** Signed container image with SBOM and provenance
 
@@ -391,7 +399,8 @@ Each release automatically includes:
 - ✅ **Distribution ZIP** - Full package with scripts and configs
 - ✅ **Assembly JAR** - Standalone executable JAR
 - ✅ **Release notes** - generated from the commits since the last tag
-- ✅ **SBOM** - Software Bill of Materials (CycloneDX JSON)
+- ✅ **SBOM** - Software Bill of Materials (CycloneDX JSON, generated from the build)
+- ✅ **Image scan** - Trivy report of the Docker image (full tier)
 - ✅ **Docker Image** - Signed with Cosign, includes provenance
 - ✅ **Ubuntu Package** - Published to Launchpad PPA (see [Launchpad PPA Setup](#launchpad-ppa-setup))
 

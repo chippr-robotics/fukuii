@@ -31,16 +31,18 @@ suites:
     note: Spec 037 S4 (B-952). Non-gating for two weeks from its first night, then gating (T027).
 
   - id: distro
-    name: Distribution build (zip, assembly JAR)
+    name: Distribution build (zip, assembly JAR, CycloneDX SBOM)
     kind: job
     job: distro
     gating: true
+    note: Spec 037 S9 (B-957). The SBOM (sbt makeBom) is built in this job and attached to the pre-release.
 
   - id: images
-    name: Container images
+    name: Container images (built, Trivy-scanned, pushed)
     kind: job
     job: images
     gating: true
+    note: Spec 037 S9 (B-957). An image with a CRITICAL vulnerability that has a fix is not pushed (scripts/ci/trivy_scan.sh); SARIF in code scanning, category trivy-<image>.
 
   - id: publish
     name: Nightly pre-release
