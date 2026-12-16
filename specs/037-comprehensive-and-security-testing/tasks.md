@@ -20,7 +20,7 @@
 
 - [ ] T008 [US1] S0 (B-944): once a nightly shows `tier3` green, add `comprehensive` to the `needs` of `images` and `publish` in `.github/workflows/nightly.yml`, mark the gate in its header comment and `docs/development/ci-cd.md`; changelog fragment. Before the v0.16.0 tag; no tag or release without the maintainer's yes
 - [ ] T009 [US1] S1 (B-948, blocked on the maintainer creating `FUKUII_TRACKER_TOKEN`): a `verdict` step that, for each suite with `red_nights >= 2`, runs `scripts/backlog/backlog.py` to add or update one item referenced `nightly-suite:<id>` with the failing job's summary; without the secret it prints the item to the step summary. Self-test for the add-or-update decision in `scripts/ci/test_nightly_verdict.py`
-- [ ] T010 [US1] Record in the `tier3` row of `.github/nightly-suites.yml` that Tier 3 includes every Tier 2 suite (research R1); no new job
+- [x] T010 [US1] Record in the `tier3` row of `.github/nightly-suites.yml` that Tier 3 includes every Tier 2 suite (research R1); no new job
 
 ## Phase 3: User Story 3, static analysis (v0.17.0)
 
@@ -31,7 +31,7 @@
 - [x] T013 [US3] `.github/workflows/sast.yml`: on `pull_request` (paths `**/*.scala`, `.semgrep/**`, the workflow), on push to `staging` and `main`, and on `workflow_dispatch`. Steps: `semgrep --test .semgrep/`, scan with baseline on PRs (merge base), upload SARIF with `github/codeql-action/upload-sarif` category `semgrep-fukuii`. No `continue-on-error`
 - [x] T014 [US3] `.semgrepignore`: generated and vendored code only (`target/`, `ets/`, `src/evmTest` fixtures), each line with a reason
 - [x] T015 [US3] Registry row `sast` (lookup `sast.yml`, push, non-gating) in `.github/nightly-suites.yml`; docs in `.github/workflows/README.md`, `docs/development/ci-cd.md`, `docs/development/constitution-enforcement.md` (VI); changelog fragment
-- [ ] T016 [US3] Run the first full scan on staging, record the baseline counts by rule in research.md, and check the PR job's run time is under 5 minutes
+- [x] T016 [US3] Run the first full scan on staging, record the baseline counts by rule in research.md, and check the PR job's run time is under 5 minutes
 
 ### S3: project rules (backlog item: SAST rules), depends on S2
 
