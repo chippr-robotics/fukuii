@@ -95,7 +95,7 @@ def unstake(r):
         return bytes.fromhex(vs[i]["validator"]["pubkey"][2:])
 
     def request(name, to, data):
-        r.included(name, r.send(r.classic(r.funder, to, 2 * fee(r, to), data, gas=400000)), check=lambda x: has_request(r, x))
+        r.included(name, r.send(r.classic(r.funder, to, 2 * fee(r, to), data)), check=lambda x: has_request(r, x))
 
     if r.args.partial is not None:
         gwei = int(r.args.eth * 10**9)
