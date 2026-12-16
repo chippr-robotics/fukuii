@@ -118,7 +118,7 @@
       "stack":["0x7","0xbb","0x0"]
     },{
       "pc":7,
-      "op":"SLOTNUM",
+      "op":"opcode 0x4b not defined",
       "gas":65520,
       "gasCost":0,
       "depth":2,
@@ -260,7 +260,7 @@
       "stack":["0x7","0xbb","0x0"]
     },{
       "pc":7,
-      "op":"SLOTNUM",
+      "op":"opcode 0x4b not defined",
       "gas":65520,
       "gasCost":0,
       "depth":2,

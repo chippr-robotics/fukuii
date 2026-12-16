@@ -131,10 +131,12 @@ object EthUserJsonMethodsImplicits extends JsonMethodsImplicits:
           case (_, _) => Left(InvalidParams(s"invalid storage key for address $rawAddress"))
         }
 
+      /** A request with no storage key at all is invalid: an empty object, or one whose key lists are all empty
+        * (execution-apis #1056, B-939). An empty list beside a non-empty one is answered with an empty list.
+        */
       private def decodeEntries(fields: List[(String, JValue)]): Either[JsonRpcError, Seq[StorageValuesEntry]] =
-        if fields.isEmpty then Left(InvalidParams("empty request"))
-        else
-          fields.foldLeft[Either[JsonRpcError, List[StorageValuesEntry]]](Right(Nil)) {
+        fields
+          .foldLeft[Either[JsonRpcError, List[StorageValuesEntry]]](Right(Nil)) {
             case (acc, (rawAddress, JArray(slotValues))) =>
               for
                 entries <- acc
@@ -143,6 +145,7 @@ object EthUserJsonMethodsImplicits extends JsonMethodsImplicits:
               yield entries :+ StorageValuesEntry(rawAddress, address, slots)
             case (_, (rawAddress, _)) => Left(InvalidParams(s"invalid storage keys for address $rawAddress"))
           }
+          .filterOrElse(_.exists(_.slots.nonEmpty), InvalidParams("empty request"))
 
       def decodeJson(params: Option[JArray]): Either[JsonRpcError, GetStorageValuesRequest] =
         params match
