@@ -1,12 +1,12 @@
 # Feature Specification: Comprehensive, Security and Protocol Testing
 
-**Feature Branch**: none yet
+**Feature Branch**: one branch per slice (plan.md, Slices)
 
 **Created**: 2026-12-16
 
-**Status**: Draft (2026-12-16). Written from the B-943 inventory; tooling choices and slice order are open for `/speckit-clarify`.
+**Status**: Active (2026-12-16). User Stories 1 and 2 landed (#2361, #2362, #2363, #2364); plan.md and tasks.md settle the tooling (research.md R1–R16) and slice the rest (S0–S9).
 
-**In flight**: B-949 (dependency upgrades after User Story 2's first review), cloud session funny-allen; User Stories 1 and 2 landed in #2362 and #2361
+**In flight**: plan and tasks (cloud session funny-allen); S2 Semgrep next
 
 **Release**: v0.16.0 for User Stories 1 and 2 (tag target 2026-12-22); User Stories 3 to 5 in v0.17.0
 

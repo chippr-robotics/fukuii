@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/chippr-robotics/fukuii/specs/037/probe-report.schema.json",
+  "title": "fukuii probe report (spec 037, R12)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["probe", "family", "commit", "seed", "budget_seconds", "elapsed_seconds", "cases", "health", "failures",
+               "reproducers", "verdict"],
+  "properties": {
+    "probe": {"enum": ["rpc", "devp2p", "exposure"]},
+    "family": {"enum": ["etc", "eth"]},
+    "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "seed": {"type": "integer", "minimum": 0},
+    "budget_seconds": {"type": "integer", "minimum": 1},
+    "elapsed_seconds": {"type": "number", "minimum": 0},
+    "cases": {"type": "integer", "minimum": 0},
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["alive_before", "alive_after"],
+      "properties": {
+        "alive_before": {"type": "boolean"},
+        "alive_after": {"type": "boolean"},
+        "head_before": {"type": ["integer", "null"], "minimum": 0},
+        "head_after": {"type": ["integer", "null"], "minimum": 0},
+        "heap_baseline_mb": {"type": ["number", "null"], "minimum": 0},
+        "heap_after_gc_mb": {"type": ["number", "null"], "minimum": 0},
+        "control_peer_kept": {"type": ["boolean", "null"]}
+      }
+    },
+    "failures": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "crash": {"type": "integer", "minimum": 0},
+        "hang": {"type": "integer", "minimum": 0},
+        "schema": {"type": "integer", "minimum": 0},
+        "error_shape": {"type": "integer", "minimum": 0},
+        "heap": {"type": "integer", "minimum": 0},
+        "log_error": {"type": "integer", "minimum": 0},
+        "disconnect_reason": {"type": "integer", "minimum": 0},
+        "penalty": {"type": "integer", "minimum": 0},
+        "exposure": {"type": "integer", "minimum": 0}
+      }
+    },
+    "reproducers": {"enum": ["encrypted", "withheld", "none"]},
+    "verdict": {"enum": ["pass", "fail"]}
+  }
+}
