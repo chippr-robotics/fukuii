@@ -29,8 +29,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import transport  # noqa: E402
 
 ALIVE_TIMEOUT = 2.0
-# a logback line (`HH:MM:SS.mmm ERROR logger - message`) or a JSON one (`"level":"ERROR"`)
-ERROR_LINE = re.compile(r'^\d{2}:\d{2}:\d{2}\.\d{3} ERROR |"level"\s*:\s*"ERROR"')
+# a logback line: the console's `HH:MM:SS.mmm ERROR logger - message`, or the node's own file's
+# `2026-12-16 19:58:06,282 ERROR [logger] - message`; or a JSON one (`"level":"ERROR"`)
+ERROR_LINE = re.compile(r'^(?:\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}:\d{2}[.,]\d{3} ERROR |"level"\s*:\s*"ERROR"')
 # an exception class at the start of a stack trace or after "Caused by:"
 EXCEPTION = re.compile(r'(?:^|Caused by: |Exception in thread "[^"]*" )((?:[a-z_][\w$]*\.)+[A-Z][\w$]*(?:Exception|Error))\b')
 HEAP_METRIC = re.compile(r'^jvm_memory_used_bytes\{[^}]*area="heap"[^}]*\}\s+([0-9.eE+-]+)\s*$')
