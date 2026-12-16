@@ -264,7 +264,8 @@ sudo apt-get install fukuii
 **Features:**
 1. **Auto-labeling:** Labels PRs based on changed files
 2. **Milestone check:** Warns if PR has no milestone
-3. **Issue linking:** Reminds to link issues in PR description
+3. No issue-link reminder: work is tracked in the shared backlog, and `backlog-link.yml` checks the PR's
+   `Backlog: B-0xx` line
 
 **Labels Applied:**
 
