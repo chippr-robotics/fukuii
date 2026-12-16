@@ -284,10 +284,12 @@ class StructLogTracerSpec extends AnyFreeSpec with Matchers:
         halted.storage shouldBe None
       }
 
-    "log the step of every byte the fork's table leaves undefined, under go-ethereum's name for it, on ETC and ETH" taggedAs
+    "log the step of every byte the fork's table leaves undefined, as not defined at that fork, on ETC and ETH" taggedAs
       (UnitTest, VMTest) in {
         // B-690: a byte named in another fork (BLOBHASH, TLOAD, CLZ, PUSH0, ...) halted with no step logged, as the
-        // tracer rebuilt the step only for an error text reading "not defined"
+        // tracer rebuilt the step only for an error text reading "not defined". B-939: the step's `op` is the name at
+        // the block's fork, so "opcode 0x.. not defined" even for a byte a later fork names (execution-apis #1067);
+        // the error text keeps go-ethereum's `OpCode.String()`, the name in any fork.
         val forks: Seq[(String, EvmConfig)] =
           EtcForkMatrix.eras.map(era => era.toString -> era.evmConfig) ++ Seq(
             "ETH Cancun" -> PinHarness.ethCancun._1,
@@ -303,7 +305,7 @@ class StructLogTracerSpec extends AnyFreeSpec with Matchers:
           runTopLevelCall(tracer, ByteString(0x60, 0x01, byte), config = config) // PUSH1 1, byte
           val name = ProgramErrorText.opCodeName(byte.toByte)
           withClue(f"$fork, 0x$byte%02x: ") {
-            tracer.getSteps.map(_.op) shouldBe Seq("PUSH1", name)
+            tracer.getSteps.map(_.op) shouldBe Seq("PUSH1", f"opcode 0x$byte%x not defined")
             val halted = tracer.getSteps.last
             halted.pc shouldBe 2
             halted.stack shouldBe Seq(UInt256(1))
@@ -338,7 +340,8 @@ class StructLogTracerSpec extends AnyFreeSpec with Matchers:
     "log the step an undefined opcode halts in a subcall at its depth, before the calling frame goes on" taggedAs
       (UnitTest, VMTest) in {
         val callee = Address(0xc0ffeeL)
-        // CALL(gas 0xffff, callee, 0, 0, 0, 0, 0), then PUSH1 9, STOP; callee: PUSH1 7, 0x5c (TLOAD, undefined here)
+        // CALL(gas 0xffff, callee, 0, 0, 0, 0, 0), then PUSH1 9, STOP; callee: PUSH1 7, 0x5c (TLOAD, undefined here, so
+        // logged as not defined: B-939)
         val caller = ByteString(0x60, 0, 0x60, 0, 0x60, 0, 0x60, 0, 0x60, 0, 0x73) ++ callee.bytes ++
           ByteString(0x61, 0xff, 0xff, 0xf1, 0x60, 0x09, 0x00)
         val tracer = new StructLogTracer()
@@ -347,7 +350,7 @@ class StructLogTracerSpec extends AnyFreeSpec with Matchers:
         steps.map(s => (s.op, s.depth)).drop(7) shouldBe Seq(
           ("CALL", 1),
           ("PUSH1", 2),
-          ("TLOAD", 2),
+          ("opcode 0x5c not defined", 2),
           ("PUSH1", 1),
           ("STOP", 1)
         )

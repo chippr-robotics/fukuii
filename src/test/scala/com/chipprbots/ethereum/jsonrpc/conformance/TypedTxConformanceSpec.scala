@@ -60,6 +60,7 @@ class TypedTxConformanceSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     "eth_getBlockByHash",
     "eth_getBlockByNumber",
     "eth_getBlockReceipts",
+    "eth_getStorageValues",
     "eth_getTransactionByBlockHashAndIndex",
     "eth_getTransactionByBlockNumberAndIndex",
     "eth_getTransactionByHash",

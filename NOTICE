@@ -41,7 +41,8 @@ These files are test data only. They are not compiled into or distributed with a
 
 - src/test/resources/rpc-compat/tests/ and src/test/resources/rpc-compat/amsterdam/*.io
   Verbatim copies of test vectors and the test chain from ethereum/execution-apis
-  (https://github.com/ethereum/execution-apis, tests/, commit 62eefaa; tests/debug_trace*/, commit 32fae20).
+  (https://github.com/ethereum/execution-apis, tests/, commit 62eefaa; tests/debug_trace*/, commit 32fae20;
+  tests/debug_traceCall/ and tests/eth_getStorageValues/, commit 074c220).
   Licence: CC0 1.0 Universal (public domain dedication).
   For provenance and how to refresh them, see src/test/resources/rpc-compat/README.md.
 
