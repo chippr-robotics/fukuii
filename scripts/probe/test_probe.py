@@ -183,6 +183,10 @@ class TransportTest(unittest.TestCase):
             self.assertFalse(reply.answered)
             self.assertIsNotNone(reply.error)
 
+    def test_websocket_accept_is_rfc_6455s(self) -> None:
+        # the worked example of RFC 6455 section 1.3, independent of the GUID constant the fake server also uses
+        self.assertEqual(transport.accept_for("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+
     def test_client_frames_are_masked(self) -> None:
         frame = transport._frame(0x1, b"hello")
         self.assertEqual(frame[0], 0x81)

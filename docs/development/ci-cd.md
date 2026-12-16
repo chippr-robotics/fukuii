@@ -271,6 +271,43 @@ A second job, **CBOM drift** (spec 037 S10, B-961), runs `scripts/ci/cbom/test_c
 `security/cbom/crypto-assets.yaml`, and every token an entry names must still be used. The registry is rendered into
 the release and nightly SBOM as the CBOM; see `docs/development/cbom.md`.
 
+A third job, **Probe self-test** (spec 037 S5, B-953), runs `scripts/probe/test_probe.py`: the probe tooling below,
+against fake nodes. Its namespace table is checked against `JsonRpcController`, so a Scala change that adds a JSON-RPC
+namespace runs it too.
+
+---
+
+### 🧨 Hostile-input probes (`scripts/probe/`)
+
+**Purpose:** spec 037 User Story 4. A throwaway node of each chain family, started from the assembly JAR, is probed
+with malformed and hostile input. S5 provides the node and the exposure probe; the RPC fuzzer (S6), the devp2p probe
+(S7) and their nightly jobs (S8) build on it.
+
+- **Profiles** (`scripts/probe/conf/`, never shipped): `etc-dev.conf`, a private PoW chain with every ETC fork through
+  Spiral at block 0, mined by the node with real Ethash validation; `eth-dev.conf`, a post-merge chain on Amsterdam
+  from genesis, built by `cl_driver.py` over the Engine API. Each enables every JSON-RPC namespace on HTTP, WebSocket
+  and IPC, and GraphQL, all on 127.0.0.1, on ports that do not meet a real node's.
+- **Start and stop**: `scripts/probe/start_node.sh <etc|eth>` starts the node in its own run directory and waits for
+  block 3; it prints `node.env` (PID, URLs, paths). `scripts/probe/stop_node.sh <run-dir>` stops it. The ETC miner
+  needs the epoch-0 DAG (1 GiB) in `FUKUII_PROBE_ETHASH_DIR` (default `~/.ethash`): about 5.5 minutes to build on a
+  4-vCPU runner, then reused, so CI caches that directory.
+- **Exposure probe**: `scripts/probe/exposure.py --expect scripts/probe/conf/<family>-dev.expose.json --http ... --ws
+  ... --ipc ... [--engine ... --jwt-secret ...] --pid <node>` calls one method of every namespace on each transport
+  and fails on one the profile does not enable, on GraphQL when it is off, on the Engine API answering without a valid
+  JWT, and on any socket of the node's process bound beyond loopback. Positive controls (an enabled namespace must
+  answer; the Engine API must answer a valid JWT) keep a pass from meaning "could not see". `--defaults` expects the
+  shipped defaults instead.
+- **Health**: `scripts/probe/health.py snapshot` gives liveness, head, heap after a forced GC and ERROR lines in the
+  node log; every probe reads it before and after.
+
+**Findings stay private** (research R12). A probe's report, `probe-report.json`, holds counts only. The reproducers
+are written only as `reproducers.age`, encrypted to the age public keys in `.github/security/probe-recipients.txt`;
+with no key listed they are withheld and the counts are all that leaves the runner. A key holder decrypts with
+`python -I scripts/probe/report.py decrypt --identity key.txt reproducers.age`. A finding is triaged in the private
+backlog (or a draft security advisory), fixed through the specialist that owns the code, and its reproducer becomes a
+deterministic Tier 1 test in the fix PR. To see findings when running a probe locally, set `PROBE_SHOW_FINDINGS=1`;
+never set it in a workflow.
+
 ---
 
 ### 📦 Dependency Check Workflow (`dependency-check.yml`)

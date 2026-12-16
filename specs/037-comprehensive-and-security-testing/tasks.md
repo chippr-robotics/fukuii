@@ -56,14 +56,23 @@
 
 ### S5: probe nodes and exposure probe (backlog item: probe harness), the foundation for S6 to S8
 
-- [ ] T028 [US4] `scripts/probe/conf/etc-dev.conf` + `etc-dev-genesis.json`: private PoW chain on the ETC ladder (every fork through Spiral at block 0), minimal difficulty, mining on, every namespace on HTTP and WS on 127.0.0.1, GraphQL on, discovery on with no bootnodes. Reviewed by forge
-- [ ] T029 [US4] `scripts/probe/conf/eth-dev.conf` + `eth-dev-genesis.json`: post-merge dev chain (TTD 0, Shanghai through Osaka by timestamp 0), Engine API on with a JWT file, every namespace on, GraphQL on. Reviewed by beacon
-- [ ] T030 [US4] `scripts/probe/cl_driver.py` + self-test: a minimal Engine API loop (forkchoiceUpdated with attributes, getPayload, newPayload, forkchoiceUpdated) every 2 s, with the JWT
-- [ ] T031 [US4] `scripts/probe/start_node.sh <etc|eth>`: start from the assembly JAR with the profile, start the CL driver for eth, wait for block 3 with a deadline, print ports and PID, write the node log to a known path
-- [ ] T032 [US4] `scripts/probe/health.py`: liveness (`web3_clientVersion` in 2 s), head, heap after a forced GC (Prometheus `jvm_memory_used_bytes` after `debug_` GC trigger, or the metrics endpoint), ERROR lines in the node log; used by every probe
-- [ ] T033 [US4] `scripts/probe/report.py`: writes `probe-report.json` valid against `contracts/probe-report.schema.json`; encrypts a reproducer bundle with `pyrage` to `.github/security/probe-recipients.txt`, or marks it `withheld` when that file lists no recipient; self-test checks no clear-text body reaches the report
-- [ ] T034 [US4] `scripts/probe/exposure.py` + self-test: for the profile's configured `apis` per transport, call one method per known namespace on HTTP, WS and IPC, `POST /graphql`, and the Engine API without a JWT; fail on any namespace that answers but is not configured, or on the Engine API answering without a valid JWT. Also run against the shipped `etc.conf` and `sepolia.conf` defaults (127.0.0.1, default namespaces only)
-- [ ] T035 [US4] `.github/security/probe-recipients.txt` with a header comment and no recipient (the maintainer adds the age public key); docs in `docs/development/ci-cd.md`
+- [x] T028 [US4] `scripts/probe/conf/etc-dev.conf` + `etc-dev-genesis.json`: private PoW chain on the ETC ladder (every fork through Spiral at block 0), minimal difficulty, mining on, every namespace on HTTP and WS on 127.0.0.1, GraphQL on, discovery on with no bootnodes. Reviewed by forge
+- [x] T029 [US4] `scripts/probe/conf/eth-dev.conf` + `eth-dev-genesis.json`: post-merge dev chain (TTD 0, Shanghai through Osaka by timestamp 0), Engine API on with a JWT file, every namespace on, GraphQL on. Reviewed by beacon
+- [x] T030 [US4] `scripts/probe/cl_driver.py` + self-test: a minimal Engine API loop (forkchoiceUpdated with attributes, getPayload, newPayload, forkchoiceUpdated) every 2 s, with the JWT
+- [x] T031 [US4] `scripts/probe/start_node.sh <etc|eth>`: start from the assembly JAR with the profile, start the CL driver for eth, wait for block 3 with a deadline, print ports and PID, write the node log to a known path
+- [x] T032 [US4] `scripts/probe/health.py`: liveness (`web3_clientVersion` in 2 s), head, heap after a forced GC (Prometheus `jvm_memory_used_bytes` after `debug_` GC trigger, or the metrics endpoint), ERROR lines in the node log; used by every probe
+- [x] T033 [US4] `scripts/probe/report.py`: writes `probe-report.json` valid against `contracts/probe-report.schema.json`; encrypts a reproducer bundle with `pyrage` to `.github/security/probe-recipients.txt`, or marks it `withheld` when that file lists no recipient; self-test checks no clear-text body reaches the report
+- [x] T034 [US4] `scripts/probe/exposure.py` + self-test: for the profile's configured `apis` per transport, call one method per known namespace on HTTP, WS and IPC, `POST /graphql`, and the Engine API without a JWT; fail on any namespace that answers but is not configured, or on the Engine API answering without a valid JWT. Also run against the shipped `etc.conf` and `sepolia.conf` defaults (127.0.0.1, default namespaces only)
+- [x] T035 [US4] `.github/security/probe-recipients.txt` with a header comment and no recipient (the maintainer adds the age public key); docs in `docs/development/ci-cd.md`
+  - As built (S5): the ETC profile mines with real Ethash validation (no light-mode miner exists; `mocked` would turn
+    PoW checking off). Block 3 comes 14 s after start with the epoch-0 DAG cached, about 5.5 min from cold (the DAG
+    build): S8 caches `FUKUII_PROBE_ETHASH_DIR`. The ETH profile runs Amsterdam from genesis (fcuV4, getPayloadV6,
+    newPayloadV5; Osaka's versions are reached only as refusals), block 3 at 12 s. Each family's chain entry has its
+    own directory. The exposure probe reads every socket of the node's process from `/proc` (`--pid`) rather than a
+    port list, and has positive controls; against both nodes it made 53 and 57 calls with no control failure and found
+    one listener beyond loopback (backlog, triaged privately). The run against the shipped defaults (`--defaults`) is
+    wired with the nightly jobs (T052). Seen on the way: a solo PoW miner seals sibling blocks, and the DAG is built
+    on one core (both in the backlog).
 
 ### S6: RPC, WebSocket, GraphQL and Engine API fuzzer (backlog item: RPC fuzzer), depends on S5
 

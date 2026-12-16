@@ -24,7 +24,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
 
-WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC11B85"
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"  # RFC 6455 section 1.3
 MAX_MESSAGE = 64 * 1024 * 1024  # the most a reply may hold before the client gives up on it
 
 
@@ -152,7 +152,7 @@ def ws_send(url: str, payload: bytes, timeout: float, headers: dict[str, str] | 
             if status != 101:
                 return Reply("ws", status=status, error=f"handshake refused: {status_line.strip()}")
             accept = _header(header_lines, "sec-websocket-accept")
-            expected = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+            expected = accept_for(key)
             if accept != expected:
                 return Reply("ws", status=status, error="bad Sec-WebSocket-Accept")
             s.sendall(_frame(0x1, payload))
@@ -166,6 +166,11 @@ def ws_send(url: str, payload: bytes, timeout: float, headers: dict[str, str] | 
             return _decode("ws", message, status)
     except (OSError, TimeoutError) as e:
         return Reply("ws", error=_reason(e))
+
+
+def accept_for(key: str) -> str:
+    """The Sec-WebSocket-Accept a server must answer `key` with (RFC 6455 section 4.2.2)."""
+    return base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
 
 
 def _frame(opcode: int, data: bytes) -> bytes:
