@@ -1,0 +1,116 @@
+# Tasks: Comprehensive, Security and Protocol Testing (spec 037)
+
+**Input**: [plan.md](./plan.md), [research.md](./research.md), [data-model.md](./data-model.md),
+[contracts/](./contracts/), [quickstart.md](./quickstart.md)
+
+**Organisation**: by user story; each slice (S0 to S9 in plan.md) is one backlog item and one PR into `staging`.
+`[P]` marks tasks that can run in parallel with the others in the same phase. Tests are required (constitution III).
+
+## Phase 1: Landed (User Stories 1 and 2, v0.16.0)
+
+- [x] T001 [US1] Nightly runs every suite against one staging commit; `.github/nightly-suites.yml` registry with exclusions; `verdict` job and `scripts/ci/nightly_verdict.py` with self-test (B-946, #2362)
+- [x] T002 [US1] `ethereum-tests-nightly.yml` called from the nightly on the selected commit; no schedule of its own (B-946, #2362)
+- [x] T003 [US1] Inventory of the scheduled runs folded into the registry (B-941, #2362)
+- [x] T004 [US1] The two Tier 3 IT failures fixed (B-945, #2359)
+- [x] T005 [US2] Dependency submission on staging/main pushes; dependency review on PRs (high, runtime scope); advisory exceptions with reason and expiry, checked by `scripts/ci/check_advisory_exceptions.py`; `.github/dependabot.yml` for Actions and Docker (B-947, #2361)
+- [x] T006 [US2] The advisories the first review found upgraded or removed (B-949, #2364)
+- [x] T007 [US1] Memory full differential split into four parallel slices on PRs (B-938, #2363)
+
+## Phase 2: User Story 1, remaining (v0.16.0)
+
+- [ ] T008 [US1] S0 (B-944): once a nightly shows `tier3` green, add `comprehensive` to the `needs` of `images` and `publish` in `.github/workflows/nightly.yml`, mark the gate in its header comment and `docs/development/ci-cd.md`; changelog fragment. Before the v0.16.0 tag; no tag or release without the maintainer's yes
+- [ ] T009 [US1] S1 (B-948, blocked on the maintainer creating `FUKUII_TRACKER_TOKEN`): a `verdict` step that, for each suite with `red_nights >= 2`, runs `scripts/backlog/backlog.py` to add or update one item referenced `nightly-suite:<id>` with the failing job's summary; without the secret it prints the item to the step summary. Self-test for the add-or-update decision in `scripts/ci/test_nightly_verdict.py`
+- [ ] T010 [US1] Record in the `tier3` row of `.github/nightly-suites.yml` that Tier 3 includes every Tier 2 suite (research R1); no new job
+
+## Phase 3: User Story 3, static analysis (v0.17.0)
+
+### S2: Semgrep job (backlog item: SAST job)
+
+- [ ] T011 [US3] `scripts/ci/sast/requirements.txt` pinning `semgrep==1.189.0` with hashes (`pip-compile --generate-hashes` from a `requirements.in`)
+- [ ] T012 [US3] `scripts/ci/sast/run_semgrep.sh`: offline (`--metrics=off`, `--disable-version-check`), `--config .semgrep/rules`, every module's main sources, `--sarif`; `--baseline <ref>` mode for PRs; exits 1 on a new ERROR finding only
+- [ ] T013 [US3] `.github/workflows/sast.yml`: on `pull_request` (paths `**/*.scala`, `.semgrep/**`, the workflow), on push to `staging` and `main`, and on `workflow_dispatch`. Steps: `semgrep --test .semgrep/`, scan with baseline on PRs (merge base), upload SARIF with `github/codeql-action/upload-sarif` category `semgrep-fukuii`. No `continue-on-error`
+- [ ] T014 [US3] `.semgrepignore`: generated and vendored code only (`target/`, `ets/`, `src/evmTest` fixtures), each line with a reason
+- [ ] T015 [US3] Registry row `sast` (lookup `sast.yml`, push, non-gating) in `.github/nightly-suites.yml`; docs in `.github/workflows/README.md`, `docs/development/ci-cd.md`, `docs/development/constitution-enforcement.md` (VI); changelog fragment
+- [ ] T016 [US3] Run the first full scan on staging, record the baseline counts by rule in research.md, and check the PR job's run time is under 5 minutes
+
+### S3: project rules (backlog item: SAST rules), depends on S2
+
+- [ ] T017 [P] [US3] `.semgrep/rules/alloc-from-untrusted-length.yml` + `.semgrep/tests/alloc-from-untrusted-length.scala` (taint: RLP decode, message fields, RPC params → allocation sizes; sanitiser: a bound check)
+- [ ] T018 [P] [US3] `.semgrep/rules/bigint-from-untrusted.yml` + fixture
+- [ ] T019 [P] [US3] `.semgrep/rules/unbounded-collect.yml` + fixture (WARNING)
+- [ ] T020 [P] [US3] `.semgrep/rules/secret-in-log.yml` + fixture
+- [ ] T021 [P] [US3] `.semgrep/rules/tls-trust-all.yml` + fixture
+- [ ] T022 [P] [US3] `.semgrep/rules/nosemgrep-needs-reason.yml` + fixture
+- [ ] T023 [US3] Triage the first findings of T017 to T021 on staging: true positives become backlog items (neutral wording where a fix is pending and the defect is remotely reachable, constitution VIII), routed to the rule's owner; false positives refine the rule, with the case added to its fixture as `// ok:`
+- [ ] T024 [US3] After two weeks of PR runs without a false positive, ask the maintainer to add `SAST (Semgrep)` to the required checks
+
+### S4: scapegoat ratchet (backlog item: scapegoat nightly)
+
+- [ ] T025 [P] [US3] `scripts/ci/sast/scapegoat_count.py` + `scripts/ci/sast/test_scapegoat_count.py`: parse every module's `scapegoat.xml`, count by level, compare with `.github/scapegoat-budget.txt` (fail when above; print a lower budget when below)
+- [ ] T026 [US3] `.github/scapegoat-budget.txt` seeded from a staging run
+- [ ] T027 [US3] Nightly job `scapegoat` (on the selected commit: `sbt runScapegoat`, count, upload the HTML/XML reports) and registry row (job, non-gating for two weeks, then gating); docs; changelog fragment
+
+## Phase 4: User Story 4, hostile input (v0.17.0)
+
+### S5: probe nodes and exposure probe (backlog item: probe harness), the foundation for S6 to S8
+
+- [ ] T028 [US4] `scripts/probe/conf/etc-dev.conf` + `etc-dev-genesis.json`: private PoW chain on the ETC ladder (every fork through Spiral at block 0), minimal difficulty, mining on, every namespace on HTTP and WS on 127.0.0.1, GraphQL on, discovery on with no bootnodes. Reviewed by forge
+- [ ] T029 [US4] `scripts/probe/conf/eth-dev.conf` + `eth-dev-genesis.json`: post-merge dev chain (TTD 0, Shanghai through Osaka by timestamp 0), Engine API on with a JWT file, every namespace on, GraphQL on. Reviewed by beacon
+- [ ] T030 [US4] `scripts/probe/cl_driver.py` + self-test: a minimal Engine API loop (forkchoiceUpdated with attributes, getPayload, newPayload, forkchoiceUpdated) every 2 s, with the JWT
+- [ ] T031 [US4] `scripts/probe/start_node.sh <etc|eth>`: start from the assembly JAR with the profile, start the CL driver for eth, wait for block 3 with a deadline, print ports and PID, write the node log to a known path
+- [ ] T032 [US4] `scripts/probe/health.py`: liveness (`web3_clientVersion` in 2 s), head, heap after a forced GC (Prometheus `jvm_memory_used_bytes` after `debug_` GC trigger, or the metrics endpoint), ERROR lines in the node log; used by every probe
+- [ ] T033 [US4] `scripts/probe/report.py`: writes `probe-report.json` valid against `contracts/probe-report.schema.json`; encrypts a reproducer bundle with `pyrage` to `.github/security/probe-recipients.txt`, or marks it `withheld` when that file lists no recipient; self-test checks no clear-text body reaches the report
+- [ ] T034 [US4] `scripts/probe/exposure.py` + self-test: for the profile's configured `apis` per transport, call one method per known namespace on HTTP, WS and IPC, `POST /graphql`, and the Engine API without a JWT; fail on any namespace that answers but is not configured, or on the Engine API answering without a valid JWT. Also run against the shipped `etc.conf` and `sepolia.conf` defaults (127.0.0.1, default namespaces only)
+- [ ] T035 [US4] `.github/security/probe-recipients.txt` with a header comment and no recipient (the maintainer adds the age public key); docs in `docs/development/ci-cd.md`
+
+### S6: RPC, WebSocket, GraphQL and Engine API fuzzer (backlog item: RPC fuzzer), depends on S5
+
+- [ ] T036 [US4] `scripts/probe/rpc/requirements.txt` (hash-pinned `jsonschema`, `websockets`, `pyrage`) and `scripts/probe/rpc/openrpc.py`: fetch `refs-openrpc.json` from execution-apis `v1.0.0-beta.7` by URL and SHA-256, and resolve `$ref`s
+- [ ] T037 [US4] `scripts/probe/rpc/generate.py`: seeded generators for valid calls from the schema and the mutation catalogue of research R9; a request-log digest so the same seed gives the same requests
+- [ ] T038 [US4] `scripts/probe/rpc/oracle.py`: the response checks of R9 (JSON-RPC 2.0 shape, schema validation of `result`, integer error codes, timeout)
+- [ ] T039 [US4] `scripts/probe/rpc/fuzz.py`: HTTP and WS transports, batches, fukuii's own namespaces from `rpc_modules`, health checks every 100 calls, budget and seed, report via `report.py`
+- [ ] T040 [P] [US4] `scripts/probe/rpc/graphql_fuzz.py`: queries generated from `src/main/resources/graphql/schema.graphql` with depth, alias and block-range bombs
+- [ ] T041 [P] [US4] `scripts/probe/rpc/engine_fuzz.py` (ETH only): mutated `engine_newPayload*`, `engine_forkchoiceUpdated*` and `engine_getPayload*` with a valid JWT, and every method with a bad, expired or missing JWT
+- [ ] T042 [US4] Self-tests for the generator determinism, the oracle and the report (`scripts/probe/rpc/test_*.py`), run in `sast.yml`'s Python step or a small `probe-selftest` job on PRs touching `scripts/probe/**`
+- [ ] T043 [US4] Run S6 for 5 minutes per profile locally or by dispatch and record the first results (counts only) in research.md
+
+### S7: devp2p, RLPx, eth, snap and discovery probe (backlog item: devp2p probe), depends on S5
+
+- [ ] T044 [US4] `Probe` configuration in `build.sbt` (sources `src/probe/scala`, extends `Test` for the node's classes, formatted by `formatAll`/`formatCheck`), like `RpcTest`
+- [ ] T045 [US4] `src/probe/scala/com/chipprbots/ethereum/probe/DevP2PProbe.scala`: CLI (`--profile`, `--seed`, `--budget-seconds`, `--out`), a control peer that completes Hello and Status and stays connected, the case runner, the health checks via `scripts/probe/health.py`'s RPC calls, and the report via the JSON contract
+- [ ] T046 [P] [US4] `HandshakeCases.scala`: truncated auth, bad ECIES MAC, wrong version, oversized auth body, slow-loris
+- [ ] T047 [P] [US4] `FramingCases.scala`: bad frame MAC, header size larger than the frame, zero-length frame, over-max frame, Snappy bomb, Snappy length mismatch
+- [ ] T048 [P] [US4] `EthSnapCases.scala`: truncated RLP, over-deep nesting, counts past protocol limits, wrong request ids, unsolicited responses, for every `eth/68`–`eth/71` and `snap/1` message
+- [ ] T049 [P] [US4] `DiscoveryCases.scala`: discv4 bad signature, expired timestamp, oversized `Neighbours`, ENR with a huge sequence number; discv5 truncated packets
+- [ ] T050 [US4] Expected outcomes per case (disconnect reason, penalty, ignore), reviewed by herald against `network/` and the peer-scoring rules; the probe fails a case whose outcome differs
+- [ ] T051 [US4] Run S7 for 5 minutes per profile and record the first results (counts only) in research.md
+
+### S8: nightly wiring (backlog item: nightly probes), depends on S5 to S7
+
+- [ ] T052 [US4] `nightly.yml` job `probe`: needs `select` and `distro`; matrix {etc, eth} × {rpc, devp2p}; downloads the selected commit's assembly JAR; `start_node.sh`, then 30 minutes of the probe with seed = the run number; exposure probe in the `rpc` cells; uploads the report and the encrypted bundle (never clear text); fails the cell on `verdict: fail`
+- [ ] T053 [US4] Registry rows `probe-rpc-etc`, `probe-rpc-eth`, `probe-devp2p-etc`, `probe-devp2p-eth` (job, non-gating for two weeks, then gating); verdict table shows the report counts
+- [ ] T054 [US4] `docs/development/ci-cd.md` and `.github/workflows/README.md`: how a finding is triaged privately (R12), how to decrypt a bundle, how a reproducer becomes a Tier 1 test (FR-010); changelog fragment
+
+## Phase 5: User Story 5, supply chain (v0.17.0)
+
+### S9: SBOM and image scan (backlog item: SBOM and Trivy)
+
+- [ ] T055 [US5] `project/plugins.sbt`: `com.github.sbt` % `sbt-sbom` % `0.7.0`; `build.sbt`: `makeBom` on the root's `Runtime` configuration, CycloneDX 1.6 JSON, output `target/fukuii-sbom.json`
+- [ ] T056 [US5] `release.yml`: replace the hand-written `sbom.json` with `sbt makeBom`; attach it on every tier (closes the B-590 mismatch where the notes list an SBOM the patch tier never attaches)
+- [ ] T057 [US5] `nightly.yml` `distro`: generate the SBOM and attach it to the nightly pre-release
+- [ ] T058 [US5] `nightly.yml` `images`: build each image locally (`load: true`), scan with Trivy (pinned by SHA; `--ignore-unfixed --severity CRITICAL --exit-code 1`; full HIGH+ report as SARIF, category `trivy-<image>`), push only after the scan passes
+- [ ] T059 [US5] `release.yml`: the same scan before tagging; a failing scan keeps `latest` off the image and fails the job; the scan report attached to the release
+- [ ] T060 [US5] Registry row `sbom` (job) and the Trivy result inside `images`; docs (`docs/deployment/docker.md`, `docs/development/ci-cd.md`, `.github/VERSIONING.md` if the release tiers change); changelog fragment
+- [ ] T061 [US5] FR-011, the maintainer's: turn on secret scanning and push protection; then run quickstart Q9's push test from a throwaway branch and record the result here
+
+## Dependencies
+
+- S0 waits on a green Tier 3 nightly; S1 on the tracker token.
+- S3 needs S2; S6 and S7 need S5; S8 needs S5, S6 and S7.
+- S2, S4, S5 and S9 can run in parallel.
+
+## Per-finding work (outside these slices)
+
+Each true finding from S3, S4, S6 or S7 is its own backlog item. Its fix PR carries a deterministic Tier 1 regression
+test, built from the reproducer (FR-010), and is routed to the owner the rule or case names. A fix touching consensus
+code follows the consensus-change protocol.
