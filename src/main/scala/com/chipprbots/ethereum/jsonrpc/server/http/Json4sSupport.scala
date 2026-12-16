@@ -11,6 +11,8 @@ import org.apache.pekko.http.scaladsl.unmarshalling.Unmarshaller
 import org.json4s.Formats
 import org.json4s.Serialization
 
+import com.chipprbots.ethereum.jsonrpc.serialization.JsonDepthGuard
+
 /** Pekko HTTP support for json4s serialization Compatibility layer replacing
   * de.heikoseeberger.akkahttpjson4s.Json4sSupport
   */
@@ -23,6 +25,9 @@ trait Json4sSupport:
     Unmarshaller.byteStringUnmarshaller
       .forContentTypes(MediaTypes.`application/json`)
       .map { bytes =>
+        // the nesting is bounded before the recursive parser sees the body; a body refused here is a malformed content
+        // rejection, which the route answers as a -32700 parse error
+        if !JsonDepthGuard.withinDepth(bytes) then throw new JsonDepthGuard.TooDeepException
         serialization.read[A](bytes.utf8String)
       }
 

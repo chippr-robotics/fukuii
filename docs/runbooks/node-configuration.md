@@ -70,7 +70,6 @@ conf/
     ├── metrics.conf, tls.conf, tui.conf, keystore.conf, filter.conf, async.conf, ...
     ├── blockchains.conf   # Selects the chain; includes chains/<chain>-chain.conf
     ├── logging.conf       # Log level, directory, JSON output
-    ├── kamon.conf         # Kamon and Kanela settings; top level, outside fukuii { }
     ├── pekko.conf         # Actor system
     └── chains/
         ├── etc-chain.conf, mordor-chain.conf, gorgoroth-chain.conf, test-chain.conf

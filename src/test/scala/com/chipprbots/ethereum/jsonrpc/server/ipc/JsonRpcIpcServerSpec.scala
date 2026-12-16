@@ -115,6 +115,39 @@ class JsonRpcIpcServerSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "answer a request nested far deeper than any request with -32700 and keep the connection usable" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    assume(posixFileSystem, "needs a POSIX file system")
+    import org.json4s.*
+    import org.json4s.native.JsonMethods.parse
+    withTempDir { dir =>
+      val socket = dir.resolve("fukuii.ipc")
+      assume(socket.toString.length < 100, s"temp dir path too long for a socket: $socket")
+      val server = new JsonRpcIpcServer(new MockableJsonRpcController, ipcConfig(socket))
+      server.run()
+      val client = new org.scalasbt.ipcsocket.UnixDomainSocket(socket.toString)
+      try
+        val deep = """{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":""" + "[" * 20000 + "]" * 20000 + "}"
+        client.getOutputStream.write(deep.getBytes)
+        client.getOutputStream.flush()
+        val reader = new java.io.BufferedReader(new java.io.InputStreamReader(client.getInputStream))
+        val refusal = parse(reader.readLine())
+        (refusal \ "error" \ "code") shouldBe JInt(-32700)
+        (refusal \ "id") shouldBe JNull
+        // the same connection answers the next, shallow request (a nested one that is within the bound)
+        val shallow = """{"jsonrpc":"2.0","id":2,"method":"nope_nope","params":[[[[1]]]]}"""
+        client.getOutputStream.write(shallow.getBytes)
+        client.getOutputStream.flush()
+        val next = parse(reader.readLine())
+        (next \ "id") shouldBe JInt(2)
+      finally
+        client.close()
+        server.close()
+    }
+  }
+
   // ---- reading requests -----------------------------------------------------------------------------------------
 
   private def values(input: String): List[String] =

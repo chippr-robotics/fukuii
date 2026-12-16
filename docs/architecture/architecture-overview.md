@@ -669,7 +669,7 @@ graph TB
 
 **Location:** `com.chipprbots.ethereum.metrics`
 
-- Kamon-based metrics collection
+- Micrometer-based metrics collection
 - Prometheus exposition
 - Performance monitoring
 - Health checks
@@ -851,7 +851,7 @@ sequenceDiagram
 - **JSON**: JSON-RPC serialization
 
 ### Monitoring & Metrics
-- **Kamon**: Metrics collection
+- **Micrometer**: Metrics collection
 - **Prometheus**: Metrics exposition
 
 ### Testing

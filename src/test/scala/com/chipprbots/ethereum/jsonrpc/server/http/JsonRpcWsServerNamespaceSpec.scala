@@ -91,6 +91,24 @@ class JsonRpcWsServerNamespaceSpec extends AnyFlatSpec with Matchers with Scalat
     reply \ "error" \ "code" shouldBe JInt(-32020)
     subscriptions.expectNoMessage(100.millis)
 
+  "JsonRpcWsServer" should "answer a frame nested far deeper than any request with -32700 and a null id" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new Fixture(Seq("net", "web3", "rpc", "eth")):
+    val deep: String = """{"jsonrpc":"2.0","id":1,"method":"net_version","params":""" + "[" * 20000 + "]" * 20000 + "}"
+    val reply: JValue = await(send(deep))
+    reply \ "error" \ "code" shouldBe JInt(-32700)
+    reply \ "id" shouldBe JNull
+    subscriptions.expectNoMessage(100.millis)
+
+  it should "still read a frame whose params are nested below the bound" taggedAs (UnitTest, RPCTest) in new Fixture(
+    Seq("net", "web3", "rpc", "eth")
+  ):
+    val shallow = """{"jsonrpc":"2.0","id":4,"method":"nope_nope","params":[[[[1]]]]}"""
+    val reply: JValue = await(send(shallow))
+    reply \ "id" shouldBe JInt(4)
+    (reply \ "error" \ "code") should not be JInt(-32700)
+
   "JsonRpcWsServer without the eth namespace" should "answer eth_subscribe with -32601 and not subscribe" taggedAs (
     UnitTest,
     RPCTest

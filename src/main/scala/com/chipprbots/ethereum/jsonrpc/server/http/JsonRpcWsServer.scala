@@ -51,6 +51,7 @@ import com.chipprbots.ethereum.jsonrpc.RpcCallStats
 import com.chipprbots.ethereum.jsonrpc.RpcNamespaceDenials
 import com.chipprbots.ethereum.jsonrpc.SubscriptionManager
 import com.chipprbots.ethereum.jsonrpc.SubscriptionManager.*
+import com.chipprbots.ethereum.jsonrpc.serialization.JsonDepthGuard
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonSerializers
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController
 import com.chipprbots.ethereum.stratum.events.OutboxError
@@ -268,8 +269,10 @@ class JsonRpcWsServer(
       compact(render(JObject("jsonrpc" -> JString("2.0"), "id" -> id, "error" -> JsonRpcWsServer.errorObject(error))))
 
     val parsed =
-      try Some(parse(text))
-      catch case _: Exception => None
+      if !JsonDepthGuard.withinDepth(text) then None
+      else
+        try Some(parse(text))
+        catch case _: Exception => None
     parsed match
       case None =>
         sendResponse(errorResponse(JNull, -32700, "Parse error"))
