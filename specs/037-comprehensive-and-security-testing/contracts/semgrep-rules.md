@@ -12,6 +12,7 @@ job.
 | `fukuii.unbounded-collect` | WARNING | Memory exhaustion | herald, conduit | `.toList` / `.toVector` / `Seq.fill` / `Iterator.take(n)` where `n` or the source size is peer- or RPC-supplied. |
 | `fukuii.secret-in-log` | ERROR | Secret disclosure | prism | A logger call (`log.*`, `logger.*`, `Logger.*`) given a value typed or named as a private key, keystore, password, passphrase, mnemonic or JWT secret, or an interpolation of one. |
 | `fukuii.tls-trust-all` | ERROR | TLS bypass | prism, herald | An `X509TrustManager` whose `checkServerTrusted` / `checkClientTrusted` is empty, a `HostnameVerifier` that returns `true`, `setEndpointIdentificationAlgorithm(null)`, or `InsecureTrustManagerFactory`. |
+| `fukuii.nosemgrep-needs-reason` | ERROR | Suppression hygiene | prism | A `// nosemgrep` that names no rule, or names one without a reason. A bare one suppresses this rule too, so `run_semgrep.sh` runs it a second time with `--disable-nosem`. |
 
 Rules use Semgrep's taint mode where a source is identifiable, in this order:
 - `rlp.decode`, `RLPList` element access, `MessageDecoder` results and message case-class fields from the
@@ -19,6 +20,13 @@ Rules use Semgrep's taint mode where a source is identifiable, in this order:
 - JSON-RPC parameters extracted in `jsonrpc/` codecs.
 
 They fall back to pattern rules where taint cannot see across the codec boundary.
+
+As built (S3): Semgrep's Scala taint mode is intraprocedural and does not follow a `JInt(n)` pattern binding, a
+for-comprehension generator or a lambda parameter, and it keeps a `${...}` block of an interpolated string opaque. So
+`alloc-from-untrusted-length` and `unbounded-collect` are taint rules whose sources are wire and request fields by name
+(`maxHeaders`, `skip`, `responseBytes`, `limit`, `blockCount`, ...); `bigint-from-untrusted` and `secret-in-log` are
+pattern rules, with `pattern-regex` for the one-line case, lambda and interpolation forms. Each rule's header comment
+says what it does not see.
 
 ## Severity and CI behaviour
 

@@ -54,6 +54,7 @@ class PoolService(pool: Option[StratumPool]):
 
   def workers(req: PoolWorkersRequest): ServiceResponse[PoolWorkersResponse] = withPool { p =>
     val all = req.login.fold(p.stats.snapshot)(p.stats.of)
+    // nosemgrep: fukuii.unbounded-collect (limit is bounded to PoolService.MaxLimit when the request is decoded)
     Right(PoolWorkersResponse(all.drop(req.offset).take(req.limit)))
   }
 
@@ -67,6 +68,7 @@ class PoolService(pool: Option[StratumPool]):
   // the policy's table is copied and sorted (soonest to end first) by `bans`; the page is cut from that, so the one
   // lock hold is the copy's
   def bans(req: PoolBansRequest): ServiceResponse[PoolBansResponse] =
+    // nosemgrep: fukuii.unbounded-collect (limit is bounded to PoolService.MaxLimit when the request is decoded)
     withPool(p => Right(PoolBansResponse(p.abuse.bans.drop(req.offset).take(req.limit))))
 
   def events(req: PoolEventsRequest): ServiceResponse[PoolEventsResponse] = withPool { p =>
