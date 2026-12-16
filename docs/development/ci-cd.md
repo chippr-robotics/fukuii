@@ -150,7 +150,8 @@ gh workflow run fast-distro.yml
 **Container Security Features:**
 - ✅ **Image Signing:** Uses [Cosign](https://docs.sigstore.dev/cosign/signing/overview/) with keyless signing (GitHub OIDC)
 - ✅ **SLSA Provenance:** Generates [SLSA Level 3](https://slsa.dev/spec/v1.0/levels) attestations for build integrity
-- ✅ **SBOM:** Includes Software Bill of Materials in SPDX format
+- ✅ **SBOM:** The image carries BuildKit's SBOM attestation (SPDX); the release's own SBOM,
+  `fukuii-sbom-<version>.json`, is CycloneDX and carries the CBOM
 - ✅ **Immutable Digests:** Outputs `sha256` digest for tamper-proof image references
 
 **Image Tags:**
