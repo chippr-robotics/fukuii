@@ -55,8 +55,10 @@ log="$run/node.log"
 ipc="$run/datadir/fukuii.ipc"
 (( ${#ipc} <= 107 )) || { echo "start_node: IPC path too long (${#ipc} > 107): $ipc" >&2; exit 1; }
 
+# No heap dump on OutOfMemoryError: a probe's OOM is a finding whose reproducer is the request, and the dump (~3 GB)
+# would fill the runner's disk and could hold key material.
 jvm=(-Xms1g -Xmx3g -Xss1M -XX:MaxDirectMemorySize=512M -XX:+UseG1GC -XX:MaxGCPauseMillis=200
-     -XX:+ExitOnOutOfMemoryError -XX:+HeapDumpOnOutOfMemoryError "-XX:HeapDumpPath=$run/heapdump.hprof")
+     -XX:+ExitOnOutOfMemoryError -XX:-HeapDumpOnOutOfMemoryError)
 # As the release launcher does (application.ini, JDK-8385993): from JDK 23 a consensus client runs with
 # ReduceAllocationMerges off, and the node logs an ERROR at startup without it, which the log oracle would count.
 java_major=$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.specification.version = //p')

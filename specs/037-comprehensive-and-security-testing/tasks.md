@@ -76,13 +76,22 @@
 
 ### S6: RPC, WebSocket, GraphQL and Engine API fuzzer (backlog item: RPC fuzzer), depends on S5
 
-- [ ] T036 [US4] `scripts/probe/rpc/requirements.txt` (hash-pinned `jsonschema`, `websockets`, `pyrage`) and `scripts/probe/rpc/openrpc.py`: fetch `refs-openrpc.json` from execution-apis `v1.0.0-beta.7` by URL and SHA-256, and resolve `$ref`s
-- [ ] T037 [US4] `scripts/probe/rpc/generate.py`: seeded generators for valid calls from the schema and the mutation catalogue of research R9; a request-log digest so the same seed gives the same requests
-- [ ] T038 [US4] `scripts/probe/rpc/oracle.py`: the response checks of R9 (JSON-RPC 2.0 shape, schema validation of `result`, integer error codes, timeout)
-- [ ] T039 [US4] `scripts/probe/rpc/fuzz.py`: HTTP and WS transports, batches, fukuii's own namespaces from `rpc_modules`, health checks every 100 calls, budget and seed, report via `report.py`
-- [ ] T040 [P] [US4] `scripts/probe/rpc/graphql_fuzz.py`: queries generated from `src/main/resources/graphql/schema.graphql` with depth, alias and block-range bombs
-- [ ] T041 [P] [US4] `scripts/probe/rpc/engine_fuzz.py` (ETH only): mutated `engine_newPayload*`, `engine_forkchoiceUpdated*` and `engine_getPayload*` with a valid JWT, and every method with a bad, expired or missing JWT
-- [ ] T042 [US4] Self-tests for the generator determinism, the oracle and the report (`scripts/probe/rpc/test_*.py`), run in `sast.yml`'s Python step or a small `probe-selftest` job on PRs touching `scripts/probe/**`
+- [x] T036 [US4] `scripts/probe/rpc/requirements.txt` (hash-pinned `jsonschema`, `websockets`, `pyrage`) and `scripts/probe/rpc/openrpc.py`: fetch `refs-openrpc.json` from execution-apis `v1.0.0-beta.7` by URL and SHA-256, and resolve `$ref`s
+- [x] T037 [US4] `scripts/probe/rpc/generate.py`: seeded generators for valid calls from the schema and the mutation catalogue of research R9; a request-log digest so the same seed gives the same requests
+- [x] T038 [US4] `scripts/probe/rpc/oracle.py`: the response checks of R9 (JSON-RPC 2.0 shape, schema validation of `result`, integer error codes, timeout)
+- [x] T039 [US4] `scripts/probe/rpc/fuzz.py`: HTTP and WS transports, batches, fukuii's own namespaces from `rpc_modules`, health checks every 100 calls, budget and seed, report via `report.py`
+- [x] T040 [P] [US4] `scripts/probe/rpc/graphql_fuzz.py`: queries generated from `src/main/resources/graphql/schema.graphql` with depth, alias and block-range bombs
+- [x] T041 [P] [US4] `scripts/probe/rpc/engine_fuzz.py` (ETH only): mutated `engine_newPayload*`, `engine_forkchoiceUpdated*` and `engine_getPayload*` with a valid JWT, and every method with a bad, expired or missing JWT
+- [x] T042 [US4] Self-tests for the generator determinism, the oracle and the report (`scripts/probe/rpc/test_*.py`), run in `sast.yml`'s Python step or a small `probe-selftest` job on PRs touching `scripts/probe/**`
+  - As built (B-954): the fuzzers reuse `scripts/probe/requirements.txt` (jsonschema and pyrage, hash-pinned) and S5's
+    stdlib transports, so there is no `websockets` dependency and no second requirements file. The OpenRPC SHA-256 is
+    pinned in `openrpc.py`. fukuii's own methods come from `fukuii-methods.json`, checked against
+    `JsonRpcController.scala` by the self-test; `methods.DENY` lists the calls that would end a run. The result-schema
+    oracle reads the pinned schema through commented overlays: `oneOf` read as `anyOf`, the Engine API's nulls, and
+    ETC's `eth_config`. A waiver skips pending blocks and `eth_feeHistory` over 0 blocks. The heap rule is 1.5x the
+    warm baseline or 64 MB above it, whichever is larger: a probe node's heap is ~100 MB. The probe JVM no longer
+    writes a heap dump on OOM (a 3 GB file; the request is the reproducer). The self-tests (25) run in the
+    `probe-selftest` job, including a fuzz run that must pass against a strictly conforming fake server.
 - [ ] T043 [US4] Run S6 for 5 minutes per profile locally or by dispatch and record the first results (counts only) in research.md
 
 ### S7: devp2p, RLPx, eth, snap and discovery probe (backlog item: devp2p probe), depends on S5
