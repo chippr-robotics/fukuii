@@ -539,14 +539,20 @@ jobs:
         timeout-minutes: 40  # about 17 min of tests on a GitHub runner at S4 (UInt256 12, word stack 5; 2026-12-06), plus the compile
 
   # S4's memory differential: 10^6 sequences with a heap check after every operation, ~30 min on a GitHub runner. In
-  # one step with GT-2 it pushed past 30 minutes (#2243); B-937 gave it its own job, beside the others.
+  # one step with GT-2 it pushed past 30 minutes (#2243); B-937 gave it its own job, beside the others. B-938 splits it
+  # into four contiguous slices of the same seed (FUKUII_MEMDIFF_SHARD=i/n), run in parallel: together they are the
+  # whole 10^6, and the nightly (ethereum-tests-nightly.yml) still runs it unsharded.
   differential-memory:
-    name: Memory differential full (spec 021 S4)
+    name: Memory differential full (spec 021 S4, ${{ matrix.shard }}/4)
     needs: changes
     if: >-
       (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
       needs.changes.outputs.memory == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
 
     steps:
       - name: Checkout code
@@ -577,13 +583,16 @@ jobs:
       - name: Set up SBT
         uses: ./.github/actions/setup-sbt
 
-      - name: Memory differential full (spec 021 S4)
+      - name: Memory differential full (spec 021 S4, slice ${{ matrix.shard }} of 4)
         run: |
           set -o pipefail
           sbt -v "testOnly com.chipprbots.ethereum.vm.MemoryDifferentialFullSpec" 2>&1 | tee /tmp/sbt-memory-full.log
         env:
           FUKUII_DEV: true
-        timeout-minutes: 60  # 29-31 min of tests on a GitHub runner (runs 49175631822, 49440548167), plus the compile
+          FUKUII_MEMDIFF_SHARD: ${{ matrix.shard }}/4
+        # Unsharded: 29-31 min of tests on a GitHub runner (runs 49175631822, 49440548167). A slice is a quarter of
+        # that, plus the compile.
+        timeout-minutes: 30
 
   # B-870: the full secp256k1 recovery differential, ECDSARecoveryDifferentialFullSpec (crypto module, tag
   # DifferentialTest), which compares ECDSASignature's recovery with the pre-B-870 code, on PRs that touch

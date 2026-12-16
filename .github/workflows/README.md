@@ -51,7 +51,7 @@ option to run the full differentials)
   main only
 - **tier1** — testEssential as a matrix, one job per shard (`sbt testEssentialShard-<shard>`)
 - **tier2** — testStandard, off the staging fast path (develop, PRs into main)
-- **differential-gt2 / -memory / -ecdsa** — spec 021 and B-870 full differentials, on PRs touching their subjects
+- **differential-gt2 / -memory / -ecdsa** — spec 021 and B-870 full differentials, on PRs touching their subjects (the memory one as four parallel slices, B-938)
 - **coverage** — informational, scoverage + Codecov (pushes, PRs into main)
 
 **Artifacts Published:**
