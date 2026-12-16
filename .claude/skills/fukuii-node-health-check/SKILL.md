@@ -65,7 +65,7 @@ Network (`etc`/`mordor`/`sepolia`/`hoodi`/…), RPC host/port, datadir. See CONV
 | Repeated ERROR / OOM / RocksDB corruption | ACTION REQUIRED | `fukuii-log-triage` |
 
 ## Deep reference
-- `docs/operations/metrics-and-monitoring.md` (Prometheus/JMX/Grafana/Kamon)
+- `docs/operations/metrics-and-monitoring.md` (Prometheus/JMX/Grafana)
 - `docs/operations/LOGGING.md`
 - The in-process MCP prompt `mcp_node_health_check` covers the same intent.
 

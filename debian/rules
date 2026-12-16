@@ -3,8 +3,8 @@
 #
 # Launchpad builders have no network, and sbt is not in the Ubuntu archive, so fukuii is not compiled here. The
 # source package's upstream tarball IS the released distribution (fukuii-<version>.tgz from the GitHub release,
-# checked against its SHA256SUMS by .github/workflows/launchpad-ppa.yml): bin/, lib/, conf/, kanela-agent/. These
-# rules only lay it out.
+# checked against its SHA256SUMS by .github/workflows/launchpad-ppa.yml): bin/, lib/, conf/, and, in releases before
+# Kamon was removed (B-967), kanela-agent/. These rules only lay it out.
 
 export DH_VERBOSE = 1
 
@@ -21,8 +21,10 @@ override_dh_strip_nondeterminism:
 override_dh_auto_install:
 	install -d debian/fukuii/usr/share/fukuii debian/fukuii/usr/bin debian/fukuii/etc/fukuii \
 	    debian/fukuii/usr/share/doc/fukuii
-	# The launcher (bin/fukuii) resolves lib/, kanela-agent/ (the -javaagent it always adds) and conf/ next to bin/.
-	cp -r lib bin kanela-agent debian/fukuii/usr/share/fukuii/
+	# The launcher (bin/fukuii) resolves lib/ and conf/ next to bin/. A release before B-967 also has kanela-agent/,
+	# which its launcher always adds as -javaagent: copy it when present, so an older version still publishes.
+	cp -r lib bin debian/fukuii/usr/share/fukuii/
+	if [ -d kanela-agent ]; then cp -r kanela-agent debian/fukuii/usr/share/fukuii/; fi
 	# Windows launchers have no use in a .deb.
 	rm -f debian/fukuii/usr/share/fukuii/bin/*.bat
 	cp -r conf/. debian/fukuii/etc/fukuii/
@@ -34,7 +36,6 @@ override_dh_auto_install:
 	sed -i 's|^-J-XX:HeapDumpPath=.*|-J-XX:HeapDumpPath=/var/tmp|' \
 	    debian/fukuii/etc/fukuii/application.ini
 	grep -q '^-J-XX:HeapDumpPath=/var/tmp$$' debian/fukuii/etc/fukuii/application.ini
-	test -f debian/fukuii/usr/share/fukuii/kanela-agent/kanela-agent-*.jar
 	install -m 755 debian/fukuii-wrapper.sh debian/fukuii/usr/bin/fukuii
 	cp RELEASE debian/fukuii/usr/share/doc/fukuii/
 

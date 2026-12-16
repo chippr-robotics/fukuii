@@ -1,13 +1,12 @@
 # SNAP Sync Monitoring Guide
 
-This guide describes how to monitor SNAP sync operations in Fukuii using Prometheus metrics, Kamon instrumentation, and Grafana dashboards.
+This guide describes how to monitor SNAP sync operations in Fukuii using Prometheus metrics and Grafana dashboards.
 
 ## Overview
 
 SNAP sync is monitored through multiple observability layers:
 
 - **Prometheus Metrics**: Numeric gauges, counters, and timers for sync progress
-- **Kamon Instrumentation**: Actor-level metrics for SNAPSyncController and related actors
 - **Grafana Dashboard**: Pre-built visualization for SNAP sync monitoring
 - **Structured Logging**: JSON-formatted logs with SNAP sync context
 - **Alerting**: Prometheus alert rules for sync failures and performance issues
@@ -134,28 +133,6 @@ Access metrics at: `http://localhost:13798/metrics`
 | `app_snapsync_validation_failures_total` | Counter | State validation failures |
 | `app_snapsync_proofs_invalid_total` | Counter | Invalid Merkle proofs |
 | `app_snapsync_responses_malformed_total` | Counter | Malformed responses |
-
-## Kamon Instrumentation
-
-### Actor Metrics
-
-Kamon automatically tracks SNAPSyncController actor metrics:
-
-```hocon
-kamon.instrumentation.pekko.filters {
-  actors.track {
-    includes = [ "fukuii_system/user/*" ]
-  }
-}
-```
-
-### Available Kamon Metrics
-
-| Metric | Description |
-|--------|-------------|
-| `pekko_actor_processing_time_seconds{actor="SNAPSyncController"}` | Message processing time |
-| `pekko_actor_mailbox_size{actor="SNAPSyncController"}` | Mailbox queue size |
-| `pekko_actor_messages_processed_total{actor="SNAPSyncController"}` | Total messages processed |
 
 ## Grafana Dashboard
 
@@ -512,7 +489,6 @@ SNAP sync metrics complement existing Fukuii metrics:
 - [SNAP Sync Implementation](../architecture/SNAP_SYNC_IMPLEMENTATION.md) - Technical architecture
 - [Prometheus Documentation](https://prometheus.io/docs/introduction/overview/)
 - [Grafana Documentation](https://grafana.com/docs/)
-- [Kamon Documentation](https://kamon.io/docs/)
 
 ## See Also
 

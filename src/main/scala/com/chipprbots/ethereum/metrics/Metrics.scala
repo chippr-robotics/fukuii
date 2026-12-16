@@ -10,7 +10,6 @@ import io.micrometer.core.instrument.composite.CompositeMeterRegistry
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import io.prometheus.metrics.exporter.httpserver.HTTPServer as PrometheusHTTPServer
 import io.prometheus.metrics.instrumentation.jvm.JvmMetrics
-import kamon.Kamon
 
 /** @param serverInterface
   *   the address the plaintext Prometheus server binds: loopback unless configured (spec 030 FR-016)
@@ -40,7 +39,6 @@ case class Metrics(
     val lm = new LogbackMetrics()
     lm.bindTo(registry)
     logbackMetricsBinder = Some(lm)
-    Kamon.init()
 
   def close(): Unit =
     logbackMetricsBinder.foreach(_.close())
