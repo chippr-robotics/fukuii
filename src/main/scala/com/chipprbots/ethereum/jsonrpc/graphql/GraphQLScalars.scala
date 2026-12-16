@@ -7,6 +7,8 @@ import sangria.ast
 import sangria.schema.ScalarType
 import sangria.validation.ValueCoercionViolation
 
+import com.chipprbots.ethereum.jsonrpc.serialization.HexQuantityGuard
+
 /** Custom scalars for the Ethereum execution-layer GraphQL schema (EIP-1767).
   *
   * All binary outputs are rendered as 0x-prefixed lowercase hex strings. BigInt inputs accept either a JSON number,
@@ -53,8 +55,12 @@ object GraphQLScalars:
   private def parseBigInt(s: String): Option[BigInt] =
     val trimmed = s.trim
     stripHex(trimmed) match
-      case Some(hex) => scala.util.Try(BigInt(if hex.isEmpty then "0" else hex, 16)).toOption
-      case None      => scala.util.Try(BigInt(trimmed)).toOption
+      case Some(hex) => scala.util.Try(HexQuantityGuard.parseDigits(hex)).toOption
+      case None      =>
+        // the same bound on a decimal: 2^256 has 78 digits
+        Option
+          .when(trimmed.length <= HexQuantityGuard.MaxDecimalDigits)(trimmed)
+          .flatMap(d => scala.util.Try(BigInt(d)).toOption)
 
   // ---- Bytes32 ----
   val Bytes32Type: ScalarType[ByteString] = ScalarType[ByteString](

@@ -22,6 +22,7 @@ import com.chipprbots.ethereum.domain.Withdrawal
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
+import com.chipprbots.ethereum.jsonrpc.serialization.HexQuantityGuard
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.BuildInfo
 import com.chipprbots.ethereum.utils.FenceState
@@ -614,22 +615,36 @@ class EngineApiController(
     */
   private def handleGetPayloadBodiesByRange(request: JsonRpcRequest, version: Int): IO[JsonRpcResponse] =
     val params = request.params.map(_.arr).getOrElse(Nil)
-    val start = params.headOption
+    // a quantity past 256 bits is refused before it is converted (the conversion costs more than its length)
+    val tooWide = params.take(2).exists {
+      case JString(hex) => !HexQuantityGuard.withinBits(hex)
+      case _            => false
+    }
+    lazy val start = params.headOption
       .collect {
-        case JString(hex) => val c = hex.stripPrefix("0x"); if c.isEmpty then BigInt(0) else BigInt(c, 16)
+        case JString(hex) => HexQuantityGuard.parseDigits(hex.stripPrefix("0x"))
         case JInt(n)      => n
       }
       .getOrElse(BigInt(0))
-    val count = params
+    lazy val count = params
       .lift(1)
       .collect {
-        case JString(hex) => val c = hex.stripPrefix("0x"); if c.isEmpty then BigInt(0) else BigInt(c, 16)
+        case JString(hex) => HexQuantityGuard.parseDigits(hex.stripPrefix("0x"))
         case JInt(n)      => n
       }
       .getOrElse(BigInt(0))
 
+    if tooWide then
+      IO.pure(
+        JsonRpcResponse(
+          "2.0",
+          None,
+          Some(com.chipprbots.ethereum.jsonrpc.JsonRpcError.InvalidParams(HexQuantityGuard.Message)),
+          reqId(request)
+        )
+      )
     // Spec: start<1 or count<1 → -32602 invalid params.
-    if start < 1 || count < 1 then
+    else if start < 1 || count < 1 then
       IO.pure(
         JsonRpcResponse(
           "2.0",
@@ -797,8 +812,7 @@ class EngineApiController(
       .get(key)
       .collect {
         case JString(hex) =>
-          val clean = hex.stripPrefix("0x")
-          if clean.isEmpty then BigInt(0) else BigInt(clean, 16)
+          HexQuantityGuard.parseDigits(hex.stripPrefix("0x"))
         case JInt(n) => n
       }
       .getOrElse(BigInt(0))

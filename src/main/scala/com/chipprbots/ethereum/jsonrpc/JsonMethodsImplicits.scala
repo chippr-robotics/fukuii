@@ -20,6 +20,7 @@ import com.chipprbots.ethereum.jsonrpc.Web3Service.ClientVersionRequest
 import com.chipprbots.ethereum.jsonrpc.Web3Service.ClientVersionResponse
 import com.chipprbots.ethereum.jsonrpc.Web3Service.Sha3Request
 import com.chipprbots.ethereum.jsonrpc.Web3Service.Sha3Response
+import com.chipprbots.ethereum.jsonrpc.serialization.HexQuantityGuard
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonEncoder
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonMethodCodec
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonMethodDecoder
@@ -90,6 +91,9 @@ trait JsonMethodsImplicits:
     input match
       case JInt(n) =>
         Right(n)
+
+      case JString(s) if (s.startsWith("0x") || s.startsWith("0X")) && !HexQuantityGuard.withinBits(s) =>
+        Left(InvalidParams(HexQuantityGuard.Message))
 
       case JString(s) if s.startsWith("0x") || s.startsWith("0X") =>
         Try(ByteUtils.bytesToBigInt(decode(s))).toEither.left.map(_ => InvalidParams())
