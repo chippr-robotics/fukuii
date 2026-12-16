@@ -1,0 +1,21 @@
+{
+  "_comment": "Spec 037 probe chain (etcprobe): a throwaway local ETC-ladder PoW chain for the nightly hostile-input probes. Not shipped config. The prefunded keys are PUBLIC test keys (Hardhat/Anvil accounts 0 and 1, mnemonic 'test test test test test test test test test test test junk'): never send value to them on a real chain.",
+  "_commentAboutDifficulty": "0x20000 = 131072, fukuii's MinimumDifficulty (DifficultyCalculator) and Mordor's genesis value: no block can be easier, so this is the floor a CPU miner works at.",
+  "difficulty": "0x20000",
+  "_commentAboutGasLimit": "60,000,000, the default mining.gas-limit-target, so the miner holds it there instead of walking it at 1/1024 a block.",
+  "gasLimit": "0x3938700",
+  "extraData": "0x66756b7569692d6574632d70726f6265",
+  "nonce": "0x0000000000000042",
+  "timestamp": "0x6751a000",
+  "coinbase": "0x0000000000000000000000000000000000000000",
+  "mixHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+  "ommersHash": "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347",
+  "alloc": {
+    "f39fd6e51aad88f6f4ce6ab8827279cfffb92266": {
+      "balance": "1000000000000000000000000000"
+    },
+    "70997970c51812dc3a010c7d01b50e0d17dc79c8": {
+      "balance": "1000000000000000000000000000"
+    }
+  }
+}
