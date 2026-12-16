@@ -318,14 +318,29 @@ class ExposureTest(unittest.TestCase):
         self.assertGreaterEqual(len(handled), 15, handled)
         self.assertEqual(handled, set(exposure.NAMESPACE_PROBES))
 
-    def test_profile_expectations_parse(self) -> None:
-        for f in sorted((HERE / "conf").glob("*.expose.json")):
+    def test_start_node_ports_match_the_profiles(self) -> None:
+        # start_node.sh sets the etc ports first, then the eth ones
+        lines = re.findall(r"^\s*(http_port=.*)$", (HERE / "start_node.sh").read_text(), re.M)
+        self.assertEqual(len(lines), 2)
+        for family, line in zip(("etc", "eth"), lines):
+            ports = {int(v) for v in re.findall(r"_port=(\d+)", line)}
+            conf = (HERE / "conf" / f"{family}-dev.conf").read_text()
+            self.assertEqual(ports, {int(v) for v in re.findall(r"^\s*port = (\d+)", conf, re.M)}, family)
+
+    def test_profile_expectations_match_the_profiles(self) -> None:
+        files = sorted((HERE / "conf").glob("*.expose.json"))
+        self.assertEqual([f.name for f in files], ["etc-dev.expose.json", "eth-dev.expose.json"])
+        known = set(exposure.NAMESPACE_PROBES) | exposure.NO_METHODS
+        for f in files:
             expect = json.loads(f.read_text())
+            conf = (HERE / "conf" / f.name.replace(".expose.json", ".conf")).read_text()
             for kind in ("http", "ws", "ipc"):
-                self.assertIn(kind, expect, f.name)
                 apis = expect[kind]
-                self.assertTrue(apis is None or set(apis) <= set(exposure.NAMESPACE_PROBES), f.name)
+                self.assertTrue(apis is None or set(apis) <= known, f.name)
+                m = re.search(rf'^\s*{kind}\.apis = "([a-z0-9,]+)"', conf, re.M)
+                self.assertEqual(m.group(1).split(",") if m else None, apis, f"{f.name} {kind}")
             self.assertIsInstance(expect.get("graphql"), bool, f.name)
+            self.assertLessEqual(set(expect.get("dormant", [])), set(exposure.NAMESPACE_PROBES), f.name)
 
     def test_a_node_that_serves_what_it_should_passes(self) -> None:
         node = FakeNode({"eth", "net", "web3", "fukuii"})

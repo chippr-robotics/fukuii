@@ -69,6 +69,9 @@ NAMESPACE_PROBES: dict[str, tuple[str, list[Any]]] = {
     "testing": ("testing_commitBlockV1", ["probe"]),
 }
 ALWAYS_ON = {"rpc"}
+# A namespace a transport may list that has no method to call: `subscribe` (NodeBuilder.Apis.Subscribe) has no handler;
+# eth_subscribe is in `eth`.
+NO_METHODS = {"subscribe"}
 
 # The shipped defaults (JsonRpcBaseController.JsonRpcConfig.DefaultHttpWsApis / DefaultIpcApis); WebSocket and IPC are
 # off and GraphQL is on in base/network.conf.
