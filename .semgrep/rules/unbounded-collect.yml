@@ -1,0 +1,50 @@
+rules:
+  - id: fukuii.unbounded-collect
+    languages: [scala]
+    severity: WARNING
+    message: >-
+      A collection is built to a length a peer or an RPC caller chose (a wire message field such as maxHeaders or skip,
+      or an RPC request's limit or blockCount): an iterator taken to that length and collected, a tabulate, a range
+      end, a slice. Unless the source is already bounded by something this node controls, a hostile value makes the
+      node walk and hold as much as it can. Clamp the value first (`.min(cap)`), as SnapServer and eth_feeHistory do.
+    metadata:
+      risk-class: memory-exhaustion
+      owner: herald (wire), conduit (RPC)
+      spec: specs/037-comprehensive-and-security-testing/contracts/semgrep-rules.md
+    # Same sources and sanitisers as fukuii.alloc-from-untrusted-length; the sinks build a collection rather than
+    # allocate one. A WARNING: it is annotated on a PR and never fails one.
+    mode: taint
+    pattern-sources:
+      # A field of a decoded message or request, not a method call (ByteBuffer.limit()). `count` is left out: it is also
+      # the collection method .count(p).
+      - patterns:
+          - pattern: $X.$FIELD
+          - pattern-not-inside: $X.$FIELD(...)
+          - metavariable-regex:
+              metavariable: $FIELD
+              regex: '^(maxHeaders|skip|responseBytes|sizes|blockCount|limit|num|maxResults)$'
+      # The same wire fields once a handler has passed them on as parameters of the same name.
+      - patterns:
+          - pattern-inside: |
+              def $F(..., $P: $T, ...): $R = $BODY
+          - pattern: $P
+          - metavariable-regex:
+              metavariable: $P
+              regex: '^(maxHeaders|skip|responseBytes|blockCount)$'
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: $A.min($B)
+          - pattern: math.min($A, $B)
+          - pattern: Math.min($A, $B)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $S.take($N)
+              - pattern: $S.slice($A, $N)
+              - pattern: $C.tabulate($N)($F)
+              - pattern: Iterator.range($A, $N)
+              - pattern: Iterator.continually($E).take($N)
+              - pattern: LazyList.continually($E).take($N)
+              - pattern: ($A until $N)
+              - pattern: ($A to $N)
+          - focus-metavariable: $N

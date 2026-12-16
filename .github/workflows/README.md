@@ -297,6 +297,9 @@ offline: no registry rules, no metrics.
    reported only. On a push, the full scan goes to code scanning (category `semgrep-fukuii`).
 
 A deliberate exception is suppressed in the source with `// nosemgrep: <rule-id> (<reason>)` on the line before it.
+The reason is required: `fukuii.nosemgrep-needs-reason` fails a suppression without one, and a second pass with
+`--disable-nosem` catches a bare `// nosemgrep`. The rules: `alloc-from-untrusted-length`, `unbounded-collect`
+(warning), `bigint-from-untrusted`, `secret-in-log`, `tls-trust-all`, `nosemgrep-needs-reason`.
 The rule contract is `specs/037-comprehensive-and-security-testing/contracts/semgrep-rules.md`. The check is not yet
 required; it joins the required set after two weeks without a false positive.
 
