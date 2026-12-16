@@ -114,6 +114,23 @@ repository at staging `3b9658e44` and from Maven Central / GitHub.
 - **Alternatives**: Schemathesis (OpenAPI only, not OpenRPC); `rpc-fuzzer` style generic JSON fuzzers (no schema
   oracle); a Scala harness (the generator and oracle are schema plumbing, which Python does in a few hundred lines).
 
+### First S6 results (T043, counts only)
+
+Seed 43 on a throwaway node per profile (S5), at commit `4354c3e54`; RPC 300 s over HTTP and WebSocket, GraphQL
+120 s, Engine API 180 s (eth only). Every run: node alive before and after, head advancing.
+
+| Profile | Probe | Cases | Failures | Heap after GC (warm, end) |
+|---|---|---|---|---|
+| eth | RPC | 17,978 | 707 `error_shape`, 61 `schema`, 11 `hang`, 20 `log_error` | 42 MB, 70 MB |
+| eth | GraphQL | 12,840 | none | |
+| eth | Engine API | 16,100 | 1,601 `error_shape`, 46,638 `log_error` | |
+| etc | RPC | 20,008 | 768 `error_shape`, 89 `schema`, 10 `hang`, 21 `log_error` | 67 MB, 89 MB |
+| etc | GraphQL | 12,841 | none | |
+
+A `log_error` counts ERROR lines in the node's log, so one request can add many (a batch of up to 10,000 calls, for
+one). The log oracle only matched the node's line format from `ae923b63c` on; runs before it counted none. Findings
+are triaged privately (R12).
+
 ## R10. devp2p, RLPx, eth, snap and discovery probe (FR-009)
 
 - **Decision**: a Scala harness in a new sbt configuration `Probe` (`src/probe/scala`, like `RpcTest`), built on

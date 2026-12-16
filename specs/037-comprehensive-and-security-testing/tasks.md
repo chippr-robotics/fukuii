@@ -92,7 +92,7 @@
     warm baseline or 64 MB above it, whichever is larger: a probe node's heap is ~100 MB. The probe JVM writes no
     heap dump on OOM (up to -Xmx, 3 GB, on the runner's disk; the request is the reproducer). The self-tests (25) run in the
     `probe-selftest` job, including a fuzz run that must pass against a strictly conforming fake server.
-- [ ] T043 [US4] Run S6 for 5 minutes per profile locally or by dispatch and record the first results (counts only) in research.md
+- [x] T043 [US4] Run S6 for 5 minutes per profile locally or by dispatch and record the first results (counts only) in research.md
 
 ### S7: devp2p, RLPx, eth, snap and discovery probe (backlog item: devp2p probe), depends on S5
 
