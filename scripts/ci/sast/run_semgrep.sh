@@ -7,6 +7,9 @@
 # --baseline <ref>  report only findings that are not already present at <ref> (a PR passes its merge base).
 # Exit status: 1 when a reported finding has severity ERROR, 0 otherwise. WARNING findings are reported, never fail.
 # Semgrep itself failing (a rule that does not parse, a crash) exits 2.
+#
+# A bare "// nosemgrep" suppresses every rule on its own line, fukuii.nosemgrep-needs-reason included, so that rule runs
+# a second time with --disable-nosem and without a baseline: an unexplained suppression fails whether or not it is new.
 set -euo pipefail
 
 baseline=""
@@ -32,15 +35,25 @@ args=(scan --metrics=off --disable-version-check --config .semgrep/rules --json-
 [ -n "$sarif" ] && args+=(--sarif-output "$sarif")
 [ -n "$baseline" ] && args+=(--baseline-commit "$(git rev-parse "$baseline")")
 
-set +e
-"$semgrep" "${args[@]}" "${targets[@]}"
-rc=$?
-set -e
-# Without --error, semgrep exits 0 with findings and non-zero only when the scan itself failed.
-if [ "$rc" -ne 0 ]; then
-  echo "semgrep failed (exit $rc)" >&2
-  exit 2
-fi
+nosem_json="${json%.json}-nosem.json"
+nosem_args=(scan --metrics=off --disable-version-check --disable-nosem
+  --config .semgrep/rules/nosemgrep-needs-reason.yml --json-output "$nosem_json")
+
+for pass in main nosem; do
+  set +e
+  if [ "$pass" = main ]; then
+    "$semgrep" "${args[@]}" "${targets[@]}"
+  else
+    "$semgrep" "${nosem_args[@]}" "${targets[@]}" >/dev/null
+  fi
+  rc=$?
+  set -e
+  # Without --error, semgrep exits 0 with findings and non-zero only when the scan itself failed.
+  if [ "$rc" -ne 0 ]; then
+    echo "semgrep failed in the $pass pass (exit $rc)" >&2
+    exit 2
+  fi
+done
 
 # Semgrep writes a result suppressed in the source ("// nosemgrep: <id> (<reason>)") into the SARIF too, marked with
 # suppressions[kind=inSource], and code scanning raises it as an alert all the same. The suppression and its reason
@@ -60,11 +73,17 @@ print(f"SARIF: {dropped} result(s) suppressed in the source left out")
 PY
 fi
 
-python3 -I - "$json" <<'PY'
+python3 -I - "$json" "$nosem_json" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
-errors = [e for e in data.get("errors", []) if e.get("level") == "error"]
-results = data.get("results", [])
+nosem = json.load(open(sys.argv[2]))
+errors = [e for e in data.get("errors", []) + nosem.get("errors", []) if e.get("level") == "error"]
+results, seen = [], set()
+for r in data.get("results", []) + nosem.get("results", []):
+    key = (r["check_id"].rsplit(".", 1)[-1], r["path"], r["start"]["line"])
+    if key not in seen:
+        seen.add(key)
+        results.append(r)
 blocking = [r for r in results if r["extra"].get("severity") == "ERROR"]
 for r in results:
     cid = r["check_id"]

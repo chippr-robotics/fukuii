@@ -1,0 +1,31 @@
+rules:
+  - id: fukuii.bigint-from-untrusted
+    languages: [scala]
+    severity: ERROR
+    message: >-
+      An integer decoded from JSON (a JInt or an extractQuantity result) is narrowed with .toInt / .toLong, or used as an
+      exponent or shift, with no range check first. BigInt narrowing keeps the low bits: 2^32 + 5 becomes 5, 2^31 becomes
+      negative, and an exponent from a caller can make the node spend unbounded CPU and memory. Check the range first
+      (a guard, Either.cond, n.isValidInt) and answer InvalidParams when it fails.
+    metadata:
+      risk-class: integer-narrowing-and-exhaustion
+      owner: conduit
+      spec: specs/037-comprehensive-and-security-testing/contracts/semgrep-rules.md
+    # Semgrep's Scala taint mode does not follow a JInt(n) pattern binding, a for-comprehension generator or a lambda
+    # parameter, so the rule is structural: a for-comprehension on the syntax tree, the one-line case and lambda forms
+    # by text. A value narrowed after it was copied into another name or passed to a method is not seen.
+    pattern-either:
+      - patterns:
+          - pattern-inside: for { ...; $N <- extractQuantity($A); ... } yield $Y
+          - pattern-not-inside: for { ...; $N <- extractQuantity($A); ...; $Z <- Either.cond(<... $N ...>, ...); ... } yield $Y
+          - pattern-not-inside: for { ...; $N <- extractQuantity($A); ...; if <... $N ...>; ... } yield $Y
+          - pattern-not-inside: if <... $N ...> then $T else $E
+          - pattern-either:
+              - pattern: $N.toInt
+              - pattern: $N.toLong
+              - pattern: $B.pow(<... $N ...>)
+              - pattern: $B << <... $N ...>
+      # case JInt(n) => ... n.toInt, on one line and without a guard.
+      - pattern-regex: 'case (?:(?! if )[^\n])*?\bJInt\((\w+)\)(?:(?! if )[^\n])*?=>[^\n]*\b\1\.(toInt|toLong|pow)\b'
+      # extractQuantity(x).map(n => ... n.toInt ...), on one line.
+      - pattern-regex: 'extractQuantity\([^)\n]*\)\.(?:map|flatMap)\(\s*(\w+)\s*=>[^\n]*\b\1\.(toInt|toLong|pow)\b'

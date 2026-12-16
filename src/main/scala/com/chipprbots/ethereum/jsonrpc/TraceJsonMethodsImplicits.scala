@@ -129,6 +129,14 @@ object TraceJsonMethodsImplicits extends JsonMethodsImplicits:
       override def encodeJson(t: TraceCallManyResponse): JValue =
         JArray(t.results.toList)
 
+  /** trace_filter's `after` and `count`: a non-negative Int, or absent. A value outside that range is refused, not
+    * narrowed (2^32 + 5 would otherwise become 5, spec 037 S3). A field that is not an integer is ignored, as before.
+    */
+  private def pageBound(field: Option[JValue], name: String): Either[JsonRpcError, Option[Int]] = field match
+    case Some(JInt(n)) if n >= 0 && n.isValidInt => Right(Some(n.toInt))
+    case Some(JInt(n)) => Left(JsonRpcError.InvalidParams(s"$name must be a non-negative 32-bit integer, got $n"))
+    case _             => Right(None)
+
   given trace_filter: JsonMethodCodec[TraceFilterRequest, TraceFilterResponse] =
     new JsonMethodCodec[TraceFilterRequest, TraceFilterResponse]:
 
@@ -147,8 +155,8 @@ object TraceJsonMethodsImplicits extends JsonMethodsImplicits:
                 .getOrElse(Right(BlockParam.Latest))
               fromAddress <- decodeAddressList(fields.get("fromAddress"))
               toAddress <- decodeAddressList(fields.get("toAddress"))
-              after = fields.get("after").collect { case JInt(n) => n.toInt }
-              count = fields.get("count").collect { case JInt(n) => n.toInt }
+              after <- pageBound(fields.get("after"), "after")
+              count <- pageBound(fields.get("count"), "count")
             yield TraceFilterRequest(fromBlock, toBlock, fromAddress, toAddress, after, count)
           case None | Some(JArray(Nil)) =>
             Right(TraceFilterRequest(BlockParam.Earliest, BlockParam.Latest))
