@@ -1,0 +1,15 @@
+rules:
+  - id: fukuii.nosemgrep-needs-reason
+    languages: [scala]
+    severity: ERROR
+    message: >-
+      A Semgrep suppression must name the rule it suppresses and say why, as
+      "// nosemgrep: fukuii.<rule> (<reason>)". A bare or unexplained suppression hides a finding from the next reader
+      and from every rule added later.
+    metadata:
+      risk-class: suppression-hygiene
+      owner: prism
+      spec: specs/037-comprehensive-and-security-testing/contracts/semgrep-rules.md
+    # A bare "// nosemgrep" also suppresses this rule on its own line, so scripts/ci/sast/run_semgrep.sh runs it a second
+    # time with --disable-nosem. semgrep --test always honours suppressions, so the fixture covers the named form only.
+    pattern-regex: '//\s*nosemgrep\b(:\s*[\w.\-]+(\s*,\s*[\w.\-]+)*)?\s*$'

@@ -35,13 +35,14 @@
 
 ### S3: project rules (backlog item: SAST rules), depends on S2
 
-- [ ] T017 [P] [US3] `.semgrep/rules/alloc-from-untrusted-length.yml` + `.semgrep/tests/alloc-from-untrusted-length.scala` (taint: RLP decode, message fields, RPC params → allocation sizes; sanitiser: a bound check)
-- [ ] T018 [P] [US3] `.semgrep/rules/bigint-from-untrusted.yml` + fixture
-- [ ] T019 [P] [US3] `.semgrep/rules/unbounded-collect.yml` + fixture (WARNING)
-- [ ] T020 [P] [US3] `.semgrep/rules/secret-in-log.yml` + fixture
+- [x] T017 [P] [US3] `.semgrep/rules/alloc-from-untrusted-length.yml` + `.semgrep/tests/alloc-from-untrusted-length.scala` (taint: RLP decode, message fields, RPC params → allocation sizes; sanitiser: a bound check)
+- [x] T018 [P] [US3] `.semgrep/rules/bigint-from-untrusted.yml` + fixture
+- [x] T019 [P] [US3] `.semgrep/rules/unbounded-collect.yml` + fixture (WARNING)
+- [x] T020 [P] [US3] `.semgrep/rules/secret-in-log.yml` + fixture
 - [x] T021 [P] [US3] `.semgrep/rules/tls-trust-all.yml` + fixture
-- [ ] T022 [P] [US3] `.semgrep/rules/nosemgrep-needs-reason.yml` + fixture
-- [ ] T023 [US3] Triage the first findings of T017 to T021 on staging: true positives become backlog items (neutral wording where a fix is pending and the defect is remotely reachable, constitution VIII), routed to the rule's owner; false positives refine the rule, with the case added to its fixture as `// ok:`
+- [x] T022 [P] [US3] `.semgrep/rules/nosemgrep-needs-reason.yml` + fixture
+- [x] T023 [US3] Triage the first findings of T017 to T021 on staging: true positives become backlog items (neutral wording where a fix is pending and the defect is remotely reachable, constitution VIII), routed to the rule's owner; false positives refine the rule, with the case added to its fixture as `// ok:`
+  - Done 2026-12-16, before the rules landed: 4 ERROR findings of `bigint-from-untrusted` in JSON-RPC decoders fixed in the same PR (range guard, InvalidParams); 3 `unbounded-collect` warnings in the testing namespace logged as B-958 (conduit); 7 false positives suppressed with a reason (operator manifest, own store, a clamped length, a decode-time bound); `alloc-from-untrusted-length`, `secret-in-log`: none.
 - [ ] T024 [US3] After two weeks of PR runs without a false positive, ask the maintainer to add `SAST (Semgrep)` to the required checks
 
 ### S4: scapegoat ratchet (backlog item: scapegoat nightly)
