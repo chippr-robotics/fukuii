@@ -1,6 +1,4 @@
-enablePlugins(JavaAppPackaging, SolidityPlugin, JavaAgent)
-
-javaAgents += "io.kamon" % "kanela-agent" % "1.0.18"
+enablePlugins(JavaAppPackaging, SolidityPlugin)
 
 import scala.sys.process.Process
 import NativePackagerHelper._
@@ -318,7 +316,6 @@ lazy val node = {
       Dependencies.fs2,
       Dependencies.guava,
       Dependencies.json4s,
-      Dependencies.kamon,
       Dependencies.logging,
       Dependencies.micrometer,
       Dependencies.monix,

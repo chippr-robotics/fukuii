@@ -11,9 +11,9 @@ signal. Every significant measurement in a log line SHOULD also be emitted as a 
 metric so it appears in Grafana. The two tracks are complementary: logs give context
 and human-readable narrative; metrics give time-series trend, alerting, and aggregation.
 
-**Metrics stack:** Kamon (actor auto-instrumentation + kanela agent) → Micrometer
-(metrics facade) → Prometheus registry → Grafana. This stack is already wired in
-`build.sbt`. New code adds Micrometer `Counter`, `Timer`, `Gauge`, and
+**Metrics stack:** Micrometer (metrics facade) → Prometheus registry → Grafana, wired in
+`metrics/Metrics.scala`. There is no Java agent and no automatic actor instrumentation (Kamon was removed,
+B-967). New code adds Micrometer `Counter`, `Timer`, `Gauge`, and
 `DistributionSummary` calls alongside the log statements.
 
 Used by: ALL agents
@@ -315,8 +315,7 @@ case unexpected =>
   Behaviors.unhandled
 ```
 
-Kamon automatically instruments actor dead letters — ensure `kamon.pekko.dead-letters`
-is enabled in `application.conf`.
+Nothing meters dead letters automatically: count them yourself if you need them (no agent does it since B-967).
 
 ---
 
@@ -385,15 +384,11 @@ Behaviors.setup[Command] { ctx =>
 }
 ```
 
-#### Kamon auto-instrumentation (no code needed)
+#### Actor and dispatcher metrics
 
-Kamon + Kanela automatically meters:
-- Actor mailbox size (depth, wait time)
-- Actor processing time per message type
-- ActorSystem thread pool utilization
-- Dead letter count
-
-These appear in Prometheus as `pekko.*` metrics. Do NOT re-implement these manually.
+Nothing is metered automatically: mailbox size, per-message processing time, dispatcher utilisation and dead
+letters exist only where code records them on the Micrometer registry. Before adding one, check the backlog for the
+shared actor-metrics item rather than building a one-off per actor.
 
 ---
 

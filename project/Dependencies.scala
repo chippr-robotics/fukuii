@@ -221,15 +221,6 @@ object Dependencies {
     )
   }
 
-  val kamon: Seq[ModuleID] = {
-    val provider = "io.kamon"
-    val version = "2.8.1"
-    Seq(
-      provider %% "kamon-prometheus" % version
-      // Note: kamon-pekko not yet available, removed kamon-akka instrumentation
-    )
-  }
-
   val scaffeine: Seq[ModuleID] = Seq(
     "com.github.blemale" %% "scaffeine" % "5.3.0" % "compile",
     "com.github.ben-manes.caffeine" % "caffeine" % "3.2.4"

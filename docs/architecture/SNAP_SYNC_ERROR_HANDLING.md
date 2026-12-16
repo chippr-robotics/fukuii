@@ -398,7 +398,7 @@ Comprehensive dashboard available at `ops/grafana/fukuii-snap-sync-dashboard.jso
 
 ### Metrics for Prometheus
 
-Required metrics to expose (example with Kamon/Micrometer):
+Required metrics to expose (example with Micrometer):
 
 ```scala
 // Phase gauge (0=Idle, 1=AccountRange, 2=ByteCode, 3=Storage, 4=Healing, 5=Validation, 6=Completed)

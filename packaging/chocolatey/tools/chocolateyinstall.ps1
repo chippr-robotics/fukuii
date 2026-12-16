@@ -15,7 +15,7 @@ $packageArgs = @{
 }
 Install-ChocolateyZipPackage @packageArgs
 
-# The zip holds fukuii-<version>\{bin,lib,conf,kanela-agent}. Put fukuii on the PATH through tools\fukuii.cmd, which
+# The zip holds fukuii-<version>\{bin,lib,conf}. Put fukuii on the PATH through tools\fukuii.cmd, which
 # picks a Java 25 for bin\fukuii.bat (see it), and hide every .exe in the distribution from the automatic shimming.
 $appDir = Join-Path $toolsDir "fukuii-$version"
 if (-not (Test-Path (Join-Path $appDir 'bin\fukuii.bat'))) { throw "fukuii: bin\fukuii.bat is missing from the release zip" }

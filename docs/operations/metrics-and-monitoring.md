@@ -10,7 +10,6 @@ Fukuii provides comprehensive observability through:
 - **Prometheus Metrics** for monitoring system and application health
 - **JMX Metrics** exportable to Prometheus
 - **Grafana Dashboards** for visualization
-- **Kamon Instrumentation** for Apache Pekko actors
 
 ## Structured Logging
 
@@ -173,7 +172,8 @@ Many metrics include labels for filtering:
 
 ### JMX Configuration
 
-Fukuii exposes JMX metrics on port **9095** by default. These metrics can be scraped by Prometheus using the JMX exporter.
+The node does not serve JMX metrics over HTTP itself. To scrape them, attach the Prometheus JMX exporter as a Java agent;
+the examples below give it port 9095, which nothing else in the node uses.
 
 ### Using JMX Exporter
 
@@ -217,33 +217,6 @@ Fukuii exposes JMX metrics on port **9095** by default. These metrics can be scr
 - `java_lang_GarbageCollector_*`: GC metrics
 - `java_lang_Threading_*`: Thread metrics
 - `java_lang_OperatingSystem_*`: OS metrics
-
-## Kamon Instrumentation
-
-### Apache Pekko Actor Metrics
-
-Kamon provides instrumentation for Apache Pekko (formerly Akka) actors:
-
-```hocon
-kamon.instrumentation.pekko.filters {
-  actors.track {
-    includes = [ "fukuii_system/user/*" ]
-  }
-  
-  dispatchers {
-    includes = ["**"]
-  }
-}
-```
-
-### Kamon Metrics
-
-Available at `http://localhost:9095/metrics`:
-
-- `pekko_actor_processing_time_seconds`: Actor message processing time
-- `pekko_actor_mailbox_size`: Mailbox queue size
-- `pekko_actor_messages_processed_total`: Total messages processed
-- `pekko_dispatcher_threads_active`: Active dispatcher threads
 
 ## Grafana Dashboards
 
@@ -302,15 +275,6 @@ scrape_configs:
         labels:
           service: 'fukuii'
           type: 'application'
-  
-  # Fukuii JMX/Pekko metrics
-  - job_name: 'fukuii-pekko'
-    scrape_interval: 10s
-    static_configs:
-      - targets: ['localhost:9095']
-        labels:
-          service: 'fukuii'
-          type: 'jmx'
 ```
 
 ### Docker Compose Setup
@@ -407,7 +371,6 @@ setup.template.pattern: "fukuii-logs-*"
 - [Grafana Documentation](https://grafana.com/docs/)
 - [Logback Documentation](https://logback.qos.ch/)
 - [Logstash Encoder](https://github.com/logfellow/logstash-logback-encoder)
-- [Kamon Documentation](https://kamon.io/docs/)
 - [Micrometer Documentation](https://micrometer.io/docs/)
 
 ## See Also

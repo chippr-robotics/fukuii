@@ -189,17 +189,13 @@ Minimalist at-a-glance dashboard:
 
 ### Dashboard Requirements
 
-The dashboard expects the following Prometheus scrape jobs to be configured:
+The dashboard expects the following Prometheus scrape job to be configured:
 
 ```yaml
 scrape_configs:
   - job_name: 'fukuii-node'
     static_configs:
       - targets: ['localhost:13798']  # Fukuii metrics endpoint
-  
-  - job_name: 'fukuii-pekko'
-    static_configs:
-      - targets: ['localhost:9095']   # JMX/Kamon metrics endpoint
 ```
 
 ## Metrics Configuration
