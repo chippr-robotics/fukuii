@@ -281,16 +281,18 @@ sudo apt-get install fukuii
 
 ### 📦 Dependency Check Workflow (`dependency-check.yml`)
 
-**Triggers:** Weekly (Mondays at 9 AM UTC), Manual dispatch, Dependency file changes in PRs
+**Triggers:** Push to staging or main, every pull request, weekly (Mondays 09:00 UTC), manual dispatch
 
-**Purpose:** Monitors and reports on project dependencies
+**Purpose:** Known-vulnerable dependencies are caught (B-947, spec 037 User Story 2).
+1. **Submit dependency graph**: `scalacenter/sbt-dependency-submission` sends the resolved dependencies of every module
+   to GitHub's dependency graph, so Dependabot alerts cover the JVM classpath. Test configurations and the B-633 test
+   units are left out: a test config made the plugin mark the node's whole runtime classpath as development.
+2. **Dependency review** (pull requests): fails on a dependency the PR adds with a known high or critical advisory in
+   runtime scope (`.github/dependency-review-config.yml`). An accepted advisory is listed there with a reason and an
+   expiry; `scripts/ci/check_advisory_exceptions.py` fails the job on one without them or past its date.
 
-**Steps:**
-1. Generates dependency tree report
-2. Uploads report as artifact
-3. Comments on PRs with dependency checklist
-
-**Artifacts:** Dependency reports are retained for 30 days
+A fork's pull request has no submission (its token cannot write), so its review sees only the manifests GitHub reads
+itself. `.github/dependabot.yml` keeps the GitHub Actions and Docker base images up to date with weekly PRs to staging.
 
 ---
 
