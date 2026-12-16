@@ -99,14 +99,17 @@ jobs:
                && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             files="$(git diff --name-only "$BEFORE" HEAD)" && listed=true
           fi
-          match() { [ "$listed" = false ] || printf '%s\n' "$files" | grep -qE "$1"; }
+          # Here-strings, not printf | grep -q: under pipefail, grep -q exits at its first match and printf, still
+          # writing a list larger than the pipe buffer, dies of SIGPIPE (141), which fails the pipeline and turns a
+          # match into a miss (and, negated below, a code change into docs-only).
+          match() { [ "$listed" = false ] || grep -qE "$1" <<< "$files"; }
           out() { if match "$2"; then echo "$1=true"; else echo "$1=false"; fi >> "$GITHUB_OUTPUT"; }
 
           main='^src/main/scala/com/chipprbots/ethereum'
           test='^src/test/scala/com/chipprbots/ethereum'
           docs='^(docs/|changelog\.d/|[^/]+\.md$|\.github/workflows/(docs-[^/]*|gh-pages)\.yml$)'
           if [ "$listed" = true ] && [ "$EVENT" = pull_request ] && [ -n "$files" ] \
-             && ! printf '%s\n' "$files" | grep -qvE "$docs"; then
+             && ! grep -qvE "$docs" <<< "$files"; then
             echo "code=false" >> "$GITHUB_OUTPUT"
           else
             echo "code=true" >> "$GITHUB_OUTPUT"
