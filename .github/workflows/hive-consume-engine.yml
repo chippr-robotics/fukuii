@@ -76,7 +76,7 @@ jobs:
       buildarg: ${{ steps.p.outputs.buildarg }}
       min_tests: ${{ steps.p.outputs.min_tests }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - id: p
         env:
           SHARD: consume-engine-13
