@@ -27,8 +27,8 @@ import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** A bound Engine API server reads a request as large as a block at EIP-7934's size limit (B-984). Such a
-  * `engine_newPayload` is about 16 MB of JSON, since hex doubles the 8 MiB of RLP; Pekko's 8m default answered it
-  * 413 Content Too Large, and every hive `eels/consume-sync` fixture failed so. The route testkit does not apply the
+  * `engine_newPayload` is about 16 MB of JSON, since hex doubles the 8 MiB of RLP; Pekko's 8m default answered it 413
+  * Content Too Large, and every hive `eels/consume-sync` fixture failed so. The route testkit does not apply the
   * server's parsing limits, so this binds a real listener.
   */
 class EngineApiBodyLimitSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
@@ -79,7 +79,10 @@ class EngineApiBodyLimitSpec extends AnyFlatSpec with Matchers with BeforeAndAft
       )
       .get(30, TimeUnit.SECONDS)
 
-  "the Engine API server" should "read a 20 MB request, above Pekko's 8m default, whole" taggedAs (UnitTest, RPCTest) in {
+  "the Engine API server" should "read a 20 MB request, above Pekko's 8m default, whole" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
     val chars = 20 * 1024 * 1024
     val answer = post(chars)
     answer.statusCode() shouldBe 200
