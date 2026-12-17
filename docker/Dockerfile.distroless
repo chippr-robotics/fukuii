@@ -3,7 +3,7 @@
 # This version uses Google's distroless image for maximum security and minimal size
 
 # Stage 1: Build stage using full JDK
-FROM eclipse-temurin:25.0.5.1_2-jdk-noble AS builder
+FROM eclipse-temurin:26.0.2.1_1-jdk-noble AS builder
 
 # Install required build tools (gnupg2 is for the sbt apt fallback below)
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
