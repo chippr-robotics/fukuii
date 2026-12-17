@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 from typing import Any
 
@@ -337,7 +338,8 @@ class FuzzEndToEndTest(unittest.TestCase):
         self.assertEqual(rep["cases"], 400)
         self.assertRegex(text, r"request digest [0-9a-f]{16}")
 
-    def test_a_server_that_loses_the_id_fails_and_withholds_reproducers(self) -> None:
+    def run_lossy(self, keys: list[str]) -> tuple[int, str, dict[str, Any], dict[str, bytes]]:
+        """Fuzz a server that drops the id from its errors, with `keys` as the recipients (not the repository's file)."""
         def lossy(body: Any) -> Any:
             out = conforming(body)
             if isinstance(out, dict) and "error" in out:
@@ -346,16 +348,33 @@ class FuzzEndToEndTest(unittest.TestCase):
 
         server = FakeRpc(lossy)
         try:
-            with tempfile.TemporaryDirectory() as out:
+            with tempfile.TemporaryDirectory() as out, mock.patch.object(report, "recipients", lambda *_: keys):
                 code, text = self.run_fuzz(server, out)
                 rep = json.loads((Path(out) / report.REPORT_NAME).read_text())
-                files = sorted(p.name for p in Path(out).iterdir())
+                files = {p.name: p.read_bytes() for p in Path(out).iterdir()}
         finally:
             server.close()
+        return code, text, rep, files
+
+    def test_a_server_that_loses_the_id_fails_and_withholds_reproducers(self) -> None:
+        code, text, rep, files = self.run_lossy([])
         self.assertEqual(code, 1)
         self.assertGreater(rep["failures"]["error_shape"], 0)
         self.assertEqual(rep["reproducers"], "withheld")
-        self.assertEqual(files, [report.REPORT_NAME], "no clear-text reproducer may be written")
+        self.assertEqual(sorted(files), [report.REPORT_NAME], "no clear-text reproducer may be written")
+        self.assertNotIn("eth_", text.split("failures")[1], "only counts are printed")
+
+    def test_with_a_recipient_the_reproducers_are_ciphertext_only(self) -> None:
+        import pyrage
+        ident = pyrage.x25519.Identity.generate()
+        code, text, rep, files = self.run_lossy([str(ident.to_public())])
+        self.assertEqual(code, 1)
+        self.assertEqual(rep["reproducers"], "encrypted")
+        self.assertEqual(sorted(files), sorted([report.REPORT_NAME, report.BUNDLE_NAME]))
+        for name, body in files.items():
+            self.assertNotIn(b"eth_", body, f"{name} holds a clear-text request")
+        plain = json.loads(report.decrypt(files[report.BUNDLE_NAME], str(ident)))
+        self.assertTrue(plain["reproducers"], "the bundle carries the reproducers")
         self.assertNotIn("eth_", text.split("failures")[1], "only counts are printed")
 
 
