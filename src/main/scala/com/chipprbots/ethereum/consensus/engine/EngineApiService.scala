@@ -3411,16 +3411,53 @@ class EngineApiService(
 
   /** The payload's transactions, decoded in order; the first that does not decode is the error, worded as go-ethereum
     * words it.
+    *
+    * A payload carries each transaction in its canonical encoding, the one the header's transactionsRoot commits to
+    * (execution-apis: `TransactionType || TransactionPayload` or `LegacyTransaction`, EIP-2718). The shared decoder
+    * also reads an EIP-4844 blob transaction in its network form, `0x03 || rlp([tx_payload_body, blobs, commitments,
+    * proofs])` or EIP-7594's five-element form with a wrapper version, and drops the sidecar: `eth_sendRawTransaction`
+    * and the pooled-transaction paths rely on that (BlobTxSidecarWrapperSpec). In a block it is not a transaction:
+    * execution-specs does not decode it, and go-ethereum refuses it ("unexpected blob sidecar in transaction at index
+    * %d", `BlockValidator.ValidateBody`). It is refused here, before the block-hash check, as a transaction that does
+    * not decode (EEST TYPE_3_TX_WITH_FULL_BLOBS).
+    *
+    * More generally, the decoded transaction's encoding must be the bytes the payload carries: `payloadToBlock` derives
+    * the transactions root from the decoded transactions, so a decode that drops or normalises anything would otherwise
+    * bind the block hash to bytes the payload does not carry (go-ethereum derives the root from the bytes it decoded,
+    * sidecar included). For a payload whose bytes are canonical this holds by construction.
     */
   private def decodePayloadTransactions(payload: ExecutionPayload): Either[String, Seq[SignedTransaction]] =
     payload.transactions.zipWithIndex.foldLeft[Either[String, Vector[SignedTransaction]]](Right(Vector.empty)) {
       case (Right(decoded), (txBytes, index)) =>
-        scala.util.Try(txBytes.toArray.toSignedTransaction) match
-          case scala.util.Success(stx) => Right(decoded :+ stx)
+        val bytes = txBytes.toArray
+        scala.util.Try(bytes.toSignedTransaction) match
+          case scala.util.Success(stx) =>
+            val canonical = rlpEncode(SignedTransactionEnc(stx).toRLPEncodable)
+            if java.util.Arrays.equals(canonical, bytes) then Right(decoded :+ stx)
+            else if isBlobTxNetworkForm(bytes) then
+              Left(
+                s"invalid transaction $index: TYPE_3_TX_WITH_FULL_BLOBS: unexpected blob sidecar (network form) in " +
+                  "a payload transaction"
+              )
+            else Left(s"invalid transaction $index: not the transaction's canonical encoding")
           case scala.util.Failure(e) =>
             Left(s"invalid transaction $index: ${Option(e.getMessage).getOrElse(e.getClass.getSimpleName)}")
       case (failed, _) => failed
     }
+
+  /** Whether `bytes` are a type-3 transaction in its network form: the type byte, then a list whose first item is
+    * itself a list (the transaction body), where the canonical form's first item is the chain id, a scalar. go-ethereum
+    * `BlobTx.decode` tells the two apart the same way.
+    */
+  private def isBlobTxNetworkForm(bytes: Array[Byte]): Boolean =
+    bytes.nonEmpty && bytes(0) == Transaction.Type03 &&
+      scala.util
+        .Try(com.chipprbots.ethereum.rlp.rawDecodeExact(bytes.tail))
+        .toOption
+        .exists {
+          case com.chipprbots.ethereum.rlp.RLPList(_: com.chipprbots.ethereum.rlp.RLPList, _*) => true
+          case _                                                                               => false
+        }
 
   /** Convert an ExecutionPayload, whose transactions are already decoded, into a Block. */
   private def payloadToBlock(payload: ExecutionPayload, signedTxs: Seq[SignedTransaction]): Block =

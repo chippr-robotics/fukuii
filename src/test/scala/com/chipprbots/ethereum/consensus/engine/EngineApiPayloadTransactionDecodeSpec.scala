@@ -260,6 +260,110 @@ class EngineApiPayloadTransactionDecodeSpec extends AnyWordSpec with Matchers:
         }
   }
 
+  /** `type3` in the EIP-4844 network form: `0x03 || rlp([tx_payload_body, blobs, commitments, proofs])`. */
+  private val type3Eip4844Form: ByteString =
+    val body = rawDecode(type3.tail)
+    val one = RLPList(RLPValue(Array.fill[Byte](48)(0x0c.toByte)))
+    ByteString(0x03.toByte +: rlp.encode(RLPList(body, RLPList(RLPValue(Array.fill[Byte](64)(0))), one, one)))
+
+  /** `type3` in the EIP-7594 network form: `0x03 || rlp([tx_payload_body, 0x01, blobs, commitments, cell_proofs])`. */
+  private val type3Eip7594Form: ByteString =
+    val body = rawDecode(type3.tail)
+    val commitment = RLPList(RLPValue(Array.fill[Byte](48)(0x0c.toByte)))
+    val cellProofs = RLPList(Seq.fill(128)(RLPValue(Array.fill[Byte](48)(0x0d.toByte)))*)
+    ByteString(
+      0x03.toByte +: rlp.encode(
+        RLPList(body, RLPValue(Array(1.toByte)), RLPList(RLPValue(Array.fill[Byte](64)(0))), commitment, cellProofs)
+      )
+    )
+
+  /** The root of the transactions trie over exactly `items`, each its own bytes. */
+  private def transactionsRoot(items: Seq[ByteString]): ByteString =
+    import com.chipprbots.ethereum.consensus.validators.std.MptListValidator.intByteArraySerializable
+    val identity = new com.chipprbots.ethereum.mpt.ByteArraySerializable[Array[Byte]]:
+      override def fromBytes(bytes: Array[Byte]): Array[Byte] = bytes
+      override def toBytes(input: Array[Byte]): Array[Byte] = input
+    val storage = new com.chipprbots.ethereum.db.storage.SerializingMptStorage(
+      new com.chipprbots.ethereum.db.storage.ArchiveNodeStorage(
+        new com.chipprbots.ethereum.db.storage.NodeStorage(com.chipprbots.ethereum.db.dataSource.EphemDataSource())
+      )
+    )
+    val empty = com.chipprbots.ethereum.mpt.MerklePatriciaTrie[Int, Array[Byte]](storage)(using
+      intByteArraySerializable,
+      identity
+    )
+    ByteString(items.zipWithIndex.foldLeft(empty)((t, item) => t.put(item._2, item._1.toArray)).getRootHash)
+
+  /** A V3 payload (Cancun shape) carrying `transactions`, its block hash that of the header newPayload builds, with the
+    * transactions root over `rootOver` instead of the payload's own transactions when they differ.
+    */
+  private def v3Payload(transactions: Seq[ByteString], rootOver: Seq[ByteString]): ExecutionPayload =
+    import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostCancun
+    val blobGas = BigInt(131072)
+    val p = payload(transactions).copy(
+      withdrawals = Some(Nil),
+      blobGasUsed = Some(blobGas),
+      excessBlobGas = Some(0),
+      parentBeaconBlockRoot = Some(zero32),
+      expectedBlobVersionedHashes = Some(List(ByteString(0x01.toByte +: Array.fill[Byte](31)(0))))
+    )
+    val header = BlockHeader(
+      parentHash = BlockHash(p.parentHash),
+      ommersHash = BlockHash(BlockHeader.EmptyOmmers),
+      beneficiary = p.feeRecipient.bytes,
+      stateRoot = TrieRoot(p.stateRoot),
+      transactionsRoot = TrieRoot(transactionsRoot(rootOver)),
+      receiptsRoot = TrieRoot(p.receiptsRoot),
+      logsBloom = BloomFilter(p.logsBloom),
+      difficulty = Difficulty.Zero,
+      number = BlockNumber(p.blockNumber),
+      gasLimit = GasAmount(p.gasLimit),
+      gasUsed = GasAmount(p.gasUsed),
+      unixTimestamp = Timestamp(p.timestamp),
+      extraData = p.extraData,
+      mixHash = BlockHash(p.prevRandao),
+      nonce = ByteString(new Array[Byte](8)),
+      extraFields = HefPostCancun(p.baseFeePerGas, BlockHeader.EmptyMpt, blobGas, BigInt(0), zero32)
+    )
+    p.copy(blockHash = header.hash.value)
+
+  "newPayload with a blob transaction in its network form" should {
+
+    val forms = List("EIP-4844 four-element" -> type3Eip4844Form, "EIP-7594 five-element" -> type3Eip7594Form)
+    val canonical = ByteString(type3)
+
+    "answer INVALID, latestValidHash null, TYPE_3_TX_WITH_FULL_BLOBS, whichever bytes the block hash commits to" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new Setup:
+      for
+        (form, wrapped) <- forms
+        (root, rootOver) <- List("canonical root" -> Seq(canonical), "root over the wrapped bytes" -> Seq(wrapped))
+      do
+        withClue(s"$form, $root: ") {
+          val status = engineApi.newPayload(v3Payload(Seq(wrapped), rootOver)).unsafeRunSync()
+          status.status shouldBe Invalid
+          status.latestValidHash shouldBe None
+          status.validationError.get should startWith("invalid transaction 0: ")
+          status.validationError.get should include("TYPE_3_TX_WITH_FULL_BLOBS")
+          // an envelope verdict: nothing is stored and nothing is recorded as invalid
+          engineApi.invalidBlocksSnapshot shouldBe empty
+          blockchainReader.getBlockHeaderByNumber(1) shouldBe None
+          blockchainReader.getBestBlockNumber shouldBe 0
+        }
+
+    "decode the same transaction in its canonical form and pass the block-hash check" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new Setup:
+      val status: PayloadStatusV1 = engineApi.newPayload(v3Payload(Seq(canonical), Seq(canonical))).unsafeRunSync()
+      // past the decode and the hash: the parent is not known, so the payload is not judged
+      withClue(s"validationError=${status.validationError}: ") {
+        status.status should (be(Accepted).or(be(Syncing)))
+        status.validationError shouldBe None
+      }
+  }
+
   "engine_newPayloadV1" should {
     "answer the decode failure as an INVALID payload status, not a JSON-RPC error" taggedAs (
       UnitTest,

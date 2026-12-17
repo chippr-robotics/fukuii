@@ -317,7 +317,10 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
       )
       service.selectFromPool(response, genesis, Timestamp(timestamp), Some(Nil))._1
 
-    def newPayload(block: Block): PayloadStatusV1 =
+    /** newPayload of `block`, its transactions as `transactions` when given (each the bytes the payload carries), their
+      * canonical encoding otherwise.
+      */
+    def newPayload(block: Block, transactions: Option[Seq[ByteString]] = None): PayloadStatusV1 =
       service
         .newPayload(
           ExecutionPayload(
@@ -334,8 +337,9 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
             extraData = block.header.extraData,
             baseFeePerGas = block.header.baseFee.getOrElse(BigInt(0)),
             blockHash = block.header.hash.value,
-            transactions =
-              block.body.transactionList.map(stx => ByteString(rlpEncode(SignedTransactionEnc(stx).toRLPEncodable))),
+            transactions = transactions.getOrElse(
+              block.body.transactionList.map(stx => ByteString(rlpEncode(SignedTransactionEnc(stx).toRLPEncodable)))
+            ),
             withdrawals = Some(Nil),
             blobGasUsed = Some(blobGas(block.body.transactionList)),
             excessBlobGas = Some(BigInt(0)),
@@ -501,6 +505,48 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
     "answer an Osaka block of 6 + 3 blobs VALID" taggedAs (UnitTest, ConsensusTest) in {
       val chain = new Chain
       atTheBlobGasMaximum(chain, chain.block1(OsakaTs, blobTxs(6, 3)), maxBlobs = 9)
+    }
+  }
+
+  "engine_newPayload's transaction encoding" should {
+
+    /** `stx` in the EIP-4844 network form, `0x03 || rlp([tx_payload_body, blobs, commitments, proofs])`. */
+    def networkForm(stx: SignedTransaction): ByteString =
+      import com.chipprbots.ethereum.rlp.{PrefixedRLPEncodable, RLPList, RLPValue}
+      val body = SignedTransactionEnc(stx).toRLPEncodable match
+        case PrefixedRLPEncodable(_, body) => body
+        case other                         => fail(s"not a typed transaction: $other")
+      val one = RLPList(RLPValue(Array.fill[Byte](48)(0x0c.toByte)))
+      ByteString(0x03.toByte +: rlpEncode(RLPList(body, RLPList(RLPValue(Array.fill[Byte](64)(0))), one, one)))
+
+    "answer an executable block VALID with its blob transaction in canonical form (control)" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val chain = new Chain
+      val block = chain.block1(PragueTs, blobTxs(1))
+      val canonical =
+        block.body.transactionList.map(stx => ByteString(rlpEncode(SignedTransactionEnc(stx).toRLPEncodable)))
+      val status = chain.newPayload(block, Some(canonical))
+      withClue(s"validationError=${status.validationError}: ")(status.status shouldBe Valid)
+    }
+
+    "answer the same block INVALID, latestValidHash null, with the transaction in its network form" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val chain = new Chain
+      // the block hash commits to the canonical transaction; the payload carries it with a sidecar
+      val block = chain.block1(PragueTs, blobTxs(1))
+      val status = chain.newPayload(block, Some(block.body.transactionList.map(networkForm)))
+      withClue(s"validationError=${status.validationError}: ") {
+        status.status shouldBe Invalid
+        status.latestValidHash shouldBe None
+        status.validationError.getOrElse("") should include("invalid transaction 0")
+        status.validationError.getOrElse("") should include("TYPE_3_TX_WITH_FULL_BLOBS")
+      }
+      chain.isStored(block) shouldBe false
+      chain.invalidBlocks shouldBe empty
     }
   }
 
