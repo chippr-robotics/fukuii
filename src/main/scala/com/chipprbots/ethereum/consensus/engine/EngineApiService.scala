@@ -1034,7 +1034,22 @@ class EngineApiService(
               val actualBlobGas = block.header.blobGasUsed.getOrElse(BigInt(0))
               if actualBlobGas != expectedBlobGas then
                 Some(s"INCORRECT_BLOB_GAS_USED: expected $expectedBlobGas got $actualBlobGas")
-              else None
+              else
+                // EIP-4844 / EIP-7691 / EIP-7892: the block's blob gas at most the fork's MAX_BLOB_GAS_PER_BLOCK, at
+                // the block's own timestamp (the chain's blob schedule: Cancun, Prague, Osaka, BPO forks, Amsterdam).
+                // Import applies it in BlockHeaderValidatorSkeleton.validateBlobGasAgainstParent; go-ethereum in
+                // eip4844.VerifyEIP4844Header ("blob gas used %d exceeds maximum allowance %d"). Checked after the
+                // equality above, so the header's figure is the body's: the transactions' blobs exceed the allowance,
+                // execution-specs `check_transaction` BlobGasLimitExceededError (EEST
+                // TYPE_3_TX_MAX_BLOB_GAS_ALLOWANCE_EXCEEDED). The total bounds every running sum, so this is the
+                // same verdict as the per-transaction check.
+                val maxBlobGas = BlobGasUtils.maxBlobGasPerBlock(block.header.unixTimestamp, blockchainConfig)
+                if actualBlobGas > maxBlobGas then
+                  Some(
+                    s"TYPE_3_TX_MAX_BLOB_GAS_ALLOWANCE_EXCEEDED: blob gas used $actualBlobGas exceeds maximum " +
+                      s"allowance $maxBlobGas"
+                  )
+                else None
           else None
       }
       // EIP-4844 (newPayloadV3): the CL declares which versioned hashes it expects this
@@ -1306,8 +1321,11 @@ class EngineApiService(
     * checks the cap — never runs on this path, and an oversized payload was once executed and answered VALID (EEST
     * `test_block_at_rlp_size_limit_boundary[max_rlp_size_plus_1_byte]`). This adds that one rule, not the rest of the
     * body validation, which a payload already satisfies: `payloadToBlock` derives the transactions, ommers and
-    * withdrawals roots from the body itself, so the block-hash check covers them, and blob gas is checked above. The
-    * rule itself, fork gate included, is [[StdBlockValidator.validateBlockRLPSize]], the same one import applies.
+    * withdrawals roots from the body itself, so the block-hash check covers them. Of the blob gas rules, `newPayload`'s
+    * inline header checks above apply excessBlobGas against the parent, blobGasUsed equal to the body's blobs, and
+    * blobGasUsed at most the fork's MAX_BLOB_GAS_PER_BLOCK; they are copies of import's rules, not the header validator
+    * itself. The rule itself, fork gate included, is [[StdBlockValidator.validateBlockRLPSize]], the same one import
+    * applies.
     *
     * Placed where go-ethereum checks it. `BlockValidator.ValidateBody` opens with `IsOsaka(number, time) &&
     * block.Size() > params.MaxBlockSize` (8,388,608) → `ErrBlockOversized`, and `newPayload` reaches it only through
