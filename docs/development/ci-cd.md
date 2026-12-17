@@ -69,7 +69,8 @@ night that staging has moved, this workflow publishes the distribution ZIP and a
 suite (Tier 3) on the same commit, and scapegoat on every module counted against `.github/scapegoat-budget.txt`,
 a ratchet that only goes down (B-952). The pre-release carries the CycloneDX SBOM, and each image is scanned with
 Trivy before it is pushed: one with a CRITICAL vulnerability that has a fix is not pushed (spec 037 S9, B-957).
-From v0.16.0, publishing waits for Tier 3 to pass (B-944). For a release, see `.github/VERSIONING.md`.
+Publishing waits for Tier 3: the images and the pre-release need the comprehensive suite to pass, so a night
+whose Tier 3 is red publishes nothing and the previous nightly stays the newest (B-944). For a release, see `.github/VERSIONING.md`.
 
 ---
 

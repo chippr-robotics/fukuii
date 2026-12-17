@@ -38,13 +38,13 @@ can cost an operator funds or a sync, or split the network. Taking stock (spec 0
 ```mermaid
 flowchart LR
     S[Staging commit] --> B[Build: zip, JAR, SBOM and CBOM]
-    S --> I[Images: build, scan, push]
+    T --> I[Images: build, scan, push]
     S --> T[Tier 3, ethereum/tests]
     S --> Q[scapegoat]
     B --> P[Probes: ETC and ETH, RPC and devp2p]
     B --> R[Nightly pre-release]
     I --> R
-    T -. from v0.16.0 .-> R
+    T --> R
     T --> V[One verdict]
     Q --> V
     P --> V
@@ -159,8 +159,8 @@ Everything above is on staging and in the nightly. No tagged release carries it 
 
 ## What is next
 
-- **From v0.16.0, a nightly publishes only when Tier 3 passes** (B-944). Today it publishes regardless; the gate is
-  added once a nightly shows Tier 3 green.
+- **A nightly now publishes only when Tier 3 passes** (B-944). The gate went in once the first nightly of staging
+  showed Tier 3 green; a red Tier 3 leaves the previous nightly in place.
 - The Semgrep check, scapegoat and the probe jobs report without blocking for their first two weeks, then gate.
 - A suite red two nights running will open a backlog item on its own, once the token it needs exists.
 

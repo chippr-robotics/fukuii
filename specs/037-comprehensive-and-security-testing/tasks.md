@@ -18,7 +18,8 @@
 
 ## Phase 2: User Story 1, remaining (v0.16.0)
 
-- [ ] T008 [US1] S0 (B-944): once a nightly shows `tier3` green, add `comprehensive` to the `needs` of `images` and `publish` in `.github/workflows/nightly.yml`, mark the gate in its header comment and `docs/development/ci-cd.md`; changelog fragment. Before the v0.16.0 tag; no tag or release without the maintainer's yes
+- [x] T008 [US1] S0 (B-944): once a nightly shows `tier3` green, add `comprehensive` to the `needs` of `images` and `publish` in `.github/workflows/nightly.yml`, mark the gate in its header comment and `docs/development/ci-cd.md`; changelog fragment. Before the v0.16.0 tag; no tag or release without the maintainer's yes
+  - As built (2026-12-17): the first nightly of staging with the new workflow (run 49919504795, dispatched by hand with the maintainer's yes) had Tier 3 green; `images` and `publish` now need `comprehensive`. The release notes text of the pre-release says Tier 3 passed.
 - [ ] T009 [US1] S1 (B-948, blocked on the maintainer creating `FUKUII_TRACKER_TOKEN`): a `verdict` step that, for each suite with `red_nights >= 2`, runs `scripts/backlog/backlog.py` to add or update one item referenced `nightly-suite:<id>` with the failing job's summary; without the secret it prints the item to the step summary. Self-test for the add-or-update decision in `scripts/ci/test_nightly_verdict.py`
 - [x] T010 [US1] Record in the `tier3` row of `.github/nightly-suites.yml` that Tier 3 includes every Tier 2 suite (research R1); no new job
 
