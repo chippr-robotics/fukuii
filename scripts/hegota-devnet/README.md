@@ -45,6 +45,7 @@ and `results/`; `--node`, `--beacon`, `--reference`, `--wallet` and `--out` over
 | `check.py unstake --exit 0` | active for 256 epochs | the same |
 | `check.py staking-status` | nothing | seconds |
 | `check.py safe` | 3 ETH held; about 0.1 ETH spent the first time, less once the contracts are deployed | 3 min |
+| `check.py safe-1271` | 3 ETH held; the owner contract and two Safes are deployed each run | 3 min |
 
 Each run writes `results/<command>-<run id>.json` and exits 1 on a FAIL.
 

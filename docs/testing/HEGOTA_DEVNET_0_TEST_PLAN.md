@@ -133,8 +133,36 @@ presigned transaction carries 100,000. The contracts go to ordinary addresses in
 So an existing Safe keeps working after its owners move to leanSPHINCS, but only through on-chain approval: each owner
 approves the hash in its own transaction, or sends the execution. A signature collected off chain from an upgraded
 owner no longer counts, and the Safe has to be told nothing: it stops accepting the revoked key by itself. Off-chain
-collection would need a wallet that implements EIP-1271 over a leanSPHINCS claim; that is not tested. A Safe cannot
+collection would need a wallet that implements EIP-1271 over a leanSPHINCS claim; section H tests one. A Safe cannot
 itself send a frame transaction, since it has no `APPROVE`.
+
+### H. A leanSPHINCS owner contract through EIP-1271 (`safe-1271`, B-992)
+
+Can a Safe owner sign off chain with leanSPHINCS? `LeanSphincsOwner` (`scripts/hegota-devnet/contracts/`) is a
+contract owner whose `isValidSignature` checks a leanSPHINCS signature. EIP-8141's protocol verifier cannot be called
+from a contract (only a PROOF frame evaluates it), so the contract verifies in EVM code: a port of fukuii's
+`LeanSphincs.scala`. Its signature bytes are EIP-8141's proof, `pk || signature`, over the 32-byte hash followed by
+four zero bytes, so one signer serves both. Safe v1.4.1 calls the legacy form `isValidSignature(bytes, bytes)` (magic
+`0x20c13b0b`) with the EIP-712 pre-image; the contract also answers the `bytes32` form (`0x1626ba7e`). A refusal
+answers no magic value and does not revert, so the Safe reports `GS024`.
+
+Before the contract went on chain, a Python mirror of its code agreed with `py_lean_pq` on 324 cases: 12 valid
+signatures, 12 over the wrong message and 300 random bit flips.
+
+So a Safe owner can approve off chain with leanSPHINCS, at about 0.8 M gas of verification per approval, mostly the
+812 Keccak-256 calls and the 5,682 bytes of calldata. An existing Safe adds such an owner with `addOwnerWithThreshold`.
+The comparison with the reference counts a `logIndex` difference only if the reference's own `eth_getBlockReceipts`
+differs too: Erigon 3.10.0-dev behind the public RPC numbers logs per transaction in `eth_getTransactionReceipt` and
+in `eth_getLogs` by block hash, and across the block in `eth_getBlockReceipts`, as fukuii does.
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| H1 | The verifier, as a state override in `eth_call`: valid signatures over four messages | true, and `py_lean_pq` agrees | pass; 815,162 gas per verification, calldata included |
+| H2 | A byte flipped in each part of the proof (key, R, FORS leaf and path, each layer's counter, chain values and auth path); another message; another key; the wrong key hash; one byte short or long | false, with no revert, as `py_lean_pq` | pass |
+| H3 | Deploy the owner contract for a fresh key; both EIP-1271 forms | the magic value for the owner's signature, none for another key's | pass; deployment 5,596,483 gas (block 19,283) |
+| H4 | A 1-of-1 Safe owned by the contract: a signature over another hash, another key's, one cut short | `GS024` on fukuii and the reference | pass |
+| H5 | The same Safe with the owner's signature (v=0, the proof in the dynamic part) | executes | pass; 1,161,442 gas (block 19,288) |
+| H6 | A 2-of-2 Safe, an ECDSA owner and the contract: another key's signature, then the owner's | `GS024`, then executes | pass; 988,158 gas (block 19,291) |
 
 For E1 to E4, `requestsHash` must not be the empty one and must equal the reference's. The deposit encoding was first
 checked against 8 deposits already on the chain: data root and BLS signature reproduce.
