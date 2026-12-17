@@ -121,7 +121,7 @@ jobs:
         uses: ./.github/actions/setup-sbt
 
       - name: Build assembly JAR and distribution, and the SBOM (spec 037 S9)
-        run: sbt assembly dist makeBom
+        run: scripts/ci/sbt-retry.sh assembly dist makeBom
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -343,7 +343,7 @@ jobs:
         uses: ./.github/actions/setup-sbt
 
       - name: Run Comprehensive Test Suite
-        run: sbt testComprehensive
+        run: scripts/ci/sbt-retry.sh testComprehensive
         env:
           FUKUII_DEV: true
 

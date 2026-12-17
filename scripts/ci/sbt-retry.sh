@@ -7,6 +7,8 @@
 #   - #1958 smoke-genesis/smoke-network: CantDownloadModule org.scala-sbt:sbt:1.13.0
 #   - #2029 smoke-network: HTTP 429 from repo1.maven.org for the sbt 1.13.0 pom
 #   - #1948, #1978 Test and Build: Failed to fetch scalafix-cli_3.9.0:0.14.9
+#   - #2390 Tier 1 rpc/network: Missing org.scala-lang:scala3-sbt-bridge:3.9.0:compile (scalaCompilerBridgeBinaryJar;
+#     coursier's fetch of the compiler bridge failed, and sbt names only the missing module, not the HTTP error) (B-990)
 #
 # A failure is retried only when the log shows a download error AND no compile or test failure, so a real
 # compile, format or test failure is never retried or hidden: it fails on the first run, with sbt's own exit code.
@@ -24,7 +26,7 @@ log="$(mktemp -t sbt-retry.XXXXXX)"
 trap 'rm -f "$log"' EXIT
 
 # What a failed download looks like from sbt's launcher, coursier and Ivy.
-fetch_re='CantDownloadModule|could not retrieve sbt|download error|Failed to fetch|Error downloading|DownloadingArtifacts|ResolutionError|Server returned HTTP response code: (429|5[0-9][0-9])|Connection reset|Read timed out|connect timed out|UnknownHostException'
+fetch_re='CantDownloadModule|could not retrieve sbt|download error|Failed to fetch|Error downloading|DownloadingArtifacts|ResolutionError|Server returned HTTP response code: (429|5[0-9][0-9])|Connection reset|Read timed out|connect timed out|UnknownHostException|Missing [A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+:[0-9][A-Za-z0-9_.+-]*:[a-z-]+'
 # What a real failure looks like; any of these and the run is not retried.
 real_re='\[error\] -- .*Error:|\[error\] .*\.scala:[0-9]+:|Compilation failed|\*\*\* FAILED \*\*\*|Failed tests:|Tests: succeeded [0-9]+, failed [1-9]|scalafmt.*not formatted|--check failed|error: unformatted'
 

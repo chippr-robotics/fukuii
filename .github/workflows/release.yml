@@ -88,9 +88,9 @@ jobs:
 
       - name: Build distribution and assembly
         run: |
-          sbt assembly
-          sbt dist
-          sbt "Universal/packageZipTarball"
+          scripts/ci/sbt-retry.sh assembly
+          scripts/ci/sbt-retry.sh dist
+          scripts/ci/sbt-retry.sh "Universal/packageZipTarball"
         env:
           FUKUII_DEV: false
 

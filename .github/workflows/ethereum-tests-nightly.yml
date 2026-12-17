@@ -54,7 +54,7 @@ jobs:
         uses: ./.github/actions/setup-sbt
       
       - name: Compile all modules
-        run: sbt compile-all
+        run: scripts/ci/sbt-retry.sh compile-all
         env:
           FUKUII_DEV: true
       
@@ -66,7 +66,7 @@ jobs:
           echo ""
           
           # Validate baseline definitions
-          sbt "testOnly *KPIBaselinesSpec"
+          scripts/ci/sbt-retry.sh "testOnly *KPIBaselinesSpec"
           
           echo ""
           echo "✅ KPI baselines validated successfully"
@@ -82,7 +82,7 @@ jobs:
           echo ""
           
           # Run all ethereum/tests integration tests
-          sbt "IntegrationTest / testOnly com.chipprbots.ethereum.ethtest.*" 2>&1 | tee ethereum-tests-output.log
+          scripts/ci/sbt-retry.sh "IntegrationTest / testOnly com.chipprbots.ethereum.ethtest.*" 2>&1 | tee ethereum-tests-output.log
           
           echo ""
           echo "=========================================="
@@ -105,7 +105,7 @@ jobs:
       # Spec 018 T117 (B-220): the sequential runner with the unified layout's guard on, over the same vectors
       - name: Run the sequential BlockchainTests on the unified state layout
         run: |
-          sbt "IntegrationTest / testOnly com.chipprbots.ethereum.ethtest.ComprehensiveBlockchainTestsSpec" 2>&1 | tee ethereum-tests-unified-output.log
+          scripts/ci/sbt-retry.sh "IntegrationTest / testOnly com.chipprbots.ethereum.ethtest.ComprehensiveBlockchainTestsSpec" 2>&1 | tee ethereum-tests-unified-output.log
           grep -E "(Tests: succeeded|All tests passed|TESTS FAILED)" ethereum-tests-unified-output.log || true
         env:
           FUKUII_DEV: true
@@ -249,7 +249,7 @@ jobs:
         uses: ./.github/actions/setup-sbt
 
       - name: Run LegacyPreByzantiumBlockchainTestsSpec
-        run: sbt "IntegrationTest / testOnly com.chipprbots.ethereum.ethtest.LegacyPreByzantiumBlockchainTestsSpec" 2>&1 | tee legacy-tests-output.log
+        run: scripts/ci/sbt-retry.sh "IntegrationTest / testOnly com.chipprbots.ethereum.ethtest.LegacyPreByzantiumBlockchainTestsSpec" 2>&1 | tee legacy-tests-output.log
         shell: bash -o pipefail {0}
         env:
           FUKUII_DEV: true
@@ -322,7 +322,7 @@ jobs:
         uses: ./.github/actions/setup-sbt
 
       - name: Run UInt256DifferentialFullSpec
-        run: sbt "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec com.chipprbots.ethereum.vm.MemoryDifferentialFullSpec" 2>&1 | tee gt2-full-output.log
+        run: scripts/ci/sbt-retry.sh "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec com.chipprbots.ethereum.vm.MemoryDifferentialFullSpec" 2>&1 | tee gt2-full-output.log
         shell: bash -o pipefail {0}
         env:
           FUKUII_DEV: true

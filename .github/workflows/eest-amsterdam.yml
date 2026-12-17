@@ -109,7 +109,7 @@ jobs:
         run: python3 scripts/eest/fetch_fixtures.py eest-fixtures --release "$EEST_RELEASE"
 
       - name: Replay the corpus and rebuild it with the payload builder
-        run: sbt "testOnly *EestFixtureCorpusSpec *EngineApiAmsterdamBuilderEestSpec"
+        run: scripts/ci/sbt-retry.sh "testOnly *EestFixtureCorpusSpec *EngineApiAmsterdamBuilderEestSpec"
         env:
           FUKUII_DEV: true
           EEST_FIXTURES: ${{ github.workspace }}/eest-fixtures/fixtures
@@ -121,7 +121,7 @@ jobs:
           FUKUII_TEST_HEAP: 4g
 
       - name: Replay the corpus with the position mirror
-        run: sbt "testOnly *EestFixtureCorpusSpec"
+        run: scripts/ci/sbt-retry.sh "testOnly *EestFixtureCorpusSpec"
         env:
           FUKUII_DEV: true
           EEST_FIXTURES: ${{ github.workspace }}/eest-fixtures/fixtures

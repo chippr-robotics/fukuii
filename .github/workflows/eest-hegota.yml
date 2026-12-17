@@ -140,7 +140,7 @@ jobs:
           echo "$EEST_RELEASE root_hash $found"
 
       - name: Replay Bogotá, Amsterdam->Bogotá and the BPO scenarios through the import path
-        run: sbt "testOnly *EestFixtureCorpusSpec"
+        run: scripts/ci/sbt-retry.sh "testOnly *EestFixtureCorpusSpec"
         env:
           FUKUII_DEV: true
           EEST_FIXTURES: ${{ github.workspace }}/eest-fixtures/fixtures/blockchain_tests
@@ -155,7 +155,7 @@ jobs:
       - name: Put every single-frame-transaction test through the pool and the payload builder
         run: |
           set -o pipefail
-          sbt "testOnly *EngineApiFramePoolBuildSpec" 2>&1 | tee eest-pool.log
+          scripts/ci/sbt-retry.sh "testOnly *EngineApiFramePoolBuildSpec" 2>&1 | tee eest-pool.log
         env:
           FUKUII_DEV: true
           # The blockchain_tests directory; the spec finds the release index in its parent's .meta/.

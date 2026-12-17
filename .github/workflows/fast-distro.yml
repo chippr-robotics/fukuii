@@ -44,20 +44,20 @@ jobs:
       
       - name: Compile production code only (no tests)
         run: |
-          sbt "bytes / compile"
-          sbt "crypto / compile"
-          sbt "rlp / compile"
-          sbt compile
+          scripts/ci/sbt-retry.sh "bytes / compile"
+          scripts/ci/sbt-retry.sh "crypto / compile"
+          scripts/ci/sbt-retry.sh "rlp / compile"
+          scripts/ci/sbt-retry.sh compile
         env:
           FUKUII_DEV: true
       
       - name: Build assembly JAR
-        run: sbt assembly
+        run: scripts/ci/sbt-retry.sh assembly
         env:
           FUKUII_DEV: true
       
       - name: Build distribution package
-        run: sbt dist
+        run: scripts/ci/sbt-retry.sh dist
         env:
           FUKUII_DEV: true
       
