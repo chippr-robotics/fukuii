@@ -103,13 +103,20 @@ def safe_1271(r):
     r.row("verifier: one byte short is refused, without a revert", verify(lean.key, m, p[:-1]) is False)
     r.row("verifier: one byte long is refused, without a revert", verify(lean.key, m, p + b"\0") is False)
 
+    if any(row["result"] == "FAIL" for row in r.rows):
+        r.finish()
+        sys.exit("the verifier disagrees with py_lean_pq: nothing is deployed")
+
     # 2. The owner contract.
     data = init + encode(["bytes32"], [lean.key])
     rc = r.included(f"deploy LeanSphincsOwner ({len(runtime):,} bytes of code)", r.send(r.classic(r.funder, data=data)))
     if not rc or rc["status"] != "0x1":
         sys.exit("deploying LeanSphincsOwner failed")
     owner = bytes.fromhex(rc["contractAddress"][2:])
-    r.row("LeanSphincsOwner: runtime code equals the artifact's", r.code(owner) == S.hx(runtime), S.hx(owner))
+    expected = bytearray(runtime)
+    for start, length in art["immutable_offsets"]:  # keyHash, written by the constructor
+        expected[start:start + length] = lean.key
+    r.row("LeanSphincsOwner: runtime code equals the artifact's, with keyHash filled in", r.code(owner) == S.hx(bytes(expected)), S.hx(owner))
     r.row("LeanSphincsOwner: deployment gas", "INFO", f"{int(rc['gasUsed'], 16):,}")
     h = keccak(f"{r.id}/1271".encode())
     for form, types, arg, magic in (("isValidSignature(bytes32,bytes)", ["bytes32", "bytes"], h, MAGIC),

@@ -18,7 +18,7 @@ from eth_hash.auto import keccak
 SOLC_VERSION = "0.8.28"
 SOLC_SHA256 = "9a0fb7e0db2c0641dbae1c5cc645dc686820c83af516226abb1c0a2f76636f25"
 SETTINGS = {"optimizer": {"enabled": True, "runs": 200}, "viaIR": True, "evmVersion": "cancun",
-            "outputSelection": {"*": {"LeanSphincsOwner": ["abi", "evm.bytecode.object", "evm.deployedBytecode.object"]}}}
+            "outputSelection": {"*": {"LeanSphincsOwner": ["abi", "evm.bytecode.object", "evm.deployedBytecode.object", "evm.deployedBytecode.immutableReferences"]}}}
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / "LeanSphincsOwner.sol"
 OUT = HERE / "LeanSphincsOwner.json"
@@ -43,7 +43,10 @@ def main():
         "compiler": SOLC_VERSION, "compiler_sha256": SOLC_SHA256, "settings": SETTINGS,
         "source_sha256": sha256(src.encode()).hexdigest(), "abi": c["abi"],
         "bytecode": "0x" + c["evm"]["bytecode"]["object"], "runtime": "0x" + runtime.hex(),
-        "runtime_keccak": "0x" + keccak(runtime).hex()}, indent=1) + "\n")
+        "runtime_keccak": "0x" + keccak(runtime).hex(),
+        # where the constructor writes keyHash into the runtime code: [[start, length], ...]
+        "immutable_offsets": [[r["start"], r["length"]] for refs in c["evm"]["deployedBytecode"]["immutableReferences"].values() for r in refs]},
+        indent=1) + "\n")
     print(f"{OUT.name}: {len(runtime):,} bytes of runtime code, keccak {keccak(runtime).hex()[:16]}")
 
 

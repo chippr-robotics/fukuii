@@ -149,14 +149,20 @@ answers no magic value and does not revert, so the Safe reports `GS024`.
 Before the contract went on chain, a Python mirror of its code agreed with `py_lean_pq` on 324 cases: 12 valid
 signatures, 12 over the wrong message and 300 random bit flips.
 
+So a Safe owner can approve off chain with leanSPHINCS, at about 0.8 M gas of verification per approval, mostly the
+812 Keccak-256 calls and the 5,682 bytes of calldata. An existing Safe adds such an owner with `addOwnerWithThreshold`.
+The comparison with the reference counts a `logIndex` difference only if the reference's own `eth_getBlockReceipts`
+differs too: Erigon 3.10.0-dev behind the public RPC numbers logs per transaction in `eth_getTransactionReceipt` and
+in `eth_getLogs` by block hash, and across the block in `eth_getBlockReceipts`, as fukuii does.
+
 | # | Case | Expected | Status |
 |---|---|---|---|
-| H1 | The verifier, as a state override in `eth_call`: valid signatures over four messages | true, and `py_lean_pq` agrees | pending |
-| H2 | A byte flipped in each part of the proof (key, R, FORS leaf and path, each layer's counter, chain values and auth path); another message; another key; the wrong key hash; one byte short or long | false, with no revert, as `py_lean_pq` | pending |
-| H3 | Deploy the owner contract for a fresh key; both EIP-1271 forms | the magic value for the owner's signature, none for another key's | pending |
-| H4 | A 1-of-1 Safe owned by the contract: a signature over another hash, another key's, one cut short | `GS024` on fukuii and the reference | pending |
-| H5 | The same Safe with the owner's signature (v=0, the proof in the dynamic part) | executes | pending |
-| H6 | A 2-of-2 Safe, an ECDSA owner and the contract: another key's signature, then the owner's | `GS024`, then executes | pending |
+| H1 | The verifier, as a state override in `eth_call`: valid signatures over four messages | true, and `py_lean_pq` agrees | pass; 815,162 gas per verification, calldata included |
+| H2 | A byte flipped in each part of the proof (key, R, FORS leaf and path, each layer's counter, chain values and auth path); another message; another key; the wrong key hash; one byte short or long | false, with no revert, as `py_lean_pq` | pass |
+| H3 | Deploy the owner contract for a fresh key; both EIP-1271 forms | the magic value for the owner's signature, none for another key's | pass; deployment 5,596,483 gas (block 19,283) |
+| H4 | A 1-of-1 Safe owned by the contract: a signature over another hash, another key's, one cut short | `GS024` on fukuii and the reference | pass |
+| H5 | The same Safe with the owner's signature (v=0, the proof in the dynamic part) | executes | pass; 1,161,442 gas (block 19,288) |
+| H6 | A 2-of-2 Safe, an ECDSA owner and the contract: another key's signature, then the owner's | `GS024`, then executes | pass; 988,158 gas (block 19,291) |
 
 For E1 to E4, `requestsHash` must not be the empty one and must equal the reference's. The deposit encoding was first
 checked against 8 deposits already on the chain: data root and BLS signature reproduce.

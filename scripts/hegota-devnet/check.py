@@ -179,6 +179,8 @@ class Run:
                 for name, a, b in zip(("receipt", "tx"), ours, theirs):
                     both = set(a) & set(b)
                     bad += diff({k: a[k] for k in both}, {k: b[k] for k in both}, name)
+                if bad and all(".logIndex:" in m for m in bad) and self._block_receipts_agree(h, ours[0]):
+                    bad = []
                 if bad and settle:
                     settle -= 1
                     time.sleep(6)
@@ -186,6 +188,17 @@ class Run:
                 return bad + (["the reference answered so for 30 s"] if bad else [])
             time.sleep(2)
         return ["the reference has no receipt"]
+
+    def _block_receipts_agree(self, h, ours):
+        """Whether the reference's own eth_getBlockReceipts gives `h`'s logs the node's block-wide indices.
+
+        Erigon 3.10.0-dev behind the public RPC counts log indices per transaction in eth_getTransactionReceipt and in
+        eth_getLogs by block hash, for as long as it is asked, while its eth_getBlockReceipts counts them across the
+        block, as the node and the specification do (seen 2026-12-17, block 19,274). A logIndex difference therefore
+        counts only if the reference's block receipts differ too."""
+        rs = norm(self.ref("eth_getBlockReceipts", ours["blockHash"]) or [])
+        theirs = next((r for r in rs if r.get("transactionHash") == ours["transactionHash"]), None)
+        return bool(theirs) and [lg["logIndex"] for lg in theirs["logs"]] == [lg["logIndex"] for lg in ours["logs"]]
 
     def included(self, name, h, statuses=None, status="0x1", check=None):
         """`h` is mined with the expected statuses, and both clients report it alike."""
