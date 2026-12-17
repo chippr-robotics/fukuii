@@ -135,7 +135,7 @@ What they send:
 Every run is seeded: the same seed on the same commit sends the same bytes. The public result of a night is counts
 only, in the nightly's summary on GitHub Actions. Anyone signed in to GitHub can download a public repository's
 workflow artifacts, so reproducers are encrypted with `age` to public keys the maintainers list, or withheld and
-replayed from the seed; no key is listed yet. A finding is triaged privately, fixed, and disclosed after the fix is
+replayed from the seed when no key is listed. A finding is triaged privately, fixed, and disclosed after the fix is
 released, and its reproducer becomes a unit test in the fix.
 
 ## What changes for you

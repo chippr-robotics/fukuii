@@ -360,7 +360,8 @@ it.
 **Triage of a red probe cell**:
 
 1. **Decrypt.** Download the cell's `probe-report-*` artifact and, as a key holder,
-   `python -I scripts/probe/report.py decrypt --identity key.txt reproducers.age`. The bundle names the probe, family,
+   `python -I scripts/probe/report.py decrypt --identity key.txt reproducers.age` (or pipe the identity from the
+   maintainers' secret store into `--identity /dev/stdin`, so it never lands on disk). The bundle names the probe, family,
    commit and seed, and for each reproducer the case, the failure class, the request and what was observed. With no
    key listed, replay instead: the same seed on the same commit sends the same cases (the request digest in the job
    log shows it), so run the cell locally with that seed and `PROBE_SHOW_FINDINGS=1`.
