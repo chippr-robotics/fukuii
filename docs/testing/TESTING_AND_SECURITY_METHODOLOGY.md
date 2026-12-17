@@ -70,7 +70,7 @@ exclusion with its reason. Three kinds of row exist:
 The night fails when a suite marked `gating` is red. The probe rows also show their counts (cases, failures, liveness,
 heap), read from the probes' reports.
 
-**From v0.16.0, a nightly is published only when Tier 3 passes** (B-944). The pre-release and the images wait for the
+**A nightly is published only when Tier 3 passes** (B-944). The pre-release and the images wait for the
 comprehensive suite. A red Tier 3 therefore leaves the previous nightly in place instead of shipping a build the full
 suite rejected. Planned next (B-948): a suite that is red two nights running opens or updates one item in the
 project's backlog.

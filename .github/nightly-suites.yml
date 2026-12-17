@@ -51,6 +51,7 @@ suites:
     kind: job
     job: publish
     gating: true
+    note: Waits for Tier 3 (B-944), as the images do; on a night whose Tier 3 is red both read skipped and nothing is published.
 
   - id: probe-rpc-etc
     name: "Probe, etc: JSON-RPC (HTTP, WebSocket), GraphQL fuzz and the exposure probe (profile and shipped defaults)"

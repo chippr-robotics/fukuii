@@ -4,9 +4,7 @@
 
 **Created**: 2026-12-16
 
-**Status**: Active (2026-12-16). User Stories 1 and 2 landed (#2361, #2362, #2363, #2364); plan.md and tasks.md settle the tooling (research.md R1–R16) and slice the rest (S0–S9).
-
-**In flight**: S8 nightly probes (cloud session funny-allen)
+**Status**: Active (2026-12-17). Slices S0 and S2 to S10 landed (Tier 3 gates the nightly's publishing since the first green Tier 3); open: S1 (B-948, waits on the tracker token), T024 (Semgrep required after two weeks), T061 (secret scanning push test, the maintainer's).
 
 **Release**: v0.16.0 for User Stories 1 and 2 (tag target 2026-12-22); User Stories 3 to 5 in v0.17.0
 

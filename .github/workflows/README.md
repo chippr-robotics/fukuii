@@ -75,8 +75,8 @@ job checks out the resolved staging SHA) and:
 2. builds every image, scans it with Trivy (`scripts/ci/trivy_scan.sh`: SARIF in code scanning as `trivy-<image>`,
    the report as an artifact) and pushes it with tags `nightly` and `nightly-YYYYMMDD` only when it has no CRITICAL
    vulnerability with a fix (spec 037 S9, B-957);
-3. runs `testComprehensive` (Tier 3) and `ethereum-tests-nightly.yml` (called, on the same commit). Publishing does
-   not wait for them yet; from v0.16.0 it will (B-944). It also runs scapegoat on every module
+3. runs `testComprehensive` (Tier 3) and `ethereum-tests-nightly.yml` (called, on the same commit). The images and
+   the pre-release wait for Tier 3: a red Tier 3 publishes nothing (B-944). It also runs scapegoat on every module
    (`scripts/ci/sast/run_scapegoat.sh`) and counts the findings against `.github/scapegoat-budget.txt`: more than the
    budget is red, fewer prints the lower budget to commit (B-952);
 4. runs the hostile-input probes (spec 037 S8, B-956): `probe-nightly.yml`, called four times ({etc, eth} × {rpc,
