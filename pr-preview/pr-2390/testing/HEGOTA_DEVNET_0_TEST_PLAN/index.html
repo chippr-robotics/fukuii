@@ -2855,6 +2855,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#h-a-leansphincs-owner-contract-through-eip-1271-safe-1271-b-992" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        H. A leanSPHINCS owner contract through EIP-1271 (safe-1271, B-992)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6421,6 +6432,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#h-a-leansphincs-owner-contract-through-eip-1271-safe-1271-b-992" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        H. A leanSPHINCS owner contract through EIP-1271 (safe-1271, B-992)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6974,8 +6996,71 @@ presigned transaction carries 100,000. The contracts go to ordinary addresses in
 <p>So an existing Safe keeps working after its owners move to leanSPHINCS, but only through on-chain approval: each owner
 approves the hash in its own transaction, or sends the execution. A signature collected off chain from an upgraded
 owner no longer counts, and the Safe has to be told nothing: it stops accepting the revoked key by itself. Off-chain
-collection would need a wallet that implements EIP-1271 over a leanSPHINCS claim; that is not tested. A Safe cannot
+collection would need a wallet that implements EIP-1271 over a leanSPHINCS claim; section H tests one. A Safe cannot
 itself send a frame transaction, since it has no <code>APPROVE</code>.</p>
+<h3 id="h-a-leansphincs-owner-contract-through-eip-1271-safe-1271-b-992">H. A leanSPHINCS owner contract through EIP-1271 (<code>safe-1271</code>, B-992)<a class="headerlink" href="#h-a-leansphincs-owner-contract-through-eip-1271-safe-1271-b-992" title="Permanent link">&para;</a></h3>
+<p>Can a Safe owner sign off chain with leanSPHINCS? <code>LeanSphincsOwner</code> (<code>scripts/hegota-devnet/contracts/</code>) is a
+contract owner whose <code>isValidSignature</code> checks a leanSPHINCS signature. EIP-8141's protocol verifier cannot be called
+from a contract (only a PROOF frame evaluates it), so the contract verifies in EVM code: a port of fukuii's
+<code>LeanSphincs.scala</code>. Its signature bytes are EIP-8141's proof, <code>pk || signature</code>, over the 32-byte hash followed by
+four zero bytes, so one signer serves both. Safe v1.4.1 calls the legacy form <code>isValidSignature(bytes, bytes)</code> (magic
+<code>0x20c13b0b</code>) with the EIP-712 pre-image; the contract also answers the <code>bytes32</code> form (<code>0x1626ba7e</code>). A refusal
+answers no magic value and does not revert, so the Safe reports <code>GS024</code>.</p>
+<p>Before the contract went on chain, a Python mirror of its code agreed with <code>py_lean_pq</code> on 324 cases: 12 valid
+signatures, 12 over the wrong message and 300 random bit flips.</p>
+<p>So a Safe owner can approve off chain with leanSPHINCS, at about 0.8 M gas of verification per approval, mostly the
+812 Keccak-256 calls and the 5,682 bytes of calldata. An existing Safe adds such an owner with <code>addOwnerWithThreshold</code>.
+The comparison with the reference counts a <code>logIndex</code> difference only if the reference's own <code>eth_getBlockReceipts</code>
+differs too: Erigon 3.10.0-dev behind the public RPC numbers logs per transaction in <code>eth_getTransactionReceipt</code> and
+in <code>eth_getLogs</code> by block hash, and across the block in <code>eth_getBlockReceipts</code>, as fukuii does.</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Case</th>
+<th>Expected</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>H1</td>
+<td>The verifier, as a state override in <code>eth_call</code>: valid signatures over four messages</td>
+<td>true, and <code>py_lean_pq</code> agrees</td>
+<td>pass; 815,162 gas per verification, calldata included</td>
+</tr>
+<tr>
+<td>H2</td>
+<td>A byte flipped in each part of the proof (key, R, FORS leaf and path, each layer's counter, chain values and auth path); another message; another key; the wrong key hash; one byte short or long</td>
+<td>false, with no revert, as <code>py_lean_pq</code></td>
+<td>pass</td>
+</tr>
+<tr>
+<td>H3</td>
+<td>Deploy the owner contract for a fresh key; both EIP-1271 forms</td>
+<td>the magic value for the owner's signature, none for another key's</td>
+<td>pass; deployment 5,596,483 gas (block 19,283)</td>
+</tr>
+<tr>
+<td>H4</td>
+<td>A 1-of-1 Safe owned by the contract: a signature over another hash, another key's, one cut short</td>
+<td><code>GS024</code> on fukuii and the reference</td>
+<td>pass</td>
+</tr>
+<tr>
+<td>H5</td>
+<td>The same Safe with the owner's signature (v=0, the proof in the dynamic part)</td>
+<td>executes</td>
+<td>pass; 1,161,442 gas (block 19,288)</td>
+</tr>
+<tr>
+<td>H6</td>
+<td>A 2-of-2 Safe, an ECDSA owner and the contract: another key's signature, then the owner's</td>
+<td><code>GS024</code>, then executes</td>
+<td>pass; 988,158 gas (block 19,291)</td>
+</tr>
+</tbody>
+</table>
 <p>For E1 to E4, <code>requestsHash</code> must not be the empty one and must equal the reference's. The deposit encoding was first
 checked against 8 deposits already on the chain: data root and BLS signature reproduce.</p>
 <p>A validator cannot leave until it has been active for 256 epochs, about 27.3 hours, and its funds are released about
