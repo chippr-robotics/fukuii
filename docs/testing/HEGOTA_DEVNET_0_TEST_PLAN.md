@@ -93,9 +93,9 @@ Status on 2026-12-14: **pass** and **fail** have run; **ready** is written and h
 | # | Case | Expected | Status |
 |---|---|---|---|
 | E1 | Deposit 32 ETH or more (EIP-6110) | a deposit request in the block; the validator activates | pass: 3 deposits of 34 ETH, active at epoch 107 and attesting |
-| E2 | Partial withdrawal (EIP-7002) | a request in the block; the amount reaches the withdrawal address | ready |
-| E3 | Consolidation of one validator into another (EIP-7251) | a request in the block; the balance moves | ready |
-| E4 | Full exit (EIP-7002) | the validator exits; the balance returns | ready |
+| E2 | Partial withdrawal (EIP-7002) | a request in the block; the amount reaches the withdrawal address | running: 1 ETH from 4208, request in block 14,983 (575,581 gas), pending on the beacon chain, paid at epoch 730 |
+| E3 | Consolidation of one validator into another (EIP-7251) | a request in the block; the balance moves | cannot pass on this devnet: the request was in block 14,984, and the beacon chain ignored it as the spec says, because its consolidation churn limit is 0 (it needs much more stake). fukuii's receipt equals the public RPC's |
+| E4 | Full exit (EIP-7002) | the validator exits; the balance returns | running: 4209's request in block 14,993; exiting at epoch 474, withdrawable at epoch 730 |
 
 ### F. Proposing blocks (T011)
 
@@ -105,7 +105,64 @@ validators, one proposal is expected every 5 hours or so.
 | # | Case | Expected | Status |
 |---|---|---|---|
 | F1 | Build a block on the head through the Engine API and import it, without publishing it | `VALID`, with frame transactions from the pool | pass: 3 blocks of 23 to 30 frame transactions |
-| F2 | Propose a block | on the canonical chain, with fukuii's payload; the reference has the same block | waiting for a proposal slot |
+| F2 | Propose a block | on the canonical chain, with fukuii's payload; the reference has the same block | pass: block 5,152 (slot 5,164, 46 frame transactions) on the canonical chain; the reference has the same hash, state root and receipts root, and the next block builds on it |
+
+### G. Safe multisig with leanSPHINCS owners (`safe`, B-981)
+
+Will a Safe still work once its owners move to leanSPHINCS? Safe v1.4.1, unmodified (its runtime code equals the
+canonical deployments'), with three owners and a threshold of 2. Owners 1 and 2 then upgrade as in D2: their ECDSA
+keys are revoked and a leanSPHINCS key controls each account. Safe has no post-quantum signature type, so the question
+is which of its owner paths survive.
+
+No canonical deployer is on this chain (Arachnid's CREATE2 deployer, the Safe singleton factory, CreateX, Multicall3).
+Their presigned deployment transactions cannot be used: the deployer's creation needs 314,525 gas here and its
+presigned transaction carries 100,000. The contracts go to ordinary addresses instead. Deploying Safe takes
+36,746,941 gas, mostly state gas for its 23,579 bytes of code; the public RPC estimates the same.
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| G1 | Deploy Safe, SafeProxyFactory, CompatibilityFallbackHandler and MultiSendCallOnly | runtime code equals the canonical deployments' | pass (blocks 17,715 to 17,718) |
+| G2 | Create a 2-of-3 Safe through the factory; it receives ETH | three owners; the balance arrives | pass |
+| G3 | Baseline, ECDSA owners: a transfer; `safeTxGas` with a refund to `tx.origin`; a MultiSendCallOnly batch | `ExecutionSuccess`; the amounts arrive; the refund is paid | pass |
+| G4 | Owners 1 and 2 move to leanSPHINCS, ECDSA revoked | as D2 | pass |
+| G5 | **A revoked owner's ECDSA signature** | the Safe refuses it (`GS026`): `ecRecover` returns nothing (EIP-8151) | pass, on fukuii and the reference |
+| G6 | Owner 1 calls `approveHash` in a leanSPHINCS frame transaction; the transaction runs with owner 3's ECDSA signature | executes | pass |
+| G7 | **No ECDSA at all:** owner 1 approves the hash; owner 2 sends `execTransaction` in its own leanSPHINCS frame transaction | executes | pass |
+| G8 | An EIP-1271 signature for owner 1 | the test wallet has no `isValidSignature`, so it reverts | as expected (informational) |
+
+So an existing Safe keeps working after its owners move to leanSPHINCS, but only through on-chain approval: each owner
+approves the hash in its own transaction, or sends the execution. A signature collected off chain from an upgraded
+owner no longer counts, and the Safe has to be told nothing: it stops accepting the revoked key by itself. Off-chain
+collection would need a wallet that implements EIP-1271 over a leanSPHINCS claim; section H tests one. A Safe cannot
+itself send a frame transaction, since it has no `APPROVE`.
+
+### H. A leanSPHINCS owner contract through EIP-1271 (`safe-1271`, B-992)
+
+Can a Safe owner sign off chain with leanSPHINCS? `LeanSphincsOwner` (`scripts/hegota-devnet/contracts/`) is a
+contract owner whose `isValidSignature` checks a leanSPHINCS signature. EIP-8141's protocol verifier cannot be called
+from a contract (only a PROOF frame evaluates it), so the contract verifies in EVM code: a port of fukuii's
+`LeanSphincs.scala`. Its signature bytes are EIP-8141's proof, `pk || signature`, over the 32-byte hash followed by
+four zero bytes, so one signer serves both. Safe v1.4.1 calls the legacy form `isValidSignature(bytes, bytes)` (magic
+`0x20c13b0b`) with the EIP-712 pre-image; the contract also answers the `bytes32` form (`0x1626ba7e`). A refusal
+answers no magic value and does not revert, so the Safe reports `GS024`.
+
+Before the contract went on chain, a Python mirror of its code agreed with `py_lean_pq` on 324 cases: 12 valid
+signatures, 12 over the wrong message and 300 random bit flips.
+
+So a Safe owner can approve off chain with leanSPHINCS, at about 0.8 M gas of verification per approval, mostly the
+812 Keccak-256 calls and the 5,682 bytes of calldata. An existing Safe adds such an owner with `addOwnerWithThreshold`.
+The comparison with the reference counts a `logIndex` difference only if the reference's own `eth_getBlockReceipts`
+differs too: Erigon 3.10.0-dev behind the public RPC numbers logs per transaction in `eth_getTransactionReceipt` and
+in `eth_getLogs` by block hash, and across the block in `eth_getBlockReceipts`, as fukuii does.
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| H1 | The verifier, as a state override in `eth_call`: valid signatures over four messages | true, and `py_lean_pq` agrees | pass; 815,162 gas per verification, calldata included |
+| H2 | A byte flipped in each part of the proof (key, R, FORS leaf and path, each layer's counter, chain values and auth path); another message; another key; the wrong key hash; one byte short or long | false, with no revert, as `py_lean_pq` | pass |
+| H3 | Deploy the owner contract for a fresh key; both EIP-1271 forms | the magic value for the owner's signature, none for another key's | pass; deployment 5,596,483 gas (block 19,283) |
+| H4 | A 1-of-1 Safe owned by the contract: a signature over another hash, another key's, one cut short | `GS024` on fukuii and the reference | pass |
+| H5 | The same Safe with the owner's signature (v=0, the proof in the dynamic part) | executes | pass; 1,161,442 gas (block 19,288) |
+| H6 | A 2-of-2 Safe, an ECDSA owner and the contract: another key's signature, then the owner's | `GS024`, then executes | pass; 988,158 gas (block 19,291) |
 
 For E1 to E4, `requestsHash` must not be the empty one and must equal the reference's. The deposit encoding was first
 checked against 8 deposits already on the chain: data root and BLS signature reproduce.

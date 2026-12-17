@@ -130,16 +130,20 @@ object EndpointProbe:
       case other                                        => Option(other.getMessage).getOrElse(other.toString)
 
   /** A trust manager that accepts the node's own certificate, which is commonly self-signed, and keeps it to report. It
-    * verifies nothing, and the report says that it did not.
+    * verifies nothing, and the report says that it did not. Spec 037's `fukuii.tls-trust-all` rule is suppressed on its
+    * three `checkServerTrusted` for that reason; the outbound-TLS allowlist (PROBE) carries the same exception.
     */
   final private class Recording extends X509ExtendedTrustManager:
     val seen = new AtomicReference(Option.empty[X509Certificate])
     private def keep(chain: Array[X509Certificate]): Unit = seen.set(chain.headOption)
     def checkClientTrusted(chain: Array[X509Certificate], authType: String): Unit = ()
+    // nosemgrep: fukuii.tls-trust-all (records the certificate only, see the class comment)
     def checkServerTrusted(chain: Array[X509Certificate], authType: String): Unit = keep(chain)
     def checkClientTrusted(chain: Array[X509Certificate], authType: String, socket: java.net.Socket): Unit = ()
+    // nosemgrep: fukuii.tls-trust-all (records the certificate only, see the class comment)
     def checkServerTrusted(chain: Array[X509Certificate], authType: String, socket: java.net.Socket): Unit = keep(chain)
     def checkClientTrusted(chain: Array[X509Certificate], authType: String, engine: SSLEngine): Unit = ()
+    // nosemgrep: fukuii.tls-trust-all (records the certificate only, see the class comment)
     def checkServerTrusted(chain: Array[X509Certificate], authType: String, engine: SSLEngine): Unit = keep(chain)
     def getAcceptedIssuers: Array[X509Certificate] = Array.empty
 

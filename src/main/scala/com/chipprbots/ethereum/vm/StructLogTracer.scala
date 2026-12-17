@@ -65,23 +65,25 @@ class StructLogTracer(
     if state.program.length == 0 || full then open.push((-1, Array(BigInt(0))))
     else
       open.push((steps.size, Array(BigInt(0))))
-      steps += stepAt(state, opName(opCode), error = None)
+      steps += stepAt(state, opName(opCode, state), error = None)
 
   /** The step an undefined opcode halts: go-ethereum's `OnOpcode` for its `opUndefined` slot (pc, the gas before it,
     * cost 0, the stack, memory and return data), then `OnFault`, which sets the error (`ErrInvalidOpCode`, "invalid
-    * opcode: " + `OpCode.String()`) and leaves the costs 0 (eth/tracers/logger/logger.go `updateCachedFault`). `op` is
-    * `OpCode.String()` too: the name the byte has in any fork ("BLOBHASH" for 0x49 on ETC), else "opcode 0x.. not
-    * defined". Not an SLOAD or SSTORE, so no storage. Which bytes reach here is the fork's table's choice (`exec`'s
-    * undefined arm), not the error text's (B-690).
+    * opcode: " + `OpCode.String()`, the name the byte has in any fork) and leaves the costs 0
+    * (eth/tracers/logger/logger.go `updateCachedFault`). `op` is the name at the block's fork (execution-apis StructLog
+    * `op`, #1067; B-939): a byte this fork does not define is "opcode 0x<byte> not defined", even one a later fork
+    * defines (PUSH0 before Shanghai, BLOBHASH on ETC), and 0xfe is "INVALID". Not an SLOAD or SSTORE, so no storage.
+    * Which bytes reach here is the fork's table's choice (`exec`'s undefined arm), not the error text's (B-690).
     */
   override def onUndefinedOpcode[W <: WorldStateProxy[W, S], S <: Storage[S]](
       code: Byte,
       state: ProgramState[W, S]
   ): Unit =
     if !full then
+      val byte = code & 0xff
       steps += stepAt(
         state,
-        ProgramErrorText.opCodeName(code),
+        if byte == 0xfe then "INVALID" else f"opcode 0x$byte%x not defined",
         Some(ProgramErrorText.vmErrorMessage(InvalidOpCode(code)))
       )
 
@@ -109,12 +111,16 @@ class StructLogTracer(
       returnData = Option.when(enableReturnData && state.returnData.nonEmpty)(state.returnData)
     )
 
-  /** The name the step carries: the mnemonic of the EIP that defines the opcode (execution-apis StructLog `op`), where
-    * fukuii's differs.
+  /** The name the step carries: the mnemonic of the EIP that defines the opcode at the block's fork (execution-apis
+    * StructLog `op`), where fukuii's differs. 0x44 is PREVRANDAO from Paris (EIP-4399) and DIFFICULTY before it, by the
+    * same test DIFFICULTY's `exec` uses to choose its value, so ETC, which never leaves PoW, keeps DIFFICULTY
+    * (execution-apis #1067; B-939).
     */
-  private def opName(opCode: OpCode): String = opCode match
-    case SHA3 => "KECCAK256"
-    case _    => opCode.toString
+  private def opName[W <: WorldStateProxy[W, S], S <: Storage[S]](opCode: OpCode, state: ProgramState[W, S]): String =
+    opCode match
+      case SHA3                                      => "KECCAK256"
+      case DIFFICULTY if state.env.blockHeader.isPoS => "PREVRANDAO"
+      case _                                         => opCode.toString
 
   override def onCallEnter(
       opCode: String,

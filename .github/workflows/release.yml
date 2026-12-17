@@ -88,54 +88,62 @@ jobs:
 
       - name: Build distribution and assembly
         run: |
-          sbt assembly
-          sbt dist
-          sbt "Universal/packageZipTarball"
+          scripts/ci/sbt-retry.sh assembly
+          scripts/ci/sbt-retry.sh dist
+          scripts/ci/sbt-retry.sh "Universal/packageZipTarball"
         env:
           FUKUII_DEV: false
 
+      # Spec 037 S9 (B-957): the SBOM comes from the resolved build (sbt-sbom: CycloneDX, every library the
+      # distribution ships, with hashes and licences), on every tier. It replaced a hand-written file whose component
+      # list was empty and which only the full tier attached (B-590).
       - name: Generate SBOM
-        if: inputs.release_tier == 'full'
+        run: scripts/ci/sbt-retry.sh makeBom
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      # Spec 037 S10 (B-961): the SBOM carries the CBOM (security/cbom/crypto-assets.yaml as CycloneDX cryptographic
+      # assets), validated against the CycloneDX schema; an invalid result fails the release.
+      - name: Merge the CBOM into the SBOM
         run: |
-          VERSION="${{ inputs.version }}"
-          TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          UUID=$(uuidgen || echo "00000000-0000-0000-0000-000000000000")
+          python -m pip install --disable-pip-version-check --require-hashes -r scripts/ci/cbom/requirements.txt
+          python -I scripts/ci/cbom/render_cbom.py --sbom target/fukuii-sbom.json --out target/fukuii-sbom.json
 
-          sbt "dependencyTree" > dependency-tree.txt || true
+      # Spec 037 S9 (B-957): on the full tier, build the image and scan it here, so the report is one of the release's
+      # assets (Immutable Releases take no asset once published, and the image job runs after publication). This scan
+      # only reports; build-and-push-image scans again before it pushes and keeps `latest` off a failing image.
+      - name: Set up Docker Buildx
+        if: inputs.release_tier == 'full'
+        uses: docker/setup-buildx-action@v4
 
-          cat > sbom.json << EOFSBOM
-          {
-            "bomFormat": "CycloneDX",
-            "specVersion": "1.4",
-            "serialNumber": "urn:uuid:${UUID}",
-            "version": 1,
-            "metadata": {
-              "timestamp": "${TIMESTAMP}",
-              "tools": [
-                {
-                  "vendor": "Chippr Robotics",
-                  "name": "Fukuii Build System",
-                  "version": "${VERSION}"
-                }
-              ],
-              "component": {
-                "type": "application",
-                "name": "fukuii",
-                "version": "${VERSION}",
-                "description": "Fukuii - A Scala-based Ethereum Classic client",
-                "licenses": [
-                  {
-                    "license": {
-                      "id": "Apache-2.0"
-                    }
-                  }
-                ],
-                "purl": "pkg:github/chippr-robotics/fukuii@${VERSION}"
-              }
-            },
-            "components": []
-          }
-          EOFSBOM
+      - name: Build the release image for the scan
+        if: inputs.release_tier == 'full'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./docker/Dockerfile
+          load: true
+          push: false
+          tags: fukuii-release-scan:${{ inputs.version }}
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=release
+          cache-to: type=gha,mode=max,scope=release
+
+      - name: Scan the release image (Trivy)
+        if: inputs.release_tier == 'full'
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          rc=0
+          scripts/ci/trivy_scan.sh "fukuii-release-scan:${VERSION}" release image-scan || rc=$?
+          # 1 is a finding, reported in the asset and enforced by build-and-push-image; anything else is a broken scan.
+          [ "$rc" -le 1 ] || exit "$rc"
 
       - name: Prepare artifacts
         run: |
@@ -157,9 +165,12 @@ jobs:
           python3 -I -m json.tool specs/024-chain-registry/contracts/chainspec.schema.json > /dev/null
           cp specs/024-chain-registry/contracts/chainspec.schema.json "release-artifacts/fukuii-chainspec-schema-${VERSION}.json"
 
-          # Copy SBOM (full releases only)
-          if [ -f sbom.json ]; then
-            cp sbom.json release-artifacts/fukuii-sbom-${VERSION}.json
+          # The SBOM, on every tier; its absence fails the release.
+          cp target/fukuii-sbom.json "release-artifacts/fukuii-sbom-${VERSION}.json"
+
+          # The image scan, on the full tier (the only one with an image).
+          if [ "${{ inputs.release_tier }}" = "full" ]; then
+            cp image-scan/trivy-release.txt "release-artifacts/fukuii-image-scan-${VERSION}.txt"
           fi
 
           # Generate SHA256 checksums
@@ -227,8 +238,9 @@ jobs:
           echo "| \`fukuii-${VERSION}.tgz\` | Distribution tarball | Linux/Mac |" >> release_notes.md
           echo "| \`fukuii-chainspec-schema-${VERSION}.json\` | JSON Schema of a chain registry entry (\`<key>-chain.conf\`) | - |" >> release_notes.md
           echo "| \`SHA256SUMS.txt\` | Checksums for all artifacts | - |" >> release_notes.md
+          echo "| \`fukuii-sbom-${VERSION}.json\` | Software and cryptography bill of materials (CycloneDX: the build's libraries and fukuii's cryptographic assets) | - |" >> release_notes.md
           if [ "$TIER" = "full" ]; then
-            echo "| \`fukuii-sbom-${VERSION}.json\` | Software Bill of Materials (CycloneDX) | - |" >> release_notes.md
+            echo "| \`fukuii-image-scan-${VERSION}.txt\` | Trivy scan of the Docker image: HIGH and CRITICAL vulnerabilities | - |" >> release_notes.md
           fi
 
           echo "" >> release_notes.md
@@ -326,6 +338,7 @@ jobs:
       contents: read
       packages: write
       id-token: write
+      security-events: write
     outputs:
       image-digest: ${{ steps.build.outputs.digest }}
       image-tags: ${{ steps.meta.outputs.tags }}
@@ -356,6 +369,53 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      # Spec 037 S9 (B-957): scan before tagging. The image is built into the local daemon and scanned; the push below
+      # rebuilds it from the cache this build fills (for its provenance and SBOM attestations). A failing scan (a
+      # CRITICAL vulnerability with a fix) still publishes the version tag, with the report in code scanning and in the
+      # run's artifacts, but keeps `latest` on the previous image and fails the job.
+      - name: Build the image for the scan
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./docker/Dockerfile
+          load: true
+          push: false
+          tags: fukuii-release-scan:${{ inputs.version }}
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=release
+          cache-to: type=gha,mode=max,scope=release
+
+      - name: Scan the image (Trivy)
+        id: scan
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          rc=0
+          scripts/ci/trivy_scan.sh "fukuii-release-scan:${VERSION}" release image-scan || rc=$?
+          case "$rc" in
+            0) echo "passed=true" >> "$GITHUB_OUTPUT" ;;
+            1) echo "passed=false" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$rc" ;;
+          esac
+
+      - name: Upload the scan to code scanning
+        if: ${{ !cancelled() && hashFiles('image-scan/trivy-release.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: image-scan/trivy-release.sarif
+          category: trivy-release
+
+      - name: Upload the scan report
+        if: ${{ !cancelled() && hashFiles('image-scan/*.txt') != '' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: image-scan-${{ inputs.version }}
+          path: image-scan/*.txt
+          retention-days: 90
+
       - name: Extract metadata for Docker
         id: meta
         uses: docker/metadata-action@v6
@@ -365,7 +425,7 @@ jobs:
             ${{ env.DOCKERHUB_IMAGE }}
           tags: |
             type=raw,value=${{ inputs.version }}
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ steps.scan.outputs.passed == 'true' }}
           labels: |
             org.opencontainers.image.title=Fukuii Ethereum Client
             org.opencontainers.image.description=Fukuii - A Scala-based Ethereum Classic client
@@ -416,6 +476,12 @@ jobs:
           echo "  --certificate-oidc-issuer=https://token.actions.githubusercontent.com \\" >> $GITHUB_STEP_SUMMARY
           echo "  ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}" >> $GITHUB_STEP_SUMMARY
           echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+
+      - name: Fail on the image scan
+        if: steps.scan.outputs.passed != 'true'
+        run: |
+          echo "::error title=Image scan::the image has a CRITICAL vulnerability with a fix; ${{ inputs.version }} is pushed, latest is not moved (image-scan artifact, code scanning category trivy-release)"
+          exit 1
 
   # SLSA provenance generation removed (2026-04-27) — the slsa-framework
   # reusable workflow reference was causing GitHub's startup-time

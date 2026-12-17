@@ -145,7 +145,10 @@ class AppLauncherIntegrationSpec extends AnyFlatSpec with Matchers with BeforeAn
     System.getProperty("fukuii.network.automatic-port-forwarding") shouldBe "false"
     System.getProperty("fukuii.network.discovery.reuse-known-nodes") shouldBe "true"
     System.getProperty("fukuii.sync.blacklist-duration") shouldBe "0.seconds"
-    System.getProperty("fukuii.network.rpc.http.interface") shouldBe "localhost"
+    // B-401: enterprise no longer sets the RPC interface, which would override the operator's config; the built-in
+    // default is already localhost (as LauncherIntegrationSpec asserts for the same modifier).
+    System.getProperty("fukuii.network.rpc.http.interface") shouldBe null
+    com.typesafe.config.ConfigFactory.load().getString("fukuii.network.rpc.http.interface") shouldBe "localhost"
   }
 
   it should "configure enterprise settings when 'fukuii enterprise mordor' is used" taggedAs (IntegrationTest) in {

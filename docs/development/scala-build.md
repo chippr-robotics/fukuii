@@ -114,7 +114,6 @@ line); write `in (new X: ... )` instead. `compile-all` builds no scalanet or sca
 Only the following plugins remain active in `project/plugins.sbt` because they are referenced by the Scala 3 build:
 
 - `sbt-buildinfo` – emits `BuildInfo.scala`
-- `sbt-javaagent` – wires Kanela for Pekko telemetry
 - `sbt-native-packager` + `sbt-assembly` – CLI and distribution packaging
 - `sbt-git`, `sbt-ci-release` – release metadata and tagging
 - `sbt-scalafmt`, `sbt-scalafix`, `sbt-scoverage`, `sbt-scapegoat`, `sbt-updates`, `sbt-api-mappings`

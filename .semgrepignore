@@ -1,0 +1,9 @@
+# Spec 037 S2 (B-950). Paths Semgrep never scans. scripts/ci/sast/run_semgrep.sh already passes only the main sources
+# of each module, so this file is a second fence; with it present, Semgrep's built-in ignore list no longer applies.
+# Build output, never source.
+target/
+**/target/
+# Vendored ethereum/tests corpus (a submodule), not fukuii code.
+ets/
+# The rule fixtures: deliberately bad code that semgrep --test checks, not a finding.
+.semgrep/tests/

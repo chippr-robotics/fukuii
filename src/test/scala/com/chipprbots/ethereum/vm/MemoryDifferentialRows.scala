@@ -358,13 +358,14 @@ object MemoryDifferentialRows:
 
   final case class RunResult(sequences: Long, operations: Long, failures: Vector[String])
 
-  /** Runs sequences `[0, count)` of `seed` on `workers` threads, in batches of `batch`. At most 20 failures are kept.
-    * Logs one line per batch through `report`.
+  /** Runs sequences `[from, from + count)` of `seed` on `workers` threads, in batches of `batch`. At most 20 failures
+    * are kept. Logs one line per batch through `report`.
     */
-  def runSequences(seed: Long, count: Long, checkHeap: Boolean, batch: Int = 10_000)(
+  def runSequences(seed: Long, count: Long, checkHeap: Boolean, batch: Int = 10_000, from: Long = 0L)(
       report: String => Unit
   ): RunResult =
     val batches = ((count + batch - 1) / batch).toInt
+    val until = from + count
     val workers = math.max(1, Runtime.getRuntime.availableProcessors)
     val pool = Executors.newFixedThreadPool(workers)
     try
@@ -375,8 +376,8 @@ object MemoryDifferentialRows:
             var seqs = 0L
             val failures = Vector.newBuilder[String]
             var failed = 0
-            var k = b.toLong * batch
-            val end = math.min(count, k + batch)
+            var k = from + b.toLong * batch
+            val end = math.min(until, k + batch)
             while k < end do
               val s = sequence(seed, k)
               ops += s.size

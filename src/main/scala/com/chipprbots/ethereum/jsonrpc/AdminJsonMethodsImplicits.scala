@@ -255,6 +255,7 @@ object AdminJsonMethodsImplicits extends JsonMethodsImplicits:
           params: Option[JsonAST.JArray]
       ): Either[JsonRpcError, AdminMaxPeersRequest] =
         params match
-          case Some(JArray(JInt(n) :: Nil)) => Right(AdminMaxPeersRequest(n.toInt))
-          case _                            => Left(InvalidParams())
+          // A value outside Int is refused, not narrowed: 2^32 + 5 would otherwise become 5 (spec 037 S3).
+          case Some(JArray(JInt(n) :: Nil)) if n.isValidInt => Right(AdminMaxPeersRequest(n.toInt))
+          case _                                            => Left(InvalidParams())
       override def encodeJson(t: AdminMaxPeersResponse): JValue = JBool(t.success)

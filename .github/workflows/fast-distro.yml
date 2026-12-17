@@ -1,27 +1,17 @@
 name: Fast Distro
 
+# Manual only since B-942: the nightly pre-release moved to nightly.yml, which builds staging
+# (a schedule here built main's default-branch checkout). This stays as a quick, untested
+# snapshot build of any branch, kept as a workflow artifact and never released.
 on:
-  schedule:
-    # Run nightly at 2 AM UTC
-    - cron: '0 2 * * *'
   workflow_dispatch:
-    inputs:
-      release_type:
-        description: 'Type of release'
-        required: false
-        default: 'nightly'
-        type: choice
-        options:
-          - nightly
-          - snapshot
 
 jobs:
   fast-build:
     name: Fast Build (No Tests)
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      packages: write
+      contents: read
     
     steps:
       - name: Checkout code
@@ -54,20 +44,20 @@ jobs:
       
       - name: Compile production code only (no tests)
         run: |
-          sbt "bytes / compile"
-          sbt "crypto / compile"
-          sbt "rlp / compile"
-          sbt compile
+          scripts/ci/sbt-retry.sh "bytes / compile"
+          scripts/ci/sbt-retry.sh "crypto / compile"
+          scripts/ci/sbt-retry.sh "rlp / compile"
+          scripts/ci/sbt-retry.sh compile
         env:
           FUKUII_DEV: true
       
       - name: Build assembly JAR
-        run: sbt assembly
+        run: scripts/ci/sbt-retry.sh assembly
         env:
           FUKUII_DEV: true
       
       - name: Build distribution package
-        run: sbt dist
+        run: scripts/ci/sbt-retry.sh dist
         env:
           FUKUII_DEV: true
       
@@ -121,54 +111,6 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
       
-      - name: Create nightly release
-        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_type == 'nightly')
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: nightly-${{ steps.prepare.outputs.timestamp }}
-          name: Nightly Build ${{ steps.prepare.outputs.timestamp }}
-          body: |
-            ## Nightly Build - ${{ steps.prepare.outputs.timestamp }}
-            
-            This is an automated nightly build of Fukuii.
-            
-            **Base Version:** ${{ steps.prepare.outputs.version }}
-            **Build Time:** ${{ steps.prepare.outputs.timestamp }}
-            
-            ⚠️ **Note:** This build was created without running the full test suite. Use for testing and development purposes only.
-            
-            ### What's Included
-            - Distribution package (`fukuii-${{ steps.prepare.outputs.nightly_version }}.zip`)
-            - Assembly JAR (`fukuii-assembly-${{ steps.prepare.outputs.nightly_version }}.jar`)
-            
-            ### How to Use
-            1. Download the distribution package or assembly JAR
-            2. Extract (if using distribution package)
-            3. Run the application
-            
-            For more information, see the [main repository](https://github.com/chippr-robotics/fukuii).
-          # Create as a DRAFT so assets can be attached. This repo has immutable
-          # releases enabled, which reject asset uploads to an already-published
-          # release — the prior `draft: false` published the prerelease before the
-          # JARs could attach, failing every run. Assets upload fine to a draft;
-          # the "Publish nightly release" step below flips it live afterward.
-          draft: true
-          prerelease: true
-          files: fast-distro-artifacts/*
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Publish nightly release
-        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_type == 'nightly')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          # Publish the draft created above (assets are already attached). On an
-          # immutable-release repo this is the supported path: upload-to-draft, then publish.
-          gh release edit "nightly-${{ steps.prepare.outputs.timestamp }}" \
-            --repo "${{ github.repository }}" \
-            --draft=false
-
       - name: Summary
         run: |
           echo "## Fast Distro Build Complete 🚀" >> $GITHUB_STEP_SUMMARY

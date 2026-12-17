@@ -51,8 +51,9 @@ A comprehensive nightly workflow runs all ethereum/tests integration tests.
 
 #### Schedule
 
-- **Time:** 02:00 GMT (2 AM UTC) daily
-- **Manual Trigger:** Available via workflow_dispatch
+- **Nightly:** called by `nightly.yml` (03:30 UTC) on the staging commit the night selected, beside Tier 3; its
+  result is a row of the nightly verdict (B-946). Until B-941 it ran on its own at 02:00 UTC and tested `main`.
+- **Manual Trigger:** workflow_dispatch tests the ref it is dispatched on.
 
 #### Comprehensive Test Suite
 

@@ -1,0 +1,177 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/chippr-robotics/fukuii/security/cbom/crypto-assets.schema.json",
+  "title": "fukuii cryptographic asset registry",
+  "description": "security/cbom/crypto-assets.yaml (spec 037 S10, B-961). The *Properties objects are CycloneDX 1.7 cryptoProperties members; render_cbom.py validates them against the CycloneDX schema when it renders the BOM.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "assets"
+  ],
+  "properties": {
+    "assets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/definitions/asset"
+      }
+    }
+  },
+  "definitions": {
+    "token": {
+      "type": "string",
+      "pattern": "^(import:[A-Za-z_][\\w.]*(\\.\\*)?|jca:[A-Za-z]+:.+|source:[\\w./-]+\\.scala)$"
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^[\\w./-]+\\.[A-Za-z0-9]+$"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "asset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "description",
+        "assetType",
+        "implementedBy",
+        "uses",
+        "detect"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "assetType": {
+          "enum": [
+            "algorithm",
+            "protocol",
+            "related-crypto-material"
+          ]
+        },
+        "algorithmProperties": {
+          "type": "object"
+        },
+        "protocolProperties": {
+          "type": "object"
+        },
+        "relatedCryptoMaterialProperties": {
+          "type": "object"
+        },
+        "relatedAssets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/id"
+          },
+          "minItems": 1
+        },
+        "oid": {
+          "type": "string",
+          "pattern": "^[0-9]+(\\.[0-9]+)+$"
+        },
+        "implementedBy": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^(jdk|[\\w.-]+:[\\w.-]+)$"
+          }
+        },
+        "uses": {
+          "type": "string",
+          "minLength": 1
+        },
+        "detect": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/token"
+          }
+        },
+        "sites": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/path"
+          },
+          "minItems": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "assetType": {
+                "const": "algorithm"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "algorithmProperties"
+            ],
+            "not": {
+              "required": [
+                "relatedAssets"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "assetType": {
+                "const": "protocol"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "protocolProperties",
+              "relatedAssets"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "assetType": {
+                "const": "related-crypto-material"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "relatedCryptoMaterialProperties"
+            ]
+          }
+        },
+        {
+          "description": "An entry the scan cannot see names its files.",
+          "if": {
+            "properties": {
+              "detect": {
+                "maxItems": 0
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "sites"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -382,7 +382,8 @@ class ErrorPathStackSpec extends AnyFunSuite with Matchers:
         val (result, tracer) = traceUndefined(era, byte)
         result.error shouldBe Some(InvalidOpCode(byte.toByte))
         ProgramErrorText.vmErrorMessage(result.error.get) shouldBe s"invalid opcode: $name"
-        tracer.getSteps.map(_.op) shouldBe Seq("PUSH1", "PUSH32", name)
+        // the step is named at the fork (B-939, execution-apis #1067); the error keeps go-ethereum's any-fork name
+        tracer.getSteps.map(_.op) shouldBe Seq("PUSH1", "PUSH32", f"opcode 0x$byte%x not defined")
         val halted = tracer.getSteps.last
         halted.pc shouldBe 35 // PUSH1 (2 bytes) and PUSH32 (33)
         halted.stack shouldBe Seq(u(0x2a), Max) // bottom first: the pre stack, as the halted byte found it

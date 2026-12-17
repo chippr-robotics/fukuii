@@ -600,7 +600,14 @@ docker pull ghcr.io/chippr-robotics/fukuii@sha256:abc123...
 All images run as the `fukuii` user (UID 1000, GID 1000) for security. This prevents privilege escalation attacks.
 
 ### Image Scanning
-Regularly scan images for vulnerabilities:
+Every published image is scanned with [Trivy](https://trivy.dev) before it is pushed or tagged
+(`scripts/ci/trivy_scan.sh`, spec 037 S9). The nightly does not push an image that has a CRITICAL vulnerability with
+a fix; a release with one publishes its version tag but keeps `latest` on the previous image. The HIGH and CRITICAL
+report of a release image is a release asset, `fukuii-image-scan-<version>.txt`; the release's own SBOM,
+`fukuii-sbom-<version>.json` (CycloneDX, generated from the build), lists every library the distribution ships and
+every cryptographic algorithm, protocol and key type fukuii uses (the CBOM, `docs/development/cbom.md`).
+
+To scan an image yourself:
 ```bash
 # Using Docker Scout (if available)
 docker scout cves ghcr.io/chippr-robotics/fukuii:v1.0.0
@@ -783,9 +790,9 @@ git push origin v1.0.0
 
 ### Nightly Build Workflow (`.github/workflows/nightly.yml`)
 
-**Triggered by:** Scheduled daily at 00:00 GMT (midnight UTC), or manually via workflow_dispatch
+**Triggered by:** Scheduled daily at 03:30 UTC when staging has moved since the last nightly, or manually via workflow_dispatch
 
-**Purpose:** Provides automated nightly builds of all container images for testing and development purposes.
+**Purpose:** Builds every container image from the current staging commit (a scheduled run checks out staging, not main) for testing and development.
 
 **Registries:**
 - `ghcr.io/chippr-robotics/fukuii` (Development builds)

@@ -1,0 +1,51 @@
+rules:
+  - id: fukuii.alloc-from-untrusted-length
+    languages: [scala]
+    severity: ERROR
+    message: >-
+      A size, count or loop bound here comes from a value a peer or an RPC caller chose (a wire message field such as
+      maxHeaders, skip or responseBytes, or an RPC request's limit or blockCount) and reaches an allocation, a fill, a
+      range or a narrowing .toInt without a clamp. A hostile value can exhaust memory or wrap around. Clamp it first
+      (`.min(cap)`, `math.min`), as SnapServer does with responseBytes and eth_feeHistory with blockCount.
+    metadata:
+      risk-class: memory-exhaustion
+      owner: herald (wire), conduit (RPC)
+      spec: specs/037-comprehensive-and-security-testing/contracts/semgrep-rules.md
+    mode: taint
+    pattern-sources:
+      # A field of a decoded message or request, not a method call (ByteBuffer.limit()). `count` is left out: it is also
+      # the collection method .count(p).
+      - patterns:
+          - pattern: $X.$FIELD
+          - pattern-not-inside: $X.$FIELD(...)
+          - metavariable-regex:
+              metavariable: $FIELD
+              regex: '^(maxHeaders|skip|responseBytes|sizes|blockCount|limit|num|maxResults)$'
+      # The same wire fields once a handler has passed them on as parameters of the same name.
+      - patterns:
+          - pattern-inside: |
+              def $F(..., $P: $T, ...): $R = $BODY
+          - pattern: $P
+          - metavariable-regex:
+              metavariable: $P
+              regex: '^(maxHeaders|skip|responseBytes|blockCount)$'
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: $A.min($B)
+          - pattern: math.min($A, $B)
+          - pattern: Math.min($A, $B)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: new Array[$T]($N)
+              - pattern: new $B[$T]($N)
+              - pattern: Array.ofDim[$T]($N)
+              - pattern: Array.fill($N)($V)
+              - pattern: Seq.fill($N)($V)
+              - pattern: Vector.fill($N)($V)
+              - pattern: List.fill($N)($V)
+              - pattern: ByteBuffer.allocate($N)
+              - pattern: (0 until $N)
+              - pattern: (0 to $N)
+              - pattern: $N.toInt
+          - focus-metavariable: $N

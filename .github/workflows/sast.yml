@@ -1,0 +1,152 @@
+name: SAST (Semgrep)
+
+# Spec 037 User Story 3, slice S2 (B-950): static analysis of the Scala sources with the project's own Semgrep rules
+# (.semgrep/rules, contract in specs/037-comprehensive-and-security-testing/contracts/semgrep-rules.md).
+#
+# - On a PR: the rule fixtures must pass (`semgrep --test`), then only findings the PR adds count (baseline = the PR's
+#   base commit). A new ERROR finding fails the check; a WARNING is reported. Findings present before the PR never fail
+#   it, so a rule added later, or a Semgrep upgrade, does not fail unrelated PRs (research R7).
+# - On a push to staging or main: the full scan is uploaded to code scanning (category semgrep-fukuii), which holds the
+#   baseline; the nightly reads this run on its commit (`sast` row in .github/nightly-suites.yml).
+#
+# The `cbom` job (spec 037 S10, B-961) checks that security/cbom/crypto-assets.yaml names every cryptographic API the
+# main sources reach, and nothing they no longer reach (scripts/ci/cbom/check_drift.py); the release and nightly render
+# that registry into the published SBOM.
+#
+# The `probe-selftest` job (spec 037 S5, B-953) runs the self-tests of the hostile-input probe tooling (scripts/probe):
+# transports, health readings, the counts-only report and its encrypted reproducers, and the exposure probe against
+# fake nodes; and (S6, B-954) the RPC fuzzers' generator, oracle and schema overlays, with a fuzz run against a strictly
+# conforming fake server that must pass. Its method tables are checked against JsonRpcController, so a Scala change that
+# adds a namespace or a method runs it.
+#
+# Semgrep runs offline and pinned (scripts/ci/sast/requirements.txt, hash-locked): no registry rules, no metrics. The
+# check is outside the required set until it has run two weeks without a false positive (tasks T024); it never uses
+# continue-on-error (FR-013).
+
+on:
+  pull_request:
+    paths:
+      - '**/*.scala'
+      - '.semgrep/**'
+      - '.semgrepignore'
+      - 'scripts/ci/sast/**'
+      - 'security/cbom/**'
+      - 'scripts/ci/cbom/**'
+      - 'scripts/probe/**'
+      - 'specs/037-comprehensive-and-security-testing/contracts/probe-report.schema.json'
+      - '.github/workflows/sast.yml'
+  push:
+    branches: [staging, main]
+    paths:
+      - '**/*.scala'
+      - '.semgrep/**'
+      - '.semgrepignore'
+      - 'scripts/ci/sast/**'
+      - 'security/cbom/**'
+      - 'scripts/ci/cbom/**'
+      - 'scripts/probe/**'
+      - 'specs/037-comprehensive-and-security-testing/contracts/probe-report.schema.json'
+      - '.github/workflows/sast.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: sast-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  semgrep:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # --baseline needs the base commit
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'  # requirements.txt was compiled with 3.13
+
+      - name: Install Semgrep (pinned, hash-checked)
+        run: |
+          python -m pip install --disable-pip-version-check --require-hashes -r scripts/ci/sast/requirements.txt
+          semgrep --version
+
+      - name: Rule fixtures (semgrep --test)
+        env:
+          SEMGREP_SEND_METRICS: 'off'
+        run: semgrep --test --metrics=off --disable-version-check --config .semgrep/rules .semgrep/tests
+
+      - name: Scan (new findings only)
+        if: github.event_name == 'pull_request'
+        env:
+          SEMGREP_SEND_METRICS: 'off'
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: scripts/ci/sast/run_semgrep.sh --baseline "$BASE_SHA" --sarif semgrep.sarif
+
+      - name: Scan (full)
+        if: github.event_name != 'pull_request'
+        env:
+          SEMGREP_SEND_METRICS: 'off'
+        run: scripts/ci/sast/run_semgrep.sh --sarif semgrep.sarif
+
+      # A fork PR's token cannot write security events; its findings are in the step log above.
+      - name: Upload SARIF to code scanning
+        if: >-
+          always() && hashFiles('semgrep.sarif') != '' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep-fukuii
+
+  cbom:
+    name: CBOM drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'  # requirements.txt was compiled with 3.13
+
+      - name: Install the CBOM tooling (pinned, hash-checked)
+        run: python -m pip install --disable-pip-version-check --require-hashes -r scripts/ci/cbom/requirements.txt
+
+      - name: Self-test
+        run: python -I scripts/ci/cbom/test_cbom.py
+
+      - name: Registry against the sources
+        run: python -I scripts/ci/cbom/check_drift.py
+
+  probe-selftest:
+    name: Probe self-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Install the probe tooling (pinned, hash-checked)
+        run: python -m pip install --disable-pip-version-check --require-hashes -r scripts/probe/requirements.txt
+
+      - name: Self-test
+        run: |
+          python -I -W error::ResourceWarning scripts/probe/test_probe.py
+          python -I -W error::ResourceWarning scripts/probe/rpc/test_rpc.py

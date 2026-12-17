@@ -81,7 +81,7 @@ jobs:
       #   memory           S4's subjects: the frame memory (vm/Memory.scala), UInt256, and the suites and oracle.
       #   ecdsa            B-870's: ECDSASignature.scala and the recovery differential suites.
       # The nightly uint256-differential job (ethereum-tests-nightly.yml) runs GT-2 and memory every day whatever
-      # changed, and nightly.yml's weekly testComprehensive the secp256k1 one.
+      # changed, and nightly.yml's testComprehensive the secp256k1 one.
       - name: Classify the changed files
         id: paths
         env:
@@ -288,7 +288,7 @@ jobs:
           #
           # SlowTest is NOT excluded here: ForksTest/VMTestsSpec are tagged SlowTest but each runs in
           # well under a minute, and excluding it would skip exactly the specs this gate exists to guard.
-          sbt "IntegrationTest / testOnly \
+          scripts/ci/sbt-retry.sh "IntegrationTest / testOnly \
             com.chipprbots.ethereum.ethtest.SimpleEthereumTest \
             com.chipprbots.ethereum.ethtest.BlockchainTestsSpec \
             com.chipprbots.ethereum.ethtest.VMTestsSpec \
@@ -309,7 +309,7 @@ jobs:
         timeout-minutes: 15
 
       - name: Build assembly
-        run: sbt assembly
+        run: scripts/ci/sbt-retry.sh assembly
         env:
           FUKUII_DEV: true
 
@@ -318,7 +318,7 @@ jobs:
       - name: Build distribution
         id: dist
         if: github.event_name != 'pull_request' || github.base_ref != 'staging'
-        run: sbt dist
+        run: scripts/ci/sbt-retry.sh dist
         env:
           FUKUII_DEV: true
 
@@ -403,7 +403,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           set -o pipefail
-          sbt -v "testEssentialShard-$SHARD" 2>&1 | tee "/tmp/sbt-tier1-$SHARD.log" || {
+          scripts/ci/sbt-retry.sh -v "testEssentialShard-$SHARD" 2>&1 | tee "/tmp/sbt-tier1-$SHARD.log" || {
             echo "sbt testEssentialShard-$SHARD failed — dumping 'last test'"
             sbt 'last test' 2>&1 | tee "/tmp/sbt-last-test-tier1-$SHARD.log" || true
             exit 1
@@ -468,7 +468,7 @@ jobs:
       - name: Run Standard Tests (Tier 2, uninstrumented)
         run: |
           set -o pipefail
-          sbt -v testStandard 2>&1 | tee /tmp/sbt-testStandard.log || {
+          scripts/ci/sbt-retry.sh -v testStandard 2>&1 | tee /tmp/sbt-testStandard.log || {
             echo "sbt testStandard failed — dumping 'last test'"
             sbt 'last test' 2>&1 | tee /tmp/sbt-last-test-standard.log || true
             exit 1
@@ -533,20 +533,26 @@ jobs:
       - name: GT-2 full differential (spec 021)
         run: |
           set -o pipefail
-          sbt -v "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec" 2>&1 | tee /tmp/sbt-gt2-full.log
+          scripts/ci/sbt-retry.sh -v "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec" 2>&1 | tee /tmp/sbt-gt2-full.log
         env:
           FUKUII_DEV: true
         timeout-minutes: 40  # about 17 min of tests on a GitHub runner at S4 (UInt256 12, word stack 5; 2026-12-06), plus the compile
 
   # S4's memory differential: 10^6 sequences with a heap check after every operation, ~30 min on a GitHub runner. In
-  # one step with GT-2 it pushed past 30 minutes (#2243); B-937 gave it its own job, beside the others.
+  # one step with GT-2 it pushed past 30 minutes (#2243); B-937 gave it its own job, beside the others. B-938 splits it
+  # into four contiguous slices of the same seed (FUKUII_MEMDIFF_SHARD=i/n), run in parallel: together they are the
+  # whole 10^6, and the nightly (ethereum-tests-nightly.yml) still runs it unsharded.
   differential-memory:
-    name: Memory differential full (spec 021 S4)
+    name: Memory differential full (spec 021 S4, ${{ matrix.shard }}/4)
     needs: changes
     if: >-
       (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
       needs.changes.outputs.memory == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
 
     steps:
       - name: Checkout code
@@ -577,18 +583,21 @@ jobs:
       - name: Set up SBT
         uses: ./.github/actions/setup-sbt
 
-      - name: Memory differential full (spec 021 S4)
+      - name: Memory differential full (spec 021 S4, slice ${{ matrix.shard }} of 4)
         run: |
           set -o pipefail
-          sbt -v "testOnly com.chipprbots.ethereum.vm.MemoryDifferentialFullSpec" 2>&1 | tee /tmp/sbt-memory-full.log
+          scripts/ci/sbt-retry.sh -v "testOnly com.chipprbots.ethereum.vm.MemoryDifferentialFullSpec" 2>&1 | tee /tmp/sbt-memory-full.log
         env:
           FUKUII_DEV: true
-        timeout-minutes: 60  # 29-31 min of tests on a GitHub runner (runs 49175631822, 49440548167), plus the compile
+          FUKUII_MEMDIFF_SHARD: ${{ matrix.shard }}/4
+        # Unsharded: 29-31 min of tests on a GitHub runner (runs 49175631822, 49440548167). A slice is a quarter of
+        # that, plus the compile.
+        timeout-minutes: 30
 
   # B-870: the full secp256k1 recovery differential, ECDSARecoveryDifferentialFullSpec (crypto module, tag
   # DifferentialTest), which compares ECDSASignature's recovery with the pre-B-870 code, on PRs that touch
   # ECDSASignature.scala or the differential suites. testEssential runs `crypto / testOnly -- -l DifferentialTest`.
-  # PR-only, like GT-2; the weekly testComprehensive in nightly.yml (`crypto / test`) is the backstop.
+  # PR-only, like GT-2; the nightly testComprehensive in nightly.yml (`crypto / test`) is the backstop.
   differential-ecdsa:
     name: secp256k1 recovery full differential (B-870)
     needs: changes
@@ -629,7 +638,7 @@ jobs:
       - name: secp256k1 recovery full differential (B-870)
         run: |
           set -o pipefail
-          sbt -v "crypto / testOnly com.chipprbots.ethereum.crypto.ECDSARecoveryDifferentialFullSpec" 2>&1 | tee /tmp/sbt-ecdsa-recovery-full.log
+          scripts/ci/sbt-retry.sh -v "crypto / testOnly com.chipprbots.ethereum.crypto.ECDSARecoveryDifferentialFullSpec" 2>&1 | tee /tmp/sbt-ecdsa-recovery-full.log
         env:
           FUKUII_DEV: true
         # About 3.5 min on 4 vCPU locally; a GitHub runner is slower (an estimate, not yet measured there), plus sbt
@@ -737,8 +746,8 @@ jobs:
         continue-on-error: true
         run: |
           rc=0
-          sbt -v "clean; coverage; rlp / test; bytes / test; crypto / testOnly -- -l DifferentialTest; scalanetDiscovery / test" 2>&1 | tee /tmp/sbt-coverage-submodules.log || rc=1
-          sbt -v "coverage; testOnly -- -l BenchmarkTest -l EthereumTest -l SyncTest -l DisabledTest -l SlowTest -l DifferentialTest -l AllocationTest" 2>&1 | tee /tmp/sbt-coverage-root.log || rc=1
+          scripts/ci/sbt-retry.sh -v "clean; coverage; rlp / test; bytes / test; crypto / testOnly -- -l DifferentialTest; scalanetDiscovery / test" 2>&1 | tee /tmp/sbt-coverage-submodules.log || rc=1
+          scripts/ci/sbt-retry.sh -v "coverage; testOnly -- -l BenchmarkTest -l EthereumTest -l SyncTest -l DisabledTest -l SlowTest -l DifferentialTest -l AllocationTest" 2>&1 | tee /tmp/sbt-coverage-root.log || rc=1
           exit $rc
         env:
           FUKUII_DEV: true
@@ -752,8 +761,8 @@ jobs:
         # report be written; the merged aggregate's exit status is the step result.
         if: always()
         run: |
-          sbt -v coverageReport 2>&1 | tee /tmp/sbt-coverage-report.log || echo "root coverageReport failed (e.g. below minimum); continuing to the merged report"
-          sbt -v coverageAgg/coverageAggregate 2>&1 | tee /tmp/sbt-coverage-aggregate.log
+          scripts/ci/sbt-retry.sh -v coverageReport 2>&1 | tee /tmp/sbt-coverage-report.log || echo "root coverageReport failed (e.g. below minimum); continuing to the merged report"
+          scripts/ci/sbt-retry.sh -v coverageAgg/coverageAggregate 2>&1 | tee /tmp/sbt-coverage-aggregate.log
         env:
           FUKUII_DEV: true
         timeout-minutes: 20

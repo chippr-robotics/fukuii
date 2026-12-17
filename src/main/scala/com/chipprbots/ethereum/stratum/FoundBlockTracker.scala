@@ -257,6 +257,7 @@ object FoundBlockTracker:
         case _          => None
       worker <- (json \ "worker").extractOpt
       foundAt <- (json \ "foundAt") match
+        // nosemgrep: fukuii.bigint-from-untrusted (a record this node wrote to its own store)
         case JInt(n)  => Some(n.toLong)
         case JLong(n) => Some(n)
         case _        => None
@@ -265,6 +266,7 @@ object FoundBlockTracker:
         case JString(s)         => BlockState.values.find(_.label == s).map(Some(_))
         case _                  => None
       depth <- (json \ "depth") match
+        // nosemgrep: fukuii.bigint-from-untrusted (a record this node wrote to its own store)
         case JInt(n)  => Some(n.toLong)
         case JLong(n) => Some(n)
         case _        => None

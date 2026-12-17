@@ -1,0 +1,16 @@
+# Who can read a probe's reproducers (spec 037 research R12, scripts/probe/report.py).
+#
+# A nightly probe that finds a failure writes its reproducers (the requests, what the node answered) only as an age
+# ciphertext, reproducers.age, encrypted to the public keys below. The report itself carries counts only. With no key
+# listed, the reproducers are withheld: nothing but the counts leaves the runner, and the finding is reproduced from the
+# seed in the report.
+#
+# One age X25519 public key (age1...) per line; text after # is a comment. The maintainer adds keys; each key's owner
+# decrypts with `python -I scripts/probe/report.py decrypt --identity key.txt reproducers.age`. A key is public: listing
+# one discloses nothing, and removing one does not revoke what was already encrypted to it.
+#
+# The private half of each key below is held only in the maintainers' secret store, readable by the maintainer's
+# account; a key holder pipes it in: `... | python -I scripts/probe/report.py decrypt --identity /dev/stdin reproducers.age`.
+#
+# Maintainer (2026-12-17, spec 037; private key in the maintainers' secret store)
+age1k3a04nxexw5uuhxmppsv5j4z62yvz2h8la0paa5d4le5uq7wvggqrv20tj

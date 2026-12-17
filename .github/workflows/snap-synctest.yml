@@ -97,7 +97,7 @@ jobs:
         run: |
           rm -rf target/test-reports
           set +e
-          sbt "testOnly *SyncControllerSpec *PivotHeaderBootstrapSpec *SnapServingActorSpec -- -n SyncTest" 2>&1 | tee /tmp/sbt-synctest.log
+          scripts/ci/sbt-retry.sh "testOnly *SyncControllerSpec *PivotHeaderBootstrapSpec *SnapServingActorSpec -- -n SyncTest" 2>&1 | tee /tmp/sbt-synctest.log
           echo "exit=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
         env:
           FUKUII_DEV: true

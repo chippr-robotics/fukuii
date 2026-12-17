@@ -28,6 +28,7 @@ import com.typesafe.config.ConfigFactory
 import org.json4s.*
 import org.json4s.native.JsonMethods
 
+import com.chipprbots.ethereum.jsonrpc.serialization.JsonDepthGuard
 import com.chipprbots.ethereum.utils.Logger
 
 /** The admin listener (spec 023 contracts/admin-api.md): `GET /health` and `GET /ready`, the same on every role, `POST
@@ -344,6 +345,7 @@ object AdminHttpServer:
     */
   def parseSignalBody(body: String): Either[String, Option[FiniteDuration]] =
     if body.trim.isEmpty then Right(None)
+    else if !JsonDepthGuard.withinDepth(body) then Left(JsonDepthGuard.Message)
     else
       JsonMethods.parseOpt(body) match
         case Some(JObject(fields)) =>

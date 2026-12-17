@@ -1,10 +1,16 @@
 name: Ethereum/Tests Nightly
 
+# B-941/B-946: called by nightly.yml on the staging commit that run selected, so the corpora and the comprehensive
+# suite judge one commit and report in one run. Its own 02:00 schedule built main (a schedule checks out the default
+# branch). A dispatch tests the ref it is dispatched on.
 on:
-  schedule:
-    # Run at 02:00 GMT (2 AM UTC) every day
-    - cron: '0 2 * * *'
-  workflow_dispatch:  # Allow manual trigger
+  workflow_call:
+    inputs:
+      sha:
+        description: 'Commit to test'
+        required: true
+        type: string
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,6 +25,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.sha || github.sha }}
           submodules: recursive
           fetch-depth: 0
 
@@ -27,25 +34,27 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '25'
-          cache: 'sbt'
 
-      - name: Cache Coursier
-        uses: actions/cache@v5
+      # B-989: restore only. A scheduled or dispatched nightly runs in the default branch's cache scope but builds a
+      # staging commit, so it saves no cache: one it wrote would be read by every branch, release builds included. What
+      # it restores is the cache CI saves on a push to main (ci.yml: the same paths and key).
+      - name: Restore the sbt cache (read-only)
+        uses: actions/cache/restore@v5
         with:
           path: |
             ~/.cache/coursier
             ~/.ivy2/cache
             ~/.sbt
-          key: ${{ runner.os }}-sbt-21-${{ hashFiles('**/build.sbt', '**/build.properties', '**/Dependencies.scala', '**/plugins.sbt') }}
+          key: ${{ runner.os }}-sbt-25-${{ hashFiles('**/build.sbt', '**/build.properties', '**/Dependencies.scala', '**/plugins.sbt') }}
           restore-keys: |
-            ${{ runner.os }}-sbt-21-
+            ${{ runner.os }}-sbt-25-
             ${{ runner.os }}-sbt-
       
       - name: Set up SBT
         uses: ./.github/actions/setup-sbt
       
       - name: Compile all modules
-        run: sbt compile-all
+        run: scripts/ci/sbt-retry.sh compile-all
         env:
           FUKUII_DEV: true
       
@@ -57,7 +66,7 @@ jobs:
           echo ""
           
           # Validate baseline definitions
-          sbt "testOnly *KPIBaselinesSpec"
+          scripts/ci/sbt-retry.sh "testOnly *KPIBaselinesSpec"
           
           echo ""
           echo "✅ KPI baselines validated successfully"
@@ -73,7 +82,7 @@ jobs:
           echo ""
           
           # Run all ethereum/tests integration tests
-          sbt "IntegrationTest / testOnly com.chipprbots.ethereum.ethtest.*" 2>&1 | tee ethereum-tests-output.log
+          scripts/ci/sbt-retry.sh "IntegrationTest / testOnly com.chipprbots.ethereum.ethtest.*" 2>&1 | tee ethereum-tests-output.log
           
           echo ""
           echo "=========================================="
@@ -96,7 +105,7 @@ jobs:
       # Spec 018 T117 (B-220): the sequential runner with the unified layout's guard on, over the same vectors
       - name: Run the sequential BlockchainTests on the unified state layout
         run: |
-          sbt "IntegrationTest / testOnly com.chipprbots.ethereum.ethtest.ComprehensiveBlockchainTestsSpec" 2>&1 | tee ethereum-tests-unified-output.log
+          scripts/ci/sbt-retry.sh "IntegrationTest / testOnly com.chipprbots.ethereum.ethtest.ComprehensiveBlockchainTestsSpec" 2>&1 | tee ethereum-tests-unified-output.log
           grep -E "(Tests: succeeded|All tests passed|TESTS FAILED)" ethereum-tests-unified-output.log || true
         env:
           FUKUII_DEV: true
@@ -111,7 +120,7 @@ jobs:
           # Ethereum/Tests Nightly Run Summary
           
           **Date:** $(date -u +"%Y-%m-%d %H:%M:%S UTC")
-          **Commit:** ${{ github.sha }}
+          **Commit:** ${{ inputs.sha || github.sha }}
           **Branch:** ${{ github.ref_name }}
           
           ## Test Results
@@ -192,6 +201,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
 
       - name: Check out ethereum/legacytests at the pinned commit
         uses: actions/checkout@v5
@@ -218,10 +229,12 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '25'
-          cache: 'sbt'
 
-      - name: Cache Coursier
-        uses: actions/cache@v5
+      # B-989: restore only. A scheduled or dispatched nightly runs in the default branch's cache scope but builds a
+      # staging commit, so it saves no cache: one it wrote would be read by every branch, release builds included. What
+      # it restores is the cache CI saves on a push to main (ci.yml: the same paths and key).
+      - name: Restore the sbt cache (read-only)
+        uses: actions/cache/restore@v5
         with:
           path: |
             ~/.cache/coursier
@@ -236,7 +249,7 @@ jobs:
         uses: ./.github/actions/setup-sbt
 
       - name: Run LegacyPreByzantiumBlockchainTestsSpec
-        run: sbt "IntegrationTest / testOnly com.chipprbots.ethereum.ethtest.LegacyPreByzantiumBlockchainTestsSpec" 2>&1 | tee legacy-tests-output.log
+        run: scripts/ci/sbt-retry.sh "IntegrationTest / testOnly com.chipprbots.ethereum.ethtest.LegacyPreByzantiumBlockchainTestsSpec" 2>&1 | tee legacy-tests-output.log
         shell: bash -o pipefail {0}
         env:
           FUKUII_DEV: true
@@ -281,16 +294,20 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
 
       - name: Set up JDK 25
         uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '25'
-          cache: 'sbt'
 
-      - name: Cache Coursier
-        uses: actions/cache@v5
+      # B-989: restore only. A scheduled or dispatched nightly runs in the default branch's cache scope but builds a
+      # staging commit, so it saves no cache: one it wrote would be read by every branch, release builds included. What
+      # it restores is the cache CI saves on a push to main (ci.yml: the same paths and key).
+      - name: Restore the sbt cache (read-only)
+        uses: actions/cache/restore@v5
         with:
           path: |
             ~/.cache/coursier
@@ -305,7 +322,7 @@ jobs:
         uses: ./.github/actions/setup-sbt
 
       - name: Run UInt256DifferentialFullSpec
-        run: sbt "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec com.chipprbots.ethereum.vm.MemoryDifferentialFullSpec" 2>&1 | tee gt2-full-output.log
+        run: scripts/ci/sbt-retry.sh "testOnly com.chipprbots.ethereum.domain.UInt256DifferentialFullSpec com.chipprbots.ethereum.vm.WordStackKernelDifferentialFullSpec com.chipprbots.ethereum.vm.MemoryDifferentialFullSpec" 2>&1 | tee gt2-full-output.log
         shell: bash -o pipefail {0}
         env:
           FUKUII_DEV: true

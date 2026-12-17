@@ -29,6 +29,7 @@ import org.json4s.native.JsonMethods
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
+import com.chipprbots.ethereum.jsonrpc.serialization.JsonDepthGuard
 import com.chipprbots.ethereum.utils.Logger
 
 /** A bucket of `capacity` tokens refilled at `perSecond` a second, read on `nanoTime`, a monotonic clock (a test gives
@@ -200,7 +201,7 @@ object TxForwarder:
 
   /** A JSON-RPC response's `error` object (code, message, data as they came) or its `result`, if `text` is one. */
   private[transactions] def parseAnswer(text: String): Option[Either[JsonRpcError, JValue]] =
-    JsonMethods.parseOpt(text).flatMap {
+    Option.when(JsonDepthGuard.withinDepth(text))(text).flatMap(JsonMethods.parseOpt(_)).flatMap {
       case answer: JObject =>
         (answer \ "error", answer \ "result") match
           case (JObject(fields), _) =>

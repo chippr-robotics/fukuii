@@ -165,6 +165,11 @@ object TestJsonMethodsImplicits extends JsonMethodsImplicits:
 
       def encodeJson(t: SetEtherbaseResponse): JValue = true
 
+  /** A count a caller sent as a quantity, as an Int. One past Int.MaxValue is Int.MaxValue rather than what `.toInt`
+    * would make of it (2^32 + 5 would be 5); the service caps it further (B-958).
+    */
+  private[jsonrpc] def asCount(quantity: BigInt): Int = quantity.min(BigInt(Int.MaxValue)).toInt
+
   given debug_accountRange: (JsonMethodDecoder[AccountsInRangeRequest] & JsonEncoder[AccountsInRangeResponse]) =
     new JsonMethodDecoder[AccountsInRangeRequest] with JsonEncoder[AccountsInRangeResponse]:
       override def decodeJson(params: Option[JArray]): Either[JsonRpcError, AccountsInRangeRequest] =
@@ -176,7 +181,7 @@ object TestJsonMethodsImplicits extends JsonMethodsImplicits:
               addressHash <- extractBytes(addressHash.extract[String])
               blockHashOrNumberEither = extractBlockHashOrNumber(blockHashOrNumber.extract[String])
             yield AccountsInRangeRequest(
-              AccountsInRangeRequestParams(blockHashOrNumberEither, txIndex, addressHash, maxResults.toInt)
+              AccountsInRangeRequestParams(blockHashOrNumberEither, txIndex, addressHash, asCount(maxResults))
             )
           case _ => Left(InvalidParams())
 
@@ -202,7 +207,7 @@ object TestJsonMethodsImplicits extends JsonMethodsImplicits:
               addressHash <- extractBytes(address.extract[String])
               blockHashOrNumberEither = extractBlockHashOrNumber(blockHashOrNumber.extract[String])
             yield StorageRangeRequest(
-              StorageRangeParams(blockHashOrNumberEither, txIndex, addressHash, begin, maxResults.toInt)
+              StorageRangeParams(blockHashOrNumberEither, txIndex, addressHash, begin, asCount(maxResults))
             )
           case _ => Left(InvalidParams())
 

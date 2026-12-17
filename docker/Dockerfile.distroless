@@ -66,10 +66,14 @@ COPY build.sbt version.sbt .jvmopts ./
 COPY project/ ./project/
 
 # Pre-download dependencies (cached layer)
+# sbt-retry (scripts/ci/sbt-retry.sh, bind-mounted, not copied into the image) runs sbt again only when it failed to
+# download something: Maven Central's 429s failed image builds on a cold cache (B-990). A compile or test failure is not
+# retried. The build context must be the repository root.
 RUN --mount=type=cache,target=/root/.ivy2 \
     --mount=type=cache,target=/root/.sbt \
     --mount=type=cache,target=/root/.cache \
-    sbt update
+    --mount=type=bind,source=scripts/ci/sbt-retry.sh,target=/usr/local/bin/sbt-retry \
+    sbt-retry update
 
 # Copy source code
 COPY . /build
@@ -80,7 +84,8 @@ COPY . /build
 RUN --mount=type=cache,target=/root/.ivy2 \
     --mount=type=cache,target=/root/.sbt \
     --mount=type=cache,target=/root/.cache \
-    sbt dist
+    --mount=type=bind,source=scripts/ci/sbt-retry.sh,target=/usr/local/bin/sbt-retry \
+    sbt-retry dist
 
 # Extract the distribution zip
 RUN cd target/universal && \

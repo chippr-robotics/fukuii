@@ -40,9 +40,10 @@ object TxPoolJsonMethodsImplicits extends JsonMethodsImplicits:
             Right(TxPoolBesuPendingTransactionsRequest(None))
           case Some(JArray(limitParam :: rest)) =>
             val limitE: Either[JsonRpcError, Option[Int]] = limitParam match
-              case JInt(n) => Right(Some(n.toInt))
-              case JNull   => Right(None)
-              case _       => Left(InvalidParams())
+              // A limit outside Int is refused, not narrowed (spec 037 S3).
+              case JInt(n) if n.isValidInt => Right(Some(n.toInt))
+              case JNull                   => Right(None)
+              case _                       => Left(InvalidParams())
             val txParamsE: Either[JsonRpcError, Option[TxPoolBesuPendingTransactionsParams]] = rest.headOption match
               case None             => Right(None)
               case Some(JNull)      => Right(None)

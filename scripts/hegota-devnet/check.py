@@ -7,6 +7,7 @@
   check.py stake [--count N]    32 ETH deposits (and --extra ETH on each); prints the validators
   check.py unstake ...          EIP-7002 partial withdrawal or exit, EIP-7251 consolidation
   check.py staking-status       the validators of this wallet on the consensus layer
+  check.py safe                 Safe v1.4.1 multisig whose owners move to leanSPHINCS: what still signs
 
 Every transaction goes to the fukuii node only, so its inclusion shows that fukuii admitted it and relayed it: the node
 under test builds no blocks while it has no validators. Each receipt is then compared with the reference RPC's, field by field.
@@ -155,7 +156,10 @@ class Run:
         """The reference's receipt and transaction for `h`, against the node's. Returns the differences. Clients add
         fields of their own, so the fields both report are compared, and the ones that matter must be there."""
         must = {"status", "type", "from", "gasUsed", "cumulativeGasUsed", "effectiveGasPrice", "blockHash", "logs", "logsBloom"}
-        for _ in range(30):
+        # The reference is load-balanced over several clients, and one may answer for a block it has just imported
+        # with log indices counted per transaction; seconds later all agree. A difference is asked again before it counts.
+        settle = 5
+        for _ in range(30 + settle):
             theirs = [norm(self.ref(m, h)) for m in ("eth_getTransactionReceipt", "eth_getTransactionByHash")]
             if theirs[0] and theirs[1].get("blockHash"):
                 ours = [norm(self.node(m, h)) for m in ("eth_getTransactionReceipt", "eth_getTransactionByHash")]
@@ -175,9 +179,26 @@ class Run:
                 for name, a, b in zip(("receipt", "tx"), ours, theirs):
                     both = set(a) & set(b)
                     bad += diff({k: a[k] for k in both}, {k: b[k] for k in both}, name)
-                return bad
+                if bad and all(".logIndex:" in m for m in bad) and self._block_receipts_agree(h, ours[0]):
+                    bad = []
+                if bad and settle:
+                    settle -= 1
+                    time.sleep(6)
+                    continue
+                return bad + (["the reference answered so for 30 s"] if bad else [])
             time.sleep(2)
         return ["the reference has no receipt"]
+
+    def _block_receipts_agree(self, h, ours):
+        """Whether the reference's own eth_getBlockReceipts gives `h`'s logs the node's block-wide indices.
+
+        Erigon 3.10.0-dev behind the public RPC counts log indices per transaction in eth_getTransactionReceipt and in
+        eth_getLogs by block hash, for as long as it is asked, while its eth_getBlockReceipts counts them across the
+        block, as the node and the specification do (seen 2026-12-17, block 19,274). A logIndex difference therefore
+        counts only if the reference's block receipts differ too."""
+        rs = norm(self.ref("eth_getBlockReceipts", ours["blockHash"]) or [])
+        theirs = next((r for r in rs if r.get("transactionHash") == ours["transactionHash"]), None)
+        return bool(theirs) and [lg["logIndex"] for lg in theirs["logs"]] == [lg["logIndex"] for lg in ours["logs"]]
 
     def included(self, name, h, statuses=None, status="0x1", check=None):
         """`h` is mined with the expected statuses, and both clients report it alike."""
@@ -455,11 +476,15 @@ def main():
     sub.add_parser("preflight").add_argument("--blocks", type=int, default=20)
     sub.add_parser("frames")
     sub.add_parser("keys")
+    import safe
+    import safe1271
     import staking
     staking.add_commands(sub)
+    safe.add_commands(sub)
+    safe1271.add_commands(sub)
     args = p.parse_args()
     r = Run(args)
-    {"preflight": preflight, "frames": frames, "keys": keys, **staking.COMMANDS}[args.command](r)
+    {"preflight": preflight, "frames": frames, "keys": keys, **staking.COMMANDS, **safe.COMMANDS, **safe1271.COMMANDS}[args.command](r)
     return r.finish()
 
 

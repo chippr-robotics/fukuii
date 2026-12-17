@@ -24,6 +24,7 @@ import org.json4s.JString
 import org.json4s.JValue
 import org.json4s.native.JsonMethods.parse
 
+import com.chipprbots.ethereum.jsonrpc.serialization.JsonDepthGuard
 import com.chipprbots.ethereum.utils.Logger
 
 /** JWT authentication for the Engine API, per EIP-3675 / execution-apis spec. Uses HS256 (HMAC-SHA256) with a shared
@@ -149,6 +150,7 @@ class JwtAuthenticator(secretHex: String, calls: EngineCallLog = EngineCallLog.N
     for
       bytes <- decodeSegment(segment, s"Invalid JWT $what encoding")
       text = new String(bytes, StandardCharsets.UTF_8)
+      _ <- Either.cond(JsonDepthGuard.withinDepth(text), (), s"Invalid JWT $what")
       json <- Try(parse(text)).toOption.toRight(s"Invalid JWT $what")
       obj <- asObject(json, s"Invalid JWT $what")
     yield obj

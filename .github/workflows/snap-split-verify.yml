@@ -96,4 +96,4 @@ jobs:
         env:
           SNAP_VERIFY_BRANCH: ${{ github.head_ref || github.ref_name }}
           FUKUII_DEV: true
-        run: scripts/snap-split/verify.sh --compile --compile-cmd "sbt compile" origin/staging HEAD
+        run: scripts/snap-split/verify.sh --compile --compile-cmd "$GITHUB_WORKSPACE/scripts/ci/sbt-retry.sh compile" origin/staging HEAD

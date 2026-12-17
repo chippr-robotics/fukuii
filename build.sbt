@@ -1,6 +1,4 @@
-enablePlugins(JavaAppPackaging, SolidityPlugin, JavaAgent)
-
-javaAgents += "io.kamon" % "kanela-agent" % "1.0.18"
+enablePlugins(JavaAppPackaging, SolidityPlugin)
 
 import scala.sys.process.Process
 import NativePackagerHelper._
@@ -295,6 +293,12 @@ lazy val node = {
 
   val Rpc = config("rpcTest").extend(Test)
 
+  // Spec 037 S7 (T044): the devp2p / RLPx / eth / snap / discovery hostile-input probe (src/probe/scala). It extends
+  // Test, as Rpc does, so it sees the node's own codecs (AuthHandshaker, FrameCodec, the message decoders, the
+  // scalanet discovery codec). Run it with `sbt "Probe / runMain com.chipprbots.ethereum.probe.DevP2PProbe ..."`, or
+  // through scripts/probe/devp2p_probe.py, which also builds the report.
+  val Probe = config("probe").extend(Test)
+
   val malletDeps = Seq(
     Dependencies.scopt
   ).flatten ++ Seq(
@@ -318,7 +322,6 @@ lazy val node = {
       Dependencies.fs2,
       Dependencies.guava,
       Dependencies.json4s,
-      Dependencies.kamon,
       Dependencies.logging,
       Dependencies.micrometer,
       Dependencies.monix,
@@ -339,7 +342,7 @@ lazy val node = {
 
   val node = project
     .in(file("."))
-    .configs(Integration, Benchmark, Evm, Rpc)
+    .configs(Integration, Benchmark, Evm, Rpc, Probe)
     .enablePlugins(BuildInfoPlugin)
     .dependsOn(bytes, crypto, rlp, scalanet, scalanetDiscovery)
     // B-633: the root's test units (project/TestUnits.scala). Which tasks reach them is set in the root's settings
@@ -370,6 +373,13 @@ lazy val node = {
       (Compile / buildInfoOptions) += BuildInfoOption.ToMap
     )
     .settings(commonSettings("fukuii"): _*)
+    // Spec 037 S9 (B-957): `sbt makeBom` writes the CycloneDX SBOM of the resolved Runtime classpath (fukuii's own
+    // modules and every library the distribution ships, with hashes and licences) to target/fukuii-sbom.json. Release
+    // and nightly attach it; it replaced the hand-written release SBOM, whose component list was empty.
+    .settings(
+      bomFileName := "fukuii-sbom.json",
+      bomConfigurations := Seq(Runtime)
+    )
     .settings(
       // B-633: the root's Test compiles the shared fixtures and the suites no test unit takes; each rootTests* project
       // compiles its own suites (project/TestUnits.scala has the rule).
@@ -383,7 +393,7 @@ lazy val node = {
       },
       // Aggregation is opt-in, so a task the units must not run stays the root's alone, as before B-633: assembly,
       // dist, the Universal and Docker packages, run, publish, dependencyTree, coverageReport, and the it, benchmark,
-      // evm and rpcTest configs (they extend Test, so each is switched off by name).
+      // evm, rpcTest and probe configs (they extend Test, so each is switched off by name).
       aggregate := false,
       Test / aggregate := true, // test, testOnly, testQuick, Test / compile: every unit runs them too
       Test / run / aggregate := false, // Test / runMain runs the oracle seeders, which are root fixtures
@@ -393,6 +403,7 @@ lazy val node = {
       Benchmark / aggregate := false,
       Evm / aggregate := false,
       Rpc / aggregate := false,
+      Probe / aggregate := false,
       clean / aggregate := true,
       scalafmtAll / aggregate := true, // so formatAll, formatCheck, pp and autofix cover the units
       scalafmtCheckAll / aggregate := true,
@@ -401,6 +412,7 @@ lazy val node = {
     .settings(inConfig(Integration)(scalafixConfigSettings(Integration)))
     .settings(inConfig(Evm)(scalafixConfigSettings(Evm)))
     .settings(inConfig(Rpc)(scalafixConfigSettings(Rpc)))
+    .settings(inConfig(Probe)(scalafixConfigSettings(Probe)))
     .settings(
       libraryDependencies ++= dep
     )
@@ -439,11 +451,13 @@ lazy val node = {
     .settings(inConfig(Benchmark)(Defaults.testSettings :+ (Test / parallelExecution := true)): _*)
     .settings(inConfig(Evm)(Defaults.testSettings :+ (Test / parallelExecution := true)): _*)
     .settings(inConfig(Rpc)(Defaults.testSettings :+ (Test / parallelExecution := true)): _*)
+    .settings(inConfig(Probe)(Defaults.testSettings :+ (Test / parallelExecution := true)): _*)
     // B-082: scalafmt for src/benchmark, src/evmTest and src/rpcTest. sbt-scalafmt sets up Compile and Test only;
     // with these, the root's scalafmtAll and scalafmtCheckAll (and so formatAll, formatCheck and the autofix job)
     // format and check the three configurations too, as IntegrationTest's settings above do for src/it.
     .settings(inConfig(Benchmark)(org.scalafmt.sbt.ScalafmtPlugin.scalafmtConfigSettings(Benchmark)): _*)
     .settings(inConfig(Rpc)(org.scalafmt.sbt.ScalafmtPlugin.scalafmtConfigSettings(Rpc)): _*)
+    .settings(inConfig(Probe)(org.scalafmt.sbt.ScalafmtPlugin.scalafmtConfigSettings(Probe)): _*)
     .settings(inConfig(Evm)(org.scalafmt.sbt.ScalafmtPlugin.scalafmtConfigSettings(Evm)): _*)
     // Evm's own source directory is src/evm, which does not exist (the two settings above `val node` are inert), so
     // scalafmt is pointed at src/evmTest directly. Compiling it is a separate fix: src/evmTest predates GasAmount,
@@ -624,6 +638,7 @@ addCommandAlias(
     |; Evm / compile
     |; IntegrationTest / compile
     |; RpcTest / compile
+    |; Probe / compile
     |; Benchmark / compile
     |""".stripMargin
 )
@@ -690,6 +705,8 @@ addCommandAlias(
 )
 
 // runScapegoat - Run scapegoat analysis on all modules
+// It stops at the first module with an Error-level finding (Scala 3 scapegoat raises those as compile errors); the
+// nightly runs scripts/ci/sast/run_scapegoat.sh instead, one module per sbt run (spec 037 S4).
 // Re-enabled with Scala 3 compatible version 2.x/3.x
 addCommandAlias(
   "runScapegoat",

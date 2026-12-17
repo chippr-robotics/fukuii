@@ -469,8 +469,12 @@ object BlockchainHostActor:
             maxHeaders.min(peerConfiguration.fastSyncHostConfiguration.maxBlocksHeadersPerMessage)
 
           val range =
-            if reverse then startBlockNumber to (startBlockNumber - (skip + 1) * headersCount + 1) by -(skip + 1)
-            else startBlockNumber to (startBlockNumber + (skip + 1) * headersCount - 1) by (skip + 1)
+            if reverse then
+              // nosemgrep: fukuii.unbounded-collect (the peer's skip sets the step; the length is headersCount, clamped above)
+              startBlockNumber to (startBlockNumber - (skip + 1) * headersCount + 1) by -(skip + 1)
+            else
+              // nosemgrep: fukuii.unbounded-collect (the peer's skip sets the step; the length is headersCount, clamped above)
+              startBlockNumber to (startBlockNumber + (skip + 1) * headersCount - 1) by (skip + 1)
 
           // Stop at first missing header (contiguous prefix — matches Besu EthServer.java break behavior)
           val blockHeaders: Seq[BlockHeader] =

@@ -1,0 +1,137 @@
+# The suites the nightly judges (spec 037 User Story 1, B-946; inventory B-941). nightly.yml's `verdict` job reads
+# this file and writes one table: every suite below with its result for the staging commit the night selected, and
+# every exclusion with its reason. A suite that is neither here nor excluded is a gap: add it to one or the other in
+# the PR that adds it. scripts/ci/nightly_verdict.py fails the night when a suite listed as `gating` is red.
+#
+# Kinds:
+#   job      a job of nightly.yml itself (`needs` result), on the selected commit
+#   lookup   the newest run of another workflow on the selected commit (`event`), when one exists; `missing` otherwise
+#   latest   the newest completed run of a workflow on staging, whatever its commit (a weekly pass); shown with its age
+#
+# A `job` suite may name a `report` artifact (the probe cells): the verdict shows the counts of its probe reports.
+
+suites:
+  - id: tier3
+    name: Comprehensive suite (Tier 3, testComprehensive)
+    kind: job
+    job: comprehensive
+    gating: true
+    note: Every root, submodule and IntegrationTest suite with no tag excluded, so Tier 2 and SyncTest as well.
+
+  - id: ethereum-tests
+    name: ethereum/tests and legacytests corpora, GT-2 / stack / memory full differentials
+    kind: job
+    job: ethereum-tests
+    gating: true
+    note: ethereum-tests-nightly.yml, called on the same commit. Its ethereum/tests steps still continue on error (gate ethereum-tests-nightly, informational).
+
+  - id: scapegoat
+    name: Scapegoat ratchet (all modules, against .github/scapegoat-budget.txt)
+    kind: job
+    job: scapegoat
+    gating: false
+    note: Spec 037 S4 (B-952). Non-gating for two weeks from its first night, then gating (T027).
+
+  - id: distro
+    name: Distribution build (zip, assembly JAR, CycloneDX SBOM with the CBOM)
+    kind: job
+    job: distro
+    gating: true
+    note: Spec 037 S9 (B-957) and S10 (B-961). The SBOM (sbt makeBom), with the CBOM rendered into it and validated, is built in this job and attached to the pre-release.
+
+  - id: images
+    name: Container images (built, Trivy-scanned, pushed)
+    kind: job
+    job: images
+    gating: true
+    note: Spec 037 S9 (B-957). An image with a CRITICAL vulnerability that has a fix is not pushed (scripts/ci/trivy_scan.sh); SARIF in code scanning, category trivy-<image>.
+
+  - id: publish
+    name: Nightly pre-release
+    kind: job
+    job: publish
+    gating: true
+    note: Waits for Tier 3 (B-944), as the images do; on a night whose Tier 3 is red both read skipped and nothing is published.
+
+  - id: probe-rpc-etc
+    name: "Probe, etc: JSON-RPC (HTTP, WebSocket), GraphQL fuzz and the exposure probe (profile and shipped defaults)"
+    kind: job
+    job: probe-rpc-etc
+    report: probe-report-rpc-etc
+    gating: false
+    note: Spec 037 S8 (B-956), 30 min, seed = run number; counts only, reproducers encrypted (R12). Non-gating for two weeks from its first night, then gating (T053).
+
+  - id: probe-rpc-eth
+    name: "Probe, eth: JSON-RPC (HTTP, WebSocket), GraphQL and Engine API fuzz and the exposure probe (profile and shipped defaults)"
+    kind: job
+    job: probe-rpc-eth
+    report: probe-report-rpc-eth
+    gating: false
+    note: Spec 037 S8 (B-956), 30 min, seed = run number; counts only, reproducers encrypted (R12). Non-gating for two weeks from its first night, then gating (T053).
+
+  - id: probe-devp2p-etc
+    name: "Probe, etc: devp2p, RLPx, eth, snap and discovery probe"
+    kind: job
+    job: probe-devp2p-etc
+    report: probe-report-devp2p-etc
+    gating: false
+    note: Spec 037 S8 (B-956), 30 min, seed = run number; counts only, reproducers encrypted (R12). Non-gating for two weeks from its first night, then gating (T053).
+
+  - id: probe-devp2p-eth
+    name: "Probe, eth: devp2p, RLPx, eth, snap and discovery probe"
+    kind: job
+    job: probe-devp2p-eth
+    report: probe-report-devp2p-eth
+    gating: false
+    note: Spec 037 S8 (B-956), 30 min, seed = run number; counts only, reproducers encrypted (R12). Non-gating for two weeks from its first night, then gating (T053).
+
+  - id: ci
+    name: PR gate on the staging push (build, Tier 1 shards, differentials)
+    kind: lookup
+    workflow: ci.yml
+    event: push
+    gating: false
+    note: Already gated each PR; shown so a red push after a merge is seen.
+
+  - id: eest-amsterdam
+    name: EEST Amsterdam (ETH)
+    kind: lookup
+    workflow: eest-amsterdam.yml
+    event: push
+    gating: false
+    note: Runs on a staging push that touches src/main; missing on a night whose commits did not.
+
+  - id: eest-hegota
+    name: EEST Hegotá (ETH)
+    kind: lookup
+    workflow: eest-hegota.yml
+    event: push
+    gating: false
+    note: As eest-amsterdam.
+
+  - id: sast
+    name: SAST, Semgrep with the project rules (spec 037 S2), and the CBOM drift check (S10)
+    kind: lookup
+    workflow: sast.yml
+    event: push
+    gating: false
+    note: Runs on a staging push that touches Scala, the rules or the CBOM registry; missing on a night whose commits did not. Gating after two weeks without a false positive. Its `cbom` job fails when security/cbom/crypto-assets.yaml misses a cryptographic API the sources use (B-961).
+
+  - id: hive-full
+    name: Hive full pass (weekly)
+    kind: latest
+    workflow: hive-full.yml
+    gating: false
+    note: Saturday 08:00 UTC on staging; a pass takes most of a day, so it is not run nightly.
+
+excluded:
+  - suite: testStandard (Tier 2)
+    reason: A subset of Tier 3, which the night runs whole.
+  - suite: Hive PR subsets (rpc-compat, engine, graphql, devp2p, smoke, sync, consensus, consume-*)
+    reason: Gate every PR and staging push in ci.yml's hive jobs; the weekly hive-full pass runs every suite in full.
+  - suite: snap-synctest.yml
+    reason: Its SyncTest suites run inside Tier 3.
+  - suite: snap-split-verify.yml, tui-art.yml, docs-link-check.yml, gate-integrity.yml, hive-upstream-definition.yml
+    reason: Checks of the repository (moves, art, links, gate matrix, hive definition), not of the node; they run on their own triggers.
+  - suite: windows-bls.yml
+    reason: Windows-only BLS precompiles, path-gated on the PRs that touch them; no Windows runner in the nightly yet (spec 037 follow-up).

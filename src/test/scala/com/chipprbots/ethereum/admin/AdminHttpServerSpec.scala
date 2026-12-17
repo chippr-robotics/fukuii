@@ -121,6 +121,23 @@ class AdminHttpServerSpec extends AnyFlatSpec with Matchers with ScalatestRouteT
       HttpRequest(HttpMethods.PUT, uri = "/ready") ~> route ~> check(isNotFound())
     }
 
+  "a lifecycle signal" should "refuse a body nested far deeper than any signal, and one nested past the bound" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val route = server(snapshot(ready = true)).route
+    // 20000 levels is larger than the body limit: refused as too large, never parsed
+    post("/lifecycle/drain", "[" * 20000 + "]" * 20000) ~> route ~> check(status shouldBe StatusCodes.ContentTooLarge)
+    // 513 levels fit in the 1024-byte body limit but pass the nesting bound of 512
+    post("/lifecycle/drain", "[" * 513 + "]" * 400 + "x") ~> route ~> check {
+      status shouldBe StatusCodes.BadRequest
+    }
+    // a shallow body still parses
+    post("/lifecycle/drain", """{"timeoutSeconds": 5, "x": [[1]]}""") ~> route ~> check {
+      status should not be StatusCodes.BadRequest
+    }
+  }
+
   "the snapshot" should "be read afresh by each request once it is older than maxAge" taggedAs (UnitTest, RPCTest) in {
     var reads = 0
     val counting =

@@ -51,7 +51,7 @@ option to run the full differentials)
   main only
 - **tier1** — testEssential as a matrix, one job per shard (`sbt testEssentialShard-<shard>`)
 - **tier2** — testStandard, off the staging fast path (develop, PRs into main)
-- **differential-gt2 / -memory / -ecdsa** — spec 021 and B-870 full differentials, on PRs touching their subjects
+- **differential-gt2 / -memory / -ecdsa** — spec 021 and B-870 full differentials, on PRs touching their subjects (the memory one as four parallel slices, B-938)
 - **coverage** — informational, scoverage + Codecov (pushes, PRs into main)
 
 **Artifacts Published:**
@@ -63,37 +63,38 @@ above (but coverage) failed or was cancelled
 
 ---
 
+### 🌙 Nightly Build Workflow (`nightly.yml`)
+
+**Triggers:** Daily at 03:30 UTC, Manual dispatch (`force` rebuilds an unchanged staging)
+
+**Purpose:** The development build of staging (B-942), which replaced the release cut on every push to staging.
+If staging has moved since the newest nightly pre-release, it builds that commit (a schedule runs on main, so every
+job checks out the resolved staging SHA) and:
+1. publishes the distribution ZIP, the assembly JAR and the CycloneDX SBOM (`sbt makeBom`), with `SHA256SUMS`, as
+   the pre-release `nightly-YYYYMMDD-<sha7>`;
+2. builds every image, scans it with Trivy (`scripts/ci/trivy_scan.sh`: SARIF in code scanning as `trivy-<image>`,
+   the report as an artifact) and pushes it with tags `nightly` and `nightly-YYYYMMDD` only when it has no CRITICAL
+   vulnerability with a fix (spec 037 S9, B-957);
+3. runs `testComprehensive` (Tier 3) and `ethereum-tests-nightly.yml` (called, on the same commit). The images and
+   the pre-release wait for Tier 3: a red Tier 3 publishes nothing (B-944). It also runs scapegoat on every module
+   (`scripts/ci/sast/run_scapegoat.sh`) and counts the findings against `.github/scapegoat-budget.txt`: more than the
+   budget is red, fewer prints the lower budget to commit (B-952);
+4. runs the hostile-input probes (spec 037 S8, B-956): `probe-nightly.yml`, called four times ({etc, eth} × {rpc,
+   devp2p}), starts a throwaway probe node from the night's JAR and runs `scripts/probe/nightly_cell.sh` for 30 minutes
+   with the run number as the seed. Each cell uploads its reports only (counts, and reproducers encrypted to
+   `.github/security/probe-recipients.txt`); triage is private (`docs/development/ci-cd.md`, "Hostile-input probes");
+5. writes one verdict for the night (B-946): every suite in `.github/nightly-suites.yml` with its result for that
+   commit, the PR gate and EEST runs on it, the latest weekly hive-full pass, the probe cells with their counts, every
+   exclusion with its reason, and the suites red two nights running. The run is red when a gating suite is.
+
+---
+
 ### ⚡ Fast Distro Workflow (`fast-distro.yml`)
 
-**Triggers:** Nightly schedule (2 AM UTC), Manual dispatch
+**Triggers:** Manual dispatch only (its schedule and pre-release moved to `nightly.yml`, B-942)
 
-**Purpose:** Creates distribution packages quickly without running the full test suite, suitable for nightly releases
-
-**Steps:**
-1. Compiles production code only (bytes, crypto, rlp, node) - skips test compilation
-2. Builds assembly JAR (standalone executable)
-3. Builds distribution package (ZIP)
-4. Creates timestamped artifacts
-5. Uploads artifacts with 30-day retention
-6. Creates nightly pre-release on GitHub (for scheduled runs)
-
-**Artifacts Published:**
-- Distribution ZIP with nightly version timestamp
-- Assembly JAR with nightly version timestamp
-
-**Use Cases:**
-- Nightly builds for testing and development
-- Quick distribution builds without waiting for full test suite
-- Intermediate builds for stakeholders
-
-**Note:** This workflow intentionally skips the full test suite and test compilation for faster builds. Uses `FUKUII_DEV: true` to speed up compilation by disabling production optimizations and fatal warnings. The full test suite has some tests that are excluded in `build.sbt`. This workflow is suitable for development and testing purposes only. For production releases, use the standard release workflow (`release.yml`).
-
-**Manual Trigger:**
-```bash
-# Via GitHub UI: Actions → Fast Distro → Run workflow
-# Or use GitHub CLI:
-gh workflow run fast-distro.yml
-```
+**Purpose:** A quick, untested build of any branch: compiles production code with `FUKUII_DEV: true`, builds the
+assembly JAR and distribution ZIP, and keeps them as a 30-day workflow artifact. It publishes nothing.
 
 ---
 
@@ -131,10 +132,14 @@ gh workflow run fast-distro.yml
 1. Builds optimized production distribution (ZIP)
 2. Builds assembly JAR (standalone executable)
 3. Extracts version from tag
-4. Generates SBOM (Software Bill of Materials) in CycloneDX format
+4. Generates the SBOM from the resolved build (`sbt makeBom`, sbt-sbom: CycloneDX 1.7 JSON, every library the
+   distribution ships, with hashes and licences), on every tier (spec 037 S9, B-957)
 5. Writes the release notes from the commits since the last tag (it does not touch `CHANGELOG.md`)
 6. Creates GitHub release with all artifacts
-7. Builds and publishes Docker image to `ghcr.io/chippr-robotics/fukuii`
+7. Full tier: builds the Docker image, scans it with Trivy (`scripts/ci/trivy_scan.sh`) before tagging, and
+   publishes it to `ghcr.io/chippr-robotics/fukuii`. The HIGH and CRITICAL report is a release asset
+   (`fukuii-image-scan-<version>.txt`) and in code scanning (category `trivy-release`); a CRITICAL vulnerability with a
+   fix keeps `latest` on the previous image and fails the job
 8. Signs image with Cosign (keyless, using GitHub OIDC)
 9. Generates SLSA Level 3 provenance attestations
 10. Logs immutable image digest and tags
@@ -143,7 +148,10 @@ gh workflow run fast-distro.yml
 **Release Artifacts:**
 - ✅ **Distribution ZIP:** Complete package with scripts, configs, and dependencies
 - ✅ **Assembly JAR:** Standalone executable JAR file
-- ✅ **SBOM:** Software Bill of Materials in CycloneDX JSON format
+- ✅ **SBOM and CBOM:** `fukuii-sbom-<version>.json`, CycloneDX JSON generated from the build, on every tier, with
+  fukuii's cryptographic assets rendered into it (`security/cbom/crypto-assets.yaml`; see
+  `docs/development/cbom.md`)
+- ✅ **Image scan:** `fukuii-image-scan-<version>.txt`, Trivy's HIGH and CRITICAL report (full tier)
 - ✅ **Release notes:** generated from the commits since the last tag
 - ✅ **Docker Image:** Signed container image with SBOM and provenance
 
@@ -290,18 +298,54 @@ sudo apt-get install fukuii
 
 ---
 
+### 🔎 SAST Workflow (`sast.yml`)
+
+**Triggers:** pull requests and pushes to staging or main that touch Scala sources, `.semgrep/` or the SAST scripts;
+manual dispatch
+
+**Purpose:** Static analysis of the Scala sources with the project's own Semgrep rules (B-950, spec 037 User Story 3).
+CodeQL does not analyse Scala. Semgrep is pinned and hash-checked (`scripts/ci/sast/requirements.txt`) and runs
+offline: no registry rules, no metrics.
+1. **Rule fixtures**: `semgrep --test` runs every rule in `.semgrep/rules/` against its fixture in `.semgrep/tests/`.
+   A rule that misses a `// ruleid:` line, or matches an `// ok:` line, fails the job.
+2. **Scan**: `scripts/ci/sast/run_semgrep.sh` scans the main sources of every module. On a PR it reports only
+   findings that are new against the PR's base commit; a new `ERROR` finding fails the check, and a `WARNING` is
+   reported only. On a push, the full scan goes to code scanning (category `semgrep-fukuii`).
+
+A deliberate exception is suppressed in the source with `// nosemgrep: <rule-id> (<reason>)` on the line before it.
+The reason is required: `fukuii.nosemgrep-needs-reason` fails a suppression without one, and a second pass with
+`--disable-nosem` catches a bare `// nosemgrep`. The rules: `alloc-from-untrusted-length`, `unbounded-collect`
+(warning), `bigint-from-untrusted`, `secret-in-log`, `tls-trust-all`, `nosemgrep-needs-reason`.
+The rule contract is `specs/037-comprehensive-and-security-testing/contracts/semgrep-rules.md`. The check is not yet
+required; it joins the required set after two weeks without a false positive.
+
+A second job, **CBOM drift** (spec 037 S10, B-961), runs `scripts/ci/cbom/test_cbom.py` and
+`scripts/ci/cbom/check_drift.py`: every cryptographic API the main sources reach must be named by an entry of
+`security/cbom/crypto-assets.yaml`, and every token an entry names must still be used. The registry is rendered into
+the release and nightly SBOM as the CBOM; see `docs/development/cbom.md`.
+
+A third job, **Probe self-test** (spec 037 S5 and S6, B-953 and B-954), runs `scripts/probe/test_probe.py` and
+`scripts/probe/rpc/test_rpc.py` on PRs that touch `scripts/probe/` or Scala sources: the hostile-input probe tooling
+(transports, node health, the counts-only report and its encrypted reproducers, the exposure probe, the CL driver, and
+the RPC fuzzers' generator, oracle and schema overlays) against fake nodes. The probes themselves are described in
+`docs/development/ci-cd.md` ("Hostile-input probes").
+
+---
+
 ### 📦 Dependency Check Workflow (`dependency-check.yml`)
 
-**Triggers:** Weekly (Mondays at 9 AM UTC), Manual dispatch, Dependency file changes in PRs
+**Triggers:** Push to staging or main, every pull request, weekly (Mondays 09:00 UTC), manual dispatch
 
-**Purpose:** Monitors and reports on project dependencies
+**Purpose:** Known-vulnerable dependencies are caught (B-947, spec 037 User Story 2).
+1. **Submit dependency graph**: `scalacenter/sbt-dependency-submission` sends the resolved dependencies of every module
+   to GitHub's dependency graph, so Dependabot alerts cover the JVM classpath. Test configurations and the B-633 test
+   units are left out: a test config made the plugin mark the node's whole runtime classpath as development.
+2. **Dependency review** (pull requests): fails on a dependency the PR adds with a known high or critical advisory in
+   runtime scope (`.github/dependency-review-config.yml`). An accepted advisory is listed there with a reason and an
+   expiry; `scripts/ci/check_advisory_exceptions.py` fails the job on one without them or past its date.
 
-**Steps:**
-1. Generates dependency tree report
-2. Uploads report as artifact
-3. Comments on PRs with dependency checklist
-
-**Artifacts:** Dependency reports are retained for 30 days
+A fork's pull request has no submission (its token cannot write), so its review sees only the manifests GitHub reads
+itself. `.github/dependabot.yml` keeps the GitHub Actions and Docker base images up to date with weekly PRs to staging.
 
 ---
 
@@ -375,7 +419,8 @@ Each release automatically includes:
 - ✅ **Distribution ZIP** - Full package with scripts and configs
 - ✅ **Assembly JAR** - Standalone executable JAR
 - ✅ **Release notes** - generated from the commits since the last tag
-- ✅ **SBOM** - Software Bill of Materials (CycloneDX JSON)
+- ✅ **SBOM** - Software Bill of Materials (CycloneDX JSON, generated from the build)
+- ✅ **Image scan** - Trivy report of the Docker image (full tier)
 - ✅ **Docker Image** - Signed with Cosign, includes provenance
 - ✅ **Ubuntu Package** - Published to Launchpad PPA (see [Launchpad PPA Setup](#launchpad-ppa-setup))
 

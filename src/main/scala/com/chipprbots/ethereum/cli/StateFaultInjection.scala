@@ -368,6 +368,7 @@ object StateFaultInjection:
     case other      => throw new FaultInjectionException(s"manifest: '$name' is not a string (got $other)")
 
   private def numberOf(json: JValue, name: String): Long = (json \ name) match
+    // nosemgrep: fukuii.bigint-from-untrusted (the operator's own manifest, not peer or RPC input)
     case JInt(n)  => n.toLong
     case JLong(n) => n
     case other    => throw new FaultInjectionException(s"manifest: '$name' is not an integer (got $other)")

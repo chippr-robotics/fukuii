@@ -31,6 +31,7 @@ import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
 import com.chipprbots.ethereum.jsonrpc.RpcCallStats
+import com.chipprbots.ethereum.jsonrpc.serialization.JsonDepthGuard
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonSerializers
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController
 import com.chipprbots.ethereum.jsonrpc.server.ipc.JsonRpcIpcServer.JsonRpcIpcServerConfig
@@ -106,24 +107,34 @@ class JsonRpcIpcServer(
       try while running do handleNextRequest()
       finally clientSocket.close()
 
-    private def readNextMessage(): Option[JValue] =
-      JsonRpcIpcServer.readJsonValue(in).flatMap(text => parseOpt(text))
+    /** The next message: `Left(())` for one nested too deep to parse, which is answered, not parsed. */
+    private def readNextMessage(): Option[Either[Unit, JValue]] =
+      JsonRpcIpcServer.readJsonValue(in).flatMap { text =>
+        if JsonDepthGuard.withinDepth(text) then parseOpt(text).map(Right(_)) else Some(Left(()))
+      }
+
+    private def write(response: JsonRpcResponse): Unit =
+      out.write((Serialization.write(response) + '\n').getBytes())
+      out.flush()
 
     private def handleNextRequest(): Unit =
       readNextMessage() match
-        case Some(nextMsgJson) =>
+        case Some(Left(())) =>
+          // -32700 with a null id, as the spec has it for a request that cannot be read; the connection stays open
+          write(JsonRpcResponse("2.0", None, Some(JsonRpcError.ParseError), JNull))
+        case Some(Right(nextMsgJson)) =>
           val request = JsonRpcIpcServer.toRequest(nextMsgJson)
           // A draining or stopping node answers the JSON-RPC error of the HTTP listener's 503 body; the connection stays
           // open and ends with the node's stop.
           if !rpcGate.enter() then
-            val refusal = JsonRpcResponse(
-              "2.0",
-              None,
-              Some(JsonRpcError(RpcGate.DrainingCode, RpcGate.DrainingMessage, None)),
-              request.id.getOrElse(JNull)
+            write(
+              JsonRpcResponse(
+                "2.0",
+                None,
+                Some(JsonRpcError(RpcGate.DrainingCode, RpcGate.DrainingMessage, None)),
+                request.id.getOrElse(JNull)
+              )
             )
-            out.write((Serialization.write(refusal) + '\n').getBytes())
-            out.flush()
           else
             try answer(request)
             finally rpcGate.exit()

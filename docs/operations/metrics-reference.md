@@ -2,7 +2,7 @@
 
 This page is the operator-facing reference for every Prometheus metric Fukuii exposes,
 what each one means, and where it is visualized. For the narrative monitoring guide
-(alert rules, Kamon, logging) see [SNAP Sync Monitoring](monitoring-snap-sync.md).
+(alert rules, logging) see [SNAP Sync Monitoring](monitoring-snap-sync.md).
 
 ## Endpoint and configuration
 

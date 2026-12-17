@@ -1,26 +1,48 @@
 name: Dependency Check
 
+# Spec 037 User Story 2 (B-947): known-vulnerable dependencies are caught.
+#
+#   submit  sbt's resolved dependencies of every module go to GitHub's dependency graph, so Dependabot alerts cover
+#           the JVM classpath (before this the graph held no Maven artifact at all). On staging and main pushes, on a
+#           weekly schedule, and on each same-repository pull request, whose snapshot the review compares.
+#   review  on a pull request: fails when the PR adds a dependency with a known advisory of high or critical
+#           severity in runtime scope. Accepted advisories are listed, each with a reason and an expiry, in
+#           .github/dependency-review-config.yml; an entry without an expiry, or past it, fails the job.
+#
+# Test configurations are not submitted: the plugin marks a dependency `development` when any config that lists it is
+# a test config, which hid the node's whole runtime classpath (161 artifacts) as development. The B-633 test units
+# depend on the root and would repeat its graph eight times, so they are left out as well.
+
 on:
+  push:
+    branches: [staging, main]
+  pull_request:
   schedule:
-    # Run weekly on Monday at 9:00 AM UTC
+    # Monday 09:00 UTC: the graph is refreshed even when no push lands.
     - cron: '0 9 * * 1'
   workflow_dispatch:
-  pull_request:
-    paths:
-      - '**/Dependencies.scala'
-      - 'project/plugins.sbt'
-      - 'build.sbt'
+
+concurrency:
+  group: dependency-check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
-  dependency-check:
-    name: Check Dependencies
+  submit:
+    name: Submit dependency graph
+    # A fork's pull request gets a read-only token, and a submission needs write.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    
+    timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
-        with:
-          submodules: recursive
 
       - name: Set up JDK 25
         uses: actions/setup-java@v5
@@ -28,58 +50,45 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
           cache: 'sbt'
-      
+
       - name: Set up SBT
         uses: ./.github/actions/setup-sbt
-      
-      - name: Check for dependency updates
-        run: |
-          # Create a simple dependency report
-          echo "## Dependency Report" > dependency-report.md
-          echo "" >> dependency-report.md
-          echo "Generated on $(date)" >> dependency-report.md
-          echo "" >> dependency-report.md
-          
-          # Run sbt dependencyTree and capture output
-          sbt 'dependencyTree' > dep-tree.txt 2>&1 || true
-          
-          echo "### Dependency Tree" >> dependency-report.md
-          echo "\`\`\`" >> dependency-report.md
-          head -100 dep-tree.txt >> dependency-report.md
-          echo "\`\`\`" >> dependency-report.md
-        continue-on-error: true
-      
-      - name: Upload dependency report
-        uses: actions/upload-artifact@v6
-        if: always()
+
+      - name: Submit the sbt dependency graph
+        uses: scalacenter/sbt-dependency-submission@v3
         with:
-          name: dependency-report
-          path: |
-            dependency-report.md
-            dep-tree.txt
-          retention-days: 30
-      
-      - name: Comment on PR with dependency info
-        # Skip on fork PRs — createComment needs a write token forks don't get (read-only
-        # GITHUB_TOKEN → "Resource not accessible by integration"). The dependency report is
-        # still uploaded as an artifact above, so no information is lost for fork PRs.
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/github-script@v8
+          configs-ignore: test it benchmark evm rpcTest probe scala-tool scala-doc-tool
+          modules-ignore: >-
+            fukuii-tests-snap_3 fukuii-tests-blockchain_3 fukuii-tests-consensus_3 fukuii-tests-vm_3
+            fukuii-tests-jsonrpc_3 fukuii-tests-network_3 fukuii-tests-db_3 fukuii-tests-console_3
+            fukuii-coverage-agg_3
+
+  review:
+    name: Dependency review
+    needs: submit
+    # A fork's PR has no submission (skipped above): the review still runs, on the manifests GitHub reads itself. A
+    # failed submission fails this workflow on its own, and no review runs on a graph without the PR's dependencies.
+    if: >-
+      github.event_name == 'pull_request' && !cancelled() && needs.submit.result != 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Self-test the advisory-exception check
+        run: python3 -I scripts/ci/test_check_advisory_exceptions.py
+
+      - name: Every accepted advisory has a reason and an unexpired date
+        run: python3 -I scripts/ci/check_advisory_exceptions.py .github/dependency-review-config.yml
+
+      - name: Review the dependency changes
+        uses: actions/dependency-review-action@v5.0.1
         with:
-          script: |
-            const fs = require('fs');
-            
-            let comment = '## 📦 Dependency Changes Detected\n\n';
-            comment += 'This PR modifies dependency files. Please ensure:\n\n';
-            comment += '- [ ] All dependencies are up to date\n';
-            comment += '- [ ] No security vulnerabilities are introduced\n';
-            comment += '- [ ] Dependencies are compatible with each other\n';
-            comment += '- [ ] License compatibility is maintained\n\n';
-            comment += 'Check the dependency report artifact for details.';
-            
-            github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              body: comment
-            });
+          config-file: ./.github/dependency-review-config.yml
+          retry-on-snapshot-warnings: true
+          retry-on-snapshot-warnings-timeout: 600
+          comment-summary-in-pr: on-failure

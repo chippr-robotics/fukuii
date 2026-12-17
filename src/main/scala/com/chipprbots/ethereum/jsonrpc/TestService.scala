@@ -160,6 +160,12 @@ object TestService:
   /** What `test_setChainParams` is answered with there when a write of it failed. */
   val ChainNotSet: String = "the chain was not set"
 
+  /** The most entries one `debug_accountRange` or `debug_storageRangeAt` call returns: geth's `AccountRangeMaxResults`.
+    * A caller that wants more pages with `nextKey`. A larger `maxResults` is cut to this, so a caller cannot make the
+    * node walk and hold the whole state in one call (B-958).
+    */
+  val MaxRangeResults: Int = 256
+
   /** What a rewind to a block between the genesis and the head is answered with there when the head could not be moved
     * back to it (spec 018 C4b part 3b): the move was refused, and nothing was changed.
     */
@@ -680,21 +686,24 @@ class TestService(
     else
       val header = blockOpt.get.header
       val state = blockchainReader.stateAt(header)
+      // as geth: 0 or less asks for the most one call returns
+      val requested = request.parameters.maxResults
+      val maxResults = if requested <= 0 then MaxRangeResults else requested.min(MaxRangeResults)
       val accountBatch: Seq[(ByteString, Address)] = accountHashWithAdresses.view
         .dropWhile { case (hash, _) => UInt256(hash) < UInt256(request.parameters.addressHash) }
         .filter { case (_, address) => blockchainReader.accountIn(state, header, address).isDefined }
-        .take(request.parameters.maxResults + 1)
+        .take(maxResults + 1)
         .to(Seq)
 
       val addressMap: Map[ByteString, ByteString] = accountBatch
-        .take(request.parameters.maxResults)
+        .take(maxResults)
         .map { case (hash, address) => hash -> address.bytes }
         .to(Map)
 
       AccountsInRangeResponse(
         addressMap = addressMap,
         nextKey =
-          if accountBatch.size > request.parameters.maxResults then accountBatch.last._1
+          if accountBatch.size > maxResults then accountBatch.last._1
           else UInt256(0).bytes
       ).rightNow
 
@@ -724,6 +733,8 @@ class TestService(
       accountOpt = blockchainReader.accountIn(state, block.header, address)
       account <- accountOpt.toRight(StorageRangeResponse(complete = false, Map.empty, None))
     yield
+      // as geth: 0 or less returns no entry, and the next key
+      val maxResults = request.parameters.maxResults.max(0).min(MaxRangeResults)
       // This implementation might be improved. It is working for most tests in ETS but might be
       // not really efficient and would not work outside of a test context. We simply iterate over
       // every key known by the preimage cache.
@@ -739,8 +750,8 @@ class TestService(
           )
         }
         .filterNot { case (_, _, storageValue) => storageValue == ByteString(0) }
-        .take(request.parameters.maxResults + 1)
-        .splitAt(request.parameters.maxResults)
+        .take(maxResults + 1)
+        .splitAt(maxResults)
 
       val storage = valueBatch
         .map { case (keyHash, keyValue, value) =>

@@ -19,7 +19,6 @@ Fukuii is an execution layer client for EVM-compatible networks — an independe
 **Release & docs**
 
 [![Release](https://github.com/chippr-robotics/fukuii/actions/workflows/release.yml/badge.svg)](https://github.com/chippr-robotics/fukuii/actions/workflows/release.yml)
-[![Fast Distro](https://github.com/chippr-robotics/fukuii/actions/workflows/fast-distro.yml/badge.svg)](https://github.com/chippr-robotics/fukuii/actions/workflows/fast-distro.yml)
 [![Docs Preview](https://github.com/chippr-robotics/fukuii/actions/workflows/docs-preview.yml/badge.svg)](https://github.com/chippr-robotics/fukuii/actions/workflows/docs-preview.yml)
 [![GitHub Pages](https://github.com/chippr-robotics/fukuii/actions/workflows/gh-pages.yml/badge.svg)](https://github.com/chippr-robotics/fukuii/actions/workflows/gh-pages.yml)
 
@@ -175,7 +174,6 @@ schedules.
 [![Hive · engine](https://github.com/chippr-robotics/fukuii/actions/workflows/hive-engine.yml/badge.svg)](https://github.com/chippr-robotics/fukuii/actions/workflows/hive-engine.yml)
 [![Hive · consume-engine](https://github.com/chippr-robotics/fukuii/actions/workflows/hive-consume-engine.yml/badge.svg)](https://github.com/chippr-robotics/fukuii/actions/workflows/hive-consume-engine.yml)
 [![Hive · consume-rlp](https://github.com/chippr-robotics/fukuii/actions/workflows/hive-consume-rlp.yml/badge.svg)](https://github.com/chippr-robotics/fukuii/actions/workflows/hive-consume-rlp.yml)
-[![Ethereum Tests](https://github.com/chippr-robotics/fukuii/actions/workflows/ethereum-tests-nightly.yml/badge.svg)](https://github.com/chippr-robotics/fukuii/actions/workflows/ethereum-tests-nightly.yml)
 
 | Suite | What it verifies |
 |---|---|

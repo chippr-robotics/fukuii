@@ -242,7 +242,7 @@ For comprehensive changes, cycle through:
 ## Conventions
 
 - **Every PR targets `staging`, never `main`.** `main` receives only promotions from staging (`.github/VERSIONING.md`).
-  A PR into `main` skips staging's version bump and leaves staging behind, which breaks other sessions branching from
+  A PR into `main` skips staging's gates and release bump and leaves staging behind, which breaks other sessions branching from
   it. Cut branches from `origin/staging`; a commit that reached `main` some other way goes back to staging first
   (VERSIONING.md, "Releasing a minor version", step 0).
 - Add files to git individually; know what you're committing (avoid `git add .`).

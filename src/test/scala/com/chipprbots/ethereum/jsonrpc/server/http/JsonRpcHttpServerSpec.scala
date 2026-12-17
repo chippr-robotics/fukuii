@@ -240,6 +240,40 @@ class JsonRpcHttpServerSpec
       status shouldEqual StatusCodes.OK
     }
 
+  private def nested(depth: Int): String = "[" * depth + "]" * depth
+
+  it should "answer a body nested far deeper than any request with the -32700 parse error, never reaching the controller" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val deep: String = s"""{"jsonrpc":"2.0","id":1,"method":"admin_listBlockedIPs","params":${nested(20000)}}"""
+    val postRequest: HttpRequest =
+      HttpRequest(HttpMethods.POST, uri = "/", entity = HttpEntity(MediaTypes.`application/json`, deep))
+
+    postRequest ~> Route.seal(mockJsonRpcHttpServer.route) ~> check {
+      status shouldEqual StatusCodes.OK
+      responseAs[String] should include("-32700")
+    }
+    // a deep batch is refused the same way, and the server is still answering afterwards
+    HttpRequest(HttpMethods.POST, uri = "/", entity = HttpEntity(MediaTypes.`application/json`, nested(20000))) ~>
+      Route.seal(mockJsonRpcHttpServer.route) ~> check {
+        responseAs[String] should include("-32700")
+      }
+
+  it should "still read a request whose params are nested well below the bound" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    mockJsonRpcController.handleRequest
+      .expects(*)
+      .returning(IO.pure(jsonRpcResponseSuccessful))
+    val shallow: String = s"""{"jsonrpc":"2.0","id":1,"method":"eth_call","params":[{"a":{"b":${nested(100)}}}]}"""
+    HttpRequest(HttpMethods.POST, uri = "/", entity = HttpEntity(MediaTypes.`application/json`, shallow)) ~>
+      Route.seal(mockJsonRpcHttpServer.route) ~> check {
+        status shouldEqual StatusCodes.OK
+        (responseAs[String] should not).include("-32700")
+      }
+
   it should "return a CORS Error" taggedAs (UnitTest, RPCTest) in new TestSetup:
     val postRequest: HttpRequest = HttpRequest(
       HttpMethods.POST,
