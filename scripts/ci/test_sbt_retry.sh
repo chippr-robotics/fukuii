@@ -23,9 +23,12 @@ check() { # name expected_exit expected_calls script-lines...
 check "success runs once" 0 1 "0 [success] Total time: 1 s"
 check "429 then success" 0 2 "1 Server returned HTTP response code: 429 for URL: https://repo1.maven.org/x.pom" "0 [success]"
 check "scalafix fetch then success" 0 2 "1 [error] Failed to fetch scalafix-cli_3.9.0:0.14.9" "0 [success]"
+check "missing compiler bridge then success" 0 2 "1 [error] (scalaCompilerBridgeBinaryJar) Missing org.scala-lang:scala3-sbt-bridge:3.9.0:compile\033[0m" "0 [success]"
+check "missing bridge beside a compile error not retried" 1 1 "1 [error] Missing org.scala-lang:scala3-sbt-bridge:3.9.0:compile [error] Compilation failed"
 check "download error every time" 1 3 "1 CantDownloadModule org.scala-sbt:sbt" "1 CantDownloadModule" "1 could not retrieve sbt 1.13.0"
 check "compile error not retried" 1 1 "1 [error] -- [E007] Type Mismatch Error: Foo.scala:3:4"
 check "test failure not retried" 1 1 "1 [info] - x *** FAILED ***"
 check "fetch error beside a test failure not retried" 1 1 "1 download error ... *** FAILED ***"
+check "a missing setting is not a download" 1 1 "1 [error] Missing key: node / bomFileName"
 check "other failure not retried" 2 1 "2 [error] something else"
 exit $fail
