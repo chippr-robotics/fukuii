@@ -58,7 +58,22 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '25'
-          cache: ${{ inputs.probe == 'devp2p' && 'sbt' || '' }}
+
+      # B-989: restore only. A scheduled or dispatched nightly runs in the default branch's cache scope but builds a
+      # staging commit, so it saves no cache: one it wrote would be read by every branch, release builds included. What
+      # it restores is the cache CI saves on a push to main (ci.yml: the same paths and key).
+      - name: Restore the sbt cache (read-only)
+        if: inputs.probe == 'devp2p'
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cache/coursier
+            ~/.ivy2/cache
+            ~/.sbt
+          key: ${{ runner.os }}-sbt-25-${{ hashFiles('**/build.sbt', '**/build.properties', '**/Dependencies.scala', '**/plugins.sbt') }}
+          restore-keys: |
+            ${{ runner.os }}-sbt-25-
+            ${{ runner.os }}-sbt-
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -75,6 +90,8 @@ jobs:
           path: distro
 
       # The ETC probe node mines with real Ethash: the epoch-0 DAG (1 GiB) takes about 5.5 min to build cold.
+      # The one cache the nightly saves (B-989): data only these cells read, under a key nothing else restores, and
+      # no job but this one could fill it.
       - name: Cache the epoch-0 Ethash DAG
         if: inputs.family == 'etc'
         uses: actions/cache@v5
