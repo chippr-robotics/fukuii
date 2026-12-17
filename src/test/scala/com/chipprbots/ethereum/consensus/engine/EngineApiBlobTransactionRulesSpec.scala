@@ -143,9 +143,13 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
     private val env = new Env
     import env.{blockQueue, blockchain, blockchainReader, blockchainWriter, mining, storagesInstance}
 
+    // The blob schedule of go-ethereum's defaults (Cancun 6, Prague 9, BPO1 15, BPO2 21 blobs a block), the one the
+    // EEST fixtures carry: the test node's chain conf declares no blob schedule, and an empty one answers Cancun's
+    // parameters at every fork.
     given config: BlockchainConfig = EestBlockchainReplay
       .configFor(env.blockchainConfig, network, ChainId)
       .fold(err => throw new IllegalStateException(err), identity)
+      .copy(blobSchedule = com.chipprbots.ethereum.utils.BlobSchedule.GethDefaults)
 
     private def hex(address: Address): String = Hex.toHexString(address.bytes.toArray)
     private def predeploy(code: ByteString) =
@@ -234,7 +238,7 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
               BlockAccessList.EmptyHash,
               AmsterdamSlot
             )
-          else
+          else if config.isPragueTimestamp(Timestamp(timestamp)) then
             HefPostPrague(
               BaseFeeCalculator.calcBaseFee(genesis, config),
               BlockHeader.EmptyMpt,
@@ -242,6 +246,14 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
               BigInt(0),
               zero32,
               NoRequestsHash
+            )
+          else
+            HefPostCancun(
+              BaseFeeCalculator.calcBaseFee(genesis, config),
+              BlockHeader.EmptyMpt,
+              blobGas(txs),
+              BigInt(0),
+              zero32
             )
       )
 
@@ -305,7 +317,10 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
       )
       service.selectFromPool(response, genesis, Timestamp(timestamp), Some(Nil))._1
 
-    def newPayload(block: Block): PayloadStatusV1 =
+    /** newPayload of `block`, its transactions as `transactions` when given (each the bytes the payload carries), their
+      * canonical encoding otherwise.
+      */
+    def newPayload(block: Block, transactions: Option[Seq[ByteString]] = None): PayloadStatusV1 =
       service
         .newPayload(
           ExecutionPayload(
@@ -322,14 +337,15 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
             extraData = block.header.extraData,
             baseFeePerGas = block.header.baseFee.getOrElse(BigInt(0)),
             blockHash = block.header.hash.value,
-            transactions =
-              block.body.transactionList.map(stx => ByteString(rlpEncode(SignedTransactionEnc(stx).toRLPEncodable))),
+            transactions = transactions.getOrElse(
+              block.body.transactionList.map(stx => ByteString(rlpEncode(SignedTransactionEnc(stx).toRLPEncodable)))
+            ),
             withdrawals = Some(Nil),
             blobGasUsed = Some(blobGas(block.body.transactionList)),
             excessBlobGas = Some(BigInt(0)),
             parentBeaconBlockRoot = Some(zero32),
             expectedBlobVersionedHashes = Some(hashesOf(block.body.transactionList)),
-            executionRequests = Some(Nil),
+            executionRequests = Option.when(config.isPragueTimestamp(block.header.unixTimestamp))(Nil),
             blockAccessList = Option.when(amsterdam(block))(ByteString(0xc0.toByte)),
             slotNumber = Option.when(amsterdam(block))(AmsterdamSlot)
           )
@@ -407,6 +423,130 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
       val chain = new Chain
       val status = chain.newPayload(chain.block1(PragueTs, Seq(blobTx(List(versioned(0))))))
       withClue(s"validationError=${status.validationError}: ")(status.status shouldBe Valid)
+    }
+  }
+
+  /** Blob transactions from the funded sender carrying `counts` blobs each, nonces 0, 1, ..., every versioned hash
+    * distinct.
+    */
+  private def blobTxs(counts: Int*): Seq[SignedTransaction] =
+    val starts = counts.scanLeft(0)(_ + _)
+    counts.zip(starts).zipWithIndex.map { case ((n, start), nonce) =>
+      blobTx(List.tabulate(n)(i => versioned(start + i)), BigInt(nonce))
+    }
+
+  /** The payload is INVALID for its blob gas over the fork's maximum, the parent the latest valid block, and nothing of
+    * it is kept.
+    */
+  private def overTheBlobGasMaximum(chain: Chain, block: Block, maxBlobs: Int): Unit =
+    BlobGasUtils.maxBlobGasPerBlock(block.header.unixTimestamp, chain.config) shouldBe
+      BlobGasUtils.GAS_PER_BLOB * maxBlobs
+    val status = chain.newPayload(block)
+    withClue(s"validationError=${status.validationError}: ") {
+      status.status shouldBe Invalid
+      status.latestValidHash shouldBe Some(chain.genesis.hash.value)
+      status.validationError.getOrElse("") should include("TYPE_3_TX_MAX_BLOB_GAS_ALLOWANCE_EXCEEDED")
+      status.validationError.getOrElse("") should include(
+        s"exceeds maximum allowance ${BlobGasUtils.GAS_PER_BLOB * maxBlobs}"
+      )
+    }
+    chain.isStored(block) shouldBe false
+    chain.bestNumber shouldBe 0
+    chain.invalidBlocks.get(block.header.hash.value) shouldBe Some(chain.genesis.hash.value)
+
+  /** The payload is VALID at exactly the fork's maximum. */
+  private def atTheBlobGasMaximum(chain: Chain, block: Block, maxBlobs: Int): Unit =
+    BlobGasUtils.maxBlobGasPerBlock(block.header.unixTimestamp, chain.config) shouldBe
+      BlobGasUtils.GAS_PER_BLOB * maxBlobs
+    block.header.blobGasUsed shouldBe Some(BlobGasUtils.GAS_PER_BLOB * maxBlobs)
+    val status = chain.newPayload(block)
+    withClue(s"validationError=${status.validationError}: ")(status.status shouldBe Valid)
+
+  "engine_newPayload's per-block blob gas maximum" should {
+
+    "answer a Cancun block of 7 blobs INVALID (maximum 6)" taggedAs (UnitTest, ConsensusTest) in {
+      val chain = new Chain("CancunToPragueAtTime15k")
+      overTheBlobGasMaximum(chain, chain.block1(PragueTs, blobTxs(7)), maxBlobs = 6)
+    }
+
+    "answer a Prague block whose one transaction carries 10 blobs INVALID (maximum 9)" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val chain = new Chain
+      overTheBlobGasMaximum(chain, chain.block1(PragueTs, blobTxs(10)), maxBlobs = 9)
+    }
+
+    "answer an Osaka block of 6 + 4 blobs INVALID (maximum 9, each transaction within its cap of 6)" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val chain = new Chain
+      overTheBlobGasMaximum(chain, chain.block1(OsakaTs, blobTxs(6, 4)), maxBlobs = 9)
+    }
+
+    "answer a BPO2 block of 22 blobs INVALID (maximum 21)" taggedAs (UnitTest, ConsensusTest) in {
+      val chain = new Chain("BPO2ToAmsterdamAtTime15k")
+      overTheBlobGasMaximum(chain, chain.block1(PragueTs, blobTxs(6, 6, 6, 4)), maxBlobs = 21)
+    }
+
+    "answer an Amsterdam block of 22 blobs INVALID (maximum 21)" taggedAs (UnitTest, ConsensusTest) in {
+      val chain = new Chain("BPO2ToAmsterdamAtTime15k")
+      val block = chain.unexecutedBlock1(AmsterdamTs, blobTxs(6, 6, 6, 4))
+      block.header.extraFields shouldBe a[HefPostAmsterdam]
+      overTheBlobGasMaximum(chain, block, maxBlobs = 21)
+    }
+
+    "answer a Prague block of exactly 9 blobs VALID" taggedAs (UnitTest, ConsensusTest) in {
+      val chain = new Chain
+      atTheBlobGasMaximum(chain, chain.block1(PragueTs, blobTxs(9)), maxBlobs = 9)
+    }
+
+    "answer an Osaka block of 6 + 3 blobs VALID" taggedAs (UnitTest, ConsensusTest) in {
+      val chain = new Chain
+      atTheBlobGasMaximum(chain, chain.block1(OsakaTs, blobTxs(6, 3)), maxBlobs = 9)
+    }
+  }
+
+  "engine_newPayload's transaction encoding" should {
+
+    /** `stx` in the EIP-4844 network form, `0x03 || rlp([tx_payload_body, blobs, commitments, proofs])`. */
+    def networkForm(stx: SignedTransaction): ByteString =
+      import com.chipprbots.ethereum.rlp.{PrefixedRLPEncodable, RLPList, RLPValue}
+      val body = SignedTransactionEnc(stx).toRLPEncodable match
+        case PrefixedRLPEncodable(_, body) => body
+        case other                         => fail(s"not a typed transaction: $other")
+      val one = RLPList(RLPValue(Array.fill[Byte](48)(0x0c.toByte)))
+      ByteString(0x03.toByte +: rlpEncode(RLPList(body, RLPList(RLPValue(Array.fill[Byte](64)(0))), one, one)))
+
+    "answer an executable block VALID with its blob transaction in canonical form (control)" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val chain = new Chain
+      val block = chain.block1(PragueTs, blobTxs(1))
+      val canonical =
+        block.body.transactionList.map(stx => ByteString(rlpEncode(SignedTransactionEnc(stx).toRLPEncodable)))
+      val status = chain.newPayload(block, Some(canonical))
+      withClue(s"validationError=${status.validationError}: ")(status.status shouldBe Valid)
+    }
+
+    "answer the same block INVALID, latestValidHash null, with the transaction in its network form" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val chain = new Chain
+      // the block hash commits to the canonical transaction; the payload carries it with a sidecar
+      val block = chain.block1(PragueTs, blobTxs(1))
+      val status = chain.newPayload(block, Some(block.body.transactionList.map(networkForm)))
+      withClue(s"validationError=${status.validationError}: ") {
+        status.status shouldBe Invalid
+        status.latestValidHash shouldBe None
+        status.validationError.getOrElse("") should include("invalid transaction 0")
+        status.validationError.getOrElse("") should include("TYPE_3_TX_WITH_FULL_BLOBS")
+      }
+      chain.isStored(block) shouldBe false
+      chain.invalidBlocks shouldBe empty
     }
   }
 

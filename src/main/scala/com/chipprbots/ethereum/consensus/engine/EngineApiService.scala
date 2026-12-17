@@ -1034,7 +1034,22 @@ class EngineApiService(
               val actualBlobGas = block.header.blobGasUsed.getOrElse(BigInt(0))
               if actualBlobGas != expectedBlobGas then
                 Some(s"INCORRECT_BLOB_GAS_USED: expected $expectedBlobGas got $actualBlobGas")
-              else None
+              else
+                // EIP-4844 / EIP-7691 / EIP-7892: the block's blob gas at most the fork's MAX_BLOB_GAS_PER_BLOCK, at
+                // the block's own timestamp (the chain's blob schedule: Cancun, Prague, Osaka, BPO forks, Amsterdam).
+                // Import applies it in BlockHeaderValidatorSkeleton.validateBlobGasAgainstParent; go-ethereum in
+                // eip4844.VerifyEIP4844Header ("blob gas used %d exceeds maximum allowance %d"). Checked after the
+                // equality above, so the header's figure is the body's: the transactions' blobs exceed the allowance,
+                // execution-specs `check_transaction` BlobGasLimitExceededError (EEST
+                // TYPE_3_TX_MAX_BLOB_GAS_ALLOWANCE_EXCEEDED). The total bounds every running sum, so this is the
+                // same verdict as the per-transaction check.
+                val maxBlobGas = BlobGasUtils.maxBlobGasPerBlock(block.header.unixTimestamp, blockchainConfig)
+                if actualBlobGas > maxBlobGas then
+                  Some(
+                    s"TYPE_3_TX_MAX_BLOB_GAS_ALLOWANCE_EXCEEDED: blob gas used $actualBlobGas exceeds maximum " +
+                      s"allowance $maxBlobGas"
+                  )
+                else None
           else None
       }
       // EIP-4844 (newPayloadV3): the CL declares which versioned hashes it expects this
@@ -1306,8 +1321,11 @@ class EngineApiService(
     * checks the cap — never runs on this path, and an oversized payload was once executed and answered VALID (EEST
     * `test_block_at_rlp_size_limit_boundary[max_rlp_size_plus_1_byte]`). This adds that one rule, not the rest of the
     * body validation, which a payload already satisfies: `payloadToBlock` derives the transactions, ommers and
-    * withdrawals roots from the body itself, so the block-hash check covers them, and blob gas is checked above. The
-    * rule itself, fork gate included, is [[StdBlockValidator.validateBlockRLPSize]], the same one import applies.
+    * withdrawals roots from the body itself, so the block-hash check covers them. Of the blob gas rules, `newPayload`'s
+    * inline header checks above apply excessBlobGas against the parent, blobGasUsed equal to the body's blobs, and
+    * blobGasUsed at most the fork's MAX_BLOB_GAS_PER_BLOCK; they are copies of import's rules, not the header validator
+    * itself. The rule itself, fork gate included, is [[StdBlockValidator.validateBlockRLPSize]], the same one import
+    * applies.
     *
     * Placed where go-ethereum checks it. `BlockValidator.ValidateBody` opens with `IsOsaka(number, time) &&
     * block.Size() > params.MaxBlockSize` (8,388,608) → `ErrBlockOversized`, and `newPayload` reaches it only through
@@ -3393,16 +3411,53 @@ class EngineApiService(
 
   /** The payload's transactions, decoded in order; the first that does not decode is the error, worded as go-ethereum
     * words it.
+    *
+    * A payload carries each transaction in its canonical encoding, the one the header's transactionsRoot commits to
+    * (execution-apis: `TransactionType || TransactionPayload` or `LegacyTransaction`, EIP-2718). The shared decoder
+    * also reads an EIP-4844 blob transaction in its network form, `0x03 || rlp([tx_payload_body, blobs, commitments,
+    * proofs])` or EIP-7594's five-element form with a wrapper version, and drops the sidecar: `eth_sendRawTransaction`
+    * and the pooled-transaction paths rely on that (BlobTxSidecarWrapperSpec). In a block it is not a transaction:
+    * execution-specs does not decode it, and go-ethereum refuses it ("unexpected blob sidecar in transaction at index
+    * %d", `BlockValidator.ValidateBody`). It is refused here, before the block-hash check, as a transaction that does
+    * not decode (EEST TYPE_3_TX_WITH_FULL_BLOBS).
+    *
+    * More generally, the decoded transaction's encoding must be the bytes the payload carries: `payloadToBlock` derives
+    * the transactions root from the decoded transactions, so a decode that drops or normalises anything would otherwise
+    * bind the block hash to bytes the payload does not carry (go-ethereum derives the root from the bytes it decoded,
+    * sidecar included). For a payload whose bytes are canonical this holds by construction.
     */
   private def decodePayloadTransactions(payload: ExecutionPayload): Either[String, Seq[SignedTransaction]] =
     payload.transactions.zipWithIndex.foldLeft[Either[String, Vector[SignedTransaction]]](Right(Vector.empty)) {
       case (Right(decoded), (txBytes, index)) =>
-        scala.util.Try(txBytes.toArray.toSignedTransaction) match
-          case scala.util.Success(stx) => Right(decoded :+ stx)
+        val bytes = txBytes.toArray
+        scala.util.Try(bytes.toSignedTransaction) match
+          case scala.util.Success(stx) =>
+            val canonical = rlpEncode(SignedTransactionEnc(stx).toRLPEncodable)
+            if java.util.Arrays.equals(canonical, bytes) then Right(decoded :+ stx)
+            else if isBlobTxNetworkForm(bytes) then
+              Left(
+                s"invalid transaction $index: TYPE_3_TX_WITH_FULL_BLOBS: unexpected blob sidecar (network form) in " +
+                  "a payload transaction"
+              )
+            else Left(s"invalid transaction $index: not the transaction's canonical encoding")
           case scala.util.Failure(e) =>
             Left(s"invalid transaction $index: ${Option(e.getMessage).getOrElse(e.getClass.getSimpleName)}")
       case (failed, _) => failed
     }
+
+  /** Whether `bytes` are a type-3 transaction in its network form: the type byte, then a list whose first item is
+    * itself a list (the transaction body), where the canonical form's first item is the chain id, a scalar. go-ethereum
+    * `BlobTx.decode` tells the two apart the same way.
+    */
+  private def isBlobTxNetworkForm(bytes: Array[Byte]): Boolean =
+    bytes.nonEmpty && bytes(0) == Transaction.Type03 &&
+      scala.util
+        .Try(com.chipprbots.ethereum.rlp.rawDecodeExact(bytes.tail))
+        .toOption
+        .exists {
+          case com.chipprbots.ethereum.rlp.RLPList(_: com.chipprbots.ethereum.rlp.RLPList, _*) => true
+          case _                                                                               => false
+        }
 
   /** Convert an ExecutionPayload, whose transactions are already decoded, into a Block. */
   private def payloadToBlock(payload: ExecutionPayload, signedTxs: Seq[SignedTransaction]): Block =
