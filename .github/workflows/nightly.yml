@@ -101,7 +101,21 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '25'
-          cache: 'sbt'
+
+      # B-989: restore only. A scheduled or dispatched nightly runs in the default branch's cache scope but builds a
+      # staging commit, so it saves no cache: one it wrote would be read by every branch, release builds included. What
+      # it restores is the cache CI saves on a push to main (ci.yml: the same paths and key).
+      - name: Restore the sbt cache (read-only)
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cache/coursier
+            ~/.ivy2/cache
+            ~/.sbt
+          key: ${{ runner.os }}-sbt-25-${{ hashFiles('**/build.sbt', '**/build.properties', '**/Dependencies.scala', '**/plugins.sbt') }}
+          restore-keys: |
+            ${{ runner.os }}-sbt-25-
+            ${{ runner.os }}-sbt-
 
       - name: Set up SBT
         uses: ./.github/actions/setup-sbt
@@ -213,8 +227,8 @@ jobs:
           push: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.image.name }}-nightly
-          cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}-nightly
+          # B-989: read the layer cache docker.yml saves on main; write none (see the sbt cache steps)
+          cache-from: type=gha,scope=${{ matrix.image.name }}
 
       - name: Scan ${{ matrix.image.name }} image (Trivy)
         env:
@@ -309,7 +323,21 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '25'
-          cache: 'sbt'
+
+      # B-989: restore only. A scheduled or dispatched nightly runs in the default branch's cache scope but builds a
+      # staging commit, so it saves no cache: one it wrote would be read by every branch, release builds included. What
+      # it restores is the cache CI saves on a push to main (ci.yml: the same paths and key).
+      - name: Restore the sbt cache (read-only)
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cache/coursier
+            ~/.ivy2/cache
+            ~/.sbt
+          key: ${{ runner.os }}-sbt-25-${{ hashFiles('**/build.sbt', '**/build.properties', '**/Dependencies.scala', '**/plugins.sbt') }}
+          restore-keys: |
+            ${{ runner.os }}-sbt-25-
+            ${{ runner.os }}-sbt-
 
       - name: Set up SBT
         uses: ./.github/actions/setup-sbt
@@ -358,7 +386,21 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '25'
-          cache: 'sbt'
+
+      # B-989: restore only. A scheduled or dispatched nightly runs in the default branch's cache scope but builds a
+      # staging commit, so it saves no cache: one it wrote would be read by every branch, release builds included. What
+      # it restores is the cache CI saves on a push to main (ci.yml: the same paths and key).
+      - name: Restore the sbt cache (read-only)
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cache/coursier
+            ~/.ivy2/cache
+            ~/.sbt
+          key: ${{ runner.os }}-sbt-25-${{ hashFiles('**/build.sbt', '**/build.properties', '**/Dependencies.scala', '**/plugins.sbt') }}
+          restore-keys: |
+            ${{ runner.os }}-sbt-25-
+            ${{ runner.os }}-sbt-
 
       - name: Set up SBT
         uses: ./.github/actions/setup-sbt
