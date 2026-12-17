@@ -46,30 +46,53 @@ sbt runScapegoat && python3 -I scripts/ci/sast/scapegoat_count.py --budget .gith
 
 ## Q6. Probe dev nodes and the exposure probe (US4; after S5)
 
+Each node gets its own run directory; its `node.env` holds the PID, the endpoints and the paths that the probes take.
+The commands are the ones `scripts/probe/nightly_cell.sh` runs.
+
 ```bash
 sbt assembly
-scripts/probe/start_node.sh etc   # waits for block 3, prints the RPC and P2P ports
-scripts/probe/start_node.sh eth   # starts cl_driver.py, waits for block 3
-python3 -I scripts/probe/exposure.py --profile etc --out etc-exposure.json
+scripts/probe/start_node.sh etc --run-dir /tmp/probe-etc   # waits for block 3, prints node.env
+set -a; . /tmp/probe-etc/node.env; set +a
+python3 -I scripts/probe/exposure.py --expect "$PROBE_EXPECT" --http "$PROBE_HTTP" --ws "$PROBE_WS" \
+  --ipc "$PROBE_IPC" --pid "$PROBE_NODE_PID" --family etc --report-dir etc-exposure
+scripts/probe/stop_node.sh /tmp/probe-etc   # the defaults run starts a node of its own
+scripts/probe/defaults_exposure.sh etc --jar target/scala-*/fukuii-assembly-*.jar --commit "$(git rev-parse HEAD)" \
+  --report-dir etc-exposure-defaults
 ```
 
-**Expect**: `verdict: pass`, every namespace the profile enables listed, and no unexpected namespace. Run against the
-default `etc.conf` profile, only the default namespaces answer, on 127.0.0.1.
+For eth, `start_node.sh eth --run-dir /tmp/probe-eth` also starts `cl_driver.py`, and the exposure probe takes
+`--engine "$PROBE_ENGINE" --jwt-secret "$PROBE_JWT"` as well; its defaults run is `defaults_exposure.sh sepolia`.
+Q7 and Q8 need a node running: start it again for them.
+
+**Expect**: `etc-exposure/probe-report.json` with `verdict: pass`: every namespace the profile enables answers, no
+other does, and every socket of the node is on loopback. Against the shipped defaults (`etc.conf`), only the default
+namespaces answer, on 127.0.0.1.
 
 ## Q7. RPC fuzzer (US4, FR-008; after S6)
 
+With the eth node of Q6 running and its `node.env` sourced:
+
 ```bash
-python3 -I scripts/probe/rpc/fuzz.py --profile eth --seed 1 --budget-seconds 300 --out rpc-eth.json
+python3 -I scripts/probe/rpc/fuzz.py --http "$PROBE_HTTP" --ws "$PROBE_WS" --family eth --pid "$PROBE_NODE_PID" \
+  --metrics "$PROBE_METRICS" --node-log "$PROBE_NODE_LOG" --seed 1 --budget-seconds 300 --report-dir rpc-eth
 ```
 
-**Expect**: a report valid against `contracts/probe-report.schema.json`, `alive_after: true`, a head that advanced, and
-`verdict` pass or fail with counts per oracle. The same seed against the same commit sends the same requests (the
-request log digest is equal).
+`rpc/graphql_fuzz.py` takes the same arguments without `--ws`; `rpc/engine_fuzz.py` takes `--rpc "$PROBE_HTTP"
+--engine "$PROBE_ENGINE" --jwt-secret "$PROBE_JWT"` in place of `--http` and `--ws`.
+
+**Expect**: `rpc-eth/probe-report.json`, valid against `contracts/probe-report.schema.json`, with `alive_after: true`
+and `verdict` pass or fail with counts per oracle. The same seed against the same commit sends the same requests (the
+request digest printed at the end is equal). The Engine API fuzzer also needs the head to advance: a head that stands
+still is a `hang`.
 
 ## Q8. devp2p probe (US4, FR-009; after S7)
 
+With a node of Q6 running:
+
 ```bash
-sbt "Probe / runMain com.chipprbots.ethereum.probe.DevP2PProbe --profile etc --seed 1 --budget-seconds 300 --out p2p-etc.json"
+export FUKUII_PROBE_CP=$(sbt -batch -Dsbt.supershell=false "export Probe / fullClasspath" | tail -1)   # else it starts sbt
+python3 -I scripts/probe/devp2p_probe.py --run-dir /tmp/probe-etc --profile etc --out p2p-etc --seed 1 \
+  --budget-seconds 300
 ```
 
 **Expect**:

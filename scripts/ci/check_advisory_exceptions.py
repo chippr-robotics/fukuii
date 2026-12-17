@@ -27,6 +27,11 @@ def check(text: str, today: datetime.date) -> list[str]:
     for number, line in enumerate(text.splitlines(), start=1):
         stripped = line.strip()
         if stripped.startswith("allow-ghsas:"):
+            inline = stripped[len("allow-ghsas:"):].split("#", 1)[0].strip()
+            if inline not in ("", "[]"):
+                # a flow list (`[GHSA-…]`) or a scalar has no line per entry for its reason and expiry (B-991)
+                problems.append(f"line {number}: allow-ghsas must be a block list, one `- GHSA-…  # <reason>; "
+                                f"expires YYYY-MM-DD` per line, not `{inline}`")
             in_list = True
             continue
         if not in_list or not stripped or stripped.startswith("#"):

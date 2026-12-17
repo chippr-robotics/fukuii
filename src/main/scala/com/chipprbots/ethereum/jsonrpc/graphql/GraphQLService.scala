@@ -201,11 +201,44 @@ object GraphQLService:
     )
     violation
 
+  /** True when the nesting of the GraphQL text `query` is at most `maxDepth`: `{` and `[` count, except inside a
+    * comment (`#` to the end of the line), a string (`"…"`, which ends at an unescaped quote or at the end of the line)
+    * or a block string (`"""…"""`, in which `\"""` is an escaped delimiter). The JSON scanner of [[JsonDepthGuard]]
+    * knows neither comments nor block strings: a `"` in a comment would switch its counting off for the rest of the
+    * query, and braces in a comment would count (B-991). Like that scanner, this does not validate the text; it only
+    * decides whether the recursive parser may be given it.
+    */
+  private[graphql] def withinNesting(query: String, maxDepth: Int = JsonDepthGuard.MaxDepth): Boolean =
+    val n = query.length
+    def lineEnd(at: Int): Boolean = query.charAt(at) == '\n' || query.charAt(at) == '\r'
+    def blockQuote(at: Int): Boolean = query.startsWith("\"\"\"", at)
+    var level = 0
+    var ok = true
+    var i = 0
+    while ok && i < n do
+      query.charAt(i) match
+        case '#' =>
+          while i < n && !lineEnd(i) do i += 1
+        case '"' if blockQuote(i) =>
+          i += 3
+          while i < n && !blockQuote(i) do i += (if query.startsWith("\\\"\"\"", i) then 4 else 1)
+          i += 2 // onto the last quote of the closing delimiter
+        case '"' =>
+          i += 1
+          while i < n && query.charAt(i) != '"' && !lineEnd(i) do i += (if query.charAt(i) == '\\' then 2 else 1)
+        case '{' | '[' =>
+          level += 1
+          ok = level <= maxDepth
+        case '}' | ']' => if level > 0 then level -= 1
+        case _         => ()
+      i += 1
+    ok
+
   /** The query text, parsed once its nesting is within the shared bound (the parser recurses per selection set). */
   private[graphql] def guardedParse(query: String): scala.util.Try[Document] =
     if query.length > MaxQueryChars then
       scala.util.Failure(new IllegalArgumentException(s"the query is longer than $MaxQueryChars characters"))
-    else if JsonDepthGuard.withinDepth(query) then QueryParser.parse(query)
+    else if withinNesting(query) then QueryParser.parse(query)
     else scala.util.Failure(new IllegalArgumentException(JsonDepthGuard.Message))
 
   /** Parses an incoming HTTP body into a GraphQL request. Accepts:

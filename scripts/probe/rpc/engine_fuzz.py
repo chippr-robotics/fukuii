@@ -66,6 +66,19 @@ def bad_tokens(secret: bytes, rng: random.Random) -> dict[str, str | None]:
     }
 
 
+def stalled_head(seed: int, before: health.Snapshot, after: health.Snapshot) -> report.Reproducer | None:
+    """A `hang` reproducer when the node still answers but its head did not advance while the Engine API was fuzzed.
+
+    The consensus-layer driver keeps building blocks for the whole run, so a head that stands still is a failure, and it
+    is counted in the report: an exit status of 1 with a `pass` report would contradict itself (B-991). A node that does
+    not answer is the report's `alive_after`, which fails it already.
+    """
+    if not after.alive or (before.head is not None and after.head is not None and after.head > before.head):
+        return None
+    return report.Reproducer("engine/head", "hang", f"seed {seed}",
+                             f"head {before.head} -> {after.head}: the chain did not advance during the run")
+
+
 def run(a: argparse.Namespace) -> int:
     if a.family != "eth":
         raise SystemExit("engine_fuzz.py runs against the ETH probe node only")
@@ -131,7 +144,10 @@ def run(a: argparse.Namespace) -> int:
         failures["log_error"] += after.log.errors
         repros.append(report.Reproducer("engine/log", "log_error", f"seed {seed}",
                                         f"{after.log.errors} ERROR line(s); {', '.join(after.log.exceptions[:20])}"))
-    advanced = before.head is not None and after.head is not None and after.head > before.head
+    stall = stalled_head(seed, before, after)
+    if stall is not None:
+        failures["hang"] += 1
+        repros.append(stall)
     print(f"engine fuzz: {n} cases in {elapsed_total:.0f}s, request digest {digest.hexdigest()[:16]}, "
           f"head {before.head} -> {after.head}, failures {dict(sorted(failures.items())) or 'none'}", flush=True)
     if a.report_dir:
@@ -141,7 +157,7 @@ def run(a: argparse.Namespace) -> int:
                                    "head_before": before.head, "head_after": after.head},
                            failures=dict(failures))
         print(f"report: {report.write(rep, Path(a.report_dir), repros)}")
-    return 1 if failures or not after.alive or not advanced else 0
+    return 1 if failures or not after.alive else 0
 
 
 def main(argv: list[str] | None = None) -> int:
