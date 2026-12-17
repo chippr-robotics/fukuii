@@ -464,12 +464,14 @@ def main():
     sub.add_parser("frames")
     sub.add_parser("keys")
     import safe
+    import safe1271
     import staking
     staking.add_commands(sub)
     safe.add_commands(sub)
+    safe1271.add_commands(sub)
     args = p.parse_args()
     r = Run(args)
-    {"preflight": preflight, "frames": frames, "keys": keys, **staking.COMMANDS, **safe.COMMANDS}[args.command](r)
+    {"preflight": preflight, "frames": frames, "keys": keys, **staking.COMMANDS, **safe.COMMANDS, **safe1271.COMMANDS}[args.command](r)
     return r.finish()
 
 

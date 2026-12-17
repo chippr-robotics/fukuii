@@ -133,8 +133,30 @@ presigned transaction carries 100,000. The contracts go to ordinary addresses in
 So an existing Safe keeps working after its owners move to leanSPHINCS, but only through on-chain approval: each owner
 approves the hash in its own transaction, or sends the execution. A signature collected off chain from an upgraded
 owner no longer counts, and the Safe has to be told nothing: it stops accepting the revoked key by itself. Off-chain
-collection would need a wallet that implements EIP-1271 over a leanSPHINCS claim; that is not tested. A Safe cannot
+collection would need a wallet that implements EIP-1271 over a leanSPHINCS claim; section H tests one. A Safe cannot
 itself send a frame transaction, since it has no `APPROVE`.
+
+### H. A leanSPHINCS owner contract through EIP-1271 (`safe-1271`, B-992)
+
+Can a Safe owner sign off chain with leanSPHINCS? `LeanSphincsOwner` (`scripts/hegota-devnet/contracts/`) is a
+contract owner whose `isValidSignature` checks a leanSPHINCS signature. EIP-8141's protocol verifier cannot be called
+from a contract (only a PROOF frame evaluates it), so the contract verifies in EVM code: a port of fukuii's
+`LeanSphincs.scala`. Its signature bytes are EIP-8141's proof, `pk || signature`, over the 32-byte hash followed by
+four zero bytes, so one signer serves both. Safe v1.4.1 calls the legacy form `isValidSignature(bytes, bytes)` (magic
+`0x20c13b0b`) with the EIP-712 pre-image; the contract also answers the `bytes32` form (`0x1626ba7e`). A refusal
+answers no magic value and does not revert, so the Safe reports `GS024`.
+
+Before the contract went on chain, a Python mirror of its code agreed with `py_lean_pq` on 324 cases: 12 valid
+signatures, 12 over the wrong message and 300 random bit flips.
+
+| # | Case | Expected | Status |
+|---|---|---|---|
+| H1 | The verifier, as a state override in `eth_call`: valid signatures over four messages | true, and `py_lean_pq` agrees | pending |
+| H2 | A byte flipped in each part of the proof (key, R, FORS leaf and path, each layer's counter, chain values and auth path); another message; another key; the wrong key hash; one byte short or long | false, with no revert, as `py_lean_pq` | pending |
+| H3 | Deploy the owner contract for a fresh key; both EIP-1271 forms | the magic value for the owner's signature, none for another key's | pending |
+| H4 | A 1-of-1 Safe owned by the contract: a signature over another hash, another key's, one cut short | `GS024` on fukuii and the reference | pending |
+| H5 | The same Safe with the owner's signature (v=0, the proof in the dynamic part) | executes | pending |
+| H6 | A 2-of-2 Safe, an ECDSA owner and the contract: another key's signature, then the owner's | `GS024`, then executes | pending |
 
 For E1 to E4, `requestsHash` must not be the empty one and must equal the reference's. The deposit encoding was first
 checked against 8 deposits already on the chain: data root and BLS signature reproduce.
