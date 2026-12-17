@@ -28,6 +28,7 @@ import engine_fuzz  # noqa: E402
 import fuzz  # noqa: E402
 import generate  # noqa: E402
 import graphql_fuzz  # noqa: E402
+import health  # noqa: E402
 import methods  # noqa: E402
 import openrpc  # noqa: E402
 import oracle  # noqa: E402
@@ -416,6 +417,22 @@ class EngineTest(unittest.TestCase):
         import test_probe
         for name, v in tokens.items():
             self.assertFalse(v is not None and v.startswith("Bearer ") and _verifies(v, secret, test_probe), name)
+
+    def test_a_stalled_head_is_a_counted_hang(self) -> None:
+        def snap(alive: bool, head: int | None) -> health.Snapshot:
+            return health.Snapshot(alive=alive, client=None, head=head, heap_mb=None, log=health.LogReading())
+
+        self.assertIsNone(engine_fuzz.stalled_head(1, snap(True, 3), snap(True, 9)))
+        self.assertIsNone(engine_fuzz.stalled_head(1, snap(True, 3), snap(False, None)))  # alive_after fails it
+        for before, after in ((3, 3), (3, None), (None, 9)):
+            stall = engine_fuzz.stalled_head(1, snap(True, before), snap(True, after))
+            self.assertIsNotNone(stall, (before, after))
+            self.assertEqual(stall.failure, "hang")
+        # counted, the report says fail, as the exit status does
+        rep = report.build(probe="rpc", family="eth", commit="0" * 40, seed=1, budget_seconds=1, elapsed_seconds=1,
+                           cases=1, health={"alive_before": True, "alive_after": True, "head_before": 3,
+                                            "head_after": 3}, failures={"hang": 1})
+        self.assertEqual(rep["verdict"], "fail")
 
 
 def _verifies(header: str, secret: bytes, test_probe: Any) -> bool:

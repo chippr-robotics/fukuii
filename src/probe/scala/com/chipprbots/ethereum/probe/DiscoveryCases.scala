@@ -161,7 +161,8 @@ object DiscoveryCases:
     // hash and signature
     c += v4("ping-bad-hash", Expect.Silence)((_, id) => Bytes.flip(sign(id, 0x01, ping(now + 20, None, port)), 0))
     c += v4("ping-bad-signature-bytes", Expect.Silence)((_, id) =>
-      rehash(sign(id, 0x01, ping(now + 20, None, port))).patch(32, new Array[Byte](65), 65)
+      // the signature zeroed first and the hash recomputed after, so the hash check passes and recovery meets the zeros
+      rehash(sign(id, 0x01, ping(now + 20, None, port)).patch(32, new Array[Byte](65), 65))
     )
     c += v4("ping-signature-v-5", Expect.Silence)((_, id) =>
       val p = sign(id, 0x01, ping(now + 20, None, port))

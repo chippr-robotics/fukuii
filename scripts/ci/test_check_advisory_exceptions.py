@@ -34,6 +34,11 @@ CASES: list[tuple[str, str, int]] = [
     ("invalid date", HEAD + "  - GHSA-abcd-efgh-ijkl  # r; expires 2027-02-30\n", 1),
     ("not an advisory id", HEAD + "  - CVE-2026-1234  # r; expires 2027-01-01\n", 1),
     ("the next key ends the list", HEAD + "  - GHSA-abcd-efgh-ijkl  # r; expires 2027-01-01\n" + TAIL, 0),
+    ("empty list with a comment", "allow-ghsas: []  # none accepted\n", 0),
+    ("a flow list has no line for a reason (B-991)", "allow-ghsas: [GHSA-abcd-efgh-ijkl]\n" + TAIL, 1),
+    ("a flow list with a trailing comment (B-991)",
+     "allow-ghsas: [GHSA-abcd-efgh-ijkl]  # r; expires 2027-01-01\n", 1),
+    ("a scalar (B-991)", "allow-ghsas: GHSA-abcd-efgh-ijkl\n", 1),
 ]
 
 
