@@ -317,7 +317,7 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
 
               val code = if conflict then ByteString(INVALID.code) else context.inputData
 
-              val env = ExecEnv(context, code, contractAddr).copy(inputData = ByteString.empty)
+              val env = ExecEnv(context, code, contractAddr).copy(inputData = ByteString.empty, beingCreated = true)
 
               // EIP-6780: `contractAddr` is created *in this transaction*. Record it explicitly — it cannot be
               // inferred from `originalWorld` below, because `originInitialisedAccount` deliberately contains the
@@ -496,11 +496,24 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
   private def saveNewContract(context: PC, address: Address, result: PR, config: EvmConfig): PR =
     val tracing = DebugTrace.enabledForBlock(context.blockHeader.number.value)
 
-    val out: PR =
+    // EIP-7851 @ d108f5a9 (EIPs#12947): a creation whose initcode recorded a pending indicator for the account it
+    // creates deposits that indicator as the account's code when it returns empty data, and fails when it returns any.
+    // Only this account's entry: another account's pending indicator goes on to the top-level write (`VM.run`).
+    val pendingIndicator: Option[ByteString] =
+      if result.error.isDefined || result.pendingDelegations.isEmpty then None
+      else result.pendingDelegations.get(address).map(SetCodeTransaction.addressToEcdsaDisabledDelegation)
+
+    val rawOut: PR =
       if result.error.isDefined then
         if result.error.contains(RevertOccurs) then result else result.copy(gasRemaining = 0)
+      else if pendingIndicator.isDefined && result.returnData.nonEmpty then
+        // "the creation fails with an exceptional halt, as when the returned code is invalid": the account would
+        // otherwise have to choose between two codes
+        result.copy(error = Some(InvalidCode), gasRemaining = 0).withStateGasRestoredToBaseline
       else
-        val contractCode = result.returnData
+        // The 23 bytes of the indicator are charged as any code deposit under the active fork (EIP-8037's state gas
+        // included, and the frame-transaction pool rule below), and are not rejected for starting with 0xef.
+        val contractCode = pendingIndicator.getOrElse(result.returnData)
 
         // EIP-8037 splits the code-deposit charge across both dimensions: the durable bytes are state gas
         // at CPSB each, and only the hashing work — 6 per 32-byte word — stays in execution gas. The
@@ -520,7 +533,8 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
         val codeStoreOutOfGas = result.gasRemaining < codeDepositExecutionCost + stateCostFromGasLeft ||
           (context.frameTx.isDefined && stateCostFromGasLeft > 0)
         // EIP-3541: Reject new contracts starting with 0xEF byte
-        val startsWithEF = config.eip3541Enabled && contractCode.nonEmpty && contractCode.head == 0xef.toByte
+        val startsWithEF =
+          config.eip3541Enabled && pendingIndicator.isEmpty && contractCode.nonEmpty && contractCode.head == 0xef.toByte
 
         if startsWithEF then
           // EIP-3541: Code starting with 0xEF byte causes exceptional abort
@@ -569,8 +583,14 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
             stateGasReservoir = result.stateGasReservoir - (codeDepositStateCost - stateCostFromGasLeft),
             evmStateGasUsed = result.evmStateGasUsed + codeDepositStateCost,
             stateGasFromGasLeft = result.stateGasFromGasLeft + stateCostFromGasLeft,
-            world = result.world.saveCode(address, result.returnData)
+            world = result.world.saveCode(address, contractCode)
           )
+
+    // The deposit consumed this account's pending indicator; no other account's is touched.
+    val out: PR =
+      if pendingIndicator.isDefined && rawOut.error.isEmpty then
+        rawOut.copy(pendingDelegations = rawOut.pendingDelegations - address)
+      else rawOut
 
     if tracing then
       val contractCodeSize = result.returnData.size
