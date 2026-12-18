@@ -106,10 +106,10 @@ object ChainFacts:
   val MainNetworks: Set[BigInt] = Set(BigInt(1), BigInt(61))
 
   /** The chain ids of the public test networks the node ships a configuration for, or is likely to be pointed at:
-    * Mordor, Sepolia, Holesky, Hoodi, Platåberget and hegota-devnet-0.
+    * Mordor, Sepolia, Holesky, Hoodi and Platåberget.
     */
   val TestNetworks: Set[BigInt] =
-    Set(BigInt(63), BigInt(11155111L), BigInt(17000), BigInt(560048), BigInt(7091047534L), BigInt(705632405))
+    Set(BigInt(63), BigInt(11155111L), BigInt(17000), BigInt(560048), BigInt(7091047534L))
 
   /** The facts of a chain's configuration. The family comes from `networkType` (C-4), not from whether timestamp forks
     * are configured.
@@ -180,8 +180,8 @@ object ChainFacts:
     val named = MilestoneLog.namedMilestones(ForkBlockNumbers.Empty, EtcForkSchedule.Empty, forks, NetworkType.ETH)
     // The optional forks, Bogota and BPO3..BPO5 (B-443), are listed when a chain schedules them and are never "not
     // scheduled": unlike the named forks, no network is expected to reach them, as go-ethereum's banner prints a BPO fork
-    // only when it is set. Bogotá (Hegotá's EL fork, spec 032 FR-012) is listed the same way: of the shipped chains
-    // only hegota-devnet-0 schedules it, and naming it "not scheduled" on every other ETH chain would announce a fork
+    // only when it is set. Bogotá (Hegotá's EL fork, spec 032 FR-012) is listed the same way: no shipped chain
+    // schedules it, and naming it "not scheduled" on every other ETH chain would announce a fork
     // whose scope is not yet decided.
     val timestampForks =
       named.filter(m => m.group == MilestoneGroup.EthTimestamp || m.group == MilestoneGroup.EthOptional)

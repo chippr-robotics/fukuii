@@ -21,7 +21,7 @@ enum MilestoneGroup:
   /** An ETH timestamp fork every network is expected to reach, Shanghai to BPO2. */
   case EthTimestamp
 
-  /** An ETH timestamp fork listed only when a chain schedules it: Bogotá (only hegota-devnet-0) and BPO3..BPO5. */
+  /** An ETH timestamp fork listed only when a chain schedules it: Bogotá (no shipped chain schedules it) and BPO3..BPO5. */
   case EthOptional
 
 /** A fork by name, and how the configuration activates it: by block or by timestamp, or `None` when the configuration

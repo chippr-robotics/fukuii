@@ -13,7 +13,7 @@ import com.chipprbots.ethereum.testing.Tags.*
 class EngineApiDefaultSpec extends AnyFlatSpec with Matchers:
 
   private val NeedConsensusClient: Seq[String] =
-    Seq("eth", "sepolia", "hoodi", "ephemery", "plataberget", "hegota-devnet-0")
+    Seq("eth", "sepolia", "hoodi", "ephemery", "plataberget")
   private val NoConsensusClient: Seq[String] = Seq("etc", "mordor", "gorgoroth")
 
   /** The configuration of `fukuii <network>`: the shipped conf/<network>.conf over the defaults. */

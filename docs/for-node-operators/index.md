@@ -33,7 +33,6 @@ From a release archive the launcher is `./bin/fukuii`. The launcher applies the 
 | [Mining Operations](../runbooks/mining-operations.md) | ETC Ethash mining |
 | [Checkpoint Service](../runbooks/checkpoint-service.md) | Fast ETC/Mordor bootstrap from a trusted checkpoint |
 | [Hoodi](../runbooks/hoodi.md) and [Ephemery](../runbooks/ephemery.md) | The built-in Ethereum testnets |
-| [hegota-devnet-0](../runbooks/hegota-devnet-0.md) | The built-in Hegotá devnet (short-lived, can be reset or end without notice) |
 | [Known Issues](../runbooks/known-issues.md) | Current problems and workarounds |
 
 ## Network Information
@@ -47,7 +46,6 @@ From a release archive the launcher is `./bin/fukuii`. The launcher applies the 
 | Hoodi | `hoodi` | 560048 | 560048 | Required |
 | Ephemery | `ephemery` | 39438000 + iteration | same as chain ID | Required |
 | Platåberget | `plataberget` | 7091047534 | 7091047534 | Required |
-| hegota-devnet-0 (Hegotá devnet) | `hegota-devnet-0` | 705632405 | 705632405 | Required |
 
 On the networks that need a consensus client the Engine API listens on `localhost:8551`, and the JWT secret is
 `<datadir>/jwt.hex`, created at first start. Pass that file to the consensus client's `--execution-jwt`.

@@ -161,7 +161,6 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     "sepolia" -> Address("0x7f02c3e3c98b133055b8b348b2ac625669ed295d"),
     "plataberget" -> MainnetDepositContract,
     "hoodi" -> Address("0x00000000219ab540356cBB839Cbe05303d7705Fa"), // eth-clients/hoodi, go-ethereum HoodiChainConfig
-    "hegota-devnet-0" -> MainnetDepositContract, // devnet-0 genesis.json depositContractAddress
     "hive" -> MainnetDepositContract
   )
 
@@ -212,27 +211,16 @@ class ChainConfigMatrixSpec extends AnyFlatSpec with Matchers:
     parsed.isAmsterdamTimestamp(Timestamp(360L)) shouldBe true
   }
 
-  // ── Bogotá stays dormant (spec 032 FR-012, slice 7), but on hegota-devnet-0 (spec 033 T009) ──
+  // ── Bogotá stays dormant (spec 032 FR-012, slice 7) ──
   //
-  // Hegotá's execution-layer fork has no mainnet or public-testnet date, so no shipped chain but the hegota-devnet-0
-  // devnet may set it: a node that did would fork off its chain at that timestamp with Amsterdam's rules where peers
-  // run Hegotá's. The devnet runs Bogotá since 1797254880 (its genesis.json `bogotaTime`).
-  private val BogotaScheduled: Map[String, Long] = Map("hegota-devnet-0" -> 1797254880L)
-
-  "every shipped chain config" should "leave bogota-timestamp unset, but hegota-devnet-0's (FR-012)" taggedAs (
-    UnitTest
-  ) in {
-    shippedChainNames should contain("hegota-devnet-0")
-    shippedChainNames.filterNot(BogotaScheduled.contains).foreach { name =>
+  // Hegotá's execution-layer fork has no mainnet or public-testnet date, so no shipped chain may set it: a node that
+  // did would fork off its chain at that timestamp with Amsterdam's rules where peers run Hegotá's. A devnet declares
+  // it on its own branch (B-1022), never in a shipped chain list.
+  "every shipped chain config" should "leave bogota-timestamp unset (FR-012)" taggedAs (UnitTest) in {
+    shippedChainNames.foreach { name =>
       withClue(s"$name-chain.conf declared a Bogota activation timestamp: ") {
         shippedChain(name).forkTimestamps.bogotaTimestamp shouldBe None
         shippedChain(name).isBogotaTimestamp(Timestamp(Long.MaxValue)) shouldBe false
-      }
-    }
-    BogotaScheduled.foreach { (name, bogota) =>
-      withClue(s"$name-chain.conf: ") {
-        shippedChain(name).networkType shouldBe NetworkType.ETH
-        shippedChain(name).forkTimestamps.bogotaTimestamp shouldBe Some(bogota)
       }
     }
   }
