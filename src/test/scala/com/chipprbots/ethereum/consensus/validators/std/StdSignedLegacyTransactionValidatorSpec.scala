@@ -234,7 +234,9 @@ class StdSignedLegacyTransactionValidatorSpec extends AnyFlatSpec with Matchers:
     ConsensusTest
   ) in {
     val overBlockGas =
-      signedTxAfterHomestead.copy(tx = txAfterHomestead.copy(gasLimit = GasAmount(blockHeaderAfterHomestead.gasLimit.value + 1)))
+      signedTxAfterHomestead.copy(tx =
+        txAfterHomestead.copy(gasLimit = GasAmount(blockHeaderAfterHomestead.gasLimit.value + 1))
+      )
     val withBaseFee = blockHeaderAfterHomestead.copy(extraFields =
       BlockHeader.HeaderExtraFields.HefPostOlympia(txAfterHomestead.gasPrice.value + 1)
     )
@@ -254,7 +256,9 @@ class StdSignedLegacyTransactionValidatorSpec extends AnyFlatSpec with Matchers:
     ConsensusTest
   ) in {
     val overBlockGas =
-      signedTxAfterHomestead.copy(tx = txAfterHomestead.copy(gasLimit = GasAmount(blockHeaderAfterHomestead.gasLimit.value + 1)))
+      signedTxAfterHomestead.copy(tx =
+        txAfterHomestead.copy(gasLimit = GasAmount(blockHeaderAfterHomestead.gasLimit.value + 1))
+      )
     StdSignedTransactionValidator.validate(
       stx = overBlockGas,
       senderAccount = senderAccountAfterHomestead.copy(balance = UInt256(upfrontGasCost / 2)),
