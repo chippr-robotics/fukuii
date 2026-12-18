@@ -123,7 +123,7 @@ jobs:
           fi
           out gt2 "$main/(domain/UInt256|vm/Stack\.scala$|rlp/UInt256RLP)|$test/domain/(UInt256Differential|UInt256AllocationSpec|oracle/)|$test/vm/WordStack|^scripts/spec021/"
           out memory "$main/(domain/UInt256|vm/Memory\.scala$)|$test/vm/(MemoryDifferential|SubjectMemory|oracle/)|^scripts/spec021/"
-          out ecdsa '^crypto/src/main/scala/com/chipprbots/ethereum/crypto/ECDSASignature\.scala$|^crypto/src/test/scala/com/chipprbots/ethereum/crypto/ECDSARecoveryDifferential'
+          out ecdsa '^modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/ECDSASignature\.scala$|^modules/crypto/src/test/scala/com/chipprbots/ethereum/crypto/ECDSARecoveryDifferential'
           cat "$GITHUB_OUTPUT"
 
       - name: Read the Tier 1 shards (project/tier1-shards.txt)

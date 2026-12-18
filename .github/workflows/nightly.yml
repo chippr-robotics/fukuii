@@ -411,7 +411,7 @@ jobs:
       - name: Count against the budget
         run: >-
           python3 -I scripts/ci/sast/scapegoat_count.py --budget .github/scapegoat-budget.txt
-          --summary "$GITHUB_STEP_SUMMARY" target bytes/target crypto/target rlp/target
+          --summary "$GITHUB_STEP_SUMMARY" target modules/bytes/target modules/crypto/target modules/rlp/target
 
       - name: Upload reports
         if: always()

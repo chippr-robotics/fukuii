@@ -192,7 +192,7 @@ Mark `ContractTest` as `@Ignore` with detailed comment.
 - `src/main/scala/com/chipprbots/ethereum/ledger/BlockPreparator.scala` - Gas refund calculation
 - `src/main/scala/com/chipprbots/ethereum/vm/VM.scala` - VM execution and gas tracking
 - `src/main/scala/com/chipprbots/ethereum/domain/Address.scala` - Keccak-256 hashing
-- `crypto/src/main/scala/com/chipprbots/ethereum/crypto/package.scala` - Crypto functions
+- `modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/package.scala` - Crypto functions
 
 **Fixture issue identified**:
 - `src/it/resources/txExecTest/purchaseContract/stateTree.txt` - Account codeHash needed update

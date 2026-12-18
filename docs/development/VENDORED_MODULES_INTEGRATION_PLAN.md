@@ -1,6 +1,10 @@
 # Vendored Modules Integration Plan
 
-> **Status: Not implemented.** This plan was drafted but never executed. The vendored modules (`bytes/`, `crypto/`, `rlp/`, `scalanet/`) remain as separate SBT subprojects in `build.sbt`. Treat this document as a proposal to revisit, not as a record of completed work.
+> **Status: Retired (2026-12-18).** The project chose the opposite direction: the libraries moved into
+> `modules/` as separate sbt projects in the standard layout, and code with no dependency on the node moves
+> into its module rather than into the node. The rule and the module list are in `ARCHITECTURE.md`
+> ("Modules"). This document is kept as a record of the proposal; its paths (`bytes/`, `crypto/`, `rlp/`,
+> `scalanet/`) are the pre-move layout.
 
 ## Executive Summary
 

@@ -29,7 +29,7 @@ root="$(git rev-parse --show-toplevel)"
 cd "$root"
 
 # The main sources of every module (SC-004). Tests, fixtures and benchmarks are not scanned.
-targets=(src/main/scala bytes/src crypto/src rlp/src scalanet/src scalanet/discovery/src)
+targets=(src/main/scala modules/bytes/src modules/crypto/src modules/rlp/src modules/scalanet/src/main/scala modules/scalanet-discovery/src/main/scala)
 
 args=(scan --metrics=off --disable-version-check --config .semgrep/rules --json-output "$json")
 [ -n "$sarif" ] && args+=(--sarif-output "$sarif")

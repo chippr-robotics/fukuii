@@ -157,7 +157,7 @@ the codebase evolves quickly. If a path has moved, search for the file by name.
 - Domain: `Block.scala`, `BlockHeader.scala`, `Transaction.scala` — ETH-specific
   post-Cancun fields (`withdrawalsRoot`, `excessBlobGas`, etc.)
 - **No mining module** — never touch `consensus/mining/` for ETH work (ETC only)
-- Crypto: `crypto/src/main/scala/com/chipprbots/ethereum/crypto/` — shared
+- Crypto: `modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/` — shared
 
 ## Hard constraints
 

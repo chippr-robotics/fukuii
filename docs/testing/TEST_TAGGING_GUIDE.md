@@ -23,8 +23,8 @@ See the Tags.scala file for complete documentation of all available tags.
 |-----------|--------------|
 | `src/test/scala/.../db/` | `UnitTest, DatabaseTest` |
 | `src/test/scala/.../vm/` | `UnitTest, VMTest` |
-| `crypto/src/test/` | `UnitTest, CryptoTest` |
-| `rlp/src/test/` | `UnitTest, RLPTest` |
+| `modules/crypto/src/test/` | `UnitTest, CryptoTest` |
+| `modules/rlp/src/test/` | `UnitTest, RLPTest` |
 | `src/it/scala/.../ethtest/` | `IntegrationTest, EthereumTest, SlowTest` |
 | `src/it/scala/.../sync/` | `IntegrationTest, SyncTest, SlowTest` |
 

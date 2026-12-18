@@ -33,6 +33,7 @@ on:
     branches: [staging, main]
     paths:
       - 'src/main/**'
+      - 'modules/**'
       - 'src/test/scala/com/chipprbots/ethereum/ledger/Eest*'
       - 'src/test/scala/com/chipprbots/ethereum/consensus/engine/EestBuilderReplay.scala'
       - 'src/test/scala/com/chipprbots/ethereum/consensus/engine/EngineApiFramePoolBuildSpec.scala'
@@ -63,6 +64,7 @@ jobs:
     with:
       paths: |
         src/main/
+        modules/
         src/test/scala/com/chipprbots/ethereum/ledger/Eest*
         src/test/scala/com/chipprbots/ethereum/consensus/engine/EestBuilderReplay.scala
         src/test/scala/com/chipprbots/ethereum/consensus/engine/EngineApiFramePoolBuildSpec.scala
