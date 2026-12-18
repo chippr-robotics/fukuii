@@ -81,19 +81,19 @@ C4Component
         Component(mpt, "MPT", "Merkle Patricia Trie")
     }
 
-    Container_Boundary(bytes_mod, "bytes/ (Vendored Module)") {
+    Container_Boundary(bytes_mod, "modules/bytes/ (Module)") {
         Component(bytes, "Bytes Utils", "Hex, ByteString utilities")
     }
 
-    Container_Boundary(crypto_mod, "crypto/ (Vendored Module)") {
+    Container_Boundary(crypto_mod, "modules/crypto/ (Module)") {
         Component(crypto, "Crypto", "ECDSA, ECIES, zkSNARK")
     }
 
-    Container_Boundary(rlp_mod, "rlp/ (Vendored Module)") {
+    Container_Boundary(rlp_mod, "modules/rlp/ (Module)") {
         Component(rlp, "RLP Codec", "Recursive Length Prefix encoding")
     }
 
-    Container_Boundary(scalanet_mod, "scalanet/ (Vendored Module)") {
+    Container_Boundary(scalanet_mod, "modules/scalanet/ (Module)") {
         Component(scalanet, "Scalanet", "Low-level networking, TCP")
         Component(discovery, "Discovery", "Peer discovery, Kademlia DHT")
     }

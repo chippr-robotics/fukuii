@@ -96,8 +96,8 @@ object Dependencies {
     )
   }
 
-  // Scalanet is now vendored locally in scalanet/ directory
-  // See scalanet/ATTRIBUTION.md for details
+  // Scalanet is now vendored locally in modules/scalanet/ directory
+  // See modules/scalanet/ATTRIBUTION.md for details
   val network: Seq[ModuleID] = Seq.empty
 
   // Dependencies for scalanet module

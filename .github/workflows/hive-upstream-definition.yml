@@ -20,6 +20,7 @@ on:
     paths:
       - 'hive/**'
       - 'src/**'
+      - 'modules/**'
       - 'scripts/hive/**'
       - '.github/workflows/_hive-sim.yml'
       - '.github/workflows/hive-upstream-definition.yml'

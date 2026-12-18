@@ -72,7 +72,8 @@ class WalWriteRatchetSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "look in the main sources of a module as well" taggedAs UnitTest in {
-    val outcome = check("crypto/src/main/scala/b/Bulk.scala" -> "class Bulk:\n  val o = options.setDisableWAL(true)\n")
+    val outcome =
+      check("modules/crypto/src/main/scala/b/Bulk.scala" -> "class Bulk:\n  val o = options.setDisableWAL(true)\n")
     withClue(outcome.output)(outcome.exit shouldBe 1)
   }
 

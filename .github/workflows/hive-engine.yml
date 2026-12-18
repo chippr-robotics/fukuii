@@ -46,6 +46,7 @@ jobs:
     with:
       paths: |
         src/
+        modules/
         build.sbt
         version.sbt
         project/

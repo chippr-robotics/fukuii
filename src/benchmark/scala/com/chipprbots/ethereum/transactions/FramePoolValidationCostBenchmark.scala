@@ -117,7 +117,7 @@ class FramePoolValidationCostBenchmark extends AnyFlatSpec with Matchers:
 
   /** A file of the crypto module's test resources (not on the root's classpath), found from the working directory. */
   private def cryptoResource(name: String): Path =
-    val rel = Paths.get("crypto/src/test/resources/leansphincs/lean-sphincs-e03316d", name)
+    val rel = Paths.get("modules/crypto/src/test/resources/leansphincs/lean-sphincs-e03316d", name)
     Iterator
       .iterate(Paths.get("").toAbsolutePath)(_.getParent)
       .takeWhile(_ != null)

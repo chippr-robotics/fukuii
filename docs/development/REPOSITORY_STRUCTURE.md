@@ -6,11 +6,13 @@ This document provides an overview of the Fukuii repository organization to help
 
 ```
 fukuii/
-├── src/                    # Main application source code
-├── bytes/                  # Vendored: Bytes manipulation library
-├── crypto/                 # Vendored: Cryptographic utilities
-├── rlp/                    # Vendored: RLP encoding/decoding
-├── scalanet/               # Vendored: Networking library (from IOHK)
+├── src/                    # The node's source code (sbt project `node`)
+├── modules/                # Library modules, one sbt project each
+│   ├── bytes/              # Bytes manipulation library
+│   ├── crypto/             # Cryptographic utilities
+│   ├── rlp/                # RLP encoding/decoding
+│   ├── scalanet/           # Networking library (from IOHK)
+│   └── scalanet-discovery/ # Peer discovery on top of scalanet
 ├── docker/                 # Docker configurations and compose files
 ├── docs/                   # Documentation (ADRs, runbooks, guides)
 ├── ets/                    # Ethereum Test Suite configuration
@@ -42,23 +44,21 @@ The main Fukuii application source code, following standard SBT/Scala convention
   - `bin/` - Launcher scripts
   - `conf/` - Configuration templates
 
-### Vendored Libraries
+### Library Modules (`modules/`)
 
-These libraries were vendored (copied into the repository) to provide better control over dependencies and ensure Scala 3 compatibility:
+These libraries were vendored (copied into the repository) to provide better control over dependencies and ensure Scala 3 compatibility. Each is its own sbt project under `modules/`, in the standard layout (`src/main/scala`, `src/test/scala`, and `src/it/scala` where it has integration tests). Code with no dependency on the node lives in its module; the rule is in `ARCHITECTURE.md` at the repository root ("Modules").
 
-#### `bytes/`
+#### `modules/bytes/`
 Simple bytes manipulation utilities. A foundational library used throughout the codebase.
 
-#### `crypto/`
-Cryptographic utilities for Ethereum operations (hashing, signing, key derivation).
+#### `modules/crypto/`
+Cryptographic utilities for Ethereum operations (hashing, signing, key derivation, secp256r1, KZG).
 
-#### `rlp/`
+#### `modules/rlp/`
 Recursive Length Prefix (RLP) encoding and decoding, the serialization format used in Ethereum.
 
-#### `scalanet/`
-Network layer implementation originally from IOHK. Provides peer-to-peer networking functionality.
-
-**Note**: These libraries are defined as SBT subprojects in `build.sbt` and maintain their own `src/main/` and `src/test/` structure.
+#### `modules/scalanet/` and `modules/scalanet-discovery/`
+Network layer implementation originally from IOHK. Provides peer-to-peer networking and peer discovery.
 
 ### Testing & Integration
 

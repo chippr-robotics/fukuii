@@ -29,6 +29,7 @@ on:
     branches: [staging, main]
     paths:
       - 'src/main/**'
+      - 'modules/**'
       - 'scripts/eest/**'
       - '.github/workflows/eest-amsterdam.yml'
   workflow_dispatch:
@@ -54,6 +55,7 @@ jobs:
     with:
       paths: |
         src/main/
+        modules/
         src/test/scala/com/chipprbots/ethereum/ledger/Eest*
         src/test/scala/com/chipprbots/ethereum/consensus/engine/EestBuilderReplay.scala
         src/test/scala/com/chipprbots/ethereum/consensus/engine/EngineApiAmsterdamBuilderEestSpec.scala

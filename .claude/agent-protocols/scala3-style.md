@@ -31,14 +31,14 @@ gap:
 - 9 sites in `vm/PrecompiledContracts.scala`, each marked `// scalafix:ok DisableSyntax.return` (consensus and crypto
   code; where a DEFER comment is present it says an expression rewrite is byte-level risky). forge decides, not a style
   sweep.
-- 21 sites in `scalanet/discovery` (`Discv4SyncResponder`, `Discv5SyncResponder`, `Packet`). `formatCheck` runs
+- 21 sites in `modules/scalanet-discovery` (`Discv4SyncResponder`, `Discv5SyncResponder`, `Packet`). `formatCheck` runs
   scalafix on neither scalanet module, so nothing stops a new one there.
 
 ```bash
 # every `return` keyword in main sources of every module; comment-only lines dropped
-grep -rnw "return" src/main bytes/src/main rlp/src/main crypto/src/main scalanet/src scalanet/discovery/src \
+grep -rnw "return" src/main modules/bytes/src/main modules/rlp/src/main modules/crypto/src/main modules/scalanet/src/main/scala modules/scalanet-discovery/src/main/scala \
     --include="*.scala" | grep -vE '^[^:]+:[0-9]+:\s*(//|\*|/\*)'
-# 2026-11-05: 35 hits = 9 scalafix:ok (PrecompiledContracts) + 21 (scalanet/discovery) + 5 words inside a
+# 2026-11-05: 35 hits = 9 scalafix:ok (PrecompiledContracts) + 21 (modules/scalanet-discovery) + 5 words inside a
 # trailing comment or string (StdNode x2, ReferenceCountNodeStorage, CallErrors, BlockHeader)
 ```
 
@@ -108,14 +108,14 @@ the implicit to a `given`. Order: **S3 → S4 → S5 → S6**.
 
 ```bash
 grep -rnE "implicit +((final|sealed|abstract|private(\[[A-Za-z_]+\])?|protected(\[[A-Za-z_]+\])?) +)*class\b" \
-    src/main bytes/src/main rlp/src/main crypto/src/main scalanet/src scalanet/discovery/src --include="*.scala" \
+    src/main modules/bytes/src/main modules/rlp/src/main modules/crypto/src/main modules/scalanet/src/main/scala modules/scalanet-discovery/src/main/scala --include="*.scala" \
   | grep -vE '^[^:]+:[0-9]+:\s*(//|\*)' \
   | grep -v "Enc(" | grep -vE "ByteString(Self|Array|Byte)Element|BufferConversionOps"
 # Target: 0 hits (0 on 2026-11-05, both forms). Main sources of every module, the published ones included (bytes, rlp, crypto, scalanet,
 # scalanetDiscovery); modifier forms included; only comment-only lines are dropped, not lines with a trailing `//`.
 # `implicit` and `class` on different lines, or an annotation between them:
 rg -U --pcre2 -n -g '*.scala' 'implicit\b(?:\s|@\w+(?:\([^)]*\))?)+(?:(?:final|sealed|abstract|private(?:\[\w+\])?|protected(?:\[\w+\])?|case)\s+)*class\b' \
-  src/main bytes/src/main rlp/src/main crypto/src/main scalanet/src scalanet/discovery/src \
+  src/main modules/bytes/src/main modules/rlp/src/main modules/crypto/src/main modules/scalanet/src/main/scala modules/scalanet-discovery/src/main/scala \
   | grep -v "Enc(" | grep -vE "ByteString(Self|Array|Byte)Element|BufferConversionOps"
 ```
 
@@ -328,7 +328,7 @@ banned (scalafix `DisableSyntax.noReturns`).
 
 ```bash
 grep -rlE "scala\.util\.(boundary|\{[^}]*boundary)|^\s*boundary(\[[^]]*\])?(:| *\{)" \
-    src/main bytes/src/main rlp/src/main crypto/src/main scalanet/src scalanet/discovery/src --include="*.scala"
+    src/main modules/bytes/src/main modules/rlp/src/main modules/crypto/src/main modules/scalanet/src/main/scala modules/scalanet-discovery/src/main/scala --include="*.scala"
 # 6 files: jsonrpc/EthSimulateService, jsonrpc/EthSimulateJsonMethodsImplicits,
 #          blockchain/sync/snap/SNAPSyncController, and snap/controller/{PivotSelector,SnapResumePlanner,SnapFinalization}
 ```

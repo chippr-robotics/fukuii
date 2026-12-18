@@ -13,7 +13,7 @@
         - 'src/main/scala/**/vm/**/*'
         - 'src/main/scala/**/consensus/**/*'
         - 'src/main/scala/**/mining/**/*'
-        - 'crypto/**/*'
+        - 'modules/crypto/**/*'
 
 # Note: Other agent labels are typically applied manually:
 # - agent: wraith 👻 - For compilation error fixes (manual)
@@ -45,15 +45,15 @@
 
 'crypto':
   - changed-files:
-    - any-glob-to-any-file: ['crypto/**/*']
+    - any-glob-to-any-file: ['modules/crypto/**/*']
 
 'bytes':
   - changed-files:
-    - any-glob-to-any-file: ['bytes/**/*']
+    - any-glob-to-any-file: ['modules/bytes/**/*']
 
 'rlp':
   - changed-files:
-    - any-glob-to-any-file: ['rlp/**/*']
+    - any-glob-to-any-file: ['modules/rlp/**/*']
 
 'core':
   - changed-files:

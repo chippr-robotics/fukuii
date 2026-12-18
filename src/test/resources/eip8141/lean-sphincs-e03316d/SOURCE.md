@@ -2,7 +2,7 @@
 
 Vectors for EIP-8141's `LEANSPHINCS_VERIFIER` (`0x81a3`) at EIP-8141 @ 2a8d5a46 (hegota-devnet-0), whose scheme is
 `formal/Scheme/Spec.lean` of ethereum/lean-sphincs at e03316dff00781c6e11a9ddaba15d3f6b63a87d5. Unlike the scheme
-vectors in `crypto/src/test/resources/leansphincs/lean-sphincs-e03316d/` (not on the root test classpath), these are
+vectors in `modules/crypto/src/test/resources/leansphincs/lean-sphincs-e03316d/` (not on the root test classpath), these are
 whole verifier inputs, `key (32) || msg (32) || pk (36) || signature (5646)`, so the length check, the
 `key == keccak256(pk)` check and the zero padding of `msg` are covered as well. Files are not edited; re-pin by
 replacing the directory. Generated 2026-12-12.
@@ -37,7 +37,7 @@ With a venv that has `py-lean-pq==0.23.0b3` (`python3 -m venv <v> && <v>/bin/pip
 py-lean-pq==0.23.0b3`), lean-sphincs checked out at e03316d, and the fixtures unpacked:
 
 ```
-<v>/bin/python -I scripts/leansphincs-vectors/leanvm_check.py crypto/src/test/resources/leansphincs/lean-sphincs-e03316d
+<v>/bin/python -I scripts/leansphincs-vectors/leanvm_check.py modules/crypto/src/test/resources/leansphincs/lean-sphincs-e03316d
 <v>/bin/python -I scripts/leansphincs-vectors/extract_fx_inputs.py <lean-sphincs>/evm/sphincs.py \
     <fixtures>/blockchain_tests <out dir>/fixtures-hegota-devnet-v0.1.0-inputs.txt
 <v>/bin/python -I scripts/leansphincs-vectors/gen_leanvm.py <out dir>/leanvm-verifier.txt 4 2

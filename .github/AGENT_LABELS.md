@@ -93,7 +93,7 @@ This document describes the automated agent labels used in the fukuii project. W
 - Working on VM execution code (`src/main/scala/**/vm/**/*`)
 - Modifying consensus logic (`src/main/scala/**/consensus/**/*`)
 - Updating mining code (`src/main/scala/**/mining/**/*`)
-- Changing cryptographic operations (`crypto/**/*`)
+- Changing cryptographic operations (`modules/crypto/**/*`)
 
 **Expertise:**
 - EVM opcode execution
@@ -162,7 +162,7 @@ Only **`agent: forge 🔨`** is automatically applied when PRs modify consensus-
 - VM execution code (`src/main/scala/**/vm/**/*`)
 - Consensus logic (`src/main/scala/**/consensus/**/*`)
 - Mining code (`src/main/scala/**/mining/**/*`)
-- Cryptographic operations (`crypto/**/*`)
+- Cryptographic operations (`modules/crypto/**/*`)
 
 This automatic labeling ensures that changes to the most critical parts of the codebase receive specialized review from the forge agent's domain expertise.
 

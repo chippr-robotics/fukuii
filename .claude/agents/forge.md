@@ -174,7 +174,7 @@ ECIP-1017 block-reward schedule (20% reduction every 5M blocks):
   DAG generation/epochs, difficulty, block rewards. **ETC only.**
 - Domain: `src/main/scala/com/chipprbots/ethereum/domain/` — `Blockchain.scala`,
   `Block.scala`, `BlockHeader.scala`, `Transaction.scala`, MPT state.
-- Crypto: `crypto/src/main/scala/com/chipprbots/ethereum/crypto/` — ECDSA
+- Crypto: `modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/` — ECDSA
   (secp256k1), Keccak-256, address derivation.
 - Ledger: `src/main/scala/com/chipprbots/ethereum/ledger/` — block execution pipeline:
   `BlockExecution.scala` (559 LOC), `BlockPreparator.scala`, `StxLedger.scala`,

@@ -176,7 +176,7 @@ do not survive: scalafmt's `removeOptionalBraces` rewrites `in new X { ... }` ba
 
 `compile-all` builds neither module's test sources. `scalanet / Test / compile` and `scalanetDiscovery / Test / compile`
 run on their own, and both compile since spec 020 PR 6b-1 (#1719). `scalanetDiscovery / test` is **not** a CI step and
-should not be added: the v4 `DiscoveryNetworkSpec` (`scalanet/discovery/ut`) hangs (a pre-existing fault, noted in
+should not be added: the v4 `DiscoveryNetworkSpec` (`modules/scalanet-discovery/src/test`) hangs (a pre-existing fault, noted in
 the description of #1721). `formatCheck` does scalafmt-check both modules but runs scalafix on neither.
 
 ---

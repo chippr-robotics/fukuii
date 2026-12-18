@@ -14,18 +14,42 @@ fukuii/
 ├── build.sbt                    # SBT build definition (Scala 3.9.0, JDK 25)
 ├── version.sbt                  # Version: 0.1.240
 │
-├── src/                         # Scala source code
+├── src/                         # The node's Scala sources (sbt project `node`)
+├── modules/                     # Library modules, one sbt project each (see "Modules")
 ├── docs/                        # Documentation (ADRs, runbooks, reports, guides)
 ├── ops/                         # Deployment environments (Docker, configs, dashboards)
 ├── ets/                         # Ethereum Test Suite (retesteth integration)
 ├── docker/                      # 6 Dockerfile variants
-├── scripts/                     # Python helper scripts
-│
-├── bytes/                       # ByteString utilities (git submodule)
-├── crypto/                      # Cryptographic primitives (git submodule)
-├── rlp/                         # RLP encoding/decoding (git submodule)
-└── scalanet/                    # P2P networking library (git submodule)
+└── scripts/                     # Python helper scripts
 ```
+
+## Modules (`modules/`)
+
+**Rule: code with no dependency on the node lives in its module.** A file belongs in the node
+(`src/`) only if it imports something the node owns (domain types, config, actors, storage). A
+file that compiles against a module's own dependencies alone moves to that module, so there is
+one copy of it and other projects can reuse it.
+
+| Directory | sbt project | Contents | Depends on |
+|-----------|-------------|----------|------------|
+| `modules/bytes/` | `bytes` | Hex, `ByteString` and byte utilities | — |
+| `modules/crypto/` | `crypto` | ECDSA, ECIES, secp256r1, KZG, leanSPHINCS, zkSNARK primitives | `bytes` |
+| `modules/rlp/` | `rlp` | RLP encoding and decoding | `bytes` |
+| `modules/scalanet/` | `scalanet` | Low-level peer networking (TCP, UDP, peer groups) | — |
+| `modules/scalanet-discovery/` | `scalanetDiscovery` | Discovery v4/v5 and Kademlia on top of scalanet | `scalanet` |
+
+Every module uses the standard sbt layout: `src/main/scala`, `src/test/scala`,
+`src/test/resources`, and `src/it/scala` where a module has integration tests. Module tests
+need no node fixtures; a test that needs node test helpers stays in the node's `src/test`.
+
+Code that sits *between* two modules, or between a module and the node, stays in the node until
+a module depends on the other side. Example: `crypto/ECDSASignatureImplicits` holds the RLP
+codec for signatures, and `crypto` does not depend on `rlp`.
+
+The node itself is still the root project (`src/` at the repository root). Moving it to
+`modules/node` is possible later; it touches the workflow path filters, packaging mappings and
+many docs, so it is a separate change. The earlier proposal to fold the modules into the node
+(`docs/development/VENDORED_MODULES_INTEGRATION_PLAN.md`) is retired.
 
 ## Source Code (`src/main/scala/com/chipprbots/ethereum/`)
 
