@@ -43,8 +43,8 @@ object NetworkType:
   * `bpo5-timestamp`); [[bpoTimestamps]] is the same five in fork order, for code that treats them alike.
   *
   * `bogotaTimestamp` is Hegotá's execution-layer fork, go-ethereum's `BogotaTime` (genesis `bogotaTime`, chain conf
-  * `bogota-timestamp`; spec 032 FR-012). No shipped chain declares it (a devnet branch or a custom chain
-  * conf may; spec 033 T009); every shipped chain leaves it unset. A chain conf that declares it must declare Amsterdam at or before it
+  * `bogota-timestamp`; spec 032 FR-012). No shipped chain declares it (a devnet branch or a custom chain conf may; spec
+  * 033 T009); every shipped chain leaves it unset. A chain conf that declares it must declare Amsterdam at or before it
   * (`BlockchainConfig` and `BlobSchedule.validate` refuse otherwise).
   */
 case class ForkTimestamps(
@@ -251,10 +251,10 @@ case class BlockchainConfig(
   def isAmsterdamTimestamp(timestamp: Timestamp): Boolean =
     forkTimestamps.amsterdamTimestamp.exists(ts => timestamp.isAtOrAfter(ts))
 
-  /** Bogotá, Hegotá's execution-layer fork (ETH-family only; go-ethereum `ChainConfig.IsBogota`). No shipped
-    * config declares `bogota-timestamp` (spec 033 T009; a devnet branch or custom chain conf may); on every shipped
-    * chain, ETC and Mordor included, this reads `None` and returns `false` (spec 032 FR-012). A chain conf that declares it declares
-    * Amsterdam at or before it, so every Bogotá timestamp is also an Amsterdam timestamp.
+  /** Bogotá, Hegotá's execution-layer fork (ETH-family only; go-ethereum `ChainConfig.IsBogota`). No shipped config
+    * declares `bogota-timestamp` (spec 033 T009; a devnet branch or custom chain conf may); on every shipped chain, ETC
+    * and Mordor included, this reads `None` and returns `false` (spec 032 FR-012). A chain conf that declares it
+    * declares Amsterdam at or before it, so every Bogotá timestamp is also an Amsterdam timestamp.
     */
   def isBogotaTimestamp(timestamp: Timestamp): Boolean =
     forkTimestamps.bogotaTimestamp.exists(ts => timestamp.isAtOrAfter(ts))

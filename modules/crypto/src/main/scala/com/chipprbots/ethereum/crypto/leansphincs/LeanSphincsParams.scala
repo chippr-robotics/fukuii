@@ -5,8 +5,8 @@ import java.nio.charset.StandardCharsets.US_ASCII
 /** The leanSPHINCS parameter set, the one place it is written down.
   *
   * Source: ethereum/lean-sphincs `formal/Scheme/Spec.lean` at commit e03316dff00781c6e11a9ddaba15d3f6b63a87d5, the
-  * scheme EIP-8141 @ 2a8d5a46 (the revision the hegota-devnet-0 branch pinned) names for `LEANSPHINCS_VERIFIER`. A change is a re-pin: edit this
-  * object and the vectors under `crypto/src/test/resources/leansphincs/` together.
+  * scheme EIP-8141 @ 2a8d5a46 (the revision the hegota-devnet-0 branch pinned) names for `LEANSPHINCS_VERIFIER`. A
+  * change is a re-pin: edit this object and the vectors under `crypto/src/test/resources/leansphincs/` together.
   *
   * SLH-DSA (FIPS 205) with WOTS+C one-time keys: FORS of 16 trees of height 10 under a hypertree of three layers of
   * heights 5, 5 and 18 from the bottom; Keccak-256 truncated to 18 bytes; 22-byte compressed addresses (FIPS 205
