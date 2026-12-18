@@ -85,7 +85,10 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
   }
 
   "a frame tx from a block the fixture accepts" should "break no static constraint, and every protocol-verifier claim holds" taggedAs UnitTest in {
-    val misjudged = labelled("claims-hold").flatMap { v =>
+    // B-1011: the leanSPHINCS claims of these devnet-0 fixtures are 144-bit signatures in the 32-byte claim layout; the
+    // verifier is now the 160-bit scheme over 40-byte claims (ethereum/EIPs#12932), so they no longer hold. Their
+    // replacement waits for variable-length claims (B-1008) and tests-hegota-devnet@v1.0.0.
+    val misjudged = labelled("claims-hold").filterNot(v => isLeanSphincs(v.tx.get)).flatMap { v =>
       val tx = v.tx.get
       FrameTransaction
         .staticViolation(tx, eip7906 = false)
@@ -135,7 +138,9 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
     SignedTransactionWithSender.statelessRejection(SignedTransaction(v.tx.get), rules) shouldBe None
   }
 
-  "a leanSPHINCS claim" should "fail when one proof byte changes, and when the frame's gas cannot pay the verifier" taggedAs UnitTest in {
+  // B-1011: ignored until variable-length claims (B-1008) carry a 160-bit leanSPHINCS proof frame end to end; the
+  // verifier itself is pinned in ProtocolVerifiersSpec on the EIP's own vector.
+  "a leanSPHINCS claim" should "fail when one proof byte changes, and when the frame's gas cannot pay the verifier" taggedAs UnitTest ignore {
     val tx = labelled("claims-hold").map(_.tx.get).find(isLeanSphincs).get
     FramePoolAdmission.claimRejection(tx, warmAccess) shouldBe None
     val i = tx.frames.indexWhere(f => f.isProof && f.resolvedTarget(tx.sender) == FrameTransaction.LeanSphincsVerifier)
