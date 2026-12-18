@@ -1033,27 +1033,37 @@ object RLPxConnectionHandler:
           )
 
       case TcpReceived(data) =>
-        val frames = messageCodec.frameCodec.readFrames(data)
-        val translatedFrames = inboundTranslator.translateFrames(frames)
-        val messages = messageCodec.readFrames(translatedFrames)
-        log.debug("RECV_MSG: peer={}, decoded {} message(s)", peerId, messages.size)
-        messages.zipWithIndex.foreach { case (msgResult, idx) =>
-          msgResult match
-            case Right(msg) =>
-              log.debug(
-                "RECV_MSG: peer={}, msg[{}] type={}, code=0x{}",
-                peerId,
-                idx,
-                msg.getClass.getSimpleName,
-                msg.code.toHexString
-              )
-              if msg.code >= CanonicalSnapBase && msg.code < CanonicalSnapBase + CanonicalSnapSize then
-                log.debug("RECV_SNAP_MSG: peer={}, msg[{}] {}", peerId, idx, msg.toShortString)
-            case Left(err) =>
-              log.debug("RECV_MSG: peer={}, msg[{}] DECODE_ERROR: {}", peerId, idx, err.getMessage)
-        }
-        messages.foreach(processMessage)
-        Behaviors.same
+        val framesRead =
+          try Right(messageCodec.frameCodec.readFrames(data))
+          catch case e: FrameCodec.FrameError => Left(e)
+        framesRead match
+          case Left(e) =>
+            // The peer sent a frame that cannot be read; the session's MAC and cipher state are past it, so the
+            // connection is over. The peer's fault, not the node's: debug, as geth does (B-1005).
+            PeerChurnStats.global.recordClosed("frame-error")
+            log.debug("[Stopping Connection] Unreadable frame from peer {}: {}", peerId, e.getMessage)
+            stopping()
+          case Right(frames) =>
+            val translatedFrames = inboundTranslator.translateFrames(frames)
+            val messages = messageCodec.readFrames(translatedFrames)
+            log.debug("RECV_MSG: peer={}, decoded {} message(s)", peerId, messages.size)
+            messages.zipWithIndex.foreach { case (msgResult, idx) =>
+              msgResult match
+                case Right(msg) =>
+                  log.debug(
+                    "RECV_MSG: peer={}, msg[{}] type={}, code=0x{}",
+                    peerId,
+                    idx,
+                    msg.getClass.getSimpleName,
+                    msg.code.toHexString
+                  )
+                  if msg.code >= CanonicalSnapBase && msg.code < CanonicalSnapBase + CanonicalSnapSize then
+                    log.debug("RECV_SNAP_MSG: peer={}, msg[{}] {}", peerId, idx, msg.toShortString)
+                case Left(err) =>
+                  log.debug("RECV_MSG: peer={}, msg[{}] DECODE_ERROR: {}", peerId, idx, err.getMessage)
+            }
+            messages.foreach(processMessage)
+            Behaviors.same
 
       case TcpAckReceived if cancellableAckTimeout.nonEmpty =>
         log.debug("SEND_MSG_ACK: peer={}, seqNum={}", peerId, cancellableAckTimeout.map(_.seqNumber).getOrElse(-1))
