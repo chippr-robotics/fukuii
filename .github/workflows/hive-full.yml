@@ -87,7 +87,7 @@ jobs:
       matrix: ${{ steps.m.outputs.matrix }}
       suites: ${{ steps.m.outputs.suites }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - id: m
         env:
           SUITES: ${{ github.event.inputs.suites || 'consume-engine,consume-rlp,consensus' }}
@@ -159,13 +159,13 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v5
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: hive-logs-*
           path: artifacts
       # aggregate-full.py reads the hive-full waivers from .github/gates.yml (B-857).
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Install PyYAML
@@ -177,7 +177,7 @@ jobs:
             --gates .github/gates.yml | tee artifacts/verdict.md
       - name: Upload failing-test lists
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: hive-full-verdict
           path: artifacts/failing-*.txt

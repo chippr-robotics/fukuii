@@ -51,14 +51,14 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           submodules: recursive
           fetch-depth: 0
           ref: v${{ inputs.version }}
 
       - name: Set up JDK 25
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '25'
@@ -101,7 +101,7 @@ jobs:
         run: scripts/ci/sbt-retry.sh makeBom
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: '3.13'
 
@@ -181,7 +181,7 @@ jobs:
           ls -lh
 
       - name: Upload distribution artifacts
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: fukuii-distribution-${{ inputs.version }}
           path: release-artifacts/*
@@ -298,7 +298,7 @@ jobs:
 
       - name: Update milestone
         if: inputs.release_tier == 'full'
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         with:
           script: |
             const version = '${{ inputs.version }}';
@@ -345,13 +345,13 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           submodules: recursive
           ref: v${{ inputs.version }}
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@59acb6260d9c0ba8f4a2f9d9b48431a222b68e20 # v3.4.0
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v3.4.0
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -410,7 +410,7 @@ jobs:
 
       - name: Upload the scan report
         if: ${{ !cancelled() && hashFiles('image-scan/*.txt') != '' }}
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: image-scan-${{ inputs.version }}
           path: image-scan/*.txt

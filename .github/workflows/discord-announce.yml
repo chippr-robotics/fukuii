@@ -46,7 +46,7 @@ jobs:
     name: Render and check
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Check the post's path
         id: paths
@@ -101,7 +101,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep what will be posted
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: discord-post
           path: |
@@ -117,12 +117,12 @@ jobs:
     runs-on: ubuntu-24.04
     environment: DISCORD
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: scripts/marketing
 
       - name: Fetch what was checked
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: discord-post
           path: post
