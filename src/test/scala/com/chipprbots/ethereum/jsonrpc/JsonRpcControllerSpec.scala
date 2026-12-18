@@ -182,11 +182,12 @@ class JsonRpcControllerSpec
     UnitTest,
     RPCTest
   ) in new JsonRpcControllerFixture:
-    val nullId = jsonRpcController.handleRequest(JsonRpcRequest("2.0", "rpc_modules", None, None)).unsafeRunSync()
+    val nullId: JsonRpcResponse =
+      jsonRpcController.handleRequest(JsonRpcRequest("2.0", "rpc_modules", None, None)).unsafeRunSync()
     nullId.id shouldBe JNull
     nullId.result shouldBe defined
 
-    val stringId =
+    val stringId: JsonRpcResponse =
       jsonRpcController.handleRequest(JsonRpcRequest("2.0", "rpc_modules", None, Some(JString("a")))).unsafeRunSync()
     stringId.id shouldBe JString("a")
 
