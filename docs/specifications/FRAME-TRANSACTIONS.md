@@ -27,6 +27,14 @@ At `2a8d5a46`: PROOF frames are mode 3 with flags 0, EIP-7906 ASSERT is mode 4, 
 `TXPARAM_STATE_GAS_LEFT` is `0x0B`, and the verifiers sit at `0x81a1` (secp256k1) and `0x81a3` (leanSPHINCS); `0x81a2`
 is no longer one.
 
+hegota-devnet-1 (branch `hegota-devnet-1`, EIP-8141 @ `e20631d9`), B-1008: a proof frame's data is `k || m || key ||
+msg || proof`, `k` and `m` from 32 to 64 and the key not all zero (EIPs PR-12931; `claimLength`, `resolveClaim`); a
+`msg` of exactly 32 or 40 zero bytes stands for the signature hash of that length; the verifiers take the resolved claim,
+both length bytes included, then the proof (secp256k1 131 bytes led by `0x2020`; leanSPHINCS `0x2420 || pk || msg ||
+signature`, the key being the 36-byte public key); HASCLAIM is `HASCLAIM(verifier, offset, length)` over memory, 3 gas
+outside 66..130, else `3 + 3 * ceil(length / 32)` plus the expansion. The 40-byte signature hash is, for now, PR-12931's
+`keccak40` (its 32-byte prefix is the keccak256 hash of devnet-0); SHAKE256 is B-1009.
+
 Seams for spec 033, both off on every config (`EvmConfig`): `eip7906Enabled` (mode 4 valid only when on) and
 `eip8151Enabled` (ECRECOVER halts in the pure context). The EIP-8250 seam is gone: the payload carries `nonce_keys`,
 and any key makes the transaction invalid.
@@ -36,11 +44,11 @@ and any key makes the transaction invalid.
 | EIP-8141 section | fukuii | Test / vector | Compared with | Status |
 |------------------|--------|---------------|---------------|--------|
 | Constants | `domain/FrameTransaction.scala` (`FrameTransactionRules`) | `FrameTransactionSpec` | EIP text | Done |
-| Payload encoding, field definitions | `FrameTransactionRules.payload/encode/decode`; wire in `ETHPackets` | `FrameTransactionSpec`: 5 EIP hash vectors @ `2a8d5a46` (`eips-2a8d5a46/tx-hash-vectors.json`) decode and re-encode byte-exactly, wire round trip; non-canonical int, 19-byte address, arity refused, the old six-item payload refused | EIP assets @ `2a8d5a46`; fixtures v0.1.0 decode | Done |
+| Payload encoding, field definitions | `FrameTransactionRules.payload/encode/decode`; wire in `ETHPackets` | `FrameTransactionSpec`: 11 EIP hash vectors @ `e20631d9` (`eips-e20631d9/tx-hash-vectors.json`) decode and re-encode byte-exactly, wire round trip; non-canonical int, 19-byte address, arity refused, the old six-item payload refused | EIP assets @ `2a8d5a46`; fixtures v0.1.0 decode | Done |
 | `nonce_keys` (reserved) | `FrameTransaction.nonceKeys`, 7-item payload `[chain_id, nonce_keys, nonce, sender, frames, fees, blob_versioned_hashes]` | `FrameTransactionSpec`: a non-empty list (a single zero key included) round-trips and is invalid; a non-canonical key and a string in its place refused at decode | EIP text @ `2a8d5a46` | Done |
 | Constraints | `FrameTransactionRules.staticViolation` | `FrameTransactionSpec`, `FrameTransactionValidationSpec` (mode 4, >64 frames, value outside SENDER, late PROOF, any flag on a PROOF frame, nonce at 2^64 - 1, a nonce key) | EIP text @ `2a8d5a46`; fixtures v0.1.0 | Done |
-| Signature hash | `signingPreimage`, `signatureHash` (each proof elided to `[claim, len(proof)]`) | 5 EIP vectors @ `2a8d5a46`, incl. the mixed vector's preimage; replacing a proof leaves the hash unchanged | EIP assets @ `2a8d5a46` | Done |
-| Transaction hash | `proofDigests`, `witnessHash`, `transactionHash`; `SignedTransaction.hash` | 5 EIP vectors @ `2a8d5a46` | EIP assets @ `2a8d5a46` | Done |
+| Signature hash | `signingPreimage`, `signatureHash40`, `signatureHash` (each proof elided to `[claim, len(proof)]`, the claim `claimLength(data)` bytes) | 11 EIP vectors @ `e20631d9`: the mixed vector's preimage, the resolved claims of `wide-40`, `literal-40`, `literal-41`; replacing a proof leaves the hash unchanged. The vectors' hashes are SHAKE256, B-1009 (the test waits, ignored) | EIP assets @ `e20631d9` | Preimage done; hash function B-1009 |
+| Transaction hash | `proofDigests`, `witnessHash`, `transactionHash`; `SignedTransaction.hash` | 11 EIP vectors @ `e20631d9`: proof digests and witness hash; the identifying hash waits for B-1009 | EIP assets @ `e20631d9` | Digests done; hash B-1009 |
 | Validity before execution (chain id, nonce, fee budget, block reservation, activation) | `StdSignedTransactionValidator.validateFrameTransaction` | `FrameTransactionValidationSpec` | EIP text | Done |
 | Receipt encoding | `domain/Receipt.scala` `FrameTxReceipt`; `ReceiptCodecs`; `ReceiptStorage` | `FrameTxReceiptSpec` (bytes derived by hand from the grammar; the EIP has no receipt vectors) | nothing outside fukuii | **Uncompared**: no outside known answer until the `tests-bogota-devnet` fixtures are cut |
 | Networking: eth/69 receipt, eth/68 | `ETHPackets.ReceiptBloomFreeEnc` / `ReceiptBloomEnc` | `FrameTxReceiptSpec` | EIP text | Done; a blob-carrying type 6 in its EIP-7594 wrapper: see Blob handling |
