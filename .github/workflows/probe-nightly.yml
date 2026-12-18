@@ -105,14 +105,15 @@ jobs:
 
       # The devp2p probe is Scala (the Probe configuration): build it once and hand its classpath to the wrapper, so
       # the cell's budget is not spent in sbt and no probe output passes through sbt's task streams. sbt-retry.sh runs
-      # it again only when a download failed (Maven Central answers 429 to busy runners); on success the last line is
-      # still the classpath.
+      # it again only when a download failed (Maven Central answers 429 to busy runners). The classpath is the last line
+      # that starts with "/" once terminal escapes are removed: sbt ends its output with a bare ESC[0J and no newline, so
+      # the file's last line is that sequence, not the classpath (B-996).
       - name: Build the devp2p probe
         if: inputs.probe == 'devp2p'
         run: |
           set -euo pipefail
           scripts/ci/sbt-retry.sh -batch -Dsbt.supershell=false "export Probe / fullClasspath" | tee probe-cp.log
-          CP=$(tail -n 1 probe-cp.log)
+          CP=$(sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r$//' probe-cp.log | grep '^/' | tail -n 1 || true)
           case "$CP" in /*) ;; *) echo "::error::no classpath from sbt export"; exit 1 ;; esac
           echo "FUKUII_PROBE_CP=$CP" >> "$GITHUB_ENV"
 
