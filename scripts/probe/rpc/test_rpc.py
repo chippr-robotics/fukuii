@@ -284,6 +284,15 @@ class OracleTest(unittest.TestCase):
         self.assertEqual(self.classes(case("not_json"), reply(status=400, error="HTTP 400")), [])
         self.assertEqual(self.classes(case("null"), reply(status=400, error="HTTP 400")), ["error_shape"])
 
+    def test_a_body_past_the_entity_limit_may_be_refused_whatever_it_holds(self) -> None:
+        big = case("batch", batch=10_000, body=b"[" + b" " * oracle.ENTITY_LIMIT + b"]")
+        self.assertEqual(self.classes(big, reply(error="BrokenPipeError: [Errno 32] Broken pipe", status=None)), [])
+        self.assertEqual(self.classes(big, reply(status=413, error="HTTP 413")), [])
+        self.assertEqual(self.classes(big, reply(status=500, error="HTTP 500")), ["error_shape"])
+        small = case("batch", batch=2, body=b"[]")
+        self.assertEqual(self.classes(small, reply(error="BrokenPipeError: [Errno 32] Broken pipe", status=None)),
+                         ["error_shape"])
+
     def test_notifications_and_batches(self) -> None:
         note = case("notification", notification=True)
         self.assertEqual(self.classes(note, reply(status=204, error="not JSON")), [])
