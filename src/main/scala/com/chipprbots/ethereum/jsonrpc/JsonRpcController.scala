@@ -8,6 +8,7 @@ import cats.effect.IO
 
 import scala.concurrent.ExecutionContext
 
+import org.json4s.JNull
 import org.json4s.JsonDSL.*
 
 import com.chipprbots.ethereum.jsonrpc.AdminService.*
@@ -777,7 +778,7 @@ case class JsonRpcController(
   private def handleRpcRequest: PartialFunction[JsonRpcRequest, IO[JsonRpcResponse]] = {
     case req @ JsonRpcRequest(_, "rpc_modules", _, _) =>
       val result = enabledApis.map(_ -> "1.0").toMap
-      IO(JsonRpcResponse("2.0", Some(result), None, req.id))
+      IO(JsonRpcResponse("2.0", Some(result), None, req.id.getOrElse(JNull)))
   }
 
 object JsonRpcController:

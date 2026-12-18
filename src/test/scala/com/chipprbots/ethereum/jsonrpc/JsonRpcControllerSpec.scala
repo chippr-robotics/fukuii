@@ -18,6 +18,7 @@ import org.json4s.DefaultFormats
 import org.json4s.Formats
 import org.json4s.JArray
 import org.json4s.JInt
+import org.json4s.JNull
 import org.json4s.JObject
 import org.json4s.JString
 import org.json4s.JValue
@@ -176,6 +177,19 @@ class JsonRpcControllerSpec
     val web3Response: JsonRpcResponse = jsonRpcController.handleRequest(web3RpcRequest).unsafeRunSync()
 
     web3Response should haveStringResult(version)
+
+  it should "answer rpc_modules with the request's id, and with id null when the request's id is null (B-999)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new JsonRpcControllerFixture:
+    val nullId: JsonRpcResponse =
+      jsonRpcController.handleRequest(JsonRpcRequest("2.0", "rpc_modules", None, None)).unsafeRunSync()
+    nullId.id shouldBe JNull
+    nullId.result shouldBe defined
+
+    val stringId: JsonRpcResponse =
+      jsonRpcController.handleRequest(JsonRpcRequest("2.0", "rpc_modules", None, Some(JString("a")))).unsafeRunSync()
+    stringId.id shouldBe JString("a")
 
   private def modulesOf(fixture: JsonRpcControllerFixture, controller: JsonRpcController): Set[String] =
     controller.handleRequest(fixture.newJsonRpcRequest("rpc_modules")).unsafeRunSync().result match

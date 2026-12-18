@@ -1,7 +1,6 @@
 package com.chipprbots.ethereum.jsonrpc
 
 import org.json4s.JsonAST.*
-import org.json4s.JsonDSL.*
 
 import com.chipprbots.ethereum.jsonrpc.EthTxService.*
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError.InvalidParams
@@ -281,5 +280,8 @@ object EthTxJsonMethodsImplicits extends JsonMethodsImplicits:
 
   given RawTransactionResponseJsonEncoder: JsonEncoder[RawTransactionResponse] =
     new JsonEncoder[RawTransactionResponse]:
+      // A transaction that is not found is answered "0x", as geth and core-geth answer it (a nil hexutil.Bytes), and
+      // as the execution-apis `bytes` result schema allows. Mapping the Option straight to a JValue made None
+      // JNothing, which drops `result` from the response altogether (B-999).
       override def encodeJson(t: RawTransactionResponse): JValue =
-        t.transactionResponse.map(RawTransactionCodec.asRawTransaction.andThen(encodeAsHex))
+        t.transactionResponse.fold[JValue](JString("0x"))(RawTransactionCodec.asRawTransaction.andThen(encodeAsHex))
