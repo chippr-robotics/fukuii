@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Spec 037 S4 (B-952): run scapegoat on bytes, crypto, rlp and the root, each in its own sbt run.
+# The library modules live under modules/ (B-995), so their reports do too.
 #
 # Under Scala 3 scapegoat raises an Error-level finding as a compile error, after it has written its reports. In one
 # sbt run (the runScapegoat alias) the first module with such a finding stops the rest, so each module runs alone and
@@ -15,7 +16,7 @@ sbt_retry="${SBT_RETRY:-scripts/ci/sbt-retry.sh}"
 
 missing=0
 for module in bytes crypto rlp root; do
-  if [ "$module" = root ]; then task="scapegoat"; dir="target"; else task="$module / scapegoat"; dir="$module/target"; fi
+  if [ "$module" = root ]; then task="scapegoat"; dir="target"; else task="$module / scapegoat"; dir="modules/$module/target"; fi
   rm -rf "$dir"/scala-3.*/scapegoat-report
   "$sbt_retry" "$task"
   rc=$?
