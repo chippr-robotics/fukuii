@@ -17,6 +17,7 @@ import ch.qos.logback.classic.Logger as LogbackLogger
 import org.json4s.DefaultFormats
 import org.json4s.Formats
 import org.json4s.JArray
+import org.json4s.JInt
 import org.json4s.JObject
 import org.json4s.JString
 import org.json4s.JValue
@@ -40,6 +41,8 @@ import com.chipprbots.ethereum.jsonrpc.DebugService.ListPeersInfoResponse
 import com.chipprbots.ethereum.jsonrpc.NetService.ListeningResponse
 import com.chipprbots.ethereum.jsonrpc.NetService.PeerCountResponse
 import com.chipprbots.ethereum.jsonrpc.NetService.VersionResponse
+import com.chipprbots.ethereum.jsonrpc.serialization.JsonEncoder
+import com.chipprbots.ethereum.jsonrpc.serialization.JsonMethodDecoder
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonSerializers.OptionNoneToJNullSerializer
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonSerializers.QuantitiesSerializer
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonSerializers.UnformattedDataJsonSerializer
@@ -86,6 +89,38 @@ class JsonRpcControllerSpec
     val response: JsonRpcResponse = jsonRpcController.handleRequest(rpcRequest).unsafeRunSync()
 
     response should haveError(JsonRpcError.InvalidParams("invalid argument: hex string without 0x prefix"))
+
+  // B-998: a params decoder that throws must still produce a JSON-RPC answer. Before, the throw left handle() before
+  // any IO existed: HTTP answered a bare 500 and a WebSocket request got no answer.
+  it should "answer Invalid params, with the request's id, when a params decoder throws" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new JsonRpcControllerFixture:
+    val throwing: JsonMethodDecoder[String] = new JsonMethodDecoder[String]:
+      def decodeJson(params: Option[JArray]): Either[JsonRpcError, String] =
+        throw new IllegalArgumentException("requirement failed: malformed")
+    val echo: JsonEncoder[String] = new JsonEncoder[String]:
+      def encodeJson(t: String): JValue = JString(t)
+    var called = false
+    val rpcRequest: JsonRpcRequest = newJsonRpcRequest("any_method", JString("0xzz") :: Nil)
+
+    val response: JsonRpcResponse = jsonRpcController
+      .handle[String, String](s => IO { called = true; Right(s) }, rpcRequest)(using throwing, echo)
+      .unsafeRunSync()
+
+    response should haveError(JsonRpcError.InvalidParams())
+    response.id shouldBe JInt(1)
+    called shouldBe false
+
+  it should "reject a malformed txpool_contentFrom address as Invalid params, not by throwing" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new JsonRpcControllerFixture:
+    val decoder = TxPoolJsonMethodsImplicits.txpool_contentFrom
+    for addr <- Seq("0xzz", "", "0x", "0x1234567890123456789012345678901234567890a") do
+      decoder.decodeJson(Some(JArray(JString(addr) :: Nil))) shouldBe Left(PersonalService.InvalidAddress)
+    val valid: String = "0x" + "11" * 20
+    decoder.decodeJson(Some(JArray(JString(valid) :: Nil))).map(_.address.toString) shouldBe Right(valid)
 
   it should "handle clientVersion request" taggedAs (UnitTest, RPCTest) in new JsonRpcControllerFixture:
     val rpcRequest: JsonRpcRequest = newJsonRpcRequest("web3_clientVersion")
