@@ -12,12 +12,15 @@ import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.vm.ProtocolVerifiers.Verifier
 
-/** EIP-8141's protocol verifiers (EIP-8141 @ 2a8d5a46, "Protocol Verifiers") on reference vectors:
+/** EIP-8141's protocol verifiers (EIP-8141 @ e20631d9, "Protocol Verifiers": the input is the resolved claim `k || m
+  * || key || msg`, then the proof; EIPs PR-12931) on reference vectors:
   *   - secp256k1: EIP-155's worked example (signing hash, v = 37 so recovery id 0, r, s, and the sender of key
   *     0x4646...46);
   *   - leanSPHINCS (lean-sphincs e03316d): every `LEANSPHINCS_VERIFIER` input of the hegota-devnet v0.1.0 fixtures,
-  *     whole, with leanVM's verdict, and a leanVM-signed random corpus, both under
-  *     `src/test/resources/eip8141/lean-sphincs-e03316d/` (its SOURCE.md has the provenance and the commands).
+  *     with leanVM's verdict, and a leanVM-signed random corpus, both under
+  *     `src/test/resources/eip8141/lean-sphincs-e03316d/` (its SOURCE.md has the provenance and the commands). Those
+  *     inputs have the hegota-devnet-0 layout, `keccak256(pk) || msg || pk || signature`, and are rewritten to
+  *     `0x2420 || pk || msg || signature` ([[relayout]]).
   * P256_VERIFIER (0x81a2) was removed at 2a8d5a46: the address is not a protocol verifier. Each with its negative
   * cases: wrong key, wrong message, high s, wrong length, a bad recovery id, and not enough gas.
   */
@@ -35,7 +38,7 @@ class ProtocolVerifiersSpec extends AnyFlatSpec with Matchers:
   private val s = BigInt("46948507304638947509940763649030358759909902576025900602547168820602576006531")
   private val signer = ByteString(new Array[Byte](12)) ++ hex("9d8A62f656a8d1615C1294fd71e9CFb3E4855A4F")
   private def k1(key: ByteString, msg: ByteString, v: Int, rr: BigInt, ss: BigInt) =
-    key ++ msg ++ ByteString(v.toByte) ++ word(rr) ++ word(ss)
+    ByteString(32, 32) ++ key ++ msg ++ ByteString(v.toByte) ++ word(rr) ++ word(ss)
 
   "the addresses and gas" should "be the EIP's" taggedAs (UnitTest, VMTest) in {
     Verifier.values.map(v => (v.address.toString, v.gasCost)).toList shouldBe List(
@@ -59,6 +62,13 @@ class ProtocolVerifiersSpec extends AnyFlatSpec with Matchers:
     val n = BigInt("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141", 16)
     ProtocolVerifiers.secp256k1(k1(signer, sigHash, 1, r, n - s)) shouldBe false // the high-s twin
     ProtocolVerifiers.secp256k1(good ++ ByteString(0)) shouldBe false // length
+    // EIP-8141 @ e20631d9: exactly 131 bytes led by 0x2020
+    good.length shouldBe ProtocolVerifiers.Secp256k1InputSize
+    ProtocolVerifiers.Secp256k1InputSize shouldBe 131
+    ProtocolVerifiers.secp256k1(good.drop(2)) shouldBe false // the hegota-devnet-0 input, 129 bytes
+    ProtocolVerifiers.secp256k1(ByteString(32, 33) ++ good.drop(2)) shouldBe false // other lengths, same size
+    ProtocolVerifiers.secp256k1(ByteString(33, 32) ++ good.drop(2)) shouldBe false
+    ProtocolVerifiers.secp256k1(ByteString(32, 40) ++ good.drop(2).dropRight(8)) shouldBe false
   }
 
   // ── LEANSPHINCS_VERIFIER (lean-sphincs e03316d) ──
@@ -83,6 +93,17 @@ class ProtocolVerifiersSpec extends AnyFlatSpec with Matchers:
   private def fixture(label: String): ByteString =
     fixtureInputs.find(_.label == s"protocol_verifier_claims.leansphincs-$label").map(_.input).getOrElse(fail(label))
 
+  /** A hegota-devnet-0 `LEANSPHINCS_VERIFIER` input, `keccak256(pk) || msg || pk || signature` (5,746 bytes), in the
+    * layout of EIP-8141 @ e20631d9, `k = 36 || m = 32 || pk || msg || signature` (5,716 bytes): the same public key,
+    * message and signature, so the same verdict. `None` for an input that is not 5,746 bytes or whose key is not
+    * `keccak256(pk)`: the two checks the new layout drops, so its verdict says nothing about the new verifier.
+    */
+  private def relayout(old: ByteString): Option[ByteString] =
+    val pk = old.slice(64, 100)
+    Option.when(old.length == 5746 && ByteString(kec256(pk.toArray)) == old.take(32))(
+      ByteString(36, 32) ++ pk ++ old.slice(32, 64) ++ old.drop(100)
+    )
+
   "LEANSPHINCS_VERIFIER" should "give leanVM's answer on every input of the hegota-devnet fixtures" taggedAs (
     UnitTest,
     VMTest
@@ -91,8 +112,14 @@ class ProtocolVerifiersSpec extends AnyFlatSpec with Matchers:
     fixtureInputs.count(_.accepted) shouldBe 17
     // A block the fixture accepts carries a claim that held: leanVM accepted it, and so must fukuii.
     fixtureInputs.filter(_.accepted).foreach(_.expected shouldBe true)
-    val disagreements = fixtureInputs.filter(c => ProtocolVerifiers.leanSphincs(c.input) != c.expected)
-    disagreements.map(c => s"${c.label}: leanVM ${c.expected}") shouldBe empty
+    val relaid = fixtureInputs.flatMap(c => relayout(c.input).map(c -> _))
+    // every input of an accepted block, and every rejected one whose key and length were not the reason
+    relaid.size should be > 40
+    fixtureInputs.filter(_.accepted).foreach(c => relayout(c.input) shouldBe defined)
+    val disagreements = relaid.filter((c, input) => ProtocolVerifiers.leanSphincs(input) != c.expected)
+    disagreements.map((c, _) => s"${c.label}: leanVM ${c.expected}") shouldBe empty
+    // the hegota-devnet-0 layout itself is refused, on length
+    fixtureInputs.foreach(c => withClue(c.label)(ProtocolVerifiers.leanSphincs(c.input) shouldBe false))
     // The negatives EELS wrote for the verifier's own rules, each refused for its own reason.
     Seq(
       "short", // 5,745 bytes
@@ -114,30 +141,37 @@ class ProtocolVerifiersSpec extends AnyFlatSpec with Matchers:
   }
 
   it should "charge 21,200 gas before verifying, and refuse every rearranged input" taggedAs (UnitTest, VMTest) in {
-    val good = fixture("counter")
+    val old = fixture("counter")
+    val good = relayout(old).getOrElse(fail("counter"))
     good.length shouldBe ProtocolVerifiers.LeanSphincsInputSize
-    ProtocolVerifiers.LeanSphincsInputSize shouldBe 5746
+    ProtocolVerifiers.LeanSphincsInputSize shouldBe 5716
     ProtocolVerifiers.claimHolds(Verifier.LeanSphincs, good, 21200) shouldBe true
     ProtocolVerifiers.claimHolds(Verifier.LeanSphincs, good, 21199) shouldBe false
-    val (key, msg, pk, sig) = (good.take(32), good.slice(32, 64), good.slice(64, 100), good.drop(100))
-    ByteString(kec256(pk.toArray)) shouldBe key
-    ProtocolVerifiers.leanSphincs(good.dropRight(1)) shouldBe false // 5,745
-    ProtocolVerifiers.leanSphincs(good ++ ByteString(0)) shouldBe false // 5,747
-    ProtocolVerifiers.leanSphincs(flip(good, 31)) shouldBe false // key != keccak256(pk)
-    ProtocolVerifiers.leanSphincs(pk.take(32) ++ msg ++ pk ++ sig) shouldBe false // the key is not the pk itself
-    ProtocolVerifiers.leanSphincs(key ++ msg ++ sig ++ pk) shouldBe false // public key last
-    ProtocolVerifiers.leanSphincs(key ++ ByteString(0, 0, 0, 0) ++ msg.dropRight(4) ++ pk ++ sig) shouldBe false
-    ProtocolVerifiers.leanSphincs(flip(good, 32)) shouldBe false // another message
-    ProtocolVerifiers.leanSphincs(flip(good, 64)) shouldBe false // a byte of PK.seed
-    ProtocolVerifiers.leanSphincs(flip(good, 99)) shouldBe false // a byte of PK.root
-    ProtocolVerifiers.leanSphincs(flip(good, 100)) shouldBe false // the randomizer
-    ProtocolVerifiers.leanSphincs(flip(good, 5745)) shouldBe false // the last byte
-    // The verifier pads msg itself: a 36-byte msg (msg || 00000000) is a 5,750-byte input, refused on length.
-    ProtocolVerifiers.leanSphincs(key ++ msg ++ ByteString(0, 0, 0, 0) ++ pk ++ sig) shouldBe false
+    val (pk, msg, sig) = (good.slice(2, 38), good.slice(38, 70), good.drop(70))
+    good shouldBe ByteString(36, 32) ++ pk ++ msg ++ sig
+    ProtocolVerifiers.leanSphincs(good.dropRight(1)) shouldBe false // 5,715
+    ProtocolVerifiers.leanSphincs(good ++ ByteString(0)) shouldBe false // 5,717
+    ProtocolVerifiers.leanSphincs(old) shouldBe false // the hegota-devnet-0 input
+    // the length bytes must be 36 and 32
+    ProtocolVerifiers.leanSphincs(ByteString(36, 33) ++ good.drop(2)) shouldBe false
+    ProtocolVerifiers.leanSphincs(ByteString(35, 32) ++ good.drop(2)) shouldBe false
+    // keccak256(pk) as a 32-byte key with pk in the proof (the hegota-devnet-0 claim) is not this verifier's input
+    val keyHash = ByteString(kec256(pk.toArray))
+    ProtocolVerifiers.leanSphincs(ByteString(32, 32) ++ keyHash ++ msg ++ pk ++ sig) shouldBe false
+    ProtocolVerifiers.leanSphincs(ByteString(36, 32) ++ pk ++ msg ++ sig.drop(36) ++ sig.take(36)) shouldBe false
+    val zerosFirst = ByteString(0, 0, 0, 0) ++ msg.dropRight(4) // msg padded on the left, not the right
+    ProtocolVerifiers.leanSphincs(ByteString(36, 32) ++ pk ++ zerosFirst ++ sig) shouldBe false
+    ProtocolVerifiers.leanSphincs(flip(good, 38)) shouldBe false // another message
+    ProtocolVerifiers.leanSphincs(flip(good, 2)) shouldBe false // a byte of PK.seed
+    ProtocolVerifiers.leanSphincs(flip(good, 37)) shouldBe false // a byte of PK.root
+    ProtocolVerifiers.leanSphincs(flip(good, 70)) shouldBe false // the randomizer
+    ProtocolVerifiers.leanSphincs(flip(good, 5715)) shouldBe false // the last byte
+    // The verifier pads msg itself: a 36-byte msg (msg || 00000000) is a 5,720-byte input, refused.
+    ProtocolVerifiers.leanSphincs(ByteString(36, 36) ++ pk ++ msg ++ ByteString(0, 0, 0, 0) ++ sig) shouldBe false
   }
 
   /** `key i seed pk`, `msg i msg`, `sig i key msg signature`, `case label key msg sig offset/mask|- expected`. */
-  private def leanVmCorpus: Vector[(String, ByteString, Boolean)] =
+  private def leanVmCorpus: Vector[(String, Option[ByteString], Boolean)] =
     val lines = sys.env.get("LEANSPHINCS_LEANVM_CORPUS").filter(_.nonEmpty) match
       case Some(path) =>
         val src = Source.fromFile(path)
@@ -159,7 +193,7 @@ class ProtocolVerifiersSpec extends AnyFlatSpec with Matchers:
         case Array("-")       => base
         case Array(off, mask) => ByteString(base.toArray.updated(off.toInt, (base(off.toInt) ^ mask.toInt).toByte))
         case other            => fail(s"bad tweak ${other.mkString("/")}")
-      (r(1), input, r(6) == "1")
+      (r(1), relayout(input), r(6) == "1")
     }
 
   it should "give leanVM's answer on random keys, signatures and single-byte changes" taggedAs (
@@ -181,11 +215,13 @@ class ProtocolVerifiersSpec extends AnyFlatSpec with Matchers:
       "valid",
       "wrong_key"
     ) ++ (0 until 3).flatMap(l => Seq("counter", "chain", "path").map(p => s"sig_l${l}_$p"))).sorted
+    // A case that changes a byte of keccak256(pk) has no counterpart in the e20631d9 layout (relayout gives None).
+    cases.filter(_._3).foreach(c => withClue(c._1)(c._2 shouldBe defined))
     val disagreements = cases.zipWithIndex.collect {
-      case ((label, input, leanVm), i) if ProtocolVerifiers.leanSphincs(input) != leanVm =>
+      case ((label, Some(input), leanVm), i) if ProtocolVerifiers.leanSphincs(input) != leanVm =>
         s"case $i $label: leanVM $leanVm"
     }
-    info(s"${cases.size} cases, ${cases.count(_._3)} accepted by leanVM")
+    info(s"${cases.size} cases, ${cases.count(_._3)} accepted by leanVM, ${cases.count(_._2.isEmpty)} not relaid")
     disagreements shouldBe empty
   }
 

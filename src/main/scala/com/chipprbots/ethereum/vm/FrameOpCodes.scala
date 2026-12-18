@@ -6,9 +6,9 @@ import com.chipprbots.ethereum.domain.Frame
 import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.UInt256
 
-/** EIP-8141 instructions (ETH Bogotá), pinned at EIPs PR-12714 @ 75fa26cc: APPROVE (0xaa) and the introspection
-  * instructions TXPARAM (0xb0), FRAMEDATALOAD (0xb1), FRAMEDATACOPY (0xb2), FRAMEPARAM (0xb3), HASCLAIM (0xb4). They
-  * are in the Bogotá table only, and each halts exceptionally outside a frame transaction.
+/** EIP-8141 instructions (ETH Bogotá), pinned at EIPs PR-12714 @ 75fa26cc (HASCLAIM at e20631d9): APPROVE (0xaa)
+  * and the introspection instructions TXPARAM (0xb0), FRAMEDATALOAD (0xb1), FRAMEDATACOPY (0xb2), FRAMEPARAM (0xb3),
+  * HASCLAIM (0xb4). They are in the Bogotá table only, and each halts exceptionally outside a frame transaction.
   */
 object FrameOpCodes:
 
@@ -120,7 +120,7 @@ case object TXPARAM extends OpCode(0xb0, 1, 1, _.G_base):
           case 0x03 => Some(UInt256(tx.maxPriorityFeePerGas))
           case 0x04 => Some(UInt256(tx.maxFee))
           case 0x07 => Some(UInt256(BigInt(tx.blobVersionedHashes.size)))
-          case 0x08 => Some(UInt256(env.sigHash))
+          case 0x08 => Some(UInt256(env.sigHash40.take(32)))
           case 0x09 => Some(UInt256(BigInt(tx.frames.size)))
           case 0x0a => Some(UInt256(BigInt(env.frameIndex)))
           case 0x0b => Some(UInt256(state.stateGasReservoir))
@@ -215,16 +215,51 @@ case object FRAMEPARAM extends OpCode(0xb3, 2, 1, _.G_base):
             state.step()
           case None => FrameOpCodes.halt(state, s"undefined FRAMEPARAM($frameIndexWord, $param)")
 
-/** HASCLAIM (0xb4): `verifier`, `key`, `msg`; 1 iff a proof frame proved exactly that claim. */
+/** HASCLAIM (0xb4): `verifier`, `offset`, `length` (EIP-8141 @ e20631d9 "`HASCLAIM` Instruction"). Pushes 1 iff a
+  * proof frame's resolved target, left-padded, is `verifier` and its resolved claim equals the memory slice `[offset,
+  * offset + length)` resolved the same way, both length bytes included: `claim_length(slice) == length` and
+  * `resolve_claim(frame.data, sig_hash_40) == resolve_claim(slice, sig_hash_40)`. A `msg` of exactly 32 or 40 zero
+  * bytes in the slice thus stands for the signature hash of that length, as in a proof frame.
+  *
+  * A `length` outside 66..130 (compared on the whole word) costs the base 3 gas, pushes 0 and reads no memory, however
+  * large `offset` is. Otherwise the slice costs 3 gas per word on top (`G_copy`, `3 + 3 * ceil(length / 32)`) plus the
+  * usual memory expansion, and memory expands even when no claim matches.
+  */
 case object HASCLAIM extends OpCode(0xb4, 3, 1, _.G_verylow):
-  protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt = OpCode.NoGas
+
+  /** The `length` operand at stack position 2 as a claim length, `None` outside 66..130. */
+  private def claimSliceLength[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): Option[Int] =
+    val length = state.stack.peek(2)
+    Option.when(
+      length.isValidInt && length.toInt >= FrameTransaction.MinClaimLength &&
+        length.toInt <= FrameTransaction.MaxClaimLength
+    )(length.toInt)
+
+  protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
+    claimSliceLength(state) match
+      case None => OpCode.NoGas
+      case Some(_) =>
+        val length = state.stack.peek(2)
+        state.config.calcMemCost(state.memory.size, state.stack.peek(1), length) +
+          state.config.feeSchedule.G_copy * wordsForBytes(length)
 
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     state.env.frameTx match
       case None => state.withError(FrameOpCodes.OutsideFrameTx)
       case Some(env) =>
-        val verifier = state.stack.pop()
-        val key = state.stack.pop()
-        val msg = state.stack.pop()
-        state.stack.push(UInt256(env.claims.contains((verifier, key, msg))))
+        val sliceLength = claimSliceLength(state)
+        val verifier = state.stack.peek(0)
+        val found = sliceLength match
+          case None => false
+          case Some(n) =>
+            // The region was charged, so `offset + n` is at most 2^31 - 1 and `int31At` is exact (memory.md M2).
+            val offset = state.stack.int31At(1)
+            val slice = state.memory.copyOut(offset, n)
+            state.memory.expand(offset + n)
+            FrameTransaction.claimLength(slice).contains(n) &&
+            FrameTransaction
+              .resolveClaim(slice, env.sigHash40)
+              .exists(claim => env.claims.contains((verifier, claim)))
+        state.stack.drop(3)
+        state.stack.push(UInt256(found))
         state.step()

@@ -126,8 +126,8 @@ class FramePoolValidationCostBenchmark extends AnyFlatSpec with Matchers:
       .getOrElse(fail(s"$rel not found above ${Paths.get("").toAbsolutePath}"))
 
   /** A leanSPHINCS input of `tests-hegota-devnet@v0.1.0` that verifies, with a non-zero 32-byte message and the four
-    * zero padding bytes: what any peer can replay in a proof frame of its own transaction (the claim's message is the
-    * frame's `data[32:64]` when that is not zero, EIP-8141 "Proof Frames"), with no signing at all.
+    * zero padding bytes: what any peer can replay in a proof frame of its own transaction (the claim's message is
+    * literal unless it is 32 or 40 zero bytes, EIP-8141 "Proof Frames"), with no signing at all.
     */
   private val (leanPk, leanMsg, leanSig) =
     val rows = Files.readAllLines(cryptoResource("fixtures-hegota-devnet-v0.1.0.txt")).asScala.map(_.split(' '))
@@ -138,22 +138,25 @@ class FramePoolValidationCostBenchmark extends AnyFlatSpec with Matchers:
       }
       .getOrElse(fail("no replayable leanSPHINCS vector"))
 
+  /** `k = 36 || m = 32 || pk || msg || signature` (EIP-8141 @ e20631d9): the verifier input, and the proof frame's
+    * data, since the message is not zero.
+    */
   private def leanInput(sig: Array[Byte]): ByteString =
-    ByteString(crypto.kec256(leanPk) ++ leanMsg.take(32) ++ leanPk ++ sig)
+    ByteString(Array[Byte](36, 32) ++ leanPk ++ leanMsg.take(32) ++ sig)
 
   private def flipped(a: Array[Byte], at: Int): Array[Byte] =
     val out = a.clone()
     out(at) = (out(at) ^ 1).toByte
     out
 
-  /** A secp256k1 verifier input `key || msg || v || r || s` by a fresh key over a random message. */
+  /** A secp256k1 verifier input `0x2020 || key || msg || v || r || s` by a fresh key over a random message. */
   private def secpInput(): ByteString =
     val key = crypto.generateKeyPair(random)
     val msg = randomBytes(32)
     val sig = ECDSASignature.sign(msg, key)
     ByteString(
-      new Array[Byte](12) ++ Address(key).toArray ++ msg ++ Array((sig.v - 27).toByte) ++ word(sig.r) ++
-        word(sig.s)
+      Array[Byte](32, 32) ++ new Array[Byte](12) ++ Address(key).toArray ++ msg ++ Array((sig.v - 27).toByte) ++
+        word(sig.r) ++ word(sig.s)
     )
 
   // ── 1. Protocol verifiers ───────────────────────────────────────────────────────────────────────────────────────────
@@ -172,7 +175,7 @@ class FramePoolValidationCostBenchmark extends AnyFlatSpec with Matchers:
     // The randomizer: the message digest changes, so the whole tree walk runs on other indices, then fails.
     val leanEarly = leanInput(flipped(leanSig, 0))
     ProtocolVerifiers.leanSphincs(leanEarly) shouldBe false
-    // A key that is not keccak256(pk): refused before any signature hash.
+    // A claim whose key length byte is not 36: refused before any signature hash.
     val leanWrongKey = ByteString(flipped(lean.toArray, 0))
     ProtocolVerifiers.leanSphincs(leanWrongKey) shouldBe false
 
@@ -194,7 +197,7 @@ class FramePoolValidationCostBenchmark extends AnyFlatSpec with Matchers:
     )
     report(
       "verifier",
-      "LEANSPHINCS_VERIFIER key != keccak(pk)",
+      "LEANSPHINCS_VERIFIER claim lengths not 36, 32",
       measure()(ProtocolVerifiers.leanSphincs(leanWrongKey)),
       Some(leanGas)
     )

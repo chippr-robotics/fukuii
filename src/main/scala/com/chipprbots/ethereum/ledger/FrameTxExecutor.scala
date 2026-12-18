@@ -153,7 +153,8 @@ private[ledger] object FrameTxExecutor:
     val coinbase = Address(header.beneficiary)
     val baseFee = header.baseFee.getOrElse(BigInt(0))
     val blobBaseFee = blobBaseFeeAt(header)
-    val sigHash = FrameTransaction.signatureHash(tx)
+    // "Behavior": `sig_hash_40 = compute_sig_hash_40(tx)`, once for the transaction.
+    val sigHash40 = FrameTransaction.signatureHash40(tx)
     val maxCost = FrameTransaction.maxCost(tx, baseFee, blobBaseFee)
     val gasPrice = UInt256(FrameTransaction.gasPriceAt(tx, baseFee, blobBaseFee))
     val precompiles = PrecompiledContracts.getContracts(config, header).keySet
@@ -167,7 +168,7 @@ private[ledger] object FrameTxExecutor:
     tracer.foreach(_.onFrameTxStart(sender, coinbase, FrameTransaction.maxGas(tx)))
 
     // A valid transaction proves every claim, and proof frames lead, so the claim set is fixed before any other frame.
-    val claims: Set[FrameTransaction.Claim] = FrameTransaction.proofClaims(tx, sigHash)
+    val claims: Set[FrameTransaction.Claim] = FrameTransaction.proofClaims(tx, sigHash40)
     def accessCost(warm: Set[Address], a: Address): BigInt =
       if warm.contains(a) then fees.G_warm_storage_read else fees.G_cold_account_access
     def inBatch(i: Int): Boolean = frames(i).isAtomicBatch || (i > 0 && frames(i - 1).isAtomicBatch)
@@ -177,7 +178,7 @@ private[ledger] object FrameTxExecutor:
     def env(i: Int, receipts: Vector[FrameReceipt], pure: Boolean): FrameTxEnv =
       FrameTxEnv(
         tx,
-        sigHash,
+        sigHash40,
         i,
         frames(i).resolvedTarget(sender),
         claims,
@@ -240,10 +241,10 @@ private[ledger] object FrameTxExecutor:
       val target = f.resolvedTarget(sender)
       val access = precompiles ++ FrameTransaction.ProtocolVerifiers
       val charge = accessCost(access, target)
-      val input = FrameTransaction.proofInput(f, sigHash)
+      val input = FrameTransaction.proofInput(f, sigHash40)
       // A protocol verifier: warm in the proof frame's own access set, evaluated natively (the same function the pool
       // asks before it reads state).
-      val holds = ProtocolVerifiers.proofFrameClaim(f, sender, sigHash, fees.G_warm_storage_read).getOrElse {
+      val holds = ProtocolVerifiers.proofFrameClaim(f, sender, sigHash40, fees.G_warm_storage_read).getOrElse {
         if charge > f.executionLimit then false
         else
           val gasLeft = f.executionLimit - charge
@@ -367,7 +368,7 @@ private[ledger] object FrameTxExecutor:
         reverted: BigInt => (Journaled, FrameReceipt, Boolean)
     ): (Journaled, FrameReceipt, Boolean) =
       val scope = f.flags & Frame.ApproveScopeMask
-      if !FrameTransaction.defaultVerifyApproves(f, target, sigHash, claims) then reverted(entry)
+      if !FrameTransaction.defaultVerifyApproves(f, target, sigHash40, claims) then reverted(entry)
       else
         FrameApproval.approve(s.world, env(i, s.receipts, false), s.journal, target, UInt256(scope), stateLeft) match
           case FrameApproval.Outcome.Approved(world, journal, left) =>
@@ -396,7 +397,7 @@ private[ledger] object FrameTxExecutor:
     ): (Journaled, FrameReceipt, Boolean) =
       val data = f.data
       lazy val delegate = Address(data.drop(4))
-      val claimed = FrameTransaction.holdsSecp256k1Claim(claims, sender, sigHash)
+      val claimed = FrameTransaction.holdsSecp256k1Claim(claims, sender, sigHash40)
       if data.length != FrameTransaction.SetDelegateDataLength || delegate == Address(0) || !claimed then
         reverted(entry)
       else
