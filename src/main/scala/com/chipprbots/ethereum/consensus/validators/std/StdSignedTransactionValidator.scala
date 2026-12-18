@@ -91,12 +91,15 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
       _ <- validateNonce(stx, senderAccount.nonce)
       _ <- validateGasLimitEnoughForIntrinsicGas(stx, blockHeader.number.value, blockHeader.unixTimestamp)
       _ <- validateTxGasLimitCap(stx, blockHeader.number.value, blockHeader.unixTimestamp)
+      // The block's gas allowance comes before the fee, blob and balance checks, as in EELS `check_transaction`
+      // (B-994): a transaction that fails both is reported as GAS_ALLOWANCE_EXCEEDED. Only the reason changes;
+      // every check here is pure, so the order decides nothing about validity.
+      _ <- validateBlockHasEnoughGasLimitForTx(stx, blockHeader, accumGasUsed, accumExecutionGas, accumStateGas)
       _ <- validateMaxFeeAgainstBaseFee(stx, blockHeader)
       _ <- validateBlobTransactionShape(stx, blockHeader)
       _ <- validateMaxFeePerBlobGas(stx, blockHeader)
       _ <- validateSetCodeAuthorizationListNonEmpty(stx, blockHeader)
       _ <- validateAccountHasEnoughGasToPayUpfrontCost(senderAccount.balance, upfrontGasCost)
-      _ <- validateBlockHasEnoughGasLimitForTx(stx, blockHeader, accumGasUsed, accumExecutionGas, accumStateGas)
     yield SignedTransactionValid
 
   /** A typed transaction (types 1 to 4) carries its chain id in the payload, and it must be the chain's. The signature

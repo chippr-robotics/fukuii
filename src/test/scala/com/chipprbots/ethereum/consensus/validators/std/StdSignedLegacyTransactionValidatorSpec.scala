@@ -228,6 +228,48 @@ class StdSignedLegacyTransactionValidatorSpec extends AnyFlatSpec with Matchers:
       case _                                       => fail()
   }
 
+  // B-994: the block's gas allowance is checked before the fee and balance, as in EELS `check_transaction`.
+  it should "report the block gas allowance, not the fee, for a tx over the block gas limit and below the base fee" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val overBlockGas =
+      signedTxAfterHomestead.copy(tx =
+        txAfterHomestead.copy(gasLimit = GasAmount(blockHeaderAfterHomestead.gasLimit.value + 1))
+      )
+    val withBaseFee = blockHeaderAfterHomestead.copy(extraFields =
+      BlockHeader.HeaderExtraFields.HefPostOlympia(txAfterHomestead.gasPrice.value + 1)
+    )
+    StdSignedTransactionValidator.validate(
+      stx = overBlockGas,
+      senderAccount = senderAccountAfterHomestead,
+      blockHeader = withBaseFee,
+      upfrontGasCost = upfrontGasCost,
+      accumGasUsed = accumGasUsed
+    ) match
+      case Left(_: TransactionGasLimitTooBigError) => succeed
+      case other                                   => fail(s"expected TransactionGasLimitTooBigError, got $other")
+  }
+
+  it should "report the block gas allowance, not the balance, for a tx over the block gas limit the sender cannot pay for" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val overBlockGas =
+      signedTxAfterHomestead.copy(tx =
+        txAfterHomestead.copy(gasLimit = GasAmount(blockHeaderAfterHomestead.gasLimit.value + 1))
+      )
+    StdSignedTransactionValidator.validate(
+      stx = overBlockGas,
+      senderAccount = senderAccountAfterHomestead.copy(balance = UInt256(upfrontGasCost / 2)),
+      blockHeader = blockHeaderAfterHomestead,
+      upfrontGasCost = upfrontGasCost,
+      accumGasUsed = accumGasUsed
+    ) match
+      case Left(_: TransactionGasLimitTooBigError) => succeed
+      case other                                   => fail(s"expected TransactionGasLimitTooBigError, got $other")
+  }
+
   it should "report as invalid a chain specific tx before eip155" taggedAs (UnitTest, ConsensusTest) in {
     val keyPair = crypto.generateKeyPair(new SecureRandom)
     val stx = SignedTransaction.sign(txBeforeHomestead, keyPair, Some(BigInt(0x03)))
