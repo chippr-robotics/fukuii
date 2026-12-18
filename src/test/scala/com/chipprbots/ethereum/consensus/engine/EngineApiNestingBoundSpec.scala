@@ -69,7 +69,8 @@ class EngineApiNestingBoundSpec extends AnyFlatSpec with Matchers with Scalatest
   ) in {
     val deep = s"""{"jsonrpc":"2.0","id":1,"method":"engine_exchangeCapabilities","params":${nested(20000)}}"""
     post(deep) ~> server.route ~> check {
-      status shouldBe StatusCodes.BadRequest
+      // in a 200, as go-ethereum's auth port answers a JSON-RPC error (B-974)
+      status shouldBe StatusCodes.OK
       val json = parse(responseAs[String])
       json \ "error" \ "code" shouldBe JInt(-32700)
       json \ "id" shouldBe JNull
@@ -86,6 +87,51 @@ class EngineApiNestingBoundSpec extends AnyFlatSpec with Matchers with Scalatest
     post(shallow) ~> server.route ~> check {
       status shouldBe StatusCodes.OK
       (parse(responseAs[String]) \ "id") should not be JNothing
+    }
+  }
+
+  it should "answer a body that is not one JSON value -32700, id null, in a 200 (B-974)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    for body <- List(
+        """{"jsonrpc":"2.0","id":1,"method":"engine_x"""",
+        "{",
+        """{"jsonrpc":"2.0","id":1,"method":"engine_x",}"""
+      )
+    do
+      post(body) ~> server.route ~> check {
+        withClue(body) {
+          status shouldBe StatusCodes.OK
+          val json = parse(responseAs[String])
+          json \ "error" \ "code" shouldBe JInt(-32700)
+          json \ "id" shouldBe JNull
+        }
+      }
+  }
+
+  it should "answer no notification, an empty batch with one error, and a 1.0 request -32600 with its id (B-974)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    post("""{"jsonrpc":"2.0","method":"engine_x","params":[]}""") ~> server.route ~> check {
+      status shouldBe StatusCodes.OK
+      responseAs[String] shouldBe ""
+    }
+    post("""[{"jsonrpc":"2.0","method":"engine_x"},{"jsonrpc":"2.0","id":7,"method":"engine_x"}]""") ~> server.route ~>
+      check {
+        val answers = parse(responseAs[String])
+        answers.children.map(_ \ "id") shouldBe List(JInt(7))
+      }
+    post("[]") ~> server.route ~> check {
+      val json = parse(responseAs[String])
+      json \ "error" \ "code" shouldBe JInt(-32600)
+      json \ "id" shouldBe JNull
+    }
+    post("""{"jsonrpc":"1.0","id":8,"method":"engine_x"}""") ~> server.route ~> check {
+      val json = parse(responseAs[String])
+      json \ "error" \ "code" shouldBe JInt(-32600)
+      json \ "id" shouldBe JInt(8)
     }
   }
 

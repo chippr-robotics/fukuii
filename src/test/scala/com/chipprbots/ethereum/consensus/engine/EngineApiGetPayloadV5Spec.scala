@@ -81,6 +81,46 @@ class EngineApiGetPayloadV5Spec extends AnyWordSpec with Matchers:
   private def getPayloadRequest(method: String): JsonRpcRequest =
     JsonRpcRequest("2.0", method, Some(JArray(List(JString("0x0000000000000001")))), Some(JInt(1)))
 
+  "engine_getPayloadV1..V6" should {
+
+    "answer a malformed payload id -32602 with the request's id, before the service is asked (B-974)" taggedAs UnitTest in {
+      val untouched: EngineApiService = new EngineApiService(null, null, null, null, None)(using null, null):
+        override def getPayload(payloadId: ByteString): IO[Either[String, Block]] =
+          IO.raiseError(new AssertionError(s"asked for a payload with a malformed id"))
+      val controller = new EngineApiController(untouched, None, EngineTestChain.config)
+      val malformed: List[Option[JArray]] = List(
+        Some(JArray(List(JString("0xABC")))), // odd length: threw in the hex decoder
+        Some(JArray(List(JString("0x00000000000001")))), // 7 bytes
+        Some(JArray(List(JString("0x000000000000000001")))), // 9 bytes
+        Some(JArray(List(JString("0000000000000001")))), // no 0x
+        Some(JArray(List(JString("0x000000000000000g")))),
+        Some(JArray(List(JString("")))),
+        Some(JArray(Nil)),
+        None,
+        Some(JArray(List(JString("0x0000000000000001"), JString("0x0000000000000002"))))
+      )
+      for version <- 1 to 6; params <- malformed do
+        val response =
+          controller
+            .handleRequest(JsonRpcRequest("2.0", s"engine_getPayloadV$version", params, Some(JInt(9))))
+            .unsafeRunSync()
+        withClue(s"V$version $params: ") {
+          response.error.map(_.code) shouldBe Some(-32602)
+          response.id shouldBe JInt(9)
+        }
+    }
+
+    "answer a well-formed id that names no payload -38001 Unknown payload" taggedAs UnitTest in {
+      val none: EngineApiService = new EngineApiService(null, null, null, null, None)(using null, null):
+        override def getPayload(payloadId: ByteString): IO[Either[String, Block]] =
+          IO.pure(Left("Payload not available"))
+      val controller = new EngineApiController(none, None, EngineTestChain.config)
+      for version <- 1 to 6 do
+        val response = controller.handleRequest(getPayloadRequest(s"engine_getPayloadV$version")).unsafeRunSync()
+        withClue(s"V$version: ")(response.error.map(_.code) shouldBe Some(-38001))
+    }
+  }
+
   "engine_getPayloadV4" should {
 
     "reject an Osaka payload with -38005 UNSUPPORTED_FORK" taggedAs UnitTest in {
