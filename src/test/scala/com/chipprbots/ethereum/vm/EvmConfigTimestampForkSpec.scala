@@ -104,11 +104,11 @@ class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
         val amsterdam = at(BogotaTs - 1)
         bogota.amsterdamEnabled shouldBe true
         bogota.feeSchedule shouldBe a[FeeSchedule.AmsterdamFeeSchedule]
-        // Amsterdam's table plus exactly EIP-7851's SETSELFDELEGATE (0xa7, provisional), EIP-8141's APPROVE (0xaa)
-        // and TXPARAM..HASCLAIM (0xb0..0xb4).
+        // Amsterdam's table plus exactly EIP-8565's VOUCH (0xa5, tentative), EIP-7851's SETSELFDELEGATE (0xa7,
+        // provisional), EIP-8141's APPROVE (0xaa) and TXPARAM..HASCLAIM (0xb0..0xb4).
         bogota.opCodeList shouldBe EvmConfig.BogotaOpCodes
         bogota.opCodeList.opCodes.diff(EvmConfig.AmsterdamOpCodes.opCodes).map(_.code & 0xff).sorted shouldBe
-          List(0xa7, 0xaa, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4)
+          List(0xa5, 0xa7, 0xaa, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4)
         EvmConfig.AmsterdamOpCodes.opCodes.diff(bogota.opCodeList.opCodes) shouldBe empty
         bogota.eip8141Enabled shouldBe true
         amsterdam.eip8141Enabled shouldBe false

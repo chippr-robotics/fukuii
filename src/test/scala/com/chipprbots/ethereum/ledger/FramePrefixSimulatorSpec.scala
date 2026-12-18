@@ -651,13 +651,14 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     ConsensusTest
   ) in {
     import FramePrefixSimulator.CodeClass.Rejected
-    // EIP-8151: the signer's own code writes a non-zero value at its vouch slot for this input, in transient storage,
-    // in the same frame as the recovery. Only the deploy frame of a prefix is not static, so that is where it can run.
+    // EIP-8565: the signer's own code writes a non-zero value at its vouch key for this input with VOUCH, in the same
+    // frame as the recovery (the vouch storage lasts to the end of the
+    // transaction). Only the deploy frame of a prefix is not static, so that is where it can run.
     val sig = ECDSASignature.sign(OtherDigest.toArray, signerKey)
     val input = OtherDigest ++ UInt256(BigInt(sig.v.toInt)).bytes ++ UInt256(sig.r).bytes ++ UInt256(sig.s).bytes
-    val slot = kec256(PrecompiledContracts.EllipticCurveRecovery.VouchPrefix ++ input)
-    // TSTORE(slot, 1), STOP
-    val vouching = "6001" + "7f" + Hex.toHexString(slot.toArray) + "5d" + "00"
+    val slot = kec256(input)
+    // VOUCH(slot, 1), STOP
+    val vouching = "6001" + "7f" + Hex.toHexString(slot.toArray) + "a5" + "00"
     // the factory CALLs the signer (which vouches), recovers it, and reverts unless ECRECOVER returned a word:
     // RETURNDATASIZE PUSH1 32 EQ PUSH2 <dest> JUMPI PUSH0 PUSH0 REVERT JUMPDEST
     val recovering = s"5f5f5f5f5f73${hex(Signer)}5af150" + recovers(OtherDigest)
