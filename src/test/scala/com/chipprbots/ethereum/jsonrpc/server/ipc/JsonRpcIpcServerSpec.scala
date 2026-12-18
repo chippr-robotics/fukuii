@@ -148,6 +148,44 @@ class JsonRpcIpcServerSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  it should "answer text that is not JSON -32700, no notification, and a 1.0 request as invalid (B-1000)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    assume(posixFileSystem, "needs a POSIX file system")
+    import org.json4s.*
+    import org.json4s.native.JsonMethods.parse
+    withTempDir { dir =>
+      val socket = dir.resolve("fukuii.ipc")
+      assume(socket.toString.length < 100, s"temp dir path too long for a socket: $socket")
+      val server = new JsonRpcIpcServer(new MockableJsonRpcController, ipcConfig(socket))
+      server.run()
+      val client = new org.scalasbt.ipcsocket.UnixDomainSocket(socket.toString)
+      try
+        val out = client.getOutputStream
+        // text json4s reads but that is not JSON, a notification, then a 1.0 request, then a call: the answers are
+        // -32700, the 1.0 request's and the call's, on the one connection
+        out.write("""{"jsonrpc":"2.0","id":4,"method":"nope_nope",}""".getBytes)
+        out.write("""{"jsonrpc":"2.0","method":"nope_nope","params":[]}""".getBytes)
+        out.write("""{"jsonrpc":"1.0","id":5,"method":"nope_nope","params":[]}""".getBytes)
+        out.write("""{"jsonrpc":"2.0","id":6,"method":"nope_nope","params":[]}""".getBytes)
+        out.flush()
+        val reader = new java.io.BufferedReader(new java.io.InputStreamReader(client.getInputStream))
+        val notJson = parse(reader.readLine())
+        (notJson \ "error" \ "code") shouldBe JInt(-32700)
+        (notJson \ "id") shouldBe JNull
+        val versionOne = parse(reader.readLine())
+        (versionOne \ "id") shouldBe JInt(5)
+        (versionOne \ "error" \ "code") shouldBe JInt(-32600)
+        val call = parse(reader.readLine())
+        (call \ "id") shouldBe JInt(6)
+        (call \ "jsonrpc") shouldBe JString("2.0")
+      finally
+        client.close()
+        server.close()
+    }
+  }
+
   // ---- reading requests -----------------------------------------------------------------------------------------
 
   private def values(input: String): List[String] =
@@ -185,22 +223,4 @@ class JsonRpcIpcServerSpec extends AnyFlatSpec with Matchers:
 
   it should "refuse a request longer than the limit" taggedAs (UnitTest, RPCTest) in {
     intercept[java.io.IOException](JsonRpcIpcServer.readJsonValue(new java.io.StringReader("[" + "1," * 50), 20))
-  }
-
-  "JsonRpcIpcServer.toRequest" should "keep the params and the id of a request (spec 030 S11)" taggedAs (
-    UnitTest,
-    RPCTest
-  ) in {
-    import org.json4s.*
-    import org.json4s.native.JsonMethods.parse
-    val nested = JsonRpcIpcServer.toRequest(parse("""{"jsonrpc":"2.0","id":7,"method":"m","params":[["a","b"]]}"""))
-    nested shouldBe com.chipprbots.ethereum.jsonrpc.JsonRpcRequest(
-      "2.0",
-      "m",
-      Some(JArray(List(JArray(List(JString("a"), JString("b")))))),
-      Some(JInt(7))
-    )
-    JsonRpcIpcServer.toRequest(parse("""{"jsonrpc":"2.0","id":"x","method":"m"}""")).id shouldBe Some(JString("x"))
-    JsonRpcIpcServer.toRequest(parse("""{"jsonrpc":"2.0","method":"m","params":[]}""")).id shouldBe None
-    JsonRpcIpcServer.toRequest(parse("""{"id":1}""")).method shouldBe ""
   }

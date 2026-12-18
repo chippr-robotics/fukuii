@@ -191,6 +191,19 @@ class JsonRpcControllerSpec
       jsonRpcController.handleRequest(JsonRpcRequest("2.0", "rpc_modules", None, Some(JString("a")))).unsafeRunSync()
     stringId.id shouldBe JString("a")
 
+  it should "answer debug_getRawBlock, debug_getRawHeader and debug_getRawReceipts with an error for a block not held (B-1000)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new JsonRpcControllerFixture:
+    for (method, what) <- List(
+        "debug_getRawBlock" -> "block",
+        "debug_getRawHeader" -> "header",
+        "debug_getRawReceipts" -> "block"
+      )
+    do
+      val response = jsonRpcController.handleRequest(newJsonRpcRequest(method, List(JString("0x99")))).unsafeRunSync()
+      withClue(method)(response should haveError(JsonRpcError.LogicError(s"$what #153 not found")))
+
   private def modulesOf(fixture: JsonRpcControllerFixture, controller: JsonRpcController): Set[String] =
     controller.handleRequest(fixture.newJsonRpcRequest("rpc_modules")).unsafeRunSync().result match
       case Some(JObject(fields)) => fields.map(_._1).toSet

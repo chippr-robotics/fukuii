@@ -17,6 +17,7 @@ import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 import scala.concurrent.Promise
 import scala.concurrent.duration.*
+import scala.util.Success
 import scala.util.control.NonFatal
 
 import com.typesafe.config.Config as TypesafeConfig
@@ -28,6 +29,7 @@ import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonDepthGuard
+import com.chipprbots.ethereum.jsonrpc.serialization.JsonSyntax
 import com.chipprbots.ethereum.tls.ListenerId
 import com.chipprbots.ethereum.tls.TlsConfigError
 import com.chipprbots.ethereum.tls.TlsServerContext
@@ -107,8 +109,6 @@ class EngineApiHttpServer(
     config = cats.effect.unsafe.IORuntimeConfig()
   )
 
-  implicit private val formats: Formats = DefaultFormats
-
   @volatile private var bindingOpt: Option[Http.ServerBinding] = None
 
   // Each server binds once: a new listener is a new server (spec 023 S5b-3, the unfence).
@@ -173,91 +173,83 @@ class EngineApiHttpServer(
         entity(as[String]) { body =>
           val startedNanos = System.nanoTime()
           val response = counted {
-            if !JsonDepthGuard.withinDepth(body) then
-              // refused before the recursive parser sees it; the JSON-RPC error of a body that is not parsed
-              calls.observeUnreadable(startedNanos)
-              Future.successful(
-                HttpResponse(
-                  StatusCodes.BadRequest,
-                  entity = HttpEntity(
-                    ContentTypes.`application/json`,
-                    compact(render(responseToJson(JsonRpcResponse("2.0", None, Some(JsonRpcError.ParseError), JNull))))
-                  )
-                )
-              )
-            else
-              try
-                val json = parse(body)
-                json match
-                  case JArray(requests) =>
-                    // Batch request
-                    val responses = requests.map { reqJson =>
-                      processRequest(reqJson)
-                    }
-                    Future.sequence(responses).map { resps =>
-                      val jsonStr = compact(render(JArray(resps.map(responseToJson).toList)))
-                      HttpResponse(entity = HttpEntity(ContentTypes.`application/json`, jsonStr))
-                    }
-                  case obj: JObject =>
-                    // Single request
-                    processRequest(obj).map { resp =>
-                      val jsonStr = compact(render(responseToJson(resp)))
-                      HttpResponse(entity = HttpEntity(ContentTypes.`application/json`, jsonStr))
-                    }
-                  case _ =>
-                    calls.observeUnreadable(startedNanos)
-                    Future.successful(
-                      HttpResponse(
-                        StatusCodes.BadRequest,
-                        entity = HttpEntity(ContentTypes.`application/json`, """{"error":"Invalid JSON"}""")
-                      )
-                    )
-              catch
-                case e: Exception =>
-                  log.error(s"Engine API parse error: ${e.getMessage}")
-                  calls.observeUnreadable(startedNanos)
-                  Future.successful(
-                    HttpResponse(
-                      StatusCodes.BadRequest,
-                      entity = HttpEntity(ContentTypes.`application/json`, s"""{"error":"${e.getMessage}"}""")
-                    )
-                  )
+            readBody(body) match
+              case None =>
+                // Not one JSON value, or nested too deep for the recursive parser: -32700 with a null id, in a 200 as
+                // go-ethereum's auth port answers it (rpc/http.go); it was a 400 with a body that was not JSON-RPC
+                // (B-974). Said at DEBUG: the client's mistake, and a misbehaving client can send it at line rate.
+                log.debug("Engine API: a body that is not one JSON value")
+                calls.observeUnreadable(startedNanos)
+                Future.successful(answerJson(responseToJson(EngineApiHttpServer.ParseErrorAnswer)))
+              case Some(JArray(Nil)) =>
+                // JSON-RPC 2.0 section 6: an empty batch is one invalid request, answered with one error
+                calls.observeUnreadable(startedNanos)
+                Future.successful(answerJson(responseToJson(EngineApiHttpServer.EmptyBatchAnswer)))
+              case Some(JArray(requests)) =>
+                // each element answered on its own; a notification not at all, and a batch of notifications only with
+                // nothing, never an empty array (section 6)
+                Future.sequence(requests.map(answerOne)).map(_.flatten).map {
+                  case Nil   => HttpResponse(StatusCodes.OK)
+                  case resps => answerJson(JArray(resps.map(responseToJson)))
+                }
+              case Some(single) =>
+                answerOne(single).map {
+                  case None       => HttpResponse(StatusCodes.OK)
+                  case Some(resp) => answerJson(responseToJson(resp))
+                }
           }
           complete(response)
         }
       }
     }
 
-  private def processRequest(json: JValue): Future[JsonRpcResponse] =
+  /** The body as JSON when it is one JSON value nested within the bound (B-974): the bound is checked before the
+    * recursive parser sees it, and the syntax before json4s, which reads a lone `{` or a trailing comma.
+    */
+  private def readBody(body: String): Option[JValue] =
+    if !JsonDepthGuard.withinDepth(body) || !JsonSyntax.isOneValue(body) then None
+    else parseOpt(body)
+
+  private def answerJson(json: JValue): HttpResponse =
+    HttpResponse(entity = HttpEntity(ContentTypes.`application/json`, compact(render(json))))
+
+  /** One request of a body, read as every JSON-RPC transport reads it (`JsonRpcRequest.fromJson`, B-1000): its answer,
+    * or none for a notification, which is run and not answered.
+    */
+  private def answerOne(json: JValue): Future[Option[JsonRpcResponse]] =
+    JsonRpcRequest.fromJson(json) match
+      case Left(refusal) =>
+        refusal.foreach(r => calls.observe(EngineApiHttpServer.methodOf(json), json, Success(r), System.nanoTime()))
+        Future.successful(refusal)
+      case Right(request) =>
+        processRequest(json, request).map(answer => Option.unless(request.isNotification)(answer))
+
+  private def processRequest(json: JValue, request: JsonRpcRequest): Future[JsonRpcResponse] =
     val startedNanos = System.nanoTime()
-    val method = (json \ "method").extractOpt[String].getOrElse("unknown")
-    try
-      log.debug(s"Engine API request: method=$method")
-      val request = JsonRpcRequest(
-        jsonrpc = (json \ "jsonrpc").extractOpt[String].getOrElse("2.0"),
-        method = (json \ "method").extract[String],
-        params = (json \ "params") match
-          case arr: JArray => Some(arr)
-          case _           => None
-        ,
-        id = (json \ "id").extractOpt[JValue]
-      )
-      val answer = controller.handleRequest(request).unsafeToFuture().recover { case e: Exception =>
-        log.error(s"Engine API handler error: ${e.getMessage}")
-        JsonRpcResponse("2.0", None, Some(JsonRpcError.InternalError), request.id.getOrElse(JNull))
-      }
-      // Noted for the dashboard (spec 029 FR-040, FR-042) by a callback of its own beside the answer, not chained in
-      // front of it: the future handed back is the one the handler made. The note runs on this server's dispatcher
-      // once that future has a value, just before or just after the answer is rendered, and waits for nothing: it
-      // is constant work of under a microsecond (`EngineCallLogBenchmark`). `observe` cannot throw.
-      answer.onComplete(result => calls.observe(method, json, result, startedNanos))
-      answer
-    catch
-      case e: Exception =>
-        log.error(s"Engine API request decode error for method=$method: ${e.getMessage}", e)
-        val failed = JsonRpcResponse("2.0", None, Some(JsonRpcError.InternalError), JNull)
-        calls.observe(method, json, scala.util.Success(failed), startedNanos)
-        Future.successful(failed)
+    val method = request.method
+    log.debug(s"Engine API request: method=$method")
+    val answer =
+      try
+        controller.handleRequest(request).unsafeToFuture().recover { case e: Exception =>
+          log.error(s"Engine API handler error: ${e.getMessage}")
+          JsonRpcResponse("2.0", None, Some(JsonRpcError.InternalError), request.id.getOrElse(JNull))
+        }
+      catch
+        case NonFatal(e) =>
+          // A throw while the controller builds the call's IO: the handlers read their params first, and each checks
+          // what it reads, so this is the net under a check that is missing. The params are the client's: Invalid
+          // params with the request's id, one line at DEBUG. It answered -32603 with id null, and logged each at
+          // ERROR with its stack trace: 10,000 lines from one malformed batch (B-974).
+          log.debug(s"Engine API: the params of $method could not be read: ${e.getMessage}")
+          Future.successful(
+            JsonRpcResponse("2.0", None, Some(JsonRpcError.InvalidParams()), request.id.getOrElse(JNull))
+          )
+    // Noted for the dashboard (spec 029 FR-040, FR-042) by a callback of its own beside the answer, not chained in
+    // front of it: the future handed back is the one the handler made. The note runs on this server's dispatcher
+    // once that future has a value, just before or just after the answer is rendered, and waits for nothing: it
+    // is constant work of under a microsecond (`EngineCallLogBenchmark`). `observe` cannot throw.
+    answer.onComplete(result => calls.observe(method, json, result, startedNanos))
+    answer
 
   private def responseToJson(resp: JsonRpcResponse): JValue =
     val resultField: List[(String, JValue)] = resp.result.map(r => "result" -> r).toList
@@ -436,6 +428,19 @@ class EngineApiHttpServer(
     closeForShutdown(timeout).unsafeRunSync()(using IORuntime.global)
 
 object EngineApiHttpServer:
+
+  /** What a body that is not JSON is answered: -32700 with a null id. */
+  private[engine] val ParseErrorAnswer: JsonRpcResponse =
+    JsonRpcResponse("2.0", None, Some(JsonRpcError.ParseError), JNull)
+
+  /** What an empty batch is answered: one -32600 with a null id. */
+  private[engine] val EmptyBatchAnswer: JsonRpcResponse =
+    JsonRpcResponse("2.0", None, Some(JsonRpcError.InvalidRequest), JNull)
+
+  /** The method a refused request named, for the call log: "unknown" when it names none. */
+  private[engine] def methodOf(json: JValue): String = json match
+    case JObject(fields) => fields.collectFirst { case ("method", JString(m)) => m }.getOrElse("unknown")
+    case _               => "unknown"
 
   /** How long a close waits when its caller names no bound: the shutdown step's own default. */
   val DefaultCloseDeadline: FiniteDuration = 10.seconds

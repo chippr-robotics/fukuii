@@ -275,7 +275,8 @@ class EngineApiHttpServerObservationSpec
       eventually(log.snapshot.total shouldBe 3)
       log.snapshot.calls.map(_.method).toSet shouldBe
         Set("engine_newPayloadV4", "engine_forkchoiceUpdatedV3", "engine_getPayloadV1")
-      reply(observed, "{not json")._1 shouldBe StatusCodes.BadRequest
+      // -32700 in a 200, as go-ethereum answers it (B-974)
+      reply(observed, "{not json")._1 shouldBe StatusCodes.OK
       eventually(log.snapshot.total shouldBe 4)
       log.snapshot.calls.last.status shouldBe Some("unreadable request")
     finally observed.stopSync()

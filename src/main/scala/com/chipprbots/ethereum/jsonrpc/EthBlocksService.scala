@@ -802,26 +802,36 @@ class EthBlocksService(
     )
   }
 
+  // The debug_getRaw* methods answer an error for a block they cannot find, as geth's DebugAPI does (`block #N not
+  // found`, `header #N not found`, a plain error, so -32000): their result is bytes, which null is not, and null is
+  // what they answered before (B-1000). A block named by hash, tag or pending keeps its resolver's error.
   def getRawBlock(req: GetRawBlockRequest): ServiceResponse[GetRawBlockResponse] = IO {
-    lazy val raw = resolveBlock(req.block).toOption.map { case ResolvedBlock(block, _) =>
-      ByteString(rlp.encode(block.toRLPEncodable))
-    }
-    cutoffFirst(req.block).map(_ => GetRawBlockResponse(raw))
+    for
+      _ <- cutoffFirst(req.block)
+      resolved <- rawNotFound(req.block, "block")(resolveBlock(req.block))
+    yield GetRawBlockResponse(Some(ByteString(rlp.encode(resolved.block.toRLPEncodable))))
   }
 
   def getRawHeader(req: GetRawHeaderRequest): ServiceResponse[GetRawHeaderResponse] = IO {
-    val raw = resolveHeader(req.block).toOption.map { case ResolvedHeader(header, _) =>
-      ByteString(rlp.encode(header.toRLPEncodable))
+    rawNotFound(req.block, "header")(resolveHeader(req.block)).map { case ResolvedHeader(header, _) =>
+      GetRawHeaderResponse(Some(ByteString(rlp.encode(header.toRLPEncodable))))
     }
-    Right(GetRawHeaderResponse(raw))
   }
 
   def getRawReceipts(req: GetRawReceiptsRequest): ServiceResponse[GetRawReceiptsResponse] = IO {
     import com.chipprbots.ethereum.blockchain.sync.codec.ReceiptCodecs.*
-    lazy val raw = resolveBlock(req.block).toOption.flatMap { case ResolvedBlock(block, _) =>
-      blockchainReader.getReceiptsByHash(block.header.hash).map { receipts =>
-        receipts.map(r => ByteString(r.toBytes))
-      }
-    }
-    cutoffFirst(req.block).map(_ => GetRawReceiptsResponse(raw))
+    for
+      _ <- cutoffFirst(req.block)
+      resolved <- rawNotFound(req.block, "block")(resolveBlock(req.block))
+      receipts <- blockchainReader
+        .getReceiptsByHash(resolved.block.header.hash)
+        .toRight(JsonRpcError.LogicError(s"receipts of block #${resolved.block.header.number.value} not found"))
+    yield GetRawReceiptsResponse(Some(receipts.map(r => ByteString(r.toBytes))))
   }
+
+  private def rawNotFound[A](param: BlockParam, what: String)(
+      resolved: Either[JsonRpcError, A]
+  ): Either[JsonRpcError, A] =
+    param match
+      case BlockParam.WithNumber(n) => resolved.left.map(_ => JsonRpcError.LogicError(s"$what #$n not found"))
+      case _                        => resolved

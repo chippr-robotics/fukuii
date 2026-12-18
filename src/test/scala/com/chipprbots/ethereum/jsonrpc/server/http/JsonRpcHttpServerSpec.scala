@@ -20,6 +20,7 @@ import org.json4s.DefaultFormats
 import org.json4s.Extraction
 import org.json4s.JsonAST.JInt
 import org.json4s.JsonAST.JNothing
+import org.json4s.JsonAST.JNull
 import org.json4s.JsonAST.JString
 import org.json4s.native.JsonMethods
 import org.json4s.native.JsonMethods.*
@@ -185,6 +186,84 @@ class JsonRpcHttpServerSpec
       responseAs[String] shouldEqual """[{"jsonrpc":"2.0","result":"this is a response","id":1},{"jsonrpc":"2.0","result":"this is a response","id":1}]"""
     }
 
+  private def post(body: String): HttpRequest =
+    HttpRequest(HttpMethods.POST, uri = "/", entity = HttpEntity(MediaTypes.`application/json`, ByteString(body)))
+
+  it should "run a notification and answer it with nothing (B-1000)" taggedAs (UnitTest, RPCTest) in new TestSetup:
+    mockJsonRpcController.handleRequest
+      .expects(where((r: JsonRpcRequest) => r.isNotification && r.method == "asd"))
+      .returning(IO.pure(jsonRpcResponseSuccessful))
+
+    post("""{"jsonrpc":"2.0","method":"asd","params":[]}""") ~> Route.seal(mockJsonRpcHttpServer.route) ~> check {
+      status shouldEqual StatusCodes.OK
+      responseAs[String] shouldEqual ""
+    }
+
+  it should "answer a body json4s would read but that is not JSON with the -32700 parse error (B-1000)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    for body <- List(
+        "{",
+        "[1,]",
+        """[{"jsonrpc":"2.0","method":"asd","id":1},]""",
+        """{"jsonrpc":"2.0","method":"asd","id":1,}"""
+      )
+    do
+      post(body) ~> Route.seal(mockJsonRpcHttpServer.route) ~> check {
+        withClue(body) {
+          status shouldEqual StatusCodes.OK
+          val answer = JsonRpcHttpServerSpec.parser(responseAs[String])
+          answer.error shouldEqual Some(JsonRpcError.ParseError)
+          answer.id shouldEqual JNull
+        }
+      }
+
+  it should "answer an empty batch with one invalid request error, id null (B-1000)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    post("[]") ~> Route.seal(mockJsonRpcHttpServer.route) ~> check {
+      status shouldEqual StatusCodes.OK
+      val answer = JsonRpcHttpServerSpec.parser(responseAs[String])
+      answer.error shouldEqual Some(JsonRpcError.InvalidRequest)
+      answer.id shouldEqual JNull
+    }
+
+  it should "leave a batch's notifications out of its answer, and answer a batch of notifications only with nothing (B-1000)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    mockJsonRpcController.handleRequest
+      .expects(*)
+      .repeated(4)
+      .returning(IO.pure(jsonRpcResponseSuccessful))
+
+    post("""[{"jsonrpc":"2.0","method":"asd"},{"jsonrpc":"2.0","method":"asd","id":1},1]""") ~>
+      Route.seal(mockJsonRpcHttpServer.route) ~> check {
+        status shouldEqual StatusCodes.OK
+        responseAs[String] shouldEqual
+          """[{"jsonrpc":"2.0","result":"this is a response","id":1},""" +
+          """{"jsonrpc":"2.0","error":{"code":-32600,"message":"The JSON sent is not a valid Request object"},"id":null}]"""
+      }
+    post("""[{"jsonrpc":"2.0","method":"asd"},{"jsonrpc":"2.0","method":"asd"}]""") ~>
+      Route.seal(mockJsonRpcHttpServer.route) ~> check {
+        status shouldEqual StatusCodes.OK
+        responseAs[String] shouldEqual ""
+      }
+
+  it should "answer a request that does not name version 2.0 as an invalid request, with its id (B-1000)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    post("""{"jsonrpc":"1.0","method":"asd","id":4}""") ~> Route.seal(mockJsonRpcHttpServer.route) ~> check {
+      status shouldEqual StatusCodes.OK
+      val answer = JsonRpcHttpServerSpec.parser(responseAs[String])
+      answer.jsonrpc shouldEqual "2.0"
+      answer.error shouldEqual Some(JsonRpcError.InvalidRequest)
+      answer.id shouldEqual JInt(4)
+    }
+
   // Regression: a batch arriving as a STREAMED entity must be handled like a strict one.
   //
   // The POST route tries `entity(as[JsonRpcRequest])` and falls back to
@@ -238,6 +317,8 @@ class JsonRpcHttpServerSpec
 
     postRequest ~> Route.seal(mockJsonRpcHttpServer.route) ~> check {
       status shouldEqual StatusCodes.OK
+      // id null, as JSON-RPC 2.0 section 5 has it for a request whose id cannot be read (B-1000)
+      JsonRpcHttpServerSpec.parser(responseAs[String]).id shouldEqual JNull
     }
 
   private def nested(depth: Int): String = "[" * depth + "]" * depth
