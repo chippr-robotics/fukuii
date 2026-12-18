@@ -33,6 +33,7 @@ import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
 import com.chipprbots.ethereum.jsonrpc.RpcCallStats
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonDepthGuard
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonSerializers
+import com.chipprbots.ethereum.jsonrpc.serialization.JsonSyntax
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController
 import com.chipprbots.ethereum.jsonrpc.server.ipc.JsonRpcIpcServer.JsonRpcIpcServerConfig
 import com.chipprbots.ethereum.utils.Logger
@@ -107,10 +108,14 @@ class JsonRpcIpcServer(
       try while running do handleNextRequest()
       finally clientSocket.close()
 
-    /** The next message: `Left(())` for one nested too deep to parse, which is answered, not parsed. */
+    /** The next message: `Left(())` for one that is not JSON or is nested too deep to parse, which is answered -32700,
+      * not parsed; the connection stays open, as the reader has found where the next message begins. A message json4s
+      * could not parse used to read as the end of the stream, and closed the connection (B-1000).
+      */
     private def readNextMessage(): Option[Either[Unit, JValue]] =
-      JsonRpcIpcServer.readJsonValue(in).flatMap { text =>
-        if JsonDepthGuard.withinDepth(text) then parseOpt(text).map(Right(_)) else Some(Left(()))
+      JsonRpcIpcServer.readJsonValue(in).map { text =>
+        if JsonDepthGuard.withinDepth(text) && JsonSyntax.isOneValue(text) then parseOpt(text).toRight(())
+        else Left(())
       }
 
     private def write(response: JsonRpcResponse): Unit =
@@ -123,21 +128,25 @@ class JsonRpcIpcServer(
           // -32700 with a null id, as the spec has it for a request that cannot be read; the connection stays open
           write(JsonRpcResponse("2.0", None, Some(JsonRpcError.ParseError), JNull))
         case Some(Right(nextMsgJson)) =>
-          val request = JsonRpcIpcServer.toRequest(nextMsgJson)
-          // A draining or stopping node answers the JSON-RPC error of the HTTP listener's 503 body; the connection stays
-          // open and ends with the node's stop.
-          if !rpcGate.enter() then
-            write(
-              JsonRpcResponse(
-                "2.0",
-                None,
-                Some(JsonRpcError(RpcGate.DrainingCode, RpcGate.DrainingMessage, None)),
-                request.id.getOrElse(JNull)
-              )
-            )
-          else
-            try answer(request)
-            finally rpcGate.exit()
+          // An array is answered as one invalid request: batches are not served over IPC yet (B-1000 follow-up).
+          JsonRpcRequest.fromJson(nextMsgJson) match
+            case Left(answer)   => answer.foreach(write)
+            case Right(request) =>
+              // A draining or stopping node answers the JSON-RPC error of the HTTP listener's 503 body; the connection
+              // stays open and ends with the node's stop. A notification is never answered, that error included.
+              if !rpcGate.enter() then
+                if !request.isNotification then
+                  write(
+                    JsonRpcResponse(
+                      "2.0",
+                      None,
+                      Some(JsonRpcError(RpcGate.DrainingCode, RpcGate.DrainingMessage, None)),
+                      request.id.getOrElse(JNull)
+                    )
+                  )
+              else
+                try answer(request)
+                finally rpcGate.exit()
         case None =>
           running = false
 
@@ -145,10 +154,10 @@ class JsonRpcIpcServer(
       val responseF = jsonRpcController.handleRequest(request)
       try
         val response = responseF.timeout(awaitTimeout).unsafeRunSync()
-        out.write((Serialization.write(response) + '\n').getBytes())
-        out.flush()
+        if !request.isNotification then write(response)
       catch
-        case _: TimeoutException =>
+        case _: TimeoutException if request.isNotification => ()
+        case _: TimeoutException                           =>
           // Send JSON-RPC error response for timeout
           val errorResponse = JsonRpcResponse(
             "2.0",
@@ -194,23 +203,6 @@ object JsonRpcIpcServer extends Logger:
               case _ if depth == 0 => Some(text.toString) // not an object or array: json4s answers it as invalid
               case _               => loop(depth, false, false)
     loop(0, false, false)
-
-  /** The request a JSON value holds, read field by field. json4s's reflective `extract[JsonRpcRequest]` left `params`
-    * and `id` as `None` for every request on Scala 3, so over IPC a method with parameters answered -32602 and every
-    * answer carried `id: null` (found by spec 030 S11's quickstart run); HTTP decodes by another path. A missing or
-    * mistyped `jsonrpc` or `method` is kept as an empty string, which the controller answers as an unknown method.
-    */
-  def toRequest(json: JValue): JsonRpcRequest =
-    def string(field: String): String = json \ field match
-      case JString(s) => s
-      case _          => ""
-    val params = json \ "params" match
-      case a: JArray => Some(a)
-      case _         => None
-    val id = json \ "id" match
-      case JNothing => None
-      case v        => Some(v)
-    JsonRpcRequest(string("jsonrpc"), string("method"), params, id)
 
   /** The longest IPC request read (64 MiB of characters): a longer one closes the connection. */
   val MaxMessageChars: Int = 64 * 1024 * 1024

@@ -133,6 +133,23 @@ class IdentityRulesWsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     }
   }
 
+  it should "answer no notification, and a 1.0 request as an invalid request (B-1000)" taggedAs (UnitTest, RPCTest) in {
+    withServer { port =>
+      val (out, in) = connect(pki.clientContext(), port)
+      out.offer(TextMessage("""{"jsonrpc":"2.0","method":"net_version","params":[]}"""))
+      out.offer(TextMessage("""{"jsonrpc":"1.0","id":9,"method":"net_version","params":[]}"""))
+      def next(): JValue = Await.result(in.pull(), Wait) match
+        case Some(TextMessage.Strict(text)) => parse(text)
+        case other                          => fail(s"expected a text message, got $other")
+      // the first answer is the 1.0 request's: the notification before it got none
+      val versionOne = next()
+      (versionOne \ "id") shouldBe JInt(9)
+      errorCode(versionOne) shouldBe Some(BigInt(-32600))
+      (call(out, in, "net_version") \ "result") shouldBe JString("net_version")
+      out.complete()
+    }
+  }
+
   it should "serve an anonymous caller the transport's set, eth_subscribe included" taggedAs (UnitTest, RPCTest) in {
     withServer { port =>
       val (out, in) = connect(pki.clientContext(), port)

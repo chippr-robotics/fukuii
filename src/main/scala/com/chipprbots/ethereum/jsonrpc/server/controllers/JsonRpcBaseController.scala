@@ -211,11 +211,13 @@ trait JsonRpcBaseController:
         log.debug(s"Params decoder for ${rpcReq.method} threw on malformed params", ex)
         Left(JsonRpcError.InvalidParams())
 
+  // Every answer is version 2.0, whatever the request named: echoing it answered "jsonrpc": "1.0" to a 1.0 request,
+  // which the transports now refuse as an invalid request before it gets here (B-1000).
   private def successResponse[T](req: JsonRpcRequest, result: T)(implicit enc: JsonEncoder[T]): JsonRpcResponse =
-    JsonRpcResponse(req.jsonrpc, Some(enc.encodeJson(result)), None, req.id.getOrElse(JNull))
+    JsonRpcResponse(JsonRpcRequest.Version, Some(enc.encodeJson(result)), None, req.id.getOrElse(JNull))
 
   def errorResponse[T](req: JsonRpcRequest, error: JsonRpcError): JsonRpcResponse =
-    JsonRpcResponse(req.jsonrpc, None, Some(error), req.id.getOrElse(JNull))
+    JsonRpcResponse(JsonRpcRequest.Version, None, Some(error), req.id.getOrElse(JNull))
 
 object JsonRpcBaseController:
 
