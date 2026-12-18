@@ -17,7 +17,6 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.transactions.FrameTestTxs
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.vm.EvmConfig
-import com.chipprbots.ethereum.vm.PrecompiledContracts
 import com.chipprbots.ethereum.vm.ProgramErrorText
 import com.chipprbots.ethereum.vm.SelfDelegateOpCode
 import com.chipprbots.ethereum.vm.ValidationPrefixTracer

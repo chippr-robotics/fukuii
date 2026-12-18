@@ -921,3 +921,26 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     // the first frame succeeds, the batch's last frame reverts: both are unrolled, the vouch with them
     probed(Vector(vouchFrame(1, Frame.AtomicBatchFlag), vouchFrame(2))) shouldBe (BigInt(0), Seq(1, 0))
   }
+
+  it should "not outlive its transaction: the next transaction of the block starts with none" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // signed(), at a given nonce
+    def signedAt(nonce: Int, frames: Vector[Frame]): FrameTransaction =
+      val unsigned = tx(frames).copy(nonce = nonce)
+      val sig = ECDSASignature.sign(FrameTransaction.signatureHash(unsigned).toArray, senderKeyPair)
+      val proof =
+        ByteString((sig.v - 27).toByte) ++ ByteString(UInt256(sig.r).bytes.toArray) ++
+          ByteString(UInt256(sig.s).bytes.toArray)
+      unsigned.copy(frames = frames.head.copy(data = frames.head.data.take(64) ++ proof) +: frames.tail)
+    val vouching = signedAt(0, Vector(proofPlaceholder, selfApprove, vouchFrame(1), probeFrame))
+    val probing = signedAt(1, Vector(proofPlaceholder, selfApprove, probeFrame))
+    def slot(txs: SignedTransaction*) =
+      preparator
+        .executeTransactions(txs, vouchWorld, header)(using bogota)
+        .fold(e => fail(s"rejected: ${e.reason}"), _.worldState.getStorage(Prober).load(UInt256(1)))
+    // the first transaction alone sees its vouch (32); with the second after it, the probe ran and saw none (0)
+    slot(SignedTransaction(vouching)) shouldBe BigInt(32)
+    slot(SignedTransaction(vouching), SignedTransaction(probing)) shouldBe BigInt(0)
+  }

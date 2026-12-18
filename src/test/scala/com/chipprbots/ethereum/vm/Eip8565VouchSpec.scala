@@ -86,6 +86,13 @@ class Eip8565VouchSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
     input.grouped(32).zipWithIndex.map { case (w, i) => "7f" + hex(w) + f"60${i * 32}%02x52" }.mkString +
       "6020" + "6080" + "6080" + "6000" + "6001" + "620f4240" + "fa" + "50" + "3d" + "60a0" + "52" + "6040" + "6080" + "f3"
 
+  /** The same ECRECOVER call, its output left in memory and dropped: a precompile frame between the vouch and the
+    * recovery that is returned.
+    */
+  private val recoverAndDrop: String =
+    input.grouped(32).zipWithIndex.map { case (w, i) => "7f" + hex(w) + f"60${i * 32}%02x52" }.mkString +
+      "6020" + "6080" + "6080" + "6000" + "6001" + "620f4240" + "fa" + "50"
+
   private def contract(steps: String*): ByteString = code(steps.mkString + recover)
 
   private def runCode(
@@ -194,6 +201,13 @@ class Eip8565VouchSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
   ) in {
     recovered(Vouching) shouldBe Unvouched // no call to the vouchee: nothing vouched
     recovered(Vouching, callVouchee(1, 0xf1)) shouldBe Vouched
+  }
+
+  it should "survive ECRECOVER calls: a precompile frame hands the vouch storage back" taggedAs (
+    VMTest,
+    ConsensusTest
+  ) in {
+    recovered(Vouching, callVouchee(1, 0xf1), recoverAndDrop, recoverAndDrop) shouldBe Vouched
   }
 
   it should "be cleared by a VOUCH of zero" taggedAs (VMTest, ConsensusTest) in {
