@@ -104,5 +104,5 @@ blobSchedule.bpo4 = none
 blobSchedule.bpo5 = none
 checkpointExpectedBlockHash = none
 historyPoints = {}
-etcForkSchedule.fork1 = none
-etcForkSchedule.fork2 = none
+etcForkSchedule.wasp = none
+etcForkSchedule.stinger = none

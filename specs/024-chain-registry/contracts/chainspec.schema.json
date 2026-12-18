@@ -249,20 +249,20 @@
     "eip161-block-number": {
       "$ref": "#/$defs/blockNumber"
     },
-    "etc-fork-1-block-number": {
-      "description": "ETC fork after Spiral by block number (spec 032). At most one of etc-fork-1-block-number and etc-fork-1-timestamp.",
+    "wasp-block-number": {
+      "description": "ETC fork after Spiral by block number (spec 032). At most one of wasp-block-number and wasp-timestamp.",
       "$ref": "#/$defs/blockNumber"
     },
-    "etc-fork-1-timestamp": {
-      "description": "ETC fork after Spiral by timestamp (spec 032). At most one of etc-fork-1-block-number and etc-fork-1-timestamp.",
+    "wasp-timestamp": {
+      "description": "ETC fork after Spiral by timestamp (spec 032). At most one of wasp-block-number and wasp-timestamp.",
       "$ref": "#/$defs/unixTimestamp"
     },
-    "etc-fork-2-block-number": {
-      "description": "ETC fork after Spiral by block number (spec 032). At most one of etc-fork-2-block-number and etc-fork-2-timestamp.",
+    "stinger-block-number": {
+      "description": "ETC fork after Spiral by block number (spec 032). At most one of stinger-block-number and stinger-timestamp.",
       "$ref": "#/$defs/blockNumber"
     },
-    "etc-fork-2-timestamp": {
-      "description": "ETC fork after Spiral by timestamp (spec 032). At most one of etc-fork-2-block-number and etc-fork-2-timestamp.",
+    "stinger-timestamp": {
+      "description": "ETC fork after Spiral by timestamp (spec 032). At most one of stinger-block-number and stinger-timestamp.",
       "$ref": "#/$defs/unixTimestamp"
     },
     "eth-compatible-storage": {
@@ -612,16 +612,16 @@
     {
       "not": {
         "required": [
-          "etc-fork-1-block-number",
-          "etc-fork-1-timestamp"
+          "wasp-block-number",
+          "wasp-timestamp"
         ]
       }
     },
     {
       "not": {
         "required": [
-          "etc-fork-2-block-number",
-          "etc-fork-2-timestamp"
+          "stinger-block-number",
+          "stinger-timestamp"
         ]
       }
     }

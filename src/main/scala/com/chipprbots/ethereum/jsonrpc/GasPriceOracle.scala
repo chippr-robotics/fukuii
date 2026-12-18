@@ -17,7 +17,7 @@ import com.chipprbots.ethereum.utils.NetworkType
   * eth_sendTransaction / eth_signTransaction / eth_fillTransaction fill in.
   *
   * core-geth runs the same package on ETC (its `eth/gasprice/gasprice.go` differs from geth master only in plumbing),
-  * so one oracle serves both chain families. Before a base fee exists (ETC/Mordor before ETC Fork 1, ETH before London)
+  * so one oracle serves both chain families. Before a base fee exists (ETC/Mordor before Wasp, ETH before London)
   * a transaction's effective tip is its whole gas price, and the suggestion is the legacy gas price suggestion.
   *
   * Algorithm, from the head down (never the genesis block):

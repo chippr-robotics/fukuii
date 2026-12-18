@@ -8,7 +8,7 @@ import com.chipprbots.ethereum.domain.Timestamp
 
 /** When a fork activates: at a block number or at a block timestamp (spec 032 FR-001).
   *
-  * ETC has activated every fork so far by block number. From ETC Fork 1 on, a chain config may choose either, so the
+  * ETC has activated every fork so far by block number. From Wasp on, a chain config may choose either, so the
   * choice can be made late without a code change (#2215). A fork is active in a block when that block's own number (or
   * timestamp) reaches the value; a timestamp activation is therefore per chain, not per height: two sibling blocks at
   * one height can sit on opposite sides of it, and each is validated under its own rules.
@@ -44,26 +44,26 @@ enum ForkActivation:
 
 /** The ETC forks after Spiral, each optional and each activated by block or timestamp (spec 032 FR-002, B-760).
   *
-  * ETC Fork 1 is EIP-1153, 5656 and 6780, the zero-base-fee fee market (EIP-1559 with the base fee pinned to 0, without
-  * EIP-3198) and EIP-7702, as the ECIPs PR #592 Fork 1 Meta draft (efbf20d) lists it (B-924). ETC Fork 2 is EIP-7623
-  * and EIP-7825, and later the ETC profile of EIP-8141; until it matches the PR #592 Fork 2 draft, a chain config
-  * cannot schedule it (`fromConfig` refuses the key, B-925). Fork 2 requires Fork 1: it is active in a block only where
-  * Fork 1 is. Neither is scheduled on ETC, Mordor or Gorgoroth; the shipped configs set none of the keys, so
+  * Wasp is EIP-1153, 5656 and 6780, the zero-base-fee fee market (EIP-1559 with the base fee pinned to 0, without
+  * EIP-3198) and EIP-7702, as the ECIPs PR #592 Wasp Meta draft (efbf20d) lists it (B-924). Stinger is EIP-7623
+  * and EIP-7825, and later the ETC profile of EIP-8141; until it matches the PR #592 Stinger draft, a chain config
+  * cannot schedule it (`fromConfig` refuses the key, B-925). Stinger requires Wasp: it is active in a block only where
+  * Wasp is. Neither is scheduled on ETC, Mordor or Gorgoroth; the shipped configs set none of the keys, so
   * [[EtcForkSchedule.Empty]] is what they load. (User decision 2026-12-08, ECIPs discussion #593.)
   *
-  * The gates: Fork 1 through `EvmConfig.Fork1Overlay`, the fee market (`BlockchainConfig.isFeeMarketActive`,
-  * `isPinnedZeroBaseFee`) and the type-4 admission (`BlockchainConfig.isEip7702Active`); Fork 2 through
-  * `BlockchainConfig.isEip7623Active` and `isEip7825Active`, and `EvmConfig.Fork2Overlay` (identity until EIP-8141).
+  * The gates: Wasp through `EvmConfig.WaspOverlay`, the fee market (`BlockchainConfig.isFeeMarketActive`,
+  * `isPinnedZeroBaseFee`) and the type-4 admission (`BlockchainConfig.isEip7702Active`); Stinger through
+  * `BlockchainConfig.isEip7623Active` and `isEip7825Active`, and `EvmConfig.StingerOverlay` (identity until EIP-8141).
   */
 final case class EtcForkSchedule(
-    fork1: Option[ForkActivation] = None,
-    fork2: Option[ForkActivation] = None
+    wasp: Option[ForkActivation] = None,
+    stinger: Option[ForkActivation] = None
 ):
   def isEmpty: Boolean = all.isEmpty
 
   /** Every scheduled activation, named by its config prefix. */
   def all: List[(String, ForkActivation)] =
-    List(EtcForkSchedule.Fork1Key -> fork1, EtcForkSchedule.Fork2Key -> fork2).collect { case (name, Some(a)) =>
+    List(EtcForkSchedule.WaspKey -> wasp, EtcForkSchedule.StingerKey -> stinger).collect { case (name, Some(a)) =>
       name -> a
     }
 
@@ -71,36 +71,36 @@ final case class EtcForkSchedule(
 
   def timestampActivations: List[Long] = all.collect { case (_, ForkActivation.AtTimestamp(ts)) => ts }
 
-  def isFork1Active(number: BigInt, timestamp: Timestamp): Boolean = fork1.exists(_.isActive(number, timestamp))
+  def isWaspActive(number: BigInt, timestamp: Timestamp): Boolean = wasp.exists(_.isActive(number, timestamp))
 
-  /** Fork 2 is active in a block when its own activation is reached **and** Fork 1 is active in that block. With both
-    * of one kind that is exactly Fork 2's own activation, since [[EtcForkSchedule.validate]] keeps Fork 2's value at or
-    * after Fork 1's. With Fork 1 by block and Fork 2 by timestamp (the mix the ordering rule allows), a block whose
-    * timestamp reaches Fork 2's before the chain reaches Fork 1's block (hashrate dropped, or the schedule was written
-    * too early) stays without Fork 2: its rules never run without the rules they depend on. The fork id is unchanged
-    * (EIP-6122: block entries fold first, so a head short of Fork 1's block does not pass Fork 2's timestamp entry
+  /** Stinger is active in a block when its own activation is reached **and** Wasp is active in that block. With both
+    * of one kind that is exactly Stinger's own activation, since [[EtcForkSchedule.validate]] keeps Stinger's value at or
+    * after Wasp's. With Wasp by block and Stinger by timestamp (the mix the ordering rule allows), a block whose
+    * timestamp reaches Stinger's before the chain reaches Wasp's block (hashrate dropped, or the schedule was written
+    * too early) stays without Stinger: its rules never run without the rules they depend on. The fork id is unchanged
+    * (EIP-6122: block entries fold first, so a head short of Wasp's block does not pass Stinger's timestamp entry
     * either).
     */
-  def isFork2Active(number: BigInt, timestamp: Timestamp): Boolean =
-    fork2.exists(_.isActive(number, timestamp)) && isFork1Active(number, timestamp)
+  def isStingerActive(number: BigInt, timestamp: Timestamp): Boolean =
+    stinger.exists(_.isActive(number, timestamp)) && isWaspActive(number, timestamp)
 
 object EtcForkSchedule:
   val Empty: EtcForkSchedule = EtcForkSchedule()
 
-  val Fork1Key: String = "etc-fork-1"
-  val Fork2Key: String = "etc-fork-2"
+  val WaspKey: String = "wasp"
+  val StingerKey: String = "stinger"
 
   /** The config prefixes, in the order they are read. Each takes `<prefix>-block-number` or `<prefix>-timestamp`. */
-  val ForkKeys: List[String] = List(Fork1Key, Fork2Key)
+  val ForkKeys: List[String] = List(WaspKey, StingerKey)
 
   /** The keys of spec 032's first fork split, retired by B-760 (user decision 2026-12-08): each prefix and the key that
     * replaces it. A conf that still sets one is refused at load, whatever its value, so a schedule written for the old
     * split cannot load as a different chain.
     */
   val RetiredForkKeys: List[(String, String)] = List(
-    "bastion" -> Fork1Key,
-    "olympia-zero" -> Fork1Key,
-    "frames" -> Fork2Key
+    "bastion" -> WaspKey,
+    "olympia-zero" -> WaspKey,
+    "frames" -> StingerKey
   )
 
   private val MaxUint64: BigInt = (BigInt(1) << 64) - 1
@@ -108,19 +108,19 @@ object EtcForkSchedule:
   /** Reads and validates the schedule from a chain config. Throws IllegalArgumentException naming the keys on any
     * schedule fukuii would mis-advertise or mis-execute, so the node refuses to start rather than fork off later.
     *
-    * ETC Fork 2 is refused whenever it is scheduled ([[refuseFork2]], B-925): its rules are not the ECIPs PR #592 Fork
-    * 2 draft's yet.
+    * Stinger is refused whenever it is scheduled ([[refuseStinger]], B-925): its rules are not the ECIPs PR #592 Stinger
+    * draft's yet.
     */
   def fromConfig(chainConfig: TypesafeConfig, networkType: NetworkType): EtcForkSchedule =
     val schedule = readSchedule(chainConfig)
-    refuseFork2(schedule)
+    refuseStinger(schedule)
     validate(schedule, networkType)
     schedule
 
-  /** [[fromConfig]] without the Fork 2 refusal: for the tests of Fork 2's ordering rules and of the rules fukuii
+  /** [[fromConfig]] without the Stinger refusal: for the tests of Stinger's ordering rules and of the rules fukuii
     * already has behind it (EIP-7623, EIP-7825), which stay for the fork that lifts the refusal. Never a node's path.
     */
-  private[ethereum] def fromConfigAllowingFork2(
+  private[ethereum] def fromConfigAllowingStinger(
       chainConfig: TypesafeConfig,
       networkType: NetworkType
   ): EtcForkSchedule =
@@ -128,18 +128,18 @@ object EtcForkSchedule:
     validate(schedule, networkType)
     schedule
 
-  /** The B-925 refusal. fukuii's ETC Fork 2 is EIP-7623 (with its own 10/40 calldata floor) and EIP-7825, with an empty
-    * EVM overlay. The ECIPs PR #592 Fork 2 Meta draft (efbf20d) is EIP-8141's ETC profile (type 6), EIP-7851, 7825,
+  /** The B-925 refusal. fukuii's Stinger is EIP-7623 (with its own 10/40 calldata floor) and EIP-7825, with an empty
+    * EVM overlay. The ECIPs PR #592 Stinger Meta draft (efbf20d) is EIP-8141's ETC profile (type 6), EIP-7851, 7825,
     * 7623 with EIP-7976's floor in place of 7623's, 2780, 7708, 7778, 8037, 8038, 8246 and EIP-7928's access tracking.
-    * A chain scheduled with today's Fork 2 would follow no other client, so the key stops the node until the ETC
+    * A chain scheduled with today's Stinger would follow no other client, so the key stops the node until the ETC
     * profile lands (B-761, spec 034 T086), which removes this refusal. `null` (unscheduled) is accepted.
     */
-  private def refuseFork2(schedule: EtcForkSchedule): Unit =
-    schedule.fork2.foreach { f =>
-      val key = if f.isBlock then s"$Fork2Key-block-number" else s"$Fork2Key-timestamp"
+  private def refuseStinger(schedule: EtcForkSchedule): Unit =
+    schedule.stinger.foreach { f =>
+      val key = if f.isBlock then s"$StingerKey-block-number" else s"$StingerKey-timestamp"
       throw new IllegalArgumentException(
-        s"$key is set (${f.describe}), but ETC Fork 2 cannot be scheduled yet (B-925): fukuii implements only " +
-          "EIP-7623 and EIP-7825 of it, not the ECIPs PR #592 Fork 2 draft (EIP-8141's ETC profile, EIP-7851, 7976, " +
+        s"$key is set (${f.describe}), but Stinger cannot be scheduled yet (B-925): fukuii implements only " +
+          "EIP-7623 and EIP-7825 of it, not the ECIPs PR #592 Stinger draft (EIP-8141's ETC profile, EIP-7851, 7976, " +
           "2780, 7708, 7778, 8037, 8038, 8246, 7928), so a chain scheduled with it would follow no other client. " +
           "Remove the key"
       )
@@ -162,7 +162,7 @@ object EtcForkSchedule:
           Some(ForkActivation.AtTimestamp(t.toLong)) // values above Long.MaxValue wrap; compared unsigned
         case (None, None) => None
 
-    EtcForkSchedule(read(Fork1Key), read(Fork2Key))
+    EtcForkSchedule(read(WaspKey), read(StingerKey))
 
   /** Refuses a conf that sets any of the [[RetiredForkKeys]], on either network type and whatever the value (`null`
     * included: the key's presence means the conf was written for the retired split), naming the key to use instead.
@@ -175,12 +175,12 @@ object EtcForkSchedule:
       if chainConfig.hasPathOrNull(key)
     do
       throw new IllegalArgumentException(
-        s"$key is retired (B-760): the ETC forks after Spiral are $Fork1Key and $Fork2Key. Use " +
+        s"$key is retired (B-760): the ETC forks after Spiral are $WaspKey and $StingerKey. Use " +
           s"$replacement-$suffix instead (${describeFork(replacement)}), or remove the key"
       )
 
   private def describeFork(prefix: String): String =
-    if prefix == Fork1Key then "EIP-1153, 5656 and 6780, the zero-base-fee fee market and EIP-7702"
+    if prefix == WaspKey then "EIP-1153, 5656 and 6780, the zero-base-fee fee market and EIP-7702"
     else "EIP-7623 and EIP-7825"
 
   /** A fork key's value: `None` when the key is absent or `null` (unscheduled), else a non-negative integer. Anything
@@ -199,37 +199,37 @@ object EtcForkSchedule:
       require(parsed >= 0, s"$key must not be negative, found $parsed")
       Some(parsed)
 
-  /** The rules of spec 032 FR-003, for the two forks: Fork 2 requires Fork 1.
+  /** The rules of spec 032 FR-003, for the two forks: Stinger requires Wasp.
     *
     * `genesisTimestamp` is the chain's genesis timestamp where the caller knows it (the genesis loader; the chain conf
-    * alone does not carry it). With it, a Fork 2 timestamp that cannot come after the block that activates Fork 1 by
+    * alone does not carry it). With it, a Stinger timestamp that cannot come after the block that activates Wasp by
     * block number is refused: block N's timestamp is at least genesis + N (each block's timestamp exceeds its
-    * parent's), and the ordering rule asks Fork 2's timestamp to be later than that block's.
+    * parent's), and the ordering rule asks Stinger's timestamp to be later than that block's.
     */
   def validate(schedule: EtcForkSchedule, networkType: NetworkType, genesisTimestamp: Option[Long] = None): Unit =
     if !schedule.isEmpty then
       validateScheduled(schedule, networkType)
-      genesisTimestamp.foreach(validateFork2AfterFork1Block(schedule, _))
+      genesisTimestamp.foreach(validateStingerAfterWaspBlock(schedule, _))
 
   /** Ordering: a timestamp fork that requires a fork activated by block number MUST NOT be scheduled until that
     * block-number fork is active on the network; the timestamp MUST be later than the timestamp of the block that
-    * activated it. Fork 1 at block 0 is active from genesis, so any Fork 2 timestamp follows it. Otherwise block N's
-    * timestamp is at least `genesis + N`, so Fork 2 at a timestamp at or below that is impossible to order and is
+    * activated it. Wasp at block 0 is active from genesis, so any Stinger timestamp follows it. Otherwise block N's
+    * timestamp is at least `genesis + N`, so Stinger at a timestamp at or below that is impossible to order and is
     * refused. Timestamps are uint64, compared unsigned.
     */
-  private def validateFork2AfterFork1Block(schedule: EtcForkSchedule, genesisTimestamp: Long): Unit =
-    schedule.fork2.foreach {
+  private def validateStingerAfterWaspBlock(schedule: EtcForkSchedule, genesisTimestamp: Long): Unit =
+    schedule.stinger.foreach {
       case f @ ForkActivation.AtTimestamp(ft) =>
         for
-          case ForkActivation.AtBlock(n) <- schedule.fork1
+          case ForkActivation.AtBlock(n) <- schedule.wasp
           if n > 0
         do
           val earliest = BigInt(java.lang.Long.toUnsignedString(genesisTimestamp)) + n
           require(
             BigInt(java.lang.Long.toUnsignedString(ft)) > earliest,
-            s"$Fork2Key (${f.describe}) cannot come after $Fork1Key (block $n): block $n's timestamp is at least " +
+            s"$StingerKey (${f.describe}) cannot come after $WaspKey (block $n): block $n's timestamp is at least " +
               s"$earliest (genesis timestamp ${java.lang.Long.toUnsignedString(genesisTimestamp)} + $n), and a " +
-              s"$Fork2Key timestamp must be later than the timestamp of the block that activates $Fork1Key"
+              s"$StingerKey timestamp must be later than the timestamp of the block that activates $WaspKey"
           )
       case ForkActivation.AtBlock(_) => ()
     }
@@ -241,23 +241,23 @@ object EtcForkSchedule:
     )
 
     // EIP-6122 folds block forks before timestamp forks. A block fork that activates after a timestamp fork would keep
-    // the timestamp fork out of the advertised hash until the block passes, so Fork 2 by block after Fork 1 by
-    // timestamp is refused; Fork 1 by block and Fork 2 by timestamp is fine (the block fork is required first).
-    schedule.fork2.foreach { f =>
-      val r = schedule.fork1.getOrElse(
-        throw new IllegalArgumentException(s"$Fork2Key (${f.describe}) requires $Fork1Key to be scheduled")
+    // the timestamp fork out of the advertised hash until the block passes, so Stinger by block after Wasp by
+    // timestamp is refused; Wasp by block and Stinger by timestamp is fine (the block fork is required first).
+    schedule.stinger.foreach { f =>
+      val r = schedule.wasp.getOrElse(
+        throw new IllegalArgumentException(s"$StingerKey (${f.describe}) requires $WaspKey to be scheduled")
       )
       (r, f) match
         case (ForkActivation.AtBlock(rn), ForkActivation.AtBlock(fn)) =>
-          require(fn >= rn, s"$Fork2Key (${f.describe}) activates before $Fork1Key (${r.describe})")
+          require(fn >= rn, s"$StingerKey (${f.describe}) activates before $WaspKey (${r.describe})")
         case (ForkActivation.AtTimestamp(rt), ForkActivation.AtTimestamp(ft)) =>
           require(
             java.lang.Long.compareUnsigned(ft, rt) >= 0,
-            s"$Fork2Key (${f.describe}) activates before $Fork1Key (${r.describe})"
+            s"$StingerKey (${f.describe}) activates before $WaspKey (${r.describe})"
           )
         case (ForkActivation.AtTimestamp(_), ForkActivation.AtBlock(_)) =>
           throw new IllegalArgumentException(
-            s"$Fork2Key (${f.describe}) cannot activate by block number after $Fork1Key (${r.describe}) activates " +
+            s"$StingerKey (${f.describe}) cannot activate by block number after $WaspKey (${r.describe}) activates " +
               "by timestamp: a block fork after a timestamp fork breaks the fork id"
           )
         case (ForkActivation.AtBlock(_), ForkActivation.AtTimestamp(_)) => () // block fork required first: fine

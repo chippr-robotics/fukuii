@@ -177,20 +177,20 @@ class P256VerifyForkOutputSpec extends AnyFlatSpec with Matchers with AmsterdamF
     )
     new VM[MockWorldState, MockStorage].run(context)
 
-  "ETC Fork 1: P256VERIFY" should "be absent: 0x100 is an empty account, so every call returns no output (B-924)" taggedAs (
+  "Wasp: P256VERIFY" should "be absent: 0x100 is an empty account, so every call returns no output (B-924)" taggedAs (
     VMTest,
     ConsensusTest,
     OlympiaTest
   ) in {
-    // The Fork 1 Meta draft (ECIPs PR #592) defers EIP-7951: a valid signature verifies nothing either.
-    val fork1 = Fixtures.etcFork1Config
+    // The Wasp Meta draft (ECIPs PR #592) defers EIP-7951: a valid signature verifies nothing either.
+    val wasp = Fixtures.waspConfig
     for input <- Seq(valid, notVerifying, tooLong) do
-      val result = runEtc(fork1, Fixtures.PostSpiralBlockNumber, input)
+      val result = runEtc(wasp, Fixtures.PostSpiralBlockNumber, input)
       result.error shouldBe None
       result.returnData shouldBe observed(0)
   }
 
-  "ETC Spiral (before ETC Fork 1)" should "have no precompile at 0x100: every call returns no output, as before" taggedAs (
+  "ETC Spiral (before Wasp)" should "have no precompile at 0x100: every call returns no output, as before" taggedAs (
     VMTest,
     ConsensusTest,
     OlympiaTest

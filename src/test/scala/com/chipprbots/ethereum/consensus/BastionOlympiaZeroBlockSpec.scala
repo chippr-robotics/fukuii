@@ -78,7 +78,7 @@ class BastionOlympiaZeroBlockSpec extends AnyFlatSpec with Matchers:
     val evmBefore = EvmConfig.forBlock(before.number.value, before.unixTimestamp, config)
     val evmAt = EvmConfig.forBlock(at.number.value, at.unixTimestamp, config)
     (evmBefore.eip1153Enabled, evmBefore.eip3198Enabled, evmBefore.eip2537Enabled) shouldBe (false, false, false)
-    // EIP-3198 and EIP-2537 are deferred by the Fork 1 Meta draft (B-924): off on both sides
+    // EIP-3198 and EIP-2537 are deferred by the Wasp Meta draft (B-924): off on both sides
     (evmAt.eip1153Enabled, evmAt.eip3198Enabled, evmAt.eip2537Enabled) shouldBe (true, false, false)
   }
 
@@ -304,19 +304,19 @@ object BastionOlympiaZeroBlockSpec:
 
   val ChainId: BigInt = etcAtGenesis.chainId.value
 
-  /** ETC Fork 1 at T. */
+  /** Wasp at T. */
   val byTimestamp: BlockchainConfig = withSchedule(
     EtcForkSchedule(Some(ForkActivation.AtTimestamp(T)))
   )
 
-  /** ETC Fork 1 at block 1, with no treasury address: ECIPs PR #592 case 10. */
+  /** Wasp at block 1, with no treasury address: ECIPs PR #592 case 10. */
   val zeroAtOne: BlockchainConfig =
     withSchedule(EtcForkSchedule(Some(ForkActivation.AtBlock(1)))).copy(treasuryAddress = Address(0))
 
   /** The vault address ETC mainnet's conf carries (etc-chain.conf `treasury-address`). */
   val ShippedTreasury: Address = etcAtGenesis.treasuryAddress
 
-  /** ETC Fork 1 at block 1, with the shipped treasury address left in place: ECIP rule 5. */
+  /** Wasp at block 1, with the shipped treasury address left in place: ECIP rule 5. */
   val zeroAtOneShippedTreasury: BlockchainConfig =
     withSchedule(EtcForkSchedule(Some(ForkActivation.AtBlock(1))))
 

@@ -63,7 +63,7 @@ class ForkTimestampKeySpec extends AnyWordSpec with Matchers:
   "An ETC fork *-timestamp key (the same parser)" should {
     "fail the load naming the key when its value is not an integer or is negative" in {
       for
-        key <- List("etc-fork-1-timestamp", "etc-fork-2-timestamp")
+        key <- List("wasp-timestamp", "stinger-timestamp")
         bad <- List("\"abc\"", "-5", "1.5", "{ a = 1 }")
       do
         withClue(s"$key = $bad: ") {
@@ -72,6 +72,6 @@ class ForkTimestampKeySpec extends AnyWordSpec with Matchers:
     }
 
     "stay unscheduled when null" in {
-      load("etc", "etc-fork-1-timestamp = null").etcForkSchedule shouldBe EtcForkSchedule.Empty
+      load("etc", "wasp-timestamp = null").etcForkSchedule shouldBe EtcForkSchedule.Empty
     }
   }

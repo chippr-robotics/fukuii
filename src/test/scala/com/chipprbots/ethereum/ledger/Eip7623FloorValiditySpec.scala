@@ -21,7 +21,7 @@ import com.chipprbots.ethereum.utils.ForkTimestamps
 import com.chipprbots.ethereum.utils.NetworkType
 
 /** #1438: EIP-7623's validity rule, `tx.gas >= 21,000 + 10 * tokens`, wherever EIP-7623 is active before Amsterdam —
-  * ETH Prague and Osaka, and on ETC from ETC Fork 2 (B-760). On ETC it is off under ETC Fork 1 alone; the retired
+  * ETH Prague and Osaka, and on ETC from Stinger (B-760). On ETC it is off under Wasp alone; the retired
   * Olympia applied it.
   *
   * execution-specs prague/osaka `validate_transaction`: `max(intrinsic.regular, intrinsic.calldata_floor) > tx.gas`
@@ -100,10 +100,10 @@ class Eip7623FloorValiditySpec extends AnyFlatSpec with Matchers with AmsterdamF
     validate(heavyCall(37000, preAmsterdamConfig), atCancun, preAmsterdamConfig) shouldBe Right(SignedTransactionValid)
   }
 
-  // ── ETC: Fork 1, then Fork 2 ─────────────────────────────────────────────────────────────────────────────────────────
+  // ── ETC: Wasp, then Stinger ─────────────────────────────────────────────────────────────────────────────────────────
 
   private val OlympiaBlock = BigInt(1000)
-  private val Fork2Block = BigInt(1100)
+  private val StingerBlock = BigInt(1100)
 
   private val etcConfig: BlockchainConfig =
     setup.blockchainConfig
@@ -111,7 +111,7 @@ class Eip7623FloorValiditySpec extends AnyFlatSpec with Matchers with AmsterdamF
         networkType = NetworkType.ETC,
         forkTimestamps = ForkTimestamps(),
         etcForkSchedule = EtcForkSchedule(
-          fork1 = Some(ForkActivation.AtBlock(OlympiaBlock))
+          wasp = Some(ForkActivation.AtBlock(OlympiaBlock))
         )
       )
       .withUpdatedForkBlocks(
@@ -147,43 +147,43 @@ class Eip7623FloorValiditySpec extends AnyFlatSpec with Matchers with AmsterdamF
   private def etcHeavyCall(gasLimit: BigInt): SignedTransaction =
     legacyTx(Some(recipient), value = 0, gasLimit = gasLimit, payload = nonZeros(1000), config = etcConfig)
 
-  /** ETC Fork 1 at `OlympiaBlock` and ETC Fork 2, which carries EIP-7623, at `Fork2Block`. */
-  private val etcFork2Config: BlockchainConfig = etcConfig.copy(etcForkSchedule =
-    EtcForkSchedule(Some(ForkActivation.AtBlock(OlympiaBlock)), Some(ForkActivation.AtBlock(Fork2Block)))
+  /** Wasp at `OlympiaBlock` and Stinger, which carries EIP-7623, at `StingerBlock`. */
+  private val stingerConfig: BlockchainConfig = etcConfig.copy(etcForkSchedule =
+    EtcForkSchedule(Some(ForkActivation.AtBlock(OlympiaBlock)), Some(ForkActivation.AtBlock(StingerBlock)))
   )
 
-  "ETC from ETC Fork 2: a legacy transaction below its EIP-7623 floor" should "be invalid, reported as the floor error" taggedAs (
+  "ETC from Stinger: a legacy transaction below its EIP-7623 floor" should "be invalid, reported as the floor error" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
   ) in {
     // 1,000 non-zero bytes: intrinsic 21,000 + 16,000 = 37,000; floor 21,000 + 4,000 x 10 = 61,000
-    for n <- Seq(Fork2Block, Fork2Block + 1) do
-      validate(etcHeavyCall(60999), etcHeader(n), etcFork2Config) shouldBe
+    for n <- Seq(StingerBlock, StingerBlock + 1) do
+      validate(etcHeavyCall(60999), etcHeader(n), stingerConfig) shouldBe
         Left(TransactionNotEnoughGasForFloorError(60999, 61000))
-      validate(etcHeavyCall(61000), etcHeader(n), etcFork2Config) shouldBe Right(SignedTransactionValid)
-    BlockPreparator.eip7623Active(Fork2Block, Timestamp(0L))(using etcFork2Config) shouldBe true
+      validate(etcHeavyCall(61000), etcHeader(n), stingerConfig) shouldBe Right(SignedTransactionValid)
+    BlockPreparator.eip7623Active(StingerBlock, Timestamp(0L))(using stingerConfig) shouldBe true
   }
 
-  it should "be charged at execution from Fork 2: 61,000 gas at Fork 2, 37,000 one block before" taggedAs (
+  it should "be charged at execution from Stinger: 61,000 gas at Stinger, 37,000 one block before" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
   ) in {
     // The charge is what moves receipts and the state root: the same 1,000-byte call to a plain account, executed as
-    // a block, pays the floor (21,000 + 4,000 x 10) from Fork 2 and its intrinsic cost (21,000 + 1,000 x 16) before.
+    // a block, pays the floor (21,000 + 4,000 x 10) from Stinger and its intrinsic cost (21,000 + 1,000 x 16) before.
     val world = setup.emptyWorld.saveAccount(senderAddress, senderAccount)
     val tx = etcHeavyCall(100_000)
-    executeBlock(Seq(tx), etcHeader(Fork2Block), world, etcFork2Config).gasUsed shouldBe BigInt(61_000)
-    executeBlock(Seq(tx), etcHeader(Fork2Block - 1), world, etcFork2Config).gasUsed shouldBe BigInt(37_000)
+    executeBlock(Seq(tx), etcHeader(StingerBlock), world, stingerConfig).gasUsed shouldBe BigInt(61_000)
+    executeBlock(Seq(tx), etcHeader(StingerBlock - 1), world, stingerConfig).gasUsed shouldBe BigInt(37_000)
   }
 
-  it should "be valid one block before Fork 2, under Fork 1 alone" taggedAs (UnitTest, ConsensusTest, OlympiaTest) in {
-    validate(etcHeavyCall(37000), etcHeader(Fork2Block - 1), etcFork2Config) shouldBe Right(SignedTransactionValid)
-    BlockPreparator.eip7623Active(Fork2Block - 1, Timestamp(Long.MaxValue))(using etcFork2Config) shouldBe false
+  it should "be valid one block before Stinger, under Wasp alone" taggedAs (UnitTest, ConsensusTest, OlympiaTest) in {
+    validate(etcHeavyCall(37000), etcHeader(StingerBlock - 1), stingerConfig) shouldBe Right(SignedTransactionValid)
+    BlockPreparator.eip7623Active(StingerBlock - 1, Timestamp(Long.MaxValue))(using stingerConfig) shouldBe false
   }
 
-  "ETC under ETC Fork 1 alone: a legacy transaction below its EIP-7623 floor" should "be valid: the floor is Fork 2's" taggedAs (
+  "ETC under Wasp alone: a legacy transaction below its EIP-7623 floor" should "be valid: the floor is Stinger's" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
@@ -192,7 +192,7 @@ class Eip7623FloorValiditySpec extends AnyFlatSpec with Matchers with AmsterdamF
     validate(etcHeavyCall(60999), etcHeader(OlympiaBlock), etcConfig) shouldBe Right(SignedTransactionValid)
   }
 
-  "ETC before ETC Fork 1 (Spiral)" should "accept the transaction at its intrinsic cost, below the floor, as before" taggedAs (
+  "ETC before Wasp (Spiral)" should "accept the transaction at its intrinsic cost, below the floor, as before" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest

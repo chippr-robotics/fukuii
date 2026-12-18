@@ -88,5 +88,5 @@ blobSchedule.bpo5 = none
 checkpointExpectedBlockHash = 0xadf7947fc2a7e335890458d46f546702f25cd53ef4d7824ad427b49d1cc942a3
 historyPoints["spiral"].number = 9957000
 historyPoints["spiral"].hash = 0x159fd662290149137adfc05f6080ba0939e3814c9ee5dbe1eab8761ab4145724
-etcForkSchedule.fork1 = none
-etcForkSchedule.fork2 = none
+etcForkSchedule.wasp = none
+etcForkSchedule.stinger = none

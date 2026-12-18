@@ -43,22 +43,22 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
   private val ShippedChains: Seq[String] =
     Seq("etc", "mordor", "gorgoroth", "test", "eth", "sepolia", "hoodi", "plataberget", "hive")
 
-  /** Every shipped chain, plus ETC and Mordor with ETC Fork 1 (and on Mordor Fork 2) at real blocks, so their arms are
+  /** Every shipped chain, plus ETC and Mordor with Wasp (and on Mordor Stinger) at real blocks, so their arms are
     * crossed below the 10^18 sentinel too. These replaced the "etc+olympia@20M" and "mordor+olympia@10M" variants when
-    * spec 032 slice 6 retired Olympia: ETC Fork 1 carries the EVM part of the Olympia arm this oracle restated
-    * (EIP-6780, 2537, 7951, 7823, 7883) and, since B-760, EIP-7702. Fork 2 adds no EVM flag.
+    * spec 032 slice 6 retired Olympia: Wasp carries the EVM part of the Olympia arm this oracle restated
+    * (EIP-6780, 2537, 7951, 7823, 7883) and, since B-760, EIP-7702. Stinger adds no EVM flag.
     */
   private lazy val chains: Seq[(String, BlockchainConfig)] =
     ShippedChains.map(n => n -> BlockchainConfig.fromRawConfig(raw(n))) ++ Seq(
-      "etc+fork1@20M" -> BlockchainConfig.fromRawConfig(
-        raw("etc").withValue("etc-fork-1-block-number", ConfigValueFactory.fromAnyRef("20000000"))
+      "etc+wasp@20M" -> BlockchainConfig.fromRawConfig(
+        raw("etc").withValue("wasp-block-number", ConfigValueFactory.fromAnyRef("20000000"))
       ),
-      // ETC Fork 2 cannot be scheduled from a conf (B-925): added in code, to keep the rules behind it covered
-      "mordor+fork1@10M+fork2@11M" -> {
+      // Stinger cannot be scheduled from a conf (B-925): added in code, to keep the rules behind it covered
+      "mordor+wasp@10M+stinger@11M" -> {
         val mordor = BlockchainConfig.fromRawConfig(
-          raw("mordor").withValue("etc-fork-1-block-number", ConfigValueFactory.fromAnyRef("10000000"))
+          raw("mordor").withValue("wasp-block-number", ConfigValueFactory.fromAnyRef("10000000"))
         )
-        mordor.copy(etcForkSchedule = mordor.etcForkSchedule.copy(fork2 = Some(ForkActivation.AtBlock(11000000))))
+        mordor.copy(etcForkSchedule = mordor.etcForkSchedule.copy(stinger = Some(ForkActivation.AtBlock(11000000))))
       }
     ) ++ HiveShapes.map((n, kv) => n -> BlockchainConfig.fromRawConfig(hive(kv*)))
 
@@ -134,8 +134,8 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
     val etcFork = evm.etcForkForBlockNumber(n)
     val ethFork = evm.ethForkForBlockNumber(n)
     val isEth = evm.isEthereum
-    // The ETC arm: Olympia's until spec 032 slice 6, ETC Fork 1's since (its EVM part, and EIP-7702 since B-760).
-    val bastionEtc = !isEth && c.etcForkSchedule.isFork1Active(n, ts)
+    // The ETC arm: Olympia's until spec 032 slice 6, Wasp's since (its EVM part, and EIP-7702 since B-760).
+    val bastionEtc = !isEth && c.etcForkSchedule.isWaspActive(n, ts)
     val cancun = c.isCancunTimestamp(ts)
     val prague = c.isPragueTimestamp(ts)
     val osaka = c.isOsakaTimestamp(ts)
@@ -148,14 +148,14 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
       "eip1283" -> (ethFork == EthForks.Constantinople),
       // PrecompiledContracts.getContracts: which branch of the old if-chain contains each precompile
       "eip4844Precompile" -> (osaka || (!bastionEtc && (prague || cancun))),
-      // ETC Fork 1 carries neither EIP-2537 nor EIP-7951 (the Fork 1 Meta draft defers them, B-924)
+      // Wasp carries neither EIP-2537 nor EIP-7951 (the Wasp Meta draft defers them, B-924)
       "eip2537" -> (osaka || prague),
       "eip7951" -> osaka,
       // ModExp.run's useEip7823 and useEip7883 (deferred on ETC, B-924)
       "eip7823" -> osaka,
       "eip7883" -> osaka,
-      // Flags that existed before slice 3: Cancun / Prague overlays on ETH, ETC Fork 1's overlay on ETC (Olympia's
-      // builder before slice 6). EIP-7702: ETH Prague, ETC Fork 1 (B-760; Olympia carried it before slice 6).
+      // Flags that existed before slice 3: Cancun / Prague overlays on ETH, Wasp's overlay on ETC (Olympia's
+      // builder before slice 6). EIP-7702: ETH Prague, Wasp (B-760; Olympia carried it before slice 6).
       "eip6780" -> (cancun || bastionEtc),
       "eip7702" -> (prague || bastionEtc)
     ) ++ AmsterdamEips.map(_ -> amsterdam) + ("amsterdamEnabled" -> amsterdam)
@@ -195,7 +195,7 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
     val ethFork = evm.ethForkForBlockNumber(n)
     val etcFork = evm.etcForkForBlockNumber(n)
     if c.isOsakaTimestamp(ts) then osakaContracts
-    // ETC Fork 1 carries no precompile since B-924 (the Fork 1 Meta draft defers EIP-2537 and EIP-7951): the Phoenix
+    // Wasp carries no precompile since B-924 (the Wasp Meta draft defers EIP-2537 and EIP-7951): the Phoenix
     // set below
     else if c.isPragueTimestamp(ts) then pragueContracts
     else if c.isCancunTimestamp(ts) then cancunContracts
@@ -274,9 +274,9 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
 
   private val SharedFeeSchedule: FeeSchedule = new FeeSchedule.FrontierFeeSchedule
 
-  // Slice 3 pinned the overlays empty; slice 4 filled the EVM set and the fee market's (now ETC Fork 1's, checked in
-  // BastionOlympiaZeroMatrixSpec). ETC Fork 2's stays empty until EIP-8141's ETC profile (B-761).
-  "the ETC Fork 2 overlay" should "still be empty: Fork 2 scheduled beside Fork 1 moves nothing more" taggedAs (
+  // Slice 3 pinned the overlays empty; slice 4 filled the EVM set and the fee market's (now Wasp's, checked in
+  // BastionOlympiaZeroMatrixSpec). Stinger's stays empty until EIP-8141's ETC profile (B-761).
+  "the Stinger overlay" should "still be empty: Stinger scheduled beside Wasp moves nothing more" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
@@ -294,7 +294,7 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
       val withFrames = c.copy(etcForkSchedule = EtcForkSchedule(Some(activation), Some(activation)))
       val withoutFrames = c.copy(etcForkSchedule = EtcForkSchedule(Some(activation)))
       withClue(s"$name, all three at ${activation.describe}, block $n, timestamp ${ts.toLong}: ") {
-        withFrames.etcForkSchedule.isFork2Active(n, ts) shouldBe true
+        withFrames.etcForkSchedule.isStingerActive(n, ts) shouldBe true
         normalised(EvmConfig.forBlock(n, ts, withFrames)) shouldBe normalised(EvmConfig.forBlock(n, ts, withoutFrames))
         normalised(EvmConfig.forBlock(n, ts, withFrames.copy(etcForkSchedule = EtcForkSchedule.Empty))) shouldBe
           normalised(EvmConfig.forBlock(n, ts, c))

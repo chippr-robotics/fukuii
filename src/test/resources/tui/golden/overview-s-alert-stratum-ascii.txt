@@ -10,7 +10,7 @@
  Mining  on . none reported . DAG not started                                   
    Stratum  4 sessions . pool 1.2 GH/s . 48 shares/min                          
 --------------------------------------------------------------------------------
- Forks   Spiral + ===================================> ETC Fork 1 not scheduled 
+ Forks   Spiral + =========================================> Wasp not scheduled 
 --------------------------------------------------------------------------------
  Node    .../etc . SNAP sync . archive pruning . 50 peers max . mining on       
  Health  P2P ####- . Chain ##### . Mining ----- . Disk #----                    

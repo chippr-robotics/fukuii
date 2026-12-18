@@ -18,8 +18,8 @@ import com.chipprbots.ethereum.utils.NetworkType
 
 /** B-324, as B-760 leaves it: ECIP-1121 brought EIP-7702 ("Set EOA account code", transaction type 0x04) to ETC at
   * Olympia, a block-number fork; spec 032 T060 retired Olympia and B-760 (user decision 2026-12-08) puts EIP-7702 in
-  * ETC Fork 1. On ETC the pool and RPC gate ([[TxTypeGate]]) refuses type 4 before Fork 1, naming it, and admits it
-  * from Fork 1 on; it reads no Prague timestamp (ETH's Prague timestamp is not consulted on ETC). The consensus
+  * Wasp. On ETC the pool and RPC gate ([[TxTypeGate]]) refuses type 4 before Wasp, naming it, and admits it
+  * from Wasp on; it reads no Prague timestamp (ETH's Prague timestamp is not consulted on ETC). The consensus
   * validator's gate is pinned by `EtcTxTypeAdmissionSpec`. Formerly TxTypeGateOlympiaSpec.
   */
 class TxTypeGateEtcSetCodeSpec extends AnyFlatSpec with Matchers:
@@ -30,9 +30,9 @@ class TxTypeGateEtcSetCodeSpec extends AnyFlatSpec with Matchers:
 
   private val ForkAt: BigInt = 30_000_000
 
-  /** ETC Fork 1 at `ForkAt`, and a Prague timestamp, which ETC must not read. */
+  /** Wasp at `ForkAt`, and a Prague timestamp, which ETC must not read. */
   private def withForks(cfg: BlockchainConfig): BlockchainConfig =
-    withPrague(cfg).copy(etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(ForkAt))))
+    withPrague(cfg).copy(etcForkSchedule = EtcForkSchedule(wasp = Some(ForkActivation.AtBlock(ForkAt))))
 
   private def withPrague(cfg: BlockchainConfig): BlockchainConfig =
     cfg.copy(forkTimestamps = cfg.forkTimestamps.copy(pragueTimestamp = Some(0L)))
@@ -58,7 +58,7 @@ class TxTypeGateEtcSetCodeSpec extends AnyFlatSpec with Matchers:
     )
 
   for name <- Seq("etc", "mordor") do
-    s"TxTypeGate on $name" should "refuse type 4 before ETC Fork 1, naming it, and admit it from Fork 1 on" taggedAs (
+    s"TxTypeGate on $name" should "refuse type 4 before Wasp, naming it, and admit it from Wasp on" taggedAs (
       UnitTest,
       OlympiaTest
     ) in {
@@ -67,7 +67,7 @@ class TxTypeGateEtcSetCodeSpec extends AnyFlatSpec with Matchers:
       val tx = setCodeTx(cfg.chainId.value)
       for n <- Seq(ForkAt - 2, ForkAt - 1) do
         withClue(s"block $n: ") {
-          TxTypeGate.inactiveFork(tx, ForkPoint.of(head(n))) shouldBe Some("ETC Fork 1")
+          TxTypeGate.inactiveFork(tx, ForkPoint.of(head(n))) shouldBe Some("Wasp")
           TxTypeGate.activeTypes(ForkPoint.of(head(n))) should not contain Transaction.Type04
         }
       for n <- Seq(ForkAt, ForkAt + 1) do
@@ -75,18 +75,18 @@ class TxTypeGateEtcSetCodeSpec extends AnyFlatSpec with Matchers:
           TxTypeGate.inactiveFork(tx, ForkPoint.of(head(n))) shouldBe None
           TxTypeGate.activeTypes(ForkPoint.of(head(n))) should contain(Transaction.Type04)
         }
-      // The pool reads the pending block (head + 1): a head one block before Fork 1 admits for the fork block.
+      // The pool reads the pending block (head + 1): a head one block before Wasp admits for the fork block.
       TxAdmission.typeRejection(tx, head(ForkAt - 2)) shouldBe
-        Some(TxAdmission.Rejection.TypeNotSupported(Transaction.Type04.toInt, "ETC Fork 1"))
+        Some(TxAdmission.Rejection.TypeNotSupported(Transaction.Type04.toInt, "Wasp"))
       TxAdmission.typeRejection(tx, head(ForkAt - 1)) shouldBe None
       TxAdmission.typeRejection(tx, head(ForkAt)) shouldBe None
     }
 
-    it should "admit type 4 by a Fork 1 timestamp, whatever the number" taggedAs (UnitTest, OlympiaTest) in {
+    it should "admit type 4 by a Wasp timestamp, whatever the number" taggedAs (UnitTest, OlympiaTest) in {
       given cfg: BlockchainConfig =
-        shipped(name).copy(etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtTimestamp(1_000L))))
+        shipped(name).copy(etcForkSchedule = EtcForkSchedule(wasp = Some(ForkActivation.AtTimestamp(1_000L))))
       val tx = setCodeTx(cfg.chainId.value)
-      TxTypeGate.inactiveFork(tx, ForkPoint(BigInt(10).pow(9), Timestamp(999L))) shouldBe Some("ETC Fork 1")
+      TxTypeGate.inactiveFork(tx, ForkPoint(BigInt(10).pow(9), Timestamp(999L))) shouldBe Some("Wasp")
       TxTypeGate.inactiveFork(tx, ForkPoint(1, Timestamp(1_000L))) shouldBe None
     }
 
@@ -95,6 +95,6 @@ class TxTypeGateEtcSetCodeSpec extends AnyFlatSpec with Matchers:
       OlympiaTest
     ) in {
       given cfg: BlockchainConfig = withPrague(shipped(name))
-      TxTypeGate.inactiveFork(setCodeTx(cfg.chainId.value), ForkPoint.of(head(ForkAt))) shouldBe Some("ETC Fork 1")
+      TxTypeGate.inactiveFork(setCodeTx(cfg.chainId.value), ForkPoint.of(head(ForkAt))) shouldBe Some("Wasp")
       TxTypeGate.activeTypes(ForkPoint.of(head(ForkAt))) should not contain Transaction.Type04
     }

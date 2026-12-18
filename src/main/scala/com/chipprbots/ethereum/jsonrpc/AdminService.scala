@@ -325,8 +325,8 @@ class AdminService(
     * conditional logic. Forks set to Long.MaxValue (not scheduled) are excluded by the <= blockNumber filter. Mirrors
     * Besu's protocolSchedule.getByBlockHeader().getHardforkId() intent.
     *
-    * The ETC forks after Spiral (ETC Fork 1, ETC Fork 2; spec 032, B-760) activate by block or by timestamp, so they
-    * are tested against the head header's number and timestamp ([[EtcForkSchedule.isFork2Active]] requires Fork 1).
+    * The ETC forks after Spiral (Wasp, Stinger; spec 032, B-760) activate by block or by timestamp, so they
+    * are tested against the head header's number and timestamp ([[EtcForkSchedule.isStingerActive]] requires Wasp).
     */
   private def activeForkName(
       blockNumber: BigInt,
@@ -334,8 +334,8 @@ class AdminService(
       forks: ForkBlockNumbers,
       schedule: EtcForkSchedule
   ): String =
-    if schedule.isFork2Active(blockNumber, timestamp) then "ETC Fork 2"
-    else if schedule.isFork1Active(blockNumber, timestamp) then "ETC Fork 1"
+    if schedule.isStingerActive(blockNumber, timestamp) then "Stinger"
+    else if schedule.isWaspActive(blockNumber, timestamp) then "Wasp"
     else ladderForkName(blockNumber, forks)
 
   private def ladderForkName(blockNumber: BigInt, forks: ForkBlockNumbers): String =

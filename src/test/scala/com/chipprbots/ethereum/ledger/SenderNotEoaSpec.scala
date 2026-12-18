@@ -24,7 +24,7 @@ import com.chipprbots.ethereum.utils.NetworkType
   * go-ethereum and core-geth check it in `preCheck` with no fork condition (`ErrSenderNoEOA`), and execution-specs in
   * every fork (`InvalidSenderError("not EOA")`); the execution-spec tests name it SENDER_NOT_EOA.
   *
-  * From EIP-7702's activation on the chain (ETH Prague, ETC Fork 1) a sender whose code is exactly a delegation
+  * From EIP-7702's activation on the chain (ETH Prague, Wasp) a sender whose code is exactly a delegation
   * designator, `0xef0100 || address`, is exempt. Nothing else is: not the same bytes before the activation, not an
   * EIP-7851 `0xef0101` indicator, not a designator with a byte appended.
   *
@@ -152,9 +152,9 @@ class SenderNotEoaSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
       }
   }
 
-  // ── ETC: no fork condition either; the exemption follows ETC Fork 1 (EIP-7702) ───────────────────────────────────────
+  // ── ETC: no fork condition either; the exemption follows Wasp (EIP-7702) ───────────────────────────────────────
 
-  private val EtcFork1At: BigInt = 40
+  private val WaspAt: BigInt = 40
 
   private val etcConfig: BlockchainConfig =
     com.chipprbots.ethereum.utils.Config.blockchains
@@ -178,7 +178,7 @@ class SenderNotEoaSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
       )
       .copy(
         daoForkConfig = None,
-        etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(EtcFork1At)))
+        etcForkSchedule = EtcForkSchedule(wasp = Some(ForkActivation.AtBlock(WaspAt)))
       )
 
   private def etcHeader(number: BigInt): BlockHeader =
@@ -187,29 +187,29 @@ class SenderNotEoaSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
       gasLimit = GasAmount(30_000_000),
       gasUsed = GasAmount.Zero,
       beneficiary = Coinbase.bytes,
-      extraFields = if number >= EtcFork1At then HefPostOlympia(BigInt(0)) else HefEmpty
+      extraFields = if number >= WaspAt then HefPostOlympia(BigInt(0)) else HefEmpty
     )
 
   private def etcTx: SignedTransaction =
     legacyTx(Some(Recipient), value = 1, gasLimit = 100_000, config = etcConfig)
 
-  "ETC before Fork 1" should "refuse a sender with code, the designator bytes included" taggedAs (
+  "ETC before Wasp" should "refuse a sender with code, the designator bytes included" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
     etcConfig.networkType shouldBe NetworkType.ETC
-    val header = etcHeader(EtcFork1At - 1)
+    val header = etcHeader(WaspAt - 1)
     executed(etcTx, worldWith(ByteString.empty), header, etcConfig)
     refused(etcTx, worldWith(PlainCode), header, etcConfig, PlainCode.length)
     refused(etcTx, worldWith(Designator), header, etcConfig, 23)
     refused(etcTx, worldWith(EcdsaDisabled), header, etcConfig, 23)
   }
 
-  "ETC from Fork 1" should "refuse a sender with code and admit one delegated by EIP-7702" taggedAs (
+  "ETC from Wasp" should "refuse a sender with code and admit one delegated by EIP-7702" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    for n <- Seq(EtcFork1At, EtcFork1At + 1) do
+    for n <- Seq(WaspAt, WaspAt + 1) do
       val header = etcHeader(n)
       executed(etcTx, worldWith(ByteString.empty), header, etcConfig)
       executed(etcTx, worldWith(Designator), header, etcConfig)

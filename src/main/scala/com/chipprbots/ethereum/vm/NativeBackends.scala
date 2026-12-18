@@ -91,8 +91,8 @@ object NativeBackends:
   /** The backends some configured fork's precompile set needs, decided the way [[PrecompiledContracts.getContracts]]
     * decides that set:
     *   - ETH Prague and Osaka (timestamps): BLS12-381 and KZG;
-    *   - ETC (block numbers, and the ETC Fork 1 / Fork 2 activations): BLS12-381 when the EVM config of the last
-    *     configured ETC fork carries EIP-2537 (no ETC fork does since B-924: ETC Fork 1 defers it). Never KZG: ETC
+    *   - ETC (block numbers, and the Wasp / Stinger activations): BLS12-381 when the EVM config of the last
+    *     configured ETC fork carries EIP-2537 (no ETC fork does since B-924: Wasp defers it). Never KZG: ETC
     *     defers EIP-4844 (B-548). An ETH chain is never asked this;
     *   - ETH Cancun (timestamp): KZG.
     *

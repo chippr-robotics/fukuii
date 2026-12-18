@@ -285,9 +285,9 @@ class BlockPreparator(
         val blockchainConfigForEvm = BlockchainConfigForEvm(blockchainConfig)
         val etcFork = blockchainConfigForEvm.etcForkForBlockNumber(blockNumber)
         // EIP-3529: post-London refund cap is gasUsed/5 (not gasUsed/2). London on ETH (the fee market); on ETC,
-        // Mystique only (above). ETC Fork 1 does not carry EIP-3529 (its fee market is EIP-1559 with the base fee pinned to 0), and
+        // Mystique only (above). Wasp does not carry EIP-3529 (its fee market is EIP-1559 with the base fee pinned to 0), and
         // Olympia, whose fee market this arm also read on ETC, is retired (spec 032 slice 6). Every ETC chain that
-        // schedules Fork 1 has Mystique before it, so this moves nothing there; it keeps a devnet that puts Fork 1
+        // schedules Wasp has Mystique before it, so this moves nothing there; it keeps a devnet that puts Wasp
         // first honest.
         val isPostLondon =
           blockchainConfig.networkType == com.chipprbots.ethereum.utils.NetworkType.ETH &&
@@ -574,7 +574,7 @@ class BlockPreparator(
           s"gasToRefundBase=$totalGasToRefundBase executionGas=$executionGasBase"
       )
 
-    // EIP-7623 activation — ETH Prague timestamp, ETC Fork 2 (B-760). The validator's `tx.gas >= floor`
+    // EIP-7623 activation — ETH Prague timestamp, Stinger (B-760). The validator's `tx.gas >= floor`
     // rule reads the same predicate; see BlockPreparator.eip7623Active.
     val eip7623Active = BlockPreparator.eip7623Active(blockHeader.number.value, blockHeader.unixTimestamp)
     // EIP-7623's floor sits on the transaction's base cost. Pre-Amsterdam that base is the flat 21,000;
@@ -1467,7 +1467,7 @@ object BlockPreparator:
     val tokens = nonZeroBytes * 4 + zeroBytes
     baseCost + tokens * 10
 
-  /** Whether EIP-7623's calldata floor applies to a block: ETH from the Prague timestamp, ETC from ETC Fork 2 (B-760),
+  /** Whether EIP-7623's calldata floor applies to a block: ETH from the Prague timestamp, ETC from Stinger (B-760),
     * by block or timestamp ([[BlockchainConfig.isEip7623Active]]). Olympia, which carried it on ETC (ECIP-1121), is
     * retired (spec 032 slice 6).
     *

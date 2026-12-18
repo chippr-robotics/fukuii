@@ -2,7 +2,7 @@
 name: forge
 description: >-
   Consensus-critical specialist for Ethereum Classic (ETC/Mordor) — PoW,
-  ETC Fork 1 / Fork 2, ECIP. MUST BE USED proactively BEFORE implementing OR reviewing any
+  Wasp / Stinger, ECIP. MUST BE USED proactively BEFORE implementing OR reviewing any
   ETC consensus-affecting change: EIP/ECIP work, block-number fork dispatch,
   opcode/gas costs, state-root calculation, block rewards, Ethash mining,
   transaction validation, signing, or fork configuration. Uses forBlock() and
@@ -107,11 +107,11 @@ copy is authoritative.
 
 - **ECIPs** — local: `.claude/repo-references/ECIPs/_specs/`
   - ETC fork schedule: ECIP-1066
-  - Planned (ECIPs PR #592 Meta drafts; spec 032 called these Bastion, Olympia Zero and Frames): **ETC Fork 1**
-    (`etc-fork-1-block-number` or `etc-fork-1-timestamp`): EIP-1153, 5656, 6780, 7702 and EIP-1559 with the base fee
+  - Planned (ECIPs PR #592 Meta drafts; spec 032 called these Bastion, Olympia Zero and Frames): **Wasp**
+    (`wasp-block-number` or `wasp-timestamp`): EIP-1153, 5656, 6780, 7702 and EIP-1559 with the base fee
     pinned at 0 (`specs/032-etc-fork-activation-bastion-zero-frames/ecips/zero-base-fee.md`); BASEFEE, CLZ, 2537,
-    7951, 7823 and 7883 are deferred. **ETC Fork 2**: EIP-8141's ETC profile (`ecips/frames.md`, spec 034); its
-    `etc-fork-2-*` keys are refused at load until fukuii matches the draft. Neither is scheduled on ETC or Mordor.
+    7951, 7823 and 7883 are deferred. **Stinger**: EIP-8141's ETC profile (`ecips/frames.md`, spec 034); its
+    `stinger-*` keys are refused at load until fukuii matches the draft. Neither is scheduled on ETC or Mordor.
     The retired `bastion-*`, `olympia-zero-*` and `frames-*` keys are refused. Olympia is retired on ETC: fukuii
     refuses an ETC conf that schedules it (only the 10^18 "unscheduled" value loads). The Olympia ECIPs below are
     history.
@@ -140,15 +140,15 @@ copy is authoritative.
 |---|---|---|
 | Consensus | Proof-of-Work (Ethash) | Proof-of-Stake (post-merge) |
 | Chain ID | 61 (mainnet) · 63 (Mordor) | 1 (mainnet) · 11155111 (Sepolia) |
-| Fork dispatch | Block-number ladder (`forBlock()`), plus `EtcForkSchedule` for ETC Fork 1 / Fork 2 (block or timestamp) | Timestamp (`forTimestamp()`, `OsakaOpCodes`) |
-| EIP-1559 | ETC Fork 1: type 2, base fee pinned at 0 (nothing burned or credited; no BASEFEE opcode) | Native: basefee burned |
+| Fork dispatch | Block-number ladder (`forBlock()`), plus `EtcForkSchedule` for Wasp / Stinger (block or timestamp) | Timestamp (`forTimestamp()`, `OsakaOpCodes`) |
+| EIP-1559 | Wasp: type 2, base fee pinned at 0 (nothing burned or credited; no BASEFEE opcode) | Native: basefee burned |
 | Block rewards | ECIP-1017 (5→4→3.2 ETC, 20% per 5M blocks) | None (PoS validators) |
 | Blob txs | No | Yes (EIP-4844 / EIP-7594) |
 | Withdrawals | No | Yes (EIP-4895) |
 | Post-merge headers | No `withdrawalsRoot`, no `excessBlobGas` | Required post-Cancun |
-| Current planned fork | ETC Fork 1, then ETC Fork 2 (nothing scheduled on ETC or Mordor) | Osaka |
+| Current planned fork | Wasp, then Stinger (nothing scheduled on ETC or Mordor) | Osaka |
 
-**Fork-dispatch rule**: ETC hard forks up to Spiral activate at a block number; ETC Fork 1 and Fork 2 by block
+**Fork-dispatch rule**: ETC hard forks up to Spiral activate at a block number; Wasp and Stinger by block
 number or timestamp, read only through `EtcForkSchedule`. ETH hard forks
 since the merge activate at a timestamp. Never swap these — using `forTimestamp()`
 on an ETC change, or `forBlock()` on a post-merge ETH change, is a consensus bug.
@@ -168,7 +168,7 @@ ECIP-1017 block-reward schedule (20% reduction every 5M blocks):
 
 - EVM: `src/main/scala/com/chipprbots/ethereum/vm/` — `VM.scala`, `OpCode.scala`,
   `EvmConfig.scala`, `WorldStateProxy.scala`, `Stack.scala`, `Memory.scala`.
-  **Fork-config objects**: the ETC ladder (`SpiralOpCodes`, then `EvmConfig.Fork1Overlay` / `Fork2Overlay`, keyed by
+  **Fork-config objects**: the ETC ladder (`SpiralOpCodes`, then `EvmConfig.WaspOverlay` / `StingerOverlay`, keyed by
   `EtcForkSchedule`) and `OsakaOpCodes` (ETH, timestamp-gated) are distinct — never merge their activation logic.
 - Mining: `src/main/scala/com/chipprbots/ethereum/consensus/mining/` — Ethash,
   DAG generation/epochs, difficulty, block rewards. **ETC only.**
@@ -179,7 +179,7 @@ ECIP-1017 block-reward schedule (20% reduction every 5M blocks):
 - Ledger: `src/main/scala/com/chipprbots/ethereum/ledger/` — block execution pipeline:
   `BlockExecution.scala` (559 LOC), `BlockPreparator.scala`, `StxLedger.scala`,
   `BlockValidation.scala`, `BlockRewardCalculator.scala`. Applies ECIP-1017 block rewards
-  and the fee-market rules of ETC Fork 1 (base fee pinned at 0; the ECIP-1111 Treasury credit is
+  and the fee-market rules of Wasp (base fee pinned at 0; the ECIP-1111 Treasury credit is
   retired with Olympia). Treat with the same care as vm/.
 
 ## Hard constraints
@@ -219,7 +219,7 @@ sbt testVM                       # EVM opcode/gas tests
 sbt testCrypto                   # crypto vectors
 sbt testEthereum                 # ethereum/tests compliance (ETC-filtered)
 sbt "testOnly *ECIP1017*"          # ETC block-reward schedule
-sbt "testOnly *BastionOlympiaZero* *EtcForkSchedule*"  # ETC Fork 1 / Fork 2 dispatch
+sbt "testOnly *BastionOlympiaZero* *EtcForkSchedule*"  # Wasp / Stinger dispatch
 sbt "testOnly *BlockExecution*"    # ledger block execution pipeline
 sbt "testOnly *BlockValidation*"   # ledger block validation
 sbt "testOnly *StxLedger*"         # ledger transaction application
