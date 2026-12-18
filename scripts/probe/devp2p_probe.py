@@ -3,9 +3,9 @@
 
 The probe itself is Scala (`src/probe/scala/.../DevP2PProbe.scala`, the `Probe` sbt configuration): it needs the node's own
 codecs. It prints a JSON result with the reproducers IN CLEAR on stdout; this wrapper is the only place that reads it. It
-adds what the JVM probe cannot see (the node's heap after a forced GC, before and after), applies the 1.5x heap rule of the
-RPC fuzzer (R9), and writes the public `probe-report.json` (counts only) and the encrypted `reproducers.age` through
-`report.py`, so a reproducer never reaches a file in clear text.
+adds what the JVM probe cannot see (the node's heap after a forced GC, before and after), applies the heap rule every
+probe shares (`health.heap_grew`, R9), and writes the public `probe-report.json` (counts only) and the encrypted
+`reproducers.age` through `report.py`, so a reproducer never reaches a file in clear text.
 
     devp2p_probe.py --run-dir RUN --profile etc|eth --out DIR [--seed N] [--budget-seconds N] [--families a,b] [--only SUBSTR]
 
@@ -37,7 +37,6 @@ import report  # noqa: E402
 
 MAIN = "com.chipprbots.ethereum.probe.DevP2PProbe"
 GRACE_SECONDS = 180  # start-up (sbt), the last case (60 s limit) and the end-of-run checks, over the budget
-HEAP_FACTOR = 1.5  # R9: the heap after a forced GC stays within 1.5x of the warm baseline
 
 
 def read_env(run_dir: Path) -> dict[str, str]:
@@ -139,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
 
     after = health.snapshot(rpc, pid, metrics)
     failures = {k: int(v) for k, v in raw["failures"].items()}
-    if before.heap_mb and after.heap_mb and after.heap_mb > HEAP_FACTOR * before.heap_mb:
+    if health.heap_grew(before.heap_mb, after.heap_mb):
         failures["heap"] = failures.get("heap", 0) + 1
         raw["reproducers"].append({"case": "end-of-run", "failure": "heap", "request": "",
                                    "observed": f"heap after GC {after.heap_mb} MB, baseline {before.heap_mb} MB"})

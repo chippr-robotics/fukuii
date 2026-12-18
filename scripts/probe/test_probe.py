@@ -196,6 +196,15 @@ class TransportTest(unittest.TestCase):
 
 
 class HealthTest(unittest.TestCase):
+    def test_heap_rule_allows_cache_growth_on_a_small_heap_and_flags_a_leak(self) -> None:
+        self.assertFalse(health.heap_grew(50.0, 76.0), "1.5x alone would flag a 50 MB node at 75 MB")
+        self.assertFalse(health.heap_grew(50.0, 114.0))
+        self.assertTrue(health.heap_grew(50.0, 115.0))
+        self.assertFalse(health.heap_grew(200.0, 300.0))
+        self.assertTrue(health.heap_grew(200.0, 301.0))
+        self.assertFalse(health.heap_grew(None, 500.0))
+        self.assertFalse(health.heap_grew(50.0, None))
+
     def test_heap_from_metrics_and_heap_info(self) -> None:
         metrics = ('# TYPE jvm_memory_used_bytes gauge\njvm_memory_used_bytes{area="heap"} 1.048576E8\n'
                    'jvm_memory_used_bytes{area="nonheap"} 5.0E7\n')
