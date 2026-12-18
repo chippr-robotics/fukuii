@@ -451,7 +451,8 @@ case class EvmConfig(
     /** Seam for EIP-7906 (spec 033): frame mode 4 (ASSERT). Off on every config; while off, mode 4 is invalid. */
     eip7906Enabled: Boolean = false,
     /** EIP-8151 (ETH Bogotá; spec 033 T019): ECRECOVER returns the recovered address only when its raw code is empty or
-      * exactly an EIP-7702 delegation indicator, or when the account vouches for the input in its transient storage; a
+      * exactly an EIP-7702 delegation indicator, or when the account vouches for the input in its vouch storage
+      * (EIP-8565, VOUCH); a
       * successful recovery pays the account access and code read, and warms and records the account
       * (`EllipticCurveRecovery.run`). ECRECOVER is a state-reading precompile, so a STATICCALL to it halts in a PROOF
       * frame's pure context (`FrameOpCodes.pureForbids`). Set by the Bogotá overlay only.

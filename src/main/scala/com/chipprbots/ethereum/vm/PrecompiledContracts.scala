@@ -183,6 +183,8 @@ object PrecompiledContracts:
       accessedAddresses = accessedAddresses,
       accessedStorageKeys = Set.empty,
       transientStorage = context.transientStorage,
+      // EIP-8565: likewise the vouch storage, which a precompile reads and never writes.
+      vouchStorage = context.vouchStorage,
       // EIP-7851: likewise for the pending delegation indicators, which a precompile cannot record.
       pendingDelegations = context.pendingDelegations,
       stateGasReservoir = context.stateGasReservoir,
@@ -289,32 +291,33 @@ object PrecompiledContracts:
   object EllipticCurveRecovery extends PrecompiledContract:
     private val secp256k1n: BigInt = BigInt(curve.getN)
 
-    private val BaseGas: BigInt = BigInt(3000)
-
-    /** EIP-8151: `keccak256("EIP-8151 vouch")`, the domain separator of the vouch slot. */
-    val VouchPrefix: ByteString = kec256(ByteString("EIP-8151 vouch".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
-
-    /** EIP-8151: the transient-storage slot under which the recovered account vouches for this input,
-      * `keccak256(VOUCH_PREFIX ‖ hash ‖ v ‖ r ‖ s)` over the four words recovery read (the input zero-padded or
-      * truncated to 128 bytes). `v` is 27 or 28 whenever it is asked, so its word is EELS `U256(v).to_be_bytes32()`.
+    /** EIP-8151 (PR-12854): `3000 - 2 * WARM_ACCESS`, charged before recovery at Bogotá. Every earlier fork pays the
+      * 3,000 of [[gas]]; the EIP-7702 authorization recovery keeps its price too (PR-12964, it gains no code check).
       */
-    def vouchSlot(inputData: ByteString): StorageKey =
-      StorageKey(BigInt(1, kec256(VouchPrefix ++ inputData.padToByteString(128, 0.toByte).take(128)).toArray))
+    private val BaseGas: BigInt = BigInt(2800)
+
+    /** EIP-8565: the key under which the recovered account's vouch storage is read, `keccak256(hash ‖ v ‖ r ‖ s)`
+      * over the four words recovery read (the input zero-padded or truncated to 128 bytes), with no domain prefix because
+      * the vouch storage holds nothing else. `v` is 27 or 28 whenever it is asked, so its word is EELS
+      * `U256(v).to_be_bytes32()`.
+      */
+    def vouchKey(inputData: ByteString): StorageKey =
+      StorageKey(BigInt(1, kec256(inputData.padToByteString(128, 0.toByte).take(128)).toArray))
 
     /** Every fork before Bogotá runs the inherited, input-only body untouched: one flag read, no state access. */
     override def run[W <: WorldStateProxy[W, S], S <: Storage[S]](context: ProgramContext[W, S]): ProgramResult[W, S] =
       if context.evmConfig.eip8151Enabled then runEip8151(context) else super.run(context)
 
     /** EIP-8151 (ETH Bogotá), as EELS `forks/bogota/vm/precompiled_contracts/ecrecover.py` (devnets/hegota/0):
-      *   1. charge 3,000; short of it, out of gas;
+      *   1. charge 2,800; short of it, out of gas;
       *   1. recover; a failed recovery returns empty output and success, with no further charge and no account access;
       *   1. charge the code check before any access: COLD_ACCOUNT_ACCESS or WARM_ACCESS by the frame's accessed set,
       *      plus WARM_ACCESS for the code read; short of it, out of gas, nothing warmed and nothing recorded;
       *   1. warm the address (the caller adopts it only if this frame succeeds), record it in the block access list
       *      (which no later revert undoes), read its raw code;
-      *   1. empty code or exactly `0xef0100 ‖ address` returns the address; otherwise a non-zero value in the account's
-      *      transient storage at [[vouchSlot]] returns it (free: no warmth, no access-list record), and anything else
-      *      is empty output with success.
+      *   1. empty code or exactly `0xef0100 ‖ address` returns the address; otherwise (EIP-8565) a non-zero value in
+      *      the account's vouch storage at [[vouchKey]] returns it (free: no warmth, no access-list record), and anything
+      *      else is empty output with success. Transient storage is never read.
       */
     private def runEip8151[W <: WorldStateProxy[W, S], S <: Storage[S]](
         context: ProgramContext[W, S]
@@ -340,7 +343,7 @@ object PrecompiledContracts:
             val code = context.world.getCode(address)
             val permitted =
               code.isEmpty || SetCodeTransaction.isDelegation(code) ||
-                context.transientStorage.getOrElse((address, vouchSlot(context.inputData)), BigInt(0)) != 0
+                context.vouchStorage.getOrElse((address, vouchKey(context.inputData)), BigInt(0)) != 0
             frameResult(
               context,
               if permitted then word else ByteString.empty,

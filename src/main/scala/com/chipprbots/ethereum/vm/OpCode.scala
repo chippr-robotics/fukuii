@@ -197,9 +197,10 @@ object OpCodes:
   val AmsterdamOpCodes: List[OpCode] = List(SLOTNUM, DUPN, SWAPN, EXCHANGE) ++ OsakaOpCodes
 
   /** ETH Bogotá: Amsterdam + EIP-8141's APPROVE (0xaa) and TXPARAM..HASCLAIM (0xb0..0xb4) + EIP-7851's SETSELFDELEGATE
-    * (provisionally 0xa7, `SelfDelegateOpCode.Code`). Reached only through the Bogotá overlay of the timestamp cascade.
+    * (provisionally 0xa7, `SelfDelegateOpCode.Code`) + EIP-8565's VOUCH (tentatively 0xa5, `VouchOpCode.Code`).
+    * Reached only through the Bogotá overlay of the timestamp cascade.
     */
-  val BogotaOpCodes: List[OpCode] = SETSELFDELEGATE :: FrameOpCodes.All ++ AmsterdamOpCodes
+  val BogotaOpCodes: List[OpCode] = VOUCH :: SETSELFDELEGATE :: FrameOpCodes.All ++ AmsterdamOpCodes
 
 object OpCode:
 
@@ -1523,6 +1524,7 @@ abstract class CreateOp(code: Int, delta: Int) extends OpCode(code, delta, 1, _.
           warmAddresses = state.accessedAddresses,
           warmStorage = state.accessedStorageKeys,
           transientStorage = state.transientStorage,
+          vouchStorage = state.vouchStorage,
           pendingDelegations = state.pendingDelegations,
           precompileRelocations = state.env.precompileRelocations,
           blobVersionedHashes = state.env.blobVersionedHashes,
@@ -1593,6 +1595,7 @@ abstract class CreateOp(code: Int, delta: Int) extends OpCode(code, delta, 1, _.
               .addAccessedAddresses(result.accessedAddresses + newAddress)
               .copy(
                 transientStorage = result.transientStorage,
+                vouchStorage = result.vouchStorage,
                 pendingDelegations = result.pendingDelegations,
                 frameJournal = result.frameJournal.getOrElse(state.frameJournal)
               )
@@ -1783,6 +1786,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
       warmAddresses = stateWithDelegationWarming.accessedAddresses,
       warmStorage = state.accessedStorageKeys,
       transientStorage = state.transientStorage,
+      vouchStorage = state.vouchStorage,
       pendingDelegations = state.pendingDelegations,
       precompileRelocations = state.env.precompileRelocations,
       blobVersionedHashes = state.env.blobVersionedHashes,
@@ -1875,6 +1879,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
           .addAccessedAddresses(result.accessedAddresses + toAddr)
           .copy(
             transientStorage = result.transientStorage,
+            vouchStorage = result.vouchStorage,
             // EIP-7851: a successful child's pending indicators are the transaction's now; a failed one's (the arm
             // above) are dropped with its other state changes.
             pendingDelegations = result.pendingDelegations,
