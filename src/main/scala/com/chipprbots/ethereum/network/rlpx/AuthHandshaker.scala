@@ -7,6 +7,7 @@ import java.security.SecureRandom
 import org.apache.pekko.util.ByteString
 
 import scala.util.Random
+import scala.util.control.NonFatal
 
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 import org.bouncycastle.crypto.agreement.ECDHBasicAgreement
@@ -109,7 +110,7 @@ case class AuthHandshaker(
     val message =
       try rlp.decode[AuthResponseMessageV4](plaintext)
       catch
-        case ex: Throwable =>
+        case NonFatal(ex) =>
           AuthHandshaker.log.debug(
             "[RLPx] AUTH_RESPONSE_DECODE_FAILED peer={} sizePrefix={} cipherLen={} plaintextLen={} plaintextHex={}",
             peerLabel,
@@ -132,10 +133,9 @@ case class AuthHandshaker(
     val message =
       try AuthInitiateMessage.decode(plaintext)
       catch
-        case ex: Throwable =>
-          // Log at ERROR to ensure the diagnostic is visible even in environments where WARNs
-          // from this logger are not reliably surfaced in docker compose output.
-          AuthHandshaker.log.error(
+        case NonFatal(ex) =>
+          // A peer's malformed auth-init is its fault, not the node's: debug (B-1005). The caller drops the peer.
+          AuthHandshaker.log.debug(
             "[RLPx] AUTH_INIT_PRE_EIP8_DECODE_FAILED peer={} cipherLen={} plaintextLen={} plaintextHex={}",
             "unknown",
             data.length,
@@ -179,9 +179,9 @@ case class AuthHandshaker(
     val message =
       try plaintext.toAuthInitiateMessageV4
       catch
-        case ex: Throwable =>
-          // Log at ERROR to ensure the plaintextHex diagnostic is visible in docker compose logs.
-          AuthHandshaker.log.error(
+        case NonFatal(ex) =>
+          // A peer's malformed auth-init is its fault, not the node's: debug (B-1005). The caller drops the peer.
+          AuthHandshaker.log.debug(
             "[RLPx] AUTH_INIT_DECODE_FAILED peer={} sizePrefix={} cipherLen={} plaintextLen={} plaintextHex={}",
             peerLabel,
             Hex.toHexString(sizeBytes.toArray[Byte]),

@@ -6,6 +6,7 @@ import org.apache.pekko.util.ByteString
 
 import scala.annotation.tailrec
 import scala.collection.mutable.ArrayBuffer
+import scala.util.control.NonFatal
 
 import org.bouncycastle.crypto.StreamCipher
 import org.bouncycastle.crypto.digests.KeccakDigest
@@ -20,6 +21,18 @@ import com.chipprbots.ethereum.rlp.RLPImplicits.given
 import com.chipprbots.ethereum.utils.Logger
 
 case class Frame(header: Header, `type`: Int, payload: ByteString)
+
+object FrameCodec:
+
+  /** A frame the peer sent cannot be read: its MAC does not match, its header is out of range, or its RLP is malformed.
+    * The connection cannot continue (the ingress MAC and cipher state are past the bad frame), so the caller drops the
+    * peer. It is the peer's fault, not the node's: the caller logs it at debug, as geth does.
+    */
+  final class FrameError(message: String, cause: Option[Throwable] = None) extends IOException(message, cause.orNull)
+
+  private[network] def decodeOrFail[T](what: String)(decode: => T): T =
+    try decode
+    catch case NonFatal(e) => throw FrameError(s"malformed $what: ${e.getMessage}", Some(e))
 
 case class Header(bodySize: Int, protocol: Int, contextId: Option[Int], totalPacketSize: Option[Int])
 
@@ -79,14 +92,15 @@ class FrameCodec(private val secrets: Secrets) extends Logger:
             secrets.ingressMac.update(buffer, 0, frameSize)
             dec.processBytes(buffer, 0, frameSize, buffer, 0)
 
-            val `type` = rlp.decode[Int](buffer)
-
-            val pos = rlp.nextElementIndex(buffer, 0)
-            val payload = buffer.slice(pos, header.bodySize)
             val macBuffer = new Array[Byte](secrets.ingressMac.getDigestSize)
 
             doSum(secrets.ingressMac, macBuffer)
             updateMac(secrets.ingressMac, macBuffer, 0, buffer, frameSize, egress = false)
+
+            // The body is read only once its MAC has matched.
+            val `type` = FrameCodec.decodeOrFail("frame type")(rlp.decode[Int](buffer))
+            val pos = FrameCodec.decodeOrFail("frame type")(rlp.nextElementIndex(buffer, 0))
+            val payload = buffer.slice(pos, header.bodySize)
 
             log.debug(
               "FRAME_READ: Decoded frame type=0x{}, payloadLen={}, header={}",
@@ -130,13 +144,13 @@ class FrameCodec(private val secrets: Secrets) extends Logger:
       // Frame headers are MAC-protected so only authenticated peers can reach this,
       // but enforce an explicit upper bound matching MaxDecompressedLength
       if bodySize <= 0 || bodySize > MessageCodec.MaxDecompressedLength then
-        throw new IOException(
+        throw FrameCodec.FrameError(
           s"Invalid frame body size: $bodySize (max=${MessageCodec.MaxDecompressedLength})"
         )
 
-      val rlpList = rlp.decode[Seq[Int]](headBuffer.drop(3))
+      val rlpList = FrameCodec.decodeOrFail("frame header")(rlp.decode[Seq[Int]](headBuffer.drop(3)))
       val protocol = rlpList.headOption.getOrElse(
-        throw new IllegalStateException("Protocol field missing in RLP header")
+        throw FrameCodec.FrameError("Protocol field missing in RLP header")
       )
       val contextId = rlpList.lift(1)
       val totalPacketSize = rlpList.lift(2)
@@ -278,7 +292,7 @@ class FrameCodec(private val secrets: Secrets) extends Logger:
     if egress then System.arraycopy(result, 0, out, outOffset, length)
     else
       (0 until length).foreach { i =>
-        if out(i + outOffset) != result(i) then throw new IOException("MAC mismatch")
+        if out(i + outOffset) != result(i) then throw FrameCodec.FrameError("MAC mismatch")
       }
 
     result

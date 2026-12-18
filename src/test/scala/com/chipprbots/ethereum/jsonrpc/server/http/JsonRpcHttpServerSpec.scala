@@ -321,6 +321,178 @@ class JsonRpcHttpServerSpec
       JsonRpcHttpServerSpec.parser(responseAs[String]).id shouldEqual JNull
     }
 
+  // ---- a body over the entity limit: 413 `content length too large`, as go-ethereum (rpc/http.go) -----------------
+
+  private val tooLargeLimit: Long = 64L
+  private val oversizeBody: String =
+    s"""{"jsonrpc":"2.0","id":1,"method":"web3_clientVersion","params":["${"a" * 200}"]}"""
+
+  private def assertTooLarge(): Unit =
+    status shouldEqual StatusCodes.ContentTooLarge
+    responseAs[String] shouldEqual "content length too large"
+    contentType.mediaType shouldEqual MediaTypes.`text/plain`
+
+  it should "answer a body over the entity limit with 413 and `content length too large`, a known length or not" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    import org.apache.pekko.http.scaladsl.server.Directives.withSizeLimit
+    val limited: Route = Route.seal(withSizeLimit(tooLargeLimit)(mockJsonRpcHttpServer.route))
+    val bytes: ByteString = ByteString(oversizeBody)
+    // Content-Length known (a strict entity, or a Default one)
+    HttpRequest(HttpMethods.POST, uri = "/", entity = HttpEntity(MediaTypes.`application/json`, bytes)) ~> limited ~>
+      check(assertTooLarge())
+    HttpRequest(
+      HttpMethods.POST,
+      uri = "/",
+      entity = HttpEntity.Default(
+        ContentTypes.`application/json`,
+        bytes.length.toLong,
+        Source(bytes.grouped(50).toList)
+      )
+    ) ~> limited ~> check(assertTooLarge())
+    // Transfer-Encoding: chunked, no length known
+    HttpRequest(
+      HttpMethods.POST,
+      uri = "/",
+      entity = HttpEntity.Chunked.fromData(ContentTypes.`application/json`, Source(bytes.grouped(50).toList))
+    ) ~> limited ~> check(assertTooLarge())
+
+  it should "answer 413 from a bound server, whether the body arrives with a Content-Length or chunked" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    import scala.concurrent.Await
+    import scala.concurrent.duration.*
+    import org.apache.pekko.http.scaladsl.Http
+    import org.apache.pekko.http.scaladsl.settings.ServerSettings
+    val settings: ServerSettings = ServerSettings(system).withParserSettings(
+      ServerSettings(system).parserSettings.withMaxContentLength(tooLargeLimit)
+    )
+    val binding: Http.ServerBinding = Await.result(
+      Http().newServerAt("127.0.0.1", 0).withSettings(settings).bind(Route.seal(mockJsonRpcHttpServer.route)),
+      10.seconds
+    )
+    try
+      val bytes: ByteString = ByteString(oversizeBody)
+      val uri: String = s"http://127.0.0.1:${binding.localAddress.getPort}/"
+      val entities: List[(String, RequestEntity)] = List(
+        "content-length" -> HttpEntity.Default(
+          ContentTypes.`application/json`,
+          bytes.length.toLong,
+          Source(bytes.grouped(50).toList)
+        ),
+        "chunked" -> HttpEntity.Chunked.fromData(ContentTypes.`application/json`, Source(bytes.grouped(50).toList))
+      )
+      entities.foreach { case (kind, entity) =>
+        val answer: (StatusCode, String) = Await.result(
+          Http().singleRequest(HttpRequest(HttpMethods.POST, uri, entity = entity)).flatMap { r =>
+            org.apache.pekko.http.scaladsl.unmarshalling.Unmarshal(r.entity).to[String].map(r.status -> _)
+          },
+          10.seconds
+        )
+        withClue(s"$kind: ")(answer shouldEqual (StatusCodes.ContentTooLarge -> "content length too large"))
+      }
+    finally Await.result(binding.unbind(), 10.seconds)
+
+  it should "still answer a malformed body inside the limit with 200 and -32700, id null, beside an oversize one" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    import org.apache.pekko.http.scaladsl.server.Directives.withSizeLimit
+    val limited: Route = Route.seal(withSizeLimit(tooLargeLimit)(mockJsonRpcHttpServer.route))
+    post("""{"jsonrpc":"2.0", "method": "no""") ~> limited ~> check {
+      status shouldEqual StatusCodes.OK
+      val answer = JsonRpcHttpServerSpec.parser(responseAs[String])
+      answer.error shouldEqual Some(JsonRpcError.ParseError)
+      answer.id shouldEqual JNull
+    }
+
+  // ---- a batch's deadline (go-ethereum rpc/handler.go handleBatch) -------------------------------------------------
+
+  it should "answer the call in flight and the calls not yet run -32002 when the batch deadline passes, keeping the rest" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    import cats.effect.Deferred
+    val runtime: cats.effect.unsafe.IORuntime = mockJsonRpcHttpServer.runtime
+    val started: java.util.concurrent.ConcurrentLinkedQueue[String] = new java.util.concurrent.ConcurrentLinkedQueue()
+    val deadline: Deferred[IO, Unit] = Deferred.unsafe[IO, Unit]
+    val cancelled: Deferred[IO, Unit] = Deferred.unsafe[IO, Unit]
+    mockJsonRpcController.handleRequest
+      .expects(*)
+      .anyNumberOfTimes()
+      .onCall { (r: JsonRpcRequest) =>
+        IO.delay(started.add(r.method)) *> {
+          if r.method == "slow" then
+            // the deadline is signalled once this call is running: it is the one in flight
+            deadline.complete(()) *> IO.never[JsonRpcResponse].onCancel(cancelled.complete(()).void)
+          else IO.pure(JsonRpcResponse("2.0", Some(JString(r.method)), None, r.id.getOrElse(JNull)))
+        }
+      }
+    val server: FakeJsonRpcHttpServer = new FakeJsonRpcHttpServer(
+      mockJsonRpcController,
+      mockJsonRpcHealthChecker,
+      serverConfig,
+      serverConfig.corsAllowedOrigins
+    ):
+      override protected def batchDeadline: IO[Unit] = deadline.get
+    val items: List[org.json4s.JValue] = parse("""[
+      {"jsonrpc":"2.0","method":"fast","id":1},
+      {"jsonrpc":"2.0","method":"fast"},
+      {"jsonrpc":"2.0","method":"fast","id":"two"},
+      {"jsonrpc":"2.0","method":"slow","id":3},
+      {"jsonrpc":"2.0","method":"later"},
+      7,
+      {"jsonrpc":"2.0","method":"later","id":"last"}
+    ]""").asInstanceOf[org.json4s.JArray].arr
+
+    val answers: List[JsonRpcResponse] = server.answerBatch(mockJsonRpcController, items).unsafeRunSync()(using runtime)
+
+    answers.map(_.id) shouldEqual List(JInt(1), JString("two"), JInt(3), JNull, JString("last"))
+    answers.map(_.error.map(_.code)) shouldEqual List(None, None, Some(-32002), Some(-32600), Some(-32002))
+    answers(0).result shouldEqual Some(JString("fast"))
+    answers(2).error shouldEqual Some(JsonRpcError(-32002, "request timed out", None))
+    answers(4).error shouldEqual Some(JsonRpcError(-32002, "request timed out", None))
+    answers.foreach(_.jsonrpc shouldEqual "2.0")
+    // the calls after the one in flight never started, and the one in flight was cancelled
+    import scala.jdk.CollectionConverters.*
+    started.asScala.toList shouldEqual List("fast", "fast", "fast", "slow")
+    cancelled.get.unsafeRunSync()(using runtime) shouldEqual (())
+
+  it should "answer a batch within its configured deadline over HTTP" taggedAs (UnitTest, RPCTest) in new TestSetup:
+    mockJsonRpcController.handleRequest
+      .expects(*)
+      .twice()
+      .returning(IO.never[JsonRpcResponse])
+    val shortConfig: JsonRpcHttpServerConfig = new JsonRpcHttpServerConfig:
+      override val mode: String = "mockJsonRpc"
+      override val enabled: Boolean = true
+      override val interface: String = ""
+      override val port: Int = 123
+      override val corsAllowedOrigins = HttpOriginMatcher.*
+      override val rateLimit: RateLimitConfig = rateLimitConfig
+      override val batchTimeout: FiniteDuration = FiniteDuration(50, TimeUnit.MILLISECONDS)
+    val server: FakeJsonRpcHttpServer =
+      new FakeJsonRpcHttpServer(
+        mockJsonRpcController,
+        mockJsonRpcHealthChecker,
+        shortConfig,
+        shortConfig.corsAllowedOrigins
+      )
+    post("""[{"jsonrpc":"2.0","method":"a","id":1},{"jsonrpc":"2.0","method":"b","id":2}]""") ~>
+      Route.seal(server.route) ~> check {
+        status shouldEqual StatusCodes.OK
+        val answers: List[JsonRpcResponse] = parse(responseAs[String])
+          .asInstanceOf[org.json4s.JArray]
+          .arr
+          .map(a => JsonRpcHttpServerSpec.parser(compact(render(a))))
+        answers.map(a => (a.id, a.error)) shouldEqual List(
+          (JInt(1), Some(JsonRpcError.RequestTimeout)),
+          (JInt(2), Some(JsonRpcError.RequestTimeout))
+        )
+      }
+
   private def nested(depth: Int): String = "[" * depth + "]" * depth
 
   it should "answer a body nested far deeper than any request with the -32700 parse error, never reaching the controller" taggedAs (
