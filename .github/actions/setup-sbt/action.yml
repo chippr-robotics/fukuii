@@ -31,3 +31,41 @@ runs:
           sudo apt-get install -y sbt
         fi
         command -v sbt
+    # B-993: Maven Central rate-limits runners (HTTP 429). The build resolves from Google's mirror of Central first in
+    # CI (project/MavenCentralMirror.scala explains why first and not as a fallback); these two steps do the same for
+    # the sbt launcher and keep the restored cache usable.
+    - name: Resolve sbt itself from the Maven Central mirror first
+      shell: bash
+      run: |
+        set -euo pipefail
+        # The launcher's built-in list (sbt-launch.jar, sbt/sbt.boot.properties) with the mirror ahead of
+        # maven-central. With this file present the launcher reads only it; the build's own resolvers are unaffected
+        # (no sbt.override.build.repos).
+        mkdir -p ~/.sbt
+        cat > ~/.sbt/repositories <<'EOF'
+        [repositories]
+          local
+          maven-central-mirror: https://maven-central.storage-download.googleapis.com/maven2/
+          maven-central
+          sbt-maven-releases: https://repo.scala-sbt.org/scalasbt/maven-releases/, bootOnly
+          sbt-maven-snapshots: https://repo.scala-sbt.org/scalasbt/maven-snapshots/, bootOnly
+          typesafe-ivy-releases: https://repo.typesafe.com/typesafe/ivy-releases/, [organization]/[module]/[revision]/[type]s/[artifact](-[classifier]).[ext], bootOnly
+          sbt-ivy-snapshots: https://repo.scala-sbt.org/scalasbt/ivy-snapshots/, [organization]/[module]/[revision]/[type]s/[artifact](-[classifier]).[ext], bootOnly
+        EOF
+    - name: Share the coursier cache between Maven Central and its mirror
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Coursier keys its cache by URL, and the CI caches hold Central's files under repo1.maven.org. The mirror
+        # serves the same paths and bytes, so its cache directory is a link to repo1's: a file cached under either
+        # name is found under both, and nothing is downloaded twice. Works before or after the cache restore (tar
+        # keeps the link, and fills the directory it points to).
+        https="${COURSIER_CACHE:-$HOME/.cache/coursier/v1}/https"
+        mirror="$https/maven-central.storage-download.googleapis.com"
+        mkdir -p "$https/repo1.maven.org"
+        if [ -d "$mirror" ] && [ ! -L "$mirror" ]; then
+          echo "::warning::$mirror is a directory, not a link; leaving it (its files are cached once more under repo1's name)"
+        else
+          ln -sfn repo1.maven.org "$mirror"
+        fi
+        ls -ld "$mirror"
