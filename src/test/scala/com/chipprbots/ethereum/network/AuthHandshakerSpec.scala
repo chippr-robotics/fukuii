@@ -2,6 +2,7 @@ package com.chipprbots.ethereum.network
 
 import java.math.BigInteger
 import java.net.URI
+import java.nio.ByteBuffer
 
 import org.apache.pekko.util.ByteString
 
@@ -18,6 +19,7 @@ import com.chipprbots.ethereum.network.rlpx.AuthHandshaker
 import com.chipprbots.ethereum.network.rlpx.AuthResponseMessage
 import com.chipprbots.ethereum.network.rlpx.Secrets
 import com.chipprbots.ethereum.security.SecureRandomBuilder
+import com.chipprbots.ethereum.testing.LogCapture
 import com.chipprbots.ethereum.testing.Tags.*
 
 class AuthHandshakerSpec extends AnyFlatSpec with Matchers with SecureRandomBuilder:
@@ -115,6 +117,29 @@ class AuthHandshakerSpec extends AnyFlatSpec with Matchers with SecureRandomBuil
     secrets.mac shouldBe expectedMacSecret
     secrets.token shouldBe expectedSharedToken
     secrets.aes shouldBe expectedAesSecret
+  }
+
+  it should "refuse a malformed EIP-8 auth-init, logging it at DEBUG only (B-1005)" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val remoteHandshaker = AuthHandshaker(remoteNodeKey, remoteNonce, remoteEphemeralKey, secureRandom)
+    // A packet the node can decrypt, whose plaintext is not an auth-init: one RLP byte, not a list.
+    val plaintext = Array[Byte](0x05)
+    val sizePrefix = ByteBuffer.allocate(2).putShort((plaintext.length + ECIESCoder.OverheadSize).toShort).array
+    val cipher = ECIESCoder.encrypt(
+      remoteNodeKey.getPublic.asInstanceOf[ECPublicKeyParameters].getQ,
+      secureRandom,
+      plaintext,
+      Some(sizePrefix)
+    )
+    val (thrown, events) =
+      LogCapture.captureFrom(_ eq Thread.currentThread, "com.chipprbots.ethereum.network.rlpx") {
+        intercept[RuntimeException](remoteHandshaker.handleInitialMessageV4(ByteString(sizePrefix ++ cipher)))
+      }
+    thrown.getMessage should not be empty
+    LogCapture.atInfoOrAbove(events) shouldBe empty
+    events.exists(_.getFormattedMessage.contains("AUTH_INIT_DECODE_FAILED")) shouldBe true
   }
 
   it should "handle both incoming packet and a response" taggedAs (UnitTest, NetworkTest) in {
