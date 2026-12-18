@@ -54,7 +54,7 @@ class Eip8141SelfDestructSpec extends AnyFlatSpec with Matchers with AmsterdamFi
         .saveCode(a, c)
     }
 
-  private def frameEnv(target: Address): FrameTxEnv =
+  private def frameEnv(target: Address, pure: Boolean): FrameTxEnv =
     val frame = Frame(Frame.ModeSender, 0, Some(target), 1_000_000, 0, 0, ByteString.empty)
     FrameTxEnv(
       tx = FrameTransaction(1, Vector.empty, 0, Origin, Vector(frame), 1_000_000, 0, Nil),
@@ -64,7 +64,7 @@ class Eip8141SelfDestructSpec extends AnyFlatSpec with Matchers with AmsterdamFi
       claims = Set.empty,
       completed = Vector.empty,
       maxCost = BigInt(0),
-      pure = false
+      pure = pure
     )
 
   private def run(
@@ -72,6 +72,7 @@ class Eip8141SelfDestructSpec extends AnyFlatSpec with Matchers with AmsterdamFi
       w: MockWorldState,
       frameTx: Boolean,
       static: Boolean = false,
+      pure: Boolean = false,
       gas: BigInt = 1_000_000
   ): ProgramResult[MockWorldState, MockStorage] =
     new VM[MockWorldState, MockStorage].run(
@@ -94,7 +95,7 @@ class Eip8141SelfDestructSpec extends AnyFlatSpec with Matchers with AmsterdamFi
         originalWorld = w,
         warmAddresses = Set.empty,
         warmStorage = Set.empty,
-        frameTx = if frameTx then Some(frameEnv(to)) else None
+        frameTx = if frameTx then Some(frameEnv(to, pure)) else None
       )
     )
 
@@ -127,6 +128,17 @@ class Eip8141SelfDestructSpec extends AnyFlatSpec with Matchers with AmsterdamFi
     val w = world(Victim -> (push20(Beneficiary) ++ SelfDestruct))
     val r = run(Victim, w, frameTx = true, static = true)
     r.error shouldBe Some(RevertOccurs)
+    used(r) shouldBe 3
+  }
+
+  it should "revert, not halt, in a contract verifier's pure context (execution-specs admits it there, then it reverts)" taggedAs (
+    VMTest,
+    ConsensusTest
+  ) in {
+    val w = world(Victim -> (push20(Beneficiary) ++ SelfDestruct))
+    val r = run(Victim, w, frameTx = true, static = true, pure = true)
+    r.error shouldBe Some(RevertOccurs)
+    r.returnData shouldBe ByteString.empty
     used(r) shouldBe 3
   }
 
