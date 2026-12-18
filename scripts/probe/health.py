@@ -72,6 +72,20 @@ def head(rpc_url: str, timeout: float = 5.0) -> int | None:
     return None
 
 
+# The heap rule of research R9, shared by every probe: the heap after a forced GC may grow to 1.5x its warm baseline,
+# or by HEAP_FLOOR_MB, whichever is larger. A probe node's heap is under ~100 MB, so 1.5x alone trips on ordinary
+# cache growth (a 50 MB baseline flags at 75 MB); a leak still shows, as it grows past both.
+HEAP_FACTOR = 1.5
+HEAP_FLOOR_MB = 64
+
+
+def heap_grew(baseline_mb: float | None, after_mb: float | None) -> bool:
+    """Whether the heap after GC grew past the rule above. Unknown on either side is not a finding."""
+    if not baseline_mb or not after_mb:
+        return False
+    return after_mb > max(HEAP_FACTOR * baseline_mb, baseline_mb + HEAP_FLOOR_MB)
+
+
 def heap_after_gc_mb(pid: int | None, metrics_url: str | None = None) -> float | None:
     """Heap in use after a full GC, in MiB. None when neither jcmd nor the metrics endpoint can say."""
     jcmd = shutil.which("jcmd")
