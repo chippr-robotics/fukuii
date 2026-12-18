@@ -84,7 +84,7 @@ docker pull chipprbots/fukuii:hegota-devnet-1
 ```
 
 Use the genesis and bootnodes the devnet publishes. Use the `-sha-` tag when you want a build that does not move under
-you. The image carries the devnet's configuration, so you do not pick a `--network`.
+you. The branch's runbook gives the exact start command once the devnet's configuration lands on it.
 
 **If you run a public network.** Nothing in your setup changes, and the next release after the removal will not list
 hegota-devnet-0. If you were running devnet-0 from a release, switch to `chipprbots/fukuii:hegota-devnet-0`. It is
@@ -102,4 +102,4 @@ as consensus code. The devnet version is a prototype and is not merged across.
 - Consider joining the ethpandaops builder itself, after a fukuii devnet image has run on a public devnet. That is not
   part of this spec.
 
-Spec: [038 devnet branches](https://github.com/chippr-robotics/fukuii/blob/main/specs/038-devnet-branches/spec.md)
+Spec: [038 devnet branches](https://github.com/chippr-robotics/fukuii/blob/staging/specs/038-devnet-branches/spec.md)
