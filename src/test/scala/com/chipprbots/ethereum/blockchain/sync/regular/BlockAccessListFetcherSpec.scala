@@ -61,7 +61,7 @@ class BlockAccessListFetcherSpec extends ScalaTestWithActorTestKit with AnyFreeS
     val peerProbe: TestProbe[PeerActor.Command] = createTestProbe[PeerActor.Command]()
     val peer: Peer =
       Peer(PeerId("p1"), new InetSocketAddress("127.0.0.1", 0), peerProbe.ref, incomingConnection = false)
-    val fetcher = new BlockAccessListFetcher(client.ref, timeout, () => clock)
+    val fetcher = new BlockAccessListFetcher(client.ref, _ => false, timeout, () => clock)
 
     def request(): (PeersClient.Request[?], ETHPackets.GetBlockAccessLists) =
       val req = client.expectMessageType[PeersClient.Request[?]]

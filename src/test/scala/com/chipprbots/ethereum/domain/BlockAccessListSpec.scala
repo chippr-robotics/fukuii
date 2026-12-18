@@ -421,13 +421,15 @@ class BlockAccessListSpec extends AnyFlatSpec with Matchers:
   ) in {
     // fullList has itemCount 7 (1 account + 5 written slots + 1 read slot). 7 * 2000 = 14,000 is the tightest gas
     // limit that still admits it; 13,999 gives limit 6 < 7.
-    fullList.validateSize(BigInt(14000)) shouldBe Right(())
-    fullList.validateSize(BigInt(13999)).isLeft shouldBe true
-    fullList.validateSize(BigInt(13999)).left.toOption.get should include("7 items exceed the limit of 6")
+    fullList.validateSize(BigInt(14000), eip8483Active = false) shouldBe Right(())
+    fullList.validateSize(BigInt(13999), eip8483Active = false).isLeft shouldBe true
+    fullList.validateSize(BigInt(13999), eip8483Active = false).left.toOption.get should include(
+      "7 items exceed the limit of 6"
+    )
   }
 
   it should "admit any list under an empty one's zero item count" taggedAs (UnitTest) in {
-    BlockAccessList.Empty.validateSize(BigInt(0)) shouldBe Right(())
+    BlockAccessList.Empty.validateSize(BigInt(0), eip8483Active = false) shouldBe Right(())
   }
 
   "BlockAccessList.validateFor" should "reject a block access index above transactionCount + 1" taggedAs (
@@ -439,10 +441,16 @@ class BlockAccessListSpec extends AnyFlatSpec with Matchers:
     val listAtIndex3 = BlockAccessList(
       Seq(AccountChanges(address(1), Nil, Nil, Seq(BalanceChange(3, UInt256(1))), Nil, Nil))
     )
-    listAtIndex3.validateFor(transactionCount = 2, gasLimit = BigInt(1_000_000)) shouldBe Right(())
-    listAtIndex3.validateFor(transactionCount = 1, gasLimit = BigInt(1_000_000)).isLeft shouldBe true
+    listAtIndex3.validateFor(
+      transactionCount = 2,
+      gasLimit = BigInt(1_000_000),
+      eip8483Active = false
+    ) shouldBe Right(())
     listAtIndex3
-      .validateFor(transactionCount = 1, gasLimit = BigInt(1_000_000))
+      .validateFor(transactionCount = 1, gasLimit = BigInt(1_000_000), eip8483Active = false)
+      .isLeft shouldBe true
+    listAtIndex3
+      .validateFor(transactionCount = 1, gasLimit = BigInt(1_000_000), eip8483Active = false)
       .left
       .toOption
       .get should include("block access index 3 exceeds 2")
@@ -462,11 +470,41 @@ class BlockAccessListSpec extends AnyFlatSpec with Matchers:
         )
       )
     )
-    storageAtIndex5.validateFor(transactionCount = 1, gasLimit = BigInt(1_000_000)).isLeft shouldBe true
+    storageAtIndex5
+      .validateFor(transactionCount = 1, gasLimit = BigInt(1_000_000), eip8483Active = false)
+      .isLeft shouldBe true
     // In bounds by index (post-execution index 2), but the size bound still applies.
     val inBounds = BlockAccessList(
       Seq(AccountChanges(address(1), Nil, Nil, Seq(BalanceChange(2, UInt256(1))), Nil, Nil))
     )
-    inBounds.validateFor(transactionCount = 1, gasLimit = BigInt(2000)) shouldBe Right(())
-    inBounds.validateFor(transactionCount = 1, gasLimit = BigInt(1999)).isLeft shouldBe true
+    inBounds.validateFor(transactionCount = 1, gasLimit = BigInt(2000), eip8483Active = false) shouldBe Right(())
+    inBounds.validateFor(transactionCount = 1, gasLimit = BigInt(1999), eip8483Active = false).isLeft shouldBe true
+  }
+
+  "BlockAccessList.validateSize with EIP-8483" should "allow 12,000 items on top of gasLimit / 2000, Bogota only" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // execution-specs test_block_access_list_item_limit: 60,000 gas -> 30 items before Bogota, 12,030 from it.
+    BlockAccessList.itemLimit(BigInt(60000), eip8483Active = false) shouldBe BigInt(30)
+    BlockAccessList.itemLimit(BigInt(60000), eip8483Active = true) shouldBe BigInt(12030)
+    BlockAccessList.itemLimit(BigInt(0), eip8483Active = true) shouldBe BigInt(12000)
+    BlockAccessList.itemLimit(BigInt(1999), eip8483Active = true) shouldBe BigInt(12000)
+    BlockAccessList.itemLimit(BigInt(2000), eip8483Active = true) shouldBe BigInt(12001)
+
+    // fullList has 7 items: over the limit of 6 at 13,999 gas without the allowance, well inside it with.
+    fullList.validateSize(BigInt(13999), eip8483Active = false).isLeft shouldBe true
+    fullList.validateSize(BigInt(13999), eip8483Active = true) shouldBe Right(())
+    fullList.validateSize(BigInt(0), eip8483Active = true) shouldBe Right(())
+
+    // The boundary: a list of exactly 12,001 items needs gasLimit 2000 with the allowance and 24,002,000 without.
+    val big = BlockAccessList((1 to 12001).map(i => AccountChanges(Address(BigInt(i)), Nil, Nil, Nil, Nil, Nil)))
+    big.itemCount shouldBe 12001L
+    big.validateSize(BigInt(2000), eip8483Active = true) shouldBe Right(())
+    big.validateSize(BigInt(1999), eip8483Active = true).left.toOption.get should include(
+      "12001 items exceed the limit of 12000"
+    )
+    big.validateSize(BigInt(2000), eip8483Active = false).isLeft shouldBe true
+    big.validateFor(transactionCount = 1, gasLimit = BigInt(2000), eip8483Active = true) shouldBe Right(())
+    big.validateFor(transactionCount = 1, gasLimit = BigInt(2000), eip8483Active = false).isLeft shouldBe true
   }
