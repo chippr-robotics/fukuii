@@ -126,8 +126,8 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
       case None       => Right(SignedTransactionValid)
 
   /** EIP-8141 (pinned at 2a8d5a46, spec 033 FR-018) — a frame transaction's validity before any frame executes:
-    *   - type 0x06 exists only from Bogotá (ETH). ETC refuses it at every block until Stinger carries its ETC
-    *     profile (T086);
+    *   - type 0x06 exists only from Bogotá (ETH). ETC refuses it at every block until Stinger carries its ETC profile
+    *     (T086);
     *   - the "Constraints" rules ([[FrameTransaction.staticViolation]]), with mode 4 only under EIP-7906 (seam off) and
     *     `nonce_keys` always empty;
     *   - "Behavior" step 1–2: `tx.chain_id == CHAINID` and `tx.nonce == state[tx.sender].nonce`;
@@ -206,8 +206,8 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
   /** Typed transactions are valid only from their fork; before it the format must be rejected.
     *   - ETH: type 1 from Berlin (block), type 2 from London (block, BlockchainConfig.isFeeMarketActive), type 4 from
     *     Prague (timestamp). Type 3 waits for Cancun on both chains, in [[validateBlobTransactionSupport]].
-    *   - ETC: type 1 from Magneto (ETC's Berlin, EIP-2930), types 2 and 4 from Wasp (the zero-base-fee fee market
-    *     and EIP-7702, B-760), by block or timestamp. Type 3 waits for Cancun, which no ETC chain declares; type 6 is
+    *   - ETC: type 1 from Magneto (ETC's Berlin, EIP-2930), types 2 and 4 from Wasp (the zero-base-fee fee market and
+    *     EIP-7702, B-760), by block or timestamp. Type 3 waits for Cancun, which no ETC chain declares; type 6 is
     *     refused on ETC in `validateFrameTransaction` (EIP-8141's ETC profile is not implemented, T086).
     */
   private def validateTxTypeActivation(
@@ -565,8 +565,8 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
     * makes the transaction invalid (go-ethereum `ErrFloorDataGas`, checked in the state transition and the txpool from
     * `IsPrague`). The intrinsic error is reported first when both fail. Two floors:
     *   - Amsterdam: EIP-7976 / EIP-7981's, on EIP-2780's base.
-    *   - Before Amsterdam, wherever EIP-7623 is active (ETH Prague and Osaka; Stinger on ETC): `21,000 + 10 *
-    *     tokens`, the very floor BlockPreparator charges, under the very activation predicate it charges it under
+    *   - Before Amsterdam, wherever EIP-7623 is active (ETH Prague and Osaka; Stinger on ETC): `21,000 + 10 * tokens`,
+    *     the very floor BlockPreparator charges, under the very activation predicate it charges it under
     *     ([[BlockPreparator.eip7623Active]]). Without this rule a transaction below its floor executed, was charged the
     *     floor above its own gas limit, and the negative refund wrapped in UInt256 (#1438).
     *
@@ -647,8 +647,8 @@ object StdSignedTransactionValidator extends SignedTransactionValidator:
     else Left(TransactionSenderCantPayUpfrontCostError(upfrontCost, senderBalance))
 
   /** EIP-7825: Validates that the transaction gas limit does not exceed the per-tx cap (2^24 = 16.77M). Active on ETH
-    * from the Osaka timestamp, on ETC from Stinger (B-760), by `BlockchainConfig.isEip7825Active`, which its pool
-    * copy, `TxAdmission.txGasLimitCapped`, also reads.
+    * from the Osaka timestamp, on ETC from Stinger (B-760), by `BlockchainConfig.isEip7825Active`, which its pool copy,
+    * `TxAdmission.txGasLimitCapped`, also reads.
     */
   private def validateTxGasLimitCap(
       stx: SignedTransaction,

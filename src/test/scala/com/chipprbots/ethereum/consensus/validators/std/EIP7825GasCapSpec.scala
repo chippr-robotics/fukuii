@@ -25,8 +25,8 @@ import com.chipprbots.ethereum.utils.NetworkType
 
 /** EIP-7825: the per-transaction gas limit cap of 2^24 (16,777,216).
   *
-  * ETH caps from Osaka (by timestamp). ETC caps from Stinger (B-760, by block number or timestamp), and not under
-  * Wasp alone. The block validator and the pool (`TxAdmission.txGasLimitCapped`) read one predicate,
+  * ETH caps from Osaka (by timestamp). ETC caps from Stinger (B-760, by block number or timestamp), and not under Wasp
+  * alone. The block validator and the pool (`TxAdmission.txGasLimitCapped`) read one predicate,
   * `BlockchainConfig.isEip7825Active`.
   */
 class EIP7825GasCapSpec

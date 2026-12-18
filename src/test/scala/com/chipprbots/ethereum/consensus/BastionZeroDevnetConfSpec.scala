@@ -23,10 +23,10 @@ import com.chipprbots.ethereum.utils.NetworkType
 import com.chipprbots.ethereum.vm.EvmConfig
 
 /** Spec 032 T045, B-760: the ETC fork devnet conf (`src/test/resources/spec032/devnet`, named for spec 032's first
-  * split) loads through the operator's path (`custom-chains-dir`) and schedules what its comment says: Wasp at
-  * block 10 by block number. Stinger cannot be scheduled from a conf (B-925), so the cases that need it add it at
-  * block 20 in code (`withStinger`), and one case shows the operator's path refusing the key. The conf is a test
-  * resource; no shipped chain carries the keys (ChainConfigMatrixSpec).
+  * split) loads through the operator's path (`custom-chains-dir`) and schedules what its comment says: Wasp at block 10
+  * by block number. Stinger cannot be scheduled from a conf (B-925), so the cases that need it add it at block 20 in
+  * code (`withStinger`), and one case shows the operator's path refusing the key. The conf is a test resource; no
+  * shipped chain carries the keys (ChainConfigMatrixSpec).
   */
 class BastionZeroDevnetConfSpec extends AnyFlatSpec with Matchers:
 

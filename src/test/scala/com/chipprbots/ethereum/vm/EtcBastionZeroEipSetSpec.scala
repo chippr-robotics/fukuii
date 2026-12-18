@@ -12,9 +12,9 @@ import Fixtures.blockchainConfig
 /** The EIP sets of the ETC forks after Spiral, on their EVM overlays (spec 032 slice 6, B-760).
   *
   * This was OlympiaEipEnablementSpec, which checked the Olympia bundle's EIPs through `OlympiaConfigBuilder` and the
-  * `isEip*Enabled(etcFork)` predicates. Both went with Olympia; the same EIPs are now carried by Wasp (the EVM
-  * set, the zero-base-fee EIP-1559 / EIP-3198 and EIP-7702), by Stinger (EIP-7623 and EIP-7825, not EVM rules) or by
-  * no ETC fork (EIP-2935). Each EIP is checked on Wasp's overlay and off on Spiral. The matrix over activations is
+  * `isEip*Enabled(etcFork)` predicates. Both went with Olympia; the same EIPs are now carried by Wasp (the EVM set, the
+  * zero-base-fee EIP-1559 / EIP-3198 and EIP-7702), by Stinger (EIP-7623 and EIP-7825, not EVM rules) or by no ETC fork
+  * (EIP-2935). Each EIP is checked on Wasp's overlay and off on Spiral. The matrix over activations is
   * BastionOlympiaZeroMatrixSpec; the shipped-conf oracle is EvmConfigPerEipFlagsSpec. (The class name is from spec
   * 032's first split, Bastion and Olympia Zero.)
   */

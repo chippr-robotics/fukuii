@@ -740,11 +740,11 @@ object SignedTransactionWithSender:
     * timestamp, so "the fork at the head" is not a question this filter can ask.
     *
     * "Configured" is what the fork id counts ([[com.chipprbots.ethereum.forkid.ForkId.gatherBlockForks]]): every block
-    * fork entry, the ladder's and the Wasp / Stinger block activations, but no 10^18 "not yet scheduled" sentinel
-    * and no `Long.MaxValue` "key absent" fallback; and every timestamp activation of the schedule, compared unsigned.
-    * The config is built at the latest of each, so every configured fork is active in it and no unscheduled one is.
-    * Before spec 032 T052 the block coordinate included `olympiaBlockNumber` even while it was the sentinel, which
-    * built the (since retired, slice 6) Olympia config on chains that did not schedule Olympia.
+    * fork entry, the ladder's and the Wasp / Stinger block activations, but no 10^18 "not yet scheduled" sentinel and
+    * no `Long.MaxValue` "key absent" fallback; and every timestamp activation of the schedule, compared unsigned. The
+    * config is built at the latest of each, so every configured fork is active in it and no unscheduled one is. Before
+    * spec 032 T052 the block coordinate included `olympiaBlockNumber` even while it was the sentinel, which built the
+    * (since retired, slice 6) Olympia config on chains that did not schedule Olympia.
     *
     * On every shipped ETC conf (ETC, Mordor, Gorgoroth: no schedule) this is Spiral's config at timestamp 0. The filter
     * reads only intrinsic gas from it (pinned by `StatelessFilterConfiguredForksSpec`).

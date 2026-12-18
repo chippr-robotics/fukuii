@@ -26,8 +26,8 @@ import com.chipprbots.ethereum.vm.MockWorldState.PS
   *   - F04 (C13): pre-EIP-150 CALL, CALLCODE and DELEGATECALL with a request of 2^64 + 5 or 2^256 - 1: out of gas in
   *     `calcGas`, the stack unchanged, the full request charged (`gasCap` returns the raw request when
   *     `subGasCapDivisor` is `None`).
-  *   - F05 (C15): Wasp's opcodes on the ETC table: MCOPY, TLOAD and TSTORE; CLZ and BASEFEE are absent, as the
-  *     Wasp Meta draft (ECIPs PR #592) defers them (B-924).
+  *   - F05 (C15): Wasp's opcodes on the ETC table: MCOPY, TLOAD and TSTORE; CLZ and BASEFEE are absent, as the Wasp
+  *     Meta draft (ECIPs PR #592) defers them (B-924).
   *
   * RP-2 added, at S0 level (landing in S1's tests-first commit, as S0 has merged):
   *   - F08 and L10's opcode half: SHL, SHR and SAR on every shift, on each era from Agharta on (ShiftOpcodeRows);

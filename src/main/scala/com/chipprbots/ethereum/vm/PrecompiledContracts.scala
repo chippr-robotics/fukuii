@@ -95,12 +95,12 @@ object PrecompiledContracts:
   )
 
   /** B-760's Wasp (spec 032 Q9): the Phoenix set plus BLS12-381 (EIP-2537, at its final addresses) and P256VERIFY
-    * (EIP-7951), and no KZG point evaluation. Since B-924 Wasp follows the ECIPs PR #592 Wasp Meta draft, which
-    * defers both EIPs, so no shipped or schedulable ETC config reaches this set (Wasp keeps the Phoenix set); it is
-    * kept for the ETC fork that adopts them. It was the retired Olympia bundle's set (ECIP-1121), the same map, until
-    * spec 032 slice 6. ETC defers EIP-4844, so 0x0a stays an ordinary empty account on ETC: a CALL to it runs no code
-    * and it is not pre-warmed (EIP-2929). Besu's ETC registry (Istanbul, BLS12-381, MODEXP bounds, P256VERIFY) and
-    * core-geth (0x0a only on an EIP-4844 transition, which no ETC config sets) agree (#1444, B-548).
+    * (EIP-7951), and no KZG point evaluation. Since B-924 Wasp follows the ECIPs PR #592 Wasp Meta draft, which defers
+    * both EIPs, so no shipped or schedulable ETC config reaches this set (Wasp keeps the Phoenix set); it is kept for
+    * the ETC fork that adopts them. It was the retired Olympia bundle's set (ECIP-1121), the same map, until spec 032
+    * slice 6. ETC defers EIP-4844, so 0x0a stays an ordinary empty account on ETC: a CALL to it runs no code and it is
+    * not pre-warmed (EIP-2929). Besu's ETC registry (Istanbul, BLS12-381, MODEXP bounds, P256VERIFY) and core-geth
+    * (0x0a only on an EIP-4844 transition, which no ETC config sets) agree (#1444, B-548).
     */
   val waspContracts: Map[Address, PrecompiledContract] = istanbulPhoenixContracts ++ blsContracts ++ Map(
     P256VerifyAddr -> P256Verify
@@ -795,8 +795,7 @@ object PrecompiledContracts:
     * The bound and curve checks are the reference's own, made here rather than left to the JDK's ECDSA provider so that
     * the result cannot depend on which provider answers.
     *
-    * Active on ETH from Osaka (timestamp) and on ETC by no fork yet (Wasp defers it, B-924); see
-    * [[getContracts]].
+    * Active on ETH from Osaka (timestamp) and on ETC by no fork yet (Wasp defers it, B-924); see [[getContracts]].
     */
   object P256Verify extends PrecompiledContract:
     private val InputLength = 160 // hash(32) + r(32) + s(32) + qx(32) + qy(32)

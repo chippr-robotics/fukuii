@@ -24,9 +24,9 @@ import com.chipprbots.ethereum.utils.NetworkType
   * go-ethereum and core-geth check it in `preCheck` with no fork condition (`ErrSenderNoEOA`), and execution-specs in
   * every fork (`InvalidSenderError("not EOA")`); the execution-spec tests name it SENDER_NOT_EOA.
   *
-  * From EIP-7702's activation on the chain (ETH Prague, Wasp) a sender whose code is exactly a delegation
-  * designator, `0xef0100 || address`, is exempt. Nothing else is: not the same bytes before the activation, not an
-  * EIP-7851 `0xef0101` indicator, not a designator with a byte appended.
+  * From EIP-7702's activation on the chain (ETH Prague, Wasp) a sender whose code is exactly a delegation designator,
+  * `0xef0100 || address`, is exempt. Nothing else is: not the same bytes before the activation, not an EIP-7851
+  * `0xef0101` indicator, not a designator with a byte appended.
   *
   * Every row runs through `BlockPreparator.executeTransactions` with the real validator, the path block import, the PoW
   * miner and the payload builder share.

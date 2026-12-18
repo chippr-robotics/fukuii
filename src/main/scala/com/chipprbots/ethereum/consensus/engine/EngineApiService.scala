@@ -2101,9 +2101,9 @@ class EngineApiService(
     *   `testing_*` namespace passes its configured target, so fixtures generated against geth (which always has a
     *   `--miner.gaslimit`) match, and the engine path passes the target or gas ceiling of [[enginePayloadGasLimit]].
     *
-    * Both branches respect the one-shot EIP-1559 elasticity scale at London activation (Wasp scales by 1):
-    * producer and validator must agree, and BlockHeaderValidatorSkeleton.validateGasLimit centres its +-1/1024 window
-    * on the scaled parent at exactly that block.
+    * Both branches respect the one-shot EIP-1559 elasticity scale at London activation (Wasp scales by 1): producer and
+    * validator must agree, and BlockHeaderValidatorSkeleton.validateGasLimit centres its +-1/1024 window on the scaled
+    * parent at exactly that block.
     */
   def proposerGasLimit(
       parent: BlockHeader,

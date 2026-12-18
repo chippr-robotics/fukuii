@@ -45,8 +45,8 @@ class EvmConfigPerEipFlagsSpec extends AnyFlatSpec with Matchers:
 
   /** Every shipped chain, plus ETC and Mordor with Wasp (and on Mordor Stinger) at real blocks, so their arms are
     * crossed below the 10^18 sentinel too. These replaced the "etc+olympia@20M" and "mordor+olympia@10M" variants when
-    * spec 032 slice 6 retired Olympia: Wasp carries the EVM part of the Olympia arm this oracle restated
-    * (EIP-6780, 2537, 7951, 7823, 7883) and, since B-760, EIP-7702. Stinger adds no EVM flag.
+    * spec 032 slice 6 retired Olympia: Wasp carries the EVM part of the Olympia arm this oracle restated (EIP-6780,
+    * 2537, 7951, 7823, 7883) and, since B-760, EIP-7702. Stinger adds no EVM flag.
     */
   private lazy val chains: Seq[(String, BlockchainConfig)] =
     ShippedChains.map(n => n -> BlockchainConfig.fromRawConfig(raw(n))) ++ Seq(

@@ -157,10 +157,10 @@ object OpCodes:
   val SpiralOpCodes: List[OpCode] =
     PUSH0 +: PhoenixOpCodes
 
-  /** Wasp over Spiral (B-924, ECIPs PR #592 Wasp Meta draft efbf20d): TLOAD/TSTORE (EIP-1153) and MCOPY
-    * (EIP-5656). The draft defers CLZ (EIP-7939) and BASEFEE (EIP-3198), which B-760's Wasp carried: 0x1e and 0x48
-    * stay invalid. Excludes EIP-4844 (BLOBHASH) and EIP-7516 (BLOBBASEFEE), which are ETH-only: core-geth's ETC configs
-    * have no EIP4844FBlock or EIP7516FBlock, and Besu's ClassicEVMs agree. Selected by `EvmConfig.WaspOverlay`.
+  /** Wasp over Spiral (B-924, ECIPs PR #592 Wasp Meta draft efbf20d): TLOAD/TSTORE (EIP-1153) and MCOPY (EIP-5656). The
+    * draft defers CLZ (EIP-7939) and BASEFEE (EIP-3198), which B-760's Wasp carried: 0x1e and 0x48 stay invalid.
+    * Excludes EIP-4844 (BLOBHASH) and EIP-7516 (BLOBBASEFEE), which are ETH-only: core-geth's ETC configs have no
+    * EIP4844FBlock or EIP7516FBlock, and Besu's ClassicEVMs agree. Selected by `EvmConfig.WaspOverlay`.
     */
   val WaspOpCodes: List[OpCode] =
     List(TLOAD, TSTORE, MCOPY) ++ SpiralOpCodes

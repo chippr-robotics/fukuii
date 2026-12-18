@@ -31,11 +31,10 @@ import com.chipprbots.ethereum.utils.EtcForkSchedule
 import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.vm.*
 
-/** Spec 032 slice 4, T043 (forge), reworked for B-760 and B-924: Wasp (EIP-1153, 5656 and 6780, the zero-base-fee
-  * fee market of ECIPs PR #592 and EIP-7702) and Stinger (EIP-7623, EIP-7825) over {Wasp only, Wasp then Stinger,
-  * both at one activation} x {block number, timestamp}, on ETC mainnet's config past Spiral; then the zero-base-fee
-  * draft's twelve test cases. (The class name is from spec 032's first split, Bastion and Olympia Zero, which Wasp
-  * replaces.)
+/** Spec 032 slice 4, T043 (forge), reworked for B-760 and B-924: Wasp (EIP-1153, 5656 and 6780, the zero-base-fee fee
+  * market of ECIPs PR #592 and EIP-7702) and Stinger (EIP-7623, EIP-7825) over {Wasp only, Wasp then Stinger, both at
+  * one activation} x {block number, timestamp}, on ETC mainnet's config past Spiral; then the zero-base-fee draft's
+  * twelve test cases. (The class name is from spec 032's first split, Bastion and Olympia Zero, which Wasp replaces.)
   *
   * At every probe each fork's rules are on exactly when that fork is active at the block's own (number, timestamp).
   */

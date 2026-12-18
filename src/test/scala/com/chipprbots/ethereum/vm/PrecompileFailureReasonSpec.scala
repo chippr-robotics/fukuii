@@ -32,10 +32,10 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EthForks
 
-/** #1727 PR 7b: a precompile that fails says why in go-ethereum v1.17.9's words (core/vm/contracts.go), on Wasp
-  * and ETH Osaka. ETH Osaka has every precompile with a failure mode. Wasp has BN254 and BLAKE2F only: the Wasp
-  * Meta draft (ECIPs PR #592) defers EIP-2537 and EIP-7823 (B-924), and ETC defers EIP-4844, so the BLS12-381, MODEXP
-  * bound and KZG cases run on ETH Osaka alone.
+/** #1727 PR 7b: a precompile that fails says why in go-ethereum v1.17.9's words (core/vm/contracts.go), on Wasp and ETH
+  * Osaka. ETH Osaka has every precompile with a failure mode. Wasp has BN254 and BLAKE2F only: the Wasp Meta draft
+  * (ECIPs PR #592) defers EIP-2537 and EIP-7823 (B-924), and ETC defers EIP-4844, so the BLS12-381, MODEXP bound and
+  * KZG cases run on ETH Osaka alone.
   *
   * Each case runs the precompile and checks, on both chains:
   *   - what consensus sees, which does not change: all the frame's gas consumed, no output, the world untouched;

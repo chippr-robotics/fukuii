@@ -21,8 +21,8 @@ import com.chipprbots.ethereum.utils.ForkTimestamps
 import com.chipprbots.ethereum.utils.NetworkType
 
 /** #1438: EIP-7623's validity rule, `tx.gas >= 21,000 + 10 * tokens`, wherever EIP-7623 is active before Amsterdam —
-  * ETH Prague and Osaka, and on ETC from Stinger (B-760). On ETC it is off under Wasp alone; the retired
-  * Olympia applied it.
+  * ETH Prague and Osaka, and on ETC from Stinger (B-760). On ETC it is off under Wasp alone; the retired Olympia
+  * applied it.
   *
   * execution-specs prague/osaka `validate_transaction`: `max(intrinsic.regular, intrinsic.calldata_floor) > tx.gas`
   * raises; go-ethereum `ErrFloorDataGas` from `IsPrague`, in the state transition and the txpool. fukuii charged the

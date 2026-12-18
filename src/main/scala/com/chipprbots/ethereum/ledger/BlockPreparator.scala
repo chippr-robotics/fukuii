@@ -1467,8 +1467,8 @@ object BlockPreparator:
     val tokens = nonZeroBytes * 4 + zeroBytes
     baseCost + tokens * 10
 
-  /** Whether EIP-7623's calldata floor applies to a block: ETH from the Prague timestamp, ETC from Stinger (B-760),
-    * by block or timestamp ([[BlockchainConfig.isEip7623Active]]). Olympia, which carried it on ETC (ECIP-1121), is
+  /** Whether EIP-7623's calldata floor applies to a block: ETH from the Prague timestamp, ETC from Stinger (B-760), by
+    * block or timestamp ([[BlockchainConfig.isEip7623Active]]). Olympia, which carried it on ETC (ECIP-1121), is
     * retired (spec 032 slice 6).
     *
     * One definition for the two places that must agree: the floor [[BlockPreparator.executeTransaction]] charges, and

@@ -89,8 +89,8 @@ private[console] object ForkRows:
     choices.map(row).find(_.columnLength() <= w - 1).getOrElse(row(Seq(where)))
 
   /** The Chain view's timeline, one row per scheduled fork: active (✓), next (▶, with its distance), later (·); then a
-    * row for each ETC fork scheduled by timestamp, and one row naming every fork not scheduled (`· Wasp, Stinger
-    * not scheduled on this network`), so a chain with several of them keeps the whole ladder in view.
+    * row for each ETC fork scheduled by timestamp, and one row naming every fork not scheduled (`· Wasp, Stinger not
+    * scheduled on this network`), so a chain with several of them keeps the whole ladder in view.
     */
   def timeline(c: Ctx, chain: ChainFacts, w: Int): Seq[AttributedString] =
     val at = position(c, chain)

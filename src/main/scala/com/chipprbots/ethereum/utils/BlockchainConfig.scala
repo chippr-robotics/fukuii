@@ -147,18 +147,18 @@ case class BlockchainConfig(
     *
     *   - ETH: London, by block number (`london-block-number` → [[ForkBlockNumbers.londonBlockNumber]]; go-ethereum
     *     `ChainConfig.IsLondon(num)`). The timestamp is not read.
-    *   - ETC: Wasp's activation at the block's own (number, timestamp) (spec 032 slice 4, B-760), the only ETC
-    *     fee market since slice 6 retired the Olympia bundle. Unscheduled on every shipped ETC chain, so false at every
+    *   - ETC: Wasp's activation at the block's own (number, timestamp) (spec 032 slice 4, B-760), the only ETC fee
+    *     market since slice 6 retired the Olympia bundle. Unscheduled on every shipped ETC chain, so false at every
     *     block there, as `number >= 10^18` was before.
     */
   def isFeeMarketActive(number: BigInt, timestamp: Timestamp): Boolean = networkType match
     case NetworkType.ETH => number >= forkBlockNumbers.londonBlockNumber
     case NetworkType.ETC => etcForkSchedule.isWaspActive(number, timestamp)
 
-  /** True on an ETC chain whose fee market is Wasp's (the zero-base-fee EIP-1559): its base fee is pinned to 0 at
-    * every block the fee market is active in, never computed from the parent, and its elasticity multiplier is 1 (spec
-    * Q4), so no fork-block gas-limit scaling. A fact of the configuration, not of a block: before Wasp no header
-    * carries a base fee (every caller asks `isFeeMarketActive` first), and Wasp's is the only ETC fee market.
+  /** True on an ETC chain whose fee market is Wasp's (the zero-base-fee EIP-1559): its base fee is pinned to 0 at every
+    * block the fee market is active in, never computed from the parent, and its elasticity multiplier is 1 (spec Q4),
+    * so no fork-block gas-limit scaling. A fact of the configuration, not of a block: before Wasp no header carries a
+    * base fee (every caller asks `isFeeMarketActive` first), and Wasp's is the only ETC fee market.
     */
   def isPinnedZeroBaseFee: Boolean =
     networkType == NetworkType.ETC && etcForkSchedule.wasp.isDefined
@@ -167,8 +167,8 @@ case class BlockchainConfig(
     * `timestamp`): the type-4 admission of the block validator and the pool, and the empty-authorization-list rule.
     *
     *   - ETH: Prague, by timestamp (go-ethereum `IsPrague(num, time)`). The number is not read.
-    *   - ETC: Wasp, by block number or timestamp as the chain conf chose (B-760). Never Prague: an ETC chain
-    *     declares no ETH fork timestamp (ChainConfigMatrixSpec).
+    *   - ETC: Wasp, by block number or timestamp as the chain conf chose (B-760). Never Prague: an ETC chain declares
+    *     no ETH fork timestamp (ChainConfigMatrixSpec).
     *
     * The EVM's delegation rules follow `EvmConfig.eip7702Enabled`, which the same two forks set (the Prague overlay on
     * ETH, `EvmConfig.WaspOverlay` on ETC).
@@ -184,8 +184,8 @@ case class BlockchainConfig(
     isPragueTimestamp(timestamp) || etcForkSchedule.isStingerActive(number, timestamp)
 
   /** Whether EIP-7825's per-transaction gas cap (2^24) applies to the block at (`number`, `timestamp`): from the Osaka
-    * timestamp, and on ETC from Stinger (B-760). On ETH the schedule is always empty, so this is Osaka there.
-    * Amsterdam redefines the cap (EIP-8037); the callers handle that first.
+    * timestamp, and on ETC from Stinger (B-760). On ETH the schedule is always empty, so this is Osaka there. Amsterdam
+    * redefines the cap (EIP-8037); the callers handle that first.
     */
   def isEip7825Active(number: BigInt, timestamp: Timestamp): Boolean =
     isOsakaTimestamp(timestamp) || etcForkSchedule.isStingerActive(number, timestamp)
@@ -519,9 +519,9 @@ object BlockchainConfig extends Logger:
     *     about.
     *   - ETC: always unscheduled. London is not an ETC fork, and the Olympia bundle is retired (spec 032 slice 6): a
     *     conf that sets `london-block-number`, or `olympia-block-number` to anything but the unscheduled sentinel, is
-    *     refused, naming the keys that replace it (`wasp-*`). An ETC conf that named a real Olympia block meant a
-    *     fee market and EVM set fukuii no longer implements; reading it as unscheduled would run a different chain than
-    *     the operator configured.
+    *     refused, naming the keys that replace it (`wasp-*`). An ETC conf that named a real Olympia block meant a fee
+    *     market and EVM set fukuii no longer implements; reading it as unscheduled would run a different chain than the
+    *     operator configured.
     *
     * A missing (or null) value reads as Long.MaxValue (not scheduled). `london-block-number`, and on an ETH-family
     * chain its alias, must otherwise be a non-negative integer: anything else is refused, not read as unscheduled.

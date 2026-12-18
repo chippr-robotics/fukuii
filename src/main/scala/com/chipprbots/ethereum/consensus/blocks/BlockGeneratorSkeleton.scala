@@ -79,9 +79,9 @@ abstract class BlockGeneratorSkeleton(
 
   /** The header field EIP-1559 adds: the base fee, from the parent, by the function block import's header validation
     * recomputes it with (`BlockHeaderValidatorSkeleton.validateBaseFee`). The gate is that validator's own,
-    * `BlockchainConfig.isFeeMarketActive` (London on ETH, Wasp on ETC), so the header has exactly the shape
-    * import requires; before it the header is `HefEmpty`, byte for byte the header mined before. Transactions run
-    * against this header, so BASEFEE and the miner's tip see the base fee import sees.
+    * `BlockchainConfig.isFeeMarketActive` (London on ETH, Wasp on ETC), so the header has exactly the shape import
+    * requires; before it the header is `HefEmpty`, byte for byte the header mined before. Transactions run against this
+    * header, so BASEFEE and the miner's tip see the base fee import sees.
     *
     * go-ethereum's miner sets the base fee at the same point (miner/worker.go `prepareWork`: `header.BaseFee =
     * eip1559.CalcBaseFee(config, parent)`), and its seal hash covers it, as `BlockHeader.getEncodedWithoutNonce` does.
@@ -286,9 +286,9 @@ abstract class BlockGeneratorSkeleton(
 object BlockGeneratorSkeleton:
 
   /** Whether the miner drops transactions whose tip is below `minTip`. ETH: from London (the fee market). ETC: never.
-    * ECIP-1122's floor was the Olympia block's, and Olympia is retired (spec 032 slice 6); Wasp's fee market
-    * (ECIPs PR #592) leaves zero-price inclusion to miner policy (slice 4 review W1), and the fee-policy fork that will
-    * carry ECIP-1122 is out of spec 032's scope. The pool's ETC floor is 1 wei to match (`TxAdmission.tipRejection`).
+    * ECIP-1122's floor was the Olympia block's, and Olympia is retired (spec 032 slice 6); Wasp's fee market (ECIPs PR
+    * #592) leaves zero-price inclusion to miner policy (slice 4 review W1), and the fee-policy fork that will carry
+    * ECIP-1122 is out of spec 032's scope. The pool's ETC floor is 1 wei to match (`TxAdmission.tipRejection`).
     */
   def minTipApplies(blockNumber: BigInt, blockTimestamp: Timestamp)(implicit
       blockchainConfig: BlockchainConfig

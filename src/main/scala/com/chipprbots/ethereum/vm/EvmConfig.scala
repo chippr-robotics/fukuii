@@ -55,9 +55,9 @@ object EvmConfig:
       etcForkOverlays(config, blockNumber, timestamp, blockchainConfig.etcForkSchedule)
     else config
 
-  /** ETC after Spiral (spec 032 FR-006, B-760): the ladder's config (Spiral, the last ETC block fork), then
-    * Wasp's overlay if Wasp is active, then Stinger's. Each is applied when the block's own (number, timestamp)
-    * reaches its activation; Stinger is never active without Wasp ([[EtcForkSchedule.isStingerActive]]).
+  /** ETC after Spiral (spec 032 FR-006, B-760): the ladder's config (Spiral, the last ETC block fork), then Wasp's
+    * overlay if Wasp is active, then Stinger's. Each is applied when the block's own (number, timestamp) reaches its
+    * activation; Stinger is never active without Wasp ([[EtcForkSchedule.isStingerActive]]).
     */
   private[vm] def etcForkOverlays(
       config: EvmConfig,
@@ -385,9 +385,9 @@ case class EvmConfig(
     eip6780Enabled: Boolean = false,
     /** EIP-7702: code of the form 0xef0100 ++ address is a delegation designator — CALL-family and tx-level calls run
       * the target's code, warm the target and (CALL family) pay its access cost. Enabled at Prague on ETH (timestamp),
-      * the fork that admits Type-4 transactions; on ETC at Wasp, by block or timestamp (B-760). Before that, such
-      * code is ordinary bytecode: 0xEF is an undefined opcode, so executing it is an exceptional halt. That matters on
-      * ETC, where a 23-byte 0xef0100 contract could be deployed before Mystique (EIP-3541); core-geth, which has no
+      * the fork that admits Type-4 transactions; on ETC at Wasp, by block or timestamp (B-760). Before that, such code
+      * is ordinary bytecode: 0xEF is an undefined opcode, so executing it is an exceptional halt. That matters on ETC,
+      * where a 23-byte 0xef0100 contract could be deployed before Mystique (EIP-3541); core-geth, which has no
       * EIP-7702, executes it as INVALID, and from Wasp on such a contract would read as a delegation.
       */
     eip7702Enabled: Boolean = false,

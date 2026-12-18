@@ -25,9 +25,9 @@ import Fixtures.blockchainConfig
   * Before that, 0xef0100-prefixed code is ordinary bytecode and 0xEF is an undefined opcode. This matters on ETC
   * mainnet: before Mystique (EIP-3541) anyone could deploy a 23-byte contract starting 0xef0100, and core-geth — which
   * has no EIP-7702 — executes it as INVALID (exceptional halt, all gas consumed). Following it as a delegation instead
-  * runs someone else's code and forks the chain. From Wasp on such a pre-Mystique contract does read as a
-  * delegation, as EIP-7702 specifies; that is a property of the fork, to be checked against ETC mainnet's state before
-  * it is scheduled.
+  * runs someone else's code and forks the chain. From Wasp on such a pre-Mystique contract does read as a delegation,
+  * as EIP-7702 specifies; that is a property of the fork, to be checked against ETC mainnet's state before it is
+  * scheduled.
   *
   * The oracle for "behaves as ordinary bytecode" is a control contract whose code also starts with 0xEF but is NOT a
   * designator (0xef0200 ++ address): pre-activation the two must be indistinguishable, gas included.

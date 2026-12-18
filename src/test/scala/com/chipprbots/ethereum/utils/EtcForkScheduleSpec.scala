@@ -18,14 +18,14 @@ import com.chipprbots.ethereum.forkid.ForkIdValidationResult.*
 import com.chipprbots.ethereum.forkid.ForkIdValidator
 import com.chipprbots.ethereum.utils.ByteUtils.bigIntToBytes
 
-/** Spec 032 slice 1, reworked by B-760: an ETC fork (Wasp, Stinger) activates by block number or by timestamp,
-  * the schedule is validated at start-up (FR-003), and the fork id advertises it (FR-004). The keys of the first split
+/** Spec 032 slice 1, reworked by B-760: an ETC fork (Wasp, Stinger) activates by block number or by timestamp, the
+  * schedule is validated at start-up (FR-003), and the fork id advertises it (FR-004). The keys of the first split
   * (`bastion-*`, `olympia-zero-*`, `frames-*`) are refused, naming their replacement.
   */
 class EtcForkScheduleSpec extends AnyWordSpec with Matchers:
 
-  /** The reading and ordering rules, Stinger's included: `fromConfigAllowingStinger`, as a node's `fromConfig` refuses any
-    * Stinger key (B-925, tested below).
+  /** The reading and ordering rules, Stinger's included: `fromConfigAllowingStinger`, as a node's `fromConfig` refuses
+    * any Stinger key (B-925, tested below).
     */
   private def parse(conf: String, networkType: NetworkType = NetworkType.ETC): EtcForkSchedule =
     EtcForkSchedule.fromConfigAllowingStinger(ConfigFactory.parseString(conf), networkType)

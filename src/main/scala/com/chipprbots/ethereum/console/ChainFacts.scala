@@ -127,8 +127,8 @@ object ChainFacts:
   val NotScheduledFrom: BigInt = BigInt("1000000000000000000")
 
   /** ETC's timeline, from `MilestoneLog.namedMilestones` (the names the startup log uses, B-716): the ladder's
-    * scheduled forks by block number, then the forks after Spiral (Wasp, Stinger; spec 032, B-760) from
-    * `etcSchedule`. London is an ETH-only fork (spec 032 FR-008) and is never listed, scheduled or not.
+    * scheduled forks by block number, then the forks after Spiral (Wasp, Stinger; spec 032, B-760) from `etcSchedule`.
+    * London is an ETH-only fork (spec 032 FR-008) and is never listed, scheduled or not.
     *
     * No fork after Spiral is ever absent: one scheduled by block is on the timeline, one scheduled by timestamp is in
     * `byTimestamp`, and any other is "not scheduled", wherever it falls in the order (Stinger unscheduled with Wasp at

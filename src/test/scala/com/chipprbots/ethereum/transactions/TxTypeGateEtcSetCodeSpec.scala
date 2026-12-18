@@ -18,9 +18,9 @@ import com.chipprbots.ethereum.utils.NetworkType
 
 /** B-324, as B-760 leaves it: ECIP-1121 brought EIP-7702 ("Set EOA account code", transaction type 0x04) to ETC at
   * Olympia, a block-number fork; spec 032 T060 retired Olympia and B-760 (user decision 2026-12-08) puts EIP-7702 in
-  * Wasp. On ETC the pool and RPC gate ([[TxTypeGate]]) refuses type 4 before Wasp, naming it, and admits it
-  * from Wasp on; it reads no Prague timestamp (ETH's Prague timestamp is not consulted on ETC). The consensus
-  * validator's gate is pinned by `EtcTxTypeAdmissionSpec`. Formerly TxTypeGateOlympiaSpec.
+  * Wasp. On ETC the pool and RPC gate ([[TxTypeGate]]) refuses type 4 before Wasp, naming it, and admits it from Wasp
+  * on; it reads no Prague timestamp (ETH's Prague timestamp is not consulted on ETC). The consensus validator's gate is
+  * pinned by `EtcTxTypeAdmissionSpec`. Formerly TxTypeGateOlympiaSpec.
   */
 class TxTypeGateEtcSetCodeSpec extends AnyFlatSpec with Matchers:
 

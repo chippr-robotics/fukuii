@@ -18,10 +18,10 @@ import Fixtures.blockchainConfig
 
 /** EIP-3198 (BASEFEE, 0x48) on ETC: invalid on both sides of Wasp (B-924).
   *
-  * The Wasp Meta draft (ECIPs PR #592, efbf20d) defers EIP-3198: "Until it is enabled, 0x48 remains an invalid
-  * opcode, so a contract that reads block.basefee reverts." The Zero Base Fee ECIP puts `baseFeePerGas = 0` in every
-  * Wasp header and "does not itself activate EIP-3198". So under Wasp the opcode is invalid whatever the header
-  * carries. (B-760's Wasp carried it, and this spec ran it there; before spec 032 slice 6, on the Olympia bundle.)
+  * The Wasp Meta draft (ECIPs PR #592, efbf20d) defers EIP-3198: "Until it is enabled, 0x48 remains an invalid opcode,
+  * so a contract that reads block.basefee reverts." The Zero Base Fee ECIP puts `baseFeePerGas = 0` in every Wasp
+  * header and "does not itself activate EIP-3198". So under Wasp the opcode is invalid whatever the header carries.
+  * (B-760's Wasp carried it, and this spec ran it there; before spec 032 slice 6, on the Olympia bundle.)
   */
 class OlympiaZeroBaseFeeOpcodeSpec extends AnyWordSpec with Matchers:
 

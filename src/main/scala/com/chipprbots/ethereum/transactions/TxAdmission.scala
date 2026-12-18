@@ -43,9 +43,9 @@ import com.chipprbots.ethereum.vm.EvmConfig
   *
   *   - ETH: 0x1 from Berlin (`berlinBlockNumber`), 0x2 from London (`londonBlockNumber`; hive maps HIVE_FORK_LONDON
   *     onto it), 0x3 from Cancun and 0x4 from Prague (timestamps).
-  *   - ETC: 0x1 from Magneto (ETC's Berlin, EIP-2930), 0x2 and 0x4 from Wasp (the zero-base-fee EIP-1559 and
-  *     EIP-7702, B-760), 0x3 never (ETC schedules no Cancun), 0x6 not yet: EIP-8141's ETC profile (Stinger) is not
-  *     implemented (T086, B-761). With Wasp unscheduled, ETC and Mordor accept 0x0 and 0x1 only.
+  *   - ETC: 0x1 from Magneto (ETC's Berlin, EIP-2930), 0x2 and 0x4 from Wasp (the zero-base-fee EIP-1559 and EIP-7702,
+  *     B-760), 0x3 never (ETC schedules no Cancun), 0x6 not yet: EIP-8141's ETC profile (Stinger) is not implemented
+  *     (T086, B-761). With Wasp unscheduled, ETC and Mordor accept 0x0 and 0x1 only.
   *
   * The caller names the point (spec 032 FR-005): a block's own ([[ForkPoint.of]]) for a block that exists or is being
   * built, and [[ForkPoint.admission]] for the pool and the RPCs that build a transaction for the chain head. That is
@@ -412,9 +412,9 @@ object TxAdmission:
     *
     * ETC: the tip a tx pays at the current base fee must reach 1 wei, core-geth's txpool.pricelimit default, at every
     * block. ECIP-1122's `minTip` floor was Olympia's; Olympia is retired (spec 032 slice 6) and no ETC fork carries
-    * ECIP-1122 now: Wasp's zero-base-fee fee market leaves zero-price inclusion to miner policy, and no
-    * fee-policy fork is in scope. So the chain conf's `min-tip` is not read on ETC. Before Wasp an ETC header has
-    * no base fee, so the tip is the whole gas price.
+    * ECIP-1122 now: Wasp's zero-base-fee fee market leaves zero-price inclusion to miner policy, and no fee-policy fork
+    * is in scope. So the chain conf's `min-tip` is not read on ETC. Before Wasp an ETC header has no base fee, so the
+    * tip is the whole gas price.
     */
   def tipRejection(tx: Transaction, head: Option[BlockHeader])(using cfg: BlockchainConfig): Option[Rejection] =
     val isEthFamily = cfg.networkType == NetworkType.ETH
@@ -483,9 +483,9 @@ object TxAdmission:
     * has code, so a plain EOA costs no read. A code hash the store does not hold admits, as go-ethereum's `GetCode`
     * returns empty code: block validation still refuses the transaction.
     *
-    * On ETC and Mordor this refuses nothing an honest sender can make: before Wasp a key-holding address gets
-    * code only by an address collision (the attack EIP-3607 is about), and from Wasp only as a delegation, which is
-    * exempt at any point where one can exist in the head's state (forge's review, 2026-12-12).
+    * On ETC and Mordor this refuses nothing an honest sender can make: before Wasp a key-holding address gets code only
+    * by an address collision (the attack EIP-3607 is about), and from Wasp only as a delegation, which is exempt at any
+    * point where one can exist in the head's state (forge's review, 2026-12-12).
     */
   def senderCodeRejection(
       tx: Transaction,
@@ -651,8 +651,8 @@ object TxAdmission:
     )
 
   /** Whether EIP-7825 caps `tx.gas` itself at `at`: from Osaka until Amsterdam, which caps execution gas rather than
-    * `tx.gas` (the Amsterdam intrinsic-cost cap is [[statelessRejection]]'s); on ETC from Stinger (B-760). The pool
-    * and eth_estimateGas's ceiling (`CallTxBuilder.estimateGasCeiling`, go-ethereum gasestimator's `isOsaka &&
+    * `tx.gas` (the Amsterdam intrinsic-cost cap is [[statelessRejection]]'s); on ETC from Stinger (B-760). The pool and
+    * eth_estimateGas's ceiling (`CallTxBuilder.estimateGasCeiling`, go-ethereum gasestimator's `isOsaka &&
     * !isAmsterdam`) ask here. Block validation states the same rule in `StdSignedTransactionValidator`
     * (`validateTxGasLimitCap`); a fork that moves EIP-7825 moves both.
     */

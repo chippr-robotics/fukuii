@@ -8,8 +8,8 @@ import com.chipprbots.ethereum.domain.Timestamp
 
 /** When a fork activates: at a block number or at a block timestamp (spec 032 FR-001).
   *
-  * ETC has activated every fork so far by block number. From Wasp on, a chain config may choose either, so the
-  * choice can be made late without a code change (#2215). A fork is active in a block when that block's own number (or
+  * ETC has activated every fork so far by block number. From Wasp on, a chain config may choose either, so the choice
+  * can be made late without a code change (#2215). A fork is active in a block when that block's own number (or
   * timestamp) reaches the value; a timestamp activation is therefore per chain, not per height: two sibling blocks at
   * one height can sit on opposite sides of it, and each is validated under its own rules.
   */
@@ -45,10 +45,10 @@ enum ForkActivation:
 /** The ETC forks after Spiral, each optional and each activated by block or timestamp (spec 032 FR-002, B-760).
   *
   * Wasp is EIP-1153, 5656 and 6780, the zero-base-fee fee market (EIP-1559 with the base fee pinned to 0, without
-  * EIP-3198) and EIP-7702, as the ECIPs PR #592 Wasp Meta draft (efbf20d) lists it (B-924). Stinger is EIP-7623
-  * and EIP-7825, and later the ETC profile of EIP-8141; until it matches the PR #592 Stinger draft, a chain config
-  * cannot schedule it (`fromConfig` refuses the key, B-925). Stinger requires Wasp: it is active in a block only where
-  * Wasp is. Neither is scheduled on ETC, Mordor or Gorgoroth; the shipped configs set none of the keys, so
+  * EIP-3198) and EIP-7702, as the ECIPs PR #592 Wasp Meta draft (efbf20d) lists it (B-924). Stinger is EIP-7623 and
+  * EIP-7825, and later the ETC profile of EIP-8141; until it matches the PR #592 Stinger draft, a chain config cannot
+  * schedule it (`fromConfig` refuses the key, B-925). Stinger requires Wasp: it is active in a block only where Wasp
+  * is. Neither is scheduled on ETC, Mordor or Gorgoroth; the shipped configs set none of the keys, so
   * [[EtcForkSchedule.Empty]] is what they load. (User decision 2026-12-08, ECIPs discussion #593.)
   *
   * The gates: Wasp through `EvmConfig.WaspOverlay`, the fee market (`BlockchainConfig.isFeeMarketActive`,
@@ -73,8 +73,8 @@ final case class EtcForkSchedule(
 
   def isWaspActive(number: BigInt, timestamp: Timestamp): Boolean = wasp.exists(_.isActive(number, timestamp))
 
-  /** Stinger is active in a block when its own activation is reached **and** Wasp is active in that block. With both
-    * of one kind that is exactly Stinger's own activation, since [[EtcForkSchedule.validate]] keeps Stinger's value at or
+  /** Stinger is active in a block when its own activation is reached **and** Wasp is active in that block. With both of
+    * one kind that is exactly Stinger's own activation, since [[EtcForkSchedule.validate]] keeps Stinger's value at or
     * after Wasp's. With Wasp by block and Stinger by timestamp (the mix the ordering rule allows), a block whose
     * timestamp reaches Stinger's before the chain reaches Wasp's block (hashrate dropped, or the schedule was written
     * too early) stays without Stinger: its rules never run without the rules they depend on. The fork id is unchanged
@@ -108,8 +108,8 @@ object EtcForkSchedule:
   /** Reads and validates the schedule from a chain config. Throws IllegalArgumentException naming the keys on any
     * schedule fukuii would mis-advertise or mis-execute, so the node refuses to start rather than fork off later.
     *
-    * Stinger is refused whenever it is scheduled ([[refuseStinger]], B-925): its rules are not the ECIPs PR #592 Stinger
-    * draft's yet.
+    * Stinger is refused whenever it is scheduled ([[refuseStinger]], B-925): its rules are not the ECIPs PR #592
+    * Stinger draft's yet.
     */
   def fromConfig(chainConfig: TypesafeConfig, networkType: NetworkType): EtcForkSchedule =
     val schedule = readSchedule(chainConfig)
