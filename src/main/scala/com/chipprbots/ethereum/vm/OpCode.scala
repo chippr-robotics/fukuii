@@ -2098,6 +2098,16 @@ case object INVALID extends OpCode(0xfe, 0, 0, _.G_zero) with ConstGas:
   * EIP-6049 does not change behavior further.
   */
 case object SELFDESTRUCT extends OpCode(0xff, 1, 0, _.G_selfdestruct):
+  /** EIP-8141 "SELFDESTRUCT" (EIP PR 12946; execution-specs PR 4199 `selfdestruct`): in a frame transaction, at any call
+    * depth, the opcode reverts the current EVM call frame with empty return data BEFORE it reads the stack, checks the
+    * static context or charges gas (a revert, not a halt: the frame's unused gas returns to its caller). `frameTx` is
+    * set only while a frame transaction executes, so every other transaction type runs the opcode as before; frame
+    * transactions exist from Bogota only.
+    */
+  override def execute[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+    if state.env.frameTx.isDefined then state.revert(ByteString.empty)
+    else super.execute(state)
+
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     // Consumed here; on Amsterdam the state-gas shortfall after `exec` restores it (OpCode.execute's checkpoint).
     val refundAddr: Address = Address(state.stack.pop())
