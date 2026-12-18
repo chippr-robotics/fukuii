@@ -6,8 +6,10 @@ name: Launchpad PPA
 # Launchpad builds from SOURCE packages only, on builders with no network, and sbt is not in the Ubuntu archive. So
 # fukuii is not compiled on Launchpad: the source package's upstream tarball is the released distribution
 # fukuii-<version>.tgz, byte for byte, checked against the release's SHA256SUMS.txt, and debian/rules only lays it
-# out. The packaging (debian/) comes from this workflow's ref, not from the release tag, so an older release can be
-# published with current packaging.
+# out. Followed automatically, the packaging (debian/) comes from the release tag, the tree the tarball was built
+# from: the run's own ref is the default branch, which lags a release cut from staging before its promotion (0.15.8:
+# main's debian/rules still copied kanela-agent/, which B-967 had removed from the tarball, and every build failed).
+# Dispatched by hand, it comes from the dispatched ref, so an older release can be published with current packaging.
 #
 # Signing: the key and its passphrase are secrets of the protected `launchpad-ppa` environment
 # (LAUNCHPAD_GPG_PRIVATE_KEY, LAUNCHPAD_GPG_PASSPHRASE). The key is registered on the bot Launchpad account,
@@ -160,6 +162,8 @@ jobs:
       - name: Checkout packaging
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The release tag when followed automatically (see the header); the dispatched ref otherwise.
+          ref: ${{ github.event_name == 'workflow_run' && format('v{0}', needs.prepare.outputs.version) || '' }}
           persist-credentials: false
 
       - name: Download the upstream tarball

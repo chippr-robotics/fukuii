@@ -4,8 +4,9 @@ name: Chocolatey
 #
 # The package (packaging/chocolatey) carries no binaries: its install script downloads the release's
 # fukuii-<version>.zip from GitHub and checks it against the SHA-256 that this workflow takes from the release's
-# SHA256SUMS.txt. Java 25 comes from the temurin25jre package. The packaging comes from this workflow's ref, not from the
-# release tag.
+# SHA256SUMS.txt. Java 25 comes from the temurin25jre package. Followed automatically, the packaging comes from the
+# release tag, so it matches the zip even when the release was cut from staging before its promotion (the run's own ref
+# is the default branch, which then lags; see launchpad-ppa.yml). Otherwise it comes from this workflow's ref.
 #
 # The push key is the CHOCOLATEY_API secret of the CHOCOLATEY_NUPKG environment. The community repository moderates
 # every version before it is listed; the first version of a new package waits for a human moderator.
@@ -120,6 +121,8 @@ jobs:
       - name: Checkout packaging
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The release tag when followed automatically (see the header); the event's own ref otherwise.
+          ref: ${{ github.event_name == 'workflow_run' && format('v{0}', needs.prepare.outputs.version) || '' }}
           persist-credentials: false
 
       - name: Fill in the version and checksum
