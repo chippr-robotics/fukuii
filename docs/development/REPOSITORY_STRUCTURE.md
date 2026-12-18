@@ -46,7 +46,7 @@ The main Fukuii application source code, following standard SBT/Scala convention
 
 ### Library Modules (`modules/`)
 
-These libraries were vendored (copied into the repository) to provide better control over dependencies and ensure Scala 3 compatibility. Each is its own sbt project under `modules/`, in the standard layout (`src/main/scala`, `src/test/scala`, and `src/it/scala` where it has integration tests). Code with no dependency on the node lives in its module; the rule is in [`ARCHITECTURE.md`](../../ARCHITECTURE.md) ("Modules").
+These libraries were vendored (copied into the repository) to provide better control over dependencies and ensure Scala 3 compatibility. Each is its own sbt project under `modules/`, in the standard layout (`src/main/scala`, `src/test/scala`, and `src/it/scala` where it has integration tests). Code with no dependency on the node lives in its module; the rule is in `ARCHITECTURE.md` at the repository root ("Modules").
 
 #### `modules/bytes/`
 Simple bytes manipulation utilities. A foundational library used throughout the codebase.
