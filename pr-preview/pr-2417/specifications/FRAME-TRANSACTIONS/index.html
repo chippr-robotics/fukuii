@@ -6252,7 +6252,7 @@ over every frame byte), T017 (the set-delegate operation of the default code) an
 </tr>
 <tr>
 <td>leanSPHINCS</td>
-<td>ethereum/lean-sphincs <code>formal/Scheme/Spec.lean</code> @ <code>e03316dff00781c6e11a9ddaba15d3f6b63a87d5</code> (T015): 36-byte public key, 5,646-byte signature, claim key <code>keccak256(pk)</code> at devnet-0 and the public key itself since B-1008 (e20631d9), 21,200 gas; checked against leanVM through <code>py-lean-pq==0.23.0b3</code>, the verifier EELS fills with</td>
+<td>ethereum/lean-sphincs <code>formal/Scheme/Spec.lean</code> @ <code>e03316dff00781c6e11a9ddaba15d3f6b63a87d5</code> (T015): 36-byte public key, 5,646-byte signature, claim key <code>keccak256(pk)</code> at devnet-0; hegota-devnet-1 uses lean-sphincs <code>27c690a4</code> (B-1011: 40-byte key and msg, 23,500 gas) with the public key as the claim key (B-1008), 21,200 gas; checked against leanVM through <code>py-lean-pq==0.23.0b3</code>, the verifier EELS fills with</td>
 <td>ethereum/lean-sphincs @ <code>e03316df</code>: 36-byte public key, 5,646-byte signature, 21,200 gas</td>
 </tr>
 </tbody>
@@ -6264,8 +6264,8 @@ is no longer one.</p>
 <p>hegota-devnet-1 (branch <code>hegota-devnet-1</code>, EIP-8141 @ <code>e20631d9</code>), B-1008: a proof frame's data is <code>k || m || key ||
 msg || proof</code>, <code>k</code> and <code>m</code> from 32 to 64 and the key not all zero (EIPs PR-12931; <code>claimLength</code>, <code>resolveClaim</code>); a
 <code>msg</code> of exactly 32 or 40 zero bytes stands for the signature hash of that length; the verifiers take the resolved claim,
-both length bytes included, then the proof (secp256k1 131 bytes led by <code>0x2020</code>; leanSPHINCS <code>0x2420 || pk || msg ||
-signature</code>, the key being the 36-byte public key); HASCLAIM is <code>HASCLAIM(verifier, offset, length)</code> over memory, 3 gas
+both length bytes included, then the proof (secp256k1 131 bytes led by <code>0x2020</code>; leanSPHINCS <code>0x2828 || pk (40) || msg
+(40) || signature (6772)</code>, the key being the public key, B-1011); HASCLAIM is <code>HASCLAIM(verifier, offset, length)</code> over memory, 3 gas
 outside 66..130, else <code>3 + 3 * ceil(length / 32)</code> plus the expansion. The 40-byte signature hash is, for now, PR-12931's
 <code>keccak40</code> (its 32-byte prefix is the keccak256 hash of devnet-0); SHAKE256 is B-1009.</p>
 <p>Seams for spec 033, both off on every config (<code>EvmConfig</code>): <code>eip7906Enabled</code> (mode 4 valid only when on) and
