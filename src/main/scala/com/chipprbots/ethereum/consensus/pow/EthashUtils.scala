@@ -155,11 +155,13 @@ object EthashUtils:
     }
 
     val numFullPages = (fullSize / MIX_BYTES).toInt
+    // One buffer for the 64 accesses (B-1049): each access overwrites all of it (mixHashes lookups of HASH_BYTES / 4
+    // ints each, MIX_BYTES / 4 in all) before it is read.
+    val newData = new Array[Int](mix.length)
 
     var i = 0
     while i < ACCESSES do
       val p = remainderUnsigned(fnv(i ^ s(0), mix(i % wHash)), numFullPages)
-      val newData = new Array[Int](mix.length)
       val off = p * mixHashes
 
       var j = 0
