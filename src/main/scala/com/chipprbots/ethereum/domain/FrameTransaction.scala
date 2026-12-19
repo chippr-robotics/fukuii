@@ -2,7 +2,7 @@ package com.chipprbots.ethereum.domain
 
 import org.apache.pekko.util.ByteString
 
-import org.bouncycastle.crypto.digests.KeccakDigest
+import org.bouncycastle.crypto.digests.SHAKEDigest
 
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.rlp
@@ -354,14 +354,22 @@ trait FrameTransactionRules:
   /** `compute_sig_hash(tx)`: the canonical 32-byte signature hash, the first 32 bytes of [[signatureHash40]]. */
   def signatureHash(tx: FrameTransaction): ByteString = signatureHash40(tx).take(32)
 
-  /** `compute_sig_hash_40(tx)`: the 40-byte signature hash of [[signingPreimage]], whose first 32 bytes are
-    * [[signatureHash]]. A zero `msg` of 32 or 40 bytes stands for its prefix of that length ([[resolveClaim]]).
-    *
-    * INTERIM (B-1008): EIPs PR-12931's `keccak40`, the first 40 bytes the Keccak-256 sponge squeezes, so the 32-byte
-    * hash stays `keccak256(preimage)` as at hegota-devnet-0. EIP-8141 @ e20631d9 hashes the same preimage with SHAKE256
-    * read to 40 bytes (PR-12954); B-1009 replaces this body, and nothing else reads the hash function.
+  /** `compute_sig_hash_40(tx) = shake256(0x06 || rlp(elided), 40)` (EIP-8141 @ e20631d9 "Signature Hash", EIPs
+    * PR-12954): the first 40 bytes of the FIPS 202 SHAKE256 output of [[signingPreimage]], a 320-bit output. Its first
+    * 32 bytes are [[signatureHash]], and are not `keccak256(preimage)`. A zero `msg` of 32 or 40 bytes stands for its
+    * prefix of that length ([[resolveClaim]]).
     */
-  def signatureHash40(tx: FrameTransaction): ByteString = ByteString(Keccak40.digest(signingPreimage(tx)))
+  def signatureHash40(tx: FrameTransaction): ByteString = ByteString(shake256(signingPreimage(tx), 40))
+
+  /** `shake256(data, n)`: the first `n` bytes of the SHAKE256 output of `data` (FIPS 202, the 256-bit security
+    * instance; BouncyCastle's `SHAKEDigest(256)`, whose `doFinal(out, off, n)` squeezes exactly `n` bytes).
+    */
+  private def shake256(data: Array[Byte], n: Int): Array[Byte] =
+    val d = new SHAKEDigest(256)
+    d.update(data, 0, data.length)
+    val out = new Array[Byte](n)
+    d.doFinal(out, 0, n)
+    out
 
   /** `0x06 || rlp(payload with each proof elided)`, the bytes [[signatureHash40]] hashes. A proof frame's data is
     * elided to `[claim, len(proof)]`, the claim as encoded (both length bytes, before any message is resolved).
@@ -471,17 +479,3 @@ trait FrameTransactionRules:
       )
     case other =>
       fail("payload", "must be [chain_id, nonce_keys, nonce, sender, frames, fees, blob_versioned_hashes]", other)
-
-/** INTERIM `keccak40` (EIPs PR-12931): the first 40 output bytes of the Keccak-256 sponge (rate 136, `0x01` padding),
-  * whose first 32 are `keccak256`. BouncyCastle's `KeccakDigest` squeezes any multiple of 8 bits; `doFinal` only reads
-  * the 256 its size fixes. Replaced by SHAKE256 in B-1009.
-  */
-private object Keccak40:
-  final private class Sponge extends KeccakDigest(256):
-    def digest40(in: Array[Byte]): Array[Byte] =
-      update(in, 0, in.length)
-      val out = new Array[Byte](40)
-      squeeze(out, 0, 320L)
-      out
-
-  def digest(in: Array[Byte]): Array[Byte] = new Sponge().digest40(in)

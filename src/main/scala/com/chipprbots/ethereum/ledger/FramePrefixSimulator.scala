@@ -106,8 +106,8 @@ object FramePrefixSimulator:
     * @param frame
     *   the prefix frame the call was made in: a `pay` frame's recoveries are counted per paymaster
     * @param overSigHash
-    *   the digest passed to ECRECOVER is the transaction's canonical signature hash (`TXPARAM(0x08)`): the reserved
-    *   share; any other digest counts against the smaller one
+    *   the digest passed to ECRECOVER is the transaction's canonical signature hash (`compute_sig_hash(tx)`): the
+    *   reserved share; any other digest counts against the smaller one
     */
   final case class SignerRead(signer: Address, frame: Int, overSigHash: Boolean)
 

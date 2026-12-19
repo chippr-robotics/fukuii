@@ -66,14 +66,15 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
   private def hasClaimAt0(verifier: Address, length: Int): String =
     f"60$length%02x" + "5f" + "73" + Hex.toHexString(verifier.toArray) + "b4"
 
-  /** Stores TXPARAM(0x0A) at 1, HASCLAIM(SECP256K1_VERIFIER, 0, 66) over `0x2020 || leftpad32(sender) || TXPARAM(0x08)`
-    * at 2, FRAMEPARAM(1, status) at 3 and TXPARAM(sender) at 4.
+  /** Stores TXPARAM(0x0A) at 1, HASCLAIM(SECP256K1_VERIFIER, 0, 66) over `0x2020 || leftpad32(sender) || bytes32(0)` at
+    * 2 (the zero `msg` stands for the canonical signature hash; TXPARAM no longer gives it, EIPs PR-12958),
+    * FRAMEPARAM(1, status) at 3 and TXPARAM(sender) at 4.
     */
   private val ProbeCode: ByteString = code(
     "600ab0600155" +
       "60205f53" + "6020600153" + // memory[0] = memory[1] = 0x20: k = m = 32
       "73" + Hex.toHexString(senderAddress.toArray) + "600252" + // memory[2:34] = leftpad32(sender)
-      "6008b0602252" + // memory[34:66] = TXPARAM(0x08), the canonical signature hash
+      // memory[34:66] stays zero: the 32-byte zero msg resolves to compute_sig_hash(tx)
       hasClaimAt0(FrameTransaction.Secp256k1Verifier, 66) + "600255" +
       "60056001b3600355" + "6002b0600455" + "00"
   )
@@ -242,6 +243,33 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     storage.load(UInt256(2)) shouldBe BigInt(1) // HASCLAIM over the canonical signature hash
     storage.load(UInt256(3)) shouldBe BigInt(1) // FRAMEPARAM_STATUS of frame 1
     storage.load(UInt256(4)) shouldBe senderAddress.toUInt256.toBigInt // TXPARAM_SENDER
+  }
+
+  it should "halt on TXPARAM 0x08, which EIP-8141 @ e20631d9 no longer defines, as on any undefined param" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // EIPs PR-12958 dropped the signature hash from TXPARAM: "Undefined `param` values result in an exceptional halt."
+    // TXPARAM(param), SSTORE(1, result), STOP; a defined param stores and succeeds, an undefined one halts.
+    def run(param: Int) =
+      val w = withCode(world, Accepting, code(f"60$param%02xb0600155" + "00"))
+      val f = frame(Frame.ModeSender, 0, Some(Accepting), 50000, 97920)
+      val t = signed(Vector(proofPlaceholder, selfApprove, f))
+      val result = preparator
+        .executeTransactions(Seq(SignedTransaction(t)), w, header)(using bogota)
+        .fold(e => fail(s"rejected: ${e.reason}"), identity)
+      (only(result).frames(2), result.worldState.getStorage(Accepting).load(UInt256(1)))
+    Seq(0x08, 0x0c, 0x10).foreach { param =>
+      withClue(f"TXPARAM 0x$param%02x") {
+        val (r, stored) = run(param)
+        (r.status, r.executionGasUsed, r.stateGasUsed, stored) shouldBe (0, BigInt(50000), BigInt(0), BigInt(0))
+      }
+    }
+    // the neighbours of 0x08 stay defined: BLOB_COUNT (0x07) and FRAME_COUNT (0x09)
+    val (blobCount, zero) = run(0x07)
+    (blobCount.status, zero) shouldBe (1, BigInt(0))
+    val (frameCount, three) = run(0x09)
+    (frameCount.status, three) shouldBe (1, BigInt(3))
   }
 
   it should "halt the frame when its state pool cannot cover a new slot, never drawing on execution gas" taggedAs (

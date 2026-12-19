@@ -70,6 +70,25 @@ assets:
       - modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/package.scala
       - src/main/scala/com/chipprbots/ethereum/consensus/pow/EthashUtils.scala
 
+  - id: shake256
+    name: SHAKE256
+    description: FIPS 202 SHAKE256 extendable-output function, read to 40 bytes (a 320-bit output).
+    assetType: algorithm
+    algorithmProperties:
+      primitive: xof
+      parameterSetIdentifier: "320"
+      executionEnvironment: software-plain-ram
+      implementationPlatform: generic
+      cryptoFunctions: [digest]
+      classicalSecurityLevel: 160
+      nistQuantumSecurityLevel: 2
+    implementedBy: [org.bouncycastle:bcprov-jdk18on]
+    uses: >-
+      The EIP-8141 frame-transaction signature hash (EIPs PR-12954): 40 bytes of SHAKE256 over the signing preimage,
+      whose first 32 bytes are the canonical signature hash (ETH Hegota devnet).
+    detect:
+      - import:org.bouncycastle.crypto.digests.SHAKEDigest
+
   - id: sha-256
     name: SHA-256
     description: FIPS 180-4 SHA-256.
