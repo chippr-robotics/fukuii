@@ -54,22 +54,43 @@ class EngineApiFramePoolBuildSpec extends AnyFlatSpec with Matchers:
   private def setting(name: String): Option[String] =
     sys.props.get(s"eest.${name.toLowerCase}").orElse(sys.env.get(s"EEST_$name")).filter(_.nonEmpty)
 
+  private def vendoredFixtures: List[(String, JValue)] =
+    val source = Source.fromResource("eest-regression/bogota-frame-pool.json")
+    try
+      parse(source.mkString) match
+        case JObject(tests) => tests
+        case other          => fail(s"not a fixture file: ${other.getClass}")
+    finally source.close()
+
+  // The vendored fixtures are hegota-devnet-0's (EIP-8141 @ 2a8d5a46): their proof frames carry `key (32) || msg (32)`,
+  // no claim at all under EIP-8141 @ e20631d9 (B-1008). Re-vendored from the hegota-devnet-1 fixtures, the test is on
+  // again; until then the test below pins that the pool refuses them, as invalid, for their claim.
   "A frame transaction the pool admits" should "be selected and built into the fixture's block" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in {
-    val source = Source.fromResource("eest-regression/bogota-frame-pool.json")
-    val fixtures =
-      try
-        parse(source.mkString) match
-          case JObject(tests) => tests
-          case other          => fail(s"not a fixture file: ${other.getClass}")
-      finally source.close()
+  ) ignore {
+    val fixtures = vendoredFixtures
     fixtures should have size 2
     fixtures.foreach { case (name, t) =>
       val outcome = EestBuilderReplay.rebuild(t, throughPool = true)
       withClue(s"$name: ")(outcome.divergences shouldBe empty)
       outcome.blocksRebuilt shouldBe 1
+    }
+  }
+
+  "A hegota-devnet-0 frame transaction" should "be refused by the pool for its 64-byte claim at e20631d9" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val fixtures = vendoredFixtures
+    fixtures should have size 2
+    fixtures.foreach { case (name, t) =>
+      val outcome = EestBuilderReplay.rebuild(t, throughPool = true)
+      withClue(s"$name: ") {
+        outcome.divergences.headOption.getOrElse("") should include(
+          "the pool refuses tx 0: invalid frame transaction: frame 0: claim key length 0 not in 32..64"
+        )
+      }
     }
   }
 
