@@ -2492,8 +2492,6 @@
       
         
       
-        
-      
     
     
     
@@ -2677,34 +2675,6 @@
     
   
     Performance Baselines
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../testing/HEGOTA_DEVNET_0_TEST_PLAN/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    hegota-devnet-0 Test Plan
   
 
     
@@ -7144,8 +7114,8 @@ so an old conf that parked it there still loads), and the message names the keys
 <p>ETH-family chains (<code>network-type = "eth"</code>) activate post-merge forks by timestamp (Unix seconds, integers):
 <code>shanghai-timestamp</code>, <code>cancun-timestamp</code>, <code>prague-timestamp</code>, <code>osaka-timestamp</code>, <code>bpo1-timestamp</code> ..
 <code>bpo5-timestamp</code>, <code>amsterdam-timestamp</code>, <code>bogota-timestamp</code>. Each is go-ethereum's genesis <code>config.&lt;fork&gt;Time</code>.
-ETC-family chains declare none of them. <code>bogota-timestamp</code> (Hegotá's execution-layer fork) is set by one shipped
-chain only, hegota-devnet-0; it runs Amsterdam's rules until EIP-8141 is implemented, and it needs
+ETC-family chains declare none of them. <code>bogota-timestamp</code> (Hegotá's execution-layer fork) is set by no shipped
+chain (it is dormant; a devnet declares it in its own branch or a custom chain config), and it needs
 <code>amsterdam-timestamp</code> at or before it.</p>
 <p>Blob parameters (EIP-7840 <code>blobSchedule</code>, EIP-7892 BPO forks) are per chain, in <code>blob-schedule</code>, one entry per
 blob fork, mapped from genesis.json <code>config.blobSchedule</code> (<code>baseFeeUpdateFraction</code> becomes
