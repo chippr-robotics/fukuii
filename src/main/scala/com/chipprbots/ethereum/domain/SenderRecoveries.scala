@@ -19,8 +19,8 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * before: a bounded LRU.
   *
   * '''No duplicate work, no race.''' [[sender]] looks in `inFlight` first. A cell found there is joined: its value if a
-  * worker computed it, a wait if a worker is computing it, and a computation on the caller's thread if none started (the
-  * worker then finds it computed). Only a transaction with no cell and no recovered sender is recovered inline, as
+  * worker computed it, a wait if a worker is computing it, and a computation on the caller's thread if none started
+  * (the worker then finds it computed). Only a transaction with no cell and no recovered sender is recovered inline, as
   * before. A worker computes a cell only while it is held. So a transaction's sender is computed at most once while its
   * cell is held. A cell leaves `inFlight` when it is asked for (its sender then goes to `recovered`), when the fetcher
   * discards its block ([[release]]), or when an urgent prewarm finds `capacity` cells held and drops the oldest.
@@ -91,11 +91,11 @@ final private[ethereum] class SenderRecoveries(
     * cell, and has the pool compute them, `chunkSize` to a task, on `urgent` or `ahead`. Returns at once, with how many
     * cells it made.
     *
-    * '''Look-ahead''' (`isUrgent = false`, the fetcher's ready queue) is admitted only while fewer than `capacity` cells
-    * are held, so it never drops a cell of a block nearer the import. '''Urgent''' (the batch being imported) drops the
-    * oldest cell when full, which also clears cells of blocks that were dropped and never imported, and hands the
-    * batch's cells already held to `urgent` too: a look-ahead cell queued behind other work is moved up (computing a
-    * cell twice is a no-op, a lazy value).
+    * '''Look-ahead''' (`isUrgent = false`, the fetcher's ready queue) is admitted only while fewer than `capacity`
+    * cells are held, so it never drops a cell of a block nearer the import. '''Urgent''' (the batch being imported)
+    * drops the oldest cell when full, which also clears cells of blocks that were dropped and never imported, and hands
+    * the batch's cells already held to `urgent` too: a look-ahead cell queued behind other work is moved up (computing
+    * a cell twice is a no-op, a lazy value).
     */
   def prewarm(bodies: Seq[BlockBody], isUrgent: Boolean)(implicit blockchainConfig: BlockchainConfig): Int =
     val chainId = blockchainConfig.chainId.value
@@ -130,8 +130,8 @@ final private[ethereum] class SenderRecoveries(
     made
 
   /** Drops the cells of the transactions of `bodies`: blocks the fetcher discarded before they were imported. A cell a
-    * worker is computing finishes for no one; a sender asked for later is recovered inline, as for any transaction never
-    * prewarmed.
+    * worker is computing finishes for no one; a sender asked for later is recovered inline, as for any transaction
+    * never prewarmed.
     */
   def release(bodies: Seq[BlockBody])(implicit blockchainConfig: BlockchainConfig): Unit =
     val chainId = blockchainConfig.chainId.value
@@ -155,7 +155,7 @@ object SenderRecoveries:
 
   final private case class Key(txHash: TxHash, chainId: BigInt)
 
-  /** Whether `tx`'s sender is recovered from a signature: not an EIP-8141 frame transaction, whose sender is a field. */
+  /** Whether `tx`'s sender is recovered from a signature: not a frame transaction (EIP-8141), which names it. */
   def isRecovered(tx: SignedTransaction): Boolean = tx.tx match
     case _: FrameTransaction => false
     case _                   => true

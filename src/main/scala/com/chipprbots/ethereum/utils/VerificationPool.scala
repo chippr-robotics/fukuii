@@ -12,14 +12,14 @@ import java.util.concurrent.atomic.AtomicLong
   * senders (B-1050, `SenderRecoveries`).
   *
   * '''How the cores are shared.''' One pool of `cores - 1` threads, at least one, for both kinds of work: the import
-  * thread (on the Cats Effect runtime) keeps a core, and the verification work cannot take more than the others whatever
-  * its mix. The work is pure CPU (hashing, ECDSA recovery) and never blocks on IO, so a fixed pool of the core count is
-  * enough.
+  * thread (on the Cats Effect runtime) keeps a core, and the verification work cannot take more than the others
+  * whatever its mix. The work is pure CPU (hashing, ECDSA recovery) and never blocks on IO, so a fixed pool of the core
+  * count is enough.
   *
   * '''Two priorities.''' Work for the batch being imported now ([[urgent]]: its seals, and its senders not already
   * recovered) runs before work for blocks still waiting in the fetcher ([[ahead]]: senders recovered as bodies arrive);
-  * within a priority, first come first served. So recovering a deep ready queue ahead never delays the checks the import
-  * thread is about to wait for.
+  * within a priority, first come first served. So recovering a deep ready queue ahead never delays the checks the
+  * import thread is about to wait for.
   *
   * Its results are only ever a head start: the import thread computes anything the pool has not started, so a slow or
   * saturated pool costs speed, never an outcome. Threads are daemons, start on the first task and stop after 30 s idle:

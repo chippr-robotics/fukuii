@@ -335,7 +335,8 @@ object SignedTransaction:
     * transaction is recovered once: a later [[getSender]] joins the recovery, or runs it if no worker has started it.
     *
     * @param urgent
-    *   true for the batch being imported now, false for blocks still waiting in the fetcher (they run after urgent work)
+    *   true for the batch being imported now, false for blocks still waiting in the fetcher (they run after urgent
+    *   work)
     */
   def prewarmSenders(bodies: Seq[BlockBody], urgent: Boolean)(implicit blockchainConfig: BlockchainConfig): Unit =
     val _ = recoveries.prewarm(bodies, isUrgent = urgent)
