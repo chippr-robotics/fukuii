@@ -675,10 +675,13 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     ).isLeft shouldBe true
   }
 
+  // B-1011: ignored. The fixture input is a devnet-0 144-bit signature in the 32-byte claim layout, and the verifier is
+  // now the 160-bit scheme over 40-byte claims (ethereum/EIPs#12932, 23,500 gas). Rebuild it on
+  // eip8141/lean-sphincs-27c690a4/eip-mixed-signatures.txt once claims are variable length (B-1008).
   "A leanSPHINCS proof frame" should "prove a claim the hegota-devnet fixtures accept, for 21,200 gas" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in {
+  ) ignore {
     // `protocol_verifier_claims.leansphincs-counter`, whole, from the fixtures (see the vector directory's SOURCE.md):
     // key = keccak256(pk), a nonzero msg (so the frame loop does not substitute the signature hash), pk, signature.
     val src = Source.fromResource("eip8141/lean-sphincs-e03316d/fixtures-hegota-devnet-v0.1.0-inputs.txt")

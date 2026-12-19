@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract leanSPHINCS known answers from ethereum/lean-sphincs at e03316d into fukuii's vector files.
+"""Extract leanSPHINCS known answers from ethereum/lean-sphincs at 27c690a4 into fukuii's vector files.
 
 usage: python3 -I extract_kats.py <lean-sphincs checkout> <out dir>
 
@@ -41,24 +41,24 @@ defs["wotsPk_2_0_0"] = guard_hex(r'wotsPk P seed 2 0 0\) = hex "([0-9a-f]+)"')
 defs["wotsPk_2_0_1023"] = guard_hex(r'wotsPk P seed 2 0 1023\) = hex "([0-9a-f]+)"')
 
 seed = bytes((i + 0x80) & 0xFF for i in range(32))
-message = bytes((i + 0xA0) & 0xFF for i in range(36))
+message = bytes((i + 0xA0) & 0xFF for i in range(S.MSG_LEN))
 N, K, A, V = S.N, S.K, S.A, S.V
 sig, high = defs["signature"], defs["highSignature"]
 layer1 = N + K * (A + 1) * N + (4 + V * N + 5 * N)
-sum341 = high[:layer1] + defs["sum341Wots"] + high[layer1 + 4 + V * N:]
-assert len(sig) == len(high) == len(sum341) == len(defs["rootBitSignature"]) == S.SIG
-assert sum341 != high
+sum376 = high[:layer1] + defs["sum376Wots"] + high[layer1 + 4 + V * N:]
+assert len(sig) == len(high) == len(sum376) == len(defs["rootBitSignature"]) == S.SIG
+assert sum376 != high
 flipped = sig[:-1] + bytes([sig[-1] ^ 1])
 write("spec-lean.txt", [
     ("standard", 1, defs["publicKey"], message, sig),
     ("standard_reversed_message", 0, defs["publicKey"], message[::-1], sig),
     ("standard_last_bit_flipped", 0, defs["publicKey"], message, flipped),
     ("high_top_leaf", 1, defs["highPublicKey"], message, high),
-    ("high_sum341_layer1", 0, defs["highPublicKey"], message, sum341),
+    ("high_sum376_layer1", 0, defs["highPublicKey"], message, sum376),
     ("root_bit", 0, defs["rootBitPublicKey"], message, defs["rootBitSignature"]),
 ])
 # The truncated and extended highSignature cases are lengths: the test makes them from high_top_leaf.
-assert S.digest(high[:N], defs["highPublicKey"][:N], defs["highPublicKey"][N:], message)[0] == 0xFFFFE21
+assert S.digest(high[:N], defs["highPublicKey"][:N], defs["highPublicKey"][N:], message)[0] == 0x3FFFFCDF
 with open(os.path.join(out, "spec-lean-keygen.txt"), "w") as o:
     o.write(f"seed {seed.hex()}\nmessage {message.hex()}\n")
     for k in ["P", "prf", "root", "keptRoot", "surrogates", "wotsSecret_2_0_0_head", "wotsPk_2_0_0",
@@ -73,8 +73,8 @@ pat = re.compile(r'function (test_python_\w+)\(\) public[^{]*\{\s*(check\("[\w]+
 for m in pat.finditer(sol):
     name, kind, P, root, m0, m1, sigh = m.groups()
     P, root, m0, m1 = (bytes.fromhex(x[2:]) for x in (P, root, m0, m1))
-    assert P[18:] == bytes(14) and root[18:] == bytes(14) and m1[4:] == bytes(28), name
+    assert P[N:] == bytes(32 - N) and root[N:] == bytes(32 - N) and m1[S.MSG_LEN - 32:] == bytes(64 - S.MSG_LEN), name
     rows.append((name.removeprefix("test_python_"), 1 if kind.startswith("check") else 0,
-                 P[:18] + root[:18], m0 + m1[:4], bytes.fromhex(sigh)))
-assert len(rows) == len(re.findall(r"function test_python_", sol)) == 35, len(rows)
+                 P[:N] + root[:N], m0 + m1[:S.MSG_LEN - 32], bytes.fromhex(sigh)))
+assert len(rows) == len(re.findall(r"function test_python_", sol)) == 37, len(rows)
 write("evm-t-sol.txt", rows)
