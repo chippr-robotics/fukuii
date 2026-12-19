@@ -135,7 +135,7 @@ class SenderRecoveriesSpec extends AnyFlatSpec with Matchers with SecureRandomBu
     counting.calls.get shouldBe 1
   }
 
-  it should "give None for an unrecoverable signature, prewarmed or not, as the inline path does" taggedAs (UnitTest) in {
+  it should "give None for an unrecoverable signature, prewarmed or not, as inline" taggedAs (UnitTest) in {
     val bad = unrecoverable(5)
     SignedTransaction.getSender(bad) shouldBe None
 
@@ -151,9 +151,7 @@ class SenderRecoveriesSpec extends AnyFlatSpec with Matchers with SecureRandomBu
     fresh.sender(bad) shouldBe None
   }
 
-  it should "keep a sender per chain id (#1629): a cell prewarmed under one is not used under another" taggedAs (
-    UnitTest
-  ) in {
+  it should "keep a sender per chain id (#1629)" taggedAs (UnitTest) in {
     val counting = new CountingRecover
     val ahead = new HeldExecutor
     val r = recoveries(counting, ahead = ahead)
@@ -165,9 +163,7 @@ class SenderRecoveriesSpec extends AnyFlatSpec with Matchers with SecureRandomBu
     r.sender(tx(11)) shouldBe Some(signer)
   }
 
-  it should "skip what is recovered or in flight, admit look-ahead only below capacity, and let urgent work evict" taggedAs (
-    UnitTest
-  ) in {
+  it should "admit look-ahead only below capacity, and let urgent work evict" taggedAs (UnitTest) in {
     val counting = new CountingRecover
     val urgent = new HeldExecutor
     val ahead = new HeldExecutor
@@ -185,9 +181,7 @@ class SenderRecoveriesSpec extends AnyFlatSpec with Matchers with SecureRandomBu
     counting.calls.get shouldBe 4
   }
 
-  it should "move a look-ahead cell to the urgent executor when its batch is picked, and recover it once" taggedAs (
-    UnitTest
-  ) in {
+  it should "move a look-ahead cell up when its batch is picked, recovered once" taggedAs (UnitTest) in {
     val counting = new CountingRecover
     val urgent = new HeldExecutor
     val ahead = new HeldExecutor

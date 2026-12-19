@@ -660,10 +660,8 @@ class BlockFetcher(
     val gone = before.readyBlocks.filterNot(b => kept.contains(b.hash))
     if gone.nonEmpty then onBlocksDropped(gone)
 
-  private def invalidating(state: BlockFetcherState)(
-      invalidate: BlockFetcherState => BlockFetcherState
-  ): BlockFetcherState =
-    val after = invalidate(state)
+  private def invalidating(state: BlockFetcherState)(f: BlockFetcherState => BlockFetcherState): BlockFetcherState =
+    val after = f(state)
     dropped(state, after)
     after
 

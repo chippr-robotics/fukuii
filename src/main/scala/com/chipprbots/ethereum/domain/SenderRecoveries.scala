@@ -57,8 +57,7 @@ final private[ethereum] class SenderRecoveries(
     // Scala 3 lazy vals are thread-safe: the first reader computes, a reader meanwhile waits.
     lazy val sender: Option[Address] = recover(tx, config)
 
-  private val recovered: Cache[Key, Address] =
-    CacheBuilder.newBuilder().maximumSize(recoveredCapacity).build()
+  private val recovered: Cache[Key, Address] = CacheBuilder.newBuilder().maximumSize(recoveredCapacity).build()
 
   // Insertion order. Guarded by `this`: one short critical section per transaction. At most `capacity`: a look-ahead
   // cell is admitted only below it, and an urgent one drops the oldest cell to make room (see `prewarm`).
@@ -76,9 +75,7 @@ final private[ethereum] class SenderRecoveries(
     if cell != null then
       val result = cell.sender
       result.foreach(address => recovered.put(key, address))
-      synchronized {
-        if inFlight.get(key) eq cell then inFlight.remove(key)
-      }
+      val _ = synchronized(inFlight.remove(key, cell))
       result
     else
       Option(recovered.getIfPresent(key)).orElse {
@@ -135,9 +132,8 @@ final private[ethereum] class SenderRecoveries(
     */
   def release(bodies: Seq[BlockBody])(implicit blockchainConfig: BlockchainConfig): Unit =
     val chainId = blockchainConfig.chainId.value
-    synchronized {
-      if !inFlight.isEmpty then bodies.foreach(_.transactionList.foreach(tx => inFlight.remove(Key(tx.hash, chainId))))
-    }
+    val keys = bodies.flatMap(_.transactionList.map(tx => Key(tx.hash, chainId)))
+    synchronized(keys.foreach(key => inFlight.remove(key)))
 
   // A worker computes a cell only while it is held: one asked for meanwhile is its caller's, one dropped is no one's.
   private def compute(entry: (Key, Cell)): Unit =
