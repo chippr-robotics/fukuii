@@ -123,7 +123,7 @@ class ChainSpecValidatorSpec extends AnyFlatSpec with Matchers:
       entry("etc").set("shanghai-timestamp", 1681338455L),
       "TimestampForkOnBlockDispatchChain",
       "'shanghai-timestamp'"
-    )
+    ).render should include("wasp-timestamp or stinger-timestamp")
   }
 
   "MessBlockMissing" should "refuse an ETC-family entry that does not declare mess" taggedAs UnitTest in {
