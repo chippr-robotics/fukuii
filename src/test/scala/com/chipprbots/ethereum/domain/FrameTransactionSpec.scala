@@ -23,8 +23,8 @@ import com.chipprbots.ethereum.utils.Config
 /** EIP-8141 type 0x06 against the EIP's own transaction hash vectors (EIP-8141 @ e20631d9,
   * `src/test/resources/eip8141/eips-e20631d9/`, provenance in its SOURCE.md): decode, byte-exact re-encode, the mixed
   * vector's signing preimage, proof digests, witness hash and resolved claims, through the domain codec and through the
-  * wire codec. The vectors' signature hashes, and so their identifying hashes, are SHAKE256 (EIPs PR-12954), which
-  * B-1009 brings; until then the 40-byte hash is PR-12931's `keccak40` (B-1008). Then the negative shapes: a decoder
+  * wire codec, and every vector's signature hashes (SHAKE256 of the signing preimage read to 40 bytes and its 32-byte
+  * prefix, EIPs PR-12954; B-1009) and identifying hash. Then the negative shapes: a decoder
   * that accepts two encodings of one transaction gives two hashes for it (watchword rule 3). Then the claim encoding
   * `k||m||key||msg` (EIPs PR-12931): its bounds, its resolution, its pricing and its place in the signature hash.
   */
@@ -96,6 +96,10 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
         val wide = ByteString(hex(str(v, "wideSigHash")))
         tx.frames.filter(_.isProof).map(f => FrameTransaction.resolveClaim(f.data, wide)) shouldBe
           strs(v, "resolvedClaims").map(h => Some(ByteString(hex(h))))
+        // and with the 40-byte hash the transaction gives itself (SHAKE256, B-1009)
+        val own = FrameTransaction.signatureHash40(tx)
+        tx.frames.filter(_.isProof).map(f => FrameTransaction.resolveClaim(f.data, own)) shouldBe
+          strs(v, "resolvedClaims").map(h => Some(ByteString(hex(h))))
       }
     }
   }
@@ -105,15 +109,16 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
     val tx = decodeRaw(hex(str(mixed, "rawTransaction")))
     val preimage = hex(str(mixed \ "partial", "signingPreimage"))
     Hex.toHexString(FrameTransaction.signingPreimage(tx)) shouldBe Hex.toHexString(preimage)
-    // INTERIM (B-1008, until B-1009's SHAKE256): PR-12931's keccak40 of the preimage, whose prefix is keccak256
-    FrameTransaction.signatureHash(tx) shouldBe ByteString(kec256(preimage))
+    // EIP-8141 @ e20631d9 "Signature Hash": shake256(preimage, 40), "SHAKE256 with a 320-bit output", the vector's
+    // wideSigHash (also Python's hashlib.shake_256(preimage).digest(40)); "Its first 32 bytes are not keccak(preimage)."
+    FrameTransaction.signatureHash40(tx) shouldBe ByteString(hex(str(mixed, "wideSigHash")))
     FrameTransaction.signatureHash40(tx) shouldBe
-      ByteString(hex("6b5cb99a8c6357846ac4ab4aef63fbbe333baf39b895cc68b07e50f9d78808a566b4d575f3f4bdad"))
+      ByteString(hex("75b2e1573150e3d0cc2d5b46ba13fdd7ba00df71ab5a20c435dcbfecc587859cca816c66b7889430"))
     FrameTransaction.signatureHash40(tx).take(32) shouldBe FrameTransaction.signatureHash(tx)
+    FrameTransaction.signatureHash(tx) should not be ByteString(kec256(preimage))
   }
 
-  // B-1009 turns this on: the vectors' hashes are SHAKE256 of the preimage (EIPs PR-12954).
-  ignore should "give every vector's signature hashes and identifying hash" taggedAs (UnitTest, ConsensusTest) in {
+  they should "give every vector's signature hashes and identifying hash" taggedAs (UnitTest, ConsensusTest) in {
     vectors.foreach { v =>
       withClue(str(v, "name")) {
         val tx = decodeRaw(hex(str(v, "rawTransaction")))

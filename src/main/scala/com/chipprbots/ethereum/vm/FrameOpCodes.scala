@@ -102,7 +102,10 @@ case object APPROVE extends OpCode(0xaa, 3, 0, _.G_zero):
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     state.config.calcMemCost(state.memory.size, state.stack.peek(0), state.stack.peek(1))
 
-/** TXPARAM (0xb0): transaction-scoped parameters. */
+/** TXPARAM (0xb0): transaction-scoped parameters. EIP-8141 @ e20631d9 (EIPs PR-12958) defines 0x00-0x04, 0x07 and
+  * 0x09-0x0B; 0x08, the signature hash before that revision, is now undefined, and an undefined `param` is an
+  * exceptional halt. Code tests for a claim over the signature hash with a zero `msg` to `HASCLAIM` instead.
+  */
 case object TXPARAM extends OpCode(0xb0, 1, 1, _.G_base):
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt = OpCode.NoGas
 
@@ -120,7 +123,6 @@ case object TXPARAM extends OpCode(0xb0, 1, 1, _.G_base):
           case 0x03 => Some(UInt256(tx.maxPriorityFeePerGas))
           case 0x04 => Some(UInt256(tx.maxFee))
           case 0x07 => Some(UInt256(BigInt(tx.blobVersionedHashes.size)))
-          case 0x08 => Some(UInt256(env.sigHash40.take(32)))
           case 0x09 => Some(UInt256(BigInt(tx.frames.size)))
           case 0x0a => Some(UInt256(BigInt(env.frameIndex)))
           case 0x0b => Some(UInt256(state.stateGasReservoir))
