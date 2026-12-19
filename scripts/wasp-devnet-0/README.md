@@ -57,3 +57,32 @@ implements Wasp adds its own keys for those three rules; nothing in this file st
 is deferred by ECIP-1132, so `eip3198FBlock` is absent.
 
 go-ethereum itself cannot run this chain: it has no ECIP-1017, Etchash (ECIP-1099) or the ETC fork set.
+
+## check.py: the Wasp transition against a live devnet
+
+`check.py` runs the Wasp checks (ECIP-1132, ECIP-1131) against one or two fukuii nodes over JSON-RPC. It needs Python
+with `eth_account` (0.13 or later, for type 4 transactions) and `rlp`; run it as `python3 -I check.py`. It reads the dev
+keys from `--accounts` (default `~/.local/share/fukuii-wasp-devnet-0/dev-accounts.json`, a JSON list of
+`{address, privateKey}`) inside the script and never prints a key.
+
+```bash
+python3 -I check.py --rpc http://127.0.0.1:18546 --rpc2 http://127.0.0.1:18547 --miner-control --out run.json
+```
+
+- `--rpc` is the node under test, which must be able to mine (`fukuii.mining.mining-enabled=true`); `--rpc2` is an
+  optional second node. `--miner-control` lets the script call `miner_start` on `--rpc` once a transaction needs a block, so
+  the pre-Wasp part can run with the miner stopped until the script has its transactions ready.
+- On a fresh devnet (head more than 60 blocks below the fork) it runs the pre-Wasp checks first (type 2 and type 4 refused,
+  the new opcodes invalid, `SELFDESTRUCT` deleting), waits until the head is `--past` (20) blocks beyond block 300, and
+  then runs the post-Wasp checks. On a devnet already past Wasp the pre-Wasp checks are reported SKIP, and everything that
+  can be judged afterwards still is: every header is scanned (no `baseFeePerGas` before block 300, `0x0` from it, the gas
+  limit not doubled), and each transaction is judged by the rules of the block that mined it.
+- Checks: peering and a common head; `eth_config` and `admin_nodeInfo.activeFork` before and after; the fork id values
+  (`0x7ba3b4da` then `0x1c8c3132`, computed per EIP-2124; the nodes expose no fork id over RPC, so a handshake that survives the
+  boundary is the evidence for the live value); a type 2 transaction (maxFee and tip 1 gwei) mining with the coinbase
+  receiving reward plus the full fee (no burn) and the sender debited exactly gas times price plus value; an EIP-7702
+  delegation of a throwaway account, a call through it and a transaction sent by the delegated account (the EIP-3607
+  exemption); `TSTORE`/`TLOAD`, `MCOPY`, `BASEFEE` (still invalid) and `SELFDESTRUCT` (EIP-6780: a pre-existing contract
+  only sweeps after Wasp, a contract destroyed in its creating transaction is deleted under both rules); ommers
+  included, and whether one straddles block 300.
+- The exit status is 1 if a row FAILs; NOTE and SKIP rows are not failures.
