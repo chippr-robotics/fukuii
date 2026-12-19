@@ -6252,7 +6252,7 @@ over every frame byte), T017 (the set-delegate operation of the default code) an
 </tr>
 <tr>
 <td>leanSPHINCS</td>
-<td>ethereum/lean-sphincs <code>formal/Scheme/Spec.lean</code> @ <code>e03316dff00781c6e11a9ddaba15d3f6b63a87d5</code> (T015): 36-byte public key, 5,646-byte signature, claim key <code>keccak256(pk)</code>, 21,200 gas; checked against leanVM through <code>py-lean-pq==0.23.0b3</code>, the verifier EELS fills with</td>
+<td>ethereum/lean-sphincs <code>formal/Scheme/Spec.lean</code> @ <code>e03316dff00781c6e11a9ddaba15d3f6b63a87d5</code> (T015): 36-byte public key, 5,646-byte signature, claim key <code>keccak256(pk)</code> at devnet-0 and the public key itself since B-1008 (e20631d9), 21,200 gas; checked against leanVM through <code>py-lean-pq==0.23.0b3</code>, the verifier EELS fills with</td>
 <td>ethereum/lean-sphincs @ <code>e03316df</code>: 36-byte public key, 5,646-byte signature, 21,200 gas</td>
 </tr>
 </tbody>
@@ -6391,7 +6391,7 @@ and any key makes the transaction invalid.</p>
 <tr>
 <td>TXPARAM, FRAMEDATALOAD, FRAMEDATACOPY, FRAMEPARAM, HASCLAIM (0xb0–0xb4)</td>
 <td><code>vm/FrameOpCodes.scala</code>, Bogotá table <code>EvmConfig.BogotaOpCodes</code></td>
-<td><code>FrameTxExecutionSpec</code> (TXPARAM 0x02/0x0A, HASCLAIM, FRAMEPARAM status; FRAMEDATALOAD and FRAMEDATACOPY of a frame's data, their halts on a proof frame's data (a zero-length copy included) and past the last frame; halt outside a frame transaction); <code>EvmConfigTimestampForkSpec</code> (table)</td>
+<td><code>FrameTxExecutionSpec</code> (TXPARAM 0x02/0x0A, HASCLAIM over memory at e20631d9: lengths 65/66/67/130/131, gas per word and expansion, the zero-msg sentinel, FRAMEPARAM status; FRAMEDATALOAD and FRAMEDATACOPY of a frame's data, their halts on a proof frame's data (a zero-length copy included) and past the last frame; halt outside a frame transaction); <code>EvmConfigTimestampForkSpec</code> (table)</td>
 <td>EIP text</td>
 <td>Done; no fixture yet</td>
 </tr>
