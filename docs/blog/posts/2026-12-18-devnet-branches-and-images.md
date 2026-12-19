@@ -85,11 +85,11 @@ docker pull chipprbots/fukuii:hegota-devnet-1
 ```
 
 Use the genesis and bootnodes the devnet publishes. Use the `<branch>-<commit>` tag when you want a build that does not move under
-you. The branch's runbook gives the exact start command once the devnet's configuration lands on it.
+you.
 
 **If you run a public network.** Nothing in your setup changes, and the next release after the removal will not list
 hegota-devnet-0. If you were running devnet-0 from a release, switch to `chipprbots/fukuii:hegota-devnet-0`. It is
-the same code that release ran.
+cut from release v0.15.8.
 
 **If you work on a client or on a proposal.** A devnet-breaking change can be made in fukuii without a decision about
 main. When a proposal later becomes a real fork, it is written again on staging against the final EIP text and reviewed
@@ -97,7 +97,7 @@ as consensus code. The devnet version is a prototype and is not merged across.
 
 ## What is next
 
-- Remove hegota-devnet-0 from main.
+- Ship the removal of hegota-devnet-0, which is on staging, in the next release.
 - Land the hegota-devnet-1 configuration on its branch when the devnet's genesis is out, and the Wasp work on
   `wasp-devnet-0`.
 - Consider joining the ethpandaops builder itself, after a fukuii devnet image has run on a public devnet. That is not

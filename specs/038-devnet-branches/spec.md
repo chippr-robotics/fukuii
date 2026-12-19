@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-18
 
-**Status**: Active (2026-12-18). The CI side landed in #2409 (B-1021) and the first image of each branch is published; the removal of hegota-devnet-0 from main (B-1022) and the chain configuration on the branches (B-1017, B-1023) are still to do.
+**Status**: Active (2026-12-18). The CI side landed in #2409 (B-1021) and the first image of each branch is published; the removal of hegota-devnet-0 (B-1022) is on staging for the next release; the chain configuration on the branches (B-1017, B-1023) is still to do.
 
 **In flight**: B-1029 (this spec and its blog post), B-1022
 
@@ -75,7 +75,7 @@ CI runs Tier 1 and skips Tier 2 and coverage. Merge it, and check that the image
 **Acceptance Scenarios**:
 
 1. **Given** a branch named `<fork>-devnet-<n>`, **When** a PR targets it, **Then** CI runs the fast path of staging
-   and does not run the main-only gates.
+   and runs the same gates as a staging PR.
 2. **Given** a PR is merged into a devnet branch, **When** the push lands, **Then** the distribution zip and the image
    are built.
 3. **Given** a devnet is retired, **When** its nodes stop, **Then** its branch and last image remain, and its backlog
@@ -140,8 +140,8 @@ release.
 - **FR-004**: A devnet's chain configuration, genesis, launcher entry, scripts, and any protocol change that breaks an
   earlier devnet MUST live only on its branch. They MUST NOT be in main's or staging's chain lists, and a devnet MUST
   NOT be a built-in network of a release.
-- **FR-005**: PRs into a devnet branch MUST get CI on staging's fast path (Tier 1, no Tier 2, no coverage run, no
-  main-only gates). The distribution zip MUST be built on the push after merge.
+- **FR-005**: PRs into a devnet branch MUST get CI on staging's fast path (Tier 1, no Tier 2, no coverage run: the same
+  gates as a staging PR). The distribution zip MUST be built on the push after merge.
 - **FR-006**: Starting, keeping current, and retiring a devnet MUST be documented in
   `docs/development/devnet-branches.md`, including the list of current branches.
 - **FR-007**: hegota-devnet-0's configuration MUST be removed from main (B-1022) after `hegota-devnet-0` carries it, and
@@ -199,7 +199,7 @@ release.
 | --- | --- |
 | B-1021, #2409: workflow, CI triggers, `docs/development/devnet-branches.md` | Done (merged 2026-12-18) |
 | B-1022: remove hegota-devnet-0 from main | In progress |
-| First image from each of the three branches | Done: `hegota-devnet-0-35afb81`, `hegota-devnet-1-33bb698`, `wasp-devnet-0-33bb698` (2026-12-19) |
+| First image from each of the three branches | Done: `hegota-devnet-0-35afb81`, `hegota-devnet-1-33bb698`, `wasp-devnet-0-33bb698` |
 | B-1007 (devnet-1 config), B-1023 (Wasp config) | Open |
 | Blog post (B-1029) | With this spec |
 
