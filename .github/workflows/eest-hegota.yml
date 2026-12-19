@@ -1,7 +1,8 @@
 name: EEST Hegota
 
-# Replays the hegota-devnet-0 fixture release (execution-specs tests-hegota-devnet@v0.1.0) for Bogotá, the EL fork
-# of hegota-devnet-0 (spec 033 T002, B-761). Declared in .github/gates.yml as `eest-hegota`, tier informational.
+# Replays the Hegotá devnet fixture release (execution-specs tests-hegota-devnet@v0.1.0) for Bogotá, the EL fork
+# Hegotá devnets run (spec 033 T002, B-761). No shipped chain schedules Bogotá; this is the regression check for the
+# dormant EIP-8141/7851/8151/8483 code, and needs no devnet chain conf. Declared in .github/gates.yml as `eest-hegota`, tier informational.
 #
 #   1. EestFixtureCorpusSpec replays the Bogotá and Amsterdam->Bogotá blockchain_tests (3,963) and the release's
 #      BPO scenarios on Amsterdam and Bogotá (859: a BPO3 raising or lowering the blob parameters, at genesis and at

@@ -506,8 +506,8 @@ so an old conf that parked it there still loads), and the message names the keys
 ETH-family chains (`network-type = "eth"`) activate post-merge forks by timestamp (Unix seconds, integers):
 `shanghai-timestamp`, `cancun-timestamp`, `prague-timestamp`, `osaka-timestamp`, `bpo1-timestamp` ..
 `bpo5-timestamp`, `amsterdam-timestamp`, `bogota-timestamp`. Each is go-ethereum's genesis `config.<fork>Time`.
-ETC-family chains declare none of them. `bogota-timestamp` (Hegotá's execution-layer fork) is set by one shipped
-chain only, hegota-devnet-0; it runs Amsterdam's rules until EIP-8141 is implemented, and it needs
+ETC-family chains declare none of them. `bogota-timestamp` (Hegotá's execution-layer fork) is set by no shipped
+chain (it is dormant; a devnet declares it in its own branch or a custom chain config), and it needs
 `amsterdam-timestamp` at or before it.
 
 Blob parameters (EIP-7840 `blobSchedule`, EIP-7892 BPO forks) are per chain, in `blob-schedule`, one entry per

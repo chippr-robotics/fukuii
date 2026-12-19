@@ -180,6 +180,7 @@ nav:
       - CI/CD: development/ci-cd.md
       - Cryptography Bill of Materials: development/cbom.md
       - Branch Protection: development/branch-protection.md
+      - Devnet Branches: development/devnet-branches.md
       - Codespaces: development/codespaces.md
       - Spec Lifecycle: development/spec-lifecycle.md
       - fukuii-project relationship: development/fukuii-project.md
@@ -191,7 +192,6 @@ nav:
       - Ethereum Tests: testing/ETHEREUM_TESTS_CI_INTEGRATION.md
       - KPI Monitoring: testing/KPI_MONITORING_GUIDE.md
       - Performance Baselines: testing/PERFORMANCE_BASELINES.md
-      - hegota-devnet-0 Test Plan: testing/HEGOTA_DEVNET_0_TEST_PLAN.md
   
   - API Reference:
     - api/README.md

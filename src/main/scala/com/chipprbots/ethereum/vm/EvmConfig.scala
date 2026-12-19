@@ -168,8 +168,8 @@ object EvmConfig:
       config = config
         .copy(feeSchedule = new FeeSchedule.AmsterdamFeeSchedule, opCodeList = AmsterdamOpCodes)
         .withAmsterdamEips
-    // Bogotá, Hegotá's execution-layer fork (ETH-family only, spec 032 FR-012). Of the shipped configs only
-    // hegota-devnet-0 declares `bogota-timestamp` (spec 033 T009). Its rules are Amsterdam's until EIP-8141 (slice 8),
+    // Bogotá, Hegotá's execution-layer fork (ETH-family only, spec 032 FR-012). No shipped config
+    // declares `bogota-timestamp` (spec 033 T009; a devnet branch or custom chain conf may). Its rules are Amsterdam's until EIP-8141 (slice 8),
     // as go-ethereum's `newBogotaInstructionSet` is `newAmsterdamInstructionSet` (core/vm/jump_table.go, master
     // 91bc0a9). A chain conf that declares Bogotá declares Amsterdam at or before it (BlockchainConfig refuses
     // otherwise), so on any loaded chain this overlay restates the Amsterdam one above; EIP-8141, EIP-8151 (spec 033

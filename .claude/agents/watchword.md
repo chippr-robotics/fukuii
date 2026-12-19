@@ -93,8 +93,8 @@ readings to the user with the EIP text.
 (`tests-hegota-devnet@vX`; `tests-bogota-devnet@vX` before December 2026), and the devnet that runs it (D9). A
 revision without all three is not a target. Where the EIP text and EELS `forks/bogota` differ (frame-mode numbering
 did at `7188434f`), the EELS commit the fixtures were filled from decides: record the difference, and follow the
-fixtures. The target since 2026-12-11 is hegota-devnet-0 with `tests-hegota-devnet@v0.1.0` (bogota-devnet-3 was
-skipped): the triple and every EIP's pin are in spec 033's `research.md`. Every EIP here is Draft: `eip-8141.md` had
+fixtures. The first target (2026-12-11) was hegota-devnet-0 with `tests-hegota-devnet@v0.1.0` (bogota-devnet-3 was
+skipped); devnet work now lives on per-devnet branches (hegota-devnet-1 is current), never in main's chain lists: the triple and every EIP's pin are in spec 033's `research.md`. Every EIP here is Draft: `eip-8141.md` had
 82 commits between January and December 2026, and its pin moved twice in the devnet's launch week.
 
 Status when this file was written (EIPs commit `7188434f`, 2026-12-05). Re-check every row before relying on it.
@@ -103,7 +103,7 @@ Status when this file was written (EIPs commit `7188434f`, 2026-12-05). Re-check
 | --- | --- | --- |
 | Frame transaction | EIP-8141: type `0x06`; modes `DEFAULT` 0, `VERIFY` 1, `SENDER` 2, `PROOF` 3; `APPROVE` `0xaa`; `TXPARAM` `0xb0` … `HASCLAIM` `0xb4`; protocol verifiers `SECP256K1_VERIFIER`, `LEANSPHINCS_VERIFIER` (`P256_VERIFIER` was removed by `2a8d5a46`) | Draft; Scheduled for Inclusion in Hegotá (EIP-8081) |
 | Frame extensions | 8250 keyed nonces and 8272 recent roots (Considered for Hegotá); 8266, 8209, 8288, 8397, 8455, 7906; 8437 eth/75 | Draft. ETC Frames: 8250 and 7906 MAY, 8272 MUST NOT (research § 2b) |
-| ECDSA retirement | 7851 `SETSELFDELEGATE` and the `0xef0101` prefix (on hegota-devnet-0, where it replaced 8298 `SETCODEFROM`), 8151 account-code-restricted ecRecover, 8425 quantum freeze | Draft. ETC: opt-in per account only |
+| ECDSA retirement | 7851 `SETSELFDELEGATE` and the `0xef0101` prefix (on the hegota devnets, where it replaced 8298 `SETCODEFROM`), 8151 account-code-restricted ecRecover, 8425 quantum freeze | Draft. ETC: opt-in per account only |
 | PQ precompiles | 7932 registry; 8051 ML-DSA (+ Keccak variant); 8052 Falcon-512; 8355 ML-DSA-44/65/87 at `0x12`–`0x14` (Proposed for Hegotá); 7619; 7885 NTT | Draft |
 | Competing formats | 8197 CATX, 8202 scheme-agile tx, 8164 native key delegation, 8130 keystore accounts | Draft. Know them for review; implement none without the user's decision |
 | Prerequisites | 8141's `requires`: 1559, 2718, 2780, 3529, 3607, 4844, 7594, 7702, 7708, 7778, 7825, 7976, 8037; 7928 BAL | ETH: in the Amsterdam work (`docs/specifications/GLAMSTERDAM.md`). ETC: per-EIP flags from spec 032 slice 3 |

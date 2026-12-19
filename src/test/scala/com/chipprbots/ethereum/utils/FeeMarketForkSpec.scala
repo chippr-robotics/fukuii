@@ -37,7 +37,6 @@ class FeeMarketForkSpec extends AnyFlatSpec with Matchers:
       "sepolia" -> 0,
       "hoodi" -> 0,
       "plataberget" -> 0,
-      "hegota-devnet-0" -> 0,
       "hive" -> Unscheduled
     )
 

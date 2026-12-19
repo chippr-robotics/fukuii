@@ -265,7 +265,7 @@ class ConfigValidatorSpec extends AnyFlatSpec with Matchers with org.scalatest.L
         .getConfig("fukuii")
         .withValue("state.path-live", com.typesafe.config.ConfigValueFactory.fromAnyRef(true))
         .withValue("sync.do-snap-sync", com.typesafe.config.ConfigValueFactory.fromAnyRef(true))
-    Seq("etc", "mordor", "sepolia", "eth", "hoodi", "plataberget", "hegota-devnet-0").foreach { network =>
+    Seq("etc", "mordor", "sepolia", "eth", "hoodi", "plataberget").foreach { network =>
       withClue(network)(ConfigValidator.stateGuardErrors(guarded(network)) shouldBe empty)
     }
     ConfigValidator.stateGuardErrors(cfg("state.path-live = false\nsync.snap-sync.storage-scheme = \"hash\"")) shouldBe
