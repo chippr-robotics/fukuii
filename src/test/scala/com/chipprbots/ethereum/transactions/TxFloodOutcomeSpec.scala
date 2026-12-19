@@ -72,7 +72,7 @@ class TxFloodOutcomeSpec extends AnyFlatSpec with Matchers:
     Rejection.FrameExpiresSoon(n, n, n) -> Outcome.NotCounted, // fukuii's own expiry margin (B-858 S3)
     Rejection.FramePayerExposure(addr, n, n, n) -> Outcome.Counted,
     Rejection.FramePaymasterCap(addr, 1) -> Outcome.Counted,
-    Rejection.FrameSignerCap(addr, "x", 1) -> Outcome.Counted,
+    Rejection.FrameSignerCap(addr, 1) -> Outcome.Counted,
     Rejection.FrameCapacityUnderpriced -> Outcome.Counted,
     Rejection.FrameSenderPending -> Outcome.Counted,
     Rejection.NonceTooHigh(n, n) -> Outcome.Counted,

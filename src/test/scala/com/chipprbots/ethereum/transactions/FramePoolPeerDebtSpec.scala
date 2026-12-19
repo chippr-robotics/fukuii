@@ -3661,7 +3661,7 @@ class FramePoolPeerDebtSpec
       Rejection.AlreadyReserved
     )
     val kept = Seq(
-      Rejection.FrameSignerCap(Address(4), "signature-hash", 16),
+      Rejection.FrameSignerCap(Address(4), 16),
       Rejection.FrameCapacityUnderpriced,
       Rejection.ReplaceUnderpriced,
       Rejection.TypeNotSupported(FrameTransaction.Type, "Amsterdam"),

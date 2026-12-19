@@ -345,22 +345,26 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     FramePrefixSimulator.CodeClass.of(code("ef0100" + hex(Helper).drop(2))) shouldBe Rejected
   }
 
-  "a prefix that calls ECRECOVER" should "record the recovered signer, its class and the signature-hash digest" taggedAs (
+  "a prefix that calls ECRECOVER" should "record the recovered signer and its class" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
     val (deps, _, _) = signerRun(h => recovers(h) + Approve)
     deps.map(_.signers) shouldBe Right(Map(Signer -> FramePrefixSimulator.CodeClass.Permitted))
-    deps.map(_.signerReads) shouldBe Right(Set(FramePrefixSimulator.SignerRead(Signer, 1, overSigHash = true)))
     // the set is complete: no re-simulation at every head any more
     deps.map(_.always) shouldBe Right(false)
     // and the signer is not a code dependency: its code hash is not what the prefix depends on, its class is
     deps.map(_.accounts.contains(Signer)) shouldBe Right(false)
   }
 
-  it should "tell a recovery over any other digest" taggedAs (UnitTest, ConsensusTest) in {
-    signerRun(_ => recovers(OtherDigest) + Approve)._1.map(_.signerReads) shouldBe
-      Right(Set(FramePrefixSimulator.SignerRead(Signer, 1, overSigHash = false)))
+  it should "record a recovery over any digest alike (EIPs#12967: the signature hash is no longer told apart)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    signerRun(_ => recovers(OtherDigest) + Approve)._1.map(_.signers) shouldBe
+      Right(Map(Signer -> FramePrefixSimulator.CodeClass.Permitted))
+    signerRun(h => recovers(h) + Approve)._1.map(_.signers) shouldBe
+      Right(Map(Signer -> FramePrefixSimulator.CodeClass.Permitted))
   }
 
   it should "record it through every call opcode, and through a contract the prefix calls" taggedAs (
@@ -374,7 +378,7 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     }
     // the wallet STATICCALLs the relay, whose code calls ECRECOVER (depth 2)
     val (viaRelay, _, _) = signerRun(_ => staticCall(Relay) + Approve, relayCode = h => recovers(h) + "00")
-    viaRelay.map(_.signerReads) shouldBe Right(Set(FramePrefixSimulator.SignerRead(Signer, 1, overSigHash = true)))
+    viaRelay.map(_.signers.keySet) shouldBe Right(Set(Signer))
   }
 
   it should "record a signer the code check rejected, whose call returned nothing" taggedAs (
@@ -411,7 +415,7 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     rdeps.unchangedIn(withCode(wr, Signer, code("ef0100" + hex(Helper)))) shouldBe false
   }
 
-  it should "read the digest as the precompile reads its input: zero-padded when short, cut at 128 bytes" taggedAs (
+  it should "read the input as the precompile reads it: zero-padded when short, cut at 128 bytes" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
@@ -424,16 +428,16 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
       .find(k => ECDSASignature.sign(sigHash.toArray, k).s % 256 == 0)
       .getOrElse(fail("no key in 4096 signs this hash with an s ending in a zero byte"))
     def run(argsSize: Int) =
-      simulate(FrameTestTxs.ecRecoverCode(sigHash, key, argsSize = argsSize) + Approve).map(_.signerReads)
-    val overSigHash = Right(Set(FramePrefixSimulator.SignerRead(Address(key), 1, overSigHash = true)))
-    // shorter than 128 bytes: the digest is the input's first 32 bytes, as for a full input
-    run(127) shouldBe overSigHash
+      simulate(FrameTestTxs.ecRecoverCode(sigHash, key, argsSize = argsSize) + Approve).map(_.signers.keySet)
+    val recovered = Right(Set(Address(key)))
+    // shorter than 128 bytes: the missing bytes are zero, and the recovery is the one of a full input
+    run(127) shouldBe recovered
     // longer than 128 bytes: the precompile reads the first 128, and so does the record
-    run(160) shouldBe overSigHash
+    run(160) shouldBe recovered
     // shorter than 128 bytes with `v` cut: recovery fails, nothing is read, nothing recorded
     run(63) shouldBe Right(Set.empty)
     // shorter than 32 bytes: `v`, `r` and `s` are zero, so no input this short recovers an address, over the signature
-    // hash or any other digest; the digest split never sees one
+    // hash or any other digest
     run(31) shouldBe Right(Set.empty)
     run(0) shouldBe Right(Set.empty)
   }
@@ -615,7 +619,7 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
       Right(FramePrefixSimulator.Fields(nonce = false, balance = true, code = true))
   }
 
-  "a pay frame that calls ECRECOVER" should "record the paymaster's signer in the pay frame, and never tx.sender" taggedAs (
+  "a pay frame that calls ECRECOVER" should "record the paymaster's signer, and never tx.sender" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
@@ -628,9 +632,8 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     def run(paymasterCode: String) =
       val w = withCode(world(Approve), Paymaster, code(paymasterCode), balance = Initial)
       FramePrefixSimulator.simulate(tx, PrefixBounds(2, None, Paymaster), head, w)
-    // the paymaster's code recovers a third party over the signature hash, in frame 2 (the pay frame)
-    run(recovers(sigHash) + ApprovePayment).map(_.signerReads) shouldBe
-      Right(Set(FramePrefixSimulator.SignerRead(Signer, 2, overSigHash = true)))
+    // the paymaster's code recovers a third party, in frame 2 (the pay frame): a signer like any other (EIPs#12967)
+    run(recovers(sigHash) + ApprovePayment).map(_.signers.keySet) shouldBe Right(Set(Signer))
     // recovering tx.sender adds no signer dependency ("its code is already a dependency of the transaction")
     run(FrameTestTxs.ecRecoverCode(sigHash, senderKeyPair) + ApprovePayment).map(_.signers) shouldBe Right(Map.empty)
   }
@@ -646,7 +649,7 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     val off = pre.length / 2 + 17
     code(pre + f"61$n%04x" + f"61$off%04x" + "5f39" + "5f" + f"61$n%04x" + "5f5f" + "f550" + "00") ++ init
 
-  "a deploy frame that calls ECRECOVER" should "record each signer in the deploy frame, from the factory and the init code" taggedAs (
+  "a deploy frame that calls ECRECOVER" should "record each signer of the deploy frame, from the factory and the init code" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
@@ -656,12 +659,6 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     val init = initCode(prelude = recovers(OtherDigest))
     val sender = create2Target(init)
     val deps = deploying(sender, factoryRunning(FrameTestTxs.ecRecoverCode(OtherDigest, second), init))
-    deps.map(_.signerReads) shouldBe Right(
-      Set(
-        FramePrefixSimulator.SignerRead(Signer, 1, overSigHash = false),
-        FramePrefixSimulator.SignerRead(Address(second), 1, overSigHash = false)
-      )
-    )
     deps.map(_.signers) shouldBe Right(Map(Signer -> Permitted, Address(second) -> Permitted))
     // the sender, whose code the deploy installs, is tracked as the sender (all fields), never as a signer
     deps.map(_.signers.contains(sender)) shouldBe Right(false)
@@ -692,7 +689,6 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     val deps = run(vouching)
     // the prefix passed, so the call returned the signer's address: the output was not empty
     deps.map(_.signers) shouldBe Right(Map(Signer -> Rejected))
-    deps.map(_.signerReads) shouldBe Right(Set(FramePrefixSimulator.SignerRead(Signer, 1, overSigHash = false)))
     // the same signer without the vouch: the code check rejects, ECRECOVER returns nothing, and the factory reverts;
     // no code is installed at the sender, whose `self_verify` (frame 2) then has no code to approve with and no claim
     run("00") shouldBe Left(Failure.Invalid("VERIFY frame 2 failed"))

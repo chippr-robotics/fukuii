@@ -1155,6 +1155,13 @@ has no signer class, no per-signer count and no split (`config.go`, `prefix.go`:
 `MaxPendingTxsUsingNonCanonicalPaymaster` and the 1,024 slots). It ignores the sender exception (the sender is a code
 dependency anyway). So the limit and its numbers have no reference client to compare with.
 
+**Superseded (B-1033, 2026-12-19).** ethereum/EIPs#12967 (merged 2026-12-17, master a6ff8bb46c) removed the digest
+split, the per-paymaster `pay` tallies and the canonical paymaster signer rule: "A node should limit how many pending
+transactions may depend on any one recovered address ... When the limit is full, nodes may keep the transactions with
+the highest fees". fukuii now has one tally per address in transactions (`txPool.frame-signers.limit`, 16), a full
+tally giving up its lowest transaction to a newcomer that outranks it; `FramePrefixSimulator` no longer compares the
+`ecRecover` input with the signature hash. The text below describes the code before that change.
+
 **What fukuii does.**
 
 | Rule | fukuii |
