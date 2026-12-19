@@ -8,7 +8,7 @@
 
 **In flight**: B-936 (cloud session zen-meitner), spec PR pending
 
-**Release**: targets the release before the next live fork fukuii follows (Glamsterdam on its remaining networks, Hegotá, or ETC Fork 1)
+**Release**: targets the release before the next live fork fukuii follows (Glamsterdam on its remaining networks, Hegotá, or Wasp)
 
 **Input**: User description: "Fork activation celebration: when the canonical head first crosses a scheduled hard fork live (ETH timestamp forks such as Amsterdam/Glamsterdam on remaining networks and Hegotá/Bogotá; ETC Fork 1 and Fork 2, provisionally named Wasp and Stinger), fukuii logs a verifiable banner (network, fork, block number/hash/timestamp, old/new fork id) with fukuii's own ASCII art, fires once per process, only for live crossings (not historic forks during sync), and the TUI Chain view shows the event; explore more exciting TUI presentations."
 
@@ -26,7 +26,7 @@ More forks are coming:
 
 - Glamsterdam (Amsterdam) on the networks that have not activated it yet;
 - Hegotá (Bogotá on the execution layer);
-- on Ethereum Classic, ETC Fork 1 and ETC Fork 2. The working names are **Wasp** and **Stinger**; they are not final.
+- on Ethereum Classic, Wasp and Stinger. The fork names are **Wasp** (ECIP-1132) and **Stinger** (ECIP-1133); since #2415 the code and the config keys use them. The text first called them "ETC Fork 1" and "ETC Fork 2".
 
 Each is a chance to show, verifiably, that fukuii is on the right chain, and to give operators something worth
 sharing.
@@ -52,9 +52,9 @@ it matches the block and the fork id computed independently.
 1. **Given** an ETH-family node following the chain head, with a fork scheduled by timestamp, **When** the first
    canonical block whose timestamp is at or after the activation is imported, **Then** the log shows one banner. The
    banner names the network, the fork, that block's number, hash and timestamp, and the old and new fork ids.
-2. **Given** an ETC-family node mining or following the head, with ETC Fork 1 scheduled by block number, **When** the
+2. **Given** an ETC-family node mining or following the head, with Wasp scheduled by block number, **When** the
    activation block becomes canonical, **Then** the log shows one banner with the same facts.
-3. **Given** the same for ETC Fork 1 scheduled by timestamp instead, **Then** the banner appears at the first canonical
+3. **Given** the same for Wasp scheduled by timestamp instead, **Then** the banner appears at the first canonical
    block whose timestamp is at or after the activation.
 4. **Given** the banner has appeared, **When** more blocks under the same fork are imported, **Then** no further banner
    appears for that fork.
@@ -154,7 +154,7 @@ shown are correct and decrease to the crossing.
 - **Clock skew**: on a timestamp fork, the live window is judged against the block's timestamp and the local clock. A
   badly skewed local clock may suppress the banner. It must never produce a false banner for a block that did not
   cross a fork.
-- **Name changes**: ETC Fork 1 / Fork 2 may get final names other than Wasp and Stinger. The name shown comes from one
+- **Name changes**: Wasp / Stinger could be renamed again. The name shown comes from one
   place in the code or configuration, so a rename is a one-line change.
 
 ## Requirements *(mandatory)*
@@ -162,7 +162,7 @@ shown are correct and decrease to the crossing.
 ### Functional Requirements
 
 - **FR-001**: The node MUST detect the first live crossing of every fork in its chain's schedule, on both chain
-  families. That covers ETH timestamp forks, ETC block-number forks, and ETC Fork 1 / Fork 2 by block number or
+  families. That covers ETH timestamp forks, ETC block-number forks, and Wasp / Stinger by block number or
   timestamp. "Crossing" means the canonical head moves from a block that is not under the fork to one that is.
 - **FR-002**: Detection MUST be read-only with respect to consensus. It reads the same fork schedule that block
   execution reads and changes nothing in validation, execution or import.
@@ -189,8 +189,8 @@ shown are correct and decrease to the crossing.
 - **FR-010**: The TUI MUST present a live crossing as a distinct event, in each graphics mode (pixel, block, text) and
   at each layout tier. It must not stop the node's status from updating.
 - **FR-011**: The Chain view MUST show which forks this node crossed live, with the FR-009 details.
-- **FR-012**: The display name of each fork MUST come from one place. That allows provisional names (Wasp, Stinger
-  for ETC Fork 1 / Fork 2) and later renames without touching the detection logic.
+- **FR-012**: The display name of each fork MUST come from one place. That allows names such as Wasp and Stinger
+  (first called ETC Fork 1 and Fork 2) and later renames without touching the detection logic.
 - **FR-013**: An operator MUST be able to turn off the banner art (keeping the factual line), and the TUI event
   animation.
 - **FR-014** (P3): The node SHOULD show a countdown to the next scheduled fork in the TUI, in blocks or time, within
@@ -201,8 +201,8 @@ shown are correct and decrease to the crossing.
 - **Fork crossing**: one fork, or several sharing an activation, crossed by this node. It records the fork names, the
   network, the crossing block (number, hash, timestamp), the fork id before and after, the wall-clock time of import,
   and whether it was live.
-- **Fork display name**: the name shown for a fork in the banner and the TUI. For ETC Fork 1 / Fork 2 it is
-  provisional (Wasp, Stinger), separate from the configuration keys (`etc-fork-1-*`, `etc-fork-2-*`) and from the
+- **Fork display name**: the name shown for a fork in the banner and the TUI. For Wasp / Stinger it is
+  a display name, separate from the configuration keys (`wasp-*`, `stinger-*`) and from the
   internal identifiers.
 
 ## Success Criteria *(mandatory)*
@@ -215,7 +215,7 @@ shown are correct and decrease to the crossing.
 - **SC-003**: Every value in a banner from a devnet crossing matches an independent source: the block from a second
   client, and the fork id from EIP-2124's published test vectors or a second client's handshake.
 - **SC-004**: The first live crossing after the feature ships (whichever of Glamsterdam on another network, Hegotá
-  or ETC Fork 1 comes first) produces a banner that a reader can verify against a public explorer within one minute.
+  or Wasp comes first) produces a banner that a reader can verify against a public explorer within one minute.
 - **SC-005**: The TUI event is shown in all three graphics modes and at every layout tier, with the node's status
   still updating during it.
 - **SC-006**: Import time per block shows no measurable change with the feature enabled. The detection is one
@@ -231,7 +231,7 @@ shown are correct and decrease to the crossing.
   derive them from genesis time, and they would not be first-hand data.
 - The art is original to fukuii and can build on the existing creature logo (spec 027) and the TUI graphics modes
   (spec 029). Per-fork designs are welcome but not required for the first version.
-- Wasp and Stinger are working names for ETC Fork 1 and Fork 2, aligned with current ETC discussion. They are
+- Wasp and Stinger are the names of ETC's first two forks after Spiral (first drafted as "ETC Fork 1" and "ETC Fork 2"). They are
   display names only (FR-012), and changing them changes no configuration key.
 - Announcing a crossing outside the node (a Discord post, a blog post) is the crier agent's job after the event. It is
   out of scope here; the banner provides the verifiable facts such a post would quote.
