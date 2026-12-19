@@ -1,0 +1,74 @@
+{
+  "config": {
+    "networkId": 61132,
+    "chainId": 61132,
+    "eip2FBlock": 0,
+    "eip7FBlock": 0,
+    "eip150Block": 0,
+    "eip155Block": 0,
+    "eip160Block": 0,
+    "eip161FBlock": 0,
+    "eip170FBlock": 0,
+    "eip100FBlock": 0,
+    "eip140FBlock": 0,
+    "eip198FBlock": 0,
+    "eip211FBlock": 0,
+    "eip212FBlock": 0,
+    "eip213FBlock": 0,
+    "eip214FBlock": 0,
+    "eip658FBlock": 0,
+    "eip145FBlock": 0,
+    "eip1014FBlock": 0,
+    "eip1052FBlock": 0,
+    "eip152FBlock": 0,
+    "eip1108FBlock": 0,
+    "eip1344FBlock": 0,
+    "eip1884FBlock": 0,
+    "eip2028FBlock": 0,
+    "eip2200FBlock": 0,
+    "eip2565FBlock": 0,
+    "eip2718FBlock": 0,
+    "eip2929FBlock": 0,
+    "eip2930FBlock": 0,
+    "eip3529FBlock": 0,
+    "eip3541FBlock": 0,
+    "eip3651FBlock": 0,
+    "eip3855FBlock": 0,
+    "eip3860FBlock": 0,
+    "eip6049FBlock": 0,
+    "ecip1099FBlock": 0,
+    "disposalBlock": 0,
+    "ecip1017FBlock": 0,
+    "ecip1017EraRounds": 10000,
+    "eip1153FBlock": 300,
+    "eip5656FBlock": 300,
+    "eip6780FBlock": 300,
+    "eip1559FBlock": 300,
+    "ethash": {},
+    "requireBlockHashes": {}
+  },
+  "nonce": "0x0000000000000042",
+  "timestamp": "0x6b25c900",
+  "extraData": "0x776173702d6465766e65742d30",
+  "gasLimit": "0x7a1200",
+  "difficulty": "0x20000",
+  "mixHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+  "coinbase": "0x0000000000000000000000000000000000000000",
+  "alloc": {
+    "0xc91f40f8465be7a5a19b57444e4567d5597146b4": {
+      "balance": "1000000000000000000000000"
+    },
+    "0xaea3c0b2fb70f8fd9f2d3b2ecf288c930cb2f047": {
+      "balance": "1000000000000000000000000"
+    },
+    "0xc74c53db190a0e65cb77fc199a4e8e200d533375": {
+      "balance": "1000000000000000000000000"
+    },
+    "0xbb3a3f2257e6e40bfab5549a83dbcb78ed2e9d0a": {
+      "balance": "1000000000000000000000000"
+    }
+  },
+  "number": "0x0",
+  "gasUsed": "0x0",
+  "parentHash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+}
