@@ -214,6 +214,8 @@ abstract class BaseNode extends Node:
     case StartStep.CheckTls => checkTlsAtStart()
     // spec 031 S2 (B-771): the dark stratum JobManager's keys, and the chain it may run on, before anything binds
     case StartStep.CheckStratumJobs => checkStratumJobsAtStart()
+    // spec 036: a bad `fukuii.fork-banner` refuses the start here, not after the listeners are up
+    case StartStep.CheckForkBanner => checkForkBannerAtStart()
     // the identity-rules file reloads from here on (spec 030 FR-033); each TLS listener registers itself as it binds
     case StartStep.StartIdentityReload => startIdentityReload()
     // Phase 0: the TUI's frames, so its splash and "starting node" move while the node starts. The probe that feeds it
@@ -656,7 +658,10 @@ abstract class BaseNode extends Node:
 
   // On the unified state layout too since spec 018 C5a part 10: a SNAP sync hands its state off onto it, and the
   // overlay follows side branches and reorganisations from there.
-  private def startSyncController(): Unit = syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+  // the fork crossing observer (spec 036) first: it reads the head the node starts from, before the sync moves it
+  private def startSyncController(): Unit =
+    startForkCrossingObserver()
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
 
   private def startMining(): Unit =
     // A node that produces blocks takes transactions from peers: core-geth's StartMining calls
@@ -767,6 +772,11 @@ abstract class BaseNode extends Node:
         if progress.minersStarted.compareAndSet(false, true) then stratumMiners.foreach(_.start())
       }
     }
+
+  /** The fork banner's settings (spec 036), read before anything binds: a bad one refuses the start in one line. */
+  private def checkForkBannerAtStart(): Unit =
+    try forkBannerConfig: Unit
+    catch case e: Exception => throw StdNode.startupRefusal(s"fukuii.fork-banner: ${e.getMessage}")
 
   /** The pre-bind TLS pass: refuses the start on the first misconfiguration, logs one line per TLS listener. */
   private def checkTlsAtStart(): Unit =
@@ -1071,6 +1081,8 @@ abstract class BaseNode extends Node:
               miners = stratumMiners.fold(() => Vector.empty[MinerRow])(m => () => StratumReader.minerRows(m))
             )
           ),
+        // Spec 036: the forks this node crossed live, for the fork event and the Chain view.
+        forkCrossings = () => forkCrossingRecord.all,
         // The fork id the handshake tells a peer (EIP-2124, EIP-6122), computed the same way, for display.
         forkId = () =>
           blockchainReader.getBestBlockHeader.map { head =>
@@ -1148,7 +1160,8 @@ abstract class BaseNode extends Node:
       wsPort = opt(c.getInt("network.rpc.ws.port")).getOrElse(0),
       ipcEnabled = opt(c.getBoolean("network.rpc.ipc.enabled")).getOrElse(false),
       engineEnabled = opt(c.getBoolean("network.engine-api.enabled")).getOrElse(false),
-      enginePort = opt(c.getInt("network.engine-api.port")).getOrElse(0)
+      enginePort = opt(c.getInt("network.engine-api.port")).getOrElse(0),
+      forkEvent = forkBannerConfig.enabled && forkBannerConfig.tuiEvent
     )
 
   // The stop, run by the first call (B-274, B-426). A later call waits for it to end, so the SIGTERM handler that comes
