@@ -51,7 +51,7 @@ every citation against `main` on 2026-12-10.
 
 **Design changes**
 
-- **ETC forks may activate by timestamp** (spec 032, `utils/EtcForkSchedule.scala`): `wasp-*` and `stinger-*` (formerly `etc-fork-1-*` and `etc-fork-2-*`; renamed in 0.16, #2415),
+- **ETC forks may activate by timestamp** (spec 032, `utils/EtcForkSchedule.scala`): `wasp-*` and `stinger-*` (formerly `etc-fork-1-*` and `etc-fork-2-*`; renamed in #2415),
   each `-block-number` or `-timestamp`, are legal on `ethash-pow` entries. `TimestampForkOnBlockDispatchChain` is
   narrowed to the ETH-only keys (`shanghai-timestamp` … `bpo5-timestamp`, `terminal-total-difficulty`) and the schema's
   `ethash-pow` branch allows the two ETC fork keys. `ForkDispatch` is no longer a property of `ConsensusType`: ETC
@@ -72,7 +72,7 @@ every citation against `main` on 2026-12-10.
 - **Schema keys** (data-model §5, `contracts/chainspec.schema.json`), rebuilt from the keys `fromRawConfig` reads:
   add `london-block-number`, `checkpoint-expected-block-hash`, `history-cutoffs.<name>.{number,hash}`,
   `bogota-timestamp`, `bpo3..5-timestamp`, `blob-schedule.{bpo3,bpo4,bpo5,osaka,amsterdam,bogota}`,
-  `etc-fork-{1,2}-{block-number,timestamp}` (since 0.16, #2415: `{wasp,stinger}-{block-number,timestamp}`); remove `gas-tie-breaker` and `olympia-gas-target` (nothing reads them);
+  `etc-fork-{1,2}-{block-number,timestamp}` (since #2415: `{wasp,stinger}-{block-number,timestamp}`); remove `gas-tie-breaker` and `olympia-gas-target` (nothing reads them);
   `olympia-block-number` is a refused key, not a known one. Two dead keys in shipped files (`capabilities` in mordor,
   `mess.{decay-constant,max-time-delta,min-weight-multiplier}` in gorgoroth) are deleted in slice 4, which is
   fixture-neutral because nothing reads them.

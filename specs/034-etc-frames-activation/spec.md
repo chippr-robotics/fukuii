@@ -6,7 +6,7 @@
 
 **Status**: Draft (2026-12-06). Holds the spec 032 work that waits on other teams (the Frames ECIP, core-geth, execution-apis and hive), moved here on 2026-12-06 so that spec 032 can close in 0.14.0; no part starts before its named blocker clears.
 
-> **Names (B-1026): since 0.16 (#2415) ETC Fork 1 is Wasp (`wasp-*` keys) and ETC Fork 2 is Stinger (`stinger-*`); the text below uses the new names.**
+> **Names (B-1026): since #2415 ETC Fork 1 is Wasp (`wasp-*` keys) and ETC Fork 2 is Stinger (`stinger-*`); the text below uses the new names.**
 >
 > **B-760 (2026-12-08, the user's decision on ECIPs discussion #593).** T086 is split: EIP-7702 moved into Wasp
 > (`wasp-*`, implemented) and EIP-7623 and EIP-7825 into Stinger (`stinger-*`, implemented). What stays

@@ -3,7 +3,7 @@
 Two drafts for the `ethereumclassic/ECIPs` repository, written from what fukuii built and tested in spec 032. They live
 here because they are prepared in this repository; submitting them upstream is the maintainer's step.
 
-**Names (B-1026).** These drafts say Wasp and Stinger. They were written as "ETC Fork 1" and "ETC Fork 2" (config keys `etc-fork-1-*` and `etc-fork-2-*`); since 0.16 (#2415) the keys are `wasp-*` and `stinger-*`. Wasp is ECIP-1132 (with ECIP-1131) and Stinger is ECIP-1133, both drafts in ECIPs PR #592. No activation height is scheduled on ETC mainnet or Mordor.
+**Names (B-1026).** These drafts say Wasp and Stinger. They were written as "ETC Fork 1" and "ETC Fork 2" (config keys `etc-fork-1-*` and `etc-fork-2-*`); since #2415 the keys are `wasp-*` and `stinger-*`. Wasp is ECIP-1132 (with ECIP-1131) and Stinger is ECIP-1133, both drafts in ECIPs PR #592. No activation height is scheduled on ETC mainnet or Mordor.
 
 **B-760 (2026-12-08).** Reframed to the user's decisions on ECIPs discussion #593 (2026-12-07): Wasp (the EVM
 set, the zero base fee with EIP-3198, and EIP-7702; types 0, 1, 2 and 4) and Stinger (EIP-7623, EIP-7825 and

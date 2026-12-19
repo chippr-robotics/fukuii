@@ -26,7 +26,7 @@ More forks are coming:
 
 - Glamsterdam (Amsterdam) on the networks that have not activated it yet;
 - Hegotá (Bogotá on the execution layer);
-- on Ethereum Classic, Wasp and Stinger. The fork names are **Wasp** (ECIP-1132) and **Stinger** (ECIP-1133); since 0.16 (#2415) the code and the config keys use them. The text first called them "ETC Fork 1" and "ETC Fork 2".
+- on Ethereum Classic, Wasp and Stinger. The fork names are **Wasp** (ECIP-1132) and **Stinger** (ECIP-1133); since #2415 the code and the config keys use them. The text first called them "ETC Fork 1" and "ETC Fork 2".
 
 Each is a chance to show, verifiably, that fukuii is on the right chain, and to give operators something worth
 sharing.

@@ -3,7 +3,7 @@
 Routing: ETC consensus slices → `forge` before and after; ETH slices → `beacon`; fork-id changes → `herald` review;
 every slice → `eye` (compile-all, the named suites, the vectors that must not move).
 
-> **Names (B-1026): since 0.16 (#2415) "ETC Fork 1" is Wasp (ECIP-1132; keys `wasp-block-number` / `wasp-timestamp`) and "ETC Fork 2" is Stinger (ECIP-1133; keys `stinger-*`). The old `etc-fork-N-*` keys were placeholders and are gone, with no alias. The text below records the B-760 decision in its original words; where it says Fork 1 or Fork 2, read Wasp or Stinger.**
+> **Names (B-1026): since #2415 "ETC Fork 1" is Wasp (ECIP-1132; keys `wasp-block-number` / `wasp-timestamp`) and "ETC Fork 2" is Stinger (ECIP-1133; keys `stinger-*`). The old `etc-fork-N-*` keys were placeholders and are gone, with no alias. The text below records the B-760 decision in its original words; where it says Fork 1 or Fork 2, read Wasp or Stinger.**
 >
 > 2026-12-08 (B-760): the fork split is superseded by ETC Fork 1 (Bastion's EVM set, Olympia Zero's fee market and
 > EIP-7702; keys `etc-fork-1-*`) and ETC Fork 2 (EIP-7623, EIP-7825, later EIP-8141's ETC profile; keys `etc-fork-2-*`).

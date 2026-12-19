@@ -11,7 +11,7 @@
 
 **Release**: 0.13.65 (slices 1–7, #2236); closure targeted for 0.14.0
 
-> **Names (B-1026): since 0.16 (#2415) "ETC Fork 1" is Wasp (ECIP-1132; keys `wasp-block-number` / `wasp-timestamp`) and "ETC Fork 2" is Stinger (ECIP-1133; keys `stinger-*`). The old `etc-fork-N-*` keys were placeholders and are gone, with no alias. The text below records the B-760 decision in its original words; where it says Fork 1 or Fork 2, read Wasp or Stinger.**
+> **Names (B-1026): since #2415 "ETC Fork 1" is Wasp (ECIP-1132; keys `wasp-block-number` / `wasp-timestamp`) and "ETC Fork 2" is Stinger (ECIP-1133; keys `stinger-*`). The old `etc-fork-N-*` keys were placeholders and are gone, with no alias. The text below records the B-760 decision in its original words; where it says Fork 1 or Fork 2, read Wasp or Stinger.**
 >
 > **B-760 (2026-12-08, the user's decision on ECIPs discussion #593): the fork split below is superseded.** Bastion
 > is withdrawn for a co-authored bundle, and the three keys of this spec are retired (refused at load, naming their
