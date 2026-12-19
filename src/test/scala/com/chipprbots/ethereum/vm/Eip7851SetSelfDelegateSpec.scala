@@ -322,7 +322,10 @@ class Eip7851SetSelfDelegateSpec extends AnyFlatSpec with Matchers with Amsterda
     r.world.getCode(created) shouldBe ByteString.empty
   }
 
-  it should "not carry the being-created state into a plain CALL from the initcode" taggedAs (VMTest, ConsensusTest) in {
+  it should "not carry the being-created state into a plain CALL from the initcode" taggedAs (
+    VMTest,
+    ConsensusTest
+  ) in {
     // Lib has regular code: as the callee of a CALL its own account is the current one, and it is not being created
     val w = world(Lib -> setSelf(NewDelegate))
     val created = w.createAddress(Origin)

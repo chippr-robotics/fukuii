@@ -18,8 +18,8 @@ import com.chipprbots.ethereum.domain.UInt256
   * `tx.sender` and an SSTORE to `tx.sender`'s storage are allowed ("execution performs a state write, except inside the
   * first `deploy` frame for (a) `CREATE`, `CREATE2` ... that install code at `tx.sender`, or (b) `SSTORE`s to
   * `tx.sender`'s storage"). SETSELFDELEGATE has the same exception for the sender's own initcode (EIP-7851 "Public
-  * Mempool"). A paymaster's `pay` frame is traced like any other frame: no client implements the
-  * canonical paymaster exception (P9).
+  * Mempool"). A paymaster's `pay` frame is traced like any other frame: no client implements the canonical paymaster
+  * exception (P9).
   *
   * @param sender
   *   `tx.sender`
@@ -109,9 +109,10 @@ final class ValidationPrefixTracer(
     val stack = state.stack
     opCode match
       case op if SelfDelegateOpCode.bannedInValidationPrefix(op) =>
-        // EIP-7851 "Public Mempool" (@ d108f5a9, EIPs#12947 and #12971): banned, except for `tx.sender` while it is being
-        // created inside the first `deploy` frame, where installing the sender's code is the purpose of that frame: the
-        // current account is the sender and `beingCreated` (its initcode, or a DELEGATECALL/CALLCODE frame of it).
+        // EIP-7851 "Public Mempool" (@ d108f5a9, EIPs#12947 and #12971): banned, except for `tx.sender` while it is
+        // being created inside the first `deploy` frame, where installing the sender's code is the purpose of that
+        // frame: the current account is the sender and `beingCreated` (its initcode, or a DELEGATECALL/CALLCODE frame
+        // of it).
         if deployFrame.isDefined && frame == deployFrame && state.ownAddress == sender && state.env.beingCreated then
           // the delegate's code runs for the sender in the frames that follow, so it is a dependency of the prefix
           if stack.size >= 1 then codeReads += stack.addressAt(0)

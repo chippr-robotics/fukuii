@@ -541,7 +541,7 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     UnitTest,
     ConsensusTest
   ) in {
-    // EIP-7851 "Public Mempool" (EIPs#12947, #12971): the sender is created as a delegation to Wallet, whose code approves
+    // EIP-7851 "Public Mempool" (EIPs#12947, #12971): the sender is created as a delegation to Wallet, which approves
     val init = code("73" + hex(Wallet) + SetSelfDelegate)
     val deps = deploying(create2Target(init), factoryCode(init))
     deps.isRight shouldBe true
