@@ -367,6 +367,43 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     sent.collect { case PeerManagerActor.AddTrustedPeerCmd(uri, _) => uri.getPort } shouldBe List(30303)
     sent.collect { case PeerManagerActor.RemoveTrustedPeerCmd(nodeId, _) => nodeId } shouldBe List(goodId)
 
+  "AdminService.removePeer" should "answer false for a bad enode, send nothing, log it escaped and not at ERROR" taggedAs UnitTest in new FakePeerSetup():
+    val hostile: String = "latest\r\nERROR forged line\u0000"
+    val inputs: List[String] = hostile :: "0x0" :: s"0x${"ab" * 32}" :: badEnodes.map(_._2)
+    val (answers, events) = com.chipprbots.ethereum.testing.LogCapture.captureFrom(
+      com.chipprbots.ethereum.testing.LogCapture.callingThread,
+      "com.chipprbots.ethereum.jsonrpc.AdminService"
+    ) {
+      inputs.map(raw => service.removePeer(AdminService.AdminRemovePeerRequest(raw)).unsafeRunSync())
+    }
+    answers.foreach(_ shouldBe Right(AdminService.AdminRemovePeerResponse(false)))
+    sentToPeerManager() shouldBe empty
+    events.filter(_.getLevel.isGreaterOrEqual(ch.qos.logback.classic.Level.ERROR)) shouldBe empty
+    val refused: List[String] = events.map(_.getFormattedMessage).filter(_.contains("admin_removePeer"))
+    refused should have size inputs.size.toLong
+    refused.foreach { m =>
+      m.exists(c => c == '\r' || c == '\n' || c == '\u0000') shouldBe false
+    }
+    refused.head should include("latest??ERROR forged line?")
+
+  it should "still remove a valid enode from the maintained set and disconnect the live peer" taggedAs UnitTest in {
+    val nodeId: org.apache.pekko.util.ByteString = org.apache.pekko.util.ByteString(Array.fill(64)(0xab.toByte))
+    val peer: Peer = peerAt("p1", "1.2.3.4", 30303, inbound = false).copy(nodeId = Some(nodeId))
+    new FakePeerSetup(peers = Seq(peer)):
+      service
+        .removePeer(AdminService.AdminRemovePeerRequest(s"enode://${goodId.toUpperCase}@1.2.3.4:30303"))
+        .unsafeRunSync() shouldBe Right(AdminService.AdminRemovePeerResponse(true))
+      val sent: List[Command] = sentToPeerManager()
+      sent.collect { case PeerManagerActor.RemoveMaintainedPeerCmd(id) => id } shouldBe List(goodId)
+      sent.collect { case PeerManagerActor.DisconnectPeerFireAndForgetCmd(id, _) => id } shouldBe List(PeerId("p1"))
+  }
+
+  it should "remove an unconnected enode from the maintained set and answer false" taggedAs UnitTest in new FakePeerSetup():
+    service
+      .removePeer(AdminService.AdminRemovePeerRequest(s"enode://$goodId@1.2.3.4:30303"))
+      .unsafeRunSync() shouldBe Right(AdminService.AdminRemovePeerResponse(false))
+    sentToPeerManager().collect { case PeerManagerActor.RemoveMaintainedPeerCmd(id) => id } shouldBe List(goodId)
+
   // ---- maxPeers range, admin state --------------------------------------------------------------------------
 
   "AdminService.maxPeers" should "refuse a negative limit and send nothing" taggedAs UnitTest in new FakePeerSetup():

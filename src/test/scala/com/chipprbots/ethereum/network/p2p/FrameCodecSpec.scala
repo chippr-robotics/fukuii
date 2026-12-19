@@ -8,7 +8,9 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.network.rlpx.Frame
 import com.chipprbots.ethereum.network.rlpx.FrameCodec
 import com.chipprbots.ethereum.network.rlpx.Header
+import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.rlp.RLPEncodeable
+import com.chipprbots.ethereum.rlp.RLPImplicits.given
 import com.chipprbots.ethereum.rlp.RLPList
 import com.chipprbots.ethereum.rlp.RLPSerializable
 import com.chipprbots.ethereum.rlp.rawDecode
@@ -34,6 +36,48 @@ class FrameCodecSpec extends AnyFlatSpec with Matchers:
     val sampleMessageReadMessage: DummyMsg = sampleMessageReadFrames.head.payload.toArray[Byte].toSample
 
     sampleMessageReadMessage shouldBe sampleMessage
+
+  /** One frame of [[DummyMsg]] written by the remote side, and the codec that reads it. */
+  trait OneFrame extends SecureChannelSetup:
+    val frameCodec: FrameCodec = new FrameCodec(secrets)
+    val remoteFrameCodec: FrameCodec = new FrameCodec(remoteSecrets)
+    val encoded: ByteString = DummyMsg(7, ByteString("payload")).toBytes
+    val written: ByteString =
+      remoteFrameCodec.writeFrames(Seq(Frame(Header(encoded.length, 0, None, None), DummyMsg.code, encoded)))
+
+    def flipped(at: Int): ByteString =
+      val bytes = written.toArray
+      bytes(at) = (bytes(at) ^ 0x01).toByte
+      ByteString(bytes)
+
+  it should "refuse a frame whose header MAC does not match, as a FrameError (B-1005)" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in new OneFrame:
+    val thrown: FrameCodec.FrameError = intercept[FrameCodec.FrameError](frameCodec.readFrames(flipped(20)))
+    thrown.getMessage shouldBe "MAC mismatch"
+
+  it should "refuse a frame whose body MAC does not match, as a FrameError (B-1005)" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in new OneFrame:
+    val thrown: FrameCodec.FrameError =
+      intercept[FrameCodec.FrameError](frameCodec.readFrames(flipped(written.length - 1)))
+    thrown.getMessage shouldBe "MAC mismatch"
+
+  it should "read the frame when nothing was changed" taggedAs (UnitTest, NetworkTest) in new OneFrame:
+    frameCodec.readFrames(written).map(_.payload) shouldBe Seq(encoded)
+
+  it should "turn malformed RLP in a frame into a FrameError, and pass a value through" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val thrown: FrameCodec.FrameError =
+      intercept[FrameCodec.FrameError](FrameCodec.decodeOrFail("frame header")(rlp.decode[Seq[Int]](Array[Byte](0x05))))
+    thrown.getMessage should startWith("malformed frame header: ")
+    thrown.getCause shouldBe a[rlp.RLPException]
+    FrameCodec.decodeOrFail("frame header")(rlp.decode[Seq[Int]](rlp.encode(Seq(1, 2)))) shouldBe Seq(1, 2)
+  }
 
   object DummyMsg:
     val code: Int = 2323
