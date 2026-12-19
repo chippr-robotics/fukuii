@@ -6,8 +6,8 @@ import com.chipprbots.ethereum.domain.Frame
 import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.UInt256
 
-/** EIP-8141 instructions (ETH Bogotá), pinned at EIPs PR-12714 @ 75fa26cc (HASCLAIM at e20631d9): APPROVE (0xaa)
-  * and the introspection instructions TXPARAM (0xb0), FRAMEDATALOAD (0xb1), FRAMEDATACOPY (0xb2), FRAMEPARAM (0xb3),
+/** EIP-8141 instructions (ETH Bogotá), pinned at EIPs PR-12714 @ 75fa26cc (HASCLAIM at e20631d9): APPROVE (0xaa) and
+  * the introspection instructions TXPARAM (0xb0), FRAMEDATALOAD (0xb1), FRAMEDATACOPY (0xb2), FRAMEPARAM (0xb3),
   * HASCLAIM (0xb4). They are in the Bogotá table only, and each halts exceptionally outside a frame transaction.
   */
 object FrameOpCodes:
@@ -215,9 +215,9 @@ case object FRAMEPARAM extends OpCode(0xb3, 2, 1, _.G_base):
             state.step()
           case None => FrameOpCodes.halt(state, s"undefined FRAMEPARAM($frameIndexWord, $param)")
 
-/** HASCLAIM (0xb4): `verifier`, `offset`, `length` (EIP-8141 @ e20631d9 "`HASCLAIM` Instruction"). Pushes 1 iff a
-  * proof frame's resolved target, left-padded, is `verifier` and its resolved claim equals the memory slice `[offset,
-  * offset + length)` resolved the same way, both length bytes included: `claim_length(slice) == length` and
+/** HASCLAIM (0xb4): `verifier`, `offset`, `length` (EIP-8141 @ e20631d9 "`HASCLAIM` Instruction"). Pushes 1 iff a proof
+  * frame's resolved target, left-padded, is `verifier` and its resolved claim equals the `length` bytes of memory at
+  * `offset` resolved the same way, both length bytes included: `claim_length(slice) == length` and
   * `resolve_claim(frame.data, sig_hash_40) == resolve_claim(slice, sig_hash_40)`. A `msg` of exactly 32 or 40 zero
   * bytes in the slice thus stands for the signature hash of that length, as in a proof frame.
   *
@@ -250,7 +250,7 @@ case object HASCLAIM extends OpCode(0xb4, 3, 1, _.G_verylow):
         val sliceLength = claimSliceLength(state)
         val verifier = state.stack.peek(0)
         val found = sliceLength match
-          case None => false
+          case None    => false
           case Some(n) =>
             // The region was charged, so `offset + n` is at most 2^31 - 1 and `int31At` is exact (memory.md M2).
             val offset = state.stack.int31At(1)

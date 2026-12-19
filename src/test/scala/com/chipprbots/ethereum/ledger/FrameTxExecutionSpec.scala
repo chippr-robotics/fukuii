@@ -66,8 +66,8 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
   private def hasClaimAt0(verifier: Address, length: Int): String =
     f"60$length%02x" + "5f" + "73" + Hex.toHexString(verifier.toArray) + "b4"
 
-  /** Stores TXPARAM(0x0A) at 1, HASCLAIM(SECP256K1_VERIFIER, 0, 66) over `0x2020 || leftpad32(sender) ||
-    * TXPARAM(0x08)` at 2, FRAMEPARAM(1, status) at 3 and TXPARAM(sender) at 4.
+  /** Stores TXPARAM(0x0A) at 1, HASCLAIM(SECP256K1_VERIFIER, 0, 66) over `0x2020 || leftpad32(sender) || TXPARAM(0x08)`
+    * at 2, FRAMEPARAM(1, status) at 3 and TXPARAM(sender) at 4.
     */
   private val ProbeCode: ByteString = code(
     "600ab0600155" +
@@ -732,11 +732,7 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
   /** The signed transaction `proofPlaceholder, extraProofs..., selfApprove, probe`, the probe a SENDER frame running
     * `probeCode` at ClaimProbe with 100,000 execution gas; `w0` gets the probe's code.
     */
-  private def claimProbe(
-      probeCode: String,
-      extraProofs: Vector[Frame] = Vector.empty,
-      w0: InMemoryWorldStateProxy = world
-  ) =
+  private def claimProbe(probeCode: String, extraProofs: Vector[Frame], w0: InMemoryWorldStateProxy) =
     val w = withCode(w0, ClaimProbe, code(probeCode))
     val probe = frame(Frame.ModeSender, 0, Some(ClaimProbe), 100000, 2 * 97920)
     val t = signed((proofPlaceholder +: extraProofs) ++ Vector(selfApprove, probe))

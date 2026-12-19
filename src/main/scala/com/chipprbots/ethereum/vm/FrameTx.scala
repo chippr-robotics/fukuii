@@ -20,8 +20,8 @@ final case class CompletedFrame(status: Int, executionGasUsed: BigInt, stateGasU
   *   signature hash.
   * @param claims
   *   the claims of the transaction's proof frames: the verifier as a 32-byte word and the claim as `resolve_claim`
-  *   returns it, both length bytes included ([[FrameTransaction.Claim]]). Every claim of a valid transaction holds,
-  *   and proof frames precede all others, so the set is fixed before any other frame runs.
+  *   returns it, both length bytes included ([[FrameTransaction.Claim]]). Every claim of a valid transaction holds, and
+  *   proof frames precede all others, so the set is fixed before any other frame runs.
   * @param completed
   *   the receipts of frames `0 until frameIndex`, as they stood when this frame was entered. Cross-frame state-gas
   *   refills this frame makes are in the [[FrameJournal]], not here.

@@ -165,8 +165,7 @@ trait FrameTransactionRules:
     claimLength(data).map { end =>
       val msgStart = ClaimLengthsSize + (data(0) & 0xff)
       val m = data(1) & 0xff
-      if (m == 32 || m == 40) && data.slice(msgStart, end).forall(_ == 0) then
-        data.take(msgStart) ++ sigHash40.take(m)
+      if (m == 32 || m == 40) && data.slice(msgStart, end).forall(_ == 0) then data.take(msgStart) ++ sigHash40.take(m)
       else data.take(end)
     }
 

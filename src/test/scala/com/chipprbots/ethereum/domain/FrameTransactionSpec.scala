@@ -26,7 +26,7 @@ import com.chipprbots.ethereum.utils.Config
   * wire codec. The vectors' signature hashes, and so their identifying hashes, are SHAKE256 (EIPs PR-12954), which
   * B-1009 brings; until then the 40-byte hash is PR-12931's `keccak40` (B-1008). Then the negative shapes: a decoder
   * that accepts two encodings of one transaction gives two hashes for it (watchword rule 3). Then the claim encoding
-  * `k || m || key || msg` (EIPs PR-12931): its bounds, its resolution, its pricing and its place in the signature hash.
+  * `k||m||key||msg` (EIPs PR-12931): its bounds, its resolution, its pricing and its place in the signature hash.
   */
 class FrameTransactionSpec extends AnyFlatSpec with Matchers:
 

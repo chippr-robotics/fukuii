@@ -12,15 +12,15 @@ import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.vm.ProtocolVerifiers.Verifier
 
-/** EIP-8141's protocol verifiers (EIP-8141 @ e20631d9, "Protocol Verifiers": the input is the resolved claim `k || m
-  * || key || msg`, then the proof; EIPs PR-12931) on reference vectors:
+/** EIP-8141's protocol verifiers (EIP-8141 @ e20631d9, "Protocol Verifiers": the input is the resolved claim
+  * `k||m||key||msg`, then the proof; EIPs PR-12931) on reference vectors:
   *   - secp256k1: EIP-155's worked example (signing hash, v = 37 so recovery id 0, r, s, and the sender of key
   *     0x4646...46);
   *   - leanSPHINCS (lean-sphincs e03316d): every `LEANSPHINCS_VERIFIER` input of the hegota-devnet v0.1.0 fixtures,
   *     with leanVM's verdict, and a leanVM-signed random corpus, both under
   *     `src/test/resources/eip8141/lean-sphincs-e03316d/` (its SOURCE.md has the provenance and the commands). Those
-  *     inputs have the hegota-devnet-0 layout, `keccak256(pk) || msg || pk || signature`, and are rewritten to
-  *     `0x2420 || pk || msg || signature` ([[relayout]]).
+  *     inputs have the hegota-devnet-0 layout, `keccak256(pk)||msg||pk||signature`, and are rewritten to
+  *     `0x2420||pk||msg||signature` ([[relayout]]).
   * P256_VERIFIER (0x81a2) was removed at 2a8d5a46: the address is not a protocol verifier. Each with its negative
   * cases: wrong key, wrong message, high s, wrong length, a bad recovery id, and not enough gas.
   */
