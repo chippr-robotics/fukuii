@@ -15,8 +15,8 @@ import com.chipprbots.ethereum.vm.ProtocolVerifiers.Verifier
 /** EIP-8141's protocol verifiers (EIP-8141 @ 2a8d5a46, "Protocol Verifiers") on reference vectors:
   *   - secp256k1: EIP-155's worked example (signing hash, v = 37 so recovery id 0, r, s, and the sender of key
   *     0x4646...46);
-  *   - leanSPHINCS (lean-sphincs 27c690a4, EIP-8141 with ethereum/EIPs#12932): the leanSPHINCS frame of the EIP's
-  *     mixed signature vector, and a leanVM-signed random corpus (py-lean-pq 0.25.0), both under
+  *   - leanSPHINCS (lean-sphincs 27c690a4, EIP-8141 with ethereum/EIPs#12932): the leanSPHINCS frame of the EIP's mixed
+  *     signature vector, and a leanVM-signed random corpus (py-lean-pq 0.25.0), both under
   *     `src/test/resources/eip8141/lean-sphincs-27c690a4/` (its SOURCE.md has the provenance and the commands).
   * P256_VERIFIER (0x81a2) was removed at 2a8d5a46: the address is not a protocol verifier. Each with its negative
   * cases: wrong key, wrong message, high s, wrong length, a bad recovery id, and not enough gas.
@@ -80,7 +80,7 @@ class ProtocolVerifiersSpec extends AnyFlatSpec with Matchers:
   private lazy val eipMixed: ByteString =
     resourceLines("eip-mixed-signatures.txt").map(_.split(' ')) match
       case Vector(Array("mixed-signatures", "1", input)) => hex(input)
-      case other                                          => fail(s"bad eip-mixed-signatures.txt: ${other.size} lines")
+      case other                                         => fail(s"bad eip-mixed-signatures.txt: ${other.size} lines")
 
   "LEANSPHINCS_VERIFIER" should "hold for EIP-8141's mixed signature vector, for 23,500 gas, checked first" taggedAs (
     UnitTest,
