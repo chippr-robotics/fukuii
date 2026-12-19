@@ -41,6 +41,7 @@ import com.chipprbots.ethereum.consensus.ConsensusAdapter
 import com.chipprbots.ethereum.consensus.ReorgStateHandler
 import com.chipprbots.ethereum.consensus.engine.InvalidChainReporter
 import com.chipprbots.ethereum.consensus.mess.ArtificialFinality
+import com.chipprbots.ethereum.consensus.pow.EthashSealPrewarm
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.storage.AncestorWindow
 import com.chipprbots.ethereum.db.storage.BadEntryDelete
@@ -763,6 +764,10 @@ final private class BlockImporterLogic(
         running(state.deferBatch(blocks))
 
       case FetcherResponse(BlockFetcher.PickedBlocks(blocks: NonEmptyList[Block @unchecked])) =>
+        // B-1049: the batch's seals (and its ommers') are checked on the verification pool while the import runs; the
+        // import thread takes each result where it checks that seal, or checks it itself. Inert where no Ethash cache
+        // is held (proof of stake, a mocked chain).
+        val _ = EthashSealPrewarm.shared.prewarm(blocks.toList.flatMap(b => b.header :: b.body.uncleNodesList.toList))
         SignedTransaction.retrieveSendersInBackGround(blocks.toList.map(_.body))
         importBlocks(blocks, DefaultBlockImport)(state)
 
