@@ -243,7 +243,6 @@ class Eip7851SetSelfDelegateSpec extends AnyFlatSpec with Matchers with Amsterda
     viaStatic.world.getCode(Wallet) shouldBe ef0100(Impl)
   }
 
-
   // ── initcode (EIP-7851 @ d108f5a9, EIPs#12947): an account being created ─────────────────────────────────────────
   // No execution-specs implementation exists yet (EELS#4191: "EELS PR: none yet"); the expectations are read off the
   // EIP text: "Public Mempool" aside, the "SETSELFDELEGATE" paragraph on `authority` being created and the closing
