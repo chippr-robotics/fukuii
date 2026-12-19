@@ -46,8 +46,8 @@ object FramePoolAdmission:
 
   /** "Mempool", Constants. `MAX_VERIFY_GAS` caps the sum of the prefix's `limits.execution`, proof frames included, and
     * nothing else (EIP-8141 @ d2bd6d42, structural rule 6, EIPs PR-12617): intrinsic gas is no frame's
-    * `limits.execution`, so the cost of frame data (`frame_data_cost`), a proof's included, and the calldata floor never
-    * count against it. [[classify]] sums the frames' limits only.
+    * `limits.execution`, so the cost of frame data (`frame_data_cost`), a proof's included, and the calldata floor
+    * never count against it. [[classify]] sums the frames' limits only.
     */
   val MaxVerifyGas: BigInt = 100_000
   val MaxVerifyStateGas: BigInt = 500_000
