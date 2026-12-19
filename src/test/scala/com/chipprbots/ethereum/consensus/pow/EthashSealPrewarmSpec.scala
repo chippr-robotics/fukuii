@@ -19,6 +19,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.consensus.pow.validators.EthashBlockHeaderValidator
+import com.chipprbots.ethereum.consensus.pow.validators.PoWBlockHeaderValidator
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.HeaderPoWError
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderValid
@@ -134,6 +135,20 @@ class EthashSealPrewarmSpec extends AnyFlatSpec with Matchers:
     val withPrewarm = batch.map(h => EthashBlockHeaderValidator.validateHeader(h))
     withPrewarm shouldBe withoutPrewarm
     withPrewarm shouldBe List(Right(BlockHeaderValid), Left(HeaderPoWError), Right(BlockHeaderValid))
+  }
+
+  it should "keep the header rules ahead of the seal: a header failing both fails on the same rule, prewarmed or not" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // a bad seal and an over-long extra data: the extra data is a parent rule, checked before the seal
+    val both = badSeal20.copy(extraData = ByteString(new Array[Byte](33)))
+    val without = PoWBlockHeaderValidator.validate(both, header19)
+    EthashBlockHeaderValidator.validateHeader(header19) shouldBe Right(BlockHeaderValid) // epoch 0 held: prewarmed
+    EthashSealPrewarm.shared.prewarm(List(both))
+    PoWBlockHeaderValidator.validate(both, header19) shouldBe without
+    without.isLeft shouldBe true
+    without should not be Left(HeaderPoWError)
   }
 
   it should "compute a seal once: a cell no worker started is computed by the import thread, and the worker skips it" taggedAs (
