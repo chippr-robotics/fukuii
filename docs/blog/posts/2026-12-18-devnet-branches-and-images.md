@@ -65,7 +65,7 @@ flowchart LR
 The branches exist: `hegota-devnet-0` was cut from main at v0.15.8, the release that last had devnet-0 built in, and
 `hegota-devnet-1` and `wasp-devnet-0` were cut from staging today. The workflow that builds the images, the CI
 conditions for devnet branches and the process page (`docs/development/devnet-branches.md`) have landed, and the first
-images are out: `chipprbots/fukuii:hegota-devnet-0` and `chipprbots/fukuii:wasp-devnet-0`. Removing hegota-devnet-0
+images are out: `chipprbots/fukuii:hegota-devnet-0`, `:hegota-devnet-1` and `:wasp-devnet-0`. Removing hegota-devnet-0
 from main is in progress.
 
 What is not done yet: the hegota-devnet-1 configuration is not on its
@@ -97,7 +97,7 @@ as consensus code. The devnet version is a prototype and is not merged across.
 
 ## What is next
 
-- Remove hegota-devnet-0 from main, and publish the hegota-devnet-1 image.
+- Remove hegota-devnet-0 from main.
 - Land the hegota-devnet-1 configuration on its branch when the devnet's genesis is out, and the Wasp work on
   `wasp-devnet-0`.
 - Consider joining the ethpandaops builder itself, after a fukuii devnet image has run on a public devnet. That is not

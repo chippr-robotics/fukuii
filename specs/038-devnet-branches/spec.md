@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-18
 
-**Status**: Active (2026-12-18). The CI side landed in #2409 (B-1021) and the hegota-devnet-0 and wasp-devnet-0 images are published; the removal of hegota-devnet-0 from main (B-1022), the first image from each branch, and the chain configuration on the branches (B-1007, B-1023) are still to do.
+**Status**: Active (2026-12-18). The CI side landed in #2409 (B-1021) and the first image of each branch is published; the removal of hegota-devnet-0 from main (B-1022) and the chain configuration on the branches (B-1017, B-1023) are still to do.
 
 **In flight**: B-1029 (this spec and its blog post), B-1022
 
@@ -199,7 +199,7 @@ release.
 | --- | --- |
 | B-1021, #2409: workflow, CI triggers, `docs/development/devnet-branches.md` | Done (merged 2026-12-18) |
 | B-1022: remove hegota-devnet-0 from main | In progress |
-| First image from each of the three branches | hegota-devnet-0 and wasp-devnet-0 published; hegota-devnet-1 rebuilding after a registry rate limit |
+| First image from each of the three branches | Done: `hegota-devnet-0-35afb81`, `hegota-devnet-1-33bb698`, `wasp-devnet-0-33bb698` (2026-12-19) |
 | B-1007 (devnet-1 config), B-1023 (Wasp config) | Open |
 | Blog post (B-1029) | With this spec |
 
