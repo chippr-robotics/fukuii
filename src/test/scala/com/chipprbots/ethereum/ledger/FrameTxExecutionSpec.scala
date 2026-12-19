@@ -66,8 +66,8 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
   private def hasClaimAt0(verifier: Address, length: Int): String =
     f"60$length%02x" + "5f" + "73" + Hex.toHexString(verifier.toArray) + "b4"
 
-  /** Stores TXPARAM(0x0A) at 1, HASCLAIM(SECP256K1_VERIFIER, 0, 66) over `0x2020 || leftpad32(sender) || bytes32(0)`
-    * at 2 (the zero `msg` stands for the canonical signature hash; TXPARAM no longer gives it, EIPs PR-12958),
+  /** Stores TXPARAM(0x0A) at 1, HASCLAIM(SECP256K1_VERIFIER, 0, 66) over `0x2020 || leftpad32(sender) || bytes32(0)` at
+    * 2 (the zero `msg` stands for the canonical signature hash; TXPARAM no longer gives it, EIPs PR-12958),
     * FRAMEPARAM(1, status) at 3 and TXPARAM(sender) at 4.
     */
   private val ProbeCode: ByteString = code(

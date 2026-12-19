@@ -24,9 +24,9 @@ import com.chipprbots.ethereum.utils.Config
   * `src/test/resources/eip8141/eips-e20631d9/`, provenance in its SOURCE.md): decode, byte-exact re-encode, the mixed
   * vector's signing preimage, proof digests, witness hash and resolved claims, through the domain codec and through the
   * wire codec, and every vector's signature hashes (SHAKE256 of the signing preimage read to 40 bytes and its 32-byte
-  * prefix, EIPs PR-12954; B-1009) and identifying hash. Then the negative shapes: a decoder
-  * that accepts two encodings of one transaction gives two hashes for it (watchword rule 3). Then the claim encoding
-  * `k||m||key||msg` (EIPs PR-12931): its bounds, its resolution, its pricing and its place in the signature hash.
+  * prefix, EIPs PR-12954; B-1009) and identifying hash. Then the negative shapes: a decoder that accepts two encodings
+  * of one transaction gives two hashes for it (watchword rule 3). Then the claim encoding `k||m||key||msg` (EIPs
+  * PR-12931): its bounds, its resolution, its pricing and its place in the signature hash.
   */
 class FrameTransactionSpec extends AnyFlatSpec with Matchers:
 

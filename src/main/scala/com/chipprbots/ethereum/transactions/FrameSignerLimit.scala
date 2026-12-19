@@ -13,10 +13,10 @@ import com.chipprbots.ethereum.transactions.TxAdmission.Rejection
   *
   * What the EIP fixes, and how it is read here:
   *   - "The limit is split in two by the digest passed to `ecRecover`": a recovery over the transaction's canonical
-  *     signature hash (`compute_sig_hash(tx)`) "counts against a reserved share; recoveries over other digests cannot use it",
-  *     and "a recovery over any other digest counts against a separate, smaller share". The shares are separate
-  *     tallies, so neither can take the other's room: only the key holder can make a sig-hash recovery, and anyone who
-  *     knows a public key can make an other-digest one.
+  *     signature hash (`compute_sig_hash(tx)`) "counts against a reserved share; recoveries over other digests cannot
+  *     use it", and "a recovery over any other digest counts against a separate, smaller share". The shares are
+  *     separate tallies, so neither can take the other's room: only the key holder can make a sig-hash recovery, and
+  *     anyone who knows a public key can make an other-digest one.
   *   - "Recoveries in a `pay` frame are made by the paymaster's own code. They are counted apart from recoveries in
   *     other frames, with the same split, and within each share they count once per paymaster, not once per
   *     transaction." Read as: two more tallies per address (`pay` sig-hash, `pay` other-digest), under the same two
