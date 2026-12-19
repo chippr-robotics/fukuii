@@ -3,9 +3,7 @@ package validators
 
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.HeaderDifficultyError
-import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.HeaderPoWError
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderValid
-import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
@@ -34,21 +32,20 @@ object EthashBlockHeaderValidator:
     if blockHeader.difficulty.value.signum <= 0 then Left(HeaderDifficultyError)
     else validateSeal(blockHeader)
 
+  /** The seal: from the cell [[EthashSealPrewarm]] made for this header if there is one (computed ahead on the
+    * verification pool, or here if no worker has started it), else checked here as always. Either way by
+    * [[EthashSeal.check]] against the cache of the header's epoch: the same result, at the same point of the header's
+    * validation (B-1049).
+    */
   private def validateSeal(
       blockHeader: BlockHeader
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockHeaderError, BlockHeaderValid] =
-    import EthashUtils.*
-
-    val powCacheData =
-      cacheProvider.forBlock(blockHeader.number.toLong, blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong)
-
-    val proofOfWork = hashimotoLight(
-      crypto.kec256(BlockHeader.getEncodedWithoutNonce(blockHeader)),
-      blockHeader.nonce.toArray[Byte],
-      powCacheData.dagSize,
-      powCacheData.cache
-    )
-
-    if proofOfWork.mixHash == blockHeader.mixHash.value && checkDifficulty(blockHeader.difficulty.value, proofOfWork)
-    then Right(BlockHeaderValid)
-    else Left(HeaderPoWError)
+    EthashSealPrewarm.shared.take(blockHeader) match
+      case Some(prewarmed) => prewarmed
+      case None =>
+        val powCacheData =
+          cacheProvider.forBlock(
+            blockHeader.number.toLong,
+            blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
+          )
+        EthashSeal.check(blockHeader, powCacheData)
