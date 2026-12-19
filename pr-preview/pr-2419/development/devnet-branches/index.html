@@ -6382,7 +6382,7 @@ ethpandaops image builder uses for client teams, whether or not fukuii is listed
 <li><strong>One branch per devnet, named after it:</strong> <code>&lt;fork&gt;-devnet-&lt;n&gt;</code>, for example <code>hegota-devnet-1</code> or <code>wasp-devnet-0</code>.
   The name is the devnet's own name, so the branch, the image tag and the network agree.</li>
 <li><strong>One image per branch.</strong> Every push to a devnet branch builds <code>chipprbots/fukuii:&lt;branch&gt;</code> and
-  <code>ghcr.io/chippr-robotics/fukuii:&lt;branch&gt;</code>, plus <code>:&lt;branch&gt;-sha-&lt;commit&gt;</code> to pin a run
+  <code>ghcr.io/chippr-robotics/fukuii:&lt;branch&gt;</code>, plus <code>:&lt;branch&gt;-&lt;commit&gt;</code> (the 7-character commit) to pin a run
   (<code>.github/workflows/devnet-image.yml</code>). The branch tag always runs the branch tip.</li>
 <li><strong>The devnet stays on its branch.</strong> Its chain config, genesis, launcher config, devnet scripts and any protocol
   change that breaks an earlier devnet live only on the devnet branch. They never go into main's or staging's chain
