@@ -17,7 +17,6 @@ import ChainSpecFixtures.*
   *   - Sepolia: go-ethereum `params.SepoliaGenesisHash`
   *   - Hoodi: go-ethereum `params.HoodiGenesisHash`
   *   - Platåberget: block 0 of the live chain, `plataberget-chain.conf` (as in `PlatabergetGenesisSpec`)
-  *   - hegota-devnet-0: block 0 of the live chain, `hegota-devnet-0-chain.conf` (as in `HegotaDevnet0GenesisSpec`)
   */
 class GenesisHashSpec extends AnyFlatSpec with Matchers:
 
@@ -27,8 +26,7 @@ class GenesisHashSpec extends AnyFlatSpec with Matchers:
     "mordor" -> "0xa68ebde7932eccb177d38d55dcc6461a019dd795a681e59b5a3e4f3a7259a3f1",
     "sepolia" -> "0x25a5cc106eea7138acab33231d7160d69cb777ee0c2c553fcddf5138993e6dd9",
     "hoodi" -> "0xbbe312868b376a3001692a646dd2d7d1e4406380dfd86b98aa8a34d1557c971b",
-    "plataberget" -> "0xee33ef92bbabcf07bcf44fea1d18a7925c5f7f9da8f81334ea19b0f3cb892b31",
-    "hegota-devnet-0" -> "0x5007c225d6a8656c8d3e01ec3cfa9823490b8df1f5e3835999162d7bfc48a758"
+    "plataberget" -> "0xee33ef92bbabcf07bcf44fea1d18a7925c5f7f9da8f81334ea19b0f3cb892b31"
   )
 
   private def hashOf(key: String, edit: BlockchainConfig => BlockchainConfig = identity): String =
@@ -43,9 +41,8 @@ class GenesisHashSpec extends AnyFlatSpec with Matchers:
     Published.foreach((key, hash) => withClue(s"$key: ")(hashOf(key) shouldBe hash))
   }
 
-  it should "agree with the genesis-hash an entry already declares (Hoodi, hegota-devnet-0)" taggedAs UnitTest in {
+  it should "agree with the genesis-hash an entry already declares (Hoodi)" taggedAs UnitTest in {
     entry("hoodi").getString("genesis-hash") shouldBe Published("hoodi")
-    entry("hegota-devnet-0").getString("genesis-hash") shouldBe Published("hegota-devnet-0")
   }
 
   it should "read a genesis by file path and by classpath resource as the node does" taggedAs UnitTest in {

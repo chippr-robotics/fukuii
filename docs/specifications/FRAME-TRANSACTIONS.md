@@ -1,7 +1,7 @@
 # Frame transactions (EIP-8141) — conformance matrix
 
 EIP-8141 frame transactions on ETH, at the Bogotá fork (`bogota-timestamp`, Hegotá's execution layer; spec 032 slice 8).
-Every rule is gated on Bogotá. Of the shipped chains only hegota-devnet-0 declares `bogota-timestamp`; ETH mainnet,
+Every rule is gated on Bogotá. No shipped chain declares `bogota-timestamp` (devnets live on their own branches); ETH mainnet,
 Sepolia, Hoodi, Platåberget, Ephemery, ETC and Mordor do not, so none of this is active on any of them. ETC's profile (the Frames fork, T086) is not built
 yet.
 
@@ -18,7 +18,7 @@ over every frame byte), T017 (the set-delegate operation of the default code) an
 |------|----------|-------------------------------------------|
 | EIP text | ethereum/EIPs @ `2a8d5a46` for T013, T014, T016; the rest was built at PR-12714 (lightclient/EIPs) @ `75fa26cc` | ethereum/EIPs @ `2a8d5a46` |
 | Fixtures | `tests-hegota-devnet@v0.1.0` run locally: `for_bogota/bogota/` and `for_amsterdamtobogotaattime15k/` pass 3,963 / 3,963 (2026-12-12, after B-851 and B-854; eip8141 1,856 / 1,856, eip7851 1,063 / 1,063, eip8151 850 / 850, eip8483 138 / 138). The rest of `for_bogota/` (the older forks' tests filled at Bogotá) is recorded in spec 033 `research.md`, with each run. | `tests-hegota-devnet@v0.1.0`, filled from execution-specs @ `58942c65` |
-| Devnet | `bogota-devnet-3` (skipped) | `hegota-devnet-0` |
+| Devnet | `bogota-devnet-3` (skipped) | `hegota-devnet-0` (own branch) |
 | leanSPHINCS | ethereum/lean-sphincs `formal/Scheme/Spec.lean` @ `e03316dff00781c6e11a9ddaba15d3f6b63a87d5` (T015): 36-byte public key, 5,646-byte signature, claim key `keccak256(pk)`, 21,200 gas; checked against leanVM through `py-lean-pq==0.23.0b3`, the verifier EELS fills with | ethereum/lean-sphincs @ `e03316df`: 36-byte public key, 5,646-byte signature, 21,200 gas |
 
 Nothing in the EIP-8141 subtree of the fixtures is left to change for the target.
