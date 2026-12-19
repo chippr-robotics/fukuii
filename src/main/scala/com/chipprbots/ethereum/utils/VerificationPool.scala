@@ -29,7 +29,8 @@ object VerificationPool:
       val t = new Thread(r, s"block-verification-${count.incrementAndGet()}")
       t.setDaemon(true)
       t
-    val p = new ThreadPoolExecutor(threads, threads, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue[Runnable](), factory)
+    val queue = new LinkedBlockingQueue[Runnable]()
+    val p = new ThreadPoolExecutor(threads, threads, 30L, TimeUnit.SECONDS, queue, factory)
     p.allowCoreThreadTimeOut(true)
     p
 

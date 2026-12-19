@@ -106,10 +106,7 @@ class EthashSealPrewarmSpec extends AnyFlatSpec with Matchers:
 
   private def at(n: Long): BlockHeader = header20.copy(number = BlockNumber(n))
 
-  "EthashSealPrewarm" should "give the import thread exactly the inline seal results, a bad seal mid-batch included" taggedAs (
-    UnitTest,
-    ConsensusTest
-  ) in {
+  "EthashSealPrewarm" should "give inline results, bad seal mid-batch included" taggedAs (UnitTest, ConsensusTest) in {
     val caches = new EthashCacheProvider()
     val cache = caches.forBlock(19L, ecip1099) // the import thread built epoch 0 on an earlier block
     val prewarm = new EthashSealPrewarm(caches, direct)
@@ -125,10 +122,7 @@ class EthashSealPrewarmSpec extends AnyFlatSpec with Matchers:
     prewarm.take(header19) shouldBe None
   }
 
-  it should "leave the seal validator's results unchanged whether or not the shared prewarm ran" taggedAs (
-    UnitTest,
-    ConsensusTest
-  ) in {
+  it should "leave the validator's results unchanged by the prewarm" taggedAs (UnitTest, ConsensusTest) in {
     val batch = List(header19, badSeal20, header20)
     val withoutPrewarm = batch.map(h => EthashBlockHeaderValidator.validateHeader(h))
     EthashSealPrewarm.shared.prewarm(batch) // epoch 0 is held now: the calls above built it
@@ -137,10 +131,7 @@ class EthashSealPrewarmSpec extends AnyFlatSpec with Matchers:
     withPrewarm shouldBe List(Right(BlockHeaderValid), Left(HeaderPoWError), Right(BlockHeaderValid))
   }
 
-  it should "keep the header rules ahead of the seal: a header failing both fails on the same rule, prewarmed or not" taggedAs (
-    UnitTest,
-    ConsensusTest
-  ) in {
+  it should "keep the header rules ahead of the seal" taggedAs (UnitTest, ConsensusTest) in {
     // a bad seal and an over-long extra data: the extra data is a parent rule, checked before the seal
     val both = badSeal20.copy(extraData = ByteString(new Array[Byte](33)))
     val without = PoWBlockHeaderValidator.validate(both, header19)
@@ -151,10 +142,7 @@ class EthashSealPrewarmSpec extends AnyFlatSpec with Matchers:
     without should not be Left(HeaderPoWError)
   }
 
-  it should "compute a seal once: a cell no worker started is computed by the import thread, and the worker skips it" taggedAs (
-    UnitTest,
-    ConsensusTest
-  ) in {
+  it should "compute an unstarted cell on the import thread, once" taggedAs (UnitTest, ConsensusTest) in {
     val b = new CountingBuilder
     val caches = new EthashCacheProvider(build = b.build)
     caches.forBlock(100L, ecip1099)
@@ -172,10 +160,7 @@ class EthashSealPrewarmSpec extends AnyFlatSpec with Matchers:
     counting.calls.get shouldBe 2
   }
 
-  it should "make the import thread wait for a seal a worker is computing, not compute it again" taggedAs (
-    UnitTest,
-    ConsensusTest
-  ) in {
+  it should "make the import thread join a seal in flight" taggedAs (UnitTest, ConsensusTest) in {
     val b = new CountingBuilder
     val caches = new EthashCacheProvider(build = b.build)
     caches.forBlock(100L, ecip1099)
@@ -202,7 +187,7 @@ class EthashSealPrewarmSpec extends AnyFlatSpec with Matchers:
       importer.shutdownNow()
   }
 
-  it should "not keep a check that threw on a worker: the import thread checks again" taggedAs (UnitTest, ConsensusTest) in {
+  it should "not keep a check that threw on a worker" taggedAs (UnitTest, ConsensusTest) in {
     val b = new CountingBuilder
     val caches = new EthashCacheProvider(build = b.build)
     caches.forBlock(100L, ecip1099)
@@ -216,10 +201,7 @@ class EthashSealPrewarmSpec extends AnyFlatSpec with Matchers:
     calls.get shouldBe 2
   }
 
-  it should "never build a light cache, nor change the epochs held, whatever epochs the headers claim" taggedAs (
-    UnitTest,
-    ConsensusTest
-  ) in {
+  it should "never build a cache nor change the epochs held" taggedAs (UnitTest, ConsensusTest) in {
     val b = new CountingBuilder
     val caches = new EthashCacheProvider(build = b.build)
     val counting = new CountingCheck
@@ -240,7 +222,7 @@ class EthashSealPrewarmSpec extends AnyFlatSpec with Matchers:
     prewarm.take(at(30_000)) shouldBe None // checked inline, which builds epoch 1 as it always did
   }
 
-  it should "tell an epoch after ECIP-1099 from the pre-fork epoch of the same number" taggedAs (UnitTest, ConsensusTest) in {
+  it should "tell an ECIP-1099 epoch from its pre-fork namesake" taggedAs (UnitTest, ConsensusTest) in {
     val b = new CountingBuilder
     val caches = new EthashCacheProvider(build = b.build)
     val counting = new CountingCheck
@@ -253,10 +235,7 @@ class EthashSealPrewarmSpec extends AnyFlatSpec with Matchers:
     b.calls.get shouldBe 1
   }
 
-  it should "skip headers of a difficulty of 0 or below, and hold at most its capacity, the oldest dropped" taggedAs (
-    UnitTest,
-    ConsensusTest
-  ) in {
+  it should "skip difficulty 0 and drop the oldest past capacity" taggedAs (UnitTest, ConsensusTest) in {
     val b = new CountingBuilder
     val caches = new EthashCacheProvider(build = b.build)
     caches.forBlock(100L, ecip1099)
@@ -273,6 +252,5 @@ class EthashSealPrewarmSpec extends AnyFlatSpec with Matchers:
     counting.calls.get shouldBe 2 // the dropped cell's worker computed nothing
   }
 
-  /** A failure of the check that is not a verdict on the seal (in production, say, an OutOfMemoryError's NonFatal kin).
-    */
+  /** A failure of the check that is no verdict on the seal. */
   final private class OutOfMemoryErrorLike extends RuntimeException("check failed")
