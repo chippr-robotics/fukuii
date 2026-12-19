@@ -13,6 +13,7 @@ import com.chipprbots.ethereum.console.panels.Ctx
 import com.chipprbots.ethereum.console.panels.Views
 import com.chipprbots.ethereum.console.widgets.Art
 import com.chipprbots.ethereum.console.widgets.DialogBox
+import com.chipprbots.ethereum.console.widgets.ForkEventCard
 import com.chipprbots.ethereum.console.widgets.Sidebar
 
 /** The TUI's compositor (spec 027 research §7.3): the header band, its separator and the alert row on top, the view's
@@ -73,7 +74,7 @@ class TuiRenderer(config: TuiConfig, art: ArtStore = ArtStore.Empty):
     */
   private def mayMove(state: TuiState): Boolean =
     state.snapSyncState.isDefined || (state.bestBlock > 0 && !state.isSynchronized) ||
-      InFlight.contains(state.connectionStatus) || dagBuilding(state) ||
+      InFlight.contains(state.connectionStatus) || dagBuilding(state) || state.forkEvent.isDefined ||
       (state.graphics != GraphicsMode.Text && state.graphics != GraphicsMode.Block)
 
   /** The body of a `w` by `height` screen: its columns beside the sidebar and its rows under the header, the rule and
@@ -123,21 +124,30 @@ class TuiRenderer(config: TuiConfig, art: ArtStore = ArtStore.Empty):
       case Overlay.Dialog(confirm: DialogKind.Confirm) =>
         DialogBox.over(panels, DialogBox.confirm(confirm, DialogBox.fits(confirm, bodyCols, bodyRows)), bodyCols, c)
       case _ => panels
+    // A live fork crossing (spec 036 FR-010) is a card over the body, under a dialog: a question the operator asked is
+    // answered first. The panels' pictures under the card are not drawn.
+    val event = state.overlay match
+      case Overlay.Dialog(_: DialogKind.Confirm) => None
+      case _                                     => state.forkEvent.map(ForkEventCard.over(asked, _, bodyCols, c))
+    val shown = event.fold(asked)(_.rows)
     val body =
-      if side == 0 then asked
+      if side == 0 then shown
       else
         Layout.columns(
           Sidebar.rows(frame, bodyRows),
-          asked,
+          shown,
           Sidebar.Cols,
           bodyCols,
           new AttributedString(g.divider.text, theme.muted)
         )
     // The regions, from the screen's corner: the sidebar's under the fixed rows, the body's right of the sidebar. One
     // that is drawn as words (text mode, a sprite the art has not) is no picture, and is not listed.
+    val under = Layout
+      .regions(views, bodyCols, bodyRows)
+      .filterNot(r => event.exists(e => (r.row until r.row + r.rows).exists(e.covers.contains)))
     val regions =
       (if side == 0 then Nil else Sidebar.regions(frame, bodyRows).map(_.shift(top.size, 0))) ++
-        Layout.regions(views, bodyCols, bodyRows).map(_.shift(top.size, side))
+        (under ++ event.toSeq.flatMap(_.regions)).map(_.shift(top.size, side))
     // Every row is already exactly `w` columns: Layout fits the body, and the fixed rows are fitted where they are made.
     ((top ++ body) :+ footer, regions.filter(Art.pictured(frame, _)))
 

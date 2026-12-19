@@ -24,6 +24,7 @@ class StartPlanSpec extends AnyFlatSpec with Matchers:
       CheckHistory,
       CheckTls,
       CheckStratumJobs,
+      CheckForkBanner,
       StartIdentityReload,
       StartTuiFrames,
       StartMetricsClient,
@@ -74,6 +75,7 @@ class StartPlanSpec extends AnyFlatSpec with Matchers:
   private val NeverOnAFollower = Set[StartStep](
     CheckEngineApiSecret,
     CheckStratumJobs,
+    CheckForkBanner,
     ImportChainData,
     RefuseRegularSyncWithNoState,
     StartAllowlistReload,

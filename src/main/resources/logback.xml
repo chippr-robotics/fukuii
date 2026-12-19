@@ -134,6 +134,10 @@
          at startup, and their absence is why that race has been misdiagnosed twice. -->
     <logger name="com.chipprbots.ethereum.nodebuilder" level="INFO" />
 
+    <!-- Spec 036: the fork banner, the catch-up lines and the countdown. A hard fork crossed live is the line an operator
+         points at, so it is kept at the default ERROR root (one banner a fork, a few countdown lines before it). -->
+    <logger name="com.chipprbots.ethereum.forkbanner" level="INFO" />
+
     <!-- Engine API (CL-driver): log every newPayload / forkchoice outcome for post-mortem -->
     <logger name="com.chipprbots.ethereum.consensus.engine" level="INFO" />
     
