@@ -247,7 +247,7 @@ class BlockExecution(
           )
         case Some(accessList) =>
           accessList
-            .validateSize(block.header.gasLimit.value)
+            .validateSize(block.header.gasLimit.value, blockchainConfig.isEip8483Active(block.header.unixTimestamp))
             .left
             .map(err => BlockExecutionError.ValidationAfterExecError(s"BLOCK_ACCESS_LIST_GAS_LIMIT_EXCEEDED: $err"))
             .flatMap { _ =>
@@ -408,6 +408,7 @@ class BlockExecution(
         candidate,
         block.header.blockAccessListHash,
         block.header.gasLimit.value,
+        eip8483Active = blockchainConfig.isEip8483Active(block.header.unixTimestamp),
         block.body.transactionList.size,
         parentHeader.stateRoot.value,
         staged.flatMap(_.prefetchReader(StateReadCacheConfig.balPrefetchNodeBudgetBytes, nodeKeys.add)),
