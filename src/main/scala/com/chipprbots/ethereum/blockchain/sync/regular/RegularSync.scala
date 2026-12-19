@@ -32,6 +32,7 @@ import com.chipprbots.ethereum.domain.Blockchain
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.domain.ChainWeight
+import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.ledger.BranchResolution
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
@@ -187,7 +188,10 @@ object RegularSync:
               ctx.self.narrow[ProgressProtocol],
               syncConfig,
               blockValidator,
-              onFullHeaderBatch = () => lastFullHeaderBatch.set(System.nanoTime())
+              onFullHeaderBatch = () => lastFullHeaderBatch.set(System.nanoTime()),
+              // B-1050: senders recovered on the verification pool as bodies arrive, well ahead of their import
+              onBlocksReady = blocks =>
+                SignedTransaction.prewarmSenders(blocks.map(_.body), urgent = false)(using configBuilder.blockchainConfig)
             ),
             s"block-fetcher-$epoch"
           )

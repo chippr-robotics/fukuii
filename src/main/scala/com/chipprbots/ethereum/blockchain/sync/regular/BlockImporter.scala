@@ -768,7 +768,8 @@ final private class BlockImporterLogic(
         // import thread takes each result where it checks that seal, or checks it itself. Inert where no Ethash cache
         // is held (proof of stake, a mocked chain).
         val _ = EthashSealPrewarm.shared.prewarm(blocks.toList.flatMap(b => b.header :: b.body.uncleNodesList.toList))
-        SignedTransaction.retrieveSendersInBackGround(blocks.toList.map(_.body))
+        // B-1050: senders the fetcher did not prewarm as the bodies arrived, ahead of any look-ahead work
+        SignedTransaction.prewarmSenders(blocks.toList.map(_.body), urgent = true)
         importBlocks(blocks, DefaultBlockImport)(state)
 
       // Spec 023 S5b-2 (forge): the fence's first step refuses a sealed block here, the one sink every producer's block

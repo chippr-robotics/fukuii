@@ -55,7 +55,9 @@ class BlockFetcher(
     context: ActorContext[BlockFetcher.FetchCommand],
     timers: TimerScheduler[BlockFetcher.FetchCommand],
     // B-663: told each time a full batch of headers that follows the queue is taken in, a download under way
-    val onFullHeaderBatch: () => Unit = () => ()
+    val onFullHeaderBatch: () => Unit = () => (),
+    // B-1050: told of the blocks each body response completed, as they join the queue (sender recovery starts there)
+    val onBlocksReady: Seq[Block] => Unit = _ => ()
 ) extends AbstractBehavior[BlockFetcher.FetchCommand](context):
 
   import BlockFetcher.*
@@ -387,6 +389,7 @@ class BlockFetcher(
                 state.withBodiesFetchReceived
               case Right(newBlocks) =>
                 log.debug("Successfully validated {} blocks from received bodies", newBlocks.size)
+                if newBlocks.nonEmpty then onBlocksReady(newBlocks)
                 if newBlocks.nonEmpty then
                   log.debug(
                     "Block range validated: {} to {}",
@@ -788,7 +791,8 @@ object BlockFetcher:
       supervisor: ActorRef[RegularSync.ProgressProtocol],
       syncConfig: SyncConfig,
       blockValidator: BlockValidator,
-      onFullHeaderBatch: () => Unit = () => ()
+      onFullHeaderBatch: () => Unit = () => (),
+      onBlocksReady: Seq[Block] => Unit = _ => ()
   ): Behavior[FetchCommand] =
     Behaviors.setup(context =>
       Behaviors.withTimers(timers =>
@@ -800,7 +804,8 @@ object BlockFetcher:
           blockValidator,
           context,
           timers,
-          onFullHeaderBatch
+          onFullHeaderBatch,
+          onBlocksReady
         )
       )
     )

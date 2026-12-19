@@ -165,4 +165,4 @@ object EthashSealPrewarm:
     * thread keeps its core).
     */
   lazy val shared: EthashSealPrewarm =
-    new EthashSealPrewarm(EthashCacheProvider.shared, com.chipprbots.ethereum.utils.VerificationPool.executor)
+    new EthashSealPrewarm(EthashCacheProvider.shared, com.chipprbots.ethereum.utils.VerificationPool.urgent)
