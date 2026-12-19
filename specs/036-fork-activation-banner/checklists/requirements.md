@@ -35,4 +35,4 @@
   feature, not implementation choices; the spec names no code structure.
 - The TUI presentation is deliberately left open (User Story 3, "Presentation is open"): the user asked to explore it.
   It is a design choice for `/speckit-clarify`, not a missing requirement; FR-010 and SC-005 bound it.
-- The ETC Fork 1 / Fork 2 names Wasp and Stinger are provisional (FR-012).
+- The names Wasp and Stinger (first drafted as ETC Fork 1 and Fork 2) are display names only (FR-012).

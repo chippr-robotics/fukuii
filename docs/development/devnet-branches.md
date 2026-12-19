@@ -42,4 +42,4 @@ or by cherry-picking.
 |---|---|---|
 | `hegota-devnet-0` | main at v0.15.8 | The devnet-0 build after it left main (B-1022) |
 | `hegota-devnet-1` | staging, 2026-12-18 | Hegotá devnet-1 (B-1007 to B-1019) |
-| `wasp-devnet-0` | staging, 2026-12-18 | ETC Wasp (Fork 1, ECIP-1132) devnet (B-1023, B-1024) |
+| `wasp-devnet-0` | staging, 2026-12-18 | ETC Wasp (ECIP-1132) devnet (B-1023, B-1024) |

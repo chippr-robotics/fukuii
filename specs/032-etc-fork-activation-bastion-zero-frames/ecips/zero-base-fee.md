@@ -23,7 +23,7 @@ This ECIP activates EIP-1559 and EIP-3198 on Ethereum Classic with one change: f
 
 With a base fee of zero, the base-fee portion of every transaction is zero. The miner receives the full effective gas price, which is the priority fee, so miner revenue per transaction is unchanged from today.
 
-ETC gains the 1559 transaction format and the `BASEFEE` opcode that EIP-7702 and EIP-8141 (frame transactions) depend on, without taking any fee-policy decision. It is intended to be listed in ETC's first hard fork after Spiral ("ETC Fork 1") beside EIP-7702 and the EVM upgrades of that fork, but it is self-contained and states no dependency on them.
+ETC gains the 1559 transaction format and the `BASEFEE` opcode that EIP-7702 and EIP-8141 (frame transactions) depend on, without taking any fee-policy decision. It is intended to be listed in ETC's first hard fork after Spiral ("Wasp") beside EIP-7702 and the EVM upgrades of that fork, but it is self-contained and states no dependency on them.
 
 The header gains exactly one field, and the post-merge header fields and block-body withdrawals stay invalid on ETC.
 
@@ -84,7 +84,7 @@ Rules 1 and 5 hold until a later fork specifies a different base-fee rule; from 
 
 ### Relationship to other ECIPs
 
-This ECIP is a self-contained consensus change. A hard-fork Meta ECIP lists it; ETC Fork 1 is expected to list it beside EIP-7702 and the EVM upgrades of that fork. It does not depend on any of them, and none of them depends on more than rules 1 to 4 of this ECIP.
+This ECIP is a self-contained consensus change. A hard-fork Meta ECIP lists it; Wasp is expected to list it beside EIP-7702 and the EVM upgrades of that fork. It does not depend on any of them, and none of them depends on more than rules 1 to 4 of this ECIP.
 
 A later ECIP may replace rules 1 and 5 with a computed base fee. At that fork the parent's base fee is zero, so whatever initial value that ECIP specifies applies as a step change at its activation block. That ECIP governs its own parameters; nothing here fixes them. A network MUST NOT schedule this ECIP and a computed base fee at the same activation.
 
@@ -152,7 +152,7 @@ This section describes client behaviour that is not consensus. Where it names fu
 
 ## Test Cases
 
-All values below were produced by running fukuii's tests or code. "Pinned by" names the fukuii test that asserts the result. Where a case names ETC's configuration, it is ETC mainnet's shipped configuration with ETC Fork 1 (which lists this ECIP) scheduled in the test; no shipped ETC, Mordor or Gorgoroth configuration schedules it. fukuii's test class names predate the fork's name and are kept as they are.
+All values below were produced by running fukuii's tests or code. "Pinned by" names the fukuii test that asserts the result. Where a case names ETC's configuration, it is ETC mainnet's shipped configuration with Wasp (which lists this ECIP) scheduled in the test; no shipped ETC, Mordor or Gorgoroth configuration schedules it. fukuii's test class names predate the fork's name and are kept as they are.
 
 ### Base fee, fees and gas limit
 
@@ -181,16 +181,16 @@ The balances of cases 7, 8 and 10 executed in one block (`BastionOlympiaZeroBloc
 
 | # | Case | Expected | Pinned by |
 | --- | --- | --- | --- |
-| 13 | A header before the fork carrying `baseFeePerGas = 0` | Block invalid | `BastionOlympiaZeroMatrixSpec` "require the base fee field, equal to 0, exactly where Fork 1 is active" |
-| 14 | At or after the fork, a header in the 17-item (Shanghai), 20-item (Cancun) or 21-item (Prague) shape, base fee 0 | Block invalid | `BastionOlympiaZeroMatrixSpec` "A Fork 1 block should refuse every post-merge header shape" |
+| 13 | A header before the fork carrying `baseFeePerGas = 0` | Block invalid | `BastionOlympiaZeroMatrixSpec` "require the base fee field, equal to 0, exactly where Wasp is active" |
+| 14 | At or after the fork, a header in the 17-item (Shanghai), 20-item (Cancun) or 21-item (Prague) shape, base fee 0 | Block invalid | `BastionOlympiaZeroMatrixSpec` "A Wasp block should refuse every post-merge header shape" |
 | 15 | At or after the fork, a 16-item header with a body that carries a withdrawals list | Block invalid. Executed without validation, the withdrawals credit nothing: the state root equals that of the same block with no withdrawals, also under a 17-item header | `BastionOlympiaZeroMatrixSpec` (as 14); `BastionOlympiaZeroBlockSpec` "Withdrawals in an ETC block body" |
-| 16 | Type-2 tx before the fork | Transaction invalid | `BastionOlympiaZeroMatrixSpec` "admit type-2 and type-4 transactions exactly where Fork 1 is active, and type 3 nowhere" |
+| 16 | Type-2 tx before the fork | Transaction invalid | `BastionOlympiaZeroMatrixSpec` "admit type-2 and type-4 transactions exactly where Wasp is active, and type 3 nowhere" |
 | 17 | Type-3 (EIP-4844) tx before and after the fork | Transaction invalid | as 16 |
-| 18 | `TSTORE` one block before the fork | Undefined instruction (`0x5d`): this ECIP enables no opcode but `BASEFEE`; the fork that lists it enables the others | `BastionOlympiaZeroMatrixSpec` "Fork 1's opcodes" |
+| 18 | `TSTORE` one block before the fork | Undefined instruction (`0x5d`): this ECIP enables no opcode but `BASEFEE`; the fork that lists it enables the others | `BastionOlympiaZeroMatrixSpec` "Wasp's opcodes" |
 | 19 | Activation by timestamp `T` (parked mode): two sibling blocks at one height, timestamps `T − 1` and `T` | The `T − 1` block is valid with 15 items and invalid with 16; the `T` block the reverse; each executes under its own rules | `BastionOlympiaZeroBlockSpec` "Siblings straddling a timestamp activation" |
 | 20 | Activation by timestamp: a lighter branch entirely before `T`, then a heavier branch from the same ancestor whose first block is at `T` | The node reorganises to the heavier branch and re-executes it under the fork's rules; the reverse leaves no trace of the fork's effects in the state | `BastionOlympiaZeroBlockSpec` "A heavier branch crossing a timestamp activation", "A heavier branch from before a timestamp activation" |
 | 21 | Activation by timestamp: a block after `T` includes an ommer at `T − 1` | Valid when the ommer has 15 items; invalid when the ommer carries `baseFeePerGas` | `BastionOlympiaZeroBlockSpec` "An ommer across a timestamp activation" |
-| 22 | Fork active at genesis | Genesis header has 16 items with `baseFeePerGas = 0` (when the genesis file omits it, and when it declares `0x0`); a genesis declaring `0x3b9aca00` is refused | `BastionOlympiaZeroMatrixSpec` "A genesis with ETC Fork 1 active at block 0" |
+| 22 | Fork active at genesis | Genesis header has 16 items with `baseFeePerGas = 0` (when the genesis file omits it, and when it declares `0x0`); a genesis declaring `0x3b9aca00` is refused | `BastionOlympiaZeroMatrixSpec` "A genesis with Wasp active at block 0" |
 | 23 | A block-producing node at the first block of the fork, and at the block after a full first block | Its template has 16 items, base fee 0, and passes import's header validation; the next block's base fee is still 0 | `BastionZeroMinerPoolSpec` |
 | 24 | The fork alone, and followed by a later fork, by block and by timestamp, probed one before, at, between and after the activations | This ECIP's rules are on exactly where the fork is active | `BastionOlympiaZeroMatrixSpec` "switch each fork's rules on exactly at its own activation" |
 
@@ -211,7 +211,7 @@ The genesis hashes were also recomputed outside fukuii: keccak-256 over the head
 - Hash `0xb014fd0979bfa090da3926314e0a1665fb1532fa9b8da55e8d44f39de2e8f743`.
 - The same file with `"baseFeePerGas": "0x1"`: refused.
 
-**V-3. Devnet fork identifiers** (genesis V-1, timestamp 0; ETC Fork 1, which lists this ECIP, at block 10; a later fork at block 20).
+**V-3. Devnet fork identifiers** (genesis V-1, timestamp 0; Wasp, which lists this ECIP, at block 10; a later fork at block 20).
 
 | Head | `hash` | `next` |
 | --- | --- | --- |
@@ -236,7 +236,7 @@ Two forks activated at one value enter the list once. `EtcForkScheduleSpec` pins
 
 A proof-of-work devnet with the fork by block number. Configuration: `src/test/resources/spec032/devnet/gorgoroth-bastion-zero-chain.conf` and `gorgoroth-bastion-zero-genesis.json` in fukuii.
 
-- Chain id and network id 2215 (not a public chain). Every ETC fork through Spiral (ECIP-1109) at genesis; MESS off. The committed configuration now schedules ETC Fork 1 at block 10 and ETC Fork 2 at block 20.
+- Chain id and network id 2215 (not a public chain). Every ETC fork through Spiral (ECIP-1109) at genesis; MESS off. The committed configuration now schedules Wasp at block 10 and Stinger at block 20.
 - Genesis: difficulty `0x20000`, gas limit `0x7a1200` (8,000,000), timestamp 0, one funded account. Genesis hash and fork identifiers: see Vectors.
 - Run (2026-12-05, fukuii built from the code of PRs #2221 and #2222, when the devnet activated the base-fee rules at block 20): real Ethash, node 1 mining and node 2 syncing from it over RLPx. Results: block hashes identical on both nodes at every height from 0 to 25; no `baseFeePerGas` in blocks 0 to 19 and `0x0` from block 20; a legacy transaction mined in block 17 and a type-2 transaction (1 gwei cap, 1 gwei tip, effective price 1 gwei) in block 22, with the same receipts on both nodes; a type-2 transaction sent before block 20 was refused by the pool; no error or warning in either log.
 - That run funded a generated key in a local copy of the genesis, so its block hashes are not those of the committed genesis and are not given here.
@@ -260,7 +260,7 @@ Activation blocks for Mordor and ETC mainnet are TBD. Two independent client imp
 
 ### fukuii (reference implementation)
 
-Implemented and tested on fukuii `staging`, as part of ETC Fork 1 (`etc-fork-1-block-number`, or `etc-fork-1-timestamp` in the parked timestamp mode). It is scheduled on no shipped network.
+Implemented and tested on fukuii `staging`, as part of Wasp (`wasp-block-number`, or `wasp-timestamp` in the parked timestamp mode). It is scheduled on no shipped network.
 
 | PR | What it carries for this ECIP |
 | --- | --- |
@@ -277,7 +277,7 @@ fukuii's implementation, point by point:
 - **No base-fee transfer.** With base fee 0, block execution credits and touches nothing for it.
 - **Elasticity.** `BlockchainConfig.feeMarketGasLimitElasticity` is none on a chain that schedules the fork.
 - **Header.** `BlockHeaderValidatorSkeleton.validateExtraFields` accepts on ETC only the 16-item header where the fee market is active and the 15-item header where it is not. `BlockExecution.processWithdrawals` credits nothing on ETC.
-- **Schedule.** A later ETC fork that requires this one (`etc-fork-2-*`) is refused unless this one is scheduled at or before it; a later fork by timestamp may follow this one by block number, and is active only in blocks where this one is (`EtcForkSchedule.isFork2Active`). Where it knows the genesis timestamp, fukuii refuses a later timestamp at or below the genesis timestamp plus this fork's block number.
+- **Schedule.** A later ETC fork that requires this one (`stinger-*`) is refused unless this one is scheduled at or before it; a later fork by timestamp may follow this one by block number, and is active only in blocks where this one is (`EtcForkSchedule.isStingerActive`). Where it knows the genesis timestamp, fukuii refuses a later timestamp at or below the genesis timestamp plus this fork's block number.
 - **Miner coordinates.** The miner picks its timestamp first, then selects ommers through block import's ommers check (rule 9) and its gas limit through import's gas-limit rule at the block's own `(number, timestamp)`, so a block it builds is one import accepts.
 
 ### core-geth (checked 2026-12-03)
