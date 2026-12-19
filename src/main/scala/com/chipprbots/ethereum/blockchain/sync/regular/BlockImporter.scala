@@ -462,8 +462,8 @@ object BlockImporter:
           blacklist,
           configBuilder,
           peersClient.map { pc =>
-            val eip8483Active = (header: BlockHeader) =>
-              configBuilder.blockchainConfig.isEip8483Active(header.unixTimestamp)
+            val eip8483Active =
+              (header: BlockHeader) => configBuilder.blockchainConfig.isEip8483Active(header.unixTimestamp)
             new BlockAccessListFetcher(pc, eip8483Active)(using ctx.system.scheduler)
           },
           reorgState,

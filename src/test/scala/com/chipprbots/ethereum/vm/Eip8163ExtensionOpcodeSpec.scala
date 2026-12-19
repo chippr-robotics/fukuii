@@ -15,9 +15,9 @@ import com.chipprbots.ethereum.ledger.AmsterdamFixtureVectors
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
-/** EIP-8163 reserves `EXTENSION` (0xae) for a later extension of the instruction set. No client code changes: the
-  * byte is undefined, so it must stay an invalid opcode at Bogota (and before it). Execution-specs PR 4211 is the
-  * test-only counterpart; this pins it, so a later change that gives 0xae a meaning here fails loudly.
+/** EIP-8163 reserves `EXTENSION` (0xae) for a later extension of the instruction set. No client code changes: the byte
+  * is undefined, so it must stay an invalid opcode at Bogota (and before it). Execution-specs PR 4211 is the test-only
+  * counterpart; this pins it, so a later change that gives 0xae a meaning here fails loudly.
   */
 // scalastyle:off magic.number
 class Eip8163ExtensionOpcodeSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVectors:

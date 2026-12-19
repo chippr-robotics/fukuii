@@ -42,17 +42,18 @@ final case class BlockAccessList(accounts: Seq[AccountChanges]):
   /** `keccak256(rlp(bal))`, the header's `blockAccessListHash` (execution-specs `hash_block_access_list`). */
   def hash: ByteString = ByteString(kec256(rlp.encode(toRLPEncodable)))
 
-  /** The items the EIP-7928 size limit counts, `itemCount <= gasLimit / 2000` (plus 12,000 once EIP-8483 is active): one per account plus one per distinct
-    * storage key of that account, reads and writes together (execution-specs `validate_block_access_list_gas_limit`).
+  /** The items the EIP-7928 size limit counts, `itemCount <= gasLimit / 2000` (plus 12,000 once EIP-8483 is active):
+    * one per account plus one per distinct storage key of that account, reads and writes together (execution-specs
+    * `validate_block_access_list_gas_limit`).
     */
   def itemCount: Long =
     accounts.iterator.map { account =>
       1L + (account.storageChanges.iterator.map(_.slot) ++ account.storageReads.iterator).toSet.size
     }.sum
 
-  /** EIP-7928's size constraint, `itemCount <= itemLimit(gasLimit, eip8483Active)`, that is `gasLimit / ITEM_COST`, plus
-    * [[BlockAccessList.SystemItems]] once EIP-8483 is active (execution-specs `validate_block_access_list_gas_limit`,
-    * raised as `BlockAccessListGasLimitExceededError`).
+  /** EIP-7928's size constraint, `itemCount <= itemLimit(gasLimit, eip8483Active)`, that is `gasLimit / ITEM_COST`,
+    * plus [[BlockAccessList.SystemItems]] once EIP-8483 is active (execution-specs
+    * `validate_block_access_list_gas_limit`, raised as `BlockAccessListGasLimitExceededError`).
     */
   def validateSize(gasLimit: BigInt, eip8483Active: Boolean): Either[String, Unit] =
     val limit = BlockAccessList.itemLimit(gasLimit, eip8483Active)
@@ -180,7 +181,8 @@ object BlockAccessList:
     *     every change list strictly ascending by index; every `SlotChanges` non-empty; no slot both read and written.
     *
     * Left to block validation, because they need the block: `block_access_index <= len(transactions) + 1`, the
-    * `gasLimit / 2000` bound (plus [[BlockAccessList.SystemItems]] once EIP-8483 is active) on [[BlockAccessList.itemCount]], and go-ethereum's cap on a code change's size.
+    * `gasLimit / 2000` bound (plus [[BlockAccessList.SystemItems]] once EIP-8483 is active) on
+    * [[BlockAccessList.itemCount]], and go-ethereum's cap on a code change's size.
     */
   def decode(bytes: ByteString): Either[String, BlockAccessList] =
     if bytes.isEmpty then Left("empty input: the empty block access list is 0xc0, not zero bytes")
