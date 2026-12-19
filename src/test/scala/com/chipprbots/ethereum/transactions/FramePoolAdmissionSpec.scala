@@ -28,7 +28,7 @@ import com.chipprbots.ethereum.vm.ProtocolVerifiers
   * "Mempool"): static constraints on the peer path, the validation-prefix shapes and caps, protocol-verifier claims
   * before state, and `max_fee` as the cost. Static vectors are whole transactions from the tests-hegota-devnet@v0.1.0
   * fixtures (`eip8141/fixtures-hegota-devnet-v0.1.0/SOURCE.md`). Their proof frames have the hegota-devnet-0 claim
-  * layout, `key (32) || msg (32) || proof`, which EIP-8141 @ e20631d9 (EIPs PR-12931) replaced with `k || m || key ||
+  * layout, `key (32) || msg (32) || proof`, which EIP-8141 @ d2bd6d42 (EIPs PR-12931) replaced with `k || m || key ||
   * msg || proof` (B-1008): the fixture transactions with proof frames are now static violations, and the claims are
   * tested on transactions signed here.
   */
@@ -87,7 +87,7 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
     labelled("claim-fails").count(v => isLeanSphincs(v.tx.get)) shouldBe 12
   }
 
-  "a hegota-devnet-0 frame tx with proof frames" should "be a static violation at e20631d9: its proof data holds no claim" taggedAs UnitTest in {
+  "a hegota-devnet-0 frame tx with proof frames" should "be a static violation at d2bd6d42: its proof data holds no claim" taggedAs UnitTest in {
     // The devnet-0 `key || msg` claim does not parse as `k || m || key || msg` (B-1008): every one of these 203
     // transactions, valid at 2a8d5a46 (static-valid, claims holding or failing), names a claim length outside 32..64,
     // a zero key, or more bytes than its data has.
@@ -293,6 +293,29 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
     FramePoolAdmission.classify(withVerifyGas(95_001)) shouldBe Left(Rejection.FramePrefixGasLimit(100_001, 0))
     // the 1,000,000 of the SENDER frame after the prefix is not the node's validation work
     FramePoolAdmission.classify(txOf(selfVerify, userOp)).isRight shouldBe true
+  }
+
+  it should "not count frame data, a proof's included, against MAX_VERIFY_GAS" taggedAs UnitTest in {
+    // EIP-8141 @ d2bd6d42 rule 6 (EIPs PR-12617): "Intrinsic gas is not part of any frame's `limits.execution`, so the
+    // cost of frame `data` (`frame_data_cost`), including a proof, does not count against `MAX_VERIFY_GAS`." A
+    // leanSPHINCS-sized proof (claim 2 + 40 + 40 bytes, then 6,772 signature bytes) costs more intrinsic and floor gas
+    // than the whole budget; the prefix declares exactly MAX_VERIFY_GAS and is recognised, one more gas is refused.
+    val leanProof = Frame(
+      Frame.ModeProof,
+      0,
+      Some(FrameTransaction.LeanSphincsVerifier),
+      23_600,
+      0,
+      0,
+      FrameTransaction.encodeClaim(ByteString(Array.fill[Byte](40)(1)), ByteString(new Array[Byte](40))) ++
+        ByteString(new Array[Byte](6_772))
+    )
+    def withVerifyGas(g: BigInt) = txOf(leanProof, selfVerify.copy(executionLimit = g), userOp)
+    val atCap = withVerifyGas(76_400)
+    FrameTransaction.intrinsicGas(atCap) should be > FramePoolAdmission.MaxVerifyGas
+    FrameTransaction.calldataFloorGas(atCap) should be > FramePoolAdmission.MaxVerifyGas
+    FramePoolAdmission.classify(atCap).map(_.executionGas) shouldBe Right(BigInt(100_000))
+    FramePoolAdmission.classify(withVerifyGas(76_401)) shouldBe Left(Rejection.FramePrefixGasLimit(100_001, 0))
   }
 
   it should "cap its declared state gas at MAX_VERIFY_STATE_GAS" taggedAs UnitTest in {

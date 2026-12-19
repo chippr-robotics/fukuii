@@ -6,7 +6,7 @@ import com.chipprbots.ethereum.domain.Frame
 import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.UInt256
 
-/** EIP-8141 instructions (ETH Bogotá), pinned at EIPs PR-12714 @ 75fa26cc (HASCLAIM at e20631d9): APPROVE (0xaa) and
+/** EIP-8141 instructions (ETH Bogotá), pinned at EIPs PR-12714 @ 75fa26cc (HASCLAIM at d2bd6d42): APPROVE (0xaa) and
   * the introspection instructions TXPARAM (0xb0), FRAMEDATALOAD (0xb1), FRAMEDATACOPY (0xb2), FRAMEPARAM (0xb3),
   * HASCLAIM (0xb4). They are in the Bogotá table only, and each halts exceptionally outside a frame transaction.
   */
@@ -102,7 +102,7 @@ case object APPROVE extends OpCode(0xaa, 3, 0, _.G_zero):
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     state.config.calcMemCost(state.memory.size, state.stack.peek(0), state.stack.peek(1))
 
-/** TXPARAM (0xb0): transaction-scoped parameters. EIP-8141 @ e20631d9 (EIPs PR-12958) defines 0x00-0x04, 0x07 and
+/** TXPARAM (0xb0): transaction-scoped parameters. EIP-8141 @ d2bd6d42 (EIPs PR-12958) defines 0x00-0x04, 0x07 and
   * 0x09-0x0B; 0x08, the signature hash before that revision, is now undefined, and an undefined `param` is an
   * exceptional halt. Code tests for a claim over the signature hash with a zero `msg` to `HASCLAIM` instead.
   */
@@ -217,7 +217,7 @@ case object FRAMEPARAM extends OpCode(0xb3, 2, 1, _.G_base):
             state.step()
           case None => FrameOpCodes.halt(state, s"undefined FRAMEPARAM($frameIndexWord, $param)")
 
-/** HASCLAIM (0xb4): `verifier`, `offset`, `length` (EIP-8141 @ e20631d9 "`HASCLAIM` Instruction"). Pushes 1 iff a proof
+/** HASCLAIM (0xb4): `verifier`, `offset`, `length` (EIP-8141 @ d2bd6d42 "`HASCLAIM` Instruction"). Pushes 1 iff a proof
   * frame's resolved target, left-padded, is `verifier` and its resolved claim equals the `length` bytes of memory at
   * `offset` resolved the same way, both length bytes included: `claim_length(slice) == length` and
   * `resolve_claim(frame.data, sig_hash_40) == resolve_claim(slice, sig_hash_40)`. A `msg` of exactly 32 or 40 zero

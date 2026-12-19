@@ -43,7 +43,7 @@ object FrameTestTxs:
       ByteString(java.nio.ByteBuffer.allocate(8).putLong(deadline).array())
     )
 
-  /** The 66-byte claim `0x2020 || leftpad32(key) || msg` (EIP-8141 @ e20631d9 "Proof Frames"); a zero `msg` stands for
+  /** The 66-byte claim `0x2020 || leftpad32(key) || msg` (EIP-8141 @ d2bd6d42 "Proof Frames"); a zero `msg` stands for
     * the signature hash.
     */
   def addressClaim(key: Address, msg: ByteString = Zero32): ByteString =

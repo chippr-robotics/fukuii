@@ -71,7 +71,11 @@ trait FrameTransactionRules:
   val Type: Byte = 0x06
 
   // ── EIP-8141 constants ──
-  val IntrinsicCost: BigInt = 12000
+  /** `FRAME_TX_INTRINSIC_COST` (EIP-8141 @ d2bd6d42, EIPs PR-12966): EIP-2780's `TX_BASE_COST` (12,000) less the 3,000
+    * of one ECDSA recovery, which a frame transaction pays inside its proof or VERIFY frames when it verifies. Both the
+    * standard intrinsic gas and the calldata floor start from it.
+    */
+  val IntrinsicCost: BigInt = 9000
   val PerFrameCost: BigInt = 475
   val EntryPoint: Address = Address(0xaa)
   val ExpiryVerifier: Address = Address("0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf")
@@ -105,7 +109,7 @@ trait FrameTransactionRules:
 
   private val Uint64Limit: BigInt = BigInt(2).pow(64)
 
-  // ── Claims (EIP-8141 @ e20631d9 "Proof Frames"; EIPs PR-12931) ──
+  // ── Claims (EIP-8141 @ d2bd6d42 "Proof Frames"; EIPs PR-12931) ──
 
   /** The two bytes `k || m` that lead a claim: the lengths of its `key` and of its `msg`. */
   val ClaimLengthsSize: Int = 2
@@ -177,7 +181,7 @@ trait FrameTransactionRules:
 
   def floorTokensIn(data: ByteString): BigInt = BigInt(data.length) * 4
 
-  /** EIP-8141 @ e20631d9 `frame_data_tokens`: a proof frame's claim at the weighted rate, its proof (which the
+  /** EIP-8141 @ d2bd6d42 `frame_data_tokens`: a proof frame's claim at the weighted rate, its proof (which the
     * signature hash commits to by length only) as if all non-zero.
     */
   def frameDataTokens(f: Frame): BigInt =
@@ -202,7 +206,7 @@ trait FrameTransactionRules:
   /** `len(rlp(frame))`: the frame as the payload encodes it, proof bytes included. */
   def encodedFrameLength(f: Frame): Int = rlp.encode(frameItem(f, RLPValue(f.data.toArray))).length
 
-  /** EIP-8141 @ 2a8d5a46 "Gas Accounting": `FRAME_TX_INTRINSIC_COST + FLOOR_GAS_PER_BYTE * sum(len(rlp(frame)))`. Every
+  /** EIP-8141 @ d2bd6d42 "Gas Accounting": `FRAME_TX_INTRINSIC_COST + FLOOR_GAS_PER_BYTE * sum(len(rlp(frame)))`. Every
     * byte of every encoded frame is priced at the floor; the per-frame and value costs stay out of it (execution-specs
     * `calculate_frame_transaction_intrinsic_cost`, `content_bytes`).
     */
@@ -354,7 +358,7 @@ trait FrameTransactionRules:
   /** `compute_sig_hash(tx)`: the canonical 32-byte signature hash, the first 32 bytes of [[signatureHash40]]. */
   def signatureHash(tx: FrameTransaction): ByteString = signatureHash40(tx).take(32)
 
-  /** `compute_sig_hash_40(tx) = shake256(0x06 || rlp(elided), 40)` (EIP-8141 @ e20631d9 "Signature Hash", EIPs
+  /** `compute_sig_hash_40(tx) = shake256(0x06 || rlp(elided), 40)` (EIP-8141 @ d2bd6d42 "Signature Hash", EIPs
     * PR-12954): the first 40 bytes of the FIPS 202 SHAKE256 output of [[signingPreimage]], a 320-bit output. Its first
     * 32 bytes are [[signatureHash]], and are not `keccak256(preimage)`. A zero `msg` of 32 or 40 bytes stands for its
     * prefix of that length ([[resolveClaim]]).

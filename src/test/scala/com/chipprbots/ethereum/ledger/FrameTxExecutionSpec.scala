@@ -245,7 +245,7 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     storage.load(UInt256(4)) shouldBe senderAddress.toUInt256.toBigInt // TXPARAM_SENDER
   }
 
-  it should "halt on TXPARAM 0x08, which EIP-8141 @ e20631d9 no longer defines, as on any undefined param" taggedAs (
+  it should "halt on TXPARAM 0x08, which EIP-8141 @ d2bd6d42 no longer defines, as on any undefined param" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
@@ -751,7 +751,7 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       true
   }
 
-  // ── B-1008: HASCLAIM(verifier, offset, length) over memory, variable-length claims (EIP-8141 @ e20631d9) ──
+  // ── B-1008: HASCLAIM(verifier, offset, length) over memory, variable-length claims (EIP-8141 @ d2bd6d42) ──
 
   private val ClaimProbe = Address(Hex.decode("000000000000000000000000000000000000c1a1"))
   private val Zero32 = ByteString(new Array[Byte](32))

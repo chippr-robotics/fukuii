@@ -16,7 +16,7 @@ import com.chipprbots.ethereum.domain.FrameTransaction
   * 58942c65, `forks/bogota/vm/protocol_verifiers/`), evaluated natively.
   *
   * A protocol verifier is not a precompile: only a PROOF frame targeting its address evaluates it. Its input is the
-  * frame's resolved claim `k || m || key || msg`, both length bytes included, then the `proof` (EIP-8141 @ e20631d9,
+  * frame's resolved claim `k || m || key || msg`, both length bytes included, then the `proof` (EIP-8141 @ d2bd6d42,
   * EIPs PR-12931; secp256k1 takes `k = m = 32`, leanSPHINCS `k = m = 40`, EIPs#12932). The claim holds iff the frame's
   * remaining execution gas covers the verifier's cost AND the proof is a valid signature of `msg` under `key`; the gas
   * is compared first, so no verification runs on a budget that does not pay for it. Every other call to the address
