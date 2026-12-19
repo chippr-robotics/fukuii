@@ -4,8 +4,9 @@ on:
   # Starts on every PR, so a required check always reports; the `changes` job decides whether the
   # suite has anything to test (.github/workflows/_hive-changes.yml). A path filter here left the
   # check "Expected" on docs-only PRs and blocked their merge.
+  # B-1053: not on PRs into staging (CI load); these run on promotion PRs into main, where they are required.
   pull_request:
-    branches: [main, master, staging]
+    branches: [main, master]
   workflow_dispatch:
     inputs:
       hive_ref:

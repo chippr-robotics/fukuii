@@ -302,7 +302,7 @@ gates:
     covers: >-
       EELS consume-engine — payload import via Engine API. Runs the fixed shard consume-engine-13
       of .github/hive-shards.json (874 tests, ~44 min) to completion; the whole suite runs in
-      hive-full, weekly on staging.
+      hive-full, by hand before a release.
 
   - id: hive-full
     workflow: hive-full.yml
@@ -317,11 +317,12 @@ gates:
       .github/hive-shards.json (an exact partition, proven by scripts/hive/gen-shards.py).
       The release-PR hive-consume-*/hive-consensus workflows only sample these suites.
     status_note: >-
-      Weekly (Saturday 08:00 UTC, against staging) and workflow_dispatch, optional before a
-      release; ~58 jobs, ~150 runner-hours per pass, so never per push, per PR or nightly. It ran
-      on `hive-full`-labelled promotion PRs until 2026-12-06, when one pass starved the required
-      jobs of #2236 for ~7.5 h. A red scheduled verdict opens an `automated` issue. Verdict comes
-      from the aggregate job, never the workflow conclusion.
+      workflow_dispatch only, optional before a release; ~58 jobs, ~150 runner-hours per pass, so
+      never per push, per PR, nightly or weekly. It ran on `hive-full`-labelled promotion PRs until
+      2026-12-06, when one pass starved the required jobs of #2236 for ~7.5 h, and weekly on staging
+      until 2026-12-19, when a pass held 19 of ~20 runner slots for 8 h (B-1053). Dispatched with
+      `weekly=true`, a red verdict opens an `automated` issue. Verdict comes from the aggregate
+      job, never the workflow conclusion.
       Since B-723 (2026-12-12) fukuii no longer applies EIP-7610's storage condition (owner's
       decision, go-ethereum master parity), and vectors that expect it fail on the block's gas used.
       All of them are WAIVED by exact name (B-857), each waiver with its counted `cases`, in
