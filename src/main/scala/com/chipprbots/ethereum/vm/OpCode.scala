@@ -1794,7 +1794,9 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
       accessRecorder = state.env.accessRecorder,
       blobBaseFeeOverride = state.env.blobBaseFeeOverride,
       frameTx = state.env.frameTx,
-      frameJournal = state.frameJournal
+      frameJournal = state.frameJournal,
+      // EIP-7851: the current account is the same one under DELEGATECALL and CALLCODE, so it is still being created
+      beingCreated = state.env.beingCreated && (this == DELEGATECALL || this == CALLCODE)
     )
 
     // Recomputed rather than threaded: the world is unchanged since `execute` decided it, so this is the

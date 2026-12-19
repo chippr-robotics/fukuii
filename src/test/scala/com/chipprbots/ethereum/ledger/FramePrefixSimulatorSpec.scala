@@ -441,6 +441,7 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
 
   // --- a deploy frame (slice P6): "[deploy, self_verify]" ---------------------------------------------------------
 
+  private val SetSelfDelegate = "a7"
   private val Factory = Address(Hex.decode("000000000000000000000000000000000000fac7"))
 
   /** Init code that runs `prelude` at the account it creates, then returns `Approve` as its runtime code. */
@@ -534,6 +535,28 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     deploying(Wallet, factoryCode(init)) shouldBe Left(Failure.Trace("deploy sender already has code"))
     deploying(create2Target(init), factoryCode(init), factoryAt = Delegated7702) shouldBe
       Left(Failure.Trace("delegated deploy factory"))
+  }
+
+  it should "admit SETSELFDELEGATE in the sender's initcode, and depend on the delegate's code" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // EIP-7851 "Public Mempool" (EIPs#12947, #12971): the sender is created as a delegation to Wallet, which approves
+    val init = code("73" + hex(Wallet) + SetSelfDelegate)
+    val deps = deploying(create2Target(init), factoryCode(init))
+    deps.isRight shouldBe true
+    deps.map(_.accounts(Wallet)._1) shouldBe Right(FramePrefixSimulator.Fields.Code)
+  }
+
+  it should "still refuse SETSELFDELEGATE in the factory's own code, which is not being created" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val init = code("73" + hex(Wallet) + SetSelfDelegate)
+    val banned =
+      Left(Failure.Trace(s"banned opcode ${ProgramErrorText.opCodeName(SelfDelegateOpCode.Code.toByte)}"))
+    // PUSH0, SETSELFDELEGATE in the deploy frame, run by the factory (current account: the factory)
+    deploying(create2Target(init), code("5f" + SetSelfDelegate) ++ factoryCode(init)) shouldBe banned
   }
 
   it should "refuse a deploy that leaves the sender without code, though the default code approves" taggedAs (
