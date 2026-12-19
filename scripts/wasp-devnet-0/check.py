@@ -268,7 +268,7 @@ class Check:
                     hit.append((n, int(u["number"], 16)))
         cross = [(n, un) for n, un in hit if n >= self.wasp and un < self.wasp]
         self.row("an ommer from before Wasp included at or after Wasp", "PASS" if cross else "NOTE",
-                 f"(including block, uncle number): {cross[:6]}" if cross else f"uncles seen {hit[:8]}; none straddles the boundary")
+                 f"(including block, uncle number): {cross[:6]}" if cross else f"none straddles the boundary; uncles near it (including block, uncle number): {[x for x in hit if x[1] >= self.wasp - 8][:8]}")
 
     # --- 4. coinbase and fees ---
 
@@ -318,6 +318,7 @@ class Check:
 
     def opcodes(self):
         who = 0
+        base = self.balance(self.beneficiary)
         # deploy
         progs = {"tstore": TSTORE_RT, "mcopy": MCOPY_RT, "basefee": BASEFEE_RT, "selfdestruct": selfdestruct_rt(self.beneficiary)}
         dep = {}
@@ -369,8 +370,8 @@ class Check:
         ok = rc["status"] == "0x1" and self.code(sdc[1]) == "0x" and self.balance(sdc[1]) == 0
         self.row(f"SELFDESTRUCT in the creating transaction deletes the contract [tx in block {int(rc['blockNumber'], 16)}]", ok,
                  f"tx {sdc[0]} would-be address {sdc[1]} code {'gone' if self.code(sdc[1]) == '0x' else 'present'}")
-        got = self.balance(self.beneficiary)
-        self.row("beneficiary received both sweeps (1000 + 777 wei)", got == 1777, f"{self.beneficiary} holds {got}")
+        got = self.balance(self.beneficiary) - base
+        self.row("beneficiary received both sweeps (1000 + 777 wei)", got == 1777, f"{self.beneficiary} gained {got}")
 
     # --- 6. EIP-7702 ---
 
