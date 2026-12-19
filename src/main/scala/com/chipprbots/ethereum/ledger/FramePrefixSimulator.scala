@@ -10,7 +10,6 @@ import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.domain.SetCodeTransaction
 import com.chipprbots.ethereum.utils.BlockchainConfig
-import com.chipprbots.ethereum.utils.ByteStringUtils.*
 import com.chipprbots.ethereum.vm.EvmConfig
 import com.chipprbots.ethereum.vm.PrecompiledContracts
 import com.chipprbots.ethereum.vm.VM
@@ -100,17 +99,6 @@ object FramePrefixSimulator:
     def of(code: ByteString): CodeClass =
       if code.isEmpty || SetCodeTransaction.isDelegation(code) then Permitted else Rejected
 
-  /** One recovery an ECRECOVER call of the prefix made under EIP-8151, which read `signer`'s code ("Signer
-    * Dependencies"; counted by "Pending Transaction Limit").
-    *
-    * @param frame
-    *   the prefix frame the call was made in: a `pay` frame's recoveries are counted per paymaster
-    * @param overSigHash
-    *   the digest passed to ECRECOVER is the transaction's canonical signature hash (`compute_sig_hash(tx)`): the
-    *   reserved share; any other digest counts against the smaller one
-    */
-  final case class SignerRead(signer: Address, frame: Int, overSigHash: Boolean)
-
   /** The prefix's state dependency set, with the values it read ("Acceptance Algorithm" step 7, "Revalidation"):
     *
     * @param accounts
@@ -127,8 +115,6 @@ object FramePrefixSimulator:
     *   `tx.sender` (whose code is in `accounts` already), with its code class at the head. Kept apart from `accounts`,
     *   as the EIP asks of a node that skips revalidation when the class holds: an address that is also a call target
     *   keeps its code hash tracked there
-    * @param signerReads
-    *   the same recoveries, each with its frame and digest, for the pending limit per recovered address
     */
   final case class Dependencies(
       sender: Address,
@@ -136,8 +122,7 @@ object FramePrefixSimulator:
       senderSlots: Map[BigInt, BigInt],
       always: Boolean,
       rules: EvmConfig,
-      signers: Map[Address, CodeClass] = Map.empty,
-      signerReads: Set[SignerRead] = Set.empty
+      signers: Map[Address, CodeClass] = Map.empty
   ):
 
     /** Whether `world` holds what this set recorded: every tracked field of every account, every slot, and the code
@@ -275,23 +260,18 @@ object FramePrefixSimulator:
         tracer.emptinessDependencies.map(_ -> Fields.All)
     val merged = fields.groupMapReduce(_._1)(_._2)(_ | _)
     val storage = world0.getStorage(sender)
-    val signerReads: Set[SignerRead] =
+    // every address an ECRECOVER call of the prefix recovered, `tx.sender` excepted. The digest the call was given does
+    // not matter (EIPs#12967 dropped the signature-hash split of the pending limit), so the input is not read.
+    val signerAddresses: Set[Address] =
       if !config.eip8151Enabled then Set.empty
-      else
-        lazy val sigHash = FrameTransaction.signatureHash(tx)
-        tracer.ecRecoverCalls.iterator.flatMap { call =>
-          recovered(call).filter(_ != sender).map { signer =>
-            SignerRead(signer, call.frame, call.input.padToByteString(32, 0.toByte).take(32) == sigHash)
-          }
-        }.toSet
+      else tracer.ecRecoverCalls.iterator.flatMap(recovered).filter(_ != sender).toSet
     Dependencies(
       sender,
       merged.map { case (address, f) => address -> (f, world0.getAccount(address)) },
       tracer.slotDependencies.iterator.map(_.toBigInt).map(slot => slot -> storage.load(slot)).toMap,
       always = config.eip8151Enabled && targets.contains(ValidationPrefixTracer.EcRecover),
       rules = config,
-      signers = signerReads.iterator.map(_.signer).map(a => a -> CodeClass.of(world0.getCode(a))).toMap,
-      signerReads = signerReads
+      signers = signerAddresses.iterator.map(a => a -> CodeClass.of(world0.getCode(a))).toMap
     )
 
   /** Whether the prefix of `tx`, from a sender that has code or not (`senderHasCode`), runs code the pool must

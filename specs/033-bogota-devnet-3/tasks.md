@@ -175,6 +175,7 @@ Every task here is consensus: `beacon` first, with `watchword` for T013–T019, 
     two classes, not four) and each recovery's frame and digest (`SignerRead`). `Dependencies.unchangedIn` compares the
     class, so a prefix that called ECRECOVER is re-simulated only when a recorded class changed, either way; the
     "every head" rule is gone (`always` stays as a fail-safe for a prefix frame targeting `0x01`, which cannot pass).
+    (Superseded by EIPs#12967, B-1033: one limit per address, `txPool.frame-signers.limit`; no `SignerRead`.)
     `FrameSignerLimit` counts, per recovered address, a signature-hash share and a smaller other-digest share, and
     the same two for `pay` frames, counted per paymaster; a full other-digest share takes a newcomer that outranks its
     lowest unit, a full signature-hash share refuses (`Rejection.FrameSignerCap`, no peer drop). Applied in

@@ -32,27 +32,24 @@ import com.chipprbots.ethereum.network.PeerEventBusActor
 import com.chipprbots.ethereum.network.PeerId
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.testing.Tags.UnitTest
-import com.chipprbots.ethereum.transactions.FrameSignerLimit.Share
-import com.chipprbots.ethereum.transactions.FrameSignerLimit.SignerUse
 import com.chipprbots.ethereum.transactions.FrameTestTxs.*
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.*
 import com.chipprbots.ethereum.transactions.TxAdmission.Rejection
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.TxPoolConfig
 
-/** Spec 033 T007 slice P7: EIP-8151's signer dependencies and pending limit in the pool (EIP-8151 @ 78597b80, "Public
-  * Mempool": "Signer Dependencies", "Pending Transaction Limit"):
-  *   - each address a pooled prefix's ECRECOVER recovers counts against a share of its own limit: the reserved share
-  *     for recoveries over the transaction's signature hash, the smaller one for any other digest, and the same two
-  *     again, per paymaster, for recoveries in a `pay` frame;
+/** Spec 033 T007 slice P7: EIP-8151's signer dependencies and pending limit in the pool (EIP-8151 as of ethereum/EIPs
+  * a6ff8bb46c, after EIPs#12967: "Signer Dependencies", "Pending Transaction Limit"):
+  *   - each address a pooled prefix's ECRECOVER recovers counts against one limit of its own, whatever digest the call
+  *     was given and whichever frame made it (B-1033: the split by digest and the per-paymaster tallies are gone);
   *   - a transaction's count is released by every way out of the pool;
   *   - at a new head a prefix is re-simulated when a signer's code class changed, either way, and not when nothing it
   *     recorded changed.
   *
-  * Shares here are 2 (signature hash) and 1 (other digest), so that a few wallets fill them. Each wallet's code
-  * recovers the signer's address from a signature the signer made over a digest, then approves. No reference client
-  * publishes pool vectors, and go-ethereum's framepool (hegota-devnet-0 @ 94a7e8fa) has no per-signer limit: each
-  * expectation is read off the EIP text.
+  * The limit here is 2 (1 where a test says so), so that a few wallets fill it. Each wallet's code recovers the
+  * signer's address from a signature the signer made over a digest, then approves. No reference client publishes pool
+  * vectors, and go-ethereum's framepool (hegota-devnet-0 @ 94a7e8fa) has no per-signer limit: each expectation is read
+  * off the EIP text.
   */
 class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike with Matchers with Eventually:
 
@@ -145,12 +142,12 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     wallets.map { case (i, c) => wallet(i) -> withCode(c) }.toMap +
       (FrameTransaction.ExpiryVerifier -> expiryVerifier) ++ extra
 
-  def poolConfig: TxPoolConfig = new TxPoolConfig:
+  def poolConfig(limit: Int): TxPoolConfig = new TxPoolConfig:
     override val txPoolSize: Int = 300
     override val pendingTxManagerQueryTimeout: FiniteDuration = Timeouts.veryLongTimeout
     override val transactionTimeout: FiniteDuration = Timeouts.veryLongTimeout
     override val getTransactionFromPoolTimeout: FiniteDuration = Timeouts.veryLongTimeout
-    override val frameSigners: FrameSignerConfig = FrameSignerConfig(sigHashShare = 2, otherDigestShare = 1)
+    override val frameSigners: FrameSignerConfig = FrameSignerConfig(limit)
 
   /** An execution context whose tasks run only when the test says, on the test's thread (a held revalidation batch). */
   final class Manual:
@@ -168,7 +165,8 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
       state: State,
       cfg: BlockchainConfig = bogota,
       frameSlots: Int = PendingTransactionsManager.FrameSlots,
-      revalidation: ExecutionContext = null
+      revalidation: ExecutionContext = null,
+      signerLimit: Int = 2
   ):
     given BlockchainConfig = cfg
     private val stateStorage = StateStorage.createTestStateStorage(EphemDataSource())._1
@@ -204,7 +202,7 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     val metrics = new TxPoolMetrics
     val ref: ActorRef[Command] = spawn(
       PendingTransactionsManager(
-        poolConfig,
+        poolConfig(signerLimit),
         createTestProbe[PeerManagerActor.Command]().ref,
         createTestProbe[NetworkPeerManagerActor.Command]().ref,
         createTestProbe[PeerEventBusActor.Command]().ref,
@@ -289,25 +287,24 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
       ref ! GetFrameBookkeepingReq(probe.ref)
       probe.receiveMessage(5.seconds)
 
-  private def sigHashFull(signer: Address = Signer) = Left(Rejection.FrameSignerCap(signer, "signature-hash", 2))
-  private val otherFull = Left(Rejection.FrameSignerCap(Signer, "other-digest", 1))
+  private def full(signer: Address = Signer, limit: Int = 2) = Left(Rejection.FrameSignerCap(signer, limit))
 
   // --- the cap per recovered address, and its release -----------------------------------------------------------------
 
-  "the pool" should "cap the pending txs recovering one signer over their signature hash" taggedAs UnitTest in {
+  "the pool" should "cap the pending txs recovering one signer" taggedAs UnitTest in {
     val txs = (1 to 3).map(walletTx(_))
     val pool = new Pool(stateOf(txs.zipWithIndex.map((tx, i) => (i + 1) -> recovering(tx))))
     pool.submit(txs(0)) shouldBe Right(())
     pool.submit(txs(1)) shouldBe Right(())
-    pool.submit(txs(2)) shouldBe sigHashFull()
+    pool.submit(txs(2)) shouldBe full()
     pool.rejected.get("FrameSignerCap") shouldBe Some(1L)
     pool.holds(txs(0), txs(1)) shouldBe true
     // a refused submission leaves no dependency set and no signer uses behind (W1)
     val pooledHashes = txs.take(2).map(SignedTransaction(_).hash.value).toSet
     pool.bookkeeping shouldBe FrameBookkeeping(pooledHashes, pooledHashes)
-    TxAdmission.dropsPeer(Rejection.FrameSignerCap(Signer, "signature-hash", 2)) shouldBe false
-    sigHashFull().value.message shouldBe
-      s"in-flight transaction limit reached for recovered signer $Signer (signature-hash share, limit 2)"
+    TxAdmission.dropsPeer(Rejection.FrameSignerCap(Signer, 2)) shouldBe false
+    full().value.message shouldBe
+      s"in-flight transaction limit reached for recovered signer $Signer (limit 2)"
   }
 
   it should "release a tx's count when it is mined" taggedAs UnitTest in {
@@ -338,11 +335,14 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     val txs = (1 to 3).map(walletTx(_))
     val pool = new Pool(stateOf(txs.zipWithIndex.map((tx, i) => (i + 1) -> recovering(tx))))
     txs.take(2).foreach(pool.submit(_) shouldBe Right(()))
-    // wallet 1 replaces its tx: the signature hash changes, so its code's recovery is over another digest now
+    // wallet 1 replaces its tx
     val replacement = walletTx(1, tip = 3 * Gwei, maxFee = Gwei * 2_000_000)
     pool.submit(replacement) shouldBe Right(())
     pool.holds(txs(0)) shouldBe false
-    pool.submit(txs(2)) shouldBe Right(())
+    // the replacement took the replaced tx's place in the tally, and no more: the limit (2) is full again, with no
+    // room leaked by the replaced one
+    pool.holds(replacement, txs(1)) shouldBe true
+    pool.submit(txs(2)) shouldBe full()
   }
 
   it should "pool a peer's tx whose prefix runs code with the set its job recorded, and cap its signer as a local one's (B-858 S3)" taggedAs UnitTest in {
@@ -354,7 +354,7 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     pool.simulator.simulations shouldBe 1L
     pool.bookkeeping.dependencies should contain(SignedTransaction(txs(0)).hash.value)
     pool.submit(txs(1)) shouldBe Right(())
-    // the signer's share is full: a peer's third is refused by the cap, and leaves no set behind
+    // the signer's limit is full: a peer's third is refused by the cap, and leaves no set behind
     pool.relay(txs(2))
     eventually(pool.rejected.get("FrameSignerCap") shouldBe Some(1L))
     pool.holds(txs(2)) shouldBe false
@@ -362,21 +362,24 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
   }
 
   it should "not count a peer's replacement against its own predecessor's uses (B-889)" taggedAs UnitTest in {
-    // wallet 1's code recovers the signer over a digest anyone can reuse: the other-digest share, of one here
+    // two wallets recover the signer, whatever the digest: the limit (2) is full
     val first = walletTx(1)
-    val pool = new Pool(stateOf(Seq(1 -> recovering(first, Some(OtherDigest)))))
+    val filler = walletTx(2)
+    val pool = new Pool(stateOf(Seq(1 -> recovering(first, Some(OtherDigest)), 2 -> recovering(filler))))
     pool.submit(first) shouldBe Right(())
-    // its replacement recovers the same signer the same way, and ranks below it (it has an expiry), so the full share
-    // could not make room for it by evicting the tx it replaces: only the credit admits it
+    pool.submit(filler) shouldBe Right(())
+    // wallet 1's replacement recovers the same signer the same way, and ranks below both (it has an expiry), so the
+    // full limit could not make room for it by evicting a tx: only the credit for the tx it replaces admits it
     val replacement =
       walletTx(1, tip = 3 * Gwei, maxFee = Gwei * 1_100_000, before = Seq(expiry(headTs + 100)))
     pool.relay(replacement)
     eventually(pool.holds(replacement) shouldBe true)
     pool.holds(first) shouldBe false
+    pool.holds(filler) shouldBe true
     pool.rejected shouldBe empty
     // the replaced tx's set and uses went with it; the replacement's are its job's
-    val hash = SignedTransaction(replacement).hash.value
-    pool.bookkeeping shouldBe FrameBookkeeping(Set(hash), Set(hash))
+    val hashes = Set(replacement, filler).map(SignedTransaction(_).hash.value)
+    pool.bookkeeping shouldBe FrameBookkeeping(hashes, hashes)
   }
 
   it should "release it when the tx expires" taggedAs UnitTest in {
@@ -385,14 +388,14 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     val state = stateOf(txs.zipWithIndex.map((tx, i) => (i + 1) -> recovering(tx)))
     val pool = new Pool(state)
     txs.take(2).foreach(pool.submit(_) shouldBe Right(()))
-    pool.submit(txs(2)) shouldBe sigHashFull()
+    // (the nearest expiry ranks lowest, so a third without one would displace it: it is released at the deadline)
     pool.moveTo(state) // 12 seconds later: past the deadline
     pool.holds(expiring) shouldBe false
     pool.rejected.get("FrameExpired") shouldBe Some(1L)
     pool.submit(txs(2)) shouldBe Right(())
   }
 
-  it should "count a tx a reorganisation takes back, and refuse it when the share is full" taggedAs UnitTest in {
+  it should "count a tx a reorganisation takes back, and refuse it when the limit is full" taggedAs UnitTest in {
     val txs = (1 to 4).map(walletTx(_))
     val state = stateOf(txs.zipWithIndex.map((tx, i) => (i + 1) -> recovering(tx)))
     val pool = new Pool(state)
@@ -406,52 +409,55 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     pool.moveTo(state, included = Seq(txs(0)))
     pool.reorgTo(state, Seq(txs(2)))
     pool.holds(txs(1), txs(2)) shouldBe true
-    pool.submit(txs(3)) shouldBe sigHashFull()
+    pool.submit(txs(3)) shouldBe full()
     pool.rejected.get("FrameSignerCap") shouldBe Some(2L)
   }
 
-  // --- the two shares ---------------------------------------------------------------------------------------------------
+  // --- one limit, whatever the digest or the frame ----------------------------------------------------------------------
 
-  it should "keep the two shares apart: neither fills the other" taggedAs UnitTest in {
-    val other = walletTx(1)
-    val sig = Seq(walletTx(2), walletTx(3), walletTx(4))
-    val other2 = walletTx(5)
+  it should "count a recovery over any digest in the one tally (EIPs#12967: no split by digest)" taggedAs UnitTest in {
+    val (overSigHash, overOther, overOther2) = (walletTx(1), walletTx(2), walletTx(3))
     val pool = new Pool(
       stateOf(
-        Seq(1 -> recovering(other, Some(OtherDigest)), 5 -> recovering(other2, Some(OtherDigest))) ++
-          sig.zipWithIndex.map((tx, i) => (i + 2) -> recovering(tx))
+        Seq(
+          1 -> recovering(overSigHash),
+          2 -> recovering(overOther, Some(OtherDigest)),
+          3 -> recovering(overOther2, Some(OtherDigest))
+        )
       )
     )
-    // the other-digest share (1) full does not touch the reserved share (2)
-    pool.submit(other) shouldBe Right(())
-    pool.submit(sig(0)) shouldBe Right(())
-    pool.submit(sig(1)) shouldBe Right(())
-    // the reserved share full refuses a sig-hash recovery, and a full other-digest share an other-digest one at no
-    // higher rank
-    pool.submit(sig(2)) shouldBe sigHashFull()
-    pool.submit(other2) shouldBe otherFull
-    pool.holds(other, sig(0), sig(1)) shouldBe true
+    pool.submit(overSigHash) shouldBe Right(())
+    pool.submit(overOther) shouldBe Right(())
+    // the third, over either digest, finds the one limit (2) full, at no higher rank
+    pool.submit(overOther2) shouldBe full()
+    pool.holds(overSigHash, overOther) shouldBe true
   }
 
-  it should "let a higher-ranked tx displace the lowest from a full other-digest share, never the reserved one" taggedAs UnitTest in {
+  it should "let a higher-ranked tx displace the lowest from a full tally, and refuse a lower one" taggedAs UnitTest in {
     val low = walletTx(1, tip = 2 * Gwei)
-    val high = walletTx(2, tip = 5 * Gwei)
-    val sig = Seq(walletTx(3, tip = 1 * Gwei), walletTx(4, tip = 1 * Gwei), walletTx(5, tip = 9 * Gwei))
+    val mid = walletTx(2, tip = 3 * Gwei)
+    val high = walletTx(3, tip = 5 * Gwei)
+    val lower = walletTx(4, tip = 1 * Gwei)
     val pool = new Pool(
       stateOf(
-        Seq(1 -> recovering(low, Some(OtherDigest)), 2 -> recovering(high, Some(OtherDigest))) ++
-          sig.zipWithIndex.map((tx, i) => (i + 3) -> recovering(tx))
+        Seq(
+          1 -> recovering(low, Some(OtherDigest)),
+          2 -> recovering(mid),
+          3 -> recovering(high, Some(OtherDigest)),
+          4 -> recovering(lower)
+        )
       )
     )
     pool.submit(low) shouldBe Right(())
+    pool.submit(mid) shouldBe Right(())
     pool.submit(high) shouldBe Right(())
     pool.holds(low) shouldBe false
-    pool.holds(high) shouldBe true
+    pool.holds(mid, high) shouldBe true
     pool.rejected.get("FrameSignerCap") shouldBe Some(1L) // the eviction, counted by its reason
-    // the reserved share is not for sale: a higher tip is refused there
-    pool.submit(sig(0)) shouldBe Right(())
-    pool.submit(sig(1)) shouldBe Right(())
-    pool.submit(sig(2)) shouldBe sigHashFull()
+    // the highest fees stay: a lower tip is refused
+    pool.submit(lower) shouldBe full()
+    pool.rejected.get("FrameSignerCap") shouldBe Some(2L)
+    pool.holds(mid, high) shouldBe true
   }
 
   // --- pay frames -----------------------------------------------------------------------------------------------------
@@ -463,58 +469,52 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
   private def sponsored(k: AsymmetricCipherKeyPair, paymaster: Address, payExec: BigInt = 10_000): FrameTransaction =
     signedBy(Seq(k), chainId, onlyVerifyThenPay(paymaster, payExec) :+ call())
 
-  it should "count a pay frame's recoveries per paymaster, apart from the other frames'" taggedAs UnitTest in {
+  private def funded(k: AsymmetricCipherKeyPair): (Address, (Account, Option[ByteString])) =
+    Address(k) -> (Account(balance = UInt256(Rich)), None)
+
+  it should "count a pay frame's recovery in the signer's one tally, once per tx (EIPs#12967: not per paymaster)" taggedAs UnitTest in {
     val (k1, k2) = (keyOf("fukuii P7 sponsor 1"), keyOf("fukuii P7 sponsor 2"))
     val viaPm1 = sponsored(k1, Paymaster1)
     val viaPm2 = sponsored(k2, Paymaster2)
-    val fromWallet = walletTx(1)
     val pmCode = ecRecoverCode(OtherDigest, signerKey) + ApprovePayment
     val pool = new Pool(
       stateOf(
-        Seq(1 -> recovering(fromWallet, Some(OtherDigest))),
-        Map(
-          Address(k1) -> (Account(balance = UInt256(Rich)), None),
-          Address(k2) -> (Account(balance = UInt256(Rich)), None),
-          Paymaster1 -> withCode(pmCode),
-          Paymaster2 -> withCode(pmCode)
-        )
-      )
+        Seq.empty,
+        Map(funded(k1), funded(k2), Paymaster1 -> withCode(pmCode), Paymaster2 -> withCode(pmCode))
+      ),
+      signerLimit = 1
     )
-    // the pay-frame other-digest tally (1) holds Paymaster1; the wallet's own recovery is in the other frames' tally
     pool.submit(viaPm1) shouldBe Right(())
-    pool.submit(fromWallet) shouldBe Right(())
-    // a second paymaster recovering the same signer: the pay tally is full (equal rank, nothing displaced)
-    pool.submit(viaPm2) shouldBe Left(Rejection.FrameSignerCap(Signer, "pay-frame other-digest", 1))
-    pool.holds(viaPm1, fromWallet) shouldBe true
+    // a second paymaster recovering the same signer: the limit (1) is full (equal rank, nothing displaced)
+    pool.submit(viaPm2) shouldBe full(limit = 1)
+    pool.holds(viaPm1) shouldBe true
   }
 
-  it should "count a recovery the paymaster's code makes through a helper it calls in the paymaster's tally" taggedAs UnitTest in {
+  it should "count a recovery the paymaster's code makes through a helper it calls, in the same tally" taggedAs UnitTest in {
     val (k1, k2) = (keyOf("fukuii P7 sponsor 1"), keyOf("fukuii P7 sponsor 2"))
     // the relay call and the recovery's code check cost more than the 10,000 the other pay frames get: run out of gas
     // in the nested call and the trace rule refuses the prefix ("out of gas in nested call")
     val viaPm1 = sponsored(k1, Paymaster1, payExec = 40_000)
     val viaPm2 = sponsored(k2, Paymaster2, payExec = 40_000)
-    val fromWallet = walletTx(1)
     val Relay = Address(Hex.decode("0000000000000000000000000000000000000e1a"))
     // the paymaster STATICCALLs the relay, whose code recovers the signer (depth 2, inside the pay frame)
     val pmCode = s"5f5f5f5f73${Hex.toHexString(Relay.toArray)}5afa50" + ApprovePayment
     val pool = new Pool(
       stateOf(
-        Seq(1 -> recovering(fromWallet, Some(OtherDigest))),
+        Seq.empty,
         Map(
-          Address(k1) -> (Account(balance = UInt256(Rich)), None),
-          Address(k2) -> (Account(balance = UInt256(Rich)), None),
+          funded(k1),
+          funded(k2),
           Relay -> withCode(ecRecoverCode(OtherDigest, signerKey) + "00"),
           Paymaster1 -> withCode(pmCode),
           Paymaster2 -> withCode(pmCode)
         )
-      )
+      ),
+      signerLimit = 1
     )
     pool.submit(viaPm1) shouldBe Right(())
-    // the wallet's own recovery is in the other frames' tally, which the relayed one did not fill
-    pool.submit(fromWallet) shouldBe Right(())
-    pool.submit(viaPm2) shouldBe Left(Rejection.FrameSignerCap(Signer, "pay-frame other-digest", 1))
-    pool.holds(viaPm1, fromWallet) shouldBe true
+    pool.submit(viaPm2) shouldBe full(limit = 1)
+    pool.holds(viaPm1) shouldBe true
   }
 
   // --- revalidation by code class ---------------------------------------------------------------------------------------
@@ -598,13 +598,12 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
   // --- a head's overflow, and one admission's victims ------------------------------------------------------------------
 
   /** Wallet 1 recovers the signer over the other digest; wallet 2 only once [[Gate]] has no code. A head where Gate
-    * drops its code re-simulates wallet 2 alone, which then needs room in the signer's other-digest share (1), held by
-    * wallet 1.
+    * drops its code re-simulates wallet 2 alone, which then needs room in the signer's limit (1), held by wallet 1.
     */
   private def gateScenario(tip1: BigInt, tip2: BigInt) =
     val (one, two) = (walletTx(1, tip = tip1), walletTx(2, tip = tip2))
     val codes = Seq(1 -> recovering(one, Some(OtherDigest)), 2 -> gated(OtherDigest))
-    val pool = new Pool(stateOf(codes, Map(Gate -> withCode("00"))))
+    val pool = new Pool(stateOf(codes, Map(Gate -> withCode("00"))), signerLimit = 1)
     pool.submit(one) shouldBe Right(())
     pool.submit(two) shouldBe Right(()) // it recovers only Gate here, whose code the check rejects
     pool.simulator.simulations shouldBe 2L
@@ -613,7 +612,7 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
     pool.simulator.simulations shouldBe 3L
     (pool, one, two)
 
-  it should "evict at a head the lowest-ranked tx a re-simulation pushed past a share" taggedAs UnitTest in {
+  it should "evict at a head the lowest-ranked tx a re-simulation pushed past the limit" taggedAs UnitTest in {
     val (pool, one, two) = gateScenario(tip1 = 2 * Gwei, tip2 = 5 * Gwei)
     // wallet 2 outranks the incumbent: wallet 1 leaves, counted by the tally it overran
     pool.holds(one) shouldBe false
@@ -624,7 +623,7 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
 
   it should "on equal rank at a head, keep the tx that held its uses before it" taggedAs UnitTest in {
     val (pool, one, two) = gateScenario(tip1 = 2 * Gwei, tip2 = 2 * Gwei)
-    // equal rank: wallet 1 held the share before this head, wallet 2 gained its use by re-simulation, whatever the
+    // equal rank: wallet 1 held the room before this head, wallet 2 gained its use by re-simulation, whatever the
     // hashes are
     pool.holds(one) shouldBe true
     pool.holds(two) shouldBe false
@@ -645,12 +644,12 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
       .getOrElse(fail("no newcomer hashes below wallet 2's"))
     val codes = Seq(2 -> gated(OtherDigest), i -> recovering(newcomer, Some(OtherDigest)))
     val manual = new Manual
-    val pool = new Pool(stateOf(codes, Map(Gate -> withCode("00"))), revalidation = manual.ec)
+    val pool = new Pool(stateOf(codes, Map(Gate -> withCode("00"))), revalidation = manual.ec, signerLimit = 1)
     pool.submit(two) shouldBe Right(()) // it recovers only Gate here
     // head A: Gate permitted, so A's batch will re-simulate wallet 2, which then recovers Signer too
     pool.moveHeld(stateOf(codes))
     eventually(manual.pending shouldBe 1)
-    // head B, A's child, takes the newcomer back while A's batch is out: Signer's other-digest share (1) has room
+    // head B, A's child, takes the newcomer back while A's batch is out: Signer's limit (1) has room
     pool.moveHeld(stateOf(codes), reinject = Seq(newcomer))
     pool.holds(two, newcomer) shouldBe true
     // A's batch applies: wallet 2 and the newcomer tie for one place. The newcomer did not hold it when A's batch
@@ -665,33 +664,36 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
   }
 
   it should "admit all or nothing: a tally that would give up a victim evicts nothing when a later one refuses" taggedAs UnitTest in {
-    // the tallies are taken in address order: the first signer's other-digest share is full of a lower-ranked tx, the
-    // second's signature-hash share is full
+    // the tallies are taken in address order: the first signer's tally (limit 1) is full of a lower-ranked tx, the
+    // second's is full of one that ranks as high as the newcomer
     val (firstKey, secondKey) =
       if Signer.toUnprefixedString < Gate.toUnprefixedString then (signerKey, gateKey) else (gateKey, signerKey)
     val low = walletTx(1, tip = 1 * Gwei)
-    val sigs = Seq(walletTx(2, tip = 1 * Gwei), walletTx(3, tip = 1 * Gwei))
+    val holder = walletTx(2, tip = 9 * Gwei)
     val newcomer = walletTx(4, tip = 9 * Gwei)
     def sigHashOf(tx: FrameTransaction) = FrameTransaction.signatureHash(tx)
     val pool = new Pool(
       stateOf(
-        Seq(1 -> (ecRecoverCode(OtherDigest, firstKey) + Approve)) ++
-          sigs.zipWithIndex.map((tx, i) => (i + 2) -> (ecRecoverCode(sigHashOf(tx), secondKey) + Approve)) :+
-          (4 -> (ecRecoverCode(OtherDigest, firstKey) + ecRecoverCode(sigHashOf(newcomer), secondKey) + Approve))
-      )
+        Seq(
+          1 -> (ecRecoverCode(OtherDigest, firstKey) + Approve),
+          2 -> (ecRecoverCode(sigHashOf(holder), secondKey) + Approve),
+          4 -> (ecRecoverCode(OtherDigest, firstKey) + ecRecoverCode(sigHashOf(newcomer), secondKey) + Approve)
+        )
+      ),
+      signerLimit = 1
     )
     pool.submit(low) shouldBe Right(())
-    sigs.foreach(pool.submit(_) shouldBe Right(()))
-    pool.submit(newcomer) shouldBe sigHashFull(Address(secondKey))
+    pool.submit(holder) shouldBe Right(())
+    pool.submit(newcomer) shouldBe full(Address(secondKey), 1)
     // nothing evicted: the refusal is the only count, and every pooled tx stays
-    pool.holds(low +: sigs*) shouldBe true
+    pool.holds(low, holder) shouldBe true
     pool.rejected.get("FrameSignerCap") shouldBe Some(1L)
     pool.bookkeeping.dependencies should not contain SignedTransaction(newcomer).hash.value
   }
 
   it should "not count a signer victim again for room: one admission evicts each tx once, for its own reason" taggedAs UnitTest in {
-    // three slots: the signer's other-digest share (1) held by `held` (tip 3); two plain wallets (tips 1 and 2). The
-    // newcomer (ranked above all three, two slots) displaces `held` from the share, and then needs one slot more, not two: the room
+    // three slots: the signer's limit (1) held by `held` (tip 3); two plain wallets (tips 1 and 2). The
+    // newcomer (ranked above all three, two slots) displaces `held` from the tally, and then needs one slot more, not two: the room
     // `held` leaves is counted, so only the lowest plain wallet goes ("leaving")
     val held = walletTx(1, tip = 3 * Gwei)
     val lowest = walletTx(2, tip = 1 * Gwei)
@@ -710,7 +712,8 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
           4 -> recovering(newcomer, Some(OtherDigest))
         )
       ),
-      frameSlots = 3
+      frameSlots = 3,
+      signerLimit = 1
     )
     Seq(held, lowest, middle).foreach(pool.submit(_) shouldBe Right(()))
     pool.submit(newcomer) shouldBe Right(())
@@ -723,104 +726,96 @@ class FramePoolSignerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike
 
   // --- the policy alone -------------------------------------------------------------------------------------------------
 
-  "FrameSignerLimit" should "count a pay tally once per paymaster, not once per tx" taggedAs UnitTest in {
-    val config = FrameSignerConfig(sigHashShare = 2, otherDigestShare = 1)
-    def pooled(i: Int, pm: Address) =
-      val tx = walletTx(i)
-      FrameSignerLimit.Pooled(
-        ByteString(crypto.kec256(Array(i.toByte))),
-        wallet(i),
-        Set(SignerUse(Signer, Share.OtherDigest, Some(pm))),
-        tx
-      )
-    val held = Seq(pooled(1, Paymaster1), pooled(2, Paymaster1))
+  private def pooledTx(i: Int, signers: Set[Address], tip: BigInt = 2 * Gwei) =
+    FrameSignerLimit.Pooled(ByteString(crypto.kec256(Array(i.toByte))), wallet(i), signers, walletTx(i, tip = tip))
+
+  "FrameSignerLimit" should "count one tally per address, in transactions, and none for another address" taggedAs UnitTest in {
+    val held = Seq(pooledTx(1, Set(Signer)), pooledTx(2, Set(Signer)))
     val newcomer = walletTx(3)
-    def admit(pm: Address) = FrameSignerLimit.admission(
+    def admit(signers: Set[Address], limit: Int) = FrameSignerLimit.admission(
       ByteString(crypto.kec256(Array(3.toByte))),
       wallet(3),
-      Set(SignerUse(Signer, Share.OtherDigest, Some(pm))),
+      signers,
       newcomer,
       held,
       Gwei,
-      config
+      FrameSignerConfig(limit)
     )
-    admit(Paymaster1) shouldBe Right(Nil)
-    admit(Paymaster2) shouldBe Left(Rejection.FrameSignerCap(Signer, "pay-frame other-digest", 1))
-    // at a head both of Paymaster1's are one unit, and nothing overflows
-    FrameSignerLimit.overflow(held, Gwei, config) shouldBe Nil
+    // at the limit, at equal rank, nothing is displaced
+    admit(Set(Signer), limit = 2) shouldBe Left(Rejection.FrameSignerCap(Signer, 2))
+    // room for a third, or another address
+    admit(Set(Signer), limit = 3) shouldBe Right(Nil)
+    admit(Set(Gate), limit = 2) shouldBe Right(Nil)
+    admit(Set.empty, limit = 1) shouldBe Right(Nil)
+    // the sender's own pooled tx, which the newcomer replaces, is not counted
+    FrameSignerLimit.admission(
+      ByteString(crypto.kec256(Array(3.toByte))),
+      wallet(2),
+      Set(Signer),
+      newcomer,
+      held,
+      Gwei,
+      FrameSignerConfig(2)
+    ) shouldBe Right(Nil)
+    // at a head, two at the limit overflow nothing
+    FrameSignerLimit.overflow(held, Gwei, FrameSignerConfig(2)) shouldBe Nil
   }
 
-  it should "keep the highest-ranked at a head, and evict the rest with the tally they overran" taggedAs UnitTest in {
-    val config = FrameSignerConfig(sigHashShare = 2, otherDigestShare = 1)
-    val txs = Seq(walletTx(1, tip = 3 * Gwei), walletTx(2, tip = 1 * Gwei), walletTx(3, tip = 2 * Gwei))
-    val pooled = txs.zipWithIndex.map { (tx, i) =>
-      FrameSignerLimit.Pooled(
-        ByteString(crypto.kec256(Array(i.toByte))),
-        wallet(i + 1),
-        Set(SignerUse(Signer, Share.SigHash, None)),
-        tx
-      )
-    }
+  it should "keep the highest-ranked at a head, and evict the rest with the address they overran" taggedAs UnitTest in {
+    val config = FrameSignerConfig(2)
+    val pooled = Seq(
+      pooledTx(1, Set(Signer), tip = 3 * Gwei),
+      pooledTx(2, Set(Signer), tip = 1 * Gwei),
+      pooledTx(3, Set(Signer), tip = 2 * Gwei)
+    )
     FrameSignerLimit.overflow(pooled, Gwei, config) shouldBe
-      Seq(pooled(1).hash -> Rejection.FrameSignerCap(Signer, "signature-hash", 2))
+      Seq(pooled(1).hash -> Rejection.FrameSignerCap(Signer, 2))
   }
 
-  it should "on equal rank, keep the tx that held its uses before the head, and only then decide by hash" taggedAs UnitTest in {
-    val config = FrameSignerConfig(sigHashShare = 2, otherDigestShare = 1)
-    val use = Set(SignerUse(Signer, Share.OtherDigest, None))
+  it should "on equal rank, keep the tx that held its signers before the head, and only then decide by hash" taggedAs UnitTest in {
+    val config = FrameSignerConfig(1)
+    val use = Set(Signer)
     val tx = walletTx(1) // one tx for both: equal rank
     val lowHash = FrameSignerLimit.Pooled(ByteString(Array.fill[Byte](32)(1)), wallet(1), use, tx)
     val highHash = FrameSignerLimit.Pooled(ByteString(Array.fill[Byte](32)(2)), wallet(2), use, tx)
-    // no history: the higher hash keeps the other-digest share
-    FrameSignerLimit.overflow(Seq(lowHash, highHash), Gwei, config) shouldBe Seq(lowHash.hash -> otherFull.value)
+    val cap = Rejection.FrameSignerCap(Signer, 1)
+    // no history: the higher hash keeps the room
+    FrameSignerLimit.overflow(Seq(lowHash, highHash), Gwei, config) shouldBe Seq(lowHash.hash -> cap)
     // the lower hash held it before this head, the higher gained it by re-simulation: the incumbent keeps it
     FrameSignerLimit.overflow(
       Seq(lowHash, highHash),
       Gwei,
       config,
       before = Map(lowHash.hash -> use, highHash.hash -> Set.empty)
-    ) shouldBe Seq(highHash.hash -> otherFull.value)
-    // and a pay tally overflows by paymaster, the same way
-    val payUse = (pm: Address) => Set(SignerUse(Signer, Share.OtherDigest, Some(pm)))
-    FrameSignerLimit.overflow(
-      Seq(lowHash.copy(uses = payUse(Paymaster1)), highHash.copy(uses = payUse(Paymaster2))),
-      Gwei,
-      config
-    ) shouldBe Seq(lowHash.hash -> Rejection.FrameSignerCap(Signer, "pay-frame other-digest", 1))
+    ) shouldBe Seq(highHash.hash -> cap)
   }
 
-  it should "refuse a newcomer with no victims when any of its tallies refuses" taggedAs UnitTest in {
-    val config = FrameSignerConfig(sigHashShare = 2, otherDigestShare = 1)
+  it should "refuse a newcomer with no victims when any of its addresses refuses" taggedAs UnitTest in {
+    val config = FrameSignerConfig(1)
     val (first, second) = if Signer.toUnprefixedString < Gate.toUnprefixedString then (Signer, Gate) else (Gate, Signer)
-    def pooled(i: Int, uses: Set[SignerUse]) =
-      FrameSignerLimit.Pooled(ByteString(crypto.kec256(Array(i.toByte))), wallet(i), uses, walletTx(i, tip = Gwei))
-    val low = pooled(1, Set(SignerUse(first, Share.OtherDigest, None)))
-    val sigs = Seq(2, 3).map(pooled(_, Set(SignerUse(second, Share.SigHash, None))))
-    def admit(uses: Set[SignerUse]) = FrameSignerLimit.admission(
+    val low = pooledTx(1, Set(first), tip = Gwei)
+    val holder = pooledTx(2, Set(second), tip = 9 * Gwei)
+    def admit(signers: Set[Address]) = FrameSignerLimit.admission(
       ByteString(crypto.kec256(Array(4.toByte))),
       wallet(4),
-      uses,
+      signers,
       walletTx(4, tip = 9 * Gwei),
-      low +: sigs,
+      Seq(low, holder),
       Gwei,
       config
     )
-    val firstOther = SignerUse(first, Share.OtherDigest, None)
-    // alone, the first tally gives up `low`
-    admit(Set(firstOther)) shouldBe Right(Seq(low.hash -> Rejection.FrameSignerCap(first, "other-digest", 1)))
-    // with the second, full, the newcomer is refused and the victim chosen in the first tally is dropped
-    admit(Set(firstOther, SignerUse(second, Share.SigHash, None))) shouldBe
-      Left(Rejection.FrameSignerCap(second, "signature-hash", 2))
+    // alone, the first address gives up `low`
+    admit(Set(first)) shouldBe Right(Seq(low.hash -> Rejection.FrameSignerCap(first, 1)))
+    // with the second, full of a tx as high as the newcomer, it is refused and the victim chosen first is dropped
+    admit(Set(first, second)) shouldBe Left(Rejection.FrameSignerCap(second, 1))
   }
 
-  "FrameSignerConfig" should "read txPool.frame-signers, default what it leaves out, and refuse a share split the EIP forbids" taggedAs UnitTest in {
+  "FrameSignerConfig" should "read txPool.frame-signers.limit, default it, and refuse a limit below 1" taggedAs UnitTest in {
     FrameSignerConfig(ConfigFactory.parseString("x = 1")) shouldBe FrameSignerConfig.Default
-    FrameSignerConfig.Default shouldBe FrameSignerConfig(16, 4)
-    FrameSignerConfig(ConfigFactory.parseString("frame-signers { other-digest-share = 2 }")) shouldBe
-      FrameSignerConfig(16, 2)
-    an[IllegalArgumentException] should be thrownBy FrameSignerConfig(4, 4)
-    an[IllegalArgumentException] should be thrownBy FrameSignerConfig(4, 0)
-    // the shipped base configuration carries the defaults
+    FrameSignerConfig.Default shouldBe FrameSignerConfig(16)
+    FrameSignerConfig(ConfigFactory.parseString("frame-signers { limit = 3 }")) shouldBe FrameSignerConfig(3)
+    an[IllegalArgumentException] should be thrownBy FrameSignerConfig(0)
+    // the shipped base configuration carries the default
     TxPoolConfig(ConfigFactory.load().getConfig("fukuii")).frameSigners shouldBe FrameSignerConfig.Default
   }
 

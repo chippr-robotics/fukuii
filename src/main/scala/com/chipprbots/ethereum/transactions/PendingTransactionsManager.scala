@@ -612,7 +612,7 @@ object PendingTransactionsManager:
     /** The batch running off the actor, if any: at most one ([[FrameRevalidation]], serialised as go-ethereum's
       * `Reset`), with the signer uses each of its transactions had when it was snapshotted.
       */
-    var runningBatch: Option[(FrameRevalidation.Batch, Map[ByteString, Set[FrameSignerLimit.SignerUse]])] = None
+    var runningBatch: Option[(FrameRevalidation.Batch, Map[ByteString, Set[Address]])] = None
 
     /** The head whose batch waits for the running one: the latest only (a newer head replaces it). */
     var waitingHead: Option[BlockHeader] = None
@@ -816,7 +816,7 @@ object PendingTransactionsManager:
       * its dependency set, rebuilt at each head ([[revalidateFrameTxs]]), and dropped by the cache's removal listener
       * as [[framePayerUses]] is, so a transaction's count is released by every way out of the pool.
       */
-    var frameSignerUses: Map[ByteString, (Address, Set[FrameSignerLimit.SignerUse])] = Map.empty
+    var frameSignerUses: Map[ByteString, (Address, Set[Address])] = Map.empty
 
     /** The parents on which a payload build found each pooled frame transaction unpaid ([[FrameBuildUnpaid]]), by hash,
       * since the last payload build that included it ([[FrameBuildPaid]]). Dropped with the transaction.
@@ -971,15 +971,15 @@ object PendingTransactionsManager:
           gatesToSettle ++= stale.iterator.map(_._2.stx.senderAddress)
       settlePendingNonces()
 
-    /** The EIP-8151 signer uses of frame transaction `ft` (hash `hash`), from the dependency set its last simulation
+    /** The EIP-8151 signers of the frame transaction with hash `hash`, from the dependency set its last simulation
       * recorded ([[frameDependencies]]); none for a prefix that was not simulated, or that recovered no address but its
       * sender's. The set is dropped whenever the prefix stops running code ([[forgetDependencies]]), so it is never one
       * left over from an earlier admission of the same hash.
       */
-    def signerUsesOf(hash: ByteString, ft: FrameTransaction): Set[FrameSignerLimit.SignerUse] =
+    def signerUsesOf(hash: ByteString): Set[Address] =
       frameDependencies.get(hash) match
         case None       => Set.empty
-        case Some(deps) => FramePoolAdmission.classify(ft).fold(_ => Set.empty, FrameSignerLimit.uses(deps, _))
+        case Some(deps) => FrameSignerLimit.uses(deps)
 
     /** Forget the dependency sets that [[frameSimulationRejection]] wrote for frame transactions of `txs` that were
       * then refused, by any later rule of the same admission, and are not pooled: a refusal leaves nothing behind.
@@ -1006,7 +1006,7 @@ object PendingTransactionsManager:
           authoritiesByTx = authoritiesByTx.updated(hash, TxAdmission.setCodeAuthorities(sct))
         case ft: FrameTransaction if pendingTransactions.asMap().containsKey(hash) =>
           FramePoolAdmission.PayerUse.of(ft).foreach(use => framePayerUses = framePayerUses.updated(hash, use))
-          val signers = signerUsesOf(hash, ft)
+          val signers = signerUsesOf(hash)
           if signers.nonEmpty then frameSignerUses = frameSignerUses.updated(hash, ft.sender -> signers)
         case _ => ()
 
@@ -1824,7 +1824,7 @@ object PendingTransactionsManager:
         ft: FrameTransaction,
         payer: Account,
         head: BlockHeader,
-        signers: Set[FrameSignerLimit.SignerUse]
+        signers: Set[Address]
     ): Either[TxAdmission.Rejection, Seq[(SignedTransactionWithSender, TxAdmission.Rejection)]] =
       FramePoolAdmission.classify(ft).flatMap { prefix =>
         FramePoolAdmission
@@ -1839,12 +1839,12 @@ object PendingTransactionsManager:
       }
 
     /** EIP-8151 "Pending Transaction Limit" for `stx` with `signers`, against the pooled frame transactions' uses
-      * ([[frameSignerUses]]): the refusal, or the pooled ones a full other-digest share gives up for it.
+      * ([[frameSignerUses]]): the refusal, or the pooled ones a full tally gives up for it.
       */
     def frameSignerVictims(
         stx: SignedTransactionWithSender,
         ft: FrameTransaction,
-        signers: Set[FrameSignerLimit.SignerUse],
+        signers: Set[Address],
         head: BlockHeader
     ): Either[TxAdmission.Rejection, Seq[(SignedTransactionWithSender, TxAdmission.Rejection)]] =
       if signers.isEmpty then Right(Nil)
@@ -2142,7 +2142,7 @@ object PendingTransactionsManager:
 
     def applyRevalidation(
         batch: FrameRevalidation.Batch,
-        before: Map[ByteString, Set[FrameSignerLimit.SignerUse]],
+        before: Map[ByteString, Set[Address]],
         r: FrameRevalidation.Result
     ): Unit =
       val pool = pendingTransactions.asMap()
@@ -2430,10 +2430,9 @@ object PendingTransactionsManager:
       val hash = stx.hash.value
       // the signers of the dependency set admission's simulation recorded (slice P7), counted now; the set itself is
       // kept only once the transaction is pooled (below), so a refused submission leaves nothing behind
-      val signers: Set[FrameSignerLimit.SignerUse] = (stx.tx, deps) match
-        case (ft: FrameTransaction, Some(d)) =>
-          FramePoolAdmission.classify(ft).fold(_ => Set.empty, FrameSignerLimit.uses(d, _))
-        case _ => Set.empty
+      val signers: Set[Address] = (stx.tx, deps) match
+        case (_: FrameTransaction, Some(d)) => FrameSignerLimit.uses(d)
+        case _                              => Set.empty
       def poolRules: Option[TxAdmission.Rejection] =
         if !TxAdmission.poolStateRulesApply then
           // ETC (B-880, owner's decision 2026-12-12): of the pool-state rules only the two a replacement meets, as
@@ -2489,7 +2488,7 @@ object PendingTransactionsManager:
       */
     def signerOverflow(
         head: BlockHeader,
-        before: Map[ByteString, Set[FrameSignerLimit.SignerUse]]
+        before: Map[ByteString, Set[Address]]
     ): Seq[(SignedTransactionWithSender, TxAdmission.Rejection)] =
       val pool = pendingTransactions.asMap()
       frameSignerUses = pool
@@ -2499,8 +2498,8 @@ object PendingTransactionsManager:
         .map(_.stx)
         .flatMap { stx =>
           stx.tx.tx match
-            case ft: FrameTransaction =>
-              val uses = signerUsesOf(stx.tx.hash.value, ft)
+            case _: FrameTransaction =>
+              val uses = signerUsesOf(stx.tx.hash.value)
               Option.when(uses.nonEmpty)(stx.tx.hash.value -> (stx.senderAddress -> uses))
             case _ => None
         }
@@ -3727,7 +3726,7 @@ object PendingTransactionsManager:
                       // the signers its simulation recorded, in this same check, for a prefix that runs code (a peer's:
                       // its evaluation job's set, recorded at the verdict, B-858 S3)
                       val signers =
-                        if FramePoolAdmission.runsCode(ft, account) then signerUsesOf(t.tx.hash.value, ft)
+                        if FramePoolAdmission.runsCode(ft, account) then signerUsesOf(t.tx.hash.value)
                         else Set.empty
                       framePoolAdmits(t, ft, payerAccount, head, signers)
                     case _ => Right(Nil)
