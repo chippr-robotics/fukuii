@@ -85,9 +85,11 @@ final class EthashSealPrewarm(
     lazy val result: Either[BlockHeaderError, BlockHeaderValid] = check(header, cache)
 
   // Insertion order, the oldest dropped past `capacity`. Guarded by `this`: a few operations per block, not per hash.
+  // `capacity` read through a local: inside the LinkedHashMap subclass the name would also reach HashMap's own member.
+  private val maxCells: Int = capacity
   private val cells: java.util.LinkedHashMap[SealKey, Cell] =
     new java.util.LinkedHashMap[SealKey, Cell]() {
-      override def removeEldestEntry(eldest: java.util.Map.Entry[SealKey, Cell]): Boolean = size() > capacity
+      override def removeEldestEntry(eldest: java.util.Map.Entry[SealKey, Cell]): Boolean = size() > maxCells
     }
 
   /** Cells held: made by [[prewarm]] and not yet taken or dropped. */
