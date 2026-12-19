@@ -32,10 +32,10 @@ object ProtocolVerifiers:
     /** `key` = signer address, left-padded; `proof` = `v (1) || r (32) || s (32)`. */
     case Secp256k1 extends Verifier(FrameTransaction.Secp256k1Verifier, 3000)
 
-    /** `key` = `keccak256(pk)`; `proof` = `pk (36) || signature (5646)`. 21,200 gas: 830 Keccak-f[1600] permutations at
-      * 25.5 gas each, rounded up (EIP-8141 "leanSPHINCS signatures").
+    /** `key` = the 40-byte public key, `msg` 40 bytes; `proof` = `signature (6772)`. 23,500 gas: 920 Keccak-f[1600]
+      * permutations at 25.5 gas each, rounded up (EIP-8141 with ethereum/EIPs#12932, "leanSPHINCS signatures").
       */
-    case LeanSphincs extends Verifier(FrameTransaction.LeanSphincsVerifier, 21200)
+    case LeanSphincs extends Verifier(FrameTransaction.LeanSphincsVerifier, 23500)
 
   def forAddress(address: Address): Option[Verifier] = Verifier.values.find(_.address == address)
 
@@ -82,25 +82,26 @@ object ProtocolVerifiers:
         .exists(pub => leftPadAddress(kec256(pub).drop(12)) == key)
     }
 
-  /** The length of a `LEANSPHINCS_VERIFIER` input: `key (32) || msg (32) || pk (36) || signature (5646)` = 5,746. */
-  val LeanSphincsInputSize: Int = 64 + LeanSphincsParams.PublicKeySize + LeanSphincsParams.SignatureSize
+  /** The length of a `LEANSPHINCS_VERIFIER` input: `len(key) (1) || len(msg) (1) || key = pk (40) || msg (40) ||
+    * signature (6772)` = 6,854 (EIP-8141 with ethereum/EIPs#12932).
+    */
+  val LeanSphincsInputSize: Int =
+    2 + LeanSphincsParams.PublicKeySize + LeanSphincsParams.MessageLen + LeanSphincsParams.SignatureSize
 
-  /** The four zero bytes that extend the 32-byte `msg` to the scheme's 36-byte message. */
-  private val MsgPadding: Array[Byte] = new Array[Byte](LeanSphincsParams.MessageLen - 32)
-
-  /** `leansphincs_verifier` (EELS order): exactly 5,746 bytes; `key == keccak256(pk)`, checked before the signature;
-    * then lean-sphincs `verify(pk, msg || 00000000, signature)`. A 5,646-byte string is always one signature, so there
+  /** `leansphincs_verifier` (ethereum/EIPs#12932): exactly 6,854 bytes, led by the lengths 40 and 40; then lean-sphincs
+    * `verify(pk, msg, signature)` on the 40-byte key, the 40-byte message unchanged and the 6,772-byte signature. The
+    * key is the public key itself: there is no hash to compare. A 6,772-byte string is always one signature, so there
     * is no encoding check to make.
     */
   def leanSphincs(input: ByteString): Boolean =
-    input.length == LeanSphincsInputSize && {
-      val bytes = input.toArray
-      val pkEnd = 64 + LeanSphincsParams.PublicKeySize
-      val pk = Arrays.copyOfRange(bytes, 64, pkEnd)
-      Arrays.equals(kec256(pk), Arrays.copyOfRange(bytes, 0, 32)) &&
-      LeanSphincs.verify(
-        pk,
-        Arrays.copyOfRange(bytes, 32, 64) ++ MsgPadding,
-        Arrays.copyOfRange(bytes, pkEnd, bytes.length)
-      ) == Right(true)
-    }
+    input.length == LeanSphincsInputSize &&
+      (input(0) & 0xff) == LeanSphincsParams.PublicKeySize && (input(1) & 0xff) == LeanSphincsParams.MessageLen && {
+        val bytes = input.toArray
+        val pkEnd = 2 + LeanSphincsParams.PublicKeySize
+        val msgEnd = pkEnd + LeanSphincsParams.MessageLen
+        LeanSphincs.verify(
+          Arrays.copyOfRange(bytes, 2, pkEnd),
+          Arrays.copyOfRange(bytes, pkEnd, msgEnd),
+          Arrays.copyOfRange(bytes, msgEnd, bytes.length)
+        ) == Right(true)
+      }

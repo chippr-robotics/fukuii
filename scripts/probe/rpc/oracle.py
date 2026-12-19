@@ -11,7 +11,7 @@ from report.FAILURE_CLASSES:
 - `schema`: a `result`, for a request sent unmutated, that does not match the method's result schema.
 
 A connection the node closed without answering is reported as `crash` by the caller only if the node is then dead;
-here it is `error_shape`, except for the bodies a server may refuse at the HTTP layer (`HTTP_REFUSABLE`).
+here it is `error_shape`, except for the bodies a server may refuse at the HTTP layer (`refusable`).
 """
 
 from __future__ import annotations
@@ -23,6 +23,14 @@ HTTP_REFUSABLE = frozenset({"truncated", "not_json", "empty_body", "deep_nesting
                             "bom", "id_huge", "method_huge", "huge_string", "huge_array", "too_many_params",
                             "object_huge_fields", "unicode"})  # unicode: a lone surrogate is invalid UTF-8
 PARSE_ERROR_IDS = (None,)
+# The node's HTTP entity limit (pekko-http's default; the JSON-RPC server keeps it). A body past it is refused at the
+# HTTP layer whatever it holds, a batch included, and a client still writing it may see the connection closed.
+ENTITY_LIMIT = 8 * 1024 * 1024
+
+
+def refusable(case) -> bool:
+    """A body the server may refuse at the HTTP layer: not a JSON-RPC request at all, or past the entity limit."""
+    return case.mutation in HTTP_REFUSABLE or len(case.body) > ENTITY_LIMIT
 
 
 def judge(case, reply, elapsed: float, validator=None, timeout: float = 10.0) -> list[tuple[str, str]]:
@@ -36,7 +44,7 @@ def judge(case, reply, elapsed: float, validator=None, timeout: float = 10.0) ->
             return []
         return [("error_shape", "answered a notification")]
     if reply.body is None:
-        if case.mutation in HTTP_REFUSABLE and (status is None or status == 101 or 400 <= status < 500):
+        if refusable(case) and (status is None or status == 101 or 400 <= status < 500):
             return []  # refused before JSON-RPC: a 4xx, a WebSocket close, or a closed connection
         return [("error_shape", reply.error or f"HTTP {status} without a JSON body")]
     if case.batch or case.mutation == "empty_batch":

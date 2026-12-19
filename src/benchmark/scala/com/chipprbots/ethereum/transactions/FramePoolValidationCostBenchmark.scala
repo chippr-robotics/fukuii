@@ -117,7 +117,7 @@ class FramePoolValidationCostBenchmark extends AnyFlatSpec with Matchers:
 
   /** A file of the crypto module's test resources (not on the root's classpath), found from the working directory. */
   private def cryptoResource(name: String): Path =
-    val rel = Paths.get("modules/crypto/src/test/resources/leansphincs/lean-sphincs-e03316d", name)
+    val rel = Paths.get("modules/crypto/src/test/resources/leansphincs/lean-sphincs-27c690a4", name)
     Iterator
       .iterate(Paths.get("").toAbsolutePath)(_.getParent)
       .takeWhile(_ != null)
@@ -125,21 +125,20 @@ class FramePoolValidationCostBenchmark extends AnyFlatSpec with Matchers:
       .find(Files.exists(_))
       .getOrElse(fail(s"$rel not found above ${Paths.get("").toAbsolutePath}"))
 
-  /** A leanSPHINCS input of `tests-hegota-devnet@v0.1.0` that verifies, with a non-zero 32-byte message and the four
-    * zero padding bytes: what any peer can replay in a proof frame of its own transaction (the claim's message is the
-    * frame's `data[32:64]` when that is not zero, EIP-8141 "Proof Frames"), with no signing at all.
+  /** Spec.lean's standard leanSPHINCS vector (lean-sphincs 27c690a4), a valid signature of a non-zero 40-byte message:
+    * what any peer can replay in a proof frame of its own transaction, with no signing at all.
     */
   private val (leanPk, leanMsg, leanSig) =
-    val rows = Files.readAllLines(cryptoResource("fixtures-hegota-devnet-v0.1.0.txt")).asScala.map(_.split(' '))
+    val rows = Files.readAllLines(cryptoResource("spec-lean.txt")).asScala.map(_.split(' '))
     rows
       .collectFirst {
-        case r if r(2) == "1" && Hex.decode(r(4)).drop(32).forall(_ == 0) && Hex.decode(r(4)).take(32).exists(_ != 0) =>
-          (Hex.decode(r(3)), Hex.decode(r(4)), Hex.decode(r(5)))
+        case r if r(0) == "standard" && r(1) == "1" => (Hex.decode(r(2)), Hex.decode(r(3)), Hex.decode(r(4)))
       }
       .getOrElse(fail("no replayable leanSPHINCS vector"))
 
+  /** A `LEANSPHINCS_VERIFIER` input (ethereum/EIPs#12932): `40 || 40 || pk || msg || signature`. */
   private def leanInput(sig: Array[Byte]): ByteString =
-    ByteString(crypto.kec256(leanPk) ++ leanMsg.take(32) ++ leanPk ++ sig)
+    ByteString(Array[Byte](40, 40) ++ leanPk ++ leanMsg ++ sig)
 
   private def flipped(a: Array[Byte], at: Int): Array[Byte] =
     val out = a.clone()
@@ -172,7 +171,7 @@ class FramePoolValidationCostBenchmark extends AnyFlatSpec with Matchers:
     // The randomizer: the message digest changes, so the whole tree walk runs on other indices, then fails.
     val leanEarly = leanInput(flipped(leanSig, 0))
     ProtocolVerifiers.leanSphincs(leanEarly) shouldBe false
-    // A key that is not keccak256(pk): refused before any signature hash.
+    // A key length that is not 40: refused before any signature hash.
     val leanWrongKey = ByteString(flipped(lean.toArray, 0))
     ProtocolVerifiers.leanSphincs(leanWrongKey) shouldBe false
 
@@ -194,7 +193,7 @@ class FramePoolValidationCostBenchmark extends AnyFlatSpec with Matchers:
     )
     report(
       "verifier",
-      "LEANSPHINCS_VERIFIER key != keccak(pk)",
+      "LEANSPHINCS_VERIFIER key length != 40",
       measure()(ProtocolVerifiers.leanSphincs(leanWrongKey)),
       Some(leanGas)
     )
@@ -425,6 +424,9 @@ class FramePoolValidationCostBenchmark extends AnyFlatSpec with Matchers:
     val simple = signed(key, chainId, Seq(selfVerify(), call()))
     stages("[secp256k1 proof, self_verify]", simple, eoa)
 
+    // B-1011: stale for hegota-devnet-1. Its leanSPHINCS frames carry the 6,854-byte verifier input as frame data, which
+    // only resolves once claims are variable length (B-1008), and four 23,600-gas leanSPHINCS frames no longer fit the
+    // budget below with the secp256k1 ones (B-1018 reworks MAX_VERIFY_GAS). Re-derive this stage after both land.
     // The worst a peer can make direct evaluation verify, all within MAX_VERIFY_GAS: four replayed secp256k1 claims
     // (3,000 + 100 each), then three replayed leanSPHINCS claims and a fourth that fails as late as possible
     // (21,200 + 100 each): 8 verifications, 97,600 gas, refused as FrameClaim(7). No key, no signing.

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Generate the leanSPHINCS differential corpus from lean-sphincs `evm/sphincs.py` (watchword rule 5).
 
-The reference is ethereum/lean-sphincs at e03316dff00781c6e11a9ddaba15d3f6b63a87d5, `evm/sphincs.py`, the pure-Python
-port of `formal/Scheme/Spec.lean` (EIP-8141 @ 2a8d5a46 names Spec.lean for LEANSPHINCS_VERIFIER). It is loaded
+The reference is ethereum/lean-sphincs at 27c690a43fef4df2077002ab50bbbd0fd5c79f49, `evm/sphincs.py`, the pure-Python
+port of `formal/Scheme/Spec.lean` (EIP-8141 with ethereum/EIPs#12932, hegota-devnet-1, names Spec.lean at that commit
+for LEANSPHINCS_VERIFIER; leanVM bindings-v0.25.0 implements the same scheme). It is loaded
 unmodified from the path given; keys, signatures and every verify answer come from its own `keygen`, `sign` and
 `verify` (pure-Python Keccak, so a run takes about ten minutes).
 
@@ -15,7 +16,7 @@ import multiprocessing
 import random
 import sys
 
-SEED = 0x8141_5646
+SEED = 0x8141_6772
 KEYS = 4
 MESSAGES_PER_KEY = 2
 GARBAGE = 2
@@ -44,7 +45,9 @@ def make_key(seed):
 def sign_job(args):
     seed, msgs = args
     pk, sk = make_key(seed)
-    return pk, [S.sign(sk, m) for m in msgs]
+    sigs = [S.sign(sk, m) for m in msgs]
+    assert all(s is not None for s in sigs), "the reference signer returned None"
+    return pk, sigs
 
 
 def verify_job(args):
@@ -97,7 +100,8 @@ def main():
             for name, lo, hi in regions(S):
                 cases.append((f"sig_{name}", f"{k}", f"{m}", flip(s, lo, hi)))
             cases.append(("msg_byte", f"{k}", flip(m, 0, 32), f"{s}"))
-            cases.append(("msg_padding", f"{k}", flip(m, 32, 36), f"{s}"))
+            # the last 8 bytes: what the 40-byte signature hash adds to its 32-byte prefix
+            cases.append(("msg_tail", f"{k}", flip(m, 32, S.MSG_LEN), f"{s}"))
             other_m = k * MESSAGES_PER_KEY + (1 - (m % MESSAGES_PER_KEY))
             cases.append(("other_message", f"{k}", f"{other_m}", f"{s}"))
             cases.append(("wrong_key", f"{(k + 1) % KEYS}", f"{m}", f"{s}"))
@@ -120,7 +124,7 @@ def main():
         answers = pool.map(verify_job, inputs)
 
     with open(out, "w") as o:
-        o.write(f"# leanSPHINCS differential corpus: lean-sphincs e03316d evm/sphincs.py, seed {SEED:#x}\n")
+        o.write(f"# leanSPHINCS differential corpus: lean-sphincs 27c690a4 evm/sphincs.py, seed {SEED:#x}\n")
         for k, (seed, pk) in enumerate(zip(seeds, keys)):
             o.write(f"key {k} {seed.hex()} {pk.hex()}\n")
         for i, m in enumerate(flat_msgs):

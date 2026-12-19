@@ -355,6 +355,24 @@ class RLPxConnectionHandlerSpec
       traffic.snapshot shouldBe before.copy(bytesIn = before.bytesIn + 47, messagesIn = before.messagesIn + 2)
   )
 
+  it should "drop a peer whose frame cannot be read, logging it below INFO (B-1005)" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in (
+    new TestSetup:
+      setupIncomingRLPxConnection()
+      settled()
+      val unreadable: ByteString = ByteString("a frame whose MAC does not match")
+      readFramesHandler = _ => throw FrameCodec.FrameError("MAC mismatch")
+      val (_, events) =
+        LogCapture.captureFrom(LogCapture.callingThreadOr(system.name), "com.chipprbots.ethereum.network") {
+          incomingBridge ! Tcp.Received(unreadable)
+          rlpxConnectionParent.expectTerminated(rlpxConnection, max = Timeouts.normalTimeout)
+        }
+      LogCapture.atInfoOrAbove(events) shouldBe empty
+      events.exists(_.getFormattedMessage.contains("Unreadable frame from peer")) shouldBe true
+  )
+
   it should "count an outgoing connection's handshake, and what came back even when it is refused" taggedAs (
     UnitTest,
     NetworkTest
@@ -464,6 +482,9 @@ class RLPxConnectionHandlerSpec
     // SCALA 3 MIGRATION: Cannot mock MessageCodec with constructor parameters in Scala 3
     // Using configurable test double pattern similar to ConfigurableAuthHandshaker
     private lazy val stubFrameCodec: FrameCodec = stub[FrameCodec]
+
+    /** What the frame codec makes of the bytes of a read once [[setupIncomingRLPxConnection]] has run: no frame. */
+    var readFramesHandler: ByteString => Seq[Frame] = _ => Seq.empty
     private val defaultCompressionPolicy = CompressionPolicy(
       compressOutbound = false,
       expectInboundCompressed = false
@@ -612,7 +633,7 @@ class RLPxConnectionHandlerSpec
       incomingBridge = bridge
 
       // Configure stubFrameCodec to return empty Seq instead of null
-      stubFrameCodec.readFrames.when(*).returns(Seq.empty)
+      stubFrameCodec.readFrames.when(*).onCall(data => readFramesHandler(data))
       stubFrameCodec.writeFrames.when(*).returns(ByteString.empty)
 
       // AuthHandshaker handles initial message

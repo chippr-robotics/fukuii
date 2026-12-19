@@ -11,11 +11,11 @@ import com.chipprbots.ethereum.testing.Tags.*
 
 /** leanSPHINCS against the lean-sphincs reference on random inputs (watchword rule 5).
   *
-  * `crypto/src/test/resources/leansphincs/lean-sphincs-e03316d/differential.txt` holds what `evm/sphincs.py` at
+  * `crypto/src/test/resources/leansphincs/lean-sphincs-27c690a4/differential.txt` holds what `evm/sphincs.py` at
   * [[LeanSphincsParams.SpecCommit]] (the Python port of Spec.lean) answered for verify cases drawn from a fixed seed: 8
   * reference signatures under 4 random standard-profile keys, each valid and tampered (two random byte flips, one in
-  * each section of the signature, a message byte, a padding byte, the key's other message, another key, a byte of `P`
-  * and of the root), and 2 random strings. Its SOURCE.md records the exact command.
+  * each section of the signature, a byte of the message's first 32 and of its last 8, the key's other message, another
+  * key, a byte of `P` and of the root), and 2 random strings. Its SOURCE.md records the exact command.
   *
   * The tampered inputs are not stored: a case names its base key, message and signature, and an optional
   * `offset/xormask` the generator applied before asking the reference. Rebuilding them here is one XOR, so the bytes
@@ -23,7 +23,7 @@ import com.chipprbots.ethereum.testing.Tags.*
   */
 class LeanSphincsDifferentialSpec extends AnyFlatSpec with Matchers:
 
-  private val resource = "leansphincs/lean-sphincs-e03316d/differential.txt"
+  private val resource = "leansphincs/lean-sphincs-27c690a4/differential.txt"
 
   final private case class Case(label: String, pk: String, msg: String, sig: String, accepted: Boolean)
 
@@ -99,7 +99,7 @@ class LeanSphincsDifferentialSpec extends AnyFlatSpec with Matchers:
     corpus.cases.map(_.label).distinct.sorted shouldBe (Seq(
       "garbage",
       "msg_byte",
-      "msg_padding",
+      "msg_tail",
       "other_message",
       "pk_root_byte",
       "pk_seed_byte",

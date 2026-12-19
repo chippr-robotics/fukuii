@@ -18,8 +18,11 @@ SECP = bytes.fromhex("81a1").rjust(20, b"\0")
 LEAN = bytes.fromhex("81a3").rjust(20, b"\0")
 EXPIRY = bytes.fromhex("81413f0cF12e9b6a49B1D0439E081c577D57FfFf")
 SET_DELEGATE = bytes.fromhex("ca5eb5e1")
-SECP_GAS, LEAN_GAS = 3100, 21300  # verification plus the warm access charged at frame entry
-LEAN_PROOF = 36 + 5646
+SECP_GAS, LEAN_GAS = 3100, 23600  # verification plus the warm access charged at frame entry
+# hegota-devnet-1 leanSPHINCS (lean-sphincs 27c690a4, ethereum/EIPs#12932): the claim's key is the 40-byte public key
+# and its msg 40 bytes, unpadded; the proof is the signature alone. The claim layout around them (B-1008) is not here
+# yet, so frame transactions with a leanSPHINCS proof cannot be built for devnet-1 until it is.
+LEAN_PROOF = 6772
 NEW_ACCOUNT_STATE = 120 * 1530
 AUTH_STATE = 23 * 1530
 
@@ -118,10 +121,10 @@ class Lean:
     def __init__(self, seed: bytes):
         self._k = lpq.SphincsSecretKey.from_seed(seed)
         self.pk = self._k.public_key
-        self.key = keccak(self.pk)
+        self.key = self.pk  # 40 bytes: the key is the public key itself, no hash
 
     def prove(self, msg: bytes) -> bytes:
-        return self.pk + self._k.sign(msg + b"\0" * 4)
+        return self._k.sign(msg)  # msg: the 40-byte signature hash, signed as it is
 
 
 def verify_claim(f: Frame, sig_hash: bytes) -> bool:
@@ -134,12 +137,11 @@ def verify_claim(f: Frame, sig_hash: bytes) -> bool:
         pub = PublicKey.from_signature_and_message(proof[1:] + proof[:1], msg, hasher=None)
         return keccak(pub.format(False)[1:])[12:].rjust(32, b"\0") == key
     if f.target == LEAN:
-        pk = proof[:36]
-        if len(proof) != LEAN_PROOF or keccak(pk) != key:
+        if len(proof) != LEAN_PROOF:
             return False
         try:
-            lpq.sphincs_verify(pk, msg + b"\0" * 4, proof[36:])  # returns None, raises on a bad signature
-        except lpq.LeanPqError:
+            lpq.sphincs_verify(key, msg, proof)  # returns None, raises on a bad signature or a wrong length
+        except (lpq.LeanPqError, ValueError):  # ValueError: a key or msg that is not 40 bytes
             return False
         return True
     raise ValueError("not a protocol verifier")

@@ -322,5 +322,12 @@ case class ProgramContext[W <: WorldStateProxy[W, S], S <: Storage[S]](
       * EIP-8141 frame loop carries it from frame to frame and discards it at the end of the transaction. Empty before
       * Bogotá, since no instruction can write it.
       */
-    vouchStorage: Map[(Address, StorageKey), BigInt] = Map.empty
+    vouchStorage: Map[(Address, StorageKey), BigInt] = Map.empty,
+    /** EIP-7851: this frame runs with an account that is being created as its current execution-context address: the
+      * initcode frame of a CREATE, CREATE2 or contract-creation transaction (set by `VM.create` on the frame's
+      * environment), and the frames the initcode reaches through DELEGATECALL or CALLCODE (`CallOp` forwards it for
+      * those two only). Every other frame, a plain CALL from the initcode included, has it false. SETSELFDELEGATE reads
+      * it through `ExecEnv.beingCreated`.
+      */
+    beingCreated: Boolean = false
 )

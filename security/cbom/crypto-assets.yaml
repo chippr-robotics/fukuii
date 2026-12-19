@@ -572,24 +572,26 @@ assets:
   - id: leansphincs
     name: leanSPHINCS signature verification
     description: >-
-      The stateless hash-based signature EIP-8141 (@ 2a8d5a46) names for LEANSPHINCS_VERIFIER: SPHINCS+ family with
-      FIPS 205's structure, not a FIPS 205 parameter set. WOTS+C, FORS of 16 trees of height 10, a hypertree of
-      heights 5, 5 and 18, Keccak-256 truncated to 18 bytes (lean-sphincs e03316dff00781c6e11a9ddaba15d3f6b63a87d5).
-      Verification only. Classical level: lean-sphincs proves 143-bit SUF-CMA for one user in the random-permutation
-      model within its signing limit (143 - k bits for 2^k users). Quantum level 1 is by analogy (n = 144 bits above
-      SLH-DSA-128's 128); lean-sphincs claims no quantum level, has no quantum-model proof and is under audit.
+      The stateless hash-based signature EIP-8141 (with ethereum/EIPs#12932, hegota-devnet-1) names for
+      LEANSPHINCS_VERIFIER: SPHINCS+ family with FIPS 205's structure, not a FIPS 205 parameter set. WOTS+C (40 chains,
+      digit sum 375), FORS of 17 trees of height 10, a hypertree of heights 5, 5 and 20, Keccak-256 truncated to 20
+      bytes, context leanSPHINCS:160-v1 (lean-sphincs 27c690a43fef4df2077002ab50bbbd0fd5c79f49; leanVM
+      bindings-v0.25.0). Verification only. Classical level: lean-sphincs formal/SECURITYMODEL.md gives a 159-bit
+      single-user SUF-CMA bound in the random-permutation model ((q + 920) / 2^159) within its signing limit, with
+      multi-user theorems per profile. Quantum level 1 is by analogy (n = 160 bits above SLH-DSA-128's 128);
+      lean-sphincs claims no quantum level, has no quantum-model proof and is under audit.
     assetType: algorithm
     algorithmProperties:
       primitive: signature
-      parameterSetIdentifier: "leanSPHINCS:n18:h5.5.18:k16a10w16v36T340@e03316d"
+      parameterSetIdentifier: "leanSPHINCS:160-v1@27c690a4"
       executionEnvironment: software-plain-ram
       implementationPlatform: generic
       cryptoFunctions: [verify]
-      classicalSecurityLevel: 143
+      classicalSecurityLevel: 159
       nistQuantumSecurityLevel: 1
     implementedBy: [com.chipprbots:fukuii-crypto_3, com.chipprbots:fukuii_3]
     uses: >-
-      EIP-8141 @ 2a8d5a46 LEANSPHINCS_VERIFIER (21,200 gas): VERIFY frames and pool admission; verification only;
+      EIP-8141 LEANSPHINCS_VERIFIER (ethereum/EIPs#12932, 23,500 gas): VERIFY frames and pool admission; verification only;
       dormant, no shipped configuration activates Bogota or Frames.
     detect:
       - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/leansphincs/LeanSphincs.scala

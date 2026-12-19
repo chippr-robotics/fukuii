@@ -10,8 +10,8 @@ Usage (against a node from ../start_node.sh, its node.env sourced):
 The methods are the pinned OpenRPC document's (schema oracle on) and fukuii's own from `fukuii-methods.json` (shape
 oracle only), limited to the namespaces the node reports in `rpc_modules`, less `methods.DENY`. The Engine API is
 `engine_fuzz.py`'s. The node must be alive every `HEALTH_EVERY` calls; the run stops at the first crash. At the end
-the heap after a forced GC must stay within `HEAP_FACTOR` of the warm baseline (or `HEAP_FLOOR_MB` above it), and the
-node log may hold no new ERROR line. Only counts are printed and reported; reproducers go to report.py, encrypted
+the heap after a forced GC must pass `health.heap_grew` (1.5x the warm baseline, or 64 MB above it), and the node log
+may hold no new ERROR line. Only counts are printed and reported; reproducers go to report.py, encrypted
 (research R12).
 """
 
@@ -39,8 +39,6 @@ import transport  # noqa: E402
 
 HEALTH_EVERY = 100
 WARM_CASES = 300
-HEAP_FACTOR = 1.5
-HEAP_FLOOR_MB = 64  # a probe node's heap is ~100 MB: 1.5x alone trips on ordinary cache growth
 WS_SHARE = 0.3
 MAX_REPRODUCERS_PER_CLASS = 25
 SNIPPET = 4096
@@ -130,7 +128,7 @@ def run(a: argparse.Namespace) -> int:
 
     elapsed_total = time.monotonic() - start
     after = health.snapshot(a.http, a.pid, a.metrics, a.node_log, log_offset)
-    if baseline and after.heap_mb and after.heap_mb > max(HEAP_FACTOR * baseline, baseline + HEAP_FLOOR_MB):
+    if health.heap_grew(baseline, after.heap_mb):
         failures["heap"] += 1
         repros.append(report.Reproducer("rpc/heap", "heap", f"seed {seed}",
                                         f"{after.heap_mb:.0f} MB after GC, warm baseline {baseline:.0f} MB"))

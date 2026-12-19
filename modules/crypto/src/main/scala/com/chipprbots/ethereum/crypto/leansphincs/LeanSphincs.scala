@@ -4,7 +4,7 @@ import org.bouncycastle.crypto.digests.KeccakDigest
 
 import com.chipprbots.ethereum.crypto.leansphincs.LeanSphincsParams.*
 
-/** A leanSPHINCS public key: `P (18 bytes) || root (18 bytes)`. Every 36-byte string is one (Spec.lean `verify`: the
+/** A leanSPHINCS public key: `P (20 bytes) || root (20 bytes)`. Every 40-byte string is one (Spec.lean `verify`: the
   * length is the only check).
   */
 opaque type LeanSphincsPublicKey = Array[Byte]
@@ -16,7 +16,7 @@ object LeanSphincsPublicKey:
 
   extension (pk: LeanSphincsPublicKey) def toArray: Array[Byte] = pk.clone()
 
-/** A leanSPHINCS signature: 5,646 bytes. Every 5,646-byte string is read as exactly one signature, with no check before
+/** A leanSPHINCS signature: 6,772 bytes. Every 6,772-byte string is read as exactly one signature, with no check before
   * hashing, which is what lets EIP-8141 say that the encoding is unique.
   */
 opaque type LeanSphincsSignature = Array[Byte]
@@ -28,8 +28,8 @@ object LeanSphincsSignature:
 
   extension (sig: LeanSphincsSignature) def toArray: Array[Byte] = sig.clone()
 
-/** The 36-byte message leanSPHINCS signs (`MSG_LEN`). EIP-8141's verifier passes its 32-byte `msg` followed by four
-  * zero bytes; that padding is the caller's rule, not the scheme's.
+/** The 40-byte message leanSPHINCS signs (`MSG_LEN`). EIP-8141's verifier passes its 40-byte `msg` unchanged
+  * (ethereum/EIPs#12932): no padding.
   */
 opaque type LeanSphincsMessage = Array[Byte]
 
@@ -48,12 +48,12 @@ enum LeanSphincsError:
 
 /** leanSPHINCS verification, ported definition by definition from ethereum/lean-sphincs `formal/Scheme/Spec.lean`
   * (`verify`, `verifyLayer`, `wotsPkFromSig`, `digits`, `forsPkFromSig`, `digest`, `position`, `climb`, `adrs`, `th`)
-  * at [[LeanSphincsParams.SpecCommit]], the scheme EIP-8141 @ 2a8d5a46 names for `LEANSPHINCS_VERIFIER`.
+  * at [[LeanSphincsParams.SpecCommit]], the scheme EIP-8141 with ethereum/EIPs#12932 names for `LEANSPHINCS_VERIFIER`.
   *
   * Verification is public: nothing here is constant time, and nothing needs to be. Signing is not shipped; the test
   * sources carry a reference signer to check the known answers end to end.
   *
-  * Cost: at most 812 Keccak-256 calls (829 Keccak-f[1600] permutations), whatever the input: the digit sum of every
+  * Cost: at most 900 Keccak-256 calls (920 Keccak-f[1600] permutations), whatever the input: the digit sum of every
   * accepted one-time signature is fixed, so its chains take exactly `V (W - 1) - T` steps, and a layer whose sum is not
   * `T` stops before its chains. The gas EIP-8141 charges before calling this therefore bounds the work.
   */
@@ -163,7 +163,11 @@ object LeanSphincs:
     val d = h.keccak(p, adrs(layer, tree, AdrsEncoding, leaf), m, counter)
     Array.tabulate(Chains)(i => ((d(i / 2) & 0xff) >>> (if i % 2 == 0 then 4 else 0)) & 0xf)
 
-  /** `digest R P root m`: the 28-bit hypertree index (the bottom layer lowest) and the `K` FORS indices. */
+  /** `digest R P root m`: the 30-bit hypertree index (the bottom layer lowest) and the `K` FORS indices.
+    *
+    * Spec.lean: the FORS indices are the first `K A` bits of the first 22 bytes of the digest; the index is the next 4
+    * bytes, big-endian, modulo `2^25`, above the low 5 bits of the byte after them.
+    */
   private[leansphincs] def digest(
       h: Hasher,
       r: Array[Byte],
@@ -172,8 +176,14 @@ object LeanSphincs:
       m: Array[Byte]
   ): (Long, Array[Int]) =
     val d = h.keccak(r, p, root, Frame, m)
-    val top = ((d(20) & 0xffL) << 16 | (d(21) & 0xffL) << 8 | (d(22) & 0xffL)) % (1L << 23)
-    val index = top * (1L << 5) + (d(23) & 0xff) % (1 << 5)
+    var upper = 0L
+    var i = 0
+    while i < UpperIndexBytes do
+      upper = upper << 8 | (d(ForsDigestBytes + i) & 0xffL)
+      i += 1
+    val bottom = LayerHeights(0)
+    val index =
+      (upper % (1L << UpperIndexBits)) * (1L << bottom) + (d(ForsDigestBytes + UpperIndexBytes) & 0xff) % (1 << bottom)
     (index, Array.tabulate(ForsTrees)(c => msbField(d, ForsHeight * c, ForsHeight)))
 
   /** `width` bits from bit `offset`, most significant bit first. */
