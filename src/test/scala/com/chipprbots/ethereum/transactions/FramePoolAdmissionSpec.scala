@@ -28,7 +28,7 @@ import com.chipprbots.ethereum.vm.ProtocolVerifiers
   * "Mempool"): static constraints on the peer path, the validation-prefix shapes and caps, protocol-verifier claims
   * before state, and `max_fee` as the cost. Static vectors are whole transactions from the tests-hegota-devnet@v0.1.0
   * fixtures (`eip8141/fixtures-hegota-devnet-v0.1.0/SOURCE.md`). Their proof frames have the hegota-devnet-0 claim
-  * layout, `key (32) || msg (32) || proof`, which EIP-8141 @ e20631d9 (EIPs PR-12931) replaced with `k || m || key ||
+  * layout, `key (32) || msg (32) || proof`, which EIP-8141 @ d2bd6d42 (EIPs PR-12931) replaced with `k || m || key ||
   * msg || proof` (B-1008): the fixture transactions with proof frames are now static violations, and the claims are
   * tested on transactions signed here.
   */
@@ -87,7 +87,7 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
     labelled("claim-fails").count(v => isLeanSphincs(v.tx.get)) shouldBe 12
   }
 
-  "a hegota-devnet-0 frame tx with proof frames" should "be a static violation at e20631d9: its proof data holds no claim" taggedAs UnitTest in {
+  "a hegota-devnet-0 frame tx with proof frames" should "be a static violation at d2bd6d42: its proof data holds no claim" taggedAs UnitTest in {
     // The devnet-0 `key || msg` claim does not parse as `k || m || key || msg` (B-1008): every one of these 203
     // transactions, valid at 2a8d5a46 (static-valid, claims holding or failing), names a claim length outside 32..64,
     // a zero key, or more bytes than its data has.

@@ -202,7 +202,7 @@ class FrameTxRpcJsonSpec extends AnyFlatSpec with Matchers:
   }
 
   // PR-907 @ ee6168bf: a PROOF frame (mode 0x3) leads the frame list, carries `k || m || key || msg || proof` in `data`
-  // (EIP-8141 @ e20631d9), and the transaction object has no `signatures`; its receipt has one entry per frame, the
+  // (EIP-8141 @ d2bd6d42), and the transaction object has no `signatures`; its receipt has one entry per frame, the
   // proof frame's included.
   private val verifier = Address(0x81a1)
   private val claim =

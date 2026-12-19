@@ -15,7 +15,7 @@ import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.vm.ProtocolVerifiers.Verifier
 
-/** EIP-8141's protocol verifiers (EIP-8141 @ e20631d9, "Protocol Verifiers": the input is the resolved claim
+/** EIP-8141's protocol verifiers (EIP-8141 @ d2bd6d42, "Protocol Verifiers": the input is the resolved claim
   * `k||m||key||msg`, then the proof; EIPs PR-12931, B-1008) on reference vectors:
   *   - secp256k1: EIP-155's worked example (signing hash, v = 37 so recovery id 0, r, s, and the sender of key
   *     0x4646...46);
@@ -63,7 +63,7 @@ class ProtocolVerifiersSpec extends AnyFlatSpec with Matchers:
     val n = BigInt("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141", 16)
     ProtocolVerifiers.secp256k1(k1(signer, sigHash, 1, r, n - s)) shouldBe false // the high-s twin
     ProtocolVerifiers.secp256k1(good ++ ByteString(0)) shouldBe false // length
-    // EIP-8141 @ e20631d9: exactly 131 bytes led by 0x2020
+    // EIP-8141 @ d2bd6d42: exactly 131 bytes led by 0x2020
     good.length shouldBe ProtocolVerifiers.Secp256k1InputSize
     ProtocolVerifiers.Secp256k1InputSize shouldBe 131
     ProtocolVerifiers.secp256k1(good.drop(2)) shouldBe false // the hegota-devnet-0 input, 129 bytes

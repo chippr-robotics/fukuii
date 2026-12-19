@@ -20,8 +20,8 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Config
 
-/** EIP-8141 type 0x06 against the EIP's own transaction hash vectors (EIP-8141 @ e20631d9,
-  * `src/test/resources/eip8141/eips-e20631d9/`, provenance in its SOURCE.md): decode, byte-exact re-encode, the mixed
+/** EIP-8141 type 0x06 against the EIP's own transaction hash vectors (EIP-8141 @ d2bd6d42,
+  * `src/test/resources/eip8141/eips-d2bd6d42/`, provenance in its SOURCE.md): decode, byte-exact re-encode, the mixed
   * vector's signing preimage, proof digests, witness hash and resolved claims, through the domain codec and through the
   * wire codec, and every vector's signature hashes (SHAKE256 of the signing preimage read to 40 bytes and its 32-byte
   * prefix, EIPs PR-12954; B-1009) and identifying hash. Then the negative shapes: a decoder that accepts two encodings
@@ -33,7 +33,7 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
   private given BlockchainConfig = Config.blockchains.blockchainConfig
 
   private val vectors: List[JValue] =
-    val src = Source.fromResource("eip8141/eips-e20631d9/tx-hash-vectors.json")
+    val src = Source.fromResource("eip8141/eips-d2bd6d42/tx-hash-vectors.json")
     try parse(src.mkString).children
     finally src.close()
 
@@ -109,7 +109,7 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
     val tx = decodeRaw(hex(str(mixed, "rawTransaction")))
     val preimage = hex(str(mixed \ "partial", "signingPreimage"))
     Hex.toHexString(FrameTransaction.signingPreimage(tx)) shouldBe Hex.toHexString(preimage)
-    // EIP-8141 @ e20631d9 "Signature Hash": shake256(preimage, 40), "SHAKE256 with a 320-bit output", the vector's
+    // EIP-8141 @ d2bd6d42 "Signature Hash": shake256(preimage, 40), "SHAKE256 with a 320-bit output", the vector's
     // wideSigHash (also Python's hashlib.shake_256(preimage).digest(40)); "Its first 32 bytes are not keccak(preimage)."
     FrameTransaction.signatureHash40(tx) shouldBe ByteString(hex(str(mixed, "wideSigHash")))
     FrameTransaction.signatureHash40(tx) shouldBe
@@ -330,7 +330,7 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
     )
   }
 
-  // ── The claim `k || m || key || msg` (EIP-8141 @ e20631d9 "Proof Frames", EIPs PR-12931; B-1008) ──
+  // ── The claim `k || m || key || msg` (EIP-8141 @ d2bd6d42 "Proof Frames", EIPs PR-12931; B-1008) ──
 
   private def bytes(n: Int, b: Int = 0): ByteString = ByteString(Array.fill[Byte](n)(b.toByte))
   private def lengths(k: Int, m: Int): ByteString = ByteString(k.toByte, m.toByte)

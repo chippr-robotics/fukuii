@@ -426,7 +426,9 @@ class FramePoolValidationCostBenchmark extends AnyFlatSpec with Matchers:
 
     // B-1011: stale for hegota-devnet-1. Its leanSPHINCS frames carry the 6,854-byte verifier input as frame data, which
     // only resolves once claims are variable length (B-1008), and four 23,600-gas leanSPHINCS frames no longer fit the
-    // budget below with the secp256k1 ones (B-1018 reworks MAX_VERIFY_GAS). Re-derive this stage after both land.
+    // budget below with the secp256k1 ones: 4 x 3,100 + 4 x 23,600 = 106,800 > MAX_VERIFY_GAS. EIP-8141 @ d2bd6d42
+    // keeps MAX_VERIFY_GAS at 100,000 and only says frame data does not count against it (B-1018), so the stage must
+    // drop a frame. Re-derive it.
     // The worst a peer can make direct evaluation verify, all within MAX_VERIFY_GAS: four replayed secp256k1 claims
     // (3,000 + 100 each), then three replayed leanSPHINCS claims and a fourth that fails as late as possible
     // (21,200 + 100 each): 8 verifications, 97,600 gas, refused as FrameClaim(7). No key, no signing.

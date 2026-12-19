@@ -63,7 +63,7 @@ class EngineApiFramePoolBuildSpec extends AnyFlatSpec with Matchers:
     finally source.close()
 
   // The vendored fixtures are hegota-devnet-0's (EIP-8141 @ 2a8d5a46): their proof frames carry `key (32) || msg (32)`,
-  // no claim at all under EIP-8141 @ e20631d9 (B-1008). Re-vendored from the hegota-devnet-1 fixtures, the test is on
+  // no claim at all under EIP-8141 @ d2bd6d42 (B-1008). Re-vendored from the hegota-devnet-1 fixtures, the test is on
   // again; until then the test below pins that the pool refuses them, as invalid, for their claim.
   "A frame transaction the pool admits" should "be selected and built into the fixture's block" taggedAs (
     UnitTest,
@@ -78,7 +78,7 @@ class EngineApiFramePoolBuildSpec extends AnyFlatSpec with Matchers:
     }
   }
 
-  "A hegota-devnet-0 frame transaction" should "be refused by the pool for its 64-byte claim at e20631d9" taggedAs (
+  "A hegota-devnet-0 frame transaction" should "be refused by the pool for its 64-byte claim at d2bd6d42" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
