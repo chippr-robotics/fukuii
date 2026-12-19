@@ -84,7 +84,9 @@ block for a while.
 - `eth_chainId` returns `0xeecc`; `net_version` returns `61132`.
 - Blocks 0 to 299 have no `baseFeePerGas`. From block 300 every block has `baseFeePerGas` `0x0`, and type 2 and type 4
   transactions are accepted. `BASEFEE` (0x48) stays an invalid opcode (ECIP-1132 defers EIP-3198).
-- The fork id moves from `0x7ba3b4da` (next 300) to `0x1c8c3132` at block 300 (`eth_config` reports it).
+- `eth_config` names Wasp (block 300) as `next` before it and as `current` from it. The fork id peers exchange moves
+  from `0x7ba3b4da` (next 300) to `0x1c8c3132` at block 300; a peer on another genesis or schedule is refused at the
+  handshake.
 - The gas limit does not double at block 300 (ECIP-1131's elasticity is 1).
 
 ## When the devnet is reset

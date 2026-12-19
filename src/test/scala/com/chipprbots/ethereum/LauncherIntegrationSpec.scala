@@ -454,7 +454,8 @@ class LauncherIntegrationSpec extends AnyFlatSpec with Matchers:
       "ephemery",
       "hive",
       "bootnode",
-      "gorgoroth"
+      "gorgoroth",
+      "wasp-devnet-0" // devnet branch only (B-1023)
     )
       .foreach { network =>
         withClue(s"network '$network': ") {
