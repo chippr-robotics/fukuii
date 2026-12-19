@@ -2492,8 +2492,6 @@
       
         
       
-        
-      
     
     
     
@@ -2677,34 +2675,6 @@
     
   
     Performance Baselines
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../testing/HEGOTA_DEVNET_0_TEST_PLAN/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    hegota-devnet-0 Test Plan
   
 
     
@@ -6491,12 +6461,12 @@ those come in a later release, once they are agreed.</p>
 <li><strong>Built in</strong> (B-929): <code>fukuii hegota-devnet-0</code> with a Hegotá consensus client (for example
   <code>ethpandaops/lighthouse:hegota-devnet-0</code>) and the devnet's published testnet directory. Chain id 705632405, Bogotá at
   1797254880, fork id <code>0x055bc917</code>. The profile turns the Engine API, eth/70 and eth/71 on, and leaves eth/72 off. See
-  the <a href="../../runbooks/hegota-devnet-0/">hegota-devnet-0 runbook</a>. The devnet is short-lived and can be reset or end
+  the <a href="https://github.com/chippr-robotics/fukuii/blob/hegota-devnet-0/docs/runbooks/hegota-devnet-0.md">hegota-devnet-0 runbook</a>. The devnet is short-lived and can be reset or end
   without notice.</li>
 <li><strong>What fukuii runs at Bogotá:</strong> EIP-8141 frame transactions (pool, gossip, block building, receipts, tracing),
   EIP-7851 (turning an account's ECDSA key off), EIP-8151 (<code>ecRecover</code> stops vouching for a disabled key) and EIP-8483.
   A blob-carrying frame transaction is refused by the pool for now (B-901): the devnet's clients disagree on it.</li>
-<li><strong>Tested on the live devnet</strong> (<a href="../../testing/HEGOTA_DEVNET_0_TEST_PLAN/">test plan</a>): a node followed from genesis
+<li><strong>Tested on the live devnet</strong> (<a href="https://github.com/chippr-robotics/fukuii/blob/hegota-devnet-0/docs/testing/HEGOTA_DEVNET_0_TEST_PLAN.md">test plan</a>): a node followed from genesis
   with block hash, state root and receipts root equal to the public RPC at every check; frame transactions, leanSPHINCS
   signatures, account upgrades and key revocations sent and verified; three validators deposited, activated and
   attesting.</li>
@@ -6577,7 +6547,7 @@ those come in a later release, once they are agreed.</p>
   with the three fixes. Since then the stratum code changed by the review fixes (B-897) and the MCP tools (B-896),
   each merged with its own tests and reviews; neither was run against the ASIC.</li>
 <li><strong>hegota-devnet-0:</strong> followed live from genesis by a node on this release's code, every check equal to the public RPC;
-  results in the <a href="../../testing/HEGOTA_DEVNET_0_TEST_PLAN/">test plan</a>.</li>
+  results in the <a href="https://github.com/chippr-robotics/fukuii/blob/hegota-devnet-0/docs/testing/HEGOTA_DEVNET_0_TEST_PLAN.md">test plan</a>.</li>
 <li><strong>Not run for this note:</strong> the tier-1 and CI results for the promotion commit itself. Check them before publishing.</li>
 <li><strong>Not in this release:</strong> NiceHash verification (B-810), the rewards sidecar (R2), the follower roles (spec 026).</li>
 </ul>

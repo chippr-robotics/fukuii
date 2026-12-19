@@ -3009,8 +3009,6 @@
       
         
       
-        
-      
     
     
     
@@ -3194,34 +3192,6 @@
     
   
     Performance Baselines
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../testing/HEGOTA_DEVNET_0_TEST_PLAN/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    hegota-devnet-0 Test Plan
   
 
     
@@ -7240,25 +7210,23 @@ view is generated from those files) or read the files themselves.</p>
 </span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>├── sepolia.conf
 </span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>├── hoodi.conf
 </span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>├── plataberget.conf
-</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>├── hegota-devnet-0.conf
-</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>├── ephemery.conf
-</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>├── bootnode.conf, hive.conf, testmode.conf, faucet.conf, ...   # special-purpose presets
-</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>├── enterprise-template.conf   # A commented starting point for private networks
-</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>└── base/
-</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>    ├── fukuii.conf        # Node defaults; includes the files below inside fukuii { }
-</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>    ├── network.conf       # P2P, discovery, peers, JSON-RPC, Engine API
-</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>    ├── sync.conf          # SNAP and regular sync
-</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>    ├── db.conf            # RocksDB
-</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>    ├── mining.conf, pow.conf, txpool.conf, pruning.conf, history.conf, state.conf, vm.conf,
-</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a>    ├── metrics.conf, tls.conf, tui.conf, keystore.conf, filter.conf, async.conf, ...
-</span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a>    ├── blockchains.conf   # Selects the chain; includes chains/&lt;chain&gt;-chain.conf
-</span><span id="__span-0-24"><a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a>    ├── logging.conf       # Log level, directory, JSON output
-</span><span id="__span-0-25"><a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a>    ├── pekko.conf         # Actor system
-</span><span id="__span-0-26"><a id="__codelineno-0-26" name="__codelineno-0-26" href="#__codelineno-0-26"></a>    └── chains/
-</span><span id="__span-0-27"><a id="__codelineno-0-27" name="__codelineno-0-27" href="#__codelineno-0-27"></a>        ├── etc-chain.conf, mordor-chain.conf, gorgoroth-chain.conf, test-chain.conf
-</span><span id="__span-0-28"><a id="__codelineno-0-28" name="__codelineno-0-28" href="#__codelineno-0-28"></a>        ├── eth-chain.conf, sepolia-chain.conf, hoodi-chain.conf, plataberget-chain.conf, hive-chain.conf
-</span><span id="__span-0-29"><a id="__codelineno-0-29" name="__codelineno-0-29" href="#__codelineno-0-29"></a>        ├── hegota-devnet-0-chain.conf
-</span><span id="__span-0-30"><a id="__codelineno-0-30" name="__codelineno-0-30" href="#__codelineno-0-30"></a>        └── *-genesis.json # Genesis files of the chains that are not built in
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>├── ephemery.conf
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>├── bootnode.conf, hive.conf, testmode.conf, faucet.conf, ...   # special-purpose presets
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>├── enterprise-template.conf   # A commented starting point for private networks
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>└── base/
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>    ├── fukuii.conf        # Node defaults; includes the files below inside fukuii { }
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>    ├── network.conf       # P2P, discovery, peers, JSON-RPC, Engine API
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>    ├── sync.conf          # SNAP and regular sync
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>    ├── db.conf            # RocksDB
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>    ├── mining.conf, pow.conf, txpool.conf, pruning.conf, history.conf, state.conf, vm.conf,
+</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>    ├── metrics.conf, tls.conf, tui.conf, keystore.conf, filter.conf, async.conf, ...
+</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a>    ├── blockchains.conf   # Selects the chain; includes chains/&lt;chain&gt;-chain.conf
+</span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a>    ├── logging.conf       # Log level, directory, JSON output
+</span><span id="__span-0-24"><a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a>    ├── pekko.conf         # Actor system
+</span><span id="__span-0-25"><a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a>    └── chains/
+</span><span id="__span-0-26"><a id="__codelineno-0-26" name="__codelineno-0-26" href="#__codelineno-0-26"></a>        ├── etc-chain.conf, mordor-chain.conf, gorgoroth-chain.conf, test-chain.conf
+</span><span id="__span-0-27"><a id="__codelineno-0-27" name="__codelineno-0-27" href="#__codelineno-0-27"></a>        ├── eth-chain.conf, sepolia-chain.conf, hoodi-chain.conf, plataberget-chain.conf, hive-chain.conf
+</span><span id="__span-0-28"><a id="__codelineno-0-28" name="__codelineno-0-28" href="#__codelineno-0-28"></a>        └── *-genesis.json # Genesis files of the chains that are not built in
 </span></code></pre></div></p>
 <p><strong>In a release distribution</strong>:
 <div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>&lt;distribution&gt;/
@@ -7354,12 +7322,6 @@ at its directory (see <a href="../custom-networks/">Custom Networks</a>) instead
 <td>Platåberget (Glamsterdam testnet)</td>
 <td>7091047534</td>
 <td>0x1a6a8cc6e (7091047534)</td>
-</tr>
-<tr>
-<td><code>hegota-devnet-0-chain.conf</code></td>
-<td>hegota-devnet-0 (short-lived Hegotá devnet)</td>
-<td>705632405</td>
-<td>0x2a0f1895 (705632405)</td>
 </tr>
 <tr>
 <td><code>test-chain.conf</code></td>
@@ -7654,9 +7616,8 @@ but is not used either: the keys are exactly <code>network.rpc.apis</code>, <cod
 </span><span id="__span-16-11"><a id="__codelineno-16-11" name="__codelineno-16-11" href="#__codelineno-16-11"></a>  }
 </span><span id="__span-16-12"><a id="__codelineno-16-12" name="__codelineno-16-12" href="#__codelineno-16-12"></a>}
 </span></code></pre></div></p>
-<h4 id="engine-api-ethereum-networks-ephemery-plataberget-hegota-devnet-0">Engine API (Ethereum networks, Ephemery, Platåberget, hegota-devnet-0)<a class="headerlink" href="#engine-api-ethereum-networks-ephemery-plataberget-hegota-devnet-0" title="Permanent link">&para;</a></h4>
-<p>The chains that need a consensus client to sync (<code>eth</code>, <code>sepolia</code>, <code>hoodi</code>, <code>ephemery</code>, <code>plataberget</code>,
-<code>hegota-devnet-0</code>) have the Engine API on by default, on <code>localhost:8551</code> (<code>fukuii.network.engine-api.enabled = true</code>
+<h4 id="engine-api-ethereum-networks-ephemery-plataberget">Engine API (Ethereum networks, Ephemery, Platåberget)<a class="headerlink" href="#engine-api-ethereum-networks-ephemery-plataberget" title="Permanent link">&para;</a></h4>
+<p>The chains that need a consensus client to sync (<code>eth</code>, <code>sepolia</code>, <code>hoodi</code>, <code>ephemery</code>, <code>plataberget</code>) have the Engine API on by default, on <code>localhost:8551</code> (<code>fukuii.network.engine-api.enabled = true</code>
 in their confs). The ETC chains (<code>etc</code>, <code>mordor</code>, <code>gorgoroth</code>) leave it off.</p>
 <p>The JWT secret is <code>&lt;datadir&gt;/jwt.hex</code> unless <code>fukuii.network.engine-api.jwt-secret-path</code> is set. Fukuii loads the file
 if it exists, and creates it at the first start if not (32 random bytes as 64 hex characters, mode 0600). It refuses to
@@ -7811,10 +7772,6 @@ configured path. Use an absolute path when the secret must be shared or must not
 <td>Platåberget, the public Glamsterdam testnet (needs a consensus client)</td>
 </tr>
 <tr>
-<td><code>hegota-devnet-0</code></td>
-<td>hegota-devnet-0, a short-lived ethPandaOps devnet for Hegotá (needs a consensus client; <a href="../hegota-devnet-0/">runbook</a>)</td>
-</tr>
-<tr>
 <td><code>ephemery</code></td>
 <td>Ephemery, ETH testnet that resets every 28 days (<a href="../ephemery/">Ephemery</a>)</td>
 </tr>
@@ -7860,7 +7817,7 @@ file is not loaded. Choose the network inside the file instead, by including its
 <p><code>-Dconfig.file</code> replaces the launcher's <code>conf/app.conf</code>, so the file has to pull the defaults in itself. Include the
 preset of the network you run, from the classpath, so the include works wherever the file lives:</p>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-24-1"><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a># The network preset: conf/base defaults plus that network's settings
-</span><span id="__span-24-2"><a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a>include classpath("conf/etc.conf")   # or mordor, gorgoroth, eth, sepolia, hoodi, plataberget, hegota-devnet-0
+</span><span id="__span-24-2"><a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a>include classpath("conf/etc.conf")   # or mordor, gorgoroth, eth, sepolia, hoodi, plataberget
 </span><span id="__span-24-3"><a id="__codelineno-24-3" name="__codelineno-24-3" href="#__codelineno-24-3"></a>
 </span><span id="__span-24-4"><a id="__codelineno-24-4" name="__codelineno-24-4" href="#__codelineno-24-4"></a># Then only the settings you change
 </span><span id="__span-24-5"><a id="__codelineno-24-5" name="__codelineno-24-5" href="#__codelineno-24-5"></a>fukuii {
