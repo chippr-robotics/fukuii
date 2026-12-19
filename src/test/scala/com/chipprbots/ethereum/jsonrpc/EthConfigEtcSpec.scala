@@ -242,6 +242,36 @@ class EthConfigEtcSpec
       (rendered should not).include("de0b6b3a7640000") // the retired 10^18 placeholder
   )
 
+  // wasp-devnet-0 (B-1023, devnet branch only): the shipped entry, Wasp at block 300.
+  private lazy val WaspDevnet0: BlockchainConfig = Config.blockchains.blockchains("wasp-devnet-0")
+
+  "eth_config on the wasp-devnet-0 devnet" should "report Wasp at block 300 as next before it" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new TestSetup(WaspDevnet0, head = 299):
+    val response: ConfigResponse = config()
+    response.current.value.chainId shouldBe BigInt(61132)
+    val next = response.next.value
+    next.activationBlock shouldBe Some(BigInt(300))
+    next.activationTime shouldBe None
+    next.precompiles.keySet shouldBe WaspNames
+    response.last.value shouldBe next
+  )
+
+  it should "report Wasp as current from block 300, with nothing after it" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new TestSetup(
+    WaspDevnet0,
+    head = 300
+  ):
+    val response: ConfigResponse = config()
+    response.current.value.activationBlock shouldBe Some(BigInt(300))
+    response.current.value.chainId shouldBe BigInt(61132)
+    response.next shouldBe None
+    response.last shouldBe None
+  )
+
   class TestSetup(config0: BlockchainConfig, head: BigInt = 21_884_102, headTime: Long = 1_700_000_000L)(implicit
       system: ActorSystem
   ) extends EphemBlockchainTestSetup:

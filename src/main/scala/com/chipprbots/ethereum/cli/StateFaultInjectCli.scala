@@ -65,7 +65,7 @@ object StateFaultInjectCli:
 
   val MainnetNetworks: Set[String] = Set("etc", "eth")
   val TestNetworks: Set[String] =
-    Set("mordor", "sepolia", "hoodi", "plataberget", "ephemery", "gorgoroth")
+    Set("mordor", "sepolia", "hoodi", "plataberget", "ephemery", "gorgoroth", "wasp-devnet-0")
   val KnownNetworks: Set[String] = MainnetNetworks ++ TestNetworks
 
   /** The command line as parsed, before any check. */

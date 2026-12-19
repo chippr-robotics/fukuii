@@ -10,6 +10,7 @@ This directory contains operational runbooks for running and maintaining Fukuii 
 - **[Node Configuration](node-configuration.md)** - Chain configs, node configs, and command line options
 - **[Custom Networks](custom-networks.md)** - Deploy Fukuii on private or custom Ethereum networks
 - **[Hoodi](hoodi.md)** - Run Fukuii on the Hoodi testnet (ETH, built in)
+- **[wasp-devnet-0](wasp-devnet-0.md)** - Mine on the private ETC Wasp devnet (ECIP-1132; wasp-devnet-0 branch and image only; can be reset without notice)
 - **[Ephemery](ephemery.md)** - Run Fukuii on the Ephemery testnet (ETH, resets every 28 days)
 - **[Enterprise Deployment](enterprise-deployment.md)** - Deploy private/permissioned EVM networks for enterprise use cases
 - **[Node Configurator](../tools/configurator.md)** - Interactive configuration manager: every setting with its default, examples, checks, `.conf` export

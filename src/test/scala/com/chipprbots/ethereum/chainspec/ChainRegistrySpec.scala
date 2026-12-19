@@ -45,9 +45,9 @@ class ChainRegistrySpec extends AnyFlatSpec with Matchers with BeforeAndAfterEac
   private val copied =
     entry("sepolia").set("genesis-hash", "0x25a5cc106eea7138acab33231d7160d69cb777ee0c2c553fcddf5138993e6dd9")
 
-  "the built-in set" should "be the nine chains blockchains.conf mounts" taggedAs UnitTest in {
+  "the built-in set" should "be the ten chains blockchains.conf mounts (wasp-devnet-0 on its branch)" taggedAs UnitTest in {
     loaded(shippedBlockchains).keys shouldBe
-      Seq("etc", "eth", "gorgoroth", "hive", "hoodi", "mordor", "plataberget", "sepolia", "test")
+      Seq("etc", "eth", "gorgoroth", "hive", "hoodi", "mordor", "plataberget", "sepolia", "test", "wasp-devnet-0")
   }
 
   it should "ignore the registry's own settings" taggedAs UnitTest in {
@@ -134,7 +134,7 @@ class ChainRegistrySpec extends AnyFlatSpec with Matchers with BeforeAndAfterEac
   "selection" should "name the known chains, sorted, for a key that is not one" taggedAs UnitTest in {
     val err = loaded(shippedBlockchains).spec("nope").left.toOption.get
     err.render should startWith("[UnknownChainKey] 'nope'")
-    err.render should include("etc, eth, gorgoroth, hive, hoodi, mordor, plataberget, sepolia, test")
+    err.render should include("etc, eth, gorgoroth, hive, hoodi, mordor, plataberget, sepolia, test, wasp-devnet-0")
   }
 
   "a failure no check foresaw" should "be that entry's error, not an exception out of load" taggedAs UnitTest in {
