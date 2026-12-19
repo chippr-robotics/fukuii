@@ -25,6 +25,7 @@ import time
 import urllib.error
 import urllib.request
 import zlib
+from pathlib import Path
 
 import rlp
 from eth_account import Account
@@ -32,9 +33,9 @@ from eth_utils import keccak, to_checksum_address
 
 GENESIS = "0xa50b10e17b496243b4d9b8b8b2108e082e808ef926ce2a8ce8994fda10c48cc0"
 CHAIN_ID = 0xEECC
-FORK_ID_BEFORE, FORK_ID_AFTER = 0x7BA3B4DA, 0x1C8C3132
+DOC_FORK_IDS = (0x7BA3B4DA, 0x1C8C3132)  # the runbook's values for --wasp-block 300; the checks derive theirs per EIP-2124
+CALL_GAS = 200_000
 GWEI = 10**9
-REWARD0 = 5 * 10**18  # ECIP-1017 era 0; the devnet's era is 10,000 blocks
 
 
 class Refused(Exception):
@@ -45,10 +46,10 @@ class Rpc:
     def __init__(self, url):
         self.url = url
 
-    def batch(self, calls):
+    def batch(self, calls, retry=True):
         q = [{"jsonrpc": "2.0", "id": i, "method": m, "params": list(p)} for i, (m, *p) in enumerate(calls)]
         req = urllib.request.Request(self.url, json.dumps(q).encode(), {"content-type": "application/json"})
-        for attempt in range(4):
+        for attempt in range(4 if retry else 1):
             try:
                 out = json.load(urllib.request.urlopen(req, timeout=60))
                 return sorted(out, key=lambda r: r["id"])
@@ -57,11 +58,11 @@ class Rpc:
                     out = json.loads(e.read())
                     return sorted(out if isinstance(out, list) else [out] * len(q), key=lambda x: x.get("id") or 0)
                 except ValueError:
-                    if attempt == 3:
+                    if attempt == (3 if retry else 0):
                         raise e from None
                     time.sleep(2)
             except (OSError, ValueError):
-                if attempt == 3:
+                if attempt == (3 if retry else 0):
                     raise
                 time.sleep(2)
 
@@ -122,12 +123,14 @@ class Check:
         self.n2 = Rpc(args.rpc2) if args.rpc2 else None
         self.rows = []
         self.wasp = args.wasp_block
-        accts = json.loads(open(args.accounts).read())
-        self.keys = [bytes.fromhex(x["privateKey"].removeprefix("0x")) for x in accts]  # never printed
+        accts = json.loads(Path(args.accounts).read_text())
+        self.keys = [bytes.fromhex(x["privateKey"].removeprefix("0x")) for x in accts]  # only privateKey is read  # never printed
         self.addr = [Account.from_key(k).address for k in self.keys]
         self.run = time.strftime("%m%d%H%M%S", time.gmtime())
         self.beneficiary = to_checksum_address(keccak(f"wasp-check-beneficiary/{self.run}".encode())[12:])
         self.nonces = {}
+        self.receipts = {}
+        self.fork_ids = (fork_id(GENESIS, []), fork_id(GENESIS, [self.wasp]))
 
     # --- reporting ---
 
@@ -166,7 +169,41 @@ class Check:
         return n
 
     def send(self, signed):
-        return self.n1("eth_sendRawTransaction", hx(signed.raw_transaction))
+        """Send once. After a transport failure, look the hash up before sending again; "already known" is success."""
+        raw, h = hx(signed.raw_transaction), hx(signed.hash)
+        for attempt in range(3):
+            try:
+                r = self.n1.batch([("eth_sendRawTransaction", raw)], retry=False)[0]
+            except OSError:
+                time.sleep(2)
+                if self.n1("eth_getTransactionByHash", h):
+                    return h
+                continue
+            if r.get("error"):
+                msg = r["error"].get("message", "")
+                if attempt > 0 and ("already known" in msg or "known transaction" in msg or "nonce too low" in msg):
+                    return h
+                raise Refused(msg)
+            return r["result"]
+        raise TimeoutError(f"eth_sendRawTransaction {h}: no answer from {self.a.rpc}")
+
+    @staticmethod
+    def gate(e, t):
+        """Is this refusal the Wasp fork gate for transaction type t, and not some other error?"""
+        m = str(e)
+        return f"type {t} rejected" in m or "not yet in Wasp" in m
+
+    def receipt(self, h):
+        if h not in self.receipts:
+            self.receipts[h] = self.wait(h)
+        return self.receipts[h]
+
+    def era_reward(self, n):
+        """ECIP-1017: the block reward at height n; era = (n-1)//era_length, each era 80% of the one before (integers)."""
+        r = self.a.reward
+        for _ in range(max(n - 1, 0) // self.a.era_length):
+            r = r * 4 // 5
+        return r
 
     def legacy(self, who, to, data=b"", value=0, gas=300_000, gas_price=2 * GWEI, nonce=None):
         tx = {"chainId": CHAIN_ID, "nonce": self.next_nonce(who) if nonce is None else nonce, "gas": gas,
@@ -209,10 +246,10 @@ class Check:
     # --- 2. fork id and eth_config ---
 
     def fork_info(self):
-        self.row("fork id values (EIP-2124, computed from the genesis and block 300)",
-                 fork_id(GENESIS, []) == FORK_ID_BEFORE and fork_id(GENESIS, [self.wasp]) == FORK_ID_AFTER,
-                 f"{fork_id(GENESIS, []):#010x} next {self.wasp}, then {fork_id(GENESIS, [self.wasp]):#010x} with no next")
-        h = self.head()
+        b, a = self.fork_ids
+        doc = " (the runbook's values)" if (b, a) == DOC_FORK_IDS else " (differ from the runbook's 0x7ba3b4da/0x1c8c3132)"
+        self.row("fork id values, computed (EIP-2124; the nodes expose none over RPC)", "INFO",
+                 f"{b:#010x} with next {self.wasp}, then {a:#010x} with no next{doc}")
         for name, rpc in [("n1", self.n1)] + ([("n2", self.n2)] if self.n2 else []):
             cfg = rpc("eth_config")
             cur, nxt = int(cfg["current"]["activationBlock"], 16), cfg.get("next")
@@ -220,13 +257,22 @@ class Check:
             at = rpc.num("eth_blockNumber")
             fork = rpc("admin_nodeInfo").get("activeFork")
             if at < self.wasp:
-                ok = nx == self.wasp and cur < self.wasp
+                ok = nx == self.wasp and cur < self.wasp and fork != "Wasp"
             else:
-                ok = cur == self.wasp and nx is None
-            self.row(f"{name} eth_config at head {at}", ok, f"current {cur}, next {nx}, activeFork {fork}")
+                ok = cur == self.wasp and nx is None and fork == "Wasp"
+            self.row(f"{name} schedule at head {at}: eth_config current/next and activeFork", ok,
+                     f"current {cur}, next {nx}, activeFork {fork} (expected {'next ' + str(self.wasp) + ', not Wasp' if at < self.wasp else 'current ' + str(self.wasp) + ', no next, Wasp'})")
         if self.n2:
-            self.row("fork id accepted by the peer across the boundary (peers connected)",
-                     len(self.n1("admin_peers")) >= 1, f"head {h}; a fork id mismatch refuses the handshake")
+            margin = 5
+            h = min(self.head(), self.n2.num("eth_blockNumber"))
+            if h < self.wasp + margin:
+                self.row("peers connected and agree past the Wasp block (fork id accepted)", "SKIP", f"head {h} below {self.wasp + margin}")
+            else:
+                n = h
+                b1, b2 = self.block(n), self.block(n, self.n2)
+                p1, p2 = len(self.n1("admin_peers")), len(self.n2("admin_peers"))
+                self.row("peers connected and agree past the Wasp block (fork id accepted)", p1 >= 1 and p2 >= 1 and b1["hash"] == b2["hash"],
+                         f"peers {p1}/{p2}, block {n} (>= {self.wasp + margin}) {b1['hash']} / {b2['hash']}")
 
     # --- 3. headers, base fee, gas limit, uncles ---
 
@@ -249,13 +295,15 @@ class Check:
         else:
             self.row("post-Wasp headers", "SKIP", "head below the fork block")
         ommers = [(int(b["number"], 16), len(b["uncles"])) for b in blocks if b["uncles"]]
+        across = [(n, c) for n, c in ommers if n >= self.wasp]
+        if across:
+            self.row(f"blocks with uncles are accepted at or after block {self.wasp}", "PASS", f"{len(across)} such blocks, first {across[:6]}")
+        else:
+            self.row(f"blocks with uncles are accepted at or after block {self.wasp}", "NOTE", f"none yet (before it: {ommers[:6]}); needs two miners")
         if ommers:
-            across = [(n, c) for n, c in ommers if n >= self.wasp]
-            self.row("ommers included", "PASS" if ommers else "NOTE",
-                     f"blocks with uncles {ommers[:12]}; at or after {self.wasp}: {across[:8]}")
             self.uncle_across(blocks)
         else:
-            self.row("ommer across the boundary", "NOTE", "none in the chain (one miner, no competing blocks); not exercised")
+            self.row("ommer across the boundary", "NOTE", "none in the chain; not exercised")
         return blocks
 
     def uncle_across(self, blocks):
@@ -283,34 +331,37 @@ class Check:
         try:
             h = self.send(s)
         except Refused as e:
-            h = None
+            self.nonces[self.addr[who]] = nonce  # the nonce was not used
             if pre:
-                self.row("type 2 refused before Wasp", True, f"head {head}: {e}")
+                self.row("type 2 refused before Wasp by the fork gate", self.gate(e, 2), f"head {head}: {e}")
             else:
                 self.row("type 2 (maxFee 1 gwei, tip 1 gwei) accepted after Wasp", False, f"refused: {e}")
-            if pre:
-                self.nonces[self.addr[who]] = nonce  # the nonce was not used
-            return
-        if pre:  # accepted by the pool while the chain is before Wasp: it must never be mined before the fork
-            self.mining(True)
-            r = self.wait(h)
-            self.row("type 2 refused before Wasp", self.rules_post(r), f"head {head}: pool accepted {h}, mined in block {int(r['blockNumber'], 16)}")
             return
         self.mining(True)
-        r = self.wait(h)
+        r = self.receipt(h)
         n = int(r["blockNumber"], 16)
+        if pre:  # the pool took it while the head was before Wasp: it is only fine if it was mined at or after the fork
+            self.row("type 2 refused before Wasp by the fork gate", "FAIL" if not self.rules_post(r) else "NOTE",
+                     f"head {head}: pool accepted {h}, mined in block {n}" + ("" if self.rules_post(r) else " (BEFORE Wasp)") + "; not evidence of refusal")
+            if not self.rules_post(r):
+                return
         self.row("type 2 mines after Wasp", r["status"] == "0x1" and self.rules_post(r), f"tx {h} block {n}, effectiveGasPrice {int(r['effectiveGasPrice'], 16)}")
         blk = self.n1("eth_getBlockByNumber", hex(n), True)
         cb = blk["miner"]
-        fees = sum(int(self.n1("eth_getTransactionReceipt", t["hash"])["gasUsed"], 16) * int(self.n1("eth_getTransactionReceipt", t["hash"])["effectiveGasPrice"], 16) for t in blk["transactions"])
+        rcs = [self.receipt(t["hash"]) for t in blk["transactions"]]
+        fees = sum(int(x["gasUsed"], 16) * int(x["effectiveGasPrice"], 16) for x in rcs)
         u = len(blk["uncles"])
         delta = self.balance(cb, n) - self.balance(cb, n - 1)
-        reward = REWARD0 * (32 + u) // 32 if n < 10_000 else None
-        exp = (reward + fees) if reward is not None else None
+        era = self.era_reward(n)
+        reward = era + u * (era // 32)  # nephew reward: 1/32 per uncle
+        uncle_miners = [(self.n1("eth_getUncleByBlockNumberAndIndex", hex(n), hex(i)) or {}).get("miner", "").lower() for i in range(u)]
         eff = int(r["effectiveGasPrice"], 16)
         self.row("block has baseFeePerGas 0 and the tx pays gasPrice == tip", blk["baseFeePerGas"] == "0x0" and eff == GWEI, f"effectiveGasPrice {eff}")
-        self.row("coinbase gets the full fee (no burn)", exp is not None and delta == exp,
-                 f"block {n} coinbase {cb}: delta {delta} = reward {reward} + fees {fees} ({len(blk['transactions'])} tx, {u} uncles)")
+        detail = f"block {n} coinbase {cb}: delta {delta} = reward {reward} (era reward {era}, {u} uncles) + fees {fees} ({len(blk['transactions'])} tx)"
+        if cb.lower() in uncle_miners:
+            self.row("coinbase gets the full fee (no burn)", "NOTE", "the coinbase also mined an uncle of this block; its reward cannot be separated. " + detail)
+        else:
+            self.row("coinbase gets the full fee (no burn)", delta == reward + fees, detail)
         debit_ok = self.balance(self.addr[who], n - 1) - self.balance(self.addr[who], n) == int(r["gasUsed"], 16) * eff + 1
         self.row("sender debited exactly gas*price + value", debit_ok, f"gasUsed {int(r['gasUsed'], 16)}")
 
@@ -332,13 +383,13 @@ class Check:
         sdc = (self.send(s), create_address(self.addr[who], nonce))
         self.mining(True)
         for k, (h, _) in dep.items():
-            assert self.wait(h)["status"] == "0x1", f"deploy of {k} failed"
-        rc = self.wait(sdc[0])
+            assert self.receipt(h)["status"] == "0x1", f"deploy of {k} failed"
+        rc = self.receipt(sdc[0])
         # call each one
         calls = {}
         for k in ["tstore", "mcopy", "basefee", "selfdestruct"]:
-            calls[k] = self.send(self.legacy(who, dep[k][1], gas=200_000))
-        res = {k: self.wait(h) for k, h in calls.items()}
+            calls[k] = self.send(self.legacy(who, dep[k][1], gas=CALL_GAS))
+        res = {k: self.receipt(h) for k, h in calls.items()}
         sd_block = int(res["selfdestruct"]["blockNumber"], 16)
         for k, expect_val in [("tstore", 42), ("mcopy", 0xAAAA << 240)]:
             r = res[k]
@@ -348,12 +399,12 @@ class Check:
                 ok = r["status"] == "0x1" and stored == expect_val
                 what = "works" if ok else "FAILED"
             else:
-                ok = r["status"] == "0x0" and stored == 0
+                ok = r["status"] == "0x0" and int(r["gasUsed"], 16) == CALL_GAS and stored == 0
                 what = "invalid before Wasp" if ok else "WRONG before Wasp"
             self.row(f"{k.upper()} ({'EIP-1153' if k == 'tstore' else 'EIP-5656'}) {what} [tx in block {int(r['blockNumber'], 16)}]", ok,
                      f"call tx {r['transactionHash']} status {r['status']} gasUsed {int(r['gasUsed'], 16)} slot0 {stored:#x}")
         r = res["basefee"]
-        self.row(f"BASEFEE (0x48) invalid [tx in block {int(r['blockNumber'], 16)}]", r["status"] == "0x0" and int(r["gasUsed"], 16) == 200_000, f"tx {r['transactionHash']} status {r['status']} gasUsed {int(r['gasUsed'], 16)}")
+        self.row(f"BASEFEE (0x48) invalid [tx in block {int(r['blockNumber'], 16)}]", r["status"] == "0x0" and int(r["gasUsed"], 16) == CALL_GAS, f"tx {r['transactionHash']} status {r['status']} gasUsed {int(r['gasUsed'], 16)}")
         # selfdestruct of a pre-existing contract (EIP-6780)
         r = res["selfdestruct"]
         code, bal = self.code(dep["selfdestruct"][1]), self.balance(dep["selfdestruct"][1])
@@ -384,7 +435,6 @@ class Check:
         # a throwaway child, funded by a dev account
         child = Account.create(f"wasp-check/{self.run}")
         self.mining(True)
-        pre = self.head() + 3 < self.wasp
         fund = self.send(self.legacy(who, child.address, value=10**17, gas=21_000))
         self.wait(h)
         self.wait(fund)
@@ -397,14 +447,17 @@ class Check:
             th = self.send(s)
         except Refused as e:
             self.nonces[self.addr[who]] -= 1
-            if before < self.wasp:
-                return self.row("type 4 refused before Wasp", True, f"head {before}: {e}")
+            if before + 2 < self.wasp:
+                return self.row("type 4 refused before Wasp by the fork gate", self.gate(e, 4), f"head {before}: {e}")
             return self.row("type 4 (EIP-7702) accepted after Wasp", False, f"refused: {e}")
-        r = self.wait(th)
+        self.mining(True)
+        r = self.receipt(th)
         bn = int(r["blockNumber"], 16)
         if not self.rules_post(r):
-            self.row("type 4 refused before Wasp", False, f"mined at block {bn}")
+            return self.row("type 4 refused before Wasp by the fork gate", False, f"mined at block {bn}, BEFORE Wasp")
         else:
+            if before + 2 < self.wasp:
+                self.row("type 4 refused before Wasp by the fork gate", "NOTE", f"head {before}: pool accepted {th}, mined in block {bn} (after Wasp); not evidence of refusal")
             self.row("type 4 mines after Wasp", r["status"] == "0x1", f"tx {th} block {bn} status {r['status']}")
         want = "0xef0100" + target[2:].lower()
         got = self.code(child.address)
@@ -450,38 +503,43 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--rpc", default="http://127.0.0.1:18546", help="node under test (JSON-RPC)")
     ap.add_argument("--rpc2", help="second node (optional)")
-    ap.add_argument("--accounts", default="/home/dontpanic/.local/share/fukuii-wasp-devnet-0/dev-accounts.json")
+    ap.add_argument("--accounts", default=str(Path.home() / ".local/share/fukuii-wasp-devnet-0/dev-accounts.json"), help="JSON list of {privateKey} (address optional)")
     ap.add_argument("--wasp-block", type=int, default=300)
     ap.add_argument("--miner-control", action="store_true", help="call miner_start on --rpc when a transaction needs a block")
     ap.add_argument("--past", type=int, default=20, help="mine this many blocks past the fork before the post-Wasp checks")
+    ap.add_argument("--era-length", type=int, default=10_000, help="ECIP-1017 era length (monetary-policy.era-duration of the chain conf)")
+    ap.add_argument("--reward", type=int, default=5 * 10**18, help="first-era block reward in wei (monetary-policy.first-era-block-reward)")
     ap.add_argument("--timeout", type=int, default=3600)
     ap.add_argument("--out", help="write the rows as JSON here")
     args = ap.parse_args()
     c = Check(args)
-    print(f"devnet {args.rpc} head {c.head()} client {c.n1('web3_clientVersion')}; run {c.run}; beneficiary {c.beneficiary}")
-    c.peering()
-    c.fork_info()
-    start = c.head()
-    if start + 60 < c.wasp:
-        c.fee_flow()  # before Wasp: type 2 refused
-        c.type4()  # before Wasp: type 4 refused
-        c.opcodes()  # before Wasp: opcodes invalid
-    else:
-        c.row("pre-Wasp checks (type 2/4 refused, opcodes invalid)", "SKIP", f"head {start} is too close to or past block {c.wasp}")
-    if not c.wait_past(c.wasp + args.past):
-        c.row("chain crosses the Wasp block", False, f"head {c.head()} after {args.timeout}s")
-    else:
-        c.row("chain crosses the Wasp block", True, f"head {c.head()}; block {c.wasp - 1} {c.block(c.wasp - 1)['hash']}, block {c.wasp} {c.block(c.wasp)['hash']}")
+    try:
+        print(f"devnet {args.rpc} head {c.head()} client {c.n1('web3_clientVersion')}; run {c.run}; beneficiary {c.beneficiary}")
         c.peering()
         c.fork_info()
-        c.fee_flow()
-        c.type4()
-        c.opcodes()
-    c.scan()
-    bad = [r for r in c.rows if r["result"] == "FAIL"]
-    print(f"\n{len(c.rows) - len(bad)} of {len(c.rows)} rows without a failure")
-    if args.out:
-        open(args.out, "w").write(json.dumps({"run": c.run, "rows": c.rows}, indent=1))
+        start = c.head()
+        if start + 60 < c.wasp:
+            c.fee_flow()  # before Wasp: type 2 refused
+            c.type4()  # before Wasp: type 4 refused
+            c.opcodes()  # before Wasp: opcodes invalid
+        else:
+            c.row("pre-Wasp checks (type 2/4 refused, opcodes invalid)", "SKIP", f"head {start} is too close to or past block {c.wasp}")
+        if not c.wait_past(c.wasp + args.past):
+            c.row("chain crosses the Wasp block", False, f"head {c.head()} after {args.timeout}s")
+        else:
+            c.row("chain crosses the Wasp block", True, f"head {c.head()}; block {c.wasp - 1} {c.block(c.wasp - 1)['hash']}, block {c.wasp} {c.block(c.wasp)['hash']}")
+            if start < c.wasp + 5:  # not already reported at this head
+                c.peering()
+                c.fork_info()
+            c.fee_flow()
+            c.type4()
+            c.opcodes()
+        c.scan()
+        bad = [r for r in c.rows if r["result"] == "FAIL"]
+        print(f"\n{len(c.rows) - len(bad)} of {len(c.rows)} rows without a failure")
+    finally:
+        if args.out:
+            Path(args.out).write_text(json.dumps({"run": c.run, "rows": c.rows}, indent=1))
     return 1 if bad else 0
 
 
