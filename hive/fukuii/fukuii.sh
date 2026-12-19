@@ -57,7 +57,7 @@ BPO3_TS=${HIVE_BPO3_TIMESTAMP:-}
 AMSTERDAM_TS=${HIVE_AMSTERDAM_TIMESTAMP:-}
 # Bogota, Hegota's EL fork (spec 032 FR-012, spec 033): hive's go-ethereum mapper.jq maps it to bogotaTime.
 # fukuii refuses to start if it comes without HIVE_AMSTERDAM_TIMESTAMP. The EELS consume simulators export it
-# for the Bogota network (0) and AmsterdamToBogotaAtTime15k (15000); hegota-devnet-0 needs no other per-EIP
+# for the Bogota network (0) and AmsterdamToBogotaAtTime15k (15000); the Hegota fixtures need no other per-EIP
 # variable: the EIP-8483 predeploy addresses are fork constants, and the predeploys are in the fixture genesis.
 BOGOTA_TS=${HIVE_BOGOTA_TIMESTAMP:-}
 
@@ -205,7 +205,7 @@ fi
 # hive-side mismatch into a client that does not start. HIVE_BOGOTA_BLOB_* is not mapped for the same
 # reason: the EELS simulators export it (execution-specs ruleset.py drops only HIVE_AMSTERDAM_BLOB_*), but
 # go-ethereum's mapper.jq has no bogota entry and Bogota inherits BPO2's parameters (14/21/11684671 in
-# hegota-devnet-0, the values it exports). bpo3 has no hive-chain.conf default: a simulator that sets
+# the Hegota devnet fixtures, the values they export). bpo3 has no hive-chain.conf default: a simulator that sets
 # HIVE_BPO3_TIMESTAMP without HIVE_BPO3_BLOB_* gets a client that refuses to start, rather than guessed
 # values. Names are spelled out (no loop) so HiveAdapterForkEnvSpec can check each against what hive exports.
 blob_param() { # $1 = fork, $2 = key, $3 = value

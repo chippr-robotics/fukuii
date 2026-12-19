@@ -101,6 +101,14 @@ suites:
     gating: false
     note: Runs on a staging push that touches src/main; missing on a night whose commits did not.
 
+  - id: eest-hegota
+    name: EEST Hegotá (ETH)
+    kind: lookup
+    workflow: eest-hegota.yml
+    event: push
+    gating: false
+    note: As eest-amsterdam.
+
   - id: sast
     name: SAST, Semgrep with the project rules (spec 037 S2), and the CBOM drift check (S10)
     kind: lookup
