@@ -100,7 +100,8 @@ class FrameTxTraceSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
     10000,
     0,
     0,
-    ByteString(new Array[Byte](12)) ++ senderAddress.bytes ++ ByteString(new Array[Byte](32 + 65))
+    FrameTransaction.encodeClaim(FrameTransaction.addressKey(senderAddress), ByteString(new Array[Byte](32))) ++
+      ByteString(new Array[Byte](65))
   )
   private val selfApprove = frame(Frame.ModeVerify, Frame.ApproveExecutionAndPayment, None, 5000, 200000)
 
@@ -120,7 +121,7 @@ class FrameTxTraceSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
     val sig = ECDSASignature.sign(FrameTransaction.signatureHash(unsigned).toArray, senderKeyPair)
     val proof = ByteString((sig.v - 27).toByte) ++ ByteString(UInt256(sig.r).bytes.toArray) ++
       ByteString(UInt256(sig.s).bytes.toArray)
-    tx(frames.head.copy(data = frames.head.data.take(64) ++ proof) +: frames.tail)
+    tx(frames.head.copy(data = frames.head.data.take(66) ++ proof) +: frames.tail)
 
   /** The frame loop, with `tracer` riding on a VM of its own, exactly as a trace replay runs it. */
   private def traced(t: FrameTransaction, tracer: ExecutionTracer, w: InMemoryWorldStateProxy = world) =
@@ -631,7 +632,7 @@ class FrameTxTraceSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
       50000,
       0,
       0,
-      ByteString(UInt256(1).bytes.toArray) ++ ByteString(UInt256(0x22).bytes.toArray) ++ code("beef")
+      FrameTransaction.encodeClaim(UInt256(1).bytes, UInt256(0x22).bytes) ++ code("beef")
     )
     def w = withCode(world, Accepting, code("5f5f5f5f60045afa5000")) // STATICCALL the identity precompile; STOP
     val t = signed(Vector(proofPlaceholder, contractProof, selfApprove))

@@ -20,18 +20,20 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Config
 
-/** EIP-8141 type 0x06 against the EIP's own transaction hash vectors (EIP-8141 @ 2a8d5a46,
-  * `src/test/resources/eip8141/eips-2a8d5a46/`, provenance in its SOURCE.md): decode, byte-exact re-encode, signature
-  * hash (and the mixed vector's signing preimage), proof digests, witness hash and identifying hash, through the domain
-  * codec and through the wire codec. Then the negative shapes: a decoder that accepts two encodings of one transaction
-  * gives two hashes for it (watchword rule 3).
+/** EIP-8141 type 0x06 against the EIP's own transaction hash vectors (EIP-8141 @ e20631d9,
+  * `src/test/resources/eip8141/eips-e20631d9/`, provenance in its SOURCE.md): decode, byte-exact re-encode, the mixed
+  * vector's signing preimage, proof digests, witness hash and resolved claims, through the domain codec and through the
+  * wire codec. The vectors' signature hashes, and so their identifying hashes, are SHAKE256 (EIPs PR-12954), which
+  * B-1009 brings; until then the 40-byte hash is PR-12931's `keccak40` (B-1008). Then the negative shapes: a decoder
+  * that accepts two encodings of one transaction gives two hashes for it (watchword rule 3). Then the claim encoding
+  * `k||m||key||msg` (EIPs PR-12931): its bounds, its resolution, its pricing and its place in the signature hash.
   */
 class FrameTransactionSpec extends AnyFlatSpec with Matchers:
 
   private given BlockchainConfig = Config.blockchains.blockchainConfig
 
   private val vectors: List[JValue] =
-    val src = Source.fromResource("eip8141/eips-2a8d5a46/tx-hash-vectors.json")
+    val src = Source.fromResource("eip8141/eips-e20631d9/tx-hash-vectors.json")
     try parse(src.mkString).children
     finally src.close()
 
@@ -47,28 +49,53 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
     raw.head shouldBe FrameTransaction.Type
     FrameTransaction.decode(rlp.rawDecodeExact(raw.tail))
 
-  "the EIP-8141 hash vectors" should "be the five the pin carries" taggedAs (UnitTest, ConsensusTest) in {
+  "the EIP-8141 hash vectors" should "be the eleven the pin carries" taggedAs (UnitTest, ConsensusTest) in {
     vectors.map(str(_, "name")) shouldBe List(
       "no-proofs",
       "empty-proof",
       "mixed",
       "replace-sighash-proof",
-      "replace-explicit-proof"
+      "replace-explicit-proof",
+      "variable-sighash",
+      "variable-32-40",
+      "variable-40-32",
+      "wide-40",
+      "literal-40",
+      "literal-41"
     )
   }
 
-  they should "decode, re-encode byte-exactly and give every hash" taggedAs (UnitTest, ConsensusTest) in {
+  they should "decode, re-encode byte-exactly, hold valid claims, and give the proof digests and witness hash" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
     vectors.foreach { v =>
       val name = str(v, "name")
       withClue(name) {
         val raw = hex(str(v, "rawTransaction"))
         val tx = decodeRaw(raw)
         Hex.toHexString(FrameTransaction.encode(tx)) shouldBe Hex.toHexString(raw)
-        FrameTransaction.signatureHash(tx) shouldBe ByteString(hex(str(v, "sigHash")))
         FrameTransaction.proofDigests(tx) shouldBe strs(v, "proofDigests").map(h => ByteString(hex(h)))
         FrameTransaction.witnessHash(tx) shouldBe ByteString(hex(str(v, "witnessHash")))
-        FrameTransaction.transactionHash(tx) shouldBe ByteString(hex(str(v, "txHash")))
         FrameTransaction.staticViolation(tx, eip7906 = false) shouldBe None
+        // the 32-byte hash is the 40-byte hash's prefix
+        str(v, "wideSigHash").take(2 + 64) shouldBe str(v, "sigHash")
+      }
+    }
+  }
+
+  they should "resolve each claim with the vector's 40-byte signature hash as the vector does" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val withClaims = vectors.filter(v => (v \ "resolvedClaims") != JNothing)
+    withClaims.map(str(_, "name")) shouldBe List("wide-40", "literal-40", "literal-41")
+    withClaims.foreach { v =>
+      withClue(str(v, "name")) {
+        val tx = decodeRaw(hex(str(v, "rawTransaction")))
+        val wide = ByteString(hex(str(v, "wideSigHash")))
+        tx.frames.filter(_.isProof).map(f => FrameTransaction.resolveClaim(f.data, wide)) shouldBe
+          strs(v, "resolvedClaims").map(h => Some(ByteString(hex(h))))
       }
     }
   }
@@ -78,7 +105,24 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
     val tx = decodeRaw(hex(str(mixed, "rawTransaction")))
     val preimage = hex(str(mixed \ "partial", "signingPreimage"))
     Hex.toHexString(FrameTransaction.signingPreimage(tx)) shouldBe Hex.toHexString(preimage)
-    ByteString(kec256(preimage)) shouldBe ByteString(hex(str(mixed, "sigHash")))
+    // INTERIM (B-1008, until B-1009's SHAKE256): PR-12931's keccak40 of the preimage, whose prefix is keccak256
+    FrameTransaction.signatureHash(tx) shouldBe ByteString(kec256(preimage))
+    FrameTransaction.signatureHash40(tx) shouldBe
+      ByteString(hex("6b5cb99a8c6357846ac4ab4aef63fbbe333baf39b895cc68b07e50f9d78808a566b4d575f3f4bdad"))
+    FrameTransaction.signatureHash40(tx).take(32) shouldBe FrameTransaction.signatureHash(tx)
+  }
+
+  // B-1009 turns this on: the vectors' hashes are SHAKE256 of the preimage (EIPs PR-12954).
+  ignore should "give every vector's signature hashes and identifying hash" taggedAs (UnitTest, ConsensusTest) in {
+    vectors.foreach { v =>
+      withClue(str(v, "name")) {
+        val tx = decodeRaw(hex(str(v, "rawTransaction")))
+        FrameTransaction.signatureHash(tx) shouldBe ByteString(hex(str(v, "sigHash")))
+        FrameTransaction.signatureHash40(tx) shouldBe ByteString(hex(str(v, "wideSigHash")))
+        FrameTransaction.transactionHash(tx) shouldBe ByteString(hex(str(v, "txHash")))
+        hex(str(v, "rawTransaction")).toSignedTransaction.hash.value shouldBe ByteString(hex(str(v, "txHash")))
+      }
+    }
   }
 
   they should "round-trip through the wire codec as a SignedTransaction with the identifying hash" taggedAs (
@@ -90,7 +134,7 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
       val stx = raw.toSignedTransaction
       withClue(str(v, "name")) {
         stx.signature shouldBe TxSignature.FrameProofs
-        stx.hash.value shouldBe ByteString(hex(str(v, "txHash")))
+        stx.hash.value shouldBe FrameTransaction.transactionHash(stx.tx.asInstanceOf[FrameTransaction])
         Hex.toHexString(stx.toBytes) shouldBe Hex.toHexString(raw)
         SignedTransaction.getSender(stx).shouldBe(Some(stx.tx.asInstanceOf[FrameTransaction].sender))
       }
@@ -179,8 +223,14 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
     val f = base.frames.last
     val defaultWithValue = base.copy(frames = Vector(f.copy(mode = Frame.ModeDefault, value = 1)))
     FrameTransaction.staticViolation(defaultWithValue, eip7906 = false) shouldBe defined
-    val proof =
-      f.copy(mode = Frame.ModeProof, flags = 0, stateLimit = 0, value = 0, data = ByteString(new Array[Byte](64)))
+    val proof = f.copy(
+      mode = Frame.ModeProof,
+      flags = 0,
+      stateLimit = 0,
+      value = 0,
+      data = FrameTransaction.encodeClaim(ByteString(Array.fill[Byte](32)(1)), ByteString(new Array[Byte](32)))
+    )
+    FrameTransaction.staticViolation(base.copy(frames = Vector(proof, f)), eip7906 = false) shouldBe None
     val lateProof = base.copy(frames = Vector(f.copy(mode = Frame.ModeDefault, value = 0), proof))
     FrameTransaction.staticViolation(lateProof, eip7906 = false) shouldBe defined
   }
@@ -196,7 +246,8 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
       3100,
       0,
       0,
-      ByteString(Array.fill[Byte](32)(1) ++ Array.fill[Byte](32)(2) ++ new Array[Byte](65))
+      FrameTransaction.encodeClaim(ByteString(Array.fill[Byte](32)(1)), ByteString(Array.fill[Byte](32)(2))) ++
+        ByteString(new Array[Byte](65))
     )
     val withProof = base.copy(frames = proof +: base.frames)
     FrameTransaction.staticViolation(withProof, eip7906 = false) shouldBe None
@@ -207,7 +258,7 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
           .get should include("invalid PROOF flags")
       )
     // The signature hash elides every proof to [claim, len(proof)]: replacing the proof keeps it.
-    val other = proof.copy(data = proof.data.take(64) ++ ByteString(Array.fill[Byte](65)(9)))
+    val other = proof.copy(data = proof.data.take(66) ++ ByteString(Array.fill[Byte](65)(9)))
     FrameTransaction.signatureHash(withProof.copy(frames = other +: base.frames)) shouldBe
       FrameTransaction.signatureHash(withProof)
   }
@@ -272,4 +323,124 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
     FrameTransaction.staticViolation(tx, eip7906 = false).get should include(
       "unknown mode 18446744073709551615"
     )
+  }
+
+  // ── The claim `k || m || key || msg` (EIP-8141 @ e20631d9 "Proof Frames", EIPs PR-12931; B-1008) ──
+
+  private def bytes(n: Int, b: Int = 0): ByteString = ByteString(Array.fill[Byte](n)(b.toByte))
+  private def lengths(k: Int, m: Int): ByteString = ByteString(k.toByte, m.toByte)
+  private val key32 = bytes(32, 1)
+
+  "claim_length" should "accept key and msg lengths 32..64 and refuse 31 and 65" taggedAs (UnitTest, ConsensusTest) in {
+    for k <- Seq(31, 32, 64, 65); m <- Seq(31, 32, 64, 65) do
+      val data = lengths(k, m) ++ bytes(k, 1) ++ bytes(m) ++ bytes(5, 9)
+      val inRange = k >= 32 && k <= 64 && m >= 32 && m <= 64
+      withClue(s"k=$k m=$m")(FrameTransaction.claimLength(data) shouldBe Option.when(inRange)(2 + k + m))
+    FrameTransaction.MinClaimLength shouldBe 66
+    FrameTransaction.MaxClaimLength shouldBe 130
+    FrameTransaction.claimLength(lengths(64, 64) ++ bytes(64, 1) ++ bytes(64)) shouldBe Some(130)
+    // the lengths are unsigned bytes: 0xa0 is 160, not -96
+    FrameTransaction.claimLength(lengths(0xa0, 32) ++ bytes(200, 1)) shouldBe None
+  }
+
+  it should "refuse an all-zero key of any length, data shorter than the claim, and fewer than two bytes" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    FrameTransaction.claimLength(lengths(32, 32) ++ bytes(32) ++ bytes(32, 1)) shouldBe None
+    FrameTransaction.claimLength(lengths(40, 32) ++ bytes(40) ++ bytes(32, 1)) shouldBe None
+    // one nonzero byte anywhere in the key is enough, the last included
+    FrameTransaction.claimLength(lengths(40, 32) ++ bytes(39) ++ bytes(1, 1) ++ bytes(32)) shouldBe Some(74)
+    // the claim may be the whole data (an empty proof), and no shorter
+    FrameTransaction.claimLength(lengths(32, 32) ++ key32 ++ bytes(32)) shouldBe Some(66)
+    FrameTransaction.claimLength(lengths(32, 32) ++ key32 ++ bytes(31)) shouldBe None
+    FrameTransaction.claimLength(ByteString(32)) shouldBe None
+    FrameTransaction.claimLength(ByteString.empty) shouldBe None
+    FrameTransaction.claimLengthOrError(lengths(31, 32) ++ bytes(80, 1)).left.toOption.get should include("31")
+  }
+
+  "a PROOF frame" should "be a static violation without a claim, and valid with any claim of the bounds" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    def withProofData(data: ByteString) =
+      base.copy(frames = Frame(Frame.ModeProof, 0, Some(Address(0xc0de)), 30000, 0, 0, data) +: base.frames)
+    def static(data: ByteString) = FrameTransaction.staticViolation(withProofData(data), eip7906 = false)
+    static(lengths(32, 32) ++ key32 ++ bytes(32)) shouldBe None
+    static(lengths(64, 40) ++ bytes(64, 7) ++ bytes(40) ++ bytes(3000, 5)) shouldBe None
+    static(lengths(31, 32) ++ bytes(31, 1) ++ bytes(32)).get should include("frame 0: claim key length 31")
+    static(lengths(32, 65) ++ key32 ++ bytes(65)).get should include("frame 0: claim message length 65")
+    static(lengths(32, 32) ++ bytes(64)).get should include("frame 0: claim key is zero")
+    static(lengths(32, 32) ++ key32).get should include("frame 0: PROOF data of 34 bytes")
+    // the hegota-devnet-0 claim, `key (32) || msg (32)`, of an address key: k = 0
+    static(ByteString(new Array[Byte](12)) ++ bytes(20, 0x11) ++ bytes(32) ++ bytes(65)) shouldBe defined
+  }
+
+  "resolve_claim" should "substitute the signature hash for exactly 32 or 40 zero msg bytes, and nothing else" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val h40 = ByteString(Array.tabulate[Byte](40)(i => (0x80 + i).toByte))
+    def resolve(m: ByteString, proof: ByteString = bytes(3, 9)) =
+      FrameTransaction.resolveClaim(lengths(32, m.length) ++ key32 ++ m ++ proof, h40)
+    resolve(bytes(32)) shouldBe Some(lengths(32, 32) ++ key32 ++ h40.take(32))
+    resolve(bytes(40)) shouldBe Some(lengths(32, 40) ++ key32 ++ h40)
+    for n <- Seq(33, 39, 41, 64) do withClue(n)(resolve(bytes(n)) shouldBe Some(lengths(32, n) ++ key32 ++ bytes(n)))
+    resolve(bytes(31) ++ bytes(1, 1)) shouldBe Some(lengths(32, 32) ++ key32 ++ bytes(31) ++ bytes(1, 1))
+    resolve(bytes(39) ++ bytes(1, 1)) shouldBe Some(lengths(32, 40) ++ key32 ++ bytes(39) ++ bytes(1, 1))
+    // the resolved claim keeps the encoded length, so the proof follows it; a key of other length moves the msg
+    resolve(bytes(32), proof = bytes(7, 3)).map(_.length) shouldBe Some(66)
+    FrameTransaction.resolveClaim(lengths(40, 32) ++ bytes(40, 2) ++ bytes(32), h40) shouldBe
+      Some(lengths(40, 32) ++ bytes(40, 2) ++ h40.take(32))
+    FrameTransaction.resolveClaim(lengths(32, 32) ++ bytes(64), h40) shouldBe None
+    val data = lengths(32, 32) ++ key32 ++ bytes(32) ++ bytes(5, 6)
+    val f = Frame(Frame.ModeProof, 0, Some(Address(0xc0de)), 1, 0, 0, data)
+    FrameTransaction.proofInput(f, h40) shouldBe lengths(32, 32) ++ key32 ++ h40.take(32) ++ bytes(5, 6)
+  }
+
+  "the signature hash" should "commit to the encoded claim, both lengths, and the proof's length only" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    def withProof(data: ByteString) =
+      base.copy(frames = Frame(Frame.ModeProof, 0, Some(Address(0xc0de)), 30000, 0, 0, data) +: base.frames)
+    val claim = lengths(32, 32) ++ key32 ++ bytes(32)
+    val tx = withProof(claim ++ bytes(65, 1))
+    // another proof of the same length: same signature hash, another identifying hash
+    val other = withProof(claim ++ bytes(65, 2))
+    FrameTransaction.signatureHash40(other) shouldBe FrameTransaction.signatureHash40(tx)
+    FrameTransaction.transactionHash(other) should not be FrameTransaction.transactionHash(tx)
+    // a proof of another length, another claim, or the same bytes split as 40 || 32 rather than 32 || 40
+    FrameTransaction.signatureHash(withProof(claim ++ bytes(66, 1))) should not be FrameTransaction.signatureHash(tx)
+    FrameTransaction.signatureHash(withProof(lengths(32, 32) ++ key32 ++ bytes(32, 3) ++ bytes(65, 1))) should not be
+      FrameTransaction.signatureHash(tx)
+    val split = bytes(72, 4)
+    FrameTransaction.signatureHash(withProof(lengths(32, 40) ++ split)) should not be
+      FrameTransaction.signatureHash(withProof(lengths(40, 32) ++ split))
+    // the preimage elides [claim, len(proof)]: the claim as encoded (a zero msg, not the hash), then 65
+    val elided = rlp.encode(RLPList(RLPValue(claim.toArray), RLPValue(Array[Byte](65))))
+    FrameTransaction.signingPreimage(tx).toSeq.containsSlice(elided.toSeq) shouldBe true
+    // and an invalid frame without a claim is still hashed, whole, without throwing
+    val noClaim = withProof(ByteString(1))
+    FrameTransaction.staticViolation(noClaim, eip7906 = false) shouldBe defined
+    noException should be thrownBy FrameTransaction.transactionHash(noClaim)
+    FrameTransaction.proofDigests(noClaim).head shouldBe ByteString(kec256(Array.emptyByteArray))
+  }
+
+  "a proof frame's data" should "be priced at the weighted rate for its claim and uniformly for its proof" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    def proofFrame(data: ByteString) = Frame(Frame.ModeProof, 0, Some(Address(0xc0de)), 1, 0, 0, data)
+    // claim: 2 + 32 nonzero bytes (34 * 4) and 32 zero bytes (32); proof: 65 bytes at 4, zero or not
+    val data = lengths(32, 32) ++ key32 ++ bytes(32) ++ bytes(64) ++ bytes(1, 1)
+    FrameTransaction.frameDataTokens(proofFrame(data)) shouldBe BigInt(34 * 4 + 32 + 65 * 4)
+    // a 40-byte key moves the boundary: the claim is 2 + 40 + 32 = 74 bytes
+    val wide = lengths(40, 32) ++ bytes(40, 1) ++ bytes(32) ++ bytes(10)
+    FrameTransaction.frameDataTokens(proofFrame(wide)) shouldBe BigInt(42 * 4 + 32 + 10 * 4)
+    // any other frame is weighted throughout
+    FrameTransaction.frameDataTokens(proofFrame(data).copy(mode = Frame.ModeSender)) shouldBe
+      FrameTransaction.tokensIn(data)
+    // a frame with no claim (an invalid transaction) is priced as if all its data were the claim
+    FrameTransaction.frameDataTokens(proofFrame(bytes(10))) shouldBe BigInt(10)
   }

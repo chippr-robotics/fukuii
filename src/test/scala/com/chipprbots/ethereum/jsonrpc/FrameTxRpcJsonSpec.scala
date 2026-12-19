@@ -201,10 +201,12 @@ class FrameTxRpcJsonSpec extends AnyFlatSpec with Matchers:
     field(json, "blobGasPrice") shouldBe Some(JString("0x" + price.toString(16)))
   }
 
-  // PR-907 @ ee6168bf: a PROOF frame (mode 0x3) leads the frame list, carries `key || msg || proof` in `data`, and the
-  // transaction object has no `signatures`; its receipt has one entry per frame, the proof frame's included.
+  // PR-907 @ ee6168bf: a PROOF frame (mode 0x3) leads the frame list, carries `k || m || key || msg || proof` in `data`
+  // (EIP-8141 @ e20631d9), and the transaction object has no `signatures`; its receipt has one entry per frame, the
+  // proof frame's included.
   private val verifier = Address(0x81a1)
-  private val claim = ByteString(Array.fill[Byte](31)(0) ++ Array[Byte](0x11) ++ Array.fill[Byte](32)(0))
+  private val claim =
+    ByteString(0x20, 0x20) ++ ByteString(Array.fill[Byte](31)(0) ++ Array[Byte](0x11) ++ Array.fill[Byte](32)(0))
   private val proofBytes = ByteString(Array.fill[Byte](65)(5))
   private val proofFrame = Frame(Frame.ModeProof, 0, Some(verifier), 3_000, 0, 0, claim ++ proofBytes)
   private def proofTx = frameTx().copy(frames = proofFrame +: frames)
@@ -224,7 +226,7 @@ class FrameTxRpcJsonSpec extends AnyFlatSpec with Matchers:
     field(fs.head, "executionGas") shouldBe Some(JString("0xbb8"))
     field(fs.head, "stateGas") shouldBe Some(JString("0x0"))
     field(fs.head, "value") shouldBe Some(JString("0x0"))
-    field(fs.head, "data") shouldBe Some(JString("0x" + "00" * 31 + "11" + "00" * 32 + "05" * 65))
+    field(fs.head, "data") shouldBe Some(JString("0x2020" + "00" * 31 + "11" + "00" * 32 + "05" * 65))
     field(fs(1), "mode") shouldBe Some(JString("0x1"))
     // `nonceKeys` stays `[]`: PR-907 lets it be omitted, and EIP-8141 @ 2a8d5a46 only requires it empty
     field(json, "nonceKeys") shouldBe Some(JArray(Nil))

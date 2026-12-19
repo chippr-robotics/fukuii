@@ -9,10 +9,14 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.Frame
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.vm.ProtocolVerifiers.Verifier
 
-/** EIP-8141's protocol verifiers (EIP-8141 @ 2a8d5a46, "Protocol Verifiers") on reference vectors:
+/** EIP-8141's protocol verifiers (EIP-8141 @ e20631d9, "Protocol Verifiers": the input is the resolved claim
+  * `k||m||key||msg`, then the proof; EIPs PR-12931, B-1008) on reference vectors:
   *   - secp256k1: EIP-155's worked example (signing hash, v = 37 so recovery id 0, r, s, and the sender of key
   *     0x4646...46);
   *   - leanSPHINCS (lean-sphincs 27c690a4, EIP-8141 with ethereum/EIPs#12932): the leanSPHINCS frame of the EIP's mixed
@@ -35,7 +39,7 @@ class ProtocolVerifiersSpec extends AnyFlatSpec with Matchers:
   private val s = BigInt("46948507304638947509940763649030358759909902576025900602547168820602576006531")
   private val signer = ByteString(new Array[Byte](12)) ++ hex("9d8A62f656a8d1615C1294fd71e9CFb3E4855A4F")
   private def k1(key: ByteString, msg: ByteString, v: Int, rr: BigInt, ss: BigInt) =
-    key ++ msg ++ ByteString(v.toByte) ++ word(rr) ++ word(ss)
+    ByteString(32, 32) ++ key ++ msg ++ ByteString(v.toByte) ++ word(rr) ++ word(ss)
 
   "the addresses and gas" should "be the EIP's" taggedAs (UnitTest, VMTest) in {
     Verifier.values.map(v => (v.address.toString, v.gasCost)).toList shouldBe List(
@@ -59,6 +63,13 @@ class ProtocolVerifiersSpec extends AnyFlatSpec with Matchers:
     val n = BigInt("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141", 16)
     ProtocolVerifiers.secp256k1(k1(signer, sigHash, 1, r, n - s)) shouldBe false // the high-s twin
     ProtocolVerifiers.secp256k1(good ++ ByteString(0)) shouldBe false // length
+    // EIP-8141 @ e20631d9: exactly 131 bytes led by 0x2020
+    good.length shouldBe ProtocolVerifiers.Secp256k1InputSize
+    ProtocolVerifiers.Secp256k1InputSize shouldBe 131
+    ProtocolVerifiers.secp256k1(good.drop(2)) shouldBe false // the hegota-devnet-0 input, 129 bytes
+    ProtocolVerifiers.secp256k1(ByteString(32, 33) ++ good.drop(2)) shouldBe false // other lengths, same size
+    ProtocolVerifiers.secp256k1(ByteString(33, 32) ++ good.drop(2)) shouldBe false
+    ProtocolVerifiers.secp256k1(ByteString(32, 40) ++ good.drop(2).dropRight(8)) shouldBe false
   }
 
   // ── LEANSPHINCS_VERIFIER (lean-sphincs 27c690a4, ethereum/EIPs#12932) ──
@@ -125,6 +136,30 @@ class ProtocolVerifiersSpec extends AnyFlatSpec with Matchers:
     ProtocolVerifiers.leanSphincs(flip(good, 81)) shouldBe false // the last msg byte
     ProtocolVerifiers.leanSphincs(flip(good, 82)) shouldBe false // the randomizer
     ProtocolVerifiers.leanSphincs(flip(good, 6853)) shouldBe false // the last byte
+  }
+
+  it should "be reached from a proof frame carrying 40 zero msg bytes, resolved to the 40-byte signature hash" taggedAs (
+    UnitTest,
+    VMTest
+  ) in {
+    // The mixed vector's leanSPHINCS frame as the transaction carries it (B-1008): `40 || 40 || pk || 40 zero bytes`,
+    // then the signature; its resolved msg is the vector's wideSigHash, given here as the 40-byte signature hash.
+    val good = eipMixed
+    val wide = good.slice(42, 82)
+    val data = good.take(42) ++ ByteString(new Array[Byte](40)) ++ good.drop(82)
+    FrameTransaction.claimLength(data) shouldBe Some(82)
+    val sender = Address(0x5e9d)
+    val f = Frame(Frame.ModeProof, 0, Some(FrameTransaction.LeanSphincsVerifier), 23_600, 0, 0, data)
+    FrameTransaction.proofInput(f, wide) shouldBe good
+    ProtocolVerifiers.proofFrameClaim(f, sender, wide, 100) shouldBe Some(true)
+    ProtocolVerifiers.proofFrameClaim(f.copy(executionLimit = 23_599), sender, wide, 100) shouldBe Some(false)
+    // another signature hash, or the 32-byte one zero-padded, is another message
+    ProtocolVerifiers.proofFrameClaim(f, sender, flip(wide, 39), 100) shouldBe Some(false)
+    ProtocolVerifiers.proofFrameClaim(f, sender, wide.take(32) ++ ByteString(new Array[Byte](8)), 100) shouldBe
+      Some(false)
+    // the msg carried literally works too: the frame's data is then the verifier input itself
+    ProtocolVerifiers.proofFrameClaim(f.copy(data = good), sender, ByteString(new Array[Byte](40)), 100) shouldBe
+      Some(true)
   }
 
   /** `key i seed pk`, `msg i msg`, `sig i key msg signature`, `case label key msg sig offset/mask|- expected`. */

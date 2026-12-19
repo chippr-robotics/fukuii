@@ -27,10 +27,10 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   *
   * Since slice P4 the pool verified a peer's proof claims on the pool actor and charged nobody. 32 secp256k1 claims fit
   * in `MAX_VERIFY_GAS`: about 45-50 ms a transaction before B-870 (#2306), about 23 ms after it (B-865 host). The
-  * claims can be replayed (a claim's message is its proof frame's `data[32:64]` when that word is not zero), so such a
-  * transaction costs its sender nothing to make. A `PooledTransactions` reply this node fetched is held to 128 KiB of
-  * announced transactions, about 24 of these; an unsolicited `Transactions` broadcast is bounded only by the message
-  * size. Now, in go-ethereum's order, cheapest first (`framepool/admission.go:122-133`):
+  * claims can be replayed (a claim's message is literal unless it is 32 or 40 zero bytes), so such a transaction costs
+  * its sender nothing to make. A `PooledTransactions` reply this node fetched is held to 128 KiB of announced
+  * transactions, about 24 of these; an unsolicited `Transactions` broadcast is bounded only by the message size. Now,
+  * in go-ethereum's order, cheapest first (`framepool/admission.go:122-133`):
   *
   *   1. on the pool actor, uncharged, everything that verifies no signature: a hash already pooled, refused or queued;
   *      the pending-nonce gate, tip, type gate, static constraints, prefix and caps; the sender's state and the direct

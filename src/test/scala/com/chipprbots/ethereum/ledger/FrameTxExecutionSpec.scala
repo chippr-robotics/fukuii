@@ -54,11 +54,27 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
 
   private def code(hex: String) = ByteString(Hex.decode(hex))
 
-  /** Stores TXPARAM(0x0A) at 1, HASCLAIM(SECP256K1_VERIFIER, sender, sig_hash) at 2, FRAMEPARAM(1, status) at 3 and
-    * TXPARAM(sender) at 4.
+  /** EVM code that writes `bytes` to memory from 0, one PUSH32/MSTORE per word (the last word zero-padded). */
+  private def memoryWrite(bytes: ByteString): String =
+    bytes
+      .grouped(32)
+      .zipWithIndex
+      .map { case (w, i) => "7f" + Hex.toHexString(w.padTo(32, 0.toByte).toArray) + f"61${i * 32}%04x52" }
+      .mkString
+
+  /** EVM code for HASCLAIM(`verifier`, 0, `length`), the claim already in memory at 0. */
+  private def hasClaimAt0(verifier: Address, length: Int): String =
+    f"60$length%02x" + "5f" + "73" + Hex.toHexString(verifier.toArray) + "b4"
+
+  /** Stores TXPARAM(0x0A) at 1, HASCLAIM(SECP256K1_VERIFIER, 0, 66) over `0x2020 || leftpad32(sender) || TXPARAM(0x08)`
+    * at 2, FRAMEPARAM(1, status) at 3 and TXPARAM(sender) at 4.
     */
   private val ProbeCode: ByteString = code(
-    "600ab0600155" + "6008b0" + "73" + Hex.toHexString(senderAddress.toArray) + "6181a1b4600255" +
+    "600ab0600155" +
+      "60205f53" + "6020600153" + // memory[0] = memory[1] = 0x20: k = m = 32
+      "73" + Hex.toHexString(senderAddress.toArray) + "600252" + // memory[2:34] = leftpad32(sender)
+      "6008b0602252" + // memory[34:66] = TXPARAM(0x08), the canonical signature hash
+      hasClaimAt0(FrameTransaction.Secp256k1Verifier, 66) + "600255" +
       "60056001b3600355" + "6002b0600455" + "00"
   )
 
@@ -107,7 +123,8 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       10000,
       0,
       0,
-      ByteString(new Array[Byte](12)) ++ senderAddress.bytes ++ ByteString(new Array[Byte](32 + 65))
+      FrameTransaction.encodeClaim(FrameTransaction.addressKey(senderAddress), ByteString(new Array[Byte](32))) ++
+        ByteString(new Array[Byte](65))
     )
   private val selfApprove = frame(Frame.ModeVerify, Frame.ApproveExecutionAndPayment, None, 5000, 200000)
 
@@ -130,7 +147,7 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     val proof =
       ByteString((sig.v - 27).toByte) ++ ByteString(UInt256(sig.r).bytes.toArray) ++
         ByteString(UInt256(sig.s).bytes.toArray)
-    val f0 = frames.head.copy(data = frames.head.data.take(64) ++ proof)
+    val f0 = frames.head.copy(data = frames.head.data.take(66) ++ proof)
     tx(f0 +: frames.tail)
 
   private def run(t: FrameTransaction) =
@@ -325,7 +342,7 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       50000,
       0,
       0,
-      ByteString(UInt256(1).bytes.toArray) ++ ByteString(UInt256(0x22).bytes.toArray) ++ code("beef")
+      FrameTransaction.encodeClaim(UInt256(1).bytes, UInt256(0x22).bytes) ++ code("beef")
     ) -> c
     def attempt(verifierCode: String) =
       val (p, c) = contractProof(verifierCode)
@@ -375,7 +392,7 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       50000,
       0,
       0,
-      ByteString(UInt256(1).bytes.toArray) ++ ByteString(UInt256(0x22).bytes.toArray) ++ code("beef")
+      FrameTransaction.encodeClaim(UInt256(1).bytes, UInt256(0x22).bytes) ++ code("beef")
     )
     // STATICCALL(gas, identity 0x04, 0, 0, 0, 0), then STOP
     val w = withCode(world, Accepting, code("5f5f5f5f60045afa5000"))
@@ -502,7 +519,8 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       10000,
       0,
       0,
-      ByteString(new Array[Byte](12)) ++ a.bytes ++ ByteString(new Array[Byte](32 + 65))
+      FrameTransaction.encodeClaim(FrameTransaction.addressKey(a), ByteString(new Array[Byte](32))) ++
+        ByteString(new Array[Byte](65))
     )
     val frames = Vector(
       proofFor(senderAddress),
@@ -517,7 +535,7 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     def proof(k: AsymmetricCipherKeyPair, f: Frame) =
       val sig = ECDSASignature.sign(digest.toArray, k)
       f.copy(data =
-        f.data.take(64) ++ ByteString((sig.v - 27).toByte) ++ ByteString(UInt256(sig.r).bytes.toArray) ++
+        f.data.take(66) ++ ByteString((sig.v - 27).toByte) ++ ByteString(UInt256(sig.r).bytes.toArray) ++
           ByteString(UInt256(sig.s).bytes.toArray)
       )
     val t =
@@ -586,7 +604,7 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     val proof = ByteString((sig.v - 27).toByte) ++ ByteString(UInt256(sig.r).bytes.toArray) ++
       ByteString(UInt256(sig.s).bytes.toArray)
     val t = withBlob.copy(frames =
-      withBlob.frames.updated(0, proofPlaceholder.copy(data = proofPlaceholder.data.take(64) ++ proof))
+      withBlob.frames.updated(0, proofPlaceholder.copy(data = proofPlaceholder.data.take(66) ++ proof))
     )
     val result = preparator
       .executeTransactions(Seq(SignedTransaction(t)), w, header)(using bogota)
@@ -640,13 +658,13 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     halted("60095fb1600155" + "00") shouldBe (0, BigInt(100000), BigInt(0)) // frame 9 does not exist
   }
 
-  /** A proof frame at index 1 proving `key || msg || proof` with `verifier`, then a probe storing HASCLAIM(verifier,
-    * key, msg) at slot 1.
+  /** A proof frame at index 1 proving the claim of `key` and `msg` with `verifier`, its data `k || m || key || msg ||
+    * proof`, then a probe storing HASCLAIM(verifier, 0, len(claim)) over that claim at slot 1.
     */
   private def protocolProof(verifier: Address, key: ByteString, msg: ByteString, proof: ByteString, exec: BigInt) =
-    val p = Frame(Frame.ModeProof, 0, Some(verifier), exec, 0, 0, key ++ msg ++ proof)
-    val probeCode = "7f" + Hex.toHexString(msg.toArray) + "7f" + Hex.toHexString(key.toArray) + "61" +
-      Hex.toHexString(verifier.bytes.takeRight(2).toArray) + "b4600155" + "00"
+    val claim = FrameTransaction.encodeClaim(key, msg)
+    val p = Frame(Frame.ModeProof, 0, Some(verifier), exec, 0, 0, claim ++ proof)
+    val probeCode = memoryWrite(claim) + hasClaimAt0(verifier, claim.length) + "600155" + "00"
     val w = withCode(world, Reader, code(probeCode))
     val probe = frame(Frame.ModeSender, 0, Some(Reader), 100000, 97920)
     preparator.executeTransactions(
@@ -675,34 +693,177 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     ).isLeft shouldBe true
   }
 
-  // B-1011: ignored. The fixture input is a devnet-0 144-bit signature in the 32-byte claim layout, and the verifier is
-  // now the 160-bit scheme over 40-byte claims (ethereum/EIPs#12932, 23,500 gas). Rebuild it on
-  // eip8141/lean-sphincs-27c690a4/eip-mixed-signatures.txt once claims are variable length (B-1008).
-  "A leanSPHINCS proof frame" should "prove a claim the hegota-devnet fixtures accept, for 21,200 gas" taggedAs (
+  "A leanSPHINCS proof frame" should "prove a 160-bit claim `40 || 40 || pk || msg`, for 23,500 gas" taggedAs (
     UnitTest,
     ConsensusTest
-  ) ignore {
-    // `protocol_verifier_claims.leansphincs-counter`, whole, from the fixtures (see the vector directory's SOURCE.md):
-    // key = keccak256(pk), a nonzero msg (so the frame loop does not substitute the signature hash), pk, signature.
-    val src = Source.fromResource("eip8141/lean-sphincs-e03316d/fixtures-hegota-devnet-v0.1.0-inputs.txt")
+  ) in {
+    // EIP-8141's mixed signature vector, its leanSPHINCS frame (lean-sphincs 27c690a4, EIPs#12932; see the vector
+    // directory's SOURCE.md): the resolved claim, then the signature. Carried here with its msg literal (the vector's
+    // wideSigHash, not zero), the claim does not depend on this transaction's signature hash (B-1008).
+    val src = Source.fromResource("eip8141/lean-sphincs-27c690a4/eip-mixed-signatures.txt")
     val input =
       try
         src
           .getLines()
           .map(_.split(' '))
-          .collectFirst { case r if r(0) == "protocol_verifier_claims.leansphincs-counter" => r(4) }
-          .map(h => ByteString(Hex.decode(h)))
-          .getOrElse(fail("fixture input not found"))
+          .collectFirst { case Array("mixed-signatures", "1", h) => ByteString(Hex.decode(h)) }
+          .getOrElse(fail("vector not found"))
       finally src.close()
-    val (key, msg, proof) = (input.take(32), input.slice(32, 64), input.drop(64))
-    proof.length shouldBe 36 + 5646
-    val ok = protocolProof(FrameTransaction.LeanSphincsVerifier, key, msg, proof, 21300)
-    ok.map(res => only(res).frames(1).executionGasUsed) shouldBe Right(BigInt(21300)) // warm 100 + 21,200
+    val (pk, msg, sig) = (input.slice(2, 42), input.slice(42, 82), input.drop(82))
+    input.take(2) shouldBe ByteString(40, 40)
+    sig.length shouldBe 6772
+    val ok = protocolProof(FrameTransaction.LeanSphincsVerifier, pk, msg, sig, 23600)
+    ok.map(res => only(res).frames(1).executionGasUsed) shouldBe Right(BigInt(23600)) // warm 100 + 23,500
     ok.map(_.worldState.getStorage(Reader).load(UInt256(1))) shouldBe Right(BigInt(1))
-    protocolProof(FrameTransaction.LeanSphincsVerifier, key, msg, proof, 21299).isLeft shouldBe true
-    protocolProof(FrameTransaction.LeanSphincsVerifier, key, msg, flipLast(proof), 21300).isLeft shouldBe true
-    // The claim names keccak256(pk): the 32 high bytes of pk itself are not the key.
-    protocolProof(FrameTransaction.LeanSphincsVerifier, proof.take(32), msg, proof, 21300).isLeft shouldBe true
+    protocolProof(FrameTransaction.LeanSphincsVerifier, pk, msg, sig, 23599).isLeft shouldBe true
+    protocolProof(FrameTransaction.LeanSphincsVerifier, pk, msg, flipLast(sig), 23600).isLeft shouldBe true
+    protocolProof(FrameTransaction.LeanSphincsVerifier, flipLast(pk), msg, sig, 23600).isLeft shouldBe true
+    // the msg as 40 zero bytes resolves to this transaction's 40-byte signature hash, which the signature is not over
+    protocolProof(FrameTransaction.LeanSphincsVerifier, pk, ByteString(new Array[Byte](40)), sig, 23600).isLeft shouldBe
+      true
+  }
+
+  // ── B-1008: HASCLAIM(verifier, offset, length) over memory, variable-length claims (EIP-8141 @ e20631d9) ──
+
+  private val ClaimProbe = Address(Hex.decode("000000000000000000000000000000000000c1a1"))
+  private val Zero32 = ByteString(new Array[Byte](32))
+  private def hex(b: ByteString): String = Hex.toHexString(b.toArray)
+
+  /** The signed transaction `proofPlaceholder, extraProofs..., selfApprove, probe`, the probe a SENDER frame running
+    * `probeCode` at ClaimProbe with 100,000 execution gas; `w0` gets the probe's code.
+    */
+  private def claimProbe(probeCode: String, extraProofs: Vector[Frame], w0: InMemoryWorldStateProxy) =
+    val w = withCode(w0, ClaimProbe, code(probeCode))
+    val probe = frame(Frame.ModeSender, 0, Some(ClaimProbe), 100000, 2 * 97920)
+    val t = signed((proofPlaceholder +: extraProofs) ++ Vector(selfApprove, probe))
+    preparator.executeTransactions(Seq(SignedTransaction(t)), w, header)(using bogota)
+
+  /** The probe's receipt (status, execution gas used) and its storage slot 1. */
+  private def probed(
+      probeCode: String,
+      extraProofs: Vector[Frame] = Vector.empty,
+      w0: InMemoryWorldStateProxy = world
+  ) =
+    val result = claimProbe(probeCode, extraProofs, w0).fold(e => fail(s"rejected: ${e.reason}"), identity)
+    val f = only(result).frames(extraProofs.size + 2)
+    (f.status, f.executionGasUsed, result.worldState.getStorage(ClaimProbe).load(UInt256(1)))
+
+  /** Writes `claim` at memory 0, then stores HASCLAIM(`verifierPush`, 0, `length`) at slot 1. */
+  private def testClaim(claim: ByteString, length: Int, verifierPush: String): BigInt =
+    probed(memoryWrite(claim) + f"60$length%02x" + "5f" + verifierPush + "b4600155" + "00")._3
+
+  private def push20(a: Address): String = "73" + hex(a.bytes)
+
+  "HASCLAIM" should "test the resolved claim in memory: a zero 32-byte msg stands for the signature hash" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val secp = push20(FrameTransaction.Secp256k1Verifier)
+    val claim = FrameTransaction.encodeClaim(FrameTransaction.addressKey(senderAddress), Zero32)
+    testClaim(claim, 66, secp) shouldBe BigInt(1)
+    // the slice is the claim exactly: one more byte, or one less, is no claim
+    testClaim(claim, 67, secp) shouldBe BigInt(0)
+    testClaim(claim, 65, secp) shouldBe BigInt(0)
+    // another key, another verifier, a verifier word with an upper byte set
+    testClaim(FrameTransaction.encodeClaim(FrameTransaction.addressKey(Probe), Zero32), 66, secp) shouldBe BigInt(0)
+    testClaim(claim, 66, push20(FrameTransaction.LeanSphincsVerifier)) shouldBe BigInt(0)
+    testClaim(claim, 66, "7f01" + "00" * 29 + "81a1") shouldBe BigInt(0)
+    // the length bytes are part of the claim: the same key and message under 0x2120 are not a claim (k = 33 reads
+    // one more key byte), and a zero key is none
+    testClaim(ByteString(0x21, 0x20) ++ claim.drop(2) ++ ByteString(0), 67, secp) shouldBe BigInt(0)
+    testClaim(FrameTransaction.encodeClaim(Zero32, Zero32), 66, secp) shouldBe BigInt(0)
+  }
+
+  it should "cost 3 outside 66..130 with no memory read, else 3 + 3 per word plus the expansion" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val secp = push20(FrameTransaction.Secp256k1Verifier)
+    // HASCLAIM(secp, offset, length); POP; STOP. Every push below costs 3, PUSH0 2: the differences are HASCLAIM's.
+    def gas(lengthPush: String, offsetPush: String = "5f") =
+      val (status, used, _) = probed(lengthPush + offsetPush + secp + "b4" + "50" + "00")
+      status shouldBe 1
+      used
+    val base = gas("6041") // 65: 3 gas, no memory
+    gas("6083") shouldBe base // 131
+    gas("6000") shouldBe base // 0
+    gas("640100000042") shouldBe base // 2^32 + 66: compared on the whole word, not its low bits
+    gas("7f" + "ff" * 32) shouldBe base
+    gas("6042") shouldBe base + 9 + 9 // 66: 3 words of copy, memory 0 -> 96 bytes (3 words, 9 gas)
+    gas("6060") shouldBe base + 9 + 9 // 96: still 3 words
+    gas("6061") shouldBe base + 12 + 12 // 97: 4 words, memory 128 bytes (12 + 16 / 512 = 12)
+    gas("6082") shouldBe base + 15 + 15 // 130: 5 words, memory 160 bytes (15 + 25 / 512 = 15)
+    // an offset of 2^255: out of range it is never read (PUSH32 costs one more than PUSH0), in range it cannot be paid
+    gas("6041", "7f80" + "00" * 31) shouldBe base + 1
+    val (status, used, _) = probed("6042" + "7f80" + "00" * 31 + secp + "b4" + "50" + "00")
+    (status, used) shouldBe (0, BigInt(100000))
+  }
+
+  it should "expand memory over the slice even on a miss, and not for a length outside 66..130" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val secp = push20(FrameTransaction.Secp256k1Verifier)
+    // HASCLAIM(secp, 0x40, length) on zero memory (no claim: its lengths are 0), then SSTORE(1, MSIZE)
+    // 0x40 + 66 = 130 bytes -> 5 words
+    probed("6042" + "6040" + secp + "b4" + "50" + "59600155" + "00")._3 shouldBe BigInt(160)
+    probed("6041" + "6040" + secp + "b4" + "50" + "59600155" + "00")._3 shouldBe BigInt(0)
+  }
+
+  "A proof frame's claim" should "resolve a zero msg of exactly 32 or 40 bytes, and keep every other msg literal" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val key = ByteString(Array.fill[Byte](32)(1))
+    def proofOf(msg: ByteString) =
+      Frame(Frame.ModeProof, 0, Some(Accepting), 50000, 0, 0, FrameTransaction.encodeClaim(key, msg) ++ code("beef"))
+    val w = withCode(world, Accepting, code("00"))
+    val accepting = push20(Accepting)
+    def holds(proved: ByteString, tested: ByteString) =
+      val claim = FrameTransaction.encodeClaim(key, tested)
+      val probe = memoryWrite(claim) + f"60${claim.length}%02x" + "5f" + accepting + "b4600155" + "00"
+      probed(probe, Vector(proofOf(proved)), w)._3
+    val zeros = (n: Int) => ByteString(new Array[Byte](n))
+    // 40 zero bytes: the 40-byte signature hash, tested with 40 zero bytes; the 32-byte hash is another claim
+    holds(zeros(40), zeros(40)) shouldBe BigInt(1)
+    holds(zeros(40), zeros(32)) shouldBe BigInt(0)
+    holds(zeros(32), zeros(32)) shouldBe BigInt(1)
+    holds(zeros(32), zeros(40)) shouldBe BigInt(0)
+    // any other length of zeros is a literal message, matched only by itself
+    holds(zeros(41), zeros(41)) shouldBe BigInt(1)
+    holds(zeros(33), zeros(33)) shouldBe BigInt(1)
+    holds(zeros(64), zeros(64)) shouldBe BigInt(1)
+    holds(zeros(39) ++ ByteString(1), zeros(39) ++ ByteString(1)) shouldBe BigInt(1)
+    holds(zeros(39) ++ ByteString(1), zeros(40)) shouldBe BigInt(0)
+  }
+
+  it should "reach a contract verifier resolved, both length bytes first, the proof after" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // The verifier reverts unless calldata[0] (k) is 32, the word at 34 (the msg of a 32-byte key) is not zero, and the
+    // two bytes at 66 are 0xbeef (the proof, after a 66-byte claim): CALLDATALOAD(0) >> 248 == 0x20; CALLDATALOAD(34)
+    // != 0; CALLDATALOAD(66) >> 240 == 0xbeef; each failure jumps to REVERT at 0x25.
+    val verifier =
+      "5f3560f81c6020141561002557" + "6022351561002557" + "60423560f01c61beef141561002557" + "00" + "5b5f5ffd"
+    code(verifier).indexOf(0x5b.toByte) shouldBe 0x25
+    val w = withCode(world, Accepting, code(verifier))
+    def proofOf(msg: ByteString) = Frame(
+      Frame.ModeProof,
+      0,
+      Some(Accepting),
+      50000,
+      0,
+      0,
+      FrameTransaction.encodeClaim(ByteString(Array.fill[Byte](32)(1)), msg) ++ code("beef")
+    )
+    // a zero 32-byte msg reaches the verifier as the signature hash, which is not zero
+    claimProbe("00", Vector(proofOf(Zero32)), w).isRight shouldBe true
+    // a literal nonzero msg reaches it as it is
+    claimProbe("00", Vector(proofOf(ByteString(Array.fill[Byte](32)(7)))), w).isRight shouldBe true
+    // 33 zero bytes are literal: the word at 34 is zero, the verifier reverts, the transaction is invalid
+    claimProbe("00", Vector(proofOf(ByteString(new Array[Byte](33)))), w).left.map(_.reason).left.getOrElse("") should
+      include("proof frame 1")
   }
 
   "A CREATE inside a frame" should "draw the new account and the code deposit from the frame's state pool" taggedAs (
@@ -941,7 +1102,7 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       val proof =
         ByteString((sig.v - 27).toByte) ++ ByteString(UInt256(sig.r).bytes.toArray) ++
           ByteString(UInt256(sig.s).bytes.toArray)
-      unsigned.copy(frames = frames.head.copy(data = frames.head.data.take(64) ++ proof) +: frames.tail)
+      unsigned.copy(frames = frames.head.copy(data = frames.head.data.take(66) ++ proof) +: frames.tail)
     val vouching = signedAt(0, Vector(proofPlaceholder, selfApprove, vouchFrame(1), probeFrame))
     val probing = signedAt(1, Vector(proofPlaceholder, selfApprove, probeFrame))
     def slot(txs: SignedTransaction*) =

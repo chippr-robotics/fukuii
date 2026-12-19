@@ -15,9 +15,13 @@ final case class CompletedFrame(status: Int, executionGasUsed: BigInt, stateGasU
   * only while a frame transaction executes; `None` on every other transaction, where the frame opcodes and APPROVE
   * halt.
   *
+  * @param sigHash40
+  *   `compute_sig_hash_40(tx)`, computed once for the transaction ("Behavior"); its first 32 bytes are the canonical
+  *   signature hash.
   * @param claims
-  *   the resolved claims `(verifier, key, msg)` of the transaction's proof frames, each a 32-byte word. Every claim of
-  *   a valid transaction holds, and proof frames precede all others, so the set is fixed before any other frame runs.
+  *   the claims of the transaction's proof frames: the verifier as a 32-byte word and the claim as `resolve_claim`
+  *   returns it, both length bytes included ([[FrameTransaction.Claim]]). Every claim of a valid transaction holds, and
+  *   proof frames precede all others, so the set is fixed before any other frame runs.
   * @param completed
   *   the receipts of frames `0 until frameIndex`, as they stood when this frame was entered. Cross-frame state-gas
   *   refills this frame makes are in the [[FrameJournal]], not here.
@@ -26,10 +30,10 @@ final case class CompletedFrame(status: Int, executionGasUsed: BigInt, stateGasU
   */
 final case class FrameTxEnv(
     tx: FrameTransaction,
-    sigHash: ByteString,
+    sigHash40: ByteString,
     frameIndex: Int,
     resolvedTarget: Address,
-    claims: Set[(UInt256, UInt256, UInt256)],
+    claims: Set[FrameTransaction.Claim],
     completed: Vector[CompletedFrame],
     maxCost: BigInt,
     pure: Boolean

@@ -10,6 +10,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
+import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
 import com.chipprbots.ethereum.rlp
@@ -25,9 +26,11 @@ import com.chipprbots.ethereum.vm.ProtocolVerifiers
 
 /** Spec 033 T007, slice P2: the public-mempool rules for a frame transaction that read no state (EIP-8141 @ 2a8d5a46,
   * "Mempool"): static constraints on the peer path, the validation-prefix shapes and caps, protocol-verifier claims
-  * before state, and `max_fee` as the cost. Claim and static vectors are whole transactions from the
-  * tests-hegota-devnet@v0.1.0 fixtures (`eip8141/fixtures-hegota-devnet-v0.1.0/SOURCE.md`). Last, the pool still
-  * refuses type 0x06: nothing here is reachable until slice P3.
+  * before state, and `max_fee` as the cost. Static vectors are whole transactions from the tests-hegota-devnet@v0.1.0
+  * fixtures (`eip8141/fixtures-hegota-devnet-v0.1.0/SOURCE.md`). Their proof frames have the hegota-devnet-0 claim
+  * layout, `key (32) || msg (32) || proof`, which EIP-8141 @ e20631d9 (EIPs PR-12931) replaced with `k || m || key ||
+  * msg || proof` (B-1008): the fixture transactions with proof frames are now static violations, and the claims are
+  * tested on transactions signed here.
   */
 class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
 
@@ -84,28 +87,13 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
     labelled("claim-fails").count(v => isLeanSphincs(v.tx.get)) shouldBe 12
   }
 
-  "a frame tx from a block the fixture accepts" should "break no static constraint, and every protocol-verifier claim holds" taggedAs UnitTest in {
-    // B-1011: the leanSPHINCS claims of these devnet-0 fixtures are 144-bit signatures in the 32-byte claim layout; the
-    // verifier is now the 160-bit scheme over 40-byte claims (ethereum/EIPs#12932), so they no longer hold. Their
-    // replacement waits for variable-length claims (B-1008) and tests-hegota-devnet@v1.0.0.
-    val misjudged = labelled("claims-hold").filterNot(v => isLeanSphincs(v.tx.get)).flatMap { v =>
-      val tx = v.tx.get
-      FrameTransaction
-        .staticViolation(tx, eip7906 = false)
-        .map(why => s"${v.source}: static $why")
-        .orElse(FramePoolAdmission.claimRejection(tx, warmAccess).map(r => s"${v.source}: ${r.message}"))
-    }
-    misjudged shouldBe empty
-  }
-
-  "a frame tx protocol_verifier_claims or protocol_verifier_gas rejects" should "fail a protocol-verifier claim, before any state is read" taggedAs UnitTest in {
-    val misjudged = labelled("claim-fails").flatMap { v =>
-      val tx = v.tx.get
-      val static = FrameTransaction.staticViolation(tx, eip7906 = false)
-      val claim = FramePoolAdmission.claimRejection(tx, warmAccess)
-      Option.when(static.isDefined || !claim.exists(_.isInstanceOf[Rejection.FrameClaim]))(
-        s"${v.source}: static $static, claim $claim"
-      )
+  "a hegota-devnet-0 frame tx with proof frames" should "be a static violation at e20631d9: its proof data holds no claim" taggedAs UnitTest in {
+    // The devnet-0 `key || msg` claim does not parse as `k || m || key || msg` (B-1008): every one of these 203
+    // transactions, valid at 2a8d5a46 (static-valid, claims holding or failing), names a claim length outside 32..64,
+    // a zero key, or more bytes than its data has.
+    val misjudged = (labelled("claims-hold") ++ labelled("claim-fails")).flatMap { v =>
+      val static = FrameTransaction.staticViolation(v.tx.get, eip7906 = false)
+      Option.unless(static.exists(_.contains("claim")))(s"${v.source}: static $static")
     }
     misjudged shouldBe empty
   }
@@ -132,34 +120,66 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
     labelled("static-violation").count(_.tx.isSuccess) should be > 40
   }
 
-  it should "leave a fixture-valid frame tx to the rules after it: the filter passes it" taggedAs UnitTest in {
+  it should "leave a valid frame tx to the rules after it: the filter passes it" taggedAs UnitTest in {
     val rules = SignedTransactionWithSender.admissionRules(head.unixTimestamp)
-    val v = labelled("claims-hold").head
-    SignedTransactionWithSender.statelessRejection(SignedTransaction(v.tx.get), rules) shouldBe None
+    SignedTransactionWithSender.statelessRejection(SignedTransaction(signedSelfRelay), rules) shouldBe None
   }
 
-  // B-1011: ignored until variable-length claims (B-1008) carry a 160-bit leanSPHINCS proof frame end to end; the
-  // verifier itself is pinned in ProtocolVerifiersSpec on the EIP's own vector.
-  "a leanSPHINCS claim" should "fail when one proof byte changes, and when the frame's gas cannot pay the verifier" taggedAs UnitTest ignore {
-    val tx = labelled("claims-hold").map(_.tx.get).find(isLeanSphincs).get
+  /** The leanSPHINCS frame of EIP-8141's mixed signature vector (lean-sphincs 27c690a4, EIPs#12932): the claim `40 ||
+    * 40 || pk || msg` with the signature as its proof. Its msg is carried literally (the vector's wideSigHash, not
+    * zero), so the claim does not depend on the transaction's signature hash.
+    */
+  private lazy val leanSphincsProof: Frame =
+    val src = Source.fromResource("eip8141/lean-sphincs-27c690a4/eip-mixed-signatures.txt")
+    val input =
+      try
+        src
+          .getLines()
+          .map(_.split(' '))
+          .collectFirst { case Array("mixed-signatures", "1", h) => ByteString(Hex.decode(h)) }
+          .getOrElse(fail("vector not found"))
+      finally src.close()
+    Frame(
+      Frame.ModeProof,
+      0,
+      Some(FrameTransaction.LeanSphincsVerifier),
+      warmAccess + 23_500 + 1_000,
+      0,
+      0,
+      input
+    )
+
+  /** A self-relay frame transaction from a fixed key, signed here with one secp256k1 proof frame (FrameTestTxs). */
+  private lazy val signedSelfRelay: FrameTransaction =
+    val key = crypto.keyPairFromPrvKey(Hex.decode("4646464646464646464646464646464646464646464646464646464646464646"))
+    FrameTestTxs.signed(key, 1, Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()))
+
+  "a leanSPHINCS claim" should "fail when one proof byte changes, and when the frame's gas cannot pay the verifier" taggedAs UnitTest in {
+    val tx = txOf(leanSphincsProof, selfVerify, userOp)
+    FrameTransaction.staticViolation(tx, eip7906 = false) shouldBe None
     FramePoolAdmission.claimRejection(tx, warmAccess) shouldBe None
     val i = tx.frames.indexWhere(f => f.isProof && f.resolvedTarget(tx.sender) == FrameTransaction.LeanSphincsVerifier)
     val f = tx.frames(i)
     val flipped = f.copy(data = f.data.dropRight(1) ++ ByteString((f.data.last ^ 1).toByte))
     FramePoolAdmission.claimRejection(tx.copy(frames = tx.frames.updated(i, flipped)), warmAccess) shouldBe
       Some(Rejection.FrameClaim(i))
-    // 21,200 for the verifier plus the warm access: one gas short fails (the frame alone, at the signed hash)
-    val sigHash = FrameTransaction.signatureHash(tx)
-    ProtocolVerifiers.proofFrameClaim(f, tx.sender, sigHash, warmAccess) shouldBe Some(true)
-    val short = f.copy(executionLimit = warmAccess + 21_200 - 1)
-    ProtocolVerifiers.proofFrameClaim(short, tx.sender, sigHash, warmAccess) shouldBe Some(false)
-    val exact = f.copy(executionLimit = warmAccess + 21_200)
-    ProtocolVerifiers.proofFrameClaim(exact, tx.sender, sigHash, warmAccess) shouldBe Some(true)
-    // a frame's limits are signed (only the proof bytes are elided, their length is not): raising one, which the
-    // verifier alone would accept, breaks a claim made over the signature hash
+    // 23,500 for the verifier plus the warm access: one gas short fails (the frame alone, at the signed hash)
+    val sigHash40 = FrameTransaction.signatureHash40(tx)
+    ProtocolVerifiers.proofFrameClaim(f, tx.sender, sigHash40, warmAccess) shouldBe Some(true)
+    val short = f.copy(executionLimit = warmAccess + 23_500 - 1)
+    ProtocolVerifiers.proofFrameClaim(short, tx.sender, sigHash40, warmAccess) shouldBe Some(false)
+    val exact = f.copy(executionLimit = warmAccess + 23_500)
+    ProtocolVerifiers.proofFrameClaim(exact, tx.sender, sigHash40, warmAccess) shouldBe Some(true)
+    // a frame's limits are signed (only the proof bytes are elided, their length is not): raising one breaks a claim
+    // made over the signature hash, but not this one, whose message is explicit
     val raised = f.copy(executionLimit = f.executionLimit + 1)
-    ProtocolVerifiers.proofFrameClaim(raised, tx.sender, sigHash, warmAccess) shouldBe Some(true)
-    FramePoolAdmission.claimRejection(tx.copy(frames = tx.frames.updated(i, raised)), warmAccess) shouldBe defined
+    ProtocolVerifiers.proofFrameClaim(raised, tx.sender, sigHash40, warmAccess) shouldBe Some(true)
+    FramePoolAdmission.claimRejection(tx.copy(frames = tx.frames.updated(i, raised)), warmAccess) shouldBe None
+    val signed = signedSelfRelay
+    val raisedSecp = signed.frames(0).copy(executionLimit = signed.frames(0).executionLimit + 1)
+    FramePoolAdmission.claimRejection(signed, warmAccess) shouldBe None
+    FramePoolAdmission.claimRejection(signed.copy(frames = signed.frames.updated(0, raisedSecp)), warmAccess) shouldBe
+      Some(Rejection.FrameClaim(0))
   }
 
   "the claims" should "be checked in frame order, the first that fails reported" taggedAs UnitTest in {
@@ -167,8 +187,10 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
       t.frames.indices.filter(i =>
         t.frames(i).isProof && FrameTransaction.ProtocolVerifiers(t.frames(i).resolvedTarget(t.sender))
       )
-    val tx = labelled("claims-hold").map(_.tx.get).find(protocolProofs(_).size >= 2).get
+    val tx = txOf(leanSphincsProof, leanSphincsProof, selfVerify, userOp)
     val proofs = protocolProofs(tx)
+    proofs shouldBe Seq(0, 1)
+    FramePoolAdmission.claimRejection(tx, warmAccess) shouldBe None
     def broken(i: Int) = tx.frames(i).copy(executionLimit = 0)
     val both = tx.copy(frames = tx.frames.updated(proofs(0), broken(proofs(0))).updated(proofs(1), broken(proofs(1))))
     FramePoolAdmission.claimRejection(both, warmAccess) shouldBe Some(Rejection.FrameClaim(proofs(0)))
@@ -197,7 +219,8 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
     5_000,
     0,
     0,
-    ByteString(Array.fill[Byte](32)(1)) ++ ByteString(new Array[Byte](32 + 65))
+    FrameTransaction.encodeClaim(ByteString(Array.fill[Byte](32)(1)), ByteString(new Array[Byte](32))) ++
+      ByteString(new Array[Byte](65))
   )
   private def expiry =
     Frame(Frame.ModeVerify, 0, Some(FrameTransaction.ExpiryVerifier), 2_000, 0, 0, ByteString(new Array[Byte](8)))
@@ -287,15 +310,11 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
       Left("invalid frame transaction: frame 0: value outside a SENDER frame")
   }
 
-  it should "admit a fixture-valid self-relay transaction, its claims holding" taggedAs UnitTest in {
-    // one whose proof frames all go to a protocol verifier: slice P3 refuses a contract verifier (P5)
-    val selfRelay = labelled("claims-hold")
-      .map(_.tx.get)
-      .find(t =>
-        FramePoolAdmission.classify(t).exists(p => p.selfRelay && p.deployFrame.isEmpty) &&
-          t.frames.filter(_.isProof).forall(f => FrameTransaction.ProtocolVerifiers(f.resolvedTarget(t.sender)))
-      )
-    selfRelay.map(FramePoolAdmission.admission(_, at).map(_.payer)) shouldBe Some(Right(selfRelay.get.sender))
+  it should "admit a signed self-relay transaction, its claims holding" taggedAs UnitTest in {
+    // its one proof frame goes to a protocol verifier: slice P3 refuses a contract verifier (P5)
+    val selfRelay = signedSelfRelay
+    FramePoolAdmission.classify(selfRelay).exists(p => p.selfRelay && p.deployFrame.isEmpty) shouldBe true
+    FramePoolAdmission.admission(selfRelay, at).map(_.payer) shouldBe Right(selfRelay.sender)
   }
 
   "a frame transaction's cost" should "be its max_fee, and its tip cap its max_priority_fee_per_gas" taggedAs UnitTest in {
@@ -307,7 +326,8 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
   // --- the type gate (slice P3 opened it; FramePoolDirectEvaluationSpec covers the pool) -------------------------
 
   "the pool" should "take type 0x06 at a Bogotá head: no type refusal for a frame tx P2's rules admit" taggedAs UnitTest in {
-    val tx = labelled("claims-hold").map(_.tx.get).find(t => FramePoolAdmission.admission(t, at).isRight).get
+    val tx = signedSelfRelay
+    FramePoolAdmission.admission(tx, at).isRight shouldBe true
     TxAdmission.typeRejection(tx, head) shouldBe None
     TxTypeGate.activeTypes(ForkPoint.admission(head)) should contain(FrameTransaction.Type)
   }

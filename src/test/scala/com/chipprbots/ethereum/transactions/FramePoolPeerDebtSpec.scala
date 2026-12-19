@@ -460,8 +460,8 @@ class FramePoolPeerDebtSpec
   private val chargeShows = FrameEvaluationConfig.Default.copy(debtCeiling = Duration.Zero, nodeShare = 0)
 
   /** Thirty-two secp256k1 proof frames, each a valid claim over one fixed message by its own key. The claims are made
-    * once and replayed in every transaction, as an attacker would: a claim's message is its frame's `data[32:64]` when
-    * that word is not zero (EIP-8141 "Proof Frames"), so they cost nothing to reuse.
+    * once and replayed in every transaction, as an attacker would: a claim's message is literal unless it is 32 or 40
+    * zero bytes (EIP-8141 "Proof Frames"), so they cost nothing to reuse.
     */
   private lazy val replayedClaims: Vector[Frame] =
     val message = crypto.kec256("B-871".getBytes)
@@ -474,7 +474,7 @@ class FramePoolPeerDebtSpec
         3_100,
         0,
         0,
-        UInt256(Address(key).toUInt256.toBigInt).bytes ++ ByteString(message) ++
+        FrameTestTxs.addressClaim(Address(key), ByteString(message)) ++
           ByteString((sig.v - 27).toByte) ++ UInt256(sig.r).bytes ++ UInt256(sig.s).bytes
       )
     }
@@ -503,7 +503,7 @@ class FramePoolPeerDebtSpec
   private def failingLastClaim(k: AsymmetricCipherKeyPair): SignedTransaction =
     val last = replayedClaims(31)
     val forged =
-      last.copy(data = last.data.take(32) ++ ByteString(crypto.kec256("other".getBytes)) ++ last.data.drop(64))
+      last.copy(data = last.data.take(34) ++ ByteString(crypto.kec256("other".getBytes)) ++ last.data.drop(66))
     SignedTransaction(
       signed(k, chainId, replayedClaims.take(30) :+ forged :+ selfVerify(exec = 100), proofExec = 3_100)
     )

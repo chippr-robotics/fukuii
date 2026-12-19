@@ -58,7 +58,7 @@ class Eip8141SelfDestructSpec extends AnyFlatSpec with Matchers with AmsterdamFi
     val frame = Frame(Frame.ModeSender, 0, Some(target), 1_000_000, 0, 0, ByteString.empty)
     FrameTxEnv(
       tx = FrameTransaction(1, Vector.empty, 0, Origin, Vector(frame), 1_000_000, 0, Nil),
-      sigHash = ByteString(new Array[Byte](32)),
+      sigHash40 = ByteString(new Array[Byte](40)),
       frameIndex = 0,
       resolvedTarget = target,
       claims = Set.empty,

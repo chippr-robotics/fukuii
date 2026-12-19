@@ -282,12 +282,12 @@ object FramePoolAdmission:
               else if f.executionLimit < fees.G_warm_storage_read then
                 Some(Rejection.FrameValidation(i, "self_verify's gas does not cover the access to the sender"))
               else
-                val sigHash = FrameTransaction.signatureHash(tx)
+                val sigHash40 = FrameTransaction.signatureHash40(tx)
                 if !FrameTransaction.defaultVerifyApproves(
                     f,
                     sender,
-                    sigHash,
-                    FrameTransaction.proofClaims(tx, sigHash)
+                    sigHash40,
+                    FrameTransaction.proofClaims(tx, sigHash40)
                   )
                 then
                   Some(
@@ -456,7 +456,7 @@ object FramePoolAdmission:
     * pure context (slice P5). `warmAccess` is the fork's warm account-access charge (`G_warm_storage_read`).
     */
   def claimRejection(tx: FrameTransaction, warmAccess: BigInt): Option[Rejection] =
-    lazy val sigHash = FrameTransaction.signatureHash(tx)
+    lazy val sigHash40 = FrameTransaction.signatureHash40(tx)
     (0 until tx.frames.segmentLength(_.isProof)).iterator
-      .map(i => (i, ProtocolVerifiers.proofFrameClaim(tx.frames(i), tx.sender, sigHash, warmAccess)))
+      .map(i => (i, ProtocolVerifiers.proofFrameClaim(tx.frames(i), tx.sender, sigHash40, warmAccess)))
       .collectFirst { case (i, Some(false)) => Rejection.FrameClaim(i) }

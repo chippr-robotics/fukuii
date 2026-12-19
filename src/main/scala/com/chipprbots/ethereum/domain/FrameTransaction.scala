@@ -2,6 +2,8 @@ package com.chipprbots.ethereum.domain
 
 import org.apache.pekko.util.ByteString
 
+import org.bouncycastle.crypto.digests.KeccakDigest
+
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.rlp.CanonicalInt
@@ -102,7 +104,70 @@ trait FrameTransactionRules:
   val NewAccountStateGas: BigInt = StateBytesPerNewAccount * Cpsb
 
   private val Uint64Limit: BigInt = BigInt(2).pow(64)
-  private val ZeroWord: ByteString = ByteString(new Array[Byte](32))
+
+  // ── Claims (EIP-8141 @ e20631d9 "Proof Frames"; EIPs PR-12931) ──
+
+  /** The two bytes `k || m` that lead a claim: the lengths of its `key` and of its `msg`. */
+  val ClaimLengthsSize: Int = 2
+
+  /** The bounds, inclusive, of `k` and of `m`. */
+  val MinClaimFieldLength: Int = 32
+  val MaxClaimFieldLength: Int = 64
+
+  /** The bounds, inclusive, of an encoded claim `k || m || key || msg`: 66 and 130 bytes. */
+  val MinClaimLength: Int = ClaimLengthsSize + 2 * MinClaimFieldLength
+  val MaxClaimLength: Int = ClaimLengthsSize + 2 * MaxClaimFieldLength
+
+  /** `claim_length(data)`: the length of the claim leading a proof frame's `data`, or why `data` holds none. A claim is
+    * `k (1) || m (1) || key (k) || msg (m)` with `k` and `m` from 32 to 64 inclusive and a `key` that is not all zero
+    * bytes; `data` may be longer (the rest is the proof). Total: an invalid `data` is a `Left`, never an exception,
+    * since a peer's invalid transaction is hashed before its static constraints are checked.
+    */
+  def claimLengthOrError(data: ByteString): Either[String, Int] =
+    if data.length < ClaimLengthsSize then Left("PROOF data shorter than the claim lengths")
+    else
+      val k = data(0) & 0xff
+      val m = data(1) & 0xff
+      val end = ClaimLengthsSize + k + m
+      if k < MinClaimFieldLength || k > MaxClaimFieldLength then Left(s"claim key length $k not in 32..64")
+      else if m < MinClaimFieldLength || m > MaxClaimFieldLength then Left(s"claim message length $m not in 32..64")
+      else if data.length < end then Left(s"PROOF data of ${data.length} bytes shorter than its $end-byte claim")
+      else if data.slice(ClaimLengthsSize, ClaimLengthsSize + k).forall(_ == 0) then Left("claim key is zero")
+      else Right(end)
+
+  /** `claim_length(data)`, `None` where it fails. */
+  def claimLength(data: ByteString): Option[Int] = claimLengthOrError(data).toOption
+
+  /** Where a proof frame's claim ends and its proof begins. A frame whose data holds no claim makes the transaction
+    * invalid ([[staticViolation]]); it is still hashed and priced, as if all its data were the claim and its proof
+    * empty, so an invalid transaction keeps a deterministic identity. No valid transaction reaches the fallback.
+    */
+  private def proofStart(data: ByteString): Int = claimLength(data).getOrElse(data.length)
+
+  /** `k || m || key || msg`: the encoded claim of `key` and `msg` (execution-specs `encode_claim`). */
+  def encodeClaim(key: ByteString, msg: ByteString): ByteString =
+    require(
+      key.length >= MinClaimFieldLength && key.length <= MaxClaimFieldLength &&
+        msg.length >= MinClaimFieldLength && msg.length <= MaxClaimFieldLength,
+      s"claim field lengths ${key.length}, ${msg.length} not in 32..64"
+    )
+    ByteString(key.length.toByte, msg.length.toByte) ++ key ++ msg
+
+  /** An address as a claim `key`: left-padded to 32 bytes. */
+  def addressKey(a: Address): ByteString = ByteString(new Array[Byte](12)) ++ a.bytes
+
+  /** `resolve_claim(data, sig_hash_40)`: the claim leading `data`, both length bytes kept, with a `msg` of exactly 32
+    * or 40 zero bytes replaced by that many leading bytes of the 40-byte signature hash. Every other `msg` is literal,
+    * an all-zero one of another length included. `None` when `data` holds no claim. The resolved claim has the length
+    * of the encoded one, so the proof is `data.drop(resolved.length)`.
+    */
+  def resolveClaim(data: ByteString, sigHash40: ByteString): Option[ByteString] =
+    claimLength(data).map { end =>
+      val msgStart = ClaimLengthsSize + (data(0) & 0xff)
+      val m = data(1) & 0xff
+      if (m == 32 || m == 40) && data.slice(msgStart, end).forall(_ == 0) then data.take(msgStart) ++ sigHash40.take(m)
+      else data.take(end)
+    }
 
   // ── Gas that depends on the transaction alone (EIP-8141 "Gas Accounting") ──
 
@@ -112,8 +177,14 @@ trait FrameTransactionRules:
 
   def floorTokensIn(data: ByteString): BigInt = BigInt(data.length) * 4
 
+  /** EIP-8141 @ e20631d9 `frame_data_tokens`: a proof frame's claim at the weighted rate, its proof (which the
+    * signature hash commits to by length only) as if all non-zero.
+    */
   def frameDataTokens(f: Frame): BigInt =
-    if f.isProof then tokensIn(f.data.take(64)) + floorTokensIn(f.data.drop(64)) else tokensIn(f.data)
+    if f.isProof then
+      val end = proofStart(f.data)
+      tokensIn(f.data.take(end)) + floorTokensIn(f.data.drop(end))
+    else tokensIn(f.data)
 
   def valueCost(tx: FrameTransaction, f: Frame): BigInt =
     if f.value > 0 && f.target.exists(_ != tx.sender) then TxValueCost else 0
@@ -199,8 +270,8 @@ trait FrameTransactionRules:
         Some(s"frame $i: PROOF frame after a non-PROOF frame")
       else if f.isProof && f.flags != 0 then Some(s"frame $i: invalid PROOF flags")
       else if f.isProof && f.stateLimit != 0 then Some(s"frame $i: PROOF frame with state gas")
-      else if f.isProof && (f.data.length < 64 || f.data.take(32) == ZeroWord) then
-        Some(s"frame $i: PROOF data without a non-zero key and a message")
+      else if f.isProof && claimLength(f.data).isEmpty then
+        claimLengthOrError(f.data).left.toOption.map(why => s"frame $i: $why")
       else if !f.isProof && (f.flags & ~(Frame.ApproveScopeMask | Frame.AtomicBatchFlag)) != 0 then
         Some(s"frame $i: reserved flag bits")
       else if (f.flags & Frame.ApproveExecution) != 0 && f.target.exists(_ != tx.sender) then
@@ -280,64 +351,71 @@ trait FrameTransactionRules:
   /** `type || rlp(payload)`: what the transaction trie and a block body hold. */
   def encode(tx: FrameTransaction): Array[Byte] = Type +: rlp.encode(payload(tx))
 
-  /** `compute_sig_hash(tx)`: each proof elided to `[claim, len(proof)]`. */
-  def signatureHash(tx: FrameTransaction): ByteString = ByteString(kec256(signingPreimage(tx)))
+  /** `compute_sig_hash(tx)`: the canonical 32-byte signature hash, the first 32 bytes of [[signatureHash40]]. */
+  def signatureHash(tx: FrameTransaction): ByteString = signatureHash40(tx).take(32)
 
-  /** `0x06 || rlp(payload with each proof elided)`, the bytes [[signatureHash]] hashes. */
+  /** `compute_sig_hash_40(tx)`: the 40-byte signature hash of [[signingPreimage]], whose first 32 bytes are
+    * [[signatureHash]]. A zero `msg` of 32 or 40 bytes stands for its prefix of that length ([[resolveClaim]]).
+    *
+    * INTERIM (B-1008): EIPs PR-12931's `keccak40`, the first 40 bytes the Keccak-256 sponge squeezes, so the 32-byte
+    * hash stays `keccak256(preimage)` as at hegota-devnet-0. EIP-8141 @ e20631d9 hashes the same preimage with SHAKE256
+    * read to 40 bytes (PR-12954); B-1009 replaces this body, and nothing else reads the hash function.
+    */
+  def signatureHash40(tx: FrameTransaction): ByteString = ByteString(Keccak40.digest(signingPreimage(tx)))
+
+  /** `0x06 || rlp(payload with each proof elided)`, the bytes [[signatureHash40]] hashes. A proof frame's data is
+    * elided to `[claim, len(proof)]`, the claim as encoded (both length bytes, before any message is resolved).
+    */
   def signingPreimage(tx: FrameTransaction): Array[Byte] =
     val elided = tx.frames.map { f =>
       if !f.isProof then frameItem(f, RLPValue(f.data.toArray))
       else
-        val claim = f.data.take(64)
-        val proof = f.data.drop(64)
+        val end = proofStart(f.data)
+        val claim = f.data.take(end)
+        val proof = f.data.drop(end)
         frameItem(f, RLPList(RLPValue(claim.toArray), int(BigInt(proof.length))))
     }
     Type +: rlp.encode(payloadWith(tx, elided))
 
-  /** `resolve_claim`'s message for a proof frame: `data[32:64]`, or `sig_hash` when those 32 bytes are zero (EIP-8141
-    * "Proof Frames"). The frame loop's claim set and a proof frame's verifier input both read it.
+  /** A proof frame's claim as the frame loop records it: its verifier (the resolved target, left-padded to a word) and
+    * its claim as [[resolveClaim]] returns it, both length bytes included. `HASCLAIM` compares the claim byte for byte.
     */
-  def claimMessage(f: Frame, sigHash: ByteString): ByteString =
-    val msg = f.data.slice(32, 64)
-    if msg.forall(_ == 0) then sigHash else msg
-
-  /** A proof frame's claim as the frame loop records it: `(verifier, key, message)`, each a 32-byte word (the verifier
-    * address left-padded), the message resolved by [[claimMessage]].
-    */
-  type Claim = (UInt256, UInt256, UInt256)
+  type Claim = (UInt256, ByteString)
 
   /** The claims of `tx`'s proof frames ("Proof Frames"). A valid transaction proves every one, and proof frames lead,
-    * so the set is fixed before any other frame runs.
+    * so the set is fixed before any other frame runs. A proof frame without a claim (an invalid transaction) adds none.
     */
-  def proofClaims(tx: FrameTransaction, sigHash: ByteString): Set[Claim] =
-    tx.frames.collect {
-      case f if f.isProof =>
-        (f.resolvedTarget(tx.sender).toUInt256, UInt256(f.data.take(32)), UInt256(claimMessage(f, sigHash)))
-    }.toSet
+  def proofClaims(tx: FrameTransaction, sigHash40: ByteString): Set[Claim] =
+    tx.frames.iterator
+      .filter(_.isProof)
+      .flatMap(f => resolveClaim(f.data, sigHash40).map(c => (f.resolvedTarget(tx.sender).toUInt256, c)))
+      .toSet
 
-  /** Whether `claims` holds a `SECP256K1_VERIFIER` claim keyed by `owner` over the signature hash: what the default
-    * code asks before it approves or sets a delegate ("Default code").
+  /** Whether `claims` holds the 66-byte claim `0x2020 || leftpad32(owner) || compute_sig_hash(tx)` under
+    * `SECP256K1_VERIFIER`: what the default code asks before it approves or sets a delegate ("Default code"). The
+    * 32-byte signature hash, never the 40-byte one.
     */
-  def holdsSecp256k1Claim(claims: Set[Claim], owner: Address, sigHash: ByteString): Boolean =
-    claims.contains((Secp256k1Verifier.toUInt256, owner.toUInt256, UInt256(sigHash)))
+  def holdsSecp256k1Claim(claims: Set[Claim], owner: Address, sigHash40: ByteString): Boolean =
+    claims.contains((Secp256k1Verifier.toUInt256, encodeClaim(addressKey(owner), sigHash40.take(32))))
 
   /** "Default code", VERIFY mode: whether the default code of `owner` (the frame's resolved target, which has no code)
     * calls `APPROVE` with the frame's scope rather than reverting. It reverts on an empty scope, on any frame data, and
     * without a secp256k1 claim keyed by `owner` over the signature hash. Read by the frame loop and, before any state
     * changes, by the pool's direct evaluation (EIP-8141 "Direct Evaluation of Protocol-Defined Frames").
     */
-  def defaultVerifyApproves(f: Frame, owner: Address, sigHash: ByteString, claims: Set[Claim]): Boolean =
-    f.approveScope != Frame.ApproveNone && f.data.isEmpty && holdsSecp256k1Claim(claims, owner, sigHash)
+  def defaultVerifyApproves(f: Frame, owner: Address, sigHash40: ByteString, claims: Set[Claim]): Boolean =
+    f.approveScope != Frame.ApproveNone && f.data.isEmpty && holdsSecp256k1Claim(claims, owner, sigHash40)
 
-  /** A proof frame's verifier input, `key || msg || proof` (EIP-8141 "Behavior", PROOF mode), with `msg` as
-    * [[claimMessage]] resolves it.
+  /** A proof frame's verifier input (EIP-8141 "Behavior", PROOF mode): `claim || proof`, the claim as [[resolveClaim]]
+    * returns it, both length bytes included. A contract verifier's calldata and a protocol verifier's input alike. A
+    * frame without a claim (an invalid transaction, never executed) gives its data as it is.
     */
-  def proofInput(f: Frame, sigHash: ByteString): ByteString =
-    f.data.take(32) ++ claimMessage(f, sigHash) ++ f.data.drop(64)
+  def proofInput(f: Frame, sigHash40: ByteString): ByteString =
+    resolveClaim(f.data, sigHash40).fold(f.data)(claim => claim ++ f.data.drop(claim.length))
 
-  /** One 32-byte digest per proof frame, in frame order. */
+  /** One 32-byte digest per proof frame, in frame order: `keccak(data[claim_length(data):])`. */
   def proofDigests(tx: FrameTransaction): Vector[ByteString] =
-    tx.frames.filter(_.isProof).map(f => ByteString(kec256(f.data.drop(64).toArray)))
+    tx.frames.filter(_.isProof).map(f => ByteString(kec256(f.data.drop(proofStart(f.data)).toArray)))
 
   def witnessHash(tx: FrameTransaction): ByteString = ByteString(kec256(proofDigests(tx).flatMap(_.toArray).toArray))
 
@@ -393,3 +471,17 @@ trait FrameTransactionRules:
       )
     case other =>
       fail("payload", "must be [chain_id, nonce_keys, nonce, sender, frames, fees, blob_versioned_hashes]", other)
+
+/** INTERIM `keccak40` (EIPs PR-12931): the first 40 output bytes of the Keccak-256 sponge (rate 136, `0x01` padding),
+  * whose first 32 are `keccak256`. BouncyCastle's `KeccakDigest` squeezes any multiple of 8 bits; `doFinal` only reads
+  * the 256 its size fixes. Replaced by SHAKE256 in B-1009.
+  */
+private object Keccak40:
+  final private class Sponge extends KeccakDigest(256):
+    def digest40(in: Array[Byte]): Array[Byte] =
+      update(in, 0, in.length)
+      val out = new Array[Byte](40)
+      squeeze(out, 0, 320L)
+      out
+
+  def digest(in: Array[Byte]): Array[Byte] = new Sponge().digest40(in)

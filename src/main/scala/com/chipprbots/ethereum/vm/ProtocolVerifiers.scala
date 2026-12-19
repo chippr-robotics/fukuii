@@ -16,11 +16,12 @@ import com.chipprbots.ethereum.domain.FrameTransaction
   * 58942c65, `forks/bogota/vm/protocol_verifiers/`), evaluated natively.
   *
   * A protocol verifier is not a precompile: only a PROOF frame targeting its address evaluates it. Its input is the
-  * 32-byte `key`, then the 32-byte `msg`, then the `proof`. The claim holds iff the frame's remaining execution gas
-  * covers the verifier's cost AND the proof is a valid signature of `msg` under `key`; the gas is compared first, so no
-  * verification runs on a budget that does not pay for it. Every other call to the address halts in the called context;
-  * that rule, and the delegation-to-verifier rule, live in the VM (EIP-8141 slice 8, T084a) and read
-  * [[isProtocolVerifier]].
+  * frame's resolved claim `k || m || key || msg`, both length bytes included, then the `proof` (EIP-8141 @ e20631d9,
+  * EIPs PR-12931; secp256k1 takes `k = m = 32`, leanSPHINCS `k = m = 40`, EIPs#12932). The claim holds iff the frame's
+  * remaining execution gas covers the verifier's cost AND the proof is a valid signature of `msg` under `key`; the gas
+  * is compared first, so no verification runs on a budget that does not pay for it. Every other call to the address
+  * halts in the called context; that rule, and the delegation-to-verifier rule, live in the VM (EIP-8141 slice 8,
+  * T084a) and read [[isProtocolVerifier]].
   *
   * Verification only: fukuii never signs with these schemes (watchword rule 6). secp256k1 is the vetted BouncyCastle
   * recovery the client already uses ([[ECDSASignature]]); leanSPHINCS is [[LeanSphincs]], the port of ethereum/
@@ -41,7 +42,7 @@ object ProtocolVerifiers:
 
   def isProtocolVerifier(address: Address): Boolean = FrameTransaction.ProtocolVerifiers.contains(address)
 
-  /** The claim holds: `gasAvailable` covers the cost, then `input` (`key || msg || proof`) verifies. */
+  /** The claim holds: `gasAvailable` covers the cost, then `input` (`claim || proof`) verifies. */
   def claimHolds(verifier: Verifier, input: ByteString, gasAvailable: BigInt): Boolean =
     gasAvailable >= verifier.gasCost && (verifier match
       case Verifier.Secp256k1   => secp256k1(input)
@@ -56,10 +57,10 @@ object ProtocolVerifiers:
     * runs on what is left ([[claimHolds]]). Reads no state: the frame loop asks it for each such proof frame, and the
     * pool asks it before it reads any state (EIP-8141 "Acceptance Algorithm", step 5).
     */
-  def proofFrameClaim(f: Frame, sender: Address, sigHash: ByteString, warmAccess: BigInt): Option[Boolean] =
+  def proofFrameClaim(f: Frame, sender: Address, sigHash40: ByteString, warmAccess: BigInt): Option[Boolean] =
     forAddress(f.resolvedTarget(sender)).map { v =>
       warmAccess <= f.executionLimit &&
-      claimHolds(v, FrameTransaction.proofInput(f, sigHash), f.executionLimit - warmAccess)
+      claimHolds(v, FrameTransaction.proofInput(f, sigHash40), f.executionLimit - warmAccess)
     }
 
   private val Secp256k1N: BigInt =
@@ -67,15 +68,23 @@ object ProtocolVerifiers:
 
   private def leftPadAddress(addr: Array[Byte]): ByteString = ByteString(new Array[Byte](12) ++ addr)
 
-  /** `secp256k1_verifier`: exactly 129 bytes, `v` in {0, 1}, `0 < r < N`, low `s`, and the recovered signer is `key`.
+  /** The two length bytes a `SECP256K1_VERIFIER` claim starts with: a 32-byte key (the address) and a 32-byte `msg`. */
+  private val Secp256k1ClaimLengths: ByteString = ByteString(32, 32)
+
+  /** The length of a `SECP256K1_VERIFIER` input: `0x2020 || key (32) || msg (32) || v (1) || r (32) || s (32)` = 131.
+    */
+  val Secp256k1InputSize: Int = 2 + 64 + 65
+
+  /** `secp256k1_verifier`: exactly 131 bytes led by `0x2020`, `v` in {0, 1}, `0 < r < N`, low `s`, and the recovered
+    * signer is `key`.
     */
   def secp256k1(input: ByteString): Boolean =
-    input.length == 129 && {
-      val key = input.take(32)
-      val msg = input.slice(32, 64).toArray
-      val v = input(64) & 0xff
-      val r = BigInt(1, input.slice(65, 97).toArray)
-      val s = BigInt(1, input.slice(97, 129).toArray)
+    input.length == Secp256k1InputSize && input.take(2) == Secp256k1ClaimLengths && {
+      val key = input.slice(2, 34)
+      val msg = input.slice(34, 66).toArray
+      val v = input(66) & 0xff
+      val r = BigInt(1, input.slice(67, 99).toArray)
+      val s = BigInt(1, input.slice(99, 131).toArray)
       v <= 1 && r > 0 && r < Secp256k1N && s > 0 && s <= Secp256k1N / 2 &&
       ECDSASignature(r, s, BigInt(v + ECDSASignature.negativePointSign))
         .publicKey(msg)

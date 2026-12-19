@@ -43,9 +43,15 @@ object FrameTestTxs:
       ByteString(java.nio.ByteBuffer.allocate(8).putLong(deadline).array())
     )
 
+  /** The 66-byte claim `0x2020 || leftpad32(key) || msg` (EIP-8141 @ e20631d9 "Proof Frames"); a zero `msg` stands for
+    * the signature hash.
+    */
+  def addressClaim(key: Address, msg: ByteString = Zero32): ByteString =
+    FrameTransaction.encodeClaim(FrameTransaction.addressKey(key), msg)
+
   /** A proof frame to a contract verifier at `verifier` (its claim is decided by running its code). */
   def contractProof(verifier: Address, key: Address): Frame =
-    Frame(Frame.ModeProof, 0, Some(verifier), 30_000, 0, 0, word(key.toUInt256.toBigInt) ++ Zero32)
+    Frame(Frame.ModeProof, 0, Some(verifier), 30_000, 0, 0, addressClaim(key))
 
   /** A DEFAULT frame with flags 0 directly after the proof frames: the prefix's `deploy`. */
   def deploy(factory: Address = Address(0xfac), exec: BigInt = 50_000, state: BigInt = 0): Frame =
@@ -118,7 +124,7 @@ object FrameTestTxs:
       proofExec,
       0,
       0,
-      word(Address(key).toUInt256.toBigInt) ++ Zero32 ++ ByteString(new Array[Byte](65))
+      addressClaim(Address(key)) ++ ByteString(new Array[Byte](65))
     )
     val proofs = keys.map(placeholder).toVector
     val unsigned = FrameTransaction(
@@ -134,6 +140,6 @@ object FrameTestTxs:
     val sigHash = FrameTransaction.signatureHash(unsigned).toArray
     val signedProofs = keys.zip(proofs).map { case (key, proof) =>
       val sig = ECDSASignature.sign(sigHash, key)
-      proof.copy(data = proof.data.take(64) ++ ByteString((sig.v - 27).toByte) ++ word(sig.r) ++ word(sig.s))
+      proof.copy(data = proof.data.take(66) ++ ByteString((sig.v - 27).toByte) ++ word(sig.r) ++ word(sig.s))
     }
     unsigned.copy(frames = (signedProofs ++ frames).toVector)
