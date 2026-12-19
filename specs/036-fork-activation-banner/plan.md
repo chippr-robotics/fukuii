@@ -17,7 +17,7 @@ the import path: import publishes and moves on.
 - Chains: ETC (block-number and timestamp forks, through `EtcForkSchedule`) and ETH (timestamp forks). Both reach
   `ForkActivation`.
 - Fork names: `MilestoneLog.namedMilestones`, the same list the startup "Protocol schedule milestones" line prints
-  (FR-012). The banner adds two nicknames, Glamsterdam and Hegotá, for display only.
+  (FR-012). An Ethereum upgrade is shown by its name, Glamsterdam or Hegotá (the schedule keys stay `amsterdam`/`bogota`); ETC's are Wasp and Stinger.
 - Fork ids: `ForkId.create(genesisHash, genesisTimestamp, config)(number, timestamp)`, the EIP-2124 code the
   handshake uses, evaluated at the parent and at the crossing block (FR-003, FR-008).
 

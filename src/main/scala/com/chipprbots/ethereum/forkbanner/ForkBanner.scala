@@ -49,8 +49,10 @@ object ForkBanner:
 
   val Title: String = "=====  *  .  +   F O R K   A C T I V A T E D   +  .  *  ====="
 
-  /** What the community calls an execution-layer fork, shown beside its name. */
-  val Nicknames: Map[String, String] = Map("Amsterdam" -> "Glamsterdam", "Bogota" -> "Hegota")
+  /** The fork as it is named: an Ethereum upgrade by its combined name (the execution-layer half, `Amsterdam`, is the
+    * schedule's key). ETC's forks, Wasp and Stinger, are named as the schedule names them.
+    */
+  val DisplayNames: Map[String, String] = Map("Amsterdam" -> "Glamsterdam", "Bogota" -> "Hegotá")
 
   /** The public networks by chain id, as people name them. */
   val NetworkNames: Map[BigInt, String] = Map(
@@ -65,12 +67,20 @@ object ForkBanner:
 
   private val Abbreviations: Map[String, String] = Map("etc" -> "Ethereum Classic", "eth" -> "Ethereum")
 
-  /** The fork names, each with its nickname: `Amsterdam (Glamsterdam)`, `Osaka + BPO1`. */
-  def forkNames(forks: Seq[String]): String =
-    ascii(forks.map(n => Nicknames.get(n).fold(n)(nick => s"$n ($nick)")).mkString(" + "))
+  /** The fork names for the log, in ASCII: `Glamsterdam`, `Hegota`, `Osaka + BPO1`. */
+  def forkNames(forks: Seq[String]): String = ascii(displayNames(forks))
 
-  /** `s` with anything but printable ASCII as `?` (FR-007): a name from a configuration can hold anything. */
-  def ascii(s: String): String = s.map(ch => if ch >= ' ' && ch <= '~' then ch else '?')
+  /** The fork names as the TUI shows them, accents kept: `Hegotá`. */
+  def displayNames(forks: Seq[String]): String = forks.map(n => DisplayNames.getOrElse(n, n)).mkString(" + ")
+
+  /** `s` in printable ASCII (FR-007): accents dropped (`Hegotá` is `Hegota`), anything else `?`; a name from a
+    * configuration can hold anything.
+    */
+  def ascii(s: String): String =
+    java.text.Normalizer
+      .normalize(s, java.text.Normalizer.Form.NFD)
+      .replaceAll("\\p{M}", "")
+      .map(ch => if ch >= ' ' && ch <= '~' then ch else '?')
 
   /** The network as people name it, with the configured name where that says something else: `Sepolia`, `Ethereum
     * Classic`, `Mordor (my-mordor)`, `devnet-7`.

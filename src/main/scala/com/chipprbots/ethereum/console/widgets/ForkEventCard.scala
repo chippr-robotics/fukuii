@@ -106,7 +106,7 @@ private[console] object ForkEventCard:
           width,
           Seq(
             text(
-              s"${c.g.celebration.text} Fork ${ForkBanner.forkNames(crossing.forks)} activated ${c.g.dot.text} block " +
+              s"${c.g.celebration.text} Fork ${ForkBanner.displayNames(crossing.forks)} activated ${c.g.dot.text} block " +
                 s"${formatNumber(crossing.number.toLong)} ${c.g.dot.text} Esc",
               titleStyle(c)
             )
@@ -185,7 +185,7 @@ private[console] object ForkEventCard:
       Seq(
         text(s"$cel F O R K   A C T I V A T E D $cel", titleStyle(c))
       ) ++ Option.unless(compact)(text("", c.t.value)) ++ Seq(
-        text(s" ${ForkBanner.forkNames(x.forks)} ", c.t.accent),
+        text(s" ${ForkBanner.displayNames(x.forks)} ", c.t.accent),
         field("network", s"${ForkBanner.networkName(x.network, x.chainId)} $dot chain ${x.chainId}"),
         field("block", formatNumber(x.number.toLong))
       ) ++ hashRows.zipWithIndex.map((part, i) => field(if i == 0 then "hash" else "", part)) ++ Seq(

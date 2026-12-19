@@ -72,8 +72,11 @@ class ForkBannerSpec extends AnyFlatSpec with Matchers:
     boxOf(crossing()).find(_.startsWith("| timestamp")).get should include("2026-12-11 14:40:00 UTC")
   }
 
-  it should "name a fork with its nickname, and the network once (FR-012)" taggedAs UnitTest in {
-    ForkBanner.forkNames(Seq("Amsterdam")) shouldBe "Amsterdam (Glamsterdam)"
+  it should "name a fork as it is named (Glamsterdam, Hegota; Wasp, Stinger), and the network once (FR-012)" taggedAs UnitTest in {
+    ForkBanner.forkNames(Seq("Amsterdam")) shouldBe "Glamsterdam"
+    ForkBanner.forkNames(Seq("Bogota")) shouldBe "Hegota" // ASCII in the log (FR-007)
+    ForkBanner.displayNames(Seq("Bogota")) shouldBe "Hegotá" // the TUI keeps the accent
+    ForkBanner.forkNames(Seq("Wasp", "Stinger")) shouldBe "Wasp + Stinger"
     ForkBanner.forkNames(Seq("Osaka", "BPO1")) shouldBe "Osaka + BPO1"
     ForkBanner.networkName("sepolia", 11155111) shouldBe "Sepolia"
     ForkBanner.networkName("etc", 61) shouldBe "Ethereum Classic"

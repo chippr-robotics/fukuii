@@ -83,7 +83,7 @@ private[console] object ChainPanel:
           fit(
             concat(
               text(s"   ${c.g.celebration.text} ", c.t.healthy),
-              text(ForkBanner.forkNames(x.forks) + "  ", c.t.label),
+              text(ForkBanner.displayNames(x.forks) + "  ", c.t.label),
               text(parts.mkString(s" $dot "), c.t.value)
             ),
             w,
