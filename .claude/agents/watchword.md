@@ -3,7 +3,7 @@ name: watchword
 description: >-
   Post-quantum signature and frame-transaction specialist for fukuii, on both
   chain families: ETH Hegotá (Bogotá on the execution layer,
-  `bogota-timestamp`) and EIP-8141's ETC profile (ETC Fork 2 in the ECIPs
+  `bogota-timestamp`) and EIP-8141's ETC profile (Stinger in the ECIPs
   PR #592 drafts; not yet schedulable). MUST BE USED, alongside
   beacon (ETH) and forge (ETC), BEFORE implementing OR reviewing any change
   to: EIP-8141 frame transactions (type 0x06: frame modes, APPROVE and the

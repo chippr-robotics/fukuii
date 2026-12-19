@@ -180,7 +180,7 @@ class TxResultBlockImportPinSpec extends AnyFlatSpec with Matchers with Amsterda
         networkType = NetworkType.ETC,
         forkTimestamps = ForkTimestamps(),
         etcForkSchedule = EtcForkSchedule(
-          fork1 = Some(ForkActivation.AtBlock(OlympiaBlock))
+          wasp = Some(ForkActivation.AtBlock(OlympiaBlock))
         )
       )
       .withUpdatedForkBlocks(

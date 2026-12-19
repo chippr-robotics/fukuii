@@ -164,9 +164,9 @@ object GraphQLSchema:
 
   /** The price a mined transaction paid per gas, as geth's `Transaction.EffectiveGasPrice` and `GasPrice` resolvers
     * compute it for a block that has a base fee: min(feeCap, baseFee + tip) for the fee-market types, the gas price for
-    * the others. Without a base fee (pre-London/pre-ETC Fork 1 block, or a pending transaction) it is the fee cap,
-    * which `tx.gasPrice` is for every type. A blob-carrying frame transaction's price (EIP-8141 GASPRICE) reads the
-    * block's blob base fee, as `TransactionReceiptResponse` does.
+    * the others. Without a base fee (pre-London/pre-Wasp block, or a pending transaction) it is the fee cap, which
+    * `tx.gasPrice` is for every type. A blob-carrying frame transaction's price (EIP-8141 GASPRICE) reads the block's
+    * blob base fee, as `TransactionReceiptResponse` does.
     */
   private def paidGasPrice(
       tx: Transaction,

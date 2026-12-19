@@ -385,8 +385,8 @@ class EthInfoService(
     cancun ++ prague ++ amsterdam ++ eip8483
 
   /** EIP-7910 response for ETC/Mordor: the block-numbered ladder (Frontier to Spiral), then the forks after Spiral that
-    * the chain schedules (ETC Fork 1, ETC Fork 2; spec 032, B-760), each row keyed on its own activation,
-    * `activationBlock` or `activationTime`.
+    * the chain schedules (Wasp, Stinger; spec 032, B-760), each row keyed on its own activation, `activationBlock` or
+    * `activationTime`.
     *
     * Each row's precompiles are the set the EVM runs at that activation, [[PrecompiledContracts.getContracts]] on
     * `EvmConfig.forBlock` there, under their EIP-7910 names, so the advertised set cannot drift from the executed one.

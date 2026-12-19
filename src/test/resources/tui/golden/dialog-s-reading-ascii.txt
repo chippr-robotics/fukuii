@@ -7,7 +7,7 @@
  Sync    + at head                                                              
    Blocks   ~o[COMPLETE +]@@                21,884,102                          
 --------------------------------------------------------------------------------
- Forks   Spiral + ===================================> ETC Fork 1 not scheduled 
+ Forks   Spiral + =========================================> Wasp not scheduled 
      ----------------------------------------------------------------------     
      Disrupt: peer block address=203.0.113.7                                    
      Reading what this would change..                                           

@@ -78,12 +78,12 @@ load_net() {
 
 # require_fork_schedule: after load_net, in the commands that run or check the fork schedule (start.sh, check.sh).
 # stop.sh, connect.sh, load.sh and make-fork.sh do not read it, so a net from before spec 032 slice 6 can still be
-# stopped. Such a net.env has OLYMPIA_BLOCK, or (before B-760) BASTION_BLOCK and ZERO_BLOCK, and no FORK1_BLOCK: say so,
+# stopped. Such a net.env has OLYMPIA_BLOCK, or (before B-760) BASTION_BLOCK and ZERO_BLOCK, and no WASP_BLOCK: say so,
 # not "unbound variable".
 require_fork_schedule() {
-  [ -n "${FORK1_BLOCK:-}" ] && [ -n "${FORK2_BLOCK:-}" ] ||
-    die "$NET_DIR/net.env predates B-760 (it has no FORK1_BLOCK/FORK2_BLOCK; Olympia, Bastion and Olympia Zero are" \
-      "retired): re-run init.sh --force with --etc-fork-1-block, and start the nodes from fresh datadirs"
+  [ -n "${WASP_BLOCK:-}" ] && [ -n "${STINGER_BLOCK:-}" ] ||
+    die "$NET_DIR/net.env predates B-760 (it has no WASP_BLOCK/STINGER_BLOCK; Olympia, Bastion and Olympia Zero are" \
+      "retired): re-run init.sh --force with --wasp-block, and start the nodes from fresh datadirs"
 }
 
 # nodes.tsv columns: name kind host p2p_port rpc_port metrics_port mine coinbase

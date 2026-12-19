@@ -57,8 +57,8 @@ class DatadirCompatibilitySpec extends AnyFlatSpec with Matchers:
   }
 
   it should "accept scheduling an ETC fork that was unscheduled, ahead of the head" taggedAs UnitTest in {
-    val recorded = mordor.withValue("etc-fork-1-block-number", DatadirChainRecord.Never)
-    val requested = mordor.withValue("etc-fork-1-block-number", "5000")
+    val recorded = mordor.withValue("wasp-block-number", DatadirChainRecord.Never)
+    val requested = mordor.withValue("wasp-block-number", "5000")
     DatadirCompatibility.check(recorded, requested, at(1000)) shouldBe Right(Some(requested))
   }
 
@@ -202,9 +202,9 @@ class DatadirCompatibilitySpec extends AnyFlatSpec with Matchers:
 
   it should "accept moving an ETC fork from a block number to a timestamp while both are ahead" taggedAs UnitTest in {
     val recorded =
-      mordor.copy(schedule = mordor.schedule - "etc-fork-1-timestamp" + ("etc-fork-1-block-number" -> "5000"))
+      mordor.copy(schedule = mordor.schedule - "wasp-timestamp" + ("wasp-block-number" -> "5000"))
     val requested =
-      mordor.copy(schedule = mordor.schedule - "etc-fork-1-block-number" + ("etc-fork-1-timestamp" -> "9000000000"))
+      mordor.copy(schedule = mordor.schedule - "wasp-block-number" + ("wasp-timestamp" -> "9000000000"))
     DatadirCompatibility.check(recorded, requested, at(1000, Some(1_700_000_000L))) shouldBe Right(Some(requested))
     errorsOf(DatadirCompatibility.check(recorded, requested, at(6000, Some(1_700_000_000L)))).map(_.name) shouldBe List(
       "ForkScheduleIncompatible"

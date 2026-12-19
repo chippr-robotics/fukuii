@@ -184,8 +184,8 @@ ETC chain files activate forks by block number:
   mystique-block-number = "14525000" # London without EIP-1559 (EIP-3529)
   spiral-block-number = "19250000"  # Shanghai subset (EIP-3855, EIP-3651, EIP-3860)
 
-  # The forks after Spiral (B-760: etc-fork-1, etc-fork-2; each <name>-block-number or <name>-timestamp;
-  # etc-fork-2-* is refused at load until it matches the ECIPs PR #592 Fork 2 draft, B-925)
+  # The forks after Spiral (B-760: wasp, stinger; each <name>-block-number or <name>-timestamp;
+  # stinger-* is refused at load until it matches the ECIPs PR #592 Stinger draft, B-925)
   # are unscheduled, as on ETC mainnet and Mordor. olympia-block-number (the retired Olympia bundle) set to
   # "1000000000000000000" is accepted with a warning; any other value is refused at startup.
 }
