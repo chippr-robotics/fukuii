@@ -754,30 +754,29 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
         header
       )(using bogota)
       .fold(e => fail(e.reason), identity)
-    only(result).frames.drop(2).map(_.status).forall(_ == 1) shouldBe true
+    // The create and identity frames succeed; each test asserts the statuses of its own `after` frames.
+    only(result).frames.slice(2, 4).map(_.status).forall(_ == 1) shouldBe true
     (result, created)
 
   "A frame targeting a precompile" should "keep the deletions an earlier frame scheduled" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    // Factory: CREATE(0, 30, 2) of the initcode 0x30ff, SELFDESTRUCT(ADDRESS): a contract destroyed in the transaction
-    // that created it (EIP-6780), so it is scheduled for deletion at the end of the transaction. The identity frame
-    // after it hands back no deletions of its own; the transaction's set must still hold the address.
+    // Factory: CREATE(0, 30, 2) of the initcode 0x30ff, SELFDESTRUCT(ADDRESS). Since #12946 a SELFDESTRUCT in a frame
+    // transaction reverts its call frame (B-1013), here the initcode, so the CREATE fails and pushes 0: no account is
+    // left, as before, but because nothing was created rather than because a deletion was scheduled.
     val (result, created) = createThenPrecompile("6130ff5f52" + "6002601e5ff000", Vector.empty)
     result.worldState.getAccount(created) shouldBe None
   }
 
-  it should "keep the addresses an earlier frame created, for EIP-6780 in a later frame" taggedAs (
+  it should "leave a contract an earlier frame created in place when a later frame SELFDESTRUCTs it (EIP-8141 #12946)" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    // The address held 1 wei before the transaction, so only the transaction's created set (not "absent from the
-    // pre-state") tells a later SELFDESTRUCT that the contract is new. Factory: CREATE(0, 22, 10) of initcode
-    // RETURN(30, 2) over 0x30ff; the runtime 0x30ff is SELFDESTRUCT(ADDRESS). The last frame calls it: created in this
-    // transaction, so the account is scheduled for deletion, which at Bogota clears nonce, code and storage and keeps
-    // the balance (execution-specs `clear_account_preserving_balance`; the sweep to itself moves nothing). Had the
-    // identity frame dropped the created set, SELFDESTRUCT would only sweep, leaving the code and nonce 1 in place.
+    // Until #12946 this pinned EIP-6780 across frames: the created set reached the last frame, so SELFDESTRUCT deleted
+    // the new contract. SELFDESTRUCT now reverts its call frame in any frame transaction (B-1013, EELS#4199), so the
+    // contract the factory created keeps its code, its creation nonce and the 1 wei it held before the transaction.
+    // Factory: CREATE(0, 22, 10) of initcode RETURN(30, 2) over 0x30ff; the runtime 0x30ff is SELFDESTRUCT(ADDRESS).
     val Factory = Address(Hex.decode("0000000000000000000000000000000000fac701"))
     val child = com.chipprbots.ethereum.jsonrpc.CallErrors.createAddress(Factory, 0)
     val destroy = frame(Frame.ModeSender, 0, Some(child), 50000, 0)
@@ -787,8 +786,9 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       _.saveAccount(child, Account(nonce = UInt256(0), balance = UInt256(1)))
     )
     created shouldBe child
-    result.worldState.getCode(created) shouldBe ByteString.empty
-    result.worldState.getAccount(created) shouldBe Some(Account(nonce = UInt256(0), balance = UInt256(1)))
+    only(result).frames(4).status shouldBe 0 // the destroy frame's call reverted
+    result.worldState.getCode(created) shouldBe ByteString(Hex.decode("30ff"))
+    result.worldState.getAccount(created).map(a => (a.nonce, a.balance)) shouldBe Some((UInt256(1), UInt256(1)))
   }
 
   // ── EIP-7851 with EIP-8141's default code: the set-delegate operation (spec 033 T017) ──
