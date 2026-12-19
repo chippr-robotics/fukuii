@@ -505,6 +505,50 @@ class StxLedgerSpec extends AnyFlatSpec with Matchers with EitherValues with Log
     stxLedger.binarySearchGasEstimation(stx, genesisHeader, stxLedger.worldAt(genesisHeader)) should be > BigInt(0)
     codeStore.get(runtimeHash) shouldBe None
 
+  // B-1054: a contract that calls itself until the EVM refuses the call at depth 1,025 overflowed the 1 MiB stack of the
+  // thread that imported ETC mainnet block 1,431,916. The EVM now runs on its own threads, whatever thread asks.
+  it should "run a call 1,025 frames deep for eth_call and for block import, from a caller with a 256 KiB stack" taggedAs (
+    UnitTest,
+    StateTest
+  ) in new HiveGraphQLScenarioSetup:
+    // Frontier: PUSH1 0 x5, ADDRESS, PUSH1 0x40, GAS, SUB, CALL, STOP. It calls itself with all its gas but 64.
+    val deepAddress: Address = Address(0xdee9)
+    val deepCode: ByteString = ByteString(Hex.decode("600060006000600060003060405a03f100"))
+    val world: InMemoryWorldStateProxy =
+      worldWithAccount.saveAccount(deepAddress, Account.empty()).saveCode(deepAddress, deepCode)
+    val tx: LegacyTransaction =
+      LegacyTransaction(0, GasPrice.Zero, lastBlockGasLimit, deepAddress, 0, ByteString.empty)
+    val stx: SignedTransaction = SignedTransaction(tx, noSignature)
+    val stxWithSender: SignedTransactionWithSender = SignedTransactionWithSender(stx, fromAddress)
+    val ledger: StxLedger = stxLedger
+    val preparator: BlockPreparator = mining.blockPreparator
+
+    /** `body` on a new thread with a 256 KiB stack. */
+    def onSmallStack[A](body: => A): A =
+      val outcome = new java.util.concurrent.atomic.AtomicReference[Either[Throwable, A]](
+        Left(new IllegalStateException("did not run"))
+      )
+      val work: Runnable = () =>
+        try outcome.set(Right(body))
+        catch case e: Throwable => outcome.set(Left(e))
+      val thread = new Thread(null, work, "small-stack-caller", 256L * 1024)
+      thread.start()
+      thread.join()
+      outcome.get.fold(e => throw e, identity)
+
+    val tracer = new com.chipprbots.ethereum.vm.DeepCalls.DepthTracer
+    val traced: TxResult =
+      onSmallStack(ledger.simulateTransactionWithTracer(stxWithSender, block32Header, world, Some(tracer)))
+    traced.vmError shouldBe None
+    tracer.deepest shouldBe com.chipprbots.ethereum.vm.EvmConfig.MaxCallDepth
+
+    val called: TxResult = onSmallStack(ledger.simulateTransaction(stxWithSender, block32Header, world))
+    val imported: TxResult = onSmallStack(preparator.executeTransaction(stx, fromAddress, block32Header, world))
+    called.vmError shouldBe None
+    imported.vmError shouldBe None
+    called.gasUsed shouldBe traced.gasUsed
+    imported.gasUsed shouldBe called.gasUsed
+
   // migrated from old LedgerSpec
   "binaryChop" should "properly find minimal required gas limit to execute transaction" in new BinarySimulationChopSetup:
     testGasValues.foreach { minimumRequiredGas =>

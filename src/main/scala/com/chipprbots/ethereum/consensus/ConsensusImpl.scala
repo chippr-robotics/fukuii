@@ -45,6 +45,7 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteStringUtils
 import com.chipprbots.ethereum.utils.Hex
 import com.chipprbots.ethereum.utils.Logger
+import com.chipprbots.ethereum.vm.EvmThreads
 
 class ConsensusImpl(
     blockchainReader: BlockchainReader,
@@ -150,7 +151,7 @@ class ConsensusImpl(
     * @param branch
     *   the new branch as a sorted list of blocks. Its parent must be in the current best branch
     * @param blockExecutionScheduler
-    *   threadPool on which the execution should be run
+    *   not where the branch executes: every branch executes on an EVM thread (`EvmThreads`, B-1054)
     * @param blockchainConfig
     *   blockchain configuration
     * @return
@@ -192,25 +193,28 @@ class ConsensusImpl(
       currentBestHeader: BlockHeader,
       currentBestBlockWeight: ChainWeight,
       accessLists: Map[ByteString, BlockAccessList]
-  )(implicit
-      blockExecutionScheduler: IORuntime,
-      blockchainConfig: BlockchainConfig
-  ): IO[ConsensusResult] =
+  )(implicit blockchainConfig: BlockchainConfig): IO[ConsensusResult] =
+
+    // Every branch is executed on an EVM thread, whose stack holds the deepest execution the EVM allows (B-1054), as
+    // one synchronous step: its locks, its read scope and its import profile are that thread's, and no transaction
+    // hops. The EVM threads may block, so the waits below are no work of the compute pool's either.
+    def onEvmThread(step: => ConsensusResult): IO[ConsensusResult] =
+      IO.delay(step).evalOn(EvmThreads.executionContext)
 
     val consensusResult: IO[ConsensusResult] =
       if blockchainReader.holdsStateInPlace then
         if currentBestHeader.hash == branch.head.header.parentHash then
-          IO.delay(importToTop(branch, currentBestBlockWeight, accessLists)).evalOn(blockExecutionScheduler.compute)
+          onEvmThread(importToTop(branch, currentBestBlockWeight, accessLists))
         else
           // on the unified layout a branch that is adopted moves the head with the state, under the state lock and
           // behind any move under way: on a thread that may block (spec 018 C4e; forge)
-          IO.blocking(importToNewBranch(branch, currentBestHeader, currentBestBlockWeight, accessLists))
+          onEvmThread(importToNewBranch(branch, currentBestHeader, currentBestBlockWeight, accessLists))
       else
         // On the hash layout a branch is executed and settled under the head's lock, as go-ethereum's insertChain holds
         // `chainmu`, and a batch onto the head is executed under it a hold at a time (B-511): a fork choice or a
         // payload's entry waits for it, and the head a batch is weighed against is the head as it is once the lock is
         // held. On a thread that may block: the wait for the lock is no work of the compute pool's.
-        IO.blocking(onTheHashLayout(branch, currentBestHeader, currentBestBlockWeight, accessLists))
+        onEvmThread(onTheHashLayout(branch, currentBestHeader, currentBestBlockWeight, accessLists))
 
     consensusResult.flatTap(result => IO(measureBlockMetrics(result)))
 

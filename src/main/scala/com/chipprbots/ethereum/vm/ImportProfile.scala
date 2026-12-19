@@ -84,9 +84,10 @@ object ImportProfile:
       prefetch: Option[PrefetchStats] = None
   )
 
+  // The owner's work on an EVM thread is the owner's (EvmThreads, B-1054): a VM.run the owner hands to one is counted.
   private def counting: Boolean =
     val o = owner
-    o != null && (o eq Thread.currentThread)
+    o != null && ((o eq Thread.currentThread) || (o eq EvmThreads.onBehalfOf))
 
   /** Starts timing a block on the calling thread. A second `begin` before `end` (nested import) is ignored. */
   def begin(): Boolean =

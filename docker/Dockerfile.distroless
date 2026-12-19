@@ -164,7 +164,7 @@ VOLUME ["/app/data", "/app/conf"]
 # envelope of src/universal/conf/application.ini (the other images' bin/fukuii applies it) is repeated here.
 # Keep the two in step. The ReduceAllocationMerges and Base64 flags come from JDK_JAVA_OPTIONS above. These
 # arguments follow JDK_JAVA_OPTIONS and JAVA_TOOL_OPTIONS, so they take precedence over both; to change the
-# heap, override the entrypoint.
+# heap, override the entrypoint. -Xss1M is not the EVM's stack: the EVM runs on threads made with their own (B-1054).
 ENTRYPOINT ["java", \
     "-Xmx3g", \
     "-Xms1g", \
