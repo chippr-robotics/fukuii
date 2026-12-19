@@ -17,11 +17,11 @@ import com.chipprbots.ethereum.domain.FrameTransaction
   *
   * A protocol verifier is not a precompile: only a PROOF frame targeting its address evaluates it. Its input is the
   * frame's resolved claim `k || m || key || msg`, both length bytes included, then the `proof` (EIP-8141 @ e20631d9,
-  * EIPs PR-12931; secp256k1 takes `k = m = 32`, leanSPHINCS `k = m = 40`, EIPs#12932). The claim holds iff the
-  * frame's remaining execution gas covers the verifier's cost AND the proof is a valid signature of `msg` under `key`;
-  * the gas is compared first, so no verification runs on a budget that does not pay for it. Every other call to the address halts in the called context;
-  * that rule, and the delegation-to-verifier rule, live in the VM (EIP-8141 slice 8, T084a) and read
-  * [[isProtocolVerifier]].
+  * EIPs PR-12931; secp256k1 takes `k = m = 32`, leanSPHINCS `k = m = 40`, EIPs#12932). The claim holds iff the frame's
+  * remaining execution gas covers the verifier's cost AND the proof is a valid signature of `msg` under `key`; the gas
+  * is compared first, so no verification runs on a budget that does not pay for it. Every other call to the address
+  * halts in the called context; that rule, and the delegation-to-verifier rule, live in the VM (EIP-8141 slice 8,
+  * T084a) and read [[isProtocolVerifier]].
   *
   * Verification only: fukuii never signs with these schemes (watchword rule 6). secp256k1 is the vetted BouncyCastle
   * recovery the client already uses ([[ECDSASignature]]); leanSPHINCS is [[LeanSphincs]], the port of ethereum/

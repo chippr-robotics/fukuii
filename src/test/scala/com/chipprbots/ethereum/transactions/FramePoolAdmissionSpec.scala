@@ -125,9 +125,9 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
     SignedTransactionWithSender.statelessRejection(SignedTransaction(signedSelfRelay), rules) shouldBe None
   }
 
-  /** The leanSPHINCS frame of EIP-8141's mixed signature vector (lean-sphincs 27c690a4, EIPs#12932): the claim
-    * `40 || 40 || pk || msg` with the signature as its proof. Its msg is carried literally (the vector's wideSigHash,
-    * not zero), so the claim does not depend on the transaction's signature hash.
+  /** The leanSPHINCS frame of EIP-8141's mixed signature vector (lean-sphincs 27c690a4, EIPs#12932): the claim `40 ||
+    * 40 || pk || msg` with the signature as its proof. Its msg is carried literally (the vector's wideSigHash, not
+    * zero), so the claim does not depend on the transaction's signature hash.
     */
   private lazy val leanSphincsProof: Frame =
     val src = Source.fromResource("eip8141/lean-sphincs-27c690a4/eip-mixed-signatures.txt")
