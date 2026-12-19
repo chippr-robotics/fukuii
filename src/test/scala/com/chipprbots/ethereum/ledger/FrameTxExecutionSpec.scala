@@ -915,30 +915,29 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
         header
       )(using bogota)
       .fold(e => fail(e.reason), identity)
-    only(result).frames.drop(2).map(_.status).forall(_ == 1) shouldBe true
+    // The create and identity frames succeed; each test asserts the statuses of its own `after` frames.
+    only(result).frames.slice(2, 4).map(_.status).forall(_ == 1) shouldBe true
     (result, created)
 
   "A frame targeting a precompile" should "keep the deletions an earlier frame scheduled" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    // Factory: CREATE(0, 30, 2) of the initcode 0x30ff, SELFDESTRUCT(ADDRESS): a contract destroyed in the transaction
-    // that created it (EIP-6780), so it is scheduled for deletion at the end of the transaction. The identity frame
-    // after it hands back no deletions of its own; the transaction's set must still hold the address.
+    // Factory: CREATE(0, 30, 2) of the initcode 0x30ff, SELFDESTRUCT(ADDRESS). Since #12946 a SELFDESTRUCT in a frame
+    // transaction reverts its call frame (B-1013), here the initcode, so the CREATE fails and pushes 0: no account is
+    // left, as before, but because nothing was created rather than because a deletion was scheduled.
     val (result, created) = createThenPrecompile("6130ff5f52" + "6002601e5ff000", Vector.empty)
     result.worldState.getAccount(created) shouldBe None
   }
 
-  it should "keep the addresses an earlier frame created, for EIP-6780 in a later frame" taggedAs (
+  it should "leave a contract an earlier frame created in place when a later frame SELFDESTRUCTs it (EIP-8141 #12946)" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    // The address held 1 wei before the transaction, so only the transaction's created set (not "absent from the
-    // pre-state") tells a later SELFDESTRUCT that the contract is new. Factory: CREATE(0, 22, 10) of initcode
-    // RETURN(30, 2) over 0x30ff; the runtime 0x30ff is SELFDESTRUCT(ADDRESS). The last frame calls it: created in this
-    // transaction, so the account is scheduled for deletion, which at Bogota clears nonce, code and storage and keeps
-    // the balance (execution-specs `clear_account_preserving_balance`; the sweep to itself moves nothing). Had the
-    // identity frame dropped the created set, SELFDESTRUCT would only sweep, leaving the code and nonce 1 in place.
+    // Until #12946 this pinned EIP-6780 across frames: the created set reached the last frame, so SELFDESTRUCT deleted
+    // the new contract. SELFDESTRUCT now reverts its call frame in any frame transaction (B-1013, EELS#4199), so the
+    // contract the factory created keeps its code, its creation nonce and the 1 wei it held before the transaction.
+    // Factory: CREATE(0, 22, 10) of initcode RETURN(30, 2) over 0x30ff; the runtime 0x30ff is SELFDESTRUCT(ADDRESS).
     val Factory = Address(Hex.decode("0000000000000000000000000000000000fac701"))
     val child = com.chipprbots.ethereum.jsonrpc.CallErrors.createAddress(Factory, 0)
     val destroy = frame(Frame.ModeSender, 0, Some(child), 50000, 0)
@@ -948,8 +947,9 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       _.saveAccount(child, Account(nonce = UInt256(0), balance = UInt256(1)))
     )
     created shouldBe child
-    result.worldState.getCode(created) shouldBe ByteString.empty
-    result.worldState.getAccount(created) shouldBe Some(Account(nonce = UInt256(0), balance = UInt256(1)))
+    only(result).frames(4).status shouldBe 0 // the destroy frame's call reverted
+    result.worldState.getCode(created) shouldBe ByteString(Hex.decode("30ff"))
+    result.worldState.getAccount(created).map(a => (a.nonce, a.balance)) shouldBe Some((UInt256(1), UInt256(1)))
   }
 
   // ── EIP-7851 with EIP-8141's default code: the set-delegate operation (spec 033 T017) ──
@@ -1019,4 +1019,97 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       case Right(r) => fail(s"executed: $r")
     err.reason should startWith("SENDER_NOT_EOA")
     err.stateBeforeError.acumReceipts.size shouldBe 1
+  }
+
+  // ── EIP-8565 VOUCH across the frames of a frame transaction ────────────────────────────────────────────────────
+  // The vouching account's code writes the vouch for the one signature the probe recovers: `VOUCH(key, calldata word)`
+  // and then reverts when that word is 2. The probe STATICCALLs ECRECOVER with that signature and stores
+  // RETURNDATASIZE at slot 1: 32 when the vouch was seen, 0 when ECRECOVER returned nothing.
+
+  private val vouchKeyPair: AsymmetricCipherKeyPair = keyPairFromPrvKey(BigInt(0x8565))
+  private val Vouchee: Address = Address(vouchKeyPair)
+  private val Prober = Address(Hex.decode("00000000000000000000000000000000000b8565"))
+  private val vouchedDigest: ByteString = kec256(ByteString("EIP-8565 frame test".getBytes("UTF-8")))
+  private val vouchedSig: ECDSASignature = ECDSASignature.sign(vouchedDigest.toArray, vouchKeyPair)
+  private val vouchedInput: ByteString =
+    vouchedDigest ++ UInt256(BigInt(vouchedSig.v.toInt)).bytes ++ UInt256(vouchedSig.r).bytes ++ UInt256(
+      vouchedSig.s
+    ).bytes
+
+  // CALLDATALOAD(0), DUP1, PUSH32 keccak256(input), VOUCH, then: JUMPI over the revert unless the word is 2
+  private val VoucheeCode: ByteString = code(
+    "600035" + "80" + "7f" + Hex.toHexString(kec256(vouchedInput).toArray) + "a5" + "6002" + "14" + "602d" + "57" +
+      "00" + "5b" + "60006000fd"
+  )
+
+  // MSTORE the four input words at 0, STATICCALL(50000, 0x01, 0, 128, 128, 32), SSTORE(1, RETURNDATASIZE)
+  private val ProberCode: ByteString = code(
+    vouchedInput
+      .grouped(32)
+      .zipWithIndex
+      .map { case (w, i) => "7f" + Hex.toHexString(w.toArray) + f"60${i * 32}%02x52" }
+      .mkString + "6020" + "6080" + "6080" + "6000" + "6001" + "61c350" + "fa" + "50" + "3d" + "6001" + "55" + "00"
+  )
+
+  private def vouchWorld: InMemoryWorldStateProxy =
+    withCode(withCode(world, Vouchee, VoucheeCode), Prober, ProberCode)
+
+  private def vouchFrame(word: Int, flags: Long = 0): Frame =
+    Frame(Frame.ModeSender, flags, Some(Vouchee), 100000, 0, 0, UInt256(word).bytes)
+  private val probeFrame: Frame = frame(Frame.ModeSender, 0, Some(Prober), 100000, 97920)
+
+  /** The probe's RETURNDATASIZE, and the frame statuses of everything between the approval and the probe. */
+  private def probed(frames: Vector[Frame]): (BigInt, Seq[Int]) =
+    val t = signed(Vector(proofPlaceholder, selfApprove) ++ frames :+ probeFrame)
+    val result = preparator
+      .executeTransactions(Seq(SignedTransaction(t)), vouchWorld, header)(using bogota)
+      .fold(e => fail(s"rejected: ${e.reason}"), identity)
+    val statuses = only(result).frames.map(_.status)
+    (result.worldState.getStorage(Prober).load(UInt256(1)), statuses.slice(2, statuses.size - 1))
+
+  "A VOUCH" should "be seen by ECRECOVER in a later frame, and not without one" taggedAs (UnitTest, ConsensusTest) in {
+    probed(Vector.empty) shouldBe (BigInt(0), Seq.empty)
+    probed(Vector(vouchFrame(1))) shouldBe (BigInt(32), Seq(1))
+  }
+
+  it should "be cleared by a later VOUCH of zero" taggedAs (UnitTest, ConsensusTest) in {
+    probed(Vector(vouchFrame(1), vouchFrame(0))) shouldBe (BigInt(0), Seq(1, 1))
+  }
+
+  it should "be undone with a frame that reverts, and kept by an earlier frame's success" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // the frame vouches and then reverts: its vouch goes with it
+    probed(Vector(vouchFrame(2))) shouldBe (BigInt(0), Seq(0))
+    // an earlier frame's vouch survives a later frame's failure
+    probed(Vector(vouchFrame(1), vouchFrame(2))) shouldBe (BigInt(32), Seq(1, 0))
+  }
+
+  it should "be undone with an atomic batch whose later frame fails" taggedAs (UnitTest, ConsensusTest) in {
+    // the first frame succeeds, the batch's last frame reverts: both are unrolled, the vouch with them
+    probed(Vector(vouchFrame(1, Frame.AtomicBatchFlag), vouchFrame(2))) shouldBe (BigInt(0), Seq(1, 0))
+  }
+
+  it should "not outlive its transaction: the next transaction of the block starts with none" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // signed(), at a given nonce
+    def signedAt(nonce: Int, frames: Vector[Frame]): FrameTransaction =
+      val unsigned = tx(frames).copy(nonce = nonce)
+      val sig = ECDSASignature.sign(FrameTransaction.signatureHash(unsigned).toArray, senderKeyPair)
+      val proof =
+        ByteString((sig.v - 27).toByte) ++ ByteString(UInt256(sig.r).bytes.toArray) ++
+          ByteString(UInt256(sig.s).bytes.toArray)
+      unsigned.copy(frames = frames.head.copy(data = frames.head.data.take(66) ++ proof) +: frames.tail)
+    val vouching = signedAt(0, Vector(proofPlaceholder, selfApprove, vouchFrame(1), probeFrame))
+    val probing = signedAt(1, Vector(proofPlaceholder, selfApprove, probeFrame))
+    def slot(txs: SignedTransaction*) =
+      preparator
+        .executeTransactions(txs, vouchWorld, header)(using bogota)
+        .fold(e => fail(s"rejected: ${e.reason}"), _.worldState.getStorage(Prober).load(UInt256(1)))
+    // the first transaction alone sees its vouch (32); with the second after it, the probe ran and saw none (0)
+    slot(SignedTransaction(vouching)) shouldBe BigInt(32)
+    slot(SignedTransaction(vouching), SignedTransaction(probing)) shouldBe BigInt(0)
   }

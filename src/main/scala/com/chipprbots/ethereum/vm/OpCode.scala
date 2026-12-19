@@ -197,9 +197,10 @@ object OpCodes:
   val AmsterdamOpCodes: List[OpCode] = List(SLOTNUM, DUPN, SWAPN, EXCHANGE) ++ OsakaOpCodes
 
   /** ETH Bogotá: Amsterdam + EIP-8141's APPROVE (0xaa) and TXPARAM..HASCLAIM (0xb0..0xb4) + EIP-7851's SETSELFDELEGATE
-    * (provisionally 0xa7, `SelfDelegateOpCode.Code`). Reached only through the Bogotá overlay of the timestamp cascade.
+    * (provisionally 0xa7, `SelfDelegateOpCode.Code`) + EIP-8565's VOUCH (tentatively 0xa5, `VouchOpCode.Code`). Reached
+    * only through the Bogotá overlay of the timestamp cascade.
     */
-  val BogotaOpCodes: List[OpCode] = SETSELFDELEGATE :: FrameOpCodes.All ++ AmsterdamOpCodes
+  val BogotaOpCodes: List[OpCode] = VOUCH :: SETSELFDELEGATE :: FrameOpCodes.All ++ AmsterdamOpCodes
 
 object OpCode:
 
@@ -1523,6 +1524,7 @@ abstract class CreateOp(code: Int, delta: Int) extends OpCode(code, delta, 1, _.
           warmAddresses = state.accessedAddresses,
           warmStorage = state.accessedStorageKeys,
           transientStorage = state.transientStorage,
+          vouchStorage = state.vouchStorage,
           pendingDelegations = state.pendingDelegations,
           precompileRelocations = state.env.precompileRelocations,
           blobVersionedHashes = state.env.blobVersionedHashes,
@@ -1593,6 +1595,7 @@ abstract class CreateOp(code: Int, delta: Int) extends OpCode(code, delta, 1, _.
               .addAccessedAddresses(result.accessedAddresses + newAddress)
               .copy(
                 transientStorage = result.transientStorage,
+                vouchStorage = result.vouchStorage,
                 pendingDelegations = result.pendingDelegations,
                 frameJournal = result.frameJournal.getOrElse(state.frameJournal)
               )
@@ -1783,6 +1786,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
       warmAddresses = stateWithDelegationWarming.accessedAddresses,
       warmStorage = state.accessedStorageKeys,
       transientStorage = state.transientStorage,
+      vouchStorage = state.vouchStorage,
       pendingDelegations = state.pendingDelegations,
       precompileRelocations = state.env.precompileRelocations,
       blobVersionedHashes = state.env.blobVersionedHashes,
@@ -1794,7 +1798,9 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
       accessRecorder = state.env.accessRecorder,
       blobBaseFeeOverride = state.env.blobBaseFeeOverride,
       frameTx = state.env.frameTx,
-      frameJournal = state.frameJournal
+      frameJournal = state.frameJournal,
+      // EIP-7851: the current account is the same one under DELEGATECALL and CALLCODE, so it is still being created
+      beingCreated = state.env.beingCreated && (this == DELEGATECALL || this == CALLCODE)
     )
 
     // Recomputed rather than threaded: the world is unchanged since `execute` decided it, so this is the
@@ -1875,6 +1881,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
           .addAccessedAddresses(result.accessedAddresses + toAddr)
           .copy(
             transientStorage = result.transientStorage,
+            vouchStorage = result.vouchStorage,
             // EIP-7851: a successful child's pending indicators are the transaction's now; a failed one's (the arm
             // above) are dropped with its other state changes.
             pendingDelegations = result.pendingDelegations,
@@ -2098,6 +2105,16 @@ case object INVALID extends OpCode(0xfe, 0, 0, _.G_zero) with ConstGas:
   * EIP-6049 does not change behavior further.
   */
 case object SELFDESTRUCT extends OpCode(0xff, 1, 0, _.G_selfdestruct):
+  /** EIP-8141 "SELFDESTRUCT" (EIP PR 12946; execution-specs PR 4199 `selfdestruct`): in a frame transaction, at any
+    * call depth, the opcode reverts the current EVM call frame with empty return data BEFORE it reads the stack, checks
+    * the static context or charges gas (a revert, not a halt: the frame's unused gas returns to its caller). `frameTx`
+    * is set only while a frame transaction executes, so every other transaction type runs the opcode as before; frame
+    * transactions exist from Bogota only.
+    */
+  override def execute[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
+    if state.env.frameTx.isDefined then state.revert(ByteString.empty)
+    else super.execute(state)
+
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     // Consumed here; on Amsterdam the state-gas shortfall after `exec` restores it (OpCode.execute's checkpoint).
     val refundAddr: Address = Address(state.stack.pop())

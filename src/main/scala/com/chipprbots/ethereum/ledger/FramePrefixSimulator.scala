@@ -145,8 +145,8 @@ object FramePrefixSimulator:
       * dependencies at the new head differs from the recorded class. This applies in either direction ... A block that
       * touches the address but leaves its class unchanged does not require revalidation"). A prefix whose inputs are
       * unchanged runs the same: its trace rules leave it no other input but the transaction, and ECRECOVER's result
-      * depends on the recovered address's class alone (a vouch adds no dependency: transient storage starts empty in
-      * every frame).
+      * depends on the recovered address's class alone (a vouch adds no dependency: the vouch storage starts empty with
+      * the transaction, so every vouch follows from the transaction and the code already tracked).
       */
     def unchangedIn(world: InMemoryWorldStateProxy): Boolean =
       !always &&

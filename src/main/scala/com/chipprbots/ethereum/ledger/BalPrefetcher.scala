@@ -87,6 +87,7 @@ object BalPrefetcher extends Logger:
       balCandidate: Option[BlockAccessList],
       committedHash: Option[ByteString],
       gasLimit: BigInt,
+      eip8483Active: Boolean,
       transactionCount: Int,
       parentStateRoot: ByteString,
       reader: Option[PrefetchNodeReader],
@@ -105,6 +106,7 @@ object BalPrefetcher extends Logger:
             bal,
             committedHash,
             gasLimit,
+            eip8483Active = eip8483Active,
             transactionCount,
             parentStateRoot,
             r,
@@ -132,6 +134,7 @@ object BalPrefetcher extends Logger:
       bal: BlockAccessList,
       committedHash: Option[ByteString],
       gasLimit: BigInt,
+      eip8483Active: Boolean,
       transactionCount: Int,
       parentStateRoot: ByteString,
       reader: PrefetchNodeReader,
@@ -188,7 +191,8 @@ object BalPrefetcher extends Logger:
       */
     private def fanOut(): Unit =
       val valid =
-        committedHash.contains(bal.hash) && bal.validateFor(transactionCount, gasLimit).isRight
+        committedHash
+          .contains(bal.hash) && bal.validateFor(transactionCount, gasLimit, eip8483Active = eip8483Active).isRight
       if valid then
         val accountTrie = MerklePatriciaTrie[Address, Account](parentStateRoot.toArray[Byte], reader.forOwner(None))(
           using

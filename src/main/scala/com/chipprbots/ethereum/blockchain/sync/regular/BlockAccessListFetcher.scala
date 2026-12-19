@@ -22,6 +22,7 @@ import com.chipprbots.ethereum.blockchain.sync.PeersClient.ResponseMessage
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockAccessList
+import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.network.PeerId
 import com.chipprbots.ethereum.network.p2p.messages.ETHPackets
 import com.chipprbots.ethereum.rlp
@@ -43,6 +44,7 @@ import com.chipprbots.ethereum.rlp.RLPValue
   */
 class BlockAccessListFetcher(
     peersClient: ActorRef[PeersClient.Command],
+    eip8483Active: BlockHeader => Boolean,
     requestTimeout: FiniteDuration = BlockAccessListFetcher.RequestTimeout,
     now: () => Long = () => System.currentTimeMillis()
 )(using scheduler: Scheduler):
@@ -137,7 +139,13 @@ class BlockAccessListFetcher(
                 BlockAccessList
                   .decode(ByteString(encoded))
                   .flatMap(bal =>
-                    bal.validateFor(block.body.transactionList.size, block.header.gasLimit.value).map(_ => bal)
+                    bal
+                      .validateFor(
+                        block.body.transactionList.size,
+                        block.header.gasLimit.value,
+                        eip8483Active(block.header)
+                      )
+                      .map(_ => bal)
                   ) match
                   // The header vouches for these bytes, so a list that does not decode or fit is no peer's fault:
                   // drop it and let execution (which checks its own) decide.

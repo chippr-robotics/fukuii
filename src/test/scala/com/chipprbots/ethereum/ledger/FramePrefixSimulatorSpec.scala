@@ -17,7 +17,6 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.transactions.FrameTestTxs
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.vm.EvmConfig
-import com.chipprbots.ethereum.vm.PrecompiledContracts
 import com.chipprbots.ethereum.vm.ProgramErrorText
 import com.chipprbots.ethereum.vm.SelfDelegateOpCode
 import com.chipprbots.ethereum.vm.ValidationPrefixTracer
@@ -441,6 +440,7 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
 
   // --- a deploy frame (slice P6): "[deploy, self_verify]" ---------------------------------------------------------
 
+  private val SetSelfDelegate = "a7"
   private val Factory = Address(Hex.decode("000000000000000000000000000000000000fac7"))
 
   /** Init code that runs `prelude` at the account it creates, then returns `Approve` as its runtime code. */
@@ -534,6 +534,28 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     deploying(Wallet, factoryCode(init)) shouldBe Left(Failure.Trace("deploy sender already has code"))
     deploying(create2Target(init), factoryCode(init), factoryAt = Delegated7702) shouldBe
       Left(Failure.Trace("delegated deploy factory"))
+  }
+
+  it should "admit SETSELFDELEGATE in the sender's initcode, and depend on the delegate's code" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // EIP-7851 "Public Mempool" (EIPs#12947, #12971): the sender is created as a delegation to Wallet, which approves
+    val init = code("73" + hex(Wallet) + SetSelfDelegate)
+    val deps = deploying(create2Target(init), factoryCode(init))
+    deps.isRight shouldBe true
+    deps.map(_.accounts(Wallet)._1) shouldBe Right(FramePrefixSimulator.Fields.Code)
+  }
+
+  it should "still refuse SETSELFDELEGATE in the factory's own code, which is not being created" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val init = code("73" + hex(Wallet) + SetSelfDelegate)
+    val banned =
+      Left(Failure.Trace(s"banned opcode ${ProgramErrorText.opCodeName(SelfDelegateOpCode.Code.toByte)}"))
+    // PUSH0, SETSELFDELEGATE in the deploy frame, run by the factory (current account: the factory)
+    deploying(create2Target(init), code("5f" + SetSelfDelegate) ++ factoryCode(init)) shouldBe banned
   }
 
   it should "refuse a deploy that leaves the sender without code, though the default code approves" taggedAs (
@@ -651,13 +673,14 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     ConsensusTest
   ) in {
     import FramePrefixSimulator.CodeClass.Rejected
-    // EIP-8151: the signer's own code writes a non-zero value at its vouch slot for this input, in transient storage,
-    // in the same frame as the recovery. Only the deploy frame of a prefix is not static, so that is where it can run.
+    // EIP-8565: the signer's own code writes a non-zero value at its vouch key for this input with VOUCH, in the same
+    // frame as the recovery (the vouch storage lasts to the end of the
+    // transaction). Only the deploy frame of a prefix is not static, so that is where it can run.
     val sig = ECDSASignature.sign(OtherDigest.toArray, signerKey)
     val input = OtherDigest ++ UInt256(BigInt(sig.v.toInt)).bytes ++ UInt256(sig.r).bytes ++ UInt256(sig.s).bytes
-    val slot = kec256(PrecompiledContracts.EllipticCurveRecovery.VouchPrefix ++ input)
-    // TSTORE(slot, 1), STOP
-    val vouching = "6001" + "7f" + Hex.toHexString(slot.toArray) + "5d" + "00"
+    val slot = kec256(input)
+    // VOUCH(slot, 1), STOP
+    val vouching = "6001" + "7f" + Hex.toHexString(slot.toArray) + "a5" + "00"
     // the factory CALLs the signer (which vouches), recovers it, and reverts unless ECRECOVER returned a word:
     // RETURNDATASIZE PUSH1 32 EQ PUSH2 <dest> JUMPI PUSH0 PUSH0 REVERT JUMPDEST
     val recovering = s"5f5f5f5f5f73${hex(Signer)}5af150" + recovers(OtherDigest)

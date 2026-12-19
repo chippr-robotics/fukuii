@@ -19,13 +19,13 @@ import com.chipprbots.ethereum.ledger.AmsterdamFixtureVectors
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
-/** EIP-8151 (ETH Bogotá): ECRECOVER restricted by the recovered account's code, with vouching. The figures are EELS
-  * `forks/bogota/vm/precompiled_contracts/ecrecover.py` at devnets/hegota/0 (58942c65): 3,000 base; on a successful
-  * recovery COLD_ACCOUNT_ACCESS (3,000 at EIP-8038) or WARM_ACCESS (100), plus WARM_ACCESS for the code read, so 6,100
-  * cold and 3,200 warm in all.
+/** EIP-8151 (ETH Bogotá) at EIPs fd8ac9a1: ECRECOVER restricted by the recovered account's code, vouching per EIP-8565
+  * (the VOUCH instruction, whose own semantics are in `Eip8565VouchSpec`). Base 2,800 (PR-12854: 3,000 - 2 *
+  * WARM_ACCESS); on a successful recovery COLD_ACCOUNT_ACCESS (3,000 at EIP-8038) or WARM_ACCESS (100), plus
+  * WARM_ACCESS for the code read, so 5,900 cold and 3,000 warm in all.
   *
-  * The known answers for the vouch prefix and slot come from an independent Keccak-256 (a stand-alone Python
-  * implementation checked against keccak256("") and against the EIP's stated VOUCH_PREFIX), not from fukuii's `kec256`.
+  * The known answer for the vouch key comes from an independent Keccak-256 (a stand-alone Python implementation checked
+  * against keccak256("")), not from fukuii's `kec256`.
   */
 // scalastyle:off magic.number
 class Eip8151EcRecoverSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVectors:
@@ -56,6 +56,7 @@ class Eip8151EcRecoverSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       header: BlockHeader,
       code: Option[ByteString] = None,
       warm: Set[Address] = Set.empty,
+      vouch: Map[(Address, StorageKey), BigInt] = Map.empty,
       transient: Map[(Address, StorageKey), BigInt] = Map.empty,
       gas: BigInt = 100_000,
       data: ByteString = input,
@@ -84,6 +85,7 @@ class Eip8151EcRecoverSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
         warmAddresses = warm,
         warmStorage = Set.empty,
         transientStorage = transient,
+        vouchStorage = vouch,
         accessRecorder = recorder
       )
     )
@@ -93,59 +95,54 @@ class Eip8151EcRecoverSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     evm(amsterdamOnlyHeader).eip8151Enabled shouldBe false
   }
 
-  "VOUCH_PREFIX" should "be keccak256(\"EIP-8151 vouch\"), the EIP's constant" taggedAs (UnitTest, ConsensusTest) in {
-    Hex.toHexString(PrecompiledContracts.EllipticCurveRecovery.VouchPrefix.toArray) shouldBe
-      "0a49df071b52ad385cf3b868cfb9a22dcb15cf05316eb181a1c94a3b7ef68e19"
-  }
-
-  "The vouch slot" should "be keccak256(VOUCH_PREFIX ++ hash ++ v ++ r ++ s) over the words recovery read" taggedAs (
+  "The vouch key" should "be keccak256(hash ++ v ++ r ++ s) over the words recovery read, with no prefix" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
     val words = ByteString(Array.fill[Byte](32)(0xaa.toByte)) ++ word(27) ++ word(1) ++ word(2)
-    val expected = StorageKey(BigInt("cd0da48182b76656d12aaa3a942acfa77660e944418ce56e125b66fdac96339b", 16))
-    PrecompiledContracts.EllipticCurveRecovery.vouchSlot(words) shouldBe expected
+    val expected = StorageKey(BigInt("361895ede363d4b76e0b06f71b1f836dae8a7a89de9229ae547d82ed1ac34da2", 16))
+    PrecompiledContracts.EllipticCurveRecovery.vouchKey(words) shouldBe expected
     // Longer call data is truncated to the four words; shorter is zero-padded (EELS `buffer_read`).
-    PrecompiledContracts.EllipticCurveRecovery.vouchSlot(words ++ ByteString(1, 2, 3)) shouldBe expected
-    PrecompiledContracts.EllipticCurveRecovery.vouchSlot(words.take(97)) shouldBe
-      PrecompiledContracts.EllipticCurveRecovery.vouchSlot(words.take(97) ++ ByteString(new Array[Byte](31)))
+    PrecompiledContracts.EllipticCurveRecovery.vouchKey(words ++ ByteString(1, 2, 3)) shouldBe expected
+    PrecompiledContracts.EllipticCurveRecovery.vouchKey(words.take(97)) shouldBe
+      PrecompiledContracts.EllipticCurveRecovery.vouchKey(words.take(97) ++ ByteString(new Array[Byte](31)))
   }
 
-  "ECRECOVER at Bogotá" should "charge 6,100 for a cold signer and 3,200 for a warm one, and warm it" taggedAs (
+  "ECRECOVER at Bogotá" should "charge 5,900 for a cold signer and 3,000 for a warm one, and warm it" taggedAs (
     VMTest,
     ConsensusTest
   ) in {
     val cold = run(bogotaHeader)
     cold.error shouldBe None
     cold.returnData shouldBe SignerWord
-    (100_000 - cold.gasRemaining) shouldBe 6100
+    (100_000 - cold.gasRemaining) shouldBe 5900
     cold.accessedAddresses should contain(Signer)
 
     val warm = run(bogotaHeader, warm = Set(Signer))
     warm.error shouldBe None
     warm.returnData shouldBe SignerWord
-    (100_000 - warm.gasRemaining) shouldBe 3200
+    (100_000 - warm.gasRemaining) shouldBe 3000
   }
 
   it should "run out of gas one short of either charge, warming and recording nothing" taggedAs (
     VMTest,
     ConsensusTest
   ) in {
-    val exact = run(bogotaHeader, gas = 6100)
+    val exact = run(bogotaHeader, gas = 5900)
     (exact.error, exact.gasRemaining, exact.returnData) shouldBe (None, BigInt(0), SignerWord)
 
     val recorder = new BlockAccessRecorder
-    val short = run(bogotaHeader, gas = 6099, recorder = Some(recorder))
+    val short = run(bogotaHeader, gas = 5899, recorder = Some(recorder))
     (short.error, short.gasRemaining, short.returnData) shouldBe (Some(OutOfGas), BigInt(0), ByteString.empty)
     short.accessedAddresses should not contain Signer
     recorder.isEmpty shouldBe true
 
-    run(bogotaHeader, gas = 2999).error shouldBe Some(OutOfGas)
+    run(bogotaHeader, gas = 2799).error shouldBe Some(OutOfGas)
   }
 
-  it should "charge only 3,000 for a failed recovery, and read no account" taggedAs (VMTest, ConsensusTest) in {
+  it should "charge only 2,800 for a failed recovery, and read no account" taggedAs (VMTest, ConsensusTest) in {
     val recorder = new BlockAccessRecorder
-    val failed = run(bogotaHeader, data = badV, gas = 3000, recorder = Some(recorder))
+    val failed = run(bogotaHeader, data = badV, gas = 2800, recorder = Some(recorder))
     (failed.error, failed.gasRemaining, failed.returnData) shouldBe (None, BigInt(0), ByteString.empty)
     recorder.isEmpty shouldBe true
   }
@@ -170,25 +167,38 @@ class Eip8151EcRecoverSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       val r = run(bogotaHeader, code = Some(rejected))
       (r.error, r.returnData) shouldBe (None, ByteString.empty)
       // A rejection does not waive the code check.
-      (100_000 - r.gasRemaining) shouldBe 6100
+      (100_000 - r.gasRemaining) shouldBe 5900
   }
 
   it should "return a rejected signer that vouches for exactly this input, for no extra gas" taggedAs (
     VMTest,
     ConsensusTest
   ) in {
-    val slot = PrecompiledContracts.EllipticCurveRecovery.vouchSlot(input)
-    val vouched = run(bogotaHeader, code = Some(ContractCode), transient = Map((Signer, slot) -> BigInt(1)))
-    (vouched.error, vouched.returnData, 100_000 - vouched.gasRemaining) shouldBe (None, SignerWord, BigInt(6100))
+    val key = PrecompiledContracts.EllipticCurveRecovery.vouchKey(input)
+    val vouched = run(bogotaHeader, code = Some(ContractCode), vouch = Map((Signer, key) -> BigInt(1)))
+    (vouched.error, vouched.returnData, 100_000 - vouched.gasRemaining) shouldBe (None, SignerWord, BigInt(5900))
 
-    // A zero value, another account's storage or another input's slot is no vouch.
+    // A zero value, another account's vouch or another input's key is no vouch.
     val misses = Seq(
-      Map((Signer, slot) -> BigInt(0)),
-      Map((Caller, slot) -> BigInt(1)),
-      Map((Signer, PrecompiledContracts.EllipticCurveRecovery.vouchSlot(badV)) -> BigInt(1))
+      Map((Signer, key) -> BigInt(0)),
+      Map((Caller, key) -> BigInt(1)),
+      Map((Signer, PrecompiledContracts.EllipticCurveRecovery.vouchKey(badV)) -> BigInt(1))
     )
-    for transient <- misses do
-      run(bogotaHeader, code = Some(ContractCode), transient = transient).returnData shouldBe ByteString.empty
+    for vouch <- misses do
+      run(bogotaHeader, code = Some(ContractCode), vouch = vouch).returnData shouldBe ByteString.empty
+  }
+
+  it should "read no transient storage: the TSTORE vouch of EIP-8151, prefixed or not, no longer applies" taggedAs (
+    VMTest,
+    ConsensusTest
+  ) in {
+    val key = PrecompiledContracts.EllipticCurveRecovery.vouchKey(input)
+    val prefixed = StorageKey(
+      BigInt(1, kec256(kec256(ByteString("EIP-8151 vouch".getBytes("UTF-8"))) ++ input).toArray)
+    )
+    for slot <- Seq(key, prefixed) do
+      run(bogotaHeader, code = Some(ContractCode), transient = Map((Signer, slot) -> BigInt(1))).returnData shouldBe
+        ByteString.empty
   }
 
   it should "warm a top-level call's ORIGIN and precompiles as a code frame would" taggedAs (VMTest, ConsensusTest) in {
@@ -214,7 +224,7 @@ class Eip8151EcRecoverSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
         warmStorage = Set.empty
       )
     )
-    (asOrigin.returnData, 100_000 - asOrigin.gasRemaining) shouldBe (SignerWord, BigInt(3200))
+    (asOrigin.returnData, 100_000 - asOrigin.gasRemaining) shouldBe (SignerWord, BigInt(3000))
   }
 
   "ECRECOVER at Amsterdam" should "be unchanged: 3,000, the signer whatever its code, no access" taggedAs (
@@ -227,4 +237,9 @@ class Eip8151EcRecoverSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     r.accessedAddresses shouldBe empty
     recorder.isEmpty shouldBe true
     run(amsterdamOnlyHeader, gas = 3000).returnData shouldBe SignerWord
+    // The base is 3,000 before Bogotá and 2,800 from it; a failed recovery pays the base alone.
+    (100_000 - run(amsterdamOnlyHeader, data = badV).gasRemaining) shouldBe 3000
+    (100_000 - run(bogotaHeader, data = badV).gasRemaining) shouldBe 2800
+    run(amsterdamOnlyHeader, gas = 2999, data = badV).error shouldBe Some(OutOfGas)
+    run(bogotaHeader, gas = 2800, data = badV).error shouldBe None
   }

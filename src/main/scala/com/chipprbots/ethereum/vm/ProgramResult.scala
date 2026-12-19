@@ -77,7 +77,11 @@ case class ProgramResult[W <: WorldStateProxy[W, S], S <: Storage[S]](
       * them from a successful frame only, as it adopts `transientStorage`; `VM.run` writes them to the world when the
       * top-level frame succeeds, and returns the result with this map empty.
       */
-    pendingDelegations: Map[Address, Address] = Map.empty
+    pendingDelegations: Map[Address, Address] = Map.empty,
+    /** EIP-8565: the vouch storage as this frame leaves it; a parent adopts it from a successful frame only, exactly
+      * like `transientStorage`. A precompile hands back what it was given.
+      */
+    vouchStorage: Map[(Address, StorageKey), BigInt] = Map.empty
 ):
 
   /** Roll this frame's state gas back to its baseline. See `ProgramState.restoreStateGasToBaseline`; this is the same

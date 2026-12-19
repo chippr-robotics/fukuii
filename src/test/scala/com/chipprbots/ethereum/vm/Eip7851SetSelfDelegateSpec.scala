@@ -243,8 +243,121 @@ class Eip7851SetSelfDelegateSpec extends AnyFlatSpec with Matchers with Amsterda
     viaStatic.world.getCode(Wallet) shouldBe ef0100(Impl)
   }
 
-  it should "halt in initcode: an account under construction has no code" taggedAs (VMTest, ConsensusTest) in {
-    val r = run(None, world(), input = setSelf(NewDelegate))
+  // ── initcode (EIP-7851 @ d108f5a9, EIPs#12947): an account being created ─────────────────────────────────────────
+  // No execution-specs implementation exists yet (EELS#4191: "EELS PR: none yet"); the expectations are read off the
+  // EIP text: "Public Mempool" aside, the "SETSELFDELEGATE" paragraph on `authority` being created and the closing
+  // paragraphs of that section ("When the initcode of an account completes successfully ...").
+
+  /** The 23-byte deposit under the active fork, as `saveNewContract` charges any deposit: the hashing work in execution
+    * gas, and under EIP-8037 the durable bytes as state gas (drawn from `gas_left` here: no reservoir).
+    */
+  private def depositGas(header: BlockHeader = bogotaHeader): BigInt =
+    val cfg = evm(header)
+    val indicator = ef0101(NewDelegate)
+    if cfg.eip8037Enabled then cfg.feeSchedule.G_sha3word * 1 + AmsterdamGas.Cpsb * indicator.size
+    else cfg.calcCodeDepositCost(indicator)
+
+  /** RETURN(0, 1): one byte of returned data, which memory expansion pays for. */
+  private val ReturnOneByte: ByteString = bytes(0x60, 1, 0x60, 0, 0xf3)
+
+  "SETSELFDELEGATE in initcode" should "deposit the indicator when the initcode ends there, with no write charge" taggedAs (
+    VMTest,
+    ConsensusTest
+  ) in {
+    val w = world()
+    val created = w.createAddress(Origin)
+    val r = run(None, w, input = setSelf(NewDelegate))
+    r.error shouldBe None
+    r.world.getCode(created) shouldBe ef0101(NewDelegate)
+    // PUSH20 (3) + WARM_ACCESS (100) + the 23-byte deposit; the 9,000 write charge is not made for an account being
+    // created
+    used(r) shouldBe BigInt(3) + 100 + depositGas()
+    r.pendingDelegations shouldBe empty
+  }
+
+  it should "deposit the indicator when the initcode returns empty data after a DELEGATECALL records it" taggedAs (
+    VMTest,
+    ConsensusTest
+  ) in {
+    val w = world(Lib -> setSelf(NewDelegate))
+    val created = w.createAddress(Origin)
+    val r = run(None, w, input = delegateCall(Lib) ++ Stop)
+    r.error shouldBe None
+    r.world.getCode(created) shouldBe ef0101(NewDelegate)
+    r.world.getCode(Lib) shouldBe setSelf(NewDelegate) // the library's own code and account are untouched
+  }
+
+  it should "fail the creation, consuming its gas, when the initcode returns data while an indicator is pending" taggedAs (
+    VMTest,
+    ConsensusTest
+  ) in {
+    val w = world(Lib -> setSelf(NewDelegate))
+    val created = w.createAddress(Origin)
+    val r = run(None, w, input = delegateCall(Lib) ++ ReturnOneByte)
+    r.error shouldBe Some(InvalidCode)
+    r.gasRemaining shouldBe BigInt(0)
+    r.world.getCode(created) shouldBe ByteString.empty
+  }
+
+  it should "not deposit the indicator when the creation is reverted" taggedAs (VMTest, ConsensusTest) in {
+    val w = world(Lib -> setSelf(NewDelegate))
+    val created = w.createAddress(Origin)
+    val r = run(None, w, input = delegateCall(Lib) ++ Revert)
+    r.error shouldBe Some(RevertOccurs)
+    r.world.getCode(created) shouldBe ByteString.empty
+  }
+
+  it should "halt on a zero delegate, as everywhere" taggedAs (VMTest, ConsensusTest) in {
+    val r = run(None, world(), input = setSelf(Address(0)))
+    r.error shouldBe Some(SelfDelegateOpCode.ToZeroAddress)
+  }
+
+  it should "fail the creation when the deposit of the 23 bytes runs out of gas" taggedAs (VMTest, ConsensusTest) in {
+    val w = world()
+    val created = w.createAddress(Origin)
+    val gas = BigInt(3) + 100 + 1 // the instruction runs; the deposit does not fit
+    val r = run(None, w, gas = gas, input = setSelf(NewDelegate))
+    r.error should not be None
+    r.world.getCode(created) shouldBe ByteString.empty
+  }
+
+  it should "not carry the being-created state into a plain CALL from the initcode" taggedAs (
+    VMTest,
+    ConsensusTest
+  ) in {
+    // Lib has regular code: as the callee of a CALL its own account is the current one, and it is not being created
+    val w = world(Lib -> setSelf(NewDelegate))
+    val created = w.createAddress(Origin)
+    val r = run(None, w, input = call(Lib) ++ Stop)
+    r.error shouldBe None
+    r.world.getCode(created) shouldBe ByteString.empty
+    r.world.getCode(Lib) shouldBe setSelf(NewDelegate)
+  }
+
+  it should "show the deposited indicator to the creator right after a nested CREATE, and keep other pending ones" taggedAs (
+    VMTest,
+    ConsensusTest
+  ) in {
+    val init = setSelf(NewDelegate) // 22 bytes
+    // PUSH22 init, PUSH1 0, MSTORE: the initcode sits at memory [10, 32)
+    val store = bytes(0x75) ++ init ++ bytes(0x60, 0, 0x52)
+    val create = bytes(0x60, 22, 0x60, 10, 0x60, 0, 0xf0)
+    // [addr]: DUP1 EXTCODESIZE, MSTORE(0, size), POP, RETURN(0, 32)
+    val report = bytes(0x80, 0x3b, 0x60, 0, 0x52, 0x50, 0x60, 32, 0x60, 0, 0xf3)
+    // Wallet records its own pending indicator first: the creation must leave that entry alone
+    val factory = call(Wallet) ++ store ++ create ++ report
+    val w = world(Wallet -> ef0100(Impl), Impl -> setSelf(NewDelegate), Outer -> factory)
+    val r = run(Some(Outer), w)
+    r.error shouldBe None
+    r.returnData shouldBe UInt256(23).bytes // the new account's code is the 23-byte indicator, at once
+    r.world.getCode(Wallet) shouldBe ef0101(NewDelegate) // written at the end of the top-level frame, as before
+  }
+
+  it should "still halt in a frame of an existing contract's own account (not being created)" taggedAs (
+    VMTest,
+    ConsensusTest
+  ) in {
+    val r = run(Some(Outer), world(Outer -> (setSelf(NewDelegate) ++ Stop)))
     r.error.map(_.getClass) shouldBe Some(classOf[SelfDelegateHalt])
   }
 
