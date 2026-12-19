@@ -6314,7 +6314,9 @@ block for a while.</p>
 <li><code>eth_chainId</code> returns <code>0xeecc</code>; <code>net_version</code> returns <code>61132</code>.</li>
 <li>Blocks 0 to 299 have no <code>baseFeePerGas</code>. From block 300 every block has <code>baseFeePerGas</code> <code>0x0</code>, and type 2 and type 4
   transactions are accepted. <code>BASEFEE</code> (0x48) stays an invalid opcode (ECIP-1132 defers EIP-3198).</li>
-<li>The fork id moves from <code>0x7ba3b4da</code> (next 300) to <code>0x1c8c3132</code> at block 300 (<code>eth_config</code> reports it).</li>
+<li><code>eth_config</code> names Wasp (block 300) as <code>next</code> before it and as <code>current</code> from it. The fork id peers exchange moves
+  from <code>0x7ba3b4da</code> (next 300) to <code>0x1c8c3132</code> at block 300; a peer on another genesis or schedule is refused at the
+  handshake.</li>
 <li>The gas limit does not double at block 300 (ECIP-1131's elasticity is 1).</li>
 </ul>
 <h2 id="when-the-devnet-is-reset">When the devnet is reset<a class="headerlink" href="#when-the-devnet-is-reset" title="Permanent link">&para;</a></h2>
