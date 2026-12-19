@@ -10,7 +10,7 @@
 
 **Release**: targets the release before the next live fork fukuii follows (Glamsterdam on its remaining networks, Hegotá, or Wasp)
 
-**Input**: User description: "Fork activation celebration: when the canonical head first crosses a scheduled hard fork live (ETH timestamp forks such as Amsterdam/Glamsterdam on remaining networks and Hegotá/Bogotá; Wasp and Stinger, provisionally named Wasp and Stinger), fukuii logs a verifiable banner (network, fork, block number/hash/timestamp, old/new fork id) with fukuii's own ASCII art, fires once per process, only for live crossings (not historic forks during sync), and the TUI Chain view shows the event; explore more exciting TUI presentations."
+**Input**: User description: "Fork activation celebration: when the canonical head first crosses a scheduled hard fork live (ETH timestamp forks such as Amsterdam/Glamsterdam on remaining networks and Hegotá/Bogotá; ETC Fork 1 and Fork 2, provisionally named Wasp and Stinger), fukuii logs a verifiable banner (network, fork, block number/hash/timestamp, old/new fork id) with fukuii's own ASCII art, fires once per process, only for live crossings (not historic forks during sync), and the TUI Chain view shows the event; explore more exciting TUI presentations."
 
 ## Why
 
@@ -189,8 +189,8 @@ shown are correct and decrease to the crossing.
 - **FR-010**: The TUI MUST present a live crossing as a distinct event, in each graphics mode (pixel, block, text) and
   at each layout tier. It must not stop the node's status from updating.
 - **FR-011**: The Chain view MUST show which forks this node crossed live, with the FR-009 details.
-- **FR-012**: The display name of each fork MUST come from one place. That allows provisional names (Wasp, Stinger
-  for Wasp / Stinger) and later renames without touching the detection logic.
+- **FR-012**: The display name of each fork MUST come from one place. That allows names such as Wasp and Stinger
+  (first called ETC Fork 1 and Fork 2) and later renames without touching the detection logic.
 - **FR-013**: An operator MUST be able to turn off the banner art (keeping the factual line), and the TUI event
   animation.
 - **FR-014** (P3): The node SHOULD show a countdown to the next scheduled fork in the TUI, in blocks or time, within
