@@ -4,13 +4,22 @@
 them (spec 033 T012, B-930). It covers EIP-8141 frame transactions, leanSPHINCS proofs, account upgrades (EIP-7851,
 EIP-7702), key revocation (EIP-7851, EIP-8151), and staking and unstaking (EIP-6110, EIP-7002, EIP-7251).
 
+## hegota-devnet-1 (B-1011)
+
+On the `hegota-devnet-1` branch the leanSPHINCS scheme is the 160-bit one (lean-sphincs 27c690a4, ethereum/EIPs#12932):
+`frames.py` signs and checks 40-byte messages under 40-byte public keys with `py-lean-pq==0.25.0`. The rest of the
+devnet-1 frame format is not ported yet: variable-length claims (B-1008), the 40-byte signature hash and the dropped
+`TXPARAM(0x08)` the test wallet reads (B-1009), and default-code delegation (B-1012). Until they land, `check.py frames`,
+`upgrade` and `safe`, and `safe1271.py` with `contracts/` (B-992's LeanSphincsOwner is still the 144-bit scheme), do not
+run against devnet-1. `preflight` and `staking` do not use leanSPHINCS. Use the `hegota-devnet-0` tooling for devnet-0.
+
 ## What a PASS means
 
 - The transaction is sent to fukuii only. With no validators, the node builds no blocks, so inclusion shows that fukuii admitted
   the transaction and relayed it, and that another client built it into a block.
 - fukuii's receipt and raw transaction equal the reference RPC's, field by field, and the state changed as expected.
 - Transactions, hashes and signatures are made without fukuii's code: `rlp`, libsecp256k1, and leanVM
-  (`py-lean-pq==0.23.0b3`, the version EELS pins).
+  (`py-lean-pq==0.25.0`, leanVM bindings-v0.25.0, the 160-bit scheme hegota-devnet-1 uses).
 
 What it cannot show:
 
@@ -24,7 +33,7 @@ What it cannot show:
 
 ```bash
 uv venv venv --python 3.12
-uv pip install --python venv/bin/python "py-lean-pq==0.23.0b3" eth-account eth-abi coincurve rlp "eth-hash[pycryptodome]" py_ecc
+uv pip install --python venv/bin/python "py-lean-pq==0.25.0" eth-account eth-abi coincurve rlp "eth-hash[pycryptodome]" py_ecc
 ```
 
 The wallet is a JSON file outside the repository, mode 0600: `{"key": "<32 bytes hex>", "seed": "<32 bytes hex>"}`.

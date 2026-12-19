@@ -1,4 +1,4 @@
-"""leanVM (py-lean-pq) against the committed leanSPHINCS vectors at lean-sphincs e03316d.
+"""leanVM (py-lean-pq) against the committed leanSPHINCS vectors of a lean-sphincs pin (27c690a4 since hegota-devnet-1).
 
 usage: python -I leanvm_check.py <crypto vector dir>
 Prints one line per disagreement and a summary per file. Exit 1 on any disagreement.
@@ -40,10 +40,10 @@ def main() -> int:
                 print(f"DISAGREE {name} {label}: expected {exp}, leanVM {int(got)}")
         print(f"{name}: {agree}/{n} agree")
 
-    # fixtures: label verdict expected pk msg sig source
+    # fixtures: label verdict expected pk msg sig source (only the devnet-0 pin had a fixture release)
     name = "fixtures-hegota-devnet-v0.1.0.txt"
     n = agree = 0
-    for line in (d / name).read_text().splitlines():
+    for line in ((d / name).read_text().splitlines() if (d / name).exists() else []):
         if not line or line.startswith("#"):
             continue
         label, verdict, exp, pk, msg, sig = line.split()[:6]
@@ -54,7 +54,8 @@ def main() -> int:
         else:
             bad += 1
             print(f"DISAGREE {name} {label} ({verdict}): expected {exp}, leanVM {int(got)}")
-    print(f"{name}: {agree}/{n} agree")
+    if n:
+        print(f"{name}: {agree}/{n} agree")
 
     # differential.txt: rebuild each case as LeanSphincsDifferentialSpec does
     rows = [l.split() for l in (d / "differential.txt").read_text().splitlines() if l and not l.startswith("#")]

@@ -10,7 +10,7 @@ import com.chipprbots.ethereum.crypto.leansphincs.LeanSphincsParams.*
   * check the Spec.lean known answers end to end and to make fresh signatures for the negative tests. Not constant time,
   * keeps secrets in plain arrays, and must never be used for a real key: fukuii ships verification only.
   *
-  * Only the standard profile (`b = 10`) is practical here: the automated profile builds all 2^18 top leaves.
+  * Only the standard profile (`b = 10`) is practical here: the automated profile builds all 2^20 top leaves.
   */
 object LeanSphincsReferenceSigner:
 
@@ -80,7 +80,8 @@ object LeanSphincsReferenceSigner:
   /** `keygen S b`. */
   def keygen(s: Array[Byte], b: Int = StandardProfileB): SecretKey =
     require(s.length == 32)
-    val o = shake256(N + 32, Tag, new Array[Byte](6), Array(b.toByte), adrs(0, 0, AdrsKeys), s)
+    // The profile in P's place: TAG, then N - 12 zero bytes and b, so the 11-byte tag and the profile fill N bytes.
+    val o = shake256(N + 32, Tag, new Array[Byte](N - 12), Array(b.toByte), adrs(0, 0, AdrsKeys), s)
     val p = o.take(N)
     val prf = o.drop(N)
     val ops = new Ops(new Hasher, p, s)

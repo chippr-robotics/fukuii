@@ -17,9 +17,9 @@ import com.chipprbots.ethereum.domain.FrameTransaction
   *
   * A protocol verifier is not a precompile: only a PROOF frame targeting its address evaluates it. Its input is the
   * frame's resolved claim `k || m || key || msg`, both length bytes included, then the `proof` (EIP-8141 @ e20631d9,
-  * EIPs PR-12931; both verifiers take a 32-byte `msg`). The claim holds iff the frame's remaining execution gas covers
-  * the verifier's cost AND the proof is a valid signature of `msg` under `key`; the gas is compared first, so no
-  * verification runs on a budget that does not pay for it. Every other call to the address halts in the called context;
+  * EIPs PR-12931; secp256k1 takes `k = m = 32`, leanSPHINCS `k = m = 40`, EIPs#12932). The claim holds iff the
+  * frame's remaining execution gas covers the verifier's cost AND the proof is a valid signature of `msg` under `key`;
+  * the gas is compared first, so no verification runs on a budget that does not pay for it. Every other call to the address halts in the called context;
   * that rule, and the delegation-to-verifier rule, live in the VM (EIP-8141 slice 8, T084a) and read
   * [[isProtocolVerifier]].
   *
@@ -33,10 +33,10 @@ object ProtocolVerifiers:
     /** `key` = signer address, left-padded; `proof` = `v (1) || r (32) || s (32)`. */
     case Secp256k1 extends Verifier(FrameTransaction.Secp256k1Verifier, 3000)
 
-    /** `key` = the public key `pk` (36 bytes); `proof` = `signature (5646)` (EIP-8141 @ e20631d9). 21,200 gas: 830
-      * Keccak-f[1600] permutations at 25.5 gas each, rounded up (EIP-8141 "leanSPHINCS signatures").
+    /** `key` = the 40-byte public key, `msg` 40 bytes; `proof` = `signature (6772)`. 23,500 gas: 920 Keccak-f[1600]
+      * permutations at 25.5 gas each, rounded up (EIP-8141 with ethereum/EIPs#12932, "leanSPHINCS signatures").
       */
-    case LeanSphincs extends Verifier(FrameTransaction.LeanSphincsVerifier, 21200)
+    case LeanSphincs extends Verifier(FrameTransaction.LeanSphincsVerifier, 23500)
 
   def forAddress(address: Address): Option[Verifier] = Verifier.values.find(_.address == address)
 
@@ -91,32 +91,26 @@ object ProtocolVerifiers:
         .exists(pub => leftPadAddress(kec256(pub).drop(12)) == key)
     }
 
-  /** The `msg` length of a `LEANSPHINCS_VERIFIER` claim. */
-  private val LeanSphincsMsgSize: Int = 32
-
-  /** The length of a `LEANSPHINCS_VERIFIER` input: `k || m || pk (36) || msg (32) || signature (5646)` = 5,716
-    * (EIP-8141 @ e20631d9: the public key is the claim's `key`, with no key hash and no copy of it in the proof).
+  /** The length of a `LEANSPHINCS_VERIFIER` input: `len(key) (1) || len(msg) (1) || key = pk (40) || msg (40) ||
+    * signature (6772)` = 6,854 (EIP-8141 with ethereum/EIPs#12932).
     */
   val LeanSphincsInputSize: Int =
-    2 + LeanSphincsParams.PublicKeySize + LeanSphincsMsgSize + LeanSphincsParams.SignatureSize
+    2 + LeanSphincsParams.PublicKeySize + LeanSphincsParams.MessageLen + LeanSphincsParams.SignatureSize
 
-  /** The four zero bytes that extend the 32-byte `msg` to the scheme's 36-byte message. */
-  private val MsgPadding: Array[Byte] = new Array[Byte](LeanSphincsParams.MessageLen - LeanSphincsMsgSize)
-
-  /** `leansphincs_verifier` (EIP-8141 @ e20631d9): exactly 5,716 bytes led by `k = 36, m = 32`; then lean-sphincs
-    * `verify(pk, msg || 00000000, signature)`. A 5,646-byte string is always one signature, so there is no encoding
-    * check to make.
+  /** `leansphincs_verifier` (ethereum/EIPs#12932): exactly 6,854 bytes, led by the lengths 40 and 40; then lean-sphincs
+    * `verify(pk, msg, signature)` on the 40-byte key, the 40-byte message unchanged and the 6,772-byte signature. The
+    * key is the public key itself: there is no hash to compare. A 6,772-byte string is always one signature, so there
+    * is no encoding check to make.
     */
   def leanSphincs(input: ByteString): Boolean =
-    val pkSize = LeanSphincsParams.PublicKeySize
     input.length == LeanSphincsInputSize &&
-    (input(0) & 0xff) == pkSize && (input(1) & 0xff) == LeanSphincsMsgSize && {
-      val bytes = input.toArray
-      val pkEnd = 2 + pkSize
-      val msgEnd = pkEnd + LeanSphincsMsgSize
-      LeanSphincs.verify(
-        Arrays.copyOfRange(bytes, 2, pkEnd),
-        Arrays.copyOfRange(bytes, pkEnd, msgEnd) ++ MsgPadding,
-        Arrays.copyOfRange(bytes, msgEnd, bytes.length)
-      ) == Right(true)
-    }
+      (input(0) & 0xff) == LeanSphincsParams.PublicKeySize && (input(1) & 0xff) == LeanSphincsParams.MessageLen && {
+        val bytes = input.toArray
+        val pkEnd = 2 + LeanSphincsParams.PublicKeySize
+        val msgEnd = pkEnd + LeanSphincsParams.MessageLen
+        LeanSphincs.verify(
+          Arrays.copyOfRange(bytes, 2, pkEnd),
+          Arrays.copyOfRange(bytes, pkEnd, msgEnd),
+          Arrays.copyOfRange(bytes, msgEnd, bytes.length)
+        ) == Right(true)
+      }

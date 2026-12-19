@@ -693,34 +693,34 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     ).isLeft shouldBe true
   }
 
-  "A leanSPHINCS proof frame" should "prove a claim the hegota-devnet fixtures accept, for 21,200 gas" taggedAs (
+  "A leanSPHINCS proof frame" should "prove a 160-bit claim `40 || 40 || pk || msg`, for 23,500 gas" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    // `protocol_verifier_claims.leansphincs-counter`, whole, from the fixtures (see the vector directory's SOURCE.md):
-    // keccak256(pk), a nonzero msg (so the frame loop does not substitute the signature hash), pk, signature: the
-    // hegota-devnet-0 input. At e20631d9 (EIPs PR-12931) the claim's key is pk itself and the proof the signature alone,
-    // so the same signature over the same message proves the claim `0x2420 || pk || msg`.
-    val src = Source.fromResource("eip8141/lean-sphincs-e03316d/fixtures-hegota-devnet-v0.1.0-inputs.txt")
+    // EIP-8141's mixed signature vector, its leanSPHINCS frame (lean-sphincs 27c690a4, EIPs#12932; see the vector
+    // directory's SOURCE.md): the resolved claim, then the signature. Carried here with its msg literal (the vector's
+    // wideSigHash, not zero), the claim does not depend on this transaction's signature hash (B-1008).
+    val src = Source.fromResource("eip8141/lean-sphincs-27c690a4/eip-mixed-signatures.txt")
     val input =
       try
         src
           .getLines()
           .map(_.split(' '))
-          .collectFirst { case r if r(0) == "protocol_verifier_claims.leansphincs-counter" => r(4) }
-          .map(h => ByteString(Hex.decode(h)))
-          .getOrElse(fail("fixture input not found"))
+          .collectFirst { case Array("mixed-signatures", "1", h) => ByteString(Hex.decode(h)) }
+          .getOrElse(fail("vector not found"))
       finally src.close()
-    val (keyHash, msg, pk, sig) = (input.take(32), input.slice(32, 64), input.slice(64, 100), input.drop(100))
-    sig.length shouldBe 5646
-    val ok = protocolProof(FrameTransaction.LeanSphincsVerifier, pk, msg, sig, 21300)
-    ok.map(res => only(res).frames(1).executionGasUsed) shouldBe Right(BigInt(21300)) // warm 100 + 21,200
+    val (pk, msg, sig) = (input.slice(2, 42), input.slice(42, 82), input.drop(82))
+    input.take(2) shouldBe ByteString(40, 40)
+    sig.length shouldBe 6772
+    val ok = protocolProof(FrameTransaction.LeanSphincsVerifier, pk, msg, sig, 23600)
+    ok.map(res => only(res).frames(1).executionGasUsed) shouldBe Right(BigInt(23600)) // warm 100 + 23,500
     ok.map(_.worldState.getStorage(Reader).load(UInt256(1))) shouldBe Right(BigInt(1))
-    protocolProof(FrameTransaction.LeanSphincsVerifier, pk, msg, sig, 21299).isLeft shouldBe true
-    protocolProof(FrameTransaction.LeanSphincsVerifier, pk, msg, flipLast(sig), 21300).isLeft shouldBe true
-    protocolProof(FrameTransaction.LeanSphincsVerifier, flipLast(pk), msg, sig, 21300).isLeft shouldBe true
-    // The hegota-devnet-0 layout no longer proves the claim: a 32-byte key keccak256(pk), pk in the proof.
-    protocolProof(FrameTransaction.LeanSphincsVerifier, keyHash, msg, pk ++ sig, 21300).isLeft shouldBe true
+    protocolProof(FrameTransaction.LeanSphincsVerifier, pk, msg, sig, 23599).isLeft shouldBe true
+    protocolProof(FrameTransaction.LeanSphincsVerifier, pk, msg, flipLast(sig), 23600).isLeft shouldBe true
+    protocolProof(FrameTransaction.LeanSphincsVerifier, flipLast(pk), msg, sig, 23600).isLeft shouldBe true
+    // the msg as 40 zero bytes resolves to this transaction's 40-byte signature hash, which the signature is not over
+    protocolProof(FrameTransaction.LeanSphincsVerifier, pk, ByteString(new Array[Byte](40)), sig, 23600).isLeft shouldBe
+      true
   }
 
   // ── B-1008: HASCLAIM(verifier, offset, length) over memory, variable-length claims (EIP-8141 @ e20631d9) ──

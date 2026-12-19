@@ -125,30 +125,28 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
     SignedTransactionWithSender.statelessRejection(SignedTransaction(signedSelfRelay), rules) shouldBe None
   }
 
-  /** `protocol_verifier_claims.leansphincs-counter` of the hegota-devnet-0 fixtures (`keccak256(pk) || msg || pk ||
-    * signature`) as an e20631d9 proof frame: the claim `0x2420 || pk || msg` with the signature as its proof. `msg` is
-    * not zero, so the claim does not depend on the transaction's signature hash.
+  /** The leanSPHINCS frame of EIP-8141's mixed signature vector (lean-sphincs 27c690a4, EIPs#12932): the claim
+    * `40 || 40 || pk || msg` with the signature as its proof. Its msg is carried literally (the vector's wideSigHash,
+    * not zero), so the claim does not depend on the transaction's signature hash.
     */
   private lazy val leanSphincsProof: Frame =
-    val src = Source.fromResource("eip8141/lean-sphincs-e03316d/fixtures-hegota-devnet-v0.1.0-inputs.txt")
+    val src = Source.fromResource("eip8141/lean-sphincs-27c690a4/eip-mixed-signatures.txt")
     val input =
       try
         src
           .getLines()
           .map(_.split(' '))
-          .collectFirst { case r if r(0) == "protocol_verifier_claims.leansphincs-counter" => r(4) }
-          .map(h => ByteString(Hex.decode(h)))
-          .getOrElse(fail("fixture input not found"))
+          .collectFirst { case Array("mixed-signatures", "1", h) => ByteString(Hex.decode(h)) }
+          .getOrElse(fail("vector not found"))
       finally src.close()
-    val (msg, pk, sig) = (input.slice(32, 64), input.slice(64, 100), input.drop(100))
     Frame(
       Frame.ModeProof,
       0,
       Some(FrameTransaction.LeanSphincsVerifier),
-      warmAccess + 21_200 + 1_000,
+      warmAccess + 23_500 + 1_000,
       0,
       0,
-      FrameTransaction.encodeClaim(pk, msg) ++ sig
+      input
     )
 
   /** A self-relay frame transaction from a fixed key, signed here with one secp256k1 proof frame (FrameTestTxs). */
@@ -165,12 +163,12 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
     val flipped = f.copy(data = f.data.dropRight(1) ++ ByteString((f.data.last ^ 1).toByte))
     FramePoolAdmission.claimRejection(tx.copy(frames = tx.frames.updated(i, flipped)), warmAccess) shouldBe
       Some(Rejection.FrameClaim(i))
-    // 21,200 for the verifier plus the warm access: one gas short fails (the frame alone, at the signed hash)
+    // 23,500 for the verifier plus the warm access: one gas short fails (the frame alone, at the signed hash)
     val sigHash40 = FrameTransaction.signatureHash40(tx)
     ProtocolVerifiers.proofFrameClaim(f, tx.sender, sigHash40, warmAccess) shouldBe Some(true)
-    val short = f.copy(executionLimit = warmAccess + 21_200 - 1)
+    val short = f.copy(executionLimit = warmAccess + 23_500 - 1)
     ProtocolVerifiers.proofFrameClaim(short, tx.sender, sigHash40, warmAccess) shouldBe Some(false)
-    val exact = f.copy(executionLimit = warmAccess + 21_200)
+    val exact = f.copy(executionLimit = warmAccess + 23_500)
     ProtocolVerifiers.proofFrameClaim(exact, tx.sender, sigHash40, warmAccess) shouldBe Some(true)
     // a frame's limits are signed (only the proof bytes are elided, their length is not): raising one breaks a claim
     // made over the signature hash, but not this one, whose message is explicit

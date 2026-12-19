@@ -19,7 +19,7 @@ over every frame byte), T017 (the set-delegate operation of the default code) an
 | EIP text | ethereum/EIPs @ `2a8d5a46` for T013, T014, T016; the rest was built at PR-12714 (lightclient/EIPs) @ `75fa26cc` | ethereum/EIPs @ `2a8d5a46` |
 | Fixtures | `tests-hegota-devnet@v0.1.0` run locally: `for_bogota/bogota/` and `for_amsterdamtobogotaattime15k/` pass 3,963 / 3,963 (2026-12-12, after B-851 and B-854; eip8141 1,856 / 1,856, eip7851 1,063 / 1,063, eip8151 850 / 850, eip8483 138 / 138). The rest of `for_bogota/` (the older forks' tests filled at Bogotá) is recorded in spec 033 `research.md`, with each run. | `tests-hegota-devnet@v0.1.0`, filled from execution-specs @ `58942c65` |
 | Devnet | `bogota-devnet-3` (skipped) | `hegota-devnet-0` |
-| leanSPHINCS | ethereum/lean-sphincs `formal/Scheme/Spec.lean` @ `e03316dff00781c6e11a9ddaba15d3f6b63a87d5` (T015): 36-byte public key, 5,646-byte signature, claim key `keccak256(pk)` at devnet-0 and the public key itself since B-1008 (e20631d9), 21,200 gas; checked against leanVM through `py-lean-pq==0.23.0b3`, the verifier EELS fills with | ethereum/lean-sphincs @ `e03316df`: 36-byte public key, 5,646-byte signature, 21,200 gas |
+| leanSPHINCS | ethereum/lean-sphincs `formal/Scheme/Spec.lean` @ `e03316dff00781c6e11a9ddaba15d3f6b63a87d5` (T015): 36-byte public key, 5,646-byte signature, claim key `keccak256(pk)` at devnet-0; hegota-devnet-1 uses lean-sphincs `27c690a4` (B-1011: 40-byte key and msg, 23,500 gas) with the public key as the claim key (B-1008), 21,200 gas; checked against leanVM through `py-lean-pq==0.23.0b3`, the verifier EELS fills with | ethereum/lean-sphincs @ `e03316df`: 36-byte public key, 5,646-byte signature, 21,200 gas |
 
 Nothing in the EIP-8141 subtree of the fixtures is left to change for the target.
 
@@ -30,8 +30,8 @@ is no longer one.
 hegota-devnet-1 (branch `hegota-devnet-1`, EIP-8141 @ `e20631d9`), B-1008: a proof frame's data is `k || m || key ||
 msg || proof`, `k` and `m` from 32 to 64 and the key not all zero (EIPs PR-12931; `claimLength`, `resolveClaim`); a
 `msg` of exactly 32 or 40 zero bytes stands for the signature hash of that length; the verifiers take the resolved claim,
-both length bytes included, then the proof (secp256k1 131 bytes led by `0x2020`; leanSPHINCS `0x2420 || pk || msg ||
-signature`, the key being the 36-byte public key); HASCLAIM is `HASCLAIM(verifier, offset, length)` over memory, 3 gas
+both length bytes included, then the proof (secp256k1 131 bytes led by `0x2020`; leanSPHINCS `0x2828 || pk (40) || msg
+(40) || signature (6772)`, the key being the public key, B-1011); HASCLAIM is `HASCLAIM(verifier, offset, length)` over memory, 3 gas
 outside 66..130, else `3 + 3 * ceil(length / 32)` plus the expansion. The 40-byte signature hash is, for now, PR-12931's
 `keccak40` (its 32-byte prefix is the keccak256 hash of devnet-0); SHAKE256 is B-1009.
 
