@@ -4,9 +4,9 @@
 
 **Created**: 2026-12-18
 
-**Status**: Active (2026-12-18). The CI side is in review in #2409 (B-1021); the removal of hegota-devnet-0 from main (B-1022), the first image from each branch, and the chain configuration on the branches (B-1007, B-1023) are still to do.
+**Status**: Active (2026-12-18). The CI side landed in #2409 (B-1021) and the hegota-devnet-0 and wasp-devnet-0 images are published; the removal of hegota-devnet-0 from main (B-1022), the first image from each branch, and the chain configuration on the branches (B-1007, B-1023) are still to do.
 
-**In flight**: B-1029 (this spec and its blog post), B-1021 (#2409), B-1022
+**In flight**: B-1029 (this spec and its blog post), B-1022
 
 **Release**: none. The pattern changes what releases contain (no devnet is a built-in network) from the first release after B-1022.
 
@@ -44,15 +44,15 @@ the devnet's published genesis and bootnodes. They do not build fukuii, find a c
 **Why this priority**: This is what the pattern exists for. A devnet is useful to a client team only while its node is
 easy to start and its image tracks the branch.
 
-**Independent Test**: Push to a devnet branch. Check that the image tags `<branch>` and `<branch>-sha-<commit>` appear
+**Independent Test**: Push to a devnet branch. Check that the image tags `<branch>` and `<branch>-<commit>` appear
 on both registries, and that `docker run` of the branch tag reports the branch tip's version and commit.
 
 **Acceptance Scenarios**:
 
 1. **Given** a push to a branch named `<fork>-devnet-<n>`, **When** CI finishes, **Then** `chipprbots/fukuii:<branch>`,
-   `ghcr.io/chippr-robotics/fukuii:<branch>`, and the `-sha-<commit>` tag of each exist, and the branch tag is the tip.
+   `ghcr.io/chippr-robotics/fukuii:<branch>`, and the `<branch>-<commit>` tag of each exist, and the branch tag is the tip.
 2. **Given** a second push to the same branch, **When** CI finishes, **Then** the branch tag moves to the new commit and
-   the earlier `-sha-` tag still resolves.
+   the earlier `<branch>-<commit>` tag still resolves.
 3. **Given** the released fukuii, **When** the operator lists its networks, **Then** no devnet appears. The devnet's
    genesis and launcher configuration are inside the devnet image, not the release.
 4. **Given** a node run from the devnet image and the devnet's genesis, **When** it syncs, **Then** it follows the
@@ -118,7 +118,7 @@ release.
   re-implemented on `staging` against the final EIP text, under the consensus-change protocol, and tested there. The
   devnet branch's version is a prototype.
 - **Image tags for a retired devnet.** The tags stay. A later push to a retired branch is not expected; if one happens
-  the tag moves, and the `-sha-` tags remain the stable references.
+  the tag moves, and the `<branch>-<commit>` tags remain the stable references.
 - **A dispatch from a non-devnet ref.** The workflow checks that the ref name contains `-devnet-` and does nothing
   otherwise, so a manual run on `main` or `staging` publishes no stray tag.
 - **A branch name that is only close to the pattern** (`devnet-1`, `hegota-devnet`). It does not match `*-devnet-*`
@@ -135,7 +135,7 @@ release.
 
 - **FR-001**: Each devnet MUST have one branch named `<fork>-devnet-<n>`, matching the devnet's own name.
 - **FR-002**: A push to such a branch MUST build and push the node image as `chipprbots/fukuii:<branch>` and
-  `ghcr.io/chippr-robotics/fukuii:<branch>`, plus `<branch>-sha-<commit>` on each (`devnet-image.yml`, B-1021).
+  `ghcr.io/chippr-robotics/fukuii:<branch>`, plus `<branch>-<commit>` (7-character commit) on each (`devnet-image.yml`, B-1021).
 - **FR-003**: The workflow MUST NOT publish when run from a ref whose name does not contain `-devnet-`.
 - **FR-004**: A devnet's chain configuration, genesis, launcher entry, scripts, and any protocol change that breaks an
   earlier devnet MUST live only on its branch. They MUST NOT be in main's or staging's chain lists, and a devnet MUST
@@ -161,7 +161,7 @@ release.
 
 - **Devnet branch**: `<fork>-devnet-<n>`, cut from `staging` (or from main for devnet-0). Holds the devnet's
   configuration and its protocol changes.
-- **Devnet image**: `chipprbots/fukuii:<branch>` and the ghcr copy, plus `<branch>-sha-<commit>`.
+- **Devnet image**: `chipprbots/fukuii:<branch>` and the ghcr copy, plus `<branch>-<commit>`.
 - **Built-in network**: a network in a release's chain lists. Public networks only.
 
 ## Success Criteria *(mandatory)*
@@ -170,7 +170,7 @@ release.
 
 - **SC-001**: After B-1022, a search of main for devnet-0 configuration (fork keys, genesis, launcher entries, tests)
   finds nothing, and the public networks' tests and fork ids are unchanged.
-- **SC-002**: Each of the three branches has a published image with a `-sha-` tag, built by the workflow and not by
+- **SC-002**: Each of the three branches has a published image with a `<branch>-<commit>` tag, built by the workflow and not by
   hand.
 - **SC-003**: A tester can start a fukuii node on `hegota-devnet-1` from its image tag, the published genesis and one
   consensus client, in under 15 minutes, with no source checkout.
@@ -197,9 +197,9 @@ release.
 
 | Item | State |
 | --- | --- |
-| B-1021, #2409: workflow, CI triggers, `docs/development/devnet-branches.md` | In review |
+| B-1021, #2409: workflow, CI triggers, `docs/development/devnet-branches.md` | Done (merged 2026-12-18) |
 | B-1022: remove hegota-devnet-0 from main | In progress |
-| First image from each of the three branches | After #2409 merges to the branch bases |
+| First image from each of the three branches | hegota-devnet-0 and wasp-devnet-0 published; hegota-devnet-1 rebuilding after a registry rate limit |
 | B-1007 (devnet-1 config), B-1023 (Wasp config) | Open |
 | Blog post (B-1029) | With this spec |
 

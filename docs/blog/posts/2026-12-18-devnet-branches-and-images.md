@@ -43,7 +43,7 @@ image tagged with the devnet's name. fukuii follows the same procedure, although
   and `wasp-devnet-0`.
 - **One image per branch.** A push builds `chipprbots/fukuii:<branch>` on Docker Hub and
   `ghcr.io/chippr-robotics/fukuii:<branch>`. The branch tag always runs the tip of the branch. A second tag,
-  `<branch>-sha-<commit>`, pins one run, so a bug report can name the exact build.
+  `<branch>-<commit>` with the 7-character commit, pins one run, so a bug report can name the exact build.
 - **The devnet stays on its branch.** Its chain configuration, genesis, scripts, and any protocol change that breaks an
   earlier devnet live there only. Main's chain lists never see them, and a release never lists a devnet.
 - **Changes arrive by pull request into the devnet branch.** CI runs on those PRs with the fast path staging uses: the
@@ -63,11 +63,12 @@ flowchart LR
 ## What shipped
 
 The branches exist: `hegota-devnet-0` was cut from main at v0.15.8, the release that last had devnet-0 built in, and
-`hegota-devnet-1` and `wasp-devnet-0` were cut from staging today. The workflow that builds the image, the CI
-conditions for devnet branches, and the process page (`docs/development/devnet-branches.md`) are in review. Removing
-hegota-devnet-0 from main is in progress.
+`hegota-devnet-1` and `wasp-devnet-0` were cut from staging today. The workflow that builds the images, the CI
+conditions for devnet branches and the process page (`docs/development/devnet-branches.md`) have landed, and the first
+images are out: `chipprbots/fukuii:hegota-devnet-0` and `chipprbots/fukuii:wasp-devnet-0`. Removing hegota-devnet-0
+from main is in progress.
 
-What is not done yet: no image has been published from these branches, the hegota-devnet-1 configuration is not on its
+What is not done yet: the hegota-devnet-1 configuration is not on its
 branch yet, and the Wasp branch holds no protocol work. This post is about the structure. It does not say fukuii runs
 hegota-devnet-1 today.
 
@@ -83,7 +84,7 @@ genesis, with your consensus client:
 docker pull chipprbots/fukuii:hegota-devnet-1
 ```
 
-Use the genesis and bootnodes the devnet publishes. Use the `-sha-` tag when you want a build that does not move under
+Use the genesis and bootnodes the devnet publishes. Use the `<branch>-<commit>` tag when you want a build that does not move under
 you. The branch's runbook gives the exact start command once the devnet's configuration lands on it.
 
 **If you run a public network.** Nothing in your setup changes, and the next release after the removal will not list
@@ -96,7 +97,7 @@ as consensus code. The devnet version is a prototype and is not merged across.
 
 ## What is next
 
-- Remove hegota-devnet-0 from main, and publish the first image from each branch.
+- Remove hegota-devnet-0 from main, and publish the hegota-devnet-1 image.
 - Land the hegota-devnet-1 configuration on its branch when the devnet's genesis is out, and the Wasp work on
   `wasp-devnet-0`.
 - Consider joining the ethpandaops builder itself, after a fukuii devnet image has run on a public devnet. That is not
