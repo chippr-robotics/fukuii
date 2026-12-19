@@ -317,6 +317,12 @@ case class ProgramContext[W <: WorldStateProxy[W, S], S <: Storage[S]](
     frameTx: Option[FrameTxEnv] = None,
     /** EIP-8141: the approval context and state-gas attribution records as this call frame starts. */
     frameJournal: FrameJournal = FrameJournal.Empty,
+    /** EIP-8565 (ETH Bogotá): the vouch storage as this frame starts, `(address, key) -> value`. Journaled like
+      * transient storage: handed to each child, adopted from a successful child only. Unlike transient storage the
+      * EIP-8141 frame loop carries it from frame to frame and discards it at the end of the transaction. Empty before
+      * Bogotá, since no instruction can write it.
+      */
+    vouchStorage: Map[(Address, StorageKey), BigInt] = Map.empty,
     /** EIP-7851: this frame runs with an account that is being created as its current execution-context address: the
       * initcode frame of a CREATE, CREATE2 or contract-creation transaction (set by `VM.create` on the frame's
       * environment), and the frames the initcode reaches through DELEGATECALL or CALLCODE (`CallOp` forwards it for

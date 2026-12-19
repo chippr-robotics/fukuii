@@ -79,7 +79,10 @@ private[ledger] object FrameTxExecutor:
       refund: BigInt,
       toDelete: Set[Address],
       created: Set[Address],
-      receipts: Vector[FrameReceipt]
+      receipts: Vector[FrameReceipt],
+      // EIP-8565: the vouch storage lasts to the end of the transaction, across frames (transient storage does not),
+      // and a failed frame or an unrolled atomic batch restores it with the rest of this record.
+      vouch: Map[(Address, StorageKey), BigInt] = Map.empty
   )
 
   def execute(
@@ -224,6 +227,7 @@ private[ledger] object FrameTxExecutor:
         warmAddresses = warm,
         warmStorage = if pure then Set.empty else s.warmStorage,
         transientStorage = Map.empty, // EIP-8141: transient storage is discarded between frames
+        vouchStorage = s.vouch, // EIP-8565: the vouch storage is not
         createdAddresses = s.created,
         blobVersionedHashes = tx.blobVersionedHashes.map(_.value),
         stateGasReservoir = stateGasLeft,
@@ -449,7 +453,8 @@ private[ledger] object FrameTxExecutor:
             s.refund + r.gasRefund,
             s.toDelete ++ r.addressesToDelete,
             s.created ++ r.createdAddresses,
-            receipts
+            receipts,
+            r.vouchStorage
           )
           val receipt =
             FrameReceipt(FrameReceipt.Success, exec - r.gasRemaining, f.stateLimit - r.stateGasReservoir, r.logs)

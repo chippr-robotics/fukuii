@@ -24,6 +24,7 @@ object ProgramState:
       accessedAddresses = initialAccessedAddresses(context),
       accessedStorageKeys = context.warmStorage,
       transientStorage = context.transientStorage,
+      vouchStorage = context.vouchStorage,
       pendingDelegations = context.pendingDelegations,
       createdAddresses = context.createdAddresses,
       // EIP-8037: the reservoir is passed to a child frame IN FULL — the 63/64 rule applies to
@@ -120,6 +121,8 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     accessedAddresses: Set[Address],
     accessedStorageKeys: Set[(Address, StorageKey)],
     transientStorage: Map[(Address, StorageKey), BigInt] = Map.empty,
+    /** EIP-8565: the vouch storage (see `ProgramContext.vouchStorage`), written by VOUCH, read by ECRECOVER. */
+    vouchStorage: Map[(Address, StorageKey), BigInt] = Map.empty,
     /** EIP-7851: pending delegation indicators, authority -> delegate (see `ProgramContext.pendingDelegations`). */
     pendingDelegations: Map[Address, Address] = Map.empty,
     opcodeGasCost: BigInt = 0,
@@ -398,5 +401,6 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
       frameJournal = if settled.error.isEmpty && env.frameTx.isDefined then Some(settled.frameJournal) else None,
       // EIP-7851: handed back on every outcome; the parent adopts it only from a frame that succeeded (CallOp,
       // CreateOp), and `VM.run` writes it only then, so a failed frame's indicators are dropped there.
-      pendingDelegations = settled.pendingDelegations
+      pendingDelegations = settled.pendingDelegations,
+      vouchStorage = settled.vouchStorage
     )
