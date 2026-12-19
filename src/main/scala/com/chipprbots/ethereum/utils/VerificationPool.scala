@@ -49,7 +49,8 @@ object VerificationPool:
       t.setDaemon(true)
       t
     // Every element is a Task (Comparable): `urgent` and `ahead` are the only ways in.
-    val p = new ThreadPoolExecutor(threads, threads, 30L, TimeUnit.SECONDS, new PriorityBlockingQueue[Runnable](), factory)
+    val queue = new PriorityBlockingQueue[Runnable]()
+    val p = new ThreadPoolExecutor(threads, threads, 30L, TimeUnit.SECONDS, queue, factory)
     p.allowCoreThreadTimeOut(true)
     p
 

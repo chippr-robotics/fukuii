@@ -14,6 +14,7 @@ import com.chipprbots.ethereum.consensus.validators.BlockHeaderValid
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.VerificationPool
 
 /** The Ethash seal check of one header against its epoch's light cache: `hashimotoLight`, then the mix hash and the
   * difficulty (Yellow Paper 4.3.4; core-geth `consensus/ethash/consensus.go` `verifySeal`). The one implementation: the
@@ -31,8 +32,8 @@ object EthashSeal:
       cache.dagSize,
       cache.cache
     )
-    if proofOfWork.mixHash == header.mixHash.value &&
-      EthashUtils.checkDifficulty(header.difficulty.value, proofOfWork)
+    val mixMatches = proofOfWork.mixHash == header.mixHash.value
+    if mixMatches && EthashUtils.checkDifficulty(header.difficulty.value, proofOfWork)
     then Right(BlockHeaderValid)
     else Left(HeaderPoWError)
 
@@ -46,12 +47,12 @@ object EthashSeal:
   * '''What changes and what does not.''' Only where the arithmetic runs. When a batch is picked, [[prewarm]] makes one
   * cell per header and has a worker compute it. When the import thread reaches the seal of that header,
   * `EthashBlockHeaderValidator` [[take]]s the cell: a computed cell gives its result, a cell a worker is computing is
-  * waited for, and a cell no worker has started is computed by the import thread itself. A header with no cell is checked
-  * inline, as before. So every seal is checked, by [[EthashSeal.check]], exactly once, and the import thread reaches it
-  * at the same point, after the header's other rules: which block fails, with which error, and what the importer does
-  * about it are unchanged. A cell is the result of a pure function of the header and its epoch's cache, keyed by the
-  * header's hash and the ECIP-1099 block, and holds the header, which [[take]] compares, so a cell is never used for a
-  * header other than its own.
+  * waited for, and a cell no worker has started is computed by the import thread itself. A header with no cell is
+  * checked inline, as before. So every seal is checked, by [[EthashSeal.check]], exactly once, and the import thread
+  * reaches it at the same point, after the header's other rules: which block fails, with which error, and what the
+  * importer does about it are unchanged. A cell is the result of a pure function of the header and its epoch's cache,
+  * keyed by the header's hash and the ECIP-1099 block, and holds the header, which [[take]] compares, so a cell is
+  * never used for a header other than its own.
   *
   * '''The caches.''' A prewarm reads light caches with [[EthashCacheProvider.builtCache]] only: a header whose epoch's
   * cache is not built and held is not prewarmed, and the import thread checks it inline and builds that cache as it
@@ -88,9 +89,8 @@ final class EthashSealPrewarm(
   // `capacity` read through a local: inside the LinkedHashMap subclass the name would also reach HashMap's own member.
   private val maxCells: Int = capacity
   private val cells: java.util.LinkedHashMap[SealKey, Cell] =
-    new java.util.LinkedHashMap[SealKey, Cell]() {
+    new java.util.LinkedHashMap[SealKey, Cell]():
       override def removeEldestEntry(eldest: java.util.Map.Entry[SealKey, Cell]): Boolean = size() > maxCells
-    }
 
   /** Cells held: made by [[prewarm]] and not yet taken or dropped. */
   def held: Int = synchronized(cells.size())
@@ -113,19 +113,12 @@ final class EthashSealPrewarm(
         val n = number.toLong
         val epoch = EthashUtils.epoch(n, ecip1099)
         if heldEpochs.contains(epoch) then
-          val cache = cacheFor.getOrElseUpdate(
-            (epoch, n >= ecip1099),
-            caches.builtCache(epoch, EthashUtils.seed(n, ecip1099))
-          )
+          val variant = (epoch, n >= ecip1099)
+          val cache = cacheFor.getOrElseUpdate(variant, caches.builtCache(epoch, EthashUtils.seed(n, ecip1099)))
           cache.foreach { c =>
             val key = SealKey(header.hash.value, ecip1099)
             val cell = new Cell(header, c)
-            val added = synchronized {
-              if cells.containsKey(key) then false
-              else
-                cells.put(key, cell)
-                true
-            }
+            val added = synchronized(cells.putIfAbsent(key, cell) == null)
             if added then
               made += 1
               try executor.execute(() => compute(key, cell))
@@ -141,10 +134,8 @@ final class EthashSealPrewarm(
   def take(header: BlockHeader)(implicit
       blockchainConfig: BlockchainConfig
   ): Option[Either[BlockHeaderError, BlockHeaderValid]] =
-    val cell = synchronized {
-      if cells.isEmpty then null
-      else cells.remove(SealKey(header.hash.value, blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong))
-    }
+    val key = SealKey(header.hash.value, blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong)
+    val cell = synchronized(if cells.isEmpty then null else cells.remove(key))
     if cell == null || cell.header != header then None else Some(cell.result)
 
   // A worker computes a cell only while it is held: one taken or dropped meanwhile is the import thread's, or no one's.
@@ -166,5 +157,4 @@ object EthashSealPrewarm:
     * [[com.chipprbots.ethereum.utils.VerificationPool]] (cores - 1 threads, shared with sender recovery; the import
     * thread keeps its core).
     */
-  lazy val shared: EthashSealPrewarm =
-    new EthashSealPrewarm(EthashCacheProvider.shared, com.chipprbots.ethereum.utils.VerificationPool.urgent)
+  lazy val shared: EthashSealPrewarm = new EthashSealPrewarm(EthashCacheProvider.shared, VerificationPool.urgent)

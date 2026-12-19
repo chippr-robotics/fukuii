@@ -40,12 +40,8 @@ object EthashBlockHeaderValidator:
   private def validateSeal(
       blockHeader: BlockHeader
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockHeaderError, BlockHeaderValid] =
-    EthashSealPrewarm.shared.take(blockHeader) match
-      case Some(prewarmed) => prewarmed
-      case None =>
-        val powCacheData =
-          cacheProvider.forBlock(
-            blockHeader.number.toLong,
-            blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
-          )
-        EthashSeal.check(blockHeader, powCacheData)
+    EthashSealPrewarm.shared.take(blockHeader).getOrElse(EthashSeal.check(blockHeader, cacheOf(blockHeader)))
+
+  // The light cache of the header's epoch, built here if it is not held.
+  private def cacheOf(blockHeader: BlockHeader)(implicit blockchainConfig: BlockchainConfig): EthashLightCache =
+    cacheProvider.forBlock(blockHeader.number.toLong, blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong)

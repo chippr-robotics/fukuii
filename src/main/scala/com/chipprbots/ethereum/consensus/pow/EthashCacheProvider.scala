@@ -67,9 +67,9 @@ final class EthashCacheProvider(
   /** The light cache of `epoch` with `seed`, built now if it is not held. */
   def forEpoch(epoch: Long, seed: ByteString): EthashLightCache = cellFor(epoch, seed).value
 
-  /** The light cache of `epoch` with `seed` if it is held and built, and None otherwise. Never builds, never waits for a
-    * build, and never inserts or evicts: the seal prewarm (B-1049) reads caches through this, so that it cannot change
-    * which epochs are held or start a build on a block number a peer claimed.
+  /** The light cache of `epoch` with `seed` if it is held and built, and None otherwise. Never builds, never waits for
+    * a build, and never inserts or evicts: the seal prewarm (B-1049) reads caches through this, so that it cannot
+    * change which epochs are held or start a build on a block number a peer claimed.
     */
   def builtCache(epoch: Long, seed: ByteString): Option[EthashLightCache] =
     cells.get().find(c => c.epoch == epoch && c.seed == seed).flatMap(_.built)
