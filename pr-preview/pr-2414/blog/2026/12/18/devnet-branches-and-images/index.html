@@ -6366,7 +6366,7 @@ image tagged with the devnet's name. fukuii follows the same procedure, although
 <p>The branches exist: <code>hegota-devnet-0</code> was cut from main at v0.15.8, the release that last had devnet-0 built in, and
 <code>hegota-devnet-1</code> and <code>wasp-devnet-0</code> were cut from staging today. The workflow that builds the images, the CI
 conditions for devnet branches and the process page (<code>docs/development/devnet-branches.md</code>) have landed, and the first
-images are out: <code>chipprbots/fukuii:hegota-devnet-0</code> and <code>chipprbots/fukuii:wasp-devnet-0</code>. Removing hegota-devnet-0
+images are out: <code>chipprbots/fukuii:hegota-devnet-0</code>, <code>:hegota-devnet-1</code> and <code>:wasp-devnet-0</code>. Removing hegota-devnet-0
 from main is in progress.</p>
 <p>What is not done yet: the hegota-devnet-1 configuration is not on its
 branch yet, and the Wasp branch holds no protocol work. This post is about the structure. It does not say fukuii runs
@@ -6388,7 +6388,7 @@ main. When a proposal later becomes a real fork, it is written again on staging 
 as consensus code. The devnet version is a prototype and is not merged across.</p>
 <h2 id="what-is-next">What is next<a class="headerlink" href="#what-is-next" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Remove hegota-devnet-0 from main, and publish the hegota-devnet-1 image.</li>
+<li>Remove hegota-devnet-0 from main.</li>
 <li>Land the hegota-devnet-1 configuration on its branch when the devnet's genesis is out, and the Wasp work on
   <code>wasp-devnet-0</code>.</li>
 <li>Consider joining the ethpandaops builder itself, after a fukuii devnet image has run on a public devnet. That is not
