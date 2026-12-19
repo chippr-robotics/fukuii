@@ -68,6 +68,11 @@ skew suppresses a banner but never invents one.
 - `widgets/ForkEventArt` holds two frames in which only the confetti and the antenna balls move. Reduced motion pins
   frame 0.
 - `ChainPanel.crossedPanel`: "Crossed live by this node", one row per crossing (FR-011).
+- Fork emblems (`forkbanner/ForkEmblem`): Glamsterdam's polar bear and Hegotá's goat, 22×22 pixels and 22×9 ASCII.
+  - In the log: beside the mascot, with the name in large letters and the animal as a caption under them.
+  - On the card: a third column when the mascot, the facts and the emblem all fit; otherwise the emblem takes the
+    mascot's place, since it names the fork.
+  - ETC forks have none.
 
 ## Art review (actor/critic)
 
@@ -84,6 +89,9 @@ or REVISE with must-fixes. Drafts and scripts are not committed; `ForkEventArt.s
 | TUI pixel art | 2 | PASS | None. The should-fixes (round antenna balls with a shine, no top-band flicker, one light source) were applied. |
 | TUI card composition | 1 | REVISE | The hash was ellipsized; the fork name was not the headline; the narrow fallback did not trigger; the hint was cut. |
 | TUI card composition | 2 | PASS | None. The hash now splits on hex digits (`0x` + 32, then 32, aligned). |
+| Fork emblems (polar bear, goat) | 1 | REVISE | The ASCII goat read as cowsay's cow; dots in the bear's ears read as eyes; the goat's beard and the bear's muzzle lacked contrast; check FR-007 for Hegotá. |
+| Fork emblems | 2 | REVISE | The art passed. Must-fixes: the network name printed "Ethereum (mainnet)", and the emblem's placement on the card. |
+| Fork emblems | 3 | PASS | None. The emblem takes the mascot's slot when alone; beside both, the facts keep to 43 columns. |
 
 ## Review findings acted on
 

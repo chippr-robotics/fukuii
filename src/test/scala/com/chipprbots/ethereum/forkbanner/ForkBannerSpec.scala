@@ -20,7 +20,16 @@ class ForkBannerSpec extends AnyFlatSpec with Matchers:
 
   private val samples = Seq(
     crossing(),
-    crossing(Seq("Amsterdam"), "sepolia", 11155111, 9876543, 1791294816L),
+    crossing(
+      Seq("Amsterdam"),
+      "sepolia",
+      11155111,
+      9876543,
+      1791294816L,
+      "0x268956b6 (next 1791294816)",
+      "0x8a2b4c9e (next 0)"
+    ),
+    crossing(Seq("Bogota"), "mainnet", 1, 26000000, 1820000000L, "0x5167e2a6 (next 1820000000)", "0x3c1d9f07 (next 0)"),
     crossing(Seq("Osaka", "BPO1"), "devnet-7", BigInt(7032118028L), 42, 1800000000L),
     crossing(Seq("Constantinople"), "mordor", 63, 15000000, 1800000000L),
     crossing(Seq("Stinger"), "mordor", 63, 16000000, 1801000000L),
@@ -46,6 +55,30 @@ class ForkBannerSpec extends AnyFlatSpec with Matchers:
 
   "The banner" should "keep every row within the box, in ASCII, for each sample" taggedAs UnitTest in {
     samples.foreach(wellFormed)
+  }
+
+  it should "draw Glamsterdam's polar bear and Hegota's goat beside the mascot, in ASCII, and no emblem for ETC" taggedAs (
+    UnitTest
+  ) in {
+    val glamsterdam = ForkBanner.message(samples(1), "0.9.0")
+    glamsterdam should include(ForkEmblem.PolarBear.ascii(5).trim)
+    glamsterdam should include("~ the polar bear ~")
+    glamsterdam.linesIterator.next() shouldBe "Fork Glamsterdam activated: Sepolia, chain 11155111, block 9876543"
+    val hegota = ForkBanner.message(samples(2), "0.9.0")
+    hegota should include(ForkEmblem.Goat.ascii(4).trim)
+    hegota should include("~ the goat ~")
+    hegota.linesIterator.next() shouldBe "Fork Hegota activated: Ethereum, chain 1, block 26000000"
+    hegota.forall(ch => ch == '\n' || (ch >= ' ' && ch <= '~')) shouldBe true // FR-007: Hegota, never Hegotá
+    (ForkBanner.message(crossing(), "0.9.0") should not).include("~ the")
+    for e <- Seq(ForkEmblem.PolarBear, ForkEmblem.Goat) do
+      e.ascii should have size ForkEmblem.AsciiRows.toLong
+      all(e.ascii.map(_.length)) shouldBe ForkEmblem.AsciiCols
+      (all(e.ascii) should fullyMatch).regex("[\\x20-\\x7e]*")
+      e.pixels should have size ForkEmblem.Size.toLong
+      all(e.pixels.map(_.length)) shouldBe ForkEmblem.Size
+      e.pixels.mkString.toSet.diff(ForkEmblem.Colours.keySet + '.') shouldBe empty
+    ForkEmblem.of(Seq("Wasp")) shouldBe None
+    ForkEmblem.of(Seq("Amsterdam")) shouldBe Some(ForkEmblem.PolarBear)
   }
 
   it should "tie every value to the chain (FR-003, FR-008)" taggedAs UnitTest in {

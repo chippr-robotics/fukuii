@@ -92,7 +92,9 @@ object ForkBanner:
       case None => network
       case Some(known) =>
         val lower = network.toLowerCase(java.util.Locale.ROOT)
-        if lower == known.toLowerCase(java.util.Locale.ROOT) || Abbreviations.get(lower).contains(known) then known
+        val mainnet = lower == "mainnet" && (chainId == BigInt(1) || chainId == BigInt(61))
+        if lower == known.toLowerCase(java.util.Locale.ROOT) || Abbreviations.get(lower).contains(known) || mainnet then
+          known
         else s"$known ($network)"
 
   /** The line before the box: what a grep for the logger finds. */
@@ -106,8 +108,9 @@ object ForkBanner:
   def box(c: ForkCrossing, version: String): Seq[String] =
     val factRows = facts(c, version).map(" " + _)
     val title = centre(Title, Inner)
-    val withArt = Seq(title, "") ++ artRows(ascii(c.forks.mkString(" + "))) ++ Seq("") ++
-      factRows
+    val name = forkNames(c.forks)
+    val art = ForkEmblem.of(c.forks).fold(artRows(name))(emblemRows(name, _))
+    val withArt = Seq(title, "") ++ art ++ Seq("") ++ factRows
     val rows =
       if withArt.forall(_.length <= Inner) then withArt
       else Seq(title, "") ++ factRows.map(_.take(Inner)) // unreachable by construction; never thrown on
@@ -165,6 +168,28 @@ object ForkBanner:
         Seq(s"~ ${upper.mkString(" ")} ~", s"~ $upper ~").find(_.length <= room) match
           case Some(caption) => place(Seq(caption), 3, 0, 5)
           case None          => place(Nil, 0, 0, 0)
+
+  /** The mascot and the fork's emblem side by side; under them the name in large letters with the animal as a caption
+    * (`~ the polar bear ~`); where the letters do not fit, a spaced caption with the animal, shortened until it fits.
+    */
+  private[forkbanner] def emblemRows(name: String, emblem: ForkEmblem): Seq[String] =
+    val gap = 5
+    val left = ((Inner - (MascotCols + gap + ForkEmblem.AsciiCols)) / 2).max(1)
+    val pictures =
+      Mascot.zipAll(emblem.ascii, " " * MascotCols, "").map((m, e) => (" " * left + m + " " * gap + e).stripTrailing())
+    val upper = name.toUpperCase(java.util.Locale.ROOT)
+    val lettering = BigLetters.wrap(name, Inner - 2) match
+      case Some(word) =>
+        val pad = (Inner - word.map(_.length).max) / 2
+        word.map(r => (" " * pad + r).stripTrailing()) ++ Seq("", centre(s"~ ${emblem.animal} ~", Inner))
+      case None =>
+        Seq(
+          s"~ ${upper.mkString(" ")} ~   ${emblem.animal}",
+          s"~ $upper ~   ${emblem.animal}",
+          s"~ $upper ~",
+          upper
+        ).find(_.length <= Inner - 2).orElse(Some(upper.take(Inner - 2))).map(centre(_, Inner)).toSeq
+    pictures ++ ("" +: lettering)
 
   /** `label` padded to the value column, then `value`, wrapped at a space (or anywhere in a long word) under it. */
   private def wrap(label: String, value: String, cols: Int): Seq[String] =

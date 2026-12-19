@@ -14,6 +14,7 @@ import com.chipprbots.ethereum.console.gfx.PixelBuffer
 import com.chipprbots.ethereum.console.panels.Ctx
 import com.chipprbots.ethereum.forkbanner.ForkBanner
 import com.chipprbots.ethereum.forkbanner.ForkCrossing
+import com.chipprbots.ethereum.forkbanner.ForkEmblem
 
 /** A live fork crossing on screen (spec 036 US3, FR-010): a card over the body, the mascot celebrating on its left and
   * the crossing's facts on its right, in every graphics mode.
@@ -84,21 +85,25 @@ private[console] object ForkEventCard:
     if body.isEmpty || width < 8 then Drawn(body, Nil, 0 until 0)
     else
       val crossing = event.crossing
-      val graphics = c.state.graphics
-      // the art the card shows on its left, when the body has the room for it beside the facts
-      val pictured = graphics != GraphicsMode.Text
-      val (artCols, artRows) =
-        if pictured then (ArtCols, ArtRows) else (ForkBanner.MascotCols, ForkBanner.Mascot.size)
       val room = width - 2
-      val besideArt = room - artCols - 3
-      val withArt = besideArt >= MinFactCols && body.size >= artRows + 2
-      val factCols = if withArt then besideArt else room - 1
+      val mascot = mascotPicture(c)
+      val emblem = ForkEmblem.of(crossing.forks).map(emblemPicture(_, c))
+      // the pictures beside the facts: the mascot and the fork's emblem when both fit; else the emblem alone, which
+      // says which fork; else the mascot; else none
+      val choices = Seq(mascot +: emblem.toSeq, emblem.toSeq, Seq(mascot)).distinct.filter(_.nonEmpty) :+ Nil
+      def factRoom(pictures: Seq[Picture]) =
+        room - 1 - pictures.map(_.cols + 2).sum - (if pictures.size > 1 then 1 else 0)
+      val pictures = choices
+        .find(p => factRoom(p) >= MinFactCols && p.forall(_.rows + 2 <= body.size))
+        .getOrElse(Nil)
+      // beside two pictures the facts keep to their narrowest, the hash in two rows, so the emblem stays by them
+      val factCols = if pictures.size > 1 then MinFactCols else factRoom(pictures)
       // a body short of the full facts' rows gets them without their blank rows
       val full = factRows(crossing, factCols, c)
+      val tallest = pictures.map(_.rows).maxOption.getOrElse(0)
       val facts =
-        if body.size >= (if withArt then artRows else 0).max(full.size) + 2 then full
-        else factRows(crossing, factCols, c, compact = true)
-      val inner = if withArt then artRows.max(facts.size) else facts.size
+        if body.size >= tallest.max(full.size) + 2 then full else factRows(crossing, factCols, c, compact = true)
+      val inner = tallest.max(facts.size)
       if body.size < inner + 2 || factCols < MinFactCols then
         // too small for the card: one line names the fork and the block
         val line = row(
@@ -115,44 +120,99 @@ private[console] object ForkEventCard:
         val at = body.size / 2
         Drawn(body.updated(at, line), Nil, at until at + 1)
       else
-        // the card is as wide as its widest fact, centred; a blank row above and below parts it from the panels
+        // the columns, left to right: the mascot, the facts as wide as the widest, the emblem; each centred down
         val factWidth = facts.map(_.columnLength()).max
-        val cols = (if withArt then artCols + 3 else 1) + factWidth + 1
+        val factColumn = Picture(facts.map(fitToWidth(_, factWidth)), factWidth, facts.size, None)
+        // a picture alone on the left, where the mascot goes; with two, the mascot left and the emblem right
+        val columns = pictures.take(1) ++ Seq(factColumn) ++ pictures.drop(1)
+        // the gap before each column: two, and three before an emblem on the right, apart from the facts' longest row
+        val gaps = columns.indices.map(i => if i == 0 then 0 else if i == 2 then 3 else 2)
+        val cols = 1 + columns.map(_.cols).sum + gaps.sum + 1
         val left = ((width - cols) / 2).max(0)
         val margin = if body.size >= inner + 4 then 1 else 0
         val start = ((body.size - (inner + 2 + 2 * margin)) / 2).max(0)
         val rule = row(left, width, Seq(text(c.g.separator.text * cols, c.t.healthy)))
         val blank = new AttributedString(" " * width)
-        val artCells: Seq[AttributedString] =
-          if !withArt then Nil
-          else
-            graphics match
-              case GraphicsMode.Block    => Blocks.render(buffers(frame(c.state)), ArtCols, ArtRows)
-              case GraphicsMode.Pixel(_) => Seq.fill(ArtRows)(new AttributedString(" " * ArtCols))
-              case GraphicsMode.Text     => ForkBanner.Mascot.map(r => text(r, c.t.healthy))
-        val artTop = (inner - artCells.size) / 2
-        val factTop = (inner - facts.size) / 2
         val lines = (0 until inner).map { i =>
-          val fact = facts.lift(i - factTop).getOrElse(text("", c.t.value))
-          if withArt then
-            val cell = artCells.lift(i - artTop).getOrElse(new AttributedString(" " * artCols))
-            row(left, width, Seq(text(" ", c.t.value), fitToWidth(cell, artCols), text("  ", c.t.value), fact))
-          else row(left, width, Seq(text(" ", c.t.value), fact))
+          val cells = columns.map { col =>
+            val top = (inner - col.rows) / 2
+            fitToWidth(col.cells.lift(i - top).getOrElse(new AttributedString("")), col.cols)
+          }
+          row(
+            left,
+            width,
+            text(" ", c.t.value) +: cells.zip(gaps).flatMap((cell, g) => Seq(text(" " * g, c.t.value), cell))
+          )
         }
         val edge = Seq.fill(margin)(blank)
         val drawn = edge ++ ((rule +: lines) :+ rule) ++ edge
-        val region = Option.when(withArt && graphics.isInstanceOf[GraphicsMode.Pixel])(
-          GraphicRegion(
-            "fork-event",
-            start + margin + 1 + artTop,
-            left + 1,
-            ArtCols,
-            ArtRows,
-            Graphic.Chart(s"fork-event-${frame(c.state)}", buffers(frame(c.state))),
-            alt = "FORK"
-          )
+        // each picture drawn as an image in pixel mode, over the blank cells the column left for it
+        val offsets = columns
+          .zip(gaps)
+          .scanLeft((left + 1, 0)) { case ((at, _), (col, g)) => (at + g + col.cols, at + g) }
+          .tail
+          .map(_._2)
+        val regions = columns.zip(offsets).flatMap { (col, at) =>
+          col.image.map { (id, picture, buffer, alt) =>
+            GraphicRegion(
+              id,
+              start + margin + 1 + (inner - col.rows) / 2,
+              at,
+              col.cols,
+              col.rows,
+              Graphic.Chart(picture, buffer),
+              alt
+            )
+          }
+        }
+        Drawn(body.take(start) ++ drawn ++ body.drop(start + drawn.size), regions, Range(start, start + drawn.size))
+
+  /** One column of the card: its rows, its size in cells, and in pixel mode the image over it (region id, picture id,
+    * pixels, alt).
+    */
+  final private case class Picture(
+      cells: Seq[AttributedString],
+      cols: Int,
+      rows: Int,
+      image: Option[(String, String, PixelBuffer, String)]
+  )
+
+  /** The mascot celebrating: an image in pixel mode, half blocks in block mode, the log banner's ASCII in text mode. */
+  private def mascotPicture(c: Ctx): Picture =
+    val f = frame(c.state)
+    c.state.graphics match
+      case GraphicsMode.Text =>
+        Picture(ForkBanner.Mascot.map(text(_, c.t.healthy)), ForkBanner.MascotCols, ForkBanner.Mascot.size, None)
+      case GraphicsMode.Block => Picture(Blocks.render(buffers(f), ArtCols, ArtRows), ArtCols, ArtRows, None)
+      case GraphicsMode.Pixel(_) =>
+        Picture(
+          Seq.fill(ArtRows)(new AttributedString("")),
+          ArtCols,
+          ArtRows,
+          Some(("fork-event", s"fork-event-$f", buffers(f), "FORK"))
         )
-        Drawn(body.take(start) ++ drawn ++ body.drop(start + drawn.size), region.toSeq, start until start + drawn.size)
+
+  /** The fork's emblem, still, in the mascot's three modes. */
+  private def emblemPicture(e: ForkEmblem, c: Ctx): Picture =
+    val cols = ForkEmblem.Size
+    val rows = ForkEmblem.Size / 2
+    c.state.graphics match
+      case GraphicsMode.Text  => Picture(e.ascii.map(text(_, c.t.value)), ForkEmblem.AsciiCols, e.ascii.size, None)
+      case GraphicsMode.Block => Picture(Blocks.render(emblemBuffer(e), cols, rows), cols, rows, None)
+      case GraphicsMode.Pixel(_) =>
+        val alt = e.animal.split(' ').last.toUpperCase(java.util.Locale.ROOT)
+        Picture(
+          Seq.fill(rows)(new AttributedString("")),
+          cols,
+          rows,
+          Some(("fork-emblem", s"fork-emblem-${alt.toLowerCase(java.util.Locale.ROOT)}", emblemBuffer(e), alt))
+        )
+
+  private val emblemBuffers = scala.collection.concurrent.TrieMap.empty[ForkEmblem, PixelBuffer]
+
+  /** `e`'s pixels, read once. */
+  def emblemBuffer(e: ForkEmblem): PixelBuffer =
+    emblemBuffers.getOrElseUpdate(e, PixelBuffer.of(e.pixels, ForkEmblem.Colours))
 
   /** What `over` drew: the body's rows, the card's region, and the rows it covers. */
   final case class Drawn(rows: Seq[AttributedString], regions: Seq[GraphicRegion], covers: Range)

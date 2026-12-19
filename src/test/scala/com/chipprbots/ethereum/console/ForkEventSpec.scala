@@ -7,6 +7,7 @@ import com.chipprbots.ethereum.console.widgets.ForkEventArt
 import com.chipprbots.ethereum.console.widgets.ForkEventCard
 import com.chipprbots.ethereum.forkbanner.ForkBannerFixtures
 import com.chipprbots.ethereum.forkbanner.ForkCrossing
+import com.chipprbots.ethereum.forkbanner.ForkEmblem
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** The fork event in the TUI (spec 036 US3, FR-010, FR-011, FR-013): the card a live crossing opens over the body, how
@@ -125,6 +126,30 @@ class ForkEventSpec extends AnyFlatSpec with Matchers:
     (rows.mkString("\n") should not).include("( @ )")
     rows.mkString("\n") should include("F O R K")
     rows.mkString("\n") should include("Wasp")
+  }
+
+  it should "draw the fork's emblem beside the facts, or in the mascot's place where both do not fit" taggedAs (
+    UnitTest
+  ) in {
+    val glamsterdam = wasp.copy(forks = Seq("Amsterdam"))
+    def at(mode: GraphicsMode, w: Int, h: Int) =
+      val s = read(read(synced.copy(graphics = mode, motion = Motion.Reduced), Nil), Seq(glamsterdam), 1)
+      lines(s, w, h)
+    // wide: the mascot, the facts and the bear, each an image in pixel mode
+    at(GraphicsMode.Pixel(TuiFixtures.Cell), 160, 48).regions
+      .filter(_.id.startsWith("fork-"))
+      .map(r => (r.id, r.alt)) shouldBe
+      Seq("fork-event" -> "FORK", "fork-emblem" -> "BEAR")
+    // 80 columns of text: no room for both, so the bear, which names the fork, and no mascot
+    val text = at(GraphicsMode.Text, 80, 24).lines.map(_.toString).mkString("\n")
+    text should include(ForkEmblem.PolarBear.ascii(5).trim)
+    (text should not).include("( @ ) ( @ )")
+    text should include("Glamsterdam")
+    // Wasp has no emblem: the mascot only
+    lines(crossed(graphics = GraphicsMode.Pixel(TuiFixtures.Cell)), 160, 48).regions
+      .map(_.id)
+      .filter(_.startsWith("fork-")) shouldBe
+      Seq("fork-event")
   }
 
   it should "draw the mascot in text mode and half blocks in block mode" taggedAs (UnitTest) in {

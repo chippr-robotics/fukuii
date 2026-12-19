@@ -45,7 +45,9 @@ object ForkBannerFixtures:
       network: String = "etc",
       chainId: BigInt = 61,
       number: BigInt = 23456789,
-      timestamp: Long = 1797000000L
+      timestamp: Long = 1797000000L,
+      forkIdBefore: String = "0xbe46d57c (next 23456789)",
+      forkIdAfter: String = "0x7fd1bb25 (next 0)"
   ): ForkCrossing =
     ForkCrossing(
       forks = forks,
@@ -54,8 +56,8 @@ object ForkBannerFixtures:
       number = number,
       hash = "0x" + "ab12" * 16,
       timestamp = timestamp,
-      forkIdBefore = "0xbe46d57c (next 23456789)",
-      forkIdAfter = "0x7fd1bb25 (next 0)",
+      forkIdBefore = forkIdBefore,
+      forkIdAfter = forkIdAfter,
       seenAt = Instant.ofEpochSecond(timestamp + 2),
       live = true
     )
