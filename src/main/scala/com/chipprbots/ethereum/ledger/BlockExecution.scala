@@ -408,7 +408,7 @@ class BlockExecution(
         candidate,
         block.header.blockAccessListHash,
         block.header.gasLimit.value,
-        blockchainConfig.isEip8483Active(block.header.unixTimestamp),
+        eip8483Active = blockchainConfig.isEip8483Active(block.header.unixTimestamp),
         block.body.transactionList.size,
         parentHeader.stateRoot.value,
         staged.flatMap(_.prefetchReader(StateReadCacheConfig.balPrefetchNodeBudgetBytes, nodeKeys.add)),

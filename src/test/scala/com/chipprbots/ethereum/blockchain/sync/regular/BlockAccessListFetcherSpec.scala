@@ -24,6 +24,7 @@ import com.chipprbots.ethereum.domain.BlockAccessList.AccountChanges
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostAmsterdam
 import com.chipprbots.ethereum.domain.BlockNumber
+import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.network.Peer
 import com.chipprbots.ethereum.network.PeerActor
@@ -42,11 +43,12 @@ class BlockAccessListFetcherSpec extends ScalaTestWithActorTestKit with AnyFreeS
   private def bal(seed: Int): BlockAccessList =
     BlockAccessList(Seq(AccountChanges(Address(BigInt(0x1000 + seed)), Nil, Seq(UInt256(seed + 1)), Nil, Nil, Nil)))
 
-  private def amsterdamBlock(number: Int, balHash: ByteString): Block =
+  private def amsterdamBlock(number: Int, balHash: ByteString, gasLimit: Long = 0): Block =
     val base = Fixtures.Blocks.ValidBlock.header
     Block(
       base.copy(
         number = BlockNumber(number),
+        gasLimit = if gasLimit > 0 then GasAmount(gasLimit) else base.gasLimit,
         extraFields = HefPostAmsterdam(7, zero32, 0, 0, zero32, zero32, balHash, slotNumber = number)
       ),
       BlockBody.empty
@@ -55,13 +57,13 @@ class BlockAccessListFetcherSpec extends ScalaTestWithActorTestKit with AnyFreeS
   private def plainBlock(number: Int): Block =
     Block(Fixtures.Blocks.ValidBlock.header.copy(number = BlockNumber(number)), BlockBody.empty)
 
-  private class Fixture(timeout: FiniteDuration = 2.seconds):
+  private class Fixture(timeout: FiniteDuration = 2.seconds, eip8483: Boolean = false):
     var clock: Long = 1_000L
     val client: TestProbe[PeersClient.Command] = createTestProbe[PeersClient.Command]()
     val peerProbe: TestProbe[PeerActor.Command] = createTestProbe[PeerActor.Command]()
     val peer: Peer =
       Peer(PeerId("p1"), new InetSocketAddress("127.0.0.1", 0), peerProbe.ref, incomingConnection = false)
-    val fetcher = new BlockAccessListFetcher(client.ref, _ => false, timeout, () => clock)
+    val fetcher = new BlockAccessListFetcher(client.ref, _ => eip8483, timeout, () => clock)
 
     def request(): (PeersClient.Request[?], ETHPackets.GetBlockAccessLists) =
       val req = client.expectMessageType[PeersClient.Request[?]]
@@ -88,6 +90,24 @@ class BlockAccessListFetcherSpec extends ScalaTestWithActorTestKit with AnyFreeS
       )
       await(result) shouldBe Map(blocks(0).header.hash.value -> b1, blocks(1).header.hash.value -> b2)
       client.expectNoMessage(100.millis)
+
+    "admits a list of 12,001 items at gas limit 2,000 only with the EIP-8483 allowance" taggedAs (
+      UnitTest,
+      NetworkTest
+    ) in new Fixture(eip8483 = true):
+      // 5,999 accounts of 2 items, and one of 3: 12,001 items against 2,000 / 2,000 + 12,000
+      val big = BlockAccessList(
+        (0 until 5999).map(i =>
+          AccountChanges(Address(BigInt(0x1000 + i)), Nil, Seq(UInt256(1)), Nil, Nil, Nil)
+        ) :+ AccountChanges(Address(BigInt(0x1000 + 5999)), Nil, Seq(UInt256(1), UInt256(2)), Nil, Nil, Nil)
+      )
+      big.itemCount shouldBe 12001L
+      val blocks: Seq[Block] = Seq(amsterdamBlock(1, big.hash, gasLimit = 2000))
+      val result: Future[Map[ByteString, BlockAccessList]] =
+        fetcher.fetch(blocks).unsafeToFuture()(using cats.effect.unsafe.IORuntime.global)
+      val (req, get) = request()
+      req.replyTo ! PeersClient.Response(peer, ETHPackets.BlockAccessLists(get.requestId, Seq(big.toRLPEncodable)))
+      await(result) shouldBe Map(blocks.head.header.hash.value -> big)
 
     "drops a list that does not hash to the header's and penalises the peer" taggedAs (
       UnitTest,
