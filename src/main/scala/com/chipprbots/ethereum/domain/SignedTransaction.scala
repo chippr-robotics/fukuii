@@ -340,6 +340,10 @@ object SignedTransaction:
   def prewarmSenders(bodies: Seq[BlockBody], urgent: Boolean)(implicit blockchainConfig: BlockchainConfig): Unit =
     val _ = recoveries.prewarm(bodies, isUrgent = urgent)
 
+  /** Drops the prewarmed senders of `bodies`, blocks the fetcher discarded before their import (B-1050). */
+  def releaseSenders(bodies: Seq[BlockBody])(implicit blockchainConfig: BlockchainConfig): Unit =
+    recoveries.release(bodies)
+
   /** Transaction specific piece of code. This should be moved to the Signer architecture once available.
     *
     * Extract pre-eip 155 payload to sign for legacy transaction

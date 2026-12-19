@@ -165,18 +165,54 @@ class SenderRecoveriesSpec extends AnyFlatSpec with Matchers with SecureRandomBu
     r.sender(tx(11)) shouldBe Some(signer)
   }
 
-  it should "skip what is recovered or in flight, and hold at most its capacity, the oldest dropped" taggedAs (UnitTest) in {
+  it should "skip what is recovered or in flight, admit look-ahead only below capacity, and let urgent work evict" taggedAs (
+    UnitTest
+  ) in {
     val counting = new CountingRecover
+    val urgent = new HeldExecutor
     val ahead = new HeldExecutor
-    val r = recoveries(counting, ahead = ahead, capacity = 2)
+    val r = recoveries(counting, urgent = urgent, ahead = ahead, capacity = 2)
     r.sender(tx(20)) shouldBe Some(signer) // recovered inline: not prewarmed again
-    r.prewarm(Seq(body(tx(20), tx(21), tx(22), tx(23))), isUrgent = false) shouldBe 3
-    r.held shouldBe 2 // tx(21)'s cell dropped
+    r.prewarm(Seq(body(tx(20), tx(21), tx(22), tx(23))), isUrgent = false) shouldBe 2 // tx(23) refused: full
+    r.held shouldBe 2
     r.prewarm(Seq(body(tx(22))), isUrgent = false) shouldBe 0 // in flight
+    r.prewarm(Seq(body(tx(23))), isUrgent = true) shouldBe 1 // the batch being imported drops the oldest, tx(21)
+    r.held shouldBe 2
     ahead.runAll()
+    urgent.runAll()
     counting.calls.get shouldBe 3 // tx(20) inline, tx(22) and tx(23) by workers; the dropped cell is not recovered
     r.sender(tx(21)) shouldBe Some(signer) // dropped: recovered inline
     counting.calls.get shouldBe 4
+  }
+
+  it should "move a look-ahead cell to the urgent executor when its batch is picked, and recover it once" taggedAs (
+    UnitTest
+  ) in {
+    val counting = new CountingRecover
+    val urgent = new HeldExecutor
+    val ahead = new HeldExecutor
+    val r = recoveries(counting, urgent = urgent, ahead = ahead)
+    r.prewarm(Seq(body(tx(40))), isUrgent = false) shouldBe 1
+    r.prewarm(Seq(body(tx(40))), isUrgent = true) shouldBe 0 // no new cell ...
+    urgent.tasks.size shouldBe 1 // ... but the held one is queued as urgent work too
+    urgent.runAll()
+    ahead.runAll()
+    counting.calls.get shouldBe 1
+    r.sender(tx(40)) shouldBe Some(signer)
+    counting.calls.get shouldBe 1
+  }
+
+  it should "release the cells of blocks the fetcher discarded" taggedAs (UnitTest) in {
+    val counting = new CountingRecover
+    val ahead = new HeldExecutor
+    val r = recoveries(counting, ahead = ahead)
+    r.prewarm(Seq(body(tx(50), tx(51))), isUrgent = false) shouldBe 2
+    r.release(Seq(body(tx(50))))
+    r.held shouldBe 1
+    ahead.runAll()
+    counting.calls.get shouldBe 1 // tx(51) only
+    r.sender(tx(50)) shouldBe Some(signer) // released: recovered inline
+    counting.calls.get shouldBe 2
   }
 
   it should "run urgent work on the urgent executor and look-ahead work on the other" taggedAs (UnitTest) in {

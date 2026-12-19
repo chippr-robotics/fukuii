@@ -57,7 +57,9 @@ class BlockFetcher(
     // B-663: told each time a full batch of headers that follows the queue is taken in, a download under way
     val onFullHeaderBatch: () => Unit = () => (),
     // B-1050: told of the blocks each body response completed, as they join the queue (sender recovery starts there)
-    val onBlocksReady: Seq[Block] => Unit = _ => ()
+    val onBlocksReady: Seq[Block] => Unit = _ => (),
+    // B-1050: told of the ready blocks an invalidation discards before they were picked (their senders are released)
+    val onBlocksDropped: Seq[Block] => Unit = _ => ()
 ) extends AbstractBehavior[BlockFetcher.FetchCommand](context):
 
   import BlockFetcher.*
@@ -175,7 +177,7 @@ class BlockFetcher(
         log.debug("Lowest available block is {}", state.lowestBlock)
 
         val newState =
-          if minBlock < state.lowestBlock then state.invalidateBlocksFrom(minBlock, None)._2
+          if minBlock < state.lowestBlock then invalidating(state)(_.invalidateBlocksFrom(minBlock, None)._2)
           else state.strictPickBlocks(fromCapped, atLeastWith) |> handlePickedBlocks(state, replyTo)
 
         fetchBlocks(newState)
@@ -183,6 +185,7 @@ class BlockFetcher(
       case InvalidateBlocksFrom(blockNr, reason, withBlacklist) =>
         log.debug("Invalidate blocks from {} requested. Reason: {}, Blacklist: {}", blockNr, reason, withBlacklist)
         val (blockProvider, newState) = state.invalidateBlocksFrom(blockNr, withBlacklist)
+        dropped(state, newState)
         log.debug(
           "Invalidate blocks from {}. Provider to blacklist: {}, New last block: {}",
           blockNr,
@@ -327,6 +330,7 @@ class BlockFetcher(
                 rewindTarget
               )
               val (_, rewoundState) = afterAppend.invalidateBlocksFrom(rewindTarget, None)
+              dropped(afterAppend, rewoundState)
               rewoundState.copy(consecutiveHeaderRejections = 0)
             else afterAppend
         fetchBlocks(newState)
@@ -523,6 +527,7 @@ class BlockFetcher(
       case BlockImportFailed(blockNr, reason) =>
         log.debug("Block import failed for block {}: {}", blockNr, reason)
         val (peerId, newState) = state.invalidateBlocksFrom(blockNr)
+        dropped(state, newState)
         peerId.foreach { id =>
           log.debug("Blacklisting peer {} due to block import failure", id)
           peersClient ! BlacklistPeer(id, reason)
@@ -648,6 +653,19 @@ class BlockFetcher(
         replyTo ! PickedBlocks(blocks)
       }
       .fold(state)(_._2)
+
+  // B-1050: the ready blocks an invalidation took out of the queue, told to `onBlocksDropped`
+  private def dropped(before: BlockFetcherState, after: BlockFetcherState): Unit =
+    val kept = after.readyBlocks.iterator.map(_.hash).toSet
+    val gone = before.readyBlocks.filterNot(b => kept.contains(b.hash))
+    if gone.nonEmpty then onBlocksDropped(gone)
+
+  private def invalidating(state: BlockFetcherState)(
+      invalidate: BlockFetcherState => BlockFetcherState
+  ): BlockFetcherState =
+    val after = invalidate(state)
+    dropped(state, after)
+    after
 
   private def fetchBlocks(state: BlockFetcherState): Behavior[FetchCommand] =
     log.debug(
@@ -792,7 +810,8 @@ object BlockFetcher:
       syncConfig: SyncConfig,
       blockValidator: BlockValidator,
       onFullHeaderBatch: () => Unit = () => (),
-      onBlocksReady: Seq[Block] => Unit = _ => ()
+      onBlocksReady: Seq[Block] => Unit = _ => (),
+      onBlocksDropped: Seq[Block] => Unit = _ => ()
   ): Behavior[FetchCommand] =
     Behaviors.setup(context =>
       Behaviors.withTimers(timers =>
@@ -805,7 +824,8 @@ object BlockFetcher:
           context,
           timers,
           onFullHeaderBatch,
-          onBlocksReady
+          onBlocksReady,
+          onBlocksDropped
         )
       )
     )

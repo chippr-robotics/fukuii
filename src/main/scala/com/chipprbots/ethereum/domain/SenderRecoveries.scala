@@ -22,9 +22,8 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * worker computed it, a wait if a worker is computing it, and a computation on the caller's thread if none started (the
   * worker then finds it computed). Only a transaction with no cell and no recovered sender is recovered inline, as
   * before. A worker computes a cell only while it is held. So a transaction's sender is computed at most once while its
-  * cell is held. A cell leaves `inFlight` only when it is asked for (its sender then goes to `recovered`) or when it is
-  * dropped past `capacity`, oldest first: one prewarmed for a block that was dropped and never imported is released that
-  * way.
+  * cell is held. A cell leaves `inFlight` when it is asked for (its sender then goes to `recovered`), when the fetcher
+  * discards its block ([[release]]), or when an urgent prewarm finds `capacity` cells held and drops the oldest.
   *
   * '''Same result.''' A cell computes `recover`, the function the inline path calls, with the chain config it was
   * prewarmed under; both stores are keyed by the transaction's hash and the chain id (#1629), so a caller under another
@@ -61,11 +60,9 @@ final private[ethereum] class SenderRecoveries(
   private val recovered: Cache[Key, Address] =
     CacheBuilder.newBuilder().maximumSize(recoveredCapacity).build()
 
-  // Insertion order, the oldest dropped past `capacity`. Guarded by `this`: one short critical section per transaction.
-  private val inFlight: java.util.LinkedHashMap[Key, Cell] =
-    new java.util.LinkedHashMap[Key, Cell]() {
-      override def removeEldestEntry(eldest: java.util.Map.Entry[Key, Cell]): Boolean = size() > capacity
-    }
+  // Insertion order. Guarded by `this`: one short critical section per transaction. At most `capacity`: a look-ahead
+  // cell is admitted only below it, and an urgent one drops the oldest cell to make room (see `prewarm`).
+  private val inFlight: java.util.LinkedHashMap[Key, Cell] = new java.util.LinkedHashMap[Key, Cell]()
 
   /** Cells held: prewarmed and not yet asked for. */
   def held: Int = synchronized(inFlight.size())
@@ -93,30 +90,54 @@ final private[ethereum] class SenderRecoveries(
   /** Makes a cell for each transaction of `bodies` with an ECDSA signature whose sender is neither recovered nor in a
     * cell, and has the pool compute them, `chunkSize` to a task, on `urgent` or `ahead`. Returns at once, with how many
     * cells it made.
+    *
+    * '''Look-ahead''' (`isUrgent = false`, the fetcher's ready queue) is admitted only while fewer than `capacity` cells
+    * are held, so it never drops a cell of a block nearer the import. '''Urgent''' (the batch being imported) drops the
+    * oldest cell when full, which also clears cells of blocks that were dropped and never imported, and hands the
+    * batch's cells already held to `urgent` too: a look-ahead cell queued behind other work is moved up (computing a
+    * cell twice is a no-op, a lazy value).
     */
   def prewarm(bodies: Seq[BlockBody], isUrgent: Boolean)(implicit blockchainConfig: BlockchainConfig): Int =
     val chainId = blockchainConfig.chainId.value
-    val fresh = mutable.ArrayBuffer.empty[(Key, Cell)]
+    val toCompute = mutable.ArrayBuffer.empty[(Key, Cell)]
+    var made = 0
     bodies.foreach { body =>
       body.transactionList.foreach { tx =>
         if SenderRecoveries.isRecovered(tx) then
           val key = Key(tx.hash, chainId)
           if recovered.getIfPresent(key) == null then
             synchronized {
-              if !inFlight.containsKey(key) then
+              val existing = inFlight.get(key)
+              if existing != null && isUrgent then toCompute += (key -> existing)
+              if existing == null && (isUrgent || inFlight.size() < capacity) then
+                if inFlight.size() >= capacity then
+                  val eldest = inFlight.keySet().iterator()
+                  val _ = eldest.next()
+                  eldest.remove()
                 val cell = new Cell(tx, blockchainConfig)
                 val _ = inFlight.put(key, cell)
-                fresh += (key -> cell)
+                toCompute += (key -> cell)
+                made += 1
             }
       }
     }
     val executor = if isUrgent then urgent else ahead
-    fresh.grouped(chunkSize).foreach { group =>
+    toCompute.grouped(chunkSize).foreach { group =>
       val chunk = group.toVector
       try executor.execute(() => chunk.foreach(compute))
       catch case _: RejectedExecutionException => () // the cells stay: their callers compute them
     }
-    fresh.size
+    made
+
+  /** Drops the cells of the transactions of `bodies`: blocks the fetcher discarded before they were imported. A cell a
+    * worker is computing finishes for no one; a sender asked for later is recovered inline, as for any transaction never
+    * prewarmed.
+    */
+  def release(bodies: Seq[BlockBody])(implicit blockchainConfig: BlockchainConfig): Unit =
+    val chainId = blockchainConfig.chainId.value
+    synchronized {
+      if !inFlight.isEmpty then bodies.foreach(_.transactionList.foreach(tx => inFlight.remove(Key(tx.hash, chainId))))
+    }
 
   // A worker computes a cell only while it is held: one asked for meanwhile is its caller's, one dropped is no one's.
   private def compute(entry: (Key, Cell)): Unit =
