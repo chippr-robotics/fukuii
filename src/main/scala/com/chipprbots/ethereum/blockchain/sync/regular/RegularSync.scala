@@ -181,9 +181,9 @@ object RegularSync:
           val epoch = spawnEpoch.getAndIncrement()
           // B-1050: senders recovered on the verification pool as bodies arrive, well ahead of their import; released
           // when an invalidation discards the blocks
-          val prewarmSenders: Seq[Block] => Unit = blocks =>
+          def prewarmSenders(blocks: Seq[Block]): Unit =
             SignedTransaction.prewarmSenders(blocks.map(_.body), urgent = false)(using configBuilder.blockchainConfig)
-          val releaseSenders: Seq[Block] => Unit = blocks =>
+          def releaseSenders(blocks: Seq[Block]): Unit =
             SignedTransaction.releaseSenders(blocks.map(_.body))(using configBuilder.blockchainConfig)
           // BlockFetcher spawns its children (HeadersFetcher, BodiesFetcher, StateNodeFetcher) in its constructor, so a
           // Pekko restart would re-run it and ghost the old ones. No supervision: any failure stops it, and the whole
