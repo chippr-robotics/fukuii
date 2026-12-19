@@ -234,14 +234,12 @@ object TxAdmission:
         extends Rejection(s"in-flight transaction limit reached for non-canonical paymaster $paymaster (limit $cap)")
 
     /** EIP-8151 "Pending Transaction Limit" (spec 033 T007 P7, `FrameSignerLimit`): the pending transactions whose
-      * validation prefix recovers `signer` with ECRECOVER fill `share` (the signature-hash or the other-digest share,
-      * of `pay` frames or of the others) at `limit`. go-ethereum's framepool has no such limit; the wording follows its
-      * paymaster refusal (txpool ErrInflightTxLimitReached). A mempool refusal: no peer is dropped for it.
+      * validation prefix recovers `signer` with ECRECOVER fill the one per-address tally at `limit` (EIPs#12967).
+      * go-ethereum's framepool has no such limit; the wording follows its paymaster refusal (txpool
+      * ErrInflightTxLimitReached). A mempool refusal: no peer is dropped for it.
       */
-    case FrameSignerCap(signer: Address, share: String, limit: Int)
-        extends Rejection(
-          s"in-flight transaction limit reached for recovered signer $signer ($share share, limit $limit)"
-        )
+    case FrameSignerCap(signer: Address, limit: Int)
+        extends Rejection(s"in-flight transaction limit reached for recovered signer $signer (limit $limit)")
 
     /** The pool's frame transaction capacity is full (txpool ErrUnderpriced): this one does not outrank the pooled ones
       * the EIP's eviction order would remove for it.

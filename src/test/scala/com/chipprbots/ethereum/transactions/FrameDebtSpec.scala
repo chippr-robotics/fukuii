@@ -121,7 +121,7 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
     import TxAdmission.Rejection
     val c = FrameEvaluationConfig.Default
     val elapsed = 1_000 * ms // 1 s measured, against the 40 ms floor
-    val signerCap = Rejection.FrameSignerCap(Address(1), "other-digest", 4)
+    val signerCap = Rejection.FrameSignerCap(Address(1), 4)
     val moved = Seq(
       Rejection.FramePayerExposure(Address(2), 1, 1, 1),
       Rejection.FramePaymasterCap(Address(3), 1),
