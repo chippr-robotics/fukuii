@@ -868,7 +868,9 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
   private val vouchedDigest: ByteString = kec256(ByteString("EIP-8565 frame test".getBytes("UTF-8")))
   private val vouchedSig: ECDSASignature = ECDSASignature.sign(vouchedDigest.toArray, vouchKeyPair)
   private val vouchedInput: ByteString =
-    vouchedDigest ++ UInt256(BigInt(vouchedSig.v.toInt)).bytes ++ UInt256(vouchedSig.r).bytes ++ UInt256(vouchedSig.s).bytes
+    vouchedDigest ++ UInt256(BigInt(vouchedSig.v.toInt)).bytes ++ UInt256(vouchedSig.r).bytes ++ UInt256(
+      vouchedSig.s
+    ).bytes
 
   // CALLDATALOAD(0), DUP1, PUSH32 keccak256(input), VOUCH, then: JUMPI over the revert unless the word is 2
   private val VoucheeCode: ByteString = code(
@@ -878,7 +880,10 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
 
   // MSTORE the four input words at 0, STATICCALL(50000, 0x01, 0, 128, 128, 32), SSTORE(1, RETURNDATASIZE)
   private val ProberCode: ByteString = code(
-    vouchedInput.grouped(32).zipWithIndex.map { case (w, i) => "7f" + Hex.toHexString(w.toArray) + f"60${i * 32}%02x52" }
+    vouchedInput
+      .grouped(32)
+      .zipWithIndex
+      .map { case (w, i) => "7f" + Hex.toHexString(w.toArray) + f"60${i * 32}%02x52" }
       .mkString + "6020" + "6080" + "6080" + "6000" + "6001" + "61c350" + "fa" + "50" + "3d" + "6001" + "55" + "00"
   )
 

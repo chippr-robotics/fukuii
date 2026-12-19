@@ -20,8 +20,8 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
 /** EIP-8565 (ETH Bogotá): the VOUCH instruction (0xa5, 100 gas) and the vouch storage ECRECOVER reads. Run whole
-  * through the VM: a contract CALLs the vouching account (whose code runs VOUCH) and then STATICCALLs ECRECOVER with the
-  * signature the vouch is for, and returns what ECRECOVER gave (word 0) and RETURNDATASIZE (word 1).
+  * through the VM: a contract CALLs the vouching account (whose code runs VOUCH) and then STATICCALLs ECRECOVER with
+  * the signature the vouch is for, and returns what ECRECOVER gave (word 0) and RETURNDATASIZE (word 1).
   *
   * The frame-transaction rules (a vouch lasting across frames, undone by a failed frame and an unrolled atomic batch)
   * are in `FrameTxExecutionSpec`.
@@ -62,8 +62,8 @@ class Eip8565VouchSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVe
   private val Vouching = vouchee("00")
   private val VouchThenRevert = vouchee("60006000fd")
 
-  /** VOUCH(keccak256(input), w) where w is the calldata word, or 0 when it is 2, and then revert when it is 2: the
-    * call with 2 clears the vouch and is rolled back, so an earlier vouch must come back.
+  /** VOUCH(keccak256(input), w) where w is the calldata word, or 0 when it is 2, and then revert when it is 2: the call
+    * with 2 clears the vouch and is rolled back, so an earlier vouch must come back.
     */
   private val ClearsThenReverts = code(
     "600035" + "80" + "6002" + "14" + "15" + "02" + "7f" + hex(kec256(input)) + "a5" +

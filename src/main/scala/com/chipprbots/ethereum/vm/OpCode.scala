@@ -197,8 +197,8 @@ object OpCodes:
   val AmsterdamOpCodes: List[OpCode] = List(SLOTNUM, DUPN, SWAPN, EXCHANGE) ++ OsakaOpCodes
 
   /** ETH Bogotá: Amsterdam + EIP-8141's APPROVE (0xaa) and TXPARAM..HASCLAIM (0xb0..0xb4) + EIP-7851's SETSELFDELEGATE
-    * (provisionally 0xa7, `SelfDelegateOpCode.Code`) + EIP-8565's VOUCH (tentatively 0xa5, `VouchOpCode.Code`).
-    * Reached only through the Bogotá overlay of the timestamp cascade.
+    * (provisionally 0xa7, `SelfDelegateOpCode.Code`) + EIP-8565's VOUCH (tentatively 0xa5, `VouchOpCode.Code`). Reached
+    * only through the Bogotá overlay of the timestamp cascade.
     */
   val BogotaOpCodes: List[OpCode] = VOUCH :: SETSELFDELEGATE :: FrameOpCodes.All ++ AmsterdamOpCodes
 

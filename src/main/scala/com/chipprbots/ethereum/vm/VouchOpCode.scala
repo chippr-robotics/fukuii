@@ -16,9 +16,9 @@ object VouchOpCode:
   * which the ECRECOVER precompile reads (`EllipticCurveRecovery`). Pops `key` from the top of the stack, then `value`,
   * like TSTORE.
   *
-  *   - Gas is [[VouchOpCode.Gas]], charged by `OpCode.execute` before `exec`; a static context halts (`availableInContext`,
-  *     asked before the stack checks), and so does a stack of fewer than two items. The EIP says the order of the three
-  *     checks is not observable, because each halt consumes all the call's gas.
+  *   - Gas is [[VouchOpCode.Gas]], charged by `OpCode.execute` before `exec`; a static context halts
+  *     (`availableInContext`, asked before the stack checks), and so does a stack of fewer than two items. The EIP says
+  *     the order of the three checks is not observable, because each halt consumes all the call's gas.
   *   - The executing account is `ownAddress`, as for SSTORE and TSTORE: the calling account under DELEGATECALL and
   *     CALLCODE, the account being created in init code, the delegating account under an EIP-7702 delegation.
   *   - A zero `value` clears the vouch. No refund. Any account may execute it.

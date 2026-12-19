@@ -296,8 +296,8 @@ object PrecompiledContracts:
       */
     private val BaseGas: BigInt = BigInt(2800)
 
-    /** EIP-8565: the key under which the recovered account's vouch storage is read, `keccak256(hash ‖ v ‖ r ‖ s)`
-      * over the four words recovery read (the input zero-padded or truncated to 128 bytes), with no domain prefix because
+    /** EIP-8565: the key under which the recovered account's vouch storage is read, `keccak256(hash ‖ v ‖ r ‖ s)` over
+      * the four words recovery read (the input zero-padded or truncated to 128 bytes), with no domain prefix because
       * the vouch storage holds nothing else. `v` is 27 or 28 whenever it is asked, so its word is EELS
       * `U256(v).to_be_bytes32()`.
       */
@@ -316,8 +316,8 @@ object PrecompiledContracts:
       *   1. warm the address (the caller adopts it only if this frame succeeds), record it in the block access list
       *      (which no later revert undoes), read its raw code;
       *   1. empty code or exactly `0xef0100 ‖ address` returns the address; otherwise (EIP-8565) a non-zero value in
-      *      the account's vouch storage at [[vouchKey]] returns it (free: no warmth, no access-list record), and anything
-      *      else is empty output with success. Transient storage is never read.
+      *      the account's vouch storage at [[vouchKey]] returns it (free: no warmth, no access-list record), and
+      *      anything else is empty output with success. Transient storage is never read.
       */
     private def runEip8151[W <: WorldStateProxy[W, S], S <: Storage[S]](
         context: ProgramContext[W, S]

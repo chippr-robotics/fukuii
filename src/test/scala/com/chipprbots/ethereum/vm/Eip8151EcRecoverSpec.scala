@@ -24,8 +24,8 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * WARM_ACCESS); on a successful recovery COLD_ACCOUNT_ACCESS (3,000 at EIP-8038) or WARM_ACCESS (100), plus
   * WARM_ACCESS for the code read, so 5,900 cold and 3,000 warm in all.
   *
-  * The known answer for the vouch key comes from an independent Keccak-256 (a stand-alone Python implementation
-  * checked against keccak256("")), not from fukuii's `kec256`.
+  * The known answer for the vouch key comes from an independent Keccak-256 (a stand-alone Python implementation checked
+  * against keccak256("")), not from fukuii's `kec256`.
   */
 // scalastyle:off magic.number
 class Eip8151EcRecoverSpec extends AnyFlatSpec with Matchers with AmsterdamFixtureVectors:
