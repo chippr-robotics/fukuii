@@ -51,6 +51,28 @@ class FatalErrorsSpec extends AnyFlatSpec with Matchers:
     FatalErrors.decide("main", new OutOfMemoryError("Java heap space")) shouldBe a[FatalErrors.Action.Report]
   }
 
+  "Any error that ends a thread after Cats Effect shut its runtimes down" should "halt, naming the thread (B-1054)" taggedAs (
+    UnitTest
+  ) in {
+    // what the thread died of may be the fatal error, or what a callback threw while the runtimes shut down
+    val rejected = new java.util.concurrent.RejectedExecutionException("Task rejected from a terminated pool")
+    for error <- Seq(new StackOverflowError(), rejected, new IllegalStateException("boom")) do
+      val decided = FatalErrors.decide("io-compute-5", error, runtimesStopped = true)
+      decided shouldBe a[FatalErrors.Action.Halt]
+      val message = decided.asInstanceOf[FatalErrors.Action.Halt].message
+      message should include("io-compute-5")
+      message should include("Cats Effect")
+      message should include("Halting")
+    // and nothing changes while they run
+    FatalErrors.decide("io-compute-5", rejected, runtimesStopped = false) shouldBe FatalErrors.Action.Default
+    val running = FatalErrors.decide("io-compute-5", new StackOverflowError(), runtimesStopped = false)
+    running shouldBe a[FatalErrors.Action.Report]
+
+    val halts = ListBuffer.empty[Int]
+    FatalErrors.handle(Thread.currentThread(), rejected, halts += _, (_, _) => (), runtimesStopped = true)
+    halts.toList shouldBe List(1)
+  }
+
   "Any other error" should "be reported as the JVM reports it" taggedAs UnitTest in {
     FatalErrors.decide("main", new IllegalStateException("boom")) shouldBe FatalErrors.Action.Default
   }
@@ -193,5 +215,65 @@ class FatalErrorsSpec extends AnyFlatSpec with Matchers:
       status shouldBe 0
       output should include("STILL-ALIVE")
       (output should not).include("Halting")
+    }
+  }
+
+  // ── B-1054: a fatal error in a fiber, in a child JVM ────────────────────────────────────────────────────────────────
+
+  private def runRuntimeProbe(hooks: String, where: String): (Int, String) =
+    val java = Paths.get(System.getProperty("java.home"), "bin", "java").toString
+    val output = Files.createTempFile("runtime-fatal-probe", ".log")
+    try
+      val process = new ProcessBuilder(
+        java,
+        "-Xmx256m",
+        "-cp",
+        System.getProperty("java.class.path"),
+        "com.chipprbots.ethereum.RuntimeFatalProbe",
+        hooks,
+        where
+      ).redirectErrorStream(true).redirectOutput(output.toFile).start()
+      val exited = process.waitFor(60, TimeUnit.SECONDS)
+      if !exited then process.destroyForcibly()
+      val text = Files.readString(output)
+      withClue(s"probe $hooks/$where did not exit within 60 s:\n$text\n")(exited shouldBe true)
+      (process.exitValue, text)
+    finally
+      Files.deleteIfExists(output)
+      ()
+
+  "A StackOverflowError inside IO, with fukuii's hooks" should "halt the JVM with status 1 (the compute pool)" taggedAs (
+    UnitTest
+  ) in {
+    val (status, output) = runRuntimeProbe("fukuii", "compute")
+    withClue(output) {
+      output should include("INSTALLED true")
+      status shouldBe 1
+      output should include("Cats Effect shut its runtimes down")
+      output should include("Halting")
+      (output should not).include("STILL-ALIVE")
+    }
+  }
+
+  it should "halt the JVM with status 1 (the EVM threads)" taggedAs UnitTest in {
+    val (status, output) = runRuntimeProbe("fukuii", "evm")
+    withClue(output) {
+      output should include("INSTALLED true")
+      status shouldBe 1
+      output should include("fukuii-evm-")
+      output should include("Halting")
+      (output should not).include("STILL-ALIVE")
+    }
+  }
+
+  // Why: this pins the Cats Effect behaviour of the 12-19 hang. If an upgrade changes it, the hooks are still correct.
+  "A StackOverflowError inside IO, without the hooks" should "leave the JVM running with its runtimes shut down" taggedAs (
+    UnitTest
+  ) in {
+    val (status, output) = runRuntimeProbe("none", "compute")
+    withClue(output) {
+      status shouldBe 0
+      output should include("STILL-ALIVE")
+      output should include("StackOverflowError")
     }
   }

@@ -6,6 +6,10 @@ import scala.annotation.tailrec
 import scala.concurrent.duration.*
 import scala.util.control.NonFatal
 
+import cats.effect.unsafe.FukuiiRuntimeAccess
+import cats.effect.unsafe.IORuntime
+import cats.effect.unsafe.IORuntimeConfig
+
 import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.vm.NativeBackends
 import com.chipprbots.ethereum.vm.NativeBackends.NativeBackendUnavailable
@@ -34,6 +38,15 @@ import com.chipprbots.ethereum.vm.NativeBackends.NativeBackendUnavailable
   * pruning the block's state and code are staged and committed with the block in one batch (B-454), and a halted block
   * leaves none of them.
   *
+  * A fatal error in a fiber stops more than the fiber (B-1054). Cats Effect shuts every runtime down, block import's
+  * and the RPC servers' with them, and rethrows the error on the thread the fiber ran on. ETC mainnet block 1,431,916
+  * overflowed the stack of a compute thread that way, and the node stayed up for an hour importing nothing. Once Cats
+  * Effect has done that ([[FukuiiRuntimeAccess.fatalFailureHandled]]), a thread that dies of anything at all halts the
+  * JVM: what it died of may be the error, or what a callback threw while the runtimes shut down (the
+  * `RejectedExecutionException` of that night). The JVM default handler sees the threads fukuii and Cats Effect make
+  * with no handler of their own; the global runtime's compute threads have one, so [[installGlobalRuntime]] makes
+  * that runtime with a handler that hands their errors to the default one.
+  *
   * Skipping the shutdown hooks also skips `TuiRestore`, which takes the terminal out of raw mode and the alternate
   * screen under `--tui`. So a halt first runs the [[beforeHalt]] hook (`Fukuii.main` sets it to the TUI's teardown),
   * bounded by [[BeforeHaltBound]], and then prints its message, on the restored screen.
@@ -51,10 +64,21 @@ object FatalErrors extends Logger:
     /** Report it as the JVM would. */
     case Default
 
-  /** The action for `error`, which ended thread `threadName`. */
-  def decide(threadName: String, error: Throwable): Action =
+  /** The action for `error`, which ended thread `threadName`. `runtimesStopped` is whether Cats Effect has shut its
+    * runtimes down after a fatal error in a fiber; a test passes its own.
+    */
+  def decide(
+      threadName: String,
+      error: Throwable,
+      runtimesStopped: => Boolean = FukuiiRuntimeAccess.fatalFailureHandled
+  ): Action =
     unavailableIn(error) match
       case Some(unavailable) => Action.Halt(haltMessage(threadName, unavailable))
+      case None if runtimesStopped =>
+        Action.Halt(
+          s"Cats Effect shut its runtimes down after a fatal error in a fiber, and thread $threadName died of " +
+            s"$error. Block import and the RPC servers no longer run. Halting."
+        )
       case None =>
         error match
           case _: VirtualMachineError => Action.Report(s"Thread $threadName died of $error")
@@ -112,8 +136,14 @@ object FatalErrors extends Logger:
   /** Applies [[decide]]. `halt` and `report` are parameters so that a test can run this without stopping its JVM. A
     * halt logs the error, runs the [[beforeHalt]] hook (the terminal restore), then prints the message and halts.
     */
-  def handle(thread: Thread, error: Throwable, halt: Int => Unit, report: (Thread, Throwable) => Unit): Unit =
-    decide(thread.getName, error) match
+  def handle(
+      thread: Thread,
+      error: Throwable,
+      halt: Int => Unit,
+      report: (Thread, Throwable) => Unit,
+      runtimesStopped: => Boolean = FukuiiRuntimeAccess.fatalFailureHandled
+  ): Unit =
+    decide(thread.getName, error, runtimesStopped) match
       case Action.Halt(message) =>
         log.error(message, error)
         // The halt is unconditional, as before the hook existed: nothing the hook's thread does (it cannot start, the
@@ -138,6 +168,39 @@ object FatalErrors extends Logger:
       case Some(previous) => (thread, error) => previous.uncaughtException(thread, error)
       case None           => jvmReport
     Thread.setDefaultUncaughtExceptionHandler((thread, error) => handle(thread, error, halt, report))
+
+  /** Makes the global Cats Effect runtime as `IORuntime.global` would, except that an error that ends one of its
+    * compute threads goes to the JVM default uncaught-exception handler ([[installUncaughtHandler]]), not only to
+    * stderr: after a fatal error in a fiber, that handler halts the node (see the object doc). It must run before
+    * anything uses `IORuntime.global`; `Fukuii.main` runs it first. Whether the runtime was installed: `false` when
+    * something used `IORuntime.global` first, which keeps the runtime Cats Effect made.
+    */
+  def installGlobalRuntime(): Boolean =
+    val installed = FukuiiRuntimeAccess.installGlobal {
+      val (compute, poller, computeDown) =
+        IORuntime.createWorkStealingComputeThreadPool(uncaughtExceptionHandler = toDefaultHandler)
+      val (blocking, blockingDown) = IORuntime.createDefaultBlockingExecutionContext()
+      def shutdown(): Unit =
+        computeDown()
+        blockingDown()
+        FukuiiRuntimeAccess.resetGlobal()
+      IORuntime(compute, blocking, compute, List(poller), () => shutdown(), IORuntimeConfig())
+    }
+    installedGlobal = Some(installed)
+    installed
+
+  @volatile private var installedGlobal: Option[Boolean] = None
+
+  /** What [[installGlobalRuntime]] did, if it ran: `Some(false)` when `IORuntime.global` was in use before it. */
+  def globalRuntimeInstalled: Option[Boolean] = installedGlobal
+
+  /** What the global runtime's compute threads do with an error that ends one: the JVM default handler's, or, without
+    * one, what Cats Effect does (print it).
+    */
+  private val toDefaultHandler: Thread.UncaughtExceptionHandler = (thread, error) =>
+    Option(Thread.getDefaultUncaughtExceptionHandler) match
+      case Some(handler) => handler.uncaughtException(thread, error)
+      case None          => error.printStackTrace()
 
   /** Halts the JVM at the point where a precompile finds its native backend missing (see the object doc). */
   def installCallTimeHalt(halt: Int => Unit = code => Runtime.getRuntime.halt(code)): Unit =
