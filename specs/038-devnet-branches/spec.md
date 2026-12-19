@@ -25,7 +25,7 @@ choices:
 - change the shared fork key, and break a network that a released fukuii claims to follow; or
 - add a new fork key per devnet, so main and every release carry configuration for throwaway networks.
 
-Ethereum Classic is about to have the same problem. ETC Fork 1 ("Wasp", ECIP-1132, draft
+Ethereum Classic is about to have the same problem. Wasp (ECIP-1132, draft
 ethereumclassic/ECIPs#592) needs a place to be prepared before any activation is agreed. No coordination with other ETC
 clients is planned yet, so the work must not touch main's ETC configuration.
 
@@ -151,7 +151,7 @@ release.
 - **FR-009**: Consensus-critical changes on a devnet branch MUST follow the Consensus-Critical Change Protocol of
   `CLAUDE.md`, with the chain's specialist (`beacon` for Ethereum, `forge` for Ethereum Classic). A devnet branch
   relaxes where a change lands, not how it is reviewed.
-- **FR-010**: The Ethereum Classic devnet `wasp-devnet-0` MUST NOT add Wasp (ETC Fork 1) activation values to main's
+- **FR-010**: The Ethereum Classic devnet `wasp-devnet-0` MUST NOT add Wasp activation values to main's
   ETC configuration. Activation on Classic or Mordor needs a decision of the ETC community and a user-confirmed test
   block.
 - **FR-011**: The announcement of a devnet image (tag, genesis location) MUST come from the maintainer, once the
@@ -191,7 +191,7 @@ release.
   `ethpandaops/fukuii`). This is a candidate follow-up once a devnet image has run on a public devnet.
 - Writing the devnet-1 and Wasp protocol work. It is B-1007 to B-1019 and B-1023, B-1024, each with its own review.
 - Changing release images, the release process, or the `staging` and `main` flow.
-- Any activation on a public network. Olympia and ETC Fork 1 stay unscheduled in every release.
+- Any activation on a public network. Olympia and Wasp stay unscheduled in every release.
 
 ## Remaining work
 
