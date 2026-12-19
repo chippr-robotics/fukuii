@@ -106,7 +106,8 @@ object ChainSpecError:
       s"""${source.render}: network-type = "$family" disagrees with consensus = "${consensus.key}" ($rule)"""
 
   /** An ETH-family key (a timestamp fork, the merge, the deposit contract, the blob schedule) on an `ethash-pow` entry.
-    * ETC's own forks after Spiral may be timestamp-activated (`wasp-timestamp`, `stinger-timestamp`); those are not this.
+    * ETC's own forks after Spiral may be timestamp-activated (`wasp-timestamp`, `stinger-timestamp`); those are not
+    * this.
     */
   final case class TimestampForkOnBlockDispatchChain(source: ChainSpecSource, key: String) extends ChainSpecError:
     def message: String =
