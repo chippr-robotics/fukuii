@@ -79,12 +79,10 @@ job checks out the resolved staging SHA) and:
    the pre-release wait for Tier 3: a red Tier 3 publishes nothing (B-944). It also runs scapegoat on every module
    (`scripts/ci/sast/run_scapegoat.sh`) and counts the findings against `.github/scapegoat-budget.txt`: more than the
    budget is red, fewer prints the lower budget to commit (B-952);
-4. runs the hostile-input probes (spec 037 S8, B-956): `probe-nightly.yml`, called four times ({etc, eth} × {rpc,
-   devp2p}), starts a throwaway probe node from the night's JAR and runs `scripts/probe/nightly_cell.sh` for 30 minutes
-   with the run number as the seed. Each cell uploads its reports only (counts, and reproducers encrypted to
-   `.github/security/probe-recipients.txt`); triage is private (`docs/development/ci-cd.md`, "Hostile-input probes");
+4. runs no hostile-input probes since B-1053 (2026-12-19, to keep runners free): `probe-nightly.yml` is no longer
+   called, and a cell runs locally with `scripts/probe/nightly_cell.sh` (spec 037 S8, B-956);
 5. writes one verdict for the night (B-946): every suite in `.github/nightly-suites.yml` with its result for that
-   commit, the PR gate and EEST runs on it, the latest weekly hive-full pass, the probe cells with their counts, every
+   commit, the PR gate and SAST runs on it, every
    exclusion with its reason, and the suites red two nights running. The run is red when a gating suite is.
 
 ---
