@@ -432,6 +432,27 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
     FrameTransaction.proofDigests(noClaim).head shouldBe ByteString(kec256(Array.emptyByteArray))
   }
 
+  "FRAME_TX_INTRINSIC_COST" should "be 9,000, the base of both the intrinsic gas and the calldata floor" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // EIP-8141 @ d2bd6d42 (EIPs PR-12966): EIP-2780's TX_BASE_COST (12,000) less the 3,000 of one ECDSA recovery
+    FrameTransaction.IntrinsicCost shouldBe BigInt(9_000)
+    val verify = Frame(Frame.ModeVerify, Frame.ApproveExecutionAndPayment, None, 10_000, 0, 0, ByteString.empty)
+    val call = Frame(Frame.ModeSender, 0, Some(Address(0x42)), 1_000_000, 0, 0, ByteString(Hex.decode("deadbeef")))
+    val tx = FrameTransaction(1, Vector.empty, 0, Address(0x5e9d), Vector(verify, call), 1, 1, Nil)
+    // by hand, from the grammar: verify = ca | 01 03 80 c4 822710 80 80 80 (11 bytes);
+    // call = e3 | 02 80 94 <20> c5 830f4240 80 80 84 deadbeef (36 bytes)
+    FrameTransaction.encodedFrameLength(verify) shouldBe 11
+    FrameTransaction.encodedFrameLength(call) shouldBe 36
+    // 9,000 + 2 frames x 475 + 4 x (4 nonzero bytes x 4 tokens); no value
+    FrameTransaction.intrinsicGas(tx) shouldBe BigInt(10_014)
+    // 9,000 + 64 x (11 + 36)
+    FrameTransaction.calldataFloorGas(tx) shouldBe BigInt(12_008)
+    // 10,014 + 1,010,000 of execution limits, above the floor
+    FrameTransaction.maxGas(tx) shouldBe BigInt(1_020_014)
+  }
+
   "a proof frame's data" should "be priced at the weighted rate for its claim and uniformly for its proof" taggedAs (
     UnitTest,
     ConsensusTest

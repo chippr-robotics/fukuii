@@ -295,6 +295,29 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
     FramePoolAdmission.classify(txOf(selfVerify, userOp)).isRight shouldBe true
   }
 
+  it should "not count frame data, a proof's included, against MAX_VERIFY_GAS" taggedAs UnitTest in {
+    // EIP-8141 @ d2bd6d42 rule 6 (EIPs PR-12617): "Intrinsic gas is not part of any frame's `limits.execution`, so the
+    // cost of frame `data` (`frame_data_cost`), including a proof, does not count against `MAX_VERIFY_GAS`." A
+    // leanSPHINCS-sized proof (claim 2 + 40 + 40 bytes, then 6,772 signature bytes) costs more intrinsic and floor gas
+    // than the whole budget; the prefix declares exactly MAX_VERIFY_GAS and is recognised, one more gas is refused.
+    val leanProof = Frame(
+      Frame.ModeProof,
+      0,
+      Some(FrameTransaction.LeanSphincsVerifier),
+      23_600,
+      0,
+      0,
+      FrameTransaction.encodeClaim(ByteString(Array.fill[Byte](40)(1)), ByteString(new Array[Byte](40))) ++
+        ByteString(new Array[Byte](6_772))
+    )
+    def withVerifyGas(g: BigInt) = txOf(leanProof, selfVerify.copy(executionLimit = g), userOp)
+    val atCap = withVerifyGas(76_400)
+    FrameTransaction.intrinsicGas(atCap) should be > FramePoolAdmission.MaxVerifyGas
+    FrameTransaction.calldataFloorGas(atCap) should be > FramePoolAdmission.MaxVerifyGas
+    FramePoolAdmission.classify(atCap).map(_.executionGas) shouldBe Right(BigInt(100_000))
+    FramePoolAdmission.classify(withVerifyGas(76_401)) shouldBe Left(Rejection.FramePrefixGasLimit(100_001, 0))
+  }
+
   it should "cap its declared state gas at MAX_VERIFY_STATE_GAS" taggedAs UnitTest in {
     FramePoolAdmission.MaxVerifyStateGas shouldBe 500_000
     def withState(deployState: BigInt) =

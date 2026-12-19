@@ -71,7 +71,11 @@ trait FrameTransactionRules:
   val Type: Byte = 0x06
 
   // ── EIP-8141 constants ──
-  val IntrinsicCost: BigInt = 12000
+  /** `FRAME_TX_INTRINSIC_COST` (EIP-8141 @ d2bd6d42, EIPs PR-12966): EIP-2780's `TX_BASE_COST` (12,000) less the 3,000
+    * of one ECDSA recovery, which a frame transaction pays inside its proof or VERIFY frames when it verifies. Both the
+    * standard intrinsic gas and the calldata floor start from it.
+    */
+  val IntrinsicCost: BigInt = 9000
   val PerFrameCost: BigInt = 475
   val EntryPoint: Address = Address(0xaa)
   val ExpiryVerifier: Address = Address("0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf")
