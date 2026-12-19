@@ -96,7 +96,7 @@ class BlockAccessListFetcherSpec extends ScalaTestWithActorTestKit with AnyFreeS
       NetworkTest
     ) in new Fixture(eip8483 = true):
       // 5,999 accounts of 2 items, and one of 3: 12,001 items against 2,000 / 2,000 + 12,000
-      val big = BlockAccessList(
+      val big: BlockAccessList = BlockAccessList(
         (0 until 5999).map(i =>
           AccountChanges(Address(BigInt(0x1000 + i)), Nil, Seq(UInt256(1)), Nil, Nil, Nil)
         ) :+ AccountChanges(Address(BigInt(0x1000 + 5999)), Nil, Seq(UInt256(1), UInt256(2)), Nil, Nil, Nil)
