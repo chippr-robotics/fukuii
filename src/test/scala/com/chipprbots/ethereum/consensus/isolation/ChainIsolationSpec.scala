@@ -58,6 +58,11 @@ class ChainIsolationSpec extends AnyFlatSpec with Matchers with TableDrivenPrope
     */
   private val FixtureChains: Set[String] = Set("test")
 
+  /** Chains that schedule an ETC fork after Spiral, by block number: only the wasp-devnet-0 devnet (B-1023), which
+    * exists on its own branch. No chain of main or staging may be listed here.
+    */
+  private val BlockScheduledEtcForks: Set[String] = Set("wasp-devnet-0")
+
   /** An ETH fork timestamp at or beyond this instant (2200-01-01) cannot be reached by any block a running node will
     * ever import, so the override it guards is dead code rather than a live fork.
     *
@@ -183,13 +188,25 @@ class ChainIsolationSpec extends AnyFlatSpec with Matchers with TableDrivenPrope
         // The top of the block ladder (Spiral), at whatever height this chain puts it. Before spec 032 slice 6 this
         // probed the retired Olympia bundle's block.
         config.forkBlockNumbers.spiralBlockNumber
-      ).distinct
+      ).distinct ++ config.etcForkSchedule.blockActivations.flatMap(n => Seq(n - 1, n))
+
+      // The reference: the block-number-only ladder, except on a chain that schedules an ETC fork after Spiral by
+      // block number (only the wasp-devnet-0 devnet, on its branch, B-1023), whose overlay the ladder does not carry.
+      // There the reference is the full config at timestamp 0, and the schedule must hold no timestamp activation, so
+      // the property is still "no timestamp changes the EVM config".
+      val reference: BigInt => EvmConfig =
+        if BlockScheduledEtcForks.contains(name) then
+          withClue(s"$name: ")(config.etcForkSchedule.timestampActivations shouldBe empty)
+          block => EvmConfig.forBlock(block, Timestamp(0L), config)
+        else
+          withClue(s"$name schedules an ETC fork after Spiral: ")(config.etcForkSchedule.isEmpty shouldBe true)
+          block => EvmConfig.forBlock(block, config)
 
       for
         block <- probeBlocks
         ts <- probeTimestamps
       do
-        val blockOnly = EvmConfig.forBlock(block, config)
+        val blockOnly = reference(block)
         val withTimestamp = EvmConfig.forBlock(block, Timestamp(ts), config)
 
         withClue(
