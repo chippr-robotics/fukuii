@@ -40,7 +40,7 @@ class DecodedNodeCacheKeySpec extends AnyFlatSpec with Matchers:
     lru.getOrNull(k(1)) shouldBe "a" // k(1) is now most recent; k(2) is eldest
     lru.put(k(4), "d")
     lru.getOrNull(k(2)) shouldBe null
-    lru.getOrNull(ByteString(Array.fill[Byte](32)(1)) match { case h => DecodedNodeCache.Key(1L, h.compact) }) shouldBe "a"
+    lru.getOrNull(DecodedNodeCache.Key(1L, ByteString(Array.fill[Byte](32)(1)))) shouldBe "a"
     lru.put(k(1), "a2")
     lru.entries shouldBe 3
     lru.getOrNull(k(1)) shouldBe "a2"
