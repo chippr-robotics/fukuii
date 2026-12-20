@@ -610,6 +610,74 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       on.holds(blocks(4).header, blocks.take(5))
     }
 
+  // B-1061: the fork choice read the blocks it makes canonical from the index before its move, outside the state lock. A
+  // block committed in place between that read and the move (the p2p import's, which BlockImporter tells the block topic
+  // of itself) was told again by the fork choice: twice in all. What is told is now what the move did. The commit lands
+  // there through the writer the fork choice moves the head with: on the first move asked of it, before the move.
+  it should "tell each block it makes canonical once, when a block is committed in place between its read and its move" taggedAs
+    (UnitTest, ConsensusTest) in {
+      Seq(false, true).foreach { toTheCommitted =>
+        withClue(s"a fork choice to the block committed in place $toTheCommitted: ") {
+          val on = new Node
+          val chain = blocks.take(39)
+          chain.foreach(on.imports)
+          given cats.effect.unsafe.IORuntime = cats.effect.unsafe.IORuntime.global
+          val engine = on.engine(() => on.pathState.anchor.map(_.hash))
+          val (forty, fortyOne) = (blocks(39), blocks(40))
+          // both executed as layers by newPayload, stored by their hashes only
+          Seq(forty, fortyOne).foreach(block =>
+            engine.newPayload(payloadOf(block)).unsafeRunSync().status shouldBe PayloadStatus.Valid
+          )
+          // (block, as the head, by whom), in the order told
+          val told = new java.util.concurrent.ConcurrentLinkedQueue[(ByteString, Boolean, String)]()
+          val committed = new java.util.concurrent.atomic.AtomicBoolean(false)
+          val s = on.storages
+          val racing = new BlockchainWriter(
+            s.blockHeadersStorage,
+            s.blockBodiesStorage,
+            s.blockNumberMappingStorage,
+            s.transactionMappingStorage,
+            s.receiptStorage,
+            s.chainWeightStorage,
+            s.appStateStorage,
+            s.blockAccessListStorage,
+            pathState = s.pathStateStorage
+          ):
+            override def moveHeadInPlace(
+                target: BlockHeader,
+                reader: com.chipprbots.ethereum.domain.BlockchainReader,
+                refuse: HeadMovePlan.Chunk => Option[String],
+                finalized: Option[FinalizedBlock],
+                admit: HeadMovePlan => Option[String],
+                forkChoice: Boolean
+            ): PathStateStorage.MoveOutcome =
+              if !committed.getAndSet(true) then
+                // block 40 committed in place, as the p2p import commits it, and told by its importer
+                on.imports(forty)
+                told.add((forty.header.hash.value, true, "importer"))
+              super.moveHeadInPlace(target, reader, refuse, finalized, admit, forkChoice)
+          val choices = new ForkChoiceManager(
+            on.reader,
+            racing,
+            onNewCanonical = (block, head) => told.add((block.header.hash.value, head, "fork choice"))
+          )
+          val target = if toTheCommitted then forty else fortyOne
+          choices.applyForkChoiceState(choiceOf(target, chain)) shouldBe Right(())
+          committed.get shouldBe true
+          on.holds(target.header, if toTheCommitted then chain :+ forty else chain :+ forty :+ fortyOne)
+          val all = told.toArray(Array.empty[(ByteString, Boolean, String)]).toSeq
+          // each block told once: block 40 by its importer only, and block 41 by the fork choice that moved to it
+          all.map(_._1).distinct shouldBe all.map(_._1)
+          all shouldBe (
+            if toTheCommitted then Seq((forty.header.hash.value, true, "importer"))
+            else Seq((forty.header.hash.value, true, "importer"), (fortyOne.header.hash.value, true, "fork choice"))
+          )
+          choices.getHeadBlockHash shouldBe Some(target.header.hash.value)
+          on.source.offTheLock.toArray.toSeq shouldBe empty
+        }
+      }
+    }
+
   // T145 end to end (beacon, part 3b's read): the commit lands where it can, between the Engine API's look at the head
   // and the fork choice's write. The head the fork choice names is then a VALID ancestor of the canonical head, and is
   // answered as one: VALID, no payload, nothing written.
