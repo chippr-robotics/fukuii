@@ -509,7 +509,7 @@ class BlockchainWriter(
     val batch = canonicalIndexUpdate(put, remove, Some((head.hash, headNumber)), reader).and(staleLookups)
     CanonicalHeadUpdate(
       batch = batch,
-      move = CanonicalMove(adopted = put, dropped = droppedAt),
+      move = CanonicalMove(adopted = put, dropped = droppedAt, previousBest = oldBest),
       previousBest = oldBest,
       cleared = remove.size,
       droppedTxLookups = droppedTxLookups,
@@ -723,10 +723,15 @@ class BlockchainWriter(
 
 /** What [[BlockchainWriter.promoteToCanonicalHead]] changed in the number→hash index, as `(height, block hash)` pairs:
   * the blocks it wrote (`adopted`, ascending, including any the index already named above the old best block) and the
-  * ones it displaced or deleted (`dropped`). The caller owns the reference-count side of this (see
+  * ones it displaced or deleted (`dropped`, which also holds entries above `previousBest`, the old best block, that
+  * were indexed but never the head: B-1060). The caller owns the reference-count side of this (see
   * `ReorgStateHandler`), which the index write cannot do atomically.
   */
-final case class CanonicalMove(adopted: Seq[(BigInt, BlockHash)], dropped: Seq[(BigInt, BlockHash)])
+final case class CanonicalMove(
+    adopted: Seq[(BigInt, BlockHash)],
+    dropped: Seq[(BigInt, BlockHash)],
+    previousBest: BigInt = 0
+)
 
 /** What [[BlockchainWriter.rewriteCanonicalIndex]] wrote: how many transaction lookups it deleted (`droppedTxLookups`),
   * and the entries it deleted or replaced (`removed`, by height and the hash the index named there), read with the

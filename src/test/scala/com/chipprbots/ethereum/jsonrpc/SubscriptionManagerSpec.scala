@@ -22,9 +22,15 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.NormalPatience
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
+import com.chipprbots.ethereum.domain.BloomFilter
+import com.chipprbots.ethereum.domain.HashOutcome
+import com.chipprbots.ethereum.domain.LegacyReceipt
+import com.chipprbots.ethereum.domain.TxLogEntry
 import com.chipprbots.ethereum.jsonrpc.SubscriptionManager.*
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 
 /** Unit tests for SubscriptionManager actor.
   *
@@ -252,6 +258,66 @@ class SubscriptionManagerSpec
     val received = Await.result(messages, 5.seconds)
     val number = (parse(received.head) \ "params" \ "result" \ "number").values.toString
     BigInt(number.drop(2), 16) shouldBe head.header.number.value
+  }
+
+  // B-1060: go-ethereum's reorg sends the logs of the blocks it drops with removed=true (newest block first) before the
+  // logs of the chain it adopts; a block that extends the chain tells no removed log
+  private def logsReorgSetup(): (
+      ActorRef[SubscriptionManager.Command],
+      ActorRef[org.apache.pekko.actor.typed.pubsub.Topic.Command[NewBlockImported]],
+      Seq[Block],
+      Block
+  ) =
+    val setup = new EphemBlockchainTestSetup {}
+    val topic = makeBlockTopic()
+    val mgr = testKit.spawn(SubscriptionManager(setup.blockchainReader, makePendingTxTopic(), topic))
+    def withLog(block: Block, tag: Int): Block =
+      val receipt = LegacyReceipt(
+        HashOutcome(org.apache.pekko.util.ByteString("r")),
+        42,
+        BloomFilter(org.apache.pekko.util.ByteString.empty),
+        Seq(TxLogEntry(Address(1), Seq(org.apache.pekko.util.ByteString(1)), org.apache.pekko.util.ByteString(tag)))
+      )
+      setup.blockchainWriter.storeReceipts(block.header.hash, Seq(receipt)).commit()
+      block
+    def sibling(number: Int, salt: Int): Block =
+      val b = fixtureBlock.copy(header =
+        fixtureBlock.header.copy(
+          number = fixtureBlock.header.number + number,
+          extraData = org.apache.pekko.util.ByteString(salt.toByte)
+        )
+      )
+      withLog(b, salt)
+    val dropped = Seq(sibling(0, 2), sibling(1, 1)) // oldest first
+    val adopted = sibling(2, 3)
+    (mgr, topic, dropped, adopted)
+
+  it should "send the logs of the blocks a reorg drops as removed, oldest first, before the new blocks' logs (B-1060)" taggedAs UnitTest in {
+    val (mgr, topic, dropped, adopted) = logsReorgSetup()
+    val (queue, source) = makeQueue()
+    val messages = collectN(source, 3)
+    mgr ! RegisterConnection("conn-logs-reorg", queue)
+    subscribe(mgr, "conn-logs-reorg", "logs")
+
+    topic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(NewBlockImported(adopted, removed = dropped))
+
+    val results = Await.result(messages, 5.seconds).map(m => parse(m) \ "params" \ "result")
+    results.map(r => (r \ "removed").values) shouldBe Seq(true, true, false)
+    results.map(r => (r \ "blockHash").values.toString) shouldBe
+      (dropped :+ adopted).map(b => "0x" + b.header.hash.value.toHex)
+  }
+
+  it should "send no removed logs for a block that extends the chain (B-1060)" taggedAs UnitTest in {
+    val (mgr, topic, _, adopted) = logsReorgSetup()
+    val (queue, source) = makeQueue()
+    val messages = collectN(source, 1)
+    mgr ! RegisterConnection("conn-logs-plain", queue)
+    subscribe(mgr, "conn-logs-plain", "logs")
+
+    topic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(NewBlockImported(adopted))
+
+    val results = Await.result(messages, 5.seconds).map(m => parse(m) \ "params" \ "result")
+    results.map(r => (r \ "removed").values) shouldBe Seq(false)
   }
 
   it should "not push newHeads to other connections" taggedAs UnitTest in {

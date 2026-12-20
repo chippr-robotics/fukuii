@@ -659,7 +659,7 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
           val choices = new ForkChoiceManager(
             on.reader,
             racing,
-            onNewCanonical = (block, head) => told.add((block.header.hash.value, head, "fork choice"))
+            onNewCanonical = (block, head, _) => told.add((block.header.hash.value, head, "fork choice"))
           )
           val target = if toTheCommitted then forty else fortyOne
           choices.applyForkChoiceState(choiceOf(target, chain)) shouldBe Right(())
@@ -676,6 +676,38 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
           on.source.offTheLock.toArray.toSeq shouldBe empty
         }
       }
+    }
+
+  // B-1060, B-1067: a move across a fork tells the blocks it took off the chain, oldest first, with the first block it
+  // adopted, read from the move and not from the index.
+  it should "tell the blocks a move across a fork takes off the chain, oldest first, with the first block it adopts" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node
+      val chain = blocks.take(39)
+      chain.foreach(on.imports)
+      given cats.effect.unsafe.IORuntime = cats.effect.unsafe.IORuntime.global
+      val engine = on.engine(() => on.pathState.anchor.map(_.hash))
+      val (forty, fortyOne) = (blocks(39), blocks(40))
+      val side = siblingOf(fortyOne)
+      Seq(forty, fortyOne, side).foreach(block =>
+        engine.newPayload(payloadOf(block)).unsafeRunSync().status shouldBe PayloadStatus.Valid
+      )
+      val told = new java.util.concurrent.ConcurrentLinkedQueue[(ByteString, Seq[ByteString])]()
+      val choices = new ForkChoiceManager(
+        on.reader,
+        on.writer,
+        onNewCanonical = (block, _, removed) => told.add((block.header.hash.value, removed.map(_.header.hash.value)))
+      )
+      def toldNow(): Seq[(ByteString, Seq[ByteString])] =
+        val all = told.toArray(Array.empty[(ByteString, Seq[ByteString])]).toSeq
+        told.clear()
+        all
+      choices.applyForkChoiceState(choiceOf(fortyOne, chain)) shouldBe Right(())
+      // up the chain: nothing taken off
+      toldNow() shouldBe Seq((forty.header.hash.value, Nil), (fortyOne.header.hash.value, Nil))
+      // across to the side block: block 41 is taken off, and told with the side block
+      choices.applyForkChoiceState(choiceOf(side, chain :+ forty)) shouldBe Right(())
+      toldNow() shouldBe Seq((side.header.hash.value, Seq(fortyOne.header.hash.value)))
     }
 
   // T145 end to end (beacon, part 3b's read): the commit lands where it can, between the Engine API's look at the head
