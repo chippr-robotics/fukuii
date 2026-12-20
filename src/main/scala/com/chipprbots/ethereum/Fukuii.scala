@@ -13,6 +13,7 @@ import com.chipprbots.ethereum.console.FukuiiBanner
 import com.chipprbots.ethereum.console.Tui
 import com.chipprbots.ethereum.console.TuiConfig
 import com.chipprbots.ethereum.console.TuiEnv
+import com.chipprbots.ethereum.crypto.Secp256k1Backend
 import com.chipprbots.ethereum.ephemery.EphemeryResetWatchdog
 import com.chipprbots.ethereum.ephemery.EphemeryResolver
 import com.chipprbots.ethereum.ephemery.StartupDeps
@@ -137,6 +138,9 @@ object Fukuii extends Logger:
       log.info("Native precompile backends checked: {}", nativeBackends.map(_.library).mkString("; "))
       if nativeBackends.contains(NativeBackends.Backend.Bls12381) then
         log.info("BLS12-381 precompiles run on {}", NativeBackends.blsBackendName)
+    // B-1064: resolved here rather than at the first transaction, so the choice is logged once, at startup.
+    Secp256k1Backend.warning.foreach(warning => log.warn(warning))
+    log.info("secp256k1 public-key recovery runs on {}", Secp256k1Backend.description)
     // From here on, a precompile that finds its backend missing halts the node where it finds it. Installed after the
     // self-check, whose probes report a missing backend instead of halting.
     FatalErrors.installCallTimeHalt()
