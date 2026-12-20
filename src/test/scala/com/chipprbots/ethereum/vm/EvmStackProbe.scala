@@ -64,6 +64,10 @@ object EvmStackProbe:
     val kinds = DeepCalls.Kind.values.toSeq
     val results = new java.util.concurrent.ConcurrentHashMap[DeepCalls.Kind, (Long, Int)]()
     val failures = new java.util.concurrent.ConcurrentLinkedQueue[Throwable]()
+    // Every kind once on a stack far deeper than it needs, first: each class the execution loads is initialised here.
+    // A class initialiser that overflowed a small attempt's stack would leave its class unusable for the rest of this
+    // JVM (NoClassDefFoundError), and every later attempt would fail for that, not for its stack.
+    kinds.foreach(kind => require(attempt(kind, Ceiling).isDefined, s"$kind overflowed a stack of $Ceiling bytes"))
     // one search per kind, side by side: each runs its attempts one at a time
     val searches = kinds.map { kind =>
       // A named Runnable: a lambda ending in try/catch followed by the thread name parses ambiguously (FatalErrors).
