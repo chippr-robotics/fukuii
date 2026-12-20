@@ -298,8 +298,9 @@ object App extends Logger:
 
   def main(args: Array[String]): Unit =
     // Before anything uses IORuntime.global: its compute threads hand an error that ends one to the JVM default
-    // handler, which halts the node once Cats Effect has shut its runtimes down after a fatal error (B-1054).
-    FatalErrors.installGlobalRuntime()
+    // handler, which halts the node once Cats Effect has shut its runtimes down after a fatal error (B-1054). Refuses
+    // to start, exit 1, when that runtime cannot be installed or the EVM threads' stack size cannot be used.
+    FatalErrors.prepareProcess()
     run(args, StartupDeps.production)
 
   /** The launcher, with what it takes from outside the process (the clock, the network, the exit) passed in, so the

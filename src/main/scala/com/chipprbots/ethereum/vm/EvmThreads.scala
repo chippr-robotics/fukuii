@@ -10,6 +10,7 @@ import scala.compiletime.uninitialized
 import scala.concurrent.ExecutionContext
 
 import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
+import com.chipprbots.ethereum.utils.Logger
 
 /** The threads the EVM runs on: each is created with a stack that holds the deepest execution the EVM allows (B-1054).
   *
@@ -37,26 +38,15 @@ import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
   * The execution itself is unchanged: the same code runs with the same inputs, only on a deeper stack. Gas, depth and
   * results do not depend on the thread.
   */
-object EvmThreads:
+object EvmThreads extends Logger:
 
-  /** The stack of an EVM thread, in bytes, unless `-Dfukuii.evm.thread-stack-size` (bytes) says otherwise.
-    *
-    * Measured (`EvmStackSizeSpec`, in a child JVM run with `-Xint`): the interpreter's frames are the largest a JVM
-    * makes, and a compiled frame that is deoptimised in the middle of a deep execution becomes one. 1,025 frames of the
-    * EVM need a few MiB there, the most of the six frame kinds, with a precompile at the leaf. 64 MiB is many times
-    * that, and costs address space, not memory: a thread's stack is reserved when it starts and committed as it is
-    * used, so a thread that never runs a deep execution uses as little as any other.
+  /** The stack size the threads are made with: [[EvmThreadSettings.configuredStackSize]], 16 MiB unless
+    * `-Dfukuii.evm.thread-stack-size` says otherwise. Startup refuses a value that cannot be used before anything
+    * initialises this object (`FatalErrors.prepareProcess`), so the throw here is only reached by a process that
+    * skipped that check.
     */
-  val DefaultStackSize: Long = 64L * 1024 * 1024
-
-  /** The stack size the threads are made with: [[DefaultStackSize]], or the system property when it is set. */
   val StackSize: Long =
-    Option(System.getProperty("fukuii.evm.thread-stack-size")).map(_.trim.toLong) match
-      case Some(size) =>
-        val least = DefaultStackSize / 4
-        require(size >= least, s"fukuii.evm.thread-stack-size is $size bytes; it must be at least $least")
-        size
-      case None => DefaultStackSize
+    EvmThreadSettings.configuredStackSize.fold(reason => throw new IllegalArgumentException(reason), identity)
 
   /** A thread made with [[StackSize]]: the EVM runs on it without a hop. */
   final class EvmThread private[EvmThreads] (runnable: Runnable, name: String)
@@ -73,8 +63,17 @@ object EvmThreads:
 
   private val counter = new AtomicLong(0L)
 
-  // Elastic, as Cats Effect's blocking pool: a caller never waits for a thread, so no caller waits on another one that
-  // waits on it. Idle threads go after a minute. Daemon threads: the pool is never shut down, and holds no JVM open.
+  // When the pool was last reported as large (System.nanoTime), or Long.MinValue: never.
+  private val lastLargePoolWarn = new AtomicLong(Long.MinValue)
+
+  /** The pool's threads. Unbounded by design, as Cats Effect's blocking pool: a caller never waits for a thread, so no
+    * caller waits on another one that waits on it. Each thread runs one caller's execution while that caller waits, so
+    * its callers bound it: block import, one branch at a time; the JSON-RPC methods that execute (`eth_call`,
+    * `eth_estimateGas`, `eth_createAccessList`, the traces, `eth_simulateV1`), behind `StateRead.reading`'s permits,
+    * one per core; the Engine API's `newPayload`, for each request that executes; and the block a miner builds. Idle
+    * threads go after a minute. Daemon threads: the pool is never shut down, and holds no JVM open. A pool larger than
+    * [[EvmThreadSettings.LargePoolThreads]] is reported at WARN, at most once a minute.
+    */
   private val pool: ThreadPoolExecutor =
     new ThreadPoolExecutor(
       0,
@@ -82,8 +81,24 @@ object EvmThreads:
       60L,
       TimeUnit.SECONDS,
       new SynchronousQueue[Runnable](),
-      (runnable: Runnable) => newThread(runnable, s"fukuii-evm-${counter.incrementAndGet()}")
+      (runnable: Runnable) =>
+        val thread = newThread(runnable, s"fukuii-evm-${counter.incrementAndGet()}")
+        warnIfLarge()
+        thread
     )
+
+  // In the thread factory, which runs when the pool grows, not for each execution: the size takes the pool's lock.
+  private def warnIfLarge(): Unit =
+    val live = pool.getPoolSize + 1 // the thread being made is not counted yet
+    val now = System.nanoTime()
+    val last = lastLargePoolWarn.get()
+    val lastWarned = Option.when(last != Long.MinValue)(last)
+    if EvmThreadSettings.warnLargePool(live, now, lastWarned) && lastLargePoolWarn.compareAndSet(last, now) then
+      log.warn(
+        "[EVM] {} EVM threads are live, above {}: that many executions run at once (B-1054)",
+        live,
+        EvmThreadSettings.LargePoolThreads
+      )
 
   /** The EVM threads, for an `IO` that executes blocks: `IO.delay(...).evalOn(EvmThreads.executionContext)`. A fiber
     * that runs here and dies of a fatal error is Cats Effect's to report; its thread then dies too, and `FatalErrors`

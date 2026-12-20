@@ -221,26 +221,82 @@ class FatalErrorsSpec extends AnyFlatSpec with Matchers:
   // ── B-1054: a fatal error in a fiber, in a child JVM ────────────────────────────────────────────────────────────────
 
   private def runRuntimeProbe(hooks: String, where: String): (Int, String) =
+    runProbe(Nil, "com.chipprbots.ethereum.RuntimeFatalProbe", List(hooks, where))
+
+  /** Runs `mainClass` in a child JVM on this classpath: its exit status and its output, stdout and stderr. */
+  private def runProbe(jvmArgs: List[String], mainClass: String, args: List[String]): (Int, String) =
     val java = Paths.get(System.getProperty("java.home"), "bin", "java").toString
     val output = Files.createTempFile("runtime-fatal-probe", ".log")
     try
-      val process = new ProcessBuilder(
-        java,
-        "-Xmx256m",
-        "-cp",
-        System.getProperty("java.class.path"),
-        "com.chipprbots.ethereum.RuntimeFatalProbe",
-        hooks,
-        where
-      ).redirectErrorStream(true).redirectOutput(output.toFile).start()
+      val classPath = System.getProperty("java.class.path")
+      val command = (java :: "-Xmx256m" :: jvmArgs) ++ ("-cp" :: classPath :: mainClass :: args)
+      val process = new ProcessBuilder(command*).redirectErrorStream(true).redirectOutput(output.toFile).start()
       val exited = process.waitFor(60, TimeUnit.SECONDS)
       if !exited then process.destroyForcibly()
       val text = Files.readString(output)
-      withClue(s"probe $hooks/$where did not exit within 60 s:\n$text\n")(exited shouldBe true)
+      withClue(s"probe $mainClass ${args.mkString(" ")} did not exit within 60 s:\n$text\n")(exited shouldBe true)
       (process.exitValue, text)
     finally
       Files.deleteIfExists(output)
       ()
+
+  // ── B-1054: what both mains run first ───────────────────────────────────────────────────────────────────────────────
+
+  "startRefusals" should "let a process start with the runtime installed and a usable EVM stack size" taggedAs (
+    UnitTest
+  ) in {
+    FatalErrors.startRefusals(runtimeInstalled = true, Right(16L * 1024 * 1024)) shouldBe empty
+  }
+
+  it should "refuse a process whose global runtime was in use before it, or whose EVM stack size is unusable" taggedAs (
+    UnitTest
+  ) in {
+    val notInstalled = FatalErrors.startRefusals(runtimeInstalled = false, Right(16L * 1024 * 1024))
+    notInstalled should have size 1
+    notInstalled.head should include("IORuntime.global was in use")
+    notInstalled.head should include("Refusing to start")
+
+    val both = FatalErrors.startRefusals(runtimeInstalled = false, Left("-Dfukuii.evm.thread-stack-size is 'x'"))
+    both should have size 2
+    both(1) should include("-Dfukuii.evm.thread-stack-size is 'x'")
+    both(1) should include("Refusing to start")
+  }
+
+  "prepareProcess, after App and Fukuii are initialised" should "install the global runtime and let it start" taggedAs (
+    UnitTest
+  ) in {
+    val (status, output) = runProbe(Nil, "com.chipprbots.ethereum.StartupProbe", Nil)
+    withClue(output) {
+      status shouldBe 0
+      output should include("INSTALLED Some(true)")
+      output should include("SECOND true")
+      output should include("READY")
+      (output should not).include("EXIT")
+    }
+  }
+
+  it should "refuse to start, status 1, with an EVM stack size that is not a number" taggedAs UnitTest in {
+    val (status, output) =
+      runProbe(List("-Dfukuii.evm.thread-stack-size=sixteen"), "com.chipprbots.ethereum.StartupProbe", Nil)
+    withClue(output) {
+      status shouldBe 1
+      output should include("EXIT 1")
+      output should include("-Dfukuii.evm.thread-stack-size is 'sixteen'")
+      output should include("Refusing to start")
+      (output should not).include("READY")
+    }
+  }
+
+  it should "refuse to start, status 1, with an EVM stack size below the least" taggedAs UnitTest in {
+    val (status, output) =
+      runProbe(List("-Dfukuii.evm.thread-stack-size=1048576"), "com.chipprbots.ethereum.StartupProbe", Nil)
+    withClue(output) {
+      status shouldBe 1
+      output should include("EXIT 1")
+      output should include("1048576 bytes: it must be at least")
+      (output should not).include("READY")
+    }
+  }
 
   "A StackOverflowError inside IO, with fukuii's hooks" should "halt the JVM with status 1 (the compute pool)" taggedAs (
     UnitTest

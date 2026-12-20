@@ -6,6 +6,8 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
+import com.chipprbots.ethereum.domain.CanonicalHeadLock
+import com.chipprbots.ethereum.ledger.ChainInsertLock
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** B-1054: the EVM runs on [[EvmThreads]], whatever thread asks for an execution, and runs there exactly as it ran on
@@ -101,4 +103,40 @@ class EvmThreadsSpec extends AnyFlatSpec with Matchers:
         hopped.addressesToDelete shouldBe direct.addressesToDelete
         hopped.world shouldBe direct.world
       }
+  }
+
+  // Why: a caller may wait in VM.run holding the chain's locks (the Engine API's newPayload holds ChainInsertLock and
+  // executes each transaction through VM.run). The execution runs on an EVM thread, for which those reentrant locks are
+  // another thread's, so an execution that took one would wait for its own caller forever.
+  "VM.run" should "finish while its caller holds the head's lock and the chain insert lock" taggedAs (
+    UnitTest,
+    VMTest
+  ) in {
+    val outcome = new AtomicReference[Either[Throwable, List[Int]]](Left(new IllegalStateException("did not finish")))
+    val work: Runnable = () =>
+      try
+        // the head's lock first: the chain insert lock is taken inside it, never the other way round
+        val depths = CanonicalHeadLock.held("EvmThreadsSpec") {
+          ChainInsertLock.shared {
+            DeepCalls.Kind.values.toList.map { kind =>
+              val tracer = new DeepCalls.DepthTracer
+              val result = DeepCalls.run(kind, tracer)
+              result.error shouldBe None
+              tracer.deepest
+            }
+          }
+        }
+        outcome.set(Right(depths))
+      catch case e: Throwable => outcome.set(Left(e))
+    // a daemon, joined with a bound: a regression would block it forever, and must fail this test, not hang the run
+    val caller = new Thread(null, work, "lock-holding-caller", SmallStack)
+    caller.setDaemon(true)
+    caller.start()
+    caller.join(60_000L)
+    withClue("VM.run did not finish within 60 s while its caller held the head's lock and the chain insert lock: ") {
+      caller.isAlive shouldBe false
+    }
+    outcome.get match
+      case Right(depths) => all(depths) shouldBe EvmConfig.MaxCallDepth
+      case Left(e)       => throw e
   }
