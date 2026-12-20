@@ -66,7 +66,7 @@ object DecodedNodeCache:
       that match // java.lang.Object.equals signature is fixed by the JVM
         case k: Key =>
           (k eq this) || (k.hashed == hashed && k.owner == owner && java.util.Arrays.equals(k.bytes, bytes))
-        case _      => false
+        case _ => false
 
     override def toString: String = s"Key($owner,$hash)"
 

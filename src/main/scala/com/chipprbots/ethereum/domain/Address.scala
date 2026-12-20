@@ -51,7 +51,7 @@ class Address private (val bytes: ByteString):
       case addr: Address =>
         (addr eq this) ||
         (addr.hashCode == hashCode && java.util.Arrays.equals(addr.bytes.toArrayUnsafe(), bytes.toArrayUnsafe()))
-      case _             => false
+      case _ => false
 
   // Computed once: `ByteString.hashCode` is a MurmurHash over the bytes that boxes each one, and execution hashes the
   // same addresses on every Set/Map lookup (accessed-address sets, world-state maps, read memos) — 15% of import CPU in
