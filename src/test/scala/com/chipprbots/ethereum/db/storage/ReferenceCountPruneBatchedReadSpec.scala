@@ -57,14 +57,14 @@ class ReferenceCountPruneBatchedReadSpec extends AnyFlatSpec with Matchers:
     def content: Map[Seq[Byte], Seq[Byte]]
     def close(): Unit
 
-  private final class EphemStore extends Store:
+  final private class EphemStore extends Store:
     val dataSource: EphemDataSource = EphemDataSource()
     def reopen(): Unit = ()
     def content: Map[Seq[Byte], Seq[Byte]] = dataSource.storage.map { case (k, v) => k.array().toSeq -> v.toSeq }.toMap
     def close(): Unit = ()
 
   /** The node column family of a RocksDB in a temp dir; a restart closes the database and opens the same files. */
-  private final class RocksStore extends Store:
+  final private class RocksStore extends Store:
     private val dir: Path = Files.createTempDirectory("b1073-prune-reads")
     private var ds: RocksDbDataSource = open()
     private def open(): RocksDbDataSource =
@@ -91,7 +91,7 @@ class ReferenceCountPruneBatchedReadSpec extends AnyFlatSpec with Matchers:
     Seq("EphemDataSource" -> (() => new EphemStore), "RocksDB" -> (() => new RocksStore))
 
   /** One node: a store, the basic-pruning state storage over it, and which read its prunes use. */
-  private final class Arm(val store: Store, batched: Boolean):
+  final private class Arm(val store: Store, batched: Boolean):
     var allowDeletes: Boolean = true
     val roots: scala.collection.mutable.Map[String, ByteString] = scala.collection.mutable.Map.empty
     var state: ReferenceCountedStateStorage = open()
@@ -197,7 +197,7 @@ class ReferenceCountPruneBatchedReadSpec extends AnyFlatSpec with Matchers:
           arm.run(22, "x21", "z")
           arm.save(22, 21)
         },
-        step("node deletion off") { arm => arm.allowDeletes = false }
+        step("node deletion off")(arm => arm.allowDeletes = false)
       ) ++
       importLinear("z", 23, 25, "z22") ++
       Seq(step("node deletion on, restart at z25") { arm =>
@@ -267,7 +267,7 @@ class ReferenceCountPruneBatchedReadSpec extends AnyFlatSpec with Matchers:
   /** Counts the node reads a prune makes: point reads of 32-byte keys (trie nodes; the row, count and index keys are
     * shorter) and the keys of each batched read.
     */
-  private final class CountingNodeStorage(ds: DataSource) extends NodeStorage(ds):
+  final private class CountingNodeStorage(ds: DataSource) extends NodeStorage(ds):
     var nodeGets: Int = 0
     var batches: Vector[Int] = Vector.empty
     override def get(key: NodeHash): Option[NodeEncoded] =
