@@ -7,6 +7,7 @@ import org.apache.pekko.util.ByteString
 
 import com.chipprbots.ethereum.consensus.ReorgStateHandler
 import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgRefusal
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgTooDeep
 import com.chipprbots.ethereum.db.storage.pathstate.StateBusy
@@ -219,7 +220,9 @@ class ForkChoiceManager(
       }
     // the blocks the move makes canonical: read before it, while the index is still the old head's ancestry (B-126);
     // re-derived once it has returned, or thrown having made some of them canonical (a move of more than one batch
-    // refused part way, B-510); a block's exact weight is right whether or not the head stays on it
+    // refused part way, B-510); a block's exact weight is right whether or not the head stays on it. For the weights
+    // only: the read is outside the state lock, so a block committed in place since may be in it (B-1061), which a
+    // re-derive leaves right. What is told is what the move did ([[madeCanonicalBy]])
     val adopting = notCanonicalBelow(header)
     try
       val moved = rederivingAfter(adopting) {
@@ -241,7 +244,7 @@ class ForkChoiceManager(
         )
       }
       // after the move returned: nothing is told of a move that threw part way
-      publishCanonical(adopting)
+      publishCanonical(madeCanonicalBy(moved, header))
       log.info(
         s"Fork choice updated: head=${newState.headBlockHash} ($moved), " +
           s"safe=${newState.safeBlockHash}, finalized=${newState.finalizedBlockHash}"
@@ -306,6 +309,32 @@ class ForkChoiceManager(
         case None =>
           log.warn(s"New-head notification skipped: body of canonical block ${hash.toHexString} is not stored")
     }
+
+  /** B-1061: the blocks a move of the head on the unified layout made canonical, lowest first, the head last: the
+    * head's chain above the fork of the plan the move was written by, which it checked against the anchor under the
+    * state lock. Not the blocks the index did not name before the move ([[notCanonicalBelow]]): that is read outside
+    * the state lock, and a block committed in place between the read and the move (the p2p import's, which
+    * BlockImporter tells the block topic of itself) would be told twice, or the head told of a move of nothing. A move
+    * to the head already held (`AlreadyThere`) tells nothing. At most the newest [[AdoptedChainWeights.MaxWalk]], as
+    * [[boundedForPublish]].
+    */
+  private def madeCanonicalBy(moved: PathStateStorage.MoveOutcome, head: BlockHeader): Seq[BlockHash] =
+    moved match
+      case PathStateStorage.MoveOutcome.AlreadyThere => Nil
+      case move: PathStateStorage.MoveOutcome.Moved =>
+        val told = move.applied.min(AdoptedChainWeights.MaxWalk)
+        if move.applied > told then
+          log.warn(
+            s"Fork choice to block ${head.number.value} made ${move.applied} blocks canonical: new-head notifications " +
+              s"for the oldest ${move.applied - told} are skipped"
+          )
+        Iterator
+          .iterate(Option(head))(_.flatMap(at => blockchainReader.getBlockHeaderByHash(at.parentHash)))
+          .take(told)
+          .flatten
+          .map(_.hash)
+          .toVector
+          .reverse
 
   /** The newest [[AdoptedChainWeights.MaxWalk]] of `adopted`, which always keeps the head. A jump longer than that (the
     * first fork choice after a sync, say) is not replayed to newHeads and logs subscribers block by block: geth sends
