@@ -17,7 +17,7 @@
 backing-mpt 2 src/main/scala/com/chipprbots/ethereum/domain/Blockchain.scala the definition, in the trait and in BlockchainImpl; deleted with the Hash scheme (C8b)
 readonly-mpt 2 src/main/scala/com/chipprbots/ethereum/domain/Blockchain.scala the definition, in the trait and in BlockchainImpl; deleted with the Hash scheme (C8b)
 readonly 1 src/main/scala/com/chipprbots/ethereum/domain/Blockchain.scala getReadOnlyMptStorage's body; deleted with the Hash scheme (C8b)
-backing 7 src/main/scala/com/chipprbots/ethereum/db/storage/StateStorage.scala the definition, its three pruning modes, and the defaults of bulk-load and stage-block that call it; deleted with the Hash scheme (C8b)
+backing 6 src/main/scala/com/chipprbots/ethereum/db/storage/StateStorage.scala the definition, its three pruning modes, and the defaults of bulk-load and stage-block that call it; deleted with the Hash scheme (C8b)
 readonly 6 src/main/scala/com/chipprbots/ethereum/db/storage/StateStorage.scala the definition, its three pruning modes, getNode's read, and the ephemeral form for list tries, which is kept (T280)
 bulk-load 2 src/main/scala/com/chipprbots/ethereum/db/storage/StateStorage.scala the definition and the reference-counted store's form; deleted with the publish plumbing (C8a, T271)
 stage-block 3 src/main/scala/com/chipprbots/ethereum/db/storage/StateStorage.scala the definition and two modes' forms; replaced by the staged commit (C3b, T093)
@@ -26,7 +26,7 @@ prefetch-reader 1 src/main/scala/com/chipprbots/ethereum/db/storage/pathstate/Pa
 prefetch-reader 2 src/main/scala/com/chipprbots/ethereum/db/storage/pathstate/PathStagedBlock.scala the staged block of the unified layout hands the prefetch a reader of its parent's view, by asking the position store's own (kept)
 node-by-hash 1 src/main/scala/com/chipprbots/ethereum/db/storage/StateStorage.scala the definition of getNode; it goes with getMptNodeByHash, its one caller (C3c, T116)
 get-by-hash 1 src/main/scala/com/chipprbots/ethereum/db/storage/StateStorage.scala getNode's read of the buffer over the store; it goes with getNode (C3c, T116)
-store-built 14 src/main/scala/com/chipprbots/ethereum/db/storage/StateStorage.scala the hash stores themselves, in each pruning mode; deleted with the Hash scheme (C8b). The ephemeral form for list tries is kept (T280)
+store-built 15 src/main/scala/com/chipprbots/ethereum/db/storage/StateStorage.scala the hash stores themselves, in each pruning mode, and the archive staged block's own (it remembers its writes, B-1074); deleted with the Hash scheme (C8b). The ephemeral form for list tries is kept (T280)
 multi-get 2 src/main/scala/com/chipprbots/ethereum/db/storage/MptStorage.scala the definition and the hash store's batch; the member goes with the Hash scheme (C8b)
 raw-nodes 6 src/main/scala/com/chipprbots/ethereum/db/storage/MptStorage.scala the definitions of rawNodes and rawNodesAt, the hash store's batch, and holdsNode and holdsNodeAt, the presence reads of the by-hash callers and of the recovery scans (B-034; goes with the Hash scheme, C8b)
 get-by-hash 1 src/main/scala/com/chipprbots/ethereum/db/storage/MptStorage.scala not a trie read: the hash store reading its own key-value store, named `storage`
