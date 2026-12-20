@@ -16,9 +16,8 @@ class Secp256k1BackendClasspathSpec extends AnyFlatSpec with Matchers:
   ) in {
     val osName = sys.props.getOrElse("os.name", "")
     val osArch = sys.props.getOrElse("os.arch", "")
-    // Native implements the Version interface, whose VERSION constant Scala cannot name through Native: read it by
-    // reflection (getField sees inherited interface fields).
-    val jnaVersion = String.valueOf(classOf[com.sun.jna.Native].getField("VERSION").get(null))
+    // JNA's version constant lives on a package-private interface; the jar the class came from names the version.
+    val jnaVersion = String.valueOf(classOf[com.sun.jna.Native].getProtectionDomain.getCodeSource.getLocation)
     info(s"$osName $osArch, JNA $jnaVersion: recovery runs on ${Secp256k1Backend.description}")
     assume(Secp256k1Backend.platformShipped(osName, osArch), s"no native build for $osName $osArch")
     Secp256k1Backend.libraryStatus shouldBe Right(())
