@@ -124,6 +124,31 @@ class ForkCrossingObserverSpec extends AnyFlatSpec with Matchers:
     record.all.map(c => (c.forks, c.number)) shouldBe Seq((Seq("Wasp"), BigInt(15)))
   }
 
+  // B-1071: a block told below the head, for its logs only (a stored side block a reorganisation made canonical, a block
+  // under a fork choice's head), is not the head: no crossing is reported from it. The head's event finds the crossing
+  // by the head's ancestry.
+  it should "report no crossing from a block told below the head, and find it from the head's event" taggedAs (
+    UnitTest
+  ) in {
+    val etc = chainConfig("etc").copy(etcForkSchedule = EtcForkSchedule(wasp = Some(ForkActivation.AtBlock(15))))
+    val blocks = chain(40, i => 1_800_000_000L + 13L * i)
+    val chainReads = ForkCrossingObserver.Chain("etc", etc, () => Some(blocks(5)), parentsIn(blocks), () => blocks(0))
+    val record = new ForkCrossingRecord
+    val clock = Clock.fixed(Instant.ofEpochSecond(blocks(30).unixTimestamp.toLong + 3), ZoneOffset.UTC)
+    val kit = org.apache.pekko.actor.testkit.typed.scaladsl.BehaviorTestKit(
+      ForkCrossingObserver(chainReads, ForkBannerConfig(), record, clock)
+    )
+    def told(header: BlockHeader, head: Boolean) =
+      com.chipprbots.ethereum.jsonrpc.NewBlockImported(
+        com.chipprbots.ethereum.domain.Block(header, com.chipprbots.ethereum.domain.BlockBody.empty),
+        head = head
+      )
+    kit.run(told(blocks(20), head = false))
+    record.all shouldBe empty
+    kit.run(told(blocks(30), head = true))
+    record.all.map(c => (c.forks, c.number)) shouldBe Seq((Seq("Wasp"), BigInt(15)))
+  }
+
   "The observer" should "record nothing on a sync across every historic fork (SC-002)" taggedAs UnitTest in {
     val sepolia = chainConfig("sepolia")
     val amsterdam = sepolia.forkTimestamps.amsterdamTimestamp.get

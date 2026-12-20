@@ -66,8 +66,12 @@ object ForkCrossingObserver extends Logger:
             last = Some(header)
             observe(header, chain, settings, record, detector, countdown, clock)
         Behaviors.receiveMessage {
-          case event: NewBlockImported =>
+          // the head only: a block told for its logs below the head (a fork choice's jump, B-245; a stored side
+          // block a reorganisation made canonical, B-1071) is not one, and the head's ancestry finds what it crossed
+          case event: NewBlockImported if event.head =>
             seen(event.block.header)
+            Behaviors.same
+          case _: NewBlockImported =>
             Behaviors.same
           case Poll =>
             try chain.bestHeader().foreach(seen)
