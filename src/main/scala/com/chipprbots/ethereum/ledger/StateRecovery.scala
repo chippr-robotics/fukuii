@@ -123,10 +123,8 @@ class StateRecovery(
       0L,
       TimeUnit.MILLISECONDS,
       new ArrayBlockingQueue[Runnable](queueSize),
-      (work: Runnable) =>
-        val thread = new Thread(work, ThreadName)
-        thread.setDaemon(true)
-        thread
+      // an EVM thread: the blocks it executes again run the EVM without a hop (B-1054)
+      (work: Runnable) => com.chipprbots.ethereum.vm.EvmThreads.newThread(work, ThreadName)
     )
     pool
 

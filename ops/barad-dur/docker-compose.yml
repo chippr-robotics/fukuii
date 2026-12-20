@@ -160,6 +160,7 @@ services:
     command:
       - "-Xmx${FUKUII_HEAP_PRIMARY:-5g}"
       - "-Xms${FUKUII_HEAP_INIT_PRIMARY:-2g}"
+      # not the EVM's stack: the EVM runs on threads made with their own (B-1054)
       - "-Xss1M"
       - "-XX:MaxDirectMemorySize=512M"
       - "-XX:+UseG1GC"
@@ -209,6 +210,7 @@ services:
     command:
       - "-Xmx${FUKUII_HEAP_SECONDARY:-2g}"
       - "-Xms${FUKUII_HEAP_INIT_SECONDARY:-1g}"
+      # not the EVM's stack: the EVM runs on threads made with their own (B-1054)
       - "-Xss1M"
       - "-XX:MaxDirectMemorySize=512M"
       - "-XX:+UseG1GC"
