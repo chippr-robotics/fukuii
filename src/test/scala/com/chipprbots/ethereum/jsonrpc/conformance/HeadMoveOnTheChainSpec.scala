@@ -197,8 +197,21 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
         // C5a part 8: how far a branch is adopted, how far an extension is caught up over, how many blocks at a time
         maxAdopted: Int = StateRecovery.DefaultMaxAdoptedBlocks,
         catchUp: Int = 0,
-        chunk: Int = StateRecovery.CatchUpChunk
-    ) extends StateRecovery(reader, writer, execution, pathState, maxBlocks, maxAdopted.max(maxBlocks), catchUp, chunk):
+        chunk: Int = StateRecovery.CatchUpChunk,
+        // B-1070: what it tells the block topic, in order
+        val told: java.util.concurrent.ConcurrentLinkedQueue[com.chipprbots.ethereum.jsonrpc.NewBlockImported] =
+          new java.util.concurrent.ConcurrentLinkedQueue[com.chipprbots.ethereum.jsonrpc.NewBlockImported]()
+    ) extends StateRecovery(
+          reader,
+          writer,
+          execution,
+          pathState,
+          maxBlocks,
+          maxAdopted.max(maxBlocks),
+          catchUp,
+          chunk,
+          onCanonical = event => told.add(event): Unit
+        ):
       val adopted = new java.util.concurrent.ConcurrentLinkedQueue[BigInt]()
       override protected def adoptBlock(
           block: Block,
@@ -1879,6 +1892,65 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       chosen.status shouldBe PayloadStatus.Invalid
       chosen.latestValidHash shouldBe Some(blocks(43).header.hash.value)
       on.node.forkChoiceManager.getHeadBlockHash shouldBe Some(chain.last.header.hash.value)
+    }
+
+  /** B-1070: what a recovery told the block topic, as (block number, as the head, made canonical, numbers removed). */
+  private def toldBy(recovery: Node#Recovery): Seq[(BigInt, Boolean, Boolean, Seq[BigInt])] =
+    recovery.told
+      .toArray(Array.empty[com.chipprbots.ethereum.jsonrpc.NewBlockImported])
+      .toSeq
+      .map(e => (e.block.number.value, e.head, e.madeCanonical, e.removed.map(_.number.value)))
+
+  // B-1070: the blocks an adoption makes canonical were told to no one, so a later reorganisation sent `logs`
+  // subscribers their logs as removed, never having sent them as added. The move up the layers is told as the fork
+  // choice tells one, the head last; each block committed in place as the import tells it, as the head.
+  it should "tell the block topic of the blocks its adoption moves the head over and commits" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = tightNode
+      val chain = blocks.take(39)
+      chain.foreach(on.imports)
+      val recovery = new on.Recovery(maxBlocks = 1)
+      val (newPayload, choose) = recoveringEngine(on, recovery)
+      val branch = blocks.slice(39, 44) // blocks 40 to 44
+      branch.take(4).foreach(block => newPayload(block).status shouldBe PayloadStatus.Valid)
+      newPayload(branch(4)).status shouldBe PayloadStatus.Accepted
+      toldBy(recovery) shouldBe empty
+      statusOf(choose(branch(4))) shouldBe PayloadStatus.Syncing
+      recovery.outcomes.last shouldBe StateRecovery.Outcome.Adopted(2)
+      on.holds(branch(4).header, chain ++ branch)
+      toldBy(recovery) shouldBe Seq(
+        (BigInt(40), false, true, Nil),
+        (BigInt(41), false, true, Nil),
+        (BigInt(42), true, true, Nil),
+        (BigInt(43), true, true, Nil),
+        (BigInt(44), true, true, Nil)
+      )
+    }
+
+  // B-1070, B-1068: the move back after a block of the branch is found invalid takes the head down to 39, dropping the
+  // blocks above it and adopting none: told with 39 as the head, canonical already, and the dropped blocks as removed
+  it should "tell the block topic of the blocks its move back takes off, with the head it leaves" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = tightNode
+      val chain = blocks.take(39)
+      chain.foreach(on.imports)
+      val recovery = new on.Recovery(maxBlocks = 1)
+      val (newPayload, choose) = recoveringEngine(on, recovery)
+      statusOf(choose(chain.last)) shouldBe PayloadStatus.Valid
+      on.imports(blocks(39))
+      blocks.slice(40, 44).foreach(block => newPayload(block).status shouldBe PayloadStatus.Valid) // 41 to 44
+      val bad = blocks(44).pipe(b => b.copy(header = b.header.copy(stateRoot = TrieRoot.Empty)))
+      on.writer.storeBlockByHashOnly(bad).commit()
+      statusOf(choose(bad)) shouldBe PayloadStatus.Syncing
+      recovery.outcomes.last shouldBe a[StateRecovery.Outcome.Invalid]
+      on.holds(chain.last.header, chain)
+      toldBy(recovery) shouldBe Seq(
+        (BigInt(41), false, true, Nil),
+        (BigInt(42), false, true, Nil),
+        (BigInt(43), true, true, Nil),
+        (BigInt(44), true, true, Nil),
+        (BigInt(39), true, false, (40 to 44).map(BigInt(_)))
+      )
     }
 
   // B-464 (beacon): a fork choice to another head that has moved the head, and not yet recorded the head it followed,

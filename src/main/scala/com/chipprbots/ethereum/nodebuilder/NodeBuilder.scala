@@ -1979,7 +1979,9 @@ trait EngineApiBuilder extends Logger:
         maxAdoptedBlocks = config.recovery.maxBlocks.max(layered),
         // a straight extension of the head, as after a sync's hand-off, as far as `state.recovery.max-catch-up` (C5a
         // part 8)
-        catchUpBlocks = config.recovery.maxCatchUp
+        catchUpBlocks = config.recovery.maxCatchUp,
+        // B-1070: what it commits and moves the head over goes to eth_subscribe, as the import's does
+        onCanonical = event => blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(event)
       )(using blockchainConfig)
     }
 

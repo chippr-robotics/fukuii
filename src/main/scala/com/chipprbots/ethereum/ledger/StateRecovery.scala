@@ -75,7 +75,11 @@ class StateRecovery(
     catchUpBlocks: Int = 0,
     catchUpChunk: Int = StateRecovery.CatchUpChunk,
     queueSize: Int = StateRecovery.QueueSize,
-    coolDown: FiniteDuration = StateRecovery.CoolDown
+    coolDown: FiniteDuration = StateRecovery.CoolDown,
+    // B-1070: told of what each move and commit of the head it makes changed, after it has returned: the blocks made
+    // canonical, ascending, and those taken off. The node passes the publish to the `eth_subscribe` block topic, which
+    // nothing else tells of these blocks. A notification only: it takes no part in the move
+    onCanonical: com.chipprbots.ethereum.jsonrpc.NewBlockImported => Unit = _ => ()
 )(implicit blockchainConfig: BlockchainConfig)
     extends Logger:
   import StateRecovery.*
@@ -628,11 +632,14 @@ class StateRecovery(
                         // a fork choice to another head meanwhile refuses the move before any of it is written: the head
                         // is not taken off a head the consensus client has gone on to (beacon)
                         if !state.isApplied(held.hash.value) then
-                          writer.moveHeadInPlace(
-                            held,
-                            reader,
-                            refuse = _ => Option.when(closed || !asked())("another head is named, or the node stops"),
-                            admit = planned.admitting(ahead.admit)
+                          toldOf(
+                            writer.moveHeadInPlace(
+                              held,
+                              reader,
+                              refuse = _ => Option.when(closed || !asked())("another head is named, or the node stops"),
+                              admit = planned.admitting(ahead.admit)
+                            ),
+                            held
                           )
                         None
                       catch
@@ -761,11 +768,14 @@ class StateRecovery(
         val refused = rederivingAfter(planned.orRead(madeCanonical)) {
           try
             if !state.isApplied(held.hash.value) then
-              writer.moveHeadInPlace(
-                held,
-                reader,
-                refuse = _ => Option.when(closed || !asked())("another head is named, or the node stops"),
-                admit = planned.admitting(ahead.admit)
+              toldOf(
+                writer.moveHeadInPlace(
+                  held,
+                  reader,
+                  refuse = _ => Option.when(closed || !asked())("another head is named, or the node stops"),
+                  admit = planned.admitting(ahead.admit)
+                ),
+                held
               )
             None
           catch
@@ -857,6 +867,8 @@ class StateRecovery(
                 case Left(_) => Outcome.Superseded
                 case Right(Right(_)) =>
                   onCommitted(block)
+                  // committed in place as the head, as an import commits it, and told as the import tells it (B-1070)
+                  tell(com.chipprbots.ethereum.jsonrpc.NewBlockImported(block))
                   adopting = adopting.map(_.copy(current = block.header.number.value))
                   StateMetrics.reexecuted(1)
                   next(rest, committed + 1)
@@ -900,6 +912,22 @@ class StateRecovery(
 
   private val WeightsBy = "[STATE-RECOVERY] A commit in place (B-490)"
 
+  /** B-1070: tells [[onCanonical]] of what a move of the head to `target` changed, once it has returned
+    * ([[MovedBlocks]]): a move that threw part way is told of by no one, as the fork choice's is not.
+    */
+  private def toldOf(moved: PathStateStorage.MoveOutcome, target: BlockHeader): Unit =
+    val (made, dropped) = MovedBlocks.of(moved, target, reader, "[STATE-RECOVERY] A move of the head")
+    MovedBlocks
+      .events(made.flatMap(reader.getBlockByHash), dropped, reader.getBlockByHash(target.hash))
+      .foreach(tell)
+
+  /** One event to [[onCanonical]]; its failure is logged and never fails the recovery, whose write has been made. */
+  private def tell(event: com.chipprbots.ethereum.jsonrpc.NewBlockImported): Unit =
+    try onCanonical(event)
+    catch
+      case NonFatal(e) =>
+        log.warn(s"[STATE-RECOVERY] New-head notification of block ${event.block.number.value} failed: ${e.getMessage}")
+
   /** One block committed in place as the head, as an import commits it. A test stands here. */
   protected def adoptBlock(
       block: Block,
@@ -933,7 +961,7 @@ class StateRecovery(
     val back = targets.iterator.flatMap(hash => reader.getBlockHeaderByHash(BlockHash(hash))).find { header =>
       movedTo.get.isEmpty && (state.isApplied(header.hash.value) || (
         try
-          writer.moveHeadInPlace(header, reader, admit = stillLeftOn)
+          toldOf(writer.moveHeadInPlace(header, reader, admit = stillLeftOn), header)
           true
         catch
           case NonFatal(refused) =>

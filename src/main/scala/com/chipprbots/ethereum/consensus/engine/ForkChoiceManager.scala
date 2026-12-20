@@ -20,6 +20,7 @@ import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.domain.CanonicalMove
 import com.chipprbots.ethereum.jsonrpc.NewBlockImported
 import com.chipprbots.ethereum.ledger.AdoptedChainWeights
+import com.chipprbots.ethereum.ledger.MovedBlocks
 import com.chipprbots.ethereum.utils.Logger
 
 /** Thread-safe manager for CL-driven fork choice (post-Merge Ethereum).
@@ -349,31 +350,7 @@ class ForkChoiceManager(
       moved: PathStateStorage.MoveOutcome,
       head: BlockHeader
   ): (Seq[BlockHash], Seq[Block]) =
-    moved match
-      case PathStateStorage.MoveOutcome.AlreadyThere => (Nil, Nil)
-      case move: PathStateStorage.MoveOutcome.Moved =>
-        val told = move.applied.min(AdoptedChainWeights.MaxWalk)
-        if move.applied > told then
-          log.warn(
-            s"Fork choice to block ${head.number.value} made ${move.applied} blocks canonical: new-head notifications " +
-              s"for the oldest ${move.applied - told} are skipped"
-          )
-        val adopted = Iterator
-          .iterate(Option(head))(_.flatMap(at => blockchainReader.getBlockHeaderByHash(at.parentHash)))
-          .take(told)
-          .flatten
-          .map(_.hash)
-          .toVector
-          .reverse
-        val left = Iterator
-          .iterate(blockchainReader.getBlockByHash(BlockHash(move.from.hash)))(
-            _.flatMap(at => blockchainReader.getBlockByHash(BlockHash(at.header.parentHash.value)))
-          )
-          .take(move.reversed.min(AdoptedChainWeights.MaxWalk))
-          .flatten
-          .toVector
-          .reverse
-        (adopted, left)
+    MovedBlocks.of(moved, head, blockchainReader, "Fork choice")
 
   /** B-1060: the blocks a hash-layout move took off the canonical chain, oldest first (go-ethereum's `reorg` emits the
     * deleted logs oldest first, "for legacy reasons"), the newest [[AdoptedChainWeights.MaxWalk]] of them; one whose
