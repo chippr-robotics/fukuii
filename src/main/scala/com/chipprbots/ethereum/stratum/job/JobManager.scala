@@ -267,10 +267,9 @@ object JobManager:
     val counter = new AtomicLong(0L)
     Executors.newFixedThreadPool(
       threads,
+      // an EVM thread: the template's transactions run the EVM without a hop (B-1054)
       (task: Runnable) =>
-        val thread = new Thread(task, s"stratum-template-build-${counter.incrementAndGet()}")
-        thread.setDaemon(true)
-        thread
+        com.chipprbots.ethereum.vm.EvmThreads.newThread(task, s"stratum-template-build-${counter.incrementAndGet()}")
     )
 
 /** The behaviour of [[JobManager]]; its state is touched on the actor's thread only. */
