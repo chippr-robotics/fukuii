@@ -13,7 +13,11 @@ import com.chipprbots.ethereum.testing.Tags.*
   * one of them, these fail.
   */
 class Secp256k1BackendSpec extends AnyFlatSpec with Matchers:
-  import ECDSARecoveryDifferential.{Gx, N, RAboveN, word}
+  import ECDSARecoveryDifferential.{Gx, N, hasPoint, word}
+
+  // The smallest x above n with a curve point. Not RAboveN: that is n itself (n has a point), where r = 0 mod n and the
+  // JVM path refuses too.
+  private val AboveN: BigInt = Iterator.iterate(N + 1)(_ + 1).find(hasPoint).get
 
   private val osName = sys.props.getOrElse("os.name", "")
   private val osArch = sys.props.getOrElse("os.arch", "")
@@ -111,7 +115,7 @@ class Secp256k1BackendSpec extends AnyFlatSpec with Matchers:
     ECDSASignature.inNativeDomain(Gx, 1, 27, h :+ 0.toByte) shouldBe false
     ECDSASignature.inNativeDomain(0, 1, 27, h) shouldBe false
     ECDSASignature.inNativeDomain(N, 1, 27, h) shouldBe false
-    ECDSASignature.inNativeDomain(RAboveN, 1, 27, h) shouldBe false
+    ECDSASignature.inNativeDomain(AboveN, 1, 27, h) shouldBe false
     ECDSASignature.inNativeDomain(Gx, 0, 27, h) shouldBe false
     ECDSASignature.inNativeDomain(Gx, N, 27, h) shouldBe false
     ECDSASignature.inNativeDomain(-Gx, 1, 27, h) shouldBe false
@@ -144,9 +148,9 @@ class Secp256k1BackendSpec extends AnyFlatSpec with Matchers:
   ) in {
     assume(Secp256k1Backend.libraryStatus.isRight, "libsecp256k1 does not load here")
     val h = word(2)
-    jvm(RAboveN, 1, 27, h) shouldBe defined
-    raw(RAboveN, 1, 0, h) shouldBe None
-    production(RAboveN, 1, 27, h) shouldBe jvm(RAboveN, 1, 27, h)
+    jvm(AboveN, 1, 27, h) shouldBe defined
+    raw(AboveN, 1, 0, h) shouldBe None
+    production(AboveN, 1, 27, h) shouldBe jvm(AboveN, 1, 27, h)
   }
 
   it should "agree with the JVM path inside the fence: a key, and no key for Q at infinity" taggedAs (
