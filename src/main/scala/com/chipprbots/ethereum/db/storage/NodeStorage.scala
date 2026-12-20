@@ -113,8 +113,9 @@ class CachedNodeStorage(val storage: NodeStorage, val cache: Cache[NodeHash, Nod
   * buffer throws the lot away.
   *
   * It sits BELOW [[ReferenceCountNodeStorage]], which therefore computes reference counts, snapshots and death rows
-  * exactly as it does against the database: it re-reads `dr<bn>` and `sck<bn>` on every update to accumulate, and those
-  * reads are served from this buffer.
+  * exactly as it does against the database: it re-reads `sck<bn>` on every update to accumulate, and those reads are
+  * served from this buffer. `dr<bn>` it holds in memory once written here, and writes back before [[pending]] is taken
+  * (B-1062): the row it would have read back is the one it wrote.
   */
 final class BufferedNodeStorage(val base: NodeStorage) extends NodesStorage:
   private val buffer = scala.collection.mutable.LinkedHashMap.empty[NodeHash, Option[NodeEncoded]]

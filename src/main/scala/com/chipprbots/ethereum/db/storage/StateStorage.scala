@@ -431,10 +431,14 @@ class ReferenceCountedStateStorage(
 
   override def stageBlock(bn: BigInt): StagedBlockState =
     val buffered = new BufferedNodeStorage(nodeStorage)
-    val counted = new ReferenceCountNodeStorage(buffered, bn, trackNetDeltas = true)
+    // The buffer is this block's alone, so the instance may hold its death row and write it once (B-1062); every
+    // read of the buffered writes below goes through `pending`, which writes it first.
+    val counted = new ReferenceCountNodeStorage(buffered, bn, trackNetDeltas = true, holdDeathRow = true)
     new StagedBlockState:
       override val storage: MptStorage = new SerializingMptStorage(counted, decodedNodes)
-      override def pending: Option[DataSourceBatchUpdate] = Option.when(!buffered.isEmpty)(buffered.pending)
+      override def pending: Option[DataSourceBatchUpdate] =
+        counted.flushDeathRow()
+        Option.when(!buffered.isEmpty)(buffered.pending)
       override def pendingWith(blockNumber: BigInt, blockHash: ByteString): Option[DataSourceBatchUpdate] =
         val writes = ReferenceCountNodeStorage.abandonRecordWrites(blockNumber, blockHash, counted.netDeltas, buffered)
         if writes.nonEmpty then buffered.update(Nil, writes)
