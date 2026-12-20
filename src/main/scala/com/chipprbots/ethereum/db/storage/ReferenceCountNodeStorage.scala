@@ -37,10 +37,42 @@ class ReferenceCountNodeStorage(
     nodeStorage: NodesStorage,
     bn: BigInt,
     trackNetDeltas: Boolean = false,
-    recordSnapshots: Boolean = true
+    recordSnapshots: Boolean = true,
+    holdDeathRow: Boolean = false
 ) extends NodesKeyValueStorage:
 
   import ReferenceCountNodeStorage.*
+
+  /** This block's death row (`dr<bn>`), held here once it is not empty, when `holdDeathRow` is set (B-1062).
+    *
+    * Without it every `update` reads the whole row back, appends the keys it sent to zero and writes the whole row
+    * again. Execution persists the trie after every transaction before Byzantium, so a block that kills n nodes over t
+    * updates copies O(n * t) bytes: 70-93 s blocks in the ETC DoS era, a third of import CPU in this method.
+    *
+    * Held, an update appends only its own keys, and [[flushDeathRow]] writes the row once. Only a store nobody else
+    * writes `dr<bn>` into may hold it: `stageBlock`'s private [[BufferedNodeStorage]], flushed by `pending`. There the
+    * old code read the row from the buffer, so after its first non-empty write it read back exactly what it wrote, and
+    * the row ends byte-identical. Until then the row is read through on every update, as before, so a base row that
+    * appears under the buffer before the block's first death is picked up as it was. The first non-empty row is written
+    * at once, so the row's key keeps its place in the buffer's write order.
+    */
+  private val heldRow = new java.io.ByteArrayOutputStream()
+  private var rowHeld = false
+  private var rowDirty = false
+
+  /** Death-row bytes this instance has copied (read back, appended, written), for the B-1062 scaling test. */
+  private var deathRowBytes: Long = 0L
+  private[storage] def deathRowBytesCopied: Long = deathRowBytes
+
+  /** Writes the held death row into the store, when an update added to it since the last write. Idempotent; a no-op on
+    * an instance that does not hold its death row.
+    */
+  def flushDeathRow(): Unit =
+    if rowDirty then
+      val row = heldRow.toByteArray
+      deathRowBytes += row.length
+      nodeStorage.updateCond(Nil, Seq(drRowKey(bn) -> row), inMemory = true)
+      rowDirty = false
 
   /** Net reference-count change this instance has applied per node (the sum over its `update` calls). A staged block
     * owns one instance for its whole execution, so this is exactly what the block did to the counts; it becomes the
@@ -94,7 +126,13 @@ class ReferenceCountNodeStorage(
 
     val deathRowKey = drRowKey(bn)
 
-    var currentDeathRow = getDeathRow(deathRowKey, nodeStorage)
+    // Held (see `heldRow`): the base row is read only until the row is first written, and keys are appended in memory.
+    val heldBase: Array[Byte] =
+      if holdDeathRow && !rowHeld then nodeStorage.get(deathRowKey).getOrElse(Array.emptyByteArray)
+      else Array.emptyByteArray
+    val killed = scala.collection.mutable.ArrayBuffer.empty[NodeHash]
+    var currentDeathRow = if holdDeathRow then ByteString.empty else getDeathRow(deathRowKey, nodeStorage)
+    if !holdDeathRow then deathRowBytes += currentDeathRow.length
     // Process upsert changes. As the same node might be changed twice within the same update, we need to keep changes
     // within a map. There is also stored the snapshot version before changes
     val upsertChanges = prepareUpsertChanges(toUpsert, bn)
@@ -112,7 +150,8 @@ class ReferenceCountNodeStorage(
         changes.foldLeft((List.empty[(NodeHash, NodeEncoded)], List.empty[StoredNodeSnapshot])) {
           case ((upsertAcc, snapshotAcc), (key, (storedNode, theSnapshot))) =>
             // if after update number references drop to zero mark node as possible for deletion after x blocks
-            if storedNode.references == 0 then currentDeathRow = currentDeathRow ++ key
+            if storedNode.references == 0 then
+              if holdDeathRow then killed += key else currentDeathRow = currentDeathRow ++ key
 
             ((key -> storedNodeToBytes(storedNode)) :: upsertAcc, theSnapshot :: snapshotAcc)
         }
@@ -124,14 +163,46 @@ class ReferenceCountNodeStorage(
     val snapshotToSave: Seq[(NodeHash, Array[Byte])] =
       if recordSnapshots then getSnapshotsToSave(bn, snapshots) else Nil
 
-    val deathRow =
-      if currentDeathRow.nonEmpty then Seq(deathRowKey -> currentDeathRow.toArray[Byte])
+    val firstHeld: Option[Array[Byte]] = if holdDeathRow then firstHeldRow(heldBase, killed) else None
+    val deathRow: Seq[(NodeHash, Array[Byte])] =
+      if holdDeathRow then firstHeld.map(deathRowKey -> _).toSeq
+      else if currentDeathRow.nonEmpty then
+        deathRowBytes += currentDeathRow.length
+        Seq(deathRowKey -> currentDeathRow.toArray[Byte])
       else Seq()
 
     nodeStorage.updateCond(Nil, deathRow ++ toUpsertUpdated ++ snapshotToSave, inMemory = true)
+    // Only once the write is in: the held row never lists a node whose write did not land.
+    if holdDeathRow then holdKilled(firstHeld, killed)
     this
 
-  override def persist(): Unit = {}
+  override def persist(): Unit = flushDeathRow()
+
+  /** On an instance that holds its death row, the whole row to write in this update: the first time it is not empty,
+    * as the old code wrote it, and never after that (the keys then go to `heldRow` for [[flushDeathRow]]).
+    */
+  private def firstHeldRow(base: Array[Byte], killed: scala.collection.Seq[NodeHash]): Option[Array[Byte]] =
+    if rowHeld || (base.isEmpty && killed.isEmpty) then None
+    else
+      val row = new java.io.ByteArrayOutputStream(base.length + killed.size * nodeKeyLength)
+      row.write(base)
+      killed.foreach(key => row.write(key.toArray))
+      val bytes = row.toByteArray
+      deathRowBytes += base.length + bytes.length
+      Some(bytes)
+
+  private def holdKilled(firstHeld: Option[Array[Byte]], killed: scala.collection.Seq[NodeHash]): Unit =
+    firstHeld match
+      case Some(row) =>
+        heldRow.write(row)
+        rowHeld = true
+      case None =>
+        if rowHeld && killed.nonEmpty then
+          killed.foreach { key =>
+            heldRow.write(key.toArray)
+            deathRowBytes += key.length
+          }
+          rowDirty = true
 
   private def prepareUpsertChanges(toUpsert: Seq[(NodeHash, NodeEncoded)], blockNumber: BigInt): Changes =
     toUpsert.foldLeft(Map.empty[NodeHash, (StoredNode, StoredNodeSnapshot)]) { (storedNodes, toUpsertItem) =>
