@@ -3,9 +3,9 @@ package com.chipprbots.ethereum.vm
 import java.util.concurrent.atomic.AtomicReference
 
 /** The child-JVM side of EvmStackSizeSpec (B-1054): for each kind of [[DeepCalls]] execution, the least stack a thread
-  * must be made with to run it on its own stack (`VM.runTopLevel`, no hop), found by doubling from 256 KiB and then
-  * halving the gap four times. Run with `-Xint`, so that every frame is an interpreter frame, the largest kind a JVM
-  * makes: a compiled frame that is deoptimised in the middle of a deep execution becomes one.
+  * must be made with to run it on its own stack (`VM.runTopLevel`, no hop, no tracer), found by doubling from 256 KiB
+  * and then halving the gap four times. Run with `-Xint`, so that every frame is an interpreter frame, the largest kind
+  * a JVM makes: a compiled frame that is deoptimised in the middle of a deep execution becomes one.
   *
   * Prints one line per kind, `MIN <kind> <bytes> <deepest call depth>`, and `AT-1M <kind> <overflow|ok>` for a thread
   * of 1 MiB, the stack `-Xss1M` gives every other thread; then `DONE`.
@@ -16,64 +16,71 @@ object EvmStackProbe:
   private val Ceiling: Long = 1024L * 1024 * 1024
   private val Granule: Long = 64L * 1024
 
-  /** The deepest call depth reached on a thread of `size` bytes, or None when its stack overflowed. */
-  private def attempt(kind: DeepCalls.Kind, size: Long): Option[Int] =
-    val outcome = new AtomicReference[Either[Throwable, Option[Int]]](Right(None))
+  /** `body` on a new thread of `size` bytes: its result, or None when the thread's stack overflowed. */
+  private def onStack[A](size: Long, name: String)(body: => A): Option[A] =
+    val outcome = new AtomicReference[Either[Throwable, Option[A]]](Right(None))
     val work: Runnable = () =>
-      val tracer = new DeepCalls.DepthTracer
-      try
-        val result = DeepCalls.runHere(kind, tracer)
-        if result.error.isDefined then outcome.set(Left(new IllegalStateException(s"$kind ended in ${result.error}")))
-        else outcome.set(Right(Some(tracer.deepest)))
+      try outcome.set(Right(Some(body)))
       catch
         case _: StackOverflowError => outcome.set(Right(None))
         case e: Throwable          => outcome.set(Left(e))
-    val thread = new Thread(null, work, s"probe-$kind-$size", size)
+    val thread = new Thread(null, work, name, size)
     thread.start()
     thread.join()
     outcome.get match
-      case Left(e)      => throw e
-      case Right(depth) => depth
+      case Left(e)       => throw e
+      case Right(result) => result
+
+  /** The deepest call depth `kind` reaches, traced, on a stack far deeper than it needs. It runs first, so that every
+    * class and call site the execution uses is initialised and linked on a deep stack: one that overflowed a small
+    * attempt's stack while it was initialised would stay unusable for the rest of this JVM, and every later attempt
+    * would fail for that, not for its stack.
+    */
+  private def warmUp(kind: DeepCalls.Kind): Int =
+    val tracer = new DeepCalls.DepthTracer
+    val result = onStack(Ceiling, s"warm-up-$kind")(DeepCalls.runHere(kind, Some(tracer)))
+      .getOrElse(throw new IllegalStateException(s"$kind overflowed a stack of $Ceiling bytes"))
+    require(result.error.isEmpty, s"$kind ended in ${result.error}")
+    tracer.deepest
+
+  /** Whether `kind` runs on a thread of `size` bytes, untraced, as block import runs it. Untraced also because a
+    * tracer's exit hook runs in the `finally` of every frame an overflow unwinds, at the bottom of the stack.
+    */
+  private def fits(kind: DeepCalls.Kind, size: Long): Boolean =
+    onStack(size, s"probe-$kind-$size") {
+      val result = DeepCalls.runHere(kind, None)
+      require(result.error.isEmpty, s"$kind ended in ${result.error}")
+    }.isDefined
 
   private def roundUp(size: Long): Long = (size + Granule - 1) / Granule * Granule
 
-  /** The least size found for `kind`, and the depth reached with it. */
-  private def least(kind: DeepCalls.Kind): (Long, Int) =
+  /** The least size found for `kind`. */
+  private def least(kind: DeepCalls.Kind): Long =
     var failed = 0L
     var size = Floor
-    var reached = attempt(kind, size)
-    while reached.isEmpty do
+    while !fits(kind, size) do
       failed = size
       size = size * 2
       require(size <= Ceiling, s"$kind overflowed a stack of $Ceiling bytes")
-      reached = attempt(kind, size)
     var enough = size
-    var depth = reached.get
     var step = 0
     while step < 4 && enough - failed > Granule do
       val mid = roundUp((failed + enough) / 2)
-      attempt(kind, mid) match
-        case Some(d) =>
-          enough = mid
-          depth = d
-        case None => failed = mid
+      if fits(kind, mid) then enough = mid else failed = mid
       step += 1
-    (enough, depth)
+    enough
 
   def main(args: Array[String]): Unit =
     val kinds = DeepCalls.Kind.values.toSeq
     val results = new java.util.concurrent.ConcurrentHashMap[DeepCalls.Kind, (Long, Int)]()
     val failures = new java.util.concurrent.ConcurrentLinkedQueue[Throwable]()
-    // Every kind once on a stack far deeper than it needs, first: each class the execution loads is initialised here.
-    // A class initialiser that overflowed a small attempt's stack would leave its class unusable for the rest of this
-    // JVM (NoClassDefFoundError), and every later attempt would fail for that, not for its stack.
-    kinds.foreach(kind => require(attempt(kind, Ceiling).isDefined, s"$kind overflowed a stack of $Ceiling bytes"))
+    val depths = kinds.map(kind => kind -> warmUp(kind)).toMap
     // one search per kind, side by side: each runs its attempts one at a time
     val searches = kinds.map { kind =>
       // A named Runnable: a lambda ending in try/catch followed by the thread name parses ambiguously (FatalErrors).
       val work: Runnable = () =>
         try
-          val _ = results.put(kind, least(kind))
+          val _ = results.put(kind, (least(kind), depths(kind)))
         catch
           case e: Throwable =>
             val _ = failures.add(e)
@@ -86,8 +93,8 @@ object EvmStackProbe:
     kinds.foreach { kind =>
       Option(results.get(kind)).foreach((bytes, depth) => println(s"MIN $kind $bytes $depth"))
     }
-    val at1M = attempt(DeepCalls.Kind.Call, 1024L * 1024)
-    println(s"AT-1M ${DeepCalls.Kind.Call} ${if at1M.isEmpty then "overflow" else "ok"}")
+    val at1M = fits(DeepCalls.Kind.Call, 1024L * 1024)
+    println(s"AT-1M ${DeepCalls.Kind.Call} ${if at1M then "ok" else "overflow"}")
     println("DONE")
     System.out.flush()
     sys.exit(if failures.isEmpty then 0 else 1)

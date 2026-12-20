@@ -91,7 +91,8 @@ class EvmThreadsSpec extends AnyFlatSpec with Matchers:
         // through VM.run, from a thread that is no EVM thread: on an EVM thread
         val hopped = DeepCalls.run(kind, new DeepCalls.DepthTracer)
         // on a thread with a stack deep enough of its own, with no hop: as the EVM ran before B-1054
-        val direct = onThread(EvmThreads.StackSize)(DeepCalls.runHere(kind, new DeepCalls.DepthTracer)).toOption.get
+        val direct =
+          onThread(EvmThreads.StackSize)(DeepCalls.runHere(kind, Some(new DeepCalls.DepthTracer))).toOption.get
         hopped.error shouldBe direct.error
         hopped.gasRemaining shouldBe direct.gasRemaining
         hopped.gasRefund shouldBe direct.gasRefund

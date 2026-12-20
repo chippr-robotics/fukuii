@@ -94,5 +94,5 @@ object DeepCalls:
   /** `kind` on the calling thread's own stack, as [[VM.run]] ran before B-1054: for the measurement of what a stack
     * must hold.
     */
-  def runHere(kind: Kind, tracer: DepthTracer): PR =
-    new VM[MockWorldState, MockStorage](Some(tracer)).runTopLevel(context(kind))
+  def runHere(kind: Kind, tracer: Option[DepthTracer]): PR =
+    new VM[MockWorldState, MockStorage](tracer).runTopLevel(context(kind))
