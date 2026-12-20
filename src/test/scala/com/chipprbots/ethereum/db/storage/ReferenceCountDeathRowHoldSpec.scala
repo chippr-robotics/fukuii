@@ -14,8 +14,8 @@ import com.chipprbots.ethereum.testing.Tags.*
 
 /** B-1062: a staged block holds its death row (`dr<bn>`) in memory and writes it once, instead of reading the whole row
   * back and writing it again on every update (once per transaction before Byzantium: quadratic in the nodes a block
-  * kills). What reaches the database must not change by a byte. The reference here is the same class with
-  * `holdDeathRow = false`, which runs the old code unchanged: read the row, append, write the row, every update.
+  * kills). What reaches the database must not change by a byte. The reference here is the same class without
+  * `holdDeathRow`, which runs the old code unchanged: read the row, append, write the row, every update.
   */
 class ReferenceCountDeathRowHoldSpec extends AnyFlatSpec with Matchers:
 
@@ -57,8 +57,9 @@ class ReferenceCountDeathRowHoldSpec extends AnyFlatSpec with Matchers:
         else
           val removes = (t * 6 until t * 6 + 6).map(key)
           val again = if t % 7 == 0 && t > 0 then Seq((t - 1) * 6) else Nil // dead last update: zeroed twice
-          val twice = if t % 2 == 0 then Seq(key(20000 + t) -> value(20000 + t), key(20000 + t) -> value(20000 + t))
-          else Nil
+          val twice =
+            if t % 2 == 0 then Seq(key(20000 + t) -> value(20000 + t), key(20000 + t) -> value(20000 + t))
+            else Nil
           counted.update(removes ++ again.map(key), again.map(i => key(i) -> value(i)) ++ twice)
       }
 
@@ -75,7 +76,7 @@ class ReferenceCountDeathRowHoldSpec extends AnyFlatSpec with Matchers:
 
     def content: Map[Seq[Byte], Seq[Byte]] = contentOf(dataSource)
 
-  private def pair(txs: Int, sibling: Boolean = false, baseMidBlock: Boolean = false): (Run, Run) =
+  private def pair(txs: Int, sibling: Boolean, baseMidBlock: Boolean = false): (Run, Run) =
     val old = new Run(hold = false, sibling = sibling, baseMidBlock = baseMidBlock)
     val held = new Run(hold = true, sibling = sibling, baseMidBlock = baseMidBlock)
     old.execute(txs)

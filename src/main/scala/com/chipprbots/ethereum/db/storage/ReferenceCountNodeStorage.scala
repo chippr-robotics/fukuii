@@ -178,8 +178,8 @@ class ReferenceCountNodeStorage(
 
   override def persist(): Unit = flushDeathRow()
 
-  /** On an instance that holds its death row, the whole row to write in this update: the first time it is not empty,
-    * as the old code wrote it, and never after that (the keys then go to `heldRow` for [[flushDeathRow]]).
+  /** On an instance that holds its death row, the whole row to write in this update: the first time it is not empty, as
+    * the old code wrote it, and never after that (the keys then go to `heldRow` for [[flushDeathRow]]).
     */
   private def firstHeldRow(base: Array[Byte], killed: scala.collection.Seq[NodeHash]): Option[Array[Byte]] =
     if rowHeld || (base.isEmpty && killed.isEmpty) then None
