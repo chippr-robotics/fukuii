@@ -17,10 +17,10 @@ import org.bouncycastle.util.encoders.Hex
   *     (`SECNamedCurves`, `ECCurve.Fp`, the package's `curve`). [[B870]] is `recoverPubBytes` as it stood at
   *     e7f1336366, before B-1058: B-870's combined multiplication on the generic curve.
   *
-  * Both references are copied verbatim and run on the package's generic `curve`, so neither shares the production
-  * curve object. Every case is run through the production path, `ECDSASignature(r, s, v).publicKey(hash)`, and through
-  * each reference with the same `v.toByte` that `publicKey` passes; all three must give the same `Option` of the same
-  * bytes. Every input is generated from a fixed seed. `ECDSARecoveryDifferentialSpec` runs a subset in the commit gate;
+  * Both references are copied verbatim and run on the package's generic `curve`, so neither shares the production curve
+  * object. Every case is run through the production path, `ECDSASignature(r, s, v).publicKey(hash)`, and through each
+  * reference with the same `v.toByte` that `publicKey` passes; all three must give the same `Option` of the same bytes.
+  * Every input is generated from a fixed seed. `ECDSARecoveryDifferentialSpec` runs a subset in the commit gate;
   * `ECDSARecoveryDifferentialFullSpec` (tag `DifferentialTest`) runs the full counts.
   */
 object ECDSARecoveryDifferential:
@@ -72,8 +72,8 @@ object ECDSARecoveryDifferential:
       compEnc(0) = if recId == ECDSASignature.positivePointSign then 3.toByte else 2.toByte
       curve.getCurve.decodePoint(compEnc)
 
-  /** `ECDSASignature.recoverPubBytes` and `constructPoint` at e7f1336366 (B-870, before B-1058), verbatim: the
-    * combined multiplication on the generic curve.
+  /** `ECDSASignature.recoverPubBytes` and `constructPoint` at e7f1336366 (B-870, before B-1058), verbatim: the combined
+    * multiplication on the generic curve.
     */
   object B870:
     private val allowedPointSigns: Set[Byte] = ECDSASignature.allowedPointSigns
@@ -126,8 +126,7 @@ object ECDSARecoveryDifferential:
   def reference(c: Case): Option[String] = Reference.recoverPubBytes(c.r, c.s, c.v.toByte, c.hash).map(Hex.toHexString)
   def b870(c: Case): Option[String] = B870.recoverPubBytes(c.r, c.s, c.v.toByte, c.hash).map(Hex.toHexString)
 
-  /** Runs every case through the production path and both references; a case mismatches when any of the three
-    * differs.
+  /** Runs every case through the production path and both references; a case mismatches when any of the three differs.
     */
   def compare(cases: Iterator[Case]): Outcome =
     var n = 0
@@ -248,8 +247,8 @@ object ECDSARecoveryDifferential:
       d <- Seq(-1, 0, 1)
     yield BigInt(2).pow(32 * k) + d
 
-  /** The x-coordinates in [p - 2^16, p) with a curve point, nearest p first, at most 8: the top of the field, where
-    * the custom reduction's final subtraction of p decides the result.
+  /** The x-coordinates in [p - 2^16, p) with a curve point, nearest p first, at most 8: the top of the field, where the
+    * custom reduction's final subtraction of p decides the result.
     */
   val BelowP: Seq[BigInt] = Iterator.iterate(P - 1)(_ - 1).take(1 << 16).filter(hasPoint).take(8).toSeq
 
