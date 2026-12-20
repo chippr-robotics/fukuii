@@ -281,39 +281,39 @@ class ReferenceCountPruneBatchedReadSpec extends AnyFlatSpec with Matchers:
     positions.foreach { case (positionName, position) =>
       val title = s"leave the database all three off leaves, step by step: $positionName ($storeName)"
       "The state-node-reads switches" should title taggedAs (UnitTest, DatabaseTest) in {
-          val old = new Arm(newStore(), allOff)
-          val arm = new Arm(newStore(), position)
-          try
-            var genesisKeys = Set.empty[Seq[Byte]]
-            scenario.foreach { case (name, run) =>
-              run(old)
-              run(arm)
-              val content = arm.store.content
-              withClue(s"after $name: ") {
-                content shouldBe old.store.content
-                arm.roots shouldBe old.roots
-              }
-              if name == "genesis" then genesisKeys = content.keySet
+        val old = new Arm(newStore(), allOff)
+        val arm = new Arm(newStore(), position)
+        try
+          var genesisKeys = Set.empty[Seq[Byte]]
+          scenario.foreach { case (name, run) =>
+            run(old)
+            run(arm)
+            val content = arm.store.content
+            withClue(s"after $name: ") {
+              content shouldBe old.store.content
+              arm.roots shouldBe old.roots
             }
-            // The sequence did delete nodes (genesis nodes the first blocks replaced), and the head state is whole.
-            (genesisKeys -- arm.store.content.keySet) should not be empty
-            (35 to 38).foreach { bn =>
-              noException should be thrownBy arm.readWholeState(s"w$bn")
-              noException should be thrownBy old.readWholeState(s"w$bn")
-            }
-            // Each switch reached the read it names, and only that one: all off reads point by point and hashes every
-            // read; a switch on shows in its own read.
-            old.ownWriteReads shouldBe 0L
-            (arm.ownWriteReads > 0L) shouldBe position.ownWriteHashSkip
-            if storeName == "EphemDataSource" then
-              old.updateBatches shouldBe 0
-              old.pruneBatches shouldBe 0
-              (arm.updateBatches > 0) shouldBe position.upsertBatchedReads
-              (arm.pruneBatches > 0) shouldBe position.pruneBatchedReads
-          finally
-            old.store.close()
-            arm.store.close()
-        }
+            if name == "genesis" then genesisKeys = content.keySet
+          }
+          // The sequence did delete nodes (genesis nodes the first blocks replaced), and the head state is whole.
+          (genesisKeys -- arm.store.content.keySet) should not be empty
+          (35 to 38).foreach { bn =>
+            noException should be thrownBy arm.readWholeState(s"w$bn")
+            noException should be thrownBy old.readWholeState(s"w$bn")
+          }
+          // Each switch reached the read it names, and only that one: all off reads point by point and hashes every
+          // read; a switch on shows in its own read.
+          old.ownWriteReads shouldBe 0L
+          (arm.ownWriteReads > 0L) shouldBe position.ownWriteHashSkip
+          if storeName == "EphemDataSource" then
+            old.updateBatches shouldBe 0
+            old.pruneBatches shouldBe 0
+            (arm.updateBatches > 0) shouldBe position.upsertBatchedReads
+            (arm.pruneBatches > 0) shouldBe position.pruneBatchedReads
+        finally
+          old.store.close()
+          arm.store.close()
+      }
     }
   }
 
