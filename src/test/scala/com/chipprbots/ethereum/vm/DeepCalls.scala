@@ -14,9 +14,9 @@ import com.chipprbots.ethereum.vm.MockWorldState.*
 
 /** Executions as deep as the EVM allows, one per kind of frame (B-1054): a contract that enters itself, by CALL,
   * CALLCODE, DELEGATECALL or STATICCALL, or creates a contract with its own code as the init code, by CREATE or
-  * CREATE2, until the frame at depth [[EvmConfig.MaxCallDepth]] is refused its next one. `CallPrecompile` also calls SHA-256
-  * (0x02) at every depth, so that the deepest frame runs a precompile. ETC Mystique rules (EIP-150's 63/64, CREATE2 and
-  * STATICCALL), with gas enough for 1,025 frames.
+  * CREATE2, until the frame at depth [[EvmConfig.MaxCallDepth]] is refused its next one. `CallPrecompile` also calls
+  * SHA-256 (0x02) at every depth, so that the deepest frame runs a precompile. ETC Mystique rules (EIP-150's 63/64,
+  * CREATE2 and STATICCALL), with gas enough for 1,025 frames.
   */
 object DeepCalls:
 
@@ -85,6 +85,7 @@ object DeepCalls:
         state: ProgramState[W, S]
     ): Unit =
       if state.env.callDepth > deepest then deepest = state.env.callDepth
+    def getResult: org.json4s.JValue = org.json4s.JInt(deepest)
 
   /** `kind`, through [[VM.run]]: on an EVM thread. */
   def run(kind: Kind, tracer: DepthTracer): PR =

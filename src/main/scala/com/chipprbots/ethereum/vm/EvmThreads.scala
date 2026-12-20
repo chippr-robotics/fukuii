@@ -86,8 +86,8 @@ object EvmThreads:
     )
 
   /** The EVM threads, for an `IO` that executes blocks: `IO.delay(...).evalOn(EvmThreads.executionContext)`. A fiber
-    * that runs here and dies of a fatal error is Cats Effect's to report; its thread then dies too, and
-    * `FatalErrors` halts the node.
+    * that runs here and dies of a fatal error is Cats Effect's to report; its thread then dies too, and `FatalErrors`
+    * halts the node.
     */
   val executionContext: ExecutionContext = ExecutionContext.fromExecutor(pool)
 

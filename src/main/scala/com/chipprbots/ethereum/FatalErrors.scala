@@ -44,8 +44,8 @@ import com.chipprbots.ethereum.vm.NativeBackends.NativeBackendUnavailable
   * Effect has done that ([[FukuiiRuntimeAccess.fatalFailureHandled]]), a thread that dies of anything at all halts the
   * JVM: what it died of may be the error, or what a callback threw while the runtimes shut down (the
   * `RejectedExecutionException` of that night). The JVM default handler sees the threads fukuii and Cats Effect make
-  * with no handler of their own; the global runtime's compute threads have one, so [[installGlobalRuntime]] makes
-  * that runtime with a handler that hands their errors to the default one.
+  * with no handler of their own; the global runtime's compute threads have one, so [[installGlobalRuntime]] makes that
+  * runtime with a handler that hands their errors to the default one.
   *
   * Skipping the shutdown hooks also skips `TuiRestore`, which takes the terminal out of raw mode and the alternate
   * screen under `--tui`. So a halt first runs the [[beforeHalt]] hook (`Fukuii.main` sets it to the TUI's teardown),
