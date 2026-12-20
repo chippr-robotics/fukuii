@@ -4,17 +4,24 @@ import scala.util.Random
 import scala.util.Try
 
 import org.bouncycastle.asn1.x9.X9IntegerConverter
+import org.bouncycastle.math.ec.ECAlgorithms
 import org.bouncycastle.math.ec.ECCurve
 import org.bouncycastle.math.ec.ECPoint
 import org.bouncycastle.util.encoders.Hex
 
-/** B-870: secp256k1 public-key recovery, the combined multiplication against the four-multiplication code it replaced.
+/** secp256k1 public-key recovery against the code it replaced, twice over:
   *
-  * [[Reference]] is `ECDSASignature.recoverPubBytes` (with its two private helpers) as it stood at f66e4bba, before
-  * B-870, copied verbatim. Every case is run through the production path, `ECDSASignature(r, s, v).publicKey(hash)`,
-  * and through the reference with the same `v.toByte` that `publicKey` passes; the two must give the same `Option` of
-  * the same bytes. Every input is generated from a fixed seed. `ECDSARecoveryDifferentialSpec` runs a subset in the
-  * commit gate; `ECDSARecoveryDifferentialFullSpec` (tag `DifferentialTest`) runs the full counts.
+  *   - B-870: the combined multiplication against the four-multiplication code. [[Reference]] is
+  *     `ECDSASignature.recoverPubBytes` (with its two private helpers) as it stood at f66e4bba, before B-870.
+  *   - B-1058: BouncyCastle's custom secp256k1 curve (`CustomNamedCurves`, `SecP256K1Curve`) against the generic one
+  *     (`SECNamedCurves`, `ECCurve.Fp`, the package's `curve`). [[B870]] is `recoverPubBytes` as it stood at
+  *     e7f1336366, before B-1058: B-870's combined multiplication on the generic curve.
+  *
+  * Both references are copied verbatim and run on the package's generic `curve`, so neither shares the production curve
+  * object. Every case is run through the production path, `ECDSASignature(r, s, v).publicKey(hash)`, and through each
+  * reference with the same `v.toByte` that `publicKey` passes; all three must give the same `Option` of the same bytes.
+  * Every input is generated from a fixed seed. `ECDSARecoveryDifferentialSpec` runs a subset in the commit gate;
+  * `ECDSARecoveryDifferentialFullSpec` (tag `DifferentialTest`) runs the full counts.
   */
 object ECDSARecoveryDifferential:
 
@@ -65,6 +72,47 @@ object ECDSARecoveryDifferential:
       compEnc(0) = if recId == ECDSASignature.positivePointSign then 3.toByte else 2.toByte
       curve.getCurve.decodePoint(compEnc)
 
+  /** `ECDSASignature.recoverPubBytes` and `constructPoint` at e7f1336366 (B-870, before B-1058), verbatim: the combined
+    * multiplication on the generic curve.
+    */
+  object B870:
+    private val allowedPointSigns: Set[Byte] = ECDSASignature.allowedPointSigns
+
+    private def checkPointSignValidity(pointSign: Byte): Option[Byte] =
+      Some(pointSign).filter(pointSign => allowedPointSigns.contains(pointSign))
+
+    def recoverPubBytes(
+        r: BigInt,
+        s: BigInt,
+        recId: Byte,
+        messageHash: Array[Byte]
+    ): Option[Array[Byte]] =
+      Try {
+        val order = curve.getCurve.getOrder
+        val xCoordinate = r
+        val curveFp = curve.getCurve.asInstanceOf[ECCurve.Fp]
+        val prime = curveFp.getQ
+
+        checkPointSignValidity(recId).flatMap { recovery =>
+          if xCoordinate.compareTo(prime) < 0 then
+            val R = constructPoint(xCoordinate, recovery)
+            val e = BigInt(1, messageHash).bigInteger
+            val rInv = r.bigInteger.modInverse(order)
+            val u1 = s.bigInteger.multiply(rInv).mod(order)
+            val u2 = e.negate().multiply(rInv).mod(order)
+            val q = ECAlgorithms.sumOfTwoMultiplies(R, u1, curve.getG, u2)
+            if q.isInfinity then None
+            else Some(q.getEncoded(false).tail)
+          else None
+        }
+      }.toOption.flatten
+
+    private def constructPoint(xCoordinate: BigInt, recId: Int): ECPoint =
+      val x9 = new X9IntegerConverter
+      val compEnc = x9.integerToBytes(xCoordinate.bigInteger, 1 + x9.getByteLength(curve.getCurve))
+      compEnc(0) = if recId == ECDSASignature.positivePointSign then 3.toByte else 2.toByte
+      curve.getCurve.decodePoint(compEnc)
+
   final case class Case(label: String, r: BigInt, s: BigInt, v: BigInt, hash: Array[Byte]):
     override def toString: String =
       s"$label: r=${r.toString(16)} s=${s.toString(16)} v=$v hash=${Hex.toHexString(hash)}"
@@ -76,7 +124,10 @@ object ECDSARecoveryDifferential:
 
   def current(c: Case): Option[String] = ECDSASignature(c.r, c.s, c.v).publicKey(c.hash).map(Hex.toHexString)
   def reference(c: Case): Option[String] = Reference.recoverPubBytes(c.r, c.s, c.v.toByte, c.hash).map(Hex.toHexString)
+  def b870(c: Case): Option[String] = B870.recoverPubBytes(c.r, c.s, c.v.toByte, c.hash).map(Hex.toHexString)
 
+  /** Runs every case through the production path and both references; a case mismatches when any of the three differs.
+    */
   def compare(cases: Iterator[Case]): Outcome =
     var n = 0
     var recovered = 0
@@ -84,10 +135,11 @@ object ECDSARecoveryDifferential:
     var reported = 0
     cases.foreach { c =>
       n += 1
-      val (now, before) = (current(c), reference(c))
+      val (now, before, generic) = (current(c), reference(c), b870(c))
       if now.isDefined then recovered += 1
-      if now != before then
-        if reported < MaxReported then mismatches += s"$c -> current $now, reference $before"
+      if now != before || now != generic then
+        if reported < MaxReported then
+          mismatches += s"$c -> current $now, pre-B-870 reference $before, B-870 (generic curve) $generic"
         reported += 1
     }
     val listed = mismatches.result()
@@ -174,7 +226,7 @@ object ECDSARecoveryDifferential:
   /** v as `publicKey` receives it: 27/28 recover; the rest are refused by `checkPointSignValidity`. 283 and 284
     * truncate to 27 and 28 in `v.toByte`.
     */
-  val EdgeV: Seq[BigInt] = Seq(27, 28, 0, 1, 26, 29, 255, 283, 284).map(BigInt(_))
+  val EdgeV: Seq[BigInt] = Seq(27, 28, 0, 1, 26, 29, 30, 255, 283, 284).map(BigInt(_))
 
   def edgeGrid: Iterator[Case] =
     for
@@ -183,6 +235,31 @@ object ECDSARecoveryDifferential:
       (hl, h) <- EdgeHash.iterator
       v <- EdgeV.iterator
     yield Case(s"edge [$hl]", r, s, v, h)
+
+  // ── B-1058: the custom curve's field (eight 32-bit limbs, its own reduction mod p) ──────────────────────────────
+
+  /** 2^(32k) - 1, 2^(32k) and 2^(32k) + 1 for k = 1..7: values whose 32-bit limbs carry or borrow across every limb
+    * boundary of the custom curve's field representation.
+    */
+  val LimbBoundaries: Seq[BigInt] =
+    for
+      k <- 1 to 7
+      d <- Seq(-1, 0, 1)
+    yield BigInt(2).pow(32 * k) + d
+
+  /** The x-coordinates in [p - 2^16, p) with a curve point, nearest p first, at most 8: the top of the field, where the
+    * custom reduction's final subtraction of p decides the result.
+    */
+  val BelowP: Seq[BigInt] = Iterator.iterate(P - 1)(_ - 1).take(1 << 16).filter(hasPoint).take(8).toSeq
+
+  /** r at limb boundaries and just below p, against s and hash words at limb boundaries, v 27 and 28. */
+  def limbEdges: Iterator[Case] =
+    for
+      r <- (LimbBoundaries ++ BelowP).iterator
+      s <- Iterator(BigInt(1), N - 1, BigInt(2).pow(128) + 1, BigInt(2).pow(224) - 1)
+      h <- Iterator(1, 3, 5, 7).map(k => BigInt(2).pow(32 * k) - 1) ++ Iterator(BigInt(2).pow(64), P - 1)
+      v <- Iterator(BigInt(27), BigInt(28))
+    yield Case("limb edge", r, s, v, word(h))
 
   /** Vectors already in the repository: ECDSASignatureSpec's, and PrecompiledContractsSpec's ECRECOVER ones. */
   def repoVectors: Iterator[Case] =
