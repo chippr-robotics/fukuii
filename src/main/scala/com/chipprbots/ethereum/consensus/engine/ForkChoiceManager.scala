@@ -18,6 +18,7 @@ import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.domain.CanonicalMove
+import com.chipprbots.ethereum.jsonrpc.NewBlockImported
 import com.chipprbots.ethereum.ledger.AdoptedChainWeights
 import com.chipprbots.ethereum.utils.Logger
 
@@ -41,7 +42,7 @@ class ForkChoiceManager(
     // it is the new head. The node passes the publish to the `eth_subscribe` block topic: logs for every block, newHeads
     // for the head only (go-ethereum's SetCanonical). The Engine API never reaches BlockImporter, which is the other
     // publisher. A notification only: it takes no part in the move.
-    onNewCanonical: (Block, Boolean, Seq[Block]) => Unit = (_, _, _) => ()
+    onNewCanonical: NewBlockImported => Unit = _ => ()
 ) extends Logger:
 
   // EXECUTED heads only. Written solely by the head-known branch of `applyForkChoiceState`, never by
@@ -165,7 +166,7 @@ class ForkChoiceManager(
         // the lock. Not "the blocks the index did not name" (B-1043): a newPayload's storeBlock writes the index for its
         // block, so a head that extends the chain would be found canonical already, and newHeads would be told nothing.
         // A block at or below the old best that the index already named is not in it, so it is not told again.
-        publishCanonical(boundedForPublish(move.adopted.map(_._2), header), droppedBlocks(move))
+        publishCanonical(boundedForPublish(move.adopted.map(_._2), header), droppedBlocks(move), header)
       }
 
       Right(())
@@ -250,7 +251,7 @@ class ForkChoiceManager(
       }
       // after the move returned: nothing is told of a move that threw part way
       val (made, left) = madeCanonicalBy(moved, header)
-      publishCanonical(made, left)
+      publishCanonical(made, left, header)
       log.info(
         s"Fork choice updated: head=${newState.headBlockHash} ($moved), " +
           s"safe=${newState.safeBlockHash}, finalized=${newState.finalizedBlockHash}"
@@ -302,8 +303,22 @@ class ForkChoiceManager(
     * the head. A block that was canonical already (imported and published by BlockImporter) is not in `adopting`, and a
     * fork choice to the head already held tells nothing. A listener's failure is logged and never fails the fork
     * choice, which has been committed.
+    *
+    * B-1068: a move that took blocks off the chain and made none canonical (the head moved back to `newHead`, an
+    * ancestor: the hash layout's move only, which the Engine API skips but for a race with an import) tells `newHead`
+    * with them, as canonical already (`madeCanonical = false`): `logs` subscribers are sent the removed logs.
     */
-  private def publishCanonical(adopting: Seq[BlockHash], dropped: Seq[Block]): Unit =
+  private def publishCanonical(adopting: Seq[BlockHash], dropped: Seq[Block], newHead: BlockHeader): Unit =
+    def tell(event: NewBlockImported): Unit =
+      try onNewCanonical(event)
+      catch
+        case scala.util.control.NonFatal(e) =>
+          log.warn(s"New-head notification of block ${event.block.number.value} failed: ${e.getMessage}")
+    if adopting.isEmpty && dropped.nonEmpty then
+      blockchainReader.getBlockByHash(newHead.hash) match
+        case Some(block) => tell(NewBlockImported(block, head = true, removed = dropped, madeCanonical = false))
+        case None =>
+          log.warn(s"Removed-log notification skipped: body of head block ${newHead.hashAsHexString} is not stored")
     val head = adopting.lastOption
     // B-1060: the blocks the move took off the chain go with the first block told, once
     var removed = dropped
@@ -312,10 +327,7 @@ class ForkChoiceManager(
         case Some(block) =>
           val told = removed
           removed = Nil
-          try onNewCanonical(block, head.contains(hash), told)
-          catch
-            case scala.util.control.NonFatal(e) =>
-              log.warn(s"New-head notification of block ${block.number.value} failed: ${e.getMessage}")
+          tell(NewBlockImported(block, head.contains(hash), told))
         case None =>
           log.warn(s"New-head notification skipped: body of canonical block ${hash.toHexString} is not stored")
     }

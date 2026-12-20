@@ -34,14 +34,16 @@ class ForkChoiceManagerNewHeadsSpec extends AnyFlatSpec with Matchers:
     @volatile var toldAsHead: Vector[Boolean] = Vector.empty
     @volatile var toldUnderTheLock: Vector[Boolean] = Vector.empty
     @volatile var toldRemoved: Vector[Seq[Block]] = Vector.empty
+    @volatile var toldMadeCanonical: Vector[Boolean] = Vector.empty
 
     lazy val fcm = new ForkChoiceManager(
       blockchainReader,
       blockchainWriter,
-      onNewCanonical = (block, head, removed) =>
-        told :+= block
-        toldRemoved :+= removed
-        toldAsHead :+= head
+      onNewCanonical = event =>
+        told :+= event.block
+        toldRemoved :+= event.removed
+        toldAsHead :+= event.head
+        toldMadeCanonical :+= event.madeCanonical
         toldUnderTheLock :+= CanonicalHeadLock.isHeldByCurrentThread
     )
 
@@ -121,6 +123,26 @@ class ForkChoiceManagerNewHeadsSpec extends AnyFlatSpec with Matchers:
   it should "tell no dropped blocks of a move that extends the chain (B-1060)" taggedAs UnitTest in new Fixture:
     choose(a3) shouldBe Right(())
     toldRemoved shouldBe Vector.fill(2)(Seq.empty)
+    toldMadeCanonical shouldBe Vector(true, true)
+
+  // B-1068: a move down to an ancestor drops blocks and makes none canonical. It is told with the head it leaves, which
+  // is canonical already (its logs are not sent again), as the new head: go-ethereum's SetCanonical sends the removed
+  // logs of its reorg and a ChainEvent for the head.
+  it should "tell the blocks a move down to an ancestor drops, with the head it leaves, as canonical already (B-1068)" taggedAs UnitTest in new Fixture:
+    choose(a3) shouldBe Right(())
+    told = Vector.empty
+    toldRemoved = Vector.empty
+    toldAsHead = Vector.empty
+    toldMadeCanonical = Vector.empty
+    choose(a1) shouldBe Right(())
+    blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(a1.hash)
+    toldHashes shouldBe Seq(a1.hash.value)
+    toldRemoved.map(_.map(_.header.hash.value)) shouldBe Vector(Seq(a2, a3).map(_.hash.value))
+    toldAsHead shouldBe Vector(true)
+    toldMadeCanonical shouldBe Vector(false)
+    // and a fork choice to it again tells nothing: nothing more was dropped
+    choose(a1) shouldBe Right(())
+    told.size shouldBe 1
 
   it should "not tell again of a block already canonical (imported and published), nor of a repeated fork choice" taggedAs UnitTest in new Fixture:
     // a1 is canonical, as BlockImporter leaves a block it has imported and published
@@ -138,7 +160,7 @@ class ForkChoiceManagerNewHeadsSpec extends AnyFlatSpec with Matchers:
     val observing = new ForkChoiceManager(
       blockchainReader,
       blockchainWriter,
-      onNewCanonical = (_, _, _) => bestWhenTold :+= blockchainReader.getBestBlockHeader.map(_.hash.value)
+      onNewCanonical = _ => bestWhenTold :+= blockchainReader.getBestBlockHeader.map(_.hash.value)
     )
     observing.applyForkChoiceState(ForkChoiceState(a3.hash.value, ByteString.empty, ByteString.empty)) shouldBe Right(
       ()
@@ -152,7 +174,7 @@ class ForkChoiceManagerNewHeadsSpec extends AnyFlatSpec with Matchers:
     val failing = new ForkChoiceManager(
       blockchainReader,
       blockchainWriter,
-      onNewCanonical = (_, _, _) => throw new RuntimeException("topic gone")
+      onNewCanonical = _ => throw new RuntimeException("topic gone")
     )
     failing.applyForkChoiceState(ForkChoiceState(a2.hash.value, ByteString.empty, ByteString.empty)) shouldBe Right(())
     blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(a2.hash)

@@ -659,7 +659,7 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
           val choices = new ForkChoiceManager(
             on.reader,
             racing,
-            onNewCanonical = (block, head, _) => told.add((block.header.hash.value, head, "fork choice"))
+            onNewCanonical = event => told.add((event.block.header.hash.value, event.head, "fork choice"))
           )
           val target = if toTheCommitted then forty else fortyOne
           choices.applyForkChoiceState(choiceOf(target, chain)) shouldBe Right(())
@@ -696,7 +696,7 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       val choices = new ForkChoiceManager(
         on.reader,
         on.writer,
-        onNewCanonical = (block, _, removed) => told.add((block.header.hash.value, removed.map(_.header.hash.value)))
+        onNewCanonical = event => told.add((event.block.header.hash.value, event.removed.map(_.header.hash.value)))
       )
       def toldNow(): Seq[(ByteString, Seq[ByteString])] =
         val all = told.toArray(Array.empty[(ByteString, Seq[ByteString])]).toSeq

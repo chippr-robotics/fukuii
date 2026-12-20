@@ -4723,6 +4723,10 @@ class RegularSyncSpec
           withClue("the head the pool was reset to, for the fork choice's next reset (B-515): ") {
             txPoolHead.current shouldBe Some(side.header)
           }
+          // B-1068: the block taken off is told, for its logs as removed, with the side block the head was left on,
+          // which nothing made canonical by an import (no logs of its own are sent)
+          newHeads.receiveMessage(5.seconds) shouldBe
+            Topic.Publish(NewBlockImported(side, removed = List(movedOff), madeCanonical = false))
           noneTold()
       )
 

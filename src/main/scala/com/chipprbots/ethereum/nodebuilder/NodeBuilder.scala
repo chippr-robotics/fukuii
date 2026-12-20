@@ -1931,10 +1931,7 @@ trait EngineApiBuilder extends Logger:
     blockchainReader,
     blockchainWriter,
     blockchain,
-    onNewCanonical = (block, head, removed) =>
-      blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(
-        com.chipprbots.ethereum.jsonrpc.NewBlockImported(block, head, removed)
-      )
+    onNewCanonical = event => blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(event)
   )
 
   /** The forks this node crossed live in this process (spec 036 FR-009): the observer writes it, the TUI reads it. */
