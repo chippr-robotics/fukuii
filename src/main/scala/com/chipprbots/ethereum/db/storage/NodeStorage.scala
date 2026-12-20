@@ -124,11 +124,37 @@ final class BufferedNodeStorage(val base: NodeStorage) extends NodesStorage:
     case Some(buffered) => buffered
     case None           => base.get(key)
 
+  /** One buffer lookup per key, and the keys the buffer does not hold read from the base in one batch, in order
+    * (duplicates included). The buffer is keyed on `ByteString`, which hashes its bytes boxed on every lookup, so each
+    * key is looked up once (B-1077): the `contains` filter, the second `getOrElse` and the map of fetched records
+    * hashed each key three to four times more, the largest CPU cost of the batched update read (B-1074).
+    */
   override def multiGet(keys: Seq[NodeHash]): Seq[Option[NodeEncoded]] =
-    val misses = keys.filterNot(buffer.contains)
-    val fetched =
-      if misses.isEmpty then Map.empty[NodeHash, Option[NodeEncoded]] else misses.zip(base.multiGet(misses)).toMap
-    keys.map(k => buffer.getOrElse(k, fetched.getOrElse(k, None)))
+    val results = new Array[Option[NodeEncoded]](keys.size)
+    val missAt = new Array[Int](keys.size)
+    val misses = Vector.newBuilder[NodeHash]
+    var missCount = 0
+    var i = 0
+    keys.foreach { key =>
+      // The buffer holds Option values: Some(bytes) written, None removed; null here means the buffer has no entry.
+      val buffered = buffer.getOrElse(key, null)
+      if buffered ne null then results(i) = buffered
+      else
+        missAt(missCount) = i
+        misses += key
+        missCount += 1
+      i += 1
+    }
+    if missCount > 0 then
+      val fetched = base.multiGet(misses.result())
+      if fetched.size != missCount then
+        throw new IllegalStateException(s"multiGet returned ${fetched.size} records for $missCount keys")
+      var j = 0
+      fetched.foreach { record =>
+        results(missAt(j)) = record
+        j += 1
+      }
+    scala.collection.immutable.ArraySeq.unsafeWrapArray(results)
 
   override def update(toRemove: Seq[NodeHash], toUpsert: Seq[(NodeHash, NodeEncoded)]): NodesStorage =
     toRemove.foreach(k => buffer.update(k, None))
