@@ -2072,16 +2072,34 @@ final private class BlockImporterLogic(
   private def tellBatchImported(onto: List[Block], off: List[Block], executed: List[Block]): Unit =
     updateTxPool(onto, off)
     offerMovedOffAsOmmer(off)
-    publishMoved(executed, off)
+    publishMoved(executed, off, onto.lastOption)
 
   /** Publishes `blocks` as new canonical blocks, the first with `off`, the blocks the same move took off the chain
     * (B-1060: `logs` subscribers are sent their logs as removed, oldest first, as go-ethereum's `reorg` sends them).
     * `off` is ascending, as the consensus tells it, and bounded by `OldBranchToldAtMost` (B-296) on a deep reorg.
     */
-  private def publishMoved(blocks: Seq[Block], off: Seq[Block]): Unit =
-    blocks.zipWithIndex.foreach { case (b, i) =>
-      blockTopic ! Topic.Publish(NewBlockImported(b, removed = if i == 0 then off else Nil))
-    }
+  private def publishMoved(blocks: Seq[Block], off: Seq[Block], leftOn: Option[Block] = None): Unit =
+    if blocks.isEmpty then
+      // B-1068: blocks taken off and none published, as when a move back that failed left the head below them (B-461):
+      // told with the block the head was left on, which no subscriber is told the logs of again (go-ethereum's
+      // SetCanonical sends the removed logs of its reorg, and a ChainEvent for the head)
+      // Without side blocks, the block below the oldest taken off is the head only where `off` starts right above it:
+      // the old branch told is capped (OldBranchToldAtMost) and skips blocks it cannot read, so there the head as
+      // stored decides (forge, B-1068). The side block the head was left on is the stored head by construction
+      // (HeadLeftOnSideBlocks.headOn).
+      if off.nonEmpty then
+        def storedHead: Option[Block] =
+          val best = blockchainReader.getBestBlockHeader.map(_.hash)
+          Option(blockchainReader.getBlockByHash(off.head.header.parentHash)).flatten
+            .filter(b => best.contains(b.header.hash))
+            .orElse(best.flatMap(blockchainReader.getBlockByHash))
+        leftOn
+          .orElse(storedHead)
+          .foreach(head => blockTopic ! Topic.Publish(NewBlockImported(head, removed = off, madeCanonical = false)))
+    else
+      blocks.zipWithIndex.foreach { case (b, i) =>
+        blockTopic ! Topic.Publish(NewBlockImported(b, removed = if i == 0 then off else Nil))
+      }
 
   /** The consensus call of an import, timed: when it put blocks on the chain, how many and how long it took go to
     * `RegularSyncMetrics` (spec 027 C-7, the TUI's last-import duration). Timed here, around the call, so no consensus
@@ -2286,9 +2304,10 @@ final private class BlockImporterLogic(
     val (blocks, weights) = adopted.map(data => (data.block, data.weight)).unzip
     updateTxPool(MovedOff.onto(result) ++ blocks, MovedOff.by(result))
     offerMovedOffAsOmmer(MovedOff.by(result))
+    // B-1068: published when nothing was adopted too, for the blocks the head was taken off
+    publishMoved(blocks, MovedOff.by(result), MovedOff.onto(result).lastOption)
     if adopted.nonEmpty then
       broadcastBlocks(blocks, weights)
-      publishMoved(blocks, MovedOff.by(result))
       supervisor ! ProgressProtocol.ImportedBlock(blocks.last.number.value, internally)
 
   /** The blocks a move of the head left, as the import says it left them (`movedOff`: [[ChainReorganised]], a partial

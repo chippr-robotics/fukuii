@@ -197,8 +197,21 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
         // C5a part 8: how far a branch is adopted, how far an extension is caught up over, how many blocks at a time
         maxAdopted: Int = StateRecovery.DefaultMaxAdoptedBlocks,
         catchUp: Int = 0,
-        chunk: Int = StateRecovery.CatchUpChunk
-    ) extends StateRecovery(reader, writer, execution, pathState, maxBlocks, maxAdopted.max(maxBlocks), catchUp, chunk):
+        chunk: Int = StateRecovery.CatchUpChunk,
+        // B-1070: what it tells the block topic, in order
+        val told: java.util.concurrent.ConcurrentLinkedQueue[com.chipprbots.ethereum.jsonrpc.NewBlockImported] =
+          new java.util.concurrent.ConcurrentLinkedQueue[com.chipprbots.ethereum.jsonrpc.NewBlockImported]()
+    ) extends StateRecovery(
+          reader,
+          writer,
+          execution,
+          pathState,
+          maxBlocks,
+          maxAdopted.max(maxBlocks),
+          catchUp,
+          chunk,
+          onCanonical = event => told.add(event): Unit
+        ):
       val adopted = new java.util.concurrent.ConcurrentLinkedQueue[BigInt]()
       override protected def adoptBlock(
           block: Block,
@@ -659,7 +672,7 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
           val choices = new ForkChoiceManager(
             on.reader,
             racing,
-            onNewCanonical = (block, head, _) => told.add((block.header.hash.value, head, "fork choice"))
+            onNewCanonical = event => told.add((event.block.header.hash.value, event.head, "fork choice"))
           )
           val target = if toTheCommitted then forty else fortyOne
           choices.applyForkChoiceState(choiceOf(target, chain)) shouldBe Right(())
@@ -696,7 +709,7 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       val choices = new ForkChoiceManager(
         on.reader,
         on.writer,
-        onNewCanonical = (block, _, removed) => told.add((block.header.hash.value, removed.map(_.header.hash.value)))
+        onNewCanonical = event => told.add((event.block.header.hash.value, event.removed.map(_.header.hash.value)))
       )
       def toldNow(): Seq[(ByteString, Seq[ByteString])] =
         val all = told.toArray(Array.empty[(ByteString, Seq[ByteString])]).toSeq
@@ -708,6 +721,65 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       // across to the side block: block 41 is taken off, and told with the side block
       choices.applyForkChoiceState(choiceOf(side, chain :+ forty)) shouldBe Right(())
       toldNow() shouldBe Seq((side.header.hash.value, Seq(fortyOne.header.hash.value)))
+    }
+
+  /** A writer over `on`'s stores that runs `first` before the first move of the head asked of it, once: what another
+    * writer does between a fork choice's read of the index and its move.
+    */
+  private def racingWriter(on: Node)(first: => Unit): BlockchainWriter =
+    val ran = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val s = on.storages
+    new BlockchainWriter(
+      s.blockHeadersStorage,
+      s.blockBodiesStorage,
+      s.blockNumberMappingStorage,
+      s.transactionMappingStorage,
+      s.receiptStorage,
+      s.chainWeightStorage,
+      s.appStateStorage,
+      s.blockAccessListStorage,
+      pathState = s.pathStateStorage
+    ):
+      override def moveHeadInPlace(
+          target: BlockHeader,
+          reader: com.chipprbots.ethereum.domain.BlockchainReader,
+          refuse: HeadMovePlan.Chunk => Option[String],
+          finalized: Option[FinalizedBlock],
+          admit: HeadMovePlan => Option[String],
+          forkChoice: Boolean
+      ): PathStateStorage.MoveOutcome =
+        if !ran.getAndSet(true) then first
+        super.moveHeadInPlace(target, reader, refuse, finalized, admit, forkChoice)
+
+  // B-1066: the fork choice re-derives the weights of the blocks it makes canonical from a read of the index made before
+  // its move, outside the state lock. Another writer that takes the head down between the read and the move leaves
+  // blocks of the head's chain off the index, which the move makes canonical again: their weights are re-derived too.
+  it should "re-derive the weights of the blocks its move applies beyond what it read, when the head was moved down in between" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node
+      val chain = blocks.take(39)
+      val (forty, fortyOne) = (blocks(39), blocks(40))
+      // 40 and 41 committed, then the head taken back to 39: the way up again is along their records
+      (chain :+ forty :+ fortyOne).foreach(on.imports)
+      val (thirtyEight, thirtyNine) = (chain(37).header, chain(38).header)
+      on.writer.moveHeadInPlace(thirtyNine, on.reader)
+      on.holds(thirtyNine, chain)
+      // a weight block 39 should not have (a repair of an ancestor's that it missed, as B-126 describes)
+      val stale = ChainWeight.totalDifficultyOnly(BigInt(1))
+      val racing = racingWriter(on) {
+        // the head taken down to block 38 after the fork choice read the index, and block 39's weight left stale
+        on.writer.moveHeadInPlace(thirtyEight, on.reader)
+        on.storages.chainWeightStorage.put(thirtyNine.hash.value, stale).commit()
+      }
+      val choices = new ForkChoiceManager(on.reader, racing)
+      choices.applyForkChoiceState(choiceOf(fortyOne, chain)) shouldBe Right(())
+      on.holds(fortyOne.header, chain :+ forty :+ fortyOne)
+      // 39 was applied by the move, though the read before it found it canonical: each block's weight is its parent's
+      // plus its difficulty, from block 38 up
+      val base = on.reader.getChainWeightByHash(thirtyEight.hash).get
+      val expected = Seq(thirtyNine, forty.header, fortyOne.header).scanLeft(base)(_.increase(_)).tail
+      Seq(thirtyNine, forty.header, fortyOne.header).map(h => on.reader.getChainWeightByHash(h.hash)) shouldBe
+        expected.map(Some(_))
     }
 
   // T145 end to end (beacon, part 3b's read): the commit lands where it can, between the Engine API's look at the head
@@ -1820,6 +1892,65 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       chosen.status shouldBe PayloadStatus.Invalid
       chosen.latestValidHash shouldBe Some(blocks(43).header.hash.value)
       on.node.forkChoiceManager.getHeadBlockHash shouldBe Some(chain.last.header.hash.value)
+    }
+
+  /** B-1070: what a recovery told the block topic, as (block number, as the head, made canonical, numbers removed). */
+  private def toldBy(recovery: Node#Recovery): Seq[(BigInt, Boolean, Boolean, Seq[BigInt])] =
+    recovery.told
+      .toArray(Array.empty[com.chipprbots.ethereum.jsonrpc.NewBlockImported])
+      .toSeq
+      .map(e => (e.block.number.value, e.head, e.madeCanonical, e.removed.map(_.number.value)))
+
+  // B-1070: the blocks an adoption makes canonical were told to no one, so a later reorganisation sent `logs`
+  // subscribers their logs as removed, never having sent them as added. The move up the layers is told as the fork
+  // choice tells one, the head last; each block committed in place as the import tells it, as the head.
+  it should "tell the block topic of the blocks its adoption moves the head over and commits" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = tightNode
+      val chain = blocks.take(39)
+      chain.foreach(on.imports)
+      val recovery = new on.Recovery(maxBlocks = 1)
+      val (newPayload, choose) = recoveringEngine(on, recovery)
+      val branch = blocks.slice(39, 44) // blocks 40 to 44
+      branch.take(4).foreach(block => newPayload(block).status shouldBe PayloadStatus.Valid)
+      newPayload(branch(4)).status shouldBe PayloadStatus.Accepted
+      toldBy(recovery) shouldBe empty
+      statusOf(choose(branch(4))) shouldBe PayloadStatus.Syncing
+      recovery.outcomes.last shouldBe StateRecovery.Outcome.Adopted(2)
+      on.holds(branch(4).header, chain ++ branch)
+      toldBy(recovery) shouldBe Seq(
+        (BigInt(40), false, true, Nil),
+        (BigInt(41), false, true, Nil),
+        (BigInt(42), true, true, Nil),
+        (BigInt(43), true, true, Nil),
+        (BigInt(44), true, true, Nil)
+      )
+    }
+
+  // B-1070, B-1068: the move back after a block of the branch is found invalid takes the head down to 39, dropping the
+  // blocks above it and adopting none: told with 39 as the head, canonical already, and the dropped blocks as removed
+  it should "tell the block topic of the blocks its move back takes off, with the head it leaves" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = tightNode
+      val chain = blocks.take(39)
+      chain.foreach(on.imports)
+      val recovery = new on.Recovery(maxBlocks = 1)
+      val (newPayload, choose) = recoveringEngine(on, recovery)
+      statusOf(choose(chain.last)) shouldBe PayloadStatus.Valid
+      on.imports(blocks(39))
+      blocks.slice(40, 44).foreach(block => newPayload(block).status shouldBe PayloadStatus.Valid) // 41 to 44
+      val bad = blocks(44).pipe(b => b.copy(header = b.header.copy(stateRoot = TrieRoot.Empty)))
+      on.writer.storeBlockByHashOnly(bad).commit()
+      statusOf(choose(bad)) shouldBe PayloadStatus.Syncing
+      recovery.outcomes.last shouldBe a[StateRecovery.Outcome.Invalid]
+      on.holds(chain.last.header, chain)
+      toldBy(recovery) shouldBe Seq(
+        (BigInt(41), false, true, Nil),
+        (BigInt(42), false, true, Nil),
+        (BigInt(43), true, true, Nil),
+        (BigInt(44), true, true, Nil),
+        (BigInt(39), true, false, (40 to 44).map(BigInt(_)))
+      )
     }
 
   // B-464 (beacon): a fork choice to another head that has moved the head, and not yet recorded the head it followed,

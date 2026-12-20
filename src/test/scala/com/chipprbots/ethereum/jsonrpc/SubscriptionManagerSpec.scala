@@ -260,7 +260,7 @@ class SubscriptionManagerSpec
     BigInt(number.drop(2), 16) shouldBe head.header.number.value
   }
 
-  // B-1060: go-ethereum's reorg sends the logs of the blocks it drops with removed=true (newest block first) before the
+  // B-1060: go-ethereum's reorg sends the logs of the blocks it drops with removed=true (oldest block first) before the
   // logs of the chain it adopts; a block that extends the chain tells no removed log
   private def logsReorgSetup(): (
       ActorRef[SubscriptionManager.Command],
@@ -305,6 +305,35 @@ class SubscriptionManagerSpec
     results.map(r => (r \ "removed").values) shouldBe Seq(true, true, false)
     results.map(r => (r \ "blockHash").values.toString) shouldBe
       (dropped :+ adopted).map(b => "0x" + b.header.hash.value.toHex)
+  }
+
+  // B-1068: a head moved back to an ancestor: the dropped blocks' logs as removed, and not the head's again (it was
+  // canonical already); newHeads announces the head, as go-ethereum's SetCanonical sends a ChainEvent for it
+  it should "send only the removed logs for a head moved back to an ancestor, and announce the head (B-1068)" taggedAs UnitTest in {
+    val (mgr, topic, dropped, adopted) = logsReorgSetup()
+    val (logsQueue, logsSource) = makeQueue()
+    val logMessages = collectN(logsSource, 3)
+    mgr ! RegisterConnection("conn-logs-rewind", logsQueue)
+    subscribe(mgr, "conn-logs-rewind", "logs")
+    val (headsQueue, headsSource) = makeQueue()
+    val headMessages = collectN(headsSource, 2)
+    mgr ! RegisterConnection("conn-heads-rewind", headsQueue)
+    subscribe(mgr, "conn-heads-rewind", "newHeads")
+
+    // the head left on: `adopted`, canonical already, with logs of its own that must not be sent again
+    topic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(
+      NewBlockImported(adopted, removed = dropped, madeCanonical = false)
+    )
+    // then a block that extends the chain: its log comes next, so nothing came between
+    topic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(NewBlockImported(dropped.last))
+
+    val logs = Await.result(logMessages, 5.seconds).map(m => parse(m) \ "params" \ "result")
+    logs.map(r => (r \ "removed").values) shouldBe Seq(true, true, false)
+    logs.map(r => (r \ "blockHash").values.toString) shouldBe
+      (dropped :+ dropped.last).map(b => "0x" + b.header.hash.value.toHex)
+    val heads = Await.result(headMessages, 5.seconds).map(m => parse(m) \ "params" \ "result")
+    heads.map(r => (r \ "hash").values.toString) shouldBe
+      Seq(adopted, dropped.last).map(b => "0x" + b.header.hash.value.toHex)
   }
 
   it should "send no removed logs for a block that extends the chain (B-1060)" taggedAs UnitTest in {

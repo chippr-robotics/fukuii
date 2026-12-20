@@ -1931,10 +1931,7 @@ trait EngineApiBuilder extends Logger:
     blockchainReader,
     blockchainWriter,
     blockchain,
-    onNewCanonical = (block, head, removed) =>
-      blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(
-        com.chipprbots.ethereum.jsonrpc.NewBlockImported(block, head, removed)
-      )
+    onNewCanonical = event => blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(event)
   )
 
   /** The forks this node crossed live in this process (spec 036 FR-009): the observer writes it, the TUI reads it. */
@@ -1982,7 +1979,9 @@ trait EngineApiBuilder extends Logger:
         maxAdoptedBlocks = config.recovery.maxBlocks.max(layered),
         // a straight extension of the head, as after a sync's hand-off, as far as `state.recovery.max-catch-up` (C5a
         // part 8)
-        catchUpBlocks = config.recovery.maxCatchUp
+        catchUpBlocks = config.recovery.maxCatchUp,
+        // B-1070: what it commits and moves the head over goes to eth_subscribe, as the import's does
+        onCanonical = event => blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(event)
       )(using blockchainConfig)
     }
 
