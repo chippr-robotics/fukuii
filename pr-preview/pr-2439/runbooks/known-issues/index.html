@@ -1663,6 +1663,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#issue-17-native-secp256k1-falls-back-to-the-jvm" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Issue 17: Native secp256k1 Falls Back to the JVM
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6574,6 +6585,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#issue-17-native-secp256k1-falls-back-to-the-jvm" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Issue 17: Native secp256k1 Falls Back to the JVM
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6856,6 +6878,7 @@
 <ol>
 <li><a href="#rocksdb-operations">RocksDB Operations</a></li>
 <li><a href="#temporary-directory-configuration">Temporary Directory Configuration</a></li>
+<li><a href="#issue-17-native-secp256k1-falls-back-to-the-jvm">Issue 17: Native secp256k1 Falls Back to the JVM</a></li>
 <li><a href="#jvm-optimization">JVM Optimization</a></li>
 <li><a href="#issue-16-jdk-25-c2-reduceallocationmerges-workaround">Issue 16: JDK 25 C2 ReduceAllocationMerges Workaround</a> ⚠️ Required on JDK 23+</li>
 <li><a href="#network-connectivity">Network Connectivity</a></li>
@@ -7199,6 +7222,34 @@
 <h4 id="status_3">Status<a class="headerlink" href="#status_3" title="Permanent link">&para;</a></h4>
 <p><strong>Fixed</strong>: Ensure proper permissions and mount options.</p>
 <hr />
+<h3 id="issue-17-native-secp256k1-falls-back-to-the-jvm">Issue 17: Native secp256k1 Falls Back to the JVM<a class="headerlink" href="#issue-17-native-secp256k1-falls-back-to-the-jvm" title="Permanent link">&para;</a></h3>
+<p><strong>Severity</strong>: Low (performance only)<br />
+<strong>Frequency</strong>: Hosts with a <code>noexec</code> or read-only temp directory, Windows, musl (Alpine)<br />
+<strong>Impact</strong>: Public-key recovery (transaction senders, ECRECOVER, EIP-7702 authorities, discv4 and RLPx) runs on
+BouncyCastle, about 3x slower per recovery than libsecp256k1. Results are identical: the native library only answers
+inputs on which both give the same result, and everything else always runs on the JVM (B-1064).</p>
+<h4 id="symptoms_5">Symptoms<a class="headerlink" href="#symptoms_5" title="Permanent link">&para;</a></h4>
+<p>The startup log names the JVM backend, with the reason:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-34-1"><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a>INFO  secp256k1 public-key recovery runs on BouncyCastle (CustomNamedCurves secp256k1) (the native library did not load ...)
+</span></code></pre></div>
+<p>On a host where it loads you see <code>... runs on libsecp256k1 v0.5.1 (org.hyperledger.besu:secp256k1 2.2.0, JNA)</code>.</p>
+<h4 id="root-cause_5">Root Cause<a class="headerlink" href="#root-cause_5" title="Permanent link">&para;</a></h4>
+<p>The native libraries ship inside <code>secp256k1-2.2.0.jar</code> and are extracted to <code>java.io.tmpdir</code> at startup, then loaded
+from there. A <code>noexec</code> mount, a read-only root (no writable <code>/tmp</code>), or a platform with no build (Windows, musl) makes
+the load fail; recovery then stays on the JVM. A native call that throws later also switches the node to the JVM for the
+rest of the process, with one WARN naming the cause.</p>
+<h4 id="workaround_5">Workaround<a class="headerlink" href="#workaround_5" title="Permanent link">&para;</a></h4>
+<p>Give the JVM a writable directory that allows execution, for example:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-35-1"><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a>mkdir<span class="w"> </span>-p<span class="w"> </span>/var/lib/fukuii/tmp
+</span><span id="__span-35-2"><a id="__codelineno-35-2" name="__codelineno-35-2" href="#__codelineno-35-2"></a><span class="nv">JAVA_OPTS</span><span class="o">=</span><span class="s2">"-Djava.io.tmpdir=/var/lib/fukuii/tmp"</span><span class="w"> </span>./bin/fukuii<span class="w"> </span>etc
+</span></code></pre></div>
+<p>In Kubernetes or Docker with a read-only root, mount a <code>tmpfs</code> (without <code>noexec</code>) on <code>/tmp</code>, or on the directory that
+<code>-Djava.io.tmpdir</code> names. The BLS12-381 library (<code>eth_pairings</code>) is extracted the same way.</p>
+<p>To force the JVM path deliberately: <code>-Dfukuii.secp256k1.backend=jvm</code> or <code>FUKUII_SECP256K1_BACKEND=jvm</code>.</p>
+<p>fukuii sets <code>-Dsecp256k1.randomize=false</code> unless you set it yourself. Otherwise Besu's library would seed a signing
+context, which fukuii never uses, from <code>SecureRandom.getInstanceStrong()</code> (<code>/dev/random</code>), and that read can block at
+boot on older kernels.</p>
+<hr />
 <h2 id="jvm-optimization">JVM Optimization<a class="headerlink" href="#jvm-optimization" title="Permanent link">&para;</a></h2>
 <p>Fukuii runs on the JVM and benefits from proper tuning for optimal performance. This section covers recommended JVM configurations.</p>
 <h3 id="debian-package-where-the-jvm-flags-live">Debian package: where the JVM flags live<a class="headerlink" href="#debian-package-where-the-jvm-flags-live" title="Permanent link">&para;</a></h3>
@@ -7219,42 +7270,42 @@ installs ran with plain JVM defaults. Precedence (last wins): <code>JAVA_OPTS</c
 <p>Packaged (deb) installs set the heap in <code>/etc/fukuii/application.ini</code> (default <code>-Xmx3g</code>), not <code>.jvmopts</code> — see
 <a href="#debian-package-where-the-jvm-flags-live">Debian package: where the JVM flags live</a>.</p>
 </blockquote>
-<h4 id="symptoms_5">Symptoms<a class="headerlink" href="#symptoms_5" title="Permanent link">&para;</a></h4>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-34-1"><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a>ERROR [JVM] - java.lang.OutOfMemoryError: Java heap space
-</span><span id="__span-34-2"><a id="__codelineno-34-2" name="__codelineno-34-2" href="#__codelineno-34-2"></a>ERROR [JVM] - java.lang.OutOfMemoryError: Metaspace
-</span><span id="__span-34-3"><a id="__codelineno-34-3" name="__codelineno-34-3" href="#__codelineno-34-3"></a>ERROR [JVM] - java.lang.OutOfMemoryError: GC overhead limit exceeded
+<h4 id="symptoms_6">Symptoms<a class="headerlink" href="#symptoms_6" title="Permanent link">&para;</a></h4>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-36-1"><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a>ERROR [JVM] - java.lang.OutOfMemoryError: Java heap space
+</span><span id="__span-36-2"><a id="__codelineno-36-2" name="__codelineno-36-2" href="#__codelineno-36-2"></a>ERROR [JVM] - java.lang.OutOfMemoryError: Metaspace
+</span><span id="__span-36-3"><a id="__codelineno-36-3" name="__codelineno-36-3" href="#__codelineno-36-3"></a>ERROR [JVM] - java.lang.OutOfMemoryError: GC overhead limit exceeded
 </span></code></pre></div>
 <p>Node crashes, especially during:
 - Initial sync
 - Heavy RPC load
 - Large block imports</p>
-<h4 id="root-cause_5">Root Cause<a class="headerlink" href="#root-cause_5" title="Permanent link">&para;</a></h4>
+<h4 id="root-cause_6">Root Cause<a class="headerlink" href="#root-cause_6" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Heap size too small for workload</li>
 <li>Memory leak (rare)</li>
 <li>Metaspace exhaustion (many classes loaded)</li>
 </ul>
-<h4 id="workaround_5">Workaround<a class="headerlink" href="#workaround_5" title="Permanent link">&para;</a></h4>
+<h4 id="workaround_6">Workaround<a class="headerlink" href="#workaround_6" title="Permanent link">&para;</a></h4>
 <p><strong>Immediate fix</strong>: Restart node (temporary relief)</p>
 <h4 id="permanent-fix_4">Permanent Fix<a class="headerlink" href="#permanent-fix_4" title="Permanent link">&para;</a></h4>
 <p><strong>Increase heap size</strong> (<code>.jvmopts</code> file):</p>
 <p>Default:
-<div class="language-text highlight"><pre><span></span><code><span id="__span-35-1"><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a>-Xms1g
-</span><span id="__span-35-2"><a id="__codelineno-35-2" name="__codelineno-35-2" href="#__codelineno-35-2"></a>-Xmx4g
+<div class="language-text highlight"><pre><span></span><code><span id="__span-37-1"><a id="__codelineno-37-1" name="__codelineno-37-1" href="#__codelineno-37-1"></a>-Xms1g
+</span><span id="__span-37-2"><a id="__codelineno-37-2" name="__codelineno-37-2" href="#__codelineno-37-2"></a>-Xmx4g
 </span></code></pre></div></p>
 <p>For 16 GB RAM system:
-<div class="language-text highlight"><pre><span></span><code><span id="__span-36-1"><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a>-Xms4g
-</span><span id="__span-36-2"><a id="__codelineno-36-2" name="__codelineno-36-2" href="#__codelineno-36-2"></a>-Xmx8g
-</span><span id="__span-36-3"><a id="__codelineno-36-3" name="__codelineno-36-3" href="#__codelineno-36-3"></a>-XX:ReservedCodeCacheSize=1024m
-</span><span id="__span-36-4"><a id="__codelineno-36-4" name="__codelineno-36-4" href="#__codelineno-36-4"></a>-XX:MaxMetaspaceSize=1g
-</span><span id="__span-36-5"><a id="__codelineno-36-5" name="__codelineno-36-5" href="#__codelineno-36-5"></a>-Xss4M
+<div class="language-text highlight"><pre><span></span><code><span id="__span-38-1"><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a>-Xms4g
+</span><span id="__span-38-2"><a id="__codelineno-38-2" name="__codelineno-38-2" href="#__codelineno-38-2"></a>-Xmx8g
+</span><span id="__span-38-3"><a id="__codelineno-38-3" name="__codelineno-38-3" href="#__codelineno-38-3"></a>-XX:ReservedCodeCacheSize=1024m
+</span><span id="__span-38-4"><a id="__codelineno-38-4" name="__codelineno-38-4" href="#__codelineno-38-4"></a>-XX:MaxMetaspaceSize=1g
+</span><span id="__span-38-5"><a id="__codelineno-38-5" name="__codelineno-38-5" href="#__codelineno-38-5"></a>-Xss4M
 </span></code></pre></div></p>
 <p>For 32 GB RAM system:
-<div class="language-text highlight"><pre><span></span><code><span id="__span-37-1"><a id="__codelineno-37-1" name="__codelineno-37-1" href="#__codelineno-37-1"></a>-Xms8g
-</span><span id="__span-37-2"><a id="__codelineno-37-2" name="__codelineno-37-2" href="#__codelineno-37-2"></a>-Xmx16g
-</span><span id="__span-37-3"><a id="__codelineno-37-3" name="__codelineno-37-3" href="#__codelineno-37-3"></a>-XX:ReservedCodeCacheSize=2048m
-</span><span id="__span-37-4"><a id="__codelineno-37-4" name="__codelineno-37-4" href="#__codelineno-37-4"></a>-XX:MaxMetaspaceSize=2g
-</span><span id="__span-37-5"><a id="__codelineno-37-5" name="__codelineno-37-5" href="#__codelineno-37-5"></a>-Xss4M
+<div class="language-text highlight"><pre><span></span><code><span id="__span-39-1"><a id="__codelineno-39-1" name="__codelineno-39-1" href="#__codelineno-39-1"></a>-Xms8g
+</span><span id="__span-39-2"><a id="__codelineno-39-2" name="__codelineno-39-2" href="#__codelineno-39-2"></a>-Xmx16g
+</span><span id="__span-39-3"><a id="__codelineno-39-3" name="__codelineno-39-3" href="#__codelineno-39-3"></a>-XX:ReservedCodeCacheSize=2048m
+</span><span id="__span-39-4"><a id="__codelineno-39-4" name="__codelineno-39-4" href="#__codelineno-39-4"></a>-XX:MaxMetaspaceSize=2g
+</span><span id="__span-39-5"><a id="__codelineno-39-5" name="__codelineno-39-5" href="#__codelineno-39-5"></a>-Xss4M
 </span></code></pre></div></p>
 <p><strong>Guidelines</strong>:
 - <code>-Xms</code> (initial) = <code>-Xmx</code> (max) for predictable behavior
@@ -7263,17 +7314,17 @@ installs ran with plain JVM defaults. Precedence (last wins): <code>JAVA_OPTS</c
 - Minimum 4 GB heap recommended
 - 8-16 GB ideal for production</p>
 <p><strong>For Docker</strong>:
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-38-1"><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a>docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-38-2"><a id="__codelineno-38-2" name="__codelineno-38-2" href="#__codelineno-38-2"></a><span class="w">  </span>-e<span class="w"> </span><span class="nv">JAVA_OPTS</span><span class="o">=</span><span class="s2">"-Xms8g -Xmx16g"</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-38-3"><a id="__codelineno-38-3" name="__codelineno-38-3" href="#__codelineno-38-3"></a><span class="w">  </span>--name<span class="w"> </span>fukuii<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-38-4"><a id="__codelineno-38-4" name="__codelineno-38-4" href="#__codelineno-38-4"></a><span class="w">  </span>ghcr.io/chippr-robotics/fukuii:v1.0.0
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-40-1"><a id="__codelineno-40-1" name="__codelineno-40-1" href="#__codelineno-40-1"></a>docker<span class="w"> </span>run<span class="w"> </span>-d<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-40-2"><a id="__codelineno-40-2" name="__codelineno-40-2" href="#__codelineno-40-2"></a><span class="w">  </span>-e<span class="w"> </span><span class="nv">JAVA_OPTS</span><span class="o">=</span><span class="s2">"-Xms8g -Xmx16g"</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-40-3"><a id="__codelineno-40-3" name="__codelineno-40-3" href="#__codelineno-40-3"></a><span class="w">  </span>--name<span class="w"> </span>fukuii<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-40-4"><a id="__codelineno-40-4" name="__codelineno-40-4" href="#__codelineno-40-4"></a><span class="w">  </span>ghcr.io/chippr-robotics/fukuii:v1.0.0
 </span></code></pre></div></p>
 <p><strong>Verify settings</strong>:
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-39-1"><a id="__codelineno-39-1" name="__codelineno-39-1" href="#__codelineno-39-1"></a>ps<span class="w"> </span>aux<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>fukuii<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-o<span class="w"> </span>--<span class="w"> </span><span class="s1">'-Xm[sx][^ ]*'</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-41-1"><a id="__codelineno-41-1" name="__codelineno-41-1" href="#__codelineno-41-1"></a>ps<span class="w"> </span>aux<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>fukuii<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-o<span class="w"> </span>--<span class="w"> </span><span class="s1">'-Xm[sx][^ ]*'</span>
 </span></code></pre></div></p>
 <h4 id="metaspace-issues">Metaspace Issues<a class="headerlink" href="#metaspace-issues" title="Permanent link">&para;</a></h4>
 <p>If specifically <code>OutOfMemoryError: Metaspace</code>:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-40-1"><a id="__codelineno-40-1" name="__codelineno-40-1" href="#__codelineno-40-1"></a>-XX:MaxMetaspaceSize=2g  # Increase from 1g default
+<div class="language-text highlight"><pre><span></span><code><span id="__span-42-1"><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a>-XX:MaxMetaspaceSize=2g  # Increase from 1g default
 </span></code></pre></div>
 <h4 id="status_4">Status<a class="headerlink" href="#status_4" title="Permanent link">&para;</a></h4>
 <p><strong>Fixed</strong>: Configure adequate heap size based on available RAM.</p>
@@ -7282,9 +7333,9 @@ installs ran with plain JVM defaults. Precedence (last wins): <code>JAVA_OPTS</c
 <p><strong>Severity</strong>: Medium<br />
 <strong>Frequency</strong>: Common with large heaps<br />
 <strong>Impact</strong>: Periodic unresponsiveness, slow sync</p>
-<h4 id="symptoms_6">Symptoms<a class="headerlink" href="#symptoms_6" title="Permanent link">&para;</a></h4>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-41-1"><a id="__codelineno-41-1" name="__codelineno-41-1" href="#__codelineno-41-1"></a>WARN  [GC] - GC pause: 5000ms
-</span><span id="__span-41-2"><a id="__codelineno-41-2" name="__codelineno-41-2" href="#__codelineno-41-2"></a>INFO  [GC] - Full GC (System.gc()) 8192M-&gt;6144M(8192M), 3.5 secs
+<h4 id="symptoms_7">Symptoms<a class="headerlink" href="#symptoms_7" title="Permanent link">&para;</a></h4>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-43-1"><a id="__codelineno-43-1" name="__codelineno-43-1" href="#__codelineno-43-1"></a>WARN  [GC] - GC pause: 5000ms
+</span><span id="__span-43-2"><a id="__codelineno-43-2" name="__codelineno-43-2" href="#__codelineno-43-2"></a>INFO  [GC] - Full GC (System.gc()) 8192M-&gt;6144M(8192M), 3.5 secs
 </span></code></pre></div>
 <ul>
 <li>Periodic freezes (seconds)</li>
@@ -7292,40 +7343,40 @@ installs ran with plain JVM defaults. Precedence (last wins): <code>JAVA_OPTS</c
 <li>RPC timeouts</li>
 <li>Peer disconnections</li>
 </ul>
-<h4 id="root-cause_6">Root Cause<a class="headerlink" href="#root-cause_6" title="Permanent link">&para;</a></h4>
+<h4 id="root-cause_7">Root Cause<a class="headerlink" href="#root-cause_7" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Default garbage collector not optimal for large heaps</li>
 <li>Full GC triggered too frequently</li>
 <li>Heap size too small (constant GC pressure)</li>
 </ul>
-<h4 id="workaround_6">Workaround<a class="headerlink" href="#workaround_6" title="Permanent link">&para;</a></h4>
+<h4 id="workaround_7">Workaround<a class="headerlink" href="#workaround_7" title="Permanent link">&para;</a></h4>
 <p>Monitor GC activity:
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-42-1"><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a><span class="c1"># Enable GC logging (add to .jvmopts)</span>
-</span><span id="__span-42-2"><a id="__codelineno-42-2" name="__codelineno-42-2" href="#__codelineno-42-2"></a>-Xlog:gc*:file<span class="o">=</span>/var/log/fukuii-gc.log:time,level,tags
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-44-1"><a id="__codelineno-44-1" name="__codelineno-44-1" href="#__codelineno-44-1"></a><span class="c1"># Enable GC logging (add to .jvmopts)</span>
+</span><span id="__span-44-2"><a id="__codelineno-44-2" name="__codelineno-44-2" href="#__codelineno-44-2"></a>-Xlog:gc*:file<span class="o">=</span>/var/log/fukuii-gc.log:time,level,tags
 </span></code></pre></div></p>
 <h4 id="permanent-fix_5">Permanent Fix<a class="headerlink" href="#permanent-fix_5" title="Permanent link">&para;</a></h4>
 <p><strong>Use G1GC</strong> (recommended for heaps &gt; 4GB):</p>
 <p>Add to <code>.jvmopts</code>:
-<div class="language-text highlight"><pre><span></span><code><span id="__span-43-1"><a id="__codelineno-43-1" name="__codelineno-43-1" href="#__codelineno-43-1"></a>-XX:+UseG1GC
-</span><span id="__span-43-2"><a id="__codelineno-43-2" name="__codelineno-43-2" href="#__codelineno-43-2"></a>-XX:MaxGCPauseMillis=200
-</span><span id="__span-43-3"><a id="__codelineno-43-3" name="__codelineno-43-3" href="#__codelineno-43-3"></a>-XX:G1HeapRegionSize=32M
-</span><span id="__span-43-4"><a id="__codelineno-43-4" name="__codelineno-43-4" href="#__codelineno-43-4"></a>-XX:InitiatingHeapOccupancyPercent=45
+<div class="language-text highlight"><pre><span></span><code><span id="__span-45-1"><a id="__codelineno-45-1" name="__codelineno-45-1" href="#__codelineno-45-1"></a>-XX:+UseG1GC
+</span><span id="__span-45-2"><a id="__codelineno-45-2" name="__codelineno-45-2" href="#__codelineno-45-2"></a>-XX:MaxGCPauseMillis=200
+</span><span id="__span-45-3"><a id="__codelineno-45-3" name="__codelineno-45-3" href="#__codelineno-45-3"></a>-XX:G1HeapRegionSize=32M
+</span><span id="__span-45-4"><a id="__codelineno-45-4" name="__codelineno-45-4" href="#__codelineno-45-4"></a>-XX:InitiatingHeapOccupancyPercent=45
 </span></code></pre></div></p>
 <p><strong>Or use ZGC</strong> (JDK 25+, for large heaps and low latency):
-<div class="language-text highlight"><pre><span></span><code><span id="__span-44-1"><a id="__codelineno-44-1" name="__codelineno-44-1" href="#__codelineno-44-1"></a>-XX:+UseZGC
-</span><span id="__span-44-2"><a id="__codelineno-44-2" name="__codelineno-44-2" href="#__codelineno-44-2"></a>-XX:ZCollectionInterval=30
+<div class="language-text highlight"><pre><span></span><code><span id="__span-46-1"><a id="__codelineno-46-1" name="__codelineno-46-1" href="#__codelineno-46-1"></a>-XX:+UseZGC
+</span><span id="__span-46-2"><a id="__codelineno-46-2" name="__codelineno-46-2" href="#__codelineno-46-2"></a>-XX:ZCollectionInterval=30
 </span></code></pre></div></p>
 <p><strong>Or use Shenandoah GC</strong> (JDK 25+, alternative low-pause collector):
-<div class="language-text highlight"><pre><span></span><code><span id="__span-45-1"><a id="__codelineno-45-1" name="__codelineno-45-1" href="#__codelineno-45-1"></a>-XX:+UseShenandoahGC
+<div class="language-text highlight"><pre><span></span><code><span id="__span-47-1"><a id="__codelineno-47-1" name="__codelineno-47-1" href="#__codelineno-47-1"></a>-XX:+UseShenandoahGC
 </span></code></pre></div></p>
 <p><strong>Tuning recommendations</strong>:
 - <strong>Heap &lt; 8GB</strong>: Default or G1GC
 - <strong>Heap 8-32GB</strong>: G1GC
 - <strong>Heap &gt; 32GB</strong>: ZGC or Shenandoah</p>
 <p><strong>Additional tuning</strong>:
-<div class="language-text highlight"><pre><span></span><code><span id="__span-46-1"><a id="__codelineno-46-1" name="__codelineno-46-1" href="#__codelineno-46-1"></a># Reduce GC frequency by tuning thresholds
-</span><span id="__span-46-2"><a id="__codelineno-46-2" name="__codelineno-46-2" href="#__codelineno-46-2"></a>-XX:NewRatio=2  # New generation = 1/3 of heap
-</span><span id="__span-46-3"><a id="__codelineno-46-3" name="__codelineno-46-3" href="#__codelineno-46-3"></a>-XX:SurvivorRatio=8
+<div class="language-text highlight"><pre><span></span><code><span id="__span-48-1"><a id="__codelineno-48-1" name="__codelineno-48-1" href="#__codelineno-48-1"></a># Reduce GC frequency by tuning thresholds
+</span><span id="__span-48-2"><a id="__codelineno-48-2" name="__codelineno-48-2" href="#__codelineno-48-2"></a>-XX:NewRatio=2  # New generation = 1/3 of heap
+</span><span id="__span-48-3"><a id="__codelineno-48-3" name="__codelineno-48-3" href="#__codelineno-48-3"></a>-XX:SurvivorRatio=8
 </span></code></pre></div></p>
 <h4 id="status_5">Status<a class="headerlink" href="#status_5" title="Permanent link">&para;</a></h4>
 <p><strong>Fixed</strong>: Use appropriate garbage collector and tune parameters.</p>
@@ -7334,60 +7385,60 @@ installs ran with plain JVM defaults. Precedence (last wins): <code>JAVA_OPTS</c
 <p><strong>Severity</strong>: Medium<br />
 <strong>Frequency</strong>: Common without tuning<br />
 <strong>Impact</strong>: Suboptimal performance</p>
-<h4 id="symptoms_7">Symptoms<a class="headerlink" href="#symptoms_7" title="Permanent link">&para;</a></h4>
+<h4 id="symptoms_8">Symptoms<a class="headerlink" href="#symptoms_8" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Slower than expected block imports</li>
 <li>High CPU usage</li>
 <li>Frequent GC pauses</li>
 <li>Poor throughput</li>
 </ul>
-<h4 id="root-cause_7">Root Cause<a class="headerlink" href="#root-cause_7" title="Permanent link">&para;</a></h4>
+<h4 id="root-cause_8">Root Cause<a class="headerlink" href="#root-cause_8" title="Permanent link">&para;</a></h4>
 <p>Default JVM settings not optimized for Fukuii's workload.</p>
 <h4 id="permanent-fix_6">Permanent Fix<a class="headerlink" href="#permanent-fix_6" title="Permanent link">&para;</a></h4>
 <p><strong>Recommended production configuration</strong> (<code>.jvmopts</code>):</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-47-1"><a id="__codelineno-47-1" name="__codelineno-47-1" href="#__codelineno-47-1"></a># Heap settings (adjust based on available RAM)
-</span><span id="__span-47-2"><a id="__codelineno-47-2" name="__codelineno-47-2" href="#__codelineno-47-2"></a>-Xms8g
-</span><span id="__span-47-3"><a id="__codelineno-47-3" name="__codelineno-47-3" href="#__codelineno-47-3"></a>-Xmx8g
-</span><span id="__span-47-4"><a id="__codelineno-47-4" name="__codelineno-47-4" href="#__codelineno-47-4"></a>
-</span><span id="__span-47-5"><a id="__codelineno-47-5" name="__codelineno-47-5" href="#__codelineno-47-5"></a># Garbage Collection
-</span><span id="__span-47-6"><a id="__codelineno-47-6" name="__codelineno-47-6" href="#__codelineno-47-6"></a>-XX:+UseG1GC
-</span><span id="__span-47-7"><a id="__codelineno-47-7" name="__codelineno-47-7" href="#__codelineno-47-7"></a>-XX:MaxGCPauseMillis=200
-</span><span id="__span-47-8"><a id="__codelineno-47-8" name="__codelineno-47-8" href="#__codelineno-47-8"></a>-XX:G1HeapRegionSize=32M
-</span><span id="__span-47-9"><a id="__codelineno-47-9" name="__codelineno-47-9" href="#__codelineno-47-9"></a>
-</span><span id="__span-47-10"><a id="__codelineno-47-10" name="__codelineno-47-10" href="#__codelineno-47-10"></a># Code cache and metaspace
-</span><span id="__span-47-11"><a id="__codelineno-47-11" name="__codelineno-47-11" href="#__codelineno-47-11"></a>-XX:ReservedCodeCacheSize=1024m
-</span><span id="__span-47-12"><a id="__codelineno-47-12" name="__codelineno-47-12" href="#__codelineno-47-12"></a>-XX:MaxMetaspaceSize=1g
-</span><span id="__span-47-13"><a id="__codelineno-47-13" name="__codelineno-47-13" href="#__codelineno-47-13"></a>
-</span><span id="__span-47-14"><a id="__codelineno-47-14" name="__codelineno-47-14" href="#__codelineno-47-14"></a># Stack size
-</span><span id="__span-47-15"><a id="__codelineno-47-15" name="__codelineno-47-15" href="#__codelineno-47-15"></a>-Xss4M
-</span><span id="__span-47-16"><a id="__codelineno-47-16" name="__codelineno-47-16" href="#__codelineno-47-16"></a>
-</span><span id="__span-47-17"><a id="__codelineno-47-17" name="__codelineno-47-17" href="#__codelineno-47-17"></a># Performance optimizations
-</span><span id="__span-47-18"><a id="__codelineno-47-18" name="__codelineno-47-18" href="#__codelineno-47-18"></a>-XX:+UseStringDeduplication
-</span><span id="__span-47-19"><a id="__codelineno-47-19" name="__codelineno-47-19" href="#__codelineno-47-19"></a>-XX:+OptimizeStringConcat
-</span><span id="__span-47-20"><a id="__codelineno-47-20" name="__codelineno-47-20" href="#__codelineno-47-20"></a>-XX:+UseCompressedOops
-</span><span id="__span-47-21"><a id="__codelineno-47-21" name="__codelineno-47-21" href="#__codelineno-47-21"></a>
-</span><span id="__span-47-22"><a id="__codelineno-47-22" name="__codelineno-47-22" href="#__codelineno-47-22"></a># Required on JDK 23+ (Issue 16). Unlock must precede the diagnostic flag.
-</span><span id="__span-47-23"><a id="__codelineno-47-23" name="__codelineno-47-23" href="#__codelineno-47-23"></a>-XX:+UnlockDiagnosticVMOptions
-</span><span id="__span-47-24"><a id="__codelineno-47-24" name="__codelineno-47-24" href="#__codelineno-47-24"></a>-XX:-ReduceAllocationMerges
-</span><span id="__span-47-25"><a id="__codelineno-47-25" name="__codelineno-47-25" href="#__codelineno-47-25"></a>
-</span><span id="__span-47-26"><a id="__codelineno-47-26" name="__codelineno-47-26" href="#__codelineno-47-26"></a># Monitoring (optional)
-</span><span id="__span-47-27"><a id="__codelineno-47-27" name="__codelineno-47-27" href="#__codelineno-47-27"></a>-XX:+PrintFlagsFinal
-</span><span id="__span-47-28"><a id="__codelineno-47-28" name="__codelineno-47-28" href="#__codelineno-47-28"></a>
-</span><span id="__span-47-29"><a id="__codelineno-47-29" name="__codelineno-47-29" href="#__codelineno-47-29"></a># GC logging (for troubleshooting)
-</span><span id="__span-47-30"><a id="__codelineno-47-30" name="__codelineno-47-30" href="#__codelineno-47-30"></a>-Xlog:gc*:file=/var/log/fukuii-gc.log:time,level,tags
-</span><span id="__span-47-31"><a id="__codelineno-47-31" name="__codelineno-47-31" href="#__codelineno-47-31"></a>
-</span><span id="__span-47-32"><a id="__codelineno-47-32" name="__codelineno-47-32" href="#__codelineno-47-32"></a># JMX monitoring (optional, for debugging)
-</span><span id="__span-47-33"><a id="__codelineno-47-33" name="__codelineno-47-33" href="#__codelineno-47-33"></a># -Dcom.sun.management.jmxremote
-</span><span id="__span-47-34"><a id="__codelineno-47-34" name="__codelineno-47-34" href="#__codelineno-47-34"></a># -Dcom.sun.management.jmxremote.port=9999
-</span><span id="__span-47-35"><a id="__codelineno-47-35" name="__codelineno-47-35" href="#__codelineno-47-35"></a># -Dcom.sun.management.jmxremote.authenticate=false
-</span><span id="__span-47-36"><a id="__codelineno-47-36" name="__codelineno-47-36" href="#__codelineno-47-36"></a># -Dcom.sun.management.jmxremote.ssl=false
+<div class="language-text highlight"><pre><span></span><code><span id="__span-49-1"><a id="__codelineno-49-1" name="__codelineno-49-1" href="#__codelineno-49-1"></a># Heap settings (adjust based on available RAM)
+</span><span id="__span-49-2"><a id="__codelineno-49-2" name="__codelineno-49-2" href="#__codelineno-49-2"></a>-Xms8g
+</span><span id="__span-49-3"><a id="__codelineno-49-3" name="__codelineno-49-3" href="#__codelineno-49-3"></a>-Xmx8g
+</span><span id="__span-49-4"><a id="__codelineno-49-4" name="__codelineno-49-4" href="#__codelineno-49-4"></a>
+</span><span id="__span-49-5"><a id="__codelineno-49-5" name="__codelineno-49-5" href="#__codelineno-49-5"></a># Garbage Collection
+</span><span id="__span-49-6"><a id="__codelineno-49-6" name="__codelineno-49-6" href="#__codelineno-49-6"></a>-XX:+UseG1GC
+</span><span id="__span-49-7"><a id="__codelineno-49-7" name="__codelineno-49-7" href="#__codelineno-49-7"></a>-XX:MaxGCPauseMillis=200
+</span><span id="__span-49-8"><a id="__codelineno-49-8" name="__codelineno-49-8" href="#__codelineno-49-8"></a>-XX:G1HeapRegionSize=32M
+</span><span id="__span-49-9"><a id="__codelineno-49-9" name="__codelineno-49-9" href="#__codelineno-49-9"></a>
+</span><span id="__span-49-10"><a id="__codelineno-49-10" name="__codelineno-49-10" href="#__codelineno-49-10"></a># Code cache and metaspace
+</span><span id="__span-49-11"><a id="__codelineno-49-11" name="__codelineno-49-11" href="#__codelineno-49-11"></a>-XX:ReservedCodeCacheSize=1024m
+</span><span id="__span-49-12"><a id="__codelineno-49-12" name="__codelineno-49-12" href="#__codelineno-49-12"></a>-XX:MaxMetaspaceSize=1g
+</span><span id="__span-49-13"><a id="__codelineno-49-13" name="__codelineno-49-13" href="#__codelineno-49-13"></a>
+</span><span id="__span-49-14"><a id="__codelineno-49-14" name="__codelineno-49-14" href="#__codelineno-49-14"></a># Stack size
+</span><span id="__span-49-15"><a id="__codelineno-49-15" name="__codelineno-49-15" href="#__codelineno-49-15"></a>-Xss4M
+</span><span id="__span-49-16"><a id="__codelineno-49-16" name="__codelineno-49-16" href="#__codelineno-49-16"></a>
+</span><span id="__span-49-17"><a id="__codelineno-49-17" name="__codelineno-49-17" href="#__codelineno-49-17"></a># Performance optimizations
+</span><span id="__span-49-18"><a id="__codelineno-49-18" name="__codelineno-49-18" href="#__codelineno-49-18"></a>-XX:+UseStringDeduplication
+</span><span id="__span-49-19"><a id="__codelineno-49-19" name="__codelineno-49-19" href="#__codelineno-49-19"></a>-XX:+OptimizeStringConcat
+</span><span id="__span-49-20"><a id="__codelineno-49-20" name="__codelineno-49-20" href="#__codelineno-49-20"></a>-XX:+UseCompressedOops
+</span><span id="__span-49-21"><a id="__codelineno-49-21" name="__codelineno-49-21" href="#__codelineno-49-21"></a>
+</span><span id="__span-49-22"><a id="__codelineno-49-22" name="__codelineno-49-22" href="#__codelineno-49-22"></a># Required on JDK 23+ (Issue 16). Unlock must precede the diagnostic flag.
+</span><span id="__span-49-23"><a id="__codelineno-49-23" name="__codelineno-49-23" href="#__codelineno-49-23"></a>-XX:+UnlockDiagnosticVMOptions
+</span><span id="__span-49-24"><a id="__codelineno-49-24" name="__codelineno-49-24" href="#__codelineno-49-24"></a>-XX:-ReduceAllocationMerges
+</span><span id="__span-49-25"><a id="__codelineno-49-25" name="__codelineno-49-25" href="#__codelineno-49-25"></a>
+</span><span id="__span-49-26"><a id="__codelineno-49-26" name="__codelineno-49-26" href="#__codelineno-49-26"></a># Monitoring (optional)
+</span><span id="__span-49-27"><a id="__codelineno-49-27" name="__codelineno-49-27" href="#__codelineno-49-27"></a>-XX:+PrintFlagsFinal
+</span><span id="__span-49-28"><a id="__codelineno-49-28" name="__codelineno-49-28" href="#__codelineno-49-28"></a>
+</span><span id="__span-49-29"><a id="__codelineno-49-29" name="__codelineno-49-29" href="#__codelineno-49-29"></a># GC logging (for troubleshooting)
+</span><span id="__span-49-30"><a id="__codelineno-49-30" name="__codelineno-49-30" href="#__codelineno-49-30"></a>-Xlog:gc*:file=/var/log/fukuii-gc.log:time,level,tags
+</span><span id="__span-49-31"><a id="__codelineno-49-31" name="__codelineno-49-31" href="#__codelineno-49-31"></a>
+</span><span id="__span-49-32"><a id="__codelineno-49-32" name="__codelineno-49-32" href="#__codelineno-49-32"></a># JMX monitoring (optional, for debugging)
+</span><span id="__span-49-33"><a id="__codelineno-49-33" name="__codelineno-49-33" href="#__codelineno-49-33"></a># -Dcom.sun.management.jmxremote
+</span><span id="__span-49-34"><a id="__codelineno-49-34" name="__codelineno-49-34" href="#__codelineno-49-34"></a># -Dcom.sun.management.jmxremote.port=9999
+</span><span id="__span-49-35"><a id="__codelineno-49-35" name="__codelineno-49-35" href="#__codelineno-49-35"></a># -Dcom.sun.management.jmxremote.authenticate=false
+</span><span id="__span-49-36"><a id="__codelineno-49-36" name="__codelineno-49-36" href="#__codelineno-49-36"></a># -Dcom.sun.management.jmxremote.ssl=false
 </span></code></pre></div>
 <p><strong>For development</strong> (faster compilation, more debugging):
-<div class="language-text highlight"><pre><span></span><code><span id="__span-48-1"><a id="__codelineno-48-1" name="__codelineno-48-1" href="#__codelineno-48-1"></a>-Xms2g
-</span><span id="__span-48-2"><a id="__codelineno-48-2" name="__codelineno-48-2" href="#__codelineno-48-2"></a>-Xmx4g
-</span><span id="__span-48-3"><a id="__codelineno-48-3" name="__codelineno-48-3" href="#__codelineno-48-3"></a>-XX:+UseG1GC
-</span><span id="__span-48-4"><a id="__codelineno-48-4" name="__codelineno-48-4" href="#__codelineno-48-4"></a>-XX:ReservedCodeCacheSize=512m
-</span><span id="__span-48-5"><a id="__codelineno-48-5" name="__codelineno-48-5" href="#__codelineno-48-5"></a>-XX:MaxMetaspaceSize=512m
+<div class="language-text highlight"><pre><span></span><code><span id="__span-50-1"><a id="__codelineno-50-1" name="__codelineno-50-1" href="#__codelineno-50-1"></a>-Xms2g
+</span><span id="__span-50-2"><a id="__codelineno-50-2" name="__codelineno-50-2" href="#__codelineno-50-2"></a>-Xmx4g
+</span><span id="__span-50-3"><a id="__codelineno-50-3" name="__codelineno-50-3" href="#__codelineno-50-3"></a>-XX:+UseG1GC
+</span><span id="__span-50-4"><a id="__codelineno-50-4" name="__codelineno-50-4" href="#__codelineno-50-4"></a>-XX:ReservedCodeCacheSize=512m
+</span><span id="__span-50-5"><a id="__codelineno-50-5" name="__codelineno-50-5" href="#__codelineno-50-5"></a>-XX:MaxMetaspaceSize=512m
 </span></code></pre></div></p>
 <h4 id="status_6">Status<a class="headerlink" href="#status_6" title="Permanent link">&para;</a></h4>
 <p><strong>Fixed</strong>: Use optimized JVM configuration for production.</p>
@@ -7396,40 +7447,40 @@ installs ran with plain JVM defaults. Precedence (last wins): <code>JAVA_OPTS</c
 <p><strong>Severity</strong>: High<br />
 <strong>Frequency</strong>: Rare<br />
 <strong>Impact</strong>: Node fails to start</p>
-<h4 id="symptoms_8">Symptoms<a class="headerlink" href="#symptoms_8" title="Permanent link">&para;</a></h4>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-49-1"><a id="__codelineno-49-1" name="__codelineno-49-1" href="#__codelineno-49-1"></a>ERROR [Fukuii] - Unsupported Java version
-</span><span id="__span-49-2"><a id="__codelineno-49-2" name="__codelineno-49-2" href="#__codelineno-49-2"></a>ERROR [JVM] - UnsupportedClassVersionError
+<h4 id="symptoms_9">Symptoms<a class="headerlink" href="#symptoms_9" title="Permanent link">&para;</a></h4>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-51-1"><a id="__codelineno-51-1" name="__codelineno-51-1" href="#__codelineno-51-1"></a>ERROR [Fukuii] - Unsupported Java version
+</span><span id="__span-51-2"><a id="__codelineno-51-2" name="__codelineno-51-2" href="#__codelineno-51-2"></a>ERROR [JVM] - UnsupportedClassVersionError
 </span></code></pre></div>
-<h4 id="root-cause_8">Root Cause<a class="headerlink" href="#root-cause_8" title="Permanent link">&para;</a></h4>
+<h4 id="root-cause_9">Root Cause<a class="headerlink" href="#root-cause_9" title="Permanent link">&para;</a></h4>
 <ul>
 <li>Wrong JVM version (Fukuii requires JDK 25)</li>
 <li>Multiple JVM installations causing confusion</li>
 </ul>
-<h4 id="workaround_7">Workaround<a class="headerlink" href="#workaround_7" title="Permanent link">&para;</a></h4>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-50-1"><a id="__codelineno-50-1" name="__codelineno-50-1" href="#__codelineno-50-1"></a><span class="c1"># Check current Java version</span>
-</span><span id="__span-50-2"><a id="__codelineno-50-2" name="__codelineno-50-2" href="#__codelineno-50-2"></a>java<span class="w"> </span>-version
-</span><span id="__span-50-3"><a id="__codelineno-50-3" name="__codelineno-50-3" href="#__codelineno-50-3"></a><span class="c1"># Should show: openjdk version "25.x.x" or similar</span>
-</span><span id="__span-50-4"><a id="__codelineno-50-4" name="__codelineno-50-4" href="#__codelineno-50-4"></a>
-</span><span id="__span-50-5"><a id="__codelineno-50-5" name="__codelineno-50-5" href="#__codelineno-50-5"></a><span class="c1"># Check which Java is being used</span>
-</span><span id="__span-50-6"><a id="__codelineno-50-6" name="__codelineno-50-6" href="#__codelineno-50-6"></a>which<span class="w"> </span>java
-</span><span id="__span-50-7"><a id="__codelineno-50-7" name="__codelineno-50-7" href="#__codelineno-50-7"></a>update-alternatives<span class="w"> </span>--display<span class="w"> </span>java
+<h4 id="workaround_8">Workaround<a class="headerlink" href="#workaround_8" title="Permanent link">&para;</a></h4>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-52-1"><a id="__codelineno-52-1" name="__codelineno-52-1" href="#__codelineno-52-1"></a><span class="c1"># Check current Java version</span>
+</span><span id="__span-52-2"><a id="__codelineno-52-2" name="__codelineno-52-2" href="#__codelineno-52-2"></a>java<span class="w"> </span>-version
+</span><span id="__span-52-3"><a id="__codelineno-52-3" name="__codelineno-52-3" href="#__codelineno-52-3"></a><span class="c1"># Should show: openjdk version "25.x.x" or similar</span>
+</span><span id="__span-52-4"><a id="__codelineno-52-4" name="__codelineno-52-4" href="#__codelineno-52-4"></a>
+</span><span id="__span-52-5"><a id="__codelineno-52-5" name="__codelineno-52-5" href="#__codelineno-52-5"></a><span class="c1"># Check which Java is being used</span>
+</span><span id="__span-52-6"><a id="__codelineno-52-6" name="__codelineno-52-6" href="#__codelineno-52-6"></a>which<span class="w"> </span>java
+</span><span id="__span-52-7"><a id="__codelineno-52-7" name="__codelineno-52-7" href="#__codelineno-52-7"></a>update-alternatives<span class="w"> </span>--display<span class="w"> </span>java
 </span></code></pre></div>
 <h4 id="permanent-fix_7">Permanent Fix<a class="headerlink" href="#permanent-fix_7" title="Permanent link">&para;</a></h4>
 <p><strong>Install JDK 25</strong>:
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-51-1"><a id="__codelineno-51-1" name="__codelineno-51-1" href="#__codelineno-51-1"></a><span class="c1"># Ubuntu/Debian</span>
-</span><span id="__span-51-2"><a id="__codelineno-51-2" name="__codelineno-51-2" href="#__codelineno-51-2"></a>sudo<span class="w"> </span>apt-get<span class="w"> </span>update
-</span><span id="__span-51-3"><a id="__codelineno-51-3" name="__codelineno-51-3" href="#__codelineno-51-3"></a>sudo<span class="w"> </span>apt-get<span class="w"> </span>install<span class="w"> </span>openjdk-25-jdk
-</span><span id="__span-51-4"><a id="__codelineno-51-4" name="__codelineno-51-4" href="#__codelineno-51-4"></a>
-</span><span id="__span-51-5"><a id="__codelineno-51-5" name="__codelineno-51-5" href="#__codelineno-51-5"></a><span class="c1"># Set as default</span>
-</span><span id="__span-51-6"><a id="__codelineno-51-6" name="__codelineno-51-6" href="#__codelineno-51-6"></a>sudo<span class="w"> </span>update-alternatives<span class="w"> </span>--config<span class="w"> </span>java
-</span><span id="__span-51-7"><a id="__codelineno-51-7" name="__codelineno-51-7" href="#__codelineno-51-7"></a><span class="c1"># Select JDK 25</span>
-</span><span id="__span-51-8"><a id="__codelineno-51-8" name="__codelineno-51-8" href="#__codelineno-51-8"></a>
-</span><span id="__span-51-9"><a id="__codelineno-51-9" name="__codelineno-51-9" href="#__codelineno-51-9"></a><span class="c1"># Verify</span>
-</span><span id="__span-51-10"><a id="__codelineno-51-10" name="__codelineno-51-10" href="#__codelineno-51-10"></a>java<span class="w"> </span>-version
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-53-1"><a id="__codelineno-53-1" name="__codelineno-53-1" href="#__codelineno-53-1"></a><span class="c1"># Ubuntu/Debian</span>
+</span><span id="__span-53-2"><a id="__codelineno-53-2" name="__codelineno-53-2" href="#__codelineno-53-2"></a>sudo<span class="w"> </span>apt-get<span class="w"> </span>update
+</span><span id="__span-53-3"><a id="__codelineno-53-3" name="__codelineno-53-3" href="#__codelineno-53-3"></a>sudo<span class="w"> </span>apt-get<span class="w"> </span>install<span class="w"> </span>openjdk-25-jdk
+</span><span id="__span-53-4"><a id="__codelineno-53-4" name="__codelineno-53-4" href="#__codelineno-53-4"></a>
+</span><span id="__span-53-5"><a id="__codelineno-53-5" name="__codelineno-53-5" href="#__codelineno-53-5"></a><span class="c1"># Set as default</span>
+</span><span id="__span-53-6"><a id="__codelineno-53-6" name="__codelineno-53-6" href="#__codelineno-53-6"></a>sudo<span class="w"> </span>update-alternatives<span class="w"> </span>--config<span class="w"> </span>java
+</span><span id="__span-53-7"><a id="__codelineno-53-7" name="__codelineno-53-7" href="#__codelineno-53-7"></a><span class="c1"># Select JDK 25</span>
+</span><span id="__span-53-8"><a id="__codelineno-53-8" name="__codelineno-53-8" href="#__codelineno-53-8"></a>
+</span><span id="__span-53-9"><a id="__codelineno-53-9" name="__codelineno-53-9" href="#__codelineno-53-9"></a><span class="c1"># Verify</span>
+</span><span id="__span-53-10"><a id="__codelineno-53-10" name="__codelineno-53-10" href="#__codelineno-53-10"></a>java<span class="w"> </span>-version
 </span></code></pre></div></p>
 <p><strong>Explicitly set JAVA_HOME</strong> (in startup script or environment):
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-52-1"><a id="__codelineno-52-1" name="__codelineno-52-1" href="#__codelineno-52-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">JAVA_HOME</span><span class="o">=</span>/usr/lib/jvm/java-25-openjdk-amd64
-</span><span id="__span-52-2"><a id="__codelineno-52-2" name="__codelineno-52-2" href="#__codelineno-52-2"></a><span class="nb">export</span><span class="w"> </span><span class="nv">PATH</span><span class="o">=</span><span class="nv">$JAVA_HOME</span>/bin:<span class="nv">$PATH</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-54-1"><a id="__codelineno-54-1" name="__codelineno-54-1" href="#__codelineno-54-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">JAVA_HOME</span><span class="o">=</span>/usr/lib/jvm/java-25-openjdk-amd64
+</span><span id="__span-54-2"><a id="__codelineno-54-2" name="__codelineno-54-2" href="#__codelineno-54-2"></a><span class="nb">export</span><span class="w"> </span><span class="nv">PATH</span><span class="o">=</span><span class="nv">$JAVA_HOME</span>/bin:<span class="nv">$PATH</span>
 </span></code></pre></div></p>
 <p><strong>For Docker</strong>: Use official image which includes correct JDK version.</p>
 <h4 id="status_7">Status<a class="headerlink" href="#status_7" title="Permanent link">&para;</a></h4>
@@ -7439,16 +7490,16 @@ installs ran with plain JVM defaults. Precedence (last wins): <code>JAVA_OPTS</c
 <p><strong>Severity</strong>: Critical<br />
 <strong>Frequency</strong>: Intermittent, unpredictable<br />
 <strong>Impact</strong>: Silently wrong results, or impossible <code>NullPointerException</code>s</p>
-<h4 id="symptoms_9">Symptoms<a class="headerlink" href="#symptoms_9" title="Permanent link">&para;</a></h4>
+<h4 id="symptoms_10">Symptoms<a class="headerlink" href="#symptoms_10" title="Permanent link">&para;</a></h4>
 <p>The node refuses to start (exit status 78) and logs:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-53-1"><a id="__codelineno-53-1" name="__codelineno-53-1" href="#__codelineno-53-1"></a>ERROR [c.c.ethereum.utils.JvmFlagGuard$] - Refusing to start: jdk=25.0.4.1+... runs C2 with ReduceAllocationMerges enabled, ...
+<div class="language-text highlight"><pre><span></span><code><span id="__span-55-1"><a id="__codelineno-55-1" name="__codelineno-55-1" href="#__codelineno-55-1"></a>ERROR [c.c.ethereum.utils.JvmFlagGuard$] - Refusing to start: jdk=25.0.4.1+... runs C2 with ReduceAllocationMerges enabled, ...
 </span></code></pre></div>
 <p>Fix it by adding the workaround flags (below). Only if you accept the risk — e.g. on a JDK build known to carry the
 fix — start anyway with <code>-Dfukuii.allow-c2-reduce-allocation-merges=true</code> or
 <code>FUKUII_ALLOW_C2_REDUCE_ALLOCATION_MERGES=true</code>; the node then starts and logs <code>Unsafe JVM: ...</code> as an ERROR.</p>
 <p>Without the workaround, the bug itself shows up as an impossible <code>NullPointerException</code> (a field that
 was just assigned reads back as <code>null</code>) or, worse, as a wrong value with no error at all.</p>
-<h4 id="root-cause_9">Root Cause<a class="headerlink" href="#root-cause_9" title="Permanent link">&para;</a></h4>
+<h4 id="root-cause_10">Root Cause<a class="headerlink" href="#root-cause_10" title="Permanent link">&para;</a></h4>
 <p>A HotSpot C2 JIT miscompile, <a href="https://bugs.openjdk.org/browse/JDK-8385993">JDK-8385993</a> (duplicate
 JDK-8393049, which reports silent wrong field values). The <code>ReduceAllocationMerges</code> optimisation,
 on by default since JDK 23, can mis-read a field through a phi that merges a fresh allocation with an
@@ -7456,7 +7507,7 @@ existing object. It is fixed only in JDK 28. We reproduced it on Temurin 25.0.4.
 25.0.4.1 (it crashed scaladoc during <code>sbt dist</code>). A consensus client cannot tolerate either outcome.</p>
 <h4 id="fix">Fix<a class="headerlink" href="#fix" title="Permanent link">&para;</a></h4>
 <p>Start every fukuii JVM on JDK 23 or later with:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-54-1"><a id="__codelineno-54-1" name="__codelineno-54-1" href="#__codelineno-54-1"></a>-XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges
+<div class="language-text highlight"><pre><span></span><code><span id="__span-56-1"><a id="__codelineno-56-1" name="__codelineno-56-1" href="#__codelineno-56-1"></a>-XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges
 </span></code></pre></div>
 <p>The order matters: <code>ReduceAllocationMerges</code> is a diagnostic flag and is rejected unless
 <code>UnlockDiagnosticVMOptions</code> comes first.</p>
@@ -7493,9 +7544,9 @@ existing object. It is fixed only in JDK 28. We reproduced it on Temurin 25.0.4.
 </table>
 <p>What does <strong>not</strong>: a hand-written <code>java -jar fukuii-assembly.jar ...</code> (shell, systemd, your own
 image). Add the flags yourself:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-55-1"><a id="__codelineno-55-1" name="__codelineno-55-1" href="#__codelineno-55-1"></a>java<span class="w"> </span>-XX:+UnlockDiagnosticVMOptions<span class="w"> </span>-XX:-ReduceAllocationMerges<span class="w"> </span>-jar<span class="w"> </span>fukuii-assembly.jar<span class="w"> </span>etc
-</span><span id="__span-55-2"><a id="__codelineno-55-2" name="__codelineno-55-2" href="#__codelineno-55-2"></a><span class="c1"># or, for every java launch in the environment:</span>
-</span><span id="__span-55-3"><a id="__codelineno-55-3" name="__codelineno-55-3" href="#__codelineno-55-3"></a><span class="nb">export</span><span class="w"> </span><span class="nv">JDK_JAVA_OPTIONS</span><span class="o">=</span><span class="s2">"-XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges"</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-57-1"><a id="__codelineno-57-1" name="__codelineno-57-1" href="#__codelineno-57-1"></a>java<span class="w"> </span>-XX:+UnlockDiagnosticVMOptions<span class="w"> </span>-XX:-ReduceAllocationMerges<span class="w"> </span>-jar<span class="w"> </span>fukuii-assembly.jar<span class="w"> </span>etc
+</span><span id="__span-57-2"><a id="__codelineno-57-2" name="__codelineno-57-2" href="#__codelineno-57-2"></a><span class="c1"># or, for every java launch in the environment:</span>
+</span><span id="__span-57-3"><a id="__codelineno-57-3" name="__codelineno-57-3" href="#__codelineno-57-3"></a><span class="nb">export</span><span class="w"> </span><span class="nv">JDK_JAVA_OPTIONS</span><span class="o">=</span><span class="s2">"-XX:+UnlockDiagnosticVMOptions -XX:-ReduceAllocationMerges"</span>
 </span></code></pre></div>
 <p><code>JDK_JAVA_OPTIONS</code> makes <code>java</code> print <code>NOTE: Picked up JDK_JAVA_OPTIONS: ...</code> on stderr; that is
 expected. To confirm a running JVM: <code>jcmd &lt;pid&gt; VM.flags -all | grep ReduceAllocationMerges</code> should
@@ -7510,23 +7561,23 @@ backport). Then remove the flags everywhere listed above. See
 <p><strong>Severity</strong>: Medium<br />
 <strong>Frequency</strong>: Common for new operators<br />
 <strong>Impact</strong>: No peers, no sync</p>
-<h4 id="symptoms_10">Symptoms<a class="headerlink" href="#symptoms_10" title="Permanent link">&para;</a></h4>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-56-1"><a id="__codelineno-56-1" name="__codelineno-56-1" href="#__codelineno-56-1"></a>WARN  [PeerManagerActor] - Disconnected from peer: incompatible network
-</span><span id="__span-56-2"><a id="__codelineno-56-2" name="__codelineno-56-2" href="#__codelineno-56-2"></a>INFO  [PeerManagerActor] - Active peers: 0
+<h4 id="symptoms_11">Symptoms<a class="headerlink" href="#symptoms_11" title="Permanent link">&para;</a></h4>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-58-1"><a id="__codelineno-58-1" name="__codelineno-58-1" href="#__codelineno-58-1"></a>WARN  [PeerManagerActor] - Disconnected from peer: incompatible network
+</span><span id="__span-58-2"><a id="__codelineno-58-2" name="__codelineno-58-2" href="#__codelineno-58-2"></a>INFO  [PeerManagerActor] - Active peers: 0
 </span></code></pre></div>
 <p>All peers disconnect immediately after handshake.</p>
-<h4 id="root-cause_10">Root Cause<a class="headerlink" href="#root-cause_10" title="Permanent link">&para;</a></h4>
+<h4 id="root-cause_11">Root Cause<a class="headerlink" href="#root-cause_11" title="Permanent link">&para;</a></h4>
 <p>Running on wrong network (e.g., trying to connect ETC node to ETH network).</p>
 <h4 id="fix_1">Fix<a class="headerlink" href="#fix_1" title="Permanent link">&para;</a></h4>
 <p><strong>Verify correct network</strong>:
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-57-1"><a id="__codelineno-57-1" name="__codelineno-57-1" href="#__codelineno-57-1"></a><span class="c1"># For ETC mainnet:</span>
-</span><span id="__span-57-2"><a id="__codelineno-57-2" name="__codelineno-57-2" href="#__codelineno-57-2"></a>./bin/fukuii<span class="w"> </span>etc
-</span><span id="__span-57-3"><a id="__codelineno-57-3" name="__codelineno-57-3" href="#__codelineno-57-3"></a>
-</span><span id="__span-57-4"><a id="__codelineno-57-4" name="__codelineno-57-4" href="#__codelineno-57-4"></a><span class="c1"># NOT:</span>
-</span><span id="__span-57-5"><a id="__codelineno-57-5" name="__codelineno-57-5" href="#__codelineno-57-5"></a><span class="c1"># ./bin/fukuii eth  # This is Ethereum mainnet, not ETC</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-59-1"><a id="__codelineno-59-1" name="__codelineno-59-1" href="#__codelineno-59-1"></a><span class="c1"># For ETC mainnet:</span>
+</span><span id="__span-59-2"><a id="__codelineno-59-2" name="__codelineno-59-2" href="#__codelineno-59-2"></a>./bin/fukuii<span class="w"> </span>etc
+</span><span id="__span-59-3"><a id="__codelineno-59-3" name="__codelineno-59-3" href="#__codelineno-59-3"></a>
+</span><span id="__span-59-4"><a id="__codelineno-59-4" name="__codelineno-59-4" href="#__codelineno-59-4"></a><span class="c1"># NOT:</span>
+</span><span id="__span-59-5"><a id="__codelineno-59-5" name="__codelineno-59-5" href="#__codelineno-59-5"></a><span class="c1"># ./bin/fukuii eth  # This is Ethereum mainnet, not ETC</span>
 </span></code></pre></div></p>
 <p>Check logs for network ID:
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-58-1"><a id="__codelineno-58-1" name="__codelineno-58-1" href="#__codelineno-58-1"></a>grep<span class="w"> </span>-i<span class="w"> </span><span class="s2">"network\|chain"</span><span class="w"> </span>~/.fukuii/etc/logs/fukuii.log<span class="w"> </span><span class="p">|</span><span class="w"> </span>head<span class="w"> </span>-10
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-60-1"><a id="__codelineno-60-1" name="__codelineno-60-1" href="#__codelineno-60-1"></a>grep<span class="w"> </span>-i<span class="w"> </span><span class="s2">"network\|chain"</span><span class="w"> </span>~/.fukuii/etc/logs/fukuii.log<span class="w"> </span><span class="p">|</span><span class="w"> </span>head<span class="w"> </span>-10
 </span></code></pre></div></p>
 <h4 id="status_9">Status<a class="headerlink" href="#status_9" title="Permanent link">&para;</a></h4>
 <p><strong>User Error</strong>: Ensure correct network specified at startup.</p>
@@ -7535,29 +7586,29 @@ backport). Then remove the flags everywhere listed above. See
 <p><strong>Severity</strong>: Medium<br />
 <strong>Frequency</strong>: Uncommon<br />
 <strong>Impact</strong>: Peer issues, synchronization problems</p>
-<h4 id="symptoms_11">Symptoms<a class="headerlink" href="#symptoms_11" title="Permanent link">&para;</a></h4>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-59-1"><a id="__codelineno-59-1" name="__codelineno-59-1" href="#__codelineno-59-1"></a>WARN  [Discovery] - Message expired or clock skew detected
-</span><span id="__span-59-2"><a id="__codelineno-59-2" name="__codelineno-59-2" href="#__codelineno-59-2"></a>WARN  [PeerActor] - Peer timestamp out of acceptable range
+<h4 id="symptoms_12">Symptoms<a class="headerlink" href="#symptoms_12" title="Permanent link">&para;</a></h4>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-61-1"><a id="__codelineno-61-1" name="__codelineno-61-1" href="#__codelineno-61-1"></a>WARN  [Discovery] - Message expired or clock skew detected
+</span><span id="__span-61-2"><a id="__codelineno-61-2" name="__codelineno-61-2" href="#__codelineno-61-2"></a>WARN  [PeerActor] - Peer timestamp out of acceptable range
 </span></code></pre></div>
-<h4 id="root-cause_11">Root Cause<a class="headerlink" href="#root-cause_11" title="Permanent link">&para;</a></h4>
+<h4 id="root-cause_12">Root Cause<a class="headerlink" href="#root-cause_12" title="Permanent link">&para;</a></h4>
 <p>System clock significantly different from network time.</p>
 <h4 id="fix_2">Fix<a class="headerlink" href="#fix_2" title="Permanent link">&para;</a></h4>
 <p><strong>Check time synchronization</strong>:
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-60-1"><a id="__codelineno-60-1" name="__codelineno-60-1" href="#__codelineno-60-1"></a>timedatectl<span class="w"> </span>status
-</span><span id="__span-60-2"><a id="__codelineno-60-2" name="__codelineno-60-2" href="#__codelineno-60-2"></a><span class="c1"># Should show: "System clock synchronized: yes"</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-62-1"><a id="__codelineno-62-1" name="__codelineno-62-1" href="#__codelineno-62-1"></a>timedatectl<span class="w"> </span>status
+</span><span id="__span-62-2"><a id="__codelineno-62-2" name="__codelineno-62-2" href="#__codelineno-62-2"></a><span class="c1"># Should show: "System clock synchronized: yes"</span>
 </span></code></pre></div></p>
 <p><strong>Enable NTP</strong>:
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-61-1"><a id="__codelineno-61-1" name="__codelineno-61-1" href="#__codelineno-61-1"></a><span class="c1"># Ubuntu/Debian</span>
-</span><span id="__span-61-2"><a id="__codelineno-61-2" name="__codelineno-61-2" href="#__codelineno-61-2"></a>sudo<span class="w"> </span>apt-get<span class="w"> </span>install<span class="w"> </span>ntp
-</span><span id="__span-61-3"><a id="__codelineno-61-3" name="__codelineno-61-3" href="#__codelineno-61-3"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span><span class="nb">enable</span><span class="w"> </span>ntp
-</span><span id="__span-61-4"><a id="__codelineno-61-4" name="__codelineno-61-4" href="#__codelineno-61-4"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>start<span class="w"> </span>ntp
-</span><span id="__span-61-5"><a id="__codelineno-61-5" name="__codelineno-61-5" href="#__codelineno-61-5"></a>
-</span><span id="__span-61-6"><a id="__codelineno-61-6" name="__codelineno-61-6" href="#__codelineno-61-6"></a><span class="c1"># Or use systemd-timesyncd</span>
-</span><span id="__span-61-7"><a id="__codelineno-61-7" name="__codelineno-61-7" href="#__codelineno-61-7"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span><span class="nb">enable</span><span class="w"> </span>systemd-timesyncd
-</span><span id="__span-61-8"><a id="__codelineno-61-8" name="__codelineno-61-8" href="#__codelineno-61-8"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>start<span class="w"> </span>systemd-timesyncd
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-63-1"><a id="__codelineno-63-1" name="__codelineno-63-1" href="#__codelineno-63-1"></a><span class="c1"># Ubuntu/Debian</span>
+</span><span id="__span-63-2"><a id="__codelineno-63-2" name="__codelineno-63-2" href="#__codelineno-63-2"></a>sudo<span class="w"> </span>apt-get<span class="w"> </span>install<span class="w"> </span>ntp
+</span><span id="__span-63-3"><a id="__codelineno-63-3" name="__codelineno-63-3" href="#__codelineno-63-3"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span><span class="nb">enable</span><span class="w"> </span>ntp
+</span><span id="__span-63-4"><a id="__codelineno-63-4" name="__codelineno-63-4" href="#__codelineno-63-4"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>start<span class="w"> </span>ntp
+</span><span id="__span-63-5"><a id="__codelineno-63-5" name="__codelineno-63-5" href="#__codelineno-63-5"></a>
+</span><span id="__span-63-6"><a id="__codelineno-63-6" name="__codelineno-63-6" href="#__codelineno-63-6"></a><span class="c1"># Or use systemd-timesyncd</span>
+</span><span id="__span-63-7"><a id="__codelineno-63-7" name="__codelineno-63-7" href="#__codelineno-63-7"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span><span class="nb">enable</span><span class="w"> </span>systemd-timesyncd
+</span><span id="__span-63-8"><a id="__codelineno-63-8" name="__codelineno-63-8" href="#__codelineno-63-8"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>start<span class="w"> </span>systemd-timesyncd
 </span></code></pre></div></p>
 <p><strong>Force sync</strong>:
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-62-1"><a id="__codelineno-62-1" name="__codelineno-62-1" href="#__codelineno-62-1"></a>sudo<span class="w"> </span>ntpdate<span class="w"> </span>pool.ntp.org
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-64-1"><a id="__codelineno-64-1" name="__codelineno-64-1" href="#__codelineno-64-1"></a>sudo<span class="w"> </span>ntpdate<span class="w"> </span>pool.ntp.org
 </span></code></pre></div></p>
 <h4 id="status_10">Status<a class="headerlink" href="#status_10" title="Permanent link">&para;</a></h4>
 <p><strong>Fixed</strong>: Enable and verify NTP time synchronization.</p>
@@ -7566,11 +7617,11 @@ backport). Then remove the flags everywhere listed above. See
 <p><strong>Severity</strong>: Medium<br />
 <strong>Frequency</strong>: Common in security-hardened environments<br />
 <strong>Impact</strong>: No incoming peers, slow peer discovery</p>
-<h4 id="symptoms_12">Symptoms<a class="headerlink" href="#symptoms_12" title="Permanent link">&para;</a></h4>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-63-1"><a id="__codelineno-63-1" name="__codelineno-63-1" href="#__codelineno-63-1"></a>INFO  [PeerManagerActor] - Active peers: 5 (all outgoing)
-</span><span id="__span-63-2"><a id="__codelineno-63-2" name="__codelineno-63-2" href="#__codelineno-63-2"></a>WARN  [ServerActor] - No incoming connections
+<h4 id="symptoms_13">Symptoms<a class="headerlink" href="#symptoms_13" title="Permanent link">&para;</a></h4>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-65-1"><a id="__codelineno-65-1" name="__codelineno-65-1" href="#__codelineno-65-1"></a>INFO  [PeerManagerActor] - Active peers: 5 (all outgoing)
+</span><span id="__span-65-2"><a id="__codelineno-65-2" name="__codelineno-65-2" href="#__codelineno-65-2"></a>WARN  [ServerActor] - No incoming connections
 </span></code></pre></div>
-<h4 id="root-cause_12">Root Cause<a class="headerlink" href="#root-cause_12" title="Permanent link">&para;</a></h4>
+<h4 id="root-cause_13">Root Cause<a class="headerlink" href="#root-cause_13" title="Permanent link">&para;</a></h4>
 <p>Firewall blocking required ports (30303/TCP, 30303/UDP).</p>
 <h4 id="fix_3">Fix<a class="headerlink" href="#fix_3" title="Permanent link">&para;</a></h4>
 <p>See <a href="../peering/#problem-only-outgoing-peers-no-incoming">peering.md</a> and <a href="../first-start/#configure-firewall">first-start.md</a>.</p>
@@ -7582,9 +7633,9 @@ backport). Then remove the flags everywhere listed above. See
 <h4 id="summary">Summary<a class="headerlink" href="#summary" title="Permanent link">&para;</a></h4>
 <p>This issue was caused by incorrect handling of empty byte arrays in the RLP serialization layer. The fix ensures empty byte arrays correctly deserialize to zero, per Ethereum specification.</p>
 <h4 id="symptoms-for-reference">Symptoms (for reference)<a class="headerlink" href="#symptoms-for-reference" title="Permanent link">&para;</a></h4>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-64-1"><a id="__codelineno-64-1" name="__codelineno-64-1" href="#__codelineno-64-1"></a>ERROR [o.a.pekko.actor.OneForOneStrategy] - Zero length BigInteger
-</span><span id="__span-64-2"><a id="__codelineno-64-2" name="__codelineno-64-2" href="#__codelineno-64-2"></a>java.lang.NumberFormatException: Zero length BigInteger
-</span><span id="__span-64-3"><a id="__codelineno-64-3" name="__codelineno-64-3" href="#__codelineno-64-3"></a>        at java.base/java.math.BigInteger.&lt;init&gt;(BigInteger.java:...)
+<div class="language-text highlight"><pre><span></span><code><span id="__span-66-1"><a id="__codelineno-66-1" name="__codelineno-66-1" href="#__codelineno-66-1"></a>ERROR [o.a.pekko.actor.OneForOneStrategy] - Zero length BigInteger
+</span><span id="__span-66-2"><a id="__codelineno-66-2" name="__codelineno-66-2" href="#__codelineno-66-2"></a>java.lang.NumberFormatException: Zero length BigInteger
+</span><span id="__span-66-3"><a id="__codelineno-66-3" name="__codelineno-66-3" href="#__codelineno-66-3"></a>        at java.base/java.math.BigInteger.&lt;init&gt;(BigInteger.java:...)
 </span></code></pre></div>
 <h4 id="technical-details">Technical Details<a class="headerlink" href="#technical-details" title="Permanent link">&para;</a></h4>
 <ul>
@@ -7593,12 +7644,12 @@ backport). Then remove the flags everywhere listed above. See
 <li><strong>Root cause</strong>: Did not handle empty byte arrays before calling <code>BigInt(bytes)</code></li>
 </ul>
 <p>The fix:
-<div class="language-scala highlight"><pre><span></span><code><span id="__span-65-1"><a id="__codelineno-65-1" name="__codelineno-65-1" href="#__codelineno-65-1"></a><span class="c1">// Before:</span>
-</span><span id="__span-65-2"><a id="__codelineno-65-2" name="__codelineno-65-2" href="#__codelineno-65-2"></a><span class="k">override</span><span class="w"> </span><span class="k">def</span><span class="w"> </span><span class="nf">fromBytes</span><span class="p">(</span><span class="n">bytes</span><span class="p">:</span><span class="w"> </span><span class="nc">Array</span><span class="p">[</span><span class="nc">Byte</span><span class="p">]):</span><span class="w"> </span><span class="nc">BigInt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nc">BigInt</span><span class="p">(</span><span class="n">bytes</span><span class="p">)</span>
-</span><span id="__span-65-3"><a id="__codelineno-65-3" name="__codelineno-65-3" href="#__codelineno-65-3"></a>
-</span><span id="__span-65-4"><a id="__codelineno-65-4" name="__codelineno-65-4" href="#__codelineno-65-4"></a><span class="c1">// After:</span>
-</span><span id="__span-65-5"><a id="__codelineno-65-5" name="__codelineno-65-5" href="#__codelineno-65-5"></a><span class="k">override</span><span class="w"> </span><span class="k">def</span><span class="w"> </span><span class="nf">fromBytes</span><span class="p">(</span><span class="n">bytes</span><span class="p">:</span><span class="w"> </span><span class="nc">Array</span><span class="p">[</span><span class="nc">Byte</span><span class="p">]):</span><span class="w"> </span><span class="nc">BigInt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span>
-</span><span id="__span-65-6"><a id="__codelineno-65-6" name="__codelineno-65-6" href="#__codelineno-65-6"></a><span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">bytes</span><span class="p">.</span><span class="n">isEmpty</span><span class="p">)</span><span class="w"> </span><span class="nc">BigInt</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="nc">BigInt</span><span class="p">(</span><span class="n">bytes</span><span class="p">)</span>
+<div class="language-scala highlight"><pre><span></span><code><span id="__span-67-1"><a id="__codelineno-67-1" name="__codelineno-67-1" href="#__codelineno-67-1"></a><span class="c1">// Before:</span>
+</span><span id="__span-67-2"><a id="__codelineno-67-2" name="__codelineno-67-2" href="#__codelineno-67-2"></a><span class="k">override</span><span class="w"> </span><span class="k">def</span><span class="w"> </span><span class="nf">fromBytes</span><span class="p">(</span><span class="n">bytes</span><span class="p">:</span><span class="w"> </span><span class="nc">Array</span><span class="p">[</span><span class="nc">Byte</span><span class="p">]):</span><span class="w"> </span><span class="nc">BigInt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nc">BigInt</span><span class="p">(</span><span class="n">bytes</span><span class="p">)</span>
+</span><span id="__span-67-3"><a id="__codelineno-67-3" name="__codelineno-67-3" href="#__codelineno-67-3"></a>
+</span><span id="__span-67-4"><a id="__codelineno-67-4" name="__codelineno-67-4" href="#__codelineno-67-4"></a><span class="c1">// After:</span>
+</span><span id="__span-67-5"><a id="__codelineno-67-5" name="__codelineno-67-5" href="#__codelineno-67-5"></a><span class="k">override</span><span class="w"> </span><span class="k">def</span><span class="w"> </span><span class="nf">fromBytes</span><span class="p">(</span><span class="n">bytes</span><span class="p">:</span><span class="w"> </span><span class="nc">Array</span><span class="p">[</span><span class="nc">Byte</span><span class="p">]):</span><span class="w"> </span><span class="nc">BigInt</span><span class="w"> </span><span class="o">=</span><span class="w"> </span>
+</span><span id="__span-67-6"><a id="__codelineno-67-6" name="__codelineno-67-6" href="#__codelineno-67-6"></a><span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">bytes</span><span class="p">.</span><span class="n">isEmpty</span><span class="p">)</span><span class="w"> </span><span class="nc">BigInt</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="nc">BigInt</span><span class="p">(</span><span class="n">bytes</span><span class="p">)</span>
 </span></code></pre></div></p>
 <p><strong>Test coverage added</strong>: 21+ tests covering all serialization paths.</p>
 <p>See commit <code>afc0626</code> for full implementation details.</p>
@@ -7608,8 +7659,8 @@ backport). Then remove the flags everywhere listed above. See
 <h4 id="summary_1">Summary<a class="headerlink" href="#summary_1" title="Permanent link">&para;</a></h4>
 <p>This issue was caused by incorrect message decoder ordering. Network protocol messages must be decoded before capability-specific messages per the devp2p specification.</p>
 <h4 id="symptoms-for-reference_1">Symptoms (for reference)<a class="headerlink" href="#symptoms-for-reference_1" title="Permanent link">&para;</a></h4>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-66-1"><a id="__codelineno-66-1" name="__codelineno-66-1" href="#__codelineno-66-1"></a>DEBUG [c.c.e.n.p2p.MessageDecoder$$anon$1] - Unknown eth/68 message type: 1
-</span><span id="__span-66-2"><a id="__codelineno-66-2" name="__codelineno-66-2" href="#__codelineno-66-2"></a>INFO  [c.c.e.n.rlpx.RLPxConnectionHandler] - Cannot decode message from &lt;peer-ip&gt;:30303, because of Cannot decode Disconnect
+<div class="language-text highlight"><pre><span></span><code><span id="__span-68-1"><a id="__codelineno-68-1" name="__codelineno-68-1" href="#__codelineno-68-1"></a>DEBUG [c.c.e.n.p2p.MessageDecoder$$anon$1] - Unknown eth/68 message type: 1
+</span><span id="__span-68-2"><a id="__codelineno-68-2" name="__codelineno-68-2" href="#__codelineno-68-2"></a>INFO  [c.c.e.n.rlpx.RLPxConnectionHandler] - Cannot decode message from &lt;peer-ip&gt;:30303, because of Cannot decode Disconnect
 </span></code></pre></div>
 <h4 id="technical-details_1">Technical Details<a class="headerlink" href="#technical-details_1" title="Permanent link">&para;</a></h4>
 <ul>
@@ -7617,11 +7668,11 @@ backport). Then remove the flags everywhere listed above. See
 <li><strong>Root cause</strong>: ETH68 decoder tried to decode network messages first</li>
 </ul>
 <p>The fix:
-<div class="language-scala highlight"><pre><span></span><code><span id="__span-67-1"><a id="__codelineno-67-1" name="__codelineno-67-1" href="#__codelineno-67-1"></a><span class="c1">// Before:</span>
-</span><span id="__span-67-2"><a id="__codelineno-67-2" name="__codelineno-67-2" href="#__codelineno-67-2"></a><span class="kd">val</span><span class="w"> </span><span class="n">md</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nc">EthereumMessageDecoder</span><span class="p">.</span><span class="n">ethMessageDecoder</span><span class="p">(</span><span class="n">negotiated</span><span class="p">).</span><span class="n">orElse</span><span class="p">(</span><span class="nc">NetworkMessageDecoder</span><span class="p">)</span>
-</span><span id="__span-67-3"><a id="__codelineno-67-3" name="__codelineno-67-3" href="#__codelineno-67-3"></a>
-</span><span id="__span-67-4"><a id="__codelineno-67-4" name="__codelineno-67-4" href="#__codelineno-67-4"></a><span class="c1">// After:</span>
-</span><span id="__span-67-5"><a id="__codelineno-67-5" name="__codelineno-67-5" href="#__codelineno-67-5"></a><span class="kd">val</span><span class="w"> </span><span class="n">md</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nc">NetworkMessageDecoder</span><span class="p">.</span><span class="n">orElse</span><span class="p">(</span><span class="nc">EthereumMessageDecoder</span><span class="p">.</span><span class="n">ethMessageDecoder</span><span class="p">(</span><span class="n">negotiated</span><span class="p">))</span>
+<div class="language-scala highlight"><pre><span></span><code><span id="__span-69-1"><a id="__codelineno-69-1" name="__codelineno-69-1" href="#__codelineno-69-1"></a><span class="c1">// Before:</span>
+</span><span id="__span-69-2"><a id="__codelineno-69-2" name="__codelineno-69-2" href="#__codelineno-69-2"></a><span class="kd">val</span><span class="w"> </span><span class="n">md</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nc">EthereumMessageDecoder</span><span class="p">.</span><span class="n">ethMessageDecoder</span><span class="p">(</span><span class="n">negotiated</span><span class="p">).</span><span class="n">orElse</span><span class="p">(</span><span class="nc">NetworkMessageDecoder</span><span class="p">)</span>
+</span><span id="__span-69-3"><a id="__codelineno-69-3" name="__codelineno-69-3" href="#__codelineno-69-3"></a>
+</span><span id="__span-69-4"><a id="__codelineno-69-4" name="__codelineno-69-4" href="#__codelineno-69-4"></a><span class="c1">// After:</span>
+</span><span id="__span-69-5"><a id="__codelineno-69-5" name="__codelineno-69-5" href="#__codelineno-69-5"></a><span class="kd">val</span><span class="w"> </span><span class="n">md</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nc">NetworkMessageDecoder</span><span class="p">.</span><span class="n">orElse</span><span class="p">(</span><span class="nc">EthereumMessageDecoder</span><span class="p">.</span><span class="n">ethMessageDecoder</span><span class="p">(</span><span class="n">negotiated</span><span class="p">))</span>
 </span></code></pre></div></p>
 <p>See commit <code>801b236</code> for full implementation details.</p>
 <hr />
@@ -7649,9 +7700,9 @@ backport). Then remove the flags everywhere listed above. See
 <h4 id="summary_2">Summary<a class="headerlink" href="#summary_2" title="Permanent link">&para;</a></h4>
 <p>This issue was caused by incompatible ForkId values being advertised during ETH64+ protocol handshake for nodes starting from low block numbers.</p>
 <h4 id="symptoms-for-reference_2">Symptoms (for reference)<a class="headerlink" href="#symptoms-for-reference_2" title="Permanent link">&para;</a></h4>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-68-1"><a id="__codelineno-68-1" name="__codelineno-68-1" href="#__codelineno-68-1"></a>INFO  [c.c.e.n.handshaker.EthNodeStatus64ExchangeState] - STATUS_EXCHANGE: Sending status - bestBlock=1234
-</span><span id="__span-68-2"><a id="__codelineno-68-2" name="__codelineno-68-2" href="#__codelineno-68-2"></a>INFO  [c.c.e.n.PeerManagerActor] - Handshaked 0/80, pending connection attempts 15
-</span><span id="__span-68-3"><a id="__codelineno-68-3" name="__codelineno-68-3" href="#__codelineno-68-3"></a>INFO  [c.c.e.b.sync.PivotBlockSelector] - Cannot pick pivot block. Need at least 3 peers, but there are only 0
+<div class="language-text highlight"><pre><span></span><code><span id="__span-70-1"><a id="__codelineno-70-1" name="__codelineno-70-1" href="#__codelineno-70-1"></a>INFO  [c.c.e.n.handshaker.EthNodeStatus64ExchangeState] - STATUS_EXCHANGE: Sending status - bestBlock=1234
+</span><span id="__span-70-2"><a id="__codelineno-70-2" name="__codelineno-70-2" href="#__codelineno-70-2"></a>INFO  [c.c.e.n.PeerManagerActor] - Handshaked 0/80, pending connection attempts 15
+</span><span id="__span-70-3"><a id="__codelineno-70-3" name="__codelineno-70-3" href="#__codelineno-70-3"></a>INFO  [c.c.e.b.sync.PivotBlockSelector] - Cannot pick pivot block. Need at least 3 peers, but there are only 0
 </span></code></pre></div>
 <h4 id="technical-details_2">Technical Details<a class="headerlink" href="#technical-details_2" title="Permanent link">&para;</a></h4>
 <ul>
@@ -7659,12 +7710,12 @@ backport). Then remove the flags everywhere listed above. See
 <li><strong>Root cause</strong>: Bootstrap pivot block only used when <code>bestBlockNumber == 0</code></li>
 </ul>
 <p>The fix extends bootstrap pivot usage for ForkId calculation during initial sync:</p>
-<div class="language-scala highlight"><pre><span></span><code><span id="__span-69-1"><a id="__codelineno-69-1" name="__codelineno-69-1" href="#__codelineno-69-1"></a><span class="c1">// Use bootstrap pivot for ForkId during initial sync</span>
-</span><span id="__span-69-2"><a id="__codelineno-69-2" name="__codelineno-69-2" href="#__codelineno-69-2"></a><span class="kd">val</span><span class="w"> </span><span class="n">forkIdBlockNumber</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">bootstrapPivotBlock</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-69-3"><a id="__codelineno-69-3" name="__codelineno-69-3" href="#__codelineno-69-3"></a><span class="w">  </span><span class="kd">val</span><span class="w"> </span><span class="n">threshold</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">math</span><span class="p">.</span><span class="n">min</span><span class="p">(</span><span class="n">bootstrapPivotBlock</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="mi">10</span><span class="p">,</span><span class="w"> </span><span class="nc">BigInt</span><span class="p">(</span><span class="mi">100000</span><span class="p">))</span>
-</span><span id="__span-69-4"><a id="__codelineno-69-4" name="__codelineno-69-4" href="#__codelineno-69-4"></a><span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">bestBlockNumber</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="p">(</span><span class="n">bootstrapPivotBlock</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">threshold</span><span class="p">))</span><span class="w"> </span><span class="n">bootstrapPivotBlock</span>
-</span><span id="__span-69-5"><a id="__codelineno-69-5" name="__codelineno-69-5" href="#__codelineno-69-5"></a><span class="w">  </span><span class="k">else</span><span class="w"> </span><span class="n">bestBlockNumber</span>
-</span><span id="__span-69-6"><a id="__codelineno-69-6" name="__codelineno-69-6" href="#__codelineno-69-6"></a><span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="n">bestBlockNumber</span>
+<div class="language-scala highlight"><pre><span></span><code><span id="__span-71-1"><a id="__codelineno-71-1" name="__codelineno-71-1" href="#__codelineno-71-1"></a><span class="c1">// Use bootstrap pivot for ForkId during initial sync</span>
+</span><span id="__span-71-2"><a id="__codelineno-71-2" name="__codelineno-71-2" href="#__codelineno-71-2"></a><span class="kd">val</span><span class="w"> </span><span class="n">forkIdBlockNumber</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">bootstrapPivotBlock</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-71-3"><a id="__codelineno-71-3" name="__codelineno-71-3" href="#__codelineno-71-3"></a><span class="w">  </span><span class="kd">val</span><span class="w"> </span><span class="n">threshold</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">math</span><span class="p">.</span><span class="n">min</span><span class="p">(</span><span class="n">bootstrapPivotBlock</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="mi">10</span><span class="p">,</span><span class="w"> </span><span class="nc">BigInt</span><span class="p">(</span><span class="mi">100000</span><span class="p">))</span>
+</span><span id="__span-71-4"><a id="__codelineno-71-4" name="__codelineno-71-4" href="#__codelineno-71-4"></a><span class="w">  </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">bestBlockNumber</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="p">(</span><span class="n">bootstrapPivotBlock</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">threshold</span><span class="p">))</span><span class="w"> </span><span class="n">bootstrapPivotBlock</span>
+</span><span id="__span-71-5"><a id="__codelineno-71-5" name="__codelineno-71-5" href="#__codelineno-71-5"></a><span class="w">  </span><span class="k">else</span><span class="w"> </span><span class="n">bestBlockNumber</span>
+</span><span id="__span-71-6"><a id="__codelineno-71-6" name="__codelineno-71-6" href="#__codelineno-71-6"></a><span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="n">bestBlockNumber</span>
 </span></code></pre></div>
 <p><strong>Benefits:</strong>
 - Bootstrap pivot used for ForkId calculation during entire initial sync
