@@ -28,7 +28,10 @@ import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.vm.NativeBackends
 
 object Fukuii extends Logger:
-  def main(args: Array[String]): Unit = run(args, StartupDeps.production)
+  def main(args: Array[String]): Unit =
+    // before anything uses IORuntime.global or the EVM threads (B-1054), as App.main
+    FatalErrors.prepareProcess()
+    run(args, StartupDeps.production)
 
   /** Starts the node. `deps` is what `App.run` was given: the Ephemery reset watchdog takes its clock and its exit from
     * it, so a test can drive both.
@@ -43,6 +46,7 @@ object Fukuii extends Logger:
     LogManager.getLogManager().reset(); // disable java.util.logging, ie. in legacy parts of jupnp
 
     // A thread that dies of a missing precompile backend halts the node; any other VirtualMachineError is logged (B-135).
+    // Once Cats Effect has shut its runtimes down after a fatal error in a fiber, a thread that dies halts it (B-1054).
     FatalErrors.installUncaughtHandler()
 
     // Validate the configuration before anything is created or `utils.Config` is read: `Config` loads the chain

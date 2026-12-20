@@ -33,6 +33,20 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
     *   result of the execution
     */
   def run(context: ProgramContext[W, S]): ProgramResult[W, S] =
+    // On a thread whose stack holds the deepest execution the EVM allows (B-1054): every nested frame is a nested JVM
+    // call, and a caller's own stack may not hold 1,025 of them.
+    //
+    // Nothing the execution runs may take a lock of the chain: CanonicalHeadLock, ChainInsertLock, BlockImportGate,
+    // ImportLock or a StateLock. Its caller may hold any of them while it waits here (the Engine API's newPayload holds
+    // ChainInsertLock and executes each transaction through here), and the execution runs on another thread, for which
+    // a reentrant lock its caller holds is someone else's: it would wait for its own caller, forever.
+    // EvmThreadsSpec runs a deep execution with the head's lock and the insert lock held to pin this.
+    // `exec`, `call`, `create` and `runTopLevel` are `private[vm]`, and the only override of this is a test mock
+    // (`Mocks.MockVM`), so every execution of main code starts here.
+    EvmThreads.run(runTopLevel(context))
+
+  /** [[run]] on the calling thread, whatever its stack: for a test that measures what a stack must hold. */
+  private[vm] def runTopLevel(context: ProgramContext[W, S]): ProgramResult[W, S] =
     {
       import context.*
       import org.bouncycastle.util.encoders.Hex

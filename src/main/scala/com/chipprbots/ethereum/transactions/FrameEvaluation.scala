@@ -289,10 +289,9 @@ object FrameClaimEvaluator:
     val count = new java.util.concurrent.atomic.AtomicInteger(0)
     java.util.concurrent.Executors.newFixedThreadPool(
       threads,
+      // an EVM thread: the prefixes it simulates run the EVM without a hop (B-1054)
       (r: Runnable) =>
-        val t = new Thread(r, s"fukuii-frame-evaluation-${count.incrementAndGet()}")
-        t.setDaemon(true)
-        t
+        com.chipprbots.ethereum.vm.EvmThreads.newThread(r, s"fukuii-frame-evaluation-${count.incrementAndGet()}")
     )
 
 /** The pool's numbers for [[FrameEvaluation]]: `txPool.frame-evaluation` in the configuration. Every one is policy,

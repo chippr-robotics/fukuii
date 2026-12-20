@@ -125,6 +125,8 @@ case " ${JDK_JAVA_OPTIONS:-} " in
        UNSAFE_ACCESS_ARG=(--sun-misc-unsafe-memory-access=allow) ;;
 esac
 
+# -Xss1M is the stack of the JVM's other threads, not the EVM's: the EVM runs on threads made with a stack of their
+# own (EvmThreads, B-1054).
 exec java \
   ${UNSAFE_ACCESS_ARG[@]+"${UNSAFE_ACCESS_ARG[@]}"} \
   -XX:+UnlockDiagnosticVMOptions \
