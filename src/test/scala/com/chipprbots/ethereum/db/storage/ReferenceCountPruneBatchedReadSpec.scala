@@ -51,7 +51,7 @@ class ReferenceCountPruneBatchedReadSpec extends AnyFlatSpec with Matchers:
       override val enableStatistics: Boolean = false
 
   /** Where an arm keeps its data, and how a restart opens it again. */
-  private trait Store:
+  trait Store:
     def dataSource: DataSource
     def reopen(): Unit
     def content: Map[Seq[Byte], Seq[Byte]]
