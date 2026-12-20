@@ -23,6 +23,8 @@ on:
       - staging
       - develop
       - '*-devnet-*'
+      # B-1055: long-lived performance integration branches (perf/regular-sync-cycle)
+      - 'perf/**'
   # B-937: run CI on a branch by hand, e.g. to run the full differentials, which a PR runs only when it touches their
   # subjects.
   workflow_dispatch:
