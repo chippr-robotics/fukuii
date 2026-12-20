@@ -179,7 +179,9 @@ class Secp256k1BackendSpec extends AnyFlatSpec with Matchers:
       var calls = 0
       var reported = Vector.empty[Throwable]
       val native = Secp256k1Backend.NativeRecovery(
-        (_, _, _) => { calls += 1; throw thrown },
+        (_, _, _) =>
+          calls += 1; throw thrown
+        ,
         e => reported :+= e
       )
       cases.foreach { (r, s, v, h) =>
@@ -194,7 +196,12 @@ class Secp256k1BackendSpec extends AnyFlatSpec with Matchers:
   it should "keep a native refusal as no key, not ask the JVM, and stay on" taggedAs (UnitTest, CryptoTest) in {
     var calls = 0
     val native =
-      Secp256k1Backend.NativeRecovery((_, _, _) => { calls += 1; None }, e => fail(s"reported $e"))
+      Secp256k1Backend.NativeRecovery(
+        (_, _, _) =>
+          calls += 1; None
+        ,
+        e => fail(s"reported $e")
+      )
     jvm(Gx, 1, 27, word(2)) shouldBe defined
     ECDSASignature.recoverPubBytesWith(true, native, Gx, 1, 27, word(2)) shouldBe None
     ECDSASignature.recoverPubBytesWith(true, native, Gx, 1, 27, word(2)) shouldBe None

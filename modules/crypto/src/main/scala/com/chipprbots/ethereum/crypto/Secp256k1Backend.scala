@@ -190,8 +190,8 @@ object Secp256k1Backend:
   // ── Call-time failure: a one-shot latch ────────────────────────────────────────────────────────────────────────────
 
   /** The native recovery behind a latch. A call that throws is answered on the JVM by the caller and turns the library
-    * off for the rest of the process: [[onFailure]] gets the throwable once, and every later call returns `None`
-    * (not asked) without calling the library.
+    * off for the rest of the process: [[onFailure]] gets the throwable once, and every later call returns `None` (not
+    * asked) without calling the library.
     */
   final private[crypto] class NativeRecovery(
       call: (Array[Byte], Array[Byte], Int) => Option[Array[Byte]],
@@ -215,8 +215,8 @@ object Secp256k1Backend:
   private val failureHook = new AtomicReference[String => Unit](_ => ())
   private val failureMessage = new AtomicReference[Option[String]](None)
 
-  /** Installs what a call-time failure is reported to (`Fukuii.main`: a WARN). A failure before that is kept and
-    * handed to the hook when it is installed.
+  /** Installs what a call-time failure is reported to (`Fukuii.main`: a WARN). A failure before that is kept and handed
+    * to the hook when it is installed.
     */
   def onNativeFailure(hook: String => Unit): Unit =
     failureHook.set(hook)
