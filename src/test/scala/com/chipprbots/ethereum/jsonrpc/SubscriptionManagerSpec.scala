@@ -336,6 +336,34 @@ class SubscriptionManagerSpec
       Seq(adopted, dropped.last).map(b => "0x" + b.header.hash.value.toHex)
   }
 
+  // B-1071: a reorganisation onto stored side blocks, as core-geth's reorg tells it: the removed logs of the old branch,
+  // then the side block's logs (rebirth logs, no chain event: no newHeads), then the executed head's logs and newHeads
+  it should "send a side block's logs and no newHeads for it, between the removed logs and the head's (B-1071)" taggedAs UnitTest in {
+    val (mgr, topic, blocks, side) = logsReorgSetup()
+    val (dropped, head) = (blocks.head, blocks.last)
+    val (logsQueue, logsSource) = makeQueue()
+    val logMessages = collectN(logsSource, 3)
+    mgr ! RegisterConnection("conn-logs-side", logsQueue)
+    subscribe(mgr, "conn-logs-side", "logs")
+    val (headsQueue, headsSource) = makeQueue()
+    val headMessages = collectN(headsSource, 1)
+    mgr ! RegisterConnection("conn-heads-side", headsQueue)
+    subscribe(mgr, "conn-heads-side", "newHeads")
+
+    topic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(
+      NewBlockImported(side, head = false, removed = Seq(dropped))
+    )
+    topic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(NewBlockImported(head))
+
+    val logs = Await.result(logMessages, 5.seconds).map(m => parse(m) \ "params" \ "result")
+    logs.map(r => (r \ "removed").values) shouldBe Seq(true, false, false)
+    logs.map(r => (r \ "blockHash").values.toString) shouldBe
+      Seq(dropped, side, head).map(b => "0x" + b.header.hash.value.toHex)
+    // the head only: the first newHeads message is the head's, so none came for the side block
+    val heads = Await.result(headMessages, 5.seconds).map(m => parse(m) \ "params" \ "result")
+    heads.map(r => (r \ "hash").values.toString) shouldBe Seq("0x" + head.header.hash.value.toHex)
+  }
+
   it should "send no removed logs for a block that extends the chain (B-1060)" taggedAs UnitTest in {
     val (mgr, topic, _, adopted) = logsReorgSetup()
     val (queue, source) = makeQueue()
