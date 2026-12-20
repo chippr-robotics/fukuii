@@ -32,7 +32,7 @@
 ## Phase 4: Countdown (US4; P3)
 
 - [x] T017 `ForkCountdown` in the log at 1000/100/10 blocks and 1h/10m/1m (FR-014)
-- [ ] T018 Follow-up: the TUI's Forks panel estimates the time to an ETC block-number fork from the mean block time
+- [x] T018 Follow-up (B-1044): the TUI's Forks panel estimates the time to an ETC block-number fork from the mean block time
 
 ## Gates (manual)
 

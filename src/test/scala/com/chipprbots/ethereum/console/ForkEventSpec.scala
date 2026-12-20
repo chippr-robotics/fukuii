@@ -16,6 +16,7 @@ import com.chipprbots.ethereum.testing.Tags.*
 class ForkEventSpec extends AnyFlatSpec with Matchers:
 
   private val renderer = TuiRenderer(TuiConfig.default)
+  private val artRenderer = TuiRenderer(TuiConfig.default, TuiFixtures.art)
   private val wasp: ForkCrossing = ForkBannerFixtures.crossing(number = 21_884_102)
   private val synced: TuiState = TuiFixtures.syncedEtc()
   private val sizes: Seq[(Int, Int)] = Seq((80, 24), (120, 40), (160, 48))
@@ -164,6 +165,22 @@ class ForkEventSpec extends AnyFlatSpec with Matchers:
     val card = f.regions.find(_.id == "fork-event").get
     val others = f.regions.filterNot(_.id == "fork-event")
     all(others.map(r => r.row + r.rows <= card.row - 1 || r.row >= card.row + card.rows + 1)) shouldBe true
+  }
+
+  it should "hide the idle mascot beside the logs while it is up, and draw it again once it closes" taggedAs (
+    UnitTest
+  ) in {
+    // B-1045, B-1047: at 160 columns the panel's idle mascot, the card's mascot and the emblem read as three faces
+    val glamsterdam = read(
+      read(synced.copy(graphics = GraphicsMode.Pixel(TuiFixtures.Cell), motion = Motion.Reduced), Nil),
+      Seq(wasp.copy(forks = Seq("Amsterdam"))),
+      1
+    )
+    val before = read(synced.copy(graphics = GraphicsMode.Pixel(TuiFixtures.Cell), motion = Motion.Reduced), Nil)
+    def ids(s: TuiState) = artRenderer.frame(s, 160, 48).regions.map(_.id)
+    ids(before) should contain("mascot")
+    (ids(glamsterdam) should not).contain("mascot")
+    ids(read(glamsterdam, Seq(wasp.copy(forks = Seq("Amsterdam"))), 31)) should contain("mascot")
   }
 
   it should "shrink to one line on a body too short for the card" taggedAs (UnitTest) in {

@@ -88,11 +88,16 @@ final case class ChainFacts(
     */
   def since(fork: ForkPoint): String = if fork.at == 0 then "since genesis" else s"since ${when(fork)}"
 
-  /** How far `fork` is from `position`: `4.0M away` (blocks), or `in 3d 4h`. */
-  def distance(fork: ForkPoint, position: Long): String =
+  /** How far `fork` is from `position`: `4.0M away` (blocks; `4.0M away, ~694d 10h` with a mean block time), or `in 3d
+    * 4h`.
+    */
+  def distance(fork: ForkPoint, position: Long, secondsPerBlock: Option[Double] = None): String =
     val gap = (fork.at - position).max(0L)
     schedule match
-      case ForkSchedule.ByBlock     => s"${formatCount(gap)} away"
+      case ForkSchedule.ByBlock =>
+        // A block fork's time is an estimate from the mean block time (spec 036 T018), and says so with `~`.
+        val eta = secondsPerBlock.filter(_ > 0).filter(_ => gap > 0).map(s => s", ~${formatShort((gap * s).round)}")
+        s"${formatCount(gap)} away${eta.getOrElse("")}"
       case ForkSchedule.ByTimestamp => s"in ${formatShort(gap)}"
 
   /** What the timeline is ordered by, for a panel title. */
