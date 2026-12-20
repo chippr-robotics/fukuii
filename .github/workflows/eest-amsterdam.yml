@@ -23,10 +23,11 @@ on:
   # and the `changes` job decides whether there is anything to test
   # (.github/workflows/_hive-changes.yml). A `paths:` filter here would leave the check "Expected"
   # on a docs-only PR and block its merge.
+  # B-1053: not on PRs into or pushes to staging (CI load); these run on promotion PRs into main and main pushes.
   pull_request:
-    branches: [staging, main]
+    branches: [main]
   push:
-    branches: [staging, main]
+    branches: [main]
     paths:
       - 'src/main/**'
       - 'modules/**'

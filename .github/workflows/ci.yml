@@ -23,6 +23,8 @@ on:
       - staging
       - develop
       - '*-devnet-*'
+      # B-1055: long-lived performance integration branches (perf/regular-sync-cycle)
+      - 'perf/**'
   # B-937: run CI on a branch by hand, e.g. to run the full differentials, which a PR runs only when it touches their
   # subjects.
   workflow_dispatch:
@@ -321,6 +323,8 @@ jobs:
       - name: Build distribution
         id: dist
         # Devnet branches (B-1021) take the staging path: built on the push, not on each PR.
+        # PRs into perf/** (B-1055) do build it: the uploaded zip is what B-1048's measurement runs, so the tuning host
+        # never runs sbt next to a sync under measurement.
         if: github.event_name != 'pull_request' || (github.base_ref != 'staging' && !contains(github.base_ref, '-devnet-'))
         run: scripts/ci/sbt-retry.sh dist
         env:
@@ -433,12 +437,14 @@ jobs:
     # Coverage is measured in the separate, non-required "Coverage" job below; scoverage instrumentation makes
     # time-sensitive specs flaky and hot loops (Ethash) orders of magnitude slower, so it must not gate merges.
     # Skipped on the staging fast-iteration branch (pushes to staging and PRs targeting staging); it still runs
-    # on develop and on the release gate (PRs into main). Devnet branches (B-1021) are skipped the same way.
+    # on develop and on the release gate (PRs into main). Devnet branches (B-1021) and PRs into perf/** integration
+    # branches (B-1055) are skipped the same way.
     needs: changes
     if: >-
       needs.changes.outputs.code == 'true' &&
       github.base_ref != 'staging' && github.ref != 'refs/heads/staging' &&
-      !contains(github.base_ref, '-devnet-') && !contains(github.ref, '-devnet-')
+      !contains(github.base_ref, '-devnet-') && !contains(github.ref, '-devnet-') &&
+      !startsWith(github.base_ref, 'perf/')
     runs-on: ubuntu-latest
 
     steps:
@@ -699,7 +705,8 @@ jobs:
     if: >-
       (github.event_name == 'push' && !contains(github.ref, '-devnet-') &&
       !startsWith(github.event.head_commit.message, 'chore: bump version to')) ||
-      (github.event_name == 'pull_request' && github.base_ref != 'staging' && !contains(github.base_ref, '-devnet-'))
+      (github.event_name == 'pull_request' && github.base_ref != 'staging' && !contains(github.base_ref, '-devnet-') &&
+      !startsWith(github.base_ref, 'perf/'))
     runs-on: ubuntu-latest
     
     steps:

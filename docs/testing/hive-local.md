@@ -15,14 +15,14 @@ So they are a **release gate**, not a per-push check:
 
 | Workflow | Runs on |
 |---|---|
-| hive-smoke-genesis, hive-smoke-network, hive-sync, hive-rpc-compat, hive-graphql (5–10 min each) | every PR to `staging` or `main` (path-filtered) |
+| hive-smoke-genesis, hive-smoke-network, hive-sync, hive-rpc-compat, hive-graphql (5–10 min each) | PRs to `main` (off staging PRs since B-1053, CI load) |
 | hive-consensus, hive-consume-engine, hive-consume-rlp, hive-engine, hive-devp2p | PRs to `main` (the staging → main release PR), `workflow_dispatch` |
-| hive-full (sharded, runs to completion) | weekly on `staging` (Saturday 08:00 UTC), `workflow_dispatch` |
+| hive-full (sharded, runs to completion) | `workflow_dispatch` only, before a release (B-1053) |
 
 The full pass does not run on pull requests: on a promotion PR it held the runners the required
-jobs needed for hours. Before cutting a version, read the latest weekly `aggregate` verdict; to
-test a newer staging, dispatch it (`gh workflow run hive-full.yml --ref staging`). A red
-scheduled verdict opens an issue labelled `automated`.
+jobs needed for hours, and the weekly pass did the same to every PR (B-1053). Before cutting a
+version, dispatch it if the release needs it (`gh workflow run hive-full.yml --ref staging`);
+with `-f weekly=true` a red verdict opens an issue labelled `automated`.
 
 ## The upstream client definition (one source)
 

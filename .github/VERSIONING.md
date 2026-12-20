@@ -66,9 +66,9 @@ Versions follow semantic versioning: `MAJOR.MINOR.PATCH`
 2. Once that PR has merged, dispatch the minor bump on staging (rule 2 above) and wait for the bump commit. It must be
    staging's last commit before the promotion, so that the tagged release is what the promotion merges.
 3. Open the promotion PR `staging` → `main` and merge it with **"Create a merge commit"** once the required checks
-   pass. Do not label it `hive-full`: the full hive pass no longer runs on pull requests (2026-12-06). It runs weekly
-   on staging (`hive-full.yml`, Saturday 08:00 UTC); read its latest verdict before the bump in step 2, and if
-   staging has changed since in a way it covers, dispatch it first (`gh workflow run hive-full.yml --ref staging`).
+   pass. Do not label it `hive-full`: the full hive pass no longer runs on pull requests (2026-12-06) or weekly
+   (2026-12-19, B-1053). If the release needs it, dispatch it on staging before the bump in step 2
+   (`gh workflow run hive-full.yml --ref staging`) and read its verdict; it takes most of a day and most runners.
 4. The release is already out: the minor bump in step 2 tagged `vX.Y.0` on staging and dispatched the full-tier
    `release.yml` (Docker, signing, SBOM). `tag-release` on main finds the tag and does nothing. Verify the release
    assets and images after step 2, not after the merge. The promotion merge must therefore add nothing that is not
