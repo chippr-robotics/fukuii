@@ -9,17 +9,20 @@ import org.bouncycastle.math.ec.ECCurve
 import org.bouncycastle.math.ec.ECPoint
 import org.bouncycastle.util.encoders.Hex
 
-/** secp256k1 public-key recovery against the code it replaced, twice over:
+/** secp256k1 public-key recovery against the code it replaced, three times over:
   *
   *   - B-870: the combined multiplication against the four-multiplication code. [[Reference]] is
   *     `ECDSASignature.recoverPubBytes` (with its two private helpers) as it stood at f66e4bba, before B-870.
   *   - B-1058: BouncyCastle's custom secp256k1 curve (`CustomNamedCurves`, `SecP256K1Curve`) against the generic one
   *     (`SECNamedCurves`, `ECCurve.Fp`, the package's `curve`). [[B870]] is `recoverPubBytes` as it stood at
   *     e7f1336366, before B-1058: B-870's combined multiplication on the generic curve.
+  *   - B-1064: libsecp256k1 (Besu's JNA binding) against both, on every case inside the native fence
+  *     (`ECDSASignature.inNativeDomain`), called directly, and the JVM path called directly on every case.
   *
   * Both references are copied verbatim and run on the package's generic `curve`, so neither shares the production curve
   * object. Every case is run through the production path, `ECDSASignature(r, s, v).publicKey(hash)`, and through each
-  * reference with the same `v.toByte` that `publicKey` passes; all three must give the same `Option` of the same bytes.
+  * reference with the same `v.toByte` that `publicKey` passes; all of them must give the same `Option` of the same
+  * bytes.
   * Every input is generated from a fixed seed. `ECDSARecoveryDifferentialSpec` runs a subset in the commit gate;
   * `ECDSARecoveryDifferentialFullSpec` (tag `DifferentialTest`) runs the full counts.
   */
@@ -117,8 +120,10 @@ object ECDSARecoveryDifferential:
     override def toString: String =
       s"$label: r=${r.toString(16)} s=${s.toString(16)} v=$v hash=${Hex.toHexString(hash)}"
 
-  /** How a set of cases came out: the mismatches (at most `MaxReported` listed), and how many recovered a key. */
-  final case class Outcome(cases: Int, recovered: Int, mismatches: Vector[String])
+  /** How a set of cases came out: the mismatches (at most `MaxReported` listed), how many recovered a key, and on how
+    * many libsecp256k1 was asked directly (B-1064: the cases inside the native fence, when the library loads).
+    */
+  final case class Outcome(cases: Int, recovered: Int, mismatches: Vector[String], nativeCases: Int = 0)
 
   private val MaxReported = 20
 
@@ -126,24 +131,55 @@ object ECDSARecoveryDifferential:
   def reference(c: Case): Option[String] = Reference.recoverPubBytes(c.r, c.s, c.v.toByte, c.hash).map(Hex.toHexString)
   def b870(c: Case): Option[String] = B870.recoverPubBytes(c.r, c.s, c.v.toByte, c.hash).map(Hex.toHexString)
 
-  /** Runs every case through the production path and both references; a case mismatches when any of the three differs.
+  /** The JVM path (B-1058's custom curve) called directly: production runs it only outside the native fence once
+    * libsecp256k1 is active, so it is compared on every case here.
+    */
+  def jvm(c: Case): Option[String] =
+    ECDSASignature.recoverPubBytesJvm(c.r, c.s, c.v.toByte, c.hash).map(Hex.toHexString)
+
+  /** Whether libsecp256k1 can be called on this platform (B-1064). */
+  def nativeLoads: Boolean = Secp256k1Backend.libraryStatus.isRight
+
+  /** libsecp256k1 called directly, for a case inside the native fence (B-1064); `None` when not asked: outside the
+    * fence, or no library.
+    */
+  def native(c: Case): Option[Option[String]] =
+    val v = c.v.toByte
+    if nativeLoads && ECDSASignature.inNativeDomain(c.r, c.s, v, c.hash) then
+      Some(
+        Secp256k1Backend
+          .recoverRaw(c.hash, ECDSASignature.compactSignature(c.r, c.s), v - ECDSASignature.negativePointSign)
+          .map(Hex.toHexString)
+      )
+    else None
+
+  /** Runs every case through the production path, the JVM path, both references and, inside the native fence,
+    * libsecp256k1; a case mismatches when any of them differs.
     */
   def compare(cases: Iterator[Case]): Outcome =
     var n = 0
     var recovered = 0
+    var nativeCases = 0
     val mismatches = Vector.newBuilder[String]
     var reported = 0
     cases.foreach { c =>
       n += 1
-      val (now, before, generic) = (current(c), reference(c), b870(c))
+      val (now, before, generic, onJvm, direct) = (current(c), reference(c), b870(c), jvm(c), native(c))
       if now.isDefined then recovered += 1
-      if now != before || now != generic then
+      if direct.isDefined then nativeCases += 1
+      if now != before || now != generic || now != onJvm || direct.exists(_ != now) then
         if reported < MaxReported then
-          mismatches += s"$c -> current $now, pre-B-870 reference $before, B-870 (generic curve) $generic"
+          mismatches += s"$c -> current $now, pre-B-870 reference $before, B-870 (generic curve) $generic, " +
+            s"JVM path $onJvm, libsecp256k1 ${direct.fold("not asked")(_.toString)}"
         reported += 1
     }
     val listed = mismatches.result()
-    Outcome(n, recovered, if reported > listed.size then listed :+ s"... ${reported - listed.size} more" else listed)
+    Outcome(
+      n,
+      recovered,
+      if reported > listed.size then listed :+ s"... ${reported - listed.size} more" else listed,
+      nativeCases
+    )
 
   // ── Constants ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
