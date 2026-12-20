@@ -2083,9 +2083,18 @@ final private class BlockImporterLogic(
       // B-1068: blocks taken off and none published, as when a move back that failed left the head below them (B-461):
       // told with the block the head was left on, which no subscriber is told the logs of again (go-ethereum's
       // SetCanonical sends the removed logs of its reorg, and a ChainEvent for the head)
+      // Without side blocks, the block below the oldest taken off is the head only where `off` starts right above it:
+      // the old branch told is capped (OldBranchToldAtMost) and skips blocks it cannot read, so there the head as
+      // stored decides (forge, B-1068). The side block the head was left on is the stored head by construction
+      // (HeadLeftOnSideBlocks.headOn).
       if off.nonEmpty then
+        def storedHead: Option[Block] =
+          val best = blockchainReader.getBestBlockHeader.map(_.hash)
+          Option(blockchainReader.getBlockByHash(off.head.header.parentHash)).flatten
+            .filter(b => best.contains(b.header.hash))
+            .orElse(best.flatMap(blockchainReader.getBlockByHash))
         leftOn
-          .orElse(Option(blockchainReader.getBlockByHash(off.head.header.parentHash)).flatten)
+          .orElse(storedHead)
           .foreach(head => blockTopic ! Topic.Publish(NewBlockImported(head, removed = off, madeCanonical = false)))
     else
       blocks.zipWithIndex.foreach { case (b, i) =>
