@@ -46,7 +46,11 @@ class Address private (val bytes: ByteString):
 
   override def equals(that: Any): Boolean =
     that match // §3h: FORGE-confirmed — java.lang.Object.equals signature is fixed by JVM
-      case addr: Address => addr.bytes == bytes
+      // Hash first (cached, differs for almost every unequal pair), then the bytes as arrays: ByteString.equals walks
+      // the elements one `apply` at a time. Addresses are always 20 bytes (see `Address.apply`).
+      case addr: Address =>
+        (addr eq this) ||
+        (addr.hashCode == hashCode && java.util.Arrays.equals(addr.bytes.toArrayUnsafe(), bytes.toArrayUnsafe()))
       case _             => false
 
   // Computed once: `ByteString.hashCode` is a MurmurHash over the bytes that boxes each one, and execution hashes the

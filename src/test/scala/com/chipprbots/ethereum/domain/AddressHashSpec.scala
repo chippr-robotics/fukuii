@@ -24,3 +24,29 @@ class AddressHashSpec extends AnyFlatSpec with Matchers:
     }
     Address(0x1234L).hashCode shouldBe Address(0x1234L).bytes.hashCode
   }
+
+  "Address.equals" should "be value equality across ByteString representations" taggedAs UnitTest in {
+    val raw = Array.tabulate[Byte](20)(i => (i + 1).toByte)
+    val compact = Address(ByteString(raw))
+    val sliced = Address(ByteString(Array.fill[Byte](7)(9) ++ raw).drop(7))
+    val concatenated = Address(ByteString(raw.take(8)) ++ ByteString(raw.drop(8)))
+    val padded = Address(ByteString(raw.drop(10)))
+    sliced shouldBe compact
+    concatenated shouldBe compact
+    compact shouldBe sliced
+    sliced.hashCode shouldBe compact.hashCode
+    concatenated.hashCode shouldBe compact.hashCode
+    padded shouldBe Address(ByteString(Array.fill[Byte](10)(0) ++ raw.drop(10)))
+    (compact == padded) shouldBe false
+    (compact == "not an address") shouldBe false
+  }
+
+  it should "differ on any single-byte difference" taggedAs UnitTest in {
+    val raw = Array.tabulate[Byte](20)(i => (i * 7).toByte)
+    val base = Address(raw)
+    (0 until 20).foreach { i =>
+      val other = raw.clone()
+      other(i) = (other(i) ^ 1).toByte
+      (base == Address(other)) shouldBe false
+    }
+  }
