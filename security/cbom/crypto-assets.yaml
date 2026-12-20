@@ -156,7 +156,9 @@ assets:
     description: >-
       Deterministic ECDSA (RFC 6979) over secp256k1 with a recovery id, over a 32-byte digest (Keccak-256; SHA-256
       for the discv5 id-signature). Signing produces low-s; recovery accepts any s (precompile 0x01, pre-Homestead
-      transactions), and EIP-2 low-s is enforced from Homestead and in EIP-1459 verification.
+      transactions), and EIP-2 low-s is enforced from Homestead and in EIP-1459 verification. Public-key recovery runs
+      on BouncyCastle's custom secp256k1 curve (CustomNamedCurves, B-1058); signing and key generation on the generic
+      one (SECNamedCurves); both are the same group.
     assetType: algorithm
     algorithmProperties:
       primitive: signature
@@ -181,6 +183,7 @@ assets:
       - import:org.bouncycastle.math.ec.ECPoint
       - import:org.bouncycastle.asn1.x9.X9IntegerConverter
       - import:org.bouncycastle.asn1.sec.SECNamedCurves
+      - import:org.bouncycastle.crypto.ec.CustomNamedCurves
       - import:org.bouncycastle.asn1.x9.X9ECParameters
       - import:org.bouncycastle.crypto.params.ECDomainParameters
       - import:org.bouncycastle.crypto.params.ECPublicKeyParameters
