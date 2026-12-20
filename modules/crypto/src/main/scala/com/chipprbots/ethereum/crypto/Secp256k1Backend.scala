@@ -94,7 +94,7 @@ object Secp256k1Backend:
   private[crypto] def parseChoice(value: Option[String]): Either[String, Choice] =
     value.map(_.trim.toLowerCase(java.util.Locale.ROOT)) match
       case None | Some("") => Right(Choice.Auto)
-      case Some(v)         =>
+      case Some(v) =>
         Choice.values
           .find(_.key == v)
           .toRight(
@@ -114,7 +114,8 @@ object Secp256k1Backend:
         h("eeb940b1d03b21e36b0e47e79769f095fe2ab855bd91e3a38756b7d75a9c4549")
       )
     val gx = h("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
-    def word(x: Int) = { val w = new Array[Byte](32); w(31) = x.toByte; w }
+    def word(x: Int) =
+      val w = new Array[Byte](32); w(31) = x.toByte; w
     Seq(
       (
         Hex.decode("5a1465f4683bf2c18fc72c0789239c0f52b3ceac666ca9551cf265a11abe912c"),
@@ -138,12 +139,12 @@ object Secp256k1Backend:
 
   private[crypto] def resolve(choice: Either[String, Choice], library: => Either[String, Unit]): Resolution =
     choice match
-      case Left(error)        => Resolution(native = false, s"$JvmName (invalid choice)", Some(error))
-      case Right(Choice.Jvm)  => Resolution(native = false, s"$JvmName ($PropertyName = jvm)", None)
+      case Left(error)       => Resolution(native = false, s"$JvmName (invalid choice)", Some(error))
+      case Right(Choice.Jvm) => Resolution(native = false, s"$JvmName ($PropertyName = jvm)", None)
       case Right(Choice.Auto) =>
         library match
           case Left(reason) => Resolution(native = false, s"$JvmName ($reason)", None)
-          case Right(())    =>
+          case Right(()) =>
             val check =
               try knownAnswerCheck()
               catch

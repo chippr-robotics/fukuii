@@ -6,9 +6,9 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** B-870, B-1058 and B-1064, the commit-gate subset: public-key recovery gives the pre-B-870 result and the B-870
-  * result on the generic curve (and, inside the native fence, libsecp256k1's) on every edge input, on the
-  * repository's vectors, and on a seeded sample of signatures and random inputs. `ECDSARecoveryDifferentialFullSpec`
-  * runs the full counts. See [[ECDSARecoveryDifferential]].
+  * result on the generic curve (and, inside the native fence, libsecp256k1's) on every edge input, on the repository's
+  * vectors, and on a seeded sample of signatures and random inputs. `ECDSARecoveryDifferentialFullSpec` runs the full
+  * counts. See [[ECDSARecoveryDifferential]].
   */
 class ECDSARecoveryDifferentialSpec extends AnyFlatSpec with Matchers:
   import ECDSARecoveryDifferential.*

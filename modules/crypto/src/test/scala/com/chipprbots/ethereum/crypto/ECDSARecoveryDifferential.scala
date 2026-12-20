@@ -22,8 +22,7 @@ import org.bouncycastle.util.encoders.Hex
   * Both references are copied verbatim and run on the package's generic `curve`, so neither shares the production curve
   * object. Every case is run through the production path, `ECDSASignature(r, s, v).publicKey(hash)`, and through each
   * reference with the same `v.toByte` that `publicKey` passes; all of them must give the same `Option` of the same
-  * bytes.
-  * Every input is generated from a fixed seed. `ECDSARecoveryDifferentialSpec` runs a subset in the commit gate;
+  * bytes. Every input is generated from a fixed seed. `ECDSARecoveryDifferentialSpec` runs a subset in the commit gate;
   * `ECDSARecoveryDifferentialFullSpec` (tag `DifferentialTest`) runs the full counts.
   */
 object ECDSARecoveryDifferential:

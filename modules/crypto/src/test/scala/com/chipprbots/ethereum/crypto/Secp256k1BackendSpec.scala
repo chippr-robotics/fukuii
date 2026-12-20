@@ -8,9 +8,9 @@ import com.chipprbots.ethereum.testing.Tags.*
 
 /** B-1064: which backend recovers secp256k1 public keys, and the fence around libsecp256k1.
   *
-  * The divergence tests pin the inputs on which libsecp256k1 and the JVM path are different functions (s = 0, s >= n,
-  * r in [n, p)): production must keep them on the JVM. If the fence in `ECDSASignature.inNativeDomain` is ever widened
-  * to one of them, these fail.
+  * The divergence tests pin the inputs on which libsecp256k1 and the JVM path are different functions (s = 0, s >= n, r
+  * in [n, p)): production must keep them on the JVM. If the fence in `ECDSASignature.inNativeDomain` is ever widened to
+  * one of them, these fail.
   */
 class Secp256k1BackendSpec extends AnyFlatSpec with Matchers:
   import ECDSARecoveryDifferential.{Gx, N, RAboveN, word}
