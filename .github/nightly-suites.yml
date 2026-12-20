@@ -53,38 +53,6 @@ suites:
     gating: true
     note: Waits for Tier 3 (B-944), as the images do; on a night whose Tier 3 is red both read skipped and nothing is published.
 
-  - id: probe-rpc-etc
-    name: "Probe, etc: JSON-RPC (HTTP, WebSocket), GraphQL fuzz and the exposure probe (profile and shipped defaults)"
-    kind: job
-    job: probe-rpc-etc
-    report: probe-report-rpc-etc
-    gating: false
-    note: Spec 037 S8 (B-956), 30 min, seed = run number; counts only, reproducers encrypted (R12). Non-gating for two weeks from its first night, then gating (T053).
-
-  - id: probe-rpc-eth
-    name: "Probe, eth: JSON-RPC (HTTP, WebSocket), GraphQL and Engine API fuzz and the exposure probe (profile and shipped defaults)"
-    kind: job
-    job: probe-rpc-eth
-    report: probe-report-rpc-eth
-    gating: false
-    note: Spec 037 S8 (B-956), 30 min, seed = run number; counts only, reproducers encrypted (R12). Non-gating for two weeks from its first night, then gating (T053).
-
-  - id: probe-devp2p-etc
-    name: "Probe, etc: devp2p, RLPx, eth, snap and discovery probe"
-    kind: job
-    job: probe-devp2p-etc
-    report: probe-report-devp2p-etc
-    gating: false
-    note: Spec 037 S8 (B-956), 30 min, seed = run number; counts only, reproducers encrypted (R12). Non-gating for two weeks from its first night, then gating (T053).
-
-  - id: probe-devp2p-eth
-    name: "Probe, eth: devp2p, RLPx, eth, snap and discovery probe"
-    kind: job
-    job: probe-devp2p-eth
-    report: probe-report-devp2p-eth
-    gating: false
-    note: Spec 037 S8 (B-956), 30 min, seed = run number; counts only, reproducers encrypted (R12). Non-gating for two weeks from its first night, then gating (T053).
-
   - id: ci
     name: PR gate on the staging push (build, Tier 1 shards, differentials)
     kind: lookup
@@ -92,22 +60,6 @@ suites:
     event: push
     gating: false
     note: Already gated each PR; shown so a red push after a merge is seen.
-
-  - id: eest-amsterdam
-    name: EEST Amsterdam (ETH)
-    kind: lookup
-    workflow: eest-amsterdam.yml
-    event: push
-    gating: false
-    note: Runs on a staging push that touches src/main; missing on a night whose commits did not.
-
-  - id: eest-hegota
-    name: EEST Hegotá (ETH)
-    kind: lookup
-    workflow: eest-hegota.yml
-    event: push
-    gating: false
-    note: As eest-amsterdam.
 
   - id: sast
     name: SAST, Semgrep with the project rules (spec 037 S2), and the CBOM drift check (S10)
@@ -117,20 +69,17 @@ suites:
     gating: false
     note: Runs on a staging push that touches Scala, the rules or the CBOM registry; missing on a night whose commits did not. Gating after two weeks without a false positive. Its `cbom` job fails when security/cbom/crypto-assets.yaml misses a cryptographic API the sources use (B-961).
 
-  - id: hive-full
-    name: Hive full pass (weekly)
-    kind: latest
-    workflow: hive-full.yml
-    gating: false
-    note: Saturday 08:00 UTC on staging; a pass takes most of a day, so it is not run nightly.
-
 excluded:
   - suite: testStandard (Tier 2)
     reason: A subset of Tier 3, which the night runs whole.
-  - suite: Hive PR subsets (rpc-compat, engine, graphql, devp2p, smoke, sync, consensus, consume-*)
-    reason: Gate every PR and staging push in ci.yml's hive jobs; the weekly hive-full pass runs every suite in full.
+  - suite: Hive PR subsets (rpc-compat, engine, graphql, devp2p, smoke, sync, consensus, consume-*), EEST Amsterdam and Hegotá
+    reason: Run on promotion PRs into main (and EEST on main pushes), where they are required; not on staging since B-1053 (CI load).
+  - suite: hive-full.yml (Hive full pass)
+    reason: Manual release check only since B-1053; ~150 runner-hours a pass, too heavy for a schedule.
+  - suite: probe-nightly.yml (spec 037 S8 hostile-input probes)
+    reason: Removed from the nightly by B-1053 (owner, 2026-12-19, no fuzzing nightly); run locally with scripts/probe/nightly_cell.sh.
   - suite: snap-synctest.yml
-    reason: Its SyncTest suites run inside Tier 3.
+    reason: Its SyncTest suites run inside Tier 3; the workflow itself runs on promotion PRs into main.
   - suite: snap-split-verify.yml, tui-art.yml, docs-link-check.yml, gate-integrity.yml, hive-upstream-definition.yml
     reason: Checks of the repository (moves, art, links, gate matrix, hive definition), not of the node; they run on their own triggers.
   - suite: windows-bls.yml
