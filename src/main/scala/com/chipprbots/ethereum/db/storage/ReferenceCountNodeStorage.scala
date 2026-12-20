@@ -32,13 +32,19 @@ import encoding.*
   *
   * Storing snapshot info this way allows for easy construction of snapshot key (based on a block number and number of
   * snapshots) and therefore, fast access to each snapshot individually.
+  *
+  * An update reads the stored record of every node it touches, to count one more or one fewer reference. It reads them
+  * all in one batched read (`NodesStorage.multiGet`, chunked) before it computes anything, instead of one point read
+  * per node (B-1074): the update writes nothing until it has computed everything, so each record reads the same either
+  * way. `pointReads` keeps the per-node reads, as the reference the differential test compares against.
   */
 class ReferenceCountNodeStorage(
     nodeStorage: NodesStorage,
     bn: BigInt,
     trackNetDeltas: Boolean = false,
     recordSnapshots: Boolean = true,
-    holdDeathRow: Boolean = false
+    holdDeathRow: Boolean = false,
+    pointReads: Boolean = false
 ) extends NodesKeyValueStorage:
 
   import ReferenceCountNodeStorage.*
@@ -135,8 +141,9 @@ class ReferenceCountNodeStorage(
     if !holdDeathRow then deathRowBytes += currentDeathRow.length
     // Process upsert changes. As the same node might be changed twice within the same update, we need to keep changes
     // within a map. There is also stored the snapshot version before changes
-    val upsertChanges = prepareUpsertChanges(toUpsert, bn)
-    val changes = prepareRemovalChanges(toRemove, upsertChanges, bn)
+    val stored = storedRecords(toUpsert, toRemove)
+    val upsertChanges = prepareUpsertChanges(toUpsert, bn, stored)
+    val changes = prepareRemovalChanges(toRemove, upsertChanges, bn, stored)
 
     if trackNetDeltas then
       changes.foreach { case (key, (storedNode, snapshot)) =>
@@ -204,12 +211,45 @@ class ReferenceCountNodeStorage(
           }
           rowDirty = true
 
-  private def prepareUpsertChanges(toUpsert: Seq[(NodeHash, NodeEncoded)], blockNumber: BigInt): Changes =
+  /** The stored record of each node an update touches, by key, as `nodeStorage.get` returns it.
+    *
+    * The update reads the record of a node the first time the node comes up, and only then: later in the same update
+    * the node is in its change map. That is every distinct key of `toUpsert` and `toRemove`, and the update writes
+    * nothing before it has read them all, so one batched read up front returns what the point reads returned, in
+    * whatever order. The batch is read in chunks of [[MaxKeysPerRead]]: a batched read holds the data source's read
+    * lock for the whole batch, and a bulk load or a heal chain sends updates of thousands of nodes.
+    *
+    * With `pointReads` the update reads each record when it needs it, as before.
+    */
+  private def storedRecords(
+      toUpsert: Seq[(NodeHash, NodeEncoded)],
+      toRemove: Seq[NodeHash]
+  ): NodeHash => Option[NodeEncoded] =
+    if pointReads then nodeStorage.get
+    else
+      val keys = (toUpsert.iterator.map(_._1) ++ toRemove.iterator).distinct.toVector
+      val found = new java.util.HashMap[NodeHash, Option[NodeEncoded]](math.max(16, keys.size * 2))
+      keys.grouped(MaxKeysPerRead).foreach { chunk =>
+        val read = nodeStorage.multiGet(chunk)
+        if read.size != chunk.size then
+          throw new IllegalStateException(s"multiGet returned ${read.size} records for ${chunk.size} keys")
+        chunk.lazyZip(read).foreach((key, record) => found.put(key, record))
+      }
+      key =>
+        val record = found.get(key)
+        // Every key the update looks up is in the batch; a miss here is a bug, and is read as before, not guessed.
+        if record eq null then nodeStorage.get(key) else record
+
+  private def prepareUpsertChanges(
+      toUpsert: Seq[(NodeHash, NodeEncoded)],
+      blockNumber: BigInt,
+      stored: NodeHash => Option[NodeEncoded]
+  ): Changes =
     toUpsert.foldLeft(Map.empty[NodeHash, (StoredNode, StoredNodeSnapshot)]) { (storedNodes, toUpsertItem) =>
       val (nodeKey, nodeEncoded) = toUpsertItem
       val (storedNode, snapshot) = storedNodes
         .get(nodeKey)
-        .orElse(readForUpsert(nodeKey, nodeEncoded))
+        .orElse(readForUpsert(nodeKey, nodeEncoded, stored(nodeKey)))
         .getOrElse(
           StoredNode.withoutReferences(nodeEncoded) -> StoredNodeSnapshot(nodeKey, None)
         ) // if it's new, return an empty stored node
@@ -233,15 +273,22 @@ class ReferenceCountNodeStorage(
     * upsert of a node that is already stored correctly is a byte compare. When `incoming` does not hash to the key the
     * stored node is kept, whatever it is: a node that is not the key's must never overwrite one. Keys that are not
     * hashes of their node (test stores, non-hash keys) therefore behave as before.
+    *
+    * `record` is what `nodeStorage.get(nodeKey)` returns (see [[storedRecords]]). The byte compare reads the stored
+    * node's bytes in place: they are not copied, and not written to.
     */
-  private def readForUpsert(nodeKey: NodeHash, incoming: NodeEncoded): Option[(StoredNode, StoredNodeSnapshot)] =
-    nodeStorage.get(nodeKey).map { stored =>
+  private def readForUpsert(
+      nodeKey: NodeHash,
+      incoming: NodeEncoded,
+      record: Option[NodeEncoded]
+  ): Option[(StoredNode, StoredNodeSnapshot)] =
+    record.map { stored =>
       val decoded =
         try Right(storedNodeFromBytes(stored))
         catch case NonFatal(e) => Left(e)
       decoded match
         case Right(sn) =>
-          if !java.util.Arrays.equals(sn.nodeEncoded.toArray, incoming) &&
+          if !sameBytes(sn.nodeEncoded, incoming) &&
             hashesTo(incoming, nodeKey) && !hashesTo(sn.nodeEncoded.toArray, nodeKey)
           then
             logReplacedJunk(nodeKey)
@@ -261,13 +308,22 @@ class ReferenceCountNodeStorage(
   private def hashesTo(bytes: Array[Byte], key: NodeHash): Boolean =
     java.util.Arrays.equals(kec256(bytes), key.toArray)
 
+  /** `stored` and `incoming` hold the same bytes. Lengths first, so most differing nodes are told apart without
+    * touching the bytes; `toArrayUnsafe` is the ByteString's own array when it is a whole one, a copy otherwise.
+    * Read-only either way.
+    */
+  private def sameBytes(stored: ByteString, incoming: Array[Byte]): Boolean =
+    stored.length == incoming.length && java.util.Arrays.equals(stored.toArrayUnsafe(), incoming)
+
   private def prepareRemovalChanges(
       toRemove: Seq[NodeHash],
       changes: Map[NodeHash, (StoredNode, StoredNodeSnapshot)],
-      blockNumber: BigInt
+      blockNumber: BigInt,
+      stored: NodeHash => Option[NodeEncoded]
   ): Changes =
     toRemove.foldLeft(changes) { (storedNodes, nodeKey) =>
-      val maybeStoredNode: Option[(StoredNode, StoredNodeSnapshot)] = getFromChangesOrStorage(nodeKey, storedNodes)
+      val maybeStoredNode: Option[(StoredNode, StoredNodeSnapshot)] =
+        getFromChangesOrStorage(nodeKey, storedNodes, stored)
 
       maybeStoredNode.fold(storedNodes) { case (storedNode, snapshot) =>
         storedNodes + (nodeKey -> ((storedNode.decrementReferences(1, blockNumber), snapshot)))
@@ -293,12 +349,13 @@ class ReferenceCountNodeStorage(
 
   private def getFromChangesOrStorage(
       nodeKey: NodeHash,
-      storedNodes: Changes
+      storedNodes: Changes,
+      stored: NodeHash => Option[NodeEncoded]
   ): Option[(StoredNode, StoredNodeSnapshot)] =
     storedNodes
       .get(nodeKey)
       .orElse(
-        nodeStorage.get(nodeKey).map(unwrapStored(nodeKey, _)).map(sn => sn -> StoredNodeSnapshot(nodeKey, Some(sn)))
+        stored(nodeKey).map(unwrapStored(nodeKey, _)).map(sn => sn -> StoredNodeSnapshot(nodeKey, Some(sn)))
       )
 
   /** The wrapper stored under `nodeKey`, read to count a reference to it. One that does not unwrap is a corrupt node,
@@ -319,6 +376,9 @@ class ReferenceCountNodeStorage(
 object ReferenceCountNodeStorage extends PruneSupport with Logger:
 
   val nodeKeyLength = 32
+
+  /** How many stored records one batched read of an update asks for at most (see `storedRecords`). */
+  private[storage] val MaxKeysPerRead = 512
 
   private def logReplacedJunk(nodeKey: NodeHash): Unit =
     log.warn(
