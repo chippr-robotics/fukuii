@@ -4126,7 +4126,10 @@ class RegularSyncSpec
 
           importBatch(executed)
 
-          newHeads.receiveMessages(2, 5.seconds) shouldBe executed.map(b => Topic.Publish(NewBlockImported(b)))
+          // B-1060: the first block told carries the block the reorganisation took off, for its logs as removed
+          newHeads.receiveMessages(2, 5.seconds) shouldBe executed.zipWithIndex.map((b, i) =>
+            Topic.Publish(NewBlockImported(b, removed = if i == 0 then List(movedOff) else Nil))
+          )
           removedFromThePool() shouldBe onto.map(_.body.transactionList)
           takenBackByThePool() shouldBe List(movedOff.body.transactionList)
           noneTold()
@@ -4146,7 +4149,10 @@ class RegularSyncSpec
 
           importBatch(executed)
 
-          newHeads.receiveMessages(2, 5.seconds) shouldBe executed.map(b => Topic.Publish(NewBlockImported(b)))
+          // B-1060: the first block told carries the block the reorganisation took off, for its logs as removed
+          newHeads.receiveMessages(2, 5.seconds) shouldBe executed.zipWithIndex.map((b, i) =>
+            Topic.Publish(NewBlockImported(b, removed = if i == 0 then List(movedOff) else Nil))
+          )
           removedFromThePool() shouldBe onto.map(_.body.transactionList)
           takenBackByThePool() shouldBe List(ownBlock.body.transactionList)
           noneTold()
@@ -4228,7 +4234,10 @@ class RegularSyncSpec
 
           importBatch(batch)
 
-          newHeads.receiveMessages(2, 5.seconds) shouldBe executed.map(b => Topic.Publish(NewBlockImported(b)))
+          // B-1060: the first block told carries the block the reorganisation took off, for its logs as removed
+          newHeads.receiveMessages(2, 5.seconds) shouldBe executed.zipWithIndex.map((b, i) =>
+            Topic.Publish(NewBlockImported(b, removed = if i == 0 then List(movedOff) else Nil))
+          )
           val rewound: InvalidateBlocksFrom = fetcherRewound()
           rewound.fromBlock shouldBe failing.number.value
           rewound.toBlacklist shouldBe Some(failing.number.value)
