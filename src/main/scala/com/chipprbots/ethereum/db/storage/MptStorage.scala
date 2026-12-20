@@ -150,10 +150,11 @@ class SerializingMptStorage(
     *
     * Copies, so nothing else holding the array can change what is compared. Bounded by `ownWritesBudget`; past it,
     * writes are not remembered and their reads are hashed. Held as long as the instance, as a staged block's write
-    * buffer holds the same nodes.
+    * buffer holds the same nodes. Keyed by [[NodeKey]], which hashes a key once (B-1077): a `ByteString` key hashed its
+    * 32 bytes boxed on every write and every read.
     */
-  private val ownWrites: Option[java.util.concurrent.ConcurrentHashMap[ByteString, Array[Byte]]] =
-    Option.when(ownWritesBudget > 0)(new java.util.concurrent.ConcurrentHashMap[ByteString, Array[Byte]]())
+  private val ownWrites: Option[java.util.concurrent.ConcurrentHashMap[NodeKey, Array[Byte]]] =
+    Option.when(ownWritesBudget > 0)(new java.util.concurrent.ConcurrentHashMap[NodeKey, Array[Byte]]())
   private val ownWritesBytes = new java.util.concurrent.atomic.AtomicLong
   private val readsOfOwnWrites = new java.util.concurrent.atomic.AtomicLong
 
@@ -163,16 +164,18 @@ class SerializingMptStorage(
   private def rememberOwnWrites(written: Seq[(ByteString, Array[Byte])]): Unit =
     ownWrites.foreach { held =>
       written.foreach { case (hash, encoded) =>
-        if ownWritesBytes.get + encoded.length <= ownWritesBudget && !held.containsKey(hash) then
-          ownWritesBytes.addAndGet(encoded.length.toLong)
-          held.put(hash, encoded.clone())
+        if ownWritesBytes.get + encoded.length <= ownWritesBudget then
+          val key = new NodeKey(hash)
+          if !held.containsKey(key) then
+            ownWritesBytes.addAndGet(encoded.length.toLong)
+            held.put(key, encoded.clone())
       }
     }
 
   /** `encoded`, read under `key`, is an encoding this instance wrote there, so its hash is `key` ([[ownWrites]]). */
   private def wroteThese(key: ByteString, encoded: NodeEncoded): Boolean =
     ownWrites.exists { held =>
-      val own = held.get(key)
+      val own = held.get(new NodeKey(key))
       val same = (own ne null) && java.util.Arrays.equals(own, encoded)
       if same then readsOfOwnWrites.incrementAndGet()
       same

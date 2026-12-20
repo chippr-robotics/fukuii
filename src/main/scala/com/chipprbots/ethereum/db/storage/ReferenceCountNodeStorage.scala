@@ -220,6 +220,11 @@ class ReferenceCountNodeStorage(
     * lock for the whole batch, and a bulk load or a heal chain sends updates of thousands of nodes.
     *
     * With `pointReads` the update reads each record when it needs it, as before.
+    *
+    * The keys are deduplicated and looked up through [[NodeKey]], which hashes each key once (B-1077). Keyed on the
+    * `ByteString` itself, the `distinct`, the map's put and its get each hashed the 32 bytes boxed, byte by byte: in
+    * the B-1048 profile this method spent more import CPU on that than on its reads. The keys are read in the order
+    * they are first met, as before.
     */
   private def storedRecords(
       toUpsert: Seq[(NodeHash, NodeEncoded)],
@@ -227,16 +232,29 @@ class ReferenceCountNodeStorage(
   ): NodeHash => Option[NodeEncoded] =
     if pointReads then nodeStorage.get
     else
-      val keys = (toUpsert.iterator.map(_._1) ++ toRemove.iterator).distinct.toVector
-      val found = new java.util.HashMap[NodeHash, Option[NodeEncoded]](math.max(16, keys.size * 2))
-      keys.grouped(MaxKeysPerRead).foreach { chunk =>
+      val found = new java.util.HashMap[NodeKey, Option[NodeEncoded]](math.max(16, (toUpsert.size + toRemove.size) * 2))
+      val distinct = new scala.collection.mutable.ArrayBuffer[NodeKey](toUpsert.size + toRemove.size)
+      def meet(key: NodeHash): Unit =
+        val nodeKey = new NodeKey(key)
+        // None until the read below replaces it; `putIfAbsent` answers null only for a key not met before.
+        if found.putIfAbsent(nodeKey, None) == null then distinct += nodeKey
+      toUpsert.foreach(upsert => meet(upsert._1))
+      toRemove.foreach(meet)
+      var from = 0
+      while from < distinct.size do
+        val until = math.min(from + MaxKeysPerRead, distinct.size)
+        val chunk = distinct.view.slice(from, until).map(_.hash).toVector
         val read = nodeStorage.multiGet(chunk)
         if read.size != chunk.size then
           throw new IllegalStateException(s"multiGet returned ${read.size} records for ${chunk.size} keys")
-        chunk.lazyZip(read).foreach((key, record) => found.put(key, record))
-      }
+        var i = from
+        read.foreach { record =>
+          found.put(distinct(i), record)
+          i += 1
+        }
+        from = until
       key =>
-        val record = found.get(key)
+        val record = found.get(new NodeKey(key))
         // Every key the update looks up is in the batch; a miss here is a bug, and is read as before, not guessed.
         if record eq null then nodeStorage.get(key) else record
 
