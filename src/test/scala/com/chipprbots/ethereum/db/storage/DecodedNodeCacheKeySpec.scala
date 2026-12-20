@@ -30,7 +30,7 @@ class DecodedNodeCacheKeySpec extends AnyFlatSpec with Matchers:
       other(i) = (other(i) ^ 1).toByte
       (base == DecodedNodeCache.Key(1L, ByteString(other))) shouldBe false
     }
-    (base == "x") shouldBe false
+    base.equals("x") shouldBe false
   }
 
   "ByteBoundedLru with Key" should "get, replace, remove and evict by recency as before" taggedAs UnitTest in {

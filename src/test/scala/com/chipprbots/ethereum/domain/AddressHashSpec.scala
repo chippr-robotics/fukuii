@@ -38,7 +38,7 @@ class AddressHashSpec extends AnyFlatSpec with Matchers:
     concatenated.hashCode shouldBe compact.hashCode
     padded shouldBe Address(ByteString(Array.fill[Byte](10)(0) ++ raw.drop(10)))
     (compact == padded) shouldBe false
-    (compact == "not an address") shouldBe false
+    compact.equals("not an address") shouldBe false
   }
 
   it should "differ on any single-byte difference" taggedAs UnitTest in {
