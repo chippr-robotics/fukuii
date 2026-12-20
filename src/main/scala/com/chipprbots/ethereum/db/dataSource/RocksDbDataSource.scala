@@ -282,7 +282,9 @@ class RocksDbDataSource(
     finally dbLock.readLock().unlock()
 
   /** Batch point-lookup via a single JNI call. Amortises per-call overhead and bloom-filter evaluation across the
-    * batch; up to 16 keys per branch node in the healing DFS. Null entries in the result list indicate a cache miss.
+    * batch; up to 16 keys per branch node in the healing DFS, up to 512 per reference-count update (B-1074). Null
+    * entries in the result list indicate an absent key. Read with the same options as [[getOptimized]] (the configured
+    * checksum check), so a batch reads exactly what its keys read one at a time.
     */
   override def multiGetOptimized(namespace: Namespace, keys: Seq[Array[Byte]]): Seq[Option[Array[Byte]]] =
     if keys.isEmpty then Seq.empty
@@ -294,7 +296,7 @@ class RocksDbDataSource(
         val handle = handles(namespace)
         val cfList = java.util.Collections.nCopies(keys.size, handle)
         val keyList = keys.asJava
-        db.multiGetAsList(cfList, keyList).asScala.map(Option(_)).toSeq
+        db.multiGetAsList(readOptions, cfList, keyList).asScala.map(Option(_)).toSeq
       catch
         case error: RocksDbDataSourceClosedException => throw error
         case NonFatal(error) =>

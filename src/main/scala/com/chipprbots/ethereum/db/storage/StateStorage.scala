@@ -261,10 +261,15 @@ class ArchiveStateStorage(private val nodeStorage: NodeStorage) extends StateSto
     new SerializingMptStorage(new ArchiveNodeStorage(nodeStorage))
 
   /** Write-through as before; adds the prefetch reader (an archive node keeps no decoded-node cache, so the reader only
-    * warms the database's own caches).
+    * warms the database's own caches). The storage reads back the nodes the block wrote without hashing them again
+    * (B-1074, see `SerializingMptStorage.ownWrites`); with no decoded-node cache, an archive node reads them from the
+    * database each time.
     */
   override def stageBlock(bn: BigInt): StagedBlockState =
-    val backing = getBackingStorage(bn)
+    val backing = new SerializingMptStorage(
+      new ArchiveNodeStorage(nodeStorage),
+      ownWritesBudget = SerializingMptStorage.StagedOwnWritesBudget
+    )
     new StagedBlockState:
       override def storage: MptStorage = backing
       override def pending: Option[DataSourceBatchUpdate] = None
@@ -440,7 +445,9 @@ class ReferenceCountedStateStorage(
     // read of the buffered writes below goes through `pending`, which writes it first.
     val counted = new ReferenceCountNodeStorage(buffered, bn, trackNetDeltas = true, holdDeathRow = true)
     new StagedBlockState:
-      override val storage: MptStorage = new SerializingMptStorage(counted, decodedNodes)
+      // Reads back the nodes the block wrote without hashing them again (B-1074, `SerializingMptStorage.ownWrites`).
+      override val storage: MptStorage =
+        new SerializingMptStorage(counted, decodedNodes, SerializingMptStorage.StagedOwnWritesBudget)
       override def pending: Option[DataSourceBatchUpdate] =
         counted.flushDeathRow()
         Option.when(!buffered.isEmpty)(buffered.pending)

@@ -124,11 +124,59 @@ trait MptStorage:
       case Seq(raw)                => !NodeFault.provablyBad(hash, raw)
       case _                       => false
 
-class SerializingMptStorage(storage: NodesKeyValueStorage, val executionCache: Option[DecodedNodeCache] = None)
-    extends MptStorage:
+/** @param ownWritesBudget
+  *   bytes of node encodings this instance may remember from its own trie writes, to read them back without hashing
+  *   them again (see [[get]]); 0 remembers nothing. Only a store that lives for one block sets it (`stageBlock`): an
+  *   instance that lives through a bulk load would hold the whole state.
+  */
+class SerializingMptStorage(
+    storage: NodesKeyValueStorage,
+    val executionCache: Option[DecodedNodeCache] = None,
+    ownWritesBudget: Long = 0L
+) extends MptStorage:
 
   /** The node store this one serializes onto, for tests that look at what an instance retains. */
   private[storage] def backing: NodesKeyValueStorage = storage
+
+  /** Encodings this instance's trie writes stored, by the hash the collapse computed from them (B-1074).
+    *
+    * Before Byzantium every transaction persists the trie, and the next one reads the nodes it wrote straight back
+    * (they are new hashes, so the decoded-node cache has not seen them): one keccak per node read, to check bytes this
+    * process hashed a moment before. The read check was 8.8% of import CPU in the ETC DoS blocks (B-1048), these reads
+    * a part of it. A read whose bytes are, byte for byte, an encoding held here is known to hash to its key, since the
+    * collapse took the key as the keccak of exactly these bytes; any other read is hashed as before. Nothing passed in
+    * is trusted: the key is never taken for the hash of bytes that were not hashed here, and [[storeRawNodes]] (nodes
+    * from peers) adds nothing.
+    *
+    * Copies, so nothing else holding the array can change what is compared. Bounded by `ownWritesBudget`; past it,
+    * writes are not remembered and their reads are hashed. Held as long as the instance, as a staged block's write
+    * buffer holds the same nodes.
+    */
+  private val ownWrites: Option[java.util.concurrent.ConcurrentHashMap[ByteString, Array[Byte]]] =
+    Option.when(ownWritesBudget > 0)(new java.util.concurrent.ConcurrentHashMap[ByteString, Array[Byte]]())
+  private val ownWritesBytes = new java.util.concurrent.atomic.AtomicLong
+  private val readsOfOwnWrites = new java.util.concurrent.atomic.AtomicLong
+
+  /** Reads this instance answered without a keccak, because they returned an encoding it wrote (for tests). */
+  private[storage] def ownWriteReads: Long = readsOfOwnWrites.get
+
+  private def rememberOwnWrites(written: Seq[(ByteString, Array[Byte])]): Unit =
+    ownWrites.foreach { held =>
+      written.foreach { case (hash, encoded) =>
+        if ownWritesBytes.get + encoded.length <= ownWritesBudget && !held.containsKey(hash) then
+          ownWritesBytes.addAndGet(encoded.length.toLong)
+          held.put(hash, encoded.clone())
+      }
+    }
+
+  /** `encoded`, read under `key`, is an encoding this instance wrote there, so its hash is `key` ([[ownWrites]]). */
+  private def wroteThese(key: ByteString, encoded: NodeEncoded): Boolean =
+    ownWrites.exists { held =>
+      val own = held.get(key)
+      val same = (own ne null) && java.util.Arrays.equals(own, encoded)
+      if same then readsOfOwnWrites.incrementAndGet()
+      same
+    }
 
   /** This storage with its state storage's decoded-node cache in front, for BLOCK EXECUTION only. Everything else
     * (SNAP, healing, recovery, presence checks) keeps using the storage itself, which never consults the cache.
@@ -145,7 +193,8 @@ class SerializingMptStorage(storage: NodesKeyValueStorage, val executionCache: O
     * key are never decoded. Only a junk value that is no list was caught before; a list under the wrong hash decoded,
     * and execution read a wrong account or slot from it, so an honest block failed its state root and its peer was
     * blamed. Every read that reaches the store pays for one hash: block execution reads through the decoded-node cache
-    * ([[cachedForExecution]]), so only its misses do.
+    * ([[cachedForExecution]]), so only its misses do, and of those not a read of bytes this instance wrote itself
+    * ([[ownWrites]]: their hash was computed from them when they were written).
     */
   override def get(nodeId: Array[Byte]): MptNode =
     val key = ByteString(nodeId)
@@ -153,7 +202,7 @@ class SerializingMptStorage(storage: NodesKeyValueStorage, val executionCache: O
       storage.get(key) match
         case None => throw new MissingRootNodeException(key)
         case Some(nodeEncoded) =>
-          if NodeFault.provablyBad(key, RawNodeRead.Bytes(nodeEncoded)) then
+          if !wroteThese(key, nodeEncoded) && NodeFault.provablyBad(key, RawNodeRead.Bytes(nodeEncoded)) then
             throw SerializingMptStorage.corrupt(key, NodeFault.BadKeccak.describe)
           // Bytes that hash to their key and do not decode throw here, a corrupt node with what decoding threw.
           MptStorage.decodeNode(nodeEncoded, nodeId)
@@ -168,6 +217,8 @@ class SerializingMptStorage(storage: NodesKeyValueStorage, val executionCache: O
     val (collapsed, toUpdate) = MptStorage.collapseNode(newRoot)
     val toBeRemoved = toRemove.map(n => ByteString(n.hash))
     storage.update(toBeRemoved, toUpdate)
+    // After the write returns: the collapse hashed every encoding it emits, and the key it gives is that hash.
+    rememberOwnWrites(toUpdate)
     collapsed
 
   override def persist(): Unit =
@@ -204,6 +255,12 @@ class SerializingMptStorage(storage: NodesKeyValueStorage, val executionCache: O
     storage.update(Seq.empty, nodes)
 
 object SerializingMptStorage extends Logger:
+
+  /** Bytes of its own trie writes a staged block's storage remembers at most (see `SerializingMptStorage.ownWrites`). A
+    * DoS-era ETC block writes tens of MB of nodes, which its write buffer holds anyway; past this the reads are hashed,
+    * as before.
+    */
+  val StagedOwnWritesBudget: Long = 64L * 1024 * 1024
 
   /** How many corrupt hashes are remembered as already logged. A blocked import retries every 30 s and RPC can read the
     * same account at any rate, so each hash is logged once; past this many the least recently met is forgotten, and at
