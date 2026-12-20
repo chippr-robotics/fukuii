@@ -511,13 +511,17 @@ class StxLedgerSpec extends AnyFlatSpec with Matchers with EitherValues with Log
     UnitTest,
     StateTest
   ) in new HiveGraphQLScenarioSetup:
-    // Frontier: PUSH1 0 x5, ADDRESS, PUSH1 0x40, GAS, SUB, CALL, STOP. It calls itself with all its gas but 64.
+    // Frontier: PUSH1 0, SLOAD, PUSH1 1, ADD, PUSH1 0, SSTORE (a count of the frames that ran), then PUSH1 0 x5,
+    // ADDRESS, PUSH1 0x40, GAS, SUB, CALL, STOP: it calls itself with all its gas but 64. The count, read from the world
+    // the execution leaves, is 1,025 when frames at call depths 0 to 1,024 ran. (A tracer is not used: on these paths
+    // it sees the top-level frame only.)
     val deepAddress: Address = Address(0xdee9)
-    val deepCode: ByteString = ByteString(Hex.decode("600060006000600060003060405a03f100"))
+    val deepCode: ByteString = ByteString(Hex.decode("600054600101600055" + "600060006000600060003060405a03f100"))
     val world: InMemoryWorldStateProxy =
       worldWithAccount.saveAccount(deepAddress, Account.empty()).saveCode(deepAddress, deepCode)
+    // 1,025 nonzero-to-nonzero SSTOREs at 5,000 gas each do not fit the block's 1,000,000; the execution checks no limit
     val tx: LegacyTransaction =
-      LegacyTransaction(0, GasPrice.Zero, lastBlockGasLimit, deepAddress, 0, ByteString.empty)
+      LegacyTransaction(0, GasPrice.Zero, GasAmount(10_000_000L), deepAddress, 0, ByteString.empty)
     val stx: SignedTransaction = SignedTransaction(tx, noSignature)
     val stxWithSender: SignedTransactionWithSender = SignedTransactionWithSender(stx, fromAddress)
     val ledger: StxLedger = stxLedger
@@ -536,17 +540,14 @@ class StxLedgerSpec extends AnyFlatSpec with Matchers with EitherValues with Log
       thread.join()
       outcome.get.fold(e => throw e, identity)
 
-    val tracer = new com.chipprbots.ethereum.vm.DeepCalls.DepthTracer
-    val traced: TxResult =
-      onSmallStack(ledger.simulateTransactionWithTracer(stxWithSender, block32Header, world, Some(tracer)))
-    traced.vmError shouldBe None
-    tracer.deepest shouldBe com.chipprbots.ethereum.vm.EvmConfig.MaxCallDepth
+    def frames(result: TxResult): BigInt = result.worldState.getStorage(deepAddress).load(0)
 
     val called: TxResult = onSmallStack(ledger.simulateTransaction(stxWithSender, block32Header, world))
     val imported: TxResult = onSmallStack(preparator.executeTransaction(stx, fromAddress, block32Header, world))
     called.vmError shouldBe None
     imported.vmError shouldBe None
-    called.gasUsed shouldBe traced.gasUsed
+    frames(called) shouldBe BigInt(com.chipprbots.ethereum.vm.EvmConfig.MaxCallDepth + 1)
+    frames(imported) shouldBe frames(called)
     imported.gasUsed shouldBe called.gasUsed
 
   // migrated from old LedgerSpec

@@ -2,13 +2,13 @@ package com.chipprbots.ethereum
 
 import java.util.concurrent.atomic.AtomicReference
 
-import scala.annotation.tailrec
-import scala.concurrent.duration.*
-import scala.util.control.NonFatal
-
 import cats.effect.unsafe.FukuiiRuntimeAccess
 import cats.effect.unsafe.IORuntime
 import cats.effect.unsafe.IORuntimeConfig
+
+import scala.annotation.tailrec
+import scala.concurrent.duration.*
+import scala.util.control.NonFatal
 
 import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.vm.NativeBackends
