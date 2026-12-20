@@ -1937,6 +1937,32 @@ trait EngineApiBuilder extends Logger:
       )
   )
 
+  /** The forks this node crossed live in this process (spec 036 FR-009): the observer writes it, the TUI reads it. */
+  lazy val forkCrossingRecord: com.chipprbots.ethereum.forkbanner.ForkCrossingRecord =
+    new com.chipprbots.ethereum.forkbanner.ForkCrossingRecord
+
+  /** `fukuii.fork-banner`, with `logging.json-output` (spec 036 FR-004, FR-006, FR-013). */
+  lazy val forkBannerConfig: com.chipprbots.ethereum.forkbanner.ForkBannerConfig =
+    com.chipprbots.ethereum.forkbanner.ForkBannerConfig.load(instanceConfig.config, ConfigFactory.load())
+
+  /** Starts the fork crossing observer on the block topic (spec 036), unless `fukuii.fork-banner.enabled` is off. It
+    * reads the head it starts from, so it is started once the genesis is loaded and before the sync imports.
+    */
+  def startForkCrossingObserver(): Unit =
+    if forkBannerConfig.enabled then
+      import com.chipprbots.ethereum.forkbanner.ForkCrossingObserver
+      val chain = ForkCrossingObserver.Chain(
+        networkName = instanceConfig.blockchains.network,
+        config = blockchainConfig,
+        bestHeader = () => blockchainReader.getBestBlockHeader,
+        parentOf = header => blockchainReader.getBlockHeaderByHash(header.parentHash),
+        genesis = () => blockchainReader.genesisHeader
+      )
+      val observer =
+        classicSystem.spawn(ForkCrossingObserver(chain, forkBannerConfig, forkCrossingRecord), "fork-crossing-observer")
+      blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic
+        .Subscribe(observer.narrow[com.chipprbots.ethereum.jsonrpc.NewBlockImported])
+
   /** The recovery of a state that is no longer held, on the unified layout only (spec 018 C4d part 3). It covers
     * `state.recovery.max-blocks`, and no more than half of `state.overlay.max-forward-layers`: its layers are kept
     * beside the others, which a recovery the size of the whole budget would push out (beacon), until the pins of a long

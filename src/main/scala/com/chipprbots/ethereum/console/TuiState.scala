@@ -5,6 +5,8 @@ import java.time.Instant
 
 import org.apache.pekko.util.ByteString
 
+import com.chipprbots.ethereum.forkbanner.ForkCrossing
+
 /** How the TUI moves (spec 027 FR-012, research §4.5). */
 enum Motion:
   /** Ripple, pulse, spinner, splash and celebration, at 4 fps while anything moves. */
@@ -15,6 +17,15 @@ enum Motion:
 
   /** `p`: like [[Reduced]], and the frame counter stops; polling continues, so values still change. */
   case Paused
+
+/** A live fork crossing on screen (spec 036 FR-010).
+  *
+  * @param since
+  *   the snapshot time it was first read at: it closes [[TuiState.ForkEventFor]] later
+  * @param startTick
+  *   the frame it was first drawn at: its animation counts from it
+  */
+final case class ForkEvent(crossing: ForkCrossing, since: Instant, startTick: Long)
 
 /** What the synced Blocks row draws on a catch-up (spec 027 FR-014, Q8, research §3.8). */
 enum Catchup:
@@ -48,6 +59,11 @@ enum Catchup:
   *   the tick of a later catch-up's quiet frame
   * @param celebrated
   *   the celebration has started once in this process (Q8)
+  * @param forkEvent
+  *   the live fork crossing on screen (spec 036 FR-010), for [[TuiState.ForkEventFor]] after it is first read; Esc
+  *   closes it
+  * @param forkCrossingsSeen
+  *   how many of the node's live crossings this state has read: one beyond them starts the fork event
   * @param lastAdvanceAt
   *   when the current block last moved; a bar unchanged for [[TuiState.StallAfter]] is stalled
   * @param view
@@ -121,6 +137,8 @@ case class TuiState(
     celebrationStartedTick: Option[Long] = None,
     backAtHeadTick: Option[Long] = None,
     celebrated: Boolean = false,
+    forkEvent: Option[ForkEvent] = None,
+    forkCrossingsSeen: Int = 0,
     lastAdvanceAt: Option[Instant] = None,
     view: TuiView = TuiView.Overview,
     helpOpen: Boolean = false,
@@ -316,11 +334,16 @@ case class TuiState(
     }
     celebration.orElse(backAtHeadTick.filter(_ == tick).map(_ => Catchup.BackAtHead))
 
-  /** The header band flashes on frames 2–6 of the celebration (§3.8); never under reduced motion. */
+  /** The header band flashes on frames 2–6 of the celebration (§3.8), and of a fork event (spec 036); never under
+    * reduced motion.
+    */
   def headerFlash: Boolean = catchup.exists {
     case Catchup.Celebrating(frame) => HeaderFlashFrames.contains(frame)
     case _                          => false
-  }
+  } || (motion == Motion.Full && forkEvent.exists(e => HeaderFlashFrames.contains((tick - e.startTick).toInt)))
+
+  /** How many frames the fork event has been on screen: its animation's clock, which stops while paused. */
+  def forkEventFrame: Long = forkEvent.fold(0L)(e => (tick - e.startTick).max(0L))
 
   // Update methods return new instances (immutable)
   def withNetworkName(name: String): TuiState = copy(networkName = name)
@@ -383,6 +406,14 @@ case class TuiState(
         // running is one that stopped.
         minerSeenRunning = minerSeenRunning || status.local.mining.flatMap(_.minerRunning).contains(true)
       )
+    // A live fork crossing the node recorded since the last snapshot starts the fork event (spec 036 FR-010), unless
+    // the operator turned it off (FR-013); one on screen closes after ForkEventFor.
+    val crossings = status.local.forkCrossings
+    val shown = forkEvent.filter(e => Duration.between(e.since, status.now).compareTo(ForkEventFor) < 0)
+    val event =
+      if crossings.size > forkCrossingsSeen && nodeSettings.forkEvent then
+        crossings.lastOption.map(ForkEvent(_, status.now, tick)).orElse(shown)
+      else shown
     val caughtUp = bestBlock > 0 && !isSynchronized && next.isSynchronized
     val moved =
       if !caughtUp then next
@@ -390,12 +421,19 @@ case class TuiState(
       else if !celebrated then next.copy(celebrationStartedTick = Some(tick), celebrated = true)
       else next.copy(backAtHeadTick = Some(tick))
     // Since when each health check has been in its state (spec 029 FR-045), by the snapshot's clock.
-    moved.copy(healthSince = Health.since(moved, healthSince))
+    moved.copy(
+      healthSince = Health.since(moved, healthSince),
+      forkEvent = event,
+      forkCrossingsSeen = crossings.size.max(forkCrossingsSeen)
+    )
 
   /** The next frame: the counter moves on (unless paused), then the latest snapshot, if any, applies. */
   def nextFrame(snapshot: Option[NodeStatusSnapshot]): TuiState =
     val ticked = if motion == Motion.Paused then this else copy(tick = tick + 1)
-    snapshot.fold(ticked)(ticked.withStatus)
+    // the fork event closes on the frame clock too, so a probe that stops answering does not hold it open (spec 036)
+    val aged =
+      ticked.copy(forkEvent = forkEvent.filter(e => Duration.between(e.since, now).compareTo(ForkEventFor) < 0))
+    snapshot.fold(aged)(aged.withStatus)
 
   /** `p`: pause, or resume to `configured` motion. Pausing cancels a celebration on screen (FR-014). */
   def togglePause(configured: Motion): TuiState =
@@ -697,7 +735,8 @@ case class NodeSettings(
     wsPort: Int = 0,
     ipcEnabled: Boolean = false,
     engineEnabled: Boolean = false,
-    enginePort: Int = 0
+    enginePort: Int = 0,
+    forkEvent: Boolean = true
 )
 
 /** A handshaked peer, as the peer manager's `GetPeersCmd` reports it (`network/Peer.scala`).
@@ -776,7 +815,8 @@ final case class LocalSample(
     rpc: Option[RpcSample] = None,
     system: Option[SystemSample] = None,
     storage: Option[StorageSample] = None,
-    stratum: Option[StratumSample] = None
+    stratum: Option[StratumSample] = None,
+    forkCrossings: Seq[ForkCrossing] = Nil
 )
 
 /** A JSON-RPC transport (spec 029 FR-039). */
@@ -1154,6 +1194,11 @@ object TuiState:
 
   /** Progress unchanged this long, in snapshot time, is a stall (§4.1, §2.3). */
   val StallAfter: Duration = Duration.ofSeconds(120)
+
+  /** How long a fork event stays on screen (spec 036 FR-010): long enough to read and screenshot, short enough that the
+    * dashboard is not hidden for long; the status rows above it keep updating meanwhile.
+    */
+  val ForkEventFor: Duration = Duration.ofSeconds(30)
 
   /** The celebration's length in frames: 3 s at 4 fps (§3.8). */
   val CelebrationFrames: Int = 12

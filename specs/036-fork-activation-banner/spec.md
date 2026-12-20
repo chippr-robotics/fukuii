@@ -1,12 +1,12 @@
 # Feature Specification: Fork Activation Banner
 
-**Feature Branch**: none yet
+**Feature Branch**: `claude/wonderful-fermi-87r4h7`
 
 **Created**: 2026-12-15
 
-**Status**: Draft (2026-12-15). Written after Amsterdam went live on Hoodi; the TUI presentation (User Story 3) is open for exploration before planning.
+**Status**: Active (2026-12-19). US1–US4 are implemented in one PR (plan.md, tasks.md); the devnet, full-sync and first-live-fork gates (T019–T021) remain.
 
-**In flight**: B-936 (cloud session zen-meitner), spec PR pending
+**In flight**: B-936 (`claude/wonderful-fermi-87r4h7`)
 
 **Release**: targets the release before the next live fork fukuii follows (Glamsterdam on its remaining networks, Hegotá, or Wasp)
 
