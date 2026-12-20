@@ -326,12 +326,16 @@ object ReferenceCountedStateStorage extends com.chipprbots.ethereum.utils.Logger
 /** @param nodesMayBeDeleted
   *   asked at each prune whether it may delete trie nodes (#1692, see [[RefCountTrust]]). The default says no: a caller
   *   that vouches for the counts of its store passes `() => true`. A throw is read as no.
+  * @param pruneReadsBatched
+  *   whether a prune reads its death row's nodes in batches (B-1073, see `ReferenceCountNodeStorage.pruneReporting`).
+  *   False is the old per-node read, for the test that compares the two; every production caller leaves it true.
   */
 class ReferenceCountedStateStorage(
     private val nodeStorage: NodeStorage,
     private val pruningHistory: BigInt,
     decodedNodeCacheBytes: Long = com.chipprbots.ethereum.utils.StateReadCacheConfig.decodedNodeCacheBytes,
-    nodesMayBeDeleted: () => Boolean = () => false
+    nodesMayBeDeleted: () => Boolean = () => false,
+    pruneReadsBatched: Boolean = true
 ) extends StateStorage:
   override def forcePersist(reason: FlushSituation): Boolean = true
 
@@ -393,7 +397,8 @@ class ReferenceCountedStateStorage(
           blockToPrune,
           nodeStorage,
           inMemory = blockToPrune > currentBestSavedBlock,
-          deleteNodes = deleteNodes
+          deleteNodes = deleteNodes,
+          batchedReads = pruneReadsBatched
         )
       // Evict AFTER the delete. A concurrent reader (Engine API newPayload runs without the regular-sync importer's
       // serialisation) may still re-read a node just before the delete; DecodedNodeCache.putIfCurrent drops such an

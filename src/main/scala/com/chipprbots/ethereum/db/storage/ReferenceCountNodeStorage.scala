@@ -362,19 +362,24 @@ object ReferenceCountNodeStorage extends PruneSupport with Logger:
     * node, and a store that a de-duplicating writer filled (SNAP heal, the checkpoint importer) has counts that are too
     * low where a subtree is shared, so a node at zero may be one another position still reads. The nodes it kept are
     * counted in [[PruningMetrics]]: that is the disk this costs.
+    *
+    * `batchedReads` (B-1073) reads the death row's nodes [[PruneReadChunkSize]] at a time through `multiGet` (one
+    * RocksDB `multiGetAsList` per chunk) instead of one `get` per node. The reads, the decisions and the write are the
+    * same; false is the old per-node read, kept as the reference the differential test compares against.
     */
   def pruneReporting(
       blockNumber: BigInt,
       nodeStorage: NodesStorage,
       inMemory: Boolean,
-      deleteNodes: Boolean = true
+      deleteNodes: Boolean = true,
+      batchedReads: Boolean = true
   ): Seq[NodeHash] =
     log.debug(s"Pruning block $blockNumber")
 
     var removed: Seq[NodeHash] = Nil
     withSnapshotCount(blockNumber, nodeStorage) { (snapshotsCountKey, snapshotCount) =>
       val deathRowKey = drRowKey(blockNumber)
-      val candidates = getNodesToBeRemovedInPruning(blockNumber, deathRowKey, nodeStorage)
+      val candidates = getNodesToBeRemovedInPruning(blockNumber, deathRowKey, nodeStorage, batchedReads)
       val toBeRemoved: Seq[NodeHash] = if deleteNodes then candidates.map(_._1) else Nil
       if !deleteNodes && candidates.nonEmpty then
         PruningMetrics.recordRetained(candidates.size, candidates.iterator.map(_._2.toLong).sum)
@@ -602,19 +607,33 @@ object ReferenceCountNodeStorage extends PruneSupport with Logger:
   private def getNodesToBeRemovedInPruning(
       blockNumber: BigInt,
       deadRowKey: ByteString,
-      nodeStorage: NodesStorage
+      nodeStorage: NodesStorage,
+      batchedReads: Boolean
   ): Seq[(NodeHash, Int)] =
     var nodesToRemove = List.empty[(NodeHash, Int)]
     val deathRow = getDeathRow(deadRowKey, nodeStorage).grouped(nodeKeyLength)
 
-    deathRow.foreach { key =>
-      for
-        node <- nodeStorage.get(key).map(storedNodeFromBytes)
-        if node.references == 0 && node.lastUsedByBlock <= blockNumber
-      yield nodesToRemove = (key -> node.nodeEncoded.size) :: nodesToRemove
-    }
+    // Every entry of the row in row order, duplicates included (a node that died twice in the block is listed twice),
+    // decoded as it is reached: the same list, and the same first throw for a wrapper that does not unwrap.
+    def consider(key: NodeHash, stored: Option[Array[Byte]]): Unit =
+      stored.map(storedNodeFromBytes).foreach { node =>
+        if node.references == 0 && node.lastUsedByBlock <= blockNumber then
+          nodesToRemove = (key -> node.nodeEncoded.size) :: nodesToRemove
+      }
+
+    if batchedReads then
+      deathRow.grouped(PruneReadChunkSize).foreach { chunk =>
+        chunk.iterator.zip(nodeStorage.multiGet(chunk)).foreach { case (key, stored) => consider(key, stored) }
+      }
+    else deathRow.foreach(key => consider(key, nodeStorage.get(key)))
 
     nodesToRemove
+
+  /** How many death-row nodes one prune read asks for at once (B-1073). RocksDB's `multiGetAsList` holds the data
+    * source's read lock for the whole batch and a writer queues behind it, so the batch is bounded; a few hundred keys
+    * already amortise the per-call JNI and lock cost. An ETC DoS-era block kills tens of thousands of nodes.
+    */
+  private[storage] val PruneReadChunkSize: Int = 1024
 
   /** Wrapper of MptNode in order to store number of references it has.
     *
