@@ -99,17 +99,19 @@ class SerializingMptStorageOwnWritesSpec extends AnyFlatSpec with Matchers:
 
   it should "hash nodes stored raw, which may come from peers" taggedAs (UnitTest, DatabaseTest) in {
     val run = new Staged(SerializingMptStorage.StagedOwnWritesBudget)
+    val before = run.storage.ownWriteReads // building the trie read some of its nodes back already
     val good = MptTraversals.encodeNode(LeafNode(ByteString(Array[Byte](1, 2, 3)), slot(7)))
     val hash = kec256(ByteString(good))
     val junk = MptTraversals.encodeNode(LeafNode(ByteString(Array[Byte](1, 2, 3)), slot(8)))
     run.storage.storeRawNodes(Seq(hash -> junk)) // under the hash of other bytes
     intercept[CorruptNodeException](run.storage.get(hash.toArray))
-    run.storage.ownWriteReads shouldBe 0L
+    run.storage.ownWriteReads shouldBe before
     // A node stored raw under its own hash reads, hashed.
     val other = new Staged(SerializingMptStorage.StagedOwnWritesBudget)
+    val otherBefore = other.storage.ownWriteReads
     other.storage.storeRawNodes(Seq(hash -> good))
     other.storage.get(hash.toArray) shouldBe a[LeafNode]
-    other.storage.ownWriteReads shouldBe 0L
+    other.storage.ownWriteReads shouldBe otherBefore
   }
 
   it should "hash every read past its budget, and remember nothing without one" taggedAs (UnitTest, DatabaseTest) in {
