@@ -223,10 +223,13 @@ class ForkChoiceManager(
     // re-derived once it has returned, or thrown having made some of them canonical (a move of more than one batch
     // refused part way, B-510); a block's exact weight is right whether or not the head stays on it. For the weights
     // only: the read is outside the state lock, so a block committed in place since may be in it (B-1061), which a
-    // re-derive leaves right. What is told is what the move did ([[madeCanonicalBy]])
+    // re-derive leaves right. What is told is what the move did ([[madeCanonicalBy]]). And the blocks the plan the move
+    // was written by applies, when it applies more (B-1066): another writer that took the head down or across between
+    // the read and the move left blocks of the head's chain off the index, which the move makes canonical again
     val adopting = notCanonicalBelow(header)
+    val planned = new AdoptedChainWeights.PlannedForward
     try
-      val moved = rederivingAfter(adopting) {
+      val moved = rederivingAfter(planned.orRead(adopting)) {
         blockchainWriter.moveHeadInPlace(
           header,
           blockchainReader,
@@ -237,11 +240,12 @@ class ForkChoiceManager(
           // up a chain of executed blocks, or across a fork along the records and the executed blocks of the other
           // branch; never down to an ancestor of the head, which go-ethereum skips too ("Ignoring beacon update to old
           // head"): the Engine API answers that one VALID, and moves nothing (C4d part 2b)
-          admit = plan =>
+          admit = planned.admitting(plan =>
             Option.when(plan.forward.isEmpty && plan.reverse.nonEmpty)(
               s"block ${header.number.value} is an ancestor of the head (${plan.anchor.show}): the head is not moved down " +
                 "to follow a fork choice"
             )
+          )
         )
       }
       // after the move returned: nothing is told of a move that threw part way
@@ -399,7 +403,7 @@ class ForkChoiceManager(
   /** `body`, then [[rederiveWeights]] of `adopted`, whether `body` returns or throws
     * ([[AdoptedChainWeights.rederivingAfter]], B-510).
     */
-  private def rederivingAfter[A](adopted: Seq[BlockHash])(body: => A): A =
+  private def rederivingAfter[A](adopted: => Seq[BlockHash])(body: => A): A =
     AdoptedChainWeights.rederivingAfter(adopted, blockchainReader, blockchainWriter, WeightsBy)(body)
 
   private val WeightsBy = "Fork choice (B-126)"

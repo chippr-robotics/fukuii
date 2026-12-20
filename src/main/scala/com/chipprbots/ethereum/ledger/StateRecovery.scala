@@ -613,8 +613,10 @@ class StateRecovery(
               // the adoption ends, an exception out of a commit included (B-510). A block's exact weight depends only on
               // its ancestry: right whether or not the head stays on it
               val madeCanonical = notCanonicalBelow(held)
+              // and the blocks the plan the move was written by applies, when it applies more (B-1066)
+              val planned = new AdoptedChainWeights.PlannedForward
               val committed = scala.collection.mutable.ListBuffer.empty[BlockHash]
-              rederivingAfter(madeCanonical ++ committed) {
+              rederivingAfter(planned.orRead(madeCanonical) ++ committed) {
                 try
                   // on the head read as `from`, which a move back leads to: a block committed on it, or a move of it,
                   // since refuses the hold as busy, nothing written, and the next fork choice reads the head again
@@ -630,7 +632,7 @@ class StateRecovery(
                             held,
                             reader,
                             refuse = _ => Option.when(closed || !asked())("another head is named, or the node stops"),
-                            admit = ahead.admit
+                            admit = planned.admitting(ahead.admit)
                           )
                         None
                       catch
@@ -749,19 +751,21 @@ class StateRecovery(
       val ahead = aheadOfHeld(chain)
       // what the move up to `held` makes canonical, read before it while the index is the old head's ancestry (B-490)
       val madeCanonical = notCanonicalBelow(held)
+      // and the blocks the plan the move was written by applies, when it applies more (B-1066)
+      val planned = new AdoptedChainWeights.PlannedForward
       try
         // the executed blocks kept beside the disk, up to the block the chain stands on, become the head first. Their
         // weights are re-derived once the move has returned or thrown (a move of more than one batch may have written
         // some of them, B-510), and before the first chunk reads the weight of `held`; a block's exact weight depends
         // only on its ancestry, so it is right whether or not the move was made
-        val refused = rederivingAfter(madeCanonical) {
+        val refused = rederivingAfter(planned.orRead(madeCanonical)) {
           try
             if !state.isApplied(held.hash.value) then
               writer.moveHeadInPlace(
                 held,
                 reader,
                 refuse = _ => Option.when(closed || !asked())("another head is named, or the node stops"),
-                admit = ahead.admit
+                admit = planned.admitting(ahead.admit)
               )
             None
           catch

@@ -710,6 +710,65 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       toldNow() shouldBe Seq((side.header.hash.value, Seq(fortyOne.header.hash.value)))
     }
 
+  /** A writer over `on`'s stores that runs `first` before the first move of the head asked of it, once: what another
+    * writer does between a fork choice's read of the index and its move.
+    */
+  private def racingWriter(on: Node)(first: => Unit): BlockchainWriter =
+    val ran = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val s = on.storages
+    new BlockchainWriter(
+      s.blockHeadersStorage,
+      s.blockBodiesStorage,
+      s.blockNumberMappingStorage,
+      s.transactionMappingStorage,
+      s.receiptStorage,
+      s.chainWeightStorage,
+      s.appStateStorage,
+      s.blockAccessListStorage,
+      pathState = s.pathStateStorage
+    ):
+      override def moveHeadInPlace(
+          target: BlockHeader,
+          reader: com.chipprbots.ethereum.domain.BlockchainReader,
+          refuse: HeadMovePlan.Chunk => Option[String],
+          finalized: Option[FinalizedBlock],
+          admit: HeadMovePlan => Option[String],
+          forkChoice: Boolean
+      ): PathStateStorage.MoveOutcome =
+        if !ran.getAndSet(true) then first
+        super.moveHeadInPlace(target, reader, refuse, finalized, admit, forkChoice)
+
+  // B-1066: the fork choice re-derives the weights of the blocks it makes canonical from a read of the index made before
+  // its move, outside the state lock. Another writer that takes the head down between the read and the move leaves
+  // blocks of the head's chain off the index, which the move makes canonical again: their weights are re-derived too.
+  it should "re-derive the weights of the blocks its move applies beyond what it read, when the head was moved down in between" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node
+      val chain = blocks.take(39)
+      val (forty, fortyOne) = (blocks(39), blocks(40))
+      // 40 and 41 committed, then the head taken back to 39: the way up again is along their records
+      (chain :+ forty :+ fortyOne).foreach(on.imports)
+      val (thirtyEight, thirtyNine) = (chain(37).header, chain(38).header)
+      on.writer.moveHeadInPlace(thirtyNine, on.reader)
+      on.holds(thirtyNine, chain)
+      // a weight block 39 should not have (a repair of an ancestor's that it missed, as B-126 describes)
+      val stale = ChainWeight.totalDifficultyOnly(BigInt(1))
+      val racing = racingWriter(on) {
+        // the head taken down to block 38 after the fork choice read the index, and block 39's weight left stale
+        on.writer.moveHeadInPlace(thirtyEight, on.reader)
+        on.storages.chainWeightStorage.put(thirtyNine.hash.value, stale).commit()
+      }
+      val choices = new ForkChoiceManager(on.reader, racing)
+      choices.applyForkChoiceState(choiceOf(fortyOne, chain)) shouldBe Right(())
+      on.holds(fortyOne.header, chain :+ forty :+ fortyOne)
+      // 39 was applied by the move, though the read before it found it canonical: each block's weight is its parent's
+      // plus its difficulty, from block 38 up
+      val base = on.reader.getChainWeightByHash(thirtyEight.hash).get
+      val expected = Seq(thirtyNine, forty.header, fortyOne.header).scanLeft(base)(_.increase(_)).tail
+      Seq(thirtyNine, forty.header, fortyOne.header).map(h => on.reader.getChainWeightByHash(h.hash)) shouldBe
+        expected.map(Some(_))
+    }
+
   // T145 end to end (beacon, part 3b's read): the commit lands where it can, between the Engine API's look at the head
   // and the fork choice's write. The head the fork choice names is then a VALID ancestor of the canonical head, and is
   // answered as one: VALID, no payload, nothing written.
