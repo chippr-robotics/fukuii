@@ -2072,7 +2072,16 @@ final private class BlockImporterLogic(
   private def tellBatchImported(onto: List[Block], off: List[Block], executed: List[Block]): Unit =
     updateTxPool(onto, off)
     offerMovedOffAsOmmer(off)
-    executed.foreach(b => blockTopic ! Topic.Publish(NewBlockImported(b)))
+    publishMoved(executed, off)
+
+  /** Publishes `blocks` as new canonical blocks, the first with `off`, the blocks the same move took off the chain
+    * (B-1060: `logs` subscribers are sent their logs as removed, oldest first, as go-ethereum's `reorg` sends them).
+    * `off` is ascending, as the consensus tells it, and bounded by `OldBranchToldAtMost` (B-296) on a deep reorg.
+    */
+  private def publishMoved(blocks: Seq[Block], off: Seq[Block]): Unit =
+    blocks.zipWithIndex.foreach { case (b, i) =>
+      blockTopic ! Topic.Publish(NewBlockImported(b, removed = if i == 0 then off else Nil))
+    }
 
   /** The consensus call of an import, timed: when it put blocks on the chain, how many and how long it took go to
     * `RegularSyncMetrics` (spec 027 C-7, the TUI's last-import duration). Timed here, around the call, so no consensus
@@ -2105,7 +2114,7 @@ final private class BlockImporterLogic(
         val (blocks, weights) = importedBlocksData.map(data => (data.block, data.weight)).unzip
         broadcastBlocks(blocks, weights)
         updateTxPool(importedBlocksData.map(_.block), Seq.empty)
-        blocks.foreach(b => blockTopic ! Topic.Publish(NewBlockImported(b)))
+        publishMoved(blocks, Nil)
         // this block tops what was imported; after a partial import (B-338) the last block imported is the head
         supervisor ! ProgressProtocol.ImportedBlock(blocks.lastOption.fold(block.number)(_.number).value, internally)
       case ChainReorganised(oldBranch, newBranch, weights, branchBlocks) =>
@@ -2117,9 +2126,7 @@ final private class BlockImporterLogic(
         // import executed, the head always among them: core-geth sends a chain event for each block it inserts,
         // and none for a stored side block a reorganisation makes canonical (B-344).
         broadcastBlocks(newBranch.lastOption.toList, weights.lastOption.toList)
-        newBranch
-          .takeRight(math.max(1, branchBlocks))
-          .foreach(b => blockTopic ! Topic.Publish(NewBlockImported(b)))
+        publishMoved(newBranch.takeRight(math.max(1, branchBlocks)), oldBranch)
         newBranch.lastOption.foreach(block =>
           supervisor ! ProgressProtocol.ImportedBlock(block.number.value, internally)
         )
@@ -2281,7 +2288,7 @@ final private class BlockImporterLogic(
     offerMovedOffAsOmmer(MovedOff.by(result))
     if adopted.nonEmpty then
       broadcastBlocks(blocks, weights)
-      blocks.foreach(b => blockTopic ! Topic.Publish(NewBlockImported(b)))
+      publishMoved(blocks, MovedOff.by(result))
       supervisor ! ProgressProtocol.ImportedBlock(blocks.last.number.value, internally)
 
   /** The blocks a move of the head left, as the import says it left them (`movedOff`: [[ChainReorganised]], a partial

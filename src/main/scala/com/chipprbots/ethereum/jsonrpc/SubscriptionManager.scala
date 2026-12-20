@@ -78,7 +78,7 @@ object SubscriptionManager:
   case class Unsubscribe(connId: String, subId: Long, replyTo: ActorRef[UnsubscribeResponse]) extends Command
 
   // private adapters for Topic[T] events
-  private case class BlockImported(block: Block, head: Boolean) extends Command
+  private case class BlockImported(block: Block, head: Boolean, removed: Seq[Block]) extends Command
   private case class PendingTxArrived(stx: SignedTransactionWithSender) extends Command
 
   // ── Responses ────────────────────────────────────────────────────────────
@@ -102,7 +102,7 @@ object SubscriptionManager:
     val counter = new AtomicLong(0L)
 
     // Subscribe to the dedicated Topic[T] channels via message adapters
-    val blockAdapter = ctx.messageAdapter[NewBlockImported](e => BlockImported(e.block, e.head))
+    val blockAdapter = ctx.messageAdapter[NewBlockImported](e => BlockImported(e.block, e.head, e.removed))
     val pendingTxAdapter = ctx.messageAdapter[NewPendingTransaction](e => PendingTxArrived(e.stx))
     blockTopic ! Topic.Subscribe(blockAdapter)
     pendingTxTopic ! Topic.Subscribe(pendingTxAdapter)
@@ -214,7 +214,7 @@ object SubscriptionManager:
 
     // ---- logs ----
 
-    def notifyLogs(block: Block): Unit =
+    def notifyLogs(block: Block, removed: Boolean = false): Unit =
       val logSubs = subscriptions.values.collect { case s: LogsSubscription => s }
       if logSubs.nonEmpty then
         val receipts = blockchainReader.getReceiptsByHash(block.header.hash).getOrElse(Seq.empty)
@@ -226,7 +226,7 @@ object SubscriptionManager:
               if logMatchesSubscription(log, sub) then
                 val tx = block.body.transactionList(txIndex)
                 val logJson = JObject(
-                  "removed" -> JBool(false),
+                  "removed" -> JBool(removed),
                   "logIndex" -> JString("0x" + globalIdx.toHexString),
                   "transactionIndex" -> JString("0x" + txIndex.toHexString),
                   "transactionHash" -> JString("0x" + tx.hash.toHex),
@@ -297,7 +297,10 @@ object SubscriptionManager:
           replyTo ! UnsubscribeResponse(found)
           Behaviors.same
 
-        case BlockImported(block, head) =>
+        case BlockImported(block, head, removed) =>
+          // B-1060: the logs of the blocks a reorg dropped, oldest block first (as go-ethereum), before the new blocks' logs. Their
+          // receipts are still stored by hash (a reorg only rewrites the canonical index), as go-ethereum reads them.
+          removed.foreach(notifyLogs(_, removed = true))
           if head then notifyNewHeads(block)
           notifyLogs(block)
           Behaviors.same

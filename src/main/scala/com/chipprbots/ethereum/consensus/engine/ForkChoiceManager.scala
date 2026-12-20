@@ -17,6 +17,7 @@ import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
+import com.chipprbots.ethereum.domain.CanonicalMove
 import com.chipprbots.ethereum.ledger.AdoptedChainWeights
 import com.chipprbots.ethereum.utils.Logger
 
@@ -40,7 +41,7 @@ class ForkChoiceManager(
     // it is the new head. The node passes the publish to the `eth_subscribe` block topic: logs for every block, newHeads
     // for the head only (go-ethereum's SetCanonical). The Engine API never reaches BlockImporter, which is the other
     // publisher. A notification only: it takes no part in the move.
-    onNewCanonical: (Block, Boolean) => Unit = (_, _) => ()
+    onNewCanonical: (Block, Boolean, Seq[Block]) => Unit = (_, _, _) => ()
 ) extends Logger:
 
   // EXECUTED heads only. Written solely by the head-known branch of `applyForkChoiceState`, never by
@@ -164,7 +165,7 @@ class ForkChoiceManager(
         // the lock. Not "the blocks the index did not name" (B-1043): a newPayload's storeBlock writes the index for its
         // block, so a head that extends the chain would be found canonical already, and newHeads would be told nothing.
         // A block at or below the old best that the index already named is not in it, so it is not told again.
-        publishCanonical(boundedForPublish(move.adopted.map(_._2), header))
+        publishCanonical(boundedForPublish(move.adopted.map(_._2), header), droppedBlocks(move))
       }
 
       Right(())
@@ -244,7 +245,8 @@ class ForkChoiceManager(
         )
       }
       // after the move returned: nothing is told of a move that threw part way
-      publishCanonical(madeCanonicalBy(moved, header))
+      val (made, left) = madeCanonicalBy(moved, header)
+      publishCanonical(made, left)
       log.info(
         s"Fork choice updated: head=${newState.headBlockHash} ($moved), " +
           s"safe=${newState.safeBlockHash}, finalized=${newState.finalizedBlockHash}"
@@ -297,12 +299,16 @@ class ForkChoiceManager(
     * fork choice to the head already held tells nothing. A listener's failure is logged and never fails the fork
     * choice, which has been committed.
     */
-  private def publishCanonical(adopting: Seq[BlockHash]): Unit =
+  private def publishCanonical(adopting: Seq[BlockHash], dropped: Seq[Block]): Unit =
     val head = adopting.lastOption
+    // B-1060: the blocks the move took off the chain go with the first block told, once
+    var removed = dropped
     adopting.foreach { hash =>
       blockchainReader.getBlockByHash(hash) match
         case Some(block) =>
-          try onNewCanonical(block, head.contains(hash))
+          val told = removed
+          removed = Nil
+          try onNewCanonical(block, head.contains(hash), told)
           catch
             case scala.util.control.NonFatal(e) =>
               log.warn(s"New-head notification of block ${block.number.value} failed: ${e.getMessage}")
@@ -317,10 +323,18 @@ class ForkChoiceManager(
     * BlockImporter tells the block topic of itself) would be told twice, or the head told of a move of nothing. A move
     * to the head already held (`AlreadyThere`) tells nothing. At most the newest [[AdoptedChainWeights.MaxWalk]], as
     * [[boundedForPublish]].
+    *
+    * B-1060, B-1067: and the blocks the move took off the chain, oldest first: the `reversed` blocks below the old
+    * anchor (`from`), walked down by parent hash and never read from the index, which a concurrent commit may have
+    * moved. Their bodies stay stored by hash. A unified fork choice never moves down (`admit` refuses), so they always
+    * go with an adopted block.
     */
-  private def madeCanonicalBy(moved: PathStateStorage.MoveOutcome, head: BlockHeader): Seq[BlockHash] =
+  private def madeCanonicalBy(
+      moved: PathStateStorage.MoveOutcome,
+      head: BlockHeader
+  ): (Seq[BlockHash], Seq[Block]) =
     moved match
-      case PathStateStorage.MoveOutcome.AlreadyThere => Nil
+      case PathStateStorage.MoveOutcome.AlreadyThere => (Nil, Nil)
       case move: PathStateStorage.MoveOutcome.Moved =>
         val told = move.applied.min(AdoptedChainWeights.MaxWalk)
         if move.applied > told then
@@ -328,13 +342,35 @@ class ForkChoiceManager(
             s"Fork choice to block ${head.number.value} made ${move.applied} blocks canonical: new-head notifications " +
               s"for the oldest ${move.applied - told} are skipped"
           )
-        Iterator
+        val adopted = Iterator
           .iterate(Option(head))(_.flatMap(at => blockchainReader.getBlockHeaderByHash(at.parentHash)))
           .take(told)
           .flatten
           .map(_.hash)
           .toVector
           .reverse
+        val left = Iterator
+          .iterate(blockchainReader.getBlockByHash(BlockHash(move.from.hash)))(
+            _.flatMap(at => blockchainReader.getBlockByHash(BlockHash(at.header.parentHash.value)))
+          )
+          .take(move.reversed.min(AdoptedChainWeights.MaxWalk))
+          .flatten
+          .toVector
+          .reverse
+        (adopted, left)
+
+  /** B-1060: the blocks a hash-layout move took off the canonical chain, oldest first (go-ethereum's `reorg` emits the
+    * deleted logs oldest first, "for legacy reasons"), the newest [[AdoptedChainWeights.MaxWalk]] of them; one whose
+    * body is not stored is skipped. Only entries at or below the old best block: an entry above it was written by
+    * `newPayload`'s `storeBlock` and was never the head, so it has no logs to take back. Their receipts stay stored by
+    * hash, so a `logs` subscriber is told their logs as removed.
+    */
+  private def droppedBlocks(move: CanonicalMove): Seq[Block] =
+    move.dropped
+      .filter(_._1 <= move.previousBest)
+      .sortBy(_._1)
+      .takeRight(AdoptedChainWeights.MaxWalk)
+      .flatMap { case (_, hash) => blockchainReader.getBlockByHash(hash) }
 
   /** The newest [[AdoptedChainWeights.MaxWalk]] of `adopted`, which always keeps the head. A jump longer than that (the
     * first fork choice after a sync, say) is not replayed to newHeads and logs subscribers block by block: geth sends
