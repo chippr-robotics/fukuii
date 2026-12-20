@@ -131,6 +131,10 @@ class ChainFactsSpec extends AnyFlatSpec with Matchers:
     etc.when(next) shouldBe "19,250,000"
     etc.distance(next, 15_234_567L) shouldBe "4.0M away"
     etc.distance(next, 19_249_677L) shouldBe "323 away"
+    // with the chain's mean block time, an estimate (spec 036 T018, B-1044)
+    etc.distance(next, 19_249_677L, Some(13.0)) shouldBe "323 away, ~1h 9m"
+    etc.distance(next, 15_234_567L, Some(13.0)) shouldBe "4.0M away, ~604d 4h"
+    etc.distance(next, 19_249_677L, Some(0.0)) shouldBe "323 away"
     etc.next(21_884_102L) shouldBe None
     etc.last(21_884_102L).map(_.name) shouldBe Some("Spiral")
     etc.last(-1L) shouldBe None
