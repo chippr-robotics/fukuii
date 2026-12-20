@@ -730,7 +730,7 @@ class BlockchainWriter(
 final case class CanonicalMove(
     adopted: Seq[(BigInt, BlockHash)],
     dropped: Seq[(BigInt, BlockHash)],
-    previousBest: BigInt = 0
+    previousBest: BigInt
 )
 
 /** What [[BlockchainWriter.rewriteCanonicalIndex]] wrote: how many transaction lookups it deleted (`droppedTxLookups`),

@@ -298,7 +298,7 @@ object SubscriptionManager:
           Behaviors.same
 
         case BlockImported(block, head, removed) =>
-          // B-1060: the logs of the blocks a reorg dropped, newest block first, before the new blocks' logs. Their
+          // B-1060: the logs of the blocks a reorg dropped, oldest block first (as go-ethereum), before the new blocks' logs. Their
           // receipts are still stored by hash (a reorg only rewrites the canonical index), as go-ethereum reads them.
           removed.foreach(notifyLogs(_, removed = true))
           if head then notifyNewHeads(block)
