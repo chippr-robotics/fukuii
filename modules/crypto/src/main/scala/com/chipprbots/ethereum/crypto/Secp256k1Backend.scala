@@ -1,5 +1,8 @@
 package com.chipprbots.ethereum.crypto
 
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
 import scala.util.control.NonFatal
 
 import org.bouncycastle.util.encoders.Hex
@@ -64,12 +67,23 @@ object Secp256k1Backend:
     val osArch = sys.props.getOrElse("os.arch", "")
     if !platformShipped(osName, osArch) then Left(s"no native build for $osName $osArch")
     else
+      // Loading LibSecp256k1JNI initialises Besu's LibSecp256k1, which creates a signing context and, unless
+      // `secp256k1.randomize` is false, seeds it from SecureRandom.getInstanceStrong(): NativePRNGBlocking on Linux,
+      // which reads /dev/random and can block at boot on a kernel before 5.6 (or before the CRNG is ready).
+      // java.security.egd does not change NativePRNGBlocking. fukuii never uses that context (it only recovers, on
+      // libsecp256k1's static context), so the randomisation is turned off here unless the operator set it.
+      if sys.props.get(RandomizeProperty).isEmpty then sys.props(RandomizeProperty) = "false"
       try
         if LibSecp256k1JNI.ENABLED then Right(())
         else Left("the native library did not load (LibSecp256k1JNI.ENABLED is false)")
       catch
         case NonFatal(e)     => Left(s"the native library did not load: $e")
         case e: LinkageError => Left(s"the native library did not load: $e")
+
+  /** Besu's LibSecp256k1 reads it once, at class initialisation: whether to seed its signing context from
+    * SecureRandom.getInstanceStrong().
+    */
+  private[crypto] val RandomizeProperty = "secp256k1.randomize"
 
   /** libsecp256k1's recovery: parse the compact signature, recover, serialise uncompressed. `Some(x || y)` (64 bytes)
     * or `None` when it refuses (r or s zero or not below n, no point with x = r, Q at infinity). Throws when the
@@ -172,3 +186,54 @@ object Secp256k1Backend:
 
   /** Whether recovery calls libsecp256k1 for the inputs it shares with the JVM path. */
   def nativeActive: Boolean = resolution.native
+
+  // ── Call-time failure: a one-shot latch ────────────────────────────────────────────────────────────────────────────
+
+  /** The native recovery behind a latch. A call that throws is answered on the JVM by the caller and turns the library
+    * off for the rest of the process: [[onFailure]] gets the throwable once, and every later call returns `None`
+    * (not asked) without calling the library.
+    */
+  final private[crypto] class NativeRecovery(
+      call: (Array[Byte], Array[Byte], Int) => Option[Array[Byte]],
+      onFailure: Throwable => Unit
+  ):
+    private val failed = new AtomicBoolean(false)
+
+    /** Whether a call has thrown. */
+    def disabled: Boolean = failed.get
+
+    /** `Some(result)` when the library answered, `None` when it was not asked (disabled) or threw. */
+    def recover(hash32: Array[Byte], sig64: Array[Byte], recId: Int): Option[Option[Array[Byte]]] =
+      if failed.get then None
+      else
+        try Some(call(hash32, sig64, recId))
+        catch
+          case e @ (NonFatal(_) | (_: LinkageError)) =>
+            if failed.compareAndSet(false, true) then onFailure(e)
+            None
+
+  private val failureHook = new AtomicReference[String => Unit](_ => ())
+  private val failureMessage = new AtomicReference[Option[String]](None)
+
+  /** Installs what a call-time failure is reported to (`Fukuii.main`: a WARN). A failure before that is kept and
+    * handed to the hook when it is installed.
+    */
+  def onNativeFailure(hook: String => Unit): Unit =
+    failureHook.set(hook)
+    failureMessage.get.foreach(hook)
+
+  /** The call-time failure that turned the library off, if any. */
+  def nativeFailure: Option[String] = failureMessage.get
+
+  /** The recovery production uses. */
+  private[crypto] val recovery: NativeRecovery =
+    NativeRecovery(
+      recoverRaw,
+      { e =>
+        val message =
+          s"$NativeName threw during a public-key recovery ($e); recovering on the JVM ($JvmName) from now on. " +
+            "Results are unchanged; recovery is slower"
+        failureMessage.set(Some(message))
+        failureHook.get()(message)
+      }
+    )

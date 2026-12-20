@@ -40,6 +40,8 @@ class Secp256k1BackendSpec extends AnyFlatSpec with Matchers:
     // A run where the library silently failed to load would compare BouncyCastle with BouncyCastle: fail it here.
     if shipped then Secp256k1Backend.libraryStatus shouldBe Right(())
     else Secp256k1Backend.libraryStatus.isLeft shouldBe true
+    // Besu's signing-context randomisation (SecureRandom.getInstanceStrong, /dev/random) is off unless set outside.
+    if shipped then sys.props.get(Secp256k1Backend.RandomizeProperty) shouldBe Some("false")
   }
 
   it should "use libsecp256k1 by default where it loads, after its known-answer check" taggedAs (
@@ -121,7 +123,7 @@ class Secp256k1BackendSpec extends AnyFlatSpec with Matchers:
     ECDSASignature.inNativeDomain(-Gx, 1, 27, h) shouldBe false
   }
 
-  // ── The divergences the fence exists for (libsecp256k1 refuses, the JVM path recovers) ──────────────────────────────
+  // ── The divergences the fence exists for (libsecp256k1 refuses, the JVM path recovers) ─────────────────────────────
 
   "libsecp256k1" should "refuse s = 0, where the JVM path (and so production) recovers a key" taggedAs (
     UnitTest,
@@ -163,4 +165,47 @@ class Secp256k1BackendSpec extends AnyFlatSpec with Matchers:
     raw(Gx, 1, 0, word(2)) shouldBe defined
     raw(Gx, 1, 0, word(1)) shouldBe None
     jvm(Gx, 1, 27, word(1)) shouldBe None
+  }
+
+  // ── Call-time failure ──────────────────────────────────────────────────────────────────────────────────────────────
+
+  "The native recovery latch" should "answer a native throw on the JVM, report it once and stop calling" taggedAs (
+    UnitTest,
+    CryptoTest
+  ) in {
+    val cases = Seq((Gx, BigInt(1), 27, word(2)), (Gx, BigInt(1), 28, word(3)), (Gx, BigInt(2), 27, word(5)))
+    cases.foreach((r, s, v, h) => jvm(r, s, v, h) shouldBe defined)
+    for thrown <- Seq[Throwable](new RuntimeException("native failure"), new UnsatisfiedLinkError("library gone")) do
+      var calls = 0
+      var reported = Vector.empty[Throwable]
+      val native = Secp256k1Backend.NativeRecovery(
+        (_, _, _) => { calls += 1; throw thrown },
+        e => reported :+= e
+      )
+      cases.foreach { (r, s, v, h) =>
+        ECDSASignature.recoverPubBytesWith(true, native, r, s, v.toByte, h).map(Hex.toHexString) shouldBe
+          jvm(r, s, v, h)
+      }
+      calls shouldBe 1
+      reported shouldBe Vector(thrown)
+      native.disabled shouldBe true
+  }
+
+  it should "keep a native refusal as no key, not ask the JVM, and stay on" taggedAs (UnitTest, CryptoTest) in {
+    var calls = 0
+    val native =
+      Secp256k1Backend.NativeRecovery((_, _, _) => { calls += 1; None }, e => fail(s"reported $e"))
+    jvm(Gx, 1, 27, word(2)) shouldBe defined
+    ECDSASignature.recoverPubBytesWith(true, native, Gx, 1, 27, word(2)) shouldBe None
+    ECDSASignature.recoverPubBytesWith(true, native, Gx, 1, 27, word(2)) shouldBe None
+    calls shouldBe 2
+    native.disabled shouldBe false
+  }
+
+  it should "not be asked outside the fence or when the library is not active" taggedAs (UnitTest, CryptoTest) in {
+    val native = Secp256k1Backend.NativeRecovery((_, _, _) => fail("asked"), e => fail(s"reported $e"))
+    ECDSASignature.recoverPubBytesWith(true, native, Gx, 0, 27, word(2)).map(Hex.toHexString) shouldBe
+      jvm(Gx, 0, 27, word(2))
+    ECDSASignature.recoverPubBytesWith(false, native, Gx, 1, 27, word(2)).map(Hex.toHexString) shouldBe
+      jvm(Gx, 1, 27, word(2))
   }

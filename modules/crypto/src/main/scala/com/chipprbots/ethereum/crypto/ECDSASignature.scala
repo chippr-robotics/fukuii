@@ -3,7 +3,6 @@ package com.chipprbots.ethereum.crypto
 import org.apache.pekko.util.ByteString
 
 import scala.util.Try
-import scala.util.control.NonFatal
 
 import org.bouncycastle.asn1.x9.X9ECParameters
 import org.bouncycastle.asn1.x9.X9IntegerConverter
@@ -138,12 +137,25 @@ object ECDSASignature:
       recId: Byte,
       messageHash: Array[Byte]
   ): Option[Array[Byte]] =
-    if inNativeDomain(r, s, recId, messageHash) && Secp256k1Backend.nativeActive then
-      try Secp256k1Backend.recoverRaw(messageHash, compactSignature(r, s), recId - negativePointSign)
-      catch
-        // The library failed, not the signature: answer on the JVM, never with None.
-        case NonFatal(_) | (_: LinkageError) => recoverPubBytesJvm(r, s, recId, messageHash)
-    else recoverPubBytesJvm(r, s, recId, messageHash)
+    recoverPubBytesWith(Secp256k1Backend.nativeActive, Secp256k1Backend.recovery, r, s, recId, messageHash)
+
+  /** `recoverPubBytes` with the native recovery as a parameter (tests stand in a failing one). A native call that
+    * throws means the library failed, not the signature: the JVM answers, never `None`, and the latch in
+    * [[Secp256k1Backend.NativeRecovery]] keeps the library off from then on.
+    */
+  private[crypto] def recoverPubBytesWith(
+      nativeActive: => Boolean,
+      native: Secp256k1Backend.NativeRecovery,
+      r: BigInt,
+      s: BigInt,
+      recId: Byte,
+      messageHash: Array[Byte]
+  ): Option[Array[Byte]] =
+    val answered =
+      if inNativeDomain(r, s, recId, messageHash) && nativeActive then
+        native.recover(messageHash, compactSignature(r, s), recId - negativePointSign)
+      else None
+    answered.getOrElse(recoverPubBytesJvm(r, s, recId, messageHash))
 
   /** Whether `recoverPubBytes` may ask libsecp256k1: see the fence above. */
   private[crypto] def inNativeDomain(r: BigInt, s: BigInt, recId: Byte, messageHash: Array[Byte]): Boolean =
