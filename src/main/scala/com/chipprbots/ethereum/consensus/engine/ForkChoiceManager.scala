@@ -145,8 +145,6 @@ class ForkChoiceManager(
       // above the head deleted) and the best-block pointer moves to the head — whether the head moved up, sideways,
       // or DOWN to an ancestor or a shorter side chain.
       maybeHeader.foreach { header =>
-        // read before the move, while the index is still the old head's ancestry: these are the blocks it makes canonical
-        val adopting = notCanonicalBelow(header)
         // Under the head's lock (B-511), the move with the reference counts that follow it: a branch the p2p import
         // executes and settles holds it, so this moves the head from the index that settle leaves, and the settle
         // never sees the head moved under it.
@@ -160,8 +158,12 @@ class ForkChoiceManager(
           s"the fork choice to block ${header.number.value}"
         )
         rederiveWeights(move.adopted.map(_._2))
-        // after the move is committed (and the head's lock released): a block that was canonical before is not told again
-        publishCanonical(adopting)
+        // After the move is committed (and the head's lock released), the blocks it made canonical: every block above
+        // the old best block on the head's ancestry, and the lower ones that changed, as the move computed them under
+        // the lock. Not "the blocks the index did not name" (B-1043): a newPayload's storeBlock writes the index for its
+        // block, so a head that extends the chain would be found canonical already, and newHeads would be told nothing.
+        // A block at or below the old best that the index already named is not in it, so it is not told again.
+        publishCanonical(boundedForPublish(move.adopted.map(_._2), header))
       }
 
       Right(())
@@ -288,9 +290,9 @@ class ForkChoiceManager(
       case refused: ReorgTooDeep => notMoved(refused.getMessage)
 
   /** B-245: tells [[onNewCanonical]] of the blocks a fork choice made canonical, lowest first, once each, the last as
-    * the head. `adopting` is read before the move, so a block that was canonical already (imported and published by
-    * BlockImporter) is not in it, and a fork choice to the head already held tells nothing. A listener's failure is
-    * logged and never fails the fork choice, which has been committed.
+    * the head. A block that was canonical already (imported and published by BlockImporter) is not in `adopting`, and a
+    * fork choice to the head already held tells nothing. A listener's failure is logged and never fails the fork
+    * choice, which has been committed.
     */
   private def publishCanonical(adopting: Seq[BlockHash]): Unit =
     val head = adopting.lastOption
@@ -304,6 +306,19 @@ class ForkChoiceManager(
         case None =>
           log.warn(s"New-head notification skipped: body of canonical block ${hash.toHexString} is not stored")
     }
+
+  /** The newest [[AdoptedChainWeights.MaxWalk]] of `adopted`, which always keeps the head. A jump longer than that (the
+    * first fork choice after a sync, say) is not replayed to newHeads and logs subscribers block by block: geth sends
+    * newHeads for the head only, and fukuii tells the head and the blocks just under it, and says what it skipped.
+    */
+  private def boundedForPublish(adopted: Seq[BlockHash], head: BlockHeader): Seq[BlockHash] =
+    if adopted.size <= AdoptedChainWeights.MaxWalk then adopted
+    else
+      log.warn(
+        s"Fork choice to block ${head.number.value} made ${adopted.size} blocks canonical: new-head notifications " +
+          s"for the oldest ${adopted.size - AdoptedChainWeights.MaxWalk} are skipped"
+      )
+      adopted.takeRight(AdoptedChainWeights.MaxWalk)
 
   /** The blocks a move of the head to `head` makes canonical ([[AdoptedChainWeights.notCanonicalBelow]]). */
   private def notCanonicalBelow(head: BlockHeader): Seq[BlockHash] =

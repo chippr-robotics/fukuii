@@ -133,3 +133,49 @@ class ForkChoiceManagerNewHeadsSpec extends AnyFlatSpec with Matchers:
     )
     failing.applyForkChoiceState(ForkChoiceState(a2.hash.value, ByteString.empty, ByteString.empty)) shouldBe Right(())
     blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(a2.hash)
+
+  // B-1043: on the hash layout newPayload stores a block with storeBlock, which writes the number→hash index for it
+  // without moving the best block. The blocks a fork choice makes canonical are the ones above the old best block, not
+  // the ones the index does not name yet.
+
+  /** `h` stored as newPayload stores it on the hash layout: by hash, and in the number→hash index. */
+  private def indexed(f: Fixture, hs: BlockHeader*): Unit =
+    hs.foreach(h => f.blockchainWriter.storeBlock(f.blockOf(h)).commit())
+
+  it should "tell of a head the index already names, as newPayload leaves it, exactly once" taggedAs UnitTest in new Fixture:
+    indexed(this, a2)
+    blockchainReader.getCanonicalHashByNumber(2) shouldBe Some(a2.hash)
+    choose(a2) shouldBe Right(())
+    toldHashes shouldBe Seq(a2.hash.value)
+    toldAsHead shouldBe Vector(true)
+
+  it should "tell of every indexed block a jump makes canonical, lowest first, only the last as the head" taggedAs UnitTest in new Fixture:
+    indexed(this, a2, a3)
+    choose(a3) shouldBe Right(())
+    toldHashes shouldBe Seq(a2, a3).map(_.hash.value)
+    toldAsHead shouldBe Vector(false, true)
+
+  it should "not tell again of an indexed block an earlier fork choice made canonical" taggedAs UnitTest in new Fixture:
+    indexed(this, a2, a3)
+    choose(a2) shouldBe Right(())
+    choose(a3) shouldBe Right(())
+    choose(a3) shouldBe Right(())
+    toldHashes shouldBe Seq(a2, a3).map(_.hash.value)
+    toldAsHead shouldBe Vector(true, true)
+
+  it should "tell of the new branch only on a reorg away from an indexed block that was never the head" taggedAs UnitTest in new Fixture:
+    indexed(this, a2)
+    choose(s2) shouldBe Right(())
+    toldHashes shouldBe Seq(s1, s2).map(_.hash.value)
+    toldAsHead shouldBe Vector(false, true)
+    blockchainReader.getCanonicalHashByNumber(2) shouldBe Some(s2.hash)
+
+  it should "tell of the head and the newest blocks under it only, on a jump longer than the walk" taggedAs UnitTest in new Fixture:
+    val walk = com.chipprbots.ethereum.ledger.AdoptedChainWeights.MaxWalk
+    val chain: IndexedSeq[BlockHeader] = (2 to walk + 3).scanLeft(a1)((parent, n) => header(n, Some(parent), 2)).tail
+    indexed(this, chain*)
+    choose(chain.last) shouldBe Right(())
+    told.size shouldBe walk
+    toldHashes.last shouldBe chain.last.hash.value
+    toldHashes.head shouldBe chain(chain.size - walk).hash.value
+    toldAsHead.count(identity) shouldBe 1
