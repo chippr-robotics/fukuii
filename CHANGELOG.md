@@ -7,6 +7,351 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-21
+
+### Security
+- **`debug_accountRange` and `debug_storageRangeAt` cap `maxResults` at 256 (B-958).** Both methods (the namespaces
+  retesteth uses) took the caller's `maxResults` as given: `Int.MaxValue` overflowed to an empty answer, and a value
+  past 32 bits wrapped. They now return at most 256 entries, as geth's `AccountRangeMaxResults` does, and the caller
+  pages with `nextKey`; for `debug_accountRange`, 0 or less asks for 256. Found by the `fukuii.unbounded-collect`
+  Semgrep rule (spec 037 S3); the staging SAST baseline is now 0 findings.
+- **jline 3.30.13 → 3.30.17 (B-963).** Clears the four HIGH findings the image scan (spec 037 S9) reported in the
+  distribution.
+- **Request bodies nested past 512 levels are rejected (B-968).** The JSON-RPC (HTTP, WebSocket and IPC), Engine API,
+  admin and GraphQL servers answer a body or frame nested deeper than 512 levels with a parse error (-32700, or 400 on
+  the Engine API and GraphQL routes) before it is parsed; the connection stays open.
+- **GraphQL bounds the size and shape of a query (B-972).** A query longer than 64 KiB, or a document with more than
+  16 operations, 16 fragments, 64 directives or 1,000 fields, is answered with a 400 and an `errors` body before it
+  is validated. A query past the depth limit and a `variables` value that is not an object are now 400 as well.
+- **Hex quantities longer than 256 bits are rejected (B-973).** A block number, count or other quantity of more than 64
+  hex digits is answered with -32602 invalid params before it is converted, on the JSON-RPC, Engine API and GraphQL
+  endpoints.
+- **The nightly restores caches and saves none (B-989).** The nightly runs in the default branch's cache scope but
+  builds a staging commit. Its sbt, ethereum/tests and probe jobs now restore the sbt cache that CI saves on a push to
+  main, and its image builds read the layer cache that `docker.yml` saves there. None of them writes a cache, so
+  nothing the nightly builds can reach the cache a release build restores. The probe cells' Ethash DAG, read only by
+  those cells, is the one cache it still saves.
+- **The GraphQL nesting bound reads GraphQL, not JSON (B-991).** The 512-level bound on a query's nesting now skips
+  `#` comments, strings and `"""` block strings as GraphQL defines them. A quote inside a comment no longer stops the
+  count, and braces inside a comment no longer count toward it.
+
+### Changed
+- **CI on a staging PR runs its jobs side by side (B-937).** The single "Test and Build" job ran compile, checks,
+  Tier 1, the full differentials and packaging one after another: 40-95 min on a staging PR, and 52 min on a
+  docs-only one. Tier 1 now runs as four parallel shards (`project/tier1-shards.txt`, sbt
+  `testEssentialShard-<shard>`; the build fails to load if a test unit is in no shard), beside one build-and-checks
+  job; the spec 021 and B-870 full differentials run in their own jobs, and the spec 021 ones only when a PR touches
+  their subjects (UInt256, `vm/Stack.scala`, `vm/Memory.scala`), not any file under `vm/`; the javac self-tests of the
+  bytecode checks (~11 min) run only when `scripts/spec021/` changes; a docs-only PR passes without building; and
+  `sbt dist` is left to the staging push and the release gate. "Test and Build (JDK 25, Scala 3.9.0)" is now an
+  aggregator that fails when any of those jobs failed or was cancelled, so main's required check is unchanged.
+- CI: the memory full differential (spec 021 S4) runs on PRs as four parallel slices of the same 10^6 sequences (`FUKUII_MEMDIFF_SHARD=i/n`), about 8 minutes of tests each instead of 30 in one job; the nightly still runs it whole (B-938).
+- **A push to staging no longer cuts a release (B-942).** `auto-version.yml` bumped the patch version, tagged it and
+  published a patch release on every merge to staging, which put a bot commit behind every merge. Releases, patch
+  included, are now dispatched on staging (`.github/VERSIONING.md`); a push to main still tags and releases what it
+  merged. The development build of staging is the nightly: `nightly.yml` now runs every night instead of weekly,
+  builds staging (a scheduled run used to check out main), skips when staging has not moved, and publishes the
+  pre-release `nightly-YYYYMMDD-<sha7>` with checksums and the `:nightly` and `:nightly-YYYYMMDD` images, and runs
+  the comprehensive suite (Tier 3) on the same commit. A dispatched bump now defaults to `patch`, not `major`. `fast-distro.yml` is manual only and publishes nothing; the
+  nightly's static statistics report is gone.
+- **Nightly builds publish only when the comprehensive suite passes (B-944).** The nightly's images and pre-release
+  wait for Tier 3 on the same commit; a night whose Tier 3 is red publishes nothing, and the previous nightly stays the
+  newest.
+- **The library modules live under `modules/` (B-995).** `bytes`, `crypto`, `rlp`, `scalanet` and
+  `scalanet-discovery` moved from the repository root into `modules/<name>/`, each in the standard sbt layout
+  (`src/main/scala`, `src/test/scala`, `src/it/scala`); scalanet's `ut/` folders became `src/test`. The sbt project
+  ids are unchanged, so every alias and `<module> / <task>` command works as before. `Secp256r1` and `KzgCellProofs`,
+  which had no node dependency, moved from the node into `modules/crypto`. The rule, "code with no node dependency
+  lives in its module", is in `ARCHITECTURE.md`, and `docs/development/VENDORED_MODULES_INTEGRATION_PLAN.md`, which
+  proposed the opposite, is marked retired.
+- **ETC's forks after Spiral are now named Wasp and Stinger, and their config keys are renamed (B-1025).** Wasp
+  (ECIP-1132) was "ETC Fork 1" and Stinger (ECIP-1133, ECIPs PR #592) was "ETC Fork 2". The chain-config keys
+  `etc-fork-1-block-number`, `etc-fork-1-timestamp`, `etc-fork-2-block-number` and `etc-fork-2-timestamp` are now
+  `wasp-block-number`, `wasp-timestamp`, `stinger-block-number` and `stinger-timestamp`. The old keys were never set
+  by a shipped chain; they are not aliased. Where the chain registry validates a chain (a registry entry, whatever its source), an old
+  `etc-fork-1-*` or `etc-fork-2-*` key is refused as an unknown field; where it does not (`registry.enabled = false`,
+  the legacy `fromRawConfig` path), the key is ignored without a warning and the fork stays unscheduled.
+  The refusal of `bastion-*`, `olympia-zero-*` and `frames-*` now names the new keys. The startup milestone log, the
+  TUI fork timeline, `admin_nodeInfo`'s active fork name (`eth_config` carries no fork name) and the type 2 and type 4 transaction refusal messages say
+  "Wasp" and "Stinger". `scripts/etc-private-net` takes `--wasp-block` and `--stinger-block` (an existing net directory
+  must be re-initialised with `init.sh --force`). The schedule is read in the same way and stays unscheduled on ETC and
+  Mordor: no fork logic, block or fork id changes.
+- **Docs and specs say Wasp and Stinger where they described ETC "Fork 1" and "Fork 2" (B-1026).** The ECIP drafts
+  and notes under spec 032, specs 024, 033, 034 and 036, the EVM compatibility table, the spec index and the devnet
+  branch table use the names the code has used since #2415 (keys `wasp-*` and `stinger-*`). Spec 032's B-760 banners
+  and the released notes keep the old wording as the record, with a note naming the new terms. Docs only. Neither
+  fork is scheduled on ETC mainnet or Mordor.
+- Batched state-node reads are off by default: `fukuii.db.state-node-reads.prune-batched-reads` and
+  `upsert-batched-reads` now default to `false`, because without RocksDB async_io a `multiGet` reads one key after
+  another and saved no import time on the B-1048 A/B. The own-write keccak skip stays on (B-1048).
+- **Performance: regular sync checks Ethash seals ahead of the import, in parallel (B-1049).** When a batch is
+  picked, the seals of its blocks and ommers are computed on a pool of cores − 1 threads (`block-verification-*`),
+  while the import thread executes; the import thread takes each result at the point it checked that seal before,
+  waits for one a worker is computing, or computes one no worker has started. Every seal is still checked, once, with
+  the same result and error. The pool only reads light caches already held, so it never builds or evicts one. `kec512`
+  now hashes on a per-thread digest instead of one locked digest, and `hashimoto` reuses one buffer across its 64
+  accesses. No consensus change.
+- **Performance: regular sync recovers transaction senders as block bodies arrive, once each (B-1050).** The fetcher
+  hands each completed body response to the verification pool (`block-verification-*`, cores − 1 threads, shared with
+  the B-1049 seal checks, which run first), so the senders of the ready queue are recovered while earlier blocks
+  execute. Each transaction gets one memoised recovery, keyed by its hash and the chain id: the import joins a recovery
+  in flight, runs one no worker has started, and recovers inline only what was never prewarmed. It no longer recomputes
+  senders a background task was still recovering. Up to 200,000 prewarmed senders are held: look-ahead stops at the
+  cap, the batch being imported drops the oldest, and an invalidation in the fetcher releases its blocks' senders.
+  The recovery itself is unchanged; an unrecoverable signature still gives no sender.
+- **CI runs only the necessary suites on staging and in the nightly (B-1053).** The Hive subsets, EEST Amsterdam and
+  Hegotá and SNAP SyncTest run on promotion PRs into `main`, where they are required, and no longer on every PR into
+  `staging` or staging push; the nightly no longer runs the hostile-input probe cells (run them locally with
+  `scripts/probe/nightly_cell.sh`); the full Hive pass is no longer scheduled weekly and runs only when dispatched
+  before a release.
+- **Performance: secp256k1 public-key recovery runs on BouncyCastle's custom secp256k1 curve (B-1058).** Transaction
+  sender recovery, ECRECOVER, EIP-7702 authorities and discovery signatures used the generic `SECNamedCurves` curve,
+  whose field arithmetic is BigInteger multiplication and reduction; recovery now uses `CustomNamedCurves`
+  (`SecP256K1Curve`: 32-bit-limb field with secp256k1's own reduction and square root), the same group with the same
+  parameters, checked at class load. The algorithm, the inputs it refuses and the bytes it returns are unchanged,
+  compared with both earlier implementations over about 121,000 cases. Signing, key generation and point decoding
+  elsewhere keep the generic curve.
+- **Performance: basic pruning writes a block's death row once, not once per transaction (B-1062).** A block
+  executed on a staged state keeps its death row (`dr<number>`, the nodes it sent to zero references) in memory and
+  writes it when the block's writes are committed, where each trie persist (once per transaction before Byzantium)
+  used to read the whole row back, append its keys and write the whole row again: quadratic in the nodes a block
+  kills, and part of the third of import CPU this method took on ETC's DoS-era blocks. The rows on disk are
+  byte-identical, and pruning and rollback are unchanged. Archive and in-memory pruning, and the unified (Path)
+  layout, do not use this row and are unaffected.
+- **Performance: secp256k1 public-key recovery can run on bitcoin-core libsecp256k1, opt-in (B-1064).** Off by default
+  until B-1069 picks the native binding: set `-Dfukuii.secp256k1.backend=native` (or `FUKUII_SECP256K1_BACKEND=native`)
+  to turn it on; the default `jvm` never loads the library. With it on, transaction
+  sender recovery, ECRECOVER, EIP-7702 authorities and discovery signatures call libsecp256k1 v0.5.1 through Besu's JNA
+  binding (`org.hyperledger.besu:secp256k1` 2.2.0, Apache-2.0; libsecp256k1 is MIT) on Linux (glibc) and macOS, x86-64
+  and aarch64, after a known-answer check at startup. Only inputs on which the library and the JVM code compute the
+  same function go native (v 27 or 28, a 32-byte hash, 0 < r < n, 0 < s < n); every other input, Windows, musl, and a
+  library that does not load or throws use the BouncyCastle path of B-1058, unchanged. The startup log names the backend.
+  With `native`: a native call that throws switches the node to the JVM path for the rest of the process, with one WARN. fukuii sets
+  `secp256k1.randomize=false` (unless set) so Besu's unused signing context does not read `/dev/random` at startup.
+  Hosts with a `noexec` or read-only `java.io.tmpdir` fall back to the JVM; see known-issues Issue 17. None of this
+  happens with the default `jvm`, which never loads the library.
+- **`eth_subscribe logs` now includes the side blocks a reorganisation makes canonical** (B-1071). These are blocks the node had already stored on a side chain. When a reorganisation (or a failed one that is moved back) makes them canonical, their logs are now sent with `removed: false`, after the removed logs of the old branch and before the logs of the blocks the import executed, as core-geth does. `newHeads` is unchanged: it announces the executed blocks with the new head last, or the side block the head was left on when nothing was executed. Before, these side blocks' logs were never sent, so a later reorganisation could send `removed: true` for logs that had never been sent. As for the old branch, only the side blocks within the reorganisation's told bound (`max-queued-block-number-behind`) get their logs; core-geth has no such bound.
+- **Performance: a prune reads its death row in batches (B-1073).** Under basic pruning, saving a block prunes the
+  death row of the block `history` (64) below it, and that prune read each node on the row with its own RocksDB `get`,
+  on the import thread: 23% of the import's time in `RocksDB.get` on ETC mainnet's DoS-era blocks. It now reads them
+  1,024 at a time with one `multiGetAsList` each. Which nodes it deletes, keeps and reports is unchanged, and so is
+  the database it leaves.
+- **Performance: fewer reads and hashes per trie update on the import path (B-1074).** Under basic pruning, a
+  reference-count update reads the stored records of all the nodes it touches in one batched RocksDB read (in chunks
+  of 512) instead of one point read per node, and compares a stored node with the incoming one without copying it.
+  A staged block's state storage (basic pruning and archive) remembers the node encodings it wrote, and a later read
+  in the same block that returns exactly those bytes skips the keccak check: the bytes were hashed when they were
+  written. Any other read is hashed as before, including nodes stored from peers. Batched node reads now use the
+  configured checksum setting, as point reads do. What is written to the database, and in what order, is unchanged.
+  No consensus change.
+- **Storage: an archive node writes only the trie nodes each block's final state reaches (B-1080).** Block execution
+  persists the state after every transaction, and archive pruning used to write every one of those intermediate tries
+  straight to the database, where nothing ever reads them again. A block's trie nodes are now held in memory and
+  committed in the block's own atomic write, and of them only the nodes its final state root reaches, account trie and
+  storage tries; a block that fails writes none. State roots, receipts and every other consensus output are unchanged.
+  A block that holds more than 256 MiB of nodes writes what it holds at that point, as before. New metrics:
+  `db.archive.state.emitted.{nodes,bytes}`, `db.archive.state.written.{nodes,bytes}`, `db.archive.state.spills`,
+  `db.archive.state.unfiltered`. No on-disk format change: existing archive datadirs keep working, and only new blocks
+  write less; what earlier blocks wrote stays until a resync.
+
+### Added
+- **Fork activation banner (B-936, spec 036).** When the canonical head crosses a scheduled hard fork live (block
+  timestamp within `fukuii.fork-banner.live-window`, 5 minutes by default), the node logs one verifiable banner at
+  INFO: the network, the fork, the crossing block's number, hash and timestamp, and the EIP-2124 fork id before and
+  after, with fukuii's ASCII art (80 columns, ASCII only); Glamsterdam carries its polar bear emblem and Hegotá its goat. In JSON log mode the facts are structured fields. Forks
+  passed while syncing get one ordinary line, never a banner. The TUI opens a fork-event card over the dashboard
+  for 30 s (pixel, block and text modes; Esc closes it), and the Chain view lists the forks crossed live. The log
+  counts down at 1000/100/10 blocks or 1h/10m/1m. Settings: `fukuii.fork-banner { enabled, art, live-window,
+  countdown, tui-event }`.
+- **One nightly verdict (B-946, B-941; spec 037 User Story 1).** `ethereum-tests-nightly.yml` ran on its own schedule
+  and, like the old weekly build, tested `main`; `nightly.yml` now calls it on the staging commit the night selected,
+  beside Tier 3. A `verdict` job writes one table for the night from `.github/nightly-suites.yml`: each suite's result
+  for that commit (Tier 3, the ethereum/tests and legacytests corpora with the full differentials, the builds and the
+  pre-release), the PR gate and EEST runs on the same commit, the latest weekly hive-full pass, every exclusion with
+  its reason, and the suites red two nights running. The run is red when a gating suite is.
+- **Known-vulnerable dependencies are caught (B-947, spec 037 User Story 2).** GitHub's dependency graph held no Maven
+  artifact, so Dependabot could not alert on any JVM dependency of the node. `dependency-check.yml` now submits the
+  resolved sbt dependencies of every module on each push to staging and main, weekly, and on each pull request, and a
+  `Dependency review` job fails a pull request that adds a dependency with a known high or critical advisory in runtime
+  scope. An accepted advisory is listed in `.github/dependency-review-config.yml` with a reason and an expiry, which a
+  check enforces. `.github/dependabot.yml` opens weekly updates of the GitHub Actions and Docker base images. The old
+  job, which printed `sbt dependencyTree` and could not fail, is replaced.
+- CI: `sast.yml` runs static analysis on Scala pull requests and staging pushes. It uses Semgrep, pinned and offline, with the project's own rules in `.semgrep/`, each checked against a fixture. A PR fails on a new ERROR finding, and findings already on staging never fail it. Results go to code scanning. The first rule, `fukuii.tls-trust-all`, catches TLS verification switched off (spec 037 S2, B-950).
+- CI: five more project Semgrep rules (spec 037 S3, B-951). `fukuii.alloc-from-untrusted-length` and `fukuii.unbounded-collect` (a warning) catch a size or count a peer or RPC caller chose reaching an allocation or a collection without a clamp; `fukuii.bigint-from-untrusted` catches a JSON integer narrowed with `.toInt` / `.toLong` without a range check; `fukuii.secret-in-log` catches a key, password, mnemonic or JWT secret in a log call; `fukuii.nosemgrep-needs-reason` makes every suppression name its rule and say why.
+- CI: the nightly runs scapegoat on bytes, crypto, rlp and the root and counts the findings by level against `.github/scapegoat-budget.txt`. More findings than the budget is red; fewer prints the lower budget to commit, so the count only goes down. Each module runs in its own sbt run, because Scala 3 scapegoat raises an Error-level finding as a compile error and `runScapegoat` stopped at the first module with one (spec 037 S4, B-952).
+- **Probe nodes and the exposure probe (spec 037 S5, B-953).** `scripts/probe/` starts a throwaway node of each chain
+  family from the assembly JAR: an ETC private PoW chain mined with real Ethash validation, and an ETH post-merge chain
+  on Amsterdam driven by a minimal consensus client over the Engine API. The exposure probe calls every JSON-RPC
+  namespace on HTTP, WebSocket and IPC, GraphQL and the Engine API, and checks every socket the node holds, against
+  what the profile enables. Probe reports carry counts only; reproducers are encrypted to the maintainers' age keys or
+  withheld. The RPC fuzzer, the devp2p probe and the nightly jobs build on it.
+- **RPC fuzzers for the hostile-input probes (spec 037 S6, B-954).** `scripts/probe/rpc/` fuzzes a probe node's
+  JSON-RPC (HTTP and WebSocket), GraphQL and Engine API with seeded, budgeted runs. The valid calls come from the pinned
+  execution-apis OpenRPC document, fukuii's own method list and the GraphQL schema, followed by the mutations of
+  research R9. The oracle checks the JSON-RPC 2.0 shape, result schemas, timeouts, liveness, heap growth and new ERROR
+  lines. Reports hold counts only; reproducers are encrypted. The self-tests run in the `probe-selftest` job.
+- **devp2p probe for the hostile-input probes (spec 037 S7, B-955).** The `Probe` sbt configuration
+  (`src/probe/scala`) and `scripts/probe/devp2p_probe.py` send seeded malformed RLPx handshakes, frames, eth and snap
+  messages and discv4/discv5 packets to a probe node, keep a well-behaved control peer connected throughout, and judge
+  each case against the node's own decoders, its log, the blacklist, liveness, head and heap. Reports hold counts only;
+  reproducers are encrypted.
+- **Nightly hostile-input probes (spec 037 S8, B-956).** The nightly runs four 30-minute probe cells, {ETC, ETH} ×
+  {JSON-RPC/GraphQL/Engine API, devp2p}, against a throwaway node built from the night's JAR, plus the exposure probe
+  against a node on its shipped defaults. Each cell uploads counts and encrypted reproducers only; the nightly verdict
+  shows the counts. The rows start non-gating. `scripts/probe/nightly_cell.sh` runs a cell locally.
+- Release and nightly: the SBOM is generated from the build (`sbt makeBom`, sbt-sbom: CycloneDX JSON of the runtime classpath, with hashes and licences) and attached on every release tier and to the nightly pre-release; it replaces a hand-written file with an empty component list that only the full tier attached. Every published Docker image is scanned with Trivy before it is pushed or tagged (`scripts/ci/trivy_scan.sh`, Trivy pinned by image digest): the nightly does not push an image with a CRITICAL vulnerability that has a fix, and a release with one publishes its version tag but keeps `latest` on the previous image. The release image's HIGH and CRITICAL report is a release asset, `fukuii-image-scan-<version>.txt`, and every scan is in code scanning as `trivy-<image>` (spec 037 S9, B-957).
+- **Testing and security methodology page (B-959).** The docs explain when each check runs, the test tiers, how the
+  nightly verdict gates publication, the Semgrep, scapegoat and supply-chain checks, the hostile-input probes, and how
+  findings stay private until fixed.
+- Release and nightly: the published SBOM is also a cryptography bill of materials (CBOM). `security/cbom/crypto-assets.yaml` lists every cryptographic algorithm, protocol and key type fukuii uses, with its CycloneDX crypto properties (primitive, curve, mode, classical and NIST post-quantum security levels), the library that implements it and where the code uses it; `scripts/ci/cbom/render_cbom.py` renders it into the SBOM as `cryptographic-asset` components and validates the result against the CycloneDX schema. The SAST workflow's new `cbom` job fails a pull request whose code reaches a cryptographic API the registry does not name, or that drops one it still names (spec 037 S10, B-961; `docs/development/cbom.md`).
+- **Probe reproducers are readable by the maintainers (B-986).** The nightly probes now encrypt their reproducers to
+  the maintainer's age key in `.github/security/probe-recipients.txt`, instead of withholding them; the private key is
+  held only in the maintainers' secret store.
+- **Devnet branches build their own image (B-1021).** A push to a `<fork>-devnet-<n>` branch builds
+  `chipprbots/fukuii:<branch>` (and the ghcr.io image), and PRs into a devnet branch get CI on staging's fast path.
+  Devnets live on these branches, not in the release's chain lists: see docs/development/devnet-branches.md.
+- **Spec 038 and a blog post for the devnet branch and image pattern (B-1029).** Each devnet has its own branch
+  (`<fork>-devnet-<n>`) and image (`chipprbots/fukuii:<branch>`), and no devnet is a built-in network of a release.
+- **TUI: estimated time to an ETC fork** (B-1044, spec 036 T018). The Forks panel and the Chain view add an estimate to a block-number fork's distance, from the mean block time of the blocks the TUI has seen: `323 away, ~1h 9m`. No estimate until 16 blocks have been seen.
+- **Switches for the import-path read changes of B-1073 and B-1074 (B-1077).** `fukuii.db.state-node-reads` has one
+  key per change: `prune-batched-reads` (a prune reads its death row in batches), `upsert-batched-reads` (a
+  reference-count update reads its stored records in one batch) and `own-write-hash-skip` (a staged block reads its own
+  trie writes back without a keccak). All default to true, as merged; false is the read before the change. No position
+  changes what is written to the database. The batched update read and the own-write map no longer hash each 32-byte
+  key byte by byte on every map operation (a key with a cached hash), and the staged buffer's batch read looks each
+  key up once. No consensus change.
+
+### Removed
+- **Kamon and the Kanela agent are gone (B-967).** Kamon was left over from Mantis and recorded nothing the node
+  exported: its Pekko instrumentation was never on the classpath, every exported metric is Micrometer's, and its only
+  effect was a second Prometheus server on 9095 (B-964). The node no longer depends on `kamon-prometheus`, no longer
+  starts with `-javaagent:kanela-agent`, and the distribution no longer ships `kanela-agent/`; the build drops
+  `sbt-javaagent` and `sbt-kanela-runner` (the latter blocked sbt 2), and `conf/base/kamon.conf` (B-964) goes with
+  them. A `kamon { }` or `kanela` block in an operator's config is ignored and may be deleted. The bundled Grafana
+  dashboard loses its Akka system, Akka group and executor rows, which have been empty since the move to Pekko; the
+  docs no longer describe actor metrics the node does not produce, nor a scrape job on 9095.
+- **The hegota-devnet-0 network is no longer built in (B-1022).** Devnets live on their own branches with their own
+  images, never in a shipped chain list. Removed: `fukuii hegota-devnet-0` (its conf, chain conf and genesis), the
+  runbook, test plan, `scripts/hegota-devnet/` and the `Hive · hegota` workflow and gate (`EEST Hegota` stays). The
+  EIP-8141, 7851, 8151 and 8483 implementation stays and is dormant: no shipped chain sets `bogota-timestamp`. The
+  `hegota-devnet-0` branch keeps the removed files.
+
+### Fixed
+- **Struct logs name opcodes by the block's fork, and `eth_getStorageValues` rejects a request with no storage key
+  (B-939).** The default (struct) tracer of `debug_traceCall`, `debug_traceTransaction` and `debug_traceBlock*` named a
+  byte the block's fork does not define by the name a later fork gives it (`PUSH0` before Shanghai, `TLOAD` before
+  Cancun, `BLOBHASH` on ETC); it is now `opcode 0x<byte> not defined`, and 0x44 is `PREVRANDAO` from Paris
+  (`DIFFICULTY` before it, and always on ETC), as execution-apis #1067 and go-ethereum now require. The error text,
+  `invalid opcode: <name>`, is unchanged. `eth_getStorageValues` answers `-32602 empty request` when every key list is
+  empty (execution-apis #1056), not only for an empty object. Fixes the 12 Hive `rpc-compat` cases that failed from
+  2026-12-15.
+- **Tier 3 is green again on its two integration failures (B-945).** `OnDemandFetchByPositionSpec` read the in-memory
+  anchor right after the best block reached 1, but the anchor is set only once the batch that wrote both has returned,
+  so under load it still saw genesis; it now waits out the batch in flight. `AppLauncherIntegrationSpec` still expected
+  `fukuii enterprise` to set the RPC interface, which B-401 stopped doing on purpose; it now asserts the property is
+  unset and the configured interface is `localhost`, as the unit-level launcher spec does. Test-only.
+- Security: upgrades the runtime dependencies the first dependency review (#2361) flagged with known advisories: netty 4.1.142 (SNI routing bypass, decoder denial of service), Bouncy Castle 1.87, snappy-java 1.1.10.12 (heap overflow on decompression), circe 0.14.17 with jawn 1.8.0 (JSON nesting and quadratic parsing), Jackson 2.23.1, httpclient5 5.7 with httpcore5 5.5.1, and Guava 33.8.0. Jetty 9.4, which jupnp pulled in for a transport fukuii never uses, is excluded (B-949).
+- JSON-RPC: `admin_maxPeers`, `txpool_besuPendingTransactions` (limit) and `trace_filter` (`after`, `count`) refuse an integer outside the range they take with InvalidParams. They used to narrow it, so 2^32 + 5 became 5 and 2^31 a negative number (spec 037 S3, B-951).
+- **The node's Kamon settings now take effect (B-964).** `metrics.conf` is included inside `fukuii { }`, so its
+  `kamon` block landed under `fukuii.kamon`, where Kamon never reads it, and Kamon ran on its own defaults. With
+  `fukuii.metrics.enabled = true`, that started Kamon's Prometheus reporter on `0.0.0.0:9095` beside the node's own
+  metrics endpoint. The block moved to `conf/base/kamon.conf`, included at the top level of `application.conf` and
+  `conf/app.conf`; the reporter stays off and `kanela.show-banner = false` applies. Operators who enabled metrics
+  can close 9095 after upgrading.
+- **The Engine API answers malformed requests as JSON-RPC errors with the request's id (B-974).**
+  - `engine_getPayloadV1`–`V6` answer a payload id that is not `0x` and 16 hex digits (or a missing one) -32602 with
+    the request's id, where they answered -32603 with `id: null`.
+  - A body that is not JSON is answered -32700 with `id: null` in a 200, where it was a 400 with a body that was not
+    JSON-RPC.
+  - The engine port reads requests as the public JSON-RPC port does (B-1000): notifications are not answered, an empty
+    batch gets one -32600, and a request that does not name version 2.0 is answered -32600.
+  - A client's malformed request is logged at DEBUG, one line, where each was an ERROR with a stack trace.
+- **Engine API accepts blocks at EIP-7934's size limit (B-984).** A request over 8 MB, such as `engine_newPayload` for
+  a block near the 8 MiB RLP limit (about 16 MB of JSON), was answered 413 Content Too Large: Pekko HTTP's default
+  body limits applied. The Engine API's own server now reads requests up to 128 MB, as go-ethereum does; its port
+  still takes only JWT-authenticated requests.
+- **engine_newPayload applies the per-block blob gas maximum (B-985).** Its header checks compare `blobGasUsed` with
+  the fork's `MAX_BLOB_GAS_PER_BLOCK` from the chain's blob schedule, as block import does, and answer INVALID with
+  `TYPE_3_TX_MAX_BLOB_GAS_ALLOWANCE_EXCEEDED` and the parent as latest valid hash.
+- **engine_newPayload refuses a blob transaction in its network form (B-985).** A payload transaction must be the
+  canonical encoding of the transaction it decodes to; a type-3 transaction carrying its sidecar (the EIP-4844 or
+  EIP-7594 network wrapper) is answered INVALID with `TYPE_3_TX_WITH_FULL_BLOBS` and a null latest valid hash, before
+  the block-hash check. `eth_sendRawTransaction` and the transaction pool still accept the network form.
+- CI and the Docker image builds run sbt through `scripts/ci/sbt-retry.sh`: Tier 1, Tier 2, the integration gate,
+  assembly and dist, EEST, the nightlies, the release build and the image builds' `sbt update` and build steps. A failed
+  download (Maven Central rate limiting) is retried; a compile or test failure is not. The wrapper now also recognises
+  sbt's `Missing <org>:<module>:<version>:<config>` failure, which is how a failed fetch of the Scala compiler bridge
+  shows up (B-990).
+- **Probe and dependency-review tooling fixes (B-991).**
+  - The Engine API fuzzer counts a head that did not advance as a `hang`, so its report fails as its exit status does.
+  - The discovery probe's zeroed-signature case recomputes the hash after zeroing.
+  - The accepted-advisory check rejects an inline `allow-ghsas` list, which has no line for each entry's reason and
+    expiry.
+  - Spec 037's quickstart (Q6 to Q8) runs the probes with the arguments they take.
+- **CI resolves dependencies from Google's Maven Central mirror first (B-993).** On GitHub Actions the build, the
+  meta-build and the sbt launcher try `maven-central.storage-download.googleapis.com` before `repo1.maven.org`, so a
+  rate-limited runner (HTTP 429) no longer fails a job; the mirror's cache directory is linked to repo1's, so the
+  restored dependency cache still serves both. Developer builds resolve as before.
+- **A transaction over the block's remaining gas is reported as such (B-994).** When a transaction also failed the
+  fee, blob or balance check, fukuii reported that error first; it now checks the block's gas allowance first, as
+  EELS `check_transaction` does, so the execution-spec tests' `GAS_ALLOWANCE_EXCEEDED` matches. The block was
+  rejected either way: only the reason reported changes.
+- The nightly devp2p probe cells run again. Since the probe build moved to `sbt-retry.sh` (B-982), the step read the
+  classpath from the last line of sbt's output, which is a bare terminal escape, so every devp2p cell failed before
+  probing. The step now takes the last line that starts with `/` after removing terminal escapes (B-996).
+- **JSON-RPC over HTTP: three answers follow go-ethereum (B-997).**
+  - `admin_removePeer` checks its enode URL as `admin_addPeer` does (scheme, node id, host, port); a URL that is not an
+    enode is answered `false` and logged at WARN with its text bounded and stripped of control characters, no longer at
+    ERROR. The other admin enode log lines carry the same bounded text.
+  - A request body over the HTTP entity limit is answered 413 with the plain text `content length too large`; any other
+    unreadable body is still answered 200 with the -32700 error and a null id.
+  - A batch has a deadline, `network.rpc.http.batch-timeout` (default 19 s, under Pekko's 20 s `request-timeout`). When
+    it passes, the call in flight is cancelled and it and every call not yet run are answered -32002 `request timed
+    out` with their ids; answers already computed are kept, in order, and notifications are still not answered.
+- **Malformed JSON-RPC params always get an answer (B-998).** A request whose params a method's decoder cannot parse
+  now gets Invalid params (-32602) with the request's id, over HTTP and WebSocket alike. `txpool_contentFrom` checks
+  its address argument.
+- **Raw-transaction lookups and `rpc_modules` always carry `result` and `id` (B-999).** `eth_getRawTransactionByHash`,
+  `eth_getRawTransactionByBlockHashAndIndex`, `eth_getRawTransactionByBlockNumberAndIndex` and
+  `debug_getRawTransaction` answer `"0x"` for a transaction that is not found, as geth and core-geth do, instead of a
+  response with no `result`. `rpc_modules` answers `id: null` to a request whose id is null.
+- **JSON-RPC follows JSON-RPC 2.0 and go-ethereum on the request envelope (B-1000).** Over HTTP, WebSocket and IPC:
+  - a notification (a request with no `id`) is run and not answered; `id: null` is a call, answered with `id: null`;
+  - a request that does not name `"jsonrpc": "2.0"`, or names no method, is answered -32600 Invalid Request, and every
+    answer carries `"jsonrpc": "2.0"`;
+  - params that are neither an array nor null are answered -32602;
+  - a body that is not JSON (a lone `{`, a trailing comma, an empty array element) is answered -32700 with `id: null`;
+    over IPC the connection stays open.
+
+  Over HTTP, an empty batch is answered with one -32600 error, and a batch of notifications only with an empty body.
+  `debug_getRawBlock`, `debug_getRawHeader` and `debug_getRawReceipts` answer `block #N not found` (-32000) for a block
+  that is not held, where they answered null.
+- The nightly scapegoat job finds the reports of the bytes, crypto and rlp modules in their new place under `modules/`
+  (B-1004).
+- A peer that sends an RLPx frame or auth packet the node cannot read is dropped with a debug log, as geth does; it
+  was logged at ERROR. A frame's type is read only after its MAC has matched (B-1005).
+- The devp2p probe judges the node's heap by the same rule as the RPC fuzzer (1.5x the warm baseline, or 64 MB above
+  it), so ordinary cache growth on a small probe-node heap is no longer reported as a leak (B-1027).
+- **Engine API: newHeads and logs for a head newPayload indexed** (B-1043). On the hash state layout a forkchoiceUpdated to a head that extends the chain told `eth_subscribe newHeads` and `logs` nothing, because newPayload had already written the block into the number index. A fork choice now tells of every block above the old best block that it makes canonical, lowest first, with the head last (at most 8192 blocks, with a warning for the rest).
+- **TUI: one mascot during a fork event** (B-1045, B-1047). The idle mascot beside the logs is hidden while the fork-event card is up, so a wide screen no longer shows it next to the card's own mascot and the fork's emblem.
+- **A transaction with a deep chain of nested calls no longer stops the node.** The EVM runs each nested call as a
+  nested JVM call, and a transaction may nest 1,024 of them. On the launcher's 1 MiB thread stacks, ETC mainnet block
+  1,431,916 overflowed the stack of the import thread; Cats Effect then shut its runtimes down and the node stayed up
+  with import and RPC stopped. The EVM now runs on threads made with a 16 MiB stack (`-Dfukuii.evm.thread-stack-size`,
+  at least 8 MiB; a value it cannot use stops startup with a message), for block import, block building, the Engine API
+  and every RPC that executes; the stack was sized from a measurement of the six kinds of frame 1,025 deep, about six
+  times the largest. Gas, results and the depth limit are unchanged. If a fiber does meet a fatal error, the node now
+  logs it at ERROR and exits with status 1, so that systemd or Docker restarts it.
+- `eth_subscribe` `logs` now sends the logs of the blocks a reorganisation drops with `removed: true`, oldest dropped block first, before the logs of the new canonical blocks, as go-ethereum does; ETC regular sync and the Engine API fork choice (hash and unified state layouts) publish the dropped blocks (B-1060, B-1067).
+- **Engine API: a block committed during a fork choice is no longer reported twice** (B-1061). On the unified state layout, a fork choice listed the blocks it would make canonical before it took the state lock. A block the p2p import committed in that gap was sent to `eth_subscribe newHeads` and `logs` by its importer and again by the fork choice. The fork choice now reports the blocks its move actually applied, so a fork choice to the block already held reports nothing.
+- **Chain weights of blocks a head move re-applies** (B-1066). On the unified state layout, a fork choice or a state recovery worked out which block weights to recompute before it took the state lock. If another writer moved the head down in that gap, the move re-applied blocks that were not on that list, and those blocks kept their old weights. The weights are now also recomputed for every block the move actually applied.
+- **`eth_subscribe logs`: removed logs when the head moves back** (B-1068). When the head moved back to an ancestor and no new block became canonical, `logs` subscribers were not sent the removed logs of the dropped blocks. This happens in a fork choice on the hash state layout, or when a failed reorganisation is moved back on the import path. They are now sent with `removed: true`, and `newHeads` announces the head the chain was left on, as go-ethereum's `SetCanonical` does. That head's own logs are not sent a second time.
+- **`eth_subscribe`: blocks a state recovery puts on the chain** (B-1070). On the unified state layout, a recovery's adoption or catch-up after a fork choice put blocks on the chain without telling `newHeads` or `logs` subscribers. Its move back after an invalid block took blocks off the chain without telling them either. These blocks are now reported the same way as the fork choice's and the import's: each committed block as the new head, a head move's blocks with the head last, and the dropped blocks' logs as removed. Before, a later reorganisation could send `removed: true` logs for logs that were never sent.
+- **The Launchpad PPA and Chocolatey workflows package a release with its own tag's packaging.** Followed
+  automatically after the Release workflow, they checked out the default branch, which lags a release cut from staging
+  before its promotion: 0.15.8's `debian/rules` came from a `main` that still copied `kanela-agent/`, which B-967 had
+  removed from the tarball, and all three Ubuntu builds failed. A hand-dispatched run still uses the dispatched ref.
+
 ## [0.15.0] - 2026-12-15
 
 ### Security
