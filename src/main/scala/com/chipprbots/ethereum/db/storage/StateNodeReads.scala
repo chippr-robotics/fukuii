@@ -28,7 +28,7 @@ object StateNodeReads:
 
   val Path: String = "fukuii.db.state-node-reads"
 
-  /** What the code does with no key set: all three on, as merged. */
+  /** What the code does with no key set: per-key reads and the own-write keccak skip (B-1048 A/B). */
   val Defaults: StateNodeReads =
     // B-1048 c4 A/B: batched reads saved no time without async_io, so they are off; the keccak skip stays on.
     StateNodeReads(pruneBatchedReads = false, upsertBatchedReads = false, ownWriteHashSkip = true)

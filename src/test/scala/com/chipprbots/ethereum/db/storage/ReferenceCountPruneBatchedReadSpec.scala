@@ -127,7 +127,7 @@ class ReferenceCountPruneBatchedReadSpec extends AnyFlatSpec with Matchers:
     "prune-batched-reads off" -> switches(prune = false, upsert = true, ownWrites = true),
     "upsert-batched-reads off" -> switches(prune = true, upsert = false, ownWrites = true),
     "own-write-hash-skip off" -> switches(prune = true, upsert = true, ownWrites = false),
-    "the default" -> switches(prune = true, upsert = true, ownWrites = true)
+    "all on" -> switches(prune = true, upsert = true, ownWrites = true)
   )
 
   /** One node: a store, the basic-pruning state storage over it, and the switches of its reads. */
