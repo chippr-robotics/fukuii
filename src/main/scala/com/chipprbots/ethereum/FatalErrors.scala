@@ -34,10 +34,10 @@ import com.chipprbots.ethereum.vm.NativeBackends.NativeBackendUnavailable
   * Halt, not exit: shutdown hooks may wait on the stuck import. Skipping them is as safe as a `kill -9` at the same
   * point, and a block halted mid-execution is not stored. `persistState` runs after every transaction and every system
   * call, though, so writes can reach the database before the halt: on the modes that write a block's state straight
-  * through (archive, `StagedBlockState.direct`, `BlockExecution.executeBlockNoValidation`) its trie nodes and code are
-  * written as it runs. They are content-addressed and nothing refers to them until the block is stored. Under basic
-  * pruning the block's state and code are staged and committed with the block in one batch (B-454), and a halted block
-  * leaves none of them.
+  * through (`StagedBlockState.direct`, `BlockExecution.executeBlockNoValidation`) its trie nodes and code are written
+  * as it runs. They are content-addressed and nothing refers to them until the block is stored. Under basic pruning the
+  * block's state and code are staged and committed with the block in one batch (B-454), and so is an archive block's
+  * (B-1080), unless it held more than its cap and wrote what it held: a halted block leaves none of them.
   *
   * A fatal error in a fiber stops more than the fiber (B-1054). Cats Effect shuts every runtime down, block import's
   * and the RPC servers' with them, and rethrows the error on the thread the fiber ran on. ETC mainnet block 1,431,916

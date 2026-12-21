@@ -160,6 +160,9 @@ class BlockExecution(
         // batch as the state that refers to it (B-230, B-454). A block that failed above stages none, and a commit the
         // caller refuses (a head that moved, a branch too large to hold) discards it with the state.
         InMemoryWorldStateProxy.deployedCodeWrite(result.worldState).foreach(staged.stageCode)
+        // The root the block's state was computed at: archive pruning commits only the trie nodes it reaches (B-1080).
+        // Storage only: it changes which nodes are written, never a root, a receipt or a validation.
+        staged.stageStateRoot(result.worldState.stateRootHash)
         (result.receipts, result.executionRequests, result.blockAccessList)
 
     if blockExecResult.isRight then
