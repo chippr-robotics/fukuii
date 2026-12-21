@@ -293,10 +293,16 @@ class ArchiveStateStorage(
       override def storage: MptStorage = backing
       override def stageStateRoot(root: ByteString): Unit = finalRoot = Some(root)
       override def pending: Option[DataSourceBatchUpdate] = held.selection(finalRoot).batch(nodeStorage)
-      // As the trait's, with the counts of what was written against what the write-through store wrote.
+      // As the trait's, with the counts of what was written against what the write-through store wrote. The block's
+      // other writes and its code go in the state's batch when they are on the state's data source, as they are on a
+      // node. Where they are not (a test that executes with a code store of its own), they are committed first and
+      // the state after them: the order a write-through archive store gave, code before the state that refers to it.
       override def commitWith(blockNumber: BigInt, blockHash: ByteString, extra: Option[DataSourceBatchUpdate]): Unit =
         val selection = held.selection(finalRoot)
         (selection.batch(nodeStorage), withStagedCode(extra)) match
+          case (Some(state), Some(other)) if other.dataSource ne state.dataSource =>
+            other.commit()
+            state.commit()
           case (Some(state), Some(other)) => other.and(state).commit()
           case (Some(state), None)        => state.commit()
           case (None, Some(other))        => other.commit()
