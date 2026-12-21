@@ -35,6 +35,7 @@ import com.chipprbots.ethereum.consensus.engine.EngineCallLog
 import com.chipprbots.ethereum.consensus.pow.PoWMiningMetrics
 import com.chipprbots.ethereum.domain.BlobTransaction
 import com.chipprbots.ethereum.domain.Transaction
+import com.chipprbots.ethereum.forkbanner.ForkCrossing
 import com.chipprbots.ethereum.jsonrpc.RpcCallStats
 import com.chipprbots.ethereum.network.NetworkMetrics
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
@@ -216,7 +217,8 @@ class TuiStatusProbe(
       forkId = read("the fork id")(local.forkId()),
       poolCounters = read("the pool's counters")(local.poolCounters()),
       rpc = read("the RPC figures")(local.rpc()),
-      system = read("the process and the machine")(local.system())
+      system = read("the process and the machine")(local.system()),
+      forkCrossings = read("the fork crossings")(Some(local.forkCrossings())).getOrElse(Nil)
     )
 
   /** The reads that touch the disk: the datadir's file system (`statvfs`) and the database (B-192). */
@@ -485,7 +487,8 @@ object TuiStatusProbe:
       rpc: () => Option[RpcSample] = () => None,
       system: () => Option[SystemSample] = () => None,
       storage: () => Option[StorageSample] = () => None,
-      stratum: () => Option[StratumSample] = () => None
+      stratum: () => Option[StratumSample] = () => None,
+      forkCrossings: () => Seq[ForkCrossing] = () => Nil
   )
 
   object LocalSources:
@@ -508,10 +511,12 @@ object TuiStatusProbe:
         rpc: () => Option[RpcSample] = () => None,
         system: () => Option[SystemSample] = () => None,
         storage: () => Option[StorageSample] = () => None,
-        stratum: () => Option[StratumSample] = () => None
+        stratum: () => Option[StratumSample] = () => None,
+        forkCrossings: () => Seq[ForkCrossing] = () => Nil
     ): LocalSources =
       LocalSources(
         stratum = stratum,
+        forkCrossings = forkCrossings,
         rpc = rpc,
         system = system,
         storage = storage,

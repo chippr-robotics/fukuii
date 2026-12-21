@@ -57,7 +57,6 @@ conf/
 ├── sepolia.conf
 ├── hoodi.conf
 ├── plataberget.conf
-├── hegota-devnet-0.conf
 ├── ephemery.conf
 ├── bootnode.conf, hive.conf, testmode.conf, faucet.conf, ...   # special-purpose presets
 ├── enterprise-template.conf   # A commented starting point for private networks
@@ -74,7 +73,6 @@ conf/
     └── chains/
         ├── etc-chain.conf, mordor-chain.conf, gorgoroth-chain.conf, test-chain.conf
         ├── eth-chain.conf, sepolia-chain.conf, hoodi-chain.conf, plataberget-chain.conf, hive-chain.conf
-        ├── hegota-devnet-0-chain.conf
         └── *-genesis.json # Genesis files of the chains that are not built in
 ```
 
@@ -145,7 +143,6 @@ at its directory (see [Custom Networks](custom-networks.md)) instead of editing 
 | `sepolia-chain.conf` | Sepolia (ETH testnet) | 11155111 | 0xaa36a7 (11155111) |
 | `hoodi-chain.conf` | Hoodi (ETH testnet) | 560048 | 0x88bb0 (560048) |
 | `plataberget-chain.conf` | Platåberget (Glamsterdam testnet) | 7091047534 | 0x1a6a8cc6e (7091047534) |
-| `hegota-devnet-0-chain.conf` | hegota-devnet-0 (short-lived Hegotá devnet) | 705632405 | 0x2a0f1895 (705632405) |
 | `test-chain.conf` | Test mode | 1 | 0x3d (61) |
 
 Ephemery's chain is resolved at start-up from its current iteration ([Ephemery](ephemery.md)).
@@ -187,8 +184,8 @@ ETC chain files activate forks by block number:
   mystique-block-number = "14525000" # London without EIP-1559 (EIP-3529)
   spiral-block-number = "19250000"  # Shanghai subset (EIP-3855, EIP-3651, EIP-3860)
 
-  # The forks after Spiral (B-760: etc-fork-1, etc-fork-2; each <name>-block-number or <name>-timestamp;
-  # etc-fork-2-* is refused at load until it matches the ECIPs PR #592 Fork 2 draft, B-925)
+  # The forks after Spiral (B-760: wasp, stinger; each <name>-block-number or <name>-timestamp;
+  # stinger-* is refused at load until it matches the ECIPs PR #592 Stinger draft, B-925)
   # are unscheduled, as on ETC mainnet and Mordor. olympia-block-number (the retired Olympia bundle) set to
   # "1000000000000000000" is accepted with a warning; any other value is refused at startup.
 }
@@ -479,10 +476,9 @@ fukuii {
 }
 ```
 
-#### Engine API (Ethereum networks, Ephemery, Platåberget, hegota-devnet-0)
+#### Engine API (Ethereum networks, Ephemery, Platåberget)
 
-The chains that need a consensus client to sync (`eth`, `sepolia`, `hoodi`, `ephemery`, `plataberget`,
-`hegota-devnet-0`) have the Engine API on by default, on `localhost:8551` (`fukuii.network.engine-api.enabled = true`
+The chains that need a consensus client to sync (`eth`, `sepolia`, `hoodi`, `ephemery`, `plataberget`) have the Engine API on by default, on `localhost:8551` (`fukuii.network.engine-api.enabled = true`
 in their confs). The ETC chains (`etc`, `mordor`, `gorgoroth`) leave it off.
 
 The JWT secret is `<datadir>/jwt.hex` unless `fukuii.network.engine-api.jwt-secret-path` is set. Fukuii loads the file
@@ -632,7 +628,6 @@ Fukuii provides several command line options for launching the node with differe
 | `sepolia` | Sepolia, ETH testnet (needs a consensus client) |
 | `hoodi` | Hoodi, ETH testnet (needs a consensus client) |
 | `plataberget` | Platåberget, the public Glamsterdam testnet (needs a consensus client) |
-| `hegota-devnet-0` | hegota-devnet-0, a short-lived ethPandaOps devnet for Hegotá (needs a consensus client; [runbook](hegota-devnet-0.md)) |
 | `ephemery` | Ephemery, ETH testnet that resets every 28 days ([Ephemery](ephemery.md)) |
 | `bootnode` | A discovery-only bootnode |
 
@@ -685,7 +680,7 @@ preset of the network you run, from the classpath, so the include works wherever
 
 ```hocon
 # The network preset: conf/base defaults plus that network's settings
-include classpath("conf/etc.conf")   # or mordor, gorgoroth, eth, sepolia, hoodi, plataberget, hegota-devnet-0
+include classpath("conf/etc.conf")   # or mordor, gorgoroth, eth, sepolia, hoodi, plataberget
 
 # Then only the settings you change
 fukuii {
@@ -890,6 +885,7 @@ A few shipped defaults read an environment variable when it is set. A value in y
 | `FUKUII_DATADIR` | `fukuii.datadir` | The Docker images set `/app/data` |
 | `FUKUII_RPC_INTERFACE` | `fukuii.network.rpc.http.interface`, `ws.interface` | e.g. `0.0.0.0` in a container; still needs TLS or `allow-insecure-bind` |
 | `FUKUII_BLS12381_BACKEND` | `fukuii.vm.bls12-381-backend` | `auto`, `eth-pairings` or `blst` |
+| `FUKUII_SECP256K1_BACKEND` | JVM property `fukuii.secp256k1.backend` (not a config key) | `jvm` (BouncyCastle, the default) or `native` (libsecp256k1 where it loads, else BouncyCastle); the startup log names the one in use |
 | `FUKUII_CONF_DIR` | where the launcher looks for `<network>.conf` | Used with a network argument |
 | `PEKKO_LOGLEVEL` | `pekko.loglevel` | Actor-system log level |
 | `FUKUII_TUI_GLYPHS`, `FUKUII_TUI_READ_ONLY`, `FUKUII_TUI_NO_SPLASH`, `NO_COLOR` | terminal UI | See `conf/base/tui.conf` |

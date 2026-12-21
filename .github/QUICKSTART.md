@@ -315,7 +315,7 @@ git commit -m "Format code"
 
 ```bash
 # Add test file in appropriate module
-# e.g., bytes/src/test/scala/.../*Spec.scala
+# e.g., modules/bytes/src/test/scala/.../*Spec.scala
 
 # Run tests
 sbt bytes/test

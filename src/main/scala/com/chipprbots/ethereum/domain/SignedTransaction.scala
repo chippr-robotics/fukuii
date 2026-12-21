@@ -7,8 +7,6 @@ import cats.effect.unsafe.IORuntime
 
 import scala.util.Try
 
-import com.google.common.cache.Cache
-import com.google.common.cache.CacheBuilder
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 
 import com.chipprbots.ethereum.crypto
@@ -22,6 +20,7 @@ import com.chipprbots.ethereum.rlp.{encode as rlpEncode, *}
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteUtils
 import com.chipprbots.ethereum.utils.NetworkType
+import com.chipprbots.ethereum.utils.VerificationPool
 import com.chipprbots.ethereum.vm.EvmConfig
 
 /** How a transaction is authorised.
@@ -43,30 +42,32 @@ enum TxSignature:
 
 object SignedTransaction:
 
-  implicit private val ioRuntime: IORuntime = IORuntime.global
-
   // txHash size is 32bytes, Address size is 20 bytes, taking into account some overhead key-val pair have
   // around 70bytes then 100k entries have around 7mb. 100k entries is around 300blocks for Ethereum network.
   val maximumSenderCacheSize = 100000
+
+  // Transactions prewarmed and not yet asked for (B-1050): the fetcher's ready queue, 2,000-odd blocks on ETC, at up to
+  // 100 transactions a block, with room for one batch picked beside it. A cell is about 250 bytes beside its
+  // transaction, which the ready queue holds anyway: 200k cells are about 50 MB at most. Past it the oldest is dropped,
+  // and its sender is recovered inline.
+  val maximumPrewarmedSenders = 200000
 
   // Each background thread gets batch of signed tx to calculate senders.
   // Batch size balances scheduling overhead vs core utilization.
   val batchSize = 50
 
-  // Cache available processors count for parallel execution (constant at runtime)
-  private val availableProcessors: Int = Runtime.getRuntime.availableProcessors
-
-  /** Recovery of a legacy transaction depends on the configured chain id (a `v` naming another chain is treated as
-    * unprotected and signs the pre-EIP-155 payload, recovering an unrelated address), so a sender is only valid for the
-    * chain id it was recovered under (#1629).
+  /** Senders prewarmed ahead of the import and recovered on demand (B-1050, [[SenderRecoveries]]). Recovery of a legacy
+    * transaction depends on the configured chain id (a `v` naming another chain is treated as unprotected and signs the
+    * pre-EIP-155 payload, recovering an unrelated address), so a sender is kept per transaction hash and chain id
+    * (#1629).
     */
-  final private case class SenderKey(txHash: TxHash, chainId: BigInt)
-
-  private val txSenders: Cache[SenderKey, Address] = CacheBuilder
-    .newBuilder()
-    .maximumSize(maximumSenderCacheSize)
-    .recordStats()
-    .build()
+  private val recoveries: SenderRecoveries = new SenderRecoveries(
+    urgent = VerificationPool.urgent,
+    ahead = VerificationPool.ahead,
+    capacity = maximumPrewarmedSenders,
+    recoveredCapacity = maximumSenderCacheSize,
+    recover = (tx, config) => calculateSender(tx)(using config)
+  )
 
   val FirstByteOfAddress = 12
   val LastByteOfAddress: Int = FirstByteOfAddress + Address.Length
@@ -313,12 +314,7 @@ object SignedTransaction:
       case _                    => getRecoveredSender(tx)
 
   private def getRecoveredSender(tx: SignedTransaction)(implicit blockchainConfig: BlockchainConfig): Option[Address] =
-    val key = SenderKey(tx.hash, blockchainConfig.chainId.value)
-    Option(txSenders.getIfPresent(key)).orElse {
-      val result = calculateSender(tx)
-      result.foreach(address => txSenders.put(key, address))
-      result
-    }
+    recoveries.sender(tx)
 
   private def calculateSender(tx: SignedTransaction)(implicit blockchainConfig: BlockchainConfig): Option[Address] =
     tx.signature match
@@ -335,25 +331,19 @@ object SignedTransaction:
           yield Address(addrBytes)
         }.toOption.flatten
 
-  def retrieveSendersInBackGround(blocks: Seq[BlockBody])(implicit blockchainConfig: BlockchainConfig): Unit =
-    val blocktx = blocks
-      .collect {
-        case block if block.transactionList.nonEmpty => block.transactionList
-      }
-      .flatten
-      .grouped(batchSize)
+  /** Starts the recovery of the senders of `bodies` on the verification pool and returns at once (B-1050). Each
+    * transaction is recovered once: a later [[getSender]] joins the recovery, or runs it if no worker has started it.
+    *
+    * @param urgent
+    *   true for the batch being imported now, false for blocks still waiting in the fetcher (they run after urgent
+    *   work)
+    */
+  def prewarmSenders(bodies: Seq[BlockBody], urgent: Boolean)(implicit blockchainConfig: BlockchainConfig): Unit =
+    val _ = recoveries.prewarm(bodies, isUrgent = urgent)
 
-    IO.parTraverseN(availableProcessors)(blocktx.toSeq)(calculateSendersForTxs)
-      .void
-      .unsafeRunAndForget()(using ioRuntime)
-
-  private def calculateSendersForTxs(txs: Seq[SignedTransaction])(implicit
-      blockchainConfig: BlockchainConfig
-  ): IO[Unit] =
-    IO(txs.foreach(calculateAndCacheSender))
-
-  private def calculateAndCacheSender(stx: SignedTransaction)(implicit blockchainConfig: BlockchainConfig) =
-    calculateSender(stx).foreach(address => txSenders.put(SenderKey(stx.hash, blockchainConfig.chainId.value), address))
+  /** Drops the prewarmed senders of `bodies`, blocks the fetcher discarded before their import (B-1050). */
+  def releaseSenders(bodies: Seq[BlockBody])(implicit blockchainConfig: BlockchainConfig): Unit =
+    recoveries.release(bodies)
 
   /** Transaction specific piece of code. This should be moved to the Signer architecture once available.
     *
@@ -736,15 +726,15 @@ object SignedTransactionWithSender:
     else StatelessRules(etcConfiguredForksConfig, eip7623Floor = false)
 
   /** The ETC pool's EVM config: the config with every configured ETC fork active (spec 032 D6, T052). The ETC head is
-    * not read: the filter's callers pass a timestamp only, and from ETC Fork 1 on a fork may activate by number or by
+    * not read: the filter's callers pass a timestamp only, and from Wasp on a fork may activate by number or by
     * timestamp, so "the fork at the head" is not a question this filter can ask.
     *
     * "Configured" is what the fork id counts ([[com.chipprbots.ethereum.forkid.ForkId.gatherBlockForks]]): every block
-    * fork entry, the ladder's and the ETC Fork 1 / Fork 2 block activations, but no 10^18 "not yet scheduled" sentinel
-    * and no `Long.MaxValue` "key absent" fallback; and every timestamp activation of the schedule, compared unsigned.
-    * The config is built at the latest of each, so every configured fork is active in it and no unscheduled one is.
-    * Before spec 032 T052 the block coordinate included `olympiaBlockNumber` even while it was the sentinel, which
-    * built the (since retired, slice 6) Olympia config on chains that did not schedule Olympia.
+    * fork entry, the ladder's and the Wasp / Stinger block activations, but no 10^18 "not yet scheduled" sentinel and
+    * no `Long.MaxValue` "key absent" fallback; and every timestamp activation of the schedule, compared unsigned. The
+    * config is built at the latest of each, so every configured fork is active in it and no unscheduled one is. Before
+    * spec 032 T052 the block coordinate included `olympiaBlockNumber` even while it was the sentinel, which built the
+    * (since retired, slice 6) Olympia config on chains that did not schedule Olympia.
     *
     * On every shipped ETC conf (ETC, Mordor, Gorgoroth: no schedule) this is Spiral's config at timestamp 0. The filter
     * reads only intrinsic gas from it (pinned by `StatelessFilterConfiguredForksSpec`).

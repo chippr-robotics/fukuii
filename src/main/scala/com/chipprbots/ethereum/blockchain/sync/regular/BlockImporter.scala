@@ -41,6 +41,7 @@ import com.chipprbots.ethereum.consensus.ConsensusAdapter
 import com.chipprbots.ethereum.consensus.ReorgStateHandler
 import com.chipprbots.ethereum.consensus.engine.InvalidChainReporter
 import com.chipprbots.ethereum.consensus.mess.ArtificialFinality
+import com.chipprbots.ethereum.consensus.pow.EthashSealPrewarm
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.storage.AncestorWindow
 import com.chipprbots.ethereum.db.storage.BadEntryDelete
@@ -763,7 +764,12 @@ final private class BlockImporterLogic(
         running(state.deferBatch(blocks))
 
       case FetcherResponse(BlockFetcher.PickedBlocks(blocks: NonEmptyList[Block @unchecked])) =>
-        SignedTransaction.retrieveSendersInBackGround(blocks.toList.map(_.body))
+        // B-1049: the batch's seals (and its ommers') are checked on the verification pool while the import runs; the
+        // import thread takes each result where it checks that seal, or checks it itself. Inert where no Ethash cache
+        // is held (proof of stake, a mocked chain).
+        val _ = EthashSealPrewarm.shared.prewarm(blocks.toList.flatMap(b => b.header :: b.body.uncleNodesList.toList))
+        // B-1050: senders the fetcher did not prewarm as the bodies arrived, ahead of any look-ahead work
+        SignedTransaction.prewarmSenders(blocks.toList.map(_.body), urgent = true)
         importBlocks(blocks, DefaultBlockImport)(state)
 
       // Spec 023 S5b-2 (forge): the fence's first step refuses a sealed block here, the one sink every producer's block
@@ -2072,7 +2078,49 @@ final private class BlockImporterLogic(
   private def tellBatchImported(onto: List[Block], off: List[Block], executed: List[Block]): Unit =
     updateTxPool(onto, off)
     offerMovedOffAsOmmer(off)
-    executed.foreach(b => blockTopic ! Topic.Publish(NewBlockImported(b)))
+    // the blocks moved onto ahead of those executed are stored side blocks the move made canonical (B-344, B-514)
+    publishMoved(executed, off, side = onto.dropRight(executed.size))
+
+  /** Publishes `blocks` as new canonical blocks, the first with `off`, the blocks the same move took off the chain
+    * (B-1060: `logs` subscribers are sent their logs as removed, oldest first, as go-ethereum's `reorg` sends them).
+    * `off` is ascending, as the consensus tells it, and bounded by `OldBranchToldAtMost` (B-296) on a deep reorg.
+    *
+    * `side` (B-1071, the user's decision of 2026-12-20, revisiting B-344 and B-447) are the stored side blocks the move
+    * made canonical below `blocks`, ascending, bounded as the consensus bounds the new branch. As core-geth's `reorg`
+    * writes them: no chain event (newHeads is not told, nor any subscriber that follows the head), and their logs on
+    * the logs feed (`rebirthLogs`). So each is told with `head = false`, after the removed logs and before `blocks`.
+    * Where the move executed nothing (a move back that failed left the head on them, B-461 and B-514), the last of them
+    * is the head, and told as one, as the caller of core-geth's `reorg` sends the chain event of the head.
+    */
+  private def publishMoved(blocks: Seq[Block], off: Seq[Block], side: Seq[Block] = Nil): Unit =
+    if blocks.isEmpty && side.nonEmpty then
+      side.zipWithIndex.foreach { case (b, i) =>
+        blockTopic ! Topic.Publish(
+          NewBlockImported(b, head = i == side.size - 1, removed = if i == 0 then off else Nil)
+        )
+      }
+    else if blocks.isEmpty then
+      // B-1068: blocks taken off and none published, as when a move back that failed left the head below them (B-461):
+      // told with the block the head was left on, which no subscriber is told the logs of again (go-ethereum's
+      // SetCanonical sends the removed logs of its reorg, and a ChainEvent for the head)
+      // Without side blocks, the block below the oldest taken off is the head only where `off` starts right above it:
+      // the old branch told is capped (OldBranchToldAtMost) and skips blocks it cannot read, so there the head as
+      // stored decides (forge, B-1068). A head left on side blocks is told above, with them (B-1071).
+      if off.nonEmpty then
+        def storedHead: Option[Block] =
+          val best = blockchainReader.getBestBlockHeader.map(_.hash)
+          Option(blockchainReader.getBlockByHash(off.head.header.parentHash)).flatten
+            .filter(b => best.contains(b.header.hash))
+            .orElse(best.flatMap(blockchainReader.getBlockByHash))
+        storedHead
+          .foreach(head => blockTopic ! Topic.Publish(NewBlockImported(head, removed = off, madeCanonical = false)))
+    else
+      side.zipWithIndex.foreach { case (b, i) =>
+        blockTopic ! Topic.Publish(NewBlockImported(b, head = false, removed = if i == 0 then off else Nil))
+      }
+      blocks.zipWithIndex.foreach { case (b, i) =>
+        blockTopic ! Topic.Publish(NewBlockImported(b, removed = if i == 0 && side.isEmpty then off else Nil))
+      }
 
   /** The consensus call of an import, timed: when it put blocks on the chain, how many and how long it took go to
     * `RegularSyncMetrics` (spec 027 C-7, the TUI's last-import duration). Timed here, around the call, so no consensus
@@ -2105,7 +2153,7 @@ final private class BlockImporterLogic(
         val (blocks, weights) = importedBlocksData.map(data => (data.block, data.weight)).unzip
         broadcastBlocks(blocks, weights)
         updateTxPool(importedBlocksData.map(_.block), Seq.empty)
-        blocks.foreach(b => blockTopic ! Topic.Publish(NewBlockImported(b)))
+        publishMoved(blocks, Nil)
         // this block tops what was imported; after a partial import (B-338) the last block imported is the head
         supervisor ! ProgressProtocol.ImportedBlock(blocks.lastOption.fold(block.number)(_.number).value, internally)
       case ChainReorganised(oldBranch, newBranch, weights, branchBlocks) =>
@@ -2115,11 +2163,11 @@ final private class BlockImporterLogic(
         // square root of the peers, its hash to the rest), not the side blocks it stands on (B-344). The pool is
         // told of every block the consensus told, which it bounds. New-head subscribers are told of the blocks this
         // import executed, the head always among them: core-geth sends a chain event for each block it inserts,
-        // and none for a stored side block a reorganisation makes canonical (B-344).
+        // and none for a stored side block a reorganisation makes canonical (B-344). Those side blocks are told for
+        // their logs only, as core-geth's reorg sends their rebirth logs (B-1071).
         broadcastBlocks(newBranch.lastOption.toList, weights.lastOption.toList)
-        newBranch
-          .takeRight(math.max(1, branchBlocks))
-          .foreach(b => blockTopic ! Topic.Publish(NewBlockImported(b)))
+        val told = math.max(1, branchBlocks)
+        publishMoved(newBranch.takeRight(told), oldBranch, side = newBranch.dropRight(told))
         newBranch.lastOption.foreach(block =>
           supervisor ! ProgressProtocol.ImportedBlock(block.number.value, internally)
         )
@@ -2273,15 +2321,16 @@ final private class BlockImporterLogic(
   /** The validated prefix of a branch whose later block hit a missing node is adopted exactly as if the shorter branch
     * had imported: announced to peers, taken out of the tx pool, published, and reported as progress. The blocks
     * `result` says the head left ([[MovedOff]]) go back to the pool in the same reset (B-460), and the side blocks it
-    * says the head was left on leave the pool with the prefix (B-514), told to no one else.
+    * says the head was left on leave the pool with the prefix (B-514), and are told for their logs only (B-1071).
     */
   private def announceAdopted(adopted: List[BlockData], internally: Boolean, result: BlockImportResult): Unit =
     val (blocks, weights) = adopted.map(data => (data.block, data.weight)).unzip
     updateTxPool(MovedOff.onto(result) ++ blocks, MovedOff.by(result))
     offerMovedOffAsOmmer(MovedOff.by(result))
+    // B-1068: published when nothing was adopted too, for the blocks the head was taken off
+    publishMoved(blocks, MovedOff.by(result), side = MovedOff.onto(result))
     if adopted.nonEmpty then
       broadcastBlocks(blocks, weights)
-      blocks.foreach(b => blockTopic ! Topic.Publish(NewBlockImported(b)))
       supervisor ! ProgressProtocol.ImportedBlock(blocks.last.number.value, internally)
 
   /** The blocks a move of the head left, as the import says it left them (`movedOff`: [[ChainReorganised]], a partial

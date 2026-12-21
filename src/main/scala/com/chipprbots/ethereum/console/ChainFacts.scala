@@ -88,11 +88,16 @@ final case class ChainFacts(
     */
   def since(fork: ForkPoint): String = if fork.at == 0 then "since genesis" else s"since ${when(fork)}"
 
-  /** How far `fork` is from `position`: `4.0M away` (blocks), or `in 3d 4h`. */
-  def distance(fork: ForkPoint, position: Long): String =
+  /** How far `fork` is from `position`: `4.0M away` (blocks; `4.0M away, ~694d 10h` with a mean block time), or `in 3d
+    * 4h`.
+    */
+  def distance(fork: ForkPoint, position: Long, secondsPerBlock: Option[Double] = None): String =
     val gap = (fork.at - position).max(0L)
     schedule match
-      case ForkSchedule.ByBlock     => s"${formatCount(gap)} away"
+      case ForkSchedule.ByBlock =>
+        // A block fork's time is an estimate from the mean block time (spec 036 T018), and says so with `~`.
+        val eta = secondsPerBlock.filter(_ > 0).filter(_ => gap > 0).map(s => s", ~${formatShort((gap * s).round)}")
+        s"${formatCount(gap)} away${eta.getOrElse("")}"
       case ForkSchedule.ByTimestamp => s"in ${formatShort(gap)}"
 
   /** What the timeline is ordered by, for a panel title. */
@@ -106,10 +111,10 @@ object ChainFacts:
   val MainNetworks: Set[BigInt] = Set(BigInt(1), BigInt(61))
 
   /** The chain ids of the public test networks the node ships a configuration for, or is likely to be pointed at:
-    * Mordor, Sepolia, Holesky, Hoodi, Platåberget and hegota-devnet-0.
+    * Mordor, Sepolia, Holesky, Hoodi and Platåberget.
     */
   val TestNetworks: Set[BigInt] =
-    Set(BigInt(63), BigInt(11155111L), BigInt(17000), BigInt(560048), BigInt(7091047534L), BigInt(705632405))
+    Set(BigInt(63), BigInt(11155111L), BigInt(17000), BigInt(560048), BigInt(7091047534L))
 
   /** The facts of a chain's configuration. The family comes from `networkType` (C-4), not from whether timestamp forks
     * are configured.
@@ -127,11 +132,11 @@ object ChainFacts:
   val NotScheduledFrom: BigInt = BigInt("1000000000000000000")
 
   /** ETC's timeline, from `MilestoneLog.namedMilestones` (the names the startup log uses, B-716): the ladder's
-    * scheduled forks by block number, then the forks after Spiral (ETC Fork 1, ETC Fork 2; spec 032, B-760) from
-    * `etcSchedule`. London is an ETH-only fork (spec 032 FR-008) and is never listed, scheduled or not.
+    * scheduled forks by block number, then the forks after Spiral (Wasp, Stinger; spec 032, B-760) from `etcSchedule`.
+    * London is an ETH-only fork (spec 032 FR-008) and is never listed, scheduled or not.
     *
     * No fork after Spiral is ever absent: one scheduled by block is on the timeline, one scheduled by timestamp is in
-    * `byTimestamp`, and any other is "not scheduled", wherever it falls in the order (Fork 2 unscheduled with Fork 1 at
+    * `byTimestamp`, and any other is "not scheduled", wherever it falls in the order (Stinger unscheduled with Wasp at
     * a block is still reported). Only the ladder's unscheduled forks before a scheduled one are left out, as other
     * chains' forks.
     */
@@ -180,8 +185,8 @@ object ChainFacts:
     val named = MilestoneLog.namedMilestones(ForkBlockNumbers.Empty, EtcForkSchedule.Empty, forks, NetworkType.ETH)
     // The optional forks, Bogota and BPO3..BPO5 (B-443), are listed when a chain schedules them and are never "not
     // scheduled": unlike the named forks, no network is expected to reach them, as go-ethereum's banner prints a BPO fork
-    // only when it is set. Bogotá (Hegotá's EL fork, spec 032 FR-012) is listed the same way: of the shipped chains
-    // only hegota-devnet-0 schedules it, and naming it "not scheduled" on every other ETH chain would announce a fork
+    // only when it is set. Bogotá (Hegotá's EL fork, spec 032 FR-012) is listed the same way: no shipped chain
+    // schedules it, and naming it "not scheduled" on every other ETH chain would announce a fork
     // whose scope is not yet decided.
     val timestampForks =
       named.filter(m => m.group == MilestoneGroup.EthTimestamp || m.group == MilestoneGroup.EthOptional)

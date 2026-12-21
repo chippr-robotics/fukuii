@@ -26,11 +26,12 @@ themselves, step by step, are in [CI/CD](../development/ci-cd.md); the design an
 
 | When | What runs | Blocks |
 |------|-----------|--------|
-| Every PR into `staging` that changes code | Build and `formatCheck` (scalafmt, scalafix); Tier 1 in four shards; the differentials whose subjects the PR touches; Semgrep (new findings only), the CBOM drift check and the probe self-test when their paths change; dependency review; path-gated Hive and EEST subsets | The merge, for the checks `gates.yml` marks required |
-| Every push to `staging` | Tier 1 again; the full Semgrep scan into code scanning (when Scala or the rules changed); EEST for the ETH forks (when `src/main` changed); coverage (informational); dependency graph submission | Nothing; a red push is shown in the next nightly verdict |
-| PRs into `main` (promotion) and `develop` | Tier 2 (`testStandard`) and coverage as well | The promotion |
-| Nightly, 03:30 UTC, when `staging` has moved | Tier 3; the ethereum/tests corpora and full differentials; scapegoat; the SBOM and CBOM; image builds with a Trivy scan; the four hostile-input probe cells; then the verdict | Publication of the nightly (see below) |
-| Weekly | The full Hive pass (Saturday); dependency check (Monday) | Nothing directly; shown in the verdict |
+| Every PR into `staging` that changes code | Build and `formatCheck` (scalafmt, scalafix); Tier 1 in four shards; the differentials whose subjects the PR touches; Semgrep (new findings only), the CBOM drift check and the probe self-test when their paths change; dependency review | The merge, for the checks `gates.yml` marks required |
+| Every push to `staging` | Tier 1 again; the full Semgrep scan into code scanning (when Scala or the rules changed); coverage (informational); dependency graph submission | Nothing; a red push is shown in the next nightly verdict |
+| PRs into `main` (promotion) and `develop` | Tier 2 (`testStandard`) and coverage as well; on `main`, the Hive subsets, EEST for the ETH forks and SNAP SyncTest (off staging PRs since B-1053, to keep runners free) | The promotion |
+| Nightly, 03:30 UTC, when `staging` has moved | Tier 3; the ethereum/tests corpora and full differentials; scapegoat; the SBOM and CBOM; image builds with a Trivy scan; then the verdict. The hostile-input probes no longer run nightly (B-1053); run them locally | Publication of the nightly (see below) |
+| Weekly | Dependency check (Monday) | Nothing directly |
+| By hand, before a release | The full Hive pass (`hive-full.yml`, about 150 runner-hours) | Nothing directly |
 | Release | Generated SBOM with the CBOM, a Trivy scan of the release image, and the gates of `.github/VERSIONING.md` | The tag |
 
 A docs-only change skips the build and test jobs; the `Test and Build` job still reports, so a required check is
@@ -50,7 +51,7 @@ Alongside the tiers:
   many generated inputs (spec 021, B-870). They run in full on a PR only when it touches their subject, or on a
   manual CI run that asks for them; the nightly runs the arithmetic and memory differentials whatever changed.
 - **Conformance**: the ethereum/tests and legacy corpora every night; EEST for the ETH forks and the Hive subsets on
-  PRs and staging pushes that touch the node; the full Hive pass weekly. `gates.yml` holds the one public statement of which of these are
+  promotion PRs into `main`; the full Hive pass by hand before a release. `gates.yml` holds the one public statement of which of these are
   required, and docs may call a suite "passing" only if it is.
 
 ## The nightly and its verdict
@@ -67,8 +68,8 @@ exclusion with its reason. Three kinds of row exist:
 - `lookup`: another workflow's run on the same commit, such as the staging push's CI or Semgrep;
 - `latest`: the newest run of a weekly workflow, shown with its age.
 
-The night fails when a suite marked `gating` is red. The probe rows also show their counts (cases, failures, liveness,
-heap), read from the probes' reports.
+The night fails when a suite marked `gating` is red. A suite with a `report` (the probe rows, while they ran nightly)
+also shows its counts (cases, failures, liveness, heap), read from its reports.
 
 **A nightly is published only when Tier 3 passes** (B-944). The pre-release and the images wait for the
 comprehensive suite. A red Tier 3 therefore leaves the previous nightly in place instead of shipping a build the full
@@ -117,8 +118,9 @@ See [Static Analysis](../development/static-analysis.md) for the toolchain inven
 
 ## Hostile-input probing
 
-Unit tests check what the authors thought of. The probes look for what they did not. Every night, a throwaway node of
-each chain family is started from the night's assembly JAR and attacked through each of its surfaces. An ETC node runs
+Unit tests check what the authors thought of. The probes look for what they did not. They ran every night until
+B-1053 (2026-12-19), which took them out of the nightly to keep runners free; they now run locally, as below. A
+throwaway node of each chain family is started from the night's assembly JAR and attacked through each of its surfaces. An ETC node runs
 a private PoW chain with every ETC fork active and real Ethash validation. An ETH node runs a post-merge chain built
 over the Engine API.
 

@@ -96,8 +96,8 @@ object Dependencies {
     )
   }
 
-  // Scalanet is now vendored locally in scalanet/ directory
-  // See scalanet/ATTRIBUTION.md for details
+  // Scalanet is now vendored locally in modules/scalanet/ directory
+  // See modules/scalanet/ATTRIBUTION.md for details
   val network: Seq[ModuleID] = Seq.empty
 
   // Dependencies for scalanet module
@@ -145,6 +145,10 @@ object Dependencies {
     "org.bouncycastle" % "bcpkix-jdk18on" % "1.87",
     "io.consensys.protocols" % "jc-kzg-4844" % "2.0.0", // EIP-4844/7594 KZG ops (c-kzg-4844 JNI bindings, PeerDAS cell proofs)
     "org.hyperledger.besu" % "bls12-381" % "1.0.0", // EIP-2537 BLS12-381 precompiles (Matter Labs eth_pairings via JNA)
+    // B-1064: secp256k1 public-key recovery on bitcoin-core libsecp256k1 (v0.5.1) through JNA, where its Linux or macOS
+    // (x86-64, aarch64) build loads; elsewhere, and outside the inputs libsecp256k1 accepts, BouncyCastle's custom curve
+    // (Secp256k1Backend). jfrog resolver, not Central. Brings besu-native-common 2.2.0 (the loader) and JNA.
+    "org.hyperledger.besu" % "secp256k1" % "2.2.0",
     // EIP-2537 where eth_pairings has no build, Windows above all (B-151, ADR VM-008): supranational blst, with natives
     // for Windows x86_64, Linux and macOS. Its runtime Guava 18 (GHSA-xxph-c9ww-hj94) is excluded: the build's Guava
     // serves it (B-949; it used to be evicted, which still left 18.0 in the dependency graph).

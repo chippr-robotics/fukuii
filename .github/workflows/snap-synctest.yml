@@ -11,9 +11,11 @@ name: SNAP SyncTest
 # scripts/snap-split/synctest-allowlist.txt; scripts/snap-split/synctest_report.py enforces it.
 
 on:
+  # B-1053: on promotion PRs into main, not on every PR into staging (CI load); its SyncTest suites also run in
+  # the nightly's Tier 3.
   pull_request:
     branches:
-      - staging
+      - main
   workflow_dispatch:
 
 permissions:
@@ -31,7 +33,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           submodules: recursive
           fetch-depth: 0
@@ -68,7 +70,7 @@ jobs:
 
       - name: Set up JDK 25
         if: steps.diff.outputs.run == 'true'
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '25'
@@ -76,7 +78,7 @@ jobs:
 
       - name: Cache Coursier
         if: steps.diff.outputs.run == 'true'
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cache/coursier
@@ -117,7 +119,7 @@ jobs:
 
       - name: Upload reports
         if: always() && steps.diff.outputs.run == 'true'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: snap-synctest-reports
           path: |

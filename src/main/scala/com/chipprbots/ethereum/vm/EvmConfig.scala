@@ -55,9 +55,9 @@ object EvmConfig:
       etcForkOverlays(config, blockNumber, timestamp, blockchainConfig.etcForkSchedule)
     else config
 
-  /** ETC after Spiral (spec 032 FR-006, B-760): the ladder's config (Spiral, the last ETC block fork), then ETC Fork
-    * 1's overlay if Fork 1 is active, then ETC Fork 2's. Each is applied when the block's own (number, timestamp)
-    * reaches its activation; Fork 2 is never active without Fork 1 ([[EtcForkSchedule.isFork2Active]]).
+  /** ETC after Spiral (spec 032 FR-006, B-760): the ladder's config (Spiral, the last ETC block fork), then Wasp's
+    * overlay if Wasp is active, then Stinger's. Each is applied when the block's own (number, timestamp) reaches its
+    * activation; Stinger is never active without Wasp ([[EtcForkSchedule.isStingerActive]]).
     */
   private[vm] def etcForkOverlays(
       config: EvmConfig,
@@ -65,10 +65,10 @@ object EvmConfig:
       timestamp: Timestamp,
       schedule: EtcForkSchedule
   ): EvmConfig =
-    val afterFork1 = if schedule.isFork1Active(blockNumber, timestamp) then Fork1Overlay(config) else config
-    if schedule.isFork2Active(blockNumber, timestamp) then Fork2Overlay(afterFork1) else afterFork1
+    val afterWasp = if schedule.isWaspActive(blockNumber, timestamp) then WaspOverlay(config) else config
+    if schedule.isStingerActive(blockNumber, timestamp) then StingerOverlay(afterWasp) else afterWasp
 
-  /** ETC Fork 1, its EVM part, as the ECIPs PR #592 Fork 1 Meta draft (efbf20d) lists it (B-924):
+  /** Wasp, its EVM part, as the ECIPs PR #592 Wasp Meta draft (efbf20d) lists it (B-924):
     *   - TLOAD/TSTORE (EIP-1153) and MCOPY (EIP-5656) in the opcode table; SELFDESTRUCT only in the creating
     *     transaction (EIP-6780);
     *   - EIP-7702's delegation rules (`eip7702Enabled`: calls, EXTCODE* and the authorization's code read follow a
@@ -81,38 +81,38 @@ object EvmConfig:
     * Deferred by the draft to a later fork, and so NOT here: BASEFEE (EIP-3198; 0x48 stays an invalid opcode, so a
     * contract that reads `block.basefee` reverts, although the header carries a base fee of 0), CLZ (EIP-7939),
     * BLS12-381 (EIP-2537), P256VERIFY (EIP-7951) and the MODEXP bound and repricing (EIP-7823, EIP-7883: MODEXP keeps
-    * its EIP-2565 pricing). B-760's Fork 1 carried all six; they stay implemented, behind their flags, for that fork.
+    * its EIP-2565 pricing). B-760's Wasp carried all six; they stay implemented, behind their flags, for that fork.
     *
     * No fee schedule change: none of these reprices an existing operation.
     */
-  val Fork1Overlay: EvmConfig => EvmConfig = config =>
+  val WaspOverlay: EvmConfig => EvmConfig = config =>
     config.copy(
-      opCodeList = withEtcOpCodes(config.opCodeList, Fork1OpCodes),
+      opCodeList = withEtcOpCodes(config.opCodeList, WaspOverlayOps),
       eip6780Enabled = true,
       eip7702Enabled = true
     )
 
-  /** ETC Fork 1's opcodes: EIP-1153 and EIP-5656. */
-  private val Fork1OpCodes: List[OpCode] = List(TLOAD, TSTORE, MCOPY)
+  /** Wasp's opcodes: EIP-1153 and EIP-5656. */
+  private val WaspOverlayOps: List[OpCode] = List(TLOAD, TSTORE, MCOPY)
 
   /** `base` with `ops` added, as a table built once where the base is Spiral's: the config is built for every
-    * transaction, and an opcode table is not cheap to build. Any other base (a devnet that activates Fork 1 before
+    * transaction, and an opcode table is not cheap to build. Any other base (a devnet that activates Wasp before
     * Spiral) gets a table built on the spot.
     */
   private def withEtcOpCodes(base: OpCodeList, ops: List[OpCode]): OpCodeList =
     if ops.forall(op => base.opCodeFor(op.code).contains(op)) then base
-    else if (base eq SpiralOpCodes) && (ops eq Fork1OpCodes) then EtcFork1OpCodes
+    else if (base eq SpiralOpCodes) && (ops eq WaspOverlayOps) then WaspOpCodes
     // General case: `OpCodeList` builds its byte table with `toMap`, so on a byte both lists define the later entry,
     // the BASE table's, wins: an overlay opcode cannot replace one the base already maps at that byte. Reached only
-    // when Fork 1 is active on a pre-Spiral table (a schedule placing it before Spiral). No pre-Spiral table maps
+    // when Wasp is active on a pre-Spiral table (a schedule placing it before Spiral). No pre-Spiral table maps
     // 0x5c-0x5e (TLOAD, TSTORE, MCOPY), so nothing is shadowed. Review N5.
     else OpCodeList(ops.filterNot(op => base.opCodeFor(op.code).contains(op)) ++ base.opCodes)
 
-  /** ETC Fork 2 (B-760), its EVM part: empty. EIP-7623's floor and EIP-7825's cap are transaction rules, gated by
+  /** Stinger (B-760), its EVM part: empty. EIP-7623's floor and EIP-7825's cap are transaction rules, gated by
     * `BlockchainConfig.isEip7623Active` and `isEip7825Active`. The ETC profile of EIP-8141 adds its rules here (T086,
     * B-761).
     */
-  val Fork2Overlay: EvmConfig => EvmConfig = identity
+  val StingerOverlay: EvmConfig => EvmConfig = identity
 
   /** The ETH forks activated by timestamp (post-merge), applied in fork order over the block-number ladder's config. */
   private def ethTimestampOverlays(
@@ -168,8 +168,8 @@ object EvmConfig:
       config = config
         .copy(feeSchedule = new FeeSchedule.AmsterdamFeeSchedule, opCodeList = AmsterdamOpCodes)
         .withAmsterdamEips
-    // Bogotá, Hegotá's execution-layer fork (ETH-family only, spec 032 FR-012). Of the shipped configs only
-    // hegota-devnet-0 declares `bogota-timestamp` (spec 033 T009). Its rules are Amsterdam's until EIP-8141 (slice 8),
+    // Bogotá, Hegotá's execution-layer fork (ETH-family only, spec 032 FR-012). No shipped config
+    // declares `bogota-timestamp` (spec 033 T009; a devnet branch or custom chain conf may). Its rules are Amsterdam's until EIP-8141 (slice 8),
     // as go-ethereum's `newBogotaInstructionSet` is `newAmsterdamInstructionSet` (core/vm/jump_table.go, master
     // 91bc0a9). A chain conf that declares Bogotá declares Amsterdam at or before it (BlockchainConfig refuses
     // otherwise), so on any loaded chain this overlay restates the Amsterdam one above; EIP-8141, EIP-8151 (spec 033
@@ -186,7 +186,7 @@ object EvmConfig:
     */
   def forBlock(blockNumber: BigInt, blockchainConfig: BlockchainConfigForEvm): EvmConfig =
     // Slot 17 is ETH London (EIP-1559/3198/3529/3541 only) at `london-block-number`, on an ETH-family chain only (spec
-    // 032 FR-008, T023). ETC's ladder ends at Spiral: its later forks (ETC Fork 1, ETC Fork 2) are overlays on
+    // 032 FR-008, T023). ETC's ladder ends at Spiral: its later forks (Wasp, Stinger) are overlays on
     // the (number, timestamp) `forBlock`, and Olympia, which held this slot on ETC at `olympia-block-number`, is retired
     // (slice 6). No shipped ETC conf scheduled Olympia, so every ETC block gets the config it got before. Before
     // FR-008 the slot was inferred from `spiralBlockNumber > olympiaBlockNumber`; an ETH-family chain with London
@@ -235,8 +235,8 @@ object EvmConfig:
   val PhoenixOpCodes: OpCodeList = OpCodeList(OpCodes.PhoenixOpCodes)
   val MagnetoOpCodes: OpCodeList = PhoenixOpCodes
   val SpiralOpCodes: OpCodeList = OpCodeList(OpCodes.SpiralOpCodes)
-  // ETC Fork 1's table on Spiral (B-924): TLOAD, TSTORE and MCOPY over Spiral.
-  val EtcFork1OpCodes: OpCodeList = OpCodeList(OpCodes.EtcFork1OpCodes)
+  // Wasp's table on Spiral (B-924): TLOAD, TSTORE and MCOPY over Spiral.
+  val WaspOpCodes: OpCodeList = OpCodeList(OpCodes.WaspOpCodes)
   // ETH-only tables — see OpCodes.LondonOpCodes for why none of these is reachable on ETC.
   val LondonOpCodes: OpCodeList = OpCodeList(OpCodes.LondonOpCodes)
   val ShanghaiOpCodes: OpCodeList = OpCodeList(OpCodes.ShanghaiOpCodes)
@@ -385,16 +385,16 @@ case class EvmConfig(
     eip6780Enabled: Boolean = false,
     /** EIP-7702: code of the form 0xef0100 ++ address is a delegation designator — CALL-family and tx-level calls run
       * the target's code, warm the target and (CALL family) pay its access cost. Enabled at Prague on ETH (timestamp),
-      * the fork that admits Type-4 transactions; on ETC at ETC Fork 1, by block or timestamp (B-760). Before that, such
-      * code is ordinary bytecode: 0xEF is an undefined opcode, so executing it is an exceptional halt. That matters on
-      * ETC, where a 23-byte 0xef0100 contract could be deployed before Mystique (EIP-3541); core-geth, which has no
-      * EIP-7702, executes it as INVALID, and from Fork 1 on such a contract would read as a delegation.
+      * the fork that admits Type-4 transactions; on ETC at Wasp, by block or timestamp (B-760). Before that, such code
+      * is ordinary bytecode: 0xEF is an undefined opcode, so executing it is an exceptional halt. That matters on ETC,
+      * where a 23-byte 0xef0100 contract could be deployed before Mystique (EIP-3541); core-geth, which has no
+      * EIP-7702, executes it as INVALID, and from Wasp on such a contract would read as a delegation.
       */
     eip7702Enabled: Boolean = false,
     // ── Per-EIP flags (spec 032 FR-009, slice 3) ──────────────────────────────────────────────────────────────
     // Each is set by the builder or overlay of the fork that carries the EIP, so EVM code asks the config which EIPs
     // are on instead of re-deriving a fork from the block number. ETH sets them from its block ladder and timestamp
-    // overlays; ETC from its block ladder (to Spiral) and the ETC Fork 1 / ETC Fork 2
+    // overlays; ETC from its block ladder (to Spiral) and the Wasp / Stinger
     // overlays. The opcode EIPs (1153, 5656, 3198, 7939, 7843, 8024) are not fields: they are read off the opcode
     // table below, which is what decides them.
     /** EIP-1283 SSTORE net gas metering: ETH Constantinople only (Petersburg removed it). Never on ETC. */
@@ -406,7 +406,7 @@ case class EvmConfig(
     /** EIP-4844's KZG point evaluation precompile (0x0a): ETH Cancun on. Never on ETC (ECIP-1121 defers 4844, B-548).
       */
     eip4844PrecompileEnabled: Boolean = false,
-    /** EIP-2537 BLS12-381 precompiles (0x0b-0x11): ETH Prague. No ETC fork (ETC Fork 1 defers it, B-924). */
+    /** EIP-2537 BLS12-381 precompiles (0x0b-0x11): ETH Prague. No ETC fork (Wasp defers it, B-924). */
     eip2537Enabled: Boolean = false,
     /** EIP-7951 P256VERIFY (0x100): ETH Osaka. No ETC fork (B-924). */
     eip7951Enabled: Boolean = false,
@@ -414,8 +414,8 @@ case class EvmConfig(
     eip7823Enabled: Boolean = false,
     /** EIP-7883 MODEXP repricing: ETH Osaka. No ETC fork (B-924). */
     eip7883Enabled: Boolean = false,
-    // ── Amsterdam's execution EIPs (ETH Amsterdam; on ETC, the subset ETC Fork 2's EIP-8141 profile carries) ────────
-    // One flag each, not one `amsterdamEnabled`: ETC Fork 2 may reuse some (EIP-8037, 7976, 2780) and not others (EIP-7954,
+    // ── Amsterdam's execution EIPs (ETH Amsterdam; on ETC, the subset Stinger's EIP-8141 profile carries) ────────
+    // One flag each, not one `amsterdamEnabled`: Stinger may reuse some (EIP-8037, 7976, 2780) and not others (EIP-7954,
     // 7981, SLOTNUM, EIP-8024), beacon § 3. The ETH Amsterdam and Bogotá overlays set all of them ([[withAmsterdamEips]]).
     /** EIP-2780: the flat 21,000 decomposed into named primitives, and the pre-execution state charges. */
     eip2780Enabled: Boolean = false,
@@ -493,10 +493,10 @@ case class EvmConfig(
   def isDelegationIndicator(code: ByteString): Boolean =
     if eip7851Enabled then SetCodeTransaction.isAnyDelegation(code) else SetCodeTransaction.isDelegation(code)
 
-  /** EIP-1153 TLOAD/TSTORE: in the opcode table (ETH Cancun, ETC Fork 1). */
+  /** EIP-1153 TLOAD/TSTORE: in the opcode table (ETH Cancun, Wasp). */
   def eip1153Enabled: Boolean = hasOpCode(TLOAD) && hasOpCode(TSTORE)
 
-  /** EIP-5656 MCOPY: in the opcode table (ETH Cancun, ETC Fork 1). */
+  /** EIP-5656 MCOPY: in the opcode table (ETH Cancun, Wasp). */
   def eip5656Enabled: Boolean = hasOpCode(MCOPY)
 
   /** EIP-3198 BASEFEE: in the opcode table (ETH London; no ETC fork, B-924). */

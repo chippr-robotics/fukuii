@@ -175,7 +175,7 @@ consensus.
 - **A missing EIP-8483 contract fails the block.** The system call is checked, as for EIP-7002 and EIP-7251: no code
   at the address, or a failed call, makes the block invalid.
 - **ETC.** None of these EIPs activates on ETC, and no ETC config may schedule Bogotá. The ETC Frames profile is spec
-  034's. This spec does not read or write the ETC fork keys (`etc-fork-1`, `etc-fork-2`).
+  034's. This spec does not read or write the ETC fork keys (`wasp-*`, `stinger-*`).
 - **Hive.** fukuii's hive adapter must map the Bogotá fork and the EIP-8483 addresses, or hive skips fukuii.
 
 ## Requirements *(mandatory)*

@@ -32,10 +32,10 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EtcForks
 import com.chipprbots.ethereum.vm.BlockchainConfigForEvm.EthForks
 
-/** #1727 PR 7b: a precompile that fails says why in go-ethereum v1.17.9's words (core/vm/contracts.go), on ETC Fork 1
-  * and ETH Osaka. ETH Osaka has every precompile with a failure mode. ETC Fork 1 has BN254 and BLAKE2F only: the Fork 1
-  * Meta draft (ECIPs PR #592) defers EIP-2537 and EIP-7823 (B-924), and ETC defers EIP-4844, so the BLS12-381, MODEXP
-  * bound and KZG cases run on ETH Osaka alone.
+/** #1727 PR 7b: a precompile that fails says why in go-ethereum v1.17.9's words (core/vm/contracts.go), on Wasp and ETH
+  * Osaka. ETH Osaka has every precompile with a failure mode. Wasp has BN254 and BLAKE2F only: the Wasp Meta draft
+  * (ECIPs PR #592) defers EIP-2537 and EIP-7823 (B-924), and ETC defers EIP-4844, so the BLS12-381, MODEXP bound and
+  * KZG cases run on ETH Osaka alone.
   *
   * Each case runs the precompile and checks, on both chains:
   *   - what consensus sees, which does not change: all the frame's gas consumed, no output, the world untouched;
@@ -56,8 +56,8 @@ class PrecompileFailureReasonSpec extends AnyFlatSpec with Matchers with BeforeA
   final private case class Chain(name: String, evmConfig: EvmConfig, header: BlockHeader)
 
   private val etcBastion = Chain(
-    "ETC Fork 1",
-    Fixtures.etcFork1Config,
+    "Wasp",
+    Fixtures.waspConfig,
     BlockFixtures.ValidBlock.header.copy(number = BlockNumber(Fixtures.PostSpiralBlockNumber))
   )
 
@@ -106,7 +106,7 @@ class PrecompileFailureReasonSpec extends AnyFlatSpec with Matchers with BeforeA
 
   private def check(failing: Failing): Unit = checkOn(Seq(etcBastion, ethOsaka))(failing)
 
-  /** The precompiles ETC Fork 1 does not have: EIP-2537 and EIP-7823 are deferred by its Meta draft (B-924). */
+  /** The precompiles Wasp does not have: EIP-2537 and EIP-7823 are deferred by its Meta draft (B-924). */
   private val EthOnly: Seq[Chain] = Seq(ethOsaka)
 
   /** KZG point evaluation is an ETH precompile only: ETC defers EIP-4844, so ETC Bastion has no 0x0a (B-548). */
@@ -156,7 +156,7 @@ class PrecompileFailureReasonSpec extends AnyFlatSpec with Matchers with BeforeA
     ).foreach(checkOn(EthOnly))
   }
 
-  it should "still run an operand longer than 1024 bytes where EIP-7823 is off: ETC Spiral, ETC Fork 1, ETH Prague" taggedAs (
+  it should "still run an operand longer than 1024 bytes where EIP-7823 is off: ETC Spiral, Wasp, ETH Prague" taggedAs (
     VMTest,
     OlympiaTest
   ) in {
@@ -168,7 +168,7 @@ class PrecompileFailureReasonSpec extends AnyFlatSpec with Matchers with BeforeA
     val prague =
       val header = preAmsterdamHeader(500, 120)
       Chain("ETH Prague", EvmConfig.forBlock(header.number.value, header.unixTimestamp, preAmsterdamConfig), header)
-    // ETC Fork 1 defers EIP-7823 and EIP-7883 (B-924): MODEXP keeps EIP-2565 pricing and no operand bound
+    // Wasp defers EIP-7823 and EIP-7883 (B-924): MODEXP keeps EIP-2565 pricing and no operand bound
     for chain <- Seq(spiral, etcBastion, prague) do
       withClue(s"${chain.name}: ") {
         // EIP-2565: ceil(1025 / 8)^2 / 3 = 5,547

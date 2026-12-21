@@ -53,6 +53,7 @@ import com.chipprbots.ethereum.jsonrpc.SubscriptionManager
 import com.chipprbots.ethereum.jsonrpc.SubscriptionManager.*
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonDepthGuard
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonSerializers
+import com.chipprbots.ethereum.jsonrpc.serialization.JsonSyntax
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController
 import com.chipprbots.ethereum.stratum.events.OutboxError
 import com.chipprbots.ethereum.stratum.events.Subscription
@@ -269,7 +270,7 @@ class JsonRpcWsServer(
       compact(render(JObject("jsonrpc" -> JString("2.0"), "id" -> id, "error" -> JsonRpcWsServer.errorObject(error))))
 
     val parsed =
-      if !JsonDepthGuard.withinDepth(text) then None
+      if !JsonDepthGuard.withinDepth(text) || !JsonSyntax.isOneValue(text) then None
       else
         try Some(parse(text))
         catch case _: Exception => None
@@ -278,168 +279,170 @@ class JsonRpcWsServer(
         sendResponse(errorResponse(JNull, -32700, "Parse error"))
 
       case Some(json) =>
-        val id = (json \ "id").toOption.getOrElse(JNull)
-        val method = (json \ "method") match
-          case JString(m) => m
-          case _          => ""
-        val params = (json \ "params").toOption
+        // One reading for every transport (B-1000): a notification is run and never answered, a 1.0 request or one
+        // with no method is an invalid request. An array is answered as one invalid request: batches are not served
+        // over WebSocket yet (B-1000 follow-up).
+        JsonRpcRequest.fromJson(json) match
+          case Left(answer) => answer.foreach(r => sendResponse(Serialization.write(r)))
+          case Right(req)   => answerRequest(req)
 
-        method match
-          // A draining or stopping node takes no new request or subscription on a connection that is open (spec 023
-          // T067); it answers like the HTTP listener, in the JSON-RPC error form since a frame has no status. A
-          // connection ends with the node's stop. Unsubscribing stays allowed: it releases something.
-          case m if m != "" && !m.endsWith("_unsubscribe") && !rpcGate.accepting =>
-            sendResponse(errorResponse(id, RpcGate.DrainingCode, RpcGate.DrainingMessage))
+    def answerRequest(req: JsonRpcRequest): Unit =
+      val id = req.id.getOrElse(JNull)
+      val method = req.method
+      val params: Option[JValue] = req.params
+      // every answer to this request goes through here: none for a notification
+      def reply(json: String): Unit = if !req.isNotification then sendResponse(json)
 
-          // the subscriptions are answered here, not by the controller, so the role is asked here too (spec 023 S3), as
-          // the controller asks it: after a denied namespace of a client identity, before a namespace not configured
-          case "eth_subscribe" | "eth_unsubscribe" | "pool_subscribe" | "pool_unsubscribe"
-              if !RoleMethodPolicy.servedBy(controller.role, method) &&
-                !(controller.identityRule.isDefined && !controller.enabledApis.contains(
-                  RpcNamespaceDenials.namespaceOf(method)
-                )) =>
-            sendResponse(errorJson(id, JsonRpcError.NotServedByRole(controller.role, method)))
+      method match
+        // A draining or stopping node takes no new request or subscription on a connection that is open (spec 023
+        // T067); it answers like the HTTP listener, in the JSON-RPC error form since a frame has no status. A
+        // connection ends with the node's stop. Unsubscribing stays allowed: it releases something.
+        case m if m != "" && !m.endsWith("_unsubscribe") && !rpcGate.accepting =>
+          reply(errorResponse(id, RpcGate.DrainingCode, RpcGate.DrainingMessage))
 
-          // eth_subscribe and eth_unsubscribe are in the `eth` namespace, as in go-ethereum: a WebSocket endpoint that
-          // does not serve `eth` answers them like any other method it does not serve.
-          case "eth_subscribe" | "eth_unsubscribe" if !controller.enabledApis.contains("eth") =>
-            // answered here, before the controller, so the denial is counted here too (spec 030 FR-024)
-            controller.identityRule.foreach(rule => RpcNamespaceDenials.record(rule, "eth", method, "ws"))
-            sendResponse(errorResponse(id, JsonRpcError.MethodNotFound.code, JsonRpcError.MethodNotFound.message))
+        // the subscriptions are answered here, not by the controller, so the role is asked here too (spec 023 S3), as
+        // the controller asks it: after a denied namespace of a client identity, before a namespace not configured
+        case "eth_subscribe" | "eth_unsubscribe" | "pool_subscribe" | "pool_unsubscribe"
+            if !RoleMethodPolicy.servedBy(controller.role, method) &&
+              !(controller.identityRule.isDefined && !controller.enabledApis.contains(
+                RpcNamespaceDenials.namespaceOf(method)
+              )) =>
+          reply(errorJson(id, JsonRpcError.NotServedByRole(controller.role, method)))
 
-          case "eth_subscribe" =>
-            val subType = params.flatMap {
-              case JArray(JString(t) :: _) => Some(t)
-              case _                       => None
-            }
-            val subParams = params.flatMap {
-              case JArray(_ :: p :: _) => Some(p)
-              case _                   => None
-            }
-            subType match
-              case None =>
-                sendResponse(errorResponse(id, -32602, "Invalid params: missing subscription type"))
-              case Some(t) =>
-                subscriptionManager
-                  .ask[SubscribeResponse](replyTo => Subscribe(connId, t, subParams, replyTo))
-                  .foreach {
-                    case SubscribeResponse(Right(subId)) =>
-                      val hex = "0x" + subId.toHexString
-                      sendResponse(
-                        compact(
-                          render(
-                            JObject(
-                              "jsonrpc" -> JString("2.0"),
-                              "id" -> id,
-                              "result" -> JString(hex)
-                            )
-                          )
-                        )
-                      )
-                    case SubscribeResponse(Left(err)) =>
-                      sendResponse(errorResponse(id, -32602, err))
-                  }
+        // eth_subscribe and eth_unsubscribe are in the `eth` namespace, as in go-ethereum: a WebSocket endpoint that
+        // does not serve `eth` answers them like any other method it does not serve.
+        case "eth_subscribe" | "eth_unsubscribe" if !controller.enabledApis.contains("eth") =>
+          // answered here, before the controller, so the denial is counted here too (spec 030 FR-024)
+          controller.identityRule.foreach(rule => RpcNamespaceDenials.record(rule, "eth", method, "ws"))
+          reply(errorResponse(id, JsonRpcError.MethodNotFound.code, JsonRpcError.MethodNotFound.message))
 
-          case "eth_unsubscribe" =>
-            val subIdOpt = params.flatMap {
-              case JArray(JString(s) :: _) =>
-                val hex = s.stripPrefix("0x").stripPrefix("0X")
-                try Some(java.lang.Long.parseLong(hex, 16))
-                catch case _: Exception => None
-              case _ => None
-            }
-            subIdOpt match
-              case None =>
-                sendResponse(errorResponse(id, -32602, "Invalid params: missing subscription id"))
-              case Some(subId) =>
-                subscriptionManager.ask[UnsubscribeResponse](replyTo => Unsubscribe(connId, subId, replyTo)).foreach {
-                  case UnsubscribeResponse(found) =>
-                    sendResponse(
+        case "eth_subscribe" =>
+          val subType = params.flatMap {
+            case JArray(JString(t) :: _) => Some(t)
+            case _                       => None
+          }
+          val subParams = params.flatMap {
+            case JArray(_ :: p :: _) => Some(p)
+            case _                   => None
+          }
+          subType match
+            case None =>
+              reply(errorResponse(id, -32602, "Invalid params: missing subscription type"))
+            case Some(t) =>
+              subscriptionManager
+                .ask[SubscribeResponse](replyTo => Subscribe(connId, t, subParams, replyTo))
+                .foreach {
+                  case SubscribeResponse(Right(subId)) =>
+                    val hex = "0x" + subId.toHexString
+                    reply(
                       compact(
                         render(
                           JObject(
                             "jsonrpc" -> JString("2.0"),
                             "id" -> id,
-                            "result" -> JBool(found)
+                            "result" -> JString(hex)
                           )
                         )
                       )
                     )
+                  case SubscribeResponse(Left(err)) =>
+                    reply(errorResponse(id, -32602, err))
                 }
 
-          case "pool_subscribe" | "pool_unsubscribe" if !controller.enabledApis.contains("pool") =>
-            controller.identityRule.foreach(rule => RpcNamespaceDenials.record(rule, "pool", method, "ws"))
-            sendResponse(errorResponse(id, JsonRpcError.MethodNotFound.code, JsonRpcError.MethodNotFound.message))
-
-          case "pool_subscribe" =>
-            val outbox = poolRpc.fold[Either[JsonRpcError, com.chipprbots.ethereum.stratum.events.EventOutbox]](
-              Left(PoolService.StratumDisabled)
-            )(_.outbox)
-            val from: Either[String, Option[Long]] = params match
-              case Some(JArray(JString("events") :: Nil)) | Some(JArray(JString("events") :: JNull :: Nil)) =>
-                Right(None)
-              case Some(JArray(JString("events") :: (o: JObject) :: Nil)) =>
-                o \ "fromSeq" match
-                  case JNothing | JNull => Right(None)
-                  case v =>
-                    PoolJsonMethodsImplicits
-                      .seqOf(v)
-                      .map(Some(_))
-                      .toRight("fromSeq: a decimal string within 0 and 9223372036854775807")
-              case _ => Left("pool_subscribe takes [\"events\", { fromSeq? }]")
-            (outbox, from) match
-              case (_, Left(why))   => sendResponse(errorResponse(id, -32602, s"Invalid params: $why"))
-              case (Left(error), _) => sendResponse(errorJson(id, error))
-              case (Right(_), Right(_)) if pool.open >= JsonRpcWsServer.MaxPoolSubscriptions =>
-                sendResponse(
-                  errorResponse(
-                    id,
-                    JsonRpcWsServer.LimitExceededCode,
-                    s"limit exceeded: at most ${JsonRpcWsServer.MaxPoolSubscriptions} pool subscriptions per connection"
-                  )
-                )
-              case (Right(o), Right(fromSeq)) =>
-                fromSeq.filter(o.isGap(_)) match
-                  case Some(_) => sendResponse(errorJson(id, PoolService.gap(o.oldestSeq)))
-                  case None =>
-                    val subscription = o.subscribe(fromSeq, buffer)
-                    val subId = pool.start(subscription)
-                    // the id is the stream's first element: no notification goes out before it, and it is never
-                    // dropped by the shared queue
-                    pool.run(
-                      subId,
-                      compact(render(JObject("jsonrpc" -> JString("2.0"), "id" -> id, "result" -> JString(subId))))
-                    )
-
-          case "pool_unsubscribe" =>
-            params match
-              case Some(JArray(JString(subId) :: Nil)) =>
-                sendResponse(
-                  compact(render(JObject("jsonrpc" -> JString("2.0"), "id" -> id, "result" -> JBool(pool.stop(subId)))))
-                )
-              case _ => sendResponse(errorResponse(id, -32602, "Invalid params: missing subscription id"))
-
-          case "" =>
-            sendResponse(errorResponse(id, -32600, "Invalid request"))
-
-          case _ =>
-            // All other JSON-RPC methods: delegate to standard controller
-            val requestOpt =
-              try Some(json.extract[JsonRpcRequest])
+        case "eth_unsubscribe" =>
+          val subIdOpt = params.flatMap {
+            case JArray(JString(s) :: _) =>
+              val hex = s.stripPrefix("0x").stripPrefix("0X")
+              try Some(java.lang.Long.parseLong(hex, 16))
               catch case _: Exception => None
-            requestOpt match
-              case None =>
-                sendResponse(errorResponse(id, -32600, "Invalid request"))
-              case Some(req) =>
-                // counted in flight until answered, so that a drain waits for it; refused if the drain began since
-                // the check above
-                if rpcGate.enter() then
-                  // deferred, so a request whose IO throws while it is built still reaches `exit` below
-                  IO.defer(controller.handleRequest(req))
-                    .unsafeToFuture()
-                    .andThen { case _ => rpcGate.exit() }
-                    .foreach(resp => sendResponse(Serialization.write(resp)))
-                else sendResponse(errorResponse(id, RpcGate.DrainingCode, RpcGate.DrainingMessage))
+            case _ => None
+          }
+          subIdOpt match
+            case None =>
+              reply(errorResponse(id, -32602, "Invalid params: missing subscription id"))
+            case Some(subId) =>
+              subscriptionManager.ask[UnsubscribeResponse](replyTo => Unsubscribe(connId, subId, replyTo)).foreach {
+                case UnsubscribeResponse(found) =>
+                  reply(
+                    compact(
+                      render(
+                        JObject(
+                          "jsonrpc" -> JString("2.0"),
+                          "id" -> id,
+                          "result" -> JBool(found)
+                        )
+                      )
+                    )
+                  )
+              }
+
+        case "pool_subscribe" | "pool_unsubscribe" if !controller.enabledApis.contains("pool") =>
+          controller.identityRule.foreach(rule => RpcNamespaceDenials.record(rule, "pool", method, "ws"))
+          reply(errorResponse(id, JsonRpcError.MethodNotFound.code, JsonRpcError.MethodNotFound.message))
+
+        // A pool_subscribe that is a notification is not run: its answer is the first element of its stream, which a
+        // notification must not get, and a stream whose id its client never learns could not be stopped.
+        case "pool_subscribe" if req.isNotification => ()
+
+        case "pool_subscribe" =>
+          val outbox = poolRpc.fold[Either[JsonRpcError, com.chipprbots.ethereum.stratum.events.EventOutbox]](
+            Left(PoolService.StratumDisabled)
+          )(_.outbox)
+          val from: Either[String, Option[Long]] = params match
+            case Some(JArray(JString("events") :: Nil)) | Some(JArray(JString("events") :: JNull :: Nil)) =>
+              Right(None)
+            case Some(JArray(JString("events") :: (o: JObject) :: Nil)) =>
+              o \ "fromSeq" match
+                case JNothing | JNull => Right(None)
+                case v =>
+                  PoolJsonMethodsImplicits
+                    .seqOf(v)
+                    .map(Some(_))
+                    .toRight("fromSeq: a decimal string within 0 and 9223372036854775807")
+            case _ => Left("pool_subscribe takes [\"events\", { fromSeq? }]")
+          (outbox, from) match
+            case (_, Left(why))   => reply(errorResponse(id, -32602, s"Invalid params: $why"))
+            case (Left(error), _) => reply(errorJson(id, error))
+            case (Right(_), Right(_)) if pool.open >= JsonRpcWsServer.MaxPoolSubscriptions =>
+              reply(
+                errorResponse(
+                  id,
+                  JsonRpcWsServer.LimitExceededCode,
+                  s"limit exceeded: at most ${JsonRpcWsServer.MaxPoolSubscriptions} pool subscriptions per connection"
+                )
+              )
+            case (Right(o), Right(fromSeq)) =>
+              fromSeq.filter(o.isGap(_)) match
+                case Some(_) => reply(errorJson(id, PoolService.gap(o.oldestSeq)))
+                case None =>
+                  val subscription = o.subscribe(fromSeq, buffer)
+                  val subId = pool.start(subscription)
+                  // the id is the stream's first element: no notification goes out before it, and it is never
+                  // dropped by the shared queue
+                  pool.run(
+                    subId,
+                    compact(render(JObject("jsonrpc" -> JString("2.0"), "id" -> id, "result" -> JString(subId))))
+                  )
+
+        case "pool_unsubscribe" =>
+          params match
+            case Some(JArray(JString(subId) :: Nil)) =>
+              reply(
+                compact(render(JObject("jsonrpc" -> JString("2.0"), "id" -> id, "result" -> JBool(pool.stop(subId)))))
+              )
+            case _ => reply(errorResponse(id, -32602, "Invalid params: missing subscription id"))
+
+        case _ =>
+          // All other JSON-RPC methods: delegate to standard controller.
+          // Counted in flight until answered, so that a drain waits for it; refused if the drain began since the check
+          // above.
+          if rpcGate.enter() then
+            // deferred, so a request whose IO throws while it is built still reaches `exit` below
+            IO.defer(controller.handleRequest(req))
+              .unsafeToFuture()
+              .andThen { case _ => rpcGate.exit() }
+              .foreach(resp => reply(Serialization.write(resp)))
+          else reply(errorResponse(id, RpcGate.DrainingCode, RpcGate.DrainingMessage))
 
   /** A connection's `pool_subscribe` streams (spec 031 S7). Each is a [[Subscription]] read into the connection's
     * output through `hub`, so the socket's back-pressure reaches the subscription's own bounded buffer: a reader too

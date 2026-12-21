@@ -99,7 +99,7 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     info.activeFork should not be empty
 
   /** admin_nodeInfo's activeFork on an ETC chain that schedules the forks after Spiral (spec 032 slice 6 review W2):
-    * until then a private net past ETC Fork 1 reported "Spiral".
+    * until then a private net past Wasp reported "Spiral".
     */
   private def activeForkAt(schedule: EtcForkSchedule, number: BigInt, time: Long = 0L): String =
     val setup = new TestSetup {}
@@ -122,30 +122,30 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
       () => cats.effect.IO.pure(com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status.NotSyncing)
     ).nodeInfo(AdminService.AdminNodeInfoRequest()).unsafeRunSync().toOption.get.activeFork
 
-  it should "name ETC Fork 1 and Fork 2 by block once the head reaches them (Fork 1 at 5, Fork 2 at 10)" taggedAs UnitTest in {
+  it should "name Wasp and Stinger by block once the head reaches them (Wasp at 5, Stinger at 10)" taggedAs UnitTest in {
     val schedule = EtcForkSchedule(Some(ForkActivation.AtBlock(5)), Some(ForkActivation.AtBlock(10)))
-    activeForkAt(schedule, 4) should not be "ETC Fork 1"
-    activeForkAt(schedule, 5) shouldBe "ETC Fork 1"
-    activeForkAt(schedule, 9) shouldBe "ETC Fork 1"
-    activeForkAt(schedule, 10) shouldBe "ETC Fork 2"
-    activeForkAt(schedule, 1_000_000) shouldBe "ETC Fork 2"
-    // A shared block names Fork 2, the later of the two.
+    activeForkAt(schedule, 4) should not be "Wasp"
+    activeForkAt(schedule, 5) shouldBe "Wasp"
+    activeForkAt(schedule, 9) shouldBe "Wasp"
+    activeForkAt(schedule, 10) shouldBe "Stinger"
+    activeForkAt(schedule, 1_000_000) shouldBe "Stinger"
+    // A shared block names Stinger, the later of the two.
     activeForkAt(EtcForkSchedule(Some(ForkActivation.AtBlock(5)), Some(ForkActivation.AtBlock(5))), 5) shouldBe
-      "ETC Fork 2"
+      "Stinger"
   }
 
-  it should "name ETC Fork 1 and Fork 2 by the head header's timestamp" taggedAs UnitTest in {
+  it should "name Wasp and Stinger by the head header's timestamp" taggedAs UnitTest in {
     val t = 1_900_000_000L
     val schedule =
       EtcForkSchedule(Some(ForkActivation.AtTimestamp(t)), Some(ForkActivation.AtTimestamp(t + 10)))
-    activeForkAt(schedule, 100, t - 1) should not be "ETC Fork 1"
-    activeForkAt(schedule, 100, t) shouldBe "ETC Fork 1"
-    activeForkAt(schedule, 101, t + 10) shouldBe "ETC Fork 2"
+    activeForkAt(schedule, 100, t - 1) should not be "Wasp"
+    activeForkAt(schedule, 100, t) shouldBe "Wasp"
+    activeForkAt(schedule, 101, t + 10) shouldBe "Stinger"
   }
 
   it should "name only the ladder's fork where nothing after Spiral is scheduled" taggedAs UnitTest in {
-    activeForkAt(EtcForkSchedule.Empty, 10) should not be "ETC Fork 1"
-    activeForkAt(EtcForkSchedule.Empty, 10) should not be "ETC Fork 2"
+    activeForkAt(EtcForkSchedule.Empty, 10) should not be "Wasp"
+    activeForkAt(EtcForkSchedule.Empty, 10) should not be "Stinger"
   }
 
   it should "return minimal info when server is not listening" taggedAs UnitTest in new TestSetup:
@@ -366,6 +366,43 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     sent.collect { case PeerManagerActor.AddMaintainedPeerCmd(uri, _) => uri.getHost } shouldBe List("1.2.3.4")
     sent.collect { case PeerManagerActor.AddTrustedPeerCmd(uri, _) => uri.getPort } shouldBe List(30303)
     sent.collect { case PeerManagerActor.RemoveTrustedPeerCmd(nodeId, _) => nodeId } shouldBe List(goodId)
+
+  "AdminService.removePeer" should "answer false for a bad enode, send nothing, log it escaped and not at ERROR" taggedAs UnitTest in new FakePeerSetup():
+    val hostile: String = "latest\r\nERROR forged line\u0000"
+    val inputs: List[String] = hostile :: "0x0" :: s"0x${"ab" * 32}" :: badEnodes.map(_._2)
+    val (answers, events) = com.chipprbots.ethereum.testing.LogCapture.captureFrom(
+      com.chipprbots.ethereum.testing.LogCapture.callingThread,
+      "com.chipprbots.ethereum.jsonrpc.AdminService"
+    ) {
+      inputs.map(raw => service.removePeer(AdminService.AdminRemovePeerRequest(raw)).unsafeRunSync())
+    }
+    answers.foreach(_ shouldBe Right(AdminService.AdminRemovePeerResponse(false)))
+    sentToPeerManager() shouldBe empty
+    events.filter(_.getLevel.isGreaterOrEqual(ch.qos.logback.classic.Level.ERROR)) shouldBe empty
+    val refused: List[String] = events.map(_.getFormattedMessage).filter(_.contains("admin_removePeer"))
+    refused should have size inputs.size.toLong
+    refused.foreach { m =>
+      m.exists(c => c == '\r' || c == '\n' || c == '\u0000') shouldBe false
+    }
+    refused.head should include("latest??ERROR forged line?")
+
+  it should "still remove a valid enode from the maintained set and disconnect the live peer" taggedAs UnitTest in {
+    val nodeId: org.apache.pekko.util.ByteString = org.apache.pekko.util.ByteString(Array.fill(64)(0xab.toByte))
+    val peer: Peer = peerAt("p1", "1.2.3.4", 30303, inbound = false).copy(nodeId = Some(nodeId))
+    new FakePeerSetup(peers = Seq(peer)):
+      service
+        .removePeer(AdminService.AdminRemovePeerRequest(s"enode://${goodId.toUpperCase}@1.2.3.4:30303"))
+        .unsafeRunSync() shouldBe Right(AdminService.AdminRemovePeerResponse(true))
+      val sent: List[Command] = sentToPeerManager()
+      sent.collect { case PeerManagerActor.RemoveMaintainedPeerCmd(id) => id } shouldBe List(goodId)
+      sent.collect { case PeerManagerActor.DisconnectPeerFireAndForgetCmd(id, _) => id } shouldBe List(PeerId("p1"))
+  }
+
+  it should "remove an unconnected enode from the maintained set and answer false" taggedAs UnitTest in new FakePeerSetup():
+    service
+      .removePeer(AdminService.AdminRemovePeerRequest(s"enode://$goodId@1.2.3.4:30303"))
+      .unsafeRunSync() shouldBe Right(AdminService.AdminRemovePeerResponse(false))
+    sentToPeerManager().collect { case PeerManagerActor.RemoveMaintainedPeerCmd(id) => id } shouldBe List(goodId)
 
   // ---- maxPeers range, admin state --------------------------------------------------------------------------
 

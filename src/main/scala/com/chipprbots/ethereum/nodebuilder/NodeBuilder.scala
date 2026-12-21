@@ -1931,11 +1931,34 @@ trait EngineApiBuilder extends Logger:
     blockchainReader,
     blockchainWriter,
     blockchain,
-    onNewCanonical = (block, head) =>
-      blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(
-        com.chipprbots.ethereum.jsonrpc.NewBlockImported(block, head)
-      )
+    onNewCanonical = event => blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(event)
   )
+
+  /** The forks this node crossed live in this process (spec 036 FR-009): the observer writes it, the TUI reads it. */
+  lazy val forkCrossingRecord: com.chipprbots.ethereum.forkbanner.ForkCrossingRecord =
+    new com.chipprbots.ethereum.forkbanner.ForkCrossingRecord
+
+  /** `fukuii.fork-banner`, with `logging.json-output` (spec 036 FR-004, FR-006, FR-013). */
+  lazy val forkBannerConfig: com.chipprbots.ethereum.forkbanner.ForkBannerConfig =
+    com.chipprbots.ethereum.forkbanner.ForkBannerConfig.load(instanceConfig.config, ConfigFactory.load())
+
+  /** Starts the fork crossing observer on the block topic (spec 036), unless `fukuii.fork-banner.enabled` is off. It
+    * reads the head it starts from, so it is started once the genesis is loaded and before the sync imports.
+    */
+  def startForkCrossingObserver(): Unit =
+    if forkBannerConfig.enabled then
+      import com.chipprbots.ethereum.forkbanner.ForkCrossingObserver
+      val chain = ForkCrossingObserver.Chain(
+        networkName = instanceConfig.blockchains.network,
+        config = blockchainConfig,
+        bestHeader = () => blockchainReader.getBestBlockHeader,
+        parentOf = header => blockchainReader.getBlockHeaderByHash(header.parentHash),
+        genesis = () => blockchainReader.genesisHeader
+      )
+      val observer =
+        classicSystem.spawn(ForkCrossingObserver(chain, forkBannerConfig, forkCrossingRecord), "fork-crossing-observer")
+      blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic
+        .Subscribe(observer.narrow[com.chipprbots.ethereum.jsonrpc.NewBlockImported])
 
   /** The recovery of a state that is no longer held, on the unified layout only (spec 018 C4d part 3). It covers
     * `state.recovery.max-blocks`, and no more than half of `state.overlay.max-forward-layers`: its layers are kept
@@ -1956,7 +1979,9 @@ trait EngineApiBuilder extends Logger:
         maxAdoptedBlocks = config.recovery.maxBlocks.max(layered),
         // a straight extension of the head, as after a sync's hand-off, as far as `state.recovery.max-catch-up` (C5a
         // part 8)
-        catchUpBlocks = config.recovery.maxCatchUp
+        catchUpBlocks = config.recovery.maxCatchUp,
+        // B-1070: what it commits and moves the head over goes to eth_subscribe, as the import's does
+        onCanonical = event => blockTopic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(event)
       )(using blockchainConfig)
     }
 

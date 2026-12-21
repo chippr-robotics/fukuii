@@ -8,6 +8,7 @@ import cats.effect.IO
 import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.FiniteDuration
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
 
 import com.typesafe.config.Config as TypesafeConfig
 import com.typesafe.config.ConfigValueType
@@ -182,7 +183,10 @@ trait JsonRpcBaseController:
       fn: Req => IO[Either[JsonRpcError, Res]],
       rpcReq: JsonRpcRequest
   )(implicit dec: JsonMethodDecoder[Req], enc: JsonEncoder[Res]): IO[JsonRpcResponse] =
-    dec.decodeJson(rpcReq.params) match
+    // A decoder that throws on malformed params, rather than answering Left, must still produce a JSON-RPC answer: the
+    // throw would otherwise leave this method before any IO exists, so the HTTP server answers a bare 500 and a
+    // WebSocket request gets no answer at all (B-998). The params are the client's, so it is Invalid params.
+    decodeParams(dec, rpcReq) match
       case Right(req) =>
         fn(req)
           .map {
@@ -200,11 +204,20 @@ trait JsonRpcBaseController:
       case Left(error) =>
         IO.pure(errorResponse(rpcReq, error))
 
+  private def decodeParams[Req](dec: JsonMethodDecoder[Req], rpcReq: JsonRpcRequest): Either[JsonRpcError, Req] =
+    try dec.decodeJson(rpcReq.params)
+    catch
+      case NonFatal(ex) =>
+        log.debug(s"Params decoder for ${rpcReq.method} threw on malformed params", ex)
+        Left(JsonRpcError.InvalidParams())
+
+  // Every answer is version 2.0, whatever the request named: echoing it answered "jsonrpc": "1.0" to a 1.0 request,
+  // which the transports now refuse as an invalid request before it gets here (B-1000).
   private def successResponse[T](req: JsonRpcRequest, result: T)(implicit enc: JsonEncoder[T]): JsonRpcResponse =
-    JsonRpcResponse(req.jsonrpc, Some(enc.encodeJson(result)), None, req.id.getOrElse(JNull))
+    JsonRpcResponse(JsonRpcRequest.Version, Some(enc.encodeJson(result)), None, req.id.getOrElse(JNull))
 
   def errorResponse[T](req: JsonRpcRequest, error: JsonRpcError): JsonRpcResponse =
-    JsonRpcResponse(req.jsonrpc, None, Some(error), req.id.getOrElse(JNull))
+    JsonRpcResponse(JsonRpcRequest.Version, None, Some(error), req.id.getOrElse(JNull))
 
 object JsonRpcBaseController:
 

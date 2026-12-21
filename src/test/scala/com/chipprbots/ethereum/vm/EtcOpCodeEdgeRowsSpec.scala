@@ -26,14 +26,14 @@ import com.chipprbots.ethereum.vm.MockWorldState.PS
   *   - F04 (C13): pre-EIP-150 CALL, CALLCODE and DELEGATECALL with a request of 2^64 + 5 or 2^256 - 1: out of gas in
   *     `calcGas`, the stack unchanged, the full request charged (`gasCap` returns the raw request when
   *     `subGasCapDivisor` is `None`).
-  *   - F05 (C15): ETC Fork 1's opcodes on the ETC table: MCOPY, TLOAD and TSTORE; CLZ and BASEFEE are absent, as the
-  *     Fork 1 Meta draft (ECIPs PR #592) defers them (B-924).
+  *   - F05 (C15): Wasp's opcodes on the ETC table: MCOPY, TLOAD and TSTORE; CLZ and BASEFEE are absent, as the Wasp
+  *     Meta draft (ECIPs PR #592) defers them (B-924).
   *
   * RP-2 added, at S0 level (landing in S1's tests-first commit, as S0 has merged):
   *   - F08 and L10's opcode half: SHL, SHR and SAR on every shift, on each era from Agharta on (ShiftOpcodeRows);
   *   - F09: EXP's charged gas on every era, 10 per exponent byte to Homestead and 50 from EIP-160 on;
-  *   - P23: NUMBER, GASLIMIT, DIFFICULTY and CHAINID at ETC mainnet and Mordor magnitudes; BASEFEE invalid on ETC Fork
-  *     1 (B-924).
+  *   - P23: NUMBER, GASLIMIT, DIFFICULTY and CHAINID at ETC mainnet and Mordor magnitudes; BASEFEE invalid on Wasp
+  *     (B-924).
   *
   * RP-3 added F10 (forge C12): SLOAD then SLOAD, and SLOAD then SSTORE, at Magneto, cold then warm.
   *
@@ -215,15 +215,15 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
   // ── F05 ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
   test(
-    "F05 ETC Fork 1's opcodes on the ETC table: MCOPY, TLOAD, TSTORE; no CLZ or BASEFEE (B-924)",
+    "F05 Wasp's opcodes on the ETC table: MCOPY, TLOAD, TSTORE; no CLZ or BASEFEE (B-924)",
     UnitTest,
     VMTest
   ) {
     val era = EtcForkMatrix.BastionZero
     val config = era.evmConfig
-    config.opCodeList shouldBe EvmConfig.EtcFork1OpCodes
+    config.opCodeList shouldBe EvmConfig.WaspOpCodes
     for op <- Seq(MCOPY, TLOAD, TSTORE) do config.opCodeFor(op.code) shouldBe Some(op)
-    // the Fork 1 Meta draft defers EIP-7939 and EIP-3198: 0x1e and 0x48 stay invalid
+    // the Wasp Meta draft defers EIP-7939 and EIP-3198: 0x1e and 0x48 stay invalid
     for op <- Seq(CLZ, BASEFEE) do config.opCodeFor(op.code) shouldBe None
     def run(op: OpCode, stack: Stack, gas: BigInt = StartGas, memory: Memory = Memory.empty): PS =
       op.execute(state(config, era.header, stack, gas = gas, memory = memory))
@@ -400,6 +400,6 @@ class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:
       }
     mordorConfig.blockchainConfig.chainId.value shouldBe 63
 
-    // BASEFEE at the ETC Fork 1 test block: not in the table, although the header carries a base fee (B-924).
+    // BASEFEE at the Wasp test block: not in the table, although the header carries a base fee (B-924).
     EtcForkMatrix.BastionZero.evmConfig.opCodeFor(BASEFEE.code) shouldBe None
   }

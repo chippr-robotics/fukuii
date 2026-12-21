@@ -14,6 +14,21 @@ resolvers += Resolver.sbtPluginRepo("releases")
 resolvers += "Sonatype OSS Releases".at("https://oss.sonatype.org/content/repositories/releases/")
 resolvers += "scalasbt".at("https://repo.scala-sbt.org/scalasbt/sbt-plugin-releases/")
 
+// B-993: in CI, Google's mirror of Maven Central before repo1.maven.org, as project/MavenCentralMirror.scala does for
+// the build (that file explains why first, not as a fallback after it). The meta-build cannot use that plugin, so the
+// rule is repeated here.
+externalResolvers := {
+  val rs = externalResolvers.value
+  if (sys.env.get("CI").contains("true")) {
+    val mirror = "Maven Central (Google mirror)".at("https://maven-central.storage-download.googleapis.com/maven2/")
+    val (before, rest) = rs.filterNot(_ == mirror).span {
+      case m: MavenRepository => m.root.stripSuffix("/") != "https://repo1.maven.org/maven2"
+      case _                  => true
+    }
+    before ++ (mirror +: rest)
+  } else rs
+}
+
 addSbtPlugin("com.eed3si9n" % "sbt-buildinfo" % "0.13.2")
 addSbtPlugin("com.sksamuel.scapegoat" % "sbt-scapegoat" % "1.2.13")
 addSbtPlugin("com.thoughtworks.sbt-api-mappings" % "sbt-api-mappings" % "3.1.0")

@@ -53,7 +53,7 @@ class ChainSpecValidatorSpec extends AnyFlatSpec with Matchers:
 
   it should "accept dao = null (mordor) and an ETC fork scheduled by timestamp (spec 032)" taggedAs UnitTest in {
     valid("mordor", entry("mordor"))
-    errors("etc", entry("etc").set("etc-fork-1-timestamp", 1900000000L))
+    errors("etc", entry("etc").set("wasp-timestamp", 1900000000L))
       .collect { case e: TimestampForkOnBlockDispatchChain => e } shouldBe empty
   }
 
@@ -63,7 +63,7 @@ class ChainSpecValidatorSpec extends AnyFlatSpec with Matchers:
 
   "RetiredField" should "name a retired key and what replaced it" taggedAs UnitTest in {
     val e = single("etc", entry("etc").set("bastion-block-number", "1"), "RetiredField", "'bastion-block-number'")
-    e.render should include("etc-fork-1-block-number")
+    e.render should include("wasp-block-number")
   }
 
   "olympia-block-number" should "stay readable for its deprecation release (B-702): London's alias on ETH, the sentinel on ETC" taggedAs
@@ -123,7 +123,7 @@ class ChainSpecValidatorSpec extends AnyFlatSpec with Matchers:
       entry("etc").set("shanghai-timestamp", 1681338455L),
       "TimestampForkOnBlockDispatchChain",
       "'shanghai-timestamp'"
-    )
+    ).render should include("wasp-timestamp or stinger-timestamp")
   }
 
   "MessBlockMissing" should "refuse an ETC-family entry that does not declare mess" taggedAs UnitTest in {

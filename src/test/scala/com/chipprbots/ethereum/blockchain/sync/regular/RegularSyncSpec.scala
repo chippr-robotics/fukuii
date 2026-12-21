@@ -4037,7 +4037,8 @@ class RegularSyncSpec
     // B-297 (forge): a reorganisation on the unified layout tells the side blocks it stands on too. B-344 (the user's
     // decision of 2026-11-23, core-geth): peers are told of the new head only, with its own total difficulty, never
     // another block's (two lists combined by `mapN` were every pairing); the pool is told of every block told; new-head
-    // subscribers are told of the blocks the import executed only, not of a stored side block it made canonical.
+    // subscribers are told of the blocks the import executed only, not of a stored side block it made canonical. B-1071
+    // (the user's decision of 2026-12-20, core-geth's reorg): that side block is told for its logs only, not as the head.
     "broadcasting blocks told together" should {
       "send the new head only, with its own total difficulty, tell the pool of every block and subscribers of the executed" in sync(
         new OnTopFixture:
@@ -4083,14 +4084,15 @@ class RegularSyncSpec
           }.flatten
           val ofTheseTwo: Seq[Seq[SignedTransaction]] = Seq(sideParent.body.transactionList, told.body.transactionList)
           removed.filter(ofTheseTwo.contains) should contain theSameElementsAs ofTheseTwo
-          // a new-head event for the executed head, none for the side parent (core-geth's chain event); the events
-          // before are goToTop's own imports
+          // a new-head event for the executed head, none for the side parent (core-geth's chain event); the side
+          // parent is told right before it, for its logs only (core-geth's rebirth logs, B-1071); the events before are
+          // goToTop's own imports
           // compared by equality: the message Topic.Publish builds has no public extractor
           val ofTheHead: Topic.Command[NewBlockImported] = Topic.Publish(NewBlockImported(told))
           val published: Seq[Topic.Command[NewBlockImported]] = newHeads.fishForMessage(5.seconds) { message =>
             if message == ofTheHead then FishingOutcome.Complete else FishingOutcome.Continue
           }
-          published.last shouldBe ofTheHead
+          published.takeRight(2) shouldBe Seq(Topic.Publish(NewBlockImported(sideParent, head = false)), ofTheHead)
           published should not contain Topic.Publish(NewBlockImported(sideParent))
           newHeads.expectNoMessage(1.second)
       )
@@ -4126,7 +4128,12 @@ class RegularSyncSpec
 
           importBatch(executed)
 
-          newHeads.receiveMessages(2, 5.seconds) shouldBe executed.map(b => Topic.Publish(NewBlockImported(b)))
+          // B-1060: the first block told carries the block the reorganisation took off, for its logs as removed. B-1071
+          // (core-geth's reorg): the stored side block it made canonical is told first, for its logs only (not the
+          // head: no newHeads), then the blocks it executed, the head last
+          newHeads.receiveMessages(3, 5.seconds) shouldBe
+            Topic.Publish(NewBlockImported(sideParent, head = false, removed = List(movedOff))) ::
+            executed.map(b => Topic.Publish(NewBlockImported(b)))
           removedFromThePool() shouldBe onto.map(_.body.transactionList)
           takenBackByThePool() shouldBe List(movedOff.body.transactionList)
           noneTold()
@@ -4146,7 +4153,12 @@ class RegularSyncSpec
 
           importBatch(executed)
 
-          newHeads.receiveMessages(2, 5.seconds) shouldBe executed.map(b => Topic.Publish(NewBlockImported(b)))
+          // B-1060: the first block told carries the block the reorganisation took off, for its logs as removed. B-1071
+          // (core-geth's reorg): the stored side block it made canonical is told first, for its logs only (not the
+          // head: no newHeads), then the blocks it executed, the head last
+          newHeads.receiveMessages(3, 5.seconds) shouldBe
+            Topic.Publish(NewBlockImported(sideParent, head = false, removed = List(movedOff))) ::
+            executed.map(b => Topic.Publish(NewBlockImported(b)))
           removedFromThePool() shouldBe onto.map(_.body.transactionList)
           takenBackByThePool() shouldBe List(ownBlock.body.transactionList)
           noneTold()
@@ -4228,7 +4240,12 @@ class RegularSyncSpec
 
           importBatch(batch)
 
-          newHeads.receiveMessages(2, 5.seconds) shouldBe executed.map(b => Topic.Publish(NewBlockImported(b)))
+          // B-1060: the first block told carries the block the reorganisation took off, for its logs as removed. B-1071
+          // (core-geth's reorg): the stored side block it made canonical is told first, for its logs only (not the
+          // head: no newHeads), then the blocks it executed, the head last
+          newHeads.receiveMessages(3, 5.seconds) shouldBe
+            Topic.Publish(NewBlockImported(sideParent, head = false, removed = List(movedOff))) ::
+            executed.map(b => Topic.Publish(NewBlockImported(b)))
           val rewound: InvalidateBlocksFrom = fetcherRewound()
           rewound.fromBlock shouldBe failing.number.value
           rewound.toBlacklist shouldBe Some(failing.number.value)
@@ -4723,6 +4740,10 @@ class RegularSyncSpec
           withClue("the head the pool was reset to, for the fork choice's next reset (B-515): ") {
             txPoolHead.current shouldBe Some(side.header)
           }
+          // B-1068, B-1071: the block taken off is told for its logs as removed, with the side block the head was left
+          // on, made canonical by the move: its logs are sent (core-geth's reorg sends them), and it is the head
+          newHeads.receiveMessage(5.seconds) shouldBe
+            Topic.Publish(NewBlockImported(side, removed = List(movedOff)))
           noneTold()
       )
 

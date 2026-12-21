@@ -59,10 +59,14 @@ private[console] object Mascot:
           .filter(_ => shown(c)) ++ panel.regions(w, n)
     )
 
-  /** The mascot keeps still under a question (FR-018): while a dialog is open it is not drawn at all. */
+  /** The mascot keeps still under a question (FR-018): while a dialog is open it is not drawn at all. Nor while a fork
+    * crossing's card is up (spec 036 FR-010): the card draws its own mascot, and a second face beside it, idle, reads
+    * as a different state (B-1045, B-1047).
+    */
   private def shown(c: Ctx): Boolean = c.state.overlay match
-    case Overlay.Dialog(_) => false
-    case _                 => true
+    case Overlay.Dialog(_)                => false
+    case _ if c.state.forkEvent.isDefined => false
+    case _                                => true
 
   /** The mascot's region, at the top-left corner of its own cells. */
   def region(c: Ctx, size: Size): GraphicRegion =

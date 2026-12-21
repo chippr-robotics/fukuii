@@ -11,6 +11,7 @@ import org.apache.pekko.http.scaladsl.server.*
 import org.apache.pekko.http.scaladsl.server.Directives.*
 
 import cats.effect.IO
+import cats.effect.Ref
 import cats.effect.unsafe.IORuntime
 import cats.syntax.all.*
 
@@ -21,9 +22,8 @@ import com.typesafe.config.Config as TypesafeConfig
 import org.json4s.DefaultFormats
 import org.json4s.Formats
 import org.json4s.JArray
-import org.json4s.JInt
+import org.json4s.JNull
 import org.json4s.JValue
-import org.json4s.jvalue2extractable
 import org.json4s.native
 import org.json4s.native.Serialization
 
@@ -119,12 +119,28 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
       .handle {
         // A body that is not JSON-RPC is answered with the -32700 error in a 200 response, as go-ethereum's HTTP server
         // answers every JSON-RPC error (rpc/http.go); the status says only whether HTTP itself failed (B-025).
+        // A body over the entity limit is the one malformed body answered with an HTTP status: 413 and a plain-text
+        // `content length too large`, as go-ethereum's HTTP server answers it (rpc/http.go validateRequest).
+        case MalformedRequestContentRejection(_, cause) if isEntityTooLarge(cause) =>
+          complete(
+            HttpResponse(
+              StatusCodes.ContentTooLarge,
+              entity = HttpEntity(ContentTypes.`text/plain(UTF-8)`, "content length too large")
+            )
+          )
         case _: MalformedRequestContentRejection =>
-          complete((StatusCodes.OK, JsonRpcResponse("2.0", None, Some(JsonRpcError.ParseError), JInt(0))))
+          // id null, as JSON-RPC 2.0 section 5 has it for a request whose id cannot be read; it was 0 (B-1000)
+          complete((StatusCodes.OK, JsonRpcResponse("2.0", None, Some(JsonRpcError.ParseError), JNull)))
         case _: CorsRejection =>
           complete(StatusCodes.Forbidden)
       }
       .result()
+
+  /** Whether `cause` is pekko-http refusing a body over `pekko.http.server.parsing.max-content-length` (or whatever
+    * `withSizeLimit` set): an `EntityStreamSizeException`, directly or as the cause of what wrapped it.
+    */
+  private def isEntityTooLarge(cause: Throwable): Boolean =
+    Iterator.iterate(cause)(_.getCause).takeWhile(_ != null).take(8).exists(_.isInstanceOf[EntityStreamSizeException])
 
   protected val rateLimit = new RateLimit(config.rateLimit)
 
@@ -166,51 +182,82 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
           // read needs neither. A body that is not JSON, or not requests, is still the -32700 of myRejectionHandler.
           gated(rpcDraining) {
             entity(as[JValue]) {
+              // JSON-RPC 2.0 section 6: an empty batch is one invalid request, answered with one error (B-1000)
+              case JArray(Nil) =>
+                complete((StatusCodes.OK, JsonRpcResponse("2.0", None, Some(JsonRpcError.InvalidRequest), JNull)))
+              case JArray(_) if config.rateLimit.enabled =>
+                complete(StatusCodes.MethodNotAllowed, JsonRpcError.MethodNotFound)
               case JArray(items) =>
-                asRequests(items) match
-                  case Left(rejection) => reject(rejection)
-                  case Right(_) if config.rateLimit.enabled =>
-                    complete(StatusCodes.MethodNotAllowed, JsonRpcError.MethodNotFound)
-                  case Right(reqSeq) =>
-                    // each element is answered on its own, by the caller's controller (US3 scenario 3)
-                    complete {
-                      reqSeq
-                        .traverse(request => controller.handleRequest(request))
-                        .unsafeToFuture()
-                    }
+                // each element is answered on its own, by the caller's controller (US3 scenario 3); an element that is
+                // not a request is answered as one, and a notification not at all. A batch of notifications only is
+                // answered with nothing, never an empty array (section 6).
+                onSuccess(answerBatch(controller, items).unsafeToFuture()) {
+                  case Nil       => complete(noAnswer)
+                  case responses => complete((StatusCodes.OK, responses))
+                }
               case single =>
-                asRequests(List(single)) match
-                  case Left(rejection) => reject(rejection)
-                  case Right(statusReq :: Nil) if statusReq.method == FaucetJsonRpcController.Status =>
+                JsonRpcRequest.fromJson(single) match
+                  case Left(Some(refusal)) => complete((StatusCodes.OK, refusal))
+                  case Left(None)          => complete(noAnswer)
+                  case Right(statusReq) if statusReq.method == FaucetJsonRpcController.Status =>
                     handleRequest(controller, statusReq)
-                  case Right(jsonReq :: Nil) =>
+                  case Right(jsonReq) =>
                     rateLimit {
                       handleRequest(controller, jsonReq)
                     }
-                  case Right(_) =>
-                    reject(MalformedRequestContentRejection("not one JSON-RPC request", new IllegalStateException))
             }
           }
       }
     }
   }
 
-  /** `values` read as JSON-RPC requests, as the entity unmarshaller read them before (B-105); a value that is not one
-    * is a malformed body, as it was.
+  /** What a notification, or a batch of notifications only, is answered with: an empty 200, as go-ethereum's HTTP
+    * server writes nothing for it (rpc/http.go).
     */
-  private def asRequests(values: List[JValue]): Either[Rejection, List[JsonRpcRequest]] =
-    values.traverse { value =>
-      scala.util
-        .Try(value.extract[JsonRpcRequest])
-        .toEither
-        .left
-        .map(e => MalformedRequestContentRejection(Option(e.getMessage).getOrElse(e.toString), e))
-    }
+  private def noAnswer: HttpResponse = HttpResponse(StatusCodes.OK)
+
+  /** Completes when a batch's time is up: `config.batchTimeout` after the batch started. A test replaces it with a
+    * signal, so that it does not wait on the clock.
+    */
+  protected def batchDeadline: IO[Unit] = IO.sleep(config.batchTimeout)
+
+  /** The answers to a batch's elements, in order, none for a notification (B-1000).
+    *
+    * The calls run one after another, as go-ethereum runs them, under `config.batchTimeout` (rpc/handler.go
+    * `handleBatch`). When the deadline passes, the call in flight is cancelled and it and every call not yet run are
+    * answered -32002 "request timed out" with their own ids; the answers already computed are kept, an element that is
+    * not a request keeps its own refusal, and a notification still has no answer.
+    */
+  private[http] def answerBatch(controller: JsonRpcBaseController, items: List[JValue]): IO[List[JsonRpcResponse]] =
+    val parsed = items.map(JsonRpcRequest.fromJson).toVector
+    for
+      // the answer of each call that ran to its end, by position; a call cancelled by the deadline leaves no entry
+      done <- Ref.of[IO, Map[Int, JsonRpcResponse]](Map.empty)
+      run = parsed.zipWithIndex.traverse_ {
+        case (Right(request), i) =>
+          controller.handleRequest(request).flatMap(response => done.update(_.updated(i, response)))
+        case _ => IO.unit
+      }
+      _ <- IO.race(batchDeadline, run)
+      finished <- done.get
+    yield parsed.zipWithIndex.flatMap {
+      case (Left(refusal), _) => refusal
+      case (Right(request), i) =>
+        if request.isNotification then None
+        else
+          Some(
+            finished.getOrElse(
+              i,
+              JsonRpcResponse("2.0", None, Some(JsonRpcError.RequestTimeout), request.id.getOrElse(JNull))
+            )
+          )
+    }.toList
 
   def handleRequest(request: JsonRpcRequest): StandardRoute = handleRequest(jsonRpcController, request)
 
   private def handleRequest(controller: JsonRpcBaseController, request: JsonRpcRequest): StandardRoute =
-    complete(handleResponse(controller.handleRequest(request)).unsafeToFuture())
+    if request.isNotification then complete(controller.handleRequest(request).map(_ => noAnswer).unsafeToFuture())
+    else complete(handleResponse(controller.handleRequest(request)).unsafeToFuture())
 
   // Every JSON-RPC answer, error or not, is a 200: the error is in the body (go-ethereum rpc/http.go). Parse errors,
   // invalid requests and invalid params answered 400 here before (B-025).
@@ -391,7 +438,17 @@ object JsonRpcHttpServer extends Logger:
     val corsAllowedOrigins: HttpOriginMatcher
     val rateLimit: RateLimitConfig
 
+    /** The time a batch of requests may take before its unfinished calls are answered "request timed out"
+      * (`network.rpc.http.batch-timeout`).
+      */
+    val batchTimeout: FiniteDuration = JsonRpcHttpServerConfig.DefaultBatchTimeout
+
   object JsonRpcHttpServerConfig:
+    /** Under pekko-http's default `request-timeout` of 20 s, after which the request is answered 503 whatever the route
+      * is doing; go-ethereum's 29.9 s (WriteTimeout 30 s less 100 ms) would never fire here.
+      */
+    val DefaultBatchTimeout: FiniteDuration = 19.seconds
+
     def apply(fukuiiConfig: TypesafeConfig): JsonRpcHttpServerConfig =
       val rpcHttpConfig = fukuiiConfig.getConfig("network.rpc.http")
 
@@ -407,3 +464,7 @@ object JsonRpcHttpServer extends Logger:
           ConfigUtils.parseCorsAllowedOrigins(rpcHttpConfig, "cors-allowed-origins")
 
         override val rateLimit: RateLimitConfig = RateLimitConfig(rpcHttpConfig.getConfig("rate-limit"))
+
+        override val batchTimeout: FiniteDuration =
+          if rpcHttpConfig.hasPath("batch-timeout") then rpcHttpConfig.getDuration("batch-timeout").toMillis.millis
+          else DefaultBatchTimeout

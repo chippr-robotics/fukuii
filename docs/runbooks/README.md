@@ -11,7 +11,6 @@ This directory contains operational runbooks for running and maintaining Fukuii 
 - **[Custom Networks](custom-networks.md)** - Deploy Fukuii on private or custom Ethereum networks
 - **[Hoodi](hoodi.md)** - Run Fukuii on the Hoodi testnet (ETH, built in)
 - **[Ephemery](ephemery.md)** - Run Fukuii on the Ephemery testnet (ETH, resets every 28 days)
-- **[hegota-devnet-0](hegota-devnet-0.md)** - Run Fukuii on the short-lived Hegotá devnet (ETH, built in; can be reset or end without notice)
 - **[Enterprise Deployment](enterprise-deployment.md)** - Deploy private/permissioned EVM networks for enterprise use cases
 - **[Node Configurator](../tools/configurator.md)** - Interactive configuration manager: every setting with its default, examples, checks, `.conf` export
 - **[Security](security.md)** - Node security, firewall configuration, and security best practices

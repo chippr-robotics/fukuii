@@ -2,7 +2,6 @@ package com.chipprbots.ethereum.jsonrpc
 
 import org.json4s.JsonAST.*
 
-import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.jsonrpc.EthTxJsonMethodsImplicits.transactionResponseJsonEncoder
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError.InvalidParams
 import com.chipprbots.ethereum.jsonrpc.TxPoolService.*
@@ -111,7 +110,7 @@ object TxPoolJsonMethodsImplicits extends JsonMethodsImplicits:
       ): Either[JsonRpcError, TxPoolContentFromRequest] =
         params match
           case Some(JArray(JString(addr) :: _)) =>
-            Right(TxPoolContentFromRequest(Address(addr)))
+            extractAddress(addr).map(TxPoolContentFromRequest(_))
           case _ =>
             Left(InvalidParams())
 

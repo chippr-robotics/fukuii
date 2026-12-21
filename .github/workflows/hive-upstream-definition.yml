@@ -20,6 +20,7 @@ on:
     paths:
       - 'hive/**'
       - 'src/**'
+      - 'modules/**'
       - 'scripts/hive/**'
       - '.github/workflows/_hive-sim.yml'
       - '.github/workflows/hive-upstream-definition.yml'
@@ -49,7 +50,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: hive/fukuii/ is identical to hive's clients/fukuii/
         env:
           HIVE_REPO: ${{ github.event.inputs.hive_repo || 'chippr-robotics/hive' }}

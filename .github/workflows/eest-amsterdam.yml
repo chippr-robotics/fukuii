@@ -23,12 +23,14 @@ on:
   # and the `changes` job decides whether there is anything to test
   # (.github/workflows/_hive-changes.yml). A `paths:` filter here would leave the check "Expected"
   # on a docs-only PR and block its merge.
+  # B-1053: not on PRs into or pushes to staging (CI load); these run on promotion PRs into main and main pushes.
   pull_request:
-    branches: [staging, main]
+    branches: [main]
   push:
-    branches: [staging, main]
+    branches: [main]
     paths:
       - 'src/main/**'
+      - 'modules/**'
       - 'scripts/eest/**'
       - '.github/workflows/eest-amsterdam.yml'
   workflow_dispatch:
@@ -54,6 +56,7 @@ jobs:
     with:
       paths: |
         src/main/
+        modules/
         src/test/scala/com/chipprbots/ethereum/ledger/Eest*
         src/test/scala/com/chipprbots/ethereum/consensus/engine/EestBuilderReplay.scala
         src/test/scala/com/chipprbots/ethereum/consensus/engine/EngineApiAmsterdamBuilderEestSpec.scala
@@ -73,17 +76,17 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Set up JDK 25
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '25'
           cache: 'sbt'
 
       - name: Cache Coursier
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cache/coursier
@@ -99,7 +102,7 @@ jobs:
 
       - name: Cache fixtures
         id: fixtures-cache
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: eest-fixtures
           key: eest-${{ env.EEST_RELEASE }}-amsterdam-${{ hashFiles('scripts/eest/fetch_fixtures.py') }}
@@ -148,7 +151,7 @@ jobs:
 
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: eest-amsterdam-report
           path: |

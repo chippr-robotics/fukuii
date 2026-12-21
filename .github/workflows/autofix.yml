@@ -21,6 +21,7 @@ on:
     branches:
       - develop
       - staging
+      - '*-devnet-*'
     paths:
       - '**.scala'
       - '**.sbt'
@@ -31,6 +32,9 @@ on:
       - master
       - develop
       - staging
+      - '*-devnet-*'
+      # B-1055: long-lived performance integration branches (perf/regular-sync-cycle)
+      - 'perf/**'
     paths:
       - '**.scala'
       - '**.sbt'
@@ -58,7 +62,7 @@ jobs:
       HAS_CI_PAT: ${{ secrets.CI_PAT != '' }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.head_ref || github.ref_name }}
           fetch-depth: 0
@@ -66,14 +70,14 @@ jobs:
           token: ${{ secrets.CI_PAT || github.token }}
 
       - name: Set up JDK 25
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '25'
           cache: 'sbt'
 
       - name: Cache Coursier
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cache/coursier
@@ -146,7 +150,7 @@ jobs:
 
       - name: Commit formatting if changed
         if: github.event_name == 'push' || env.HAS_CI_PAT == 'true'
-        uses: stefanzweifel/git-auto-commit-action@v5
+        uses: stefanzweifel/git-auto-commit-action@v7
         with:
           commit_message: "style: apply scalafmt"
           commit_user_name: "github-actions[bot]"

@@ -70,6 +70,11 @@ object JsonRpcError extends JsonMethodsImplicits:
   val MethodNotFound: JsonRpcError = JsonRpcError(-32601, "The method does not exist / is not available", None)
   def InvalidParams(msg: String = "Invalid method parameters"): JsonRpcError = JsonRpcError(-32602, msg, None)
   val InternalError: JsonRpcError = JsonRpcError(-32603, "Internal JSON-RPC error", None)
+
+  /** -32002 "request timed out": go-ethereum's `errcodeTimeout` and `errMsgTimeout` (rpc/errors.go), the answer to a
+    * batch call that did not run, or did not finish, before the batch deadline (rpc/handler.go `handleBatch`).
+    */
+  val RequestTimeout: JsonRpcError = JsonRpcError(-32002, "request timed out", None)
   def LogicError(msg: String): JsonRpcError = JsonRpcError(-32000, msg, None)
   val AccountLocked: JsonRpcError = LogicError("account is locked or unknown")
 

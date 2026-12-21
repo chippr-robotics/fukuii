@@ -30,13 +30,13 @@ from pathlib import Path
 # Main (shipped) source roots, relative to the repository root.
 MAIN_ROOTS = (
     "src/main/scala",
-    "crypto/src/main/scala",
-    "bytes/src/main/scala",
-    "rlp/src/main/scala",
-    "scalanet/src",
-    "scalanet/discovery/src",
+    "modules/crypto/src/main/scala",
+    "modules/bytes/src/main/scala",
+    "modules/rlp/src/main/scala",
+    "modules/scalanet/src/main/scala",
+    "modules/scalanet-discovery/src/main/scala",
 )
-CRYPTO_MODULE = "crypto/src/main/scala"
+CRYPTO_MODULE = "modules/crypto/src/main/scala"
 
 CRYPTO_PACKAGES = (
     "org.bouncycastle.",

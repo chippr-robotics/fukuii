@@ -52,7 +52,26 @@ object DecodedNodeCache:
   /** A cached node belongs to the state storage that read it: two databases (a test builds hundreds) never see each
     * other's nodes, so "this node is missing from my database" stays true however many storages share the cache.
     */
-  final case class Key(owner: Long, hash: ByteString)
+  final class Key(val owner: Long, val hash: ByteString):
+    // Read-only view of the hash bytes: `toArrayUnsafe` is the backing array of a plain (compact) ByteString and a copy
+    // otherwise. Pekko's `ByteString.equals` compares element by element and `hashCode` re-hashes on every call; this
+    // key sits under every lookup, insert and eviction of a synchronized LRU, so both are done on the array, the hash
+    // once.
+    private val bytes: Array[Byte] = hash.toArrayUnsafe()
+    private val hashed: Int = 31 * java.lang.Long.hashCode(owner) + java.util.Arrays.hashCode(bytes)
+
+    override def hashCode: Int = hashed
+
+    override def equals(that: Any): Boolean =
+      that match // java.lang.Object.equals signature is fixed by the JVM
+        case k: Key =>
+          (k eq this) || (k.hashed == hashed && k.owner == owner && java.util.Arrays.equals(k.bytes, bytes))
+        case _ => false
+
+    override def toString: String = s"Key($owner,$hash)"
+
+  object Key:
+    def apply(owner: Long, hash: ByteString): Key = new Key(owner, hash)
 
   private val owners = new java.util.concurrent.atomic.AtomicLong
 

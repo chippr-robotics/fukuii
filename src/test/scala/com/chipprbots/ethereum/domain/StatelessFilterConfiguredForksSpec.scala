@@ -82,12 +82,12 @@ class StatelessFilterConfiguredForksSpec extends AnyFlatSpec with Matchers:
         number should be < BigInt(10).pow(18)
         number shouldBe com.chipprbots.ethereum.forkid.ForkId.gatherBlockForks(cfg).maxOption.getOrElse(BigInt(0))
         timestamp shouldBe Timestamp.Zero
-        // EIP-7702 is ETC Fork 1's, scheduled on no shipped chain.
+        // EIP-7702 is Wasp's, scheduled on no shipped chain.
         filterConfig(cfg).eip7702Enabled shouldBe false
       }
   }
 
-  it should "include every ETC Fork 1 / Fork 2 activation" taggedAs (
+  it should "include every Wasp / Stinger activation" taggedAs (
     UnitTest,
     ConsensusTest,
     OlympiaTest
@@ -95,12 +95,12 @@ class StatelessFilterConfiguredForksSpec extends AnyFlatSpec with Matchers:
     val mordor = shipped("mordor")
     val byBlock = mordor.copy(etcForkSchedule =
       EtcForkSchedule(
-        fork1 = Some(ForkActivation.AtBlock(40_000_000)),
-        fork2 = Some(ForkActivation.AtBlock(41_000_000))
+        wasp = Some(ForkActivation.AtBlock(40_000_000)),
+        stinger = Some(ForkActivation.AtBlock(41_000_000))
       )
     )
     SignedTransactionWithSender.etcConfiguredForksPoint(using byBlock) shouldBe (BigInt(41_000_000), Timestamp.Zero)
-    // Fork 1's EIP-6780 and EIP-7702 are in the filter's config (B-760).
+    // Wasp's EIP-6780 and EIP-7702 are in the filter's config (B-760).
     filterConfig(byBlock).eip6780Enabled shouldBe true
     filterConfig(byBlock).eip7702Enabled shouldBe true
 
@@ -108,8 +108,8 @@ class StatelessFilterConfiguredForksSpec extends AnyFlatSpec with Matchers:
     val high = Long.MinValue
     val byTime = mordor.copy(etcForkSchedule =
       EtcForkSchedule(
-        fork1 = Some(ForkActivation.AtTimestamp(1_900_000_000L)),
-        fork2 = Some(ForkActivation.AtTimestamp(high))
+        wasp = Some(ForkActivation.AtTimestamp(1_900_000_000L)),
+        stinger = Some(ForkActivation.AtTimestamp(high))
       )
     )
     val (number, timestamp) = SignedTransactionWithSender.etcConfiguredForksPoint(using byTime)

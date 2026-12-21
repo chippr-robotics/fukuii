@@ -44,8 +44,16 @@ final class EthashCacheProvider(
   require(maxEpochs >= 1, s"maxEpochs must be at least 1, was $maxEpochs")
 
   final private class Cell(val epoch: Long, val seed: ByteString):
+    // The built cache, once `value` has returned it: what `built` reads without waiting for, or starting, a build.
+    @volatile private var done: EthashLightCache = null
+
     // Scala 3 lazy vals are thread-safe: one reader builds, the others wait; a build that throws is retried.
-    lazy val value: EthashLightCache = EthashLightCache(epoch, seed, build(epoch, seed), EthashUtils.dagSize(epoch))
+    lazy val value: EthashLightCache =
+      val v = EthashLightCache(epoch, seed, build(epoch, seed), EthashUtils.dagSize(epoch))
+      done = v
+      v
+
+    def built: Option[EthashLightCache] = Option(done)
 
   private val cells: AtomicReference[List[Cell]] = new AtomicReference(Nil)
 
@@ -58,6 +66,13 @@ final class EthashCacheProvider(
 
   /** The light cache of `epoch` with `seed`, built now if it is not held. */
   def forEpoch(epoch: Long, seed: ByteString): EthashLightCache = cellFor(epoch, seed).value
+
+  /** The light cache of `epoch` with `seed` if it is held and built, and None otherwise. Never builds, never waits for
+    * a build, and never inserts or evicts: the seal prewarm (B-1049) reads caches through this, so that it cannot
+    * change which epochs are held or start a build on a block number a peer claimed.
+    */
+  def builtCache(epoch: Long, seed: ByteString): Option[EthashLightCache] =
+    cells.get().find(c => c.epoch == epoch && c.seed == seed).flatMap(_.built)
 
   /** The `(epoch, seed)` pairs held, newest first. */
   def heldEpochs: List[(Long, ByteString)] = cells.get().map(c => (c.epoch, c.seed))

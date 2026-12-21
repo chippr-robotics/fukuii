@@ -176,17 +176,17 @@ val publishSettings = Seq(
 // which would fail if the project didn't have configuration to add to.
 val Integration = config("it").extend(Test)
 
+// Library modules live under modules/ in the standard sbt layout (src/main/scala, src/test/scala). Code with no
+// dependency on the node lives in its module; see ARCHITECTURE.md at the repository root, "Modules".
 // Vendored scalanet modules (from IOHK's scalanet library)
 lazy val scalanet = {
   val scalanet = project
-    .in(file("scalanet"))
+    .in(file("modules/scalanet"))
     .configs(Integration)
     .settings(commonSettings("fukuii-scalanet"))
     .settings(inConfig(Integration)(scalafixConfigSettings(Integration)))
     .settings(publishSettings)
     .settings(
-      Compile / unmanagedSourceDirectories += baseDirectory.value / "src",
-      Test / unmanagedSourceDirectories += baseDirectory.value / "ut" / "src",
       libraryDependencies ++=
         Dependencies.pekko ++
           Dependencies.cats ++
@@ -207,16 +207,14 @@ lazy val scalanet = {
 
 lazy val scalanetDiscovery = {
   val scalanetDiscovery = project
-    .in(file("scalanet/discovery"))
+    .in(file("modules/scalanet-discovery"))
     .configs(Integration)
     .dependsOn(scalanet)
     .settings(commonSettings("fukuii-scalanet-discovery"))
     .settings(inConfig(Integration)(scalafixConfigSettings(Integration)))
     .settings(publishSettings)
     .settings(
-      Compile / unmanagedSourceDirectories += baseDirectory.value / "src",
-      Integration / unmanagedSourceDirectories += baseDirectory.value / "it" / "src",
-      Test / unmanagedSourceDirectories += baseDirectory.value / "ut" / "src",
+      Integration / unmanagedSourceDirectories += baseDirectory.value / "src" / "it" / "scala",
       libraryDependencies ++=
         Dependencies.pekko ++
           Dependencies.cats ++
@@ -237,7 +235,7 @@ lazy val scalanetDiscovery = {
 
 lazy val bytes = {
   val bytes = project
-    .in(file("bytes"))
+    .in(file("modules/bytes"))
     .configs(Integration)
     .settings(commonSettings("fukuii-bytes"))
     .settings(inConfig(Integration)(scalafixConfigSettings(Integration)))
@@ -253,7 +251,7 @@ lazy val bytes = {
 
 lazy val crypto = {
   val crypto = project
-    .in(file("crypto"))
+    .in(file("modules/crypto"))
     .configs(Integration)
     .dependsOn(bytes)
     .settings(commonSettings("fukuii-crypto"))
@@ -271,7 +269,7 @@ lazy val crypto = {
 
 lazy val rlp = {
   val rlp = project
-    .in(file("rlp"))
+    .in(file("modules/rlp"))
     .configs(Integration)
     .dependsOn(bytes)
     .settings(commonSettings("fukuii-rlp"))

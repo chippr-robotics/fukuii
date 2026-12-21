@@ -325,8 +325,8 @@ class AdminService(
     * conditional logic. Forks set to Long.MaxValue (not scheduled) are excluded by the <= blockNumber filter. Mirrors
     * Besu's protocolSchedule.getByBlockHeader().getHardforkId() intent.
     *
-    * The ETC forks after Spiral (ETC Fork 1, ETC Fork 2; spec 032, B-760) activate by block or by timestamp, so they
-    * are tested against the head header's number and timestamp ([[EtcForkSchedule.isFork2Active]] requires Fork 1).
+    * The ETC forks after Spiral (Wasp, Stinger; spec 032, B-760) activate by block or by timestamp, so they are tested
+    * against the head header's number and timestamp ([[EtcForkSchedule.isStingerActive]] requires Wasp).
     */
   private def activeForkName(
       blockNumber: BigInt,
@@ -334,8 +334,8 @@ class AdminService(
       forks: ForkBlockNumbers,
       schedule: EtcForkSchedule
   ): String =
-    if schedule.isFork2Active(blockNumber, timestamp) then "ETC Fork 2"
-    else if schedule.isFork1Active(blockNumber, timestamp) then "ETC Fork 1"
+    if schedule.isStingerActive(blockNumber, timestamp) then "Stinger"
+    else if schedule.isWaspActive(blockNumber, timestamp) then "Wasp"
     else ladderForkName(blockNumber, forks)
 
   private def ladderForkName(blockNumber: BigInt, forks: ForkBlockNumbers): String =
@@ -482,7 +482,7 @@ class AdminService(
           )
           .map(r => Right(AdminAddPeerResponse(r.wasAdded)))
           .handleError { ex =>
-            log.error(s"Failed to add peer: ${req.enodeUrl}", ex)
+            log.error(s"Failed to add peer: ${loggable(req.enodeUrl)}", ex)
             Right(AdminAddPeerResponse(false))
           }
       case Left(why) =>
@@ -494,35 +494,31 @@ class AdminService(
     * peer was found and disconnected; false if the peer was only in the maintained set.
     */
   def removePeer(req: AdminRemovePeerRequest): ServiceResponse[AdminRemovePeerResponse] =
-    peerManager
-      .askForTyped[PeerManagerActor.Peers](PeerManagerActor.GetPeersCmd(_))
-      .map { peersResult =>
-        try
-          val uri = new URI(req.enodeUrl)
-          val targetNodeId = Option(uri.getUserInfo).map(_.toLowerCase)
-          targetNodeId match
-            case None           => Right(AdminRemovePeerResponse(false))
-            case Some(targetId) =>
-              // Always remove from maintained set to prevent auto-reconnect
-              peerManager ! PeerManagerActor.RemoveMaintainedPeerCmd(targetId)
-              val matchingPeer = peersResult.peers.keys.find { peer =>
-                peer.nodeId.exists(nid => Hex.toHexString(nid.toArray).toLowerCase == targetId)
-              }
-              matchingPeer match
-                case Some(peer) =>
-                  peerManager ! PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer.id)
-                  Right(AdminRemovePeerResponse(true))
-                case None =>
-                  Right(AdminRemovePeerResponse(false))
-        catch
-          case ex: Exception =>
-            log.error(s"Failed to parse enode URL: ${req.enodeUrl}", ex)
+    parseEnode(req.enodeUrl) match
+      case Right(uri) =>
+        val targetId = uri.getUserInfo.toLowerCase
+        peerManager
+          .askForTyped[PeerManagerActor.Peers](PeerManagerActor.GetPeersCmd(_))
+          .map { peersResult =>
+            // Always remove from maintained set to prevent auto-reconnect
+            peerManager ! PeerManagerActor.RemoveMaintainedPeerCmd(targetId)
+            val matchingPeer = peersResult.peers.keys.find { peer =>
+              peer.nodeId.exists(nid => Hex.toHexString(nid.toArray).toLowerCase == targetId)
+            }
+            matchingPeer match
+              case Some(peer) =>
+                peerManager ! PeerManagerActor.DisconnectPeerFireAndForgetCmd(peer.id)
+                Right(AdminRemovePeerResponse(true))
+              case None =>
+                Right(AdminRemovePeerResponse(false))
+          }
+          .handleError { ex =>
+            log.error(s"Failed to remove peer: ${loggable(req.enodeUrl)}", ex)
             Right(AdminRemovePeerResponse(false))
-      }
-      .handleError { ex =>
-        log.error(s"Failed to remove peer: ${req.enodeUrl}", ex)
-        Right(AdminRemovePeerResponse(false))
-      }
+          }
+      case Left(why) =>
+        log.warn(s"Refused enode URL for admin_removePeer (${loggable(req.enodeUrl)}): $why")
+        IO.pure(Right(AdminRemovePeerResponse(false)))
 
   /** Besu AdminChangeLogLevel: validates level ∈ {OFF,ERROR,WARN,INFO,DEBUG,TRACE,ALL}. If filters present: set each
     * named logger's level. If no filters: set root logger. Besu uses Log4j2 (org.apache.logging.log4j.core via
@@ -779,7 +775,7 @@ class AdminService(
           .askForTyped[PeerManagerActor.AddTrustedPeerResponse](ref => PeerManagerActor.AddTrustedPeerCmd(uri, ref))
           .map(r => Right(AdminAddTrustedPeerResponse(r.success)))
           .handleError { ex =>
-            log.error(s"Failed to add trusted peer: ${req.enodeUrl}", ex)
+            log.error(s"Failed to add trusted peer: ${loggable(req.enodeUrl)}", ex)
             Right(AdminAddTrustedPeerResponse(false))
           }
       case Left(why) =>
@@ -799,7 +795,7 @@ class AdminService(
           )
           .map(r => Right(AdminRemoveTrustedPeerResponse(r.success)))
           .handleError { ex =>
-            log.error(s"Failed to remove trusted peer: ${req.enodeUrl}", ex)
+            log.error(s"Failed to remove trusted peer: ${loggable(req.enodeUrl)}", ex)
             Right(AdminRemoveTrustedPeerResponse(false))
           }
       case Left(why) =>

@@ -16,17 +16,17 @@ import com.chipprbots.ethereum.testing.Tags.*
 
 import Fixtures.blockchainConfig
 
-/** EIP-3198 (BASEFEE, 0x48) on ETC: invalid on both sides of ETC Fork 1 (B-924).
+/** EIP-3198 (BASEFEE, 0x48) on ETC: invalid on both sides of Wasp (B-924).
   *
-  * The Fork 1 Meta draft (ECIPs PR #592, efbf20d) defers EIP-3198: "Until it is enabled, 0x48 remains an invalid
-  * opcode, so a contract that reads block.basefee reverts." The Zero Base Fee ECIP puts `baseFeePerGas = 0` in every
-  * Fork 1 header and "does not itself activate EIP-3198". So under Fork 1 the opcode is invalid whatever the header
-  * carries. (B-760's Fork 1 carried it, and this spec ran it there; before spec 032 slice 6, on the Olympia bundle.)
+  * The Wasp Meta draft (ECIPs PR #592, efbf20d) defers EIP-3198: "Until it is enabled, 0x48 remains an invalid opcode,
+  * so a contract that reads block.basefee reverts." The Zero Base Fee ECIP puts `baseFeePerGas = 0` in every Wasp
+  * header and "does not itself activate EIP-3198". So under Wasp the opcode is invalid whatever the header carries.
+  * (B-760's Wasp carried it, and this spec ran it there; before spec 032 slice 6, on the Olympia bundle.)
   */
 class OlympiaZeroBaseFeeOpcodeSpec extends AnyWordSpec with Matchers:
 
   val configPreZero: EvmConfig = EvmConfig.SpiralConfigBuilder(blockchainConfig)
-  val configZero: EvmConfig = Fixtures.etcFork1Config
+  val configZero: EvmConfig = Fixtures.waspConfig
 
   object fxt:
     val ownerAddr: Address = Address(0xcafe)
@@ -101,7 +101,7 @@ class OlympiaZeroBaseFeeOpcodeSpec extends AnyWordSpec with Matchers:
 
   "BASEFEE opcode" when {
 
-    "ETC Fork 1 is active" should {
+    "Wasp is active" should {
 
       "be an invalid opcode, whatever base fee the header carries (0, 7 wei, 1 Gwei)" taggedAs (
         UnitTest,
@@ -123,7 +123,7 @@ class OlympiaZeroBaseFeeOpcodeSpec extends AnyWordSpec with Matchers:
       }
     }
 
-    "before ETC Fork 1 (no base fee in the header)" should {
+    "before Wasp (no base fee in the header)" should {
 
       "not be recognized as valid opcode" taggedAs (UnitTest, VMTest, OlympiaTest) in {
         val context = createContext(codeBaseFee.code, headerPreZero, configPreZero)
@@ -134,7 +134,7 @@ class OlympiaZeroBaseFeeOpcodeSpec extends AnyWordSpec with Matchers:
 
     "opcode list configuration" should {
 
-      "not include BASEFEE in ETC Fork 1's opcode list" taggedAs (UnitTest, VMTest, OlympiaTest) in {
+      "not include BASEFEE in Wasp's opcode list" taggedAs (UnitTest, VMTest, OlympiaTest) in {
         configZero.byteToOpCode.get(0x48.toByte) shouldBe None
       }
 

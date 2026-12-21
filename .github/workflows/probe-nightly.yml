@@ -6,6 +6,8 @@ name: Probe (nightly cell)
 # budget (S6 or S7, and in the rpc cells the exposure probe against the probe profile and the shipped defaults), and
 # writes each probe's report.
 #
+# Not called since B-1053 (2026-12-19): the nightly runs no probes, to keep runners free. Kept for when they return.
+#
 # What leaves the runner is the reports only: probe-report.json (counts) and, when .github/security/probe-recipients.txt
 # lists a key and a probe has something to reproduce, reproducers.age (ciphertext). Never the node's log, which holds
 # the hostile input, and never a reproducer in clear (research R12). A cell is red when a report's verdict is fail.
@@ -48,13 +50,13 @@ jobs:
       PROBE_CACHE: ${{ github.workspace }}/../probe-cache
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Set up JDK 25
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '25'
@@ -64,7 +66,7 @@ jobs:
       # it restores is the cache CI saves on a push to main (ci.yml: the same paths and key).
       - name: Restore the sbt cache (read-only)
         if: inputs.probe == 'devp2p'
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/coursier
@@ -76,7 +78,7 @@ jobs:
             ${{ runner.os }}-sbt-
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: '3.13'
 
@@ -84,7 +86,7 @@ jobs:
         run: python -m pip install --disable-pip-version-check --require-hashes -r scripts/probe/requirements.txt
 
       - name: Download the night's assembly JAR
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: nightly-distro
           path: distro
@@ -94,7 +96,7 @@ jobs:
       # no job but this one could fill it.
       - name: Cache the epoch-0 Ethash DAG
         if: inputs.family == 'etc'
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ${{ env.FUKUII_PROBE_ETHASH_DIR }}
           key: probe-ethash-epoch0-v1
@@ -105,14 +107,15 @@ jobs:
 
       # The devp2p probe is Scala (the Probe configuration): build it once and hand its classpath to the wrapper, so
       # the cell's budget is not spent in sbt and no probe output passes through sbt's task streams. sbt-retry.sh runs
-      # it again only when a download failed (Maven Central answers 429 to busy runners); on success the last line is
-      # still the classpath.
+      # it again only when a download failed (Maven Central answers 429 to busy runners). The classpath is the last line
+      # that starts with "/" once terminal escapes are removed: sbt ends its output with a bare ESC[0J and no newline, so
+      # the file's last line is that sequence, not the classpath (B-996).
       - name: Build the devp2p probe
         if: inputs.probe == 'devp2p'
         run: |
           set -euo pipefail
           scripts/ci/sbt-retry.sh -batch -Dsbt.supershell=false "export Probe / fullClasspath" | tee probe-cp.log
-          CP=$(tail -n 1 probe-cp.log)
+          CP=$(sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r$//' probe-cp.log | grep '^/' | tail -n 1 || true)
           case "$CP" in /*) ;; *) echo "::error::no classpath from sbt export"; exit 1 ;; esac
           echo "FUKUII_PROBE_CP=$CP" >> "$GITHUB_ENV"
 
@@ -132,7 +135,7 @@ jobs:
 
       - name: Upload the reports (counts, and ciphertext only)
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: probe-report-${{ inputs.probe }}-${{ inputs.family }}
           path: |

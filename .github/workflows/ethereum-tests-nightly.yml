@@ -23,14 +23,14 @@ jobs:
     
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.sha || github.sha }}
           submodules: recursive
           fetch-depth: 0
 
       - name: Set up JDK 25
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '25'
@@ -39,7 +39,7 @@ jobs:
       # staging commit, so it saves no cache: one it wrote would be read by every branch, release builds included. What
       # it restores is the cache CI saves on a push to main (ci.yml: the same paths and key).
       - name: Restore the sbt cache (read-only)
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/coursier
@@ -151,7 +151,7 @@ jobs:
       
       - name: Upload Test Logs
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: ethereum-tests-nightly-logs-${{ github.run_number }}
           path: |
@@ -164,7 +164,7 @@ jobs:
       
       - name: Upload Test Reports
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: ethereum-tests-nightly-reports-${{ github.run_number }}
           path: |
@@ -200,12 +200,12 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.sha || github.sha }}
 
       - name: Check out ethereum/legacytests at the pinned commit
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ethereum/legacytests
           ref: ${{ env.LEGACY_TESTS_SHA }}
@@ -225,7 +225,7 @@ jobs:
           test "$files" -eq "$LEGACY_TESTS_FILES"
 
       - name: Set up JDK 25
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '25'
@@ -234,7 +234,7 @@ jobs:
       # staging commit, so it saves no cache: one it wrote would be read by every branch, release builds included. What
       # it restores is the cache CI saves on a push to main (ci.yml: the same paths and key).
       - name: Restore the sbt cache (read-only)
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/coursier
@@ -273,7 +273,7 @@ jobs:
 
       - name: Upload logs
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: legacy-tests-nightly-${{ github.run_number }}
           path: |
@@ -293,12 +293,12 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.sha || github.sha }}
 
       - name: Set up JDK 25
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '25'
@@ -307,7 +307,7 @@ jobs:
       # staging commit, so it saves no cache: one it wrote would be read by every branch, release builds included. What
       # it restores is the cache CI saves on a push to main (ci.yml: the same paths and key).
       - name: Restore the sbt cache (read-only)
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/coursier
@@ -329,7 +329,7 @@ jobs:
 
       - name: Upload log
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: uint256-gt2-full-${{ github.run_number }}
           path: gt2-full-output.log

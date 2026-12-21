@@ -28,7 +28,7 @@ done
 PATTERN='\b(setDisableWAL|disableWAL|ingestExternalFile|SstFileWriter|IngestExternalFileOptions)\b'
 
 DIRS=()
-for dir in "$ROOT"/src/main/scala "$ROOT"/*/src/main/scala; do
+for dir in "$ROOT"/src/main/scala "$ROOT"/modules/*/src/main/scala; do
   [ -d "$dir" ] && DIRS+=("$dir")
 done
 if [ ${#DIRS[@]} -eq 0 ]; then

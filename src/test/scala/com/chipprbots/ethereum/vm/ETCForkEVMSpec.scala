@@ -34,7 +34,7 @@ class ETCForkEVMSpec extends AnyWordSpec with Matchers:
   val configPhoenix: EvmConfig = EvmConfig.PhoenixConfigBuilder(blockchainConfig)
   val configMystique: EvmConfig = EvmConfig.MystiqueConfigBuilder(blockchainConfig)
   val configSpiral: EvmConfig = EvmConfig.SpiralConfigBuilder(blockchainConfig)
-  val configZero: EvmConfig = Fixtures.etcFork1Config
+  val configZero: EvmConfig = Fixtures.waspConfig
 
   // ── Block headers at representative heights ───────────────────────────────
 
@@ -313,20 +313,20 @@ class ETCForkEVMSpec extends AnyWordSpec with Matchers:
     }
   }
 
-  // ── ETC Fork 1: BASEFEE deferred (B-924) ────────────────────────────
+  // ── Wasp: BASEFEE deferred (B-924) ────────────────────────────
 
-  "ETC Fork 1 EVM (block 1000)" when {
+  "Wasp EVM (block 1000)" when {
 
     "BASEFEE opcode availability" should {
 
-      "be absent under ETC Fork 1: the Fork 1 Meta draft (ECIPs PR #592) defers EIP-3198" taggedAs (
+      "be absent under Wasp: the Wasp Meta draft (ECIPs PR #592) defers EIP-3198" taggedAs (
         UnitTest,
         VMTest
       ) in {
         configZero.opCodes should not contain BASEFEE
       }
 
-      "be absent before ETC Fork 1 (Spiral block 900)" taggedAs (UnitTest, VMTest) in {
+      "be absent before Wasp (Spiral block 900)" taggedAs (UnitTest, VMTest) in {
         configSpiral.opCodes should not contain BASEFEE
       }
     }

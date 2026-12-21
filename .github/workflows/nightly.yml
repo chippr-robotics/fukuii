@@ -91,13 +91,13 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.select.outputs.sha }}
           submodules: recursive
 
       - name: Set up JDK 25
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '25'
@@ -106,7 +106,7 @@ jobs:
       # staging commit, so it saves no cache: one it wrote would be read by every branch, release builds included. What
       # it restores is the cache CI saves on a push to main (ci.yml: the same paths and key).
       - name: Restore the sbt cache (read-only)
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/coursier
@@ -124,7 +124,7 @@ jobs:
         run: scripts/ci/sbt-retry.sh assembly dist makeBom
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: '3.13'
 
@@ -154,7 +154,7 @@ jobs:
           ls -lh nightly-artifacts
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: nightly-distro
           path: nightly-artifacts/*
@@ -183,7 +183,7 @@ jobs:
           - { name: bootnode, file: Dockerfile.bootnode, suffix: -bootnode }
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.select.outputs.sha }}
           submodules: recursive
@@ -245,7 +245,7 @@ jobs:
 
       - name: Upload the scan report
         if: ${{ !cancelled() && hashFiles('image-scan/*.txt') != '' }}
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: image-scan-${{ matrix.image.name }}
           path: image-scan/*.txt
@@ -270,7 +270,7 @@ jobs:
       contents: write
     steps:
       - name: Download artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: nightly-distro
           path: nightly-artifacts
@@ -312,14 +312,14 @@ jobs:
     timeout-minutes: 240
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.select.outputs.sha }}
           submodules: recursive
           fetch-depth: 0
 
       - name: Set up JDK 25
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '25'
@@ -328,7 +328,7 @@ jobs:
       # staging commit, so it saves no cache: one it wrote would be read by every branch, release builds included. What
       # it restores is the cache CI saves on a push to main (ci.yml: the same paths and key).
       - name: Restore the sbt cache (read-only)
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/coursier
@@ -349,7 +349,7 @@ jobs:
 
       - name: Upload Test Results
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: comprehensive-test-results-${{ github.run_number }}
           path: |
@@ -376,13 +376,13 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.select.outputs.sha }}
           submodules: recursive
 
       - name: Set up JDK 25
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '25'
@@ -391,7 +391,7 @@ jobs:
       # staging commit, so it saves no cache: one it wrote would be read by every branch, release builds included. What
       # it restores is the cache CI saves on a push to main (ci.yml: the same paths and key).
       - name: Restore the sbt cache (read-only)
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/coursier
@@ -411,11 +411,11 @@ jobs:
       - name: Count against the budget
         run: >-
           python3 -I scripts/ci/sast/scapegoat_count.py --budget .github/scapegoat-budget.txt
-          --summary "$GITHUB_STEP_SUMMARY" target bytes/target crypto/target rlp/target
+          --summary "$GITHUB_STEP_SUMMARY" target modules/bytes/target modules/crypto/target modules/rlp/target
 
       - name: Upload reports
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: scapegoat-reports-${{ github.run_number }}
           path: |
@@ -423,58 +423,15 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
-  # Spec 037 S8 (B-956): the hostile-input probes, 30 minutes per cell against a throwaway node running the night's
-  # JAR. Seed = the run number, so a night can be replayed. The artifacts hold counts and ciphertext only (R12).
-  probe-rpc-etc:
-    name: Probe (rpc, etc)
-    needs: [select, distro]
-    if: needs.select.outputs.build == 'true'
-    uses: ./.github/workflows/probe-nightly.yml
-    with:
-      sha: ${{ needs.select.outputs.sha }}
-      family: etc
-      probe: rpc
-      seed: ${{ github.run_number }}
-
-  probe-rpc-eth:
-    name: Probe (rpc, eth)
-    needs: [select, distro]
-    if: needs.select.outputs.build == 'true'
-    uses: ./.github/workflows/probe-nightly.yml
-    with:
-      sha: ${{ needs.select.outputs.sha }}
-      family: eth
-      probe: rpc
-      seed: ${{ github.run_number }}
-
-  probe-devp2p-etc:
-    name: Probe (devp2p, etc)
-    needs: [select, distro]
-    if: needs.select.outputs.build == 'true'
-    uses: ./.github/workflows/probe-nightly.yml
-    with:
-      sha: ${{ needs.select.outputs.sha }}
-      family: etc
-      probe: devp2p
-      seed: ${{ github.run_number }}
-
-  probe-devp2p-eth:
-    name: Probe (devp2p, eth)
-    needs: [select, distro]
-    if: needs.select.outputs.build == 'true'
-    uses: ./.github/workflows/probe-nightly.yml
-    with:
-      sha: ${{ needs.select.outputs.sha }}
-      family: eth
-      probe: devp2p
-      seed: ${{ github.run_number }}
+  # Spec 037 S8 (B-956): the hostile-input probes (probe-nightly.yml) no longer run nightly (B-1053, user decision
+  # 2026-12-19: no fuzzing in the nightly, to keep runners free). A cell runs locally with scripts/probe/nightly_cell.sh;
+  # to bring them back, restore the four probe-* jobs that called probe-nightly.yml and their rows in nightly-suites.yml.
 
   # Spec 037 User Story 1 (B-946): one table for the night, from .github/nightly-suites.yml. It is red when a gating
   # suite is, and it names a suite red two nights running. It reads the previous night's verdict.json to count.
   verdict:
     name: Nightly verdict
-    needs: [select, distro, images, publish, comprehensive, ethereum-tests, scapegoat, probe-rpc-etc, probe-rpc-eth,
-            probe-devp2p-etc, probe-devp2p-eth]
+    needs: [select, distro, images, publish, comprehensive, ethereum-tests, scapegoat]
     if: always() && needs.select.outputs.build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -483,7 +440,7 @@ jobs:
       actions: read
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.select.outputs.sha }}
 
@@ -511,12 +468,6 @@ jobs:
             echo "no previous verdict"
           fi
 
-      - name: Fetch the probe reports
-        uses: actions/download-artifact@v7
-        with:
-          pattern: probe-report-*
-          path: probe-reports
-
       - name: Judge the night
         env:
           GH_TOKEN: ${{ github.token }}
@@ -527,14 +478,14 @@ jobs:
           set -o pipefail
           status=0
           python3 scripts/ci/nightly_verdict.py --registry .github/nightly-suites.yml --needs-json "$NEEDS" \
-            --sha "$SHA" --repo "$REPO" --out verdict --previous previous/verdict.json --reports probe-reports \
+            --sha "$SHA" --repo "$REPO" --out verdict --previous previous/verdict.json \
             || status=$?
           cat verdict/verdict.md >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
       - name: Keep the verdict for the next night
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: nightly-verdict
           path: verdict/verdict.json

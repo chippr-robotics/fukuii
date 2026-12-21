@@ -49,7 +49,7 @@ assets:
     detect:
       - import:org.bouncycastle.crypto.digests.KeccakDigest
       - import:org.bouncycastle.jcajce.provider.digest.Keccak
-      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/package.scala
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/package.scala
 
   - id: keccak-512
     name: Keccak-512
@@ -67,7 +67,7 @@ assets:
     uses: Ethash cache and dataset generation (ETC proof of work).
     detect: []
     sites:
-      - crypto/src/main/scala/com/chipprbots/ethereum/crypto/package.scala
+      - modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/package.scala
       - src/main/scala/com/chipprbots/ethereum/consensus/pow/EthashUtils.scala
 
   - id: sha-256
@@ -156,7 +156,11 @@ assets:
     description: >-
       Deterministic ECDSA (RFC 6979) over secp256k1 with a recovery id, over a 32-byte digest (Keccak-256; SHA-256
       for the discv5 id-signature). Signing produces low-s; recovery accepts any s (precompile 0x01, pre-Homestead
-      transactions), and EIP-2 low-s is enforced from Homestead and in EIP-1459 verification.
+      transactions), and EIP-2 low-s is enforced from Homestead and in EIP-1459 verification. Public-key recovery runs
+      on bitcoin-core libsecp256k1 through Besu's JNA binding where it loads (Linux and macOS, x86-64 and aarch64) and
+      the input is one it accepts (v 27/28, a 32-byte hash, 0 < r, s < n; B-1064), else on BouncyCastle's custom
+      secp256k1 curve (CustomNamedCurves, B-1058); signing and key generation on the generic one (SECNamedCurves); all
+      are the same group.
     assetType: algorithm
     algorithmProperties:
       primitive: signature
@@ -168,7 +172,11 @@ assets:
       classicalSecurityLevel: 128
       nistQuantumSecurityLevel: 0
     oid: 1.3.132.0.10
-    implementedBy: [org.bouncycastle:bcprov-jdk18on, com.chipprbots:fukuii-crypto_3, com.chipprbots:fukuii_3]
+    implementedBy:
+      - org.bouncycastle:bcprov-jdk18on
+      - org.hyperledger.besu:secp256k1
+      - com.chipprbots:fukuii-crypto_3
+      - com.chipprbots:fukuii_3
     uses: >-
       Transaction signatures and sender recovery (all transaction types, EIP-7702 authorizations); precompile 0x01
       (ecrecover); node identity (RLPx, discv4, discv5, ENR v4); EIP-1459 DNS tree signatures; the restricted-PoW
@@ -181,6 +189,8 @@ assets:
       - import:org.bouncycastle.math.ec.ECPoint
       - import:org.bouncycastle.asn1.x9.X9IntegerConverter
       - import:org.bouncycastle.asn1.sec.SECNamedCurves
+      - import:org.bouncycastle.crypto.ec.CustomNamedCurves
+      - import:org.hyperledger.besu.nativelib.secp256k1.LibSecp256k1JNI
       - import:org.bouncycastle.asn1.x9.X9ECParameters
       - import:org.bouncycastle.crypto.params.ECDomainParameters
       - import:org.bouncycastle.crypto.params.ECPublicKeyParameters
@@ -188,8 +198,9 @@ assets:
       - import:org.bouncycastle.crypto.params.ECKeyGenerationParameters
       - import:org.bouncycastle.crypto.generators.ECKeyPairGenerator
       - import:org.bouncycastle.crypto.AsymmetricCipherKeyPair
-      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/ECDSASignature.scala
-      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/package.scala
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/ECDSASignature.scala
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/Secp256k1Backend.scala
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/package.scala
     sites:
       - src/main/scala/com/chipprbots/ethereum/vm/ProtocolVerifiers.scala
 
@@ -211,7 +222,7 @@ assets:
     detect:
       - import:org.bouncycastle.crypto.agreement.ECDHBasicAgreement
     sites:
-      - scalanet/discovery/src/com/chipprbots/scalanet/discovery/ethereum/v5/Session.scala
+      - modules/scalanet-discovery/src/main/scala/com/chipprbots/scalanet/discovery/ethereum/v5/Session.scala
 
   - id: ecies-secp256k1
     name: ECIES over secp256k1 (Ethereum profile)
@@ -235,9 +246,9 @@ assets:
       - import:org.bouncycastle.crypto.BufferedBlockCipher
       - import:org.bouncycastle.crypto.InvalidCipherTextException
       - import:org.bouncycastle.crypto.params.*
-      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/ECIESCoder.scala
-      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/EthereumIESEngine.scala
-      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/MGF1BytesGeneratorExt.scala
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/ECIESCoder.scala
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/EthereumIESEngine.scala
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/MGF1BytesGeneratorExt.scala
 
   # ---------------------------------------------------------------- symmetric
   - id: aes-128-ctr
@@ -265,7 +276,7 @@ assets:
       - import:javax.crypto.Cipher
       - import:javax.crypto.spec.IvParameterSpec
       - jca:Cipher:AES/CTR/NoPadding
-      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/SymmetricCipher.scala
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/SymmetricCipher.scala
 
   - id: aes-256-ctr
     name: AES-256-CTR
@@ -356,7 +367,7 @@ assets:
       - import:org.bouncycastle.crypto.modes.CBCBlockCipher
       - import:org.bouncycastle.crypto.paddings.PKCS7Padding
       - import:org.bouncycastle.crypto.paddings.PaddedBufferedBlockCipher
-      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/SymmetricCipher.scala
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/SymmetricCipher.scala
 
   - id: hmac-sha256
     name: HMAC-SHA256
@@ -414,7 +425,7 @@ assets:
     uses: ECIES (RLPx handshake).
     detect:
       - import:org.bouncycastle.crypto.Digest
-      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/ConcatKDFBytesGenerator.scala
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/ConcatKDFBytesGenerator.scala
 
   - id: scrypt
     name: scrypt
@@ -463,7 +474,7 @@ assets:
       classicalSecurityLevel: 128
       nistQuantumSecurityLevel: 0
     oid: 1.2.840.10045.3.1.7
-    implementedBy: [jdk]
+    implementedBy: [jdk, com.chipprbots:fukuii-crypto_3]
     uses: Precompile 0x100, P256VERIFY (EIP-7951), on ETH from Osaka.
     detect:
       - jca:KeyFactory:EC
@@ -476,6 +487,7 @@ assets:
       - import:java.security.spec.ECParameterSpec
       - import:java.security.spec.ECPoint
       - import:java.security.spec.ECPublicKeySpec
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/Secp256r1.scala
 
   - id: bn254
     name: BN254 (alt_bn128) point addition, scalar multiplication and pairing check
@@ -492,10 +504,10 @@ assets:
     implementedBy: [com.chipprbots:fukuii-crypto_3]
     uses: Precompiles 0x06, 0x07 and 0x08 (EIP-196, EIP-197).
     detect:
-      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/zksnark/BN128.scala
-      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/zksnark/FieldElement.scala
-      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/zksnark/FiniteField.scala
-      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/zksnark/PairingCheck.scala
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/zksnark/BN128.scala
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/zksnark/FieldElement.scala
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/zksnark/FiniteField.scala
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/zksnark/PairingCheck.scala
 
   - id: bls12-381
     name: BLS12-381 curve operations and pairing check
@@ -539,13 +551,14 @@ assets:
       cryptoFunctions: [verify, generate]
       classicalSecurityLevel: 117
       nistQuantumSecurityLevel: 0
-    implementedBy: [io.consensys.protocols:jc-kzg-4844]
+    implementedBy: [io.consensys.protocols:jc-kzg-4844, com.chipprbots:fukuii-crypto_3]
     uses: >-
       Blob transaction admission (EIP-4844), cell proofs (EIP-7594), the Engine API blob bundles, precompile 0x0a
       (point evaluation), commitments and proofs for eth_sendTransaction blob sidecars, blob-pool cells.
     detect:
       - import:ethereum.ckzg4844.CKZG4844JNI
       - import:ethereum.ckzg4844.CKZGException
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/KzgCellProofs.scala
 
   # ---------------------------------------------------------------- consensus and post-quantum
   - id: ethash
@@ -590,8 +603,8 @@ assets:
       EIP-8141 @ 2a8d5a46 LEANSPHINCS_VERIFIER (21,200 gas): VERIFY frames and pool admission; verification only;
       dormant, no shipped configuration activates Bogota or Frames.
     detect:
-      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/leansphincs/LeanSphincs.scala
-      - source:crypto/src/main/scala/com/chipprbots/ethereum/crypto/leansphincs/LeanSphincsParams.scala
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/leansphincs/LeanSphincs.scala
+      - source:modules/crypto/src/main/scala/com/chipprbots/ethereum/crypto/leansphincs/LeanSphincsParams.scala
     sites:
       - src/main/scala/com/chipprbots/ethereum/vm/ProtocolVerifiers.scala
 
@@ -661,7 +674,7 @@ assets:
     detect: []
     sites:
       - src/main/scala/com/chipprbots/ethereum/network/discovery/Secp256k1SigAlg.scala
-      - scalanet/discovery/src/com/chipprbots/scalanet/discovery/ethereum/v4/Packet.scala
+      - modules/scalanet-discovery/src/main/scala/com/chipprbots/scalanet/discovery/ethereum/v4/Packet.scala
 
   - id: discv5
     name: Node discovery v5
@@ -677,8 +690,8 @@ assets:
     uses: Peer discovery.
     detect: []
     sites:
-      - scalanet/discovery/src/com/chipprbots/scalanet/discovery/ethereum/v5/Session.scala
-      - scalanet/discovery/src/com/chipprbots/scalanet/discovery/ethereum/v5/Packet.scala
+      - modules/scalanet-discovery/src/main/scala/com/chipprbots/scalanet/discovery/ethereum/v5/Session.scala
+      - modules/scalanet-discovery/src/main/scala/com/chipprbots/scalanet/discovery/ethereum/v5/Packet.scala
 
   - id: enr-dns-discovery
     name: ENR (EIP-778) and DNS node lists (EIP-1459)
@@ -695,7 +708,7 @@ assets:
     sites:
       - src/main/scala/com/chipprbots/ethereum/network/discovery/Eip1459.scala
       - src/main/scala/com/chipprbots/ethereum/network/discovery/DnsDiscovery.scala
-      - scalanet/discovery/src/com/chipprbots/scalanet/discovery/ethereum/EthereumNodeRecord.scala
+      - modules/scalanet-discovery/src/main/scala/com/chipprbots/scalanet/discovery/ethereum/EthereumNodeRecord.scala
 
   - id: tls
     name: TLS (fukuii.tls profiles and outbound HTTPS)

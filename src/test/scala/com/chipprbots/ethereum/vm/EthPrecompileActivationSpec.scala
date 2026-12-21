@@ -190,9 +190,9 @@ class EthPrecompileActivationSpec extends AnyFlatSpec with Matchers:
   private lazy val mordorWithBastion: BlockchainConfig =
     BlockchainConfig
       .fromRawConfig(shippedRoot.getConfig("fukuii.blockchains.mordor"))
-      .copy(etcForkSchedule = EtcForkSchedule(fork1 = Some(ForkActivation.AtBlock(20_000_000))))
+      .copy(etcForkSchedule = EtcForkSchedule(wasp = Some(ForkActivation.AtBlock(20_000_000))))
 
-  "Precompile activation on Mordor" should "add nothing at ETC Fork 1, by block number: the Fork 1 Meta draft defers EIP-2537 and EIP-7951 (B-924), and no KZG" taggedAs (
+  "Precompile activation on Mordor" should "add nothing at Wasp, by block number: the Wasp Meta draft defers EIP-2537 and EIP-7951 (B-924), and no KZG" taggedAs (
     UnitTest,
     VMTest
   ) in {

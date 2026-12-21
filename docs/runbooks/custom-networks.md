@@ -486,28 +486,28 @@ All fork parameters are strings (decimal numbers):
 | `istanbul-block-number` | varies | Istanbul fork |
 | `berlin-block-number` | varies | Berlin fork (EIP-2929, EIP-2930) |
 | `london-block-number` | unscheduled | **ETH-family only** (`network-type = "eth"`): London (EIP-1559 base fee, EIP-3198, EIP-3529, EIP-3541); go-ethereum's `londonBlock` |
-| `etc-fork-1-block-number` / `etc-fork-1-timestamp` | unscheduled | **ETC-family only** (spec 032, B-760): ETC Fork 1, as the ECIPs PR #592 Fork 1 Meta draft lists it (B-924): EIP-1153, 5656 and 6780, the fee market with the base fee pinned to 0 (EIP-1559, without EIP-3198) and EIP-7702. One of the two, not both |
-| `etc-fork-2-block-number` / `etc-fork-2-timestamp` | refused | **ETC-family only** (spec 032, B-760): ETC Fork 2. Refused at load (B-925): fukuii's Fork 2 is only EIP-7623 and EIP-7825, not the ECIPs PR #592 Fork 2 draft (EIP-8141's ETC profile and the EIPs it requires), so a chain scheduled with it would follow no other client. `null` is accepted. Once lifted: requires ETC Fork 1, at or after it; a timestamp Fork 2 may follow a block-number Fork 1, the reverse is refused |
-| `bastion-*`, `olympia-zero-*`, `frames-*` | refused | Retired by B-760: any of them stops the node at load, naming the `etc-fork-1-*` or `etc-fork-2-*` key that replaces it |
+| `wasp-block-number` / `wasp-timestamp` | unscheduled | **ETC-family only** (spec 032, B-760): Wasp, as the ECIPs PR #592 Wasp Meta draft lists it (B-924): EIP-1153, 5656 and 6780, the fee market with the base fee pinned to 0 (EIP-1559, without EIP-3198) and EIP-7702. One of the two, not both |
+| `stinger-block-number` / `stinger-timestamp` | refused | **ETC-family only** (spec 032, B-760): Stinger. Refused at load (B-925): fukuii's Stinger is only EIP-7623 and EIP-7825, not the ECIPs PR #592 Stinger draft (EIP-8141's ETC profile and the EIPs it requires), so a chain scheduled with it would follow no other client. `null` is accepted. Once lifted: requires Wasp, at or after it; a timestamp Stinger may follow a block-number Wasp, the reverse is refused |
+| `bastion-*`, `olympia-zero-*`, `frames-*` | refused | Retired by B-760: any of them stops the node at load, naming the `wasp-*` or `stinger-*` key that replaces it |
 
 A key that is absent reads as unscheduled. A value that is not a non-negative integer stops the node at start.
 
 Before spec 032 FR-008 (#2215) an ETH-family chain configured London as `olympia-block-number`. On a
 `network-type = "eth"` chain that key is still read as London for one release, with a deprecation warning at start:
 rename it to `london-block-number`. The node refuses to start when both are set to different blocks, or when
-`london-block-number` is set on an ETC-family chain (ETC's fee market is ETC Fork 1's).
+`london-block-number` is set on an ETC-family chain (ETC's fee market is Wasp's).
 
 On an ETC-family chain `olympia-block-number` was the retired Olympia bundle's key (ECIP-1111/1112/1121). Since spec
 032 slice 6 the node refuses to start when it is set to anything but `"1000000000000000000"` (accepted, with a warning,
-so an old conf that parked it there still loads), and the message names the keys that replace it: `etc-fork-1-*`. `olympia-gas-target` is no longer read.
+so an old conf that parked it there still loads), and the message names the keys that replace it: `wasp-*`. `olympia-gas-target` is no longer read.
 
 ### Timestamp Forks and Blob Schedule (ETH-family, post-merge)
 
 ETH-family chains (`network-type = "eth"`) activate post-merge forks by timestamp (Unix seconds, integers):
 `shanghai-timestamp`, `cancun-timestamp`, `prague-timestamp`, `osaka-timestamp`, `bpo1-timestamp` ..
 `bpo5-timestamp`, `amsterdam-timestamp`, `bogota-timestamp`. Each is go-ethereum's genesis `config.<fork>Time`.
-ETC-family chains declare none of them. `bogota-timestamp` (Hegotá's execution-layer fork) is set by one shipped
-chain only, hegota-devnet-0; it runs Amsterdam's rules until EIP-8141 is implemented, and it needs
+ETC-family chains declare none of them. `bogota-timestamp` (Hegotá's execution-layer fork) is set by no shipped
+chain (it is dormant; a devnet declares it in its own branch or a custom chain config), and it needs
 `amsterdam-timestamp` at or before it.
 
 Blob parameters (EIP-7840 `blobSchedule`, EIP-7892 BPO forks) are per chain, in `blob-schedule`, one entry per

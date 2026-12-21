@@ -6,8 +6,10 @@ name: Launchpad PPA
 # Launchpad builds from SOURCE packages only, on builders with no network, and sbt is not in the Ubuntu archive. So
 # fukuii is not compiled on Launchpad: the source package's upstream tarball is the released distribution
 # fukuii-<version>.tgz, byte for byte, checked against the release's SHA256SUMS.txt, and debian/rules only lays it
-# out. The packaging (debian/) comes from this workflow's ref, not from the release tag, so an older release can be
-# published with current packaging.
+# out. Followed automatically, the packaging (debian/) comes from the release tag, the tree the tarball was built
+# from: the run's own ref is the default branch, which lags a release cut from staging before its promotion (0.15.8:
+# main's debian/rules still copied kanela-agent/, which B-967 had removed from the tarball, and every build failed).
+# Dispatched by hand, it comes from the dispatched ref, so an older release can be published with current packaging.
 #
 # Signing: the key and its passphrase are secrets of the protected `launchpad-ppa` environment
 # (LAUNCHPAD_GPG_PRIVATE_KEY, LAUNCHPAD_GPG_PASSPHRASE). The key is registered on the bot Launchpad account,
@@ -131,7 +133,7 @@ jobs:
 
       - name: Keep the upstream tarball for the upload jobs
         if: steps.version.outputs.series != '[]'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fukuii-orig-${{ steps.version.outputs.version }}
           path: dl/fukuii_${{ steps.version.outputs.version }}.orig.tar.gz
@@ -158,12 +160,14 @@ jobs:
       DEBEMAIL: "info@chipprbots.com"
     steps:
       - name: Checkout packaging
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The release tag when followed automatically (see the header); the dispatched ref otherwise.
+          ref: ${{ github.event_name == 'workflow_run' && format('v{0}', needs.prepare.outputs.version) || '' }}
           persist-credentials: false
 
       - name: Download the upstream tarball
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fukuii-orig-${{ needs.prepare.outputs.version }}
           path: work

@@ -119,6 +119,26 @@ class JsonRpcControllerEthLegacyTransactionSpec
     val response: JsonRpcResponse = jsonRpcController.handleRequest(request).unsafeRunSync()
     response should haveResult(encodeSignedTrx(txResponse))
 
+  it should "answer 0x, not a response without a result, for a raw transaction that is not found (B-999)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new JsonRpcControllerFixture:
+    val mockEthTxService: EthTxService = mock[EthTxService]
+    override val jsonRpcController: JsonRpcController = super.jsonRpcController.copy(ethTxService = mockEthTxService)
+
+    mockEthTxService.getRawTransactionByHash
+      .expects(*)
+      .returning(IO.pure(Right(RawTransactionResponse(None))))
+      .twice()
+
+    for method <- List("eth_getRawTransactionByHash", "debug_getRawTransaction") do
+      val request: JsonRpcRequest = newJsonRpcRequest(
+        method,
+        List(JString("0xe9b2d3e8a2bc996a1c7742de825fdae2466ae783ce53484304efffe304ff232d"))
+      )
+      val response: JsonRpcResponse = jsonRpcController.handleRequest(request).unsafeRunSync()
+      withClue(method)(response should haveResult(JString("0x")))
+
   it should "eth_sendTransaction" taggedAs (UnitTest, RPCTest) in new JsonRpcControllerFixture:
     val params: List[JObject] = JObject(
       "from" -> Address(42).toString,

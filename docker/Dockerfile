@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.4
 # Multi-stage Dockerfile for Fukuii Ethereum Client
 # Stage 1: Build stage using full JDK
-FROM eclipse-temurin:25.0.5.1_2-jdk-noble AS builder
+FROM eclipse-temurin:26.0.2.1_1-jdk-noble AS builder
 
 # Install required build tools (gnupg2 is for the sbt apt fallback below)
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
@@ -98,7 +98,7 @@ RUN cd target/universal && \
     cp /build/target/scala-*/fukuii-assembly-*.jar /fukuii-dist/lib/
 
 # Stage 2: Runtime stage using slim JRE
-FROM eclipse-temurin:25.0.5.1_2-jre-noble
+FROM eclipse-temurin:26.0.2.1_1-jre-noble
 
 # OCI labels for container metadata
 LABEL org.opencontainers.image.title="Fukuii Ethereum Client"

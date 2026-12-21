@@ -392,10 +392,12 @@ class EngineApiController(
     }
 
   private def handleGetPayload(request: JsonRpcRequest, version: Int): IO[JsonRpcResponse] =
-    val payloadIdHex = request.params match
-      case Some(JArray(List(JString(id)))) => id
-      case _                               => ""
-    val payloadId = hexToByteString(payloadIdHex)
+    EngineApiController.payloadIdParam(request.params) match
+      case Left(error)      => IO.pure(JsonRpcResponse("2.0", None, Some(error), reqId(request)))
+      case Right(payloadId) => getPayload(request, version, payloadId)
+
+  private def getPayload(request: JsonRpcRequest, version: Int, payloadId: ByteString): IO[JsonRpcResponse] =
+    val payloadIdHex = byteStringToHex(payloadId)
     engineApiService.getPayload(payloadId).flatMap {
       case Right(stored) =>
         // Validate the RPC version matches the payload's fork timestamp. Hive's
@@ -823,6 +825,20 @@ class EngineApiController(
   * `testing_buildBlockV1` returns the same envelope engine_getPayloadV3+ does, so both must encode identically.
   */
 object EngineApiController:
+
+  /** engine_getPayloadV1..V6's one parameter, a PayloadId: DATA, 8 bytes (execution-apis paris.md), read as go-ethereum
+    * reads it (`engine.PayloadID`, an `[8]byte` that takes "0x" and 16 hex digits): anything else, no parameter or more
+    * than one included, is -32602 with the request's id. A malformed id threw in the hex decoder, and was answered
+    * -32603 with id null; a missing one was read as an empty id and answered -38001 (B-974). A well-formed id that
+    * names no payload is still -38001 Unknown payload.
+    */
+  def payloadIdParam(params: Option[JArray]): Either[JsonRpcError, ByteString] =
+    params match
+      case Some(JArray(JString(hex) :: Nil)) if PayloadIdPattern.matches(hex) =>
+        Right(ByteString(org.bouncycastle.util.encoders.Hex.decode(hex.drop(2))))
+      case _ => Left(JsonRpcError.InvalidParams("invalid argument 0: a payload id is 0x and 16 hex digits"))
+
+  private val PayloadIdPattern = "0[xX][0-9a-fA-F]{16}".r
 
   /** The `engine_*` methods still answered while the node is fenced: the capability exchange and the client version,
     * which read no chain state and let a consensus client see who it talks to.

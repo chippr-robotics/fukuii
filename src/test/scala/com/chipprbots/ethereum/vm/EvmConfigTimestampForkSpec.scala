@@ -13,7 +13,7 @@ import com.chipprbots.ethereum.utils.ForkTimestamps
   * The 3-arg forBlock overload applies Shanghai/Cancun/Prague/Osaka overrides on top of the block-based config. This
   * spec guards against regressions in that dispatch, including CLZ (0x1e, EIP-7939) which has no other unit test.
   *
-  * ETC chain sanity: Bastion + Olympia Zero (EtcFork1OpCodes, the retired Olympia table) — no BLOBHASH/BLOBBASEFEE
+  * ETC chain sanity: Bastion + Olympia Zero (WaspOpCodes, the retired Olympia table) — no BLOBHASH/BLOBBASEFEE
   * (ETH-only EIPs), CLZ present per ECIP-1121.
   */
 class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
@@ -37,7 +37,7 @@ class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
 
   private def evmAt(ts: Long): EvmConfig = EvmConfig.forBlock(0, Timestamp(ts), baseEthConfig)
 
-  private val configEtcBastionZero: EvmConfig = Fixtures.etcFork1Config
+  private val configEtcBastionZero: EvmConfig = Fixtures.waspConfig
 
   "EvmConfig.forBlock timestamp dispatch" when {
 
@@ -146,7 +146,7 @@ class EvmConfigTimestampForkSpec extends AnyWordSpec with Matchers:
       "not include BLOBBASEFEE (0x4A) — EIP-7516 is ETH-only" taggedAs (UnitTest, ConsensusTest) in {
         configEtcBastionZero.byteToOpCode.get(0x4a.toByte) shouldBe None
       }
-      "not include CLZ (0x1E): the Fork 1 Meta draft defers EIP-7939 (B-924)" taggedAs (UnitTest, ConsensusTest) in {
+      "not include CLZ (0x1E): the Wasp Meta draft defers EIP-7939 (B-924)" taggedAs (UnitTest, ConsensusTest) in {
         configEtcBastionZero.byteToOpCode.get(0x1e.toByte) shouldBe None
       }
     }

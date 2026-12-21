@@ -3,7 +3,7 @@
 # This version uses Google's distroless image for maximum security and minimal size
 
 # Stage 1: Build stage using full JDK
-FROM eclipse-temurin:25.0.5.1_2-jdk-noble AS builder
+FROM eclipse-temurin:26.0.2.1_1-jdk-noble AS builder
 
 # Install required build tools (gnupg2 is for the sbt apt fallback below)
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
@@ -164,7 +164,7 @@ VOLUME ["/app/data", "/app/conf"]
 # envelope of src/universal/conf/application.ini (the other images' bin/fukuii applies it) is repeated here.
 # Keep the two in step. The ReduceAllocationMerges and Base64 flags come from JDK_JAVA_OPTIONS above. These
 # arguments follow JDK_JAVA_OPTIONS and JAVA_TOOL_OPTIONS, so they take precedence over both; to change the
-# heap, override the entrypoint.
+# heap, override the entrypoint. -Xss1M is not the EVM's stack: the EVM runs on threads made with their own (B-1054).
 ENTRYPOINT ["java", \
     "-Xmx3g", \
     "-Xms1g", \
