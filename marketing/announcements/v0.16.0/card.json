@@ -4,9 +4,9 @@
   "highlight": "v0.16.0",
   "subtitle": "EVM client · ETC · Mordor · ETH · Sepolia · Hoodi",
   "tiles": [
-    {"heading": "REGULAR SYNC ~+50%", "lines": ["ETC 2016 DoS range, one host;", "about half the memory"], "color": "green"},
+    {"heading": "REGULAR SYNC ~+50%", "lines": ["ETC 2016 DoS range, one host;", "less memory at the end"], "color": "green"},
     {"heading": "LIGHTER ARCHIVE WRITES", "lines": ["Only nodes the final root", "reaches; saving not measured"], "color": "blue"},
-    {"heading": "HARDENED RPC", "lines": ["JSON-RPC 2.0 envelope;", "bounded input everywhere"], "color": "purple"},
+    {"heading": "HARDENED RPC", "lines": ["JSON-RPC 2.0 envelope;", "bounded request input"], "color": "purple"},
     {"heading": "SECURITY", "lines": ["Includes the 0.15.8 fix", "(GHSA-qxjx-2258-9xc4)"], "color": "orange"}
   ],
   "groundwork": {"heading": "READ FIRST", "lines": ["Fatal error exits 1;", "hegota-devnet-0 gone;", "wasp-/stinger- keys"]},

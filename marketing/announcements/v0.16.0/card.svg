@@ -28,7 +28,7 @@
   <rect x="0" y="0" width="6" height="148" rx="3" fill="#7ee787"/>
   <text x="26" y="46" class="h" fill="#7ee787">REGULAR SYNC ~+50%</text>
   <text x="26" y="86" class="b">ETC 2016 DoS range, one host;</text>
-  <text x="26" y="114" class="b">about half the memory</text>
+  <text x="26" y="114" class="b">less memory at the end</text>
 </g>
 <g transform="translate(460,262)">
   <rect width="380" height="148" rx="14" fill="#0f1a14" stroke="#79c0ff" stroke-opacity="0.55" stroke-width="1.5"/>
@@ -42,7 +42,7 @@
   <rect x="0" y="0" width="6" height="148" rx="3" fill="#d2a8ff"/>
   <text x="26" y="46" class="h" fill="#d2a8ff">HARDENED RPC</text>
   <text x="26" y="86" class="b">JSON-RPC 2.0 envelope;</text>
-  <text x="26" y="114" class="b">bounded input everywhere</text>
+  <text x="26" y="114" class="b">bounded request input</text>
 </g>
 <g transform="translate(460,432)">
   <rect width="380" height="148" rx="14" fill="#0f1a14" stroke="#ffa657" stroke-opacity="0.55" stroke-width="1.5"/>

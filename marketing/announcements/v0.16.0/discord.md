@@ -9,12 +9,12 @@ Everything since 0.15.0 (75 changes). No fork is scheduled on ETC mainnet, Mordo
 • Archive nodes: allow about 320 MiB extra heap per block being imported.
 
 **New**
-⚡ **Regular sync about +50%**: through ETC's 2016 DoS range, 1,257-1,429 blocks/hour on 0.15.0 vs 2,024-2,172 on development builds, at about half the RSS. One host (4 cores, SATA SSD), one block range, ±10% noise; not a full-sync time. Parallel Ethash seal checks, senders recovered ahead of import, 3.5-3.8x faster secp256k1 recovery.
+⚡ **Regular sync about +50%**: through ETC's 2016 DoS range, 1,257-1,429 blocks/hour on 0.15.0 vs 2,024-2,172 on development builds, with RSS down from 3.7-5.8 GB to about 2.8-2.9 GB. One host (4 cores, SATA SSD), one block range, ±10% noise; not a full-sync time. Parallel Ethash seal checks, senders recovered ahead of import, 3.5-3.8x faster secp256k1 recovery.
 🗄️ **Archive writes less**: only trie nodes each block's final root reaches. Estimated 40-60% fewer node writes, not yet measured; see `db.archive.state.*`.
 🎉 **Fork activation banner** in the log and TUI.
 
 **Security and fixes**
-🔐 Includes the 0.15.8 fix for GHSA-qxjx-2258-9xc4 (ETH Engine API payload validation)
+🔐 Includes the 0.15.8 fix for GHSA-qxjx-2258-9xc4 (ETH Engine API payload validation). ETH nodes on 0.15.7 or older: upgrade.
 • RPC input bounded: nesting, GraphQL size, hex quantities; JSON-RPC 2.0 envelope
 • Deep nested calls no longer stall import (EVM on 16 MiB stacks)
 • `eth_subscribe logs` sends removed logs on a reorg
