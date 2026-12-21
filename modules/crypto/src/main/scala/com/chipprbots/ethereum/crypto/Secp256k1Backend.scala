@@ -19,8 +19,9 @@ import org.hyperledger.besu.nativelib.secp256k1.LibSecp256k1JNI
   * missing or broken library makes recovery slower, never different.
   *
   * The library is active when:
-  *   - the choice is `auto` (the default; `-Dfukuii.secp256k1.backend=jvm` or `FUKUII_SECP256K1_BACKEND=jvm` turns it
-  *     off; the system property wins);
+  *   - the choice is `native` (`-Dfukuii.secp256k1.backend=native` or `FUKUII_SECP256K1_BACKEND=native`; the system
+  *     property wins). The default is `jvm`: until B-1069 picks the native binding, the library is opt-in, and with
+  *     `jvm` it is never probed (nothing is extracted to `java.io.tmpdir`);
   *   - the platform is one the jar carries a build for: Linux (glibc) or macOS, on x86-64 or aarch64. Elsewhere
   *     (Windows above all) the Besu class is never touched, since its failed static initialiser prints a stack trace;
   *   - `LibSecp256k1JNI.ENABLED`: both native libraries were extracted to `java.io.tmpdir` and loaded;
@@ -30,7 +31,7 @@ import org.hyperledger.besu.nativelib.secp256k1.LibSecp256k1JNI
   */
 object Secp256k1Backend:
 
-  /** The system property that chooses the backend: `auto` or `jvm`. */
+  /** The system property that chooses the backend: `jvm` (the default) or `native`. */
   val PropertyName = "fukuii.secp256k1.backend"
 
   /** The environment variable read when the system property is not set. */
@@ -102,12 +103,12 @@ object Secp256k1Backend:
   // ── The choice ───────────────────────────────────────────────────────────────────────────────────────────────────
 
   private[crypto] enum Choice(val key: String):
-    case Auto extends Choice("auto")
     case Jvm extends Choice("jvm")
+    case Native extends Choice("native")
 
   private[crypto] def parseChoice(value: Option[String]): Either[String, Choice] =
     value.map(_.trim.toLowerCase(java.util.Locale.ROOT)) match
-      case None | Some("") => Right(Choice.Auto)
+      case None | Some("") => Right(Choice.Jvm)
       case Some(v) =>
         Choice.values
           .find(_.key == v)
@@ -154,8 +155,9 @@ object Secp256k1Backend:
   private[crypto] def resolve(choice: Either[String, Choice], library: => Either[String, Unit]): Resolution =
     choice match
       case Left(error)       => Resolution(native = false, s"$JvmName (invalid choice)", Some(error))
-      case Right(Choice.Jvm) => Resolution(native = false, s"$JvmName ($PropertyName = jvm)", None)
-      case Right(Choice.Auto) =>
+      case Right(Choice.Jvm) =>
+        Resolution(native = false, s"$JvmName (the default; $PropertyName = native turns on libsecp256k1)", None)
+      case Right(Choice.Native) =>
         library match
           case Left(reason) => Resolution(native = false, s"$JvmName ($reason)", None)
           case Right(()) =>
