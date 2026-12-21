@@ -885,6 +885,7 @@ A few shipped defaults read an environment variable when it is set. A value in y
 | `FUKUII_DATADIR` | `fukuii.datadir` | The Docker images set `/app/data` |
 | `FUKUII_RPC_INTERFACE` | `fukuii.network.rpc.http.interface`, `ws.interface` | e.g. `0.0.0.0` in a container; still needs TLS or `allow-insecure-bind` |
 | `FUKUII_BLS12381_BACKEND` | `fukuii.vm.bls12-381-backend` | `auto`, `eth-pairings` or `blst` |
+| `FUKUII_SECP256K1_BACKEND` | JVM property `fukuii.secp256k1.backend` (not a config key) | `jvm` (BouncyCastle, the default) or `native` (libsecp256k1 where it loads, else BouncyCastle); the startup log names the one in use |
 | `FUKUII_CONF_DIR` | where the launcher looks for `<network>.conf` | Used with a network argument |
 | `PEKKO_LOGLEVEL` | `pekko.loglevel` | Actor-system log level |
 | `FUKUII_TUI_GLYPHS`, `FUKUII_TUI_READ_ONLY`, `FUKUII_TUI_NO_SPLASH`, `NO_COLOR` | terminal UI | See `conf/base/tui.conf` |

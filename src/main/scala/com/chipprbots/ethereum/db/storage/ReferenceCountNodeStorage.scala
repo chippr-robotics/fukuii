@@ -32,15 +32,53 @@ import encoding.*
   *
   * Storing snapshot info this way allows for easy construction of snapshot key (based on a block number and number of
   * snapshots) and therefore, fast access to each snapshot individually.
+  *
+  * An update reads the stored record of every node it touches, to count one more or one fewer reference. It reads them
+  * all in one batched read (`NodesStorage.multiGet`, chunked) before it computes anything, instead of one point read
+  * per node (B-1074): the update writes nothing until it has computed everything, so each record reads the same either
+  * way. `pointReads` keeps the per-node reads, as the reference the differential test compares against.
   */
 class ReferenceCountNodeStorage(
     nodeStorage: NodesStorage,
     bn: BigInt,
     trackNetDeltas: Boolean = false,
-    recordSnapshots: Boolean = true
+    recordSnapshots: Boolean = true,
+    holdDeathRow: Boolean = false,
+    pointReads: Boolean = false
 ) extends NodesKeyValueStorage:
 
   import ReferenceCountNodeStorage.*
+
+  /** This block's death row (`dr<bn>`), held here once it is not empty, when `holdDeathRow` is set (B-1062).
+    *
+    * Without it every `update` reads the whole row back, appends the keys it sent to zero and writes the whole row
+    * again. Execution persists the trie after every transaction before Byzantium, so a block that kills n nodes over t
+    * updates copies O(n * t) bytes: 70-93 s blocks in the ETC DoS era, a third of import CPU in this method.
+    *
+    * Held, an update appends only its own keys, and [[flushDeathRow]] writes the row once. Only a store nobody else
+    * writes `dr<bn>` into may hold it: `stageBlock`'s private [[BufferedNodeStorage]], flushed by `pending`. There the
+    * old code read the row from the buffer, so after its first non-empty write it read back exactly what it wrote, and
+    * the row ends byte-identical. Until then the row is read through on every update, as before, so a base row that
+    * appears under the buffer before the block's first death is picked up as it was. The first non-empty row is written
+    * at once, so the row's key keeps its place in the buffer's write order.
+    */
+  private val heldRow = new java.io.ByteArrayOutputStream()
+  private var rowHeld = false
+  private var rowDirty = false
+
+  /** Death-row bytes this instance has copied (read back, appended, written), for the B-1062 scaling test. */
+  private var deathRowBytes: Long = 0L
+  private[storage] def deathRowBytesCopied: Long = deathRowBytes
+
+  /** Writes the held death row into the store, when an update added to it since the last write. Idempotent; a no-op on
+    * an instance that does not hold its death row.
+    */
+  def flushDeathRow(): Unit =
+    if rowDirty then
+      val row = heldRow.toByteArray
+      deathRowBytes += row.length
+      nodeStorage.updateCond(Nil, Seq(drRowKey(bn) -> row), inMemory = true)
+      rowDirty = false
 
   /** Net reference-count change this instance has applied per node (the sum over its `update` calls). A staged block
     * owns one instance for its whole execution, so this is exactly what the block did to the counts; it becomes the
@@ -94,11 +132,18 @@ class ReferenceCountNodeStorage(
 
     val deathRowKey = drRowKey(bn)
 
-    var currentDeathRow = getDeathRow(deathRowKey, nodeStorage)
+    // Held (see `heldRow`): the base row is read only until the row is first written, and keys are appended in memory.
+    val heldBase: Array[Byte] =
+      if holdDeathRow && !rowHeld then nodeStorage.get(deathRowKey).getOrElse(Array.emptyByteArray)
+      else Array.emptyByteArray
+    val killed = scala.collection.mutable.ArrayBuffer.empty[NodeHash]
+    var currentDeathRow = if holdDeathRow then ByteString.empty else getDeathRow(deathRowKey, nodeStorage)
+    if !holdDeathRow then deathRowBytes += currentDeathRow.length
     // Process upsert changes. As the same node might be changed twice within the same update, we need to keep changes
     // within a map. There is also stored the snapshot version before changes
-    val upsertChanges = prepareUpsertChanges(toUpsert, bn)
-    val changes = prepareRemovalChanges(toRemove, upsertChanges, bn)
+    val stored = storedRecords(toUpsert, toRemove)
+    val upsertChanges = prepareUpsertChanges(toUpsert, bn, stored)
+    val changes = prepareRemovalChanges(toRemove, upsertChanges, bn, stored)
 
     if trackNetDeltas then
       changes.foreach { case (key, (storedNode, snapshot)) =>
@@ -112,7 +157,8 @@ class ReferenceCountNodeStorage(
         changes.foldLeft((List.empty[(NodeHash, NodeEncoded)], List.empty[StoredNodeSnapshot])) {
           case ((upsertAcc, snapshotAcc), (key, (storedNode, theSnapshot))) =>
             // if after update number references drop to zero mark node as possible for deletion after x blocks
-            if storedNode.references == 0 then currentDeathRow = currentDeathRow ++ key
+            if storedNode.references == 0 then
+              if holdDeathRow then killed += key else currentDeathRow = currentDeathRow ++ key
 
             ((key -> storedNodeToBytes(storedNode)) :: upsertAcc, theSnapshot :: snapshotAcc)
         }
@@ -124,21 +170,104 @@ class ReferenceCountNodeStorage(
     val snapshotToSave: Seq[(NodeHash, Array[Byte])] =
       if recordSnapshots then getSnapshotsToSave(bn, snapshots) else Nil
 
-    val deathRow =
-      if currentDeathRow.nonEmpty then Seq(deathRowKey -> currentDeathRow.toArray[Byte])
+    val firstHeld: Option[Array[Byte]] = if holdDeathRow then firstHeldRow(heldBase, killed) else None
+    val deathRow: Seq[(NodeHash, Array[Byte])] =
+      if holdDeathRow then firstHeld.map(deathRowKey -> _).toSeq
+      else if currentDeathRow.nonEmpty then
+        deathRowBytes += currentDeathRow.length
+        Seq(deathRowKey -> currentDeathRow.toArray[Byte])
       else Seq()
 
     nodeStorage.updateCond(Nil, deathRow ++ toUpsertUpdated ++ snapshotToSave, inMemory = true)
+    // Only once the write is in: the held row never lists a node whose write did not land.
+    if holdDeathRow then holdKilled(firstHeld, killed)
     this
 
-  override def persist(): Unit = {}
+  override def persist(): Unit = flushDeathRow()
 
-  private def prepareUpsertChanges(toUpsert: Seq[(NodeHash, NodeEncoded)], blockNumber: BigInt): Changes =
+  /** On an instance that holds its death row, the whole row to write in this update: the first time it is not empty, as
+    * the old code wrote it, and never after that (the keys then go to `heldRow` for [[flushDeathRow]]).
+    */
+  private def firstHeldRow(base: Array[Byte], killed: scala.collection.Seq[NodeHash]): Option[Array[Byte]] =
+    if rowHeld || (base.isEmpty && killed.isEmpty) then None
+    else
+      val row = new java.io.ByteArrayOutputStream(base.length + killed.size * nodeKeyLength)
+      row.write(base)
+      killed.foreach(key => row.write(key.toArray))
+      val bytes = row.toByteArray
+      deathRowBytes += base.length + bytes.length
+      Some(bytes)
+
+  private def holdKilled(firstHeld: Option[Array[Byte]], killed: scala.collection.Seq[NodeHash]): Unit =
+    firstHeld match
+      case Some(row) =>
+        heldRow.write(row)
+        rowHeld = true
+      case None =>
+        if rowHeld && killed.nonEmpty then
+          killed.foreach { key =>
+            heldRow.write(key.toArray)
+            deathRowBytes += key.length
+          }
+          rowDirty = true
+
+  /** The stored record of each node an update touches, by key, as `nodeStorage.get` returns it.
+    *
+    * The update reads the record of a node the first time the node comes up, and only then: later in the same update
+    * the node is in its change map. That is every distinct key of `toUpsert` and `toRemove`, and the update writes
+    * nothing before it has read them all, so one batched read up front returns what the point reads returned, in
+    * whatever order. The batch is read in chunks of [[MaxKeysPerRead]]: a batched read holds the data source's read
+    * lock for the whole batch, and a bulk load or a heal chain sends updates of thousands of nodes.
+    *
+    * With `pointReads` the update reads each record when it needs it, as before.
+    *
+    * The keys are deduplicated and looked up through [[NodeKey]], which hashes each key once (B-1077). Keyed on the
+    * `ByteString` itself, the `distinct`, the map's put and its get each hashed the 32 bytes boxed, byte by byte: in
+    * the B-1048 profile this method spent more import CPU on that than on its reads. The keys are read in the order
+    * they are first met, as before.
+    */
+  private def storedRecords(
+      toUpsert: Seq[(NodeHash, NodeEncoded)],
+      toRemove: Seq[NodeHash]
+  ): NodeHash => Option[NodeEncoded] =
+    if pointReads then nodeStorage.get
+    else
+      val found = new java.util.HashMap[NodeKey, Option[NodeEncoded]](math.max(16, (toUpsert.size + toRemove.size) * 2))
+      val distinct = new scala.collection.mutable.ArrayBuffer[NodeKey](toUpsert.size + toRemove.size)
+      def meet(key: NodeHash): Unit =
+        val nodeKey = new NodeKey(key)
+        // None until the read below replaces it; `putIfAbsent` answers null only for a key not met before.
+        if found.putIfAbsent(nodeKey, None) == null then distinct += nodeKey
+      toUpsert.foreach(upsert => meet(upsert._1))
+      toRemove.foreach(meet)
+      var from = 0
+      while from < distinct.size do
+        val until = math.min(from + MaxKeysPerRead, distinct.size)
+        val chunk = distinct.view.slice(from, until).map(_.hash).toVector
+        val read = nodeStorage.multiGet(chunk)
+        if read.size != chunk.size then
+          throw new IllegalStateException(s"multiGet returned ${read.size} records for ${chunk.size} keys")
+        var i = from
+        read.foreach { record =>
+          found.put(distinct(i), record)
+          i += 1
+        }
+        from = until
+      key =>
+        val record = found.get(new NodeKey(key))
+        // Every key the update looks up is in the batch; a miss here is a bug, and is read as before, not guessed.
+        if record eq null then nodeStorage.get(key) else record
+
+  private def prepareUpsertChanges(
+      toUpsert: Seq[(NodeHash, NodeEncoded)],
+      blockNumber: BigInt,
+      stored: NodeHash => Option[NodeEncoded]
+  ): Changes =
     toUpsert.foldLeft(Map.empty[NodeHash, (StoredNode, StoredNodeSnapshot)]) { (storedNodes, toUpsertItem) =>
       val (nodeKey, nodeEncoded) = toUpsertItem
       val (storedNode, snapshot) = storedNodes
         .get(nodeKey)
-        .orElse(readForUpsert(nodeKey, nodeEncoded))
+        .orElse(readForUpsert(nodeKey, nodeEncoded, stored(nodeKey)))
         .getOrElse(
           StoredNode.withoutReferences(nodeEncoded) -> StoredNodeSnapshot(nodeKey, None)
         ) // if it's new, return an empty stored node
@@ -162,15 +291,22 @@ class ReferenceCountNodeStorage(
     * upsert of a node that is already stored correctly is a byte compare. When `incoming` does not hash to the key the
     * stored node is kept, whatever it is: a node that is not the key's must never overwrite one. Keys that are not
     * hashes of their node (test stores, non-hash keys) therefore behave as before.
+    *
+    * `record` is what `nodeStorage.get(nodeKey)` returns (see [[storedRecords]]). The byte compare reads the stored
+    * node's bytes in place: they are not copied, and not written to.
     */
-  private def readForUpsert(nodeKey: NodeHash, incoming: NodeEncoded): Option[(StoredNode, StoredNodeSnapshot)] =
-    nodeStorage.get(nodeKey).map { stored =>
+  private def readForUpsert(
+      nodeKey: NodeHash,
+      incoming: NodeEncoded,
+      record: Option[NodeEncoded]
+  ): Option[(StoredNode, StoredNodeSnapshot)] =
+    record.map { stored =>
       val decoded =
         try Right(storedNodeFromBytes(stored))
         catch case NonFatal(e) => Left(e)
       decoded match
         case Right(sn) =>
-          if !java.util.Arrays.equals(sn.nodeEncoded.toArray, incoming) &&
+          if !sameBytes(sn.nodeEncoded, incoming) &&
             hashesTo(incoming, nodeKey) && !hashesTo(sn.nodeEncoded.toArray, nodeKey)
           then
             logReplacedJunk(nodeKey)
@@ -190,13 +326,22 @@ class ReferenceCountNodeStorage(
   private def hashesTo(bytes: Array[Byte], key: NodeHash): Boolean =
     java.util.Arrays.equals(kec256(bytes), key.toArray)
 
+  /** `stored` and `incoming` hold the same bytes. Lengths first, so most differing nodes are told apart without
+    * touching the bytes; `toArrayUnsafe` is the ByteString's own array when it is a whole one, a copy otherwise.
+    * Read-only either way.
+    */
+  private def sameBytes(stored: ByteString, incoming: Array[Byte]): Boolean =
+    stored.length == incoming.length && java.util.Arrays.equals(stored.toArrayUnsafe(), incoming)
+
   private def prepareRemovalChanges(
       toRemove: Seq[NodeHash],
       changes: Map[NodeHash, (StoredNode, StoredNodeSnapshot)],
-      blockNumber: BigInt
+      blockNumber: BigInt,
+      stored: NodeHash => Option[NodeEncoded]
   ): Changes =
     toRemove.foldLeft(changes) { (storedNodes, nodeKey) =>
-      val maybeStoredNode: Option[(StoredNode, StoredNodeSnapshot)] = getFromChangesOrStorage(nodeKey, storedNodes)
+      val maybeStoredNode: Option[(StoredNode, StoredNodeSnapshot)] =
+        getFromChangesOrStorage(nodeKey, storedNodes, stored)
 
       maybeStoredNode.fold(storedNodes) { case (storedNode, snapshot) =>
         storedNodes + (nodeKey -> ((storedNode.decrementReferences(1, blockNumber), snapshot)))
@@ -222,12 +367,13 @@ class ReferenceCountNodeStorage(
 
   private def getFromChangesOrStorage(
       nodeKey: NodeHash,
-      storedNodes: Changes
+      storedNodes: Changes,
+      stored: NodeHash => Option[NodeEncoded]
   ): Option[(StoredNode, StoredNodeSnapshot)] =
     storedNodes
       .get(nodeKey)
       .orElse(
-        nodeStorage.get(nodeKey).map(unwrapStored(nodeKey, _)).map(sn => sn -> StoredNodeSnapshot(nodeKey, Some(sn)))
+        stored(nodeKey).map(unwrapStored(nodeKey, _)).map(sn => sn -> StoredNodeSnapshot(nodeKey, Some(sn)))
       )
 
   /** The wrapper stored under `nodeKey`, read to count a reference to it. One that does not unwrap is a corrupt node,
@@ -248,6 +394,9 @@ class ReferenceCountNodeStorage(
 object ReferenceCountNodeStorage extends PruneSupport with Logger:
 
   val nodeKeyLength = 32
+
+  /** How many stored records one batched read of an update asks for at most (see `storedRecords`). */
+  private[storage] val MaxKeysPerRead = 512
 
   private def logReplacedJunk(nodeKey: NodeHash): Unit =
     log.warn(
@@ -291,19 +440,24 @@ object ReferenceCountNodeStorage extends PruneSupport with Logger:
     * node, and a store that a de-duplicating writer filled (SNAP heal, the checkpoint importer) has counts that are too
     * low where a subtree is shared, so a node at zero may be one another position still reads. The nodes it kept are
     * counted in [[PruningMetrics]]: that is the disk this costs.
+    *
+    * `batchedReads` (B-1073) reads the death row's nodes [[PruneReadChunkSize]] at a time through `multiGet` (one
+    * RocksDB `multiGetAsList` per chunk) instead of one `get` per node. The reads, the decisions and the write are the
+    * same; false is the old per-node read, kept as the reference the differential test compares against.
     */
   def pruneReporting(
       blockNumber: BigInt,
       nodeStorage: NodesStorage,
       inMemory: Boolean,
-      deleteNodes: Boolean = true
+      deleteNodes: Boolean = true,
+      batchedReads: Boolean = true
   ): Seq[NodeHash] =
     log.debug(s"Pruning block $blockNumber")
 
     var removed: Seq[NodeHash] = Nil
     withSnapshotCount(blockNumber, nodeStorage) { (snapshotsCountKey, snapshotCount) =>
       val deathRowKey = drRowKey(blockNumber)
-      val candidates = getNodesToBeRemovedInPruning(blockNumber, deathRowKey, nodeStorage)
+      val candidates = getNodesToBeRemovedInPruning(blockNumber, deathRowKey, nodeStorage, batchedReads)
       val toBeRemoved: Seq[NodeHash] = if deleteNodes then candidates.map(_._1) else Nil
       if !deleteNodes && candidates.nonEmpty then
         PruningMetrics.recordRetained(candidates.size, candidates.iterator.map(_._2.toLong).sum)
@@ -531,19 +685,33 @@ object ReferenceCountNodeStorage extends PruneSupport with Logger:
   private def getNodesToBeRemovedInPruning(
       blockNumber: BigInt,
       deadRowKey: ByteString,
-      nodeStorage: NodesStorage
+      nodeStorage: NodesStorage,
+      batchedReads: Boolean
   ): Seq[(NodeHash, Int)] =
     var nodesToRemove = List.empty[(NodeHash, Int)]
     val deathRow = getDeathRow(deadRowKey, nodeStorage).grouped(nodeKeyLength)
 
-    deathRow.foreach { key =>
-      for
-        node <- nodeStorage.get(key).map(storedNodeFromBytes)
-        if node.references == 0 && node.lastUsedByBlock <= blockNumber
-      yield nodesToRemove = (key -> node.nodeEncoded.size) :: nodesToRemove
-    }
+    // Every entry of the row in row order, duplicates included (a node that died twice in the block is listed twice),
+    // decoded as it is reached: the same list, and the same first throw for a wrapper that does not unwrap.
+    def consider(key: NodeHash, stored: Option[Array[Byte]]): Unit =
+      stored.map(storedNodeFromBytes).foreach { node =>
+        if node.references == 0 && node.lastUsedByBlock <= blockNumber then
+          nodesToRemove = (key -> node.nodeEncoded.size) :: nodesToRemove
+      }
+
+    if batchedReads then
+      deathRow.grouped(PruneReadChunkSize).foreach { chunk =>
+        chunk.iterator.zip(nodeStorage.multiGet(chunk)).foreach { case (key, stored) => consider(key, stored) }
+      }
+    else deathRow.foreach(key => consider(key, nodeStorage.get(key)))
 
     nodesToRemove
+
+  /** How many death-row nodes one prune read asks for at once (B-1073). RocksDB's `multiGetAsList` holds the data
+    * source's read lock for the whole batch and a writer queues behind it, so the batch is bounded; a few hundred keys
+    * already amortise the per-call JNI and lock cost. An ETC DoS-era block kills tens of thousands of nodes.
+    */
+  private[storage] val PruneReadChunkSize: Int = 1024
 
   /** Wrapper of MptNode in order to store number of references it has.
     *

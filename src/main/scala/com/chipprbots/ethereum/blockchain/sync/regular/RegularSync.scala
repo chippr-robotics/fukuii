@@ -27,11 +27,13 @@ import com.chipprbots.ethereum.consensus.ReorgStateHandler
 import com.chipprbots.ethereum.consensus.validators.BlockValidator
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.Blockchain
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.domain.ChainWeight
+import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.ledger.BranchResolution
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
@@ -177,6 +179,12 @@ object RegularSync:
         // every importer of the session, so the consensus layer's designated head it reads survives a replacement.
         def spawnPipeline(waitedBefore: Option[FiniteDuration]): Pipeline =
           val epoch = spawnEpoch.getAndIncrement()
+          // B-1050: senders recovered on the verification pool as bodies arrive, well ahead of their import; released
+          // when an invalidation discards the blocks
+          def prewarmSenders(blocks: Seq[Block]): Unit =
+            SignedTransaction.prewarmSenders(blocks.map(_.body), urgent = false)(using configBuilder.blockchainConfig)
+          def releaseSenders(blocks: Seq[Block]): Unit =
+            SignedTransaction.releaseSenders(blocks.map(_.body))(using configBuilder.blockchainConfig)
           // BlockFetcher spawns its children (HeadersFetcher, BodiesFetcher, StateNodeFetcher) in its constructor, so a
           // Pekko restart would re-run it and ghost the old ones. No supervision: any failure stops it, and the whole
           // pipeline is replaced (see `running`).
@@ -187,7 +195,9 @@ object RegularSync:
               ctx.self.narrow[ProgressProtocol],
               syncConfig,
               blockValidator,
-              onFullHeaderBatch = () => lastFullHeaderBatch.set(System.nanoTime())
+              onFullHeaderBatch = () => lastFullHeaderBatch.set(System.nanoTime()),
+              onBlocksReady = prewarmSenders,
+              onBlocksDropped = releaseSenders
             ),
             s"block-fetcher-$epoch"
           )

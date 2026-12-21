@@ -12,6 +12,7 @@ This document provides practical solutions for common operational scenarios with
 
 1. [RocksDB Operations](#rocksdb-operations)
 2. [Temporary Directory Configuration](#temporary-directory-configuration)
+   - [Issue 17: Native secp256k1 Falls Back to the JVM](#issue-17-native-secp256k1-falls-back-to-the-jvm)
 3. [JVM Optimization](#jvm-optimization)
    - [Issue 16: JDK 25 C2 ReduceAllocationMerges Workaround](#issue-16-jdk-25-c2-reduceallocationmerges-workaround) ⚠️ Required on JDK 23+
 4. [Network Connectivity](#network-connectivity)
@@ -448,6 +449,52 @@ sudo restorecon -R /var/tmp/fukuii
 #### Status
 
 **Fixed**: Ensure proper permissions and mount options.
+
+---
+
+### Issue 17: Native secp256k1 Falls Back to the JVM
+
+**Severity**: Low (performance only)  
+**Frequency**: Hosts with a `noexec` or read-only temp directory, Windows, musl (Alpine)  
+**Impact**: Public-key recovery (transaction senders, ECRECOVER, EIP-7702 authorities, discv4 and RLPx) runs on
+BouncyCastle, about 3x slower per recovery than libsecp256k1. Results are identical: the native library only answers
+inputs on which both give the same result, and everything else always runs on the JVM (B-1064).
+
+#### Symptoms
+
+The startup log names the JVM backend, with the reason:
+
+```
+INFO  secp256k1 public-key recovery runs on BouncyCastle (CustomNamedCurves secp256k1) (the native library did not load ...)
+```
+
+On a host where it loads you see `... runs on libsecp256k1 v0.5.1 (org.hyperledger.besu:secp256k1 2.2.0, JNA)`.
+
+#### Root Cause
+
+The native libraries ship inside `secp256k1-2.2.0.jar` and are extracted to `java.io.tmpdir` at startup, then loaded
+from there. A `noexec` mount, a read-only root (no writable `/tmp`), or a platform with no build (Windows, musl) makes
+the load fail; recovery then stays on the JVM. A native call that throws later also switches the node to the JVM for the
+rest of the process, with one WARN naming the cause.
+
+#### Workaround
+
+Give the JVM a writable directory that allows execution, for example:
+
+```bash
+mkdir -p /var/lib/fukuii/tmp
+JAVA_OPTS="-Djava.io.tmpdir=/var/lib/fukuii/tmp" ./bin/fukuii etc
+```
+
+In Kubernetes or Docker with a read-only root, mount a `tmpfs` (without `noexec`) on `/tmp`, or on the directory that
+`-Djava.io.tmpdir` names. The BLS12-381 library (`eth_pairings`) is extracted the same way.
+
+This only applies with `-Dfukuii.secp256k1.backend=native` (or `FUKUII_SECP256K1_BACKEND=native`): the default is
+`jvm`, which never loads the library, until B-1069 picks the native binding.
+
+fukuii sets `-Dsecp256k1.randomize=false` unless you set it yourself. Otherwise Besu's library would seed a signing
+context, which fukuii never uses, from `SecureRandom.getInstanceStrong()` (`/dev/random`), and that read can block at
+boot on older kernels.
 
 ---
 

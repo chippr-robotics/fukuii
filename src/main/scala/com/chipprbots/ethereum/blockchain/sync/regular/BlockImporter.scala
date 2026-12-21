@@ -41,6 +41,7 @@ import com.chipprbots.ethereum.consensus.ConsensusAdapter
 import com.chipprbots.ethereum.consensus.ReorgStateHandler
 import com.chipprbots.ethereum.consensus.engine.InvalidChainReporter
 import com.chipprbots.ethereum.consensus.mess.ArtificialFinality
+import com.chipprbots.ethereum.consensus.pow.EthashSealPrewarm
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.storage.AncestorWindow
 import com.chipprbots.ethereum.db.storage.BadEntryDelete
@@ -763,7 +764,12 @@ final private class BlockImporterLogic(
         running(state.deferBatch(blocks))
 
       case FetcherResponse(BlockFetcher.PickedBlocks(blocks: NonEmptyList[Block @unchecked])) =>
-        SignedTransaction.retrieveSendersInBackGround(blocks.toList.map(_.body))
+        // B-1049: the batch's seals (and its ommers') are checked on the verification pool while the import runs; the
+        // import thread takes each result where it checks that seal, or checks it itself. Inert where no Ethash cache
+        // is held (proof of stake, a mocked chain).
+        val _ = EthashSealPrewarm.shared.prewarm(blocks.toList.flatMap(b => b.header :: b.body.uncleNodesList.toList))
+        // B-1050: senders the fetcher did not prewarm as the bodies arrived, ahead of any look-ahead work
+        SignedTransaction.prewarmSenders(blocks.toList.map(_.body), urgent = true)
         importBlocks(blocks, DefaultBlockImport)(state)
 
       // Spec 023 S5b-2 (forge): the fence's first step refuses a sealed block here, the one sink every producer's block

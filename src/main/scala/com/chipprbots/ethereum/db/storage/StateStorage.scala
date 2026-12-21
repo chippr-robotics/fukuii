@@ -66,6 +66,12 @@ trait StagedBlockState:
     stagedCode = Some(write)
   }
 
+  /** The state root the block's execution computed, handed over once the block is valid, before it is committed
+    * (B-1080). Archive pruning writes only the trie nodes this root reaches ([[ArchiveBlockBuffer]]); the other modes
+    * ignore it. A staged state that is committed without one writes everything it holds, as it did before.
+    */
+  def stageStateRoot(@unused root: ByteString): Unit = ()
+
   /** The staged code write, taken: it is written by the commit that takes it, once. */
   final protected def takeStagedCode(): Option[DataSourceBatchUpdate] = synchronized {
     val taken = stagedCode
@@ -129,7 +135,9 @@ trait StagedBlockState:
   def discard(): Unit
 
 object StagedBlockState:
-  /** Write-through, for the modes that never skewed (archive, in-memory pruning): nothing to hold back. */
+  /** Write-through, for a mode that never skewed (in-memory pruning) and for execution whose writes are not committed
+    * (a proposer's scratch): nothing to hold back.
+    */
   def direct(backing: MptStorage): StagedBlockState = new StagedBlockState:
     override def storage: MptStorage = backing
     override def pending: Option[DataSourceBatchUpdate] = None
@@ -244,7 +252,16 @@ trait StateStorage:
   def deleteBadNode(nodeHash: NodeHash, stillReached: () => Boolean): BadEntryDelete =
     throw new UnsupportedOperationException(s"${getClass.getSimpleName} cannot delete nodes")
 
-class ArchiveStateStorage(private val nodeStorage: NodeStorage) extends StateStorage:
+/** @param reads
+  *   the switches of the import-path reads ([[StateNodeReads]]); an archive node uses `own-write-hash-skip` only.
+  * @param blockHoldBytes
+  *   what a staged block may hold in memory before it writes what it holds ([[ArchiveBlockBuffer]]'s cap)
+  */
+class ArchiveStateStorage(
+    private val nodeStorage: NodeStorage,
+    reads: StateNodeReads = StateNodeReads.configured,
+    blockHoldBytes: Long = ArchiveBlockBuffer.DefaultCapBytes
+) extends StateStorage:
 
   override def forcePersist(reason: FlushSituation): Boolean = true
 
@@ -260,14 +277,38 @@ class ArchiveStateStorage(private val nodeStorage: NodeStorage) extends StateSto
   override def getBackingStorage(bn: BigInt): MptStorage =
     new SerializingMptStorage(new ArchiveNodeStorage(nodeStorage))
 
-  /** Write-through as before; adds the prefetch reader (an archive node keeps no decoded-node cache, so the reader only
-    * warms the database's own caches).
+  /** The block's trie writes are held in memory ([[ArchiveBlockBuffer]]) and committed in the block's own batch, and of
+    * them only the nodes its final state root reaches (B-1080): the intermediate versions every transaction's persist
+    * wrote are dropped, and a block that is discarded writes nothing. A block that holds more than `blockHoldBytes`
+    * writes what it holds at that point, as every block did before. The storage reads back the nodes the block wrote
+    * without hashing them again (B-1074, see `SerializingMptStorage.ownWrites`; off with `own-write-hash-skip =
+    * false`); with no decoded-node cache, an archive node reads the rest from the database each time. Adds the prefetch
+    * reader, which only warms the database's own caches.
     */
   override def stageBlock(bn: BigInt): StagedBlockState =
-    val backing = getBackingStorage(bn)
+    val held = new ArchiveBlockBuffer(nodeStorage, blockHoldBytes)
+    val backing = new SerializingMptStorage(held, ownWritesBudget = reads.stagedOwnWritesBudget)
     new StagedBlockState:
+      @volatile private var finalRoot: Option[ByteString] = None
       override def storage: MptStorage = backing
-      override def pending: Option[DataSourceBatchUpdate] = None
+      override def stageStateRoot(root: ByteString): Unit = finalRoot = Some(root)
+      override def pending: Option[DataSourceBatchUpdate] = held.selection(finalRoot).batch(nodeStorage)
+      // As the trait's, with the counts of what was written against what the write-through store wrote. The block's
+      // other writes and its code go in the state's batch when they are on the state's data source, as they are on a
+      // node. Where they are not (a test that executes with a code store of its own), they are committed first and
+      // the state after them: the order a write-through archive store gave, code before the state that refers to it.
+      override def commitWith(blockNumber: BigInt, blockHash: ByteString, extra: Option[DataSourceBatchUpdate]): Unit =
+        val selection = held.selection(finalRoot)
+        (selection.batch(nodeStorage), withStagedCode(extra)) match
+          case (Some(state), Some(other)) if other.dataSource ne state.dataSource =>
+            other.commit()
+            state.commit()
+          case (Some(state), Some(other)) => other.and(state).commit()
+          case (Some(state), None)        => state.commit()
+          case (None, Some(other))        => other.commit()
+          case (None, None)               => ()
+        ArchiveWriteMetrics.recordCommit(selection)
+        ArchiveStateStorage.sayCommitted(blockNumber, selection)
       override def prefetchReader(budgetBytes: Long, onLoaded: ByteString => Unit): Option[PrefetchNodeReader] =
         Some(
           new PrefetchNodeReader(
@@ -277,7 +318,7 @@ class ArchiveStateStorage(private val nodeStorage: NodeStorage) extends StateSto
             onLoaded
           )
         )
-      override def discard(): Unit = ()
+      override def discard(): Unit = held.clear()
 
   override def saveNode(nodeHash: NodeHash, nodeEncoded: NodeEncoded, bn: BigInt): Unit =
     nodeStorage.put(nodeHash, nodeEncoded)
@@ -306,6 +347,13 @@ class ArchiveStateStorage(private val nodeStorage: NodeStorage) extends StateSto
       nodeStorage.update(Seq(nodeHash), Nil)
     }
 
+object ArchiveStateStorage extends com.chipprbots.ethereum.utils.Logger:
+  private def sayCommitted(blockNumber: BigInt, selection: ArchiveBlockBuffer.Selection): Unit =
+    log.debug(
+      s"Archive block $blockNumber: wrote ${selection.writtenNodes} trie nodes (${selection.writtenBytes} B) of the " +
+        s"${selection.emittedNodes} (${selection.emittedBytes} B) its execution wrote, ${selection.spills} spills"
+    )
+
 object ReferenceCountedStateStorage extends com.chipprbots.ethereum.utils.Logger:
   /** One block commit (and one prune) at a time: the duplicate check reads the record the previous commit writes. */
   private[storage] val commitLock = new Object
@@ -326,14 +374,22 @@ object ReferenceCountedStateStorage extends com.chipprbots.ethereum.utils.Logger
 /** @param nodesMayBeDeleted
   *   asked at each prune whether it may delete trie nodes (#1692, see [[RefCountTrust]]). The default says no: a caller
   *   that vouches for the counts of its store passes `() => true`. A throw is read as no.
+  * @param reads
+  *   the switches of the import-path reads ([[StateNodeReads]], `fukuii.db.state-node-reads`): batched prune reads
+  *   (B-1073), batched record reads of a reference-count update (B-1074), and a staged block's reads of its own writes
+  *   without a keccak (B-1074). Each off is the read before it; none changes what is written.
   */
 class ReferenceCountedStateStorage(
     private val nodeStorage: NodeStorage,
     private val pruningHistory: BigInt,
     decodedNodeCacheBytes: Long = com.chipprbots.ethereum.utils.StateReadCacheConfig.decodedNodeCacheBytes,
-    nodesMayBeDeleted: () => Boolean = () => false
+    nodesMayBeDeleted: () => Boolean = () => false,
+    reads: StateNodeReads = StateNodeReads.configured
 ) extends StateStorage:
   override def forcePersist(reason: FlushSituation): Boolean = true
+
+  /** Reference-count updates read their stored records one by one (`upsert-batched-reads = false`). */
+  private val pointReads: Boolean = !reads.upsertBatchedReads
 
   @volatile private var saidKeepingNodes: Boolean = false
 
@@ -393,7 +449,8 @@ class ReferenceCountedStateStorage(
           blockToPrune,
           nodeStorage,
           inMemory = blockToPrune > currentBestSavedBlock,
-          deleteNodes = deleteNodes
+          deleteNodes = deleteNodes,
+          batchedReads = reads.pruneBatchedReads
         )
       // Evict AFTER the delete. A concurrent reader (Engine API newPayload runs without the regular-sync importer's
       // serialisation) may still re-read a node just before the delete; DecodedNodeCache.putIfCurrent drops such an
@@ -414,10 +471,13 @@ class ReferenceCountedStateStorage(
     updateBestBlocksData()
 
   override def getBackingStorage(bn: BigInt): MptStorage =
-    new SerializingMptStorage(new ReferenceCountNodeStorage(nodeStorage, bn), decodedNodes)
+    new SerializingMptStorage(new ReferenceCountNodeStorage(nodeStorage, bn, pointReads = pointReads), decodedNodes)
 
   override def getBulkLoadStorage(bn: BigInt): MptStorage =
-    new SerializingMptStorage(new ReferenceCountNodeStorage(nodeStorage, bn, recordSnapshots = false), decodedNodes)
+    new SerializingMptStorage(
+      new ReferenceCountNodeStorage(nodeStorage, bn, recordSnapshots = false, pointReads = pointReads),
+      decodedNodes
+    )
 
   override def onBlocksAbandoned(blocks: Seq[(BigInt, ByteString)]): Unit =
     ReferenceCountedStateStorage.commitLock.synchronized {
@@ -431,10 +491,23 @@ class ReferenceCountedStateStorage(
 
   override def stageBlock(bn: BigInt): StagedBlockState =
     val buffered = new BufferedNodeStorage(nodeStorage)
-    val counted = new ReferenceCountNodeStorage(buffered, bn, trackNetDeltas = true)
+    // The buffer is this block's alone, so the instance may hold its death row and write it once (B-1062); every
+    // read of the buffered writes below goes through `pending`, which writes it first.
+    val counted = new ReferenceCountNodeStorage(
+      buffered,
+      bn,
+      trackNetDeltas = true,
+      holdDeathRow = true,
+      pointReads = pointReads
+    )
     new StagedBlockState:
-      override val storage: MptStorage = new SerializingMptStorage(counted, decodedNodes)
-      override def pending: Option[DataSourceBatchUpdate] = Option.when(!buffered.isEmpty)(buffered.pending)
+      // Reads back the nodes the block wrote without hashing them again (B-1074, `SerializingMptStorage.ownWrites`),
+      // unless `own-write-hash-skip` is off.
+      override val storage: MptStorage =
+        new SerializingMptStorage(counted, decodedNodes, reads.stagedOwnWritesBudget)
+      override def pending: Option[DataSourceBatchUpdate] =
+        counted.flushDeathRow()
+        Option.when(!buffered.isEmpty)(buffered.pending)
       override def pendingWith(blockNumber: BigInt, blockHash: ByteString): Option[DataSourceBatchUpdate] =
         val writes = ReferenceCountNodeStorage.abandonRecordWrites(blockNumber, blockHash, counted.netDeltas, buffered)
         if writes.nonEmpty then buffered.update(Nil, writes)
