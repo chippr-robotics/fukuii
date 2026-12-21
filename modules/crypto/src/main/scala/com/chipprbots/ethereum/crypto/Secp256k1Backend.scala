@@ -154,7 +154,7 @@ object Secp256k1Backend:
 
   private[crypto] def resolve(choice: Either[String, Choice], library: => Either[String, Unit]): Resolution =
     choice match
-      case Left(error)       => Resolution(native = false, s"$JvmName (invalid choice)", Some(error))
+      case Left(error) => Resolution(native = false, s"$JvmName (invalid choice)", Some(error))
       case Right(Choice.Jvm) =>
         Resolution(native = false, s"$JvmName ($PropertyName = jvm; native turns on libsecp256k1)", None)
       case Right(Choice.Native) =>
