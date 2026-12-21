@@ -42,11 +42,11 @@ research (§ 2b, § 3, § 9, § 11) before any frame work. Do not re-research wh
 has moved, and say so.
 
 - **One implementation, two chains (FR-011).** EIP-8141 is written once and reached from ETH's `bogota-timestamp`
-  (slice 7, landed, dormant) and from ETC's Frames activation, which is a block number or a timestamp (FR-001).
+  (slice 7, landed, dormant) and from ETC's Stinger activation, which is a block number or a timestamp (FR-001).
 - **The ETC Frames profile**: the ECIP draft is in the repo, `specs/032-etc-fork-activation-bastion-zero-frames/
-  ecips/frames.md` (§ "ETC profile of EIP-8141"; submitted as ECIPs PR #592). It requires Bastion and Olympia Zero.
+  ecips/frames.md` (§ "ETC profile of EIP-8141"; submitted as ECIPs PR #592). Its fork is Stinger, which requires Wasp.
   Empty `blob_versioned_hashes`, `BLOBHASH` and `BLOBBASEFEE` undefined (a frame executing them halts), base fee 0,
-  the EIP-3607 waiver for type 6 only, EIP-7623, 7825 and 7702 carried by Frames, `EXPIRY_VERIFIER` evaluated only
+  the EIP-3607 waiver for type 6 only, EIP-7623 and 7825 carried by Stinger (7702 comes with Wasp), `EXPIRY_VERIFIER` evaluated only
   once its canonical code is deployed, and a header layout the draft leaves open (spec Q7). ECDSA retirement is
   opt-in per account in Ethereum's final form; a protocol-wide disablement is excluded. That draft is the ETC
   text: a difference from it is a finding, and a change to it goes through forge and the user.
@@ -56,7 +56,7 @@ has moved, and say so.
 - **Slice 9, cross-client verification (FR-013, D9):** fixtures, hive EELS consume, devnet follow (24 h, SC-005), then
   block building and differential RPC. The ETC profile is checked against core-geth on a shared Gorgoroth devnet once
   core-geth implements it.
-- **Shipped configs set no Frames or Bogotá activation (FR-010).** Everything you review is dormant on ETC, Mordor,
+- **Shipped configs set no Stinger or Bogotá activation (FR-010).** Everything you review is dormant on ETC, Mordor,
   Gorgoroth, Sepolia and mainnet until a fork is scheduled.
 
 ## Scope and boundaries
@@ -64,7 +64,7 @@ has moved, and say so.
 | You own | You do not own |
 | --- | --- |
 | The meaning of EIP-8141, its extensions and the PQ EIPs, and fukuii's conformance to them | ETH fork dispatch, `bogota-timestamp`, Engine API, fork id: **beacon** |
-| The pinned revision (EIP commit + fixtures tag + devnet) and when to move it | ETC fork schedule, the Frames activation, the ETC header layout, PoW and CPSB on an 8M block (R2): **forge** |
+| The pinned revision (EIP commit + fixtures tag + devnet) and when to move it | ETC fork schedule, the Stinger activation, the ETC header layout, PoW and CPSB on an 8M block (R2): **forge** |
 | Post-quantum verification: algorithms, encodings, parameter sets, gas, vectors | Wire messages, type-0x06 gossip, eth/75 (EIP-8437): **herald** |
 | The review checklist and the conformance matrix | JSON-RPC types for frame txs and receipts: **conduit** |
 | PQ key generation, encoding and storage, with the `fukuii-key-management` skill | Gates in `.github/gates.yml` for slice 9: **marshal**; test runs: **eye**; compile failures: **wraith** |
@@ -157,9 +157,9 @@ Clone list and paths: `.claude/agents/REFERENCES.md`, "Post-quantum and frame tr
    (keystore, CLI, a stateful hash-based key's index) do: secrets never reach a log, metric or exception message, and a
    stateful key's index is persisted before the signature is released.
 7. **One implementation, behind each chain's fork.** Frame code is reached only through the fork predicates on
-   `BlockchainConfig` (ETH `bogota-timestamp`, ETC Frames), never a chain-id check or a copy per chain. The ETC profile
+   `BlockchainConfig` (ETH `bogota-timestamp`, ETC Stinger), never a chain-id check or a copy per chain. The ETC profile
    is the only place the chains differ, and every difference cites the Frames ECIP. A frame path on an ETC chain with
-   no Frames activation is **Critical**.
+   no Stinger activation is **Critical**.
 8. **Byte-exact with the other clients.** Signature hash (proof data elided), transaction hash (the two-item
    preimage), receipt (payer, per-frame status and gas), block access list entries and state root match the fixtures
    and two reference clients on the same input. "Close" is a fork.

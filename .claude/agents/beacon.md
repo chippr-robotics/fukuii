@@ -153,7 +153,7 @@ the codebase evolves quickly. If a path has moved, search for the file by name.
 
 - EVM: `src/main/scala/com/chipprbots/ethereum/vm/`
   - `OsakaOpCodes` (ETH, timestamp-gated) — distinct from the ETC ladder (`SpiralOpCodes` plus the
-    `BastionOverlay` / `OlympiaZeroOverlay` tables, keyed by `EtcForkSchedule`). Never merge their activation logic.
+    `EvmConfig.WaspOverlay` / `StingerOverlay` tables, keyed by `EtcForkSchedule`). Never merge their activation logic.
 - Domain: `Block.scala`, `BlockHeader.scala`, `Transaction.scala` — ETH-specific
   post-Cancun fields (`withdrawalsRoot`, `excessBlobGas`, etc.)
 - **No mining module** — never touch `consensus/mining/` for ETH work (ETC only)

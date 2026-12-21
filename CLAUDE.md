@@ -15,8 +15,9 @@ It supports two independent chain families:
 **ETC keeps**: PoW/Ethash, ECIP-1017 fixed-supply emission, traditional gas
 model, pre-merge opcodes, block-number fork dispatch. Hard forks: Atlantis →
 Agharta → Phoenix → Thanos (ECIP-1099) → Magneto → Mystique → Spiral. Planned
-(spec 032): **Bastion** (ECIP-1130) and **Olympia Zero** (base fee pinned at 0),
-independent, by block number or timestamp; then **Frames** (EIP-8141). Olympia
+(spec 032, ECIPs PR #592 drafts): **Wasp** (EIP-1153, 5656, 6780, 7702, and EIP-1559
+with the base fee pinned at 0), by block number or timestamp; then **Stinger**
+(EIP-8141's ETC profile, requires Wasp). Neither is scheduled. Olympia
 (ECIP-1111/1121) is retired on ETC.
 
 **ETH/Sepolia has**: PoS consensus, timestamp fork dispatch, EIP-1559 base-fee
@@ -26,7 +27,7 @@ Sepolia 2026-10-06 (`amsterdam-timestamp = 1791294816`), mainnet unscheduled.
 Target release 0.9.0; status and schedule in `docs/specifications/GLAMSTERDAM.md`.
 
 **Do not mix these code paths.** ETC fork config uses `forBlock()` over the ETC
-ladder (`SpiralOpCodes`, then the `BastionOverlay` / `OlympiaZeroOverlay` tables,
+ladder (`SpiralOpCodes`, then the `WaspOverlay` / `StingerOverlay` tables,
 keyed by `EtcForkSchedule`, which may activate an ETC fork by timestamp); ETH fork
 config uses `OsakaOpCodes` / `forTimestamp()`.
 
@@ -138,7 +139,7 @@ session is the orchestrator** — subagents cannot spawn other subagents, so you
 | `conduit` | JSON-RPC, HTTP, WebSocket, IPC, GraphQL: method compliance, codec, subscriptions (`jsonrpc/`) | On API / transport bugs |
 | `flow`    | Pekko Streams: Source/Sink/Flow graphs, materialization, backpressure, `preMaterialize` anti-patterns, stream test synchronization | On streaming graph bugs / silent element drops |
 | `marshal` | Release train and CI (not client code): versioning, release prep, promotion, tags and `release.yml`, Docker/packaging, GitHub workflows, Hive/EEST gates (`gates.yml`), changelog and backlog tooling | **Before** a release step or a gate/workflow change; first stop when a release or gate fails |
-| `watchword` | **Post-quantum signatures and frame transactions**, both chains (ETH Bogotá, ETC Frames; spec 032 slices 8–9): EIP-8141, protocol verifiers (leanSPHINCS, P-256, secp256k1), ECDSA retirement, PQ precompiles and keys; pinned revision, vectors, conformance matrix | **Before**, with `beacon` (ETH) and/or `forge` (ETC), any frame-tx or PQ change |
+| `watchword` | **Post-quantum signatures and frame transactions**, both chains (ETH Bogotá, ETC Stinger; spec 032 slices 8–9): EIP-8141, protocol verifiers (leanSPHINCS, P-256, secp256k1), ECDSA retirement, PQ precompiles and keys; pinned revision, vectors, conformance matrix | **Before**, with `beacon` (ETH) and/or `forge` (ETC), any frame-tx or PQ change |
 | `crier`   | Communications: release announcements (Discord post + card), blog posts for releases and specs on the docs site (`docs/blog/`), Discord posting on approval | **After** a release is cut; when a spec closes |
 
 ### Consensus-Critical Change Protocol (mandatory)
