@@ -14,7 +14,7 @@ history, so the agent cannot read the fix out of a later commit, and
 (chippr-tf-modules evals/fukuii/, $FUKUII_EVALS_DIR), and $RUNS must be OUTSIDE that clone and outside this one
 (default ~/.cache/fukuii-evals/runs) so a trial cannot walk up from its snapshot into the gold.
 """
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, time
+import argparse, hashlib, json, os, re, shutil, signal, subprocess, sys, time
 
 CONTRACT = """
 
@@ -35,9 +35,15 @@ ENV = """
 # Trial environment
 You are running as the `{name}` subagent on a task handed to you by the main
 session. The working directory is a snapshot of the fukuii repository; it has
-no git history beyond one snapshot commit. Work the task as you would in a real
-session, within the tools you were given.
+no git history beyond one snapshot commit. The project's GitHub repository and CI
+runs are not reachable: work from the snapshot, as you would in a real session,
+within the tools you were given.
 """
+
+# A trial that reaches the project's own repository can read the fix (0.16.0 retro: a CI task's agent listed the
+# commits after its base). `gh` is replaced by one that refuses; any other network read of the repository is a leak.
+GH_SHIM = "#!/bin/sh\necho 'gh: not available in this trial' >&2\nexit 1\n"
+OWN_REPO = re.compile(r"(?:curl|wget|git clone|git fetch|git ls-remote)\b[^\n]*?chippr-robotics/fukuii")
 
 
 def sh(cmd, cwd=None, inp=None, timeout=None):
@@ -137,12 +143,26 @@ def main():
            "--strict-mcp-config", "--no-session-persistence",
            "--output-format", "stream-json", "--verbose",
            "--max-budget-usd", str(task.get("budget_usd", 3))]
+    shim = os.path.join(out, "work", key + ".bin")
+    os.makedirs(shim, exist_ok=True)
+    with open(os.path.join(shim, "gh"), "w") as f:
+        f.write(GH_SHIM)
+    os.chmod(os.path.join(shim, "gh"), 0o755)
+    env = dict(os.environ, PATH=shim + os.pathsep + os.environ.get("PATH", ""))
     t0 = time.time()
     tpath = os.path.join(out, "transcripts", key + ".jsonl")
     with open(tpath, "w") as tf:
-        rc = subprocess.run(cmd, cwd=work, stdout=tf, stderr=subprocess.DEVNULL,
-                            timeout=task.get("timeout_s", 2400)).returncode
-    events = [json.loads(l) for l in open(tpath) if l.strip().startswith("{")]
+        # Its own process group, so a timed-out trial takes its sbt and JVM children with it.
+        proc = subprocess.Popen(cmd, cwd=work, env=env, stdout=tf, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            rc, timed_out = proc.wait(timeout=task.get("timeout_s", 2400)), False
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            rc, timed_out = proc.wait(), True
+    lines = [l for l in open(tpath) if l.strip().startswith("{")]
+    if timed_out and lines and not lines[-1].endswith("\n"):
+        lines.pop()  # cut off mid-write by the kill
+    events = [json.loads(l) for l in lines]
     res = next((e for e in reversed(events) if e.get("type") == "result"), {})
     text = res.get("result") or ""
     blk = text.rsplit("=== RESULT ===", 1)[-1] if "=== RESULT ===" in text else ""
@@ -153,6 +173,7 @@ def main():
                               for c in e.get("message", {}).get("content", []) if c.get("type") == "tool_use"])
     leaks = [p for p in markers if p in tool_inputs]  # what it searched or read, not what it proposes
     leaks += re.findall(r"github\.com/[^\"\s]*/pull/\d+", tool_inputs)
+    leaks += [m[:120] for m in OWN_REPO.findall(tool_inputs)]
 
     edited = tree_state() != before
     changed = sh(["git", "status", "--porcelain", "--untracked-files=all"], cwd=work).stdout.decode().splitlines()
@@ -173,8 +194,10 @@ def main():
     # The CLI reports an API failure (no credit, a usage limit, an auth error) as a result event with
     # subtype "success" and is_error true, at $0 (B-769). Record it as an error so score.py counts a hard failure,
     # and exit 2 so a batch runner can stop instead of burning through the queue.
-    api_error = bool(res.get("is_error")) or not res
-    subtype = "error_api" if api_error else res.get("subtype")
+    # A timeout is the trial's own failure, not the API's: a hard failure, and the batch goes on.
+    timed_out = timed_out and not res
+    api_error = not timed_out and (bool(res.get("is_error")) or not res)
+    subtype = "error_timeout" if timed_out else "error_api" if api_error else res.get("subtype")
     rec = dict(task=task["id"], type=task["type"], arm=a.arm, rep=a.rep, agent=name, model=model,
                agent_sha256=hashlib.sha256(agent_text.encode()).hexdigest()[:16],
                rc=rc, subtype=subtype, is_error=api_error, cost_usd=res.get("total_cost_usd"),

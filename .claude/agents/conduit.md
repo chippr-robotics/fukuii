@@ -62,24 +62,21 @@ fukuii-test only "*JsonRpcController* *GraphQL* *ServerActor*"
 
 ```
 jsonrpc/
+├── JsonRpcController.scala           — method dispatch
+├── *Service.scala                    — method implementations, one per namespace
+├── *JsonMethodsImplicits.scala       — params decoders and result encoders, one per namespace
 ├── server/
-│   ├── JsonRpcHttpServer.scala       — HTTP/HTTPS transport entry point
-│   ├── JsonRpcHttpsServer.scala      — TLS configuration
-│   ├── JsonRpcWebsocketServer.scala  — WebSocket server
-│   ├── JsonRpcIpcServer.scala        — Unix domain socket IPC
-│   └── JsonRpcServer.scala           — common server traits
-├── graphql/
-│   ├── GraphQLHttpRoute.scala        — GraphQL endpoint (Sangria)
-│   └── GraphQLSchema.scala           — schema definition
-├── controllers/
-│   ├── JsonRpcController.scala       — main dispatch: eth_*, net_*, web3_*
-│   ├── JsonRpcControllerEth.scala    — ETH-specific method impls
-│   ├── JsonRpcControllerPersonal.scala — personal_* (key management)
-│   └── JsonRpcControllerEthLegacyTransaction.scala
-├── FilterManager.scala               — eth_filter / eth_getLogs (Pekko Typed, post W2-P2b)
-├── SubscriptionManager.scala         — eth_subscribe / WebSocket subs (Pekko Typed, post W2-P2b)
-└── serialization/                    — JSON codec (JSON4S/circe), hex encoding
+│   ├── controllers/JsonRpcBaseController.scala — decode, run, answer; shared by every transport
+│   ├── http/                         — HTTP and HTTPS servers, WebSocket (JsonRpcWsServer), rate limits, callers
+│   └── ipc/JsonRpcIpcServer.scala    — Unix domain socket
+├── graphql/                          — GraphQLService (Sangria), schema, scalars
+├── serialization/                    — request parsing and its guards, codecs
+├── FilterManager.scala               — eth_filter / eth_getLogs (Pekko Typed)
+└── SubscriptionManager.scala         — eth_subscribe (Pekko Typed); events come from the block topic
 ```
+Outside `jsonrpc/`, with their own parsing and error handling: the Engine API
+(`consensus/engine/EngineApiHttpServer.scala`, `EngineApiController.scala`; semantics are
+beacon's) and the admin server (`admin/AdminHttpServer.scala`).
 
 ## Key spec references
 

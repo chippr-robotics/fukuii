@@ -22,7 +22,7 @@ layer: RocksDB configuration and tuning, WAL lifecycle, LRU cache, batch writes,
 iterator management, and the `DataSource` contract that all storage components
 implement.
 
-**Scope**: `src/main/scala/com/chipprbots/ethereum/db/` — 50 files.
+**Scope**: `src/main/scala/com/chipprbots/ethereum/db/`.
 You do **not** own what is stored in the DB (block, state, trie semantics are
 `forge`/`beacon`) — you own how it is stored: ordering, flushing, caching,
 recovery, and iteration.
@@ -48,7 +48,7 @@ ls src/main/scala/com/chipprbots/ethereum/db/
 ## Package structure
 
 ```
-db/                                  — 88 files
+db/
 ├── dataSource/   RocksDbDataSource, EphemDataSource, DataSourceBatchUpdate, RocksDbCacheMetrics
 ├── cache/        LruCache, MapCache, AppCaches
 ├── components/   storage wiring
