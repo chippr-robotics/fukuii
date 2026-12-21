@@ -111,6 +111,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   parameters, checked at class load. The algorithm, the inputs it refuses and the bytes it returns are unchanged,
   compared with both earlier implementations over about 121,000 cases. Signing, key generation and point decoding
   elsewhere keep the generic curve.
+- **Performance: cheaper trie-node cache keys and `Address` equality (B-1059).** The decoded-node cache key computes
+  its hash once and compares raw bytes; `Address` compares cached hashes and then bytes. `hashCode` is unchanged, so
+  no hash-ordered iteration changes. No consensus change.
 - **Performance: basic pruning writes a block's death row once, not once per transaction (B-1062).** A block
   executed on a staged state keeps its death row (`dr<number>`, the nodes it sent to zero references) in memory and
   writes it when the block's writes are committed, where each trie persist (once per transaction before Byzantium)
@@ -216,7 +219,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Switches for the import-path read changes of B-1073 and B-1074 (B-1077).** `fukuii.db.state-node-reads` has one
   key per change: `prune-batched-reads` (a prune reads its death row in batches), `upsert-batched-reads` (a
   reference-count update reads its stored records in one batch) and `own-write-hash-skip` (a staged block reads its own
-  trie writes back without a keccak). All default to true, as merged; false is the read before the change. No position
+  trie writes back without a keccak). As released, the two batched reads default to false and the keccak skip to true
+  (B-1048); false is the read before the change. No position
   changes what is written to the database. The batched update read and the own-write map no longer hash each 32-byte
   key byte by byte on every map operation (a key with a cached hash), and the staged buffer's batch read looks each
   key up once. No consensus change.
