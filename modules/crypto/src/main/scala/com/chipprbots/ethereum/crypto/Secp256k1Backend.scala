@@ -156,7 +156,7 @@ object Secp256k1Backend:
     choice match
       case Left(error)       => Resolution(native = false, s"$JvmName (invalid choice)", Some(error))
       case Right(Choice.Jvm) =>
-        Resolution(native = false, s"$JvmName (the default; $PropertyName = native turns on libsecp256k1)", None)
+        Resolution(native = false, s"$JvmName ($PropertyName = jvm; native turns on libsecp256k1)", None)
       case Right(Choice.Native) =>
         library match
           case Left(reason) => Resolution(native = false, s"$JvmName ($reason)", None)
