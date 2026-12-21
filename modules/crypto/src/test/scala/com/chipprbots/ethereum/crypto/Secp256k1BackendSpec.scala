@@ -44,13 +44,16 @@ class Secp256k1BackendSpec extends AnyFlatSpec with Matchers:
     if shipped then sys.props.get(Secp256k1Backend.RandomizeProperty) shouldBe Some("false")
   }
 
-  it should "use libsecp256k1 by default where it loads, after its known-answer check" taggedAs (
+  it should "recover on the JVM by default, and on libsecp256k1 when chosen and loaded" taggedAs (
     UnitTest,
     CryptoTest
   ) in {
     assume(!choiceSet, s"${Secp256k1Backend.PropertyName} or ${Secp256k1Backend.EnvironmentVariable} is set")
-    Secp256k1Backend.resolution.native shouldBe shipped
+    Secp256k1Backend.resolution.native shouldBe false
     Secp256k1Backend.warning shouldBe None
+    val chosen = Secp256k1Backend.resolve(Right(Secp256k1Backend.Choice.Native), Secp256k1Backend.libraryStatus)
+    chosen.native shouldBe shipped
+    chosen.warning shouldBe None
     if shipped then Secp256k1Backend.knownAnswerCheck() shouldBe Right(())
   }
 
@@ -64,13 +67,13 @@ class Secp256k1BackendSpec extends AnyFlatSpec with Matchers:
     Secp256k1Backend.platformShipped("Linux", "arm") shouldBe false
   }
 
-  it should "parse the choice, defaulting to auto" taggedAs (UnitTest, CryptoTest) in {
+  it should "parse the choice, defaulting to jvm" taggedAs (UnitTest, CryptoTest) in {
     import Secp256k1Backend.Choice
-    Secp256k1Backend.parseChoice(None) shouldBe Right(Choice.Auto)
-    Secp256k1Backend.parseChoice(Some("  ")) shouldBe Right(Choice.Auto)
+    Secp256k1Backend.parseChoice(None) shouldBe Right(Choice.Jvm)
+    Secp256k1Backend.parseChoice(Some("  ")) shouldBe Right(Choice.Jvm)
     Secp256k1Backend.parseChoice(Some(" JVM ")) shouldBe Right(Choice.Jvm)
-    Secp256k1Backend.parseChoice(Some("auto")) shouldBe Right(Choice.Auto)
-    Secp256k1Backend.parseChoice(Some("native")).isLeft shouldBe true
+    Secp256k1Backend.parseChoice(Some("native")) shouldBe Right(Choice.Native)
+    Secp256k1Backend.parseChoice(Some("auto")).isLeft shouldBe true
   }
 
   it should "recover on the JVM when told to, when the choice is invalid, and when the library does not load" taggedAs (
@@ -86,7 +89,7 @@ class Secp256k1BackendSpec extends AnyFlatSpec with Matchers:
     invalid.native shouldBe false
     invalid.warning shouldBe Some("bad value")
 
-    val missing = Secp256k1Backend.resolve(Right(Choice.Auto), Left("no native build"))
+    val missing = Secp256k1Backend.resolve(Right(Choice.Native), Left("no native build"))
     missing.native shouldBe false
     missing.description should include("no native build")
     missing.warning shouldBe None

@@ -489,7 +489,8 @@ JAVA_OPTS="-Djava.io.tmpdir=/var/lib/fukuii/tmp" ./bin/fukuii etc
 In Kubernetes or Docker with a read-only root, mount a `tmpfs` (without `noexec`) on `/tmp`, or on the directory that
 `-Djava.io.tmpdir` names. The BLS12-381 library (`eth_pairings`) is extracted the same way.
 
-To force the JVM path deliberately: `-Dfukuii.secp256k1.backend=jvm` or `FUKUII_SECP256K1_BACKEND=jvm`.
+This only applies with `-Dfukuii.secp256k1.backend=native` (or `FUKUII_SECP256K1_BACKEND=native`): the default is
+`jvm`, which never loads the library, until B-1069 picks the native binding.
 
 fukuii sets `-Dsecp256k1.randomize=false` unless you set it yourself. Otherwise Besu's library would seed a signing
 context, which fukuii never uses, from `SecureRandom.getInstanceStrong()` (`/dev/random`), and that read can block at
