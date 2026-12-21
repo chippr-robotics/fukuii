@@ -6354,19 +6354,17 @@ the Security section. Nothing on disk changes: no resync is needed. The full det
 <td>1,257 and 1,429</td>
 </tr>
 <tr>
-<td>Perf-branch build <code>e9d6f4c1</code></td>
+<td>Perf-branch build <code>e9d6f4c1</code>, default settings</td>
 <td>2,024</td>
-</tr>
-<tr>
-<td>Later perf-branch builds, best configuration tested</td>
-<td>2,106 to 2,172</td>
 </tr>
 </tbody>
 </table>
 <p>That is roughly 50% more blocks per hour. RSS at the end of a run was about 2.8 to 2.9 GB on the perf-branch builds,
-against 3.7 to 5.8 GB on v0.15.0. Build <code>e9d6f4c1</code> predates B-1064, B-1073, B-1074, B-1077 and B-1080. Run-to-run noise is about ±10%, as the two baseline runs show. The runs used
-perf-branch builds, not the release commit, and the best configuration tested is not confirmed to be the shipped
-default. This is not a full-sync time: other block ranges, hosts and disks will differ.</p>
+against 3.7 to 5.8 GB on v0.15.0. Build <code>e9d6f4c1</code> predates B-1064, B-1073, B-1074, B-1077 and B-1080; later builds
+(measured with two non-default RocksDB settings, unlimited open files and partitioned index and filters) imported
+1,875 to 2,172 blocks in the same window, within the run-to-run noise of about ±10% that the two baseline runs show.
+The runs used perf-branch builds, not the release commit. This is not a full-sync time: other block ranges, hosts and
+disks will differ.</p>
 <h2 id="archive-writes-b-1080">Archive writes (B-1080)<a class="headerlink" href="#archive-writes-b-1080" title="Permanent link">&para;</a></h2>
 <p>Block execution persists the state after every transaction, and archive pruning wrote every one of those intermediate
 tries to the database, where nothing reads them again. A block's trie nodes are now held in memory and committed in the
