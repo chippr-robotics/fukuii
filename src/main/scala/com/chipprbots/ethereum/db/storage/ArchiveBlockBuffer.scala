@@ -171,24 +171,24 @@ final class ArchiveBlockBuffer(base: NodeStorage, capBytes: Long) extends NodesK
     val seenStorage = new java.util.HashSet[NodeKey]()
     val stack = new java.util.ArrayDeque[(NodeKey, Boolean)]()
 
-    def visitHash(hash: ByteString, accountTrie: Boolean): Unit =
+    def followHash(hash: ByteString, accountTrie: Boolean): Unit =
       val key = new NodeKey(hash)
       if held.containsKey(key) then
         val seen = if accountTrie then seenAccount else seenStorage
         if seen.add(key) then stack.push(key -> accountTrie)
 
-    def visitAccount(value: ByteString): Unit =
+    def followAccount(value: ByteString): Unit =
       Account(value) match
-        case Success(account) => visitHash(account.storageRoot.value, accountTrie = false)
+        case Success(account) => followHash(account.storageRoot.value, accountTrie = false)
         case Failure(e)       => throw new UndecodableAccount(e)
 
-    def visitNode(node: MptNode, accountTrie: Boolean): Unit = node match
-      case HashNode(hash) => visitHash(ByteString.fromArrayUnsafe(hash), accountTrie)
+    def followNode(node: MptNode, accountTrie: Boolean): Unit = node match
+      case HashNode(hash) => followHash(ByteString.fromArrayUnsafe(hash), accountTrie)
       case branch: BranchNode =>
-        branch.children.foreach(visitNode(_, accountTrie))
-        if accountTrie then branch.terminator.foreach(visitAccount)
-      case extension: ExtensionNode => visitNode(extension.next, accountTrie)
-      case leaf: LeafNode           => if accountTrie then visitAccount(leaf.value)
+        branch.children.foreach(followNode(_, accountTrie))
+        if accountTrie then branch.terminator.foreach(followAccount)
+      case extension: ExtensionNode => followNode(extension.next, accountTrie)
+      case leaf: LeafNode           => if accountTrie then followAccount(leaf.value)
       case NullNode                 => ()
 
     try
@@ -198,7 +198,7 @@ final class ArchiveBlockBuffer(base: NodeStorage, capBytes: Long) extends NodesK
         val (key, accountTrie) = stack.pop()
         val encoded = held.get(key)
         if written.add(key) then out += (key.hash -> encoded)
-        visitNode(MptTraversals.decodeNode(encoded), accountTrie)
+        followNode(MptTraversals.decodeNode(encoded), accountTrie)
       Right(out.result())
     catch case e: UndecodableAccount => Left(e.getCause)
 

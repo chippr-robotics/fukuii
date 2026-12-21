@@ -126,11 +126,18 @@ class ArchiveBlockReachabilitySpec extends AnyFlatSpec with Matchers:
     * reaches.
     */
   private def genesis(stores: Store*): ByteString =
+    genesisBy(stores)((s, txs) => s.staged(0, ByteString(MerklePatriciaTrie.EmptyRootHash), txs))
+
+  /** [[genesis]] written straight through, intermediate versions included, on every store alike. */
+  private def genesisDirect(stores: Store*): ByteString =
+    genesisBy(stores)((s, txs) => s.direct(0, ByteString(MerklePatriciaTrie.EmptyRootHash), txs))
+
+  private def genesisBy(stores: Seq[Store])(write: (Store, Seq[Tx]) => Seq[ByteString]): ByteString =
     val txs = Seq[Tx](w =>
       val accounts = (0 until 60).foldLeft(w)((acc, i) => credit(addr(i), 1000 + i)(acc))
       (0 until 4).foldLeft(accounts)((acc, c) => store(addr(100 + c), (1 to 30).map(s => s -> (s * 7 + c)))(acc))
     )
-    stores.map(_.staged(0, ByteString(MerklePatriciaTrie.EmptyRootHash), txs).last).distinct match
+    stores.map(write(_, txs).last).distinct match
       case Seq(root) => root
       case roots     => fail(s"genesis roots differ: $roots")
 
@@ -231,7 +238,8 @@ class ArchiveBlockReachabilitySpec extends AnyFlatSpec with Matchers:
   it should "write what it holds at its cap and still commit a complete state" taggedAs (UnitTest, DatabaseTest) in {
     val old = new Store
     val capped = new Store(holdBytes = 16 * 1024)
-    val g = genesis(old, capped)
+    // Written straight through on both: a capped genesis spills intermediate versions a default one would not hold.
+    val g = genesisDirect(old, capped)
     val oldRoots = Seq(repeatedTouches, dosBlock).zipWithIndex.scanLeft(g) { case (p, (txs, i)) =>
       old.direct(i + 1, p, txs).last
     }
