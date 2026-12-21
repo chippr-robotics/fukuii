@@ -421,19 +421,19 @@ class ReferenceCountPruneBatchedReadSpec extends AnyFlatSpec with Matchers:
     }
   }
 
-  "StateNodeReads" should "read every switch on from the shipped config, and each key alone" taggedAs UnitTest in {
+  "StateNodeReads" should "read the shipped defaults from the shipped config, and each key alone" taggedAs UnitTest in {
     val shipped = ConfigFactory.load()
     Seq("prune-batched-reads", "upsert-batched-reads", "own-write-hash-skip").foreach { key =>
       withClue(s"$key is documented in base/db.conf: ")(shipped.hasPath(s"${StateNodeReads.Path}.$key") shouldBe true)
     }
     StateNodeReads.fromConfig(shipped) shouldBe StateNodeReads.Defaults
-    StateNodeReads.Defaults shouldBe StateNodeReads(true, true, true)
+    StateNodeReads.Defaults shouldBe StateNodeReads(false, false, true)
     StateNodeReads.fromConfig(ConfigFactory.empty()) shouldBe StateNodeReads.Defaults
-    def only(key: String): StateNodeReads =
-      StateNodeReads.fromConfig(ConfigFactory.parseString(s"${StateNodeReads.Path}.$key = false"))
-    only("prune-batched-reads") shouldBe StateNodeReads.Defaults.copy(pruneBatchedReads = false)
-    only("upsert-batched-reads") shouldBe StateNodeReads.Defaults.copy(upsertBatchedReads = false)
-    only("own-write-hash-skip") shouldBe StateNodeReads.Defaults.copy(ownWriteHashSkip = false)
-    only("own-write-hash-skip").stagedOwnWritesBudget shouldBe 0L
+    def only(key: String, value: Boolean): StateNodeReads =
+      StateNodeReads.fromConfig(ConfigFactory.parseString(s"${StateNodeReads.Path}.$key = $value"))
+    only("prune-batched-reads", true) shouldBe StateNodeReads.Defaults.copy(pruneBatchedReads = true)
+    only("upsert-batched-reads", true) shouldBe StateNodeReads.Defaults.copy(upsertBatchedReads = true)
+    only("own-write-hash-skip", false) shouldBe StateNodeReads.Defaults.copy(ownWriteHashSkip = false)
+    only("own-write-hash-skip", false).stagedOwnWritesBudget shouldBe 0L
     StateNodeReads.Defaults.stagedOwnWritesBudget shouldBe SerializingMptStorage.StagedOwnWritesBudget
   }

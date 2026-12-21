@@ -30,7 +30,8 @@ object StateNodeReads:
 
   /** What the code does with no key set: all three on, as merged. */
   val Defaults: StateNodeReads =
-    StateNodeReads(pruneBatchedReads = true, upsertBatchedReads = true, ownWriteHashSkip = true)
+    // B-1048 c4 A/B: batched reads saved no time without async_io, so they are off; the keccak skip stays on.
+    StateNodeReads(pruneBatchedReads = false, upsertBatchedReads = false, ownWriteHashSkip = true)
 
   /** The switches under [[Path]] of `root`; a missing section or key is its [[Defaults]] value. */
   def fromConfig(root: TsConfig): StateNodeReads =
