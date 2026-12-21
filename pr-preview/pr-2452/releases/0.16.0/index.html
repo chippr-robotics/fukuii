@@ -6333,8 +6333,7 @@ the Security section. Nothing on disk changes: no resync is needed. The full det
   back without a keccak check. Batched reads of the prune's death row and the reference-count records are built in but
   off by default, because without RocksDB async_io they saved no time. The switches are under
   <code>fukuii.db.state-node-reads</code>: <code>prune-batched-reads = false</code>, <code>upsert-batched-reads = false</code>,
-  <code>own-write-hash-skip = true</code>. The B-1077 changelog entry lists the defaults as merged (all true); B-1048 then set the
-  two batched reads to false.</li>
+  <code>own-write-hash-skip = true</code>.</li>
 <li><strong>Cheaper trie cache keys and address equality</strong> (B-1059).</li>
 </ul>
 <p>What is written to the database, and in what order, is unchanged by these changes. None of them changes consensus.</p>
@@ -6359,7 +6358,7 @@ the Security section. Nothing on disk changes: no resync is needed. The full det
 </tr>
 </tbody>
 </table>
-<p>That is roughly 50% more blocks per hour. RSS at the end of a run was about 2.8 to 2.9 GB on the perf-branch builds,
+<p>That is roughly 50% more blocks per hour. RSS at the end of the <code>e9d6f4c1</code> run was about 2.9 GB,
 against 3.7 to 5.8 GB on v0.15.0. Build <code>e9d6f4c1</code> predates B-1064, B-1073, B-1074, B-1077 and B-1080; later builds
 (measured with two non-default RocksDB settings, unlimited open files and partitioned index and filters) imported
 1,875 to 2,172 blocks in the same window, within the run-to-run noise of about ±10% that the two baseline runs show.
