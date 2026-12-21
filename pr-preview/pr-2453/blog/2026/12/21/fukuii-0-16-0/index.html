@@ -6334,28 +6334,25 @@ the 2016 DoS range. Blocks there are the heaviest in ETC's history to execute. I
 <tr>
 <th>Build</th>
 <th>Blocks</th>
-<th>RSS at the end</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>v0.15.0 (two runs)</td>
 <td>1,257 and 1,429</td>
-<td>3.7 to 5.8 GB</td>
 </tr>
 <tr>
-<td>All code changes</td>
+<td>An early development build</td>
 <td>2,024</td>
-<td>about 2.8 to 2.9 GB</td>
 </tr>
 <tr>
-<td>Later builds, best configuration tested</td>
+<td>Later development builds, best configuration tested</td>
 <td>2,106 to 2,172</td>
-<td>about 2.8 to 2.9 GB</td>
 </tr>
 </tbody>
 </table>
-<p>That is roughly 50% more blocks per hour at about half the memory. Run-to-run noise is about ±10%. This is one host
+<p>That is roughly 50% more blocks per hour. Memory at the end of a run fell from 3.7 to 5.8 GB on v0.15.0 to about 2.8
+to 2.9 GB. Run-to-run noise is about ±10%. This is one host
 and one block range, measured on development builds, not the release commit. It is not a full-sync time.</p>
 <p>What changed:</p>
 <ul>
@@ -6398,7 +6395,7 @@ blocks used stays until a resync.</p>
 <li><strong>A fork activation banner.</strong> When the head crosses a scheduled fork live, the node logs one banner with the fork id
   before and after, and the TUI shows a fork-event card. The TUI also estimates the time to an ETC block-number fork.</li>
 <li><strong>The security pipeline from <a href="../../16/testing-and-security-pipeline/">our 2026-12-16 post</a></strong>: Semgrep on every
-  Scala PR, nightly hostile-input probes, an SBOM with a cryptography bill of materials, and image scans on every
+  Scala PR, hostile-input probes for RPC and devp2p, an SBOM with a cryptography bill of materials, and image scans on every
   release.</li>
 </ul>
 <h2 id="what-is-not-in-this-release">What is not in this release<a class="headerlink" href="#what-is-not-in-this-release" title="Permanent link">&para;</a></h2>
