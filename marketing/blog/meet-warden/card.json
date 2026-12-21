@@ -1,0 +1,42 @@
+{
+  "kicker": "CHIPPR ROBOTICS · NEW AGENT",
+  "title": "meet",
+  "highlight": "warden",
+  "subtitle": "Keeper of the transaction pool, ETH and ETC",
+  "tiles": [
+    {
+      "heading": "GIVE IT ALL BACK",
+      "lines": [
+        "What the pool takes, it",
+        "releases on every way out"
+      ],
+      "color": "green"
+    },
+    {
+      "heading": "BOUND EVERYTHING",
+      "lines": [
+        "A limit and a deadline on",
+        "all that a peer can grow"
+      ],
+      "color": "blue"
+    },
+    {
+      "heading": "CHEAPEST CHECK FIRST",
+      "lines": [
+        "Proofs and simulations run",
+        "after every cheaper check"
+      ],
+      "color": "orange"
+    },
+    {
+      "heading": "ONE POOL, TWO CHAINS",
+      "lines": [
+        "With forge on ETC rules,",
+        "beacon on ETH rules"
+      ],
+      "color": "purple"
+    }
+  ],
+  "footer_left": "docs.fukuii.com/blog/2026/12/21/meet-warden/",
+  "footer_right": "fukuii agents"
+}

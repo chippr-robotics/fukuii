@@ -136,11 +136,24 @@ session is the orchestrator** — subagents cannot spawn other subagents, so you
 | `prism`   | 8-lens code quality review (non-consensus only): functionality, tests, readability, structure, simplicity, performance, security, scala-fp | Before PRs on non-consensus code |
 | `loom`    | Pekko Classic→Typed migration: one actor per session, pre-flight checks, Command ADT, replyTo, timers | On-demand per actor migration |
 | `vault`   | RocksDB / storage layer: DataSource contract, iterator lifecycle, WriteBatch, WAL, cache tuning (`db/`) | On storage bugs / config changes |
-| `conduit` | JSON-RPC, HTTP, WebSocket, IPC, GraphQL: method compliance, codec, subscriptions (`jsonrpc/`) | On API / transport bugs |
+| `conduit` | JSON-RPC, HTTP, WebSocket, IPC, GraphQL: method compliance, codec, subscriptions (`jsonrpc/`); the stratum server (`stratum/`) and admin listener (`admin/`) | On API / transport bugs |
+| `warden`  | **Transaction pool**, both chains (`transactions/`): admission, replacement, eviction, sidecars, flood control, reset at a new head | **Before** any pool change; on lost, stuck or leaking transactions |
 | `flow`    | Pekko Streams: Source/Sink/Flow graphs, materialization, backpressure, `preMaterialize` anti-patterns, stream test synchronization | On streaming graph bugs / silent element drops |
 | `marshal` | Release train and CI (not client code): versioning, release prep, promotion, tags and `release.yml`, Docker/packaging, GitHub workflows, Hive/EEST gates (`gates.yml`), changelog and backlog tooling | **Before** a release step or a gate/workflow change; first stop when a release or gate fails |
 | `watchword` | **Post-quantum signatures and frame transactions**, both chains (ETH Bogotá, ETC Stinger; spec 032 slices 8–9): EIP-8141, protocol verifiers (leanSPHINCS, P-256, secp256k1), ECDSA retirement, PQ precompiles and keys; pinned revision, vectors, conformance matrix | **Before**, with `beacon` (ETH) and/or `forge` (ETC), any frame-tx or PQ change |
 | `crier`   | Communications: release announcements (Discord post + card), blog posts for releases and specs on the docs site (`docs/blog/`), Discord posting on approval | **After** a release is cut; when a spec closes |
+
+**Areas with a shared owner.** The first agent takes the work; the second joins where the change reaches its part.
+
+| Area | Owner | Joins |
+| :--- | :---- | :---- |
+| `transactions/` | `warden` | `forge` (ETC) / `beacon` (ETH) when a rule that blocks also apply changes; `watchword` for frame transactions; `herald` for the wire |
+| `stratum/` | `conduit` | `forge` for jobs, shares and found blocks |
+| `admin/` | `conduit` | `vault` for stop and fence |
+| Chain registry (`conf/base/chains/`) | `beacon` for ETH chains, `forge` for ETC chains | both for the shared loader or schema. Never reviewed by `prism` or `eye` alone |
+| `nodebuilder/` | `prism` (review only) | the wired component's owner, who makes the fix; `vault` for shutdown and fence |
+| `forkbanner/` | `prism` (review only) | `forge` / `beacon` for what it says about a fork |
+| Nightly probes (`src/probe/`, `probe-nightly.yml`) | `marshal` | `conduit`, `beacon` or `herald` for what a probe finds |
 
 ### Consensus-Critical Change Protocol (mandatory)
 
