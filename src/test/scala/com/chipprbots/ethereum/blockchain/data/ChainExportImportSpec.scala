@@ -788,6 +788,96 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     recording.prewarmed.asScala shouldBe empty
   }
 
+  /** The kind of `tx`, as its sender is recovered: legacy without and with EIP-155 replay protection, or its type. */
+  private def kindOf(tx: SignedTransaction): String = tx.tx match
+    case _: LegacyTransaction =>
+      if SignedTransaction.legacyEip155ChainId(tx).isDefined then "legacy, EIP-155" else "legacy, pre-EIP-155"
+    case _: TransactionWithAccessList => "0x01"
+    case _: TransactionWithDynamicFee => "0x02"
+    case _: BlobTransaction           => "0x03"
+    case _: SetCodeTransaction        => "0x04"
+    case _: FrameTransaction          => "0x06"
+
+  // B-1092 (beacon): the real prewarm, on the process's own sender store, over every kind of transaction the fixture
+  // carries, gives the import the senders, and the database the bytes, that recovering each sender inline gives.
+  // EIP-8141 frame transactions (0x06) name their sender and are never recovered or prewarmed; no chain file of them
+  // exists to import.
+  it should "recover every kind of sender ahead exactly as inline, with the real prewarm, on both layouts (B-1092)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    given BlockchainConfig = source.blockchainConfig
+    val bodies = fixtureBlocks.map(_.body)
+    val transactions = bodies.flatMap(_.transactionList)
+    transactions.map(kindOf).toSet shouldBe Set(
+      "legacy, pre-EIP-155",
+      "legacy, EIP-155",
+      "0x01",
+      "0x02",
+      "0x03",
+      "0x04"
+    )
+    def senders: Map[TxHash, Option[Address]] =
+      transactions.map(tx => tx.hash -> SignedTransaction.getSender(tx)).toMap
+    for guard <- List(true, false) do
+      withClue(s"unified layout $guard: ") {
+        // the reference: nothing known of these senders, each recovered inline as the import reaches it
+        SignedTransaction.forgetSenders(bodies)
+        val one = ChainImporter.ReadAhead(1, Long.MaxValue, Int.MaxValue)
+        val (expected, expectedStored) =
+          strictOutcome(new Node(guard = guard, readAhead = one, prewarm = NoPrewarm), None, fixtureBytes)
+        expected should startWith("imported 60, skipped 0")
+        val expectedSenders = senders
+        expectedSenders.values.forall(_.isDefined) shouldBe true
+
+        // nothing known again: the real prewarm makes a cell for each, and the import joins them
+        SignedTransaction.forgetSenders(bodies)
+        val (got, stored) = strictOutcome(
+          new Node(guard = guard, prewarm = ChainImporter.Prewarm.shared(checksSeals = false)),
+          None,
+          fixtureBytes
+        )
+        got shouldBe expected
+        withClue(s"keys differing: ${(stored.toSet.diff(expectedStored.toSet)).map(_._1).take(5)}: ") {
+          stored shouldBe expectedStored
+        }
+        senders shouldBe expectedSenders
+      }
+  }
+
+  // B-1092 (beacon): the import runs on an EVM thread; a fatal error there reaches the caller as the same instance, past
+  // the importer's `catch NonFatal`, as it did when the import ran on the caller (B-1054: it then reaches the top of the
+  // caller's thread). Nothing of the block is written, the window is released, and the next import runs.
+  it should "hand a fatal error on the EVM thread to the caller as the same instance, uncaught (B-1092)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    for guard <- List(true, false) do
+      withClue(s"unified layout $guard: ") {
+        val recording = new RecordingPrewarm
+        val node = new Node(guard = guard, prewarm = recording)
+        node.importStrict(write(concat(fixtureBlocks.take(20)))).map(_.imported) shouldBe Right(20L)
+        recording.clear()
+        val fatal = new StackOverflowError("B-1092: a fatal error on the EVM thread")
+        @volatile var thrownOn: Option[Thread] = None
+        node.beforeExecution = Some { () =>
+          thrownOn = Some(Thread.currentThread())
+          throw fatal
+        }
+        val caught = intercept[StackOverflowError](node.importStrict(write(fixtureBytes)))
+        (caught should be).theSameInstanceAs(fatal)
+        thrownOn.get shouldBe a[com.chipprbots.ethereum.vm.EvmThreads.EvmThread]
+        thrownOn.get should not be Thread.currentThread()
+        node.head.hash shouldBe fixtureBlocks(19).hash
+        node.blockchainReader.getBlockHeaderByHash(fixtureBlocks(20).hash) shouldBe None
+        recording.prewarmed.asScala should not be empty
+        recording.released.asScala.toList.sorted shouldBe recording.prewarmed.asScala.toList.sorted
+        // the import's guard and the chain's locks were let go: the next import takes the rest of the file
+        node.importStrict(write(fixtureBytes)).map(_.imported) shouldBe Right(40L)
+        node.head.hash shouldBe fixtureBlocks.last.hash
+      }
+  }
+
   it should "import fukuii's old length-prefixed export" taggedAs UnitTest in {
     val legacy = new ByteArrayOutputStream()
     fixtureBlocks.foreach { b =>
