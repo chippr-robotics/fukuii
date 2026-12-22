@@ -41,8 +41,8 @@ class Eip8483PqRegistrationRequestsSpec extends AnyFlatSpec with Matchers with A
   private val bogotaConfig: BlockchainConfig =
     amsterdamConfig.copy(forkTimestamps = amsterdamConfig.forkTimestamps.copy(bogotaTimestamp = Some(BogotaTs)))
 
-  private val DefaultValidatorPq = Address("0x0000A087e18201ADFAb5f03b33Cb571F7E158344")
-  private val DefaultBuilderPq = Address("0x00001d225e8c1148b8f9C412a514727f9808ee20")
+  private val DefaultValidatorPq = Address("0x8874C93c00294137fc7f76089058d1cdf40A8483")
+  private val DefaultBuilderPq = Address("0xB02e5E352e1aBbD14eBB6968110CAc90270b8483")
 
   private class Chain(config: BlockchainConfig) extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig = config

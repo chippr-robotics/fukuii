@@ -93,7 +93,9 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
     // a zero key, or more bytes than its data has.
     val misjudged = (labelled("claims-hold") ++ labelled("claim-fails")).flatMap { v =>
       val static = FrameTransaction.staticViolation(v.tx.get, eip7906 = false)
-      Option.unless(static.exists(_.contains("claim")))(s"${v.source}: static $static")
+      // One vector, max_fee_at_max, breaks an earlier rule first: v1.0.0 bounds both fee fields by 2^128 (B-1102).
+      val expected = if v.source.contains("max_fee_at_max") then "fee out of range" else "claim"
+      Option.unless(static.exists(_.contains(expected)))(s"${v.source}: static $static")
     }
     misjudged shouldBe empty
   }

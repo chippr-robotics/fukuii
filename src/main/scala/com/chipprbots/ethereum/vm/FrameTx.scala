@@ -90,10 +90,13 @@ object FrameApproval:
     val s = scope.toBigInt
     val sender = env.tx.sender
     val target = env.resolvedTarget
-    // Payment: the sender-account creation charge, then the nonce bump, `payer`, and the `max_cost` collection.
+    // Payment, once no check refuses it: a halt when the sender's nonce has no room for the bump (earlier frames can
+    // reach the maximum by creating contracts), the sender-account creation charge, then the nonce bump, `payer`, and
+    // the `max_cost` collection.
     def pay(j: FrameJournal): Outcome[W] =
       val creation = if world.isAccountDead(sender) then FrameTransaction.NewAccountStateGas else BigInt(0)
-      if creation > stateGasLeft then Halted
+      if world.getAccount(sender).exists(_.nonce.toBigInt >= CreateOp.MaxNonce) then Halted
+      else if creation > stateGasLeft then Halted
       else
         // execution-specs `increment_nonce` creates an absent sender (the creation charge above pays for it);
         // `increaseNonce` reads a guaranteed account, so the sender is created first.

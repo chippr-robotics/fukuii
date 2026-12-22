@@ -64,8 +64,19 @@ object FrameOpCodes:
   ): ProgramState[W, S] =
     state.withError(FrameHalt(why))
 
-/** APPROVE (0xaa): `offset`, `length`, `scope`. Exits the call frame like RETURN and updates the approval context. */
+/** APPROVE (0xaa): `offset`, `length`, `scope`. Exits the call frame like RETURN and updates the approval context. Only
+  * a VERIFY frame lets it write in a static context: in any other frame a static context is a call's own, and APPROVE
+  * halts there like any other write (execution-specs `approve` at tests-hegota-devnet@v1.0.0).
+  */
 case object APPROVE extends OpCode(0xaa, 3, 0, _.G_zero):
+  override protected[vm] def availableInContext[S <: Storage[S], W <: WorldStateProxy[W, S]](
+      state: ProgramState[W, S]
+  ): Boolean =
+    !state.staticCtx || (state.env.frameTx match
+      case Some(env) => env.frame.mode == Frame.ModeVerify
+      case None      => false
+    )
+
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     state.env.frameTx match
       case None      => state.withError(FrameOpCodes.OutsideFrameTx)

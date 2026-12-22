@@ -20,21 +20,20 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Config
 
-/** EIP-8141 type 0x06 against the EIP's own transaction hash vectors (EIP-8141 @ e20631d9,
-  * `src/test/resources/eip8141/eips-e20631d9/`, provenance in its SOURCE.md): decode, byte-exact re-encode, the mixed
-  * vector's signing preimage, proof digests, witness hash and resolved claims, through the domain codec and through the
-  * wire codec, and every vector's signature hashes (SHAKE256 of the signing preimage read to 40 bytes and its 32-byte
-  * prefix, EIPs PR-12954; B-1009) and identifying hash. Then the negative shapes: a decoder that accepts two encodings
-  * of one transaction gives two hashes for it (watchword rule 3). Then the claim encoding `k||m||key||msg` (EIPs
-  * PR-12931): its bounds, its resolution, its pricing and its place in the signature hash.
+/** EIP-8141 type 0x06 against execution-specs' transaction hash vectors at tests-hegota-devnet@v1.0.0
+  * (`src/test/resources/eip8141/hegota-devnet-v1.0.0/`, provenance in its SOURCE.md): decode, byte-exact re-encode,
+  * signing preimage, both signature hashes (SHAKE256 read to 40 bytes, and its 32-byte prefix) and resolved claims,
+  * through the domain codec and through the wire codec. Then the negative shapes: a decoder that accepts two encodings
+  * of one transaction gives two hashes for it (watchword rule 3). Then the claim encoding `k||m||key||msg`: its bounds,
+  * its resolution, its pricing and its place in the signature hash.
   */
 class FrameTransactionSpec extends AnyFlatSpec with Matchers:
 
   private given BlockchainConfig = Config.blockchains.blockchainConfig
 
-  private val vectors: List[JValue] =
-    val src = Source.fromResource("eip8141/eips-e20631d9/tx-hash-vectors.json")
-    try parse(src.mkString).children
+  private val (vectors: List[JValue], invalidVectors: List[JValue]) =
+    val src = Source.fromResource("eip8141/hegota-devnet-v1.0.0/tx-hash-vectors.json")
+    try parse(src.mkString).children.partition(v => (v \ "validTransaction") != JBool(false))
     finally src.close()
 
   private def hex(s: String): Array[Byte] = Hex.decode(s.stripPrefix("0x"))
@@ -49,7 +48,10 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
     raw.head shouldBe FrameTransaction.Type
     FrameTransaction.decode(rlp.rawDecodeExact(raw.tail))
 
-  "the EIP-8141 hash vectors" should "be the eleven the pin carries" taggedAs (UnitTest, ConsensusTest) in {
+  "the EIP-8141 hash vectors" should "be the eleven valid and two invalid ones the pin carries" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
     vectors.map(str(_, "name")) shouldBe List(
       "no-proofs",
       "empty-proof",
@@ -63,9 +65,55 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
       "literal-40",
       "literal-41"
     )
+    invalidVectors.map(str(_, "name")) shouldBe List("mixed-stripped", "elided-flag-set")
   }
 
-  they should "decode, re-encode byte-exactly, hold valid claims, and give the proof digests and witness hash" taggedAs (
+  they should "refuse a transaction whose proof frame carries ELIDED_FLAG" taggedAs (UnitTest, ConsensusTest) in {
+    invalidVectors.foreach { v =>
+      withClue(str(v, "name")) {
+        val tx = decodeRaw(hex(str(v, "rawTransaction")))
+        FrameTransaction.staticViolation(tx, eip7906 = false).get should include("invalid PROOF flags")
+      }
+    }
+  }
+
+  they should "hash a frame that carries ELIDED_FLAG as it is, not elided again" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    def named(name: String) = (vectors ++ invalidVectors).find(str(_, "name") == name).get
+    def tx(name: String) = decodeRaw(hex(str(named(name), "rawTransaction")))
+    val stripped = named("mixed-stripped")
+    Hex.toHexString(FrameTransaction.signingPreimage(tx("mixed-stripped"))) shouldBe
+      str(stripped, "signingPreimage").stripPrefix("0x")
+    FrameTransaction.signatureHash40(tx("mixed-stripped")) shouldBe ByteString(hex(str(stripped, "wideSigHash")))
+    // `mixed` with the flag set on its first frame: another transaction, so another hash
+    FrameTransaction.transactionHash(tx("elided-flag-set")) should not be FrameTransaction.transactionHash(tx("mixed"))
+  }
+
+  // v1.0.0 has no vectors for this hash, which B-1010 replaces. The witness hashes are EIP-8141 @ e20631d9's, whose
+  // vectors have these same raw transactions.
+  they should "give the identifying hash keccak(0x06 || rlp([sig_hash, witness_hash]))" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    Seq(
+      "mixed" -> "ef7e3d8196c47f96bce16b7384851b2f72df40e2ef39c1e3f778bc1e4e3dc9b2",
+      "replace-explicit-proof" -> "baffc1e6f31bbe4c1f834a7777eaecaa1b8006fd6618056a95b7b9f2cab43773",
+      "literal-41" -> "10ca3eff73ebec87d2394fc58560afeab86dac7a21f5e402ea0a55e5c8a6758f"
+    ).foreach { (name, witness) =>
+      withClue(name) {
+        val v = vectors.find(str(_, "name") == name).get
+        val raw = hex(str(v, "rawTransaction"))
+        val expected = ByteString(kec256(hex("06f842a0" + str(v, "sigHash").stripPrefix("0x") + "a0" + witness)))
+        FrameTransaction.witnessHash(decodeRaw(raw)) shouldBe ByteString(hex(witness))
+        FrameTransaction.transactionHash(decodeRaw(raw)) shouldBe expected
+        raw.toSignedTransaction.hash.value shouldBe expected
+      }
+    }
+  }
+
+  they should "decode, re-encode byte-exactly and hold valid claims" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
@@ -75,8 +123,7 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
         val raw = hex(str(v, "rawTransaction"))
         val tx = decodeRaw(raw)
         Hex.toHexString(FrameTransaction.encode(tx)) shouldBe Hex.toHexString(raw)
-        FrameTransaction.proofDigests(tx) shouldBe strs(v, "proofDigests").map(h => ByteString(hex(h)))
-        FrameTransaction.witnessHash(tx) shouldBe ByteString(hex(str(v, "witnessHash")))
+        kec256(raw).toSeq shouldBe hex(str(v, "payloadHash")).toSeq
         FrameTransaction.staticViolation(tx, eip7906 = false) shouldBe None
         // the 32-byte hash is the 40-byte hash's prefix
         str(v, "wideSigHash").take(2 + 64) shouldBe str(v, "sigHash")
@@ -104,28 +151,16 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
     }
   }
 
-  they should "give the mixed vector's signing preimage" taggedAs (UnitTest, ConsensusTest) in {
-    val mixed = vectors.find(str(_, "name") == "mixed").get
-    val tx = decodeRaw(hex(str(mixed, "rawTransaction")))
-    val preimage = hex(str(mixed \ "partial", "signingPreimage"))
-    Hex.toHexString(FrameTransaction.signingPreimage(tx)) shouldBe Hex.toHexString(preimage)
-    // EIP-8141 @ e20631d9 "Signature Hash": shake256(preimage, 40), "SHAKE256 with a 320-bit output", the vector's
-    // wideSigHash (also Python's hashlib.shake_256(preimage).digest(40)); "Its first 32 bytes are not keccak(preimage)."
-    FrameTransaction.signatureHash40(tx) shouldBe ByteString(hex(str(mixed, "wideSigHash")))
-    FrameTransaction.signatureHash40(tx) shouldBe
-      ByteString(hex("75b2e1573150e3d0cc2d5b46ba13fdd7ba00df71ab5a20c435dcbfecc587859cca816c66b7889430"))
-    FrameTransaction.signatureHash40(tx).take(32) shouldBe FrameTransaction.signatureHash(tx)
-    FrameTransaction.signatureHash(tx) should not be ByteString(kec256(preimage))
-  }
-
-  they should "give every vector's signature hashes and identifying hash" taggedAs (UnitTest, ConsensusTest) in {
+  they should "give every vector's signing preimage and signature hashes" taggedAs (UnitTest, ConsensusTest) in {
     vectors.foreach { v =>
       withClue(str(v, "name")) {
         val tx = decodeRaw(hex(str(v, "rawTransaction")))
-        FrameTransaction.signatureHash(tx) shouldBe ByteString(hex(str(v, "sigHash")))
+        val preimage = hex(str(v, "signingPreimage"))
+        Hex.toHexString(FrameTransaction.signingPreimage(tx)) shouldBe Hex.toHexString(preimage)
         FrameTransaction.signatureHash40(tx) shouldBe ByteString(hex(str(v, "wideSigHash")))
-        FrameTransaction.transactionHash(tx) shouldBe ByteString(hex(str(v, "txHash")))
-        hex(str(v, "rawTransaction")).toSignedTransaction.hash.value shouldBe ByteString(hex(str(v, "txHash")))
+        FrameTransaction.signatureHash(tx) shouldBe ByteString(hex(str(v, "sigHash")))
+        // "Its first 32 bytes are not keccak(preimage)."
+        FrameTransaction.signatureHash(tx) should not be ByteString(kec256(preimage))
       }
     }
   }
@@ -209,6 +244,21 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
     FrameTransaction.staticViolation(base.copy(nonce = BigInt(2).pow(64) - 1), eip7906 = false) shouldBe defined
   }
 
+  "the fee fields" should "each fit 128 bits, and the total gas 32 bits" taggedAs (UnitTest, ConsensusTest) in {
+    def violation(t: FrameTransaction) = FrameTransaction.staticViolation(t, eip7906 = false)
+    val limit = BigInt(2).pow(128)
+    violation(base.copy(maxFee = limit - 1, maxPriorityFeePerGas = limit - 1)) shouldBe None
+    violation(base.copy(maxFee = limit)) shouldBe Some("fee out of range")
+    violation(base.copy(maxPriorityFeePerGas = limit)) shouldBe Some("fee out of range")
+    val f = base.frames.last
+    def withStateLimit(n: BigInt) = base.copy(frames = base.frames.init :+ f.copy(stateLimit = n))
+    val room = FrameTransaction.TxMaxTotalGasLimit - FrameTransaction.maxGas(withStateLimit(0))
+    // the limit is itself encoded, and priced: step down past the bytes a wider limit adds
+    val largest = Iterator.iterate(room)(_ - 1).find(n => violation(withStateLimit(n)).isEmpty).get
+    FrameTransaction.maxGas(withStateLimit(largest)) should be <= FrameTransaction.TxMaxTotalGasLimit
+    violation(withStateLimit(largest + 1)).get should include("exceeds TX_MAX_TOTAL_GAS_LIMIT")
+  }
+
   "the static constraints" should "refuse mode 4 unless EIP-7906 is on, and more than 64 frames" taggedAs (
     UnitTest,
     ConsensusTest
@@ -262,7 +312,7 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
           .staticViolation(withProof.copy(frames = proof.copy(flags = flags) +: base.frames), eip7906 = false)
           .get should include("invalid PROOF flags")
       )
-    // The signature hash elides every proof to [claim, len(proof)]: replacing the proof keeps it.
+    // The signature hash elides every proof to its length: replacing the proof keeps it.
     val other = proof.copy(data = proof.data.take(66) ++ ByteString(Array.fill[Byte](65)(9)))
     FrameTransaction.signatureHash(withProof.copy(frames = other +: base.frames)) shouldBe
       FrameTransaction.signatureHash(withProof)
@@ -422,8 +472,8 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
     val split = bytes(72, 4)
     FrameTransaction.signatureHash(withProof(lengths(32, 40) ++ split)) should not be
       FrameTransaction.signatureHash(withProof(lengths(40, 32) ++ split))
-    // the preimage elides [claim, len(proof)]: the claim as encoded (a zero msg, not the hash), then 65
-    val elided = rlp.encode(RLPList(RLPValue(claim.toArray), RLPValue(Array[Byte](65))))
+    // the preimage elides to claim || u32be(len(proof)): the claim as encoded (a zero msg, not the hash), then 65
+    val elided = rlp.encode(RLPValue(claim.toArray ++ Array[Byte](0, 0, 0, 65)))
     FrameTransaction.signingPreimage(tx).toSeq.containsSlice(elided.toSeq) shouldBe true
     // and an invalid frame without a claim is still hashed, whole, without throwing
     val noClaim = withProof(ByteString(1))
@@ -448,4 +498,57 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
       FrameTransaction.tokensIn(data)
     // a frame with no claim (an invalid transaction) is priced as if all its data were the claim
     FrameTransaction.frameDataTokens(proofFrame(bytes(10))) shouldBe BigInt(10)
+  }
+
+  /** One frame's calldata floor, over a transaction that holds only that frame. */
+  private def floorOf(f: Frame): BigInt =
+    FrameTransaction.calldataFloorGas(decodeRaw(hex(str(vectors.head, "rawTransaction"))).copy(frames = Vector(f)))
+
+  "the calldata floor" should "price a protocol verifier's proof bytes at 48 and every other byte at 64" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // rlp: mode, flags 1 each, target 21, limits [23600, 0] 5, value 1, data 3 + 6,854, list header 3 = 6,889 bytes, of
+    // which the claim is 2 + 40 + 40 and the proof 6,772
+    val sphincs = Frame(
+      Frame.ModeProof,
+      0,
+      Some(FrameTransaction.LeanSphincsVerifier),
+      23600,
+      0,
+      0,
+      lengths(40, 40) ++ bytes(40, 1) ++ bytes(40) ++ bytes(6772, 1)
+    )
+    FrameTransaction.encodedFrameLength(sphincs) shouldBe 6889
+    floorOf(sphincs) shouldBe BigInt(344544) // 12,000 + 64 * 117 + 48 * 6,772
+    // rlp: 1 + 1 + 21 + 5 + 1 + (2 + 131) + 2 = 164 bytes; proof 65
+    val secp = Frame(
+      Frame.ModeProof,
+      0,
+      Some(FrameTransaction.Secp256k1Verifier),
+      3000,
+      0,
+      0,
+      lengths(32, 32) ++ bytes(32, 1) ++ bytes(32) ++ bytes(65, 1)
+    )
+    FrameTransaction.encodedFrameLength(secp) shouldBe 164
+    floorOf(secp) shouldBe BigInt(21456) // 12,000 + 64 * 99 + 48 * 65
+  }
+
+  it should "stay at 64 for a contract verifier, a proof frame without a target and any other mode" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val secp = Frame(
+      Frame.ModeProof,
+      0,
+      Some(FrameTransaction.Secp256k1Verifier),
+      3000,
+      0,
+      0,
+      lengths(32, 32) ++ bytes(32, 1) ++ bytes(32) ++ bytes(65, 1)
+    )
+    floorOf(secp.copy(target = Some(Address(0xc0de)))) shouldBe BigInt(22496) // 12,000 + 64 * 164
+    floorOf(secp.copy(target = None)) shouldBe BigInt(21216) // 12,000 + 64 * 144: a 1-byte target
+    floorOf(secp.copy(mode = Frame.ModeSender)) shouldBe BigInt(22496)
   }

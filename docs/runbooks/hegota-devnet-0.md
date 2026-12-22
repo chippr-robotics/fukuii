@@ -5,6 +5,9 @@ Heze on the consensus layer). It is an Ethereum (ETH) network only; nothing on E
 reset it or shut it down without notice, and the next Hegotá devnet will have a new genesis and its own entry. Use it
 to test Hegotá, not to keep anything.
 
+This branch, `hegota-devnet-1`, runs the next devnet's rules (tests-hegota-devnet@v1.0.0): a node built from it does not
+follow hegota-devnet-0 past a frame transaction. Use a build of the `hegota-devnet-0` branch.
+
 fukuii has it built in: no genesis file or chain config to fetch for the execution client. The consensus client still
 needs the devnet's published network configuration.
 

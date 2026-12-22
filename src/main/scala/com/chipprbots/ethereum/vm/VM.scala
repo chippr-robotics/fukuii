@@ -178,7 +178,7 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
               if transferLogs.isEmpty then precompileResult
               else precompileResult.copy(logs = transferLogs ++ precompileResult.logs)
             else
-              val (code, codeHash, delegationTarget) = resolveCode(context1.evmConfig, world1, recipientAddr)
+              val (code, codeHash, delegationTarget) = resolveCode(context1, world1, recipientAddr)
               ImportProfile.frame()
               val env = ExecEnv(context1, code, ownerAddr, codeHash)
 
@@ -207,10 +207,11 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
     * `resolveCode` gates on `IsPrague`; core-geth has no EIP-7702 at all).
     */
   private def resolveCode(
-      config: EvmConfig,
+      context: PC,
       world: W,
       addr: Address
   ): (ByteString, Option[ByteString], Option[Address]) =
+    val config = context.evmConfig
     val (code, hash) = world.getCodeAndHash(addr)
     if !config.eip7702Enabled then (code, hash, None)
     else
@@ -218,10 +219,13 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
       // the target's code and the address the frame must warm (it used to be parsed from a second getCode).
       // EIP-7851: from Bogotá an ECDSA-disabled indicator (`0xef0101`) executes its delegate's code too.
       config.delegationTarget(code) match
-        // EIP-8141: a delegation to a protocol verifier resolves to empty code, as one to a precompile does.
+        // EIP-8141: a delegation to a protocol verifier resolves to empty code, as one to a precompile does, whatever
+        // the target's account holds (execution-specs `disable_precompiles`; no chain can deploy code at either, so
+        // only a genesis or a fixture shows it). `isDefinedAt` honours an eth_call or eth_simulateV1 override that
+        // moves or replaces the precompile.
         case Some(target)
-            if config.eip8141Enabled && com.chipprbots.ethereum.domain.FrameTransaction.ProtocolVerifiers
-              .contains(target) =>
+            if config.eip8141Enabled && (com.chipprbots.ethereum.domain.FrameTransaction.ProtocolVerifiers
+              .contains(target) || PrecompiledContracts.isDefinedAt(context.copy(recipientAddr = Some(target)))) =>
           (ByteString.empty, None, Some(target))
         case Some(target) =>
           val (targetCode, targetHash) = world.getCodeAndHash(target)

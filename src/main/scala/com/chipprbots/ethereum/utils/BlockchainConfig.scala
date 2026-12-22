@@ -104,7 +104,7 @@ case class BlockchainConfig(
     // PROVISIONAL: the EIP leaves both TBD and the defaults are execution-specs' devnet values
     // (`BlockExecution.ValidatorPqRegistrationAddress` / `BuilderPqRegistrationAddress`), which the hegota-devnet
     // genesis may move (genesis-generator#358), so a chain overrides them here. `None` takes the default. Read only from
-    // Bogotá (`isEip8483Active`); no shipped chain declares either. ETH family only.
+    // Bogotá (`isEip8483Active`); hegota-devnet-0 declares both. ETH family only.
     validatorPqRegistrationAddress: Option[Address] = None,
     builderPqRegistrationAddress: Option[Address] = None,
     // Start price of the RPC gas price oracle (chain conf `gpo-default-price`, wei). `None` takes the chain family's
