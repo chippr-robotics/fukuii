@@ -26,11 +26,8 @@ import com.chipprbots.ethereum.vm.ProtocolVerifiers
 
 /** Spec 033 T007, slice P2: the public-mempool rules for a frame transaction that read no state (EIP-8141 @ 2a8d5a46,
   * "Mempool"): static constraints on the peer path, the validation-prefix shapes and caps, protocol-verifier claims
-  * before state, and `max_fee` as the cost. Static vectors are whole transactions from the tests-hegota-devnet@v0.1.0
-  * fixtures (`eip8141/fixtures-hegota-devnet-v0.1.0/SOURCE.md`). Their proof frames have the hegota-devnet-0 claim
-  * layout, `key (32) || msg (32) || proof`, which EIP-8141 @ e20631d9 (EIPs PR-12931) replaced with `k || m || key ||
-  * msg || proof` (B-1008): the fixture transactions with proof frames are now static violations, and the claims are
-  * tested on transactions signed here.
+  * before state, and `max_fee` as the cost. Claim and static vectors are whole transactions from the
+  * tests-hegota-devnet@v1.0.0 fixtures (`eip8141/fixtures-hegota-devnet-v1.0.0/SOURCE.md`).
   */
 class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
 
@@ -63,7 +60,7 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
     def tx: Try[FrameTransaction] = Try(FrameTransaction.decode(rlp.rawDecodeExact(raw.tail)))
 
   private val vectors: Seq[FixtureVector] =
-    val src = Source.fromResource("eip8141/fixtures-hegota-devnet-v0.1.0/frame-pool-vectors.txt")
+    val src = Source.fromResource("eip8141/fixtures-hegota-devnet-v1.0.0/frame-pool-vectors.txt")
     try
       src
         .getLines()
@@ -82,20 +79,30 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
 
   "the fixture vectors" should "be the counts SOURCE.md states, both verifiers present" taggedAs UnitTest in {
     (labelled("claims-hold").size, labelled("claim-fails").size, labelled("static-violation").size) shouldBe
-      (174, 29, 49)
+      (198, 34, 59)
     labelled("claims-hold").count(v => isLeanSphincs(v.tx.get)) shouldBe 8
     labelled("claim-fails").count(v => isLeanSphincs(v.tx.get)) shouldBe 12
   }
 
-  "a hegota-devnet-0 frame tx with proof frames" should "be a static violation at e20631d9: its proof data holds no claim" taggedAs UnitTest in {
-    // The devnet-0 `key || msg` claim does not parse as `k || m || key || msg` (B-1008): every one of these 203
-    // transactions, valid at 2a8d5a46 (static-valid, claims holding or failing), names a claim length outside 32..64,
-    // a zero key, or more bytes than its data has.
-    val misjudged = (labelled("claims-hold") ++ labelled("claim-fails")).flatMap { v =>
-      val static = FrameTransaction.staticViolation(v.tx.get, eip7906 = false)
-      // One vector, max_fee_at_max, breaks an earlier rule first: v1.0.0 bounds both fee fields by 2^128 (B-1102).
-      val expected = if v.source.contains("max_fee_at_max") then "fee out of range" else "claim"
-      Option.unless(static.exists(_.contains(expected)))(s"${v.source}: static $static")
+  "a frame tx from a block the fixture accepts" should "break no static constraint, and every protocol-verifier claim holds" taggedAs UnitTest in {
+    val misjudged = labelled("claims-hold").flatMap { v =>
+      val tx = v.tx.get
+      FrameTransaction
+        .staticViolation(tx, eip7906 = false)
+        .map(why => s"${v.source}: static $why")
+        .orElse(FramePoolAdmission.claimRejection(tx, warmAccess).map(r => s"${v.source}: ${r.message}"))
+    }
+    misjudged shouldBe empty
+  }
+
+  "a frame tx protocol_verifier_claims or protocol_verifier_gas rejects" should "fail a protocol-verifier claim, before any state is read" taggedAs UnitTest in {
+    val misjudged = labelled("claim-fails").flatMap { v =>
+      val tx = v.tx.get
+      val static = FrameTransaction.staticViolation(tx, eip7906 = false)
+      val claim = FramePoolAdmission.claimRejection(tx, warmAccess)
+      Option.when(static.isDefined || !claim.exists(_.isInstanceOf[Rejection.FrameClaim]))(
+        s"${v.source}: static $static, claim $claim"
+      )
     }
     misjudged shouldBe empty
   }

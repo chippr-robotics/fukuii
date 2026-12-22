@@ -42,7 +42,7 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * engine_forkchoiceUpdated runs: retry, skip, prune) with frame transactions in the pool.
   * [[EngineApiFramePoolBuildSpec]] builds strictly, so it never reaches that path.
   *
-  * The chain is a vendored tests-hegota-devnet@v0.1.0 Bogotá genesis (`eest-regression/bogota-frame-pool.json`, its
+  * The chain is a vendored tests-hegota-devnet@v1.0.0 Bogotá genesis (`eest-regression/bogota-frame-pool.json`, its
   * system contracts and the canonical expiry verifier), with three senders of this spec's own funded in it. The pool
   * holds, each admitted by the pool's local rules at the genesis (`TxAdmission.validateLocal`):
   *   - (a) a self-relay frame transaction the pool evaluates directly (secp256k1 proof, `self_verify`, a SENDER call);
@@ -107,7 +107,6 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
     given config: BlockchainConfig = EestBlockchainReplay
       .configFor(env.blockchainConfig, str(fixture \ "network"), bi(str(fixture \ "config" \ "chainid")))
       .flatMap(EestBlockchainReplay.withFixtureBlobSchedule(_, fixture))
-      .map(EestBlockchainReplay.withHegotaDevnet0Predeploys)
       .fold(err => throw new IllegalStateException(err), identity)
 
     val genesis: Block =

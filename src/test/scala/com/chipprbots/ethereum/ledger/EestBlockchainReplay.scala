@@ -148,15 +148,6 @@ object EestBlockchainReplay:
         )
     }
 
-  /** `config` with EIP-8483's registration predeploys at hegota-devnet-0's addresses, where a
-    * tests-hegota-devnet@v0.1.0 genesis holds them; the default is where v1.0.0 has them.
-    */
-  def withHegotaDevnet0Predeploys(config: BlockchainConfig): BlockchainConfig =
-    config.copy(
-      validatorPqRegistrationAddress = Some(Address("0x0000A087e18201ADFAb5f03b33Cb571F7E158344")),
-      builderPqRegistrationAddress = Some(Address("0x00001d225e8c1148b8f9C412a514727f9808ee20"))
-    )
-
   /** The fixture's own `config.blobSchedule` (EIP-7840, fork names capitalised, values hex), put through the chain-conf
     * loader exactly as a `blob-schedule` block (#1637): an Osaka or Amsterdam entry must equal the one it inherits, and
     * an entry is required for every scheduled blob fork. A fixture without one keeps `config`'s.
