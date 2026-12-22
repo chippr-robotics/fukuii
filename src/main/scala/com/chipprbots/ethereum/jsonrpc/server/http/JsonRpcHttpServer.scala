@@ -9,11 +9,10 @@ import org.apache.pekko.http.scaladsl.Http
 import org.apache.pekko.http.scaladsl.model.*
 import org.apache.pekko.http.scaladsl.server.*
 import org.apache.pekko.http.scaladsl.server.Directives.*
+import org.apache.pekko.util.ByteString
 
 import cats.effect.IO
-import cats.effect.Ref
 import cats.effect.unsafe.IORuntime
-import cats.syntax.all.*
 
 import scala.concurrent.Future
 import scala.concurrent.duration.*
@@ -34,6 +33,7 @@ import com.chipprbots.ethereum.healthcheck.HealthcheckResult
 import com.chipprbots.ethereum.jsonrpc.*
 import com.chipprbots.ethereum.jsonrpc.graphql.GraphQLService
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonSerializers
+import com.chipprbots.ethereum.jsonrpc.server.JsonRpcBatch
 import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController
 import com.chipprbots.ethereum.jsonrpc.server.http.JsonRpcHttpServer.JsonRpcHttpServerConfig
 import com.chipprbots.ethereum.tls.IdentityRules
@@ -192,8 +192,8 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
                 // not a request is answered as one, and a notification not at all. A batch of notifications only is
                 // answered with nothing, never an empty array (section 6).
                 onSuccess(answerBatch(controller, items).unsafeToFuture()) {
-                  case Nil       => complete(noAnswer)
-                  case responses => complete((StatusCodes.OK, responses))
+                  case Vector()  => complete(noAnswer)
+                  case responses => complete(HttpResponse(StatusCodes.OK, entity = JsonRpcBatch.entity(responses)))
                 }
               case single =>
                 JsonRpcRequest.fromJson(single) match
@@ -221,37 +221,16 @@ trait JsonRpcHttpServer extends Json4sSupport with Logger:
     */
   protected def batchDeadline: IO[Unit] = IO.sleep(config.batchTimeout)
 
-  /** The answers to a batch's elements, in order, none for a notification (B-1000).
-    *
-    * The calls run one after another, as go-ethereum runs them, under `config.batchTimeout` (rpc/handler.go
-    * `handleBatch`). When the deadline passes, the call in flight is cancelled and it and every call not yet run are
-    * answered -32002 "request timed out" with their own ids; the answers already computed are kept, an element that is
-    * not a request keeps its own refusal, and a notification still has no answer.
+  /** The answers to a batch's elements ([[JsonRpcBatch.answers]]), under `config.batchLimits` and
+    * `config.batchTimeout`, by the caller's controller.
     */
-  private[http] def answerBatch(controller: JsonRpcBaseController, items: List[JValue]): IO[List[JsonRpcResponse]] =
-    val parsed = items.map(JsonRpcRequest.fromJson).toVector
-    for
-      // the answer of each call that ran to its end, by position; a call cancelled by the deadline leaves no entry
-      done <- Ref.of[IO, Map[Int, JsonRpcResponse]](Map.empty)
-      run = parsed.zipWithIndex.traverse_ {
-        case (Right(request), i) =>
-          controller.handleRequest(request).flatMap(response => done.update(_.updated(i, response)))
-        case _ => IO.unit
-      }
-      _ <- IO.race(batchDeadline, run)
-      finished <- done.get
-    yield parsed.zipWithIndex.flatMap {
-      case (Left(refusal), _) => refusal
-      case (Right(request), i) =>
-        if request.isNotification then None
-        else
-          Some(
-            finished.getOrElse(
-              i,
-              JsonRpcResponse("2.0", None, Some(JsonRpcError.RequestTimeout), request.id.getOrElse(JNull))
-            )
-          )
-    }.toList
+  private[http] def answerBatch(controller: JsonRpcBaseController, items: List[JValue]): IO[Vector[ByteString]] =
+    JsonRpcBatch.answers(items, config.batchLimits, batchDeadline, serialization.write(_)) { item =>
+      JsonRpcRequest.fromJson(item) match
+        case Left(refusal) => IO.pure(refusal)
+        case Right(request) =>
+          controller.handleRequest(request).map(answer => Option.unless(request.isNotification)(answer))
+    }
 
   def handleRequest(request: JsonRpcRequest): StandardRoute = handleRequest(jsonRpcController, request)
 
@@ -443,6 +422,11 @@ object JsonRpcHttpServer extends Logger:
       */
     val batchTimeout: FiniteDuration = JsonRpcHttpServerConfig.DefaultBatchTimeout
 
+    /** How many requests a batch may have and how large its answers may be together
+      * (`network.rpc.http.batch-request-limit`, `batch-response-max-size`).
+      */
+    val batchLimits: JsonRpcBatch.Limits = JsonRpcBatch.Limits.Public
+
   object JsonRpcHttpServerConfig:
     /** Under pekko-http's default `request-timeout` of 20 s, after which the request is answered 503 whatever the route
       * is doing; go-ethereum's 29.9 s (WriteTimeout 30 s less 100 ms) would never fire here.
@@ -468,3 +452,14 @@ object JsonRpcHttpServer extends Logger:
         override val batchTimeout: FiniteDuration =
           if rpcHttpConfig.hasPath("batch-timeout") then rpcHttpConfig.getDuration("batch-timeout").toMillis.millis
           else DefaultBatchTimeout
+
+        override val batchLimits: JsonRpcBatch.Limits =
+          val default = JsonRpcBatch.Limits.Public
+          JsonRpcBatch.Limits(
+            maxRequests =
+              if rpcHttpConfig.hasPath("batch-request-limit") then rpcHttpConfig.getInt("batch-request-limit")
+              else default.maxRequests,
+            maxResponseBytes =
+              if rpcHttpConfig.hasPath("batch-response-max-size") then rpcHttpConfig.getLong("batch-response-max-size")
+              else default.maxResponseBytes
+          )

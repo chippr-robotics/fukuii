@@ -464,6 +464,12 @@ sudo systemctl start fukuii
 
 ### File Permissions
 
+Fukuii creates `node.key`, the keystore directory and every keystore file for their owner only (modes 0600 and 0700).
+At start it also takes group and other access away from a `node.key` or a keystore file that has it, for example one
+written by an earlier version or copied in by hand, and logs the change; a symbolic link is reported and left alone.
+It does not change the ownership of a file, or the mode of a keystore directory that already exists. On a filesystem
+without POSIX permissions (Windows) it cannot restrict the files, and warns once.
+
 **Secure sensitive files:**
 
 ```bash

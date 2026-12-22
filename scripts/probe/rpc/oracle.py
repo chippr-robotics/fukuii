@@ -27,6 +27,12 @@ PARSE_ERROR_IDS = (None,)
 # HTTP layer whatever it holds, a batch included, and a client still writing it may see the connection closed.
 ENTITY_LIMIT = 8 * 1024 * 1024
 
+# The most requests a batch may have on the public port, go-ethereum's default (B-1002). A batch past the port's limit is
+# refused whole, with one -32600 in an array; the Engine API's limit is 2,000, and generate.BATCH_SIZES has no size
+# between the two.
+BATCH_LIMIT = 1000
+INVALID_REQUEST = -32600
+
 
 def refusable(case) -> bool:
     """A body the server may refuse at the HTTP layer: not a JSON-RPC request at all, or past the entity limit."""
@@ -109,6 +115,12 @@ def _batch(case, body: Any) -> list[tuple[str, str]]:
         if isinstance(body, dict) and "error" in body:
             return _single(body, ...)  # a server may refuse a batch whole, with one error
         return [("error_shape", f"batch answered with a {type(body).__name__}")]
+    if case.batch > BATCH_LIMIT and len(body) == 1 and isinstance(body[0], dict):
+        problems = _single(body[0], ...)
+        if problems:
+            return problems
+        if body[0].get("error", {}).get("code") == INVALID_REQUEST:
+            return []
     if case.mutation == "batch" and len(body) != case.batch:
         return [("error_shape", f"{len(body)} answers to a batch of {case.batch}")]
     for item in body:

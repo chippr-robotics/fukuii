@@ -357,4 +357,6 @@ class PersonalService(
     case KeyStore.PassPhraseTooShort(minLength) => PassPhraseTooShort(minLength)
     case KeyStore.IOError(msg)                  => LogicError(msg)
     case KeyStore.DuplicateKeySaved             => LogicError("account already exists")
+    case KeyStore.KeyAddressMismatch            => LogicError("the key file does not hold this account's key")
+    case KeyStore.InvalidKeyFormat => LogicError("the account's key file is not a readable version 3 keystore file")
   }

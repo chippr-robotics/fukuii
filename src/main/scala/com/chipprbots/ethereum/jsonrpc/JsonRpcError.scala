@@ -75,6 +75,12 @@ object JsonRpcError extends JsonMethodsImplicits:
     * batch call that did not run, or did not finish, before the batch deadline (rpc/handler.go `handleBatch`).
     */
   val RequestTimeout: JsonRpcError = JsonRpcError(-32002, "request timed out", None)
+
+  /** A batch with more requests than the server takes, and what is left of a batch whose answers are already too large
+    * together (go-ethereum rpc/errors.go `errMsgBatchTooLarge` and `errcodeResponseTooLarge`).
+    */
+  val BatchTooLarge: JsonRpcError = JsonRpcError(-32600, "batch too large", None)
+  val ResponseTooLarge: JsonRpcError = JsonRpcError(-32003, "response too large", None)
   def LogicError(msg: String): JsonRpcError = JsonRpcError(-32000, msg, None)
   val AccountLocked: JsonRpcError = LogicError("account is locked or unknown")
 

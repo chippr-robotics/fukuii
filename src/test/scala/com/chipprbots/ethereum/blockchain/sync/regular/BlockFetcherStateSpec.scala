@@ -2,6 +2,8 @@ package com.chipprbots.ethereum.blockchain.sync.regular
 
 import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 
+import scala.concurrent.duration.*
+
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpecLike
 
@@ -101,30 +103,52 @@ class BlockFetcherStateSpec extends ScalaTestWithActorTestKit with AnyWordSpecLi
         UnitTest,
         SyncTest
       ) in {
-        val back = start.advancedToCanonicalHead(15, root).backToUnexecutedBranch(14, 6)
+        val back = start.advancedToCanonicalHead(15, root).backToUnexecutedBranch(14, 6, 0.seconds)
 
         back.nextDispatchBlock shouldBe 6
         back.nextDispatchBlock should be <= back.knownTop // so it is dispatched
         // named again every slot: the request in flight is not discarded
         val asking = back.withNewHeadersFetch(2)
-        asking.backToUnexecutedBranch(14, 6) shouldBe asking
+        asking.backToUnexecutedBranch(14, 6, 0.seconds) shouldBe asking
         // but a branch that leaves the chain lower still is gone back for
-        val lower = asking.backToUnexecutedBranch(11, 3)
+        val lower = asking.backToUnexecutedBranch(11, 3, 0.seconds)
         lower.nextDispatchBlock shouldBe 3
-        lower.backToUnexecutedBranch(11, 3) shouldBe lower
+        lower.backToUnexecutedBranch(11, 3, 0.seconds) shouldBe lower
         // a later move forward may be gone back from again
-        back.advancedToCanonicalHead(16, root).backToUnexecutedBranch(14, 6).nextDispatchBlock shouldBe 6
+        back.advancedToCanonicalHead(16, root).backToUnexecutedBranch(14, 6, 0.seconds).nextDispatchBlock shouldBe 6
+      }
+
+      "go back again, once a minute, while peers serve another chain past the branch (B-1106)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in {
+        val back = start.advancedToCanonicalHead(15, root).backToUnexecutedBranch(14, 6, 100.seconds)
+        // peers do not have the branch yet: they served the old chain, up to its top
+        val passed = back.withLastBlock(15)
+        passed.backToUnexecutedBranch(14, 6, 159.seconds) shouldBe passed
+        val again = passed.backToUnexecutedBranch(14, 6, 160.seconds)
+        again.lastBlock shouldBe 5
+        val passedAgain = again.withLastBlock(15)
+        passedAgain.backToUnexecutedBranch(14, 6, 219.seconds) shouldBe passedAgain
+        passedAgain.backToUnexecutedBranch(14, 6, 220.seconds).lastBlock shouldBe 5
+        // still below the branch: the request that will reach it is left alone
+        val below = back.withLastBlock(13).withNewHeadersFetch(1)
+        below.backToUnexecutedBranch(14, 6, 500.seconds) shouldBe below
+        // once a head is executed, a later one that is not is no longer the same wait
+        val executed = passed.advancedToCanonicalHead(15, root)
+        executed.wentBackAt shouldBe None
+        executed.backToUnexecutedBranch(14, 6, 500.seconds) shouldBe executed
       }
 
       "go back for no block fetching has yet to reach, or reached by itself (B-589)" taggedAs (UnitTest, SyncTest) in {
         val advanced = start.advancedToCanonicalHead(15, root)
         val fetched = BlockFetcherState.initial(importer, validators.blockValidator, 15)
 
-        advanced.backToUnexecutedBranch(16, 8) shouldBe advanced
-        fetched.backToUnexecutedBranch(14, 6) shouldBe fetched
+        advanced.backToUnexecutedBranch(16, 8, 0.seconds) shouldBe advanced
+        fetched.backToUnexecutedBranch(14, 6, 0.seconds) shouldBe fetched
         // after an invalidation the branch is ahead again
         val invalidated = advanced.invalidateBlocksFrom(5)._2
-        invalidated.backToUnexecutedBranch(14, 6) shouldBe invalidated
+        invalidated.backToUnexecutedBranch(14, 6, 0.seconds) shouldBe invalidated
       }
 
       "not move back" taggedAs (UnitTest, SyncTest) in {

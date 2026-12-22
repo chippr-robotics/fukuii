@@ -238,13 +238,15 @@ Each node has a unique identifier derived from its node key. To generate a custo
 
 ```bash
 # Generate a node key pair (private key on first line, public key on second line)
-./bin/fukuii cli generate-key-pairs > ~/.fukuii/etc/node.key
-chmod 600 ~/.fukuii/etc/node.key
+(umask 077 && ./bin/fukuii cli generate-key-pairs > ~/.fukuii/etc/node.key)
 ```
+
+`umask 077` makes the shell create the file for its owner only. A node key that its group or others can read is
+restricted to its owner when the node starts, with a log line that says so.
 
 The `generate-key-pairs` command outputs the private key on the first line and the public key (node ID) on the second line. Only the private key is used by Fukuii when starting; the public key line can be used to identify your node to others.
 
-If not provided, Fukuii generates a node key automatically on first start.
+If not provided, Fukuii generates a node key automatically on first start, readable and writable by its owner only.
 
 ## First Startup
 

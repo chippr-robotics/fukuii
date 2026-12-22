@@ -105,6 +105,19 @@ class PersonalServiceSpec
       personal.unlockAccount(UnlockAccountRequest(Address(42), "passphrase", None)).unsafeRunSync()
     res3 shouldEqual Left(InvalidPassphrase)
 
+  // B-1126: every keystore error has an answer. An unmapped one was a MatchError, so an internal error to the caller.
+  it should "answer a key file that holds another account's key, or is not a version 3 file" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    keyStore.unlockAccount.expects(*, *).returning(Left(KeyStore.KeyAddressMismatch))
+    personal.unlockAccount(UnlockAccountRequest(Address(42), "passphrase", None)).unsafeRunSync() shouldEqual
+      Left(LogicError("the key file does not hold this account's key"))
+
+    keyStore.unlockAccount.expects(*, *).returning(Left(KeyStore.InvalidKeyFormat))
+    personal.unlockAccount(UnlockAccountRequest(Address(42), "passphrase", None)).unsafeRunSync() shouldEqual
+      Left(LogicError("the account's key file is not a readable version 3 keystore file"))
+
   it should "return an error when trying to import an invalid key" taggedAs (UnitTest, RPCTest) in new TestSetup:
     val invalidKey = prvKey.tail
     val req: ImportRawKeyRequest = ImportRawKeyRequest(invalidKey, passphrase)
