@@ -789,9 +789,18 @@ class FramePoolDirectEvaluationSpec
       )
     )
     val announced = Seq((FrameTransaction.Type, wireSize(flagged), flagged.hash.value))
+    Seq("p2", "alternate").foreach(pool.connectPeer(_))
     pool.announce("p2", announced)
-    pool.deliver("p2", pool.nextRequest()._1, flagged)
+    val (first, _) = pool.nextRequest()
+    pool.announce("alternate", announced)
+    pool.deliver("p2", first, flagged)
     eventually(pool.rejected shouldBe Map("FrameStatic" -> 1L))
+    // not delivered: the peer that had announced it as well is asked
+    val (second, hashes) = pool.nextRequest()
+    hashes shouldBe Seq(flagged.hash.value)
+    // nor remembered: after the alternate sends the same, a new announcement is fetched
+    pool.deliver("alternate", second, flagged)
+    eventually(pool.rejected shouldBe Map("FrameStatic" -> 2L))
     pool.announce("p2", announced)
     pool.nextRequest()._2 shouldBe Seq(flagged.hash.value)
   }

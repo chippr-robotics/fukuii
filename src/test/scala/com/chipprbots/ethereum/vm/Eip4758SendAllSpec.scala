@@ -134,7 +134,21 @@ class Eip4758SendAllSpec extends AnyFlatSpec with Matchers with AmsterdamFixture
     lastOp(amsterdamOnlyHeader) shouldBe "SELFDESTRUCT"
   }
 
-  it should "keep an account created in the same transaction, which Amsterdam still deletes" taggedAs (
+  // Here for the frame-transaction harness: execution-specs `approve` checks the operands, then the memory expansion,
+  // then the static context.
+  "APPROVE in a static context of a SENDER frame" should "underflow, then run out of gas, then refuse the write" taggedAs (
+    VMTest,
+    ConsensusTest
+  ) in {
+    def error(code: ByteString, gas: BigInt = 1_000_000) =
+      run(Victim, world(Victim -> code), frameTx = true, static = true, gas = gas).error
+    error(bytes(0x5f, 0xaa)) shouldBe Some(StackUnderflow(1, 3))
+    // APPROVE(0, 0xffff, 3): 2,048 words of memory cost more than 1,000 gas
+    error(bytes(0x60, 3, 0x61, 0xff, 0xff, 0x5f, 0xaa), gas = 1000) shouldBe Some(OutOfGas)
+    error(bytes(0x60, 3, 0x5f, 0x5f, 0xaa)) shouldBe Some(OpCodeNotAvailableInStaticContext(0xaa.toByte))
+  }
+
+  "SENDALL" should "keep an account created in the same transaction, which Amsterdam still deletes" taggedAs (
     VMTest,
     ConsensusTest
   ) in {
