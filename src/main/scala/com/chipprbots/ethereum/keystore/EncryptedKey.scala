@@ -11,6 +11,9 @@ import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.keystore.EncryptedKey.*
 
 object EncryptedKey:
+  /** The only Web3 Secret Storage version this keystore reads and writes. */
+  val Version = 3
+
   val AES128CTR = "aes-128-ctr"
   val AES128CBC = "aes-128-cbc"
   val Scrypt = "scrypt"
@@ -23,10 +26,8 @@ object EncryptedKey:
   case class CryptoSpec(cipher: String, ciphertext: ByteString, iv: ByteString, kdfParams: KdfParams, mac: ByteString)
 
   def apply(prvKey: ByteString, passphrase: String, secureRandom: SecureRandom): EncryptedKey =
-    val version = 3
     val uuid = UUID.randomUUID()
-    val pubKey = crypto.pubKeyFromPrvKey(prvKey)
-    val address = Address(crypto.kec256(pubKey))
+    val address = addressOf(prvKey)
 
     val salt = crypto.secureRandomByteString(secureRandom, 32)
     val kdfParams = ScryptParams(salt, 1 << 18, 8, 1, 32) // params used by Geth
@@ -40,7 +41,11 @@ object EncryptedKey:
     val mac = createMac(dk, ciphertext)
 
     val cryptoSpec = CryptoSpec(cipherName, ciphertext, iv, kdfParams, mac)
-    EncryptedKey(uuid, address, cryptoSpec, version)
+    EncryptedKey(uuid, address, cryptoSpec, Version)
+
+  /** The address of the account `prvKey` controls. */
+  def addressOf(prvKey: ByteString): Address =
+    Address(crypto.kec256(crypto.pubKeyFromPrvKey(prvKey)))
 
   private def getCipher(cipherName: String): SymmetricCipher =
     Map(AES128CBC -> crypto.AES_CBC, AES128CTR -> crypto.AES_CTR)(cipherName.toLowerCase)

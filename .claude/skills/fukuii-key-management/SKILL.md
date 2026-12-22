@@ -26,9 +26,14 @@ permissions, and confirm intent before generating or overwriting `node.key`.
 | :-- | :-- |
 | `fukuii cli generate-private-key` | Emit a new random secp256k1 private key |
 | `fukuii cli generate-key-pairs [n]` | Emit `n` key pairs (priv on line 1, pub/node-id on line 2) |
-| `fukuii cli derive-address <private-key>` | Derive the account/address from a private key |
-| `fukuii cli encrypt-key --passphrase <p> <private-key>` | Produce an encrypted keystore entry |
-| `fukuii cli generate-allocs --balance <b> [--key …] [--address …]` | Genesis `alloc` JSON |
+| `fukuii cli derive-address --key-file <path>` | Derive the account/address from a private key |
+| `fukuii cli encrypt-key --key-file <path> [--passphrase-file <path>]` | Produce an encrypted keystore entry |
+| `fukuii cli generate-allocs --balance <b> --address <a> …` | Genesis `alloc` JSON |
+
+> **Secrets come from a file or standard input** (`--key-file`, `--passphrase-file`; the path `-` is standard input),
+> never from the command line: an argument is in the shell history and the process list. The older argument forms
+> (`derive-address <private-key>`, `encrypt-key --passphrase <p> <private-key>`, `generate-allocs --key`) still work
+> and warn on standard error; do not use them. Results go to standard output only; a usage error exits 2.
 
 > There is **no** `import-key`, `compact-database`, or other subcommand beyond
 > the five above. Don't invent flags — check `fukuii cli <cmd> --help`.
@@ -39,7 +44,10 @@ permissions, and confirm intent before generating or overwriting `node.key`.
 2. **Generate** (🔴) — pick the subcommand above. For a node identity, the public
    line of `generate-key-pairs` is the node ID used in enodes.
 3. **Encrypt before storing** — for account keys, `encrypt-key` then place the
-   resulting file under `~/.fukuii/<network>/keystore/` with tight permissions.
+   resulting file under `~/.fukuii/<network>/keystore/` with tight permissions
+   (redirect under `umask 077`; the node also restricts a group- or other-readable
+   key file to its owner at start). The keystore reads version 3 files only, and
+   refuses to unlock a file whose key does not match the account it names.
 4. **Back up immediately** (🔴) — keys are unrecoverable; copy to secure off-box
    storage per `fukuii-backup-restore` before relying on them.
 5. **Never** reuse, commit, or paste private keys; rotate if exposure is suspected.
