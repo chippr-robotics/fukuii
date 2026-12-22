@@ -546,6 +546,31 @@ class FramePoolPeerDebtSpec
     evaluator.count.get shouldBe 1
   }
 
+  it should "disconnect the peers that supplied it while it was verified, and none if it holds (B-1109)" taggedAs UnitTest in {
+    def verdictFor(rejection: Option[Rejection]): Pool =
+      val k = newKey()
+      val gated = new Gated
+      val pool = new Pool(Map(Address(k) -> funded()), gated, noNodeShare)
+      Seq("p1", "p2", "p3").foreach(pool.connectPeer(_))
+      val tx = selfRelay(k)
+      pool.broadcast("p1", tx)
+      eventually(gated.size shouldBe 1)
+      pool.broadcast("p2", tx)
+      pool.bookkeeping
+      gated.answer(0, Verdict(rejection, 1.milli.toNanos))
+      pool.bookkeeping
+      gated.size shouldBe 1
+      pool
+    val refused = verdictFor(Some(Rejection.FrameClaim(0)))
+    Seq.fill(2)(
+      refused.peerManager.expectMessageType[PeerManagerActor.DisconnectPeerFireAndForgetCmd].peerId
+    ) shouldBe Seq(PeerId("p1"), PeerId("p2"))
+    refused.peerManager.expectNoMessage(100.millis)
+    val held = verdictFor(None)
+    eventually(held.pooled.size shouldBe 1)
+    held.peerManager.expectNoMessage(100.millis)
+  }
+
   "a claim refused because its verifier threw" should "be counted, not disconnect the peer: the fault may be this node's (B-1109)" taggedAs UnitTest in {
     val k = newKey()
     val gated = new Gated

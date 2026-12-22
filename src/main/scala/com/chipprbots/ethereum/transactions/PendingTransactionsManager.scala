@@ -547,6 +547,12 @@ object PendingTransactionsManager:
       */
     val disprovedFrames = new RefusedHashes(RefusedFrameMemory, RefusedFrameMemoryAge, clock)
 
+    /** The peers that supplied a payload while another peer's copy of it was waiting for its verdict: disconnected with
+      * that peer if a claim of it does not hold (B-1109). Entries of payloads no longer waiting go at the next
+      * addition, so there are never more than payloads waiting.
+      */
+    var laterSuppliers: Map[ByteString, Set[PeerId]] = Map.empty
+
     /** The other transactions a peer delivered that this pool refused for a reason that stays true
       * ([[TxFloodControl.remembered]]): not fetched again when announced again, so the node does not fetch what it will
       * refuse and then count the refusal against the next honest peer that answers (B-884). Same bound and lifetime as
@@ -1177,6 +1183,15 @@ object PendingTransactionsManager:
           peerId,
           hashes.groupMapReduce(h => floodAside.getOrElse(h, TxFloodControl.Outcome.Counted))(_ => 1)(_ + _)
         )
+
+    def noteLaterSupplier(frames: Seq[SignedTransactionWithSender], peerId: PeerId): Unit =
+      def waiting(hash: ByteString): Boolean =
+        frameQueue.holds(hash) || parkedFrames.contains(hash) || heldVerdict(hash)
+      val again = frames.iterator.map(_.tx.payloadHash.value).filter(waiting).toSet
+      if again.nonEmpty then
+        laterSuppliers = again.foldLeft(laterSuppliers.filter((hash, _) => waiting(hash))) { (all, hash) =>
+          all.updated(hash, all.getOrElse(hash, Set.empty) + peerId)
+        }
 
     def reportOutcomes(peerId: PeerId, counts: Map[TxFloodControl.Outcome, Int]): Unit =
       if flood.enabled && counts.nonEmpty && connectedPeers.contains(peerId) then
@@ -2712,8 +2727,11 @@ object PendingTransactionsManager:
         // the other announcers kept for a parked delivery (its own announcements are forgotten by then)
         keptAlternates: Map[ByteString, Seq[PendingAnnouncements.Announcement]] = Map.empty
     ): Set[ByteString] =
+      noteLaterSupplier(frames, peerId)
       if frames.isEmpty then Set.empty
       else if !frameGateOpen then
+        val disproved = frames.count(stx => disprovedFrames.contains(stx.tx.payloadHash.value))
+        if disproved > 0 then reportOutcomes(peerId, Map(TxFloodControl.Outcome.Invalid -> disproved))
         val debtor = debtorOverride.getOrElse(debtorOf(peerId))
         val pool = pendingTransactions.asMap()
         val overflow = Set.newBuilder[ByteString]
@@ -3214,8 +3232,11 @@ object PendingTransactionsManager:
                 // that may be the verifier's fault. A prefix refused at the pool's head is a refusal like any other
                 val outcome =
                   if verdict.crash.isDefined then TxFloodControl.Outcome.Counted else TxFloodControl.outcome(r)
-                if outcome == TxFloodControl.Outcome.Invalid then disprovedFrames.add(hash)
                 reportOutcomes(job.peer, Map(outcome -> 1))
+                if outcome == TxFloodControl.Outcome.Invalid then
+                  disprovedFrames.add(hash)
+                  (laterSuppliers.getOrElse(hash, Set.empty) - job.peer).foreach(reportOutcomes(_, Map(outcome -> 1)))
+                laterSuppliers -= hash
                 // by what the relayer could have found on its own (claims, a forbidden operation: the factor; a
                 // state-dependent simulated refusal: its measured time once)
                 val nanos =
@@ -4469,6 +4490,7 @@ object PendingTransactionsManager:
           knownTransactions.clear()
           refusedFrames.clear()
           disprovedFrames.clear()
+          laterSuppliers = Map.empty
           refusedTxs.clear()
           pendingAnnouncements.clear()
           cellFetches = Map.empty
