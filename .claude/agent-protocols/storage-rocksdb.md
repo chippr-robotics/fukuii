@@ -257,6 +257,11 @@ EphemDataSource   — tests (wraps HashMap)
 Namespace (byte prefix) → Column Family handle
 ```
 
+The offline chain import puts a `WriteBackDataSource` between the two (B-1128): writes are merged in memory and flushed
+as one atomic batch, never entry by entry, so the disk is always a prefix of the `update` calls. So do not match on
+`RocksDbDataSource` outside `db/dataSource/`: use `WriteBackDataSource.rocksDb` (statistics, compaction),
+`flushedRocksDb` or `seekFrom` (a scan the contract has no name for), or the read misses what is buffered.
+
 Storages (db/storage/) are typed wrappers over DataSource that add serialization
 (`RocksDbStorage[K, V]`). Always use the typed wrapper, not raw DataSource, when
 the type is known.

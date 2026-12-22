@@ -5,6 +5,7 @@ import org.apache.pekko.util.ByteString
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.dataSource.BufferedEphemDataSource
 import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
@@ -63,6 +64,9 @@ trait LayerChains:
 
     def disk: Disk = allRows(rows)
     def everything: Map[ByteString, ByteString] =
+      source match
+        case buffered: BufferedEphemDataSource => buffered.buffer.flush()
+        case _                                 => ()
       source.storage.map((key, value) => ByteString(key.array()) -> ByteString(value))
 
     /** The rows a state is, by a walk of its raw nodes on the hash store. */

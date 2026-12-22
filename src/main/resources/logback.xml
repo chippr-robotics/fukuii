@@ -179,6 +179,8 @@
          a successful export said nothing at all (B-620). -->
     <logger name="com.chipprbots.ethereum.blockchain.data.ChainExporter$" level="INFO" />
     <logger name="com.chipprbots.ethereum.blockchain.data.ChainImporter" level="INFO" />
+    <!-- The import's write-back buffer (B-1128): one line a flush, which says the block the disk now holds. -->
+    <logger name="com.chipprbots.ethereum.db.dataSource.WriteBackDataSource" level="INFO" />
     <!-- Private key files (B-1126): "restricted to its owner", "could not be restricted", "is a symbolic link", and the
          one warning on a filesystem without POSIX permissions. Under the ERROR root an operator whose key file stayed
          readable by others was told nothing. The `$` is the object's class name, which is what Logger names. -->

@@ -160,6 +160,11 @@ trait StorageBuilder:
     )(built.dataSource.close())
     built
 
+  /** Whether the storages are built to buffer a bulk import's writes (`RocksDbDataSourceComponent`): the offline chain
+    * tool alone. A running node writes every block as it is imported.
+    */
+  protected def writesMayBeBuffered: Boolean = false
+
   private def buildStorages(): DataSourceComponent & StoragesComponent & PruningModeComponent =
     instanceConfig.Db.dataSource match
       case "rocksdb" =>
@@ -168,6 +173,7 @@ trait StorageBuilder:
           with Storages.DefaultStorages
           with InstanceConfigProvider:
           override def instanceConfig: InstanceConfig = self.instanceConfig
+          override protected def writesMayBeBuffered: Boolean = self.writesMayBeBuffered
           // The guard as the node's configuration has it, the value its capabilities are made from, not the
           // process-wide `Config` the default reads (a node built from another config, as in tests, differs).
           override protected def statePathLive: Boolean = self.instanceConfig.statePathLive

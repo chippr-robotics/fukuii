@@ -488,12 +488,18 @@ class RocksDbDataSource(
         throw RocksDbDataSourceException(s"scanRange failed for namespace $namespace", error)
     finally dbLock.readLock().unlock()
 
-  private def doWrite(dataSourceUpdates: Seq[DataUpdate], sync: Boolean): Unit =
+  /** [[update]] or [[updateSync]] for a large batch of about `payloadBytes`: its memory is reserved at once, where a
+    * batch that grows doubles, and holds the old copy beside the new one while it does (B-1128).
+    */
+  private[dataSource] def writeReserving(updates: Seq[DataUpdate], sync: Boolean, payloadBytes: Long): Unit =
+    doWrite(updates, sync, payloadBytes.min(Int.MaxValue.toLong).toInt)
+
+  private def doWrite(dataSourceUpdates: Seq[DataUpdate], sync: Boolean, reservedBytes: Int = 0): Unit =
     dbLock.writeLock().lock()
     try
       assureNotClosed()
       withResources(new WriteOptions().setSync(sync)) { writeOptions =>
-        withResources(new WriteBatch()) { batch =>
+        withResources(new WriteBatch(reservedBytes)) { batch =>
           dataSourceUpdates.foreach {
             case DataSourceUpdate(namespace, toRemove, toUpsert) =>
               toRemove.foreach { key =>
