@@ -20,9 +20,7 @@ import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
   * committed, so it can never outlive them (the WAL replays as a prefix). Beyond that it depends on the mode:
   *   - `deferredMerkleization = false` (production, sync.conf): additionally, the account's storage trie was built from
   *     those slots, its computed root equalled `storageRoot`, and its nodes were handed to node storage before the
-  *     marker was staged. They are on disk under the Path scheme (PathNodeStorage writes through) and under the Hash
-  *     scheme with archive/basic pruning. Under Hash + cached ("inmemory") pruning they would sit in an in-memory
-  *     cache, so SNAPSyncController does not record markers in that combination.
+  *     marker was staged. They are on disk: `PathNodeStorage` writes through.
   *   - `deferredMerkleization = true` (the constructor default): no trie is built during the download and no root is
   *     checked; the marker vouches for the flat slots only. The storage trie nodes come from healing (a resume always
   *     forces the full healing walk), exactly as they would have without a restart.

@@ -343,8 +343,8 @@ object SNAPSyncMetrics extends MetricsContainer:
   final private val StorageBackpressureGauge =
     metrics.registry.gauge("snapsync.storage.backpressure.gauge", new AtomicLong(0L))
 
-  /** Number of per-account streaming storage tries currently held in memory. Each instance is bounded to ~8 MiB by
-    * `SnapHashTrie.DefaultBatchSizeBytes`, so this × 8 MiB is the worst-case storage-processing heap footprint.
+  /** Number of per-account streaming storage tries currently held in memory. Each `SnapPathTrie` holds only its open
+    * right-hand spine.
     */
   final private val StoragePendingTriesGauge =
     metrics.registry.gauge("snapsync.storage.pending_tries.size.gauge", new AtomicLong(0L))

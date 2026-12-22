@@ -9,15 +9,13 @@ enum HealRequestKind:
 
 /** One heal request (spec 022 D2, data-model.md "Heal request"): a trie node that healing must store, and where.
   *
-  * Under the Path scheme a request is one trie POSITION, keyed by [[HealRequest.positionKey]]: the same node needed at
-  * two positions (the identical storage tries of two accounts, say) is two requests, so neither position can be lost to
-  * a de-duplication by hash. Under the Hash scheme a request is one NODE, keyed by its hash: storage is
-  * content-addressed, so a node shared by several parents is stored once and requested once; its parents are counted as
-  * edges in [[HealRequestBook]].
+  * A request is one trie POSITION, keyed by [[HealRequest.positionKey]]: the same node needed at two positions (the
+  * identical storage tries of two accounts, say) is two requests, so neither position can be lost to a de-duplication
+  * by hash.
   *
   * @param key
-  *   Path: the position key; Hash: the node hash. One `ByteString`, never a `Seq` (a `Seq[ByteString]` key hashes with
-  *   `MurmurHash3.seqHash`, which showed up in the Mordor heal profile).
+  *   the position key. One `ByteString`, never a `Seq` (a `Seq[ByteString]` key hashes with `MurmurHash3.seqHash`,
+  *   which showed up in the Mordor heal profile).
   * @param hash
   *   the keccak256 the stored node must have. A served node is accepted only when its keccak equals it (the spec 004
   *   consensus-safety invariant), and responses are matched by it: hash to every request waiting on it.
@@ -34,8 +32,7 @@ final case class HealRequest(
     key: ByteString,
     hash: ByteString,
     pathset: Seq[ByteString],
-    depth: Int,
-    positional: Boolean = false
+    depth: Int
 ):
   def kind: HealRequestKind = if pathset.size > 1 then HealRequestKind.StorageNode else HealRequestKind.AccountNode
 
@@ -47,8 +44,8 @@ object HealRequest:
   private val AccountTrieTag: Byte = 0
   private val StorageTrieTag: Byte = 1
 
-  /** The Path-scheme request key of the position `pathset` names: a trie tag, then, for a storage trie, the owning
-    * account hash (32 bytes), then the HP-encoded path. The same layout as the frontier walk's location key
+  /** The request key of the position `pathset` names: a trie tag, then, for a storage trie, the owning account hash (32
+    * bytes), then the HP-encoded path. The same layout as the frontier walk's location key
     * (`FrontierRebuildBfs.locationKey`).
     *
     * The tag keeps the two tries apart: a 64-nibble account path HP-encodes to 33 bytes, as long as an account hash
@@ -74,15 +71,11 @@ object HealRequest:
     if compact.isEmpty then 0
     else 2 * (compact.length - 1) + ((compact.head >> 4) & 1)
 
-  /** The Path-scheme request for `hash` at `pathset`. */
+  /** The request for `hash` at `pathset`. */
   def atPosition(pathset: Seq[ByteString], hash: ByteString): HealRequest =
-    HealRequest(positionKey(pathset), hash, pathset, depthOf(pathset), positional = true)
+    HealRequest(positionKey(pathset), hash, pathset, depthOf(pathset))
 
-  /** The Hash-scheme request for the node `hash`, fetched from `pathset`. */
-  def ofNode(pathset: Seq[ByteString], hash: ByteString): HealRequest =
-    HealRequest(hash, hash, pathset, depthOf(pathset))
-
-/** What the bytes stored at a Path-scheme position say about the node expected there (spec 022 FR-008, geth `hasNode`).
+/** What the bytes stored at a position say about the node expected there (spec 022 FR-008, geth `hasNode`).
   */
 enum PathPresence:
   /** Nothing is stored at the position. */

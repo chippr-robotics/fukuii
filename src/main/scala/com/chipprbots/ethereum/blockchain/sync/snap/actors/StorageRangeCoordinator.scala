@@ -27,7 +27,6 @@ import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
 import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.db.storage.ExcludedAccount
 import com.chipprbots.ethereum.db.storage.ExcludedReason
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
@@ -36,8 +35,8 @@ import com.chipprbots.ethereum.network.p2p.messages.SNAP.*
 import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 
 // The call-site map for the snap-split verify adoption mode (spec 016 T067, C-S2): the dropped parameter and the
-// StateIngest member that replaces it. `mptStorage` (the core's per-pivot trie store) and `snapProgressStorage` (the
-// per-spawn cursor store) stay explicit parameters: session values, not capabilities (the named FR-042 exception, user
+// StateIngest member that replaces it. `snapProgressStorage` (the
+// per-spawn cursor store) stays an explicit parameter: a session value, not a capability (the named FR-042 exception, user
 // decisions 2026-10-13).
 // adopt-map: pathNodeStorage -> pathNodes
 // `flatSlotStorage` (C-S3, T068) maps to `flatSlots` by the capability's own map entry in StateIngest.scala.
@@ -54,8 +53,6 @@ import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
   *   Network manager
   * @param requestTracker
   *   Request tracker
-  * @param mptStorage
-  *   MPT storage
   * @param maxAccountsPerBatch
   *   Max accounts per batch
   * @param maxInFlightRequests
@@ -71,7 +68,6 @@ private[actors] class StorageRangeCoordinatorImpl(
     initialStateRoot: ByteString,
     val networkPeerManager: org.apache.pekko.actor.typed.ActorRef[NetworkPeerManagerActor.Command],
     val requestTracker: SNAPRequestTracker,
-    val mptStorage: MptStorage,
     val maxAccountsPerBatch: Int,
     val maxInFlightRequests: Int,
     val requestTimeout: FiniteDuration,
@@ -87,14 +83,12 @@ private[actors] class StorageRangeCoordinatorImpl(
     // the design discussion.
     backpressureHighWatermark: Int = 100000,
     backpressureLowWatermark: Int = 50000,
-    // Streaming storage-trie cap: how many per-account `SnapHashTrie` instances may be live at
-    // once. The trie wrapper bounds each instance to ~8 MiB (DefaultBatchSizeBytes), so the
-    // worst-case storage-processing footprint is `maxConcurrentStorageAccounts × 8 MiB`. Default
-    // 256 → ~2 GiB ceiling, independent of chain size. Raise via sync.conf if the peer pool
+    // Streaming storage-trie cap: how many per-account `SnapPathTrie` instances may be live at
+    // once. Each holds its open right-hand spine only (its finished nodes go to `trieNodeWrites`,
+    // committed after each response), so the footprint follows this, not chain size. Raise via sync.conf if the peer pool
     // can justify a larger working set; lower if running with smaller `-Xmx`.
     val maxConcurrentStorageAccounts: Int = 256,
     val snapProgressStorage: Option[SnapSyncProgressStorage] = None,
-    val storageScheme: StorageScheme = StorageScheme.Hash,
     val stateIngest: StateIngest,
     // Persist a completion marker per fully-downloaded account (SnapStorageDoneStorage) so a resume re-queues only
     // unfinished storage tasks. Off by default: only SNAPSyncController's account-phase and recovery coordinators read
@@ -336,17 +330,16 @@ private[actors] class StorageRangeCoordinatorImpl(
   // Streaming storage-trie construction (replaces the legacy two-phase Phase 1 slot buffer)
   // ========================================
   //
-  // Per-account `SnapHashTrie` instances stream verified slots straight into a bounded
-  // stack-trie. The wrapper auto-flushes emitted nodes to RocksDB at the 8 MiB threshold
-  // (`SnapHashTrie.DefaultBatchSizeBytes`), so a contract with millions of slots never holds
-  // more than ~8 MiB of buffered nodes in heap. When the account's full storage range has
-  // been served, `commit()` finalises the right boundary, flushes the remaining batch, and
-  // returns the trie root. Aborted accounts (pivot refresh, max-empty skip, force-complete)
-  // call `reset()`; partially-flushed content-addressed nodes are left on disk and unreferenced
-  // until pruning collects them — they don't have to be rolled back.
+  // Per-account `SnapPathTrie` instances stream verified slots straight into a bounded
+  // stack-trie. Emitted nodes go to `trieNodeWrites`, which is committed as one batch after
+  // each applied response, so a contract with millions of slots never holds more than one
+  // response's nodes in heap. When the account's full storage range has been served,
+  // `commit()` finalises the right boundary and returns the trie root. Aborted accounts
+  // (pivot refresh, max-empty skip, force-complete) call `reset()`, which deletes the stubs of
+  // the open right boundary; the complete nodes below stay at their positions, and healing
+  // verifies them there.
   //
-  // Memory ceiling: `maxConcurrentStorageAccounts × 8 MiB` (default 256 × 8 MiB = 2 GiB),
-  // **regardless of chain size**. Replaces the pre-PR pattern where per-account
+  // Memory follows `maxConcurrentStorageAccounts`, **regardless of chain size**. Replaces the pre-PR pattern where per-account
   // `ArrayBuffer[(slotHash, slotValue)]` grew proportional to contract size and total
   // concurrent-contract count, OOM'ing ETC mainnet at ~12M accounts on -Xmx3g.
 
@@ -508,7 +501,7 @@ private[actors] class StorageRangeCoordinatorImpl(
       .orElse(processingPool.map(pool => ExecutionContext.fromExecutorService(pool)))
       .getOrElse(ExecutionContext.parasitic)
 
-  /** Storage-trie node writes (Path scheme) not yet committed; see flushTrieNodeWrites. */
+  /** Storage-trie node writes not yet committed; see flushTrieNodeWrites. */
   val trieNodeWrites: ArrayBuffer[DataUpdate] = mutable.ArrayBuffer.empty[DataUpdate]
 
   // Per-applied-response timings for the [STORAGE-PERF] line.
@@ -707,11 +700,9 @@ private[actors] class StorageRangeCoordinatorImpl(
     * `storage-writer-dispatcher`: its end sends `TaskFileSwept`, and that brings back whatever was waiting. False when
     * it cannot run:
     *   - no file, or no done markers (without which the file would name every account), after a restart: the run has
-    *     lost track (spec 022 T050a), and what the restart lost is left to the walk and the scan. No done markers is
-    *     Hash under `pruning.mode = inmemory` (`HealInvariant.doneMarkersHold`), where no invariant marker stands to
-    *     withdraw; what counts there is the debt, or a lazy hand-off writes `storageRecoveryDone` over what was lost
-    *     (forge). True, as if a sweep ran, when that could not be written: the phase does not end over it, and the next
-    *     check or force-complete comes back here;
+    *     lost track (spec 022 T050a), and what the restart lost is left to the walk and the scan. (No done markers is a
+    *     coordinator the controller did not spawn.) True, as if a sweep ran, when that could not be written: the phase
+    *     does not end over it, and the next check or force-complete comes back here;
     *   - either of those on a coordinator that has not restarted: its own force-complete during the account phase
     *     (peers not serving storage), which has no file yet. It holds all it was given, and has recorded it. Nothing is
     *     lost, so the marker stays. Said at WARN.
@@ -1396,19 +1387,13 @@ object StorageRangeCoordinator:
             maxPendingBytes = if maxBytes > 0 then maxBytes else Long.MaxValue
           )
 
-  /** One storage-trie node write a worker recorded for the coordinator to replay (Path scheme). */
+  /** One storage-trie node write a worker recorded for the coordinator to replay. */
   private[actors] enum PathNodeOp:
     case Put(path: Array[Byte], blob: Array[Byte])
     case Delete(path: Array[Byte])
 
   /** The trie of an account served whole in one response, built by a worker: its node writes and root. */
-  private[actors] enum PrebuiltStorageTrie:
-    case Path(ops: Vector[PathNodeOp], rootHash: ByteString)
-    case Hash(batches: Vector[Seq[(ByteString, Array[Byte])]], rootHash: ByteString)
-
-    def root: ByteString = this match
-      case Path(_, r) => r
-      case Hash(_, r) => r
+  final private[actors] case class PrebuiltStorageTrie(ops: Vector[PathNodeOp], root: ByteString)
 
   /** A worker's result for one response.
     *
@@ -1430,10 +1415,10 @@ object StorageRangeCoordinator:
       outcome: Try[VerifiedStorageResponse]
   ) extends Command
 
-  /** One buffered storage-trie node write (Path scheme): what `PathNodeStorage.storageNodeUpsert` /
-    * `storageNodeRemoval` return, held in the coordinator's `trieNodeWrites` until `flushTrieNodeWrites` commits the
-    * batch. A name for the module state interface, so the module file needs no raw `DataSource` import (spec 016 C-S2);
-    * the raw type stays in this file, whose import is baselined.
+  /** One buffered storage-trie node write: what `PathNodeStorage.storageNodeUpsert` / `storageNodeRemoval` return, held
+    * in the coordinator's `trieNodeWrites` until `flushTrieNodeWrites` commits the batch. A name for the module state
+    * interface, so the module file needs no raw `DataSource` import (spec 016 C-S2); the raw type stays in this file,
+    * whose import is baselined.
     */
   private[actors] type TrieNodeWrite = DataUpdate
 
@@ -1504,13 +1489,13 @@ object StorageRangeCoordinator:
     MerkleProofVerifier(task.storageRoot).verifyStorageRange(accountSlots, proof, task.next, storageEndHash)
 
   /** The off-actor job: verify every served account of a response and, for an account served whole (first chunk, no
-    * proof), build its trie with the coordinator's scheme. Pure: reads only its arguments.
+    * proof), build its trie. Pure: reads only its arguments.
     */
   private[actors] def verifyServedSlots(
       tasks: Seq[StorageTask],
       response: StorageRanges,
       skipAccounts: Set[ByteString],
-      prebuildScheme: Option[StorageScheme]
+      prebuild: Boolean
   ): VerifiedStorageResponse =
     val startNs = System.nanoTime()
     val servedCount = response.slots.count(_.nonEmpty)
@@ -1525,38 +1510,27 @@ object StorageRangeCoordinator:
         val proof = proofAt(response, idx, servedCount)
         val result = verifyStorageChunk(task, accountSlots, proof)
         verifications += Some(result)
-        if result.isRight && proof.isEmpty && accountSlots.nonEmpty && task.next == ZeroSlotHash then
+        if prebuild && result.isRight && proof.isEmpty && accountSlots.nonEmpty && task.next == ZeroSlotHash then
           // A failure here only means the coordinator builds this trie itself, as before.
-          prebuildScheme.foreach { scheme =>
-            Try(buildWholeAccountTrie(scheme, task.accountHash, accountSlots)).foreach(t => prebuilt += idx -> t)
-          }
+          Try(buildWholeAccountTrie(task.accountHash, accountSlots)).foreach(t => prebuilt += idx -> t)
     }
     VerifiedStorageResponse(verifications.result(), prebuilt.result(), System.nanoTime() - startNs)
 
   /** Build an account's whole storage trie, recording the writes the coordinator's own trie would make. */
   private[actors] def buildWholeAccountTrie(
-      scheme: StorageScheme,
       accountHash: ByteString,
       slots: Seq[(ByteString, ByteString)]
   ): PrebuiltStorageTrie =
-    scheme match
-      case StorageScheme.Hash =>
-        val batches = Vector.newBuilder[Seq[(ByteString, Array[Byte])]]
-        val trie = new SnapHashTrie(batch => batches += batch)
-        slots.foreach { case (k, v) => trie.update(k.toArray, v.toArray) }
-        val root = trie.commit()
-        PrebuiltStorageTrie.Hash(batches.result(), root)
-      case StorageScheme.Path =>
-        val ops = Vector.newBuilder[PathNodeOp]
-        val trie = new SnapPathTrie(
-          owner = accountHash,
-          skipLeftBoundary = false,
-          writePath = (path, _, blob) => ops += PathNodeOp.Put(path, blob),
-          deleteExact = path => ops += PathNodeOp.Delete(path)
-        )
-        slots.foreach { case (k, v) => trie.update(k.toArray, v.toArray) }
-        val root = trie.commit()
-        PrebuiltStorageTrie.Path(ops.result(), root)
+    val ops = Vector.newBuilder[PathNodeOp]
+    val trie = new SnapPathTrie(
+      owner = accountHash,
+      skipLeftBoundary = false,
+      writePath = (path, _, blob) => ops += PathNodeOp.Put(path, blob),
+      deleteExact = path => ops += PathNodeOp.Delete(path)
+    )
+    slots.foreach { case (k, v) => trie.update(k.toArray, v.toArray) }
+    val root = trie.commit()
+    PrebuiltStorageTrie(ops.result(), root)
 
   /** The response with indexed (Vector) collections, whatever `Seq` it was built with. Decoded RLP lists are `Vector`s
     * now; the decoder's old `immutable.Queue` made `apply(i)` O(i) (#1672/#1675).
@@ -1607,7 +1581,6 @@ object StorageRangeCoordinator:
       stateRoot: ByteString,
       networkPeerManager: org.apache.pekko.actor.typed.ActorRef[NetworkPeerManagerActor.Command],
       requestTracker: SNAPRequestTracker,
-      mptStorage: MptStorage,
       maxAccountsPerBatch: Int,
       maxInFlightRequests: Int,
       requestTimeout: FiniteDuration,
@@ -1622,7 +1595,6 @@ object StorageRangeCoordinator:
       backpressureLowWatermark: Int = 50000,
       maxConcurrentStorageAccounts: Int = 256,
       snapProgressStorage: Option[SnapSyncProgressStorage] = None,
-      storageScheme: StorageScheme = StorageScheme.Hash,
       stateIngest: StateIngest,
       recordStorageDone: Boolean = false,
       intakeBudget: Option[SnapIntakeBudget] = None,
@@ -1646,7 +1618,6 @@ object StorageRangeCoordinator:
           initialStateRoot = stateRoot,
           networkPeerManager = networkPeerManager,
           requestTracker = requestTracker,
-          mptStorage = mptStorage,
           maxAccountsPerBatch = maxAccountsPerBatch,
           maxInFlightRequests = maxInFlightRequests,
           requestTimeout = requestTimeout,
@@ -1661,7 +1632,6 @@ object StorageRangeCoordinator:
           backpressureLowWatermark = backpressureLowWatermark,
           maxConcurrentStorageAccounts = maxConcurrentStorageAccounts,
           snapProgressStorage = snapProgressStorage,
-          storageScheme = storageScheme,
           stateIngest = stateIngest,
           recordStorageDone = recordStorageDone,
           recordExcluded = recordExcluded,

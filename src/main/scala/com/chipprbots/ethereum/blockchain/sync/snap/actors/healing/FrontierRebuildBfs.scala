@@ -12,11 +12,9 @@ import org.bouncycastle.util.encoders.Hex
 
 import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncMetrics
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.GcPressureSampler
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.Command
-import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.FrontierCorruptFound
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.FrontierRebuilt
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.FrontierWalkFailed
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.HealingCheckCompletion
@@ -25,39 +23,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.heal.WalkCancelled
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.WalkLease
 import com.chipprbots.ethereum.db.storage.BfsEntry
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
-import com.chipprbots.ethereum.db.storage.NodeFault
-import com.chipprbots.ethereum.db.storage.RawNodeRead
-import com.chipprbots.ethereum.mpt.MptNode
-
-/** What the frontier walk makes of one entry it reads (S-1). */
-private[healing] enum WalkRead:
-  /** The node, whose children the walk follows. */
-  case Found(node: MptNode)
-
-  /** Not stored: a missing node, emitted for healing. */
-  case Missing
-
-  /** Stored, and provably not the node its hash names: emitted for the core to delete before it is healed. A missing
-    * node to the walk, which never follows what such an entry points at.
-    */
-  case Corrupt
-
-  /** Stored, and not followed: bytes that pass keccak but are no trie node (a peer would serve the same bytes), or a
-    * corrupt entry the store keeps. A skip, so the walk proves nothing for the invariant marker.
-    */
-  case Unfollowable
-
-private[healing] object WalkRead:
-
-  /** A Hash-scheme entry, judged by `NodeFault`, keccak first. `unrepairable` names the corrupt entries the core could
-    * not delete: emitted again, each would keep every later pass dirty, and the gate walking again, for good.
-    */
-  def ofHash(hash: ByteString, raw: RawNodeRead, unrepairable: ByteString => Boolean): WalkRead =
-    NodeFault.check(hash, raw) match
-      case Right(node)                                                        => Found(node)
-      case Left(NodeFault.Absent)                                             => Missing
-      case Left(_) if NodeFault.provablyBad(hash, raw) && !unrepairable(hash) => Corrupt
-      case Left(_)                                                            => Unfollowable
 
 /** The coordinator state `FrontierRebuildBfs` reads and writes (spec 016 C-H2, research.md R14b). The core's behaviour
   * arms and the code C-H3…C-H5 will move touch them too, or rule (d) keeps them in the core, so the Impl keeps them as
@@ -69,15 +34,13 @@ private[healing] object WalkRead:
   * read here: the multi-seed launcher that read it is gone (spec 022 slice 6c), and the one launcher tags a walk's
   * batches with its seed. The rest are immutable vals rule (d) keeps in the core: `bfsQueue` (the walk's level queue,
   * `stateIngest.bfsQueue` or an in-memory fallback, built once with the coordinator), the two dispatchers, the emission
-  * batch size and the walk's caps. `unrepairableNodes` (S-1) is the concurrent set the core adds a corrupt entry to
-  * when the store keeps it; the walk's threads read it, and count such an entry as a skip instead of a missing node.
+  * batch size and the walk's caps.
   */
 private[actors] trait FrontierRebuildBfsState:
   def stateRoot: ByteString
   var verificationBFSRunning: Boolean
   var currentWalk: Option[Long]
   def walkSkips: AtomicLong
-  def unrepairableNodes: java.util.Set[ByteString]
   def bfsQueue: BfsQueueStorage
   def healingWriterEc: ExecutionContext
   def healingReaderEc: ExecutionContext
@@ -105,13 +68,12 @@ private[actors] trait FrontierRebuildApi:
 
 /** TrieNodeHealingCoordinator's frontier-rebuild walk (spec 016 C-H2, coordinator-characterization.md §3.4): the
   * multi-seed level-order BFS over the locally stored trie (`rebuildFrontierBFS`), which reads each level from the BFS
-  * queue in chunks, reads the nodes (a batched content-addressed raw read under Hash, each entry judged keccak first by
-  * `NodeFault`, S-1; a path-verified read under Path), emits every missing node as `FrontierRebuilt` and every corrupt
-  * one as `FrontierCorruptFound` behind the backpressure wait, and enqueues present children for the next level; its
-  * launcher (`startFrontierBFS`, from one seed), which runs it on the healing writer dispatcher and routes completion
-  * or failure; and the per-scheme de-dup keys of its bounded visited set. It performs no state writes besides the
-  * scratch BFS queue. The coordinator core keeps the behaviour arms that launch it and handle its output
-  * (`frontierRebuildArms`) and the verification launchers that reuse it.
+  * queue in chunks, reads each node at its own position (path-verified), emits every missing node as `FrontierRebuilt`
+  * behind the backpressure wait, and enqueues present children for the next level; its launcher (`startFrontierBFS`,
+  * from one seed), which runs it on the healing writer dispatcher and routes completion or failure; and the de-dup keys
+  * of its bounded visited set. It performs no state writes besides the scratch BFS queue. The coordinator core keeps
+  * the behaviour arms that launch it and handle its output (`frontierRebuildArms`) and the verification launchers that
+  * reuse it.
   */
 private[actors] trait FrontierRebuildBfs extends FrontierRebuildApi:
   this: FrontierRebuildBfsState & TrieNodeHealingEnv & PathVerifiedReadApi & FrontierDrainApi =>
@@ -133,7 +95,8 @@ private[actors] trait FrontierRebuildBfs extends FrontierRebuildApi:
     * nibble arithmetic extends it into that subtree. For a single-element `seeds` this is byte-identical to the prior
     * single-seed walk (same visited set, level expansion, child-path arithmetic, FrontierRebuilt emission,
     * backpressure). The walk performs NO state writes — it is a pure local read that emits `FrontierRebuilt` for
-    * missing nodes and `FrontierCorruptFound` for corrupt ones, which the core deletes before they are healed (S-1).
+    * missing nodes. A position whose bytes are another node's, or do not decode, is a missing node to it: healing
+    * writes over it.
     */
   private def rebuildFrontierBFS(
       seeds: Seq[(ByteString, Seq[ByteString], Boolean)],
@@ -161,8 +124,7 @@ private[actors] trait FrontierRebuildBfs extends FrontierRebuildApi:
     // correctness hole for bounded re-walks of shared subtries (de-duplicated downstream by
     // the live heal requests). Access is synchronized: worker threads only touch it via markIfNew, and
     // per-check lock cost is negligible against the 50K-node multiGet I/O per chunk.
-    // What the set is keyed by depends on the storage scheme — see the `*VisitKey` helpers: the node hash under Hash,
-    // the node's location under Path.
+    // The set is keyed by the node's location (see the `*VisitKey` helpers).
     val visitedLru = TrieNodeHealingCoordinator.boundedVisitedSet(HealingVisitedCap)
     def markIfNew(h: ByteString): Boolean = visitedLru.synchronized {
       if visitedLru.contains(h) then false
@@ -173,12 +135,10 @@ private[actors] trait FrontierRebuildBfs extends FrontierRebuildApi:
     // spec 003 C2: mark every seed hash as visited (level 0). For one seed this is the prior
     // markIfNew(startHash); for many it pre-loads the shared visited set so cross-seed shared
     // subtries are de-duplicated exactly as within a single walk.
-    seeds.foreach { case (h, ps, _) => markIfNew(seedVisitKey(h, ps)) }
+    seeds.foreach { case (_, ps, _) => markIfNew(seedVisitKey(ps)) }
 
     val visitedCount = new java.util.concurrent.atomic.AtomicLong(0L)
     val frontierCount = new java.util.concurrent.atomic.AtomicLong(0L)
-    // S-1: of `frontierCount`, the entries emitted as corrupt (stored, and provably not the node).
-    val corruptCount = new java.util.concurrent.atomic.AtomicLong(0L)
 
     // spec 022 T043: this walk descends every present child and the storage trie of every account leaf, with nothing to
     // stop it: the spec 005 subtree records went with CF `g` (D6). So a clean end is the repair pass the invariant marker
@@ -200,10 +160,9 @@ private[actors] trait FrontierRebuildBfs extends FrontierRebuildApi:
     // Windowed GC-pressure sampler: baseline captured at walk start; sampled per level.
     val gcSampler = new GcPressureSampler()
 
-    // Process a sub-range [subFrom, subTo) of the current level; returns its missing entries and its corrupt ones.
-    def processSubRange(subFrom: Long, subTo: Long, levelIndex: Int): (Seq[HealingEntry], Seq[HealingEntry]) =
+    // Process a sub-range [subFrom, subTo) of the current level; returns its missing entries.
+    def processSubRange(subFrom: Long, subTo: Long, levelIndex: Int): Seq[HealingEntry] =
       val subFrontier = mutable.Buffer.empty[HealingEntry]
-      val subCorrupt = mutable.Buffer.empty[HealingEntry]
 
       // Time the queue-read (chunk fetch) per chunk WITHOUT changing iteration semantics: drive the lazy
       // iterator explicitly and time only the production of each chunk (one nanoTime pair per chunk fetch,
@@ -219,26 +178,9 @@ private[actors] trait FrontierRebuildBfs extends FrontierRebuildApi:
         if !hasNext then moreChunks = false
         else
           val trieReadStart = System.nanoTime()
-          // Hash scheme: one batched, content-addressed raw read per chunk, in which one entry that cannot be read fails
-          // that entry and not the batch, each judged by `NodeFault`, keccak first (S-1, `WalkRead.ofHash`). It was a
-          // decoding `multiGetNodes`: a wrapper that did not unwrap threw for the whole chunk, bytes that did not decode
-          // threw too, both failing the walk, and an entry that decoded under the wrong hash was believed. Path scheme:
-          // PathNodeStorage is keyed by PATH, not hash, so a hash-keyed batch lookup can never find a Path-scheme node.
-          // Each entry carries its own pathset (it was enqueued with it), so read it at THAT path and count it present
-          // only if the stored bytes hash to the entry's hash (`readPathVerifiedNode`). Without this the walk read an
-          // empty hash-keyed store, reported the very first node missing, and never descended into a present trie.
-          val results: Seq[WalkRead] = storageScheme match
-            case StorageScheme.Hash =>
-              val hashes = chunk.map(e => ByteString(e.hash))
-              hashes.zip(mptStorage.rawNodes(hashes)).map { case (hash, raw) =>
-                WalkRead.ofHash(hash, raw, h => unrepairableNodes.contains(h))
-              }
-            case StorageScheme.Path =>
-              chunk.map(e =>
-                readPathVerifiedNode(ByteString(e.hash), e.pathset.map(ByteString(_))) match
-                  case Some(node) => WalkRead.Found(node)
-                  case None       => WalkRead.Missing
-              )
+          // Each entry carries its own pathset (it was enqueued with it), so it is read at THAT position and counts as
+          // present only if the stored bytes hash to the entry's hash (`readPathVerifiedNode`).
+          val results = chunk.map(e => readPathVerifiedNode(ByteString(e.hash), e.pathset.map(ByteString(_))))
           trieReadNanos.addAndGet(System.nanoTime() - trieReadStart)
           val nextBuf = mutable.ArrayBuffer[(Array[Byte], Seq[Array[Byte]], Boolean)]()
 
@@ -255,35 +197,20 @@ private[actors] trait FrontierRebuildBfs extends FrontierRebuildApi:
             val nibbles = HexPrefix.decode(pathset.last.toArray)._1
 
             read match
-              case WalkRead.Missing =>
+              case None =>
                 subFrontier += HealingEntry(pathset, ByteString(entry.hash))
                 frontierCount.incrementAndGet()
 
-              case WalkRead.Corrupt =>
-                // S-1: a missing node to this walk, so it is no clean pass. The core deletes it before it is healed, and
-                // nothing below it is believed.
-                subCorrupt += HealingEntry(pathset, ByteString(entry.hash))
-                frontierCount.incrementAndGet()
-                corruptCount.incrementAndGet()
-
-              case WalkRead.Unfollowable =>
-                walkSkips.incrementAndGet()
-                asyncLog.debug(
-                  s"[HEAL-BFS] Cannot follow ${Hex.toHexString(entry.hash.take(4))}: it passes its hash but is no trie " +
-                    "node, or it is corrupt and the store keeps it — skipping"
-                )
-
-              case WalkRead.Found(node) =>
+              case Some(node) =>
                 try
                   node match
                     case branch: BranchNode =>
                       for i <- 0 until 16 do
                         branch.children(i) match
                           case hashChild: HashNode =>
-                            val childHash = ByteString(hashChild.hashNode)
                             // Observation-only (FR-008/FR-023): count this child reference before the de-dup gate.
                             childRefsSeen.incrementAndGet()
-                            if markIfNew(branchChildVisitKey(childHash, entry, nibbles, i)) then
+                            if markIfNew(branchChildVisitKey(entry, nibbles, i)) then
                               distinctEnqueued.incrementAndGet()
                               val childNibbles = nibbles :+ i.toByte
                               val childCompact = ByteString(HexPrefix.encode(childNibbles, isLeaf = false))
@@ -296,10 +223,9 @@ private[actors] trait FrontierRebuildBfs extends FrontierRebuildApi:
                     case ext: ExtensionNode =>
                       ext.next match
                         case hashChild: HashNode =>
-                          val childHash = ByteString(hashChild.hashNode)
                           // Observation-only (FR-008/FR-023): count this child reference before the de-dup gate.
                           childRefsSeen.incrementAndGet()
-                          if markIfNew(extChildVisitKey(childHash, entry, nibbles, ext.sharedKey)) then
+                          if markIfNew(extChildVisitKey(entry, nibbles, ext.sharedKey)) then
                             distinctEnqueued.incrementAndGet()
                             val childNibbles = nibbles ++ ext.sharedKey.toArray
                             val childCompact = ByteString(HexPrefix.encode(childNibbles, isLeaf = false))
@@ -350,7 +276,7 @@ private[actors] trait FrontierRebuildBfs extends FrontierRebuildApi:
             queueWriteNanos.addAndGet(System.nanoTime() - writeStart)
         // end else (non-empty chunk)
       // end while (moreChunks)
-      (subFrontier.toSeq, subCorrupt.toSeq)
+      subFrontier.toSeq
 
     stopIfCancelled()
     queue.clear()
@@ -364,7 +290,7 @@ private[actors] trait FrontierRebuildBfs extends FrontierRebuildApi:
     while levelStart < levelEnd do
       val levelSize = levelEnd - levelStart
 
-      val (allFrontier, allCorrupt) =
+      val allFrontier =
         if effectiveParallelism <= 1 || levelSize <= TrieNodeHealingCoordinator.BfsChunkSize.toLong then
           processSubRange(levelStart, levelEnd, levelIndex)
         else
@@ -387,15 +313,8 @@ private[actors] trait FrontierRebuildBfs extends FrontierRebuildApi:
           val futures = subRanges.map { case (from, to) =>
             Future(processSubRange(from, to, levelIndex))(using healingReaderEc)
           }
-          val parts = scala.concurrent.blocking(TrieNodeHealingCoordinator.awaitSubRanges(futures))
-          (parts.flatMap(_._1), parts.flatMap(_._2))
+          scala.concurrent.blocking(TrieNodeHealingCoordinator.awaitSubRanges(futures)).flatten
 
-      // S-1: the corrupt entries, which the core deletes before it queues them for healing, then the missing ones.
-      allCorrupt.grouped(FrontierBatchSize).foreach { batch =>
-        awaitFrontierDrain(cancelled)
-        stopIfCancelled()
-        selfRef ! FrontierCorruptFound(batch, walkRoot)
-      }
       allFrontier.grouped(FrontierBatchSize).foreach { batch =>
         awaitFrontierDrain(cancelled) // pause the walk if the healing backlog is over the high-water mark
         stopIfCancelled()
@@ -450,12 +369,6 @@ private[actors] trait FrontierRebuildBfs extends FrontierRebuildApi:
     asyncLog.info(
       s"[HEAL-BFS] Complete: ${visitedCount.get()} nodes across $levelIndex levels, $totalMissing missing nodes identified"
     )
-    val corrupt = corruptCount.get()
-    if corrupt > 0 then
-      asyncLog.error(
-        s"[HEAL-BFS] $corrupt of those missing nodes were stored, and are not the node their hash names: they are " +
-          "deleted before they are healed (S-1)"
-      )
     val skips = walkSkips.get()
     if skips > 0 then
       asyncLog.warn(
@@ -596,15 +509,10 @@ private[actors] trait FrontierRebuildBfs extends FrontierRebuildApi:
 
   // ---- frontier-walk de-dup keys -----------------------------------------------------------------------------------
   // `rebuildFrontierBFS` de-dups the nodes it enqueues in a bounded `visited` set, so a subtrie reachable by two
-  // references is walked once. What counts as "the same node" depends on the storage scheme:
-  //   - Hash: the node HASH. Storage is content-addressed — one copy per hash — so a second reference to a node already
-  //     walked needs no second visit. Unchanged.
-  //   - Path: the node's LOCATION (trie kind + account hash + compact path). `PathNodeStorage` holds one physical copy
-  //     per location, so two locations that happen to carry the same hash — e.g. the identical storage tries of two
-  //     accounts — are DISTINCT stored nodes and each must be verified. De-duping them by hash would let a hole at the
-  //     second location go undetected: the walk would report "complete" over missing state.
-  // The helpers take cheap references (no precomputed paths), so under Hash they return their hash argument at once —
-  // no allocation and no behavioural change on the ETC path.
+  // references is walked once. "The same node" is the node's LOCATION (trie kind + account hash + compact path):
+  // `PathNodeStorage` holds one physical copy per location, so two locations that happen to carry the same hash (the
+  // identical storage tries of two accounts, say) are DISTINCT stored nodes and each must be verified. De-duping them by
+  // hash would let a hole at the second location go undetected: the walk would report "complete" over missing state.
 
   /** Location identity of a node: trie kind (account / storage), account hash for a storage node, and the HP-encoded
     * nibble path. Prefix-free (the account hash is a fixed 32 bytes), so distinct locations never collide.
@@ -621,49 +529,35 @@ private[actors] trait FrontierRebuildBfs extends FrontierRebuildApi:
     if parent.isStorage then Some(parent.pathset.head) else None
 
   /** De-dup key for a walk seed (`seeds` carry HP-encoded pathsets, as `HealingEntry` does). */
-  private def seedVisitKey(hash: ByteString, pathset: Seq[ByteString]): ByteString =
-    storageScheme match
-      case StorageScheme.Hash => hash
-      case StorageScheme.Path =>
-        val owner = if pathset.size > 1 then Some(pathset.head.toArray) else None
-        locationKey(owner, com.chipprbots.ethereum.mpt.HexPrefix.decode(pathset.last.toArray)._1)
+  private def seedVisitKey(pathset: Seq[ByteString]): ByteString =
+    val owner = if pathset.size > 1 then Some(pathset.head.toArray) else None
+    locationKey(owner, com.chipprbots.ethereum.mpt.HexPrefix.decode(pathset.last.toArray)._1)
 
   /** De-dup key for the child in branch slot `slot` of `parent`, whose own nibble path is `parentNibbles`. */
   private def branchChildVisitKey(
-      childHash: ByteString,
       parent: BfsEntry,
       parentNibbles: Array[Byte],
       slot: Int
-  ): ByteString =
-    storageScheme match
-      case StorageScheme.Hash => childHash
-      case StorageScheme.Path => locationKey(storageOwner(parent), parentNibbles :+ slot.toByte)
+  ): ByteString = locationKey(storageOwner(parent), parentNibbles :+ slot.toByte)
 
   /** De-dup key for the child behind an extension node of `parent` (path `parentNibbles` ++ `sharedKey`). */
   private def extChildVisitKey(
-      childHash: ByteString,
       parent: BfsEntry,
       parentNibbles: Array[Byte],
       sharedKey: ByteString
-  ): ByteString =
-    storageScheme match
-      case StorageScheme.Hash => childHash
-      case StorageScheme.Path => locationKey(storageOwner(parent), parentNibbles ++ sharedKey.toArray)
+  ): ByteString = locationKey(storageOwner(parent), parentNibbles ++ sharedKey.toArray)
 
-  /** De-dup key for the storage-trie root an account leaf references. Under Path it lives at (accountHash, empty path),
-    * the account hash being the leaf's full 64-nibble path packed into 32 bytes. A path of any other length is not a
-    * real account position; the enqueue below skips it, so its key is immaterial and falls back to the hash.
+  /** De-dup key for the storage-trie root an account leaf references. It lives at (accountHash, empty path), the
+    * account hash being the leaf's full 64-nibble path packed into 32 bytes. A path of any other length is not a real
+    * account position; the enqueue below skips it, so its key is immaterial and falls back to the hash.
     */
   private def storageRootVisitKey(
       storageRoot: ByteString,
       parentNibbles: Array[Byte],
       leafKey: ByteString
   ): ByteString =
-    storageScheme match
-      case StorageScheme.Hash => storageRoot
-      case StorageScheme.Path =>
-        val accountNibbles = parentNibbles ++ leafKey.toArray
-        if accountNibbles.length == 64 then
-          val accountHash = accountNibbles.grouped(2).map(g => ((g(0) << 4) | g(1)).toByte).toArray
-          locationKey(Some(accountHash), Array.empty[Byte])
-        else storageRoot
+    val accountNibbles = parentNibbles ++ leafKey.toArray
+    if accountNibbles.length == 64 then
+      val accountHash = accountNibbles.grouped(2).map(g => ((g(0) << 4) | g(1)).toByte).toArray
+      locationKey(Some(accountHash), Array.empty[Byte])
+    else storageRoot

@@ -1328,7 +1328,7 @@ STORAGE_NAME_ALLOW_V2 = STORAGE_NAME_ALLOW | frozenset({
     "maxConcurrentStorageAccounts",  # SNAPSyncConfig / coordinator `Int` settings
     "maxPendingStorageTasks",
     "evaluateStorageTail",         # StagnationPolicy pure decision
-    "sampledStorageRoots",         # PathToHashExporter result field (an Int)
+    "sampledStorageRoots",         # PathHandoffSample result field (an Int; the exporter had it before spec 018 C8a)
 })
 STORAGE_REF_RE_V2 = re.compile(STORAGE_REF_RE.pattern + r"|\bstorageDone\b")
 

@@ -12,15 +12,12 @@ import scala.collection.mutable
 import com.google.common.hash.BloomFilter
 
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTaskFile
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator.CheckCompletion
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator.ContractEntrySize
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator.ReplayCarriedContracts
-import com.chipprbots.ethereum.db.storage.NodeFault
-import com.chipprbots.ethereum.db.storage.RawNodeRead
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 
@@ -47,9 +44,9 @@ private[actors] trait ContractWorkCarryState:
 
 /** The contract-work carry (spec 016 C-A4, coordinator-characterization.md §3.2): identifying the contract accounts of
   * a response into the storage-task and codeHash task files (with the codeHash dedup) and dispatching their work
-  * inline; the paced replay of a resumed coordinator's carried prefix, with the completion-marker skip and, on the Hash
-  * scheme, the root-presence check (#1487/#1498/#1501); making the task files durable for a checkpoint; and reading
-  * them back for the controller. The coordinator core keeps the behaviour arms that call it and the task files.
+  * inline; the paced replay of a resumed coordinator's carried prefix, with the completion-marker skip
+  * (#1487/#1498/#1501); making the task files durable for a checkpoint; and reading them back for the controller. The
+  * coordinator core keeps the behaviour arms that call it and the task files.
   */
 private[actors] trait ContractWorkCarry extends ContractWorkCarryApi with ContractTaskFilesApi:
   self: ContractWorkCarryState & AccountRangeEnv & AccountIntakeGateApi =>
@@ -59,7 +56,7 @@ private[actors] trait ContractWorkCarry extends ContractWorkCarryApi with Contra
   private var replayStorageOffset: Long = 0L
   private var replayCodeHashesOffset: Long = 0L
   // Replay outcome, for the completion log line: carried storage tasks skipped because their completion marker exists,
-  // and tasks actually sent downstream (the Hash-scheme root-presence check accounts for the rest).
+  // and tasks actually sent downstream.
   private var replaySkippedFinished: Long = 0L
   private var replayQueuedStorage: Long = 0L
   def replayDone: Boolean =
@@ -105,16 +102,14 @@ private[actors] trait ContractWorkCarry extends ContractWorkCarryApi with Contra
     * accounts. Paced, and held while downstream back-pressure is engaged, so a large carried prefix cannot flood the
     * storage queue.
     *
-    * Both schemes: a storage task with a completion marker (`storageDone`, written by StorageRangeCoordinator in the
-    * same RocksDB batch as the account's last flat slots, after its trie nodes) is skipped — the previous run finished
-    * it, so replaying it would only redo the work (Sepolia 2026-10-07: 9.35M carried entries re-queued ~818k finished
-    * tasks). The resumed state is then exactly what the previous run held, which never retried a finished task either.
+    * A storage task with a completion marker (`storageDone`, written by StorageRangeCoordinator in the same RocksDB
+    * batch as the account's last flat slots, after its trie nodes) is skipped — the previous run finished it, so
+    * replaying it would only redo the work (Sepolia 2026-10-07: 9.35M carried entries re-queued ~818k finished tasks).
+    * The resumed state is then exactly what the previous run held, which never retried a finished task either.
     *
-    * Hash scheme only: a storage task whose storage root node is already present is skipped — StackTrie emits a trie's
-    * root last, after every descendant, so a present root means that storage trie was completed (and the forced healing
-    * walk re-verifies it anyway). Path scheme gets no such presence check: one node per path means a correct root node
-    * does not prove its descendants were not overwritten later (and the path-scheme healing walk stops at a node whose
-    * hash matches, so it would not notice), nor that the account's flat slots — flushed asynchronously — ever landed.
+    * A present storage root is no reason to skip: one node per path means a correct root node does not prove its
+    * descendants were not overwritten later (and the healing walk stops at a node whose hash matches, so it would not
+    * notice), nor that the account's flat slots — flushed asynchronously — ever landed.
     */
   def replayCarriedChunk(): Unit =
     if !replayDone then
@@ -142,19 +137,7 @@ private[actors] trait ContractWorkCarry extends ContractWorkCarryApi with Contra
         val unfinished =
           storageDone.fold(candidates.toSeq)(_.unfinished(candidates.toSeq)(t => (t.accountHash, t.storageRoot)))
         replaySkippedFinished += candidates.size - unfinished.size
-        val storageTasks = storageScheme match
-          case StorageScheme.Hash if unfinished.nonEmpty =>
-            val roots = unfinished.map(_.storageRoot).distinct
-            // Stored, and its bytes hash to it (NodeFault, H3): a root that is not its node replays as a task, and the
-            // heal walk deletes it. Raw: nothing is decoded, and one bad entry fails nothing else (multiGetNodes threw
-            // for the whole batch, which failed the coordinator, and its restarts, the same way).
-            val present = roots
-              .zip(mptStorage.rawNodes(roots))
-              .collect { case (root, raw: RawNodeRead.Bytes) if !NodeFault.provablyBad(root, raw) => root }
-              .toSet
-            unfinished.filterNot(t => present.contains(t.storageRoot))
-          case _ => unfinished
-        replayQueuedStorage += storageTasks.size
+        replayQueuedStorage += unfinished.size
         val codeEnd =
           math.min(carriedCodeHashesCount, replayCodeHashesOffset + AccountRangeCoordinator.ReplayChunkEntries)
         val codeHashes = mutable.ArrayBuffer.empty[ByteString]
@@ -166,11 +149,11 @@ private[actors] trait ContractWorkCarry extends ContractWorkCarryApi with Contra
         )(entry => codeHashes += ByteString(entry))
         replayStorageOffset = storageEnd
         replayCodeHashesOffset = codeEnd
-        if storageTasks.nonEmpty || codeHashes.nonEmpty then
-          intakeBudget.foreach(_.reserve(storageTasks.size, codeHashes.size))
+        if unfinished.nonEmpty || codeHashes.nonEmpty then
+          intakeBudget.foreach(_.reserve(unfinished.size, codeHashes.size))
           snapSyncController ! SNAPSyncController.IncrementalContractData(
             codeHashes.toSeq,
-            storageTasks,
+            unfinished,
             replayed = true
           )
         if replayDone then

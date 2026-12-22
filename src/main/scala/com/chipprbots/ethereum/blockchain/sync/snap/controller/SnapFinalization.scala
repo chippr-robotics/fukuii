@@ -14,7 +14,6 @@ import com.chipprbots.ethereum.blockchain.sync.StoredBodyCheck
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.snap.ChainDownloader
 import com.chipprbots.ethereum.blockchain.sync.snap.HeaderChainCheck
-import com.chipprbots.ethereum.blockchain.sync.snap.PathToHashExporter
 import com.chipprbots.ethereum.blockchain.sync.snap.PivotAnchor
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.*
@@ -23,7 +22,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncMetrics
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapTaskFileCleanup
 import com.chipprbots.ethereum.db.storage.AncestorWindow
 import com.chipprbots.ethereum.db.storage.PathHandoffSample
-import com.chipprbots.ethereum.db.storage.RefCountTrust
 import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
 import com.chipprbots.ethereum.db.storage.history.HistoryIntent
@@ -36,7 +34,9 @@ import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 private[snap] trait SnapFinalizationState:
   var chainDownloadComplete: Boolean
   var headerHold: Option[ByteString]
-  var pathPublish: Option[(BigInt, ByteString)]
+
+  /** The hand-off's sample in flight: the pivot and the state root it reads. */
+  var handoffSample: Option[(BigInt, ByteString)]
   var coordinatorGeneration: Long
   def healedCodeHashes: mutable.LinkedHashSet[ByteString]
   def chainDownloaderReplyAdapter: TypedActorRef[ChainDownloader.Done.type]
@@ -54,8 +54,8 @@ private[snap] trait SnapFinalizationState:
   def sharedBlacklist: Blacklist
 
   /** How this sync ends on the unified state layout (spec 018 Track C, C5a part 5), where nothing is copied: the rows
-    * it wrote are the state. `None` on the hash layout, where the state is published to the hash store or was written
-    * there.
+    * it wrote are the state. `None` only in unit fixtures that end on [[SnapFinalization.finishOnTheHashLayout]]: no
+    * node runs without it since spec 018 C8a, and C8b removes both.
     */
   def handoff: Option[SyncHandoff]
 
@@ -107,16 +107,15 @@ private[snap] trait ChainDownloadStartApi:
 private[snap] trait ShutdownApi:
   def onStop(): Unit
 
-/** SNAP finalization (spec 016 M4, research.md R6 "Finalization / header-hold / path-publish / backfill handoff"): the
-  * completion entry (`completeSnapSync`, with the healed-code hold), the deferred-backfill header hold
-  * (`enterHeaderHold`, `leaveHeaderHold`), the anchor and hand-off (`finalizeSnapSync`), the Path-scheme publish
-  * (`startPathPublish`, `onPathPublishDone`), the ChainDownloader launch and release (`startChainDownloader`,
-  * `launchChainDownloader`, `releaseDeferredBodiesAndReceipts`) and the terminal behaviours (`completedWithBackfill`,
-  * `completed`). The core keeps the dispatch: the path-publish and header-hold guard arms of `syncing` and its
-  * ChainDownloader arms call these members.
+/** SNAP finalization (spec 016 M4, research.md R6 "Finalization / header-hold / backfill handoff"): the completion
+  * entry (`completeSnapSync`, with the healed-code hold), the deferred-backfill header hold (`enterHeaderHold`,
+  * `leaveHeaderHold`), the anchor and hand-off (`finalizeSnapSync`), the ChainDownloader launch and release
+  * (`startChainDownloader`, `launchChainDownloader`, `releaseDeferredBodiesAndReceipts`) and the terminal behaviours
+  * (`completedWithBackfill`, `completed`). The core keeps the dispatch: the hand-off sample and header-hold guard arms
+  * of `syncing` and its ChainDownloader arms call these members.
   */
 private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadStartApi:
-  self: SnapFinalizationState & SnapSharedState & SnapControllerEnv & CoordinatorHandles & PhaseFlags & ResumeApi &
+  self: SnapFinalizationState & SnapSharedState & SnapControllerEnv & CoordinatorHandles & PhaseFlags &
     TaskFileSweepApi & HealedCodeApi & PeerPoolApi & ShutdownApi & SnapStopApi =>
 
   private var lastHeaderHoldWarnMs: Long = 0L
@@ -132,8 +131,6 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
   // The pinned pivot hashes a rewind was applied for (reported by the download), in this controller's life. A rewind
   // lost to a downloader restart is not counted.
   private var rewoundForPins: Set[ByteString] = Set.empty
-  // The pivot whose Path-scheme publish completed (onPathPublishDone), so the hold tick re-enters finalisation past it.
-  private var pathPublishedFor: Option[BigInt] = None
   // The unified state layout: the pivot and the state root the hand-off's sample passed for. By the root, and not by
   // the pivot's number alone: the write that hands off names a root, and it must be the one that was looked at.
   private var sampledFor: Option[(BigInt, ByteString)] = None
@@ -206,7 +203,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     * stagnation checks don't keep firing while regular sync owns the peer pool.
     */
   /** Hold finalisation for the forward header download. While held, every message except status/progress, the hold tick
-    * and the downloader's reports is dropped (like the path-publish window): state is already complete here, so the
+    * and the downloader's reports is dropped (as while the sample runs): state is already complete here, so the
     * stagnation checks, pivot rolls, re-pegs and healing/bytecode timers that could otherwise fire (and cycle
     * `restartSnapSync`) have nothing to do and must not run. The downloader is an independent actor and keeps
     * dispatching headers; the tick re-runs finalisation, which re-reads the pivot and the cursor.
@@ -258,11 +255,9 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
       )
     headerHold = Some(pivotHash)
 
-  /** The hold's tick: finalisation again. Past the Path-scheme publish only if it completed for this pivot: where the
-    * hold comes first (a validated header chain), the publish has not run yet when the hold ends.
-    */
+  /** The hold's tick: finalisation again. */
   private[snap] def onHeaderHoldTick(pivot: BigInt): Behavior[Command] =
-    finalizeSnapSync(pivot, pathPublished = pathPublishedFor.contains(pivot))
+    finalizeSnapSync(pivot)
 
   private def leaveHeaderHold(): Unit =
     // every hold ends here, the hand-off's hold for the window below the pivot with it (the unified state layout), and
@@ -292,7 +287,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
   private def boostHeaderDownload(): Unit =
     chainDownloader.tell(ChainDownloader.BoostConcurrency(snapSyncConfig.chainDownloadBoostedConcurrentRequests))
 
-  private[snap] def finalizeSnapSync(pivot: BigInt, pathPublished: Boolean = false): Behavior[Command] =
+  private[snap] def finalizeSnapSync(pivot: BigInt): Behavior[Command] =
     import scala.util.boundary, boundary.break
     boundary[Behavior[Command]] {
       // Look up the pivot header so we can store a complete "best block" anchor.
@@ -331,38 +326,12 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
                 break(Behaviors.same)
             }
 
-          // Path scheme only: SNAP/healing wrote the trie path-keyed, but block execution reads hash-keyed nodes.
-          // Publish the completed trie to the hash-keyed store BEFORE anchoring/handing off, so the first imported
-          // block can read the pivot state. The scan is long (the whole state), so it runs on a blocking-dispatcher
-          // Future and this actor keeps serving status/progress queries (`syncing` serves them while `pathPublish` is set); it re-enters here with
-          // `pathPublished = true` once PathPublishDone arrives. The Hash scheme (ETC off the unified layout) never enters this branch.
-          // The unified state layout (spec 018 C5a part 5): nothing is published. The rows the sync wrote are the state a
-          // block is executed on, so they are sampled from the pivot's root where they lie, off this thread; the
-          // controller serves status and progress meanwhile, as during a publish, and `HandoffSampleDone` re-enters
-          // here. Whether it has passed is asked of this pivot's root, whatever the caller says of a publish.
+          // The unified state layout (spec 018 C5a part 5): the rows the sync wrote are the state a block is executed on,
+          // so they are sampled from the pivot's root where they lie, off this thread; the controller serves status and
+          // progress meanwhile, and `HandoffSampleDone` re-enters here. Whether it has passed is asked of this pivot's
+          // root.
           if handoff.isDefined && !sampledFor.contains((pivot, pivotHeader.stateRoot.value)) then
             startHandoffSample(pivot, pivotHeader.stateRoot.value)
-            break(Behaviors.same)
-
-          if handoff.isEmpty && stateIngest.pathNodes.isDefined && !pathPublished then
-            // #1555: never start the whole-state publish when the pivot root's node is stored nowhere: its verification
-            // cannot pass, so escalate now instead of after 6-12 minutes of scanning. SyncController's restart then
-            // heals at a newer pivot (PoS) rather than this one.
-            if FinalizationPolicy.pathPivotRootAbsent(
-                stateIngest.pathNodes.get,
-                pivotHeader.stateRoot.value,
-                getOrCreateMptStorage(pivot)
-              )
-            then
-              ctx.log.error(
-                "[PATH-PUBLISH] not publishing: pivot {} state root {} is not stored locally (Path scheme), so the " +
-                  "publish could not verify it. Escalating to SyncController for SNAP restart.",
-                pivot,
-                pivotHeader.stateRoot.value.toHex
-              )
-              syncController ! SyncProtocol.HealingImpossible
-              break(Behaviors.same)
-            startPathPublish(pivot, pivotHeader.stateRoot.value)
             break(Behaviors.same)
 
           // Deferred backfill (switch on): hold until the forward header download has reached the pivot. That gives a
@@ -492,7 +461,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     // and a set that cannot be read claims nothing.
     val appState = stateIngest.appState
     val (accountsExcluded, codeExcluded) = excludedAtHandOff()
-    // Durability barrier (#1581). Under pruning.mode=inmemory the ingested (and Path-published) trie nodes live only
+    // Durability barrier (#1581). Under pruning.mode=inmemory the ingested trie nodes live only
     // in the node cache, not in the WAL; flush them to the data source BEFORE the flags, so the flags' synced
     // commit (which syncs the WAL up to and including itself) cannot be recovered without the state it claims.
     // A no-op under archive and basic pruning, which write through. The WAL is on, so no memtable flush is needed.
@@ -543,9 +512,9 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
 
   // ---- the hand-off on the unified state layout (spec 018 C5a part 5) ----
 
-  /** The sample of the rows from the pivot's root, on the blocking dispatcher. As for the publish, `pathPublish` marks
-    * it in flight and `syncing` serves only status, progress and its outcome meanwhile: the state is complete, and
-    * nothing that could arrive should change it under the sample.
+  /** The sample of the rows from the pivot's root, on the blocking dispatcher. `handoffSample` marks it in flight and
+    * `syncing` serves only status, progress and its outcome meanwhile: the state is complete, and nothing that could
+    * arrive should change it under the sample.
     */
   private def startHandoffSample(pivot: BigInt, pivotRoot: ByteString): Unit =
     val ending = handoff.getOrElse(throw new IllegalStateException("startHandoffSample on the hash layout"))
@@ -569,7 +538,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
       ctx.log.info(
         s"[HANDOFF] sampling the state of pivot $pivot from its root where the sync wrote it: nothing is copied"
       )
-      pathPublish = Some((pivot, pivotRoot))
+      handoffSample = Some((pivot, pivotRoot))
       val work = scala.concurrent.Future {
         ending.sample(pivotRoot, accountsLeftOut = false)
       }(using blockingEc)
@@ -586,11 +555,11 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
         s"[HANDOFF] ${result.storageHoles} sampled lookups met a hole in the storage of an account this sync left " +
           "out: it is fetched when a block reads it"
       )
-    pathPublish match
+    handoffSample match
       case Some((pivot, root)) =>
-        pathPublish = None
+        handoffSample = None
         sampledFor = Some((pivot, root))
-        finalizeSnapSync(pivot, pathPublished = true)
+        finalizeSnapSync(pivot)
       case None =>
         ctx.log.warn("[HANDOFF] HandoffSampleDone with no sample in flight: ignored")
         Behaviors.same
@@ -600,8 +569,8 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     * Anything else is a store that failed under the sample: healing again does not mend it, and it is thrown.
     */
   private[snap] def onHandoffSampleFailed(cause: Throwable): Behavior[Command] =
-    val sampled = pathPublish
-    pathPublish = None
+    val sampled = handoffSample
+    handoffSample = None
     cause match
       case stopped: PathHandoffSample.Stopped =>
         ctx.log.error(
@@ -864,7 +833,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     historyHandOff.settle(decided)
     if historyWalk.contains(decided.on) then
       historyWalk = None
-      pivotBlock.map(p => finalizeSnapSync(p, pathPublished = pathPublishedFor.contains(p))).getOrElse(Behaviors.same)
+      pivotBlock.map(p => finalizeSnapSync(p)).getOrElse(Behaviors.same)
     else Behaviors.same
 
   /** The walk could not be made: a store failed under it, which another walk does not mend. Thrown, as the sample's. */
@@ -903,7 +872,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     cutoffIntent match
       case Some((pending, _)) if pending == recorded.cutoff =>
         ctx.log.info(s"[HISTORY] history cutoff ${recorded.cutoff.describe} written by ${recorded.by}")
-        pivotBlock.map(p => finalizeSnapSync(p, pathPublished = pathPublishedFor.contains(p))).getOrElse(Behaviors.same)
+        pivotBlock.map(p => finalizeSnapSync(p)).getOrElse(Behaviors.same)
       case _ => Behaviors.same
 
   /** The hand-off's write of history at this pivot ([[PivotCutoff.handOffRecords]]): `pivot`'s first cutoff, or a
@@ -1293,100 +1262,6 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
           reason
         )
         stateIngest.chainWriter.removeBlockBody(pivotHash).commit()
-
-  /** #1692: before the publish writes anything to the hash store, take the "reference counts are exact" stamp away if
-    * this hand-off is not clean. The test is the one `finalizeSnapSync` applies to the invariant marker: a clean
-    * decision or walk on this root, and the marker standing. A lazy hand-off publishes over a path store that has
-    * holes, and a node of a missing position that also sits at a live one is counted once for the two. One synced
-    * write, so a node the publish wrote implies the stamp is gone. See [[RefCountTrust.withdrawAtPathPublish]].
-    */
-  private[snap] def withdrawRefCountStampForPublish(): Unit =
-    val appState = stateIngest.appState
-    val clean = stateRoot.exists(r => r.value == healingCleanWalkRoot.get() || r.value == healingDecidedRoot.get()) &&
-      appState.hasSnapHealInvariant()
-    if RefCountTrust.withdrawAtPathPublish(appState, clean) then
-      ctx.log.warn(
-        "[PATH-PUBLISH] Handing off with no clean decision on this root, or no marker: the publish counts a node that " +
-          "stands over a hole once for each live position, so pruning keeps every trie node from here (#1692)"
-      )
-
-  /** Launch the Path-to-hash publish on the blocking dispatcher. The controller stays in its current behavior
-    * (`syncing`): the `completeSnapSync()` call sites discard the Behavior this returns, so a behavior switch would be
-    * silently lost. Instead `pathPublish` marks the publish in flight; `syncing` then serves only status/progress and
-    * the PathPublish* messages until [[PathPublishDone]] re-enters [[finalizeSnapSync]].
-    */
-  private def startPathPublish(pivot: BigInt, pivotRoot: ByteString): Unit =
-    val pns =
-      stateIngest.pathNodes.getOrElse(throw new IllegalStateException("startPathPublish without PathNodeStorage"))
-    withdrawRefCountStampForPublish()
-    // Not the cached per-pivot store: the publish is a bulk load of every node of the state, and gets the store that
-    // keeps no per-node undo rows for it. Its counts are the same.
-    val target = stateIngest.stateTries.getBulkLoadStorage(pivot)
-    // Capture everything the worker needs on the actor thread: ActorContext accessors are actor-thread-only.
-    val self = ctx.self
-    val blockingEc = ctx.system.dispatchers.lookup(org.apache.pekko.actor.typed.DispatcherSelector.blocking())
-    ctx.log.info("[PATH-PUBLISH] publishing Path-scheme trie to hash-keyed storage for block execution (async)")
-    pathPublish = Some((pivot, pivotRoot))
-    val started = System.currentTimeMillis()
-    var lastLogged = 0L
-    // Spec 023 S5b-1: counted, so that a pause waits for the publish's writes to end (stopping SNAP does not stop it);
-    // B-860: and marked, so that a fence asked meanwhile is refused `busy` rather than wait for it
-    val work = stateIngest.writes.runUnpausable(com.chipprbots.ethereum.utils.UnpausableWork.PathPublish) {
-      PathToHashExporter.publish(
-        pns,
-        target,
-        (a, s) =>
-          if a + s - lastLogged >= 1000000L then
-            lastLogged = a + s
-            self ! PathPublishProgress(a, s),
-        stateRoot = Some(pivotRoot),
-        codePresent = hash => stateIngest.bytecode.get(hash).isDefined
-      )
-    }(using blockingEc)
-    ctx.pipeToSelf(work) {
-      case scala.util.Success(r) => PathPublishDone(r, System.currentTimeMillis() - started)
-      case scala.util.Failure(e) => PathPublishFailed(e)
-    }
-
-  /** Handle the outcome of the async publish (called from `syncing`). On success re-checks the pivot root is readable
-    * (the check must hold before anchoring) and resumes [[finalizeSnapSync]]; on any failure escalates for a SNAP
-    * restart, exactly like the A5 root-mismatch guard.
-    */
-  private[snap] def onPathPublishDone(result: PathToHashExporter.Result, millis: Long): Behavior[Command] =
-    ctx.log.info(
-      s"[PATH-PUBLISH] done: ${result.accountNodes} account + ${result.storageNodes} storage nodes in $millis ms " +
-        s"(export ${result.exportMillis} ms, sample ${result.sampleMillis} ms); looked up " +
-        s"${result.sampledAccountLeaves} sampled account leaves (${result.sampledAccountMisses} stale or with a node " +
-        s"absent on the way); ${result.sampledStorageRoots} sampled storage roots present; looked up " +
-        s"${result.sampledLargeTrieLeaves} leaves of the largest storage tries and ${result.sampledEmbedded} embedded leaves " +
-        s"(${result.sampledStale} stale in the path store, ${result.sampledMissing} with a node absent on the way); " +
-        s"${result.sampledCodeAbsent} of ${result.sampledCode} sampled code hashes absent"
-    )
-    val sampleMisses =
-      result.sampledAccountMisses + result.sampledStale + result.sampledMissing + result.sampledCodeAbsent
-    if sampleMisses > 0 then
-      ctx.log.warn(
-        s"[PATH-PUBLISH] The hand-off's sample missed $sampleMisses time(s), under the rate that fails a hand-off. A stale " +
-          "path node is harmless, but a node absent on the way is a hole: import's on-demand path and the background audit " +
-          "are what finds the rest of one"
-      )
-    pathPublish match
-      case Some((pivot, pivotRoot)) =>
-        pathPublish = None
-        if scala.util.Try(getOrCreateMptStorage(pivot).get(pivotRoot.toArray)).isSuccess then
-          pathPublishedFor = Some(pivot)
-          finalizeSnapSync(pivot, pathPublished = true)
-        else
-          ctx.log.error(
-            "[PATH-PUBLISH] pivot state root {} absent after publish — path-keyed root node does not match the " +
-              "pivot header. Escalating to SyncController for SNAP restart.",
-            pivotRoot.toHex
-          )
-          syncController ! SyncProtocol.HealingImpossible
-          Behaviors.same
-      case None =>
-        ctx.log.warn("[PATH-PUBLISH] PathPublishDone with no publish in flight — ignored")
-        Behaviors.same
 
   /** Receive after SNAP state is finalised but `ChainDownloader` is still backfilling history.
     *

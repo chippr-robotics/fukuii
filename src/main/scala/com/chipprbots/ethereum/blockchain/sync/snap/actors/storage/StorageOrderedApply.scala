@@ -5,10 +5,8 @@ import org.apache.pekko.util.ByteString
 import scala.collection.mutable
 
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
-import com.chipprbots.ethereum.blockchain.sync.snap.SnapHashTrie
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapPathTrie
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapTrie
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator.ByteStringOrdering
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator.PathNodeOp
@@ -97,27 +95,27 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
 
   /** Get-or-create the per-account [[SnapTrie]]. Each contract's trie streams emitted nodes to storage.
     *
-    * HashScheme (default): nodes flush to `mptStorage` via `storeRawNodes`. PathScheme: nodes written path-keyed to
-    * `PathNodeStorage`, scoped by `accountHash` (so multiple storage tries don't collide on path keys).
+    * Nodes are written at their positions to `PathNodeStorage`, scoped by `accountHash` (so multiple storage tries
+    * don't collide on path keys).
     */
   private def getOrCreateAccountTrie(accountHash: ByteString): SnapTrie =
     pendingAccountTries.getOrElseUpdate(
-      accountHash,
-      storageScheme match
-        case StorageScheme.Hash =>
-          new SnapHashTrie(batch => mptStorage.storeRawNodes(batch))
-        case StorageScheme.Path =>
-          val pns = stateIngest.pathNodes.getOrElse(
-            throw new IllegalStateException("PathScheme requires pathNodeStorage to be set")
-          )
-          // Nodes go to `trieNodeWrites` and are committed as one batch (flushTrieNodeWrites), not one RocksDB write
-          // each: same keys, values and order (#1533).
-          new SnapPathTrie(
-            owner = accountHash,
-            skipLeftBoundary = false, // storage tasks are always fresh (no per-slot resume cursor)
-            writePath = (path, _, blob) => trieNodeWrites += pns.storageNodeUpsert(accountHash, path, blob),
-            deleteExact = path => trieNodeWrites += pns.storageNodeRemoval(accountHash, path)
-          )
+      accountHash, {
+        val pns = positionStore
+        // Nodes go to `trieNodeWrites` and are committed as one batch (flushTrieNodeWrites), not one RocksDB write
+        // each: same keys, values and order (#1533).
+        new SnapPathTrie(
+          owner = accountHash,
+          skipLeftBoundary = false, // storage tasks are always fresh (no per-slot resume cursor)
+          writePath = (path, _, blob) => trieNodeWrites += pns.storageNodeUpsert(accountHash, path, blob),
+          deleteExact = path => trieNodeWrites += pns.storageNodeRemoval(accountHash, path)
+        )
+      }
+    )
+
+  private def positionStore =
+    stateIngest.pathNodes.getOrElse(
+      throw new IllegalStateException("the storage download needs a position store (stateIngest.pathNodes)")
     )
 
   /** Commit a fully-downloaded contract trie and return the root it computes. The caller compares that with the task's
@@ -167,7 +165,8 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
     built.root
 
   /** Discard a partial trie when the account is aborted (pivot refresh, max-empty skip, force-complete).
-    * Already-flushed content-addressed nodes stay on disk; only the in-memory stack-trie state is dropped.
+    * Already-written nodes stay at their positions (healing verifies them there); the stubs of the open right boundary
+    * are deleted and the in-memory stack-trie state is dropped.
     */
   def resetAccountTrie(accountHash: ByteString): Unit =
     pendingAccountTries.remove(accountHash).foreach { trie =>
@@ -186,25 +185,17 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
   def flushTrieNodeWrites(): Unit =
     if trieNodeWrites.nonEmpty then
       val startNs = System.nanoTime()
-      val pns = stateIngest.pathNodes.getOrElse(
-        throw new IllegalStateException("PathScheme requires pathNodeStorage to be set")
-      )
+      val pns = positionStore
       StorageOrderedApply.commitBuffered(trieNodeWrites)(pns.dataSource.update)
       trieWriteNanos += System.nanoTime() - startNs
 
   /** Write the nodes a worker built for an account served whole in one response. */
   private def writePrebuiltTrie(accountHash: ByteString, prebuilt: PrebuiltStorageTrie): Unit =
-    prebuilt match
-      case PrebuiltStorageTrie.Path(ops, _) =>
-        val pns = stateIngest.pathNodes.getOrElse(
-          throw new IllegalStateException("PathScheme requires pathNodeStorage to be set")
-        )
-        ops.foreach {
-          case PathNodeOp.Put(path, blob) => trieNodeWrites += pns.storageNodeUpsert(accountHash, path, blob)
-          case PathNodeOp.Delete(path)    => trieNodeWrites += pns.storageNodeRemoval(accountHash, path)
-        }
-      case PrebuiltStorageTrie.Hash(batches, _) =>
-        batches.foreach(mptStorage.storeRawNodes)
+    val pns = positionStore
+    prebuilt.ops.foreach {
+      case PathNodeOp.Put(path, blob) => trieNodeWrites += pns.storageNodeUpsert(accountHash, path, blob)
+      case PathNodeOp.Delete(path)    => trieNodeWrites += pns.storageNodeRemoval(accountHash, path)
+    }
 
   /** Ordering gate: apply a verified storage-range chunk to its account's shared trie immediately if it is the next
     * range-ascending chunk expected, otherwise buffer it until earlier sibling chunks have landed. See the
@@ -327,7 +318,7 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
 
       case Right(dedupedSlots) =>
         if dedupedSlots.nonEmpty then
-          // Stream slots directly into the per-account `SnapHashTrie`. Within one response, ordering
+          // Stream slots directly into the per-account `SnapPathTrie`. Within one response, ordering
           // is already validated by MerkleProofVerifier before verification succeeds; across
           // responses for the same account, the caller (applyOrderedStorageChunk) guarantees this
           // call only happens in range-ascending order, and the dedup above has already removed any

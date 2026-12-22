@@ -6,7 +6,7 @@ import com.chipprbots.ethereum.db.dataSource.DataSource
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
 import com.chipprbots.ethereum.mpt.HexPrefix
 
-/** Path-keyed trie node storage for PathScheme SNAP sync.
+/** Path-keyed trie node storage: the state of a node on the unified layout, and what SNAP sync writes.
   *
   * Provides separate column families for account-trie nodes and storage-trie nodes, both keyed by their nibble path
   * rather than their keccak256 hash. This matches go-ethereum's path-scheme layout (`rawdb.PathScheme`):
@@ -16,9 +16,8 @@ import com.chipprbots.ethereum.mpt.HexPrefix
   *     [[Namespaces.StorageTriePathNamespace]])
   *
   * Path-keyed storage enables inline pruning: old nodes at a path are overwritten when the trie is updated, so no
-  * reference-count or garbage-collection phase is needed. The trade-off is that switching between HashScheme and
-  * PathScheme on an existing DB is forbidden; [[com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController]]
-  * enforces this with a startup guard.
+  * reference-count or garbage-collection phase is needed. A data directory of the older hash-keyed layout cannot be
+  * opened over it ([[StateLayoutGuard]]).
   *
   * ==Key encoding==
   *
@@ -170,7 +169,8 @@ class PathNodeStorage(val dataSource: DataSource):
   def isEmpty: Boolean = !hasAnyEntry(acctNs) && !hasAnyEntry(storageNs)
 
   /** Stream every stored `(key, rlp)` of the account-trie CF (`key` = HP-encoded path) in key order, in chunks of
-    * `chunkSize`, calling `f` once per chunk. Used to publish a Path-scheme trie to the hash-keyed store.
+    * `chunkSize`, calling `f` once per chunk. Only the crash-safety audits of the tests read the rows this way since
+    * the publish went (spec 018 C8a).
     */
   def foreachAccountNodeChunk(chunkSize: Int)(f: Seq[(Array[Byte], Array[Byte])] => Unit): Unit =
     foreachChunk(acctNs, chunkSize)(f)
