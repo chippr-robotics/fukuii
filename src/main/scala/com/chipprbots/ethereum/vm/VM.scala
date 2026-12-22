@@ -161,7 +161,7 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
             // the call's own log, told to a tracer as the call starts (it precedes the logs its code emits)
             if transferLogs.nonEmpty then tracer.foreach(t => transferLogs.foreach(t.onLog))
 
-            if PrecompiledContracts.isDefinedAt(context1) then
+            if PrecompiledContracts.isDefinedAt(context1) && !delegates(context1, world1, recipientAddr) then
               // Spec 021 S4, Rule M7: the precompile's output is always owned. Its input is a view of the caller's
               // memory, and the identity precompile returns that input: left as is, RETURNDATA would alias the caller's
               // buffer, and the caller's next write would change what RETURNDATACOPY reads; before Byzantium and
@@ -200,6 +200,13 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
             )
           )
     result
+
+  /** Whether the account at a precompile's address carries a delegation indicator, which a call then follows in place
+    * of the precompile (execution-specs `resolve_delegated_code_address` at tests-hegota-devnet@v1.0.0). Bogotá only,
+    * and only a genesis can put one there: no key signs for a precompile's address.
+    */
+  private def delegates(context: PC, world: W, addr: Address): Boolean =
+    context.evmConfig.eip8141Enabled && context.evmConfig.isDelegationIndicator(world.getCode(addr))
 
   /** EIP-7702: Resolve delegation code one level deep. If the account has a delegation prefix (0xef0100), load the
     * target's code instead. Only once EIP-7702 is active (`eip7702Enabled`: Prague on ETH; on ETC at Frames, not yet

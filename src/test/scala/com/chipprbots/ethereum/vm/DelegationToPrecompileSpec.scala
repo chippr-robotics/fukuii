@@ -35,17 +35,20 @@ class DelegationToPrecompileSpec extends AnyFlatSpec with Matchers with Amsterda
   private def withCode(w: MockWorldState, a: Address, code: ByteString): MockWorldState =
     w.saveAccount(a, Account(nonce = 1, codeHash = CodeHash(kec256(code)))).saveCode(a, code)
 
+  /** Calls `authority`, whose account delegates to `target`, whose account holds [[ReturnsOne]]. */
   private def callAuthority(
       target: Address,
-      relocations: Map[Address, Address] = Map.empty
+      relocations: Map[Address, Address] = Map.empty,
+      authority: Address = Authority,
+      config: BlockchainConfig = bogota
   ): ProgramResult[MockWorldState, MockStorage] =
     val funded = MockWorldState().saveAccount(Caller, Account(nonce = 1, balance = UInt256(1_000_000)))
-    val w = withCode(withCode(funded, target, ReturnsOne), Authority, SetCodeTransaction.addressToDelegation(target))
+    val w = withCode(withCode(funded, target, ReturnsOne), authority, SetCodeTransaction.addressToDelegation(target))
     new VM[MockWorldState, MockStorage].run(
       ProgramContext[MockWorldState, MockStorage](
         callerAddr = Caller,
         originAddr = Caller,
-        recipientAddr = Some(Authority),
+        recipientAddr = Some(authority),
         gasPrice = 1,
         startGas = 100_000,
         inputData = ByteString.empty,
@@ -56,7 +59,7 @@ class DelegationToPrecompileSpec extends AnyFlatSpec with Matchers with Amsterda
         callDepth = 0,
         world = w,
         initialAddressesToDelete = Set(),
-        evmConfig = EvmConfig.forBlock(header.number.value, header.unixTimestamp, bogota),
+        evmConfig = EvmConfig.forBlock(header.number.value, header.unixTimestamp, config),
         originalWorld = w,
         warmAddresses = Set.empty,
         warmStorage = Set.empty,
@@ -80,6 +83,23 @@ class DelegationToPrecompileSpec extends AnyFlatSpec with Matchers with Amsterda
     val r = callAuthority(Address(2), Map(Address(2) -> Address(2)))
     r.error shouldBe None
     UInt256(r.returnData) shouldBe UInt256.One
+  }
+
+  it should "be followed from a precompile's own address, but not from a protocol verifier's" taggedAs (
+    UnitTest,
+    VMTest
+  ) in {
+    val target = Address(0x0b0b)
+    val followed = callAuthority(target, authority = Address(2))
+    followed.error shouldBe None
+    UInt256(followed.returnData) shouldBe UInt256.One
+    // before Bogota the precompile runs: SHA-256 of the empty input
+    val before = callAuthority(target, authority = Address(2), config = amsterdamConfig)
+    before.returnData.toArray shouldBe java.security.MessageDigest.getInstance("SHA-256").digest()
+    FrameTransaction.ProtocolVerifiers.foreach { verifier =>
+      val r = callAuthority(target, authority = verifier)
+      withClue(verifier.toString)((r.error.isDefined, r.gasRemaining) shouldBe ((true, 0)))
+    }
   }
 
   it should "run the target's code when it names any other account" taggedAs (UnitTest, VMTest) in {

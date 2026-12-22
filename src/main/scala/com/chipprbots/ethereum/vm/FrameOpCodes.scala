@@ -82,8 +82,6 @@ case object APPROVE extends OpCode(0xaa, 3, 0, _.G_zero):
         val size = stack.int31At(1)
         val scope = stack.peek(2)
         stack.drop(3)
-        // An owned copy, for reason (R), retention, as RETURN's (memory.md Rule M4, RP-5 B12): this frame is ending.
-        val ret = if empty then ByteString.empty else state.memory.copyOut(offset, size)
         if !empty then state.memory.expand(offset + size)
         if state.staticCtx && env.frame.mode != Frame.ModeVerify then
           state.withError(OpCodeNotAvailableInStaticContext(code))
@@ -100,6 +98,9 @@ case object APPROVE extends OpCode(0xaa, 3, 0, _.G_zero):
             case FrameApproval.Outcome.OutOfStateGas => state.copy(gas = 0).withError(OutOfGas)
             case FrameApproval.Outcome.NonceOverflow => state.copy(gas = 0).withError(FrameApproval.NonceOverflowHalt)
             case FrameApproval.Outcome.Approved(world, journal, left) =>
+              // An owned copy, for reason (R), retention, as RETURN's (memory.md Rule M4, RP-5 B12): this frame is
+              // ending. Made only here: a refused approval returns nothing, and must not pay for a copy.
+              val ret = if empty then ByteString.empty else state.memory.copyOut(offset, size)
               state
                 .chargeFrameStateGas(state.stateGasReservoir - left, None)
                 .withWorld(world)
