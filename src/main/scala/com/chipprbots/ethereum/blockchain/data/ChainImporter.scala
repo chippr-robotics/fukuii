@@ -7,6 +7,8 @@ import org.apache.pekko.util.ByteString
 import cats.effect.IO
 import cats.effect.unsafe.IORuntime
 
+import scala.jdk.CollectionConverters.*
+
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockEnqueued
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportResult
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportStateFault
@@ -15,6 +17,8 @@ import com.chipprbots.ethereum.blockchain.sync.regular.ChainReorganised
 import com.chipprbots.ethereum.blockchain.sync.regular.DuplicateBlock
 import com.chipprbots.ethereum.blockchain.sync.regular.ImportedPartially
 import com.chipprbots.ethereum.consensus.Consensus
+import com.chipprbots.ethereum.consensus.mining.Protocol
+import com.chipprbots.ethereum.consensus.pow.EthashSealPrewarm
 import com.chipprbots.ethereum.db.storage.pathstate.StateBusy
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.ledger.BlockExecution
@@ -23,6 +27,7 @@ import com.chipprbots.ethereum.ledger.ChainInsertLock
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteStringUtils
 import com.chipprbots.ethereum.utils.Logger
+import com.chipprbots.ethereum.vm.EvmThreads
 
 /** Imports a [[ChainFile]] — go-ethereum's chain format, as written by `geth export`, `admin_exportChain` and hive's
   * chain.rlp — into the blockchain, validating and executing every block.
@@ -49,7 +54,11 @@ class ChainImporter(
     knownAsHead: Option[BlockHeader => Unit] = None,
     // spec 023 S5b-4 (B-824): a strict import (admin_importChain) looks at the node's fence under the chain insert lock
     // before each block, and stops there once it is up, with nothing of that block written
-    fence: com.chipprbots.ethereum.utils.FenceState = com.chipprbots.ethereum.utils.FenceState.Never
+    fence: com.chipprbots.ethereum.utils.FenceState = com.chipprbots.ethereum.utils.FenceState.Never,
+    // B-1092: what a strict import computes ahead for the blocks it has read and not yet imported (senders, and seals
+    // where they are checked), and how far it reads ahead. Neither changes what is imported, only where work runs.
+    prewarm: ChainImporter.Prewarm = ChainImporter.Prewarm.shared(checksSeals = false),
+    readAhead: ChainImporter.ReadAhead = ChainImporter.ReadAhead.Default
 ) extends Logger:
 
   /** Import all blocks from an RLP chain file, continuing past invalid blocks — the hive / ethereum/tests loader.
@@ -450,6 +459,15 @@ class ChainImporter(
     * Each block is checked and imported under [[ChainInsertLock.exclusive]], which every other block-executing path
     * takes shared, so a running node's sync or Engine API cannot execute or commit a block in between (geth holds its
     * chain insert lock the same way).
+    *
+    * '''Where it runs''' (B-1092). The whole file is read and imported on one EVM thread
+    * ([[ChainImporter.onEvmThread]]), as regular sync executes a branch on one, so no transaction hops to another
+    * thread; the caller waits, and is handed back what the import returned or threw, the same instance. While it
+    * imports a block it has read up to [[ChainImporter.ReadAhead]] blocks further ([[ChainImporter.ReadWindow]]) and
+    * has their senders, and their seals where this node checks them, computed on the verification pool meanwhile
+    * ([[ChainImporter.Prewarm]]). The blocks are imported one at a time, in file order, by the code below, unchanged: a
+    * result computed ahead is the one the import would have computed, and the file's own errors are met at the block
+    * they were met at before.
     */
   def importChainFileStrict(
       filePath: String
@@ -464,7 +482,7 @@ class ChainImporter(
     else
       try
         val in = ChainFile.openInput(path)
-        try importStrict(new ChainFile.Reader(in, filePath), filePath, progress)
+        try onEvmThread(importStrict(new ChainFile.Reader(in, filePath), filePath, progress))
         finally in.close()
       catch
         // refused, with nothing of the block written, because another thread's adoption holds the head (B-294): no
@@ -504,8 +522,9 @@ class ChainImporter(
       log.error(s"Chain import (strict): ${failure.describe}")
       outcome = Some(Left(failure))
 
-    while outcome.isEmpty do
-      reader.next() match
+    // One item of the file, as the reader gave it: the code that read the file one block at a time, unchanged.
+    def importNextStrict(item: Either[ChainFile.FormatError, Option[Block]]): Unit =
+      item match
         case Left(err) => fail(err.describe)
         case Right(None) =>
           outcome = Some(Right(progress.summary))
@@ -541,6 +560,12 @@ class ChainImporter(
                           f"head=#$number ($rate%.1f blocks/s)"
                       )
                       reportedNanos = now
+
+    val window =
+      new ReadWindow(reader, readAhead, prewarm, () => blockchainReader.getBestBlockNumber, line => log.warn(line))
+    try
+      while outcome.isEmpty do importNextStrict(window.next())
+    finally window.close()
 
     outcome.get.foreach { s =>
       log.info(
@@ -719,3 +744,174 @@ object ChainImporter:
 
   /** One strict import at a time per JVM: two would race on the head. */
   private val strictImportRunning = new java.util.concurrent.atomic.AtomicBoolean(false)
+
+  /** `body` on an EVM thread (B-1092): a strict import runs a whole file there, so its transactions execute on the
+    * thread that runs the import, with no hop each ([[EvmThreads.run]] runs in place on an EVM thread). The caller
+    * waits; what `body` returned or threw is handed back to it, the same instance, so every handler of the caller sees
+    * what it saw when the import ran on it, a fatal error included (B-1054: it then reaches the caller's top as
+    * before). The locks a block takes ([[CanonicalHeadLock]], [[ChainInsertLock]], the state's) are taken and let go by
+    * that one thread, block by block, as they were by the caller.
+    *
+    * A caller that already holds the head's lock, the chain insert lock or the state's commit lock imports on its own
+    * thread, as before: on another thread a reentrant lock it holds would be someone else's, and the import would wait
+    * for its own caller. No caller of fukuii's does (the `import` command's main thread, `admin_importChain`'s blocking
+    * thread); a test or a later caller that did keeps working, at the old speed.
+    */
+  private[data] def onEvmThread[A](body: => A): A =
+    val holdsAChainLock =
+      ChainInsertLock.heldByCurrentThread || CanonicalHeadLock.isHeldByCurrentThread ||
+        com.chipprbots.ethereum.db.storage.ReferenceCountedStateStorage.commitLockHeldByCurrentThread
+    if holdsAChainLock then body else EvmThreads.run(body)
+
+  /** Whether this node checks the Ethash seals of the blocks it imports, as its header validator does: always on proof
+    * of work, before the merge on the Engine API's transition validator unless `fukuii.mining.skip-pow-validation` is
+    * set (hive's adapter), never on the mocked proof of work. Where it does not, no seal is computed ahead (B-1092).
+    */
+  def checksEthashSeals(
+      protocol: Protocol,
+      skipPowValidation: Boolean = java.lang.Boolean.getBoolean("fukuii.mining.skip-pow-validation")
+  ): Boolean =
+    protocol match
+      case Protocol.PoW | Protocol.RestrictedPoW => true
+      case Protocol.EngineApi                    => !skipPowValidation
+      case Protocol.MockedPow                    => false
+
+  /** How far a strict import reads ahead of the block it imports (B-1092): at most `blocks` blocks read and not yet
+    * imported, and no more read once those hold `bytes` bytes of the file (the block that crosses the line is kept: a
+    * window always holds at least the block being imported). `ReadAhead(1, _)` reads one block at a time, as before.
+    */
+  final case class ReadAhead(blocks: Int, bytes: Long):
+    require(blocks >= 1, s"blocks must be at least 1, was $blocks")
+    require(bytes >= 1, s"bytes must be at least 1, was $bytes")
+
+  object ReadAhead:
+
+    /** 256 blocks or 32 MiB of the file, whichever comes first.
+      *
+      * The blocks: the import takes a few ms a block on a busy chain, so 256 blocks keep the verification pool's cores
+      * − 1 threads ahead of it by about a second or more, far more than they need to stay ahead, and the cells they
+      * make stay well inside the caps of the stores that hold them (200,000 senders, 4,096 seals: 256 blocks and their
+      * ommers are at most 768 headers). The bytes: a file of large blocks stops at 32 MiB read ahead. Worst case held:
+      * 32 MiB of encoded blocks plus the one that crosses the line, at most [[ChainFile.MaxBlockBytes]] (64 MiB, a
+      * hostile file only; mainnet blocks are under 2 MiB), and their decoded objects, a few times that.
+      */
+    val Default: ReadAhead = ReadAhead(blocks = 256, bytes = 32L * 1024 * 1024)
+
+  /** The work a strict import has computed ahead for the blocks it has read and not yet imported (B-1092): only where
+    * it runs changes. The import takes each result where it computed it before, or computes it itself.
+    */
+  trait Prewarm:
+
+    /** Has the work for `blocks`, which are about to be imported in this order, started elsewhere. Returns at once. */
+    def prewarm(blocks: Seq[Block])(implicit blockchainConfig: BlockchainConfig): Unit
+
+    /** Drops what [[prewarm]] made for `blocks`, which have left the window: imported (what the import took is gone
+      * already), skipped, refused, or never reached.
+      */
+    def release(blocks: Seq[Block])(implicit blockchainConfig: BlockchainConfig): Unit
+
+  object Prewarm:
+
+    /** Regular sync's prewarms: the senders of the blocks' transactions (B-1050, as the batch being imported,
+      * `urgent`), and, with `checksSeals` ([[checksEthashSeals]]), the Ethash seals of their headers and ommers
+      * (B-1049).
+      */
+    def shared(checksSeals: Boolean): Prewarm = new Prewarm:
+      def prewarm(blocks: Seq[Block])(implicit blockchainConfig: BlockchainConfig): Unit =
+        if checksSeals then
+          val _ = EthashSealPrewarm.shared.prewarm(blocks.flatMap(headersOf))
+        SignedTransaction.prewarmSenders(blocks.map(_.body), urgent = true)
+      def release(blocks: Seq[Block])(implicit blockchainConfig: BlockchainConfig): Unit =
+        if checksSeals then EthashSealPrewarm.shared.release(blocks.flatMap(headersOf))
+        SignedTransaction.releaseSenders(blocks.map(_.body))
+
+    private def headersOf(block: Block): List[BlockHeader] = block.header :: block.body.uncleNodesList.toList
+
+  /** The blocks of a chain file a strict import has read and not yet imported (B-1092): the reader's items, in its
+    * order, as it gave them.
+    *
+    * [[next]] hands out the reader's next item, exactly as [[ChainFile.Reader.next]] would have, after it has read
+    * ahead up to `limits`. Reading stops at the first item that is not a block (a decode error, a framing error, the
+    * end of the file) or at a throw of the reader: that item is the last one handed out, at its place, and the reader
+    * is never asked again. So the file's errors are met at the block they were met at before, never earlier.
+    *
+    * The blocks above the head as they are read are handed to `prewarm` (a block at or below the head is skipped as
+    * present, or refused, and never executed, so a re-import computes nothing ahead). A block's prewarm is released
+    * when the next item is asked for, and the window's in [[close]]: whatever the import did with them, nothing made
+    * for a block outlives its place in the window. A prewarm or release that throws changes nothing of the import: it
+    * is said at WARN, and the import computes what it needs itself.
+    */
+  final private[data] class ReadWindow(
+      reader: ChainFile.Reader,
+      limits: ReadAhead,
+      prewarm: Prewarm,
+      headNumber: () => BigInt,
+      warn: String => Unit
+  )(implicit blockchainConfig: BlockchainConfig):
+
+    final private class Item(val read: scala.util.Try[Either[ChainFile.FormatError, Option[Block]]], val bytes: Long):
+      def warmBlock(head: BigInt): Option[Block] =
+        read.toOption.flatMap(_.toOption.flatten).filter(_.header.number.value > head)
+
+    private val queue = new java.util.ArrayDeque[Item]()
+    private var queuedBytes = 0L
+    private var ended = false
+    // the blocks handed to `prewarm` and not yet released: those in the queue and the one handed out last
+    private val warm = new java.util.IdentityHashMap[Item, Block]()
+    private var current: Option[Item] = None
+    private var warnedOnce = false
+
+    /** The reader's next item, after reading ahead. Never called again after an item that is not a block. */
+    def next(): Either[ChainFile.FormatError, Option[Block]] =
+      releaseCurrent()
+      fill()
+      val item = queue.pollFirst()
+      if item == null then throw new IllegalStateException("the chain file's last item was handed out already")
+      queuedBytes -= item.bytes
+      current = Some(item)
+      item.read.get // a throw of the reader is rethrown here, at its place in the file
+
+    /** Releases everything made for the blocks still held: at the end of the import, whatever ended it. */
+    def close(): Unit =
+      releaseCurrent()
+      val left = new java.util.ArrayList[Item](queue)
+      queue.clear()
+      queuedBytes = 0L
+      release(left.asScala.toSeq)
+
+    private def fill(): Unit =
+      val fresh = scala.collection.mutable.ArrayBuffer.empty[Item]
+      lazy val head = headNumber()
+      while !ended && queue.size() < limits.blocks && queuedBytes < limits.bytes do
+        val before = reader.bytesRead
+        val read = scala.util.Try(reader.next())
+        val item = new Item(read, math.max(0L, reader.bytesRead - before))
+        queue.addLast(item)
+        queuedBytes += item.bytes
+        read match
+          case scala.util.Success(Right(Some(_))) => fresh += item
+          case _                                  => ended = true
+      val toWarm = fresh.toSeq.flatMap(item => item.warmBlock(head).map(item -> _))
+      if toWarm.nonEmpty then
+        // marked before the call: whatever a prewarm that throws made is released all the same
+        toWarm.foreach((item, block) => warm.put(item, block))
+        guarded("prewarm")(prewarm.prewarm(toWarm.map(_._2)))
+
+    private def releaseCurrent(): Unit =
+      current.foreach(item => release(Seq(item)))
+      current = None
+
+    private def release(items: Seq[Item]): Unit =
+      val blocks = items.flatMap(item => Option(warm.remove(item)))
+      if blocks.nonEmpty then guarded("release")(prewarm.release(blocks))
+
+    private def guarded(what: String)(step: => Unit): Unit =
+      try step
+      catch
+        case scala.util.control.NonFatal(e) =>
+          if !warnedOnce then
+            warnedOnce = true
+            warn(
+              s"Chain import (strict): the $what of work ahead failed, ${e.getClass.getSimpleName}: ${e.getMessage}; " +
+                "the import computes it itself (B-1092)"
+            )

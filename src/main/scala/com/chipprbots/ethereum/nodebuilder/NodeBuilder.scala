@@ -474,7 +474,10 @@ trait ConsensusBuilder:
       // on the hash store, a block after the merge stored with its state is made the head without being executed again
       Some(ChainImporter.knownBlockAsHead(blockchainReader, blockchainWriter, blockchain)),
       // spec 023 S5b-4: admin_importChain stops at a block boundary once the node is fenced
-      fence = chainImportFence
+      fence = chainImportFence,
+      // B-1092: a strict import has the senders of the blocks it reads ahead recovered on the verification pool, and
+      // their seals checked there where this node checks seals
+      prewarm = ChainImporter.Prewarm.shared(checksSeals = ChainImporter.checksEthashSeals(mining.protocol))
     )
 
   /** The fence a strict chain import looks at before each block: the node's fence signal ([[Node]]), none in a cake

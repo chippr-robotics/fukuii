@@ -13,6 +13,8 @@ import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 import org.apache.pekko.actor.typed.scaladsl.adapter.*
 import org.apache.pekko.util.ByteString
 
+import scala.jdk.CollectionConverters.*
+
 import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
@@ -143,7 +145,12 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
   /** A fresh in-memory node holding only the fixture's genesis; archive pruning unless `basicPruning`. With `guard`, on
     * the unified state layout (spec 018), its genesis committed there by the loader.
     */
-  private class Node(basicPruning: Boolean = false, guard: Boolean = false) extends RpcCompatNode:
+  private class Node(
+      basicPruning: Boolean = false,
+      guard: Boolean = false,
+      readAhead: ChainImporter.ReadAhead = ChainImporter.ReadAhead.Default,
+      prewarm: ChainImporter.Prewarm = ChainImporter.Prewarm.shared(checksSeals = false)
+  ) extends RpcCompatNode:
     override lazy val validators: Validators = ValidatorsExecutor(MockedSealHeaderValidator)
 
     override lazy val storagesInstance
@@ -193,6 +200,9 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
       */
     @volatile var beforeExecution: Option[() => Unit] = None
 
+    /** The thread each block was executed on, in order (B-1092). */
+    val executedOn = new java.util.concurrent.ConcurrentLinkedQueue[Thread]()
+
     /** The node's fence (spec 023 S5b-4): a strict import looks at it before each block. */
     val fence = new com.chipprbots.ethereum.utils.FenceSignal
 
@@ -212,6 +222,7 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
               parentWeight: ChainWeight,
               beforeCommit: () => Option[BlockExecutionError]
           )(implicit blockchainConfig: BlockchainConfig): Either[BlockExecutionError, BlockData] =
+            executedOn.add(Thread.currentThread()): Unit
             val hook = beforeExecution
             beforeExecution = None
             hook.foreach(_())
@@ -227,7 +238,9 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
         Option.when(guard)(ChainImporter.adoptingOnLayers(blockchainReader, blockchainWriter, execution, blockchain)),
         // on the hash store, go-ethereum's writeKnownBlock, as the node wires it (N1)
         Option.when(!guard)(ChainImporter.knownBlockAsHead(blockchainReader, blockchainWriter, blockchain)),
-        fence = fence
+        fence = fence,
+        prewarm = prewarm,
+        readAhead = readAhead
       )
 
     def importStrict(file: Path): Either[ChainImporter.ImportFailure, ChainImporter.ImportSummary] =
@@ -603,6 +616,160 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     failure.reason should include("is not in the local chain")
     failure.progress.imported shouldBe 0
     node.head.number.value shouldBe 0
+  }
+
+  // B-1092: the strict import runs the file on one EVM thread, so a block's transactions execute where the import runs
+  // (EvmThreads.run runs in place on an EVM thread) instead of hopping to one each
+  it should "import every block on one EVM thread, not the caller's (B-1092)" taggedAs (UnitTest, ConsensusTest) in {
+    for guard <- List(true, false) do
+      withClue(s"unified layout $guard: ") {
+        val node = new Node(guard = guard)
+        node.importStrict(write(fixtureBytes)).map(_.imported) shouldBe Right(60L)
+        val threads = node.executedOn.asScala.toList
+        threads should have size 60
+        threads.distinct should have size 1
+        threads.head should not be Thread.currentThread()
+        threads.head shouldBe a[com.chipprbots.ethereum.vm.EvmThreads.EvmThread]
+      }
+  }
+
+  it should "import on the caller's thread when it holds the chain insert lock, as before (B-1092)" taggedAs UnitTest in {
+    val node = new Node(guard = true)
+    val result = com.chipprbots.ethereum.ledger.ChainInsertLock.exclusive(node.importStrict(write(fixtureBytes)))
+    result.map(_.imported) shouldBe Right(60L)
+    node.executedOn.asScala.toSet shouldBe Set(Thread.currentThread())
+  }
+
+  /** What a strict import of `file` did, after `before` was imported, as text: its result, the head, and every key of
+    * the database.
+    */
+  private def strictOutcome(
+      node: Node,
+      before: Option[Array[Byte]],
+      file: Array[Byte]
+  ): (String, Set[String], Set[String]) =
+    before.foreach(bytes => node.importStrict(write(bytes)).isRight shouldBe true)
+    val result = node.importStrict(write(file)) match
+      case Right(s) => s"imported ${s.imported}, skipped ${s.skipped}, last ${s.head.map(_.hashAsHexString)}"
+      case Left(f)  => s"failed: ${f.describe}; fenced ${f.fenced}; fault ${f.fault.map(_.getClass.getName)}"
+    (s"$result; head ${node.head.hashAsHexString}", node.keys, node.codeKeys)
+
+  /** A prewarm that records what it is given, and that throws when asked to. */
+  private class RecordingPrewarm(throwing: Boolean = false) extends ChainImporter.Prewarm:
+    val prewarmed = new java.util.concurrent.ConcurrentLinkedQueue[BigInt]()
+    val released = new java.util.concurrent.ConcurrentLinkedQueue[BigInt]()
+    @volatile var mostHeld = 0
+    private val held = java.util.concurrent.ConcurrentHashMap.newKeySet[BigInt]()
+
+    def prewarm(blocks: Seq[Block])(implicit blockchainConfig: BlockchainConfig): Unit =
+      blocks.foreach { b =>
+        prewarmed.add(b.header.number.value): Unit
+        held.add(b.header.number.value): Unit
+      }
+      mostHeld = math.max(mostHeld, held.size)
+      if throwing then throw new IllegalStateException("prewarm failed")
+
+    def release(blocks: Seq[Block])(implicit blockchainConfig: BlockchainConfig): Unit =
+      blocks.foreach { b =>
+        released.add(b.header.number.value): Unit
+        held.remove(b.header.number.value): Unit
+      }
+      if throwing then throw new IllegalStateException("release failed")
+
+    def clear(): Unit =
+      prewarmed.clear(); released.clear(); held.clear(); mostHeld = 0
+
+  private lazy val genesisBlock: Block =
+    val header = source.blockchainReader.genesisHeader
+    Block(header, source.blockchainReader.getBlockBodyByHash(header.hash).get)
+
+  private lazy val tamperedBlock21: Block =
+    val bad = fixtureBlocks(20)
+    bad.copy(header = bad.header.copy(stateRoot = TrieRoot(ByteString(Array.fill[Byte](32)(0x11)))))
+
+  /** Files a strict import is given, and what is imported before each: valid, invalid and unreadable at every place. */
+  private lazy val strictCases: List[(String, Option[Array[Byte]], Array[Byte])] = List(
+    ("a valid file", None, fixtureBytes),
+    (
+      "an invalid block inside a window",
+      None,
+      concat((fixtureBlocks.take(20) :+ tamperedBlock21) ++ fixtureBlocks.drop(21))
+    ),
+    ("an undecodable block", None, concat(fixtureBlocks.take(20)) ++ undecodableItem ++ concat(fixtureBlocks.drop(20))),
+    ("a truncated file", None, fixtureBytes.dropRight(10)),
+    ("a file with a gap", None, concat(fixtureBlocks.patch(4, Nil, 1))),
+    ("a file that does not continue the chain", None, concat(fixtureBlocks.drop(10))),
+    ("a file that starts at genesis", None, concat(genesisBlock +: fixtureBlocks)),
+    (
+      "a file of another network's genesis",
+      None,
+      concat(genesisBlock.copy(header = genesisBlock.header.copy(extraData = ByteString("other"))) +: fixtureBlocks)
+    ),
+    ("a re-import over blocks present", Some(concat(fixtureBlocks.take(30))), fixtureBytes),
+    ("a re-import of blocks all present", Some(fixtureBytes), concat(fixtureBlocks.take(40)))
+  )
+
+  // B-1092: reading ahead, and the work computed ahead, change nothing of what a strict import does: the same result
+  // and error text, the same count, the same head and the same bytes stored, whatever the window and on both layouts
+  it should "import, refuse and store exactly the same with and without reading ahead (B-1092)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val windows: List[(String, () => ChainImporter.Prewarm, ChainImporter.ReadAhead)] = List(
+      ("7 blocks", () => ChainImporter.Prewarm.shared(checksSeals = false), ChainImporter.ReadAhead(7, Long.MaxValue)),
+      ("3,000 bytes", () => ChainImporter.Prewarm.shared(checksSeals = false), ChainImporter.ReadAhead(64, 3000)),
+      ("the default", () => ChainImporter.Prewarm.shared(checksSeals = false), ChainImporter.ReadAhead.Default),
+      (
+        "7 blocks, a prewarm that throws",
+        () => new RecordingPrewarm(throwing = true),
+        ChainImporter.ReadAhead(7, 1L << 40)
+      )
+    )
+    for
+      guard <- List(true, false)
+      (name, before, file) <- strictCases
+    do
+      val one = ChainImporter.ReadAhead(1, Long.MaxValue)
+      val expected = strictOutcome(new Node(guard = guard, readAhead = one), before, file)
+      windows.foreach { (window, prewarm, readAhead) =>
+        withClue(s"unified layout $guard, $name, read ahead $window: ") {
+          val got = strictOutcome(new Node(guard = guard, readAhead = readAhead, prewarm = prewarm()), before, file)
+          got._1 shouldBe expected._1
+          got._2 shouldBe expected._2
+          got._3 shouldBe expected._3
+        }
+      }
+  }
+
+  it should "release what it computed ahead for every block it did not import, and read no further than the window (B-1092)" taggedAs UnitTest in {
+    val recording = new RecordingPrewarm
+    val node = new Node(guard = true, readAhead = ChainImporter.ReadAhead(7, Long.MaxValue), prewarm = recording)
+    val file = concat((fixtureBlocks.take(20) :+ tamperedBlock21) ++ fixtureBlocks.drop(21))
+    node.importStrict(write(file)).left.toOption.get.reason should include("block #21")
+    val prewarmed = recording.prewarmed.asScala.toList
+    prewarmed shouldBe (1 to 27).map(BigInt(_)).toList // block 21 and the six read after it, and none further
+    recording.released.asScala.toList.sorted shouldBe prewarmed
+    recording.mostHeld should be <= 7
+
+    // a refusal thrown by the import: the window is released all the same
+    recording.clear()
+    node.beforeExecution = Some(() =>
+      throw new com.chipprbots.ethereum.db.storage.pathstate.StateBusy("a test", "the commit of block 21 was not made")
+    )
+    node
+      .importStrict(write(fixtureBytes))
+      .left
+      .toOption
+      .get
+      .fault
+      .get shouldBe a[com.chipprbots.ethereum.db.storage.pathstate.StateBusy]
+    recording.prewarmed.asScala.toList shouldBe (21 to 27).map(BigInt(_)).toList
+    recording.released.asScala.toList.sorted shouldBe recording.prewarmed.asScala.toList
+
+    // blocks at or below the head are skipped or refused, never executed: nothing is computed ahead for them
+    recording.clear()
+    node.importStrict(write(concat(fixtureBlocks.take(20)))).map(_.skipped) shouldBe Right(20L)
+    recording.prewarmed.asScala shouldBe empty
   }
 
   it should "import fukuii's old length-prefixed export" taggedAs UnitTest in {

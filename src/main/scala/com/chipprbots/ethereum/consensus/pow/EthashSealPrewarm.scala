@@ -138,6 +138,15 @@ final class EthashSealPrewarm(
     val cell = synchronized(if cells.isEmpty then null else cells.remove(key))
     if cell == null || cell.header != header then None else Some(cell.result)
 
+  /** Drops the cells of `headers`, headers that will not be imported (B-1092: the offline import's read-ahead, for the
+    * blocks after one that failed, or present already). A worker that has not started a dropped cell computes nothing
+    * for it; a header checked later with no cell is checked inline, as one never prewarmed.
+    */
+  def release(headers: Seq[BlockHeader])(implicit blockchainConfig: BlockchainConfig): Unit =
+    val ecip1099 = blockchainConfig.forkBlockNumbers.ecip1099BlockNumber.toLong
+    val keys = headers.map(header => SealKey(header.hash.value, ecip1099))
+    synchronized(if !cells.isEmpty then keys.foreach(key => cells.remove(key)))
+
   // A worker computes a cell only while it is held: one taken or dropped meanwhile is the import thread's, or no one's.
   private def compute(key: SealKey, cell: Cell): Unit =
     val stillHeld = synchronized(cells.get(key) eq cell)
