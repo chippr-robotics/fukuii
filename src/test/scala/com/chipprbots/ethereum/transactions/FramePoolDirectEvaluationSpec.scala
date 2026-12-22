@@ -780,31 +780,26 @@ class FramePoolDirectEvaluationSpec
     pool.peerManager.expectNoMessage(100.millis)
   }
 
-  it should "fetch a hash again after refusing a transaction with ELIDED_FLAG under it" taggedAs UnitTest in {
+  it should "not fetch a transaction with ELIDED_FLAG again once refused, but fetch the valid one with its hash" taggedAs UnitTest in {
     val k = newKey()
     val pool = new Pool(bogota, ethHead, Map(Address(k) -> funded()))
-    val valid = selfRelay(k)
-    // a proof frame that carries the flag is hashed as it is, so this form can have a valid transaction's hash
-    val flagged = SignedTransaction(
-      valid.copy(frames =
-        valid.frames.map(f => if f.isProof then f.copy(flags = FrameTransaction.ElidedFlag.toLong) else f)
-      )
-    )
+    val valid = SignedTransaction(selfRelay(k))
+    def elided(f: Frame): Frame =
+      val claim = f.data.take(FrameTransaction.claimLength(f.data).get)
+      val proofLength = java.nio.ByteBuffer.allocate(4).putInt(f.data.length - claim.length).array
+      f.copy(flags = f.flags | FrameTransaction.ElidedFlag.toLong, data = claim ++ ByteString(proofLength))
+    // the valid one's elided form, which is hashed as it is: the same transaction hash, another payload hash
+    val tx = valid.tx.asInstanceOf[FrameTransaction]
+    val flagged = SignedTransaction(tx.copy(frames = tx.frames.map(f => if f.isProof then elided(f) else f)))
+    flagged.hash shouldBe valid.hash
     val announced = Seq((FrameTransaction.Type, wireSize(flagged), flagged.payloadHash.value))
-    Seq("p2", "alternate").foreach(pool.connectPeer(_))
+    pool.connectPeer("p2")
     pool.announce("p2", announced)
     val (first, _) = pool.nextRequest()
-    pool.announce("alternate", announced)
     pool.deliver("p2", first, flagged)
     eventually(pool.rejected shouldBe Map("FrameStatic" -> 1L))
-    // not delivered: the peer that had announced it as well is asked
-    val (second, hashes) = pool.nextRequest()
-    hashes shouldBe Seq(flagged.payloadHash.value)
-    // nor remembered: after the alternate sends the same, a new announcement is fetched
-    pool.deliver("alternate", second, flagged)
-    eventually(pool.rejected shouldBe Map("FrameStatic" -> 2L))
-    pool.announce("p2", announced)
-    pool.nextRequest()._2 shouldBe Seq(flagged.payloadHash.value)
+    pool.announce("p2", announced :+ (FrameTransaction.Type, wireSize(valid), valid.payloadHash.value))
+    pool.nextRequest()._2 shouldBe Seq(valid.payloadHash.value)
   }
 
   it should "not announce, serve or fetch again a frame tx that a new head evicted" taggedAs UnitTest in {

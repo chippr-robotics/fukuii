@@ -3751,7 +3751,7 @@ class FramePoolPeerDebtSpec
     pool.expectRequestFor(good.payloadHash.value)
   }
 
-  it should "neither replace nor be verified against a pooled good one, and cost its sender nothing" taggedAs UnitTest in {
+  it should "neither replace nor be verified against a pooled good one, and count toward flood control as a known one does" taggedAs UnitTest in {
     val k = newKey()
     val gated = new Gated
     val pool = new Pool(Map(Address(k) -> funded()), gated)
@@ -3763,7 +3763,7 @@ class FramePoolPeerDebtSpec
     pool.broadcast("p2", bad)
     pool.bookkeeping
     gated.size shouldBe 0
-    pool.floodCounted shouldBe 0L
+    pool.floodCounted shouldBe 1L
     pool.rejected shouldBe empty
     served(pool, watcher, bad.payloadHash.value, good.payloadHash.value) shouldBe Seq(good)
     // a local submission of it: already known

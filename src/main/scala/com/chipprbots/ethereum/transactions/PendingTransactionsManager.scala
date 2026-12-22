@@ -2739,10 +2739,8 @@ object PendingTransactionsManager:
           if flood.enabled && n > 0 then flooded(outcome) += n
         // one held apart for a node fault (review K4) is the node's, not counted
         val faulted = frames.count(stx => nodeFaultFrames.contains(stx.tx.payloadHash.value))
-        // nor is another copy, with other proofs, of a pooled transaction: already known, no one's fault
-        val variants =
-          frames.count(stx => pool.containsKey(stx.tx.hash.value) && !holdsPayload(stx.tx.payloadHash.value))
-        flooding(TxFloodControl.Outcome.Counted, frames.size - unknown.size - faulted - variants)
+        // a copy of a pooled transaction with other proofs is: new ones cost a peer nothing to make
+        flooding(TxFloodControl.Outcome.Counted, frames.size - unknown.size - faulted)
         flooding(TxFloodControl.Outcome.Counted, unprocessed.size)
         val undelivered = Set.newBuilder[ByteString]
         undelivered ++= unprocessed.map(_.tx.payloadHash.value)
@@ -3394,33 +3392,23 @@ object PendingTransactionsManager:
 
     /** The frame transactions of a peer's reply that the stateless filter dropped (a static constraint, the chain id)
       * are counted under the rule that refused them, and remembered as refused ([[refusedFrames]]): the filter reads no
-      * state and verifies no proof, and drops no peer ([[TxAdmission.dropsPeer]]).
-      *
-      * @return
-      *   the payload hashes of those that carry `ELIDED_FLAG`. Such a copy can have a valid transaction's transaction
-      *   hash (not its payload hash); it is not remembered as refused, and counts as not delivered.
+      * state and verifies no proof, and drops no peer ([[TxAdmission.dropsPeer]]). One that carries `ELIDED_FLAG` can
+      * have a valid transaction's transaction hash, but not its payload hash, so remembering it refuses no other.
       */
     def countStatelessFrameRefusals(
         delivered: Seq[SignedTransaction],
         valid: Seq[SignedTransactionWithSender],
         head: Timestamp
-    ): Set[ByteString] =
-      val frames = delivered.collect { case stx @ SignedTransaction(f: FrameTransaction, _) => stx -> f }
-      if frames.isEmpty then Set.empty
-      else
+    ): Unit =
+      val frames = delivered.filter(_.tx.isInstanceOf[FrameTransaction])
+      if frames.nonEmpty then
         val kept = valid.iterator.map(_.tx.payloadHash.value).toSet
-        frames
-          .filterNot((stx, _) => kept.contains(stx.payloadHash.value))
-          .flatMap { (stx, f) =>
-            val hash = stx.payloadHash.value
-            val why = TxAdmission.peerStatelessRejection(stx, head).getOrElse(TxAdmission.Rejection.InvalidSignature)
-            metrics.rejected(why)
-            context.log.debug("Frame transaction {} refused: {}", stx.hash.toHex, why.message)
-            val mislabelled = FrameTransaction.hasElidedProof(f)
-            if !mislabelled then refusedFrames.add(hash)
-            Option.when(mislabelled)(hash)
-          }
-          .toSet
+        frames.filterNot(stx => kept.contains(stx.payloadHash.value)).foreach { stx =>
+          val why = TxAdmission.peerStatelessRejection(stx, head).getOrElse(TxAdmission.Rejection.InvalidSignature)
+          metrics.rejected(why)
+          context.log.debug("Frame transaction {} refused: {}", stx.hash.toHex, why.message)
+          refusedFrames.add(stx.payloadHash.value)
+        }
 
     /** Whether EIP-8141 frame transactions travel on the wire now: type 0x06 is active at the pool's point for the best
       * block ([[TxTypeGate.activeTypes]], Bogotá on an ETH chain; never on ETC). No head, no gossip of them. A pool
@@ -4191,7 +4179,7 @@ object PendingTransactionsManager:
               // Sidecars travel with the txs and are kept only for those admitted (see `blobTxNetworkBytes`).
               val head = headTimestamp()
               val statelessValid = SignedTransactionWithSender.getSignedTransactions(msg.txs, head)
-              val mislabelled = countStatelessFrameRefusals(msg.txs, statelessValid, head)
+              countStatelessFrameRefusals(msg.txs, statelessValid, head)
               floodStatelessDrops(msg.txs, statelessValid, peerId, head)
               // An eth/72 peer delivers a blob tx without its blobs (EIP-8070): its cells are fetched next.
               val blobless = connectedPeerCapabilities.get(peerId).contains(Capability.ETH72)
@@ -4208,7 +4196,7 @@ object PendingTransactionsManager:
               // Frame transactions have their claims verified off this actor (B-871); those withheld for debt, or not
               // queued, count as not delivered.
               val (frames, others) = validTxs.partition(_.tx.tx.isInstanceOf[FrameTransaction])
-              val undelivered = judgingDelivery(takeFramesFromPeer(frames, peerId)) ++ mislabelled
+              val undelivered = judgingDelivery(takeFramesFromPeer(frames, peerId))
               // Its one request is answered: what it left out it does not have, and it may be asked for more (B-028).
               fetchFrom(
                 pendingAnnouncements.delivered(

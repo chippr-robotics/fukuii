@@ -395,11 +395,6 @@ trait FrameTransactionRules:
 
   private def carriesElidedFlag(f: Frame): Boolean = f.isProof && (f.flags & ElidedFlag.toLong) != 0
 
-  /** Whether a proof frame of `tx` carries [[ElidedFlag]]. Such a transaction is invalid, but it can have the
-    * [[transactionHash]] of a valid one, which must not be refused by that hash.
-    */
-  def hasElidedProof(tx: FrameTransaction): Boolean = tx.frames.exists(carriesElidedFlag)
-
   /** `0x06 || rlp(payload with each proof elided)`, the bytes [[signatureHash40]] hashes, as execution-specs
     * `compute_frame_signature_hash_40` has it at tests-hegota-devnet@v1.0.0. A proof frame's data becomes `claim ||
     * u32be(len(proof))`, the claim as encoded (both length bytes, before any message is resolved), and its flags gain
