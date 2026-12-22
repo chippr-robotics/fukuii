@@ -10,6 +10,7 @@ import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.*
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
@@ -19,11 +20,13 @@ import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.mpt.BranchNode
 import com.chipprbots.ethereum.mpt.ExtensionNode
 import com.chipprbots.ethereum.mpt.HashNode
+import com.chipprbots.ethereum.mpt.HexPrefix
 import com.chipprbots.ethereum.mpt.LeafNode
 import com.chipprbots.ethereum.mpt.MptNode
 import com.chipprbots.ethereum.mpt.NullNode
@@ -55,10 +58,10 @@ object HealingTrieFixtures:
 
   /** The healing coordinator's `StateIngest` (spec 016 C-H2, C-H3, C-H5): through it the coordinator reads only
     * `bfsQueue`, the spec's BFS queue (or `None`, the coordinator's in-memory fallback), `pathNodes`, the spec's
-    * Path-scheme node store (or `None`, the Hash scheme), and `bytecode`, the spec's code store, read only with the
-    * healed-code check on (`None`: the check is off and the member throws); `stateTries`, the node store a corrupt
-    * entry the walk found is deleted from (S-1), is read only when a walk finds one; every other member throws, so a
-    * test that reaches one is a change in what healing reads through the capability.
+    * position store (or `None`, none at all), and `bytecode`, the spec's code store, read only with the healed-code
+    * check on (`None`: the check is off and the member throws); `stateTries`, the node store a corrupt entry the walk
+    * found is deleted from (S-1), is read only when a walk finds one; every other member throws, so a test that reaches
+    * one is a change in what healing reads through the capability.
     */
   def healingIngest(
       bfsQueueStore: Option[BfsQueueStorage] = None,
@@ -87,6 +90,52 @@ object HealingTrieFixtures:
   private def notReached(member: String): Nothing =
     throw new UnsupportedOperationException(s"TrieNodeHealingCoordinator read StateIngest.$member")
 
+  /** The position store that holds what `hashed` holds of the tries under `roots`: each node at its own position, the
+    * storage trie of every account leaf at a full path included. A hash `hashed` lacks is left as a hole.
+    */
+  def positionsOf(hashed: MptStorage, roots: ByteString*): PathNodeStorage =
+    val positions = new PathNodeStorage(EphemDataSource())
+    roots.foreach(root => writePositions(positions, hashed, root))
+    positions
+
+  def writePositions(positions: PathNodeStorage, hashed: MptStorage, root: ByteString): Unit =
+    def walk(owner: Option[ByteString], path: Array[Byte], hash: ByteString): Unit =
+      scala.util.Try(hashed.get(hash.toArray)).foreach { node =>
+        val encoded = node.encode
+        owner match
+          case None    => positions.writeAccountNode(path, encoded)
+          case Some(a) => positions.writeStorageNode(a, path, encoded)
+        node match
+          case branch: BranchNode =>
+            branch.children.zipWithIndex.foreach {
+              case (child: HashNode, i) => walk(owner, path :+ i.toByte, ByteString(child.hashNode))
+              case _                    => ()
+            }
+          case ext: ExtensionNode =>
+            ext.next match
+              case child: HashNode => walk(owner, path ++ ext.sharedKey.toArray, ByteString(child.hashNode))
+              case _               => ()
+          case leaf: LeafNode if owner.isEmpty =>
+            val full = path ++ leaf.key.toArray
+            if full.length == 64 then
+              Account(leaf.value).foreach { account =>
+                if account.storageRoot != Account.EmptyStorageRootHash then
+                  val accountHash = ByteString(HexPrefix.nibblesToBytes(full))
+                  walk(Some(accountHash), Array.emptyByteArray, account.storageRoot.value)
+              }
+          case _ => ()
+      }
+    walk(None, Array.emptyByteArray, root)
+
+  /** Whether some position holds a node whose keccak256 is `hash`. */
+  def holdsNode(positions: PathNodeStorage, hash: ByteString): Boolean =
+    var found = false
+    def look(chunk: Seq[(Array[Byte], Array[Byte])]): Unit =
+      if chunk.exists { case (_, rlp) => kec256(ByteString(rlp)) == hash } then found = true
+    positions.foreachAccountNodeChunk(1000)(look)
+    positions.foreachStorageNodeChunk(1000)(look)
+    found
+
   /** Test-only spawn shim for the now-Typed [[TrieNodeHealingCoordinator]] (Group S3). The coordinator's production
     * factory is `apply(...): Behavior[Command]`; these specs spawn it through an [[ActorTestKit]] supplied by
     * [[org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit]]. Returns the typed `ActorRef` directly
@@ -98,7 +147,6 @@ object HealingTrieFixtures:
       stateRoot: ByteString,
       networkPeerManager: TypedActorRef[NetworkPeerManagerActor.Command],
       requestTracker: SNAPRequestTracker,
-      mptStorage: MptStorage,
       batchSize: Int,
       snapSyncController: org.apache.pekko.actor.typed.ActorRef[SNAPSyncController.Command],
       concurrency: Int = 16,
@@ -109,8 +157,10 @@ object HealingTrieFixtures:
       healingMinParallelism: Int = TrieNodeHealingCoordinator.DefaultMinParallelism,
       healingReservedCores: Int = TrieNodeHealingCoordinator.DefaultReservedCores,
       bfsQueueStorageOpt: Option[BfsQueueStorage] = None,
-      storageScheme: StorageScheme = StorageScheme.Hash,
       pathNodeStorageOpt: Option[PathNodeStorage] = None,
+      // A fixture trie held by hash: without a `pathNodeStorageOpt`, what it holds of `stateRoot`'s trie is written at its
+      // positions (`positionsOf`), so a node it leaves out is a hole there.
+      hashed: MptStorage = new TestMptStorage(),
       frontierHighWater: Int = TrieNodeHealingCoordinator.DefaultFrontierHighWater,
       frontierLowWater: Int = TrieNodeHealingCoordinator.DefaultFrontierLowWater,
       frontierBackpressureMaxWaitMs: Long = TrieNodeHealingCoordinator.FrontierBackpressureMaxWaitMs,
@@ -137,14 +187,13 @@ object HealingTrieFixtures:
         stateRoot = stateRoot,
         networkPeerManager = networkPeerManager,
         requestTracker = requestTracker,
-        mptStorage = mptStorage,
         batchSize = batchSize,
         snapSyncController = snapSyncController,
         concurrency = concurrency,
         visitedCap = visitedCap,
         stateIngest = healingIngest(
           bfsQueueStorageOpt,
-          pathNodeStorageOpt,
+          pathNodeStorageOpt.orElse(Some(positionsOf(hashed, stateRoot))),
           evmCodeStorage,
           excludedStore,
           markerStore
@@ -154,7 +203,6 @@ object HealingTrieFixtures:
         traversalParallelism = traversalParallelism,
         healingMinParallelism = healingMinParallelism,
         healingReservedCores = healingReservedCores,
-        storageScheme = storageScheme,
         frontierHighWater = frontierHighWater,
         frontierLowWater = frontierLowWater,
         frontierBackpressureMaxWaitMs = frontierBackpressureMaxWaitMs,

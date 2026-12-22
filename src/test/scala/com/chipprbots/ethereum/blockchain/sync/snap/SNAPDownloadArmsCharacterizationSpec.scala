@@ -195,7 +195,8 @@ class SNAPDownloadArmsCharacterizationSpec
     Using.resource(new SnapLogCapture) { log =>
       snap ! SNAPSyncController.AccountTrieFinalized(finalized)
       f.awaitProcessed(snap)
-      log.contains("Persisting finalized account trie root: 7777777777777777") shouldBe true
+      val shown = finalized.take(8).map("%02x".format(_)).mkString
+      log.contains(s"Persisting finalized account trie root: $shown") shouldBe true
       f.appStateStorage.getSnapSyncFinalizedRoot() shouldBe Some(finalized)
       progress(snap).isFinalizingTrie shouldBe true // only ProgressAccountsTrieFinalized clears it
 

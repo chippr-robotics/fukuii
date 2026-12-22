@@ -121,7 +121,7 @@ class CleanRebuildEarlyCompletionSpec
       networkPeerManager =
         testKit.createTestProbe[com.chipprbots.ethereum.network.NetworkPeerManagerActor.Command]().ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = controllerProbe.ref,
       healingWriterEcOverride = Some(ec)

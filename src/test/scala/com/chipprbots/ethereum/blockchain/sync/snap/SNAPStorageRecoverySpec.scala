@@ -93,9 +93,6 @@ class SNAPStorageRecoverySpec extends ScalaTestWithActorTestKit() with AnyFlatSp
   it should "restart the accounts phase when no path was persisted" taggedAs UnitTest in new Fixture:
     assertRestartsAccounts(None, persistPath = false)
 
-  it should "restart the accounts phase under the Path storage scheme too" taggedAs UnitTest in new Fixture:
-    assertRestartsAccounts(None, scheme = com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme.Path)
-
   "SNAPSyncController recovery of bytecodes" should "restart the accounts phase when the codeHashes file is missing" taggedAs UnitTest in new Fixture:
     assertBytecodeRestart(None)
 
@@ -204,14 +201,13 @@ class SNAPStorageRecoverySpec extends ScalaTestWithActorTestKit() with AnyFlatSp
 
     def assertRestartsAccounts(
         file: Option[Path],
-        persistPath: Boolean = true,
-        scheme: StorageScheme = StorageScheme.Hash
+        persistPath: Boolean = true
     ): Unit =
       val (root, _) = buildTrie()
       markAccountsComplete(root, if persistPath then file.orElse(Some(taskDir.resolve("gone.bin"))) else None)
       appState.putSnapSyncCodeHashesPath("/tmp/some-codehashes.bin").commit()
 
-      spawnController(scheme) ! SNAPSyncController.Start
+      spawnController() ! SNAPSyncController.Start
 
       eventually(timeout(10.seconds))(appState.isSnapSyncAccountsComplete() shouldBe false)
       appState.isSnapSyncStorageComplete() shouldBe false
@@ -242,7 +238,7 @@ class SNAPStorageRecoverySpec extends ScalaTestWithActorTestKit() with AnyFlatSp
       appState.getSnapSyncStorageFilePath().getOrElse("") shouldBe ""
       appState.getSnapSyncCodeHashesPath().getOrElse("") shouldBe ""
 
-    def spawnController(scheme: StorageScheme = StorageScheme.Hash): TypedActorRef[SNAPSyncController.Command] =
+    def spawnController(): TypedActorRef[SNAPSyncController.Command] =
       given ExecutionContext = system.executionContext
       testKit.spawn(
         SNAPSyncController(
@@ -255,7 +251,7 @@ class SNAPStorageRecoverySpec extends ScalaTestWithActorTestKit() with AnyFlatSp
           networkPeerManager.ref.toTyped[NetworkPeerManagerActor.Command],
           testKit.spawn(PeerEventBusActor.behavior()),
           syncConfig,
-          SNAPSyncConfig(taskFileDir = Some(taskDir), storageScheme = scheme),
+          SNAPSyncConfig(taskFileDir = Some(taskDir)),
           system.classicSystem.scheduler,
           CacheBasedBlacklist.empty(100),
           parent.ref

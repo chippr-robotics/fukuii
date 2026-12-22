@@ -14,32 +14,24 @@ import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.HealingTrieFixtures
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator
-import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.FrontierCorruptFound
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.FrontierRebuilt
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.FrontierWalkFailed
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.HealingEntry
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.WalkLease
 import com.chipprbots.ethereum.crypto.kec256
-import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
-import com.chipprbots.ethereum.db.storage.BadEntryDelete
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
 import com.chipprbots.ethereum.db.storage.InMemoryBfsQueueStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
-import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
-import com.chipprbots.ethereum.db.storage.RawNodeRead
-import com.chipprbots.ethereum.db.storage.ReferenceCountedStateStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
-import com.chipprbots.ethereum.db.storage.StoredNodeTestAccess
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
@@ -49,27 +41,11 @@ import com.chipprbots.ethereum.mpt.ExtensionNode
 import com.chipprbots.ethereum.mpt.HashNode
 import com.chipprbots.ethereum.mpt.HexPrefix
 import com.chipprbots.ethereum.mpt.LeafNode
-import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.MptNode
-import com.chipprbots.ethereum.mpt.MptTraversals
 import com.chipprbots.ethereum.mpt.NullNode
-import com.chipprbots.ethereum.mpt.byteStringSerializer
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.testing.TestMptStorage
-
-/** A trie store over `underlying`, counting its batched raw reads, so a test can tell the Hash-scheme read from the
-  * Path one.
-  */
-private class CountingMptStorage(underlying: MptStorage) extends MptStorage:
-  var rawReads: Int = 0
-  def get(nodeId: Array[Byte]): MptNode = underlying.get(nodeId)
-  def updateNodesInStorage(newRoot: Option[MptNode], toRemove: Seq[MptNode]): Option[MptNode] =
-    underlying.updateNodesInStorage(newRoot, toRemove)
-  def persist(): Unit = underlying.persist()
-  override def rawNodes(hashes: Seq[ByteString]): Seq[RawNodeRead] =
-    rawReads += 1
-    underlying.rawNodes(hashes)
 
 /** A BFS queue that runs `onEnqueue` after each write: a test cancels the walk holding it from there. */
 private class HookedBfsQueue extends InMemoryBfsQueueStorage:
@@ -89,9 +65,8 @@ private class FailingBfsQueue extends InMemoryBfsQueueStorage:
   * `awaitFrontierDrain` counts its calls. `stateIngest` hands out nothing: the walk reads no store through it.
   */
 private class StubFrontierRebuildState(
-    val mptStorage: CountingMptStorage,
+    fixture: MptStorage,
     val bfsQueue: BfsQueueStorage,
-    val storageScheme: StorageScheme,
     val FrontierBatchSize: Int
 ) extends FrontierRebuildBfsState
     with TrieNodeHealingEnv
@@ -103,7 +78,6 @@ private class StubFrontierRebuildState(
   var verificationBFSRunning: Boolean = false
   var currentWalk: Option[Long] = None
   val walkSkips: java.util.concurrent.atomic.AtomicLong = new java.util.concurrent.atomic.AtomicLong(0L)
-  val unrepairableNodes: java.util.Set[ByteString] = java.util.concurrent.ConcurrentHashMap.newKeySet[ByteString]()
   val healingWriterEc: ExecutionContext = ExecutionContext.parasitic
   val healingReaderEc: ExecutionContext = ExecutionContext.parasitic
   val HealingVisitedCap: Int = 1000
@@ -151,7 +125,7 @@ private class StubFrontierRebuildState(
   val pathReads: mutable.Buffer[(ByteString, Seq[ByteString])] = mutable.Buffer.empty
   def readPathVerifiedNode(hash: ByteString, pathset: Seq[ByteString]): Option[MptNode] =
     pathReads += (hash -> pathset)
-    scala.util.Try(mptStorage.get(hash.toArray)).toOption
+    scala.util.Try(fixture.get(hash.toArray)).toOption
 
   // FrontierDrainApi
   var drainCalls: Int = 0
@@ -165,9 +139,8 @@ private class StubFrontierRebuildState(
   * and hands the walk's missing-node count to `onComplete`; each missing node is emitted once as `FrontierRebuilt`
   * (with its pathset) behind one drain wait per batch, on the branch and the extension de-dup arms; the scratch queue
   * is empty after the walk; a walk that throws reports `FrontierWalkFailed` and never calls `onComplete`; the spec 005
-  * descend-and-stop oracle prunes a recorded subtree only when `prunedEnabled`; and the per-scheme reads and de-dup
-  * keys (Hash: one batched hash read per chunk and one visit per node hash; Path: a path-verified read per entry and
-  * one visit per location).
+  * descend-and-stop oracle prunes a recorded subtree only when `prunedEnabled`; and the reads and de-dup keys (a
+  * path-verified read per entry, one visit per location).
   */
 class FrontierRebuildBfsSpec extends AnyFlatSpec with Matchers:
 
@@ -177,12 +150,10 @@ class FrontierRebuildBfsSpec extends AnyFlatSpec with Matchers:
 
   private def stub(
       fixture: HealingTrieFixtures.SharedAncestorFixture,
-      scheme: StorageScheme = StorageScheme.Hash,
       queue: BfsQueueStorage = new InMemoryBfsQueueStorage(),
       batchSize: Int = 1000
   ): StubFrontierRebuildState & FrontierRebuildBfs =
-    val trie = new CountingMptStorage(fixture.storage)
-    new StubFrontierRebuildState(trie, queue, scheme, batchSize) with FrontierRebuildBfs
+    new StubFrontierRebuildState(fixture.storage, queue, batchSize) with FrontierRebuildBfs
 
   private def emitted(s: StubFrontierRebuildState): Seq[Seq[HealingEntry]] =
     s.selfInbox.receiveAll().collect { case FrontierRebuilt(entries, _) => entries }
@@ -193,7 +164,7 @@ class FrontierRebuildBfsSpec extends AnyFlatSpec with Matchers:
       case Seq(FrontierWalkFailed(walk, Some(cause))) => Some(walk -> cause.getMessage)
       case _                                          => None
 
-  "FrontierRebuildBfs" should "emit the missing node behind a shared branch once and hand its count to onComplete" taggedAs UnitTest in {
+  "FrontierRebuildBfs" should "emit the missing node behind a shared branch at each location and hand its count to onComplete" taggedAs UnitTest in {
     val fixture = HealingTrieFixtures.sharedAncestor()
     val s = stub(fixture)
     var completed: Option[Long] = None
@@ -202,25 +173,28 @@ class FrontierRebuildBfsSpec extends AnyFlatSpec with Matchers:
     s.startFrontierBFS(fixture.rootHash, emptyPath, isStor = false, (_: Long, n: Long) => completed = Some(n))
 
     s.verificationBFSRunning shouldBe true // set by the launcher; the core's completion arm clears it
-    completed shouldBe Some(1L)
-    // root -> [0] parentA -> [0] shared -> [2] missing: the first location in level order
-    emitted(s) shouldBe Seq(Seq(HealingEntry(Seq(compact(0, 0, 2)), fixture.missingNodeHash)))
+    // the shared node sits at two locations, so each is walked and its missing child found at each
+    completed shouldBe Some(2L)
+    emitted(s) shouldBe Seq(
+      Seq(
+        HealingEntry(Seq(compact(0, 0, 2)), fixture.missingNodeHash),
+        HealingEntry(Seq(compact(1, 1, 2)), fixture.missingNodeHash)
+      )
+    )
     s.drainCalls shouldBe 1
     s.bfsQueue.counter shouldBe 0L
-    s.mptStorage.rawReads should be > 0
-    s.pathReads shouldBe empty
   }
 
-  it should "emit the missing node behind a shared extension once" taggedAs UnitTest in {
+  it should "emit the missing node behind a shared extension at each location" taggedAs UnitTest in {
     val fixture = HealingTrieFixtures.sharedAncestor(sharedIsExtension = true)
     val s = stub(fixture)
     var completed: Option[Long] = None
 
     s.startFrontierBFS(fixture.rootHash, emptyPath, isStor = false, (_: Long, n: Long) => completed = Some(n))
 
-    completed shouldBe Some(1L)
+    completed shouldBe Some(2L)
     // the extension's shared key is the single nibble 4
-    emitted(s) shouldBe Seq(Seq(HealingEntry(Seq(compact(0, 0, 4)), fixture.missingNodeHash)))
+    emitted(s).flatten.map(_.pathset) shouldBe Seq(Seq(compact(0, 0, 4)), Seq(compact(1, 1, 4)))
   }
 
   it should "emit nothing and wait for no drain over a complete trie" taggedAs UnitTest in {
@@ -248,7 +222,7 @@ class FrontierRebuildBfsSpec extends AnyFlatSpec with Matchers:
     s.verificationBFSRunning shouldBe true // left for the core's FrontierWalkFailed arm
   }
 
-  // ---- the storage descent, on Hash (spec 022 review forge F3): no other test pins it now the oracle's are gone --------
+  // ---- the storage descent (spec 022 review forge F3): no other test pins it now the oracle's are gone --------
 
   private def packed(nibbles: Array[Byte]): ByteString =
     ByteString(nibbles.grouped(2).map(g => ((g(0) << 4) | g(1)).toByte).toArray)
@@ -269,7 +243,7 @@ class FrontierRebuildBfsSpec extends AnyFlatSpec with Matchers:
 
   private def absentNode(seed: String): Array[Byte] = kec256(ByteString(seed).toArray)
 
-  it should "follow an account leaf over a present storage root over a branch to the node absent below, under Hash" taggedAs UnitTest in {
+  it should "follow an account leaf over a present storage root over a branch to the node absent below" taggedAs UnitTest in {
     val storage = new TestMptStorage()
     val absent = absentNode("s022/forge-f3/absent")
     val inner = branchOver(5 -> absent)
@@ -288,25 +262,7 @@ class FrontierRebuildBfsSpec extends AnyFlatSpec with Matchers:
     s.walkSkips.get() shouldBe 0L
   }
 
-  it should "emit a storage root two accounts share once, under Hash" taggedAs UnitTest in {
-    val storage = new TestMptStorage()
-    val sharedRoot = absentNode("s022/forge-f3/shared-root") // absent: a second visit would emit it a second time
-    val first = accountLeaf(Array.fill[Byte](63)(1), Some(ByteString(sharedRoot)))
-    val second = accountLeaf(Array.fill[Byte](63)(2), Some(ByteString(sharedRoot)))
-    val root = branchOver(0 -> first.hash, 1 -> second.hash)
-    Seq[MptNode](first, second, root).foreach(storage.putNode)
-    val fixture = rooted(storage, root)
-    val s = stub(fixture)
-    var completed: Option[Long] = None
-
-    s.startFrontierBFS(fixture.rootHash, emptyPath, isStor = false, (_: Long, n: Long) => completed = Some(n))
-
-    completed shouldBe Some(1L)
-    emitted(s).flatten.map(_.hash) shouldBe Seq(ByteString(sharedRoot))
-    withClue("a root already visited is not a skip: ")(s.walkSkips.get() shouldBe 0L)
-  }
-
-  it should "not descend an account's empty storage root, which no store holds, under Hash" taggedAs UnitTest in {
+  it should "not descend an account's empty storage root, which no store holds" taggedAs UnitTest in {
     val storage = new TestMptStorage()
     val leaf = accountLeaf(Array.fill[Byte](64)(9), None)
     storage.putNode(leaf)
@@ -362,23 +318,8 @@ class FrontierRebuildBfsSpec extends AnyFlatSpec with Matchers:
     warnings.count(_.contains("could not follow 1")) shouldBe 1
   }
 
-  // S-1: the Hash walk reads bytes and judges them keccak first, so a node it cannot follow is bytes that pass their hash
-  // and are no trie node (this replaces a decoded node the store handed out, which a raw read no longer takes).
-  it should "count a node it cannot follow, bytes that pass their hash but are no trie node, as a skip, and go on" taggedAs UnitTest in {
-    val notANode = Array[Byte](0x01)
-    val rootHash = ByteString(kec256(notANode))
-    val storage = new TestMptStorage:
-      override def rawNodes(hashes: Seq[ByteString]): Seq[RawNodeRead] =
-        hashes.map(h => if h == rootHash then RawNodeRead.Bytes(notANode) else super.rawNodes(Seq(h)).head)
-    val (s, completed, warnings) = walkOf(storage, rootHash)
-    completed shouldBe Some(0L)
-    s.walkSkips.get() shouldBe 1L
-    warnings.count(_.contains("could not follow 1")) shouldBe 1
-  }
-
-  // review beacon N3: the per-node catch, which a Hash walk no longer reaches through a raw read. Under Path the walk
-  // takes the node the path-verified read decoded.
-  it should "count a node it cannot traverse as a skip, and go on, under Path" taggedAs UnitTest in {
+  // review beacon N3: the per-node catch.
+  it should "count a node it cannot traverse as a skip, and go on" taggedAs UnitTest in {
     val rootHash = ByteString(absentNode("s022/beacon-2/untraversable"))
     val storage = new TestMptStorage:
       // An extension with no shared key: following its child throws inside the walk's per-node catch.
@@ -386,8 +327,7 @@ class FrontierRebuildBfsSpec extends AnyFlatSpec with Matchers:
         if ByteString(key) == rootHash then ExtensionNode(null, HashNode(absentNode("s022/beacon-2/below")))
         else super.get(key)
     val s = stub(
-      HealingTrieFixtures.SharedAncestorFixture(storage, rootHash, ByteString.empty, ByteString.empty),
-      scheme = StorageScheme.Path
+      HealingTrieFixtures.SharedAncestorFixture(storage, rootHash, ByteString.empty, ByteString.empty)
     )
     var completed: Option[Long] = None
 
@@ -451,7 +391,7 @@ class FrontierRebuildBfsSpec extends AnyFlatSpec with Matchers:
     launch()
     s.verificationBFSRunning shouldBe true
     s.currentWalk shouldBe defined
-    ends shouldBe Seq(s.currentWalk.get -> 1L)
+    ends shouldBe Seq(s.currentWalk.get -> 2L)
     lease.held shouldBe false
 
     // Its own walk is flagged running until the core takes its end: no second walk.
@@ -485,9 +425,9 @@ class FrontierRebuildBfsSpec extends AnyFlatSpec with Matchers:
     WalkLease.of(queue).held shouldBe false
   }
 
-  it should "read by path and de-dup by location under the Path scheme" taggedAs UnitTest in {
+  it should "read by path and de-dup by location, one drain wait per batch" taggedAs UnitTest in {
     val fixture = HealingTrieFixtures.sharedAncestor()
-    val s = stub(fixture, scheme = StorageScheme.Path, batchSize = 1)
+    val s = stub(fixture, batchSize = 1)
     var completed: Option[Long] = None
 
     s.startFrontierBFS(fixture.rootHash, emptyPath, isStor = false, (_: Long, n: Long) => completed = Some(n))
@@ -499,116 +439,6 @@ class FrontierRebuildBfsSpec extends AnyFlatSpec with Matchers:
       Seq(HealingEntry(Seq(compact(1, 1, 2)), fixture.missingNodeHash))
     )
     s.drainCalls shouldBe 2 // one per emitted batch (batch size 1)
-    s.mptStorage.rawReads shouldBe 0
     s.pathReads.head shouldBe (fixture.rootHash -> Seq(emptyPath))
     (s.pathReads.map(_._2) should contain).allOf(Seq(compact(0, 0)), Seq(compact(1, 1)))
-  }
-
-  // ---- S-1: a corrupt stored node fails itself, not the walk --------------------------------------------------------
-
-  /** Basic pruning, the ETC default, over 32 accounts: the state root is a branch over hash children. `child` is the
-    * first of them, at nibble `slot`.
-    */
-  private class BasicPruned:
-    val nodes: NodeStorage = new NodeStorage(EphemDataSource())
-    val state: ReferenceCountedStateStorage = new ReferenceCountedStateStorage(nodes, 64, 0L)
-    val mpt: MptStorage = state.getBackingStorage(0)
-    val root: ByteString = ByteString(
-      (0 until 32)
-        .foldLeft(MerklePatriciaTrie[ByteString, Account](mpt)) { (trie, i) =>
-          trie.put(ByteString(kec256(BigInt(1000 + i).toByteArray)), Account(nonce = UInt256(1L)))
-        }
-        .getRootHash
-    )
-    val (slot, child) = mpt.get(root.toArray) match
-      case branch: BranchNode =>
-        branch.children.zipWithIndex.collectFirst { case (HashNode(h), i) => i -> ByteString(h) }.get
-      case other => fail(s"not a branch: $other")
-    val childBytes: Array[Byte] = mpt.get(child.toArray).encode
-
-    /** The walk from the root, with `unrepairable` the corrupt entries the core could not delete. */
-    def walk(unrepairable: Set[ByteString] = Set.empty): (StubFrontierRebuildState, Option[Long]) =
-      val s = new StubFrontierRebuildState(
-        new CountingMptStorage(mpt),
-        new InMemoryBfsQueueStorage(),
-        StorageScheme.Hash,
-        1000
-      ) with FrontierRebuildBfs
-      unrepairable.foreach(s.unrepairableNodes.add)
-      var completed: Option[Long] = None
-      s.startFrontierBFS(root, emptyPath, isStor = false, (_: Long, n: Long) => completed = Some(n))
-      (s, completed)
-
-  /** A branch the store holds under the wrong hash: two children no store has, which a walk that believed it would
-    * report missing.
-    */
-  private val foreignBranch: Array[Byte] = MptTraversals.encodeNode(
-    branchOver(1 -> absentNode("s1/ghost-1"), 2 -> absentNode("s1/ghost-2"))
-  )
-
-  /** The S-1 classes, each as what goes under the node's key: basic pruning's wrapper around bytes, or junk in place of
-    * the wrapper.
-    */
-  private val corruptClasses: Seq[(String, Array[Byte])] = Seq(
-    "a wrapper that does not unwrap" -> Array[Byte](1, 2, 3),
-    "0x01 (no list: does not decode)" -> StoredNodeTestAccess.wrapped(Array(0x01.toByte), 1),
-    "0xc1 (a list header with nothing behind it)" -> StoredNodeTestAccess.wrapped(Array(0xc1.toByte), 1),
-    "0x80 (decodes, to an empty value)" -> StoredNodeTestAccess.wrapped(Array(0x80.toByte), 1),
-    "a list under the wrong hash" -> StoredNodeTestAccess.wrapped(foreignBranch, 1)
-  )
-
-  it should "finish a walk over each corrupt class, emit the entry as corrupt once, count it missing and follow nothing below it (S-1)" taggedAs UnitTest in {
-    corruptClasses.foreach { case (name, stored) =>
-      withClue(s"$name: ") {
-        val b = new BasicPruned
-        b.nodes.put(b.child, stored)
-        val (s, completed) = b.walk()
-        val messages = s.selfInbox.receiveAll()
-
-        messages.collect { case f: FrontierWalkFailed => f } shouldBe empty
-        completed shouldBe Some(1L)
-        messages.collect { case FrontierCorruptFound(entries, walkRoot) => (entries, walkRoot) } shouldBe Seq(
-          Seq(HealingEntry(Seq(compact(b.slot)), b.child)) -> b.root
-        )
-        withClue("nothing below it is believed, so no child of it is missing: ") {
-          messages.collect { case FrontierRebuilt(entries, _) => entries }.flatten shouldBe empty
-        }
-        s.walkSkips.get() shouldBe 0L
-        s.mptStorage.rawReads should be > 0
-      }
-    }
-  }
-
-  it should "count a corrupt entry the store kept as a skip, not as missing, so the next pass can be clean (S-1)" taggedAs UnitTest in {
-    val b = new BasicPruned
-    b.nodes.put(b.child, Array[Byte](1, 2, 3))
-    val (s, completed) = b.walk(unrepairable = Set(b.child))
-
-    completed shouldBe Some(0L)
-    s.walkSkips.get() shouldBe 1L
-    s.selfInbox.receiveAll().collect { case m @ (_: FrontierCorruptFound | _: FrontierRebuilt) => m } shouldBe empty
-  }
-
-  // B-009: healing's write replaces a stored entry whose bytes do not hash to its key, so the next walk is clean
-  it should "walk clean once healing writes the good node over a corrupt entry (B-009)" taggedAs UnitTest in {
-    val b = new BasicPruned
-    b.nodes.put(b.child, StoredNodeTestAccess.wrapped(foreignBranch, 1))
-    b.mpt.storeRawNodes(Seq(b.child -> b.childBytes))
-    val (s, completed) = b.walk()
-
-    completed shouldBe Some(0L)
-    s.selfInbox.receiveAll().collect { case m @ (_: FrontierCorruptFound | _: FrontierRebuilt) => m } shouldBe empty
-    s.walkSkips.get() shouldBe 0L
-  }
-
-  it should "walk clean once a deleted corrupt entry is healed (S-1)" taggedAs UnitTest in {
-    val b = new BasicPruned
-    b.nodes.put(b.child, StoredNodeTestAccess.wrapped(foreignBranch, 1))
-    b.state.deleteBadNode(b.child, () => true) shouldBe BadEntryDelete.Deleted
-    b.mpt.storeRawNodes(Seq(b.child -> b.childBytes)) // what healing writes once the node is fetched
-    val (s, completed) = b.walk()
-
-    completed shouldBe Some(0L)
-    s.selfInbox.receiveAll().collect { case m @ (_: FrontierCorruptFound | _: FrontierRebuilt) => m } shouldBe empty
-    s.walkSkips.get() shouldBe 0L
   }

@@ -16,15 +16,14 @@ import com.chipprbots.ethereum.blockchain.sync.snap.actors.PathHealPresenceFixtu
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.FinalizationPolicy
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** #1555 (Platåberget, 2026-10-10): the SNAP heal loop. A frozen CL head kept the heal pivot on a root no peer served
-  * (fixed by (a), see `SNAPLazyHealAnchorSpec`); the re-peg budget ran out; the lazy hand-off's Path publish scanned
-  * the whole state and failed "Root node not found"; SyncController's HealingImpossible restart resumed healing on the
-  * same pivot. This suite pins the loop breaker (b):
-  *   - Path scheme: no lazy hand-off and no publish while the pivot root's node is stored nowhere;
+  * (fixed by (a), see `SNAPLazyHealAnchorSpec`); the re-peg budget ran out; the lazy hand-off's publish to the hash
+  * store (deleted by spec 018 C8a) scanned the whole state and failed "Root node not found"; SyncController's
+  * HealingImpossible restart resumed healing on the same pivot. This suite pins the loop breaker (b):
+  *   - no lazy hand-off while the pivot root's node is not at the empty path;
   *   - PoS: a heal-only recovery does not resume on the pivot that failed finalization (nor on one the CL head shows to
   *     be past maxPivotStalenessBlocks); ETC/pre-merge resumes on it as before.
   */
@@ -38,7 +37,7 @@ class SNAPHealLoopSpec
   private val PivotOffset = SNAPSyncConfig().pivotBlockOffset // 64
   private val Margin = BigInt(50) // SNAPSyncController's SnapServeWindowMargin
   private val PathHeal =
-    SNAPSyncConfig(deferredMerkleization = false, movingRootDeltaHeal = true, storageScheme = StorageScheme.Path)
+    SNAPSyncConfig(deferredMerkleization = false, movingRootDeltaHeal = true)
 
   private def clHeadHeader(head: BigInt) = Fixtures.Blocks.Genesis.header.copy(number = BlockNumber(head))
 
@@ -71,54 +70,40 @@ class SNAPHealLoopSpec
     case _: SNAPSyncController.SnapSyncFinalized => true
     case _                                       => false
 
-  // ── Path scheme: is the pivot root stored anywhere the publish can find it? ─────────────────────
+  // ── is the pivot root at its position? ─────────────────────
 
   "FinalizationPolicy.pathPivotRootAbsent" should
-    "report the root absent when neither the empty path nor the hash-keyed store holds it" taggedAs UnitTest in {
+    "report the root absent when the empty path holds no node" taggedAs UnitTest in {
       val ds = EphemDataSource()
       val pathNodes = new PathNodeStorage(ds)
-      val hashStore = StateStorage.createTestStateStorage(ds)._1.getBackingStorage(BigInt(0))
       val trie = PathHealPresenceFixtures.accountTrieNew()
 
-      FinalizationPolicy.pathPivotRootAbsent(pathNodes, trie.root.hash, hashStore) shouldBe true
+      FinalizationPolicy.pathPivotRootAbsent(pathNodes, trie.root.hash) shouldBe true
     }
 
   it should "report the root present when its node is at the empty path" taggedAs UnitTest in {
     val ds = EphemDataSource()
     val pathNodes = new PathNodeStorage(ds)
-    val hashStore = StateStorage.createTestStateStorage(ds)._1.getBackingStorage(BigInt(0))
     val trie = PathHealPresenceFixtures.accountTrieNew()
     PathHealPresenceFixtures.seedPath(pathNodes, trie.nodes)
 
-    FinalizationPolicy.pathPivotRootAbsent(pathNodes, trie.root.hash, hashStore) shouldBe false
+    FinalizationPolicy.pathPivotRootAbsent(pathNodes, trie.root.hash) shouldBe false
   }
 
   it should "report the root absent when the empty path holds an older root (the #1555 state)" taggedAs UnitTest in {
     val ds = EphemDataSource()
     val pathNodes = new PathNodeStorage(ds)
-    val hashStore = StateStorage.createTestStateStorage(ds)._1.getBackingStorage(BigInt(0))
     val oldTrie = PathHealPresenceFixtures.accountTrieOld()
     val newTrie = PathHealPresenceFixtures.accountTrieNew()
     oldTrie.root.hash should not be newTrie.root.hash
     PathHealPresenceFixtures.seedPath(pathNodes, oldTrie.nodes)
 
-    FinalizationPolicy.pathPivotRootAbsent(pathNodes, newTrie.root.hash, hashStore) shouldBe true
+    FinalizationPolicy.pathPivotRootAbsent(pathNodes, newTrie.root.hash) shouldBe true
   }
 
-  it should "report the root present when only the hash-keyed store holds it" taggedAs UnitTest in {
-    val ds = EphemDataSource()
-    val pathNodes = new PathNodeStorage(ds)
-    val hashStore = StateStorage.createTestStateStorage(ds)._1.getBackingStorage(BigInt(0))
-    val trie = PathHealPresenceFixtures.accountTrieNew()
-    hashStore.storeRawNodes(Seq(trie.root.hash -> trie.root.encoded.toArray))
-    hashStore.persist()
+  // ── (b) 1: no lazy hand-off while the pivot root is absent ─────────────────────────────────
 
-    FinalizationPolicy.pathPivotRootAbsent(pathNodes, trie.root.hash, hashStore) shouldBe false
-  }
-
-  // ── (b) 1: no lazy hand-off while the Path pivot root is absent ─────────────────────────────────
-
-  "SNAPSyncController under the Path scheme" should
+  "SNAPSyncController" should
     "keep healing instead of handing off when the re-peg budget runs out and the pivot root is absent" taggedAs UnitTest in {
       val f = new SnapControllerFixture(testKit)
       // Pivot root Root (0x11...) is stored nowhere: the Path stores are empty.
@@ -131,9 +116,8 @@ class SNAPHealLoopSpec
           snap ! SNAPSyncController.HealingAllPeersStateless
           f.awaitProcessed(snap)
         }
-        log.awaitLine("so the lazy hand-off could not publish it. NOT handing off")
+        log.awaitLine("NOT handing off")
         log.contains("[SNAP-COMPLETE]") shouldBe false
-        log.contains("[PATH-PUBLISH] publishing") shouldBe false
       }
       drainParent(f).filter(isTerminal) shouldBe empty
     }
@@ -159,23 +143,9 @@ class SNAPHealLoopSpec
     }
   }
 
-  it should "not start the Path publish when finalization is reached with the pivot root absent" taggedAs UnitTest in {
-    val f = new SnapControllerFixture(testKit)
-    val snap = f.enterStateHealing(PathHeal)
-
-    Using.resource(new SnapLogCapture) { log =>
-      f.decideHealing(SnapControllerFixture.Root) // spec 022 5d: the controller takes a signal only with this behind it
-      snap ! SNAPSyncController.StateHealingComplete
-      log.awaitLine("[PATH-PUBLISH] not publishing")
-      f.awaitProcessed(snap)
-      drainParent(f).filter(isTerminal) shouldBe Seq(SyncProtocol.HealingImpossible)
-      log.contains("[PATH-PUBLISH] publishing") shouldBe false
-    }
-  }
-
   // The user's decision, 2026-10-30: once the chains waiting only on code are written the root is present, so the
   // abandonment the coordinator sends at the end of its walk is the lazy hand-off, not a re-peg.
-  it should "hand off, not re-peg, when healing is abandoned with the root stored under Path" taggedAs UnitTest in {
+  it should "hand off, not re-peg, when healing is abandoned with the root stored" taggedAs UnitTest in {
     val f = new SnapControllerFixture(testKit)
     val trie = PathHealPresenceFixtures.accountTrieNew()
     PathHealPresenceFixtures.seedPath(
@@ -193,7 +163,7 @@ class SNAPHealLoopSpec
 
   // spec 022 5d: with the decision left standing, the coordinator's latch would keep its watchdog quiet, and nothing would
   // look at this root again until a newer one comes.
-  it should "take back a decision on the root it gives up on, under Path" taggedAs UnitTest in {
+  it should "take back a decision on the root it gives up on" taggedAs UnitTest in {
     val f = new SnapControllerFixture(testKit)
     val snap = f.enterStateHealing(PathHeal)
     f.decideHealing(SnapControllerFixture.Root)
@@ -206,8 +176,8 @@ class SNAPHealLoopSpec
     f.factories.lastHealingDecidedRoot.get().get.get() shouldBe null
   }
 
-  // spec 022 review beacon N4: a hand-off that could not publish the root must not be tried: it would only restart SNAP.
-  it should "re-peg, not hand off, when healing is abandoned with the root absent under Path" taggedAs UnitTest in {
+  // spec 022 review beacon N4: a hand-off whose sample would not find the root must not be tried: it would only restart SNAP.
+  it should "re-peg, not hand off, when healing is abandoned with the root absent" taggedAs UnitTest in {
     val f = new SnapControllerFixture(testKit)
     val snap = f.enterStateHealing(PathHeal)
 

@@ -18,7 +18,8 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.snap.*
-import com.chipprbots.ethereum.db.storage.RawNodeRead
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.TrieRoot
 import com.chipprbots.ethereum.mpt.*
@@ -26,7 +27,6 @@ import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.p2p.messages.SNAP
 import com.chipprbots.ethereum.testing.PeerTestHelpers
 import com.chipprbots.ethereum.testing.Tags.*
-import com.chipprbots.ethereum.testing.TestMptStorage
 
 /** Devnet-8 recovery round (2026-10-03): storage range sync was force-completed, the heal walk found and healed missing
   * nodes, and the coordinator then declared the trie clean ("verified the entire account+storage trie"). Block 317844
@@ -38,9 +38,9 @@ import com.chipprbots.ethereum.testing.TestMptStorage
   * presence; a present child whose own subtree has a hole (what a force-completed storage download leaves) was never
   * verified. A pass that found any missing node must be followed by another pass.
   *
-  * Fixture (hash scheme): account root R = branch { [0] -> account leaf X (storageRoot S, S absent), [1] -> chain1 ->
-  * chain2 -> chain3 }. S = branch { [0] -> P } with P present and P = branch { [0] -> Q } with Q absent. The walk is
-  * held (latch) on its read of chain3, i.e. after it emitted S as missing, so S can be healed while it is in flight.
+  * Fixture: account root R = branch { [0] -> account leaf X (storageRoot S, S absent), [1] -> chain1 -> chain2 ->
+  * chain3 }. S = branch { [0] -> P } with P present and P = branch { [0] -> Q } with Q absent. The walk is held (latch)
+  * on its read of chain3, i.e. after it emitted S as missing, so S can be healed while it is in flight.
   */
 class ForceCompletedStorageVerificationSpec
     extends ScalaTestWithActorTestKit()
@@ -51,19 +51,19 @@ class ForceCompletedStorageVerificationSpec
   implicit private val classicSystem: org.apache.pekko.actor.ActorSystem = system.classicSystem
   implicit private val actorTestKit: org.apache.pekko.actor.testkit.typed.scaladsl.ActorTestKit = testKit
 
-  /** Blocks the walk's first read of `holdOn` until `release` is counted down; signals `reached` when it gets there.
-    * The Hash-scheme walk reads raw entries (`rawNodes`, S-1).
+  /** Blocks the walk's first read of the account position `holdOn` until `release` is counted down; signals `reached`
+    * when it gets there.
     */
-  final private class HoldingStorage(holdOn: ByteString) extends TestMptStorage:
+  final private class HoldingStorage(holdOn: Seq[Byte]) extends PathNodeStorage(EphemDataSource()):
     val reached = new CountDownLatch(1)
     val release = new CountDownLatch(1)
     @volatile private var held = false
-    override def rawNodes(hashes: Seq[ByteString]): Seq[RawNodeRead] =
-      if !held && hashes.contains(holdOn) then
+    override def readAccountNode(nibblePath: Array[Byte]): Option[Array[Byte]] =
+      if !held && nibblePath.toSeq == holdOn then
         held = true
         reached.countDown()
         release.await(30, TimeUnit.SECONDS)
-      super.rawNodes(hashes)
+      super.readAccountNode(nibblePath)
 
   private def branch(slots: (Int, MptNode)*): BranchNode =
     val children = Array.fill[MptNode](16)(NullNode)
@@ -105,8 +105,15 @@ class ForceCompletedStorageVerificationSpec
     val root = branch(0 -> HashNode(x.hash), 1 -> HashNode(chain1.hash))
     val startRoot = accountLeaf(64, Account.EmptyStorageRootHash.value)
 
-    val storage = new HoldingStorage(holdOn = ByteString(chain3.hash))
-    Seq[MptNode](x, chain3, chain2, chain1, root, p, startRoot).foreach(storage.putNode) // S and Q are absent
+    val storage = new HoldingStorage(holdOn = Seq[Byte](1, 0, 0))
+    storage.writeAccountNode(Array.emptyByteArray, root.encode)
+    storage.writeAccountNode(Array[Byte](0), x.encode)
+    storage.writeAccountNode(Array[Byte](1), chain1.encode)
+    storage.writeAccountNode(Array[Byte](1, 0), chain2.encode)
+    storage.writeAccountNode(Array[Byte](1, 0, 0), chain3.encode)
+    // The storage trie of X, whose key is slot 0 and 63 sevens: P is there, S and Q are absent.
+    val accountHash = ByteString(HexPrefix.nibblesToBytes(Array[Byte](0) ++ Array.fill[Byte](63)(7)))
+    storage.writeStorageNode(accountHash, Array[Byte](0), p.encode)
 
     val pool = Executors.newSingleThreadExecutor()
     val ec = ExecutionContext.fromExecutorService(pool)
@@ -117,7 +124,7 @@ class ForceCompletedStorageVerificationSpec
       stateRoot = ByteString(startRoot.hash),
       networkPeerManager = npm.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = storage,
+      pathNodeStorageOpt = Some(storage),
       batchSize = 16,
       snapSyncController = controller.ref,
       healingWriterEcOverride = Some(ec),

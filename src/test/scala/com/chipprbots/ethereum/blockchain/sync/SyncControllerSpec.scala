@@ -2396,9 +2396,6 @@ class SyncControllerSpec
         }
       }
       lines.count(_.contains("[STATE-CLEAR] The genesis state is cleared")) shouldBe 1
-      withClue("SNAP writes the path scheme on the unified layout, and says so once: ") {
-        lines.count(_.contains("[STATE-PATH-LIVE] SNAP writes the path scheme")) shouldBe 1
-      }
     }
 
   it should "say nothing of a clear when the genesis state was not cleared" taggedAs (UnitTest, SyncTest) in

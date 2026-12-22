@@ -20,6 +20,7 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.HealingStatistics
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.HealingTrieFixtures
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.PathHealPresenceFixtures
+import com.chipprbots.ethereum.blockchain.sync.snap.actors.SplitReadPositions
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.Command
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.HealingCheckCompletion
@@ -30,9 +31,9 @@ import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordi
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.StartTrieNodeHealing
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.InMemoryBfsQueueStorage
+import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.testing.Tags.UnitTest
-import com.chipprbots.ethereum.testing.TestMptStorage
 
 /** A BFS queue that runs `afterFirstLevel` once, right after a walk frees its first level (its first `deleteRange`). A
   * test puts another walk there, so two walks on one queue interleave at a fixed point, as two writer threads can.
@@ -62,7 +63,7 @@ final private class InterleavingBfsQueue extends InMemoryBfsQueueStorage:
   * And what a clean walk may vouch for (hunter W2, forge W-r4-1): a walk of a root a re-peg has left vouches for
   * nothing.
   *
-  * Fixture: `accountTrieOld` on a Hash store, complete or without `brX` (whose parent `ext` is on disk). Every
+  * Fixture: `accountTrieOld` at its positions, complete or without `brX` (whose parent `ext` is on disk). Every
   * coordinator here shares one BFS queue and one manual writer executor, so walks and flushes run only when the test
   * runs them, one at a time and in the order it chooses. A crash is a malformed message: its arm throws, as a failed
   * write could, and the supervisor restarts the coordinator.
@@ -73,8 +74,7 @@ class HealWalkSingleFlightSpec extends ScalaTestWithActorTestKit() with AnyFlatS
 
   final private class Rig(
       hole: Boolean = false,
-      otherOnDisk: Boolean = false,
-      absentFromBoth: Set[String] = Set.empty,
+      rootAbsent: Boolean = false,
       sharedQueue: Option[com.chipprbots.ethereum.db.storage.BfsQueueStorage] = None,
       currentRoot: Option[java.util.concurrent.atomic.AtomicReference[ByteString]] = None,
       writerEc: Option[scala.concurrent.ExecutionContext] = None,
@@ -84,15 +84,20 @@ class HealWalkSingleFlightSpec extends ScalaTestWithActorTestKit() with AnyFlatS
     val trie: PathHealPresenceFixtures.Trie = PathHealPresenceFixtures.accountTrieOld()
     private val otherTrie = PathHealPresenceFixtures.accountTrieNew()
 
-    /** Another root, on disk only with `otherOnDisk`; otherwise a re-peg to it seeds it and starts no walk. */
+    /** Another root. It is on disk only once a test puts `positions` on `secondTrie`; otherwise a re-peg to it seeds it
+      * and starts no walk.
+      */
     val otherRoot = otherTrie.root.hash
-    val hashStore = new TestMptStorage()
-    PathHealPresenceFixtures.seedHash(
-      hashStore,
-      trie.nodes.filterNot(n => (hole && n.label == "brX") || absentFromBoth(n.label))
-    )
-    if otherOnDisk then
-      PathHealPresenceFixtures.seedHash(hashStore, otherTrie.nodes.filterNot(n => absentFromBoth(n.label)))
+    private def seeded(nodes: Seq[PathHealPresenceFixtures.Placed]): PathNodeStorage =
+      val store = new PathNodeStorage(EphemDataSource())
+      PathHealPresenceFixtures.seedPath(store, nodes)
+      store
+
+    /** The first root's trie at its positions, and the other's. */
+    val firstTrie: PathNodeStorage =
+      seeded(trie.nodes.filterNot(n => (hole && n.label == "brX") || (rootAbsent && n.label == "root")))
+    val secondTrie: PathNodeStorage = seeded(otherTrie.nodes)
+    val positions = new SplitReadPositions(firstTrie)
     val queue = new InterleavingBfsQueue
     val controller: TestProbe[SNAPSyncController.Command] = createTestProbe[SNAPSyncController.Command]()
     val peers: TestProbe[NetworkPeerManagerActor.Command] = createTestProbe[NetworkPeerManagerActor.Command]()
@@ -101,10 +106,9 @@ class HealWalkSingleFlightSpec extends ScalaTestWithActorTestKit() with AnyFlatS
       stateRoot = trie.root.hash,
       networkPeerManager = peers.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = hashStore,
       batchSize = 16,
       snapSyncController = controller.ref,
-      stateIngest = HealingTrieFixtures.healingIngest(Some(sharedQueue.getOrElse(queue))),
+      stateIngest = HealingTrieFixtures.healingIngest(Some(sharedQueue.getOrElse(queue)), Some(positions)),
       healingWriterEcOverride = Some(writerEc.getOrElse(ec)),
       currentRoot = currentRoot,
       movingRootDeltaHeal = movingRootDeltaHeal,
@@ -241,17 +245,19 @@ class HealWalkSingleFlightSpec extends ScalaTestWithActorTestKit() with AnyFlatS
   }
 
   it should "not complete, nor vouch, when a rebuild walk of a root a re-peg has left ends clean (hunter W2, forge W-r4-1, vault-r3 W2)" taggedAs UnitTest in {
-    val rig = new Rig(otherOnDisk = true)
+    val rig = new Rig()
     val c = rig.spawnGeneration()
     c ! StartTrieNodeHealing(rig.trie.root.hash)
     rig.settle(c)
     withClue("the rebuild is queued: ")(rig.ec.pending shouldBe 1)
+    rig.positions.disk = rig.secondTrie
     c ! HealingPivotRefreshed(
       rig.otherRoot
     ) // a re-peg mid-walk, to a root on disk: its walk waits for the rebuild's end
     rig.settle(c)
     withClue("no second walk: ")(rig.ec.pending shouldBe 1)
     rig.ec.runNext() // the rebuild of the root the heal has left ends clean
+    rig.positions.walkSees = rig.secondTrie
     rig.settle(c)
     withClue("nothing vouched for by a walk of a superseded root: ")(rig.cleanWalkRoot.get() shouldBe null)
     withClue("no completion from it: ")(rig.completions() shouldBe 0)
@@ -352,60 +358,27 @@ class HealWalkSingleFlightSpec extends ScalaTestWithActorTestKit() with AnyFlatS
   }
 
   it should "start the completion check when a rebuild of a root a re-peg has left ends: the deferred verification runs (T038a)" taggedAs UnitTest in {
-    val rig = new Rig(otherOnDisk = true)
+    val rig = new Rig()
     val c = rig.spawnGeneration()
     c ! StartTrieNodeHealing(rig.trie.root.hash) // the rebuild starts
     rig.settle(c)
+    rig.positions.disk = rig.secondTrie
     c ! HealingPivotRefreshed(rig.otherRoot) // to a root on disk: its verification is deferred behind the rebuild
     rig.settle(c)
     rig.ec.runNext() // the rebuild of the old root ends
+    rig.positions.walkSees = rig.secondTrie
     rig.settle(c)
     withClue("nothing else would start it for minutes: ")(rig.ec.pending shouldBe 1)
     rig.drive(c)
     rig.awaitComplete()
   }
 
-  // spec 022 review forge F4, F1: why stale-root batches stay queued on Hash. Most of what a walk of the old root finds the
-  // new root needs too, and it is served and healed there at once, not one level per walk.
-  it should "queue and heal at the new root a node both roots share, found by the old root's walk after the re-peg, on Hash" taggedAs UnitTest in {
-    val rig = new Rig(otherOnDisk = true, absentFromBoth = Set("brY"))
-    val shared = rig.trie("brY")
-    val c = rig.spawnGeneration()
-    c ! StartTrieNodeHealing(rig.trie.root.hash)
-    rig.settle(c)
-    withClue("the old root's rebuild is queued: ")(rig.ec.pending shouldBe 1)
-    c ! HealingPivotRefreshed(rig.otherRoot) // to a root on disk: its own walk waits for the old one's end
-    rig.settle(c)
-    withClue("no second walk: ")(rig.ec.pending shouldBe 1)
-    c ! TrieNodeHealingCoordinator.HealingPeerAvailable(
-      com.chipprbots.ethereum.testing.PeerTestHelpers
-        .createTestPeer("shared-peer", createTestProbe[Any]().ref.toClassic)
-    )
-    rig.ec.runNext() // the old root's walk ends, having found the shared node
-    rig.settle(c)
-    val request = rig.peers
-      .expectMessageType[NetworkPeerManagerActor.SendMessageCmd](5.seconds)
-      .message
-      .underlyingMsg
-      .asInstanceOf[com.chipprbots.ethereum.network.p2p.messages.SNAP.GetTrieNodes]
-    withClue("asked for at the new root, by the old walk's find, before the new root's walk has run: ") {
-      request.paths shouldBe Seq(shared.pathset)
-      request.rootHash shouldBe rig.otherRoot
-    }
-    c ! TrieNodeHealingCoordinator.TrieNodesResponseMsg(
-      com.chipprbots.ethereum.network.p2p.messages.SNAP.TrieNodes(request.requestId, Seq(shared.encoded))
-    )
-    rig.drive(c) // its flush, then the check's walk of the new root
-    rig.awaitComplete()
-    withClue("healed: ")(rig.hashStore.get(shared.hash.toArray).hash.toSeq shouldBe shared.hash.toSeq)
-    rig.cleanWalkRoot.get() shouldBe rig.otherRoot
-  }
-
   // ---- spec 022 T038b: a supervisor-restarted coordinator takes the controller's current root ------------------------------
 
   it should "walk the controller's current root after a supervisor restart, not its spawn-time root (T038b)" taggedAs UnitTest in {
     val current = new java.util.concurrent.atomic.AtomicReference[ByteString]()
-    val rig = new Rig(otherOnDisk = true, currentRoot = Some(current))
+    val rig = new Rig(currentRoot = Some(current))
+    rig.positions.settleOn(rig.secondTrie)
     current.set(rig.trie.root.hash)
     val c = rig.spawnSupervised()
     current.set(rig.otherRoot) // as the controller does, before it sends the re-peg
@@ -420,7 +393,8 @@ class HealWalkSingleFlightSpec extends ScalaTestWithActorTestKit() with AnyFlatS
 
   it should "walk the current root at once after a supervisor restart, with nothing sent to it (N3)" taggedAs UnitTest in {
     val current = new java.util.concurrent.atomic.AtomicReference[ByteString]()
-    val rig = new Rig(otherOnDisk = true, currentRoot = Some(current))
+    val rig = new Rig(currentRoot = Some(current))
+    rig.positions.settleOn(rig.secondTrie)
     current.set(rig.trie.root.hash)
     val c = rig.spawnSupervised()
     current.set(rig.otherRoot)
@@ -434,7 +408,7 @@ class HealWalkSingleFlightSpec extends ScalaTestWithActorTestKit() with AnyFlatS
 
   it should "seed an absent current root at once after a supervisor restart, and fetch it (N3)" taggedAs UnitTest in {
     val current = new java.util.concurrent.atomic.AtomicReference[ByteString]()
-    val rig = new Rig(absentFromBoth = Set("root"), currentRoot = Some(current), movingRootDeltaHeal = true)
+    val rig = new Rig(rootAbsent = true, currentRoot = Some(current), movingRootDeltaHeal = true)
     current.set(rig.trie.root.hash)
     val c = rig.spawnSupervised()
     rig.crash(c)
@@ -455,7 +429,7 @@ class HealWalkSingleFlightSpec extends ScalaTestWithActorTestKit() with AnyFlatS
   }
 
   it should "not start a second walk when the start the restart lost was already in its mailbox" taggedAs UnitTest in {
-    val rig = new Rig(otherOnDisk = true)
+    val rig = new Rig()
     val c = rig.spawnSupervised()
     rig.crash(c) // incarnation 2's own start goes first
     c ! StartTrieNodeHealing(rig.trie.root.hash)
@@ -468,12 +442,14 @@ class HealWalkSingleFlightSpec extends ScalaTestWithActorTestKit() with AnyFlatS
   // ---- spec 022 T038c, slice-2 notes ----------------------------------------------------------------------------------
 
   it should "not count a walk across A -> B -> A as a walk of A: no clean verdict (T038c, A-B-A)" taggedAs UnitTest in {
-    val rig = new Rig(otherOnDisk = true)
+    val rig = new Rig()
     val c = rig.spawnGeneration()
     c ! StartTrieNodeHealing(rig.trie.root.hash) // the rebuild of A starts
     rig.settle(c)
+    rig.positions.disk = rig.secondTrie
     c ! HealingPivotRefreshed(rig.otherRoot)
     rig.settle(c)
+    rig.positions.disk = rig.firstTrie
     c ! HealingPivotRefreshed(rig.trie.root.hash) // back to A, with A's outstanding frontier dropped twice
     rig.settle(c)
     rig.ec.runNext() // the rebuild, started before both re-pegs, ends clean

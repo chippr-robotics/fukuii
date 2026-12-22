@@ -38,12 +38,10 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.*
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
 import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
 import com.chipprbots.ethereum.blockchain.sync.snap.SyncProgressMonitor
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.ByteCodeCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator
-import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
@@ -51,7 +49,6 @@ import com.chipprbots.ethereum.db.storage.ExcludedAccount
 import com.chipprbots.ethereum.db.storage.ExcludedReason
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
-import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
@@ -60,7 +57,6 @@ import com.chipprbots.ethereum.db.storage.pathstate.PivotOnBranch
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.domain.TrieRoot
-import com.chipprbots.ethereum.mpt.HexPrefix
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.Peer
 import com.chipprbots.ethereum.network.PeerEventBusActor
@@ -106,7 +102,6 @@ private[snap] class StubSnapResumePlannerState(
   var clPivotHint: Option[CLPivotHint] = None
   var failedFinalizationPivot: Option[BigInt] = None
   var coordinatorGeneration: Long = 0L
-  var recordStorageDone: Boolean = false
   def SnapServeWindowMargin: BigInt = BigInt(50)
   def BootstrapCheckKey: String = "bootstrap-check"
   var preservedRangeProgress: Map[ByteString, ByteString] = Map.empty
@@ -142,7 +137,7 @@ private[snap] class StubSnapResumePlannerState(
   def syncController: ActorRef[SyncProtocol.SyncControllerReply] = parent.ref
   def childFactories: ChildFactories = notUsed("childFactories")
   val pathNodeStorageOpt: Option[PathNodeStorage] =
-    Option.when(snapSyncConfig.storageScheme == StorageScheme.Path)(new PathNodeStorage(dataSource))
+    Some(new PathNodeStorage(dataSource))
 
   // StateIngest (spec 016 T055): forwards to the stores above, read on each call.
   val stateIngest: StateIngest = new ForwardingStateIngest(
@@ -173,13 +168,12 @@ private[snap] class StubSnapResumePlannerState(
     Behaviors.same
   var heapWatchdogStarts: Int = 0
   def ensureHeapWatchdog(): Unit = heapWatchdogStarts += 1
-  val recoverySpawns: mutable.ArrayBuffer[(ByteString, MptStorage, Boolean, Boolean)] = mutable.ArrayBuffer.empty
+  val recoverySpawns: mutable.ArrayBuffer[(ByteString, Boolean, Boolean)] = mutable.ArrayBuffer.empty
   def spawnRecoveryCoordinators(
       rootBs: ByteString,
-      storage: MptStorage,
       bytecodeAlreadyDone: Boolean,
       storageAlreadyDone: Boolean
-  ): Unit = recoverySpawns += ((rootBs, storage, bytecodeAlreadyDone, storageAlreadyDone))
+  ): Unit = recoverySpawns += ((rootBs, bytecodeAlreadyDone, storageAlreadyDone))
   var downloadChecks: Int = 0
   def checkAllDownloadsComplete(): Unit = downloadChecks += 1
   var byteCodeRequests: Int = 0
@@ -306,25 +300,6 @@ class SnapResumePlannerSpec extends ScalaTestWithActorTestKit(ManualTime.config)
     h.module.storageDoneStorage.isDone(account, root) shouldBe false
   }
 
-  it should "refuse a Hash-scheme start on a datadir holding a Path-scheme account trie, and only that" taggedAs UnitTest in {
-    val pathRoot = HexPrefix.encode(Array.empty[Byte], isLeaf = false)
-    def withPathRoot(config: SNAPSyncConfig): Harness =
-      val h = new Harness(config)
-      h.module.flatSlotStorage.dataSource.update(
-        Seq(DataSourceUpdateOptimized(Namespaces.StateTriePathNamespace, Nil, Seq(pathRoot -> Array[Byte](1))))
-      )
-      h
-
-    val hashOnPath = withPathRoot(SNAPSyncConfig(storageScheme = StorageScheme.Hash))
-    an[IllegalStateException] should be thrownBy hashOnPath.module.checkStorageSchemeMismatch()
-
-    val pathOnPath = withPathRoot(SNAPSyncConfig(storageScheme = StorageScheme.Path))
-    noException should be thrownBy pathOnPath.module.checkStorageSchemeMismatch()
-
-    val hashOnEmpty = new Harness(SNAPSyncConfig(storageScheme = StorageScheme.Hash))
-    noException should be thrownBy hashOnEmpty.module.checkStorageSchemeMismatch()
-  }
-
   it should "sweep superseded task files but keep the accounts-complete handoff files" taggedAs UnitTest in {
     val dir = tempDir("snap-resume-planner-sweep")
     def touch(name: String): Path = Files.write(dir.resolve(name), Array[Byte](0))
@@ -423,8 +398,7 @@ class SnapResumePlannerSpec extends ScalaTestWithActorTestKit(ManualTime.config)
     h.module.storagePhaseForceCompleted shouldBe false
     h.module.coordinatorGeneration shouldBe 5L
     h.module.heapWatchdogStarts shouldBe 1
-    h.module.mptStorage shouldBe defined
-    h.module.recoverySpawns.toSeq shouldBe Seq((savedRoot, h.module.mptStorage.get, true, true))
+    h.module.recoverySpawns.toSeq shouldBe Seq((savedRoot, true, true))
     h.module.currentPhase shouldBe SyncPhase.ByteCodeAndStorageSync
     h.module.stagnationResets.toSeq shouldBe Seq(StagnationWatchdog.ResetReason.AccountsCompleteRecovery)
     h.module.stagnationSchedules shouldBe 1
@@ -723,17 +697,15 @@ class SnapResumePlannerSpec extends ScalaTestWithActorTestKit(ManualTime.config)
   }
 
   // spec 022 T050a, beacon's crash class: where the planner takes the marker back, and where it does not.
-  private val pathConfig = SNAPSyncConfig(storageScheme = StorageScheme.Path)
-  private val aCursor = Map(ByteString(Array.fill[Byte](32)(1)) -> ByteString(Array.fill[Byte](32)(2)))
 
   private def stamped(h: Harness): AppStateStorage =
     h.module.appStateStorage.stampSnapHealInvariant().commitSync()
     h.module.appStateStorage
 
   // The user's decision, 2026-11-01: only a fresh phase over nodes already there withdraws. The audit covers a resume.
-  it should "keep the marker when a Path account phase resumes cursors, over nodes already there" taggedAs UnitTest in {
+  it should "keep the marker when an account phase resumes cursors, over nodes already there" taggedAs UnitTest in {
     val dir = tempDir("snap-resume-planner-marker-resume")
-    val h = new Harness(pathConfig)
+    val h = new Harness()
     val app = stamped(h)
     h.module.pathNodeStorageOpt.get.writeAccountNode(Array[Byte](1), Array[Byte](1, 2))
     h.module.preservedRangeProgress = layoutCursors(4)
@@ -751,7 +723,7 @@ class SnapResumePlannerSpec extends ScalaTestWithActorTestKit(ManualTime.config)
   // beacon 1: cursors alone are no resume. Without the task files every partial range starts over from its start, so this
   // is a fresh phase over those nodes, whatever the cursors say.
   it should "withdraw the marker with cursors and no task files: every partial range starts over" taggedAs UnitTest in {
-    val h = new Harness(pathConfig)
+    val h = new Harness()
     val app = stamped(h)
     h.module.pathNodeStorageOpt.get.writeAccountNode(Array[Byte](1), Array[Byte](1, 2))
     h.module.preservedRangeProgress = layoutCursors(4)
@@ -766,7 +738,7 @@ class SnapResumePlannerSpec extends ScalaTestWithActorTestKit(ManualTime.config)
 
   it should "withdraw the marker with cursors whose task files are rejected: the same" taggedAs UnitTest in {
     val dir = tempDir("snap-resume-planner-marker-rejected")
-    val h = new Harness(pathConfig)
+    val h = new Harness()
     val app = stamped(h)
     h.module.pathNodeStorageOpt.get.writeAccountNode(Array[Byte](1), Array[Byte](1, 2))
     h.module.preservedRangeProgress = layoutCursors(4)
@@ -783,7 +755,7 @@ class SnapResumePlannerSpec extends ScalaTestWithActorTestKit(ManualTime.config)
   }
 
   it should "withdraw the marker when a fresh Path account phase starts over nodes already there" taggedAs UnitTest in {
-    val h = new Harness(pathConfig)
+    val h = new Harness()
     val app = stamped(h)
     h.module.pathNodeStorageOpt.get.writeAccountNode(Array[Byte](1), Array[Byte](1, 2))
 
@@ -793,7 +765,7 @@ class SnapResumePlannerSpec extends ScalaTestWithActorTestKit(ManualTime.config)
   }
 
   it should "withdraw the marker at the account phase an accounts-complete restart with no file pointer falls through to" taggedAs UnitTest in {
-    val h = new Harness(pathConfig)
+    val h = new Harness()
     val app = stamped(h)
     h.saveRecovery(BigInt(1_000), phasesComplete = false) // the flag is set and no pointer was persisted
     h.module.pathNodeStorageOpt.get.writeAccountNode(Array[Byte](1), Array[Byte](1, 2))
@@ -806,7 +778,7 @@ class SnapResumePlannerSpec extends ScalaTestWithActorTestKit(ManualTime.config)
   }
 
   it should "keep the marker on a first Path sync: a fresh account phase over empty families" taggedAs UnitTest in {
-    val h = new Harness(pathConfig)
+    val h = new Harness()
     val app = stamped(h)
 
     h.call(m => m.selectAccountResume(TrieRoot(savedRoot), 4, BigInt(1_100)))
@@ -814,8 +786,8 @@ class SnapResumePlannerSpec extends ScalaTestWithActorTestKit(ManualTime.config)
     app.hasSnapHealInvariant() shouldBe true
   }
 
-  it should "keep the marker on a Path storage-phase restart, over nodes already there" taggedAs UnitTest in {
-    val h = new Harness(pathConfig)
+  it should "keep the marker on a storage-phase restart, over nodes already there" taggedAs UnitTest in {
+    val h = new Harness()
     val app = stamped(h)
     h.saveRecovery(BigInt(1_000), phasesComplete = true)
     h.module.pathNodeStorageOpt.get.writeAccountNode(Array[Byte](1), Array[Byte](1, 2))
@@ -823,17 +795,6 @@ class SnapResumePlannerSpec extends ScalaTestWithActorTestKit(ManualTime.config)
     h.recoveryStep() shouldBe false
 
     h.module.syncingEntries shouldBe 1
-    app.hasSnapHealInvariant() shouldBe true
-  }
-
-  it should "keep the marker on Hash, resuming cursors" taggedAs UnitTest in {
-    val h = new Harness(SNAPSyncConfig(storageScheme = StorageScheme.Hash))
-    val app = stamped(h)
-    h.module.preservedRangeProgress = aCursor
-    h.module.preservedAtPivotBlock = Some(BigInt(1_000))
-
-    h.call(m => m.selectAccountResume(TrieRoot(savedRoot), 4, BigInt(1_100)))
-
     app.hasSnapHealInvariant() shouldBe true
   }
 

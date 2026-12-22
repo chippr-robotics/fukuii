@@ -43,7 +43,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = snapSyncController.ref
     )
@@ -62,7 +62,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = snapSyncController.ref
     )
@@ -95,7 +95,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = snapSyncController.ref
     )
@@ -122,7 +122,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = snapSyncController.ref
     )
@@ -145,7 +145,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = snapSyncController.ref
     )
@@ -172,7 +172,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = snapSyncController.ref
     )
@@ -196,7 +196,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = snapSyncController.ref
     )
@@ -220,7 +220,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = snapSyncController.ref
     )
@@ -249,7 +249,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = snapSyncController.ref
     )
@@ -286,7 +286,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 64,
       snapSyncController = snapSyncController.ref,
       healingWriterEcOverride = Some(classicSystem.dispatcher)
@@ -323,7 +323,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = snapSyncController.ref,
       healingWriterEcOverride = Some(classicSystem.dispatcher)
@@ -353,7 +353,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = snapSyncController.ref,
       healingWriterEcOverride = Some(classicSystem.dispatcher)
@@ -382,7 +382,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = snapSyncController.ref
     )
@@ -543,7 +543,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 1,
       snapSyncController = snapSyncController.ref
     )
@@ -581,7 +581,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 1,
       snapSyncController = snapSyncController.ref
     )
@@ -629,7 +629,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 1,
       snapSyncController = snapSyncController.ref
     )
@@ -678,7 +678,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = root,
       networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]().ref,
       healingWriterEcOverride = Some(classicSystem.dispatcher)
@@ -721,7 +721,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = root,
       networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]().ref,
       healingWriterEcOverride = Some(ec),
@@ -786,7 +786,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = root,
       networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]().ref,
       healingWriterEcOverride = Some(classicSystem.dispatcher)
@@ -831,7 +831,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = root,
       networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]().ref,
       healingWriterEcOverride = Some(classicSystem.dispatcher)
@@ -874,7 +874,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = root,
       networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]().ref,
       healingWriterEcOverride = Some(classicSystem.dispatcher),
@@ -908,7 +908,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = fx.rootHash,
       networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = fx.storage,
+      hashed = fx.storage,
       batchSize = 16,
       snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]().ref,
       healingWriterEcOverride = Some(classicSystem.dispatcher)
@@ -933,7 +933,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = fx.rootHash,
       networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = fx.storage,
+      hashed = fx.storage,
       batchSize = 16,
       snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]().ref,
       healingWriterEcOverride = Some(classicSystem.dispatcher)
@@ -965,7 +965,7 @@ class TrieNodeHealingCoordinatorSpec
         stateRoot = fx.rootHash,
         networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
         requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-        mptStorage = fx.storage,
+        hashed = fx.storage,
         batchSize = 16,
         snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]().ref,
         healingWriterEcOverride = Some(classicSystem.dispatcher),
@@ -1025,7 +1025,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = fx.rootHash,
       networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = fx.storage,
+      hashed = fx.storage,
       batchSize = 16,
       snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]().ref,
       healingWriterEcOverride = Some(writerEc),
@@ -1073,7 +1073,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = fx.rootHash,
       networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = fx.storage,
+      hashed = fx.storage,
       batchSize = 16,
       snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]().ref,
       healingWriterEcOverride = Some(classicSystem.dispatcher),
@@ -1179,7 +1179,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = requestTracker,
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 16,
       snapSyncController = snapSyncController.ref
     )
@@ -1206,7 +1206,7 @@ class TrieNodeHealingCoordinatorSpec
       stateRoot = fx.rootHash,
       networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = fx.storage,
+      hashed = fx.storage,
       batchSize = 16,
       snapSyncController = snapSyncController.ref,
       healingWriterEcOverride = Some(classicSystem.dispatcher)
@@ -1262,7 +1262,7 @@ class TrieNodeHealingCoordinatorSpec
         stateRoot = fx.rootHash,
         networkPeerManager = networkPeerManager.ref,
         requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-        mptStorage = fx.storage,
+        hashed = fx.storage,
         batchSize = 16,
         snapSyncController = snapSyncController.ref,
         healingWriterEcOverride = Some(classicSystem.dispatcher),
@@ -1322,7 +1322,7 @@ class TrieNodeHealingCoordinatorSpec
         stateRoot = fx.rootHash,
         networkPeerManager = networkPeerManager.ref,
         requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-        mptStorage = fx.storage,
+        hashed = fx.storage,
         batchSize = 16,
         snapSyncController = snapSyncController.ref,
         healingWriterEcOverride = Some(classicSystem.dispatcher),
@@ -1352,13 +1352,14 @@ class TrieNodeHealingCoordinatorSpec
       // clears ONLY in-memory frontier — it MUST NOT delete trie nodes. Assert the healed root is STILL readable from
       // storage after the re-peg, and the post-re-peg pending count ≤ pre + the one new-root seed.
       val fx = MovingRootDeltaHealFixtures.deltaTrie()
+      val positions = HealingTrieFixtures.positionsOf(fx.storage, fx.rootHash)
       val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
       val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
       val coordinator = HealingTrieFixtures.spawnCoordinator(
         stateRoot = fx.rootHash,
         networkPeerManager = networkPeerManager.ref,
         requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-        mptStorage = fx.storage,
+        pathNodeStorageOpt = Some(positions),
         batchSize = 16,
         snapSyncController = snapSyncController.ref,
         healingWriterEcOverride = Some(classicSystem.dispatcher),
@@ -1388,7 +1389,9 @@ class TrieNodeHealingCoordinatorSpec
         SNAP.TrieNodes(requestId = req2.requestId, nodes = Seq(fx.childNode.encoded))
       )
       // The root is durably in storage before the re-peg (the node whose survival we assert).
-      eventually(timeout(5.seconds), interval(100.millis))(isInStorage(fx.storage, fx.rootHash) shouldBe true)
+      eventually(timeout(5.seconds), interval(100.millis))(
+        HealingTrieFixtures.holdsNode(positions, fx.rootHash) shouldBe true
+      )
 
       // Re-peg to a DIFFERENT root (distinct from fx.rootHash) — the production stale-move signal.
       val newRoot = kec256(ByteString("md-c4-repeg-new-root"))
@@ -1397,8 +1400,10 @@ class TrieNodeHealingCoordinatorSpec
 
       // INVARIANT (T010/C4): the re-peg cleared in-memory frontier + the optional mirror CF, but DID NOT delete any
       // persisted trie node. The previously-healed ROOT node remains readable — content-addressed, reusable under newRoot.
-      eventually(timeout(5.seconds), interval(100.millis))(isInStorage(fx.storage, fx.rootHash) shouldBe true)
-      isInStorage(fx.storage, fx.rootHash) shouldBe true // still present after the re-peg settles
+      eventually(timeout(5.seconds), interval(100.millis))(
+        HealingTrieFixtures.holdsNode(positions, fx.rootHash) shouldBe true
+      )
+      HealingTrieFixtures.holdsNode(positions, fx.rootHash) shouldBe true // still present after the re-peg settles
       // Post-re-peg the frontier is at most the (absent) new-root seed (≤ 1) — no re-download of the completed subtree.
       healPendingTasks(coordinator) should be <= 1
     }
@@ -1411,13 +1416,14 @@ class TrieNodeHealingCoordinatorSpec
       // is pruned) DECODES the present interior node and emits the absent grandchild as a frontier entry, so isComplete
       // stays false and StateHealingComplete is WITHHELD until the gap is healed and a clean descent passes.
       val fx = MovingRootDeltaHealFixtures.incompleteSubtree()
+      val positions = HealingTrieFixtures.positionsOf(fx.storage, fx.rootHash)
       val networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]()
       val snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]()
       val coordinator = HealingTrieFixtures.spawnCoordinator(
         stateRoot = fx.rootHash,
         networkPeerManager = networkPeerManager.ref,
         requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-        mptStorage = fx.storage,
+        pathNodeStorageOpt = Some(positions),
         batchSize = 16,
         snapSyncController = snapSyncController.ref,
         healingWriterEcOverride = Some(classicSystem.dispatcher),
@@ -1425,8 +1431,8 @@ class TrieNodeHealingCoordinatorSpec
       )
 
       // Sanity: the descent target is genuinely a download-mosaic gap — interior present, grandchild absent.
-      isInStorage(fx.storage, fx.presentInteriorHash) shouldBe true
-      isInStorage(fx.storage, fx.absentGrandchildHash) shouldBe false
+      HealingTrieFixtures.holdsNode(positions, fx.presentInteriorHash) shouldBe true
+      HealingTrieFixtures.holdsNode(positions, fx.absentGrandchildHash) shouldBe false
 
       // Root is PRESENT ⇒ StartTrieNodeHealing runs the descent (rebuild BFS), which descends into the present interior
       // node and finds the absent grandchild → enqueues it.
@@ -1451,7 +1457,7 @@ class TrieNodeHealingCoordinatorSpec
 
       // The grandchild is now present; a later clean descent finds zero absent and completion IS declared.
       eventually(timeout(5.seconds), interval(100.millis))(
-        isInStorage(fx.storage, fx.absentGrandchildHash) shouldBe true
+        HealingTrieFixtures.holdsNode(positions, fx.absentGrandchildHash) shouldBe true
       )
       snapSyncController.fishForMessage(10.seconds) {
         case SNAPSyncController.StateHealingComplete   => FishingOutcomes.complete
@@ -1472,7 +1478,7 @@ class TrieNodeHealingCoordinatorSpec
         stateRoot = fx.rootHash,
         networkPeerManager = networkPeerManager.ref,
         requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-        mptStorage = fx.storage,
+        hashed = fx.storage,
         batchSize = 16,
         snapSyncController = snapSyncController.ref,
         healingWriterEcOverride = Some(classicSystem.dispatcher),
@@ -1511,7 +1517,7 @@ class TrieNodeHealingCoordinatorSpec
           stateRoot = rootHash,
           networkPeerManager = networkPeerManager.ref,
           requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-          mptStorage = storage,
+          hashed = storage,
           batchSize = 16,
           snapSyncController = snapSyncController.ref,
           healingWriterEcOverride = Some(classicSystem.dispatcher),

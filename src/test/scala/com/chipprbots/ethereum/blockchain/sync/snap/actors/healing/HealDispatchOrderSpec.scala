@@ -15,7 +15,6 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.HealingTrieFixtures
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealRequest
@@ -25,7 +24,6 @@ import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.network.p2p.messages.SNAP
 import com.chipprbots.ethereum.testing.PeerTestHelpers
 import com.chipprbots.ethereum.testing.Tags.UnitTest
-import com.chipprbots.ethereum.testing.TestMptStorage
 
 /** Spec 022 slice 2, T020 (plan D1): heal requests are dispatched deepest first.
   *
@@ -62,7 +60,7 @@ class HealDispatchOrderSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
     accountPathset(12, 13, 14, 15)
   )
 
-  private def dispatchOrder(scheme: StorageScheme): Seq[Int] =
+  private def dispatchOrder(): Seq[Int] =
     val peer = new ScriptedPeer(testKit)
     val pool = Executors.newSingleThreadExecutor()
     val controller = createTestProbe[SNAPSyncController.Command]()
@@ -70,13 +68,11 @@ class HealDispatchOrderSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
       stateRoot = kec256(ByteString("s022/order/root")),
       networkPeerManager = peer.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       // Two paths per request, so the order is visible across requests as well as within one.
       batchSize = 2,
       snapSyncController = controller.ref,
       healingWriterEcOverride = Some(ExecutionContext.fromExecutorService(pool)),
-      storageScheme = scheme,
-      pathNodeStorageOpt = Option.when(scheme == StorageScheme.Path)(new PathNodeStorage(EphemDataSource()))
+      pathNodeStorageOpt = Some(new PathNodeStorage(EphemDataSource()))
     )
     peer.coordinator.set(coordinator)
     try
@@ -98,15 +94,7 @@ class HealDispatchOrderSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
       pool.awaitTermination(5, TimeUnit.SECONDS)
 
   "Heal dispatch" should "send the deepest pending request first, under the Path scheme (T020)" taggedAs UnitTest in {
-    val depths = dispatchOrder(StorageScheme.Path)
-    depths should have size queued.size.toLong
-    withClue(s"dispatched depths $depths: ") {
-      depths shouldBe depths.sorted(using Ordering[Int].reverse)
-    }
-  }
-
-  it should "send the deepest pending request first, under the Hash scheme (T020)" taggedAs UnitTest in {
-    val depths = dispatchOrder(StorageScheme.Hash)
+    val depths = dispatchOrder()
     depths should have size queued.size.toLong
     withClue(s"dispatched depths $depths: ") {
       depths shouldBe depths.sorted(using Ordering[Int].reverse)

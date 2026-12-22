@@ -39,6 +39,7 @@ import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol.RecordHistoryCutoff
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.HeaderChainCheck
+import com.chipprbots.ethereum.blockchain.sync.snap.PlacedRoots
 import com.chipprbots.ethereum.blockchain.sync.snap.PosHeaderFixtures
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
@@ -653,7 +654,7 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
   trait RecordingSource extends EphemDataSourceComponent:
     override val dataSource: EphemDataSource = new Recording
 
-  private val root: ByteString = ByteString(Array.fill(32)(0x11.toByte))
+  private val root: ByteString = PlacedRoots.root(0x11)
 
   /** A chain whose blocks all carry the state root the sync ends on (the pivot's is the one that is read). */
   private val chain: Vector[Block] =
@@ -720,6 +721,7 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
         .and(appStateStorage.putSnapSyncPivotBlock(pivot))
         .and(appStateStorage.putSnapSyncStateRoot(root))
         .commit()
+      PlacedRoots.place(storagesInstance.storages.flatSlotStorage.dataSource, root)
       given ExecutionContext = system.executionContext
       val snap = testKit.spawn(
         SNAPSyncController(
@@ -974,8 +976,7 @@ class PivotCutoffUnifiedHandOffSpec
           syncConfig,
           SNAPSyncConfig(
             deferredMerkleization = false,
-            movingRootDeltaHeal = true,
-            storageScheme = com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme.Path
+            movingRootDeltaHeal = true
           ),
           system.classicSystem.scheduler,
           CacheBasedBlacklist.empty(100),
