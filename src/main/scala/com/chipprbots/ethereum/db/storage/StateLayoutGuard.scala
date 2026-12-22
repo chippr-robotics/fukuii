@@ -50,9 +50,9 @@ object StateLayoutGuard:
         Some(s"This data directory was written by a state layout this build does not know (state.layout = '$other').")
       case (true, None) if !empty =>
         Some(
-          "This data directory was written by an earlier storage layout and cannot be opened with " +
-            "fukuii.state.path-live on. Stop the node, move or delete the rocksdb directory under the data " +
-            "directory, and start again."
+          "This data directory was written by an earlier storage layout (the hash-keyed state of a version before " +
+            "0.17.0), which this version cannot read or convert. Stop the node, move or delete the rocksdb directory " +
+            "under the data directory, and start again: the node syncs from the beginning."
         )
       // with the guard on, an empty directory: the genesis commit that follows stamps it. With the guard off, a
       // directory with no marker: the hash layout's, as it always was

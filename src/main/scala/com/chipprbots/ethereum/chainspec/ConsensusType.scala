@@ -26,7 +26,7 @@ enum FinalityRule(val key: String):
   * Each value fixes the family, the finality rule and the default miner protocol (`mining.protocol`, DC-5; a PoW
   * profile may still pick `mocked` or `restricted-pow`). It does not fix fork dispatch: ETC forks after Spiral may
   * activate by block or by timestamp (spec 032), so dispatch is a property of each fork, not of the chain. Nor does it
-  * fix the storage scheme: spec 018 owns `sync.snap-sync.storage-scheme` (spec 024 decision D-3).
+  * fix how state is stored: every network has the one layout (spec 018).
   */
 enum ConsensusType(val key: String, val family: Family, val finalityRule: FinalityRule, val miningProtocol: String):
   case EthashPow extends ConsensusType("ethash-pow", Family.Etc, FinalityRule.GenesisOnly, Protocol.PoW.name)

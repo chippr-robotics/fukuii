@@ -83,11 +83,13 @@ object CheckpointCli extends Logger:
     // The exporter reads chain state into a consensus-relevant archive: same JVM check as a node.
     com.chipprbots.ethereum.utils.JvmFlagGuard.check()
     // The chain registry before `Config` is read (spec 024 SC-003): a refused chain exits without opening a datadir.
-    val registryErrors =
-      com.chipprbots.ethereum.ConfigValidator
-        .registryErrors(com.typesafe.config.ConfigFactory.load().getConfig("fukuii"))
-    if registryErrors.nonEmpty then
-      registryErrors.foreach(err => log.error("Configuration error: {}", err))
+    // And the keys of the hash state layout (spec 018 C8a): an export reads the unified layout only.
+    val fukuiiConfig = com.typesafe.config.ConfigFactory.load().getConfig("fukuii")
+    val configErrors =
+      com.chipprbots.ethereum.ConfigValidator.registryErrors(fukuiiConfig) ++
+        com.chipprbots.ethereum.ConfigValidator.removedStateLayoutErrors(fukuiiConfig)
+    if configErrors.nonEmpty then
+      configErrors.foreach(err => log.error("Configuration error: {}", err))
       sys.exit(1)
     val parsed = rootCommand.parse(ArraySeq.unsafeWrapArray(args), sys.env)
     parsed match
