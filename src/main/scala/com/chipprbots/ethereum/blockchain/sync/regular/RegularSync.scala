@@ -446,15 +446,19 @@ object RegularSync:
           // already-connected eth peers so downloaders that handshaked before the FCU learn about our
           // advanced head (fixes Hive "fukuii as sync server" bug). On PoW chains (ETC/Mordor) this
           // message is never emitted — clPivotEnabled=false means BeaconHead is never published.
-          broadcaster ! BlockBroadcasterActor.AnnounceCanonicalHead(header)
-          val named = progress.copy(consensusHead = Some(BlockHash(hash)))
+          // The CL names the same head every slot: it is announced once, and the fetcher is moved to it once. The two
+          // are told apart, for a head can be named before its payload comes, or before it is executed.
+          val head = BlockHash(hash)
+          if !progress.announcedHead.contains(head) then
+            broadcaster ! BlockBroadcasterActor.AnnounceCanonicalHead(header)
+          val named = progress.copy(consensusHead = Some(head), announcedHead = Some(head))
           // B-589: a head this node has executed is one regular sync need not fetch. The Engine API stored it without
           // the fetcher, which would ask peers from where it stood
-          if executed(header) then
+          if !progress.executedHead.contains(head) && executed(header) then
             val number = header.number.value
             pipeline.foreach(_.fetcher ! BlockFetcher.CanonicalHeadImported(number, header.stateRoot))
             // no ImportedBlock comes for a block the fetcher no longer fetches, so it is counted here
-            val newState = named.copy(currentBlock = named.currentBlock.max(number))
+            val newState = named.copy(currentBlock = named.currentBlock.max(number), executedHead = Some(head))
             if newState.toStatus == Status.SyncDone then onCaughtUp()
             next(newState)
           else next(named)
@@ -525,7 +529,10 @@ object RegularSync:
       // B-682: the parents of the blocks announced whole (NewBlock) at `bestKnownNetworkBlock`, empty when none was
       topParents: Set[BlockHash] = Set.empty,
       // B-931: the head the consensus layer named last (after the merge), empty before the first
-      consensusHead: Option[BlockHash] = None
+      consensusHead: Option[BlockHash] = None,
+      // the consensus layer's head last announced to peers, and the last one found executed here (B-589)
+      announcedHead: Option[BlockHash] = None,
+      executedHead: Option[BlockHash] = None
   ):
     /** This progress with the two numbers that decide the status read now, on a chain that follows a consensus layer
       * (B-931). `currentBlock` counts what regular sync imports, and stands still while `engine_newPayload` brings the

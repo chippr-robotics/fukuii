@@ -5137,6 +5137,23 @@ class RegularSyncSpec
           peersClient.expectMsgEq(blockHeadersChunkRequest(0))
       )
 
+      // the consensus layer names a head before its payload comes, and names it again once the node has executed it
+      "stop asking when a head named before is named again, executed since (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          regularSync ! SyncProtocol.Start
+          val request: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersChunkRequest(0))
+          name(testBlocks(4), held = false)
+          name(testBlocks(4), held = true) // stored, not executed
+          storeAsHead(testBlocks(4))
+          name(testBlocks(4), held = true)
+          status()
+          request.replyTo ! PeersClient.NoSuitablePeer
+          headersAskedFrom(syncConfig.syncRetryInterval * 3).filter(_ <= 5) shouldBe empty
+      )
+
       "keep to its own imports on proof of work (B-931)" taggedAs (UnitTest, SyncTest) in sync(
         new FollowingTheConsensusLayer(merged = false):
           storeAsHead(testBlocks(4))

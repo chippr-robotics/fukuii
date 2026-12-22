@@ -46,6 +46,7 @@ import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
 import com.chipprbots.ethereum.network.Peer
 import com.chipprbots.ethereum.network.PeerEventBusActor
 import com.chipprbots.ethereum.network.p2p.messages.Capability
+import com.chipprbots.ethereum.network.p2p.messages.ETHPackets
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Config.SyncConfig
@@ -270,6 +271,39 @@ class SyncControllerSpec
         true
       case _ => false
     }
+  }
+
+  // B-589: the consensus layer may name a head before engine_newPayload has brought it, and then names it again
+  it should "tell regular sync of a CL head named again once its payload is stored, and announce it once" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withPosRegularSyncSetup(terminalTotalDifficulty = Some(BigInt(0))) { testSetup =>
+    import testSetup.*
+    answerPeerPollsWith(snapPeerAt(0))
+    startRegularSyncAndWait()
+
+    val head = com.chipprbots.ethereum.BlockHelpers.generateChain(1, com.chipprbots.ethereum.BlockHelpers.genesis).head
+    def nameIt(): Unit = forkChoiceManager.notifyBeaconHead(
+      com.chipprbots.ethereum.consensus.engine.ForkChoiceState(head.hash.value, zero32, zero32)
+    )
+    def isItsAnnouncement(m: Any): Boolean = m.asMatchable match
+      case NetworkPeerManagerActor.SendMessageCmd(message, _) =>
+        message.underlyingMsg.asMatchable match
+          case ETHPackets.NewBlockHashes.NewBlockHashes(hashes) => hashes.exists(_.hash == head.hash.value)
+          case _                                                => false
+      case _ => false
+
+    nameIt() // before its payload: nothing to announce
+    blockchainWriter.storeBlock(head).commit()
+    blockchainWriter.storeReceipts(head.header.hash, Nil).commit()
+    nameIt()
+    eventually {
+      someTimePasses()
+      assert(networkPeerManager.receiveWhile(200.millis) { case m => m }.exists(isItsAnnouncement))
+    }
+
+    nameIt()
+    networkPeerManager.receiveWhile(1.second) { case m => m }.filter(isItsAnnouncement) shouldBe empty
   }
 
   it should "never probe on a chain with no terminal total difficulty — the ETC/Mordor shape" taggedAs (
