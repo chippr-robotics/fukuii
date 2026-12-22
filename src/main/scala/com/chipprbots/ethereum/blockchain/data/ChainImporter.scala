@@ -777,25 +777,33 @@ object ChainImporter:
       case Protocol.MockedPow                    => false
 
   /** How far a strict import reads ahead of the block it imports (B-1092): at most `blocks` blocks read and not yet
-    * imported, and no more read once those hold `bytes` bytes of the file (the block that crosses the line is kept: a
-    * window always holds at least the block being imported). `ReadAhead(1, _)` reads one block at a time, as before.
+    * imported, and no more read once those hold `bytes` bytes of the file or `transactions` transactions (the block
+    * that crosses a line is kept: a window always holds at least the block being imported). `ReadAhead(1, _, _)` reads
+    * one block at a time, as before.
     */
-  final case class ReadAhead(blocks: Int, bytes: Long):
+  final case class ReadAhead(blocks: Int, bytes: Long, transactions: Int):
     require(blocks >= 1, s"blocks must be at least 1, was $blocks")
     require(bytes >= 1, s"bytes must be at least 1, was $bytes")
+    require(transactions >= 1, s"transactions must be at least 1, was $transactions")
 
   object ReadAhead:
 
-    /** 256 blocks or 32 MiB of the file, whichever comes first.
+    /** 256 blocks, 32 MiB of the file or 50,000 transactions, whichever comes first.
       *
       * The blocks: the import takes a few ms a block on a busy chain, so 256 blocks keep the verification pool's cores
-      * − 1 threads ahead of it by about a second or more, far more than they need to stay ahead, and the cells they
-      * make stay well inside the caps of the stores that hold them (200,000 senders, 4,096 seals: 256 blocks and their
-      * ommers are at most 768 headers). The bytes: a file of large blocks stops at 32 MiB read ahead. Worst case held:
-      * 32 MiB of encoded blocks plus the one that crosses the line, at most [[ChainFile.MaxBlockBytes]] (64 MiB, a
-      * hostile file only; mainnet blocks are under 2 MiB), and their decoded objects, a few times that.
+      * − 1 threads ahead of it by about a second or more, far more than they need to stay ahead; 256 blocks and their
+      * ommers are at most 768 headers, inside the 4,096 seal cells [[EthashSealPrewarm]] holds. The transactions: a
+      * quarter of the 200,000 sender cells [[SignedTransaction.prewarmSenders]] holds, so the window never drops the
+      * cells of the block about to be imported to make room for its own (an urgent prewarm drops the oldest cell when
+      * full), and leaves room for regular sync's look-ahead in a node that runs `admin_importChain`. The bytes: a file
+      * of large blocks stops at 32 MiB read ahead.
+      *
+      * Worst case held, all encoded: under 32 MiB queued, plus the block that crosses the line, plus the block being
+      * imported, each at most [[ChainFile.MaxBlockBytes]] (64 MiB, a hostile file only; mainnet blocks are under 2
+      * MiB): under 160 MiB, and their decoded objects, a few times that.
       */
-    val Default: ReadAhead = ReadAhead(blocks = 256, bytes = 32L * 1024 * 1024)
+    val Default: ReadAhead =
+      ReadAhead(blocks = 256, bytes = 32L * 1024 * 1024, transactions = SignedTransaction.maximumPrewarmedSenders / 4)
 
   /** The work a strict import has computed ahead for the blocks it has read and not yet imported (B-1092): only where
     * it runs changes. The import takes each result where it computed it before, or computes it itself.
@@ -849,12 +857,17 @@ object ChainImporter:
       warn: String => Unit
   )(implicit blockchainConfig: BlockchainConfig):
 
-    final private class Item(val read: scala.util.Try[Either[ChainFile.FormatError, Option[Block]]], val bytes: Long):
+    final private class Item(
+        val read: scala.util.Try[Either[ChainFile.FormatError, Option[Block]]],
+        val bytes: Long,
+        val transactions: Int
+    ):
       def warmBlock(head: BigInt): Option[Block] =
         read.toOption.flatMap(_.toOption.flatten).filter(_.header.number.value > head)
 
     private val queue = new java.util.ArrayDeque[Item]()
     private var queuedBytes = 0L
+    private var queuedTransactions = 0
     private var ended = false
     // the blocks handed to `prewarm` and not yet released: those in the queue and the one handed out last
     private val warm = new java.util.IdentityHashMap[Item, Block]()
@@ -868,6 +881,7 @@ object ChainImporter:
       val item = queue.pollFirst()
       if item == null then throw new IllegalStateException("the chain file's last item was handed out already")
       queuedBytes -= item.bytes
+      queuedTransactions -= item.transactions
       current = Some(item)
       item.read.get // a throw of the reader is rethrown here, at its place in the file
 
@@ -877,17 +891,22 @@ object ChainImporter:
       val left = new java.util.ArrayList[Item](queue)
       queue.clear()
       queuedBytes = 0L
+      queuedTransactions = 0
       release(left.asScala.toSeq)
 
     private def fill(): Unit =
       val fresh = scala.collection.mutable.ArrayBuffer.empty[Item]
       lazy val head = headNumber()
-      while !ended && queue.size() < limits.blocks && queuedBytes < limits.bytes do
+      while !ended && queue.size() < limits.blocks && queuedBytes < limits.bytes &&
+        queuedTransactions < limits.transactions
+      do
         val before = reader.bytesRead
         val read = scala.util.Try(reader.next())
-        val item = new Item(read, math.max(0L, reader.bytesRead - before))
+        val transactions = read.toOption.flatMap(_.toOption.flatten).fold(0)(_.body.transactionList.size)
+        val item = new Item(read, math.max(0L, reader.bytesRead - before), transactions)
         queue.addLast(item)
         queuedBytes += item.bytes
+        queuedTransactions += item.transactions
         read match
           case scala.util.Success(Right(Some(_))) => fresh += item
           case _                                  => ended = true

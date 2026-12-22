@@ -640,19 +640,28 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     node.executedOn.asScala.toSet shouldBe Set(Thread.currentThread())
   }
 
-  /** What a strict import of `file` did, after `before` was imported, as text: its result, the head, and every key of
-    * the database.
+  /** What a strict import of `file` did, after `before` was imported: its result and the head, as text, and every key
+    * and value of the database, code included, hex-encoded.
     */
   private def strictOutcome(
       node: Node,
       before: Option[Array[Byte]],
       file: Array[Byte]
-  ): (String, Set[String], Set[String]) =
+  ): (String, Map[String, String]) =
     before.foreach(bytes => node.importStrict(write(bytes)).isRight shouldBe true)
     val result = node.importStrict(write(file)) match
       case Right(s) => s"imported ${s.imported}, skipped ${s.skipped}, last ${s.head.map(_.hashAsHexString)}"
       case Left(f)  => s"failed: ${f.describe}; fenced ${f.fenced}; fault ${f.fault.map(_.getClass.getName)}"
-    (s"$result; head ${node.head.hashAsHexString}", node.keys, node.codeKeys)
+    val stored = node.armed.storage.map { (key, value) =>
+      org.bouncycastle.util.encoders.Hex.toHexString(key.array()) -> org.bouncycastle.util.encoders.Hex
+        .toHexString(value)
+    }
+    (s"$result; head ${node.head.hashAsHexString}", stored)
+
+  /** No work computed ahead: the import computes everything itself, as before B-1092. */
+  private object NoPrewarm extends ChainImporter.Prewarm:
+    def prewarm(blocks: Seq[Block])(implicit blockchainConfig: BlockchainConfig): Unit = ()
+    def release(blocks: Seq[Block])(implicit blockchainConfig: BlockchainConfig): Unit = ()
 
   /** A prewarm that records what it is given, and that throws when asked to. */
   private class RecordingPrewarm(throwing: Boolean = false) extends ChainImporter.Prewarm:
@@ -715,35 +724,42 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     UnitTest,
     ConsensusTest
   ) in {
+    val shared = () => ChainImporter.Prewarm.shared(checksSeals = false)
     val windows: List[(String, () => ChainImporter.Prewarm, ChainImporter.ReadAhead)] = List(
-      ("7 blocks", () => ChainImporter.Prewarm.shared(checksSeals = false), ChainImporter.ReadAhead(7, Long.MaxValue)),
-      ("3,000 bytes", () => ChainImporter.Prewarm.shared(checksSeals = false), ChainImporter.ReadAhead(64, 3000)),
-      ("the default", () => ChainImporter.Prewarm.shared(checksSeals = false), ChainImporter.ReadAhead.Default),
+      ("7 blocks", shared, ChainImporter.ReadAhead(7, Long.MaxValue, Int.MaxValue)),
+      ("3,000 bytes", shared, ChainImporter.ReadAhead(64, 3000, Int.MaxValue)),
+      ("5 transactions", shared, ChainImporter.ReadAhead(64, Long.MaxValue, 5)),
+      ("the default", shared, ChainImporter.ReadAhead.Default),
       (
         "7 blocks, a prewarm that throws",
         () => new RecordingPrewarm(throwing = true),
-        ChainImporter.ReadAhead(7, 1L << 40)
+        ChainImporter.ReadAhead(7, 1L << 40, 1 << 20)
       )
     )
     for
       guard <- List(true, false)
       (name, before, file) <- strictCases
     do
-      val one = ChainImporter.ReadAhead(1, Long.MaxValue)
-      val expected = strictOutcome(new Node(guard = guard, readAhead = one), before, file)
+      // the reference: one block read at a time, nothing computed ahead, as before B-1092
+      val one = ChainImporter.ReadAhead(1, Long.MaxValue, Int.MaxValue)
+      val (expected, expectedStored) =
+        strictOutcome(new Node(guard = guard, readAhead = one, prewarm = NoPrewarm), before, file)
       windows.foreach { (window, prewarm, readAhead) =>
         withClue(s"unified layout $guard, $name, read ahead $window: ") {
-          val got = strictOutcome(new Node(guard = guard, readAhead = readAhead, prewarm = prewarm()), before, file)
-          got._1 shouldBe expected._1
-          got._2 shouldBe expected._2
-          got._3 shouldBe expected._3
+          val (got, stored) =
+            strictOutcome(new Node(guard = guard, readAhead = readAhead, prewarm = prewarm()), before, file)
+          got shouldBe expected
+          withClue(s"keys differing: ${(stored.toSet.diff(expectedStored.toSet)).map(_._1).take(5)}: ") {
+            stored shouldBe expectedStored
+          }
         }
       }
   }
 
   it should "release what it computed ahead for every block it did not import, and read no further than the window (B-1092)" taggedAs UnitTest in {
     val recording = new RecordingPrewarm
-    val node = new Node(guard = true, readAhead = ChainImporter.ReadAhead(7, Long.MaxValue), prewarm = recording)
+    val node =
+      new Node(guard = true, readAhead = ChainImporter.ReadAhead(7, Long.MaxValue, Int.MaxValue), prewarm = recording)
     val file = concat((fixtureBlocks.take(20) :+ tamperedBlock21) ++ fixtureBlocks.drop(21))
     node.importStrict(write(file)).left.toOption.get.reason should include("block #21")
     val prewarmed = recording.prewarmed.asScala.toList
