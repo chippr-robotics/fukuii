@@ -1418,7 +1418,7 @@ layer, the anchor, or an anchor ancestor with a complete record).
 | the block executes now and validates | VALID | |
 | the parent is stored but its state is unavailable | **ACCEPTED**, the existing not-executed arm (`:706-708,727-743`), and local re-execution is scheduled | |
 | the head's state is available and the move succeeded | | VALID |
-| the head is stored but its state is unavailable | | SYNCING, and local re-execution is scheduled |
+| the head is stored but its state is unavailable | | SYNCING, and local re-execution is scheduled; VALID (or INVALID) when that re-execution covers no more than the layered bound and ends within the fork choice's wait (B-1139, item 3) |
 | the move is refused (`ReorgTooDeep`, or `StateUnavailable` that local recovery could not fix) | | SYNCING, and the escalation below |
 | execution finds the block invalid, **and** `InvalidChainReporter.provesConsensusInvalid` is true for the error (`InvalidChainReporter.scala:159-187`) | INVALID | |
 
@@ -1439,6 +1439,15 @@ weight, `BlockQueue.scala:66-73`, which includes executed non-canonical blocks, 
 3. **Never inline.** Side payloads on Platåberget take 6 to 60 s against an 8 s consensus-client timeout
    (`EngineApiService.scala:411-413`). The caller answers per the table (ACCEPTED or SYNCING) and the next
    `forkchoiceUpdated` finds the state and promotes.
+   *(B-1139, as built 2026-12-22.)* The execution is still never inline, but a `forkchoiceUpdated` whose recovery runs
+   as forward layers and covers no more than the recovery's layered bound (`StateRecovery.recoversAsLayers`:
+   `state.recovery.max-blocks` and half of `max-forward-layers`) **waits for it**, up to
+   `EngineApiService.ForkChoiceRecoveryWait` (2 s). It then applies the fork choice once more and answers VALID if the
+   head moved. If a block executed for the first time fails a rule of consensus, it answers INVALID with the latest valid
+   hash the sink recorded. Otherwise it answers SYNCING as in the table. go-ethereum's `SetCanonical` calls
+   `recoverAncestors` the same way, inside the fork choice. The trigger was hive's "Set Head to First Payload Received":
+   80 sibling payloads push the first one's layer out of a 32-layer overlay. No eviction order keeps it, since every
+   sibling extends the anchor.
 
 **Escalation, never stranding (S0 items 3b, 3h, 13; round 2: beacon ESC (a)-(d), forge R2.3).** `ReorgTooDeep`, a
 `StateUnavailable` that local recovery cannot fix and a `BranchTooLarge` that persists have one exit, and it is not "keep the
