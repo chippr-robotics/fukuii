@@ -76,6 +76,7 @@ class BlobScheduleSpec extends AnyFlatSpec with Matchers:
     eth.blobParamsAt(Timestamp(1764798551L)) shouldBe Some(BlobParams(6, 9, BigInt(5007716))) // Osaka inherits
     eth.blobParamsAt(Timestamp(1765290071L)) shouldBe Some(BlobParams(10, 15, BigInt(8346193)))
     eth.blobParamsAt(Timestamp(1767747671L)) shouldBe Some(BlobParams(14, 21, BigInt(11684671)))
+    eth.blobParamsAt(Timestamp(1800974423L)) shouldBe Some(BlobParams(14, 21, BigInt(11684671))) // Amsterdam inherits
     val sepolia = shippedChain("sepolia")
     sepolia.blobParamsAt(Timestamp(1761017184L)) shouldBe Some(BlobParams(10, 15, BigInt(8346193)))
     sepolia.blobParamsAt(Timestamp(1761607008L)) shouldBe Some(BlobParams(14, 21, BigInt(11684671)))

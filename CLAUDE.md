@@ -23,7 +23,8 @@ with the base fee pinned at 0), by block number or timestamp; then **Stinger**
 **ETH/Sepolia has**: PoS consensus, timestamp fork dispatch, EIP-1559 base-fee
 burned, validator withdrawals, blob transactions (EIP-4844), Osaka fork. Next:
 **Amsterdam** (Glamsterdam, EIP-7773) — live on Platåberget since 2026-08-20,
-Sepolia 2026-10-06 (`amsterdam-timestamp = 1791294816`), mainnet unscheduled.
+Sepolia 2026-10-06 (`amsterdam-timestamp = 1791294816`), mainnet 2027-01-26
+(`amsterdam-timestamp = 1800974423`, from 0.17.0).
 Target release 0.9.0; status and schedule in `docs/specifications/GLAMSTERDAM.md`.
 
 **Do not mix these code paths.** ETC fork config uses `forBlock()` over the ETC

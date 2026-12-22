@@ -193,10 +193,17 @@ class ForkIdValidatorSpec extends AnyWordSpec with Matchers:
       // Local is Shanghai; remote's hash is a random impostor that never appears in local's checksum chain.
       validate(20000000, 1681338455L, ForkId(0x12345678L, None)) shouldBe ErrLocalIncompatibleOrStale
 
-      // Local is at the tail fork (BPO2), far in the future on both axes. Remote's hash matches local's own
-      // tail state, but announces a `next` already passed by local's own timestamp. Reject via the
+      // Local is at the tail fork (Amsterdam; BPO2 in go-ethereum's row, which has no mainnet Amsterdam yet), far in the
+      // future on both axes. Remote's hash matches local's own tail state, but announces a `next` already passed by local's own timestamp. Reject via the
       // same-domain branch of rule 1a (both `effectiveHead` and `next` are timestamps here).
-      validate(88888888, 8888888888L, ForkId(0x07c9462eL, Some(8888888888L))) shouldBe ErrLocalIncompatibleOrStale
+      validate(88888888, 8888888888L, ForkId(0xb58019c7L, Some(8888888888L))) shouldBe ErrLocalIncompatibleOrStale
+
+      // Mainnet's Amsterdam boundary (B-1089). Past it, a peer that never scheduled the fork (fukuii 0.16.0 and older)
+      // is stale, and one still syncing towards it is not; before it, both are peers, and so is one already across.
+      validate(30000000, 1800974423L, ForkId(0x07c9462eL, None)) shouldBe ErrRemoteStale
+      validate(30000000, 1800974423L, ForkId(0x07c9462eL, Some(1800974423L))) shouldBe Connect
+      validate(30000000, 1800974422L, ForkId(0x07c9462eL, None)) shouldBe Connect
+      validate(30000000, 1800974422L, ForkId(0xb58019c7L, None)) shouldBe Connect
     }
 
     /** WI-13 acceptance criterion: "rejecting a stale peer across the Amsterdam boundary and accepting an upgraded one

@@ -763,8 +763,9 @@ object SignedTransactionWithSender:
     * rule.
     *
     * Known limitation, deliberately not changed here because it is pre-Amsterdam behaviour: a block's transactions are
-    * filtered with rules that are not the block's own. On an ETH chain without Amsterdam (mainnet today) a pre-Prague
-    * block's transaction below EIP-7623's floor is dropped from the replay.
+    * filtered with rules that are not the block's own. On an ETH chain without Amsterdam (mainnet until B-1089
+    * scheduled it; no shipped chain now) a pre-Prague block's transaction below EIP-7623's floor is dropped from the
+    * replay.
     */
   private[domain] def latestConfiguredForkRules(implicit blockchainConfig: BlockchainConfig): StatelessRules =
     if blockchainConfig.networkType == NetworkType.ETH then

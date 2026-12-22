@@ -138,8 +138,8 @@ object PinHarness:
     val ts = ethTimestamp("cancun")
     (EvmConfig.forBlock(EthPostMergeBlock, Timestamp(ts), ethMainnet), header(EthPostMergeBlock, ts))
 
-  /** Sepolia at Amsterdam (sepolia-chain.conf `amsterdam-timestamp`): the only shipped ETH chain with Amsterdam on a
-    * public schedule besides Platåberget.
+  /** Sepolia at Amsterdam (sepolia-chain.conf `amsterdam-timestamp`): the first public chain after Platåberget to
+    * schedule it.
     */
   lazy val sepoliaAmsterdam: (EvmConfig, BlockHeader) =
     val ts = sepolia.forkTimestamps.amsterdamTimestamp.get
