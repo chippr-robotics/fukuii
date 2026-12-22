@@ -104,6 +104,24 @@ case class BlockFetcherState(
   def withoutUnconfirmedHandover: BlockFetcherState =
     unconfirmedHandover.fold(this)(nr => copy(lastBlock = nr - 1, unconfirmedHandover = None))
 
+  /** The node's own chain has executed up to block `nr` without regular sync (`engine_newPayload` and the fork choice):
+    * with nothing queued, fetching goes on from the block after it. A request from below would ask peers for blocks
+    * this node holds, and past the head of a peer that is no further than this node. Ignored with blocks queued, which
+    * carry their own position, and for a head at or below the last block, where only an invalidation moves back. The
+    * answer to a request already with a peer is discarded, as [[clearQueues]] does: it starts below the new position.
+    * `stateRoot` is the recent root peers can serve, which the headers no longer fetched would have brought.
+    */
+  def advancedToCanonicalHead(nr: BigInt, stateRoot: TrieRoot): BlockFetcherState =
+    if nr > lastBlock && hasEmptyBuffer then
+      withPossibleNewTopAt(nr)
+        .copy(lastBlock = nr)
+        .clearQueues()
+        .copy(
+          unconfirmedHandover = None,
+          recentCanonicalStateRoot = Some(stateRoot)
+        )
+    else this
+
   def isFetching: Boolean = isFetchingHeaders || isFetchingBodies
 
   // true if at least one header request is outstanding (either live or pending discard)

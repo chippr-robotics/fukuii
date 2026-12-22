@@ -64,6 +64,46 @@ class BlockFetcherStateSpec extends ScalaTestWithActorTestKit with AnyWordSpecLi
       }
     }
 
+    "told of a head the node executed by itself (B-589)" should {
+      val start = BlockFetcherState.initial(importer, validators.blockValidator, 0)
+      val root = blocks.head.header.stateRoot
+
+      "fetch from the block after it" taggedAs (UnitTest, SyncTest) in {
+        val advanced = start.advancedToCanonicalHead(3, root)
+
+        advanced.lastBlock shouldBe 3
+        advanced.nextBlockToFetch shouldBe 4
+        advanced.nextDispatchBlock shouldBe 4
+        advanced.knownTop shouldBe 3
+        advanced.recentCanonicalStateRoot shouldBe Some(root)
+      }
+
+      "keep a higher known top" taggedAs (UnitTest, SyncTest) in {
+        start.withPossibleNewTopAt(100).advancedToCanonicalHead(3, root).knownTop shouldBe 100
+      }
+
+      "change nothing with headers queued" taggedAs (UnitTest, SyncTest) in {
+        val queued = start.appendHeaders(blocks.map(_.header)).toOption.get
+
+        queued.advancedToCanonicalHead(100, root) shouldBe queued
+      }
+
+      "discard the answer to a request already with a peer" taggedAs (UnitTest, SyncTest) in {
+        val advanced = start.withPossibleNewTopAt(100).withNewHeadersFetch(10).advancedToCanonicalHead(3, root)
+
+        advanced.inFlightHeaders shouldBe 0
+        advanced.headersToIgnore shouldBe 1
+        advanced.canDispatchHeaders shouldBe false
+        advanced.withHeaderFetchReceived.canDispatchHeaders shouldBe true
+      }
+
+      "not move back" taggedAs (UnitTest, SyncTest) in {
+        val at5 = BlockFetcherState.initial(importer, validators.blockValidator, 5)
+
+        at5.advancedToCanonicalHead(3, root) shouldBe at5
+      }
+    }
+
     "handling requested blocks" should {
       "clear headers queue if got empty list of blocks" taggedAs (UnitTest, SyncTest) in {
         val headers = blocks.map(_.header)

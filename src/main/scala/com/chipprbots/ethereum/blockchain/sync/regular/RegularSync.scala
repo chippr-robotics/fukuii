@@ -29,6 +29,7 @@ import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHash
+import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.Blockchain
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
@@ -257,6 +258,13 @@ object RegularSync:
                 numberOf = hash => blockchainReader.getBlockHeaderByHash(hash).map(_.number.value),
                 onNodesChain = (number, hash) => blockchainReader.getBlockHeaderByNumber(number).exists(_.hash == hash)
               )
+        // B-589: the head is told of before its move is written (ForkChoiceManager.applyForkChoiceState), so the best block
+        // may still be the one before it. Its receipts are there: newPayload stores them once it has executed the block,
+        // and a block stored without executing has none.
+        val executed: BlockHeader => Boolean = header =>
+          blockchainReader.getReceiptsByHash(header.hash).isDefined ||
+            (blockchainReader.getBestBlockNumber >= header.number.value &&
+              blockchainReader.getBlockHeaderByNumber(header.number.value).exists(_.hash == header.hash))
         new Logic(
           ctx,
           timers,
@@ -267,7 +275,8 @@ object RegularSync:
           onCaughtUp,
           peerAhead,
           headHash,
-          atHead
+          atHead,
+          executed
         )
           .awaitingStart(
             ProgressState(startedFetching = false, initialBlock = 0, currentBlock = 0, bestKnownNetworkBlock = 0)
@@ -299,7 +308,9 @@ object RegularSync:
       // B-682: the hash of this node's head
       headHash: () => Option[BlockHash],
       // B-931: the progress measured now, by this node's head and the consensus layer's (after the merge only)
-      atHead: ProgressState => ProgressState
+      atHead: ProgressState => ProgressState,
+      // B-589: whether this node has executed the block of that header
+      executed: BlockHeader => Boolean
   ):
 
     def awaitingStart(progress: ProgressState): Behavior[Command] =
@@ -436,7 +447,17 @@ object RegularSync:
           // advanced head (fixes Hive "fukuii as sync server" bug). On PoW chains (ETC/Mordor) this
           // message is never emitted — clPivotEnabled=false means BeaconHead is never published.
           broadcaster ! BlockBroadcasterActor.AnnounceCanonicalHead(header)
-          next(progress.copy(consensusHead = Some(BlockHash(hash))))
+          val named = progress.copy(consensusHead = Some(BlockHash(hash)))
+          // B-589: a head this node has executed is one regular sync need not fetch. The Engine API stored it without
+          // the fetcher, which would ask peers from where it stood
+          if executed(header) then
+            val number = header.number.value
+            pipeline.foreach(_.fetcher ! BlockFetcher.CanonicalHeadImported(number, header.stateRoot))
+            // no ImportedBlock comes for a block the fetcher no longer fetches, so it is counted here
+            val newState = named.copy(currentBlock = named.currentBlock.max(number))
+            if newState.toStatus == Status.SyncDone then onCaughtUp()
+            next(newState)
+          else next(named)
 
         case SyncProtocol.NewCanonicalHead(hash, None) =>
           // Header was not yet in storage at FCU time. The next forkchoiceUpdated will retry with a

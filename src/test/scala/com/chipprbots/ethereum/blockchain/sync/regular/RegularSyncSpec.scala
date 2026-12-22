@@ -355,6 +355,17 @@ class RegularSyncSpec
 
     def status(): SyncProtocol.Status = getSyncStatus.unsafeRunSync()(using IORuntime.global)
 
+    /** The first block of every header request peers get within `time`. The status tick's probe for the block after the
+      * head is one of them.
+      */
+    def headersAskedFrom(time: FiniteDuration): Seq[BigInt] =
+      peersClient
+        .receiveWhile(max = time) {
+          case PeersClient.Request(msg: ETHPackets.GetBlockHeaders, _, _, _) => msg.block.left.toOption
+          case _                                                             => None
+        }
+        .flatten
+
   /** A node at the head, block 20 imported, stored as its best block and the best block told (B-682). Every peer it
     * would sync from is heavier than its head by far, as the peer that announces a block 21 is; and the import of any
     * block 21 (`newBlock`, on the head, or `siblingTop`, on a sibling of block 20) is held until `release` is
@@ -5080,6 +5091,50 @@ class RegularSyncSpec
           storeAsHead(testBlocks(4))
           name(testBlocks(7), held = false)
           status() shouldBe Status.Syncing(0, Progress(5, 6), None)
+      )
+
+      // B-589: the Engine API stored blocks 1 to 5 while the request from block 1 waited for a peer
+      "stop asking peers for blocks up to a head this node has executed (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          regularSync ! SyncProtocol.Start
+          val request: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersChunkRequest(0))
+          storeAsHead(testBlocks(4))
+          name(testBlocks(4), held = true)
+          status() // answered after the head is taken in
+          request.replyTo ! PeersClient.NoSuitablePeer
+          headersAskedFrom(syncConfig.syncRetryInterval * 3).filter(_ <= 5) shouldBe empty
+      )
+
+      // the fork choice tells of the head before it moves the best block to it
+      "stop asking when the head named is executed and the best block not moved to it yet (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          regularSync ! SyncProtocol.Start
+          val request: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersChunkRequest(0))
+          blockchainWriter.storeBlock(testBlocks(4)).commit()
+          blockchainWriter.storeReceipts(testBlocks(4).header.hash, Nil).commit()
+          name(testBlocks(4), held = true)
+          status()
+          request.replyTo ! PeersClient.NoSuitablePeer
+          headersAskedFrom(syncConfig.syncRetryInterval * 3).filter(_ <= 5) shouldBe empty
+      )
+
+      "go on asking when the head named is one this node has not executed (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          regularSync ! SyncProtocol.Start
+          val request: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersChunkRequest(0))
+          name(testBlocks(4), held = true) // its header is stored, the node's head is still genesis
+          status()
+          request.replyTo ! PeersClient.NoSuitablePeer
+          peersClient.expectMsgEq(blockHeadersChunkRequest(0))
       )
 
       "keep to its own imports on proof of work (B-931)" taggedAs (UnitTest, SyncTest) in sync(

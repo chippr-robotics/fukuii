@@ -553,6 +553,10 @@ class BlockFetcher(
         val newState = state.withLastBlock(blockNr).withPossibleNewTopAt(blockNr)
         fetchBlocks(newState)
 
+      // the consensus layer moved the head to a block this node has executed (B-589)
+      case CanonicalHeadImported(blockNr, stateRoot) =>
+        fetchBlocks(state.advancedToCanonicalHead(blockNr, stateRoot))
+
       // the importer imported an announced block: it is the last block for good (B-139)
       case AnnouncedBlockImported(blockNr) =>
         processFetchCommands(state.handoverImported(blockNr))
@@ -862,6 +866,10 @@ object BlockFetcher:
     * whose peer list exempts maintained (static and trusted) peers as it does for every other blacklisting.
     */
   final case class BlamePeer(peerId: PeerId, reason: BlacklistReason) extends FetchCommand
+
+  /** The consensus layer named this node's own executed block `blockNr`, of state `stateRoot`, as the head (B-589). */
+  final case class CanonicalHeadImported(blockNr: BigInt, stateRoot: TrieRoot) extends FetchCommand
+
   final case class InternalLastBlockImport(blockNr: BigInt) extends FetchCommand
 
   /** The importer imported announced block `blockNr`, passed on by RegularSync (B-139). */
