@@ -550,7 +550,7 @@ class FramePoolPeerDebtSpec
     pool.rejected shouldBe Map("FrameClaim" -> 23L)
     // B-873: a withheld delivery counts like a refusal toward the flood thresholds (Nethermind's
     // FramePeerValidationBudgetSpent): 23 refused by verdict, 233 withheld
-    pool.metrics.snapshot.floodCounted shouldBe 256L
+    eventually(pool.metrics.snapshot.floodCounted shouldBe 256L)
     pool.pooled shouldBe empty
     pool.peerManager.expectNoMessage(100.millis) // never disconnected
     // while withheld, its type-6 announcements are not fetched
@@ -585,7 +585,7 @@ class FramePoolPeerDebtSpec
     eventually(pool.withheld shouldBe 1L)
     evaluator.count.get shouldBe 1
     // B-873: the delivery withheld at arrival counts as a refusal, next to the one refusal by verdict
-    pool.metrics.snapshot.floodCounted shouldBe 2L
+    eventually(pool.metrics.snapshot.floodCounted shouldBe 2L)
     // another node is not
     pool.connectPeer("10.0.0.2:30303", Some(ByteString(8)))
     pool.broadcast("10.0.0.2:30303", selfRelay(keys(1)))
@@ -745,7 +745,7 @@ class FramePoolPeerDebtSpec
     eventually(pool.rejected shouldBe Map("FrameTrace" -> 1L))
     pool.debt("p1") shouldBe 10_000 * ms // claims and simulation together, 1 s, times 10
     // counted against the peer, and remembered: another announcer's copy is not fetched
-    pool.floodCounted shouldBe 1L
+    eventually(pool.floodCounted shouldBe 1L)
     pool.announce("p2", tx)
     pool.size
     pool.expectNoRequest()
@@ -2322,7 +2322,7 @@ class FramePoolPeerDebtSpec
     // the stale one was refused when it would start, not simulated: remembered, uncharged, not counted
     pool.rejected.get("NonceTooLow") shouldBe Some(1L)
     gated.size shouldBe 2
-    pool.floodCounted shouldBe 2L // p0's claim and p1's simulated refusal only
+    eventually(pool.floodCounted shouldBe 2L) // p0's claim and p1's simulated refusal only
     // remembered: at a head where it is valid again (a reorganisation), delivered again, it is not evaluated
     pool.moveTo(accounts, headTs + 24)
     pool.broadcast("p2", stale)
@@ -2412,7 +2412,7 @@ class FramePoolPeerDebtSpec
     eventually(pool.withheld shouldBe 1L)
     pool.metrics.snapshot.frameRedispatched shouldBe 1L
     gated.size shouldBe 2
-    pool.floodCounted shouldBe 1L // the claim's refusal only
+    eventually(pool.floodCounted shouldBe 1L) // the claim's refusal only
   }
 
   /** `tx` announced by p1 and then `others`, fetched from p1 and delivered by it: its job keeps `others` as alternates.
@@ -2752,7 +2752,7 @@ class FramePoolPeerDebtSpec
     eventually(pool.rejected shouldBe Map("ReplaceUnderpriced" -> 2L))
     gated.size shouldBe 0
     pool.debt("p1") shouldBe 0L
-    pool.floodCounted shouldBe 2L
+    eventually(pool.floodCounted shouldBe 2L)
     pool.pooled shouldBe Set(first)
     // remembered: another peer's copy is not judged again
     pool.broadcast("p2", tipShort)
@@ -3229,7 +3229,7 @@ class FramePoolPeerDebtSpec
     eventually(pool.rejected.get("FrameCapacityUnderpriced") shouldBe Some(1L))
     gated.size shouldBe 1
     pool.debt("p1") shouldBe 0L
-    pool.floodCounted shouldBe 1L // the blocker's claim only
+    eventually(pool.floodCounted shouldBe 1L) // the blocker's claim only
     // remembered: its alternate is not asked, and a later announcement is not fetched
     pool.bookkeeping
     pool.expectNoRequest()
@@ -3254,7 +3254,7 @@ class FramePoolPeerDebtSpec
     eventually(pool.rejected.get("InflightTxLimitReached") shouldBe Some(1L))
     gated.size shouldBe 1
     pool.debt("p1") shouldBe 0L
-    pool.floodCounted shouldBe 1L // the blocker's claim only
+    eventually(pool.floodCounted shouldBe 1L) // the blocker's claim only
     // its alternate is not asked: it would deliver into the same refusal, counted against it
     pool.bookkeeping
     pool.expectNoRequest()
