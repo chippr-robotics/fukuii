@@ -1,4 +1,4 @@
-"""Frame-pool admission vectors from the tests-hegota-devnet@v0.1.0 fixtures (spec 033 T007, slice P2).
+"""Frame-pool admission vectors from the tests-hegota-devnet@v1.0.0 fixtures (spec 033 T007, slice P2).
 
 Usage: python3 -I scripts/frame-pool-vectors/extract.py <unpacked fixtures dir> > frame-pool-vectors.txt
 

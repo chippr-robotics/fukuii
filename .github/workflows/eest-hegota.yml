@@ -1,22 +1,22 @@
 name: EEST Hegota
 
-# Replays the hegota-devnet-0 fixture release (execution-specs tests-hegota-devnet@v0.1.0) for Bogotá, the EL fork
-# of hegota-devnet-0 (spec 033 T002, B-761). Declared in .github/gates.yml as `eest-hegota`, tier informational.
+# Replays the hegota-devnet-1 fixture release (execution-specs tests-hegota-devnet@v1.0.0) for Bogotá, the EL fork
+# of hegota-devnet-1 (spec 033 T002, B-761). Declared in .github/gates.yml as `eest-hegota`, tier informational.
 #
-#   1. EestFixtureCorpusSpec replays the Bogotá and Amsterdam->Bogotá blockchain_tests (3,963) and the release's
+#   1. EestFixtureCorpusSpec replays the Bogotá and Amsterdam->Bogotá blockchain_tests (6,462) and the release's
 #      BPO scenarios on Amsterdam and Bogotá (859: a BPO3 raising or lowering the blob parameters, at genesis and at
 #      time 15k; B-890) through the block import path. EEST_MIN_TESTS makes a missing corpus FAIL rather than cancel,
 #      and a partial one fail its count. There is no expected-failures list: the spec fails on any divergence, and
-#      all 4,822 pass.
+#      all 7,321 pass.
 #   2. EngineApiFramePoolBuildSpec puts every single-frame-transaction test of for_bogota/ through the pool's local
 #      admission and the payload builder. On a release it knows by `.meta/index.json`'s root hash it asserts the
-#      release's exact counts (9,527 tests: 146 admitted and built to the fixture's hash, 9,381 refused by policy).
+#      release's exact counts (10,905 tests: 153 admitted and built to the fixture's hash, 10,752 refused by policy).
 #      It runs without EEST_FILTER (a filter turns the counts off), so it is a separate sbt run from step 1. Without
 #      a corpus it cancels rather than fails, and has no minimum of its own, so the job checks its log: the line
 #      `corpus: <release>` (printed only when the known release's counts are asserted) must be there, and no test
 #      may be canceled.
 #
-# The fixtures are a devnet release, pinned at v0.1.0. Re-pin by changing EEST_RELEASE, EEST_ROOT_HASH and the counts
+# The fixtures are a devnet release, pinned at v1.0.0. Re-pin by changing EEST_RELEASE, EEST_ROOT_HASH and the counts
 # (here, in gates.yml and in EngineApiFramePoolBuildSpec's KnownCorpora) when a new release is cut.
 #
 # The corpus is not vendored. The release asset is ~1.86 GB with its members in sorted order;
@@ -50,10 +50,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  EEST_RELEASE: tests-hegota-devnet@v0.1.0
+  EEST_RELEASE: tests-hegota-devnet@v1.0.0
   EEST_ASSET: fixtures_hegota-devnet.tar.gz
   # `root_hash` of the release's fixtures/.meta/index.json: a replaced asset fails before any test runs.
-  EEST_ROOT_HASH: '0x861c49191a89286a4682242aab40c5ea95c17f741374d0195c3dd0d81375c6df'
+  EEST_ROOT_HASH: '0xe7887a3a5a2d3e332b80f1450be2f9e6f38582bdcaf2caa46cb3f78f9dfcc055'
 
 jobs:
   changes:
@@ -147,9 +147,9 @@ jobs:
           FUKUII_DEV: true
           EEST_FIXTURES: ${{ github.workspace }}/eest-fixtures/fixtures/blockchain_tests
           EEST_FILTER: '^(for_bogota/bogota/|for_amsterdamtobogotaattime15k/|for_amsterdambpo|for_amsterdamtobpo|for_bogotabpo|for_bogotatobpo)'
-          # The filtered corpus holds 4,822 tests (3,963 Bogotá and Amsterdam->Bogotá, 859 BPO scenarios); fewer means a
+          # The filtered corpus holds 7,321 tests (6,462 Bogotá and Amsterdam->Bogotá, 859 BPO scenarios); fewer means a
           # partial fetch, which must fail rather than pass.
-          EEST_MIN_TESTS: '4822'
+          EEST_MIN_TESTS: '7321'
           EEST_REPORT: ${{ github.workspace }}/eest-report.txt
           EEST_TRACE: "1"
           FUKUII_TEST_HEAP: 4g

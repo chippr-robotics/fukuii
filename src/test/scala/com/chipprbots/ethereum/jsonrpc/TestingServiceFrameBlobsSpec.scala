@@ -52,7 +52,7 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * with the sidecar the caller wraps it in. The selection's fee rule for one is in `EngineApiBlobTransactionRulesSpec`,
   * on `selectFromPool` with the pool's response built by hand.
   *
-  * The chain is the vendored tests-hegota-devnet@v0.1.0 Bogotá genesis (`eest-regression/bogota-frame-pool.json`), with
+  * The chain is the vendored tests-hegota-devnet@v1.0.0 Bogotá genesis (`eest-regression/bogota-frame-pool.json`), with
   * one sender of this spec's own funded in it, as in `EngineApiFrameLenientBuildSpec`.
   */
 // scalastyle:off magic.number
@@ -91,7 +91,6 @@ class TestingServiceFrameBlobsSpec extends AnyWordSpec with Matchers with Before
     given config: BlockchainConfig = EestBlockchainReplay
       .configFor(env.blockchainConfig, str(fixture \ "network"), bi(str(fixture \ "config" \ "chainid")))
       .flatMap(EestBlockchainReplay.withFixtureBlobSchedule(_, fixture))
-      .map(EestBlockchainReplay.withHegotaDevnet0Predeploys)
       .fold(err => throw new IllegalStateException(err), identity)
 
     val genesis: Block =

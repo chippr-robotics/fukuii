@@ -7,7 +7,12 @@ yet.
 
 ## The pinned triple
 
-**The re-pin is partly landed.** fukuii was built for bogota-devnet-3, which was skipped. The target is now
+**On the `hegota-devnet-1` branch the fixtures are `tests-hegota-devnet@v1.0.0`** (execution-specs `370d8cba`): the
+filtered corpus passes 7,321 / 7,321, and the pool run admits 153 of its 10,905 single-frame-transaction tests, builds
+each to the fixture's hash and refuses the rest by policy (local runs, 2026-12-22, B-1019). The rest of this section is
+the hegota-devnet-0 record.
+
+fukuii was built for bogota-devnet-3, which was skipped. The target is now
 hegota-devnet-0 ([spec 033](https://github.com/chippr-robotics/fukuii/blob/staging/specs/033-bogota-devnet-3/spec.md);
 its `research.md` holds the triple). Spec 033 T013 (payload with `nonce_keys`, hashes), T014 (no `PROOF_COMMIT_FLAG`, no
 P-256 verifier), T015 (leanSPHINCS at lean-sphincs `e03316d`, keyed by `keccak256(pk)`) and T016 (calldata floor

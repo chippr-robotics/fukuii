@@ -28,7 +28,7 @@ import com.chipprbots.ethereum.testing.Tags.*
   * payload builder ([[EngineApiService.buildBlockOnParent]]); the block must come out with execution-specs' hash
   * ([[EestBuilderReplay.rebuild]], `throughPool`).
   *
-  * The vendored fixtures (`eest-regression/bogota-frame-pool.json`) are two tests-hegota-devnet@v0.1.0
+  * The vendored fixtures (`eest-regression/bogota-frame-pool.json`) are two tests-hegota-devnet@v1.0.0
   * `blockchain_tests` (EIP-8141 @ 2a8d5a46), each one block holding one self-relay frame transaction from a sender
   * without code, with a secp256k1 proof frame and the default code's `self_verify`:
   *   - `eip8141_frame_transactions/proof_frames/default_code_gas[exact]`: `self_verify` with exactly the 100 gas of its
@@ -62,23 +62,7 @@ class EngineApiFramePoolBuildSpec extends AnyFlatSpec with Matchers:
         case other          => fail(s"not a fixture file: ${other.getClass}")
     finally source.close()
 
-  // The vendored fixtures are hegota-devnet-0's (EIP-8141 @ 2a8d5a46): their proof frames carry `key (32) || msg (32)`,
-  // no claim at all under EIP-8141 @ e20631d9 (B-1008). Re-vendored from the hegota-devnet-1 fixtures, the test is on
-  // again; until then the test below pins that the pool refuses them, as invalid, for their claim.
   "A frame transaction the pool admits" should "be selected and built into the fixture's block" taggedAs (
-    UnitTest,
-    ConsensusTest
-  ) ignore {
-    val fixtures = vendoredFixtures
-    fixtures should have size 2
-    fixtures.foreach { case (name, t) =>
-      val outcome = EestBuilderReplay.rebuild(t, throughPool = true)
-      withClue(s"$name: ")(outcome.divergences shouldBe empty)
-      outcome.blocksRebuilt shouldBe 1
-    }
-  }
-
-  "A hegota-devnet-0 frame transaction" should "be refused by the pool for its 64-byte claim at e20631d9" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
@@ -86,11 +70,8 @@ class EngineApiFramePoolBuildSpec extends AnyFlatSpec with Matchers:
     fixtures should have size 2
     fixtures.foreach { case (name, t) =>
       val outcome = EestBuilderReplay.rebuild(t, throughPool = true)
-      withClue(s"$name: ") {
-        outcome.divergences.headOption.getOrElse("") should include(
-          "the pool refuses tx 0: invalid frame transaction: frame 0: claim key length 0 not in 32..64"
-        )
-      }
+      withClue(s"$name: ")(outcome.divergences shouldBe empty)
+      outcome.blocksRebuilt shouldBe 1
     }
   }
 
@@ -108,13 +89,12 @@ class EngineApiFramePoolBuildSpec extends AnyFlatSpec with Matchers:
     * A broad over-refusal by the pool moves a count, and the run fails.
     */
   private val KnownCorpora: Map[String, (String, Int, Int, Int)] = Map(
-    // slice P3: 113 admitted, 9,414 refused; slice P5 (prefixes that run code simulated): 146, 9,381
-    "0x861c49191a89286a4682242aab40c5ea95c17f741374d0195c3dd0d81375c6df" ->
-      ("tests-hegota-devnet@v0.1.0", 9_527, 146, 9_381)
+    "0xe7887a3a5a2d3e332b80f1450be2f9e6f38582bdcaf2caa46cb3f78f9dfcc055" ->
+      ("tests-hegota-devnet@v1.0.0", 10_905, 153, 10_752)
   )
 
-  /** What the admitted count must at least be for a release this spec does not know (tests-hegota-devnet@v0.1.0's). */
-  private val AdmittedFloor = 146
+  /** What the admitted count must at least be for a release this spec does not know (tests-hegota-devnet@v1.0.0's). */
+  private val AdmittedFloor = 153
 
   /** The release under `root` (the `blockchain_tests` directory), by its `.meta/index.json` root hash. The index of a
     * release is hundreds of megabytes and `root_hash` is its first key, so only its head is read: parsing the whole
