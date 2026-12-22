@@ -175,6 +175,12 @@ jobs:
           scripts/ci/test_check_scala_imports.sh
           scripts/ci/check_scala_imports.sh
 
+      # B-1132, ADR INF-007: every image runs the LTS JDK that CI builds and tests on.
+      - name: Check that JDK base images are on the LTS line
+        run: |
+          scripts/ci/test_check_image_jdk.sh
+          scripts/ci/check_image_jdk.sh
+
       - name: Self-test the sbt download retry
         run: scripts/ci/test_sbt_retry.sh
 
