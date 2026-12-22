@@ -16,8 +16,9 @@ fukuii etc
 ```
 
 Use `apt install` with the `./`, not `dpkg -i`: `apt` installs the OpenJDK 25 runtime the package depends on. The
-package puts the launcher at `/usr/bin/fukuii` and its configuration in `/etc/fukuii`. The launcher runs fukuii on
-Java 25 even when the machine's default Java is older; `FUKUII_JAVA_HOME` names another Java 25 or newer to use.
+package puts the launcher at `/usr/bin/fukuii` and its configuration in `/etc/fukuii`. The launcher looks for a Java 25
+or newer (`JAVA_HOME`, the `java` on the PATH, then `/usr/lib/jvm`), so fukuii starts even when the machine's default
+Java is older; `FUKUII_JAVA_HOME` names the Java to use instead.
 
 A downloaded `.deb` is not updated by `apt upgrade`. For updates, add the PPA below; it publishes the same package,
 and takes over from the next release on.

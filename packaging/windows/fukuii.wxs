@@ -27,9 +27,9 @@
     <Property Id="ARPPRODUCTICON" Value="fukuii.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/chippr-robotics/fukuii" />
     <Property Id="ARPHELPLINK" Value="https://docs.fukuii.com/" />
-    <Property Id="ARPNOMODIFY" Value="1" />
 
-    <!-- One dialog with the licence, a progress bar, and a last page that says how to start. -->
+    <!-- One dialog with the licence, a progress bar, and a last page that says how to start. WixUI_Minimal also
+         sets ARPNOMODIFY: there is nothing to change after the install, only repair and remove. -->
     <ui:WixUI Id="WixUI_Minimal" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT"

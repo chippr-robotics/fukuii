@@ -181,7 +181,9 @@ jobs:
           ls -lh release-artifacts
 
       # The Ubuntu installer (B-1112): the PPA's package (debian/), built from the tarball above and attached to the
-      # release, for `sudo apt install ./fukuii_<version>_all.deb`. It is installed and run here before it can ship.
+      # release, for `sudo apt install ./fukuii_<version>_all.deb`. Before it can ship it is installed and run in a
+      # clean container of each Ubuntu release it is offered for (not on this runner, whose JDKs would hide a
+      # missing dependency).
       - name: Build the .deb
         env:
           VERSION: ${{ inputs.version }}
@@ -191,10 +193,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends debhelper devscripts
           packaging/deb/build.sh "release-artifacts/fukuii-${VERSION}.tgz" "$VERSION" release-artifacts
 
-      - name: Install the .deb, run it, remove it
+      - name: Install the .deb, run it, remove it (clean Ubuntu 22.04, 24.04, 26.04)
         env:
           VERSION: ${{ inputs.version }}
-        run: packaging/deb/test.sh "release-artifacts/fukuii_${VERSION}_all.deb" "$VERSION"
+        run: packaging/deb/test-in-containers.sh "release-artifacts/fukuii_${VERSION}_all.deb" "$VERSION"
 
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@v7
@@ -204,13 +206,14 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
-      # The zip alone, for the Windows job: it needs nothing else from the 900 MB above.
+      # The zip alone, for the Windows job: it needs nothing else from the 900 MB above. Kept a week, so a failed
+      # windows-installer job can be re-run on its own.
       - name: Upload the zip for the Windows installer
         uses: actions/upload-artifact@v7
         with:
           name: fukuii-zip-${{ inputs.version }}
           path: release-artifacts/fukuii-${{ inputs.version }}.zip
-          retention-days: 1
+          retention-days: 7
           compression-level: 0
           if-no-files-found: error
 

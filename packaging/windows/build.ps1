@@ -8,8 +8,8 @@ below) and a Java 25 runtime, so a machine needs nothing else to run fukuii. It 
 
 Two edits to the distribution, both because it is laid out for Linux first:
   * the POSIX launchers in bin\ are left out;
-  * conf\application.ini loses its -XX:HeapDumpPath line (the Docker path /app/data/logs), so a heap dump goes to
-    the folder the node was started in.
+  * conf\application.ini loses its -XX:HeapDumpPath line, if it has one (the Docker path /app/data/logs), so a heap
+    dump goes to the folder the node was started in.
 
 The runtime is the JRE at -JreHome, copied whole into runtime\. In CI that is the Temurin 25 JRE that
 actions/setup-java installs (java-package: jre), the same runtime the Chocolatey package depends on.
@@ -55,9 +55,7 @@ foreach ($f in 'bin\fukuii.bat', 'lib', 'conf\app.conf', 'conf\application.ini',
 }
 Get-ChildItem (Join-Path $stage 'bin') -File | Where-Object Extension -ne '.bat' | Remove-Item
 $ini = Join-Path $stage 'conf\application.ini'
-$lines = @(Get-Content $ini)
-$kept = @($lines | Where-Object { $_ -notmatch '^-J-XX:HeapDumpPath=' })
-if ($kept.Count -ne $lines.Count - 1) { throw "expected one -J-XX:HeapDumpPath line in conf\application.ini, found $($lines.Count - $kept.Count)" }
+$kept = @(Get-Content $ini | Where-Object { $_ -notmatch '^-J-XX:HeapDumpPath=' })
 Set-Content -Path $ini -Value $kept -Encoding utf8NoBOM
 
 # The runtime. `release` names its version without starting it; then start the copy, to know it is whole.

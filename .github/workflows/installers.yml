@@ -10,8 +10,9 @@ name: Installers
 # The installers that ship are built by release.yml, with the same scripts, before the release is published
 # (a published release is immutable and takes no asset afterwards). This workflow is the check on a change to the
 # packaging: it takes the archives of the newest full release (or of the version given), applies this ref's
-# packaging, installs the result on a clean runner, runs fukuii from it and removes it again. The installers it
-# builds are kept as artifacts of the run for a look by hand.
+# packaging, installs the result, runs fukuii from it and removes it again: the .deb on the runner itself (which
+# has several JDKs and an older default Java) and in a clean container of each Ubuntu release it is offered for, the
+# .msi on a Windows runner. The installers it builds are kept as artifacts of the run for a look by hand.
 
 on:
   pull_request:
@@ -85,8 +86,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends debhelper devscripts
           packaging/deb/build.sh "dl/fukuii-$VERSION.tgz" "$VERSION" out
 
-      - name: Install it, run it, remove it
+      # The runner has a Java 25 from another vendor and an older default Java: the launcher must find the 25.
+      - name: Install it, run it, remove it (this runner)
         run: packaging/deb/test.sh "out/fukuii_${VERSION}_all.deb" "$VERSION"
+
+      # No Java at all: apt must bring OpenJDK 25 with the package. This is the check release.yml runs.
+      - name: Install it, run it, remove it (clean Ubuntu 22.04, 24.04, 26.04)
+        run: packaging/deb/test-in-containers.sh "out/fukuii_${VERSION}_all.deb" "$VERSION"
 
       - name: Keep the package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -125,7 +131,7 @@ jobs:
 
       # The runtime the installer bundles: the Temurin 25 JRE, the one the Chocolatey package depends on.
       - name: Set up the Java 25 runtime to bundle
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
           java-version: '25'

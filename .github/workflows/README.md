@@ -134,8 +134,8 @@ the draft and publishes it. A failed installer build or install test stops the r
 **Steps:**
 1. Builds optimized production distribution (ZIP)
 2. Builds assembly JAR (standalone executable)
-3. Builds the installers (B-1112) and installs, runs and removes each on its runner: `fukuii_<version>_all.deb`
-   (`packaging/deb/`, the PPA's package) and `fukuii-<version>-windows-x64.msi` (`packaging/windows/`, WiX, with a
+3. Builds the installers (B-1112) and installs, runs and removes each (the `.deb` in clean Ubuntu containers, the
+   `.msi` on its Windows runner): `fukuii_<version>_all.deb` (`packaging/deb/`, the PPA's package) and `fukuii-<version>-windows-x64.msi` (`packaging/windows/`, WiX, with a
    Temurin 25 JRE inside)
 4. Generates the SBOM from the resolved build (`sbt makeBom`, sbt-sbom: CycloneDX 1.7 JSON, every library the
    distribution ships, with hashes and licences), on every tier (spec 037 S9, B-957)
@@ -206,8 +206,10 @@ built by `release.yml` with the same scripts.
 **Steps:**
 1. Takes the archives of the newest full release (or of the version given) and checks them against `SHA256SUMS.txt`
 2. Ubuntu: `packaging/deb/build.sh` builds the `.deb` from the tarball and this ref's `debian/`;
-   `packaging/deb/test.sh` installs it with `apt`, runs `fukuii`, checks that it starts on OpenJDK 25 under a bad
-   `JAVA_HOME`, and removes it
+   `packaging/deb/test.sh` installs it with `apt`, runs `fukuii`, checks that it starts on a Java 25 when an older
+   Java is `JAVA_HOME` and first on the PATH, and removes it. It runs on the runner (several JDKs, an older default)
+   and, through `packaging/deb/test-in-containers.sh`, in clean Ubuntu 22.04, 24.04 and 26.04 containers, where
+   `apt` must bring OpenJDK 25 itself
 3. Windows: `packaging/windows/build.ps1` builds the `.msi` (WiX 5, pinned) from the zip and a Temurin 25 JRE;
    `packaging/windows/test.ps1` installs it silently, checks the PATH entry, the Start menu entry and that `fukuii`
    starts on the bundled runtime, and uninstalls it

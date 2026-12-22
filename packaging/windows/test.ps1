@@ -44,6 +44,9 @@ foreach ($f in 'fukuii.cmd', 'bin\fukuii.bat', 'conf\app.conf', 'conf\applicatio
   if (-not (Test-Path (Join-Path $install $f))) { throw "$f was not installed" }
 }
 if (-not (Get-ChildItem (Join-Path $install 'lib') -Filter '*.jar')) { throw 'lib\ holds no jars' }
+if (Select-String -Path (Join-Path $install 'conf\application.ini') -Pattern '^-J-XX:HeapDumpPath=' -Quiet) {
+  throw 'conf\application.ini still names a heap-dump path'
+}
 if (Test-Path (Join-Path $install 'bin\fukuii')) { throw 'the POSIX launcher was installed' }
 $entry = @(Get-Installed)
 if ($entry.Count -ne 1) { throw "expected one Fukuii entry in Installed apps, found $($entry.Count)" }
