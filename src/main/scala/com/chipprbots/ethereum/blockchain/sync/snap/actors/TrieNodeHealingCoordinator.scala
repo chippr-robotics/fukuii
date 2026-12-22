@@ -19,17 +19,12 @@ import com.chipprbots.ethereum.blockchain.sync.snap.actors.healing.*
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.BlockerClock
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.ExcludedAccountSeeding
-import com.chipprbots.ethereum.blockchain.sync.snap.heal.FlushBuffer
-import com.chipprbots.ethereum.blockchain.sync.snap.heal.FlushTicket
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealRequest
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealRequestBook
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealTaskQueue
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HeldNodeSet
-import com.chipprbots.ethereum.db.storage.BadEntryDelete
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
 import com.chipprbots.ethereum.db.storage.InMemoryBfsQueueStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
-import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.MptNode
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.Peer
@@ -38,8 +33,8 @@ import com.chipprbots.ethereum.network.p2p.messages.SNAP.TrieNodes
 /** TrieNodeHealingCoordinator manages the healing phase of SNAP sync.
   *
   * State healing downloads missing trie nodes (intermediate branch/extension nodes that snap sync skips) by requesting
-  * them from peers via GetTrieNodes. Nodes are identified by their trie path (HP-encoded) and stored directly by hash
-  * in the node storage.
+  * them from peers via GetTrieNodes. Nodes are identified by their trie path (HP-encoded) and stored at that position
+  * (`PathNodeStorage`), checked by keccak.
   *
   * The coordinator receives missing node descriptions from SNAPSyncController (which discovers them via trie walks) and
   * dispatches GetTrieNodes requests to available peers.
@@ -50,7 +45,6 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
     initialStateRoot: ByteString,
     val networkPeerManager: org.apache.pekko.actor.typed.ActorRef[NetworkPeerManagerActor.Command],
     val requestTracker: SNAPRequestTracker,
-    val mptStorage: MptStorage,
     val batchSize: Int,
     val snapSyncController: org.apache.pekko.actor.typed.ActorRef[SNAPSyncController.Command],
     concurrency: Int,
@@ -61,7 +55,6 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
     traversalParallelism: Int = TrieNodeHealingCoordinator.DefaultBfsParallelism,
     healingMinParallelism: Int = TrieNodeHealingCoordinator.DefaultMinParallelism,
     healingReservedCores: Int = TrieNodeHealingCoordinator.DefaultReservedCores,
-    val storageScheme: StorageScheme = StorageScheme.Hash,
     val frontierHighWater: Int = TrieNodeHealingCoordinator.DefaultFrontierHighWater,
     val frontierLowWater: Int = TrieNodeHealingCoordinator.DefaultFrontierLowWater,
     val frontierBackpressureMaxWaitMs: Long = TrieNodeHealingCoordinator.FrontierBackpressureMaxWaitMs,
@@ -89,7 +82,7 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
     // heal needs no peers and any re-peg of the heal root can only invalidate the walk. The controller's proactive
     // heal-root re-peg (moving-root delta heal) is suppressed while it is set; None (bare construction) never suppresses.
     walkLocalOnly: Option[java.util.concurrent.atomic.AtomicBoolean] = None,
-    // spec 022 D1: the held-memory bound, in bytes (held nodes, the flush buffer and the live requests). At it, no new
+    // spec 022 D1: the held-memory bound, in bytes (held nodes and the live requests). At it, no new
     // subtree is opened; fetches that let held nodes commit continue. `sync.snap-sync.healing.held-memory-limit`.
     heldMemoryLimit: Long = TrieNodeHealingCoordinator.DefaultHeldMemoryLimit,
     // spec 022 D5: whether this coordinator works the durable excluded set (`stateIngest.snapProgress`). The production
@@ -102,16 +95,12 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
     val decidedRoot: Option[java.util.concurrent.atomic.AtomicReference[ByteString]] = None,
     // spec 022 5d: whether the invariant marker can hold here at all (`HealInvariant.canHold`, from the production
     // spawn). False (bare construction, most specs) walks at every completion and never reads the key.
-    val markerMayStand: Boolean = false,
-    // S-1 (review beacon W2): the clock the walk-failure give-up reads (`WalkFailureMinSpan`). A seam for tests; the
-    // production spawn leaves it the wall clock.
-    nowMillis: () => Long = () => System.currentTimeMillis()
+    val markerMayStand: Boolean = false
 ) extends FrontierPersistence
     with FrontierRebuildBfs
     with HealVerification
     with HealDispatch
     with HealResponseProcessing
-    with CorruptEntryApi
     with TrieNodeHealingEnv
     with FrontierPersistenceState
     with FrontierRebuildBfsState
@@ -154,9 +143,9 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
   var completedTaskCount: Int = 0
   private var healingMilestonePct: Int = -1
 
-  /** Dedicated dispatcher for the batched raw-node RocksDB flush. Tests inject their own EC; production looks up
-    * `healing-writer-dispatcher` from the actor system. Keeps the blocking write off `sync-dispatcher` so other sync
-    * actors don't stall during healing-heavy bursts.
+  /** Dedicated dispatcher for the frontier walk's parent Future. Tests inject their own EC; production looks up
+    * `healing-writer-dispatcher` from the actor system. (It also ran the hash scheme's healed-node flush, hence the
+    * name.) Keeps the walk off `sync-dispatcher` so other sync actors don't stall.
     */
   val healingWriterEc: ExecutionContext =
     healingWriterEcOverride.getOrElse(context.system.classicSystem.dispatchers.lookup("healing-writer-dispatcher"))
@@ -220,21 +209,6 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
   var currentWalk: Option[Long] = None
   // spec 022 review beacon 2: what the walk that last ran could not follow.
   val walkSkips: java.util.concurrent.atomic.AtomicLong = new java.util.concurrent.atomic.AtomicLong(0L)
-  // S-1: corrupt entries the store keeps for good, which no retry changes. Written here, read by the walk's threads: a
-  // later walk counts such an entry as a skip, not as missing, so a dirty pass does not walk again for good over an
-  // entry healing cannot replace. #1739 rejects `inmemory` pruning at start, the store that cannot delete, so what is
-  // left is rare: bytes that pass keccak in a form this store cannot read (the node out of basic pruning's wrapper). A
-  // delete that threw is not one of them (review vault M1): the next walk tries it again, up to
-  // `MaxCorruptDeleteAttempts`. Kept: it fails safe.
-  val unrepairableNodes: java.util.Set[ByteString] = java.util.concurrent.ConcurrentHashMap.newKeySet[ByteString]()
-  // S-1: deletes of a corrupt entry that threw, by hash, until one goes through or the entry is taken as kept.
-  private val corruptDeleteFailures: mutable.Map[ByteString, Int] = mutable.Map.empty
-  // S-1: corrupt entries this incarnation deleted, so the same hash reached at a second position finds it gone quietly.
-  private val corruptDeleted: mutable.Set[ByteString] = mutable.Set.empty
-  // S-1: Hash-scheme frontier walks in a row that threw, across roots, and when the first of them did. Reset by a walk
-  // that reaches its end, never by a re-peg.
-  private var consecutiveWalkFailures: Int = 0
-  private var firstWalkFailureAtMs: Long = 0L
   // Dead-loop watchdog (Fix BUG-2): consecutive HEAL-PULSE cycles with no walk/pending/active/healed.
   private var consecutiveDeadPulses: Int = 0
 
@@ -250,11 +224,8 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
   var totalBytesReceived: Long = 0
   private val startTime = System.currentTimeMillis()
 
-  // Adaptive healing throttle (geth p2p/msgrate alignment)
-  // When pending nodes exceed 2× the processing rate, throttle increases (slow down requests).
-  // When below, throttle decreases (speed up). Prevents pending queue overflow / OOM.
-  var healRate: Double = 0.0 // items/sec EMA
-  var lastThrottleAdjustMs: Long = System.currentTimeMillis()
+  // Healing rate, items/sec EMA (geth p2p/msgrate alignment)
+  var healRate: Double = 0.0
 
   // Crash-recovery BFS: emit frontier in batches so healing starts before traversal completes.
   // go-ethereum trie.Sync.Missing() alignment — bounded working set rather than full upfront BFS.
@@ -276,17 +247,16 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
   val HealingMinParallelism: Int = healingMinParallelism
   val HealingReservedCores: Int = healingReservedCores
   val bfsQueue: BfsQueueStorage = stateIngest.bfsQueue.getOrElse(new InMemoryBfsQueueStorage())
-  // Spec 023 S5b-1: the healed-node flush and the frontier walk run under the controller's count of off-actor writes
+  // Spec 023 S5b-1: the frontier walk runs under the controller's count of off-actor writes
   override val offActorWrites: com.chipprbots.ethereum.blockchain.sync.OffActorWrites = stateIngest.writes
   // Track last known available peers for re-dispatch after failures
   val knownAvailablePeers: mutable.Set[Peer] = mutable.Set[Peer]()
 
-  // spec 022 D2: the live heal requests, queued or in flight, keyed by trie position (Path) or node hash (Hash). A
-  // node hash is fetched once however many requests wait on it, and the served node fills them all: under Path every
+  // spec 022 D2: the live heal requests, queued or in flight, keyed by trie position. A
+  // node hash is fetched once however many requests wait on it, and the served node fills them all: every
   // position that needs it (identical subtrees under two accounts), so no position is lost to a de-dup by hash. A
   // request stays live until its node arrives, so a parent that finds a child already in flight joins that fetch
-  // instead of queueing a second one; under Hash each such parent is one more edge to the child. Replaces the
-  // `pendingHashSet` de-dup set (pending only, by hash) and the Path `pathAliases` map.
+  // instead of queueing a second one.
   val healRequests: HealRequestBook = new HealRequestBook()
 
   // spec 022 D3 (FR-001 to FR-004): served nodes whose subtree is not all present yet. Never on disk; committed with
@@ -297,13 +267,13 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
   // spec 022 D1: the held-memory pause, with its last state for the transition log.
   private var newSubtreesPausedLast: Boolean = false
 
-  /** Whether opening new subtrees is paused: something is held, the held nodes, the flush buffer and the live requests
-    * (forge N4) together reach `heldMemoryLimit`, and something can still free memory: a queued fetch below a held node
-    * or a fetch in flight (spec 022 review beacon W1, hunter W2). Fetches that let held nodes commit are never paused,
-    * which is what keeps the bound from deadlocking; with nothing held, nothing is paused (a backlog of requests alone
-    * does not shrink by waiting); and held nodes that nothing can complete any more (orphans) do not pause either: the
-    * new subtrees go out, and the orphan guard drops them. The bound is therefore soft: the subtrees already open run
-    * to completion, deepest first.
+  /** Whether opening new subtrees is paused: something is held, the held nodes and the live requests (forge N4)
+    * together reach `heldMemoryLimit`, and something can still free memory: a queued fetch below a held node or a fetch
+    * in flight (spec 022 review beacon W1, hunter W2). Fetches that let held nodes commit are never paused, which is
+    * what keeps the bound from deadlocking; with nothing held, nothing is paused (a backlog of requests alone does not
+    * shrink by waiting); and held nodes that nothing can complete any more (orphans) do not pause either: the new
+    * subtrees go out, and the orphan guard drops them. The bound is therefore soft: the subtrees already open run to
+    * completion, deepest first.
     */
   def newSubtreesPaused: Boolean =
     val bytes = heldMemoryBytes
@@ -321,7 +291,7 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       if paused then
         log.info(
           s"[HEAL-HELD] Held memory ${bytes / 1024} KiB reached the ${heldMemoryLimit / 1024} KiB limit " +
-            s"(${heldNodes.size} held, ${rawNodeBuffer.size} buffered, ${healRequests.size} requests) — no new " +
+            s"(${heldNodes.size} held, ${healRequests.size} requests) — no new " +
             s"subtree is opened until held nodes commit; their children are still fetched"
         )
       else if bytes >= heldMemoryLimit && heldNodes.nonEmpty then
@@ -332,8 +302,8 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       else log.info(s"[HEAL-HELD] Held memory ${bytes / 1024} KiB under the limit — new subtrees are opened again")
     paused
 
-  /** Estimated heap of what healing holds before it is durable: held nodes, the flush buffer and the live requests. */
-  def heldMemoryBytes: Long = heldNodes.bytes + rawNodeBuffer.bytes + healRequests.bytes
+  /** Estimated heap of what healing holds before it is durable: held nodes and the live requests. */
+  def heldMemoryBytes: Long = heldNodes.bytes + healRequests.bytes
 
   // --- spec 022 D5, D4: the durable excluded set and the bytecode healing waits on ---
   // The durable set itself is the truth: this coordinator holds no entry beyond a page (`ExcludedAccountSeeding`). `None`
@@ -423,8 +393,8 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
     * orphan. Mirrors the start arm: seeded under moving-root, `HealingRootUnservable` without it. Past `MaxRootReseeds`
     * for a root, the walk. That is not an exit: a walk of an absent root finds the root and nothing else, and each lap
     * heals, so stagnation never fires (forge, beacon). Past `MaxRootAttempts` healing gives up on this root, which
-    * re-pegs on Path and hands off lazily on Hash. Nothing is queued or in flight here, so a request still in the book
-    * is one nothing will answer, and it would have the seed refused in silence.
+    * re-pegs. Nothing is queued or in flight here, so a request still in the book is one nothing will answer, and it
+    * would have the seed refused in silence.
     */
   private def seedAbsentRoot(): Unit =
     val hex = Hex.toHexString(stateRoot.take(4).toArray)
@@ -462,110 +432,27 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
 
   private def codeStored(codeHash: ByteString): Boolean = stateIngest.bytecode.get(codeHash).isDefined
 
-  /** S-1: what becomes of the corrupt entry a walk found under `hash`. `Cleared`: the store's own `deleteBadNode`
-    * (under its commit lock, from a read of its own, judged by `NodeFault.provablyBad` as the walk judged it) deleted
-    * it, or found it gone or good, and healing may fetch it. Healing cannot write over such an entry: basic pruning's
-    * upsert keeps the bytes stored under a hash, or throws on a wrapper it cannot read. `Kept`: the store keeps it for
-    * good (see `unrepairableNodes`). `Retry`: the delete threw, and the next walk, which finds it again, tries again
-    * (review vault M1), up to `MaxCorruptDeleteAttempts`, after which it is kept. The reference count the entry carried
-    * goes with it; this builds on #1739, under which a prune deletes no trie node from a store whose counts are not
-    * stamped exact, and no store SNAP filled is. A delete and a kept entry log at ERROR, as every corrupt node does: an
-    * operator acts on it.
-    */
-  def deleteCorruptEntry(hash: ByteString): CorruptDelete =
-    val outcome = deleteCorruptEntryOnce(hash)
-    // H3: a kept entry is kept for every caller, the walk's find and a healed node's child lookup alike.
-    if outcome == CorruptDelete.Kept then unrepairableNodes.add(hash): Unit
-    outcome
-
-  private def deleteCorruptEntryOnce(hash: ByteString): CorruptDelete =
-    val tries = stateIngest.stateTries
-    val hex = Hex.toHexString(hash.toArray)
-    if !tries.canRepairNodes then
-      log.error(
-        s"[HEAL-CORRUPT] Stored node $hex is not the node its hash names, and this store cannot delete it: left in " +
-          "place and not healed; a later walk counts it as a node it could not follow"
-      )
-      CorruptDelete.Kept
-    else
-      // Under the heal store's monitor, the one-writer lock every healed-node write holds (`FrontierPersistence`, review
-      // vault M2): no flush lands between the delete's read and its delete. A flush takes this monitor and never the
-      // store's commit lock, which `deleteBadNode` takes inside it, so the two cannot wait on each other.
-      val store = mptStorage
-      try
-        store.synchronized(tries.deleteBadNode(hash, () => true)) match
-          case BadEntryDelete.Deleted =>
-            corruptDeleteFailures -= hash
-            corruptDeleted += hash
-            log.error(s"[HEAL-CORRUPT] Deleted stored node $hex: its bytes are not that node. Healing fetches it")
-            CorruptDelete.Cleared
-          case BadEntryDelete.NoLongerBad =>
-            corruptDeleteFailures -= hash
-            if isNodeInStorage(hash, Seq.empty) then
-              log.warn(s"[HEAL-CORRUPT] Stored node $hex reads as that node on a second look. Healing fetches it again")
-            else if corruptDeleted.contains(hash) then
-              log.debug(
-                s"[HEAL-CORRUPT] Stored node $hex is already deleted, met at another position. Healing fetches it"
-              )
-            else log.warn(s"[HEAL-CORRUPT] Stored node $hex is gone on a second look. Healing fetches it")
-            CorruptDelete.Cleared
-          case kept =>
-            corruptDeleteFailures -= hash
-            log.error(
-              s"[HEAL-CORRUPT] Stored node $hex is not the node its hash names, and was left in place ($kept): not " +
-                "healed; a later walk counts it as a node it could not follow"
-            )
-            CorruptDelete.Kept
-      catch
-        case scala.util.control.NonFatal(e) =>
-          val failures = corruptDeleteFailures.getOrElse(hash, 0) + 1
-          if failures >= MaxCorruptDeleteAttempts then
-            corruptDeleteFailures -= hash
-            log.error(
-              s"[HEAL-CORRUPT] Could not delete stored node $hex, which is not the node its hash names, $failures times " +
-                "in a row: left in place and not healed; a later walk counts it as a node it could not follow",
-              e
-            )
-            CorruptDelete.Kept
-          else
-            corruptDeleteFailures(hash) = failures
-            log.warn(
-              s"[HEAL-CORRUPT] Could not delete stored node $hex, which is not the node its hash names " +
-                s"($failures/$MaxCorruptDeleteAttempts): the next walk finds it and tries again",
-              e
-            )
-            CorruptDelete.Retry
-
-  /** The node a walk of the current root would read: by hash under Hash, at its own position, hash-checked, under Path.
-    * A read that fails throws: the entry stays, and the next pass tries again.
+  /** The node a walk of the current root would read: at its own position, hash-checked. A read that fails throws: the
+    * entry stays, and the next pass tries again.
     */
   private def readForExcluded(hash: ByteString, pathset: Seq[ByteString]): Option[MptNode] =
-    storageScheme match
-      case StorageScheme.Hash =>
-        try Some(mptStorage.get(hash.toArray))
-        catch
-          // A node that does not decode is a read that fails, as it was before it read as a CorruptNodeException: taken
-          // for absent, it would be fetched and stored under basic pruning's upsert, which keeps the bad bytes.
-          case e: MerklePatriciaTrie.CorruptNodeException => throw e
-          case _: MerklePatriciaTrie.MissingNodeException => None
-      case StorageScheme.Path => readPathVerifiedNode(hash, pathset)
+    readPathVerifiedNode(hash, pathset)
 
-  /** spec 022 T034, Path, at heal start: delete every account-trie position on each excluded account's key, so healing
+  /** spec 022 T034, at heal start: delete every account-trie position on each excluded account's key, so healing
     * reaches it from the root and the invariant holds structurally. In batches of whole keys, so at no point is a node
     * left present over a child this removed; a crash re-runs it (the set is durable, the deletes idempotent). A failure
     * is logged and costs the structural guarantee only: the entries still resolve against the root, and seed.
     */
   private def deleteExcludedPositions(seeding: ExcludedAccountSeeding): Unit =
-    if storageScheme == StorageScheme.Path then
-      stateIngest.pathNodes.foreach { pns =>
-        try
-          val accounts = seeding.deleteAccountPositions(pns.writeNodesWithDeletes(Nil, _))
-          if accounts > 0 then
-            log.info(s"[HEAL-EXCLUDED] Deleted the account-trie positions of $accounts excluded account(s)")
-        catch
-          case scala.util.control.NonFatal(e) =>
-            log.error("[HEAL-EXCLUDED] Could not delete the positions of the excluded accounts", e)
-      }
+    stateIngest.pathNodes.foreach { pns =>
+      try
+        val accounts = seeding.deleteAccountPositions(pns.writeNodesWithDeletes(Nil, _))
+        if accounts > 0 then
+          log.info(s"[HEAL-EXCLUDED] Deleted the account-trie positions of $accounts excluded account(s)")
+      catch
+        case scala.util.control.NonFatal(e) =>
+          log.error("[HEAL-EXCLUDED] Could not delete the positions of the excluded accounts", e)
+    }
 
   /** One page of the excluded set against the current root: what is complete leaves the set, what is absent is queued
     * or asked for. Its heal's responses send the next check; with nothing in flight, a check goes out while the pass
@@ -603,7 +490,7 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
     }
 
   /** spec 022 FR-011, the excluded set's part of the completion gate: healing may not complete while an entry counts,
-    * nor walk towards completing, unless the code hand-off is armed. Called only with everything drained and flushed. A
+    * nor walk towards completing, unless the code hand-off is armed. Called only with everything drained and written. A
     * page is worked whenever the gate stays shut (its work, or its self-check, comes back here); a set that cannot be
     * read shuts the gate (the tick tries again).
     */
@@ -639,7 +526,7 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
 
   /** What is blocking healing, looked at each idle minute while it is blocked. `CodeOnly` means every one of these
     * holds:
-    *   - nothing is queued or in flight, no commit or flush is failing;
+    *   - nothing is queued or in flight, no commit is failing;
     *   - every held node would commit if its code waits closed (`HeldNodeSet.onlyCodeBlocks`): none waits on an absent
     *     child;
     *   - the set wants code and nothing else at this root: a pass has reached its end here, seeded nothing and read
@@ -649,7 +536,7 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
     * `Other` too.
     */
   private def blockerKind(): BlockerKind =
-    if pendingTasks.nonEmpty || activeRequests.nonEmpty || heldNodes.hasPendingWrites || !flushedForWalk() ||
+    if pendingTasks.nonEmpty || activeRequests.nonEmpty || heldNodes.hasPendingWrites ||
       (heldNodes.nonEmpty && !heldNodes.onlyCodeBlocks) || excludedTickFailed
     then BlockerKind.Other
     else
@@ -694,7 +581,6 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       awaited.foreach(heldNodes.codeArrived)
       excludedCodeAsked ++= awaited
       commitHeld()
-      if rawNodeBuffer.nonEmpty then flushRawNodesAsync()
     catch
       case scala.util.control.NonFatal(e) =>
         log.error(
@@ -796,7 +682,6 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
     val forTheSet = codeHashes.count(excludedCodeAsked.remove)
     if released > 0 || forTheSet > 0 then
       commitHeld()
-      if rawNodeBuffer.nonEmpty then flushRawNodesAsync()
       self ! HealingCheckCompletion
 
   // --- spec 004: decoupled heal serve-root (FR-001/FR-002) ---
@@ -843,15 +728,6 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
 
   // Peer cooldown
   val peerCooldownUntilMs: mutable.Map[String, Long] = mutable.Map[String, Long]()
-
-  // Batched raw node storage: accumulate nodes and flush asynchronously
-  // spec 022 D3: nodes committed with their whole subtree, waiting for the asynchronous flush (Hash scheme).
-  val rawNodeBuffer: FlushBuffer = new FlushBuffer()
-  val rawFlushThreshold = 1000
-  // spec 022 review forge C1: the asynchronous flush in flight, by its ticket (a token unique in the process, so a late
-  // completion from another flush, or from the instance a supervisor restart replaced, matches nothing). `flushing` is
-  // whether it is set.
-  var flushInFlight: Option[FlushTicket] = None
 
   // preStart equivalent: log the decoupling mode once, seed gauges, and start the recurring stagnation pulse. Called
   // once by the behavior factory. The Typed `startTimerWithFixedDelay` replaces the Classic `scheduleWithFixedDelay`
@@ -908,14 +784,13 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
           target(ctx, signal)
     )(activeBehavior())
 
-  /** Spec 016 C-H0 (T070): `activeBehavior`'s 26 arms, grouped by concern into partial functions (research.md R4c).
-    * Each group keeps its arms in their original relative order. Every arm except the three `VerificationBFSComplete`
-    * arms and the catch-all matches its own Command type and no other, so the first arm that matches a message is the
-    * same arm as before for every message: the three `VerificationBFSComplete` arms sit together in
-    * `healVerificationArms`, and the catch-all comes last. Groups are chained in the order of their first arm. Spec 022
-    * fix round 4 puts a replaced-walk arm first among the arms of each walk end (`FrontierRebuildComplete`,
-    * `FrontierWalkFailed`, `VerificationBFSComplete`), in the same group: it takes only an end whose walk this
-    * incarnation did not launch.
+  /** Spec 016 C-H0 (T070): `activeBehavior`'s arms, grouped by concern into partial functions (research.md R4c). Each
+    * group keeps its arms in their original relative order. Every arm except the three `VerificationBFSComplete` arms
+    * and the catch-all matches its own Command type and no other, so the first arm that matches a message is the same
+    * arm as before for every message: the three `VerificationBFSComplete` arms sit together in `healVerificationArms`,
+    * and the catch-all comes last. Groups are chained in the order of their first arm. Spec 022 fix round 4 puts a
+    * replaced-walk arm first among the arms of each walk end (`FrontierRebuildComplete`, `FrontierWalkFailed`,
+    * `VerificationBFSComplete`), in the same group: it takes only an end whose walk this incarnation did not launch.
     */
   private def activeBehavior(): Behavior[Command] =
     Behaviors.receiveMessage[Command](
@@ -923,7 +798,6 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
         .orElse(frontierRebuildArms)
         .orElse(healResponseArms)
         .orElse(healDispatchArms)
-        .orElse(frontierPersistenceArms)
         .orElse(healVerificationArms)
         .orElse(unhandledCommandArms)
     )
@@ -1097,17 +971,16 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
             s"clearing ${pendingTasks.size} pending tasks + ${activeRequests.size} in-flight. " +
             s"Abandoning with $totalNodesHealed healed nodes: the lazy hand-off, not a completion."
         )
-        // spec 022 T025: commit what is complete, flush it (it was never flushed before the stop), drop the rest. A
-        // held node's subtree is not all present, so it is never written.
+        // spec 022 T025: commit what is complete, drop the rest. A held node's subtree is not all present, so it is never
+        // written.
         commitHeld()
-        flushRawNodesSync()
         dropHeld("Force-complete")
         activeRequests.keys.foreach(requestTracker.completeRequest(_, 0))
         activeRequests.clear()
         pendingTasks.clear()
         healRequests.clear()
         pruneFetchCounters()
-        // The controller treats StateHealingComplete as a decided root (it runs no walk of its own, on either scheme:
+        // The controller treats StateHealingComplete as a decided root (it runs no walk of its own:
         // spec 022 T052), and a force-complete has not verified anything: signal abandonment, the lazy hand-off.
         snapSyncController ! SNAPSyncController.StateHealingAbandoned
         // Classic `context.stop(self)` → Typed: return a stopped behavior so the actor terminates after this message.
@@ -1130,7 +1003,7 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
         invalidateRunningWalk() // T038c: even if the root comes back to the walk's, its frontier was dropped under it
         // spec 022 5d: what was decided was for the root just left, and a signal on its way goes unheeded (the controller
         // compares). So was a walk's proof: coming back to that root (A to B to A), what it read may have been overwritten
-        // under Path (forge N3). The reseeds are per root.
+        // (forge N3). The reseeds are per root.
         decidedRoot.foreach(_.set(null))
         cleanWalkRoot.foreach(_.set(null))
         rootAttempts = 0
@@ -1141,15 +1014,14 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
         // The hand-off was for the root just left. The count stands: the next idle minute looks again from this one.
         codeHandOffArmed = false
         codeHandOffSent = false
-        // spec 022 T025: commit what is complete (with the stale positions already found) and flush it, then drop every
+        // spec 022 T025: commit what is complete (with the stale positions already found), then drop every
         // held node: its subtree is not all present, so it is never written. Discovery from the new root finds again
         // whatever the new root still needs.
         commitHeld()
-        flushRawNodesSync()
         dropHeld("Re-peg")
         pruneFetchCounters()
         // #1374 T010/C4 — RE-PEG-RETAINS-NODES INVARIANT (consensus-load-bearing): a re-peg MUST NOT delete any
-        // persisted trie node. Content-addressed verified nodes (keccak-keyed) carry over unchanged under the new root
+        // persisted trie node. Verified nodes carry over unchanged under the new root, each read checked by keccak
         // (~99.9% shared), so every node healed against the old root stays valid under `newStateRoot` and the
         // post-re-peg delta only SHRINKS. The ONLY state cleared on this path is in-memory frontier (pendingTasks /
         // healRequests / activeRequests, below). If a future edit makes a re-peg drop trie nodes
@@ -1213,9 +1085,6 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
             s"[HEAL] New root ${Hex.toHexString(newStateRoot.take(4).toArray)} already in storage " +
               s"— starting verification BFS to find missing children"
           )
-          // spec 022 review forge F1: not while the flush above failed. The old root's buffered nodes are mostly the new
-          // root's too, and a walk would read them as missing; startVerificationBFS retries the write first, and if it
-          // fails again defers the walk to the completion check (verificationPassComplete is false: it walks).
           startVerificationBFS(newStateRoot, pivotReseedPath)
         adoptRootForExcluded() // spec 022 T035: every adopted root
 
@@ -1231,17 +1100,11 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
 
     case HealingStagnationCheck =>
       emitHealingFrontierGauges() // refresh backlog/in-flight gauges even when idle
-      // spec 022 review hunter W1: a commit or flush whose write failed is retried by the next one, and the last one by
-      // the completion check right after it; if that fails too and nothing is pending or in flight, no later commit or
-      // flush comes. Retry it here, every pulse, while unwritten nodes remain (a failure is logged each time). The
-      // asynchronous flush runs whether or not healing looks complete (forge F1): with nothing pending a verification
-      // walk may be the only other actor, and no walk starts over an unwritten buffer, so this is what writes it.
-      if heldNodes.hasPendingWrites || (rawNodeBuffer.nonEmpty && !flushing) then
-        log.warn(
-          s"[HEAL-COMMIT] Retrying unwritten healed nodes: ${heldNodes.readyCount} ready to commit, " +
-            s"${rawNodeBuffer.size} buffered for the flush"
-        )
-        if rawNodeBuffer.nonEmpty && !flushing then flushRawNodesAsync()
+      // spec 022 review hunter W1: a commit whose write failed is retried by the next one, and the last one by the
+      // completion check right after it; if that fails too and nothing is pending or in flight, no later commit comes.
+      // Retry it here, every pulse, while unwritten nodes remain (a failure is logged each time).
+      if heldNodes.hasPendingWrites then
+        log.warn(s"[HEAL-COMMIT] Retrying unwritten healed nodes: ${heldNodes.readyCount} ready to commit")
         self ! HealingCheckCompletion
       // Periodic soft-exile auto-clear (mirrors the Account/Storage "fresh slate on the next round" intent,
       // but on every 2-min tick rather than only on pivot refresh): peers rotate and a peer that returned
@@ -1305,8 +1168,6 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
             self ! HealingCheckCompletion
           else
             log.warn("[HEAL-WATCHDOG] 3 consecutive dead pulses — force-starting verification BFS")
-            // spec 022 review forge F1: started only once the flush buffer is written (startVerificationBFS); with a write
-            // that keeps failing it is deferred, and the retry above flushes again every pulse.
             startVerificationBFS(stateRoot, rootPath)
       else if recentHealed > 0 || pendingTasks.nonEmpty || activeRequests.nonEmpty || verificationBFSRunning
       then consecutiveDeadPulses = 0
@@ -1408,13 +1269,11 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
     */
   private[actors] lazy val frontierRebuildArms: PartialFunction[Command, Behavior[Command]] = {
     case FrontierRebuilt(entries, walkRoot) =>
-      if storageScheme == StorageScheme.Path && walkRoot != stateRoot then
+      if walkRoot != stateRoot then
         // spec 022 review W1: a re-peg does not cancel a running walk, and its batches name positions of the root it was
-        // launched on. Under Path a request is keyed by position alone, so such an entry would stand in for the current
+        // launched on. A request is keyed by position alone, so such an entry would stand in for the current
         // root's request for the same position, whose node it is not. The current root's own discovery and walks find
-        // every position it needs. Nothing else changes here (no stagnation reset, no dispatch). Hash scheme: kept on
-        // purpose (T051a). A node is keyed by its hash, so a batch is mostly still wanted, and dropping it would cost a
-        // long walk its repair; keeping it costs at most one re-peg on a chain that advances.
+        // every position it needs. Nothing else changes here (no stagnation reset, no dispatch).
         log.info(
           s"[HEAL-FRONTIER] Dropping ${entries.size} missing nodes from a walk of superseded root " +
             s"${Hex.toHexString(walkRoot.take(4).toArray)} (current ${Hex.toHexString(stateRoot.take(4).toArray)})"
@@ -1431,40 +1290,12 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
 
       Behaviors.same
 
-    case FrontierCorruptFound(entries, _) if storageScheme != StorageScheme.Hash =>
-      // Only the Hash walk sends these: under Path a position is read hash-checked, and a mismatch there is missing.
-      log.warn(
-        s"[HEAL-CORRUPT] Dropping ${entries.size} corrupt entries sent under the Path scheme, which never sends any"
-      )
-      Behaviors.same
-
-    case FrontierCorruptFound(entries, walkRoot) =>
-      // S-1: each goes first, through the store's own delete (its lock, its own read, the walk's judgement), and is then
-      // healed as a missing node. A batch of a superseded root is kept, as `FrontierRebuilt` keeps one on Hash. One the
-      // store keeps is not queued: healing could not replace it, and a later walk counts it as a skip. One whose delete
-      // threw is neither: the next walk finds it again.
-      val outcomes = entries.map(e => e -> deleteCorruptEntry(e.hash))
-      val cleared = outcomes.collect { case (e, CorruptDelete.Cleared) => e }
-      val kept = outcomes.collect { case (e, CorruptDelete.Kept) => e }
-      log.warn(
-        s"[HEAL-CORRUPT] A walk of root ${Hex.toHexString(walkRoot.take(4).toArray)} found ${entries.size} stored " +
-          s"node(s) that are not the node their hash names: ${cleared.size} deleted and queued for healing, " +
-          s"${kept.size} left in place, ${entries.size - cleared.size - kept.size} to try again on the next walk"
-      )
-      if cleared.nonEmpty then
-        queueNodes(cleared.map(e => (e.pathset, e.hash)))
-        lastHealedAtMs = System.currentTimeMillis()
-        tryRedispatchPendingTasks()
-
-      Behaviors.same
-
     case FrontierRebuildComplete(_, walkRoot, walk) if !currentWalk.contains(walk) =>
       ignoreReplacedWalk(walk, s"full-state rebuild of root ${Hex.toHexString(walkRoot.take(4).toArray)}")
       Behaviors.same
 
     case FrontierRebuildComplete(missingEmitted, walkRoot, _) =>
       verificationBFSRunning = false // rebuild walk finished — release the single-flight gate
-      consecutiveWalkFailures = 0
       // spec 006 C2/D2/FR-001/FR-002/FR-003: on a genuinely CLEAN rebuild, declare completion after this
       // single walk instead of waiting for the dead-pulse watchdog to force-start a redundant second
       // (verification) walk over the identical trie (~16-20h on ETC mainnet). The rebuild walk fully
@@ -1478,8 +1309,6 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       //                            this arm rests on the clean full walk (missingEmitted == 0), not on the count.
       //   isComplete             — pendingTasks.isEmpty && activeRequests.isEmpty: no outstanding frontier
       //                            or in-flight request (excludes outstanding work).
-      //   !flushing              — no async raw-node write/flush in flight (mirrors the HealingCheckCompletion
-      //                            gate's flush guard; never mark complete ahead of durable state).
       //   walkRoot == stateRoot  — LOAD-BEARING (D4/FR-005): a HealingPivotRefreshed to a new root does NOT
       //                            cancel this in-flight walk, so a stale completion can land against a new
       //                            stateRoot; this excludes that stale-root completion. Explicit guard — does
@@ -1488,7 +1317,7 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       // and the StateHealingComplete send flow through the single existing chokepoint (D1, byte-parity).
       // verificationPassComplete = true also suppresses the dead-pulse watchdog (no walk #2, FR-006). The
       // else (do nothing new) is byte-identical to today — the node idles and the watchdog runs walk #2.
-      if missingEmitted == 0 && totalNodesHealed == 0 && isComplete && !flushing &&
+      if missingEmitted == 0 && totalNodesHealed == 0 && isComplete &&
         walkRoot == stateRoot && !walkInvalidated
       then
         verificationPassComplete = true
@@ -1498,12 +1327,10 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
             "walk via HealingCheckCompletion; skipping the redundant verification walk (spec 006)"
         )
 
-      // A heal response, and its flush, can land while this walk is still flagged running: the walk's level ends, then it
+      // A heal response can land while this walk is still flagged running: the walk's level ends, then it
       // has a level and a queue to finish. Their HealingCheckCompletions were then skipped (`!verificationBFSRunning`),
       // and nothing else re-triggers one until the dead-pulse watchdog (minutes). Re-evaluate now that the flag is clear.
-      // Either scheme: Path has done this since e29ddcc08, and Hash left it out for no reason of its own, until CI caught
-      // the stall (spec 022 PR 5c, InvariantMarkerSpec).
-      // spec 022 T038a: and on either scheme when this walk no longer counts: what a re-peg deferred behind it (the walk of
+      // spec 022 T038a: and when this walk no longer counts: what a re-peg deferred behind it (the walk of
       // the current root) starts here, not at the next heal response or the dead-pulse watchdog. And while the excluded
       // set has work: a check is what looks at it next.
       if missingEmitted > 0 || walkRoot != stateRoot || walkInvalidated || excludedBlocking then
@@ -1515,37 +1342,9 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       ignoreReplacedWalk(walk, "frontier walk (it failed)")
       Behaviors.same
 
-    case FrontierWalkFailed(_, Some(cause)) if storageScheme == StorageScheme.Hash =>
-      verificationBFSRunning = false
-      val now = nowMillis()
-      if consecutiveWalkFailures == 0 then firstWalkFailureAtMs = now
-      consecutiveWalkFailures += 1
-      val failingForMs = now - firstWalkFailureAtMs
-      if consecutiveWalkFailures >= MaxConsecutiveWalkFailures && failingForMs >= WalkFailureMinSpan.toMillis then
-        // S-1: the watchdog and every re-peg start the walk again, and nothing else counts its failures, so a walk that
-        // fails the same way each time held healing up for good. Give up loudly: the lazy hand-off, where import's
-        // fetches and the background audit reach what no walk got past. Not before an hour of failing (review beacon
-        // W2): a disk that throws for a few minutes costs a few walks, not the verified hand-off.
-        log.error(
-          s"[HEAL-BFS] $consecutiveWalkFailures frontier walks in a row failed over ${failingForMs / 60000} min, across " +
-            s"re-pegs (last: ${cause.getClass.getSimpleName}: ${cause.getMessage}) — abandoning healing: the lazy " +
-            "hand-off, not a completion"
-        )
-        consecutiveWalkFailures = 0
-        snapSyncController ! SNAPSyncController.StateHealingAbandoned
-      else
-        log.warn(
-          s"[HEAL-BFS] Frontier walk failed ($consecutiveWalkFailures in a row over ${failingForMs / 60000} min; " +
-            s"healing gives up at $MaxConsecutiveWalkFailures over ${WalkFailureMinSpan.toMinutes} min: " +
-            s"${cause.getClass.getSimpleName}: ${cause.getMessage}) — flags reset; verification will be retried by " +
-            "HealingCheckCompletion or the dead-pulse watchdog (no completion marker was set)"
-        )
-
-      Behaviors.same
-
     case FrontierWalkFailed(_, _) =>
-      // A walk on the Path scheme, or one cancelled as its incarnation ended: as before S-1, nothing is counted. On Path a
-      // give-up would hand off lazily and publish a trie no walk verified (review beacon W1).
+      // A walk that threw, or one cancelled as its incarnation ended. Nothing is counted and healing never gives up on it:
+      // a give-up would hand off lazily, over positions no walk verified (review beacon W1).
       verificationBFSRunning = false
       log.warn(
         "[HEAL-BFS] Frontier walk failed — flags reset; verification will be retried by " +
@@ -1558,9 +1357,6 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       // spec 006 C1/D3/FR-004: forward the walk's missing-node count (missingEmitted) and the root this walk
       // traversed (`root`, captured here) so the FrontierRebuildComplete handler can decide early completion and
       // exclude a stale completion after a pivot refresh (walkRoot == stateRoot guard).
-      // spec 022 review forge F1: like every frontier walk, the rebuild starts on a written flush buffer. At a fresh start
-      // the buffer is empty; if responses filled it meanwhile and its write fails, no rebuild runs: something was healed,
-      // so once the write succeeds the completion check runs the full verification walk in its place.
       // spec 022 review (hunter W1, forge W-r4-2, vault-r3 W1, beacon W1-r4): no rebuild of a root a re-peg in the resume
       // window has left (the re-peg seeded or walks the new root), and none while a walk runs (a completion check or a
       // re-peg in the window started one, and two walks on the shared queue cut each other short). This incarnation has
@@ -1575,7 +1371,7 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
           "[HEAL-RESTART] Full-state rebuild not started: a frontier walk is already running. The completion check " +
             "walks the root once it has ended."
         )
-      else if flushedForWalk() then
+      else
         // Refused only by a walk of another incarnation: that walk's end sends this one a check, which walks.
         val _ = startFrontierBFS(
           root,
@@ -1583,12 +1379,6 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
           isStor = false,
           (walk: Long, missingEmitted: Long) => self ! FrontierRebuildComplete(missingEmitted, root, walk)
         )
-      else
-        log.warn(
-          "[HEAL-RESTART] Full-state rebuild not started: healed nodes waiting in the flush buffer could not be written. " +
-            "The completion check retries the write and then runs the full verification walk instead."
-        )
-        self ! HealingCheckCompletion
       Behaviors.same
   }
 
@@ -1760,23 +1550,6 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       Behaviors.same
   }
 
-  /** Async raw-node flush completion (C-H1 `FrontierPersistence`). Arm #14 (research.md R4c). */
-  private[actors] lazy val frontierPersistenceArms: PartialFunction[Command, Behavior[Command]] = {
-    case FlushComplete(token, count) =>
-      flushCompleted(token, count)
-      // Flush what was committed during the write.
-      if rawNodeBuffer.nonEmpty then flushRawNodesAsync()
-      self ! HealingCheckCompletion
-
-      Behaviors.same
-
-    case FlushFailed(token, cause) =>
-      flushFailed(token, cause)
-      self ! HealingCheckCompletion
-
-      Behaviors.same
-  }
-
   /** The completion gate, the verification-walk results and the crash-recovery verification launch (C-H3
     * `HealVerification`). Arms #16–#20, #24 (research.md R4c). The `VerificationBFSComplete` arms (the replaced-walk
     * arm spec 022 fix round 4 added, then #17 stale root, #18 dirty pass, #19 clean pass) stay together, in this order,
@@ -1787,12 +1560,12 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       // spec 022 D3: retry a commit whose write failed.
       if heldNodes.hasPendingWrites then commitHeld()
       dropOrphanedHeld()
-      // spec 022 FR-011: the excluded set is the gate's last conjunct, after the flush: it is read only with everything
+      // spec 022 FR-011: the excluded set is the gate's last conjunct: it is read only with everything
       // drained and written. It holds both branches below: no completion while an entry counts, and no walk until the
       // pass has seeded what the walk would otherwise have to find one node at a time. The armed hand-off is the one
       // exception: it walks, and on a clean pass hands off instead of completing.
-      val mayDecide = isComplete && !flushing && !verificationBFSRunning
-      val gate = if mayDecide && flushRawNodesSync() then excludedGate() else ExcludedGate.Held
+      val mayDecide = isComplete && !verificationBFSRunning
+      val gate = if mayDecide then excludedGate() else ExcludedGate.Held
       // A held chain or a walk keeps the gate shut for a long time: the set's pass goes on regardless, or a tick would
       // never know what it wants.
       if !mayDecide && pendingTasks.isEmpty && activeRequests.isEmpty && excludedSeeding.exists(_.midPass) then
@@ -1801,11 +1574,10 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       if gate != ExcludedGate.Held then
         // spec 022 review hunter-r3 C1, forge F6, beacon W1-r3 and N3-r3: where the marker does not stand, completion needs
         // a clean walk of the current root in this incarnation (verificationPassComplete: a verification walk, or the full
-        // rebuild walk, that found nothing missing, each started only on a written flush buffer). There is no arm for
+        // rebuild walk, that found nothing missing). There is no arm for
         // "nothing was healed": a node given up on is not healed either, and a supervisor-restarted incarnation starts from
         // zero, so in neither case does that count show that nothing is missing. With no clean pass yet, the check walks
         // (the last `else` below).
-        // spec 022 T026: the gate's flushRawNodesSync() above wrote every buffered node, or the gate stays shut.
         if verificationPassComplete && gate == ExcludedGate.HandOff then handOffOnCode()
         else if verificationPassComplete then declareComplete(walked = true)
         else if markerStands() then
@@ -1837,7 +1609,6 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       // spec 022 T038c: a re-peg passed under this walk and came back to its root, or a node known missing was dropped
       // while it ran. It proves nothing about now; the same root, so it is no sign of a root that outruns the walk.
       verificationBFSRunning = false
-      consecutiveWalkFailures = 0
       log.info("[HEAL-VERIFY] Discarding a verification walk whose starting point no longer holds — walking again")
       reverifyCurrentRoot()
       Behaviors.same
@@ -1848,7 +1619,6 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       // observability flags, then verify the CURRENT root explicitly (`reverifyCurrentRoot` also clears the stale
       // verdict, so the completion check cannot complete on it).
       verificationBFSRunning = false
-      consecutiveWalkFailures = 0
       consecutiveStaleDiscards += 1
       log.warn(
         s"[HEAL-VERIFY] Discarding stale verification result (#$consecutiveStaleDiscards): walk of root ${Hex.toHexString(walkRoot.take(4).toArray)} " +
@@ -1874,7 +1644,6 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       // has a hole (the storage-force-complete mosaic) is therefore unverified. Only a pass that finds NOTHING proves
       // completeness (go-ethereum: loop until the sync scheduler has nothing pending, then re-walk).
       verificationBFSRunning = false
-      consecutiveWalkFailures = 0
       log.info(
         s"[HEAL-VERIFY] Verification pass found $missingEmitted missing nodes — not a clean pass; " +
           s"re-verifying once pending=${pendingTasks.size} active=${activeRequests.size} drain"
@@ -1884,7 +1653,6 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
 
     case VerificationBFSComplete(_, _, _) =>
       verificationBFSRunning = false
-      consecutiveWalkFailures = 0
       consecutiveStaleDiscards = 0
       if isComplete then
         // BFS traversed all locally-held nodes and found zero missing descendants — trie is complete.
@@ -1958,25 +1726,6 @@ object TrieNodeHealingCoordinator:
   /** spec 022 review vault V6: commit writes in a row that fail before healing abandons, loudly. */
   val MaxConsecutiveCommitFailures: Int = 10
 
-  /** S-1: Hash-scheme frontier walks in a row that throw before healing abandons, loudly (the lazy hand-off), once the
-    * first of them is [[WalkFailureMinSpan]] old. Counted across roots, since a re-peg starts the next walk and a
-    * mainnet walk takes many re-pegs to finish; only a walk that reaches its end starts the count over. Never on Path,
-    * where a give-up publishes an unverified trie (review beacon W1).
-    */
-  val MaxConsecutiveWalkFailures: Int = 3
-
-  /** S-1 (review beacon W2): how long walks must have kept failing before healing abandons on them. A watchdog restart
-    * comes every few minutes, so the count alone would give up on a disk that throws for a quarter of an hour.
-    */
-  val WalkFailureMinSpan: FiniteDuration = 1.hour
-
-  /** S-1 (review vault M1): deletes of one corrupt entry that may throw, one a walk, before it is taken as kept. */
-  val MaxCorruptDeleteAttempts: Int = 3
-
-  /** S-1: what became of a corrupt entry a walk found (see the coordinator's `deleteCorruptEntry`). */
-  private[actors] enum CorruptDelete:
-    case Cleared, Kept, Retry
-
   /** spec 022 review hunter-r3 N1: 2-minute pulses a read-failure give-up's latch waits for an answer. */
   private[actors] val GiveUpLatchMaxPulses: Int = 8
 
@@ -2033,17 +1782,10 @@ object TrieNodeHealingCoordinator:
 
   // Internal messages — sent only via `selfRef ! …` from Future continuations / timers, so they must be Commands so
   // the Typed behavior can receive them. They were plain `Any` messages under Classic.
-  // Internal message for async flush completion
-  // `token` is the flush's ticket token (FlushTicket, spec 022 review forge C1): only the flush in flight with that
-  // token releases anything (FrontierPersistence.flushCompleted).
-  private[actors] case class FlushComplete(token: Long, count: Int) extends Command
-  // spec 022 T026 (#1549): the asynchronous flush `token` threw; nothing it was writing is released.
-  private[actors] case class FlushFailed(token: Long, cause: Throwable) extends Command
-
   // Internal message for async frontier rebuild completion (crash-recovery BFS or verification BFS).
   // `walkRoot` is the root the emitting walk was launched on (captured on the actor thread at launch), as
   // FrontierRebuildComplete and VerificationBFSComplete carry it: a re-peg does not cancel a running walk, so a batch
-  // can land after `stateRoot` moved, and under the Path scheme such a batch is dropped (spec 022 review W1).
+  // can land after `stateRoot` moved, and such a batch is dropped (spec 022 review W1).
   private[actors] case class FrontierRebuilt(entries: Seq[HealingEntry], walkRoot: ByteString) extends Command
   // Sent by startVerificationBFS when the BFS Future completes — gates verificationPassComplete.
   // Carries the root the walk was LAUNCHED against (`walkRoot`), exactly as `FrontierRebuildComplete` does. A pivot
@@ -2073,14 +1815,8 @@ object TrieNodeHealingCoordinator:
   // Without this, an exception skips onComplete() and verificationBFSRunning stays true forever,
   // permanently blocking every future walk (including the watchdog) until restart. `walk` is the walk's lease token: a
   // failure of a walk another incarnation launched resets nothing here. `cause` is what the walk threw, or `None` when it
-  // was cancelled (its incarnation ended): only a walk that threw counts towards `MaxConsecutiveWalkFailures` (S-1).
+  // was cancelled (its incarnation ended).
   private[actors] case class FrontierWalkFailed(walk: Long, cause: Option[Throwable]) extends Command
-
-  // S-1: stored entries a Hash-scheme walk reached that are provably not the node their hash names (they do not unwrap,
-  // or their bytes fail keccak: `NodeFault.provablyBad`). Healing cannot write over them (basic pruning's upsert keeps
-  // the stored bytes), so the core deletes each first, on its own thread, and then queues it as a missing node. The walk
-  // counts them in its missing nodes and never follows their children. `walkRoot` as in `FrontierRebuilt`.
-  private[actors] case class FrontierCorruptFound(entries: Seq[HealingEntry], walkRoot: ByteString) extends Command
 
   // A restart's rebuild walk, launched by a message to itself as every walk start is on the actor thread.
   private[actors] case class RestartFullRebuild(root: ByteString, rootPath: ByteString) extends Command
@@ -2187,7 +1923,6 @@ object TrieNodeHealingCoordinator:
       stateRoot: ByteString,
       networkPeerManager: org.apache.pekko.actor.typed.ActorRef[NetworkPeerManagerActor.Command],
       requestTracker: SNAPRequestTracker,
-      mptStorage: MptStorage,
       batchSize: Int,
       snapSyncController: org.apache.pekko.actor.typed.ActorRef[SNAPSyncController.Command],
       concurrency: Int = 16,
@@ -2198,7 +1933,6 @@ object TrieNodeHealingCoordinator:
       traversalParallelism: Int = DefaultBfsParallelism,
       healingMinParallelism: Int = DefaultMinParallelism,
       healingReservedCores: Int = DefaultReservedCores,
-      storageScheme: StorageScheme = StorageScheme.Hash,
       frontierHighWater: Int = DefaultFrontierHighWater,
       frontierLowWater: Int = DefaultFrontierLowWater,
       frontierBackpressureMaxWaitMs: Long = FrontierBackpressureMaxWaitMs,
@@ -2227,8 +1961,7 @@ object TrieNodeHealingCoordinator:
         // spec 022 T050a, hunter N3: nor does anything start it. It starts on that root as a process restart would: a root
         // on disk is walked, or decided on where the marker stands, and an absent one seeded. What the last incarnation
         // held or had queued was never on disk, so
-        // discovery from the root finds it again as absent; a commit is one atomic write, and a Hash flush a prefix of
-        // commit order, so nothing on disk stands over what it lost. Until this it waited for the dead-pulse watchdog,
+        // discovery from the root finds it again as absent; a commit is one atomic write, so nothing on disk stands over what it lost. Until this it waited for the dead-pulse watchdog,
         // about 6 minutes, and without a walk at completion it would have completed on what it no longer knew.
         if incarnations.getAndIncrement() > 0 then
           context.log.warn(
@@ -2241,7 +1974,6 @@ object TrieNodeHealingCoordinator:
           initialStateRoot = root,
           networkPeerManager = networkPeerManager,
           requestTracker = requestTracker,
-          mptStorage = mptStorage,
           batchSize = batchSize,
           snapSyncController = snapSyncController,
           concurrency = concurrency,
@@ -2252,7 +1984,6 @@ object TrieNodeHealingCoordinator:
           traversalParallelism = traversalParallelism,
           healingMinParallelism = healingMinParallelism,
           healingReservedCores = healingReservedCores,
-          storageScheme = storageScheme,
           frontierHighWater = frontierHighWater,
           frontierLowWater = frontierLowWater,
           frontierBackpressureMaxWaitMs = frontierBackpressureMaxWaitMs,

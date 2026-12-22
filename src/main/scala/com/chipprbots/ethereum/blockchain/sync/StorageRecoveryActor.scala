@@ -15,7 +15,6 @@ import org.slf4j.Logger
 
 import com.chipprbots.ethereum.blockchain.sync.ProgressMilestones
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncConfig
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
 import com.chipprbots.ethereum.blockchain.sync.snap.actors
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
@@ -120,16 +119,14 @@ object StorageRecoveryActor:
   )
 
   /** What the recovery coordinator takes from the node's SNAP configuration, as the SNAP path's `DownloadSupervisor`
-    * passes it (#1595). Left at the coordinator's defaults, a Path-scheme node (ETH) ran the Hash branch and wrote no
-    * storage cursors. The Path node store itself reaches the coordinator through `stateIngest.pathNodes`.
+    * passes it (#1595): left at the coordinator's default, it wrote no storage cursors.
     */
   final private[sync] case class CoordinatorWiring(
-      storageScheme: StorageScheme,
       snapProgressStorage: Option[SnapSyncProgressStorage]
   )
 
-  private[sync] def coordinatorWiring(snapSyncConfig: SNAPSyncConfig, stateIngest: StateIngest): CoordinatorWiring =
-    CoordinatorWiring(snapSyncConfig.storageScheme, Some(stateIngest.snapProgress))
+  private[sync] def coordinatorWiring(stateIngest: StateIngest): CoordinatorWiring =
+    CoordinatorWiring(Some(stateIngest.snapProgress))
 
   /** Test entry point: exposes the coordinator-injection hook. */
   private[sync] def testApply(
@@ -241,8 +238,7 @@ object StorageRecoveryActor:
                 case Some(testRef) => testRef.toTyped[actors.StorageRangeCoordinator.Command]
                 case None =>
                   val requestTracker = new snap.SNAPRequestTracker()(using ctx.system.classicSystem.scheduler)
-                  val mptStorage = stateIngest.stateTries.getBackingStorage(pivotBlockNumber)
-                  val wiring = coordinatorWiring(snapSyncConfig, stateIngest)
+                  val wiring = coordinatorWiring(stateIngest)
                   ctx.spawn(
                     Behaviors
                       .supervise(
@@ -250,7 +246,6 @@ object StorageRecoveryActor:
                           stateRoot = stateRoot,
                           networkPeerManager = networkPeerManager,
                           requestTracker = requestTracker,
-                          mptStorage = mptStorage,
                           maxAccountsPerBatch = snapSyncConfig.storageBatchSize,
                           maxInFlightRequests = snapSyncConfig.storageConcurrency,
                           requestTimeout = snapSyncConfig.timeout,
@@ -258,7 +253,6 @@ object StorageRecoveryActor:
                           initialResponseBytes = snapSyncConfig.storageInitialResponseBytes,
                           minResponseBytes = snapSyncConfig.storageMinResponseBytes,
                           snapProgressStorage = wiring.snapProgressStorage,
-                          storageScheme = wiring.storageScheme,
                           stateIngest = stateIngest
                         )
                       )
