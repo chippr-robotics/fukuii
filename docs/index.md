@@ -64,8 +64,9 @@ What it provides:
   [MCP server](MCP.md) are available. Health endpoints: `/health`, `/readiness`, `/healthcheck`, `/buildinfo`.
 - **Operations** — a `--tui` command center, Prometheus metrics, Grafana dashboards in `ops/`, and runbooks for every
   day-to-day task.
-- **Packages and images** — the `ppa:chipprbots/fukuii` Ubuntu PPA, the `fukuii` Chocolatey package, release archives
-  with `SHA256SUMS.txt`, and Cosign-signed images on GHCR with provenance and SBOM attestations.
+- **Installers, packages and images** — a `.deb` for Ubuntu and an `.msi` for Windows on every release, the
+  `ppa:chipprbots/fukuii` Ubuntu PPA, the `fukuii` Chocolatey package, release archives with `SHA256SUMS.txt`, and
+  Cosign-signed images on GHCR with provenance and SBOM attestations.
 - **Verification** — what CI enforces, and what only reports, is published in [Verification Status](STATUS.md). We do
   not claim a suite is verified unless a check can fail on it.
 

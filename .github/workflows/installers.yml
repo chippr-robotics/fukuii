@@ -1,0 +1,148 @@
+name: Installers
+
+# Builds and install-tests the two installers a release carries, without publishing anything:
+#
+#   fukuii_<version>_all.deb           Ubuntu: `sudo apt install ./fukuii_<version>_all.deb`. The PPA's package
+#                                      (debian/), built by packaging/deb/build.sh.
+#   fukuii-<version>-windows-x64.msi   Windows: the distribution and a Java 25 runtime, built with WiX by
+#                                      packaging/windows/build.ps1.
+#
+# The installers that ship are built by release.yml, with the same scripts, before the release is published
+# (a published release is immutable and takes no asset afterwards). This workflow is the check on a change to the
+# packaging: it takes the archives of the newest full release (or of the version given), applies this ref's
+# packaging, installs the result on a clean runner, runs fukuii from it and removes it again. The installers it
+# builds are kept as artifacts of the run for a look by hand.
+
+on:
+  pull_request:
+    paths:
+      - "packaging/deb/**"
+      - "packaging/windows/**"
+      - "debian/**"
+      - ".github/workflows/installers.yml"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version to build from, without the v (default: the newest full release)"
+        required: false
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Pick the release
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.pick.outputs.version }}
+    steps:
+      - name: Version
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION="${INPUT_VERSION#v}"
+          if [ -z "$VERSION" ]; then
+            TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1 \
+              --json tagName --jq '.[0].tagName')
+            VERSION="${TAG#v}"
+          fi
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release version: '$VERSION'"; exit 1; }
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "building the installers from v$VERSION"
+
+  deb:
+    name: Ubuntu .deb
+    needs: prepare
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Checkout packaging
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download and verify the release tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dl && cd dl
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" -p "fukuii-$VERSION.tgz" -p SHA256SUMS.txt
+          grep -E " \*?fukuii-$VERSION\.tgz$" SHA256SUMS.txt | sha256sum --check --strict
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends debhelper devscripts
+          packaging/deb/build.sh "dl/fukuii-$VERSION.tgz" "$VERSION" out
+
+      - name: Install it, run it, remove it
+        run: packaging/deb/test.sh "out/fukuii_${VERSION}_all.deb" "$VERSION"
+
+      - name: Keep the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fukuii-deb-${{ needs.prepare.outputs.version }}
+          path: out/*.deb
+          retention-days: 3
+          if-no-files-found: error
+
+  msi:
+    name: Windows .msi
+    needs: prepare
+    runs-on: windows-2025
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Checkout packaging
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download and verify the release zip
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force dl | Out-Null
+          gh release download "v$env:VERSION" --repo $env:GITHUB_REPOSITORY -p "fukuii-$env:VERSION.zip" -p SHA256SUMS.txt -D dl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $line = Select-String -Path dl/SHA256SUMS.txt -Pattern " \*?fukuii-$([regex]::Escape($env:VERSION))\.zip$"
+          if (-not $line) { throw "SHA256SUMS.txt has no line for fukuii-$env:VERSION.zip" }
+          $want = ($line.Line -split '\s+')[0]
+          $have = (Get-FileHash "dl/fukuii-$env:VERSION.zip" -Algorithm SHA256).Hash
+          if ($have -ne $want) { throw "fukuii-$env:VERSION.zip is $have, SHA256SUMS.txt says $want" }
+
+      # The runtime the installer bundles: the Temurin 25 JRE, the one the Chocolatey package depends on.
+      - name: Set up the Java 25 runtime to bundle
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+          java-package: 'jre'
+
+      - name: Build
+        shell: pwsh
+        run: packaging/windows/build.ps1 -Zip "dl/fukuii-$env:VERSION.zip" -Version $env:VERSION -JreHome $env:JAVA_HOME -OutDir out
+
+      - name: Install it, run it, uninstall it
+        shell: pwsh
+        run: packaging/windows/test.ps1 -Msi "out/fukuii-$env:VERSION-windows-x64.msi" -Version $env:VERSION
+
+      - name: Keep the installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fukuii-msi-${{ needs.prepare.outputs.version }}
+          path: out/*.msi
+          retention-days: 3
+          if-no-files-found: error

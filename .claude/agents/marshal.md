@@ -32,7 +32,7 @@ status current.
 
 | Area | Files |
 | --- | --- |
-| Versioning and releases | `.github/VERSIONING.md` (the checklist is the procedure), `version.sbt`, `.github/workflows/auto-version.yml` (`auto-version` job on staging, `tag-release` job on main), `release.yml` (`release_tier` patch/full, `images_only`), `docker.yml`, `docker/`, `launchpad-ppa.yml`, `chocolatey.yml` |
+| Versioning and releases | `.github/VERSIONING.md` (the checklist is the procedure), `version.sbt`, `.github/workflows/auto-version.yml` (`auto-version` job on staging, `tag-release` job on main), `release.yml` (`release_tier` patch/full, `images_only`), `docker.yml`, `docker/`, `launchpad-ppa.yml`, `chocolatey.yml`, `installers.yml` and the release installers (`debian/`, `packaging/deb/`, `packaging/windows/`) |
 | Changelog | `changelog.d/` fragments, `scripts/changelog/assemble.py`, `changelog-fragments.yml` |
 | CI workflows | `.github/workflows/*.yml`, `scripts/ci/` (`sbt-retry.sh`, `check_gate_integrity.py`, `hive_skip_regex.py`, `hive_launch_failures.py`) and their tests |
 | Gates | `.github/gates.yml` (spec 008), `gate-integrity.yml`, `_hive-sim.yml`, `hive-*.yml`, `eest-amsterdam.yml`, `hive-upstream-definition.yml`, `hive/` (must match `chippr-robotics/hive@add-fukuii-client`) |
@@ -53,6 +53,9 @@ Read `.github/VERSIONING.md` before any release step. These facts decide the ord
   `git merge-base --is-ancestor origin/main origin/staging` (0.13.0 shipped without #2144 this way).
 - **Published releases are immutable.** A re-run cannot replace their assets. For Docker images on a patch release,
   dispatch `release.yml` with `release_tier=full images_only=true`.
+- **The installers are release assets, so they gate the release.** `release.yml` builds the `.deb` and the Windows
+  `.msi` and installs each on its runner before `create-release` runs (B-1112). A change to their packaging is
+  checked by `installers.yml` on the PR; a red installer job at release time is read and fixed, not skipped.
 - **Promotions merge with "Create a merge commit"; staging PRs squash.** If the old merge base conflicts, resolve to
   staging's copy and check `git diff --quiet origin/staging HEAD`.
 

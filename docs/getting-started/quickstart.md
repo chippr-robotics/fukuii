@@ -3,6 +3,25 @@
 Pick one install path, start a network, and check the node answers. Every path runs the same `fukuii` launcher; the
 first argument picks the network: `etc`, `mordor`, `eth`, `sepolia`, `hoodi`, `ephemery` or `plataberget`.
 
+## :package: Ubuntu (.deb)
+
+For Ubuntu 24.04 (noble) and 22.04 (jammy). Download `fukuii_<version>_all.deb` and `SHA256SUMS.txt` from the
+[latest release](https://github.com/chippr-robotics/fukuii/releases/latest), then:
+
+```bash
+sha256sum -c SHA256SUMS.txt --ignore-missing
+sudo apt install ./fukuii_<version>_all.deb
+
+fukuii etc
+```
+
+Use `apt install` with the `./`, not `dpkg -i`: `apt` installs the OpenJDK 25 runtime the package depends on. The
+package puts the launcher at `/usr/bin/fukuii` and its configuration in `/etc/fukuii`. The launcher runs fukuii on
+Java 25 even when the machine's default Java is older; `FUKUII_JAVA_HOME` names another Java 25 or newer to use.
+
+A downloaded `.deb` is not updated by `apt upgrade`. For updates, add the PPA below; it publishes the same package,
+and takes over from the next release on.
+
 ## :package: Ubuntu (PPA)
 
 For Ubuntu 24.04 (noble) and 22.04 (jammy), from
@@ -16,7 +35,26 @@ sudo apt install fukuii
 fukuii etc
 ```
 
-The package puts the launcher at `/usr/bin/fukuii` and its configuration in `/etc/fukuii`.
+The PPA carries full releases, not the pre-releases between them.
+
+## :window: Windows (installer)
+
+For 64-bit Windows. Download `fukuii-<version>-windows-x64.msi` from the
+[latest release](https://github.com/chippr-robotics/fukuii/releases/latest) and run it. It installs fukuii and a Java
+25 runtime of its own under `C:\Program Files\Fukuii`, puts `fukuii` on the PATH and adds a **Fukuii** entry to the
+Start menu. Then, in a new terminal:
+
+```powershell
+fukuii etc
+```
+
+- The installer is not code-signed yet, so Windows SmartScreen may stop it: choose **More info**, then **Run anyway**.
+  Check the download first: `Get-FileHash fukuii-<version>-windows-x64.msi` must give the value in `SHA256SUMS.txt`.
+- Unattended: `msiexec /i fukuii-<version>-windows-x64.msi /qn` from an elevated prompt.
+- A newer installer replaces the installed version. The files under `C:\Program Files\Fukuii` are replaced with it,
+  `conf\` included, so keep your own configuration elsewhere and pass it with `-Dconfig.file=<path>`. The node's data
+  under `%USERPROFILE%\.fukuii` is never touched, by an upgrade or by an uninstall (**Settings**, **Installed apps**).
+- The bundled Java runtime is updated with each release. `FUKUII_JAVA_HOME` names another Java 25 or newer to use.
 
 ## :window: Windows (Chocolatey)
 
