@@ -423,6 +423,18 @@ find "$REFS" -maxdepth 3 -name .git -exec dirname {} \; \
 
 ---
 
+### Transaction pool (warden)
+
+| | |
+|---|---|
+| **GitHub** | <https://github.com/ethereum/go-ethereum> · <https://github.com/etclabscore/core-geth> · <https://github.com/NethermindEth/nethermind> |
+| **Clone as** | `repo-references/pq/geth-frames` (go-ethereum; check out the release or branch you compare with) · core-geth and Nethermind: read on GitHub |
+| **Used by** | `warden`, `beacon`, `forge` |
+| **Key paths** | go-ethereum: `core/txpool/legacypool/`, `core/txpool/blobpool/`, `core/txpool/validation.go`, `core/txpool/reserver.go`, `eth/fetcher/tx_fetcher.go`; `core/txpool/framepool/` on its devnet branches · core-geth: `core/txpool/` · Nethermind: `TxFloodController` |
+| **Why** | Pool policy has no spec: the reference clients are the only statement of what peers and miners expect. ETH follows go-ethereum, ETC core-geth; the flood windows follow Nethermind. |
+
+---
+
 ### Storage — RocksDB Java
 
 | | |

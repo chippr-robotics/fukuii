@@ -65,6 +65,7 @@ has moved, and say so.
 | --- | --- |
 | The meaning of EIP-8141, its extensions and the PQ EIPs, and fukuii's conformance to them | ETH fork dispatch, `bogota-timestamp`, Engine API, fork id: **beacon** |
 | The pinned revision (EIP commit + fixtures tag + devnet) and when to move it | ETC fork schedule, the Stinger activation, the ETC header layout, PoW and CPSB on an 8M block (R2): **forge** |
+| The meaning of the EIP's public-mempool rules | The pool that applies them (`transactions/`): **warden** |
 | Post-quantum verification: algorithms, encodings, parameter sets, gas, vectors | Wire messages, type-0x06 gossip, eth/75 (EIP-8437): **herald** |
 | The review checklist and the conformance matrix | JSON-RPC types for frame txs and receipts: **conduit** |
 | PQ key generation, encoding and storage, with the `fukuii-key-management` skill | Gates in `.github/gates.yml` for slice 9: **marshal**; test runs: **eye**; compile failures: **wraith** |

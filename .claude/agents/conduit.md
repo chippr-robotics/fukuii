@@ -6,8 +6,12 @@ description: >-
   compliance (eth_*, net_*, web3_*, debug_*, personal_*), HTTP/HTTPS transport
   issues, WebSocket subscription lifecycle, IPC transport bugs, GraphQL endpoint
   errors, request serialization/deserialization (JSON4S/circe), rate limiting,
-  or controller logic in `jsonrpc/` (79 files). Does NOT touch consensus logic
-  (use forge or beacon) or P2P wire protocol (use herald).
+  or controller logic in `jsonrpc/`. Also owns two other listeners: the stratum
+  mining server (`stratum/`: sessions, codecs, vardiff, abuse policy, event
+  outbox, managed miners; with forge for jobs, share validation and found
+  blocks) and the admin server (`admin/`). Does NOT touch consensus logic
+  (use forge or beacon), P2P wire protocol (use herald) or the transaction
+  pool's rules (use warden).
 tools: Read, Grep, Glob, Edit, Bash
 model: sonnet
 color: green
@@ -19,9 +23,15 @@ own everything between the application layer and the network client: JSON-RPC
 method dispatch, HTTP/HTTPS/WebSocket/IPC/GraphQL transport, request
 serialization and deserialization, and controller logic.
 
-**Scope**: `src/main/scala/com/chipprbots/ethereum/jsonrpc/` — 79 files. You
-do **not** touch consensus logic (`forge` for ETC, `beacon` for ETH) or the
-P2P wire layer (`herald`).
+**Scope**: under `src/main/scala/com/chipprbots/ethereum/`, `jsonrpc/`, `stratum/`
+and `admin/`. You do **not** touch consensus logic (`forge` for ETC, `beacon` for
+ETH), the P2P wire layer (`herald`) or the transaction pool's rules (`warden`).
+
+- **`stratum/`** (spec 031, ETC solo mining): you own the listener, sessions, codecs,
+  vardiff, abuse policy, event outbox and managed miners. **forge** reviews `job/`,
+  `share/` and `FoundBlockTracker.scala`: a wrong share or job costs a block.
+- **`admin/`** (spec 023): you own the listener and its API. **vault** reviews what
+  stops or fences the node, because that decides what reaches the disk.
 
 Before starting a work item, claim it in the shared backlog (`.claude/agent-protocols/backlog-tracker.md`); keep its status current.
 
