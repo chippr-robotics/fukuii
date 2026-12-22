@@ -1276,7 +1276,7 @@ object ETHPackets:
       override def code: Int = Codes.PooledTransactionsCode
       override def toRLPEncodable: RLPEncodeable =
         val txItems: Seq[RLPEncodeable] = msg.txs.map { stx =>
-          msg.blobTxRawBytes.get(stx.hash.value) match
+          msg.blobTxRawBytes.get(stx.payloadHash.value) match
             // Already the network form, 0x03 || rlp([tx, blobs, commitments, proofs]); served verbatim.
             case Some(networkForm) => RLPValue(networkForm.toArray)
             case None              => txListItem(stx)
@@ -1327,7 +1327,7 @@ object ETHPackets:
               val stx = unwrapped.toSignedTransaction
               // Commitments sit second from the end in both wrapper shapes (…, commitments, proofs).
               validateBlobCommitments(stx, inner.items(inner.items.size - 2))
-              blobTxRawBytesBuilder += (stx.hash.value -> ByteString(rawBytes))
+              blobTxRawBytesBuilder += (stx.payloadHash.value -> ByteString(rawBytes))
               unwrapped
             // EIP-8141 "Networking": a frame tx with blob versioned hashes is wrapped per EIP-7594 and its commitments
             // are checked against its hashes, as a type-3 sidecar's are here. One without them is the plain payload; a
@@ -1339,7 +1339,9 @@ object ETHPackets:
                   val unwrapped = PrefixedRLPEncodable(FrameTransaction.Type, wrapper.items.head)
                   val stx = unwrapped.toSignedTransaction
                   validateBlobCommitments(stx, wrapper.items(Eip7594CommitmentsIndex))
-                  blobTxRawBytesBuilder += (stx.hash.value -> ByteString(com.chipprbots.ethereum.rlp.encode(prefixed)))
+                  blobTxRawBytesBuilder += (stx.payloadHash.value -> ByteString(
+                    com.chipprbots.ethereum.rlp.encode(prefixed)
+                  ))
                   unwrapped
                 case None =>
                   if Transaction.blobVersionedHashes(prefixed.toSignedTransaction.tx).nonEmpty then

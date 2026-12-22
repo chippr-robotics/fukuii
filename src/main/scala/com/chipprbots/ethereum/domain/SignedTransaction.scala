@@ -614,12 +614,20 @@ case class SignedTransaction(tx: Transaction, signature: TxSignature):
       sig.v != ECDSASignature.negativePointSign && sig.v != ECDSASignature.positivePointSign
     case TxSignature.FrameProofs => true
 
-  /** The identifying hash: keccak of the encoding, or EIP-8141's `compute_tx_hash` for a frame transaction (which binds
-    * the signature hash to the proof digests, so a stripped proof keeps the identity).
+  /** The identifying hash: keccak of the encoding, or EIP-8141's `compute_tx_hash` for a frame transaction, its 32-byte
+    * signature hash. That elides the proofs, so frame transactions that differ only in proofs of the same length share
+    * it: what JSON-RPC, storage and removal on inclusion use. To tell exact bytes apart, use [[payloadHash]].
     */
   lazy val hash: TxHash = tx match
     case ft: FrameTransaction => TxHash(FrameTransaction.transactionHash(ft))
     case _                    => TxHash(ByteString(kec256(this.toBytes: Array[Byte])))
+
+  /** The hash of these exact bytes ([[PayloadHash]]): keccak of the encoding, which for every type but the frame
+    * transaction is [[hash]] itself.
+    */
+  lazy val payloadHash: PayloadHash = tx match
+    case _: FrameTransaction => PayloadHash(ByteString(kec256(this.toBytes: Array[Byte])))
+    case _                   => PayloadHash(hash.value)
 
 case class SignedTransactionWithSender(tx: SignedTransaction, senderAddress: Address)
 

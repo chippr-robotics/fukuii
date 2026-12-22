@@ -91,26 +91,26 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
     FrameTransaction.transactionHash(tx("elided-flag-set")) should not be FrameTransaction.transactionHash(tx("mixed"))
   }
 
-  // v1.0.0 has no vectors for this hash, which B-1010 replaces. The witness hashes are EIP-8141 @ e20631d9's, whose
-  // vectors have these same raw transactions.
-  they should "give the identifying hash keccak(0x06 || rlp([sig_hash, witness_hash]))" taggedAs (
+  they should "give the signature hash as the identifying hash, and keccak of the payload as the payload hash" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    Seq(
-      "mixed" -> "ef7e3d8196c47f96bce16b7384851b2f72df40e2ef39c1e3f778bc1e4e3dc9b2",
-      "replace-explicit-proof" -> "baffc1e6f31bbe4c1f834a7777eaecaa1b8006fd6618056a95b7b9f2cab43773",
-      "literal-41" -> "10ca3eff73ebec87d2394fc58560afeab86dac7a21f5e402ea0a55e5c8a6758f"
-    ).foreach { (name, witness) =>
-      withClue(name) {
-        val v = vectors.find(str(_, "name") == name).get
-        val raw = hex(str(v, "rawTransaction"))
-        val expected = ByteString(kec256(hex("06f842a0" + str(v, "sigHash").stripPrefix("0x") + "a0" + witness)))
-        FrameTransaction.witnessHash(decodeRaw(raw)) shouldBe ByteString(hex(witness))
-        FrameTransaction.transactionHash(decodeRaw(raw)) shouldBe expected
-        raw.toSignedTransaction.hash.value shouldBe expected
+    vectors should not be empty
+    vectors.foreach { v =>
+      withClue(str(v, "name")) {
+        val stx = hex(str(v, "rawTransaction")).toSignedTransaction
+        val sigHash = ByteString(hex(str(v, "sigHash")))
+        ByteString(hex(str(v, "txHash"))) shouldBe sigHash
+        stx.hash.value shouldBe sigHash
+        stx.payloadHash.value shouldBe ByteString(hex(str(v, "payloadHash")))
       }
     }
+  }
+
+  "every other transaction type" should "have its transaction hash as its payload hash" taggedAs UnitTest in {
+    val others = com.chipprbots.ethereum.Fixtures.Blocks.ValidBlock.body.transactionList
+    others should not be empty
+    others.foreach(stx => stx.payloadHash.value shouldBe stx.hash.value)
   }
 
   they should "decode, re-encode byte-exactly and hold valid claims" taggedAs (
@@ -461,10 +461,14 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
       base.copy(frames = Frame(Frame.ModeProof, 0, Some(Address(0xc0de)), 30000, 0, 0, data) +: base.frames)
     val claim = lengths(32, 32) ++ key32 ++ bytes(32)
     val tx = withProof(claim ++ bytes(65, 1))
-    // another proof of the same length: same signature hash, another identifying hash
+    // another proof of the same length: same signature hash and identifying hash, another payload hash
     val other = withProof(claim ++ bytes(65, 2))
     FrameTransaction.signatureHash40(other) shouldBe FrameTransaction.signatureHash40(tx)
-    FrameTransaction.transactionHash(other) should not be FrameTransaction.transactionHash(tx)
+    FrameTransaction.transactionHash(other) shouldBe FrameTransaction.transactionHash(tx)
+    val signed = SignedTransaction(tx, TxSignature.FrameProofs)
+    val variant = SignedTransaction(other, TxSignature.FrameProofs)
+    variant.hash shouldBe signed.hash
+    variant.payloadHash should not be signed.payloadHash
     // a proof of another length, another claim, or the same bytes split as 40 || 32 rather than 32 || 40
     FrameTransaction.signatureHash(withProof(claim ++ bytes(66, 1))) should not be FrameTransaction.signatureHash(tx)
     FrameTransaction.signatureHash(withProof(lengths(32, 32) ++ key32 ++ bytes(32, 3) ++ bytes(65, 1))) should not be
@@ -479,7 +483,6 @@ class FrameTransactionSpec extends AnyFlatSpec with Matchers:
     val noClaim = withProof(ByteString(1))
     FrameTransaction.staticViolation(noClaim, eip7906 = false) shouldBe defined
     noException should be thrownBy FrameTransaction.transactionHash(noClaim)
-    FrameTransaction.proofDigests(noClaim).head shouldBe ByteString(kec256(Array.emptyByteArray))
   }
 
   "a proof frame's data" should "be priced at the weighted rate for its claim and uniformly for its proof" taggedAs (
