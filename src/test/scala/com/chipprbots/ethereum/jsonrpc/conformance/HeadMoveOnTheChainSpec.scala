@@ -1914,16 +1914,73 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       val on = new Node
       val chain = blocks.take(39)
       chain.foreach(on.imports)
-      val recovery = new on.Recovery(maxBlocks = 1)
+      // the recovery, which commits the branch in place, is held at its first block until the fork choice has answered:
+      // an answer that waited for it would wait the whole minute, and find it not done
+      val released = new java.util.concurrent.CountDownLatch(1)
+      def held(): Unit =
+        val _ = released.await(60, java.util.concurrent.TimeUnit.SECONDS)
+      val holding = new java.util.concurrent.atomic.AtomicBoolean(false)
+      val recovery = new on.Recovery(
+        maxBlocks = 1,
+        after = (_, _) => if holding.get then held(),
+        adopting = _ => if holding.get then held()
+      )
       val (newPayload, choose) = recoveringEngine(on, recovery, recoveryWait = waitLong)
       val (forty, fortyOne) = (blocks(39), blocks(40))
       Seq(forty, fortyOne).foreach(block => newPayload(block).status shouldBe PayloadStatus.Valid)
       Seq(fortyOne, forty).foreach(block => on.writer.dropForwardLayer(block.header.hash.value))
       recovery.recoversAsLayers(fortyOne.header.hash.value) shouldBe None
-      // two blocks, over the bound of one: SYNCING as before, and the recovery asked for once, going on apart
+      holding.set(true)
+      // two blocks, over the bound of one: SYNCING as before, answered while the recovery it asked for is still held
       statusOf(choose(fortyOne)) shouldBe PayloadStatus.Syncing
       recovery.tickets.size shouldBe 1
+      recovery.tickets.peek().outcome.isDone shouldBe false
+      released.countDown()
       recovery.outcomes should have size 1
+    }
+
+  it should "not move the head back to the head it names once its recovery ends, when another fork choice moved the head meanwhile" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node
+      val chain = blocks.take(39)
+      chain.foreach(on.imports)
+      val (a, b) = (blocks(39), siblingOf(blocks(39)))
+      val executing = new java.util.concurrent.CountDownLatch(1)
+      val released = new java.util.concurrent.CountDownLatch(1)
+      val holding = new java.util.concurrent.atomic.AtomicBoolean(false)
+      // block A's execution again is held, after it has executed, until the test has had the head moved to B
+      val recovery = new on.Recovery(
+        maxBlocks = 2,
+        after = (block, _) =>
+          if holding.get && block.header.hash == a.header.hash then
+            executing.countDown()
+            val _ = released.await(60, java.util.concurrent.TimeUnit.SECONDS)
+      )
+      val engine =
+        on.engine(() => on.pathState.anchor.map(_.hash), recovery = Some(recovery), recoveryWait = waitLong)
+      given cats.effect.unsafe.IORuntime = cats.effect.unsafe.IORuntime.global
+      def choice(head: Block) =
+        engine.forkchoiceUpdated(
+          ForkChoiceState(head.header.hash.value, ForkChoiceManager.ZeroHash, ForkChoiceManager.ZeroHash),
+          None
+        )
+      Seq(a, b).foreach { block =>
+        engine.newPayload(payloadOf(block)).unsafeRunSync().status shouldBe PayloadStatus.Valid
+      }
+      on.writer.dropForwardLayer(a.header.hash.value)
+      holding.set(true)
+      // the fork choice to A waits for its recovery; meanwhile the consensus client names B, whose layer is held
+      val first = choice(a).unsafeToFuture()
+      executing.await(60, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+      statusOf(choice(b).unsafeRunSync()) shouldBe PayloadStatus.Valid
+      on.holds(b.header, chain :+ b)
+      released.countDown()
+      // A's state is held again, and A is no longer the head named: SYNCING, and the head stays on B
+      statusOf(scala.concurrent.Await.result(first, scala.concurrent.duration.Duration(60, "seconds"))) shouldBe
+        PayloadStatus.Syncing
+      recovery.outcomes should have size 1
+      on.holds(b.header, chain :+ b)
+      on.node.forkChoiceManager.getRequestedHeadBlockHash shouldBe Some(b.header.hash.value)
     }
 
   it should "answer SYNCING when the execution again does not end within the wait, and VALID at the next fork choice" taggedAs

@@ -1588,7 +1588,22 @@ class EngineApiService(
                     com.chipprbots.ethereum.ledger.StateRecovery.Outcome.AlreadyHeld |
                     com.chipprbots.ethereum.ledger.StateRecovery.Outcome.Adopted(_)
                   ) =>
-                applied
+                // Nothing serialises forkchoiceUpdated calls: a fork choice to another head that came during the wait
+                // may have moved the head since, and this one, applied again, would move it back to a head the
+                // consensus client has left (forge, B-1139). Applied again only while it is still the head named last
+                // (applyForkChoiceState records it first); otherwise SYNCING, and nothing written.
+                IO(forkChoiceManager.getRequestedHeadBlockHash.contains(forkChoiceState.headBlockHash)).flatMap {
+                  case true => applied
+                  case false =>
+                    IO {
+                      log.info(
+                        "[ENGINE-API] forkchoiceUpdated names {}: its state is held again, and another head was " +
+                          "named meanwhile: not applied, answered SYNCING",
+                        hexOf(forkChoiceState.headBlockHash)
+                      )
+                      notHeld
+                    }
+                }
               case Some(com.chipprbots.ethereum.ledger.StateRecovery.Outcome.Invalid(block, reason)) =>
                 IO {
                   rejectedOnTheWay.set(Some(s"block ${block.show} is invalid: $reason"))
