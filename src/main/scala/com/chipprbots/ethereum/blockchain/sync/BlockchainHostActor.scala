@@ -1,6 +1,7 @@
 package com.chipprbots.ethereum.blockchain.sync
 
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -112,7 +113,8 @@ object BlockchainHostActor:
       networkPeerManagerActor: typed.ActorRef[NetworkPeerManagerActor.Command],
       pendingTransactionsManager: typed.ActorRef[
         com.chipprbots.ethereum.transactions.PendingTransactionsManager.Command
-      ]
+      ],
+      cellsExecutor: Executor = kzgExecutor
   ): Behavior[Command] = Behaviors.setup { context =>
     given ec: ExecutionContext = context.executionContext
     given timeout: Timeout = Timeout(3.seconds)
@@ -187,7 +189,7 @@ object BlockchainHostActor:
               // Off the dispatcher: a parity cell is a KZG computation of its whole blob. The pool is bounded; a request
               // it has no room for is answered with no cells, which asks nothing of the peer but to try later.
               try
-                kzgExecutor.execute { () =>
+                cellsExecutor.execute { () =>
                   try
                     // no native KZG library: a LinkageError, which Try does not take; the peer is answered all the same
                     val answered =

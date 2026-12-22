@@ -78,7 +78,7 @@ object DeepCalls:
   /** The deepest call depth at which an instruction ran. Written on the thread that runs the execution and read after
     * it has returned to the caller.
     */
-  final class DepthTracer extends ExecutionTracer:
+  class DepthTracer extends ExecutionTracer:
     @volatile var deepest: Int = -1
     override def onStepStart[W <: WorldStateProxy[W, S], S <: Storage[S]](
         opCode: OpCode,

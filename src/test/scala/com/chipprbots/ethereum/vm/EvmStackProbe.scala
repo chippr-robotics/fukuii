@@ -37,11 +37,35 @@ object EvmStackProbe:
     * would fail for that, not for its stack.
     */
   private def warmUp(kind: DeepCalls.Kind): Int =
+    unwindOnce(kind)
     val tracer = new DeepCalls.DepthTracer
     val result = onStack(Ceiling, s"warm-up-$kind")(DeepCalls.runHere(kind, Some(tracer)))
       .getOrElse(throw new IllegalStateException(s"$kind overflowed a stack of $Ceiling bytes"))
     require(result.error.isEmpty, s"$kind ended in ${result.error}")
     tracer.deepest
+
+  /** Thrown by [[unwindOnce]]'s tracer. */
+  private object Unwind extends RuntimeException("unwinding the warm-up")
+
+  /** Links the call sites only an exception reaches (B-1138). scalac compiles a `finally` block twice, for a frame that
+    * returns and for one an exception leaves, each copy with its own `invokedynamic`. [[warmUp]]'s execution returns
+    * from every frame, so without this the second copy would first be linked by an overflow, at the bottom of the stack
+    * it overflowed; a link that fails there ends in a `BootstrapMethodError`, for the rest of this JVM.
+    */
+  private def unwindOnce(kind: DeepCalls.Kind): Unit =
+    val tracer = new DeepCalls.DepthTracer:
+      override def onStepStart[W <: WorldStateProxy[W, S], S <: Storage[S]](
+          opCode: OpCode,
+          state: ProgramState[W, S]
+      ): Unit =
+        if state.env.callDepth >= 2 then throw Unwind
+    val unwound = onStack(Ceiling, s"unwind-$kind") {
+      try
+        val _ = DeepCalls.runHere(kind, Some(tracer))
+        false
+      catch case Unwind => true
+    }
+    require(unwound.contains(true), s"$kind did not unwind from call depth 2")
 
   /** Whether `kind` runs on a thread of `size` bytes, untraced, as block import runs it. Untraced also because a
     * tracer's exit hook runs in the `finally` of every frame an overflow unwinds, at the bottom of the stack.
