@@ -13,7 +13,6 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.actors
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
 import com.chipprbots.ethereum.db.cache.LruCache
@@ -358,28 +357,19 @@ class StorageRecoveryActorSpec extends ScalaTestWithActorTestKit() with AnyFlatS
     testKit.stop(actor)
   }
 
-  it should "spawn its storage coordinator with the node's storage scheme and the SNAP progress store (#1595)" taggedAs (
-    UnitTest,
-    SyncTest
-  ) in {
+  it should "spawn its storage coordinator with the SNAP progress store (#1595)" taggedAs (UnitTest, SyncTest) in {
     val (stateStorage, appStateStorage, flatSlots) = newStorages()
     val progress = new SnapSyncProgressStorage(EphemDataSource())
     val ingest = recoveryIngest(stateStorage, appStateStorage, flatSlots, Some(progress))
-
-    val path = StorageRecoveryActor.coordinatorWiring(SNAPSyncConfig(storageScheme = StorageScheme.Path), ingest)
-    path.storageScheme shouldBe StorageScheme.Path
-    path.snapProgressStorage.exists(_ eq progress) shouldBe true
-
-    val hash = StorageRecoveryActor.coordinatorWiring(SNAPSyncConfig(storageScheme = StorageScheme.Hash), ingest)
-    hash.storageScheme shouldBe StorageScheme.Hash
+    StorageRecoveryActor.coordinatorWiring(ingest).snapProgressStorage.exists(_ eq progress) shouldBe true
   }
 
-  it should "spawn its real Hash-scheme coordinator with the progress store wired and keep running (#1595)" taggedAs (
+  it should "spawn its real coordinator with the progress store wired and keep running (#1595)" taggedAs (
     UnitTest,
     SyncTest
   ) in {
-    val syncController = TestProbe("syncController_hashSpawn")
-    val networkPeerManager = TestProbe("npm_hashSpawn")
+    val syncController = TestProbe("syncController_realSpawn")
+    val networkPeerManager = TestProbe("npm_realSpawn")
     val (stateStorage, appStateStorage, flatSlots) = newStorages()
     val progress = new SnapSyncProgressStorage(EphemDataSource())
     val actor = testKit.spawn(
@@ -389,13 +379,13 @@ class StorageRecoveryActorSpec extends ScalaTestWithActorTestKit() with AnyFlatS
         networkPeerManager = networkPeerManager.ref,
         syncController = syncController.ref.toTyped[Any],
         pivotBlockNumber = BigInt(100),
-        snapSyncConfig = SNAPSyncConfig(storageScheme = StorageScheme.Hash),
+        snapSyncConfig = SNAPSyncConfig(),
         missing = missingOne,
         coordinatorForTesting = None
       ),
-      "storage-recovery-spec-hash-spawn"
+      "storage-recovery-spec-real-spawn"
     )
-    // The coordinator is built from the config; had the progress store or scheme broken its construction, the supervised
+    // The coordinator is built from the config; had the progress store broken its construction, the supervised
     // child would be restarted and then stop, and the recovery actor would report its termination.
     syncController.expectNoMessage(2.seconds)
     appStateStorage.isStorageRecoveryDone() shouldBe false

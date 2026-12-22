@@ -19,7 +19,6 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.HealingTrieFixtures
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.PathHealPresenceFixtures
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.PathHealPresenceFixtures.Placed
@@ -34,7 +33,6 @@ import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.network.p2p.messages.SNAP
 import com.chipprbots.ethereum.testing.PeerTestHelpers
 import com.chipprbots.ethereum.testing.Tags.UnitTest
-import com.chipprbots.ethereum.testing.TestMptStorage
 
 /** Spec 022 slice 2 (FR-001 to FR-004, plan D1 and D3): a healed node reaches disk only after its whole subtree is
   * present.
@@ -57,36 +55,31 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
   implicit private val classicSystem: org.apache.pekko.actor.ActorSystem = system.classicSystem
   implicit private val actorTestKit: ActorTestKit = testKit
 
-  /** Where a heal stores nodes, under one scheme: whether a node of a trie is on disk. */
+  /** Where a heal stores nodes: whether a node of a trie is on disk. */
   private trait Disk:
     def holds(n: Placed): Boolean
 
   private def pathDisk(pns: PathNodeStorage): Disk = (n: Placed) =>
     readAtPath(pns, n).map(ByteString(_)).contains(n.encoded)
 
-  private def hashDisk(mpt: TestMptStorage): Disk = (n: Placed) => scala.util.Try(mpt.get(n.hash.toArray)).isSuccess
-
-  private def withCoordinator[A](scheme: StorageScheme, root: ByteString, peer: ScriptedPeer)(
+  private def withCoordinator[A](root: ByteString, peer: ScriptedPeer)(
       body: (ActorRef[TrieNodeHealingCoordinator.Command], TestProbe[SNAPSyncController.Command], Disk) => A
   ): A =
     val pool = Executors.newSingleThreadExecutor()
     val controller = createTestProbe[SNAPSyncController.Command]()
-    val mpt = new TestMptStorage()
     val pns = new PathNodeStorage(EphemDataSource())
     val coordinator = HealingTrieFixtures.spawnCoordinator(
       stateRoot = root,
       networkPeerManager = peer.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = mpt,
       batchSize = 16,
       snapSyncController = controller.ref,
       healingWriterEcOverride = Some(ExecutionContext.fromExecutorService(pool)),
-      storageScheme = scheme,
-      pathNodeStorageOpt = Option.when(scheme == StorageScheme.Path)(pns),
+      pathNodeStorageOpt = Some(pns),
       movingRootDeltaHeal = true
     )
     peer.coordinator.set(coordinator)
-    val disk = if scheme == StorageScheme.Path then pathDisk(pns) else hashDisk(mpt)
+    val disk = pathDisk(pns)
     try body(coordinator, controller, disk)
     finally
       testKit.stop(coordinator)
@@ -104,11 +97,11 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
     val served = trie.nodes.filter(n => labels(n.label)).map(n => n.pathset -> n.encoded).toMap
     peer.answerFrom(req, served)
 
-  private def heldAcrossRepeg(scheme: StorageScheme): Unit =
+  private def heldAcrossRepeg(): Unit =
     val before = PathHealPresenceFixtures.accountTrieOld()
     val after = PathHealPresenceFixtures.accountTrieNew()
     val peer = new ScriptedPeer(testKit)
-    withCoordinator(scheme, before.root.hash, peer) { (coordinator, controller, disk) =>
+    withCoordinator(before.root.hash, peer) { (coordinator, controller, disk) =>
       coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(before.root.hash)
       peerAvailable(coordinator)
 
@@ -146,9 +139,6 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
       }
       after.nodes.foreach(n => withClue(s"${n.label} after healing: ")(disk.holds(n) shouldBe true))
       // Hash: content addressed, nothing overwrote them, so the old root and ext were never written at all.
-      if scheme == StorageScheme.Hash then
-        withClue("old root at the end: ")(disk.holds(before("root")) shouldBe false)
-        withClue("old ext at the end: ")(disk.holds(before("ext")) shouldBe false)
     }
 
   /** Mailbox barrier: every message sent to `coordinator` before this call has been handled once it returns. */
@@ -175,12 +165,8 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
       catch case _: AssertionError => open = false
     seen.filter(_ == SNAPSyncController.StateHealingComplete).toSeq
 
-  "Healing" should "keep a node off disk while it waits on a child, across a re-peg, under the Path scheme (T017)" taggedAs UnitTest in {
-    heldAcrossRepeg(StorageScheme.Path)
-  }
-
-  it should "keep a node off disk while it waits on a child, across a re-peg, under the Hash scheme (T017)" taggedAs UnitTest in {
-    heldAcrossRepeg(StorageScheme.Hash)
+  "Healing" should "keep a node off disk while it waits on a child, across a re-peg (T017)" taggedAs UnitTest in {
+    heldAcrossRepeg()
   }
 
   // ---- T019: the held-memory bound and the pause policy (plan D1) --------------------------------------------------
@@ -189,7 +175,7 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
     * then must wait, while every fetch below the held root goes on, deepest first, down a trie deeper than the cap
     * allows; once the last chain commits, nothing is held and the walk entry goes out.
     */
-  private def pausedAtCap(scheme: StorageScheme): Unit =
+  private def pausedAtCap(): Unit =
     val trie = PathHealPresenceFixtures.accountTrieOld()
     val peer = new ScriptedPeer(testKit)
     // A node at depth 30, off the trie: what a walk or the controller would queue as a new subtree.
@@ -200,23 +186,20 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
     val walkHash = ByteString(walkNode.hash)
     val pool = Executors.newSingleThreadExecutor()
     val controller = createTestProbe[SNAPSyncController.Command]()
-    val mpt = new TestMptStorage()
     val pns = new PathNodeStorage(EphemDataSource())
     val coordinator = HealingTrieFixtures.spawnCoordinator(
       stateRoot = trie.root.hash,
       networkPeerManager = peer.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = mpt,
       batchSize = 16,
       snapSyncController = controller.ref,
       healingWriterEcOverride = Some(ExecutionContext.fromExecutorService(pool)),
-      storageScheme = scheme,
-      pathNodeStorageOpt = Option.when(scheme == StorageScheme.Path)(pns),
+      pathNodeStorageOpt = Some(pns),
       movingRootDeltaHeal = true,
       heldMemoryLimit = 1L
     )
     peer.coordinator.set(coordinator)
-    val disk = if scheme == StorageScheme.Path then pathDisk(pns) else hashDisk(mpt)
+    val disk = pathDisk(pns)
     try
       coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(trie.root.hash)
       peerAvailable(coordinator)
@@ -257,20 +240,23 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
       pool.shutdown()
       pool.awaitTermination(5, TimeUnit.SECONDS)
 
-  it should "at the held-memory cap fetch only the children of held nodes, and not deadlock on a deep trie, under the Path scheme (T019)" taggedAs UnitTest in {
-    pausedAtCap(StorageScheme.Path)
-  }
-
-  it should "at the held-memory cap fetch only the children of held nodes, and not deadlock on a deep trie, under the Hash scheme (T019)" taggedAs UnitTest in {
-    pausedAtCap(StorageScheme.Hash)
+  it should "at the held-memory cap fetch only the children of held nodes, and not deadlock on a deep trie (T019)" taggedAs UnitTest in {
+    pausedAtCap()
   }
 
   // ---- HeldNodeSet itself (T023, T024; forge N5 and N1, beacon N7) --------------------------------------------------
 
   private def h(seed: String): ByteString = com.chipprbots.ethereum.crypto.kec256(ByteString(seed))
   private def node(seed: String): ByteString = ByteString(s"node-bytes-$seed")
+  // A position of its own for each seed, `depth` nibbles down.
+  private val slots = scala.collection.mutable.Map.empty[String, Int]
   private def hashReq(seed: String, depth: Int = 1): HealRequest =
-    HealRequest.ofNode(HealRequestFixtures.accountPathset(Seq.fill(depth)(1)*), h(seed))
+    val slot = slots.getOrElseUpdate(seed, slots.size)
+    HealRequest.atPosition(
+      HealRequestFixtures.accountPathset((Seq.fill(depth)(1) ++ Seq(slot / 16, slot % 16))*),
+      h(seed)
+    )
+  private def id(r: HealRequest): ByteString = HeldNodeSet.idOf(r)
   private def labels(plan: HeldNodeSet.CommitPlan): Seq[ByteString] = plan.nodes.map(_.request.hash)
 
   "HeldNodeSet" should "commit a node only with its whole subtree: a parent waits on a held child until the child's subtree commits (forge N5)" taggedAs UnitTest in {
@@ -293,12 +279,12 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
     val (p1, p2, c, l1) = (hashReq("p1"), hashReq("p2"), hashReq("shared", 2), hashReq("l1", 2))
     held.hold(p1, node("p1"), outstanding = 2, parents = Nil) // C and L1
     held.hold(p2, node("p2"), outstanding = 1, parents = Nil) // C
-    held.hold(c, node("c"), outstanding = 0, parents = Seq(p1.hash, p2.hash))
+    held.hold(c, node("c"), outstanding = 0, parents = Seq(id(p1), id(p2)))
     val first = held.planCommit()
     labels(first) shouldBe Seq(c.hash, p2.hash)
     held.applyCommit(first)
-    held.get(p1.hash).map(_.outstanding) shouldBe Some(1)
-    held.hold(l1, node("l1"), outstanding = 0, parents = Seq(p1.hash))
+    held.get(id(p1)).map(_.outstanding) shouldBe Some(1)
+    held.hold(l1, node("l1"), outstanding = 0, parents = Seq(id(p1)))
     val second = held.planCommit()
     labels(second) shouldBe Seq(l1.hash, p1.hash)
     held.applyCommit(second)
@@ -309,7 +295,7 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
     val held = new HeldNodeSet()
     val (p, c) = (hashReq("p"), hashReq("twice", 2))
     held.hold(p, node("p"), outstanding = 2, parents = Nil)
-    held.hold(c, node("c"), outstanding = 0, parents = Seq(p.hash, p.hash))
+    held.hold(c, node("c"), outstanding = 0, parents = Seq(id(p), id(p)))
     labels(held.planCommit()) shouldBe Seq(c.hash, p.hash)
   }
 
@@ -317,17 +303,17 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
     val held = new HeldNodeSet()
     val (q, c) = (hashReq("q"), hashReq("c", 2))
     held.hold(c, node("c"), outstanding = 1, parents = Seq(h("p")))
-    held.attachParent(c.hash, q.hash, multiplicity = 2) shouldBe 2
-    held.attachParent(c.hash, q.hash, multiplicity = 2) shouldBe 0 // processed again: no second set
-    held.attachParent(c.hash, h("p"), multiplicity = 1) shouldBe 0 // p's own edge is not q's
-    held.get(c.hash).map(_.parents.count(_ == q.hash)) shouldBe Some(2)
+    held.attachParent(id(c), id(q), multiplicity = 2) shouldBe 2
+    held.attachParent(id(c), id(q), multiplicity = 2) shouldBe 0 // processed again: no second set
+    held.attachParent(id(c), h("p"), multiplicity = 1) shouldBe 0 // p's own edge is not q's
+    held.get(id(c)).map(_.parents.count(_ == id(q))) shouldBe Some(2)
   }
 
   it should "leave everything as it was when the commit write throws, and commit it on the next try (#1549)" taggedAs UnitTest in {
     val held = new HeldNodeSet()
     val (p, c) = (hashReq("p"), hashReq("c", 2))
     held.hold(p, node("p"), outstanding = 1, parents = Nil)
-    held.hold(c, node("c"), outstanding = 0, parents = Seq(p.hash))
+    held.hold(c, node("c"), outstanding = 0, parents = Seq(id(p)))
     held.addDeletes(Seq((None, Array[Byte](1, 2))))
     val bytesBefore = held.bytes
     val attempt = held.planCommit()
@@ -344,7 +330,7 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
     held.bytes shouldBe 0L
   }
 
-  it should "under the Path scheme drop a node held at a position that is filled with another node, and let no edge to the old node close the new one (beacon N7)" taggedAs UnitTest in {
+  it should "drop a node held at a position that is filled with another node, and let no edge to the old node close the new one (beacon N7)" taggedAs UnitTest in {
     val held = new HeldNodeSet()
     val pathset = HealRequestFixtures.accountPathset(4, 2)
     val (oldNode, newNode) = (HealRequest.atPosition(pathset, h("old")), HealRequest.atPosition(pathset, h("new")))
@@ -367,7 +353,7 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
     val held = new HeldNodeSet()
     val (p, c) = (hashReq("p"), hashReq("c", 2))
     held.hold(p, node("p"), outstanding = 2, parents = Nil)
-    held.hold(c, node("c"), outstanding = 0, parents = Seq(p.hash))
+    held.hold(c, node("c"), outstanding = 0, parents = Seq(id(p)))
     held.addDeletes(Seq((None, Array[Byte](3))))
     held.bytes should be > 0L
     held.heldHashes.toSet shouldBe Set(p.hash, c.hash)
@@ -396,7 +382,6 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
   /** A coordinator over fresh stores, with the settings these cases vary; `body` gets it, the controller and the disk.
     */
   private def withHealer[A](
-      scheme: StorageScheme,
       root: ByteString,
       peer: ScriptedPeer,
       heldMemoryLimit: Long = TrieNodeHealingCoordinator.DefaultHeldMemoryLimit,
@@ -409,24 +394,21 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
   ): A =
     val pool = Executors.newSingleThreadExecutor()
     val controller = createTestProbe[SNAPSyncController.Command]()
-    val mpt = new TestMptStorage()
     val pns = new PathNodeStorage(pathSource)
     val coordinator = HealingTrieFixtures.spawnCoordinator(
       stateRoot = root,
       networkPeerManager = peer.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = mpt,
       batchSize = batchSize,
       concurrency = concurrency,
       snapSyncController = controller.ref,
       healingWriterEcOverride = Some(writerEc.getOrElse(ExecutionContext.fromExecutorService(pool))),
-      storageScheme = scheme,
-      pathNodeStorageOpt = Option.when(scheme == StorageScheme.Path)(pns),
+      pathNodeStorageOpt = Some(pns),
       movingRootDeltaHeal = true,
       heldMemoryLimit = heldMemoryLimit
     )
     peer.coordinator.set(coordinator)
-    val disk = if scheme == StorageScheme.Path then pathDisk(pns) else hashDisk(mpt)
+    val disk = pathDisk(pns)
     try body(coordinator, controller, disk)
     finally
       testKit.stop(coordinator)
@@ -461,11 +443,11 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
     * from being opened at the held-memory cap. Before the fix the walk entry waited forever: the pause held it, and the
     * orphan guard needed an empty queue.
     */
-  private def orphanAtCap(scheme: StorageScheme): Unit =
+  private def orphanAtCap(): Unit =
     val trie = orphaningTrie()
     val peer = new ScriptedPeer(testKit)
     val (walkPath, walkHash, _) = walkEntry("s022/review/orphan-walk-entry")
-    withHealer(scheme, trie.root.hash, peer, heldMemoryLimit = 1L) { (coordinator, _, disk) =>
+    withHealer(trie.root.hash, peer, heldMemoryLimit = 1L) { (coordinator, _, disk) =>
       coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(trie.root.hash)
       peerAvailable(coordinator)
       peer.answerFrom(peer.manual.expectMessageType[SNAP.GetTrieNodes], trie.served)
@@ -483,12 +465,8 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
       withClue("the root is never written: ")(disk.holds(trie.root) shouldBe false)
     }
 
-  it should "open new subtrees at the held-memory cap when a held node waits on a child that never commits, under the Path scheme (beacon W1, hunter W2)" taggedAs UnitTest in {
-    orphanAtCap(StorageScheme.Path)
-  }
-
-  it should "open new subtrees at the held-memory cap when a held node waits on a child that never commits, under the Hash scheme (beacon W1, hunter W2)" taggedAs UnitTest in {
-    orphanAtCap(StorageScheme.Hash)
+  it should "open new subtrees at the held-memory cap when a held node waits on a child that never commits (beacon W1, hunter W2)" taggedAs UnitTest in {
+    orphanAtCap()
   }
 
   /** eye F7, vault R2, hunter N3: the orphan guard itself. The root waits on a child that never commits (it does not
@@ -496,11 +474,11 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
     * check walks, finds the root missing and fetches it again. The writer executor runs only when the test says, so
     * every check below comes before the walk.
     */
-  it should "drop held nodes nothing can complete, and fetch them again after a walk, under the Hash scheme (eye F7, vault R2)" taggedAs UnitTest in {
+  it should "drop held nodes nothing can complete, and fetch them again after a walk (eye F7, vault R2)" taggedAs UnitTest in {
     val trie = orphaningTrie()
     val peer = new ScriptedPeer(testKit)
     val writer = new ManualExecutionContext
-    withHealer(StorageScheme.Hash, trie.root.hash, peer, writerEc = Some(writer)) { (coordinator, _, disk) =>
+    withHealer(trie.root.hash, peer, writerEc = Some(writer)) { (coordinator, _, disk) =>
       def settle(): Unit = (1 to 3).foreach(_ => handled(coordinator))
       coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(trie.root.hash)
       peerAvailable(coordinator)
@@ -541,7 +519,7 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
     )
     val peer = new ScriptedPeer(testKit)
     // One request at a time, one path per request: the dispatch order is the order requests go out.
-    withHealer(StorageScheme.Hash, trie.root.hash, peer, heldMemoryLimit = 1L, concurrency = 1, batchSize = 1) {
+    withHealer(trie.root.hash, peer, heldMemoryLimit = 1L, concurrency = 1, batchSize = 1) {
       (coordinator, controller, disk) =>
         coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(trie.root.hash)
         peerAvailable(coordinator)
@@ -566,24 +544,19 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
     }
   }
 
-  it should "on force-complete write what was committed and not flushed, and never the held nodes, under the Hash scheme (T025, eye F7)" taggedAs UnitTest in {
+  it should "on force-complete keep what was committed, and never write the held nodes (T025, eye F7)" taggedAs UnitTest in {
     val trie = PathHealPresenceFixtures.accountTrieOld()
     val peer = new ScriptedPeer(testKit)
-    // The asynchronous flushes never run: what is committed stays in the flush buffer until force-complete.
-    val never = new ExecutionContext:
-      def execute(runnable: Runnable): Unit = ()
-      def reportFailure(cause: Throwable): Unit = ()
-    withHealer(StorageScheme.Hash, trie.root.hash, peer, writerEc = Some(never)) { (coordinator, controller, disk) =>
+    withHealer(trie.root.hash, peer) { (coordinator, controller, disk) =>
       coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(trie.root.hash)
       peerAvailable(coordinator)
       peer.answerFrom(peer.manual.expectMessageType[SNAP.GetTrieNodes], trie.served)
       peer.answerFrom(peer.manual.expectMessageType[SNAP.GetTrieNodes], trie.served)
-      // brY's leaves arrive and brY's subtree is committed (buffered); brX never arrives, so root and ext stay held.
+      // brY's leaves arrive and brY's subtree is committed (written); brX never arrives, so root and ext stay held.
       answerOnly(peer, peer.manual.expectMessageType[SNAP.GetTrieNodes], trie, Set("leafY0", "leafY1"))
       peer.manual.expectMessageType[SNAP.GetTrieNodes].paths shouldBe Seq(trie("brX").pathset)
-      Seq("leafY0", "leafY1", "brY").foreach(l => withClue(s"$l, buffered: ")(disk.holds(trie(l)) shouldBe false))
+      Seq("leafY0", "leafY1", "brY").foreach(l => withClue(s"$l, committed: ")(disk.holds(trie(l)) shouldBe true))
       coordinator ! TrieNodeHealingCoordinator.HealingForceComplete
-      // spec 022 T047: it abandons on Hash too now, and what it writes on the way out is this test's subject.
       controller.fishForMessage(30.seconds) {
         case SNAPSyncController.StateHealingAbandoned => FishingOutcomes.complete
         case _                                        => FishingOutcomes.continueAndIgnore
@@ -593,7 +566,7 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
     }
   }
 
-  it should "on a re-peg whose commit write throws, drop the ready nodes and the pending deletes unwritten and heal the new root, under the Path scheme (eye F7)" taggedAs UnitTest in {
+  it should "on a re-peg whose commit write throws, drop the ready nodes and the pending deletes unwritten and heal the new root (eye F7)" taggedAs UnitTest in {
     val before = PathHealPresenceFixtures.accountTrieOld()
     val after = PathHealPresenceFixtures.accountTrieNew()
     val peer = new ScriptedPeer(testKit)
@@ -614,7 +587,7 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
           throw new RuntimeException("injected write batch failure")
         super.update(updates)
         applied.incrementAndGet(): Unit
-    withHealer(StorageScheme.Path, before.root.hash, peer, pathSource = source) { (coordinator, controller, disk) =>
+    withHealer(before.root.hash, peer, pathSource = source) { (coordinator, controller, disk) =>
       coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(before.root.hash)
       peerAvailable(coordinator)
       peer.answerFrom(peer.manual.expectMessageType[SNAP.GetTrieNodes], before.served)

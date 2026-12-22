@@ -33,7 +33,6 @@ import org.scalatest.time.Seconds
 import org.scalatest.time.Span
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporterSpec
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
@@ -52,8 +51,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.controller.HealingOrchestrat
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StubHealingOrchestratorState
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant.AtSnapStart
-import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
-import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.DataSource
 import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
@@ -66,8 +63,6 @@ import com.chipprbots.ethereum.db.storage.HealingFrontierStorage
 import com.chipprbots.ethereum.db.storage.InMemoryBfsQueueStorage
 import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
-import com.chipprbots.ethereum.db.storage.pruning.InMemoryPruning
-import com.chipprbots.ethereum.db.storage.pruning.PruningMode
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockNumber
@@ -82,8 +77,6 @@ import com.chipprbots.ethereum.network.PeerEventBusActor
 import com.chipprbots.ethereum.network.p2p.messages.SNAP
 import com.chipprbots.ethereum.testing.PeerTestHelpers
 import com.chipprbots.ethereum.testing.Tags.UnitTest
-import com.chipprbots.ethereum.testing.TestMptStorage
-import com.chipprbots.ethereum.testing.TrieStoreSpy
 
 /** spec 022 T039, T040, V-N2 (2): the marker that says everything present was written under "present implies complete",
   * and the retirement of the persisted frontier (CF `g`). Each datadir here is a fresh store.
@@ -247,13 +240,12 @@ class InvariantMarkerSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
   private def withdrawal(
       appState: AppStateStorage,
       pathNodes: PathNodeStorage,
-      scheme: StorageScheme = StorageScheme.Path,
       resumesRanges: Boolean = false
-  ): Boolean = HealInvariant.withdrawForPathAccountPhase(appState, Some(pathNodes), scheme, resumesRanges)
+  ): Boolean = HealInvariant.withdrawForPathAccountPhase(appState, Some(pathNodes), resumesRanges)
 
   // The user's decision, 2026-11-01: a resume keeps it. Sepolia's first sync took about 23 process starts, so withdrawing
   // here meant a walk on nearly every long sync; the audit covers the crash class, which leaves absence, not a wrong root.
-  "A Path account phase" should "keep the marker when it resumes cursors, over any node, and write nothing" taggedAs UnitTest in {
+  "An account phase" should "keep the marker when it resumes cursors, over any node, and write nothing" taggedAs UnitTest in {
     Seq[PathNodeStorage => Unit](
       _ => (),
       _.writeAccountNode(Array[Byte](1), Array[Byte](1, 2)),
@@ -268,7 +260,7 @@ class InvariantMarkerSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
     }
   }
 
-  it should "withdraw the marker when it starts fresh over a Path family holding a node, whichever one" taggedAs UnitTest in {
+  it should "withdraw the marker when it starts fresh over a family holding a node, whichever one" taggedAs UnitTest in {
     Seq[PathNodeStorage => Unit](
       _.writeAccountNode(Array[Byte](1), Array[Byte](1, 2)),
       _.writeStorageNode(root, Array[Byte](1), Array[Byte](1, 2))
@@ -304,32 +296,6 @@ class InvariantMarkerSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
     source.forget()
     withdrawal(appState, pathNodes) shouldBe false
     source.batches shouldBe empty
-  }
-
-  "A Hash account phase" should "keep the marker, resuming or over any node: nodes are content-addressed" taggedAs UnitTest in {
-    val (source, appState, pathNodes) = stamped()
-    pathNodes.writeAccountNode(Array[Byte](1), Array[Byte](1, 2))
-    source.forget()
-    withdrawal(appState, pathNodes, StorageScheme.Hash, resumesRanges = true) shouldBe false
-    withdrawal(appState, pathNodes, StorageScheme.Hash) shouldBe false
-    appState.hasSnapHealInvariant() shouldBe true
-    source.batches shouldBe empty
-  }
-
-  // spec 022 T050a (hunter W1.3): a restarted storage coordinator with no done markers cannot sweep, since its file would
-  // name every account. That is safe only if nothing trusts a marker there.
-  "A datadir with no done markers" should "be one where the invariant marker cannot hold, whatever the settings" taggedAs UnitTest in {
-    for
-      scheme <- Seq(StorageScheme.Hash, StorageScheme.Path)
-      deferred <- Seq(true, false)
-      cached <- Seq(true, false)
-    do
-      withClue(s"$scheme, deferred=$deferred, cached=$cached: ") {
-        val markers = HealInvariant.doneMarkersHold(scheme, deferred, cached)
-        val canHold = HealInvariant.canHold(scheme, deferred, cached)
-        if !markers then canHold shouldBe false
-        markers shouldBe (scheme == StorageScheme.Path || deferred || !cached)
-      }
   }
 
   // ---- spec 022 T050a, the user's decision of 2026-10-31: a run that knows it lost track -------------------------------
@@ -453,40 +419,13 @@ class InvariantMarkerSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
     appState.hasSnapHealInvariant() shouldBe true
   }
 
-  // ---- pruning.mode = inmemory (V-N2 (2), (4), (5)) ---------------------------------------------------------------
+  // ---- where the marker cannot hold --------------------------------------------------------------------------------
 
-  it should "know the marker cannot hold on Hash under in-memory pruning, and that it can on Path, which writes round the cache" taggedAs UnitTest in {
-    HealInvariant.canHold(
-      StorageScheme.Hash,
-      deferredMerkleization = false,
-      trieNodesCachedInMemory = true
-    ) shouldBe false
-    HealInvariant.canHold(
-      StorageScheme.Hash,
-      deferredMerkleization = false,
-      trieNodesCachedInMemory = false
-    ) shouldBe true
-    HealInvariant.canHold(
-      StorageScheme.Path,
-      deferredMerkleization = false,
-      trieNodesCachedInMemory = true
-    ) shouldBe true
-    HealInvariant.canHold(
-      StorageScheme.Path,
-      deferredMerkleization = false,
-      trieNodesCachedInMemory = false
-    ) shouldBe true
-  }
-
-  // spec 022 5d: no trie is built under deferred merkleization, and a lone absence still gets a done marker (H1).
-  it should "know the marker cannot hold under deferred merkleization, whichever the scheme and pruning mode" taggedAs UnitTest in {
-    for
-      scheme <- Seq(StorageScheme.Hash, StorageScheme.Path)
-      cached <- Seq(true, false)
-    do
-      withClue(s"$scheme, cached=$cached: ") {
-        HealInvariant.canHold(scheme, deferredMerkleization = true, trieNodesCachedInMemory = cached) shouldBe false
-      }
+  // spec 022 5d: no trie is built under deferred merkleization, and a lone absence still gets a done marker (H1). The
+  // pruning mode is no part of it: every SNAP write goes to the position families, never to a node cache.
+  it should "know the marker cannot hold under deferred merkleization, and only there" taggedAs UnitTest in {
+    HealInvariant.canHold(deferredMerkleization = true) shouldBe false
+    HealInvariant.canHold(deferredMerkleization = false) shouldBe true
   }
 
   // spec 022 5d: a marker from before this version may have been standing when its run lost track, and this is the first
@@ -528,33 +467,12 @@ class InvariantMarkerSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
     source.batches.toSeq shouldBe Seq((true, Seq(Op(AppNs, delete = true, key(Keys.SnapHealInvariant)))))
   }
 
-  it should "stamp at a clean walk nowhere it cannot hold" taggedAs UnitTest in {
-    val h = new Harness(SNAPSyncConfig(deferredMerkleization = false, storageScheme = StorageScheme.Hash))
-    h.module.trieNodesCachedInMemory = true
+  it should "stamp at no clean walk under deferred merkleization: the marker neither stands nor is stamped there" taggedAs UnitTest in {
+    val h = new Harness(SNAPSyncConfig(deferredMerkleization = true))
     h.ready()
     h.module.healingCleanWalkRoot.set(root)
     h.call(_.completeHealingWalkClean())
-    h.module.validations shouldBe 1
     h.module.appStateStorage.hasSnapHealInvariant() shouldBe false
-  }
-
-  it should "stamp at a clean walk on Path under in-memory pruning: its nodes go to the Path families, not the cache" taggedAs UnitTest in {
-    val h = new Harness(SNAPSyncConfig(deferredMerkleization = false, storageScheme = StorageScheme.Path))
-    h.module.trieNodesCachedInMemory = true
-    h.ready()
-    h.module.healingCleanWalkRoot.set(root)
-    h.call(_.completeHealingWalkClean())
-    h.module.appStateStorage.hasSnapHealInvariant() shouldBe true
-  }
-
-  it should "stamp at no clean walk under deferred merkleization, on either scheme: the marker neither stands nor is stamped there" taggedAs UnitTest in {
-    Seq(StorageScheme.Hash, StorageScheme.Path).foreach { scheme =>
-      val h = new Harness(SNAPSyncConfig(deferredMerkleization = true, storageScheme = scheme))
-      h.ready()
-      h.module.healingCleanWalkRoot.set(root)
-      h.call(_.completeHealingWalkClean())
-      withClue(s"$scheme: ")(h.module.appStateStorage.hasSnapHealInvariant() shouldBe false)
-    }
   }
 
   // ---- clearDoneOnStart, and every other re-entry ----------------------------------------------------------------
@@ -625,7 +543,7 @@ class InvariantMarkerSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
       action = () => f(module)
       kit.run(PollHandshakedPeers)
 
-  "The healing orchestrator" should "stamp a datadir with no marker at the completion once the coordinator's clean full walk covered this root (Hash, T039)" taggedAs UnitTest in {
+  "The healing orchestrator" should "stamp a datadir with no marker at the completion once the coordinator's clean full walk covered this root (T039)" taggedAs UnitTest in {
     val h = new Harness()
     h.ready()
     h.module.healingCleanWalkRoot.set(root)
@@ -635,7 +553,7 @@ class InvariantMarkerSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
   }
 
   it should "stamp at the Path completion on the coordinator's clean full walk of this root (T039)" taggedAs UnitTest in {
-    val h = new Harness(SNAPSyncConfig(deferredMerkleization = false, storageScheme = StorageScheme.Path))
+    val h = new Harness(SNAPSyncConfig(deferredMerkleization = false))
     h.ready()
     h.module.healingCleanWalkRoot.set(root)
     h.call(_.completeHealingWalkClean())
@@ -797,19 +715,21 @@ class InvariantMarkerSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
       flushed: Option[CountDownLatch] = None
   ): (ActorRef[TrieNodeHealingCoordinator.Command], org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe[Command]) =
     val controller = createTestProbe[Command]()
-    val mpt = new TestMptStorage():
-      override def storeRawNodes(rawNodes: Seq[(ByteString, Array[Byte])]): Unit =
-        super.storeRawNodes(rawNodes)
-        flushed.foreach(_.countDown())
-    trie.nodes.filter(n => stored(n.label)).foreach(n => mpt.storeRawNodes(Seq(n.hash -> n.encoded.toArray)))
+    val positions = new PathNodeStorage(
+      new EphemDataSource(Map.empty):
+        override def update(updates: Seq[DataUpdate]): Unit =
+          super.update(updates)
+          flushed.foreach(_.countDown())
+    )
+    PathHealPresenceFixtures.seedPath(positions, trie.nodes.filter(n => stored(n.label)))
     val coordinator = HealingTrieFixtures.spawnCoordinator(
       stateRoot = trie.root.hash,
       networkPeerManager = peer.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = mpt,
       batchSize = 16,
       snapSyncController = controller.ref,
       bfsQueueStorageOpt = queue,
+      pathNodeStorageOpt = Some(positions),
       movingRootDeltaHeal = true,
       cleanWalkRoot = Some(cleanRoot)
     )
@@ -846,10 +766,8 @@ class InvariantMarkerSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
       stateRoot = trie.root.hash,
       networkPeerManager = peer.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       batchSize = 16,
       snapSyncController = controller.ref,
-      storageScheme = StorageScheme.Path,
       pathNodeStorageOpt = Some(pns),
       movingRootDeltaHeal = true,
       cleanWalkRoot = Some(cleanRoot)
@@ -955,7 +873,7 @@ class InvariantMarkerSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
     val cleanRoot = new AtomicReference[ByteString]()
     val (coordinator, controller) = spawnHealer(trie, Set.empty, peer, cleanRoot)
     coordinator ! TrieNodeHealingCoordinator.HealingForceComplete
-    // spec 022 T047: it abandons now on Hash too, since the controller's walk it relied on no longer runs.
+    // spec 022 T047: it abandons, since the controller's walk it relied on no longer runs.
     controller.fishForMessage(30.seconds) {
       case StateHealingAbandoned => FishingOutcomes.complete
       case _                     => FishingOutcomes.continueAndIgnore
@@ -1063,34 +981,29 @@ class InvariantMarkerSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
     Namespaces.nsSeq should contain(FrontierNs)
   }
 
-  /** A whole heal through the production factory: a walk finds a hole, it is healed and flushed, a clean walk ends it,
-    * and a re-peg follows. Since spec 022 slice 6c the coordinator holds no handle to CF `g`, so nothing it does can
-    * reach that family; what is left to pin is that the heal completes, and that a Path heal writes nothing through the
-    * trie store.
+  /** A whole heal through the production factory: a walk finds a hole, it is healed, a clean walk ends it, and a re-peg
+    * follows. Since spec 022 slice 6c the coordinator holds no handle to CF `g`, so nothing it does can reach that
+    * family; what is left to pin is that the heal completes.
     */
-  private def wholeHeal(scheme: StorageScheme): Unit =
+  private def wholeHeal(): Unit =
     val trie = PathHealPresenceFixtures.accountTrieOld()
     val after = PathHealPresenceFixtures.accountTrieNew()
     val peer = new ScriptedPeer(testKit)
     val controller = createTestProbe[Command]()
-    val mpt = new TrieStoreSpy
     val pns = new PathNodeStorage(new EphemDataSource(Map.empty))
     val hole = "leafY0"
     trie.nodes.filterNot(_.label == hole).foreach { n =>
-      if scheme == StorageScheme.Hash then mpt.seed(Seq(n.hash -> n.encoded.toArray))
-      else pns.writeNodesWithDeletes(Seq((n.accountHash, n.nibbles, n.encoded.toArray)), Nil)
+      pns.writeNodesWithDeletes(Seq((n.accountHash, n.nibbles, n.encoded.toArray)), Nil)
     }
-    val ingest = HealingTrieFixtures.healingIngest(pathNodeStore = Option.when(scheme == StorageScheme.Path)(pns))
+    val ingest = HealingTrieFixtures.healingIngest(pathNodeStore = Some(pns))
     val coordinator = testKit.spawn(
       new ChildFactories {}.trieNodeHealingCoordinator(
         stateRoot = trie.root.hash,
         networkPeerManager = peer.ref,
         requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-        mptStorage = mpt,
         batchSize = 16,
         snapSyncController = controller.ref,
         stateIngest = ingest,
-        storageScheme = scheme,
         movingRootDeltaHeal = true
       )
     )
@@ -1105,19 +1018,14 @@ class InvariantMarkerSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
     val probe = createTestProbe[actors.HealingStatistics]()
     coordinator ! TrieNodeHealingCoordinator.HealingGetProgress(probe.ref)
     probe.receiveMessage(30.seconds)
-    // spec 022 review beacon: `HealInvariant.canHold` says the Path scheme holds under in-memory pruning because its heal
-    // writes round the node cache, which is what this store is under that mode.
-    if scheme == StorageScheme.Path then
-      withClue("a Path heal writes nothing through the trie store: ")(mpt.writes shouldBe 0)
     testKit.stop(coordinator)
 
   // spec 022 T050a, hunter N3: what the old incarnation held was never on disk, so top-down discovery from the root finds
   // it again as absent, and nothing it wrote can be taken for what it did not.
-  private def restartedOverHeldNodes(scheme: StorageScheme): Unit =
+  private def restartedOverHeldNodes(): Unit =
     val trie = PathHealPresenceFixtures.accountTrieOld()
     val peer = new ScriptedPeer(testKit)
     val controller = createTestProbe[Command]()
-    val mpt = new TestMptStorage()
     val pns = new PathNodeStorage(new EphemDataSource(Map.empty))
     val coordinator = testKit.spawn(
       Behaviors
@@ -1126,13 +1034,11 @@ class InvariantMarkerSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
             stateRoot = trie.root.hash,
             networkPeerManager = peer.ref,
             requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-            mptStorage = mpt,
             batchSize = 16,
             snapSyncController = controller.ref,
             stateIngest = HealingTrieFixtures.healingIngest(
-              pathNodeStore = Option.when(scheme == StorageScheme.Path)(pns)
+              pathNodeStore = Some(pns)
             ),
-            storageScheme = scheme,
             movingRootDeltaHeal = true,
             currentRoot = Some(new AtomicReference(trie.root.hash))
           )
@@ -1157,36 +1063,17 @@ class InvariantMarkerSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
     }
     trie.nodes.foreach { n =>
       withClue(s"${n.label} is on disk: ") {
-        if scheme == StorageScheme.Hash then mpt.get(n.hash.toArray).hash.toSeq shouldBe n.hash.toSeq
-        else pns.readAccountNode(n.nibbles).map(ByteString(_)) shouldBe Some(ByteString(n.encoded.toArray))
+        pns.readAccountNode(n.nibbles).map(ByteString(_)) shouldBe Some(ByteString(n.encoded.toArray))
       }
     }
     testKit.stop(coordinator)
 
-  "A restarted healing coordinator" should "find again what the old incarnation held, and complete, under the Hash scheme (N3)" taggedAs UnitTest in {
-    restartedOverHeldNodes(StorageScheme.Hash)
+  "A restarted healing coordinator" should "find again what the old incarnation held, and complete (N3)" taggedAs UnitTest in {
+    restartedOverHeldNodes()
   }
 
-  it should "find again what the old incarnation held, and complete, under the Path scheme (N3)" taggedAs UnitTest in {
-    restartedOverHeldNodes(StorageScheme.Path)
-  }
-
-  it should "complete a whole heal from the production factory, under the Hash scheme" taggedAs UnitTest in {
-    wholeHeal(StorageScheme.Hash)
-  }
-
-  it should "complete a whole heal from the production factory, and write nothing through the trie store, under the Path scheme" taggedAs UnitTest in {
-    wholeHeal(StorageScheme.Path)
-  }
-
-  it should "get no write from a coordinator spawn under in-memory pruning (the old spawn-time clear)" taggedAs UnitTest in {
-    val h = new Harness()
-    h.module.trieNodesCachedInMemory = true
-    h.ready()
-    h.module.frontierWrites.clear()
-    h.call(_.startStateHealing())
-    h.module.trieNodeHealingCoordinator shouldBe defined
-    h.module.frontierWrites shouldBe empty
+  it should "complete a whole heal from the production factory" taggedAs UnitTest in {
+    wholeHeal()
   }
 
   // ---- the stamp and the import key: every step of a crash ---------------------------------------------------------
@@ -1253,18 +1140,11 @@ class InvariantMarkerControllerSpec
 
   private val pivot = BigInt(10_000)
 
-  private class Fixture(pruning: Option[PruningMode] = None) extends EphemBlockchainTestSetup with TestSyncConfig:
+  private class Fixture extends EphemBlockchainTestSetup with TestSyncConfig:
     implicit override lazy val classicSystem: org.apache.pekko.actor.ActorSystem =
       InvariantMarkerControllerSpec.this.system.classicSystem
 
-    private val stores = pruning match
-      case None => storagesInstance
-      case Some(mode) =>
-        new EphemDataSourceComponent
-          with LocalPruningConfigBuilder
-          with CheckpointImporterSpec.FixedPruningMode(mode)
-          with Storages.DefaultStorages
-          with com.chipprbots.ethereum.TestInstanceConfigProvider
+    private val stores = storagesInstance
     val appState: AppStateStorage = stores.storages.appStateStorage
     private val reader = BlockchainReader(stores.storages)
     private val writer = BlockchainWriter(stores.storages)
@@ -1284,10 +1164,13 @@ class InvariantMarkerControllerSpec
           this
     )
 
+    def placeRoot(root: ByteString): Unit = PlacedRoots.place(stores.storages.flatSlotStorage.dataSource, root)
+
     def storeState(trie: PathHealPresenceFixtures.Trie): Unit =
-      stores.storages.stateStorage
-        .getBackingStorage(pivot)
-        .storeRawNodes(trie.nodes.map(n => n.hash -> n.encoded.toArray))
+      PathHealPresenceFixtures.seedPath(
+        new PathNodeStorage(stores.storages.flatSlotStorage.dataSource),
+        trie.nodes
+      )
 
     /** Everything a run left behind before it reached healing, on `root`. */
     def resumableAt(root: ByteString): Unit =
@@ -1309,7 +1192,8 @@ class InvariantMarkerControllerSpec
         .commit()
 
     def spawn(
-        config: SNAPSyncConfig = SNAPSyncConfig(deferredMerkleization = false, movingRootDeltaHeal = true)
+        config: SNAPSyncConfig = SNAPSyncConfig(deferredMerkleization = false, movingRootDeltaHeal = true),
+        childFactories: ChildFactories = new ChildFactories {}
     ): TypedActorRef[SNAPSyncController.Command] =
       given ExecutionContext = system.executionContext
       val snap = testKit.spawn(
@@ -1326,7 +1210,8 @@ class InvariantMarkerControllerSpec
           config,
           system.classicSystem.scheduler,
           CacheBasedBlacklist.empty(100),
-          parent.ref
+          parent.ref,
+          childFactories = childFactories
         )
       )
       eventually(polled.get() should be >= 1)
@@ -1348,13 +1233,6 @@ class InvariantMarkerControllerSpec
   it should "not stamp a datadir with heal progress: only the repair pass may" taggedAs UnitTest in new Fixture:
     appState.markDatadirCreatedUnderInvariant().commit()
     resumableAt(ByteString(Array.fill[Byte](32)(0x11)))
-    spawn()
-    appState.hasSnapHealInvariant() shouldBe false
-
-  it should "clear a marker it finds under in-memory pruning, on the Hash scheme, and stamp nothing" taggedAs UnitTest in new Fixture(
-    Some(InMemoryPruning(10))
-  ):
-    appState.markDatadirCreatedUnderInvariant().and(appState.stampSnapHealInvariant()).commit()
     spawn()
     appState.hasSnapHealInvariant() shouldBe false
 
@@ -1423,10 +1301,13 @@ class InvariantMarkerControllerSpec
     appState.hasSnapHealInvariant() shouldBe true
 
   "A lazy hand-off" should "take away a marker it finds: what regular sync fetches on demand breaks the rule (T043)" taggedAs UnitTest in new Fixture:
-    val root: ByteString = ByteString(Array.fill[Byte](32)(0x11))
+    val root: ByteString = PlacedRoots.root(0x11)
+    placeRoot(root)
     appState.stampSnapHealInvariant().commit()
     resumableAt(root)
-    val snap: TypedActorRef[Command] = spawn()
+    // no real healer: over a present root and a standing marker it would call the heal complete, which keeps the marker
+    val snap: TypedActorRef[Command] =
+      spawn(childFactories = new RecordingChildFactories(testKit.createTestProbe[ChildSpawn]().ref))
     appState.hasSnapHealInvariant() shouldBe true
     snap ! SNAPSyncController.Start
     snap ! SNAPSyncController.HealingRootUnservable(root)
