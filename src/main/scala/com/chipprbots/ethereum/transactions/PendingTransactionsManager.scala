@@ -3364,7 +3364,10 @@ object PendingTransactionsManager:
         frames.filterNot(stx => kept.contains(stx.hash.value)).foreach { stx =>
           val why = TxAdmission.peerStatelessRejection(stx, head).getOrElse(TxAdmission.Rejection.InvalidSignature)
           metrics.rejected(why)
-          refusedFrames.add(stx.hash.value)
+          // One that carries ELIDED_FLAG can have the hash of a valid transaction, which must stay fetchable.
+          stx.tx match
+            case f: FrameTransaction if FrameTransaction.hasElidedProof(f) => ()
+            case _                                                         => refusedFrames.add(stx.hash.value)
           context.log.debug("Frame transaction {} refused: {}", stx.hash.toHex, why.message)
         }
 

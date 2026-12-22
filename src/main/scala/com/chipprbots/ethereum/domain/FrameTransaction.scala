@@ -212,11 +212,17 @@ trait FrameTransactionRules:
   /** `len(rlp(frame))`: the frame as the payload encodes it, proof bytes included. */
   def encodedFrameLength(f: Frame): Int = rlp.encode(frameItem(f, RLPValue(f.data.toArray))).length
 
-  /** The proof bytes of `f` that the floor prices at [[ProofFloorGasPerByte]]: those of a proof frame that targets a
-    * protocol verifier, which accepts only a valid proof of one length, so they cannot carry arbitrary data.
+  /** The verifiers whose proofs the floor prices at [[ProofFloorGasPerByte]]. Named, not [[ProtocolVerifiers]]: "A
+    * protocol verifier added later is not priced this way unless the proposal adding it says so" (execution-specs).
+    */
+  private val ProofFloorVerifiers: Set[Address] = Set(Secp256k1Verifier, LeanSphincsVerifier)
+
+  /** The proof bytes of `f` that the floor prices at [[ProofFloorGasPerByte]]: those of a proof frame that targets one
+    * of [[ProofFloorVerifiers]], each of which accepts only a valid proof of one length, so they cannot carry arbitrary
+    * data.
     */
   private def protocolProofLength(f: Frame): Int =
-    if f.isProof && f.target.exists(ProtocolVerifiers.contains) then f.data.length - proofStart(f.data) else 0
+    if f.isProof && f.target.exists(ProofFloorVerifiers.contains) then f.data.length - proofStart(f.data) else 0
 
   /** EIP-8141 "Gas Accounting" as execution-specs `calculate_frame_transaction_intrinsic_cost` has it at
     * tests-hegota-devnet@v1.0.0: every byte of every encoded frame costs [[FloorGasPerByte]], except the proof bytes
@@ -318,6 +324,9 @@ trait FrameTransactionRules:
         }
         ._2
 
+    // Computed once: each scans the calldata and encodes every frame.
+    lazy val reservation = executionReservation(tx)
+
     if tx.chainId >= BigInt(2).pow(256) then Some("chain id out of range")
     else if tx.maxFee >= FeeLimit || tx.maxPriorityFeePerGas >= FeeLimit then Some("fee out of range")
     else if frames.isEmpty || frames.size > MaxFrames then Some(s"frame count ${frames.size} not in 1..$MaxFrames")
@@ -329,13 +338,14 @@ trait FrameTransactionRules:
           Option.when(frames.count(isExpiryVerifierFrame) > 1)("more than one expiry verifier frame")
         )
         .orElse(
-          Option.when(executionReservation(tx) > TxMaxGasLimit)(
-            s"intrinsic and execution gas ${executionReservation(tx)} exceed TX_MAX_GAS_LIMIT"
+          Option.when(reservation > TxMaxGasLimit)(
+            s"intrinsic and execution gas $reservation exceed TX_MAX_GAS_LIMIT"
           )
         )
-        .orElse(
-          Option.when(maxGas(tx) > TxMaxTotalGasLimit)(s"max gas ${maxGas(tx)} exceeds TX_MAX_TOTAL_GAS_LIMIT")
-        )
+        .orElse {
+          val total = reservation + totalStateLimit(tx) // maxGas(tx)
+          Option.when(total > TxMaxTotalGasLimit)(s"max gas $total exceeds TX_MAX_TOTAL_GAS_LIMIT")
+        }
 
   // ── RLP ──
 
@@ -391,6 +401,13 @@ trait FrameTransactionRules:
     d.doFinal(out, 0, n)
     out
 
+  private def carriesElidedFlag(f: Frame): Boolean = f.isProof && (f.flags & ElidedFlag.toLong) != 0
+
+  /** Whether a proof frame of `tx` carries [[ElidedFlag]]. Such a transaction is invalid, but it can have the hash of a
+    * valid one, which must not be refused by that hash.
+    */
+  def hasElidedProof(tx: FrameTransaction): Boolean = tx.frames.exists(carriesElidedFlag)
+
   /** `0x06 || rlp(payload with each proof elided)`, the bytes [[signatureHash40]] hashes, as execution-specs
     * `compute_frame_signature_hash_40` has it at tests-hegota-devnet@v1.0.0. A proof frame's data becomes `claim ||
     * u32be(len(proof))`, the claim as encoded (both length bytes, before any message is resolved), and its flags gain
@@ -401,7 +418,7 @@ trait FrameTransactionRules:
     */
   def signingPreimage(tx: FrameTransaction): Array[Byte] =
     val elided = tx.frames.map { f =>
-      if !f.isProof || (f.flags & ElidedFlag.toLong) != 0 then frameItem(f, RLPValue(f.data.toArray))
+      if !f.isProof || carriesElidedFlag(f) then frameItem(f, RLPValue(f.data.toArray))
       else
         val end = proofStart(f.data)
         val proofLength = ByteBuffer.allocate(4).putInt(f.data.length - end).array

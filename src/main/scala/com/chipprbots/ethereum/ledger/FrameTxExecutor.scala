@@ -381,8 +381,9 @@ private[ledger] object FrameTxExecutor:
               FrameReceipt(FrameReceipt.Success, entry, f.stateLimit - left, Nil),
               false
             )
-          case FrameApproval.Outcome.Reverted => reverted(entry)
-          case FrameApproval.Outcome.Halted   => halted(OutOfStateGasText)
+          case FrameApproval.Outcome.Reverted      => reverted(entry)
+          case FrameApproval.Outcome.OutOfStateGas => halted(OutOfStateGasText)
+          case FrameApproval.Outcome.NonceOverflow => halted(FrameApproval.NonceOverflowHalt.reason)
 
     // "Default code", set-delegate operation (EIP-8141 @ 2a8d5a46; execution-specs `execute_default_set_delegate_code`).
     // Malformed data, a zero delegate, or no secp256k1 claim of the sender over the signature hash reverts, with the

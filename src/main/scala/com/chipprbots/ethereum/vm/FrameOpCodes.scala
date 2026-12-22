@@ -100,8 +100,9 @@ case object APPROVE extends OpCode(0xaa, 3, 0, _.G_zero):
           scope,
           state.stateGasReservoir
         ) match
-          case FrameApproval.Outcome.Reverted => state.revert(ByteString.empty)
-          case FrameApproval.Outcome.Halted   => state.copy(gas = 0).withError(OutOfGas)
+          case FrameApproval.Outcome.Reverted      => state.revert(ByteString.empty)
+          case FrameApproval.Outcome.OutOfStateGas => state.copy(gas = 0).withError(OutOfGas)
+          case FrameApproval.Outcome.NonceOverflow => state.copy(gas = 0).withError(FrameApproval.NonceOverflowHalt)
           case FrameApproval.Outcome.Approved(world, journal, left) =>
             state
               .chargeFrameStateGas(state.stateGasReservoir - left, None)

@@ -75,9 +75,10 @@ class Eip4758SendAllSpec extends AnyFlatSpec with Matchers with AmsterdamFixture
       pure: Boolean = false,
       gas: BigInt = 1_000_000,
       header: BlockHeader = bogotaHeader,
-      created: Set[Address] = Set.empty
+      created: Set[Address] = Set.empty,
+      tracer: Option[ExecutionTracer] = None
   ): ProgramResult[MockWorldState, MockStorage] =
-    new VM[MockWorldState, MockStorage].run(
+    new VM[MockWorldState, MockStorage](tracer).run(
       ProgramContext[MockWorldState, MockStorage](
         callerAddr = Origin,
         originAddr = Origin,
@@ -122,6 +123,15 @@ class Eip4758SendAllSpec extends AnyFlatSpec with Matchers with AmsterdamFixture
         r.logs shouldBe Seq(AmsterdamGas.transferLog(Victim, Beneficiary, Balance))
         r.addressesToDelete shouldBe empty
       }
+  }
+
+  it should "be named SENDALL in a struct log, and SELFDESTRUCT before Bogotá" taggedAs (VMTest, UnitTest) in {
+    def lastOp(header: BlockHeader): String =
+      val tracer = new StructLogTracer()
+      run(Victim, sweep, frameTx = false, header = header, tracer = Some(tracer))
+      tracer.getSteps.last.op
+    lastOp(bogotaHeader) shouldBe "SENDALL"
+    lastOp(amsterdamOnlyHeader) shouldBe "SELFDESTRUCT"
   }
 
   it should "keep an account created in the same transaction, which Amsterdam still deletes" taggedAs (

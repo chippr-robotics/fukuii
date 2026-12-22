@@ -393,7 +393,7 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       )
     val max = BigInt(2).pow(64) - 1
     approve(max - 1, 1) shouldBe a[FrameApproval.Outcome.Approved[?]]
-    approve(max, 1) shouldBe FrameApproval.Outcome.Halted
+    approve(max, 1) shouldBe FrameApproval.Outcome.NonceOverflow
     approve(max, Initial + 1) shouldBe FrameApproval.Outcome.Reverted // insolvent: refused before the nonce is read
   }
 
