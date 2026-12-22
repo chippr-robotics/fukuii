@@ -118,9 +118,10 @@ class StructLogTracer(
     */
   private def opName[W <: WorldStateProxy[W, S], S <: Storage[S]](opCode: OpCode, state: ProgramState[W, S]): String =
     opCode match
-      case SHA3                                      => "KECCAK256"
-      case DIFFICULTY if state.env.blockHeader.isPoS => "PREVRANDAO"
-      case _                                         => opCode.toString
+      case SHA3                                        => "KECCAK256"
+      case DIFFICULTY if state.env.blockHeader.isPoS   => "PREVRANDAO"
+      case SELFDESTRUCT if state.config.eip4758Enabled => "SENDALL"
+      case _                                           => opCode.toString
 
   override def onCallEnter(
       opCode: String,

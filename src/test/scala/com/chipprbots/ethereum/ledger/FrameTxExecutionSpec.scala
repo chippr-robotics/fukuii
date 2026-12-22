@@ -19,7 +19,10 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.vm.BlockAccessRecorder
 import com.chipprbots.ethereum.vm.EvmConfig
+import com.chipprbots.ethereum.vm.FrameApproval
 import com.chipprbots.ethereum.vm.FrameHalt
+import com.chipprbots.ethereum.vm.FrameJournal
+import com.chipprbots.ethereum.vm.FrameTxEnv
 import com.chipprbots.ethereum.vm.PrecompiledContracts
 
 /** The EIP-8141 frame loop (EIP-8141 @ 2a8d5a46), run whole blocks through the real VM and
@@ -343,6 +346,55 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
   ) in {
     val verify = frame(Frame.ModeVerify, Frame.ApprovePayment, None, 5000, 0)
     rejected(tx(Vector(verify)).copy(sender = Smart)) should include("VERIFY frame 0 failed")
+  }
+
+  /** Calls itself with one byte of calldata by `call`, and on that inner call runs APPROVE(0, 0, APPROVE_PAYMENT). */
+  private def selfCallingPayer(call: String): (Address, InMemoryWorldStateProxy) =
+    val payer = Address(0x9a1e)
+    val head = 4 + call.length / 2 + 1
+    val c = code(f"3660$head%02x57" + call + "00" + "5b" + f"60${Frame.ApprovePayment}%02x" + "5f5faa")
+    val w = withCode(world, payer, c)
+    (payer, w.saveAccount(payer, w.getAccount(payer).get.copy(balance = UInt256(Initial))))
+
+  private def paidThrough(call: String) =
+    val (payer, w) = selfCallingPayer(call)
+    val approveExecution = selfApprove.copy(flags = Frame.ApproveExecution)
+    val pay = frame(Frame.ModeDefault, Frame.ApprovePayment, Some(payer), 100000, 0)
+    val t = signed(Vector(proofPlaceholder, approveExecution, pay))
+    preparator.executeTransactions(Seq(SignedTransaction(t)), w, header)(using bogota)
+
+  "APPROVE in an inner call of a DEFAULT frame" should "approve payment in a CALL and halt in a STATICCALL" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // CALL(gas, ADDRESS, 0, 0, 1, 0, 0) and STATICCALL(gas, ADDRESS, 0, 1, 0, 0), the target calling itself
+    paidThrough("5f5f60015f5f305af1").fold(e => fail(e.reason), only(_).payer) shouldBe Address(0x9a1e)
+    paidThrough("5f5f60015f305afa").fold(_.reason, r => fail(s"executed: $r")) should include(
+      "no frame approved payment"
+    )
+  }
+
+  "A payment approval" should "halt when the sender's nonce is at its maximum, after every refusal check" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val t = tx(Vector(selfApprove))
+    def approve(nonce: BigInt, maxCost: BigInt) =
+      val w = world.saveAccount(senderAddress, Account(nonce = UInt256(nonce), balance = UInt256(Initial)))
+      val env =
+        FrameTxEnv(t, FrameTransaction.signatureHash40(t), 0, senderAddress, Set.empty, Vector.empty, maxCost, false)
+      FrameApproval.approve(
+        w,
+        env,
+        FrameJournal.Empty,
+        senderAddress,
+        UInt256(Frame.ApproveExecutionAndPayment),
+        200000
+      )
+    val max = BigInt(2).pow(64) - 1
+    approve(max - 1, 1) shouldBe a[FrameApproval.Outcome.Approved[?]]
+    approve(max, 1) shouldBe FrameApproval.Outcome.NonceOverflow
+    approve(max, Initial + 1) shouldBe FrameApproval.Outcome.Reverted // insolvent: refused before the nonce is read
   }
 
   "A refill of a slot an earlier frame created" should "lower the earlier frame's state gas, not credit the current pool" taggedAs (
@@ -947,35 +999,32 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     only(result).frames.slice(2, 4).map(_.status).forall(_ == 1) shouldBe true
     (result, created)
 
-  "A frame targeting a precompile" should "keep the deletions an earlier frame scheduled" taggedAs (
+  "SENDALL in a frame transaction" should "keep a contract that sweeps to itself in its own initcode (EIP-4758)" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    // Factory: CREATE(0, 30, 2) of the initcode 0x30ff, SELFDESTRUCT(ADDRESS). Since #12946 a SELFDESTRUCT in a frame
-    // transaction reverts its call frame (B-1013), here the initcode, so the CREATE fails and pushes 0: no account is
-    // left, as before, but because nothing was created rather than because a deletion was scheduled.
+    // Factory: CREATE(0, 30, 2) of the initcode 0x30ff, SENDALL(ADDRESS): the creation succeeds with no code, and
+    // nothing is deleted at the end of the transaction.
     val (result, created) = createThenPrecompile("6130ff5f52" + "6002601e5ff000", Vector.empty)
-    result.worldState.getAccount(created) shouldBe None
+    result.worldState.getAccount(created).map(a => (a.nonce, a.balance)) shouldBe Some((UInt256(1), UInt256(0)))
+    result.worldState.getCode(created) shouldBe ByteString.empty
   }
 
-  it should "leave a contract an earlier frame created in place when a later frame SELFDESTRUCTs it (EIP-8141 #12946)" taggedAs (
+  it should "leave a contract an earlier frame created in place when a later frame runs it" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
-    // Until #12946 this pinned EIP-6780 across frames: the created set reached the last frame, so SELFDESTRUCT deleted
-    // the new contract. SELFDESTRUCT now reverts its call frame in any frame transaction (B-1013, EELS#4199), so the
-    // contract the factory created keeps its code, its creation nonce and the 1 wei it held before the transaction.
-    // Factory: CREATE(0, 22, 10) of initcode RETURN(30, 2) over 0x30ff; the runtime 0x30ff is SELFDESTRUCT(ADDRESS).
+    // Factory: CREATE(0, 22, 10) of initcode RETURN(30, 2) over 0x30ff; the runtime 0x30ff is SENDALL(ADDRESS).
     val Factory = Address(Hex.decode("0000000000000000000000000000000000fac701"))
     val child = com.chipprbots.ethereum.jsonrpc.CallErrors.createAddress(Factory, 0)
-    val destroy = frame(Frame.ModeSender, 0, Some(child), 50000, 0)
+    val sweep = frame(Frame.ModeSender, 0, Some(child), 50000, 0)
     val (result, created) = createThenPrecompile(
       "6961" + "30ff5f526002601ef3" + "5f52" + "600a60165ff000",
-      Vector(destroy),
+      Vector(sweep),
       _.saveAccount(child, Account(nonce = UInt256(0), balance = UInt256(1)))
     )
     created shouldBe child
-    only(result).frames(4).status shouldBe 0 // the destroy frame's call reverted
+    only(result).frames(4).status shouldBe 1
     result.worldState.getCode(created) shouldBe ByteString(Hex.decode("30ff"))
     result.worldState.getAccount(created).map(a => (a.nonce, a.balance)) shouldBe Some((UInt256(1), UInt256(1)))
   }

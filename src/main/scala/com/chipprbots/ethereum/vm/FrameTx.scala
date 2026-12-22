@@ -69,13 +69,21 @@ object FrameJournal:
   */
 object FrameApproval:
 
+  /** Why a payment approval at the sender's maximum nonce halts the frame. */
+  val NonceOverflowHalt: FrameHalt = FrameHalt("nonce uint64 overflow")
+
   enum Outcome[+W]:
     /** The approval applied: the world after the nonce bump and the `max_cost` collection, the updated context, and the
       * frame's state gas left after any sender-account creation charge.
       */
     case Approved(world: W, journal: FrameJournal, stateGasLeft: BigInt)
     case Reverted
-    case Halted
+
+    /** The sender-account creation charge exceeds the frame's state gas. */
+    case OutOfStateGas
+
+    /** The sender's nonce is at its maximum ([[NonceOverflowHalt]]). */
+    case NonceOverflow
 
   def approve[W <: WorldStateProxy[W, S], S <: Storage[S]](
       world: W,
@@ -90,10 +98,13 @@ object FrameApproval:
     val s = scope.toBigInt
     val sender = env.tx.sender
     val target = env.resolvedTarget
-    // Payment: the sender-account creation charge, then the nonce bump, `payer`, and the `max_cost` collection.
+    // Payment, once no check refuses it: a halt when the sender's nonce has no room for the bump (earlier frames can
+    // reach the maximum by creating contracts), the sender-account creation charge, then the nonce bump, `payer`, and
+    // the `max_cost` collection.
     def pay(j: FrameJournal): Outcome[W] =
       val creation = if world.isAccountDead(sender) then FrameTransaction.NewAccountStateGas else BigInt(0)
-      if creation > stateGasLeft then Halted
+      if world.getAccount(sender).exists(_.nonce.toBigInt >= CreateOp.MaxNonce) then NonceOverflow
+      else if creation > stateGasLeft then OutOfStateGas
       else
         // execution-specs `increment_nonce` creates an absent sender (the creation charge above pays for it);
         // `increaseNonce` reads a guaranteed account, so the sender is created first.

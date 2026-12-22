@@ -107,6 +107,7 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
     given config: BlockchainConfig = EestBlockchainReplay
       .configFor(env.blockchainConfig, str(fixture \ "network"), bi(str(fixture \ "config" \ "chainid")))
       .flatMap(EestBlockchainReplay.withFixtureBlobSchedule(_, fixture))
+      .map(EestBlockchainReplay.withHegotaDevnet0Predeploys)
       .fold(err => throw new IllegalStateException(err), identity)
 
     val genesis: Block =

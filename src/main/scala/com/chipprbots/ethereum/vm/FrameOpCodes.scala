@@ -64,7 +64,11 @@ object FrameOpCodes:
   ): ProgramState[W, S] =
     state.withError(FrameHalt(why))
 
-/** APPROVE (0xaa): `offset`, `length`, `scope`. Exits the call frame like RETURN and updates the approval context. */
+/** APPROVE (0xaa): `offset`, `length`, `scope`. Exits the call frame like RETURN and updates the approval context. Only
+  * a VERIFY frame lets it write in a static context: in any other frame a static context is a call's own, and APPROVE
+  * halts there like any other write, once its operands and memory are paid for (execution-specs `approve` at
+  * tests-hegota-devnet@v1.0.0).
+  */
 case object APPROVE extends OpCode(0xaa, 3, 0, _.G_zero):
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     state.env.frameTx match
@@ -78,26 +82,31 @@ case object APPROVE extends OpCode(0xaa, 3, 0, _.G_zero):
         val size = stack.int31At(1)
         val scope = stack.peek(2)
         stack.drop(3)
-        // An owned copy, for reason (R), retention, as RETURN's (memory.md Rule M4, RP-5 B12): this frame is ending.
-        val ret = if empty then ByteString.empty else state.memory.copyOut(offset, size)
         if !empty then state.memory.expand(offset + size)
-        FrameApproval.approve(
-          state.world,
-          env,
-          state.frameJournal,
-          state.ownAddress,
-          scope,
-          state.stateGasReservoir
-        ) match
-          case FrameApproval.Outcome.Reverted => state.revert(ByteString.empty)
-          case FrameApproval.Outcome.Halted   => state.copy(gas = 0).withError(OutOfGas)
-          case FrameApproval.Outcome.Approved(world, journal, left) =>
-            state
-              .chargeFrameStateGas(state.stateGasReservoir - left, None)
-              .withWorld(world)
-              .copy(frameJournal = journal)
-              .withReturnData(ret)
-              .halt
+        if state.staticCtx && env.frame.mode != Frame.ModeVerify then
+          state.withError(OpCodeNotAvailableInStaticContext(code))
+        else
+          FrameApproval.approve(
+            state.world,
+            env,
+            state.frameJournal,
+            state.ownAddress,
+            scope,
+            state.stateGasReservoir
+          ) match
+            case FrameApproval.Outcome.Reverted      => state.revert(ByteString.empty)
+            case FrameApproval.Outcome.OutOfStateGas => state.copy(gas = 0).withError(OutOfGas)
+            case FrameApproval.Outcome.NonceOverflow => state.copy(gas = 0).withError(FrameApproval.NonceOverflowHalt)
+            case FrameApproval.Outcome.Approved(world, journal, left) =>
+              // An owned copy, for reason (R), retention, as RETURN's (memory.md Rule M4, RP-5 B12): this frame is
+              // ending. Made only here: a refused approval returns nothing, and must not pay for a copy.
+              val ret = if empty then ByteString.empty else state.memory.copyOut(offset, size)
+              state
+                .chargeFrameStateGas(state.stateGasReservoir - left, None)
+                .withWorld(world)
+                .copy(frameJournal = journal)
+                .withReturnData(ret)
+                .halt
 
   protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
     state.config.calcMemCost(state.memory.size, state.stack.peek(0), state.stack.peek(1))

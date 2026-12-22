@@ -1,5 +1,7 @@
 package com.chipprbots.ethereum.domain
 
+import java.nio.ByteBuffer
+
 import org.apache.pekko.util.ByteString
 
 import org.bouncycastle.crypto.digests.SHAKEDigest
@@ -78,6 +80,9 @@ trait FrameTransactionRules:
   val ExpiryDataLength: Int = 8
   val MaxFrames: Int = 64
 
+  /** `ELIDED_FLAG`: marks a proof frame whose proof is elided, in the signature hash's preimage only. */
+  val ElidedFlag: BigInt = 0x40
+
   /** "Default code", set-delegate operation (EIP-7851's ECDSA-disabled delegation for a sender without code): a SENDER
     * frame at the sender whose data starts with `keccak256("setDelegate(address)")[0:4]`, and is exactly the selector
     * and a 20-byte delegate.
@@ -94,16 +99,21 @@ trait FrameTransactionRules:
 
   // ── Referenced from other EIPs (EIP-8141 "Constants") ──
   val TxMaxGasLimit: BigInt = 16777216 // EIP-7825
+  val TxMaxTotalGasLimit: BigInt = BigInt(2).pow(32) - 1 // EIP-8037, on `max_gas`
   val TxValueCost: BigInt = 6000 // EIP-2780
   val Cpsb: BigInt = 1530 // EIP-8037
   val StateBytesPerNewAccount: BigInt = 120 // EIP-8037
   val StandardTokenCost: BigInt = 4 // EIP-7976
   val TotalCostFloorPerToken: BigInt = 16 // EIP-7976
   val FloorGasPerByte: BigInt = 4 * TotalCostFloorPerToken // EIP-8141 `FLOOR_GAS_PER_BYTE` (64)
+  val ProofFloorGasPerByte: BigInt = 48 // EIP-8141 `PROOF_FLOOR_GAS_PER_BYTE`, tests-hegota-devnet@v1.0.0
   val GasPerBlob: BigInt = 131072 // EIP-4844
   val NewAccountStateGas: BigInt = StateBytesPerNewAccount * Cpsb
 
   private val Uint64Limit: BigInt = BigInt(2).pow(64)
+
+  /** Both fee fields fit 128 bits, so no fee product overflows 256 (`validate_frame_transaction`). */
+  private val FeeLimit: BigInt = BigInt(2).pow(128)
 
   // ── Claims (EIP-8141 @ e20631d9 "Proof Frames"; EIPs PR-12931) ──
 
@@ -202,12 +212,26 @@ trait FrameTransactionRules:
   /** `len(rlp(frame))`: the frame as the payload encodes it, proof bytes included. */
   def encodedFrameLength(f: Frame): Int = rlp.encode(frameItem(f, RLPValue(f.data.toArray))).length
 
-  /** EIP-8141 @ 2a8d5a46 "Gas Accounting": `FRAME_TX_INTRINSIC_COST + FLOOR_GAS_PER_BYTE * sum(len(rlp(frame)))`. Every
-    * byte of every encoded frame is priced at the floor; the per-frame and value costs stay out of it (execution-specs
-    * `calculate_frame_transaction_intrinsic_cost`, `content_bytes`).
+  /** The verifiers whose proofs the floor prices at [[ProofFloorGasPerByte]]. Named, not [[ProtocolVerifiers]]: "A
+    * protocol verifier added later is not priced this way unless the proposal adding it says so" (execution-specs).
+    */
+  private val ProofFloorVerifiers: Set[Address] = Set(Secp256k1Verifier, LeanSphincsVerifier)
+
+  /** The proof bytes of `f` that the floor prices at [[ProofFloorGasPerByte]]: those of a proof frame that targets one
+    * of [[ProofFloorVerifiers]], each of which accepts only a valid proof of one length, so they cannot carry arbitrary
+    * data.
+    */
+  private def protocolProofLength(f: Frame): Int =
+    if f.isProof && f.target.exists(ProofFloorVerifiers.contains) then f.data.length - proofStart(f.data) else 0
+
+  /** EIP-8141 "Gas Accounting" as execution-specs `calculate_frame_transaction_intrinsic_cost` has it at
+    * tests-hegota-devnet@v1.0.0: every byte of every encoded frame costs [[FloorGasPerByte]], except the proof bytes
+    * sent to a protocol verifier, which cost [[ProofFloorGasPerByte]]. The per-frame and value costs stay out of it.
     */
   def calldataFloorGas(tx: FrameTransaction): BigInt =
-    IntrinsicCost + FloorGasPerByte * tx.frames.map(f => BigInt(encodedFrameLength(f))).sum
+    val proofBytes = tx.frames.map(f => BigInt(protocolProofLength(f))).sum
+    val otherBytes = tx.frames.map(f => BigInt(encodedFrameLength(f))).sum - proofBytes
+    IntrinsicCost + FloorGasPerByte * otherBytes + ProofFloorGasPerByte * proofBytes
 
   def maxGas(tx: FrameTransaction): BigInt =
     standardGasLimit(tx).max(calldataFloorGas(tx) + totalStateLimit(tx))
@@ -300,9 +324,11 @@ trait FrameTransactionRules:
         }
         ._2
 
+    // Computed once: each scans the calldata and encodes every frame.
+    lazy val reservation = executionReservation(tx)
+
     if tx.chainId >= BigInt(2).pow(256) then Some("chain id out of range")
-    else if tx.maxFee >= BigInt(2).pow(256) || tx.maxPriorityFeePerGas >= BigInt(2).pow(256) then
-      Some("fee out of range")
+    else if tx.maxFee >= FeeLimit || tx.maxPriorityFeePerGas >= FeeLimit then Some("fee out of range")
     else if frames.isEmpty || frames.size > MaxFrames then Some(s"frame count ${frames.size} not in 1..$MaxFrames")
     else if tx.blobVersionedHashes.exists(h => h.value.head != 0x01) then Some("blob versioned hash version")
     else
@@ -312,10 +338,14 @@ trait FrameTransactionRules:
           Option.when(frames.count(isExpiryVerifierFrame) > 1)("more than one expiry verifier frame")
         )
         .orElse(
-          Option.when(executionReservation(tx) > TxMaxGasLimit)(
-            s"intrinsic and execution gas ${executionReservation(tx)} exceed TX_MAX_GAS_LIMIT"
+          Option.when(reservation > TxMaxGasLimit)(
+            s"intrinsic and execution gas $reservation exceed TX_MAX_GAS_LIMIT"
           )
         )
+        .orElse {
+          val total = reservation + totalStateLimit(tx) // maxGas(tx)
+          Option.when(total > TxMaxTotalGasLimit)(s"max gas $total exceeds TX_MAX_TOTAL_GAS_LIMIT")
+        }
 
   // ── RLP ──
 
@@ -323,10 +353,10 @@ trait FrameTransactionRules:
 
   private def addressOrEmpty(a: Option[Address]): RLPValue = RLPValue(a.map(_.toArray).getOrElse(Array.emptyByteArray))
 
-  private def frameItem(f: Frame, data: RLPEncodeable): RLPList =
+  private def frameItem(f: Frame, data: RLPEncodeable, extraFlags: BigInt = 0): RLPList =
     RLPList(
       int(Frame.unsigned(f.mode)),
-      int(Frame.unsigned(f.flags)),
+      int(Frame.unsigned(f.flags) | extraFlags),
       addressOrEmpty(f.target),
       RLPList(int(f.executionLimit), int(f.stateLimit)),
       int(f.value),
@@ -371,17 +401,28 @@ trait FrameTransactionRules:
     d.doFinal(out, 0, n)
     out
 
-  /** `0x06 || rlp(payload with each proof elided)`, the bytes [[signatureHash40]] hashes. A proof frame's data is
-    * elided to `[claim, len(proof)]`, the claim as encoded (both length bytes, before any message is resolved).
+  private def carriesElidedFlag(f: Frame): Boolean = f.isProof && (f.flags & ElidedFlag.toLong) != 0
+
+  /** Whether a proof frame of `tx` carries [[ElidedFlag]]. Such a transaction is invalid, but it can have the hash of a
+    * valid one, which must not be refused by that hash.
+    */
+  def hasElidedProof(tx: FrameTransaction): Boolean = tx.frames.exists(carriesElidedFlag)
+
+  /** `0x06 || rlp(payload with each proof elided)`, the bytes [[signatureHash40]] hashes, as execution-specs
+    * `compute_frame_signature_hash_40` has it at tests-hegota-devnet@v1.0.0. A proof frame's data becomes `claim ||
+    * u32be(len(proof))`, the claim as encoded (both length bytes, before any message is resolved), and its flags gain
+    * [[ElidedFlag]], which no valid frame carries: a preimage with an elided proof never encodes a valid transaction. A
+    * proof frame that already carries the flag (an invalid transaction) is hashed as it is, so it does not share the
+    * hash of the valid transaction it differs from by the flag alone; the vector `mixed-stripped`, an elided form
+    * itself, hashes to its complete form's hash.
     */
   def signingPreimage(tx: FrameTransaction): Array[Byte] =
     val elided = tx.frames.map { f =>
-      if !f.isProof then frameItem(f, RLPValue(f.data.toArray))
+      if !f.isProof || carriesElidedFlag(f) then frameItem(f, RLPValue(f.data.toArray))
       else
         val end = proofStart(f.data)
-        val claim = f.data.take(end)
-        val proof = f.data.drop(end)
-        frameItem(f, RLPList(RLPValue(claim.toArray), int(BigInt(proof.length))))
+        val proofLength = ByteBuffer.allocate(4).putInt(f.data.length - end).array
+        frameItem(f, RLPValue(f.data.take(end).toArray ++ proofLength), extraFlags = ElidedFlag)
     }
     Type +: rlp.encode(payloadWith(tx, elided))
 

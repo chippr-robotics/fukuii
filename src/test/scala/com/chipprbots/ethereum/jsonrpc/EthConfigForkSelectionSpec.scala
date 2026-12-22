@@ -167,8 +167,8 @@ class EthConfigForkSelectionSpec
     bogota.blobSchedule.value shouldBe BlobScheduleConfig(BigInt(14), BigInt(21), BigInt(11684671))
     bogota.precompiles shouldBe amsterdam.precompiles
     bogota.systemContracts shouldBe amsterdam.systemContracts ++ Map(
-      "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS" -> Address("0x0000A087e18201ADFAb5f03b33Cb571F7E158344"),
-      "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS" -> Address("0x00001d225e8c1148b8f9C412a514727f9808ee20")
+      "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS" -> Address("0x8874C93c00294137fc7f76089058d1cdf40A8483"),
+      "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS" -> Address("0xB02e5E352e1aBbD14eBB6968110CAc90270b8483")
     )
     bogota.systemContracts.keySet should contain("BUILDER_DEPOSIT_CONTRACT_ADDRESS")
     amsterdam.systemContracts.keySet should not contain "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS"

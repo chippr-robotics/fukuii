@@ -161,7 +161,7 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
             // the call's own log, told to a tracer as the call starts (it precedes the logs its code emits)
             if transferLogs.nonEmpty then tracer.foreach(t => transferLogs.foreach(t.onLog))
 
-            if PrecompiledContracts.isDefinedAt(context1) then
+            if PrecompiledContracts.isDefinedAt(context1) && !delegates(context1, world1, recipientAddr) then
               // Spec 021 S4, Rule M7: the precompile's output is always owned. Its input is a view of the caller's
               // memory, and the identity precompile returns that input: left as is, RETURNDATA would alias the caller's
               // buffer, and the caller's next write would change what RETURNDATACOPY reads; before Byzantium and
@@ -178,7 +178,7 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
               if transferLogs.isEmpty then precompileResult
               else precompileResult.copy(logs = transferLogs ++ precompileResult.logs)
             else
-              val (code, codeHash, delegationTarget) = resolveCode(context1.evmConfig, world1, recipientAddr)
+              val (code, codeHash, delegationTarget) = resolveCode(context1, world1, recipientAddr)
               ImportProfile.frame()
               val env = ExecEnv(context1, code, ownerAddr, codeHash)
 
@@ -201,16 +201,24 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
           )
     result
 
+  /** Whether the account at a precompile's address carries a delegation indicator, which a call then follows in place
+    * of the precompile (execution-specs `resolve_delegated_code_address` at tests-hegota-devnet@v1.0.0). Bogotá only,
+    * and only a genesis can put one there: no key signs for a precompile's address.
+    */
+  private def delegates(context: PC, world: W, addr: Address): Boolean =
+    context.evmConfig.eip8141Enabled && context.evmConfig.isDelegationIndicator(world.getCode(addr))
+
   /** EIP-7702: Resolve delegation code one level deep. If the account has a delegation prefix (0xef0100), load the
     * target's code instead. Only once EIP-7702 is active (`eip7702Enabled`: Prague on ETH; on ETC at Frames, not yet
     * implemented) — before that the account's own code runs, and its leading 0xEF is an undefined opcode (go-ethereum
     * `resolveCode` gates on `IsPrague`; core-geth has no EIP-7702 at all).
     */
   private def resolveCode(
-      config: EvmConfig,
+      context: PC,
       world: W,
       addr: Address
   ): (ByteString, Option[ByteString], Option[Address]) =
+    val config = context.evmConfig
     val (code, hash) = world.getCodeAndHash(addr)
     if !config.eip7702Enabled then (code, hash, None)
     else
@@ -218,10 +226,13 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
       // the target's code and the address the frame must warm (it used to be parsed from a second getCode).
       // EIP-7851: from Bogotá an ECDSA-disabled indicator (`0xef0101`) executes its delegate's code too.
       config.delegationTarget(code) match
-        // EIP-8141: a delegation to a protocol verifier resolves to empty code, as one to a precompile does.
+        // EIP-8141: a delegation to a protocol verifier resolves to empty code, as one to a precompile does, whatever
+        // the target's account holds (execution-specs `disable_precompiles`; no chain can deploy code at either, so
+        // only a genesis or a fixture shows it). `isDefinedAt` honours an eth_call or eth_simulateV1 override that
+        // moves or replaces the precompile.
         case Some(target)
-            if config.eip8141Enabled && com.chipprbots.ethereum.domain.FrameTransaction.ProtocolVerifiers
-              .contains(target) =>
+            if config.eip8141Enabled && (com.chipprbots.ethereum.domain.FrameTransaction.ProtocolVerifiers
+              .contains(target) || PrecompiledContracts.isDefinedAt(context.copy(recipientAddr = Some(target)))) =>
           (ByteString.empty, None, Some(target))
         case Some(target) =>
           val (targetCode, targetHash) = world.getCodeAndHash(target)

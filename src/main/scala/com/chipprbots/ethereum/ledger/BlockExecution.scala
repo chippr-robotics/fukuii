@@ -1109,17 +1109,17 @@ object BlockExecution:
   val BuilderExitQueueAddress: Address = Address("0x000064D678505ad48F8cCb093BC65613800E8282")
 
   /** EIP-8483: the validator PQ registration request predeploy's DEFAULT address, execution-specs'
-    * `VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS` at the hegota-devnet-0 commit (fork.py). PROVISIONAL: the
-    * EIP leaves it TBD (to be fixed by the EIP-7997 CREATE2 salt) and genesis-generator#358 may move it, so execution
-    * never reads this directly: resolve with [[validatorPqRegistrationAddressFor]], which a chain conf overrides.
+    * `VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS` at tests-hegota-devnet@v1.0.0 (fork.py). PROVISIONAL: it
+    * moved between hegota-devnet-0, whose chain conf declares its own, and hegota-devnet-1, so execution never reads
+    * this directly: resolve with [[validatorPqRegistrationAddressFor]], which a chain conf overrides.
     */
-  val ValidatorPqRegistrationAddress: Address = Address("0x0000A087e18201ADFAb5f03b33Cb571F7E158344")
+  val ValidatorPqRegistrationAddress: Address = Address("0x8874C93c00294137fc7f76089058d1cdf40A8483")
 
   /** EIP-8483: the builder PQ registration request predeploy's DEFAULT address, execution-specs'
     * `BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS`. PROVISIONAL, as [[ValidatorPqRegistrationAddress]]; resolve
     * with [[builderPqRegistrationAddressFor]].
     */
-  val BuilderPqRegistrationAddress: Address = Address("0x00001d225e8c1148b8f9C412a514727f9808ee20")
+  val BuilderPqRegistrationAddress: Address = Address("0xB02e5E352e1aBbD14eBB6968110CAc90270b8483")
 
   /** EIP-8483 validator PQ registration predeploy of the chain being executed: its
     * `validator-pq-registration-request-predeploy-address` if declared, otherwise [[ValidatorPqRegistrationAddress]].

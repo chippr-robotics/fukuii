@@ -179,7 +179,7 @@ object EvmConfig:
       config = config
         .copy(feeSchedule = new FeeSchedule.AmsterdamFeeSchedule, opCodeList = BogotaOpCodes)
         .withAmsterdamEips
-        .copy(eip8141Enabled = true, eip8151Enabled = true, eip7851Enabled = true)
+        .copy(eip8141Enabled = true, eip8151Enabled = true, eip7851Enabled = true, eip4758Enabled = true)
     config
 
   /** returns the evm config that should be used for given block
@@ -463,7 +463,12 @@ case class EvmConfig(
       * pending indicator that the top-level frame writes when it ends successfully (`VM.run`). Set by the Bogotá
       * overlay only.
       */
-    eip7851Enabled: Boolean = false
+    eip7851Enabled: Boolean = false,
+    /** EIP-4758 (ETH Bogotá, execution-specs `sendall` at tests-hegota-devnet@v1.0.0): 0xff sends the balance and
+      * halts, in every transaction type, and never deletes the account, not even one created in the same transaction.
+      * Its gas and its transfer log are SELFDESTRUCT's at Amsterdam. Set by the Bogotá overlay only.
+      */
+    eip4758Enabled: Boolean = false
 ):
 
   import feeSchedule.*
