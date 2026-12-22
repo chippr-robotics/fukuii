@@ -283,6 +283,10 @@ nav:
       - EIP-2124 Implementation: analysis/EIP-2124_IMPLEMENTATION_ANALYSIS.md
       - RLPx Handshake Analysis: analysis/RLPX_HANDSHAKE_AND_MESSAGE_ENCODING_ANALYSIS.md
       - RLPx Hello Regression: analysis/rlpx-hello-regression.md
+    - Research:
+      - research/README.md
+      - Post-Quantum Keystore Options: research/post-quantum-keystore-options.md
+      - Post-Quantum Network Layer: research/post-quantum-network-layer.md
     - Reviews:
       - Compression Fix: reviews/COMPRESSION_FIX_WIRE_PROTOCOL.md
       - Run 007 Investigation: reviews/RUN_007_INVESTIGATION_SUMMARY.md
