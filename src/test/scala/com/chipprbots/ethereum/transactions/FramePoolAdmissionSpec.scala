@@ -205,7 +205,34 @@ class FramePoolAdmissionSpec extends AnyFlatSpec with Matchers:
     FramePoolAdmission.claimRejection(both, warmAccess) shouldBe Some(Rejection.FrameClaim(proofs(0)))
   }
 
-  it should "not judge a proof frame to a contract verifier: its claim needs EVM execution (slice P5)" taggedAs UnitTest in {
+  "the public mempool's shape" should "be proofs to protocol verifiers, an expiry frame, then one self-paying VERIFY (B-1108)" taggedAs UnitTest in {
+    import FrameTestTxs.call
+    import FrameTestTxs.onlyVerifyThenPay
+    import FrameTestTxs.selfVerify as selfPaying
+    val base = signedSelfRelay
+    def shape(frames: Frame*) = base.copy(frames = frames.toVector)
+    val toVerifier = base.frames(0)
+    val toContract = toVerifier.copy(target = Some(Address(0xc0de)))
+    val propagated = Seq(
+      shape(selfPaying()),
+      shape(toVerifier, selfPaying(), call()),
+      shape(toVerifier, toVerifier, FrameTestTxs.expiry(1), selfPaying(), call())
+    )
+    val local = Seq(
+      shape(toContract, selfPaying(), call()),
+      shape(toVerifier, toContract, selfPaying(), call()),
+      shape(toVerifier, FrameTestTxs.deploy(), selfPaying(), call()),
+      shape((toVerifier +: onlyVerifyThenPay(Address(0x9a7)) :+ call())*)
+    )
+    propagated.map(FramePoolAdmission.propagates) shouldBe propagated.map(_ => true)
+    // this pool takes each of them, and propagates none
+    local.map(FramePoolAdmission.classify(_).isRight) shouldBe local.map(_ => true)
+    local.map(FramePoolAdmission.propagates) shouldBe local.map(_ => false)
+    // over a gas cap
+    FramePoolAdmission.propagates(shape(selfPaying(exec = 100_001))) shouldBe false
+  }
+
+  "the claims" should "not judge a proof frame to a contract verifier: its claim needs EVM execution (slice P5)" taggedAs UnitTest in {
     // a garbage proof to a contract verifier, then one to the secp256k1 verifier that cannot hold: only the second is
     // judged
     val toContract = proof.copy(target = Some(Address(0xc0de)))

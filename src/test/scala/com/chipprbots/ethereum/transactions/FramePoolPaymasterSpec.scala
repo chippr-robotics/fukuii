@@ -31,6 +31,7 @@ import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.PeerEventBusActor
 import com.chipprbots.ethereum.network.PeerId
 import com.chipprbots.ethereum.network.PeerManagerActor
+import com.chipprbots.ethereum.network.p2p.messages.ETHPackets
 import com.chipprbots.ethereum.security.SecureRandomBuilder
 import com.chipprbots.ethereum.testing.Tags.UnitTest
 import com.chipprbots.ethereum.transactions.FrameTestTxs.*
@@ -164,11 +165,12 @@ class FramePoolPaymasterSpec
     val simulator = new FramePrefixSimulator(reader, codeStorage)
     val metrics = new TxPoolMetrics
     val peerManager: TestProbe[PeerManagerActor.Command] = createTestProbe[PeerManagerActor.Command]()
+    val network: TestProbe[NetworkPeerManagerActor.Command] = createTestProbe[NetworkPeerManagerActor.Command]()
     val ref: ActorRef[Command] = spawn(
       PendingTransactionsManager(
         poolConfig(unpaidBuilds),
         peerManager.ref,
-        createTestProbe[NetworkPeerManagerActor.Command]().ref,
+        network.ref,
         createTestProbe[PeerEventBusActor.Command]().ref,
         spawn(Topic[NewPendingTransaction](s"pending-${java.util.UUID.randomUUID()}")),
         blockchainReader = reader,
@@ -443,6 +445,25 @@ class FramePoolPaymasterSpec
     pool.peerManager.expectNoMessage(100.millis)
   }
 
+  "a frame tx with a separate payer" should "be pooled for this node's blocks and stay off the wire (B-1108)" taggedAs UnitTest in {
+    val (a, c) = (newKey(), newKey())
+    val pool = new Pool(paymasters() ++ Map(Address(a) -> eoa(), Address(c) -> eoa(Rich)))
+    val viaPaymaster = sponsored(a, Paymaster)
+    val selfPaid = signed(c, chainId, Seq(selfVerify(), call()))
+    pool.submit(viaPaymaster) shouldBe Right(())
+    pool.submit(selfPaid) shouldBe Right(())
+    pool.pooled shouldBe stx(viaPaymaster, selfPaid)
+    // the pool answers for both; only the one of the public mempool's shape is served
+    pool.ref ! ServePooledTransactions(
+      7,
+      Seq(viaPaymaster, selfPaid).map(SignedTransaction(_).payloadHash.value),
+      PeerId("p")
+    )
+    pool.network.expectMessageType[NetworkPeerManagerActor.SendMessageCmd](5.seconds).message.underlyingMsg match
+      case ETHPackets.PooledTransactions(_, txs, _, _) => txs shouldBe Seq(SignedTransaction(selfPaid))
+      case other                                       => fail(s"unexpected $other")
+  }
+
   "a peer's replacement" should "move the reservation when it changes the payer, as a local one does (B-889)" taggedAs UnitTest in {
     val (a, c) = (newKey(), newKey())
     val pool = new Pool(paymasters() ++ Map(Address(a) -> eoa(), Address(c) -> eoa()))
@@ -531,7 +552,7 @@ class FramePoolPaymasterSpec
     val pool = new Pool(paymasters() + (Address(a) -> eoa()))
     val tx = sponsored(a, Paymaster)
     pool.submit(tx) shouldBe Right(())
-    val hash = SignedTransaction(tx).hash.value
+    val hash = SignedTransaction(tx).payloadHash.value
     def parent(i: Int) = ByteString(Array.fill[Byte](32)(i.toByte))
     // unpaid, unpaid, then a payload build that includes it: the count starts again
     pool.ref ! FrameBuildUnpaid(hash, parent(1))
@@ -546,12 +567,37 @@ class FramePoolPaymasterSpec
     pool.rejected.get("FrameUnpaidBuilds") shouldBe Some(1L)
   }
 
+  it should "not be counted unpaid, or paid, for a report of another copy's bytes (B-1110)" taggedAs UnitTest in {
+    val a = newKey()
+    val pool = new Pool(paymasters() + (Address(a) -> eoa()))
+    val tx = sponsored(a, Paymaster)
+    pool.submit(tx) shouldBe Right(())
+    val pooled = SignedTransaction(tx)
+    // the same transaction hash with another proof: a copy this pool held before, say
+    val proof = tx.frames(0)
+    val copy = SignedTransaction(
+      tx.copy(frames =
+        tx.frames.updated(0, proof.copy(data = proof.data.dropRight(1) ++ ByteString((proof.data.last ^ 1).toByte)))
+      )
+    )
+    copy.hash shouldBe pooled.hash
+    copy.payloadHash should not be pooled.payloadHash
+    def parent(i: Int) = ByteString(Array.fill[Byte](32)(i.toByte))
+    (1 to 3).foreach(i => pool.ref ! FrameBuildUnpaid(copy.payloadHash.value, parent(i)))
+    pool.pooled shouldBe stx(tx)
+    (1 to 2).foreach(i => pool.ref ! FrameBuildUnpaid(pooled.payloadHash.value, parent(i)))
+    pool.ref ! FrameBuildPaid(Set(copy.payloadHash.value))
+    pool.pooled shouldBe stx(tx)
+    pool.ref ! FrameBuildUnpaid(pooled.payloadHash.value, parent(3))
+    eventually(pool.pooled shouldBe empty)
+  }
+
   it should "be evicted after frame-unpaid-builds (3) distinct parents" taggedAs UnitTest in {
     val (a, b) = (newKey(), newKey())
     val pool = new Pool(paymasters() + (Address(a) -> eoa()) + (Address(b) -> eoa()))
     val tx = sponsored(a, Paymaster)
     pool.submit(tx) shouldBe Right(())
-    val hash = SignedTransaction(tx).hash.value
+    val hash = SignedTransaction(tx).payloadHash.value
     def parent(i: Int) = ByteString(Array.fill[Byte](32)(i.toByte))
     // a rebuild on the same parent counts once
     (1 to 2).foreach(_ => pool.ref ! FrameBuildUnpaid(hash, parent(1)))
@@ -570,7 +616,7 @@ class FramePoolPaymasterSpec
     val pool = new Pool(paymasters() + (Address(a) -> eoa()), unpaidBuilds = 5)
     val tx = sponsored(a, Paymaster)
     pool.submit(tx) shouldBe Right(())
-    val hash = SignedTransaction(tx).hash.value
+    val hash = SignedTransaction(tx).payloadHash.value
     def parent(i: Int) = ByteString(Array.fill[Byte](32)(i.toByte))
     (1 to 4).foreach(i => pool.ref ! FrameBuildUnpaid(hash, parent(i)))
     // past the default of 3, still pooled

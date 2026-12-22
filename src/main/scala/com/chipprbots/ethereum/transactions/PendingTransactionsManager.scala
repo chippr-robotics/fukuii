@@ -362,18 +362,19 @@ object PendingTransactionsManager:
 
   case class RemoveTransactions(signedTransactions: Seq[SignedTransaction]) extends Command
 
-  /** A payload build left out the pooled frame transaction `hash` because its frames did not approve payment on
-    * `parent` (`FrameTxExecutor.execute` returned `Left`: EIP-8141 "Replacement and Eviction", unpaid validation work).
-    * Told by the proposer, which never changes the pool itself; the pool counts the distinct parents and evicts the
-    * transaction at `txPool.frame-unpaid-builds` (B-878).
+  /** A payload build left out the pooled frame transaction with payload hash `payload` because its frames did not
+    * approve payment on `parent` (`FrameTxExecutor.execute` returned `Left`: EIP-8141 "Replacement and Eviction",
+    * unpaid validation work). Told by the proposer, which never changes the pool itself; the pool counts the distinct
+    * parents and evicts the transaction at `txPool.frame-unpaid-builds` (B-878). By payload hash, so that a report that
+    * comes after another copy took its place is not counted against that copy (B-1110).
     */
-  case class FrameBuildUnpaid(hash: ByteString, parent: ByteString) extends Command
+  case class FrameBuildUnpaid(payload: ByteString, parent: ByteString) extends Command
 
-  /** A payload build included the pooled frame transactions `hashes`: their frames approved payment, so the unpaid
-    * builds counted for them ([[FrameBuildUnpaid]]) are no longer consecutive and are forgotten. Told by the proposer
-    * after the build, which it does not change.
+  /** A payload build included the pooled frame transactions with the payload hashes `payloads`: their frames approved
+    * payment, so the unpaid builds counted for them ([[FrameBuildUnpaid]]) are no longer consecutive and are forgotten.
+    * Told by the proposer after the build, which it does not change.
     */
-  case class FrameBuildPaid(hashes: Set[ByteString]) extends Command
+  case class FrameBuildPaid(payloads: Set[ByteString]) extends Command
 
   /** The head moved (B-253, [[TxPoolReset]]): go-ethereum's `LegacyPool.reset`, as one step of the pool so that no
     * other message sees half of it. The transactions of the blocks moved onto (`included`, one entry per block) leave
@@ -3193,9 +3194,11 @@ object PendingTransactionsManager:
                 context.log.debug("Rejecting tx {} from {}: {}", hash.toHex, job.stx.senderAddress, r.message)
                 metrics.rejected(r)
                 refuseFrame(job.stx, r)
-                // a claim that does not hold, or a prefix refused at the pool's head, is charged as debt above, and is
-                // a refusal here
-                reportOutcomes(job.peer, Map(TxFloodControl.outcome(r) -> 1))
+                // a claim that does not hold disconnects the peer (B-1109), unless this node's verifier threw on it:
+                // that may be the verifier's fault. A prefix refused at the pool's head is a refusal like any other
+                val outcome =
+                  if verdict.crash.isDefined then TxFloodControl.Outcome.Counted else TxFloodControl.outcome(r)
+                reportOutcomes(job.peer, Map(outcome -> 1))
                 // by what the relayer could have found on its own (claims, a forbidden operation: the factor; a
                 // state-dependent simulated refusal: its measured time once)
                 val nanos =
@@ -3392,8 +3395,9 @@ object PendingTransactionsManager:
 
     /** The frame transactions of a peer's reply that the stateless filter dropped (a static constraint, the chain id)
       * are counted under the rule that refused them, and remembered as refused ([[refusedFrames]]): the filter reads no
-      * state and verifies no proof, and drops no peer ([[TxAdmission.dropsPeer]]). One that carries `ELIDED_FLAG` can
-      * have a valid transaction's transaction hash, but not its payload hash, so remembering it refuses no other.
+      * state and verifies no proof. What it costs the peer is flood control's ([[floodStatelessDrops]]). One that
+      * carries `ELIDED_FLAG` can have a valid transaction's transaction hash, but not its payload hash, so remembering
+      * it refuses no other.
       */
     def countStatelessFrameRefusals(
         delivered: Seq[SignedTransaction],
@@ -3420,13 +3424,14 @@ object PendingTransactionsManager:
         .flatMap(_.getBestBlockHeader)
         .exists(head => TxTypeGate.activeTypes(ForkPoint.admission(head)).contains(FrameTransaction.Type))
 
-    /** Whether the pooled frame transaction `hash` may be announced or served: pooled, and without blob versioned
-      * hashes. A blob-carrying one is pooled only when submitted to this node (`txPool.local-blob-frame-transactions`,
-      * B-901), for the node's own payloads: the pool's support for it is not agreed between clients yet, so it stays
-      * off the wire in every form, its cells among them ([[GetBlobSidecarsReq]]).
+    /** Whether the pooled frame transaction `hash` may be announced or served: pooled, of the shape the public mempool
+      * propagates ([[FramePoolAdmission.propagates]], B-1108), and without blob versioned hashes. A blob-carrying one
+      * is pooled only when submitted to this node (`txPool.local-blob-frame-transactions`, B-901), for the node's own
+      * payloads: the pool's support for it is not agreed between clients yet, so it stays off the wire in every form,
+      * its cells among them ([[GetBlobSidecarsReq]]).
       */
     def frameServable(ft: FrameTransaction, hash: ByteString): Boolean =
-      ft.blobVersionedHashes.isEmpty && holdsPayload(hash)
+      ft.blobVersionedHashes.isEmpty && holdsPayload(hash) && FramePoolAdmission.propagates(ft)
 
     def isTxKnown(signedTransaction: SignedTransaction, peerId: PeerId): Boolean =
       knownTransactions.isKnown(signedTransaction.payloadHash.value, peerId)
@@ -4054,9 +4059,10 @@ object PendingTransactionsManager:
           submitLocal(msg)
           Behaviors.same
 
-        case FrameBuildUnpaid(hash, parent) =>
-          Option(pendingTransactions.getIfPresent(hash)).map(_.stx).foreach { stx =>
+        case FrameBuildUnpaid(payload, parent) =>
+          pooledByPayload(payload).map(_.stx).foreach { stx =>
             if stx.tx.tx.isInstanceOf[FrameTransaction] then
+              val hash = stx.tx.hash.value
               val parents = unpaidBuilds.getOrElse(hash, Set.empty) + parent
               if parents.size >= txPoolConfig.frameUnpaidBuilds then
                 evictFrames(Seq(stx -> TxAdmission.Rejection.FrameUnpaidBuilds(parents.size)), "after unpaid builds")
@@ -4064,8 +4070,8 @@ object PendingTransactionsManager:
           }
           Behaviors.same
 
-        case FrameBuildPaid(hashes) =>
-          unpaidBuilds = unpaidBuilds -- hashes
+        case FrameBuildPaid(payloads) =>
+          unpaidBuilds = unpaidBuilds -- payloads.flatMap(pooledByPayload).map(_.stx.tx.hash.value)
           Behaviors.same
 
         case NotifyPeers(signedTransactions, peers) =>

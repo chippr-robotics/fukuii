@@ -333,7 +333,7 @@ class FramePoolDirectEvaluationSpec
     poolRule(frame, Nil, authority = true) shouldBe Some(Rejection.InflightTxLimitReached)
   }
 
-  "a peer's frame tx" should "never drop the peer, whichever rule refuses it" taggedAs UnitTest in {
+  "a peer's frame tx" should "never stop the rest of a reply, whichever rule refuses it" taggedAs UnitTest in {
     val refusals = Seq(
       Rejection.FrameStatic("frame 1: value outside a SENDER frame"),
       Rejection.FramePrefix("no sender verification frame"),
@@ -577,7 +577,7 @@ class FramePoolDirectEvaluationSpec
     from.id shouldBe PeerId("from")
   }
 
-  it should "refuse a peer's frame tx with the pool's own rules, name each, and drop no peer" taggedAs UnitTest in {
+  it should "refuse a peer's frame tx with the pool's own rules, name each, and disconnect only for a provably invalid one (B-1109)" taggedAs UnitTest in {
     val keys = Vector.fill(9)(newKey())
     val accounts =
       keys.map(k => Address(k) -> funded()).toMap + (FrameTransaction.ExpiryVerifier -> expiryVerifier) +
@@ -601,9 +601,18 @@ class FramePoolDirectEvaluationSpec
         )
       )
     val poor = SignedTransaction(selfRelay(keys(8)))
-    val all = Seq(good, badStatic, deploys, blobs, overCap, tooHigh, expired, badClaim, poor)
-    pool.deliver("from", 1, all*)
+    pool.connectPeer("static")
+    pool.connectPeer("claim")
+    // policy, the head's state and what this pool does not take: none of them disconnects the peer
+    pool.deliver("from", 1, good, deploys, blobs, overCap, tooHigh, expired, poor)
     eventually(pool.pooled shouldBe Set(good))
+    eventually(pool.rejected.values.sum shouldBe 6L)
+    pool.peerManager.expectNoMessage(200.millis)
+    // a broken static constraint does, and so does a protocol proof that does not hold
+    pool.deliver("static", 2, badStatic)
+    pool.peerManager.expectMessageType[PeerManagerActor.DisconnectPeerFireAndForgetCmd].peerId shouldBe PeerId("static")
+    pool.deliver("claim", 3, badClaim)
+    pool.peerManager.expectMessageType[PeerManagerActor.DisconnectPeerFireAndForgetCmd].peerId shouldBe PeerId("claim")
     eventually(pool.rejected.values.sum shouldBe 8L)
     pool.rejected shouldBe Map(
       "FrameStatic" -> 1L,
@@ -614,10 +623,12 @@ class FramePoolDirectEvaluationSpec
       "FrameClaim" -> 1L,
       "InsufficientFunds" -> 1L
     )
-    // none of them dropped the peer
     pool.peerManager.expectNoMessage(200.millis)
-    // and none was announced: the one frame tx that was admitted is the only hash a new peer is told of
+    // the one frame tx that was admitted is the only hash the others, and a new peer, are told of
     pool.connectPeer("late")
+    (1 to 3).foreach(_ => pool.nextAnnouncement()._2 shouldBe Seq(good.payloadHash.value))
+    pool.network.expectNoMessage(100.millis)
+    pool.connectPeer("later")
     pool.network.expectMessageType[NetworkPeerManagerActor.SendMessageCmd](5.seconds).message.underlyingMsg match
       case ETHPackets.NewPooledTransactionHashes(types, _, hashes) =>
         (types, hashes) shouldBe (Seq(FrameTransaction.Type), Seq(good.payloadHash.value))

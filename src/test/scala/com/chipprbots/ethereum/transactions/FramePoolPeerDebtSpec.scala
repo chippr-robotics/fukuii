@@ -532,6 +532,18 @@ class FramePoolPeerDebtSpec
     pool.withheld shouldBe 0L
   }
 
+  "a claim refused because its verifier threw" should "be counted, not disconnect the peer: the fault may be this node's (B-1109)" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated)
+    pool.connectPeer("p1")
+    pool.broadcast("p1", selfRelay(k))
+    eventually(gated.size shouldBe 1)
+    gated.answer(0, Verdict(Some(Rejection.FrameClaim(0)), 1.milli.toNanos, crash = Some("the verifier threw")))
+    eventually(pool.floodCounted shouldBe 1L)
+    pool.peerManager.expectNoMessage(100.millis)
+  }
+
   "a peer's 256 frame txs whose last of 32 claims fails" should "cost it 23 verifications at 45 ms each, then be withheld, and recover as the debt decays" taggedAs UnitTest in {
     // the verification really runs (31 claims hold, the 32nd does not); the ticker says each transaction took 45 ms,
     // the B-865 host's figure before B-870 (about 23 ms after it)
@@ -549,10 +561,12 @@ class FramePoolPeerDebtSpec
     evaluator.count.get shouldBe 23
     pool.rejected shouldBe Map("FrameClaim" -> 23L)
     // B-873: a withheld delivery counts like a refusal toward the flood thresholds (Nethermind's
-    // FramePeerValidationBudgetSpent): 23 refused by verdict, 233 withheld
-    eventually(pool.metrics.snapshot.floodCounted shouldBe 256L)
+    // FramePeerValidationBudgetSpent). The 23 refused by verdict do not: a proof that does not hold disconnects the
+    // peer at the first of them, once (B-1109), and the debt outlives the connection (the next test)
+    eventually(pool.metrics.snapshot.floodCounted shouldBe 233L)
     pool.pooled shouldBe empty
-    pool.peerManager.expectNoMessage(100.millis) // never disconnected
+    pool.peerManager.expectMessageType[PeerManagerActor.DisconnectPeerFireAndForgetCmd].peerId shouldBe PeerId("flood")
+    pool.peerManager.expectNoMessage(100.millis)
     // while withheld, its type-6 announcements are not fetched
     pool.announce("flood", failingLastClaim(keys(256)))
     pool.network.expectNoMessage(200.millis)
@@ -584,8 +598,8 @@ class FramePoolPeerDebtSpec
     pool.broadcast("10.0.0.1:40404", claimFlood(1)) // withheld before anything else is looked at
     eventually(pool.withheld shouldBe 1L)
     evaluator.count.get shouldBe 1
-    // B-873: the delivery withheld at arrival counts as a refusal, next to the one refusal by verdict
-    eventually(pool.metrics.snapshot.floodCounted shouldBe 2L)
+    // B-873: the delivery withheld at arrival counts as a refusal; the refused claim disconnected the peer (B-1109)
+    eventually(pool.metrics.snapshot.floodCounted shouldBe 1L)
     // another node is not
     pool.connectPeer("10.0.0.2:30303", Some(ByteString(8)))
     pool.broadcast("10.0.0.2:30303", selfRelay(keys(1)))
@@ -2326,7 +2340,7 @@ class FramePoolPeerDebtSpec
     // the stale one was refused when it would start, not simulated: remembered, uncharged, not counted
     pool.rejected.get("NonceTooLow") shouldBe Some(1L)
     gated.size shouldBe 2
-    eventually(pool.floodCounted shouldBe 2L) // p0's claim and p1's simulated refusal only
+    eventually(pool.floodCounted shouldBe 1L) // p1's simulated refusal only: p0's claim disconnects it (B-1109)
     // remembered: at a head where it is valid again (a reorganisation), delivered again, it is not evaluated
     pool.moveTo(accounts, headTs + 24)
     pool.broadcast("p2", stale)
@@ -3157,7 +3171,7 @@ class FramePoolPeerDebtSpec
     gated.answer(0, ok(50.millis))
     eventually(pool.pooled shouldBe Set(tx))
     def parent(i: Int) = ByteString(Array.fill[Byte](32)(i.toByte))
-    (1 to 3).foreach(i => pool.ref ! FrameBuildUnpaid(tx.hash.value, parent(i)))
+    (1 to 3).foreach(i => pool.ref ! FrameBuildUnpaid(tx.payloadHash.value, parent(i)))
     eventually(pool.pooled shouldBe empty)
     pool.rejected shouldBe Map("FrameUnpaidBuilds" -> 1L)
     pool.debt("p1") shouldBe 0L
@@ -3188,7 +3202,7 @@ class FramePoolPeerDebtSpec
     pool.stateFault = None
     // so a frame tx's eviction leaves its sender nothing: its gate goes with it (settled, as every way out since B-898)
     def parent(i: Int) = ByteString(Array.fill[Byte](32)(i.toByte))
-    (1 to 3).foreach(i => pool.ref ! FrameBuildUnpaid(frame.hash.value, parent(i)))
+    (1 to 3).foreach(i => pool.ref ! FrameBuildUnpaid(frame.payloadHash.value, parent(i)))
     eventually(pool.pooled shouldBe empty)
     // with no gate, a legacy tx at the account's nonce is judged by the head's state, and taken
     val first = legacyAt(k, 0, 10 * Gwei)
@@ -3233,7 +3247,8 @@ class FramePoolPeerDebtSpec
     eventually(pool.rejected.get("FrameCapacityUnderpriced") shouldBe Some(1L))
     gated.size shouldBe 1
     pool.debt("p1") shouldBe 0L
-    eventually(pool.floodCounted shouldBe 1L) // the blocker's claim only
+    pool.bookkeeping
+    pool.floodCounted shouldBe 0L // the blocker's claim disconnects its peer (B-1109)
     // remembered: its alternate is not asked, and a later announcement is not fetched
     pool.bookkeeping
     pool.expectNoRequest()
@@ -3258,7 +3273,8 @@ class FramePoolPeerDebtSpec
     eventually(pool.rejected.get("InflightTxLimitReached") shouldBe Some(1L))
     gated.size shouldBe 1
     pool.debt("p1") shouldBe 0L
-    eventually(pool.floodCounted shouldBe 1L) // the blocker's claim only
+    pool.bookkeeping
+    pool.floodCounted shouldBe 0L // the blocker's claim disconnects its peer (B-1109)
     // its alternate is not asked: it would deliver into the same refusal, counted against it
     pool.bookkeeping
     pool.expectNoRequest()
@@ -3565,7 +3581,7 @@ class FramePoolPeerDebtSpec
     eventually(pool.pooled shouldBe Set(frame, legacy))
     // the frame tx leaves unmined (B-878's bound); the legacy tx stays
     def parent(i: Int) = ByteString(Array.fill[Byte](32)(i.toByte))
-    (1 to 3).foreach(i => pool.ref ! FrameBuildUnpaid(frame.hash.value, parent(i)))
+    (1 to 3).foreach(i => pool.ref ! FrameBuildUnpaid(frame.payloadHash.value, parent(i)))
     eventually(pool.pooled shouldBe Set(legacy))
     // a legacy tx at the pooled one's nonce, 20% dearer: its replacement, not a second tx beside it
     val bumped = legacyAt(k, 1, 12 * Gwei)

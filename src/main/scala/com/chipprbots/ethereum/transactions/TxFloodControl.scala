@@ -216,9 +216,9 @@ object TxFloodControl:
     /** A malformation no head and no fork can make valid: the peer disconnects at the first one of a window. Not
       * counted. Fork-independent only: a refusal whose verdict follows the head's fork or gas schedule
       * (`IntrinsicGasTooLow`, `FloorDataGasTooLow`, `IntrinsicCostExceedsCap`, the type gate, init-code and
-      * authorization-list limits, frame static rules) is [[Counted]], because an honest peer one block past a fork
-      * activation sends transactions this node, still before it, refuses. Nethermind covers that window with a retry
-      * after sender recovery; this node has none.
+      * authorization-list limits) is [[Counted]], because an honest peer one block past a fork activation sends
+      * transactions this node, still before it, refuses. Nethermind covers that window with a retry after sender
+      * recovery; this node has none.
       */
     case Invalid
 
@@ -235,7 +235,10 @@ object TxFloodControl:
     *
     *   - [[Outcome.Invalid]]: refused on a rule that holds under every fork and head: the wrong chain id, EIP-2681's
     *     nonce cap, a tip above the fee cap, a set-code transaction with no authorization, a blob transaction with no
-    *     blob hash.
+    *     blob hash. And a frame transaction that breaks a static constraint or whose proof frame's claim to a protocol
+    *     verifier does not hold: EIP-8141 "Peer Handling" has a node disconnect the peer that supplies one (B-1109).
+    *     Its type gate comes before, so both are judged only where the head's fork has the type. Not a refusal by the
+    *     pool's policy, by the head's state or by the fork, for which it MUST NOT.
     *   - [[Outcome.BadProof]]: a sidecar or proof that does not hold. Those in [[TxAdmission.dropsPeer]] already
     *     disconnect the peer at the place they are found, which is why the pool reports nothing more for them.
     *   - [[Outcome.NotCounted]]: this node's own limit or state (no chain head to judge at, the KZG library
@@ -243,8 +246,8 @@ object TxFloodControl:
     *   - [[Rejection.InvalidSignature]] is [[Outcome.Counted]], not Invalid: an ecrecover failure and a bad v, r, s are
     *     not told apart here, and Nethermind counts `FailedToResolveSender` too.
     *   - everything else [[Outcome.Counted]], among them the refusals that follow the head's fork or gas schedule
-    *     (intrinsic gas and the data floor, the type gate, the init-code and blob limits, a frame transaction's static
-    *     rules): an honest peer one block past a fork activation sends what this node refuses.
+    *     (intrinsic gas and the data floor, the type gate, the init-code and blob limits): an honest peer one block
+    *     past a fork activation sends what this node refuses.
     */
   def outcome(rejection: TxAdmission.Rejection): Outcome =
     import TxAdmission.Rejection.*
@@ -263,10 +266,10 @@ object TxFloodControl:
       case _: TipBelowMinimum          => Outcome.Counted
       case _: BlobFeeCapBelowMinimum   => Outcome.Counted
       case MissingSidecar              => Outcome.BadProof
-      case _: FrameStatic              => Outcome.Counted
+      case _: FrameStatic              => Outcome.Invalid
       case _: FramePrefix              => Outcome.Counted
       case _: FramePrefixGasLimit      => Outcome.Counted
-      case _: FrameClaim               => Outcome.Counted
+      case _: FrameClaim               => Outcome.Invalid
       case _: FrameNotYet              => Outcome.NotCounted
       case _: FrameValidation          => Outcome.Counted
       case _: FrameTrace               => Outcome.Counted
@@ -399,7 +402,7 @@ final class TxFloodEnforcer(
           control.config.throttlePerSecond
         )
       case Decision.DisconnectInvalid =>
-        disconnectFor(peer, "invalid", "sent a transaction that is malformed on every fork")
+        disconnectFor(peer, "invalid", "sent a provably invalid transaction")
       case Decision.DisconnectFlood =>
         disconnectFor(peer, "flood", s"sent refused transactions faster than ${control.config.disconnectPerSecond}/s")
     decision
