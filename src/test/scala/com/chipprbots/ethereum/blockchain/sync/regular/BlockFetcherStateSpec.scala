@@ -97,7 +97,10 @@ class BlockFetcherStateSpec extends ScalaTestWithActorTestKit with AnyWordSpecLi
         advanced.withHeaderFetchReceived.canDispatchHeaders shouldBe true
       }
 
-      "go back, once, for a branch the node has not executed (B-589)" taggedAs (UnitTest, SyncTest) in {
+      "go back, once for each lower block, for a branch the node has not executed (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in {
         val back = start.advancedToCanonicalHead(15, root).backToUnexecutedBranch(14)
 
         back.nextDispatchBlock should be <= BigInt(14)
@@ -105,6 +108,10 @@ class BlockFetcherStateSpec extends ScalaTestWithActorTestKit with AnyWordSpecLi
         // named again every slot: the request in flight is not discarded
         val asking = back.withNewHeadersFetch(2)
         asking.backToUnexecutedBranch(14) shouldBe asking
+        // but a branch that leaves the chain lower still is gone back for
+        val lower = asking.backToUnexecutedBranch(11)
+        lower.nextDispatchBlock should be <= BigInt(11)
+        lower.backToUnexecutedBranch(11) shouldBe lower
         // a later move forward may be gone back from again
         back.advancedToCanonicalHead(16, root).backToUnexecutedBranch(14).nextDispatchBlock should be <= BigInt(14)
       }
