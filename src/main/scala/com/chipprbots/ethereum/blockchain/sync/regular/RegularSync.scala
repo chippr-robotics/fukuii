@@ -58,6 +58,23 @@ object RegularSync:
   // after ctx.stop. The epoch also tells which pipeline a PipelineComponentStopped is about.
   private val spawnEpoch = new java.util.concurrent.atomic.AtomicInteger(0)
 
+  /** Whether this node has executed `header`'s block, a head the consensus layer named, and stands on it or could: what
+    * lets the fetcher go on from there (B-589).
+    *
+    * On the hash layout the head is told of before its move is written (ForkChoiceManager.applyForkChoiceState), so the
+    * best block may still be the one before it. Its receipts are there: newPayload stores them once it has executed the
+    * block. A block it stored without executing has none. SNAP sync stores receipts it downloaded, but only up to its
+    * pivot, which is where regular sync starts.
+    *
+    * On the unified layout the head is told of once its move is decided, a move that was refused included. A block
+    * executed beside the chain has receipts there too, and its state is not the one held, so only a head on this node's
+    * own chain counts (B-1107).
+    */
+  private[regular] def executedHead(header: BlockHeader, reader: BlockchainReader): Boolean =
+    (!reader.holdsStateInPlace && reader.hasReceipts(header.hash)) ||
+      (reader.getBestBlockNumber >= header.number.value &&
+        reader.getBlockHeaderByNumber(header.number.value).exists(_.hash == header.hash))
+
   /** Type alias so callers using `RegularSync.ProgressProtocol` keep working without import changes. */
   type ProgressProtocol = SyncProtocol.ProgressProtocol
   val ProgressProtocol: SyncProtocol.ProgressProtocol.type = SyncProtocol.ProgressProtocol
@@ -259,14 +276,7 @@ object RegularSync:
                 numberOf = hash => blockchainReader.getBlockHeaderByHash(hash).map(_.number.value),
                 onNodesChain = (number, hash) => blockchainReader.getBlockHeaderByNumber(number).exists(_.hash == hash)
               )
-        // B-589: the head is told of before its move is written (ForkChoiceManager.applyForkChoiceState), so the best block
-        // may still be the one before it. Its receipts are there: newPayload stores them once it has executed the block.
-        // A block it stored without executing has none. SNAP sync stores receipts it downloaded, but only up to its pivot,
-        // which is where regular sync starts.
-        val executed: BlockHeader => Boolean = header =>
-          blockchainReader.hasReceipts(header.hash) ||
-            (blockchainReader.getBestBlockNumber >= header.number.value &&
-              blockchainReader.getBlockHeaderByNumber(header.number.value).exists(_.hash == header.hash))
+        val executed: BlockHeader => Boolean = executedHead(_, blockchainReader)
         new Logic(
           ctx,
           timers,

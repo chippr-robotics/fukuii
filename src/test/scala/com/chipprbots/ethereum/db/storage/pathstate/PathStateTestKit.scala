@@ -5,11 +5,14 @@ import java.nio.file.Files
 
 import org.apache.pekko.util.ByteString
 
+import scala.concurrent.duration.*
+
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.dataSource.DataSource
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
+import com.chipprbots.ethereum.db.dataSource.WriteBackDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
@@ -36,7 +39,14 @@ object PathStateTestKit:
   /** The data sources every spec runs on: the in-memory one and RocksDB, each fresh for one test. */
   val dataSources: Seq[(String, (DataSource => Unit) => Unit)] = Seq(
     "EphemDataSource" -> ((test: DataSource => Unit) => test(EphemDataSource())),
-    "RocksDB" -> ((test: DataSource => Unit) => onRocksDb(test))
+    "RocksDB" -> ((test: DataSource => Unit) => onRocksDb(test)),
+    // B-1128: a small budget, so that some moves are in the buffer and some have been flushed
+    "RocksDB behind a write-back buffer" -> ((test: DataSource => Unit) =>
+      onRocksDb { rocks =>
+        val buffer = new WriteBackDataSource(rocks, 4000L, 1.day)
+        buffer.buffered(test(buffer))
+      }
+    )
   )
 
   private def rocksDbAt(directory: File): RocksDbDataSource =

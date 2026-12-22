@@ -53,7 +53,7 @@ import com.chipprbots.ethereum.console.TuiStatusProbe
 import com.chipprbots.ethereum.console.TuiUpdater
 import com.chipprbots.ethereum.console.TuiView
 import com.chipprbots.ethereum.db.dataSource.RocksDbCacheMetrics
-import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
+import com.chipprbots.ethereum.db.dataSource.WriteBackDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.domain.BestMappingRepair
 import com.chipprbots.ethereum.domain.BlockHash
@@ -336,8 +336,8 @@ abstract class BaseNode extends Node:
     * its reference, so nothing is asked of it.
     */
   private def tuiStorageReader(): () => Option[StorageSample] =
-    storagesInstance.dataSource match
-      case rocks: RocksDbDataSource =>
+    WriteBackDataSource.rocksDb(storagesInstance.dataSource) match
+      case Some(rocks) =>
         val appState = storagesInstance.storages.appStateStorage
         // Each in words that say what the marker is and what its absence costs, and no more (vault): none says the
         // state is whole, and a marker that only a SNAP sync stamps is not a fault on a node that never ran one.

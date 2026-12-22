@@ -24,8 +24,11 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
   import PathStateStorage.*
   import PathStateTestKit.*
 
+  /** What a chain is stored in, where a test does not bring its own source. */
+  protected def newSource(): EphemDataSource = EphemDataSource()
+
   /** A chain on the unified layout, with the headers of its blocks by hash, which a move is planned from. */
-  final private class Net(settings: CommitSettings = CommitSettings(), source: EphemDataSource = EphemDataSource()):
+  final private class Net(settings: CommitSettings = CommitSettings(), source: EphemDataSource = newSource()):
     val chain = new Chain(settings, source = source)
     val links: mutable.Map[ByteString, Link] = mutable.Map(chain.first.hash -> Link(chain.first, hashOf("block 0")))
     var asked: Vector[Chunk] = Vector.empty

@@ -929,15 +929,18 @@ class BlockchainHostActorSpec extends AnyFlatSpec with Matchers:
   ) in new TestSetup(true):
     import com.chipprbots.ethereum.rlp.RLPValue
     com.chipprbots.ethereum.crypto.KzgTestSetup.ensureLoaded()
-    // six blobs: the parity cells cost six KZG computations, long enough for the next requests to arrive meanwhile
+    // The KZG work waits here until the test runs it, so the other requests always arrive while it is outstanding
+    // (B-807): work on another thread was sometimes done before the second request came.
+    val outstanding = new java.util.concurrent.LinkedBlockingQueue[Runnable]()
+    override def cellsExecutor: java.util.concurrent.Executor = task => outstanding.put(task)
     val held: ByteString = ByteString(Array.fill[Byte](32)(7))
-    val sixBlobs: ByteString = ByteString(
+    val blobTx: ByteString = ByteString(
       0x03.toByte +: encode(
         RLPList(
           RLPList(RLPValue(Array[Byte](1))),
           RLPValue(Array[Byte](1)),
-          RLPList(Seq.fill(6)(RLPValue(Array.fill[Byte](131072)(5)))*),
-          RLPList(Seq.fill(6)(RLPValue(Array.fill[Byte](48)(2)))*),
+          RLPList(Seq.fill(1)(RLPValue(Array.fill[Byte](131072)(5)))*),
+          RLPList(Seq.fill(1)(RLPValue(Array.fill[Byte](48)(2)))*),
           RLPList(RLPValue(Array.fill[Byte](48)(3)))
         )
       )
@@ -948,21 +951,31 @@ class BlockchainHostActorSpec extends AnyFlatSpec with Matchers:
         MessageFromPeer(ETHPackets.GetCells(BigInt(requestId), Seq(held), mask), peer)
       )
       val asked = pendingTxManager.expectMsgType[PendingTransactionsManager.GetBlobSidecarsReq]
-      asked.replyTo ! PendingTransactionsManager.BlobSidecarsResponse(Map(held -> sixBlobs))
+      asked.replyTo ! PendingTransactionsManager.BlobSidecarsResponse(Map(held -> blobTx))
 
-    ask(1, parityMask, peerId) // computes
-    ask(2, parityMask, peerId) // same peer, still computing: none
-    ask(3, BlobCells.DataMask, PeerId("2")) // another peer, data cells: not behind the computation
-    val replies: Seq[(Int, Seq[ByteString])] =
-      networkPeerManager.receiveN(3, 30.seconds).map { case SendMessageCmd(message, _) =>
+    def cells(count: Int): Seq[(Int, Seq[ByteString])] =
+      networkPeerManager.receiveN(count, 30.seconds).map { case SendMessageCmd(message, _) =>
         message.underlyingMsg match
           case ETHPackets.Cells(id, hashes, _, _) => id.toInt -> hashes
           case other                              => fail(s"expected Cells, got $other")
       }
-    replies.last shouldBe (1 -> Seq(held))
-    val byId: Map[Int, Seq[ByteString]] = replies.toMap
-    byId(2) shouldBe empty
-    byId(3) shouldBe Seq(held)
+
+    ask(1, parityMask, peerId) // computes
+    // its work is queued before the next request is sent: the two answers of the pool are handled in no fixed order
+    val work: Runnable = outstanding.poll(30, java.util.concurrent.TimeUnit.SECONDS)
+    work should not be null
+    ask(2, parityMask, peerId) // same peer, still computing: none
+    ask(3, BlobCells.DataMask, PeerId("2")) // another peer, data cells: not behind the computation
+    cells(2).toMap shouldBe Map(2 -> Seq.empty, 3 -> Seq(held))
+    outstanding.size shouldBe 0
+    work.run()
+    cells(1) shouldBe Seq(1 -> Seq(held))
+    // the first request is answered: the peer's next one is computed again
+    ask(4, parityMask, peerId)
+    val next: Runnable = outstanding.poll(30, java.util.concurrent.TimeUnit.SECONDS)
+    next should not be null
+    next.run()
+    cells(1) shouldBe Seq(4 -> Seq(held))
 
   it should "answer a GetCells whose mask is not 16 bytes with no cells, without asking the pool" taggedAs (
     UnitTest
@@ -1021,6 +1034,9 @@ class BlockchainHostActorSpec extends AnyFlatSpec with Matchers:
     val networkPeerManager: TestProbe = TestProbe()
     val pendingTxManager: TestProbe = TestProbe()
 
+    /** Where the host runs the KZG work of a `GetCells`. */
+    def cellsExecutor: java.util.concurrent.Executor = task => task.run()
+
     val blockchainHost: org.apache.pekko.actor.typed.ActorRef[BlockchainHostActor.Command] =
       classicSystem.spawn(
         BlockchainHostActor(
@@ -1028,7 +1044,8 @@ class BlockchainHostActorSpec extends AnyFlatSpec with Matchers:
           peerConf,
           peerEventBus.ref,
           networkPeerManager.ref,
-          pendingTxManager.ref.toTyped[com.chipprbots.ethereum.transactions.PendingTransactionsManager.Command]
+          pendingTxManager.ref.toTyped[com.chipprbots.ethereum.transactions.PendingTransactionsManager.Command],
+          cellsExecutor
         ),
         s"blockchain-host-${System.nanoTime()}"
       )

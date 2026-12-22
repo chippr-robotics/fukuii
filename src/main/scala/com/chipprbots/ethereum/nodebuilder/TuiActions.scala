@@ -28,6 +28,7 @@ import com.chipprbots.ethereum.console.ops.RpcServerActions
 import com.chipprbots.ethereum.console.ops.StratumActions
 import com.chipprbots.ethereum.console.ops.SupportBundle
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
+import com.chipprbots.ethereum.db.dataSource.WriteBackDataSource
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.jsonrpc.AdminService
 import com.chipprbots.ethereum.jsonrpc.EthMiningService
@@ -292,8 +293,10 @@ object TuiActions:
     )
 
     // ---- the compaction (B-371) -----------------------------------------------------------------------------------
-    val compaction: Option[DatabaseActions.CompactNode] = node.storagesInstance.dataSource match
-      case rocks: RocksDbDataSource =>
+    val compaction: Option[DatabaseActions.CompactNode] = WriteBackDataSource.rocksDb(
+      node.storagesInstance.dataSource
+    ) match
+      case Some(rocks) =>
         Some(
           DatabaseActions.CompactNode(
             sstBytes = () => rocks.properties().flatMap(_.sstBytes),
@@ -313,7 +316,7 @@ object TuiActions:
                   )
           )
         )
-      case _ => None
+      case None => None
 
     // ---- the addresses --------------------------------------------------------------------------------------------
     val server = node.instanceConfig.Network.Server
