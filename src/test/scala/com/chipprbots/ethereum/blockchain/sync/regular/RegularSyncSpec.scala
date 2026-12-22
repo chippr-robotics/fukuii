@@ -5154,6 +5154,30 @@ class RegularSyncSpec
           headersAskedFrom(syncConfig.syncRetryInterval * 3).filter(_ <= 5) shouldBe empty
       )
 
+      // with blocks queued the fetcher keeps to them, so the head must be told again once they are imported
+      "stop asking when the head is named again after the blocks queued below it are imported (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          regularSync ! SyncProtocol.Start
+          val headers: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersChunkRequest(0))
+          headers.replyTo ! PeersClient.Response(defaultPeer, BlockHeaders(BigInt(0), testBlocks.take(2).headers))
+          // the two are sent by different actors, in either order
+          val (bodies, fromBlock3) =
+            peersClient.expectMsgAllOfEq(blockBodiesRequest(testBlocks.take(2)), blockHeadersRequest(3))
+          blockchainWriter.storeBlock(testBlocks(4)).commit()
+          blockchainWriter.storeReceipts(testBlocks(4).header.hash, Nil).commit()
+          name(testBlocks(4), held = true)
+          status()
+          bodies.replyTo ! PeersClient.Response(defaultPeer, BlockBodies(BigInt(0), testBlocks.take(2).bodies))
+          awaitCond(didTryToImportBlock(testBlocks(1)), 10.seconds)
+          name(testBlocks(4), held = true)
+          status()
+          fromBlock3.replyTo ! PeersClient.NoSuitablePeer
+          headersAskedFrom(syncConfig.syncRetryInterval * 3).filter(_ <= 5) shouldBe empty
+      )
+
       "keep to its own imports on proof of work (B-931)" taggedAs (UnitTest, SyncTest) in sync(
         new FollowingTheConsensusLayer(merged = false):
           storeAsHead(testBlocks(4))
