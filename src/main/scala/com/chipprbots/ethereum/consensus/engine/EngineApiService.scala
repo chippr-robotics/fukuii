@@ -215,7 +215,8 @@ class EngineApiService(
   def payloadsHeld: Int = pendingPayloadTimestamps.size
 
   /** One version of a payload: what engine_getPayload serves for it; with the pool transactions its build blamed and
-    * told the pool to drop (B-903), which the build process does not count as pool contents (B-903 review N3).
+    * told the pool to drop (B-903), by payload hash, which the build process does not count as pool contents (B-903
+    * review N3).
     */
   final private case class EnginePayload(
       built: BuiltBlock,
@@ -270,7 +271,7 @@ class EngineApiService(
         // number, which forkchoiceUpdated refuses before any build process (and so any rebuild) exists.
         throw new IllegalStateException(s"lenient proposer build returned Left: $err")
     // The lenient build keeps a subset of what it was handed, in that order, and each of those has its part.
-    EnginePayload(built, blobsBundleOf(built.block.body.transactionList, parts), blamed.map(_.hash.value).toSet)
+    EnginePayload(built, blobsBundleOf(built.block.body.transactionList, parts), blamed.map(_.payloadHash.value).toSet)
 
   /** The blobs bundle of `txs`, the transactions of a built block in its order, from each one's share taken before the
     * build ([[leaveOutUnbundleable]]). A transaction with no share was not handed to the build: that is a bug here.
@@ -476,8 +477,9 @@ class EngineApiService(
       }
     }
 
+  /** The pool's transactions by payload hash: another copy of a frame transaction makes the pool differ (B-1110). */
   private def poolTxHashes(pool: PendingTransactionsResponse): Set[ByteString] =
-    pool.pendingTransactions.iterator.map(_.stx.tx.hash.value).toSet
+    pool.pendingTransactions.iterator.map(_.stx.tx.payloadHash.value).toSet
 
   private def hexOf(bytes: ByteString): String = bytes.toArray.map("%02x".format(_)).mkString
 
@@ -2231,7 +2233,7 @@ class EngineApiService(
           if reason.startsWith(EngineApiService.InvalidFrameTransaction) =>
         pendingTransactionsManager.foreach(
           _ ! com.chipprbots.ethereum.transactions.PendingTransactionsManager
-            .FrameBuildUnpaid(failed.hash.value, parent.hash.value)
+            .FrameBuildUnpaid(failed.payloadHash.value, parent.hash.value)
         )
       case _ => ()
 
@@ -2244,7 +2246,7 @@ class EngineApiService(
     purpose match
       case EngineApiService.BuildPurpose.Payload =>
         val paid = built.block.body.transactionList.collect {
-          case stx if stx.tx.isInstanceOf[com.chipprbots.ethereum.domain.FrameTransaction] => stx.hash.value
+          case stx if stx.tx.isInstanceOf[com.chipprbots.ethereum.domain.FrameTransaction] => stx.payloadHash.value
         }
         if paid.nonEmpty then
           pendingTransactionsManager.foreach(

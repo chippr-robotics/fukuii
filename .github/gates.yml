@@ -456,9 +456,9 @@ gates:
       block refused or left out. The job fails if that run was canceled or did not assert the release's counts.
     status_note: >-
       New 2026-12-12 (B-761); re-pinned to v1.0.0 2026-12-22 (B-1019). Not in any ruleset and not a required context.
-      Both runs pass locally on the pinned release (7,321 / 7,321; 10,905 at 153 / 10,752); no CI run on it yet: the
-      workflow runs on staging and main, not on the hegota-devnet-1 branch. Bogotá is dormant on every shipped chain
-      (`bogota-timestamp`), so this covers devnet participation, not a release claim.
+      Both runs pass locally on the pinned release (7,321 / 7,321; 10,905 at 153 / 10,752); the same counts in CI on
+      hegota-devnet-1 (run 51073870143, dispatched: the schedule covers staging and main only). Bogotá is dormant on
+      every shipped chain (`bogota-timestamp`), so this covers devnet participation, not a release claim.
 
   # Spec 033 T006. `issue` is the backlog item of the hegota fixture work (B-761, as eest-hegota): there is no
   # GitHub issue for spec 033. No `evidence:` (informational, and no run yet).

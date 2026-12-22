@@ -32,6 +32,7 @@ import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.PeerEventBusActor
 import com.chipprbots.ethereum.network.PeerId
 import com.chipprbots.ethereum.network.PeerManagerActor
+import com.chipprbots.ethereum.network.p2p.messages.ETHPackets
 import com.chipprbots.ethereum.security.SecureRandomBuilder
 import com.chipprbots.ethereum.testing.Tags.UnitTest
 import com.chipprbots.ethereum.transactions.FrameTestTxs.*
@@ -161,24 +162,31 @@ class FramePoolSimulationSpec
     def head: BlockHeader = best.header
 
     /** eth_sendRawTransaction's admission at the head, with the node's simulator. */
-    def local(tx: FrameTransaction): Either[Rejection, Address] =
-      TxAdmission
-        .validateLocal(
-          SignedTransaction(tx),
-          None,
-          head,
-          reader.accountAt(head, _),
-          hash => codeStorage.get(hash.value),
-          Some(simulator)
-        )
-        .map(_._1)
+    private def admitted(tx: FrameTransaction): Either[Rejection, TxAdmission.LocalAdmitted] =
+      TxAdmission.admitLocal(
+        SignedTransaction(tx),
+        None,
+        head,
+        reader.accountAt(head, _),
+        hash => codeStorage.get(hash.value),
+        Some(simulator)
+      )
 
-    /** Local admission, then the pool's decision. */
+    def local(tx: FrameTransaction): Either[Rejection, Address] = admitted(tx).map(_.sender)
+
+    /** Local admission, then the pool's decision, with the dependency set admission recorded (`EthTxService`). */
     def submit(tx: FrameTransaction): Either[Rejection, Unit] =
-      local(tx).flatMap { sender =>
+      admitted(tx).flatMap { a =>
         val probe = createTestProbe[Either[Rejection, Unit]]()
-        val account = reader.accountAt(head, sender).getOrElse(Account.empty())
-        ref ! SubmitLocalTransaction(SignedTransaction(tx), sender, account, head, None, probe.ref)
+        ref ! SubmitLocalTransaction(
+          SignedTransaction(tx),
+          a.sender,
+          a.account,
+          head,
+          None,
+          probe.ref,
+          a.frameDependencies
+        )
         probe.receiveMessage(5.seconds)
       }
 
@@ -216,6 +224,21 @@ class FramePoolSimulationSpec
     val tx = fromWallet(newKey())
     pool.submit(tx) shouldBe Right(())
     pool.pooled shouldBe Set(SignedTransaction(tx))
+  }
+
+  it should "be served to a peer only when its prefix keeps the public mempool's trace rules (B-1117)" taggedAs UnitTest in {
+    def servedBy(walletCode: String): Seq[SignedTransaction] =
+      val pool = new Pool(bogota, accounts(walletCode))
+      pool.submit(fromWallet(newKey())) shouldBe Right(())
+      val pooled = pool.pooled.toSeq
+      pooled.size shouldBe 1
+      pool.ref ! ServePooledTransactions(1, pooled.map(_.payloadHash.value), PeerId("p"))
+      pool.network.expectMessageType[NetworkPeerManagerActor.SendMessageCmd](5.seconds).message.underlyingMsg match
+        case ETHPackets.PooledTransactions(_, txs, _, _) => txs
+        case other                                       => fail(s"unexpected $other")
+    servedBy(Approve).size shouldBe 1
+    // a call to a contract: taken for this node's blocks, not propagated
+    servedBy(staticCallHelper + Approve) shouldBe empty
   }
 
   it should "be refused locally by the trace rules and by its own revert" taggedAs UnitTest in {
@@ -279,7 +302,7 @@ class FramePoolSimulationSpec
     val pool = new Pool(bogota, state)
     val tx = fromWallet(newKey())
     pool.submit(tx) shouldBe Right(())
-    // the next head: nothing it read changed (its set is recorded here, local submission simulated outside the pool)
+    // the next head: nothing it read changed
     pool.moveTo(state)
     pool.pooled shouldBe Set(SignedTransaction(tx))
     // a change it does not depend on: the helper's balance

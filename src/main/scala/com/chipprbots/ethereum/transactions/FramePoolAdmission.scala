@@ -85,6 +85,18 @@ object FramePoolAdmission:
     /** `[self_verify]` or `[deploy, self_verify]`: the sender pays. */
     def selfRelay: Boolean = payFrame.isEmpty
 
+  /** Whether `tx` has the validation prefix the public mempool propagates (EIP-8141 "Structural Rules"): proof frames
+    * to protocol verifiers only, an optional expiry verifier frame, then one VERIFY frame on the sender that approves
+    * both execution and payment, within the gas caps. This pool takes more than that ([[classify]]: a `deploy` frame, a
+    * separate payer, a proof frame to a contract verifier), which "Nodes MAY accept [...] locally or privately but MUST
+    * NOT propagate" (B-1108).
+    */
+  def propagates(tx: FrameTransaction): Boolean =
+    classify(tx).exists { prefix =>
+      prefix.deployFrame.isEmpty && prefix.payFrame.isEmpty &&
+      tx.frames.take(prefix.proofFrames).forall(f => ProtocolVerifiers.isProtocolVerifier(f.resolvedTarget(tx.sender)))
+    }
+
   /** The rules that read no state, in the EIP's order: static constraints, prefix, then (slice P3) the prefixes this
     * pool can evaluate directly ([[notYetRejection]]), then the claims. The fork at `at` decides EIP-7906's mode 4 and
     * the warm-access charge a proof frame pays before its verifier runs.

@@ -792,16 +792,14 @@ object TxAdmission:
     * An EIP-8141 frame transaction (spec 033 T007 P4) meets, from a peer, the rules local submission applies: its type
     * gate ([[typeRejection]]), then [[FramePoolAdmission.admission]] (static constraints, prefix, caps and proof
     * claims, none of which reads state), then [[FramePoolAdmission.stateRejection]] against the sender's account, then
-    * [[poolRejection]]. NONE of the frame refusals drops the peer: not the static constraints, the prefix, the caps,
-    * the claims, the evaluation, one pending per sender, the price bump, nor a blob-carrying frame transaction in a
-    * PooledTransactions reply (refused until slice P8). go-ethereum never drops a peer for a frame transaction's
-    * mempool refusal ("Mempool rules may legitimately differ between clients, so peers are throttled, never dropped",
-    * eth/fetcher/tx_fetcher.go `Enqueue` @ 94a7e8fa, hegota-devnet-0), and drops one only for `ErrKZGVerificationError`
-    * and `ErrSidecarFormatError`, which a blob-less frame transaction cannot raise. What drops the peer is outside this
-    * function: a frame transaction whose envelope does not decode (the codec), an announcement its delivery
-    * contradicts, and a blob-carrying one in a Transactions message (`SignedTransactionsFilterActor`). go-ethereum
-    * throttles with a per-peer debt for a refusal that executed validation code (`txpool.ErrValidationExecuted`); this
-    * pool has no per-peer debt yet (spec 033 T009), and each refusal is counted by its rule instead.
+    * [[poolRejection]]. None of the frame refusals is in this list, which stops the rest of a reply: go-ethereum's
+    * fetcher drops a peer only for `ErrKZGVerificationError` and `ErrSidecarFormatError`, which a blob-less frame
+    * transaction cannot raise. A broken static constraint and a protocol proof that does not hold disconnect the peer
+    * through flood control instead ([[TxFloodControl.outcome]], EIP-8141 "Peer Handling", B-1109); the prefix, the
+    * caps, the evaluation, one pending per sender, the price bump and a blob-carrying frame transaction never do. Also
+    * outside this function: a frame transaction whose envelope does not decode (the codec), an announcement its
+    * delivery contradicts, and a blob-carrying one in a Transactions message (`SignedTransactionsFilterActor`). A
+    * refusal that executed validation code is charged to the peer as debt ([[FrameEvaluationConfig]]).
     */
   def dropsPeer(rejection: Rejection): Boolean =
     rejection match

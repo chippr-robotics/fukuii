@@ -112,6 +112,26 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     simulate(staticCall(Address(4)) + Approve).isRight shouldBe true
   }
 
+  it should "be marked local-only when it breaks a trace rule of v1.0.0 that this pool allows (B-1117)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val call = "call other than a staticcall to a pure precompile"
+    simulate(Approve).map(_.localOnly) shouldBe Right(None)
+    // STATICCALL to a precompile, with GAS right before it
+    simulate(staticCall(Address(4)) + Approve).map(_.localOnly) shouldBe Right(None)
+    // to a contract, to ECRECOVER under EIP-8151 (it reads state), and by DELEGATECALL to a precompile
+    simulate(staticCall(Verifier) + Approve).map(_.localOnly) shouldBe Right(Some(call))
+    simulate(staticCall(Address(1)) + Approve).map(_.localOnly) shouldBe
+      Right(Option.when(EvmConfig.forBlock(head.number.value, head.unixTimestamp, bogota).eip8151Enabled)(call))
+    simulate(s"5f5f5f5f73${hex(Address(4))}61ffff" + "f450" + Approve).map(_.localOnly) shouldBe Right(Some(call))
+    simulate(s"5f5f5f5f73${hex(Address(4))}5af450" + Approve).map(_.localOnly) shouldBe
+      Right(Some("gas not followed by staticcall"))
+    // EXTCODESIZE
+    simulate(s"73${hex(Verifier)}3b50" + Approve).map(_.localOnly) shouldBe Right(Some("EXTCODESIZE"))
+    // a contract verifier's own calls are held to the pure context, not to this
+  }
+
   // --- "Banned Opcodes" --------------------------------------------------------------------------------------------
 
   it should "refuse every banned opcode, SETSELFDELEGATE through bannedInValidationPrefix" taggedAs (

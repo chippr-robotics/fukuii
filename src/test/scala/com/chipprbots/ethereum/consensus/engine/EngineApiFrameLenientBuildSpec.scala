@@ -347,8 +347,8 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
       payload.header.gasUsed.value should be > BigInt(0)
       // the build told the pool that (d) went unpaid on the genesis and that the payload holds (a), said nothing of
       // (c), which it never tried, and changed nothing in the pool
-      builder.poolProbe.expectMessage(FrameBuildUnpaid(d.hash.value, builder.genesis.header.hash.value))
-      builder.poolProbe.expectMessage(FrameBuildPaid(Set(a.hash.value)))
+      builder.poolProbe.expectMessage(FrameBuildUnpaid(d.payloadHash.value, builder.genesis.header.hash.value))
+      builder.poolProbe.expectMessage(FrameBuildPaid(Set(a.payloadHash.value)))
       builder.poolProbe.expectNoMessage()
 
       val validator = new Node
@@ -465,7 +465,7 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
       // tenth's sender's transfer is left out with it
       val unpaid = (1 to 9).map(_ => builder.poolProbe.expectMessageType[FrameBuildUnpaid])
       unpaid.map(_.parent).toSet shouldBe Set(builder.genesis.header.hash.value)
-      unpaid.map(_.hash).toSet shouldBe selected.slice(1, 10).map(_.hash.value).toSet
+      unpaid.map(_.payload).toSet shouldBe selected.slice(1, 10).map(_.payloadHash.value).toSet
       builder.poolProbe.expectNoMessage()
 
       val validator = new Node

@@ -115,6 +115,9 @@ object FramePrefixSimulator:
     *   `tx.sender` (whose code is in `accounts` already), with its code class at the head. Kept apart from `accounts`,
     *   as the EIP asks of a node that skips revalidation when the class holds: an address that is also a call target
     *   keeps its code hash tracked there
+    * @param localOnly
+    *   the public-mempool rule the prefix breaks and this pool allows, if any: the transaction is not propagated
+    *   ([[ValidationPrefixTracer.localOnly]], B-1117)
     */
   final case class Dependencies(
       sender: Address,
@@ -122,7 +125,8 @@ object FramePrefixSimulator:
       senderSlots: Map[BigInt, BigInt],
       always: Boolean,
       rules: EvmConfig,
-      signers: Map[Address, CodeClass] = Map.empty
+      signers: Map[Address, CodeClass] = Map.empty,
+      localOnly: Option[String] = None
   ):
 
     /** Whether `world` holds what this set recorded: every tracked field of every account, every slot, and the code
@@ -271,7 +275,8 @@ object FramePrefixSimulator:
       tracer.slotDependencies.iterator.map(_.toBigInt).map(slot => slot -> storage.load(slot)).toMap,
       always = config.eip8151Enabled && targets.contains(ValidationPrefixTracer.EcRecover),
       rules = config,
-      signers = signerAddresses.iterator.map(a => a -> CodeClass.of(world0.getCode(a))).toMap
+      signers = signerAddresses.iterator.map(a => a -> CodeClass.of(world0.getCode(a))).toMap,
+      localOnly = tracer.localOnly
     )
 
   /** Whether the prefix of `tx`, from a sender that has code or not (`senderHasCode`), runs code the pool must

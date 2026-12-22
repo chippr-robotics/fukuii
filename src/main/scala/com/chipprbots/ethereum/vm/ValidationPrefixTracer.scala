@@ -43,6 +43,7 @@ final class ValidationPrefixTracer(
   import ValidationPrefixTracer.*
 
   private var firstViolation: Option[String] = None
+  private var firstLocalOnly: Option[String] = None
   private var codeReads: Set[Address] = Set.empty
   private var emptinessReads: Set[Address] = Set.empty
   private var senderSlots: Set[UInt256] = Set.empty
@@ -56,6 +57,13 @@ final class ValidationPrefixTracer(
 
   /** The first trace rule the prefix broke, in execution order; `None` when it broke none. */
   def violation: Option[String] = firstViolation
+
+  /** The first rule of the public mempool that the sender's VERIFY frame broke and this tracer allows, if any (B-1117).
+    * EIP-8141 @ ae109e38 (tests-hegota-devnet@v1.0.0) "Validation Prefix" lets that frame make no call but a STATICCALL
+    * to a precompile permitted in the pure context, execute GAS only right before one, and execute no EXTCODE*. The
+    * pool still takes such a prefix, for this node's own blocks, and MUST NOT propagate it.
+    */
+  def localOnly: Option[String] = firstLocalOnly
 
   /** Accounts whose code the prefix resolved: nested call targets and EXTCODE* targets (framepool `codeReads`). */
   def codeDependencies: Set[Address] = codeReads
@@ -87,6 +95,10 @@ final class ValidationPrefixTracer(
 
   private def reject(reason: String): Unit =
     if firstViolation.isEmpty then firstViolation = Some(reason)
+
+  private def keepLocal(frame: Option[Int], reason: String): Unit =
+    if firstLocalOnly.isEmpty && frame != expiryFrame && frame.exists(i => !frames(i).isProof) then
+      firstLocalOnly = Some(reason)
 
   /** framepool `checkTarget`: a `CALL*` or `EXTCODE*` target must be the sender, a precompile, or an account with code
     * that is not a delegation indicator ("Validation Trace Rules": "to an address that is neither an existing contract
@@ -130,11 +142,16 @@ final class ValidationPrefixTracer(
           val code = state.env.program.code
           val next = state.pc + 1
           if next >= code.length || !CallOpCodes.contains(code(next) & 0xff) then reject("gas not followed by call")
+          else if code(next) != STATICCALL.code then keepLocal(frame, "gas not followed by staticcall")
       case CALL | CALLCODE | DELEGATECALL | STATICCALL =>
         // framepool OnEnter (depth >= 1): the call's target; and a value-bearing CALL or CALLCODE (OnOpcode)
         val target = stack.addressAt(1)
         if (opCode == CALL || opCode == CALLCODE) && !stack.isZeroAt(2) then reject("value-bearing call or creation")
         checkTarget(target, state.world)
+        // what the pure context permits (`FrameOpCodes.pureForbids`)
+        if opCode != STATICCALL || !precompiles.contains(target) ||
+          (state.config.eip8151Enabled && target == EcRecover)
+        then keepLocal(frame, "call other than a staticcall to a pure precompile")
       case CREATE | CREATE2 =>
         // "CREATE ... Except inside the first deploy frame"; what it creates is checked as it is entered (onCallEnter)
         if deployFrame.isEmpty || frame != deployFrame then reject("creation outside deploy frame")
@@ -160,6 +177,7 @@ final class ValidationPrefixTracer(
       case EXTCODESIZE | EXTCODECOPY | EXTCODEHASH =>
         val target = stack.addressAt(0)
         checkTarget(target, state.world)
+        keepLocal(frame, s"${ProgramErrorText.opCodeName(opCode.code)}")
         // EXTCODEHASH of an account without code, a precompile among them, is zero exactly when it is EIP-161 empty
         if opCode == EXTCODEHASH && state.world.getCode(target).isEmpty then emptinessReads += target
       case FRAMEPARAM =>

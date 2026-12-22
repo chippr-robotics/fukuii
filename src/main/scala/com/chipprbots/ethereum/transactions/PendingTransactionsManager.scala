@@ -362,18 +362,19 @@ object PendingTransactionsManager:
 
   case class RemoveTransactions(signedTransactions: Seq[SignedTransaction]) extends Command
 
-  /** A payload build left out the pooled frame transaction `hash` because its frames did not approve payment on
-    * `parent` (`FrameTxExecutor.execute` returned `Left`: EIP-8141 "Replacement and Eviction", unpaid validation work).
-    * Told by the proposer, which never changes the pool itself; the pool counts the distinct parents and evicts the
-    * transaction at `txPool.frame-unpaid-builds` (B-878).
+  /** A payload build left out the pooled frame transaction with payload hash `payload` because its frames did not
+    * approve payment on `parent` (`FrameTxExecutor.execute` returned `Left`: EIP-8141 "Replacement and Eviction",
+    * unpaid validation work). Told by the proposer, which never changes the pool itself; the pool counts the distinct
+    * parents and evicts the transaction at `txPool.frame-unpaid-builds` (B-878). By payload hash, so that a report that
+    * comes after another copy took its place is not counted against that copy (B-1110).
     */
-  case class FrameBuildUnpaid(hash: ByteString, parent: ByteString) extends Command
+  case class FrameBuildUnpaid(payload: ByteString, parent: ByteString) extends Command
 
-  /** A payload build included the pooled frame transactions `hashes`: their frames approved payment, so the unpaid
-    * builds counted for them ([[FrameBuildUnpaid]]) are no longer consecutive and are forgotten. Told by the proposer
-    * after the build, which it does not change.
+  /** A payload build included the pooled frame transactions with the payload hashes `payloads`: their frames approved
+    * payment, so the unpaid builds counted for them ([[FrameBuildUnpaid]]) are no longer consecutive and are forgotten.
+    * Told by the proposer after the build, which it does not change.
     */
-  case class FrameBuildPaid(hashes: Set[ByteString]) extends Command
+  case class FrameBuildPaid(payloads: Set[ByteString]) extends Command
 
   /** The head moved (B-253, [[TxPoolReset]]): go-ethereum's `LegacyPool.reset`, as one step of the pool so that no
     * other message sees half of it. The transactions of the blocks moved onto (`included`, one entry per block) leave
@@ -539,6 +540,18 @@ object PendingTransactionsManager:
       * transaction hash, so a refused variant refuses no other. See [[RefusedHashes]].
       */
     val refusedFrames = new RefusedHashes(RefusedFrameMemory, RefusedFrameMemoryAge, clock)
+
+    /** The payloads whose proof frame's claim did not hold: provably invalid, so every peer that supplies one again is
+      * disconnected, not only the first (EIP-8141 "Peer Handling", B-1109). A subset of [[refusedFrames]], same bound
+      * and lifetime.
+      */
+    val disprovedFrames = new RefusedHashes(RefusedFrameMemory, RefusedFrameMemoryAge, clock)
+
+    /** The peers that supplied a payload while another peer's copy of it was waiting for its verdict: disconnected with
+      * that peer if a claim of it does not hold (B-1109). Entries of payloads no longer waiting go at the next
+      * addition, so there are never more than payloads waiting.
+      */
+    var laterSuppliers: Map[ByteString, Set[PeerId]] = Map.empty
 
     /** The other transactions a peer delivered that this pool refused for a reason that stays true
       * ([[TxFloodControl.remembered]]): not fetched again when announced again, so the node does not fetch what it will
@@ -1170,6 +1183,15 @@ object PendingTransactionsManager:
           peerId,
           hashes.groupMapReduce(h => floodAside.getOrElse(h, TxFloodControl.Outcome.Counted))(_ => 1)(_ + _)
         )
+
+    def noteLaterSupplier(frames: Seq[SignedTransactionWithSender], peerId: PeerId): Unit =
+      def waiting(hash: ByteString): Boolean =
+        frameQueue.holds(hash) || parkedFrames.contains(hash) || heldVerdict(hash)
+      val again = frames.iterator.map(_.tx.payloadHash.value).filter(waiting).toSet
+      if again.nonEmpty then
+        laterSuppliers = again.foldLeft(laterSuppliers.filter((hash, _) => waiting(hash))) { (all, hash) =>
+          all.updated(hash, all.getOrElse(hash, Set.empty) + peerId)
+        }
 
     def reportOutcomes(peerId: PeerId, counts: Map[TxFloodControl.Outcome, Int]): Unit =
       if flood.enabled && counts.nonEmpty && connectedPeers.contains(peerId) then
@@ -2504,6 +2526,13 @@ object PendingTransactionsManager:
                 case None    => forgetDependencies(hash)
             case _ => ()
           addOrOverride(stx, sender, blobRawBytesOpt)
+          stx.tx match
+            case ft: FrameTransaction if !frameServable(ft, stx.payloadHash.value) =>
+              context.log.info(
+                "Frame transaction {} is pooled for this node's own blocks only: it is not of the public mempool's shape",
+                stx.hash.toHex
+              )
+            case _ => ()
           replyTo ! Right(())
 
     /** EIP-8151 "Pending Transaction Limit" at a new head (slice P7): every pooled frame transaction's signer uses are
@@ -2698,8 +2727,11 @@ object PendingTransactionsManager:
         // the other announcers kept for a parked delivery (its own announcements are forgotten by then)
         keptAlternates: Map[ByteString, Seq[PendingAnnouncements.Announcement]] = Map.empty
     ): Set[ByteString] =
+      noteLaterSupplier(frames, peerId)
       if frames.isEmpty then Set.empty
       else if !frameGateOpen then
+        val disproved = frames.count(stx => disprovedFrames.contains(stx.tx.payloadHash.value))
+        if disproved > 0 then reportOutcomes(peerId, Map(TxFloodControl.Outcome.Invalid -> disproved))
         val debtor = debtorOverride.getOrElse(debtorOf(peerId))
         val pool = pendingTransactions.asMap()
         val overflow = Set.newBuilder[ByteString]
@@ -2739,8 +2771,11 @@ object PendingTransactionsManager:
           if flood.enabled && n > 0 then flooded(outcome) += n
         // one held apart for a node fault (review K4) is the node's, not counted
         val faulted = frames.count(stx => nodeFaultFrames.contains(stx.tx.payloadHash.value))
+        // one already proven invalid disconnects its peer too
+        val disproved = frames.count(stx => disprovedFrames.contains(stx.tx.payloadHash.value))
+        flooding(TxFloodControl.Outcome.Invalid, disproved)
         // a copy of a pooled transaction with other proofs is: new ones cost a peer nothing to make
-        flooding(TxFloodControl.Outcome.Counted, frames.size - unknown.size - faulted)
+        flooding(TxFloodControl.Outcome.Counted, frames.size - unknown.size - faulted - disproved)
         flooding(TxFloodControl.Outcome.Counted, unprocessed.size)
         val undelivered = Set.newBuilder[ByteString]
         undelivered ++= unprocessed.map(_.tx.payloadHash.value)
@@ -3193,9 +3228,15 @@ object PendingTransactionsManager:
                 context.log.debug("Rejecting tx {} from {}: {}", hash.toHex, job.stx.senderAddress, r.message)
                 metrics.rejected(r)
                 refuseFrame(job.stx, r)
-                // a claim that does not hold, or a prefix refused at the pool's head, is charged as debt above, and is
-                // a refusal here
-                reportOutcomes(job.peer, Map(TxFloodControl.outcome(r) -> 1))
+                // a claim that does not hold disconnects the peer (B-1109), unless this node's verifier threw on it:
+                // that may be the verifier's fault. A prefix refused at the pool's head is a refusal like any other
+                val outcome =
+                  if verdict.crash.isDefined then TxFloodControl.Outcome.Counted else TxFloodControl.outcome(r)
+                reportOutcomes(job.peer, Map(outcome -> 1))
+                if outcome == TxFloodControl.Outcome.Invalid then
+                  disprovedFrames.add(hash)
+                  (laterSuppliers.getOrElse(hash, Set.empty) - job.peer).foreach(reportOutcomes(_, Map(outcome -> 1)))
+                laterSuppliers -= hash
                 // by what the relayer could have found on its own (claims, a forbidden operation: the factor; a
                 // state-dependent simulated refusal: its measured time once)
                 val nanos =
@@ -3392,8 +3433,9 @@ object PendingTransactionsManager:
 
     /** The frame transactions of a peer's reply that the stateless filter dropped (a static constraint, the chain id)
       * are counted under the rule that refused them, and remembered as refused ([[refusedFrames]]): the filter reads no
-      * state and verifies no proof, and drops no peer ([[TxAdmission.dropsPeer]]). One that carries `ELIDED_FLAG` can
-      * have a valid transaction's transaction hash, but not its payload hash, so remembering it refuses no other.
+      * state and verifies no proof. What it costs the peer is flood control's ([[floodStatelessDrops]]). One that
+      * carries `ELIDED_FLAG` can have a valid transaction's transaction hash, but not its payload hash, so remembering
+      * it refuses no other.
       */
     def countStatelessFrameRefusals(
         delivered: Seq[SignedTransaction],
@@ -3420,13 +3462,16 @@ object PendingTransactionsManager:
         .flatMap(_.getBestBlockHeader)
         .exists(head => TxTypeGate.activeTypes(ForkPoint.admission(head)).contains(FrameTransaction.Type))
 
-    /** Whether the pooled frame transaction `hash` may be announced or served: pooled, and without blob versioned
-      * hashes. A blob-carrying one is pooled only when submitted to this node (`txPool.local-blob-frame-transactions`,
-      * B-901), for the node's own payloads: the pool's support for it is not agreed between clients yet, so it stays
-      * off the wire in every form, its cells among them ([[GetBlobSidecarsReq]]).
+    /** Whether the pooled frame transaction `hash` may be announced or served: pooled, of the shape the public mempool
+      * propagates ([[FramePoolAdmission.propagates]], B-1108), its prefix within the public trace rules when it ran
+      * code ([[FramePrefixSimulator.Dependencies.localOnly]], B-1117), and without blob versioned hashes. A
+      * blob-carrying one is pooled only when submitted to this node (`txPool.local-blob-frame-transactions`, B-901),
+      * for the node's own payloads: the pool's support for it is not agreed between clients yet, so it stays off the
+      * wire in every form, its cells among them ([[GetBlobSidecarsReq]]).
       */
     def frameServable(ft: FrameTransaction, hash: ByteString): Boolean =
-      ft.blobVersionedHashes.isEmpty && holdsPayload(hash)
+      ft.blobVersionedHashes.isEmpty && FramePoolAdmission.propagates(ft) &&
+        pooledPayloads.get(hash).exists(h => frameDependencies.get(h).forall(_.localOnly.isEmpty))
 
     def isTxKnown(signedTransaction: SignedTransaction, peerId: PeerId): Boolean =
       knownTransactions.isKnown(signedTransaction.payloadHash.value, peerId)
@@ -4054,9 +4099,10 @@ object PendingTransactionsManager:
           submitLocal(msg)
           Behaviors.same
 
-        case FrameBuildUnpaid(hash, parent) =>
-          Option(pendingTransactions.getIfPresent(hash)).map(_.stx).foreach { stx =>
+        case FrameBuildUnpaid(payload, parent) =>
+          pooledByPayload(payload).map(_.stx).foreach { stx =>
             if stx.tx.tx.isInstanceOf[FrameTransaction] then
+              val hash = stx.tx.hash.value
               val parents = unpaidBuilds.getOrElse(hash, Set.empty) + parent
               if parents.size >= txPoolConfig.frameUnpaidBuilds then
                 evictFrames(Seq(stx -> TxAdmission.Rejection.FrameUnpaidBuilds(parents.size)), "after unpaid builds")
@@ -4064,8 +4110,8 @@ object PendingTransactionsManager:
           }
           Behaviors.same
 
-        case FrameBuildPaid(hashes) =>
-          unpaidBuilds = unpaidBuilds -- hashes
+        case FrameBuildPaid(payloads) =>
+          unpaidBuilds = unpaidBuilds -- payloads.flatMap(pooledByPayload).map(_.stx.tx.hash.value)
           Behaviors.same
 
         case NotifyPeers(signedTransactions, peers) =>
@@ -4443,6 +4489,8 @@ object PendingTransactionsManager:
           nextRemoteExpiry = Long.MaxValue
           knownTransactions.clear()
           refusedFrames.clear()
+          disprovedFrames.clear()
+          laterSuppliers = Map.empty
           refusedTxs.clear()
           pendingAnnouncements.clear()
           cellFetches = Map.empty
