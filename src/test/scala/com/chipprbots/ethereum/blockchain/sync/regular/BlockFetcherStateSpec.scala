@@ -101,30 +101,30 @@ class BlockFetcherStateSpec extends ScalaTestWithActorTestKit with AnyWordSpecLi
         UnitTest,
         SyncTest
       ) in {
-        val back = start.advancedToCanonicalHead(15, root).backToUnexecutedBranch(14)
+        val back = start.advancedToCanonicalHead(15, root).backToUnexecutedBranch(14, 6)
 
-        back.nextDispatchBlock should be <= BigInt(14)
+        back.nextDispatchBlock shouldBe 6
         back.nextDispatchBlock should be <= back.knownTop // so it is dispatched
         // named again every slot: the request in flight is not discarded
         val asking = back.withNewHeadersFetch(2)
-        asking.backToUnexecutedBranch(14) shouldBe asking
+        asking.backToUnexecutedBranch(14, 6) shouldBe asking
         // but a branch that leaves the chain lower still is gone back for
-        val lower = asking.backToUnexecutedBranch(11)
-        lower.nextDispatchBlock should be <= BigInt(11)
-        lower.backToUnexecutedBranch(11) shouldBe lower
+        val lower = asking.backToUnexecutedBranch(11, 3)
+        lower.nextDispatchBlock shouldBe 3
+        lower.backToUnexecutedBranch(11, 3) shouldBe lower
         // a later move forward may be gone back from again
-        back.advancedToCanonicalHead(16, root).backToUnexecutedBranch(14).nextDispatchBlock should be <= BigInt(14)
+        back.advancedToCanonicalHead(16, root).backToUnexecutedBranch(14, 6).nextDispatchBlock shouldBe 6
       }
 
       "go back for no block fetching has yet to reach, or reached by itself (B-589)" taggedAs (UnitTest, SyncTest) in {
         val advanced = start.advancedToCanonicalHead(15, root)
         val fetched = BlockFetcherState.initial(importer, validators.blockValidator, 15)
 
-        advanced.backToUnexecutedBranch(16) shouldBe advanced
-        fetched.backToUnexecutedBranch(14) shouldBe fetched
+        advanced.backToUnexecutedBranch(16, 8) shouldBe advanced
+        fetched.backToUnexecutedBranch(14, 6) shouldBe fetched
         // after an invalidation the branch is ahead again
         val invalidated = advanced.invalidateBlocksFrom(5)._2
-        invalidated.backToUnexecutedBranch(14) shouldBe invalidated
+        invalidated.backToUnexecutedBranch(14, 6) shouldBe invalidated
       }
 
       "not move back" taggedAs (UnitTest, SyncTest) in {

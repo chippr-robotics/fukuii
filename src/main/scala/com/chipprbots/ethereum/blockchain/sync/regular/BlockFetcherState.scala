@@ -85,7 +85,7 @@ case class BlockFetcherState(
     // guess: a child announced next would be handed over on that guess and read as an orphan, costing a rewind.
     unconfirmedHandover: Option[BigInt] = None,
     // The highest block fetching may go back to for a branch the consensus layer names (B-589): the head it last moved
-    // forward to without fetching the blocks below, then the one below each block it went back to.
+    // forward to without fetching the blocks below, then the one below each block it went back for.
     jumpedTo: Option[BigInt] = None
 ):
 
@@ -128,13 +128,16 @@ case class BlockFetcherState(
 
   /** The consensus layer named a head the node has not executed, on a branch whose lowest block to import is `nr`. When
     * [[advancedToCanonicalHead]] took fetching past `nr`, that branch's blocks would never be asked for: every request
-    * starts above them. So fetching goes back to `nr`. The head is named again every slot, and going back again would
-    * discard the request in flight, so until the next such move forward it goes back only for a lower block still.
-    * Ignored with blocks queued, as there.
+    * starts above them. So fetching goes back to `from`, at or below `nr`: low enough to start on this node's own
+    * chain, below where the branch leaves it. Blocks that start on the branch have no known parent, and the importer
+    * then waits for a branch as high as its best block, which peers may not have. The head is named again every slot,
+    * and going back again would discard the request in flight, so until the next such move forward it goes back only
+    * for a lower block still. Ignored with blocks queued, as there.
     */
-  def backToUnexecutedBranch(nr: BigInt): BlockFetcherState =
-    if nr <= lastBlock && jumpedTo.exists(nr <= _) && hasEmptyBuffer then
-      invalidateBlocksFrom(nr, None)._2.copy(jumpedTo = Some(nr - 1))
+  def backToUnexecutedBranch(nr: BigInt, from: BigInt): BlockFetcherState =
+    if from <= lastBlock && jumpedTo.exists(nr <= _) && hasEmptyBuffer then
+      // the next block asked for is the one below the block it is given
+      invalidateBlocksFrom(from + 1, None)._2.copy(jumpedTo = Some(nr - 1))
     else this
 
   def isFetching: Boolean = isFetchingHeaders || isFetchingBodies

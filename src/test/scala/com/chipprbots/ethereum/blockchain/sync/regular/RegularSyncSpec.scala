@@ -45,6 +45,7 @@ import com.chipprbots.ethereum.blockchain.sync.regular.BlockFetcher.InvalidateBl
 import com.chipprbots.ethereum.blockchain.sync.regular.RegularSync
 import com.chipprbots.ethereum.consensus.Consensus
 import com.chipprbots.ethereum.consensus.ConsensusAdapter
+import com.chipprbots.ethereum.consensus.engine.DesignatedHead
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.storage.RepairOutcome
 import com.chipprbots.ethereum.db.storage.StateStorage
@@ -5179,27 +5180,37 @@ class RegularSyncSpec
       )
 
       // hive "Invalid Missing Ancestor Syncing ReOrg, CanonicalReOrg=True": the consensus layer drives the node to block
-      // 5, then names block 5 of another branch, stored without its ancestors, which only peers have
-      "ask for the blocks of an unexecuted branch no higher than the head it moved to (B-589)" taggedAs (
+      // 15, then names block 15 of another branch, stored without its ancestors. The peers' chain ends one below it.
+      "import the ancestors of an unexecuted branch no higher than the head it moved to (B-589)" taggedAs (
         UnitTest,
         SyncTest
       ) in sync(
         new FollowingTheConsensusLayer:
+          // a batch holds the whole branch, as in production
+          override lazy val syncConfig: SyncConfig =
+            defaultSyncConfig.copy(blockHeadersPerRequest = 50, blockBodiesPerRequest = 50, blocksBatchSize = 12)
+          lazy val branch: List[Block] = BlockHelpers.generateChain(10, testBlocks(4))
+          override lazy val branchResolution: BranchResolution =
+            new BranchResolution(blockchainReader, Some(DesignatedHead(() => Some(branch.last.hash.value))))
           regularSync ! SyncProtocol.Start
-          val request: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersChunkRequest(0))
-          testBlocks.take(5).foreach { block =>
+          val request: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersRequest(1))
+          testBlocks.take(15).foreach { block =>
             storeAsHead(block)
             name(block, held = true)
           }
-          val branch: List[Block] = BlockHelpers.generateChain(4, testBlocks.head)
-          branch.last.number.value shouldBe 5
+          branch.last.number.value shouldBe 15
           blockchainWriter.storeBlockByHashOnly(branch.last).commit()
-          name(branch.last, held = true)
-          status()
+          peersClient.setAutoPilot(new PeersClientAutoPilot(testBlocks.take(5) ++ branch.init))
           request.replyTo ! PeersClient.NoSuitablePeer
-          withClue("the lowest block missing is 4: ") {
-            headersAskedFrom(syncConfig.syncRetryInterval * 3).filter(_ <= 4) should not be empty
-          }
+          // named every second, as the consensus layer does until the branch is there
+          awaitCond(
+            {
+              name(branch.last, held = true)
+              didTryToImportBlock(branch.head)
+            },
+            15.seconds,
+            1.second
+          )
       )
 
       "keep to its own imports on proof of work (B-931)" taggedAs (UnitTest, SyncTest) in sync(

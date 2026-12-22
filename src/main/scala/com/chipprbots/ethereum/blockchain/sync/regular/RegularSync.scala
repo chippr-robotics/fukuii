@@ -279,7 +279,13 @@ object RegularSync:
           headHash,
           atHead,
           executed,
-          MissingAncestorProbe.lowestToImport(_, blockchainReader)
+          header =>
+            MissingAncestorProbe.lowestToImport(header, blockchainReader).map { lowest =>
+              // one import batch that ends at `lowest`: the importer takes a branch only whole, from its first block on
+              // this node's chain up to one the named head descends from. Not below the pivot, where no block is held
+              val floor = blockchainReader.getSnapSyncPivotBlock.getOrElse(BigInt(0)) + 1
+              (lowest, (lowest - syncConfig.blocksBatchSize + 1).max(floor).min(lowest))
+            }
         )
           .awaitingStart(
             ProgressState(startedFetching = false, initialBlock = 0, currentBlock = 0, bestKnownNetworkBlock = 0)
@@ -314,8 +320,8 @@ object RegularSync:
       atHead: ProgressState => ProgressState,
       // B-589: whether this node has executed the block of that header
       executed: BlockHeader => Boolean,
-      // B-589: the lowest block to import to reach a head this node has not executed
-      lowestToImport: BlockHeader => Option[BigInt]
+      // B-589: the lowest block to import to reach a head this node has not executed, and the block to fetch from
+      unexecutedFrom: BlockHeader => Option[(BigInt, BigInt)]
   ):
 
     def awaitingStart(progress: ProgressState): Behavior[Command] =
@@ -467,8 +473,8 @@ object RegularSync:
             if newState.toStatus == Status.SyncDone then onCaughtUp()
             next(newState)
           else
-            lowestToImport(header).foreach { number =>
-              pipeline.foreach(_.fetcher ! BlockFetcher.CanonicalHeadNotExecuted(number))
+            unexecutedFrom(header).foreach { (lowest, from) =>
+              pipeline.foreach(_.fetcher ! BlockFetcher.CanonicalHeadNotExecuted(lowest, from))
             }
             next(named)
 
