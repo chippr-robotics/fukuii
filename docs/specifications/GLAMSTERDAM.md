@@ -24,7 +24,7 @@ access lists ([EIP-7928](https://eips.ethereum.org/EIPS/eip-7928), EL).
 | Platåberget | 7091047534 | 2026-08-20 07:50:24 | `1787212224` | 1536 | `conf/base/chains/plataberget-chain.conf` |
 | Sepolia | 11155111 | **2026-10-06 13:53:36** | `1791294816` | 353024 | `conf/base/chains/sepolia-chain.conf` |
 | Hoodi | 560048 | **2026-12-15 19:12:24** | `1797361944` | 143616 | `conf/base/chains/hoodi-chain.conf` |
-| Mainnet | 1 | not scheduled | — | — | `conf/base/chains/eth-chain.conf` (deliberately unset) |
+| Mainnet | 1 | **2027-01-26 14:40:23** | `1800974423` | 505600 | `conf/base/chains/eth-chain.conf` (from 0.17.0) |
 
 Sources: the EIP-7773 activation table; [eth-clients/sepolia](https://github.com/eth-clients/sepolia)
 `metadata/genesis.json` (`amsterdamTime`) and `metadata/config.yaml` (`GLOAS_FORK_EPOCH: 353024`); go-ethereum
@@ -33,6 +33,10 @@ Sources: the EIP-7773 activation table; [eth-clients/sepolia](https://github.com
 Hoodi (B-691, checked 2026-12-03): [eth-clients/hoodi](https://github.com/eth-clients/hoodi) `metadata/genesis.json`
 (`amsterdamTime`, 2026-11-28), go-ethereum v1.17.11 `params/chainspecs/hoodi.json` and Besu 26.11.3 `hoodi.json`; Gloas
 epoch 143616 = beacon genesis 1742213400 + 143616 × 384 s.
+Mainnet (B-1089, checked 2026-12-22): [eth-clients/mainnet](https://github.com/eth-clients/mainnet)
+`metadata/genesis.json` (`amsterdamTime`) and `metadata/config.yaml` (`GLOAS_FORK_EPOCH: 505600`), consensus-specs
+`configs/mainnet.yaml`, Besu 26.12.1 and Erigon main; Gloas epoch 505600 = beacon genesis 1606824023 + 505600 × 384 s.
+go-ethereum master does not carry the mainnet timestamp yet.
 
 No network adds a blob-parameter fork at Amsterdam: blob target/max/update-fraction stay at BPO2's
 14 / 21 / 11684671 (Platåberget's `eth_config` reports exactly this; Hoodi's upstream `blobSchedule` has no
@@ -41,7 +45,7 @@ No network adds a blob-parameter fork at Amsterdam: blob target/max/update-fract
 ### Fork identifiers (EIP-2124 / EIP-6122)
 
 A node that disagrees on these is refused at the `Status` handshake, so they are pinned in tests
-(`ForkIdSepoliaSpec`, `ForkIdHoodiSpec`, `ForkIdPlatabergetSpec`).
+(`ForkIdEthMainnetSpec`, `ForkIdSepoliaSpec`, `ForkIdHoodiSpec`, `ForkIdPlatabergetSpec`).
 
 | Network | Head | Fork hash | Next | Ground truth |
 |---|---|---|---|---|
@@ -49,6 +53,8 @@ A node that disagrees on these is refused at the `Status` handshake, so they are
 | Sepolia | Amsterdam onward | `0x6c1d9423` | `0` | go-ethereum `core/forkid/forkid_test.go` |
 | Hoodi | BPO2 … Amsterdam − 1 | `0x23aa1351` | `1797361944` | go-ethereum v1.17.11 `core/forkid/forkid_test.go` |
 | Hoodi | Amsterdam onward | `0x3ae0b2e6` | `0` | go-ethereum v1.17.11 `core/forkid/forkid_test.go`, CRC32 recomputed |
+| Mainnet | BPO2 … Amsterdam − 1 | `0x07c9462e` | `1800974423` | Erigon main `p2p/forkid/forkid_test.go`; hash also in go-ethereum's |
+| Mainnet | Amsterdam onward | `0xb58019c7` | `0` | Erigon main `p2p/forkid/forkid_test.go`, CRC32 recomputed |
 | Platåberget | genesis … Amsterdam − 1 | `0x94ebe4ed` | `1787212224` | CRC32(genesis hash), computed independently |
 | Platåberget | Amsterdam onward | `0x05842a50` | `0` | live `eth_config` → `current.forkId` |
 
@@ -254,3 +260,6 @@ usual bottleneck.
 Every Sepolia node must run it before 2026-10-06 13:53:36 UTC. A fukuii Sepolia node running a build without
 Amsterdam support stops following the chain at the first Amsterdam block: it cannot validate that block, and its
 fork id no longer matches its peers'.
+
+An Ethereum mainnet node needs **0.17.0 or later** before 2027-01-26 14:40:23 UTC: every release up to and including
+0.16.0 has the Amsterdam rules but no mainnet activation time, so it stops following mainnet at the fork.

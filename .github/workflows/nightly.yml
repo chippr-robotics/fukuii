@@ -278,6 +278,8 @@ jobs:
       - name: Create and publish the pre-release
         env:
           GH_TOKEN: ${{ github.token }}
+          # Only for the retry below. It needs "Contents: write" and "Workflows: write" (classic: repo and workflow).
+          CI_PAT: ${{ secrets.CI_PAT }}
           REPO: ${{ github.repository }}
           SHA: ${{ needs.select.outputs.sha }}
           DATE: ${{ needs.select.outputs.date }}
@@ -298,10 +300,26 @@ jobs:
           EOF
           # Immutable releases reject uploads to a published release: create a draft with the
           # assets, then publish it.
-          gh release create "$TAG" nightly-artifacts/* \
-            --repo "$REPO" --target "$SHA" \
-            --title "Nightly ${DATE}" --notes-file notes.md \
-            --prerelease --draft --latest=false
+          publish() {
+            gh release create "$TAG" nightly-artifacts/* \
+              --repo "$REPO" --target "$SHA" \
+              --title "Nightly ${DATE}" --notes-file notes.md \
+              --prerelease --draft --latest=false 2> create.err || { cat create.err >&2; return 1; }
+          }
+          # B-1090: from 2026-12-18 to 12-21 GitHub refused this call with a 403 five times running, each on a commit with
+          # other .github/workflows files than main. Most likely the tag then needs the "workflows" permission, which
+          # GITHUB_TOKEN can never hold (one such commit, 2950f94 on 12-16, did publish). So that one refusal is retried
+          # with CI_PAT. No workflow here runs on release or tag events, so a release made with a PAT starts nothing.
+          if ! publish; then
+            if ! grep -q "Resource not accessible by integration" create.err; then exit 1; fi
+            if [ -z "$CI_PAT" ]; then
+              echo "::error::GITHUB_TOKEN may not tag ${SHA:0:7} (its workflow files probably differ from main's) and there is no CI_PAT secret to retry with (B-1090)"
+              exit 1
+            fi
+            echo "::notice::GITHUB_TOKEN may not tag ${SHA:0:7}; retrying with CI_PAT (B-1090)"
+            export GH_TOKEN="$CI_PAT"
+            publish || { echo "::error::CI_PAT was refused too: it needs Contents: write and Workflows: write (B-1090)"; exit 1; }
+          fi
           gh release edit "$TAG" --repo "$REPO" --draft=false
 
   comprehensive:

@@ -64,6 +64,76 @@ class BlockFetcherStateSpec extends ScalaTestWithActorTestKit with AnyWordSpecLi
       }
     }
 
+    "told of a head the node executed by itself (B-589)" should {
+      val start = BlockFetcherState.initial(importer, validators.blockValidator, 0)
+      val root = blocks.head.header.stateRoot
+
+      "fetch from the block after it" taggedAs (UnitTest, SyncTest) in {
+        val advanced = start.advancedToCanonicalHead(3, root)
+
+        advanced.lastBlock shouldBe 3
+        advanced.nextBlockToFetch shouldBe 4
+        advanced.nextDispatchBlock shouldBe 4
+        advanced.knownTop shouldBe 3
+        advanced.recentCanonicalStateRoot shouldBe Some(root)
+      }
+
+      "keep a higher known top" taggedAs (UnitTest, SyncTest) in {
+        start.withPossibleNewTopAt(100).advancedToCanonicalHead(3, root).knownTop shouldBe 100
+      }
+
+      "change nothing with headers queued" taggedAs (UnitTest, SyncTest) in {
+        val queued = start.appendHeaders(blocks.map(_.header)).toOption.get
+
+        queued.advancedToCanonicalHead(100, root) shouldBe queued
+      }
+
+      "discard the answer to a request already with a peer" taggedAs (UnitTest, SyncTest) in {
+        val advanced = start.withPossibleNewTopAt(100).withNewHeadersFetch(10).advancedToCanonicalHead(3, root)
+
+        advanced.inFlightHeaders shouldBe 0
+        advanced.headersToIgnore shouldBe 1
+        advanced.canDispatchHeaders shouldBe false
+        advanced.withHeaderFetchReceived.canDispatchHeaders shouldBe true
+      }
+
+      "go back, once for each lower block, for a branch the node has not executed (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in {
+        val back = start.advancedToCanonicalHead(15, root).backToUnexecutedBranch(14, 6)
+
+        back.nextDispatchBlock shouldBe 6
+        back.nextDispatchBlock should be <= back.knownTop // so it is dispatched
+        // named again every slot: the request in flight is not discarded
+        val asking = back.withNewHeadersFetch(2)
+        asking.backToUnexecutedBranch(14, 6) shouldBe asking
+        // but a branch that leaves the chain lower still is gone back for
+        val lower = asking.backToUnexecutedBranch(11, 3)
+        lower.nextDispatchBlock shouldBe 3
+        lower.backToUnexecutedBranch(11, 3) shouldBe lower
+        // a later move forward may be gone back from again
+        back.advancedToCanonicalHead(16, root).backToUnexecutedBranch(14, 6).nextDispatchBlock shouldBe 6
+      }
+
+      "go back for no block fetching has yet to reach, or reached by itself (B-589)" taggedAs (UnitTest, SyncTest) in {
+        val advanced = start.advancedToCanonicalHead(15, root)
+        val fetched = BlockFetcherState.initial(importer, validators.blockValidator, 15)
+
+        advanced.backToUnexecutedBranch(16, 8) shouldBe advanced
+        fetched.backToUnexecutedBranch(14, 6) shouldBe fetched
+        // after an invalidation the branch is ahead again
+        val invalidated = advanced.invalidateBlocksFrom(5)._2
+        invalidated.backToUnexecutedBranch(14, 6) shouldBe invalidated
+      }
+
+      "not move back" taggedAs (UnitTest, SyncTest) in {
+        val at5 = BlockFetcherState.initial(importer, validators.blockValidator, 5)
+
+        at5.advancedToCanonicalHead(3, root) shouldBe at5
+      }
+    }
+
     "handling requested blocks" should {
       "clear headers queue if got empty list of blocks" taggedAs (UnitTest, SyncTest) in {
         val headers = blocks.map(_.header)

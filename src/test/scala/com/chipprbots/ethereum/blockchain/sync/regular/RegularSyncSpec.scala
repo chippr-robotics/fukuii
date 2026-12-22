@@ -45,6 +45,7 @@ import com.chipprbots.ethereum.blockchain.sync.regular.BlockFetcher.InvalidateBl
 import com.chipprbots.ethereum.blockchain.sync.regular.RegularSync
 import com.chipprbots.ethereum.consensus.Consensus
 import com.chipprbots.ethereum.consensus.ConsensusAdapter
+import com.chipprbots.ethereum.consensus.engine.DesignatedHead
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.storage.RepairOutcome
 import com.chipprbots.ethereum.db.storage.StateStorage
@@ -354,6 +355,17 @@ class RegularSyncSpec
       regularSync ! SyncProtocol.NewCanonicalHead(block.hash.value, Option.when(held)(block.header))
 
     def status(): SyncProtocol.Status = getSyncStatus.unsafeRunSync()(using IORuntime.global)
+
+    /** The first block of every header request peers get within `time`. The status tick's probe for the block after the
+      * head is one of them.
+      */
+    def headersAskedFrom(time: FiniteDuration): Seq[BigInt] =
+      peersClient
+        .receiveWhile(max = time) {
+          case PeersClient.Request(msg: ETHPackets.GetBlockHeaders, _, _, _) => msg.block.left.toOption
+          case _                                                             => None
+        }
+        .flatten
 
   /** A node at the head, block 20 imported, stored as its best block and the best block told (B-682). Every peer it
     * would sync from is heavier than its head by far, as the peer that announces a block 21 is; and the import of any
@@ -5080,6 +5092,125 @@ class RegularSyncSpec
           storeAsHead(testBlocks(4))
           name(testBlocks(7), held = false)
           status() shouldBe Status.Syncing(0, Progress(5, 6), None)
+      )
+
+      // B-589: the Engine API stored blocks 1 to 5 while the request from block 1 waited for a peer
+      "stop asking peers for blocks up to a head this node has executed (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          regularSync ! SyncProtocol.Start
+          val request: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersChunkRequest(0))
+          storeAsHead(testBlocks(4))
+          name(testBlocks(4), held = true)
+          status() // answered after the head is taken in
+          request.replyTo ! PeersClient.NoSuitablePeer
+          headersAskedFrom(syncConfig.syncRetryInterval * 3).filter(_ <= 5) shouldBe empty
+      )
+
+      // the fork choice tells of the head before it moves the best block to it
+      "stop asking when the head named is executed and the best block not moved to it yet (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          regularSync ! SyncProtocol.Start
+          val request: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersChunkRequest(0))
+          blockchainWriter.storeBlock(testBlocks(4)).commit()
+          blockchainWriter.storeReceipts(testBlocks(4).header.hash, Nil).commit()
+          name(testBlocks(4), held = true)
+          status()
+          request.replyTo ! PeersClient.NoSuitablePeer
+          headersAskedFrom(syncConfig.syncRetryInterval * 3).filter(_ <= 5) shouldBe empty
+      )
+
+      "go on asking when the head named is one this node has not executed (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          regularSync ! SyncProtocol.Start
+          val request: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersChunkRequest(0))
+          name(testBlocks(4), held = true) // its header is stored, the node's head is still genesis
+          status()
+          request.replyTo ! PeersClient.NoSuitablePeer
+          peersClient.expectMsgEq(blockHeadersChunkRequest(0))
+      )
+
+      // the consensus layer names a head before its payload comes, and names it again once the node has executed it
+      "stop asking when a head named before is named again, executed since (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          regularSync ! SyncProtocol.Start
+          val request: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersChunkRequest(0))
+          name(testBlocks(4), held = false)
+          name(testBlocks(4), held = true) // stored, not executed
+          storeAsHead(testBlocks(4))
+          name(testBlocks(4), held = true)
+          status()
+          request.replyTo ! PeersClient.NoSuitablePeer
+          headersAskedFrom(syncConfig.syncRetryInterval * 3).filter(_ <= 5) shouldBe empty
+      )
+
+      // with blocks queued the fetcher keeps to them, so the head must be told again once they are imported
+      "stop asking when the head is named again after the blocks queued below it are imported (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          regularSync ! SyncProtocol.Start
+          val headers: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersChunkRequest(0))
+          headers.replyTo ! PeersClient.Response(defaultPeer, BlockHeaders(BigInt(0), testBlocks.take(2).headers))
+          // the two are sent by different actors, in either order
+          val (bodies, fromBlock3) =
+            peersClient.expectMsgAllOfEq(blockBodiesRequest(testBlocks.take(2)), blockHeadersRequest(3))
+          blockchainWriter.storeBlock(testBlocks(4)).commit()
+          blockchainWriter.storeReceipts(testBlocks(4).header.hash, Nil).commit()
+          name(testBlocks(4), held = true)
+          status()
+          bodies.replyTo ! PeersClient.Response(defaultPeer, BlockBodies(BigInt(0), testBlocks.take(2).bodies))
+          awaitCond(didTryToImportBlock(testBlocks(1)), 10.seconds)
+          name(testBlocks(4), held = true)
+          status()
+          fromBlock3.replyTo ! PeersClient.NoSuitablePeer
+          headersAskedFrom(syncConfig.syncRetryInterval * 3).filter(_ <= 5) shouldBe empty
+      )
+
+      // hive "Invalid Missing Ancestor Syncing ReOrg, CanonicalReOrg=True": the consensus layer drives the node to block
+      // 15, then names block 15 of another branch, stored without its ancestors. The peers' chain ends one below it.
+      "import the ancestors of an unexecuted branch no higher than the head it moved to (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          // a batch holds the whole branch, as in production
+          override lazy val syncConfig: SyncConfig =
+            defaultSyncConfig.copy(blockHeadersPerRequest = 50, blockBodiesPerRequest = 50, blocksBatchSize = 12)
+          lazy val branch: List[Block] = BlockHelpers.generateChain(10, testBlocks(4))
+          override lazy val branchResolution: BranchResolution =
+            new BranchResolution(blockchainReader, Some(DesignatedHead(() => Some(branch.last.hash.value))))
+          regularSync ! SyncProtocol.Start
+          val request: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersRequest(1))
+          testBlocks.take(15).foreach { block =>
+            storeAsHead(block)
+            name(block, held = true)
+          }
+          branch.last.number.value shouldBe 15
+          blockchainWriter.storeBlockByHashOnly(branch.last).commit()
+          peersClient.setAutoPilot(new PeersClientAutoPilot(testBlocks.take(5) ++ branch.init))
+          request.replyTo ! PeersClient.NoSuitablePeer
+          // named every second, as the consensus layer does until the branch is there
+          awaitCond(
+            {
+              name(branch.last, held = true)
+              didTryToImportBlock(branch.head)
+            },
+            15.seconds,
+            1.second
+          )
       )
 
       "keep to its own imports on proof of work (B-931)" taggedAs (UnitTest, SyncTest) in sync(

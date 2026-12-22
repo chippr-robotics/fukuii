@@ -15,6 +15,7 @@ import scala.concurrent.duration.*
 
 import com.chipprbots.ethereum.blockchain.sync.Blacklist
 import com.chipprbots.ethereum.blockchain.sync.HeadChainWeight
+import com.chipprbots.ethereum.blockchain.sync.MissingAncestorProbe
 import com.chipprbots.ethereum.blockchain.sync.PeersClient
 import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
@@ -29,6 +30,7 @@ import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHash
+import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.Blockchain
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
@@ -257,6 +259,14 @@ object RegularSync:
                 numberOf = hash => blockchainReader.getBlockHeaderByHash(hash).map(_.number.value),
                 onNodesChain = (number, hash) => blockchainReader.getBlockHeaderByNumber(number).exists(_.hash == hash)
               )
+        // B-589: the head is told of before its move is written (ForkChoiceManager.applyForkChoiceState), so the best block
+        // may still be the one before it. Its receipts are there: newPayload stores them once it has executed the block.
+        // A block it stored without executing has none. SNAP sync stores receipts it downloaded, but only up to its pivot,
+        // which is where regular sync starts.
+        val executed: BlockHeader => Boolean = header =>
+          blockchainReader.hasReceipts(header.hash) ||
+            (blockchainReader.getBestBlockNumber >= header.number.value &&
+              blockchainReader.getBlockHeaderByNumber(header.number.value).exists(_.hash == header.hash))
         new Logic(
           ctx,
           timers,
@@ -267,7 +277,15 @@ object RegularSync:
           onCaughtUp,
           peerAhead,
           headHash,
-          atHead
+          atHead,
+          executed,
+          header =>
+            MissingAncestorProbe.lowestToImport(header, blockchainReader).map { lowest =>
+              // one import batch that ends at `lowest`: the importer takes a branch only whole, from its first block on
+              // this node's chain up to one the named head descends from. Not below the pivot, where no block is held
+              val floor = blockchainReader.getSnapSyncPivotBlock.getOrElse(BigInt(0)) + 1
+              (lowest, (lowest - syncConfig.blocksBatchSize + 1).max(floor).min(lowest))
+            }
         )
           .awaitingStart(
             ProgressState(startedFetching = false, initialBlock = 0, currentBlock = 0, bestKnownNetworkBlock = 0)
@@ -299,7 +317,11 @@ object RegularSync:
       // B-682: the hash of this node's head
       headHash: () => Option[BlockHash],
       // B-931: the progress measured now, by this node's head and the consensus layer's (after the merge only)
-      atHead: ProgressState => ProgressState
+      atHead: ProgressState => ProgressState,
+      // B-589: whether this node has executed the block of that header
+      executed: BlockHeader => Boolean,
+      // B-589: the lowest block to import to reach a head this node has not executed, and the block to fetch from
+      unexecutedFrom: BlockHeader => Option[(BigInt, BigInt)]
   ):
 
     def awaitingStart(progress: ProgressState): Behavior[Command] =
@@ -435,8 +457,26 @@ object RegularSync:
           // already-connected eth peers so downloaders that handshaked before the FCU learn about our
           // advanced head (fixes Hive "fukuii as sync server" bug). On PoW chains (ETC/Mordor) this
           // message is never emitted — clPivotEnabled=false means BeaconHead is never published.
-          broadcaster ! BlockBroadcasterActor.AnnounceCanonicalHead(header)
-          next(progress.copy(consensusHead = Some(BlockHash(hash))))
+          // The CL names the same head every slot: it is announced once. The fetcher is told each time, once the
+          // head is executed: it ignores a head at or below its last block, and one that comes while it has blocks queued.
+          val head = BlockHash(hash)
+          if !progress.announcedHead.contains(head) then
+            broadcaster ! BlockBroadcasterActor.AnnounceCanonicalHead(header)
+          val named = progress.copy(consensusHead = Some(head), announcedHead = Some(head))
+          // B-589: a head this node has executed is one regular sync need not fetch. The Engine API stored it without
+          // the fetcher, which would ask peers from where it stood
+          if executed(header) then
+            val number = header.number.value
+            pipeline.foreach(_.fetcher ! BlockFetcher.CanonicalHeadImported(number, header.stateRoot))
+            // no ImportedBlock comes for a block the fetcher no longer fetches, so it is counted here
+            val newState = named.copy(currentBlock = named.currentBlock.max(number))
+            if newState.toStatus == Status.SyncDone then onCaughtUp()
+            next(newState)
+          else
+            unexecutedFrom(header).foreach { (lowest, from) =>
+              pipeline.foreach(_.fetcher ! BlockFetcher.CanonicalHeadNotExecuted(lowest, from))
+            }
+            next(named)
 
         case SyncProtocol.NewCanonicalHead(hash, None) =>
           // Header was not yet in storage at FCU time. The next forkchoiceUpdated will retry with a
@@ -504,7 +544,9 @@ object RegularSync:
       // B-682: the parents of the blocks announced whole (NewBlock) at `bestKnownNetworkBlock`, empty when none was
       topParents: Set[BlockHash] = Set.empty,
       // B-931: the head the consensus layer named last (after the merge), empty before the first
-      consensusHead: Option[BlockHash] = None
+      consensusHead: Option[BlockHash] = None,
+      // the consensus layer's head last announced to peers
+      announcedHead: Option[BlockHash] = None
   ):
     /** This progress with the two numbers that decide the status read now, on a chain that follows a consensus layer
       * (B-931). `currentBlock` counts what regular sync imports, and stands still while `engine_newPayload` brings the

@@ -24,17 +24,9 @@ name: SAST (Semgrep)
 # continue-on-error (FR-013).
 
 on:
+  # No `paths:` filter: `SAST (Semgrep)` is to become a required check (T024), and a workflow that never starts leaves a
+  # required check "Expected" and blocks the PR. The `changes` job decides instead (.github/workflows/_hive-changes.yml).
   pull_request:
-    paths:
-      - '**/*.scala'
-      - '.semgrep/**'
-      - '.semgrepignore'
-      - 'scripts/ci/sast/**'
-      - 'security/cbom/**'
-      - 'scripts/ci/cbom/**'
-      - 'scripts/probe/**'
-      - 'specs/037-comprehensive-and-security-testing/contracts/probe-report.schema.json'
-      - '.github/workflows/sast.yml'
   push:
     branches: [staging, main]
     paths:
@@ -57,8 +49,34 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/_hive-changes.yml
+    with:
+      # Every directory with .scala files, and what the push filter above lists.
+      paths: |
+        src/
+        modules/
+        project/
+        .semgrep/
+        .semgrepignore
+        scripts/ci/sast/
+        security/cbom/
+        scripts/ci/cbom/
+        scripts/oracle/
+        scripts/probe/
+        specs/037-comprehensive-and-security-testing/contracts/probe-report.schema.json
+        .github/workflows/sast.yml
+
+  # Each job below is skipped, not absent, when nothing it reads changed: a job skipped by `if:` still reports under its
+  # name, and a skipped required check counts as passed. `!= 'false'` with `!cancelled()`: when `changes` itself fails,
+  # the jobs run, so a broken detector cannot pass the check.
   semgrep:
     name: SAST (Semgrep)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -110,6 +128,8 @@ jobs:
 
   cbom:
     name: CBOM drift
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -132,6 +152,8 @@ jobs:
 
   probe-selftest:
     name: Probe self-test
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

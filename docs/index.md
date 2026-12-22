@@ -50,8 +50,8 @@ IOHK's Mantis client for Ethereum Classic and now runs two chain families from o
 
 What it provides:
 
-- **EVM-compatible through Amsterdam** — mainnet's schedule through Osaka and the BPO2 blob fork, and the Amsterdam
-  (Glamsterdam, EIP-7773) execution rules, live on Sepolia and Platåberget. See [Glamsterdam](specifications/GLAMSTERDAM.md).
+- **EVM-compatible through Amsterdam** — mainnet's whole schedule, and the Amsterdam (Glamsterdam, EIP-7773) execution
+  rules, live on Sepolia, Hoodi and Platåberget and due on mainnet on 2027-01-26. See [Glamsterdam](specifications/GLAMSTERDAM.md).
 - **Engine API** — `engine_newPayloadV1..V5`, `engine_forkchoiceUpdatedV1..V4`, `engine_getPayloadV1..V6`,
   `engine_getPayloadBodiesByHash/ByRange` V1 and V2, `engine_getBlobsV1/V2`, `engine_getClientVersionV1`. It is on by
   default for the chains that need a consensus client, on `localhost:8551`, with a persistent secret at
@@ -93,7 +93,7 @@ Each network is one argument to the launcher, for example `fukuii etc` or `fukui
 |---------|----------|-----------|--------|
 | Ethereum Classic | 61 | PoW (Ethash) | Built in (`fukuii etc`); SNAP sync with checkpoint bootstrap |
 | Mordor | 63 | PoW (Ethash) | Built in (`fukuii mordor`); SNAP sync with checkpoint bootstrap |
-| Ethereum Mainnet | 1 | PoS (Engine API) | Built in (`fukuii eth`); schedule through Osaka and BPO2, Amsterdam not yet scheduled on mainnet |
+| Ethereum Mainnet | 1 | PoS (Engine API) | Built in (`fukuii eth`); schedule through Osaka and BPO2, Amsterdam at 2027-01-26 14:40:23 UTC (from 0.17.0) |
 | Sepolia | 11155111 | PoS (Engine API) | Built in (`fukuii sepolia`); Amsterdam active since 2026-10-06 ([details](specifications/GLAMSTERDAM.md)) |
 | Hoodi | 560048 | PoS (Engine API) | Built in (`fukuii hoodi`); Amsterdam at 2026-12-15 19:12:24 UTC ([runbook](runbooks/hoodi.md)) |
 | Ephemery | 39438000 + iteration | PoS (Engine API) | Built in (`fukuii ephemery`); resets every 28 days, the node exits 75 and a restart fetches the next iteration ([runbook](runbooks/ephemery.md)) |

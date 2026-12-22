@@ -83,7 +83,10 @@ case class BlockFetcherState(
     // The number of an announced block handed to the importer, which has not said it imported it (B-139). The
     // importer drops an announce while it is busy, resolving a branch, or lacking the parent, so `lastBlock` at it is a
     // guess: a child announced next would be handed over on that guess and read as an orphan, costing a rewind.
-    unconfirmedHandover: Option[BigInt] = None
+    unconfirmedHandover: Option[BigInt] = None,
+    // The highest block fetching may go back to for a branch the consensus layer names (B-589): the head it last moved
+    // forward to without fetching the blocks below, then the one below each block it went back for.
+    jumpedTo: Option[BigInt] = None
 ):
 
   /** An announced block is handed to the importer: it is the last block, until the importer says otherwise. */
@@ -103,6 +106,39 @@ case class BlockFetcherState(
     */
   def withoutUnconfirmedHandover: BlockFetcherState =
     unconfirmedHandover.fold(this)(nr => copy(lastBlock = nr - 1, unconfirmedHandover = None))
+
+  /** The node's own chain has executed up to block `nr` without regular sync (`engine_newPayload` and the fork choice):
+    * with nothing queued, fetching goes on from the block after it. A request from below would ask peers for blocks
+    * this node holds, and past the head of a peer that is no further than this node. Ignored with blocks queued, which
+    * carry their own position, and for a head at or below the last block, where only an invalidation moves back. The
+    * answer to a request already with a peer is discarded, as [[clearQueues]] does: it starts below the new position.
+    * `stateRoot` is the recent root peers can serve, which the headers no longer fetched would have brought.
+    */
+  def advancedToCanonicalHead(nr: BigInt, stateRoot: TrieRoot): BlockFetcherState =
+    if nr > lastBlock && hasEmptyBuffer then
+      withPossibleNewTopAt(nr)
+        .copy(lastBlock = nr)
+        .clearQueues()
+        .copy(
+          unconfirmedHandover = None,
+          recentCanonicalStateRoot = Some(stateRoot),
+          jumpedTo = Some(nr)
+        )
+    else this
+
+  /** The consensus layer named a head the node has not executed, on a branch whose lowest block to import is `nr`. When
+    * [[advancedToCanonicalHead]] took fetching past `nr`, that branch's blocks would never be asked for: every request
+    * starts above them. So fetching goes back to `from`, at or below `nr`: low enough to start on this node's own
+    * chain, below where the branch leaves it. Blocks that start on the branch have no known parent, and the importer
+    * then waits for a branch as high as its best block, which peers may not have. The head is named again every slot,
+    * and going back again would discard the request in flight, so until the next such move forward it goes back only
+    * for a lower block still. Ignored with blocks queued, as there.
+    */
+  def backToUnexecutedBranch(nr: BigInt, from: BigInt): BlockFetcherState =
+    if from <= lastBlock && jumpedTo.exists(nr <= _) && hasEmptyBuffer then
+      // the next block asked for is the one below the block it is given
+      invalidateBlocksFrom(from + 1, None)._2.copy(jumpedTo = Some(nr - 1))
+    else this
 
   def isFetching: Boolean = isFetchingHeaders || isFetchingBodies
 

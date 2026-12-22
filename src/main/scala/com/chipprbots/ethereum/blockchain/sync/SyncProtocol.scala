@@ -105,7 +105,8 @@ object SyncProtocol:
     * connected downloader that saw genesis (0) during STATUS has no way to learn that fukuii is now at a real head.
     *
     * `knownHeader` is populated by `ForkChoiceManager` when the header is already in storage; `None` means the header
-    * was not yet available at FCU time and the announcement is skipped (the next FCU will retry).
+    * was not yet available at FCU time and the announcement is skipped (the next FCU, which may name the same head,
+    * will retry). `RegularSync` announces each head once.
     *
     * Safety: on PoW chains (ETC/Mordor) `BeaconHead` is never published (`clPivotEnabled=false`), so this message is
     * never emitted — there is ZERO PoW/ETC regression risk.

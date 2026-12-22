@@ -47,6 +47,7 @@ class DiscoveryConfigDnsSpec extends AnyFlatSpec with Matchers:
       "all.classic.blockd.info",
       "all.mordor.etcdisco.net",
       "all.mordor.blockd.info",
+      "all.mainnet.ethdisco.net",
       "all.sepolia.ethdisco.net",
       "all.hoodi.ethdisco.net"
     )

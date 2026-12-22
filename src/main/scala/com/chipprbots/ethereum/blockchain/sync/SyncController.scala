@@ -2106,15 +2106,10 @@ object SyncController:
           // On PoW chains (ETC/Mordor) clPivotEnabled=false so BeaconHead is never published and
           // this arm is dead code — there is ZERO PoW/ETC regression risk.
           //
-          // Compute novelty BEFORE handleBeaconHead mutates latestBeaconHead: the CL re-sends FCU
-          // every slot (~12s) even when the head is unchanged. Only announce on an actual head
-          // advance — re-announcing the same head every slot is wasted peer traffic, and peers that
-          // connect after the advance already learn the head from STATUS (BestBlockNumber is advanced
-          // by the FCU's saveBestKnownBlocks). The push is solely for peers connected at the moment
-          // the head changes.
-          val isNewBeaconHead = !latestBeaconHead.exists(_.headHash == bh.headHash)
+          // Every one is forwarded, the same head named again included: the CL re-sends FCU every slot (~12s), and the
+          // first may have come before the head's payload, or before it was executed. RegularSync announces a head once.
           handleBeaconHead(bh, snapSyncOpt = None)
-          if isNewBeaconHead then regularSync ! SyncProtocol.NewCanonicalHead(bh.headHash, bh.knownHeader)
+          regularSync ! SyncProtocol.NewCanonicalHead(bh.headHash, bh.knownHeader)
           // The CL named a head whose ancestry we lack. Regular sync only asks peers that have ADVERTISED a height, and
           // a peer that handshook at genesis may never re-advertise (go-ethereum: every 32 blocks), so ask peers for
           // the missing block by hash. Sent on every FCU until the gap closes — the CL re-sends FCU, and a peer that

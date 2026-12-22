@@ -553,6 +553,14 @@ class BlockFetcher(
         val newState = state.withLastBlock(blockNr).withPossibleNewTopAt(blockNr)
         fetchBlocks(newState)
 
+      // the consensus layer moved the head to a block this node has executed (B-589)
+      case CanonicalHeadImported(blockNr, stateRoot) =>
+        fetchBlocks(state.advancedToCanonicalHead(blockNr, stateRoot))
+
+      // it moved it to one this node has not, on a branch that may leave the chain below where fetching stands (B-589)
+      case CanonicalHeadNotExecuted(lowestToImport, from) =>
+        fetchBlocks(state.backToUnexecutedBranch(lowestToImport, from))
+
       // the importer imported an announced block: it is the last block for good (B-139)
       case AnnouncedBlockImported(blockNr) =>
         processFetchCommands(state.handoverImported(blockNr))
@@ -862,6 +870,16 @@ object BlockFetcher:
     * whose peer list exempts maintained (static and trusted) peers as it does for every other blacklisting.
     */
   final case class BlamePeer(peerId: PeerId, reason: BlacklistReason) extends FetchCommand
+
+  /** The consensus layer named this node's own executed block `blockNr`, of state `stateRoot`, as the head (B-589). */
+  final case class CanonicalHeadImported(blockNr: BigInt, stateRoot: TrieRoot) extends FetchCommand
+
+  /** The consensus layer named a head this node has not executed; `lowestToImport` is the number of the lowest block to
+    * import to reach it, and `from` the one to fetch from, on this node's own chain where the branch is not longer than
+    * an import batch (B-589).
+    */
+  final case class CanonicalHeadNotExecuted(lowestToImport: BigInt, from: BigInt) extends FetchCommand
+
   final case class InternalLastBlockImport(blockNr: BigInt) extends FetchCommand
 
   /** The importer imported announced block `blockNr`, passed on by RegularSync (B-139). */

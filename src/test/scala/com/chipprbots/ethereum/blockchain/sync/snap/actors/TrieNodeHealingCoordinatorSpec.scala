@@ -889,8 +889,9 @@ class TrieNodeHealingCoordinatorSpec
       statusProbe.receiveMessage(2.seconds).pendingTasks shouldBe 16
     }
 
-    // After BFS completes the queue counter resets to 0 (clear() called at end of rebuildFrontierBFS).
-    bfsQueue.counter shouldBe 0L
+    // After BFS completes the queue counter resets to 0 (clear() called at end of rebuildFrontierBFS). The walk sends
+    // the frontier before it clears the queue, on its own thread, so the counter may lag the pending tasks.
+    eventually(timeout(5.seconds), interval(20.millis))(bfsQueue.counter shouldBe 0L)
   }
 
   // ── T009 / T031 (US1/US3, FR-025): shared-ancestor completeness ──────────────────────────────
