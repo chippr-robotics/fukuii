@@ -95,8 +95,8 @@ case object APPROVE extends OpCode(0xaa, 3, 0, _.G_zero):
             state.stateGasReservoir
           ) match
             case FrameApproval.Outcome.Reverted      => state.revert(ByteString.empty)
-            case FrameApproval.Outcome.OutOfStateGas => state.copy(gas = 0).withError(OutOfGas)
-            case FrameApproval.Outcome.NonceOverflow => state.copy(gas = 0).withError(FrameApproval.NonceOverflowHalt)
+            case FrameApproval.Outcome.OutOfStateGas => state.withError(OutOfGas)
+            case FrameApproval.Outcome.NonceOverflow => state.withError(FrameApproval.NonceOverflowHalt)
             case FrameApproval.Outcome.Approved(world, journal, left) =>
               // An owned copy, for reason (R), retention, as RETURN's (memory.md Rule M4, RP-5 B12): this frame is
               // ending. Made only here: a refused approval returns nothing, and must not pay for a copy.

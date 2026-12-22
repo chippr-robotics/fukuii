@@ -54,8 +54,8 @@ class Eip4758SendAllSpec extends AnyFlatSpec with Matchers with AmsterdamFixture
         .saveCode(a, c)
     }
 
-  private def frameEnv(target: Address, pure: Boolean): FrameTxEnv =
-    val frame = Frame(Frame.ModeSender, 0, Some(target), 1_000_000, 0, 0, ByteString.empty)
+  private def frameEnv(target: Address, pure: Boolean, flags: Int): FrameTxEnv =
+    val frame = Frame(Frame.ModeSender, flags, Some(target), 1_000_000, 0, 0, ByteString.empty)
     FrameTxEnv(
       tx = FrameTransaction(1, Vector.empty, 0, Origin, Vector(frame), 1_000_000, 0, Nil),
       sigHash40 = ByteString(new Array[Byte](40)),
@@ -76,7 +76,8 @@ class Eip4758SendAllSpec extends AnyFlatSpec with Matchers with AmsterdamFixture
       gas: BigInt = 1_000_000,
       header: BlockHeader = bogotaHeader,
       created: Set[Address] = Set.empty,
-      tracer: Option[ExecutionTracer] = None
+      tracer: Option[ExecutionTracer] = None,
+      flags: Int = 0
   ): ProgramResult[MockWorldState, MockStorage] =
     new VM[MockWorldState, MockStorage](tracer).run(
       ProgramContext[MockWorldState, MockStorage](
@@ -99,7 +100,7 @@ class Eip4758SendAllSpec extends AnyFlatSpec with Matchers with AmsterdamFixture
         warmAddresses = Set.empty,
         warmStorage = Set.empty,
         createdAddresses = created,
-        frameTx = if frameTx then Some(frameEnv(to, pure)) else None
+        frameTx = if frameTx then Some(frameEnv(to, pure, flags)) else None
       )
     )
 
@@ -146,6 +147,38 @@ class Eip4758SendAllSpec extends AnyFlatSpec with Matchers with AmsterdamFixture
     // APPROVE(0, 0xffff, 3): 2,048 words of memory cost more than 1,000 gas
     error(bytes(0x60, 3, 0x61, 0xff, 0xff, 0x5f, 0xaa), gas = 1000) shouldBe Some(OutOfGas)
     error(bytes(0x60, 3, 0x5f, 0x5f, 0xaa)) shouldBe Some(OpCodeNotAvailableInStaticContext(0xaa.toByte))
+  }
+
+  "APPROVE" should "leave a tracer no negative gas when it halts after its memory expansion" taggedAs (
+    VMTest,
+    ConsensusTest
+  ) in {
+    // the sender approves its own payment with its nonce at the maximum: APPROVE(0, 0x1000, 3)
+    val code = bytes(0x60, 3, 0x61, 0x10, 0, 0x5f, 0xaa)
+    val w = world().saveAccount(
+      Origin,
+      Account(nonce = UInt256(BigInt(2).pow(64) - 1), balance = Balance, codeHash = CodeHash(kec256(code)))
+    )
+    var gasAfter = Option.empty[BigInt]
+    val tracer = new ExecutionTracer:
+      override def getResult: org.json4s.JValue = org.json4s.JNothing
+      override def onStep[W <: WorldStateProxy[W, S], S <: Storage[S]](
+          opCode: OpCode,
+          prevState: ProgramState[W, S],
+          nextState: ProgramState[W, S]
+      ): Unit = if opCode == APPROVE then gasAfter = Some(nextState.gas)
+    val r = run(
+      Origin,
+      w.saveCode(Origin, code),
+      frameTx = true,
+      gas = 1000,
+      tracer = Some(tracer),
+      flags = Frame.ApproveExecutionAndPayment.toInt
+    )
+    r.error shouldBe Some(FrameApproval.NonceOverflowHalt)
+    r.gasRemaining shouldBe 0
+    // 1,000 less 3 + 3 + 2 for the pushes and 416 for 128 words of memory
+    gasAfter shouldBe Some(BigInt(576))
   }
 
   "SENDALL" should "keep an account created in the same transaction, which Amsterdam still deletes" taggedAs (
