@@ -3,4 +3,4 @@ warden keeps the transaction pool on both ETC and ETH: what gets in, how long it
 
 It exists because that kept going wrong, and nobody owned the pool's own state: blob sidecars that filled a syncing node's memory, and a nonce that stayed blocked after its transaction aged out. Both are already fixed. There is nothing to configure.
 
-https://docs.fukuii.com/blog/2026/12/21/meet-warden/
+https://docs.fukuii.com/blog/2026/12/22/meet-warden/
