@@ -6,7 +6,7 @@
 Lifecycle, vocabulary and closure procedure: [docs/development/spec-lifecycle.md](../docs/development/spec-lifecycle.md). Directories are never moved or renumbered; the Spec Kit
 scripts allocate the next number from the highest `NNN-` prefix present here.
 
-**37 specs**: Draft 4, Planned 3, Active 13, Done 10, Superseded 5, Parked 2.
+**38 specs**: Draft 5, Planned 3, Active 13, Done 10, Superseded 5, Parked 2.
 
 ## Open
 
@@ -34,6 +34,7 @@ Tasks are `done / open` boxes in `tasks.md`; a closed spec keeps its boxes as th
 | [036](./036-fork-activation-banner/spec.md) | Fork Activation Banner | Active | 2026-12-19 | targets the release before the next live fork fukuii follows (Glamsterdam on its remaining networks, Hegotá, or Wasp) | 18 / 3 | B-936 (`claude/wonderful-fermi-87r4h7`) | US1–US4 are implemented in one PR (plan.md, tasks.md); the devnet, full-sync and first-live-fork gates (T019–T021) remain. |
 | [037](./037-comprehensive-and-security-testing/spec.md) | Comprehensive, Security and Protocol Testing | Active | 2026-12-17 | v0.16.0 for User Stories 1 and 2 (tag target 2026-12-22); User Stories 3 to 5 in v0.17.0 | 63 / 3 | — | Slices S0 and S2 to S10 landed (Tier 3 gates the nightly's publishing since the first green Tier 3); open: S1 (B-948, waits on the tracker token), T024 (Semgrep required after two weeks), T061 (secret scanning push test, the maintainer's). |
 | [038](./038-devnet-branches/spec.md) | Devnet Branches and Images | Active | 2026-12-18 | none. The pattern changes what releases contain (no devnet is a built-in network) from the first release after B-1022. | — | B-1029 (this spec and its blog post), B-1022 | The CI side landed in #2409 (B-1021) and the first image of each branch is published; the removal of hegota-devnet-0 (B-1022) is on staging for the next release; the chain configuration on the branches (B-1017, B-1023) is still to do. |
+| [039](./039-pro-node-surfaces/spec.md) | Pro Node Surfaces — Web Mount, Token Gateway with a Method Allowlist, Opt-In Address Index | Draft | 2026-12-22 | — | — | `claude/vibrant-bell-204gu9`, backlog B-1111 | Written from the owner brief and the owner's decisions of 2026-12-22; seven open questions remain before a plan. |
 
 ## Closed
 
