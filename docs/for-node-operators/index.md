@@ -2,8 +2,8 @@
 
 ## Quick Start
 
-Install Fukuii from the Ubuntu PPA, Chocolatey, a release archive or a signed container (see
-[Getting Started](../getting-started/index.md)), then start a network by name:
+Install Fukuii with the Ubuntu `.deb` or the Windows installer, from the Ubuntu PPA, Chocolatey, a release archive or
+a signed container (see [Getting Started](../getting-started/index.md)), then start a network by name:
 
 ```bash
 fukuii mordor            # ETC testnet
