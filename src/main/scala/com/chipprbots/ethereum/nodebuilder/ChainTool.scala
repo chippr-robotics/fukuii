@@ -14,6 +14,7 @@ import scala.util.Try
 import scala.util.control.NonFatal
 
 import com.chipprbots.ethereum.blockchain.data.ChainExporter
+import com.chipprbots.ethereum.db.dataSource.WriteBackDataSource
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.network.discovery.PeerDiscoveryManager
 import com.chipprbots.ethereum.utils.InstanceConfig
@@ -63,7 +64,10 @@ object ChainTool extends Logger:
           node.genesisDataLoader.loadGenesisData()
           files.iterator
             .map { file =>
-              node.chainImporter.importChainFileStrict(file) match
+              // Flushed before the file is said to be imported; a flush that fails ends the tool with an error.
+              WriteBackDataSource.buffered(node.storagesInstance.dataSource)(
+                node.chainImporter.importChainFileStrict(file)
+              ) match
                 case Right(summary) =>
                   log.info(s"Imported $file: ${summary.imported} imported, ${summary.skipped} already present")
                   0
@@ -144,6 +148,9 @@ object ChainTool extends Logger:
       classicSystem.spawn(Behaviors.ignore[PeerDiscoveryManager.Command], ChainToolNode.NoDiscovery)
     override lazy val peerManager: ActorRef[PeerManagerActor.Command] =
       classicSystem.spawn(Behaviors.ignore[PeerManagerActor.Command], ChainToolNode.NoPeerManager)
+
+    // The import's writes go through the write-back buffer (B-1128); [[close]] closes the data source, which flushes it.
+    override protected def writesMayBeBuffered: Boolean = true
 
     @volatile private var closed = false
     @volatile private var closedCleanly = false

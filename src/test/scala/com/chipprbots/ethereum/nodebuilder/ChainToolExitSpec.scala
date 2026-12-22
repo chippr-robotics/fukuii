@@ -13,6 +13,8 @@ import com.typesafe.config.ConfigValueFactory
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.db.dataSource.WriteBackDataSource
+import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.InstanceConfig
 
@@ -74,6 +76,22 @@ class ChainToolExitSpec extends AnyFlatSpec with Matchers:
         lives(node, ChainTool.ChainToolNode.NoDiscovery) shouldBe false
       }
     }
+
+  it should "buffer an import's writes, and flush them when it closes the database (B-1128)" taggedAs UnitTest in {
+    withToolNode("write-back") { node =>
+      val source = node.storagesInstance.dataSource
+      source shouldBe a[WriteBackDataSource]
+      val appState = node.storagesInstance.storages.appStateStorage
+      val rocks = WriteBackDataSource.rocksDb(source).get
+      val _ = an[Exception] should be thrownBy WriteBackDataSource.buffered(source) {
+        appState.markRefCountsExact().commit()
+        appState.hasRefCountsExact() shouldBe true
+        new AppStateStorage(rocks).hasRefCountsExact() shouldBe false
+        node.shutdown()
+        appState.markRefCountsExact().commit() // closed: refused, not buffered
+      }
+    }
+  }
 
   it should "leave through the JVM shutdown hook without running the node's stop" taggedAs UnitTest in {
     withToolNode("hook") { node =>

@@ -8,6 +8,7 @@ import com.typesafe.config.Config as TypesafeConfig
 
 import com.chipprbots.ethereum.chainspec.DeploymentDerivation
 import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
+import com.chipprbots.ethereum.db.dataSource.WriteBackSettings
 import com.chipprbots.ethereum.network.DetectionMode
 import com.chipprbots.ethereum.network.NetworkProtocolConfig
 import com.chipprbots.ethereum.network.PeerManagerActor.FastSyncHostConfiguration
@@ -175,6 +176,9 @@ class InstanceConfig(rawConfig: TypesafeConfig) extends LazyLogger:
 
     val dataSource: String = dbConfig.getString("data-source")
     val periodicConsistencyCheck: Boolean = dbConfig.getBoolean("periodic-consistency-check")
+
+    /** The write-back buffer of an offline chain import (B-1128). */
+    val writeBackBuffer: WriteBackSettings = WriteBackSettings.fromConfig(dbConfig)
 
     object RocksDb extends RocksDbConfig:
       override val createIfMissing: Boolean = rocksDbConfig.getBoolean("create-if-missing")

@@ -27,6 +27,7 @@ import com.chipprbots.ethereum.consensus.pow.PoWMiningMetrics
 import com.chipprbots.ethereum.db.dataSource.RocksDbCacheMetrics
 import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
+import com.chipprbots.ethereum.db.dataSource.WriteBackMetrics
 import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.PruningMetrics
 import com.chipprbots.ethereum.db.storage.pathstate.StateMetrics
@@ -138,7 +139,8 @@ object ExposedMetricNames:
       RecoveryMetrics,
       RegularSyncMetrics,
       SNAPSyncMetrics,
-      StratumMetrics
+      StratumMetrics,
+      WriteBackMetrics
     )
     // Registered by the node once metrics are configured (StdNode).
     StateMetrics.register()
