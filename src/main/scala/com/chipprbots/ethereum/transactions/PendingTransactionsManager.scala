@@ -3442,11 +3442,11 @@ object PendingTransactionsManager:
         .exists(head => TxTypeGate.activeTypes(ForkPoint.admission(head)).contains(FrameTransaction.Type))
 
     /** Whether the pooled frame transaction `hash` may be announced or served: pooled, of the shape the public mempool
-      * propagates ([[FramePoolAdmission.propagates]], B-1108), its prefix within the public trace rules when it ran code
-      * ([[FramePrefixSimulator.Dependencies.localOnly]], B-1117), and without blob versioned hashes. A blob-carrying one
-      * is pooled only when submitted to this node (`txPool.local-blob-frame-transactions`, B-901), for the node's own
-      * payloads: the pool's support for it is not agreed between clients yet, so it stays off the wire in every form,
-      * its cells among them ([[GetBlobSidecarsReq]]).
+      * propagates ([[FramePoolAdmission.propagates]], B-1108), its prefix within the public trace rules when it ran
+      * code ([[FramePrefixSimulator.Dependencies.localOnly]], B-1117), and without blob versioned hashes. A
+      * blob-carrying one is pooled only when submitted to this node (`txPool.local-blob-frame-transactions`, B-901),
+      * for the node's own payloads: the pool's support for it is not agreed between clients yet, so it stays off the
+      * wire in every form, its cells among them ([[GetBlobSidecarsReq]]).
       */
     def frameServable(ft: FrameTransaction, hash: ByteString): Boolean =
       ft.blobVersionedHashes.isEmpty && FramePoolAdmission.propagates(ft) &&

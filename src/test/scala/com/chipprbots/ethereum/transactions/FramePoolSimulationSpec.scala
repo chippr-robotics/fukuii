@@ -162,24 +162,31 @@ class FramePoolSimulationSpec
     def head: BlockHeader = best.header
 
     /** eth_sendRawTransaction's admission at the head, with the node's simulator. */
-    def local(tx: FrameTransaction): Either[Rejection, Address] =
-      TxAdmission
-        .validateLocal(
-          SignedTransaction(tx),
-          None,
-          head,
-          reader.accountAt(head, _),
-          hash => codeStorage.get(hash.value),
-          Some(simulator)
-        )
-        .map(_._1)
+    private def admitted(tx: FrameTransaction): Either[Rejection, TxAdmission.LocalAdmitted] =
+      TxAdmission.admitLocal(
+        SignedTransaction(tx),
+        None,
+        head,
+        reader.accountAt(head, _),
+        hash => codeStorage.get(hash.value),
+        Some(simulator)
+      )
 
-    /** Local admission, then the pool's decision. */
+    def local(tx: FrameTransaction): Either[Rejection, Address] = admitted(tx).map(_.sender)
+
+    /** Local admission, then the pool's decision, with the dependency set admission recorded (`EthTxService`). */
     def submit(tx: FrameTransaction): Either[Rejection, Unit] =
-      local(tx).flatMap { sender =>
+      admitted(tx).flatMap { a =>
         val probe = createTestProbe[Either[Rejection, Unit]]()
-        val account = reader.accountAt(head, sender).getOrElse(Account.empty())
-        ref ! SubmitLocalTransaction(SignedTransaction(tx), sender, account, head, None, probe.ref)
+        ref ! SubmitLocalTransaction(
+          SignedTransaction(tx),
+          a.sender,
+          a.account,
+          head,
+          None,
+          probe.ref,
+          a.frameDependencies
+        )
         probe.receiveMessage(5.seconds)
       }
 
@@ -295,7 +302,7 @@ class FramePoolSimulationSpec
     val pool = new Pool(bogota, state)
     val tx = fromWallet(newKey())
     pool.submit(tx) shouldBe Right(())
-    // the next head: nothing it read changed (its set is recorded here, local submission simulated outside the pool)
+    // the next head: nothing it read changed
     pool.moveTo(state)
     pool.pooled shouldBe Set(SignedTransaction(tx))
     // a change it does not depend on: the helper's balance
