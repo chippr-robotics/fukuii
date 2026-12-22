@@ -8,6 +8,7 @@ import cats.implicits.*
 
 import scala.annotation.tailrec
 import scala.collection.immutable.SortedMap
+import scala.concurrent.duration.*
 
 import com.chipprbots.ethereum.blockchain.sync.Blacklist.BlacklistReason
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockFetcher.FetchResponse
@@ -86,7 +87,9 @@ case class BlockFetcherState(
     unconfirmedHandover: Option[BigInt] = None,
     // The highest block fetching may go back to for a branch the consensus layer names (B-589): the head it last moved
     // forward to without fetching the blocks below, then the one below each block it went back for.
-    jumpedTo: Option[BigInt] = None
+    jumpedTo: Option[BigInt] = None,
+    // when fetching last went back for a branch the node has not executed (B-1106); none once a head is executed
+    wentBackAt: Option[FiniteDuration] = None
 ):
 
   /** An announced block is handed to the importer: it is the last block, until the importer says otherwise. */
@@ -122,22 +125,27 @@ case class BlockFetcherState(
         .copy(
           unconfirmedHandover = None,
           recentCanonicalStateRoot = Some(stateRoot),
-          jumpedTo = Some(nr)
+          jumpedTo = Some(nr),
+          wentBackAt = None
         )
-    else this
+    else copy(wentBackAt = None)
 
   /** The consensus layer named a head the node has not executed, on a branch whose lowest block to import is `nr`. When
     * [[advancedToCanonicalHead]] took fetching past `nr`, that branch's blocks would never be asked for: every request
     * starts above them. So fetching goes back to `from`, at or below `nr`: low enough to start on this node's own
     * chain, below where the branch leaves it. Blocks that start on the branch have no known parent, and the importer
     * then waits for a branch as high as its best block, which peers may not have. The head is named again every slot,
-    * and going back again would discard the request in flight, so until the next such move forward it goes back only
-    * for a lower block still. Ignored with blocks queued, as there.
+    * and going back again would discard the request in flight, so until the next such move forward it goes back for a
+    * lower block still, or, while no head is executed, once per [[BlockFetcherState.GoBackAgainAfter]] when fetching
+    * has passed `nr` again: peers that did not have the branch yet served the chain it leaves (B-1106). Ignored with
+    * blocks queued, as there. `now` is a monotonic clock's reading.
     */
-  def backToUnexecutedBranch(nr: BigInt, from: BigInt): BlockFetcherState =
-    if from <= lastBlock && jumpedTo.exists(nr <= _) && hasEmptyBuffer then
+  def backToUnexecutedBranch(nr: BigInt, from: BigInt, now: FiniteDuration): BlockFetcherState =
+    val leftBehind = jumpedTo.exists(nr <= _)
+    val passedAgain = nr <= lastBlock && wentBackAt.exists(now - _ >= BlockFetcherState.GoBackAgainAfter)
+    if from <= lastBlock && (leftBehind || passedAgain) && hasEmptyBuffer then
       // the next block asked for is the one below the block it is given
-      invalidateBlocksFrom(from + 1, None)._2.copy(jumpedTo = Some(nr - 1))
+      invalidateBlocksFrom(from + 1, None)._2.copy(jumpedTo = Some(nr - 1), wentBackAt = Some(now))
     else this
 
   def isFetching: Boolean = isFetchingHeaders || isFetchingBodies
@@ -447,6 +455,9 @@ case class BlockFetcherState(
   )
 
 object BlockFetcherState:
+  /** How long fetching waits before it goes back again for a branch that peers did not serve the last time (B-1106). */
+  val GoBackAgainAfter: FiniteDuration = 1.minute
+
   case class StateNodeFetcher(hash: ByteString, replyTo: ActorRef[FetchResponse])
 
   // Maximum number of concurrent in-flight header requests per sync session.

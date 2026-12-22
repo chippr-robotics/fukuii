@@ -265,12 +265,18 @@ class EngineApiPayloadBodiesV2Spec extends AnyWordSpec with Matchers:
           byRange(version, start, count).error.map(_.code) shouldBe Some(-32602)
         }
 
-    "serve at most 1,024 bodies per call, as V1 does" taggedAs (UnitTest, ConsensusTest) in new Setup:
+    "serve 1,024 bodies per call and refuse more with -38004, as go-ethereum does (B-090)" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new Setup:
       blockchainWriter.saveBestKnownBlocks(BlockHash(ByteString(Array.fill(32)(0x78.toByte))), BigInt(5000))
 
       Seq(1, 2).foreach { version =>
         withClue(s"V$version: ") {
-          entries(byRange(version, 1, 5000)) should have size 1024
+          entries(byRange(version, 1, 1024)) should have size 1024
+          byRange(version, 1, 1025).error.map(_.code) shouldBe Some(-38004)
+          // past the tip as well: the count is looked at first
+          byRange(version, 6000, 1025).error.map(_.code) shouldBe Some(-38004)
         }
       }
   }
