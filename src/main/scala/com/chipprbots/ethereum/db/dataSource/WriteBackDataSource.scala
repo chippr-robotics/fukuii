@@ -23,9 +23,10 @@ import com.chipprbots.ethereum.utils.Logger
   * it reaches its byte budget or its age, and at the end. Outside [[buffered]] it holds nothing and every call goes
   * straight to `below`.
   *
-  * Under basic pruning a block writes its trie nodes, a snapshot row for each, a death row and undo rows, and the prune
-  * `pruning.history` blocks later deletes most of them again. Merged over a window much longer than that, what is
-  * written and deleted inside it never reaches the disk, and a node rewritten in every block is written once.
+  * A block rewrites the rows near the root of the state, and its commit prunes what an older block wrote (changeset
+  * records on the unified layout; snapshot, death and undo rows under basic pruning). Merged over a window much longer
+  * than the retention, a row rewritten in every block is written once, and what is written and deleted inside the
+  * window never reaches the disk when a read had found it absent below.
   *
   * '''The invariant.''' What `below` holds is always the result of an exact prefix of the sequence of `update` calls,
   * across all namespaces: a flush writes everything the overlay holds or nothing, and no entry is ever written or
@@ -36,8 +37,11 @@ import com.chipprbots.ethereum.utils.Logger
   * `update` calls. It relies on this: any prefix of the `update` calls of an import is a state a crash can leave
   * without this class too, the log being recovered as a prefix (`RocksDbDataSource.WalRecoveryMode`). A block's state,
   * the block, its receipts, its undo record and the best-block pointer are one such call
-  * (`BlockExecution.executeAndAdoptBlockIf`, `StagedBlockState.commitWith`), so a flush never splits a block; it can
-  * fall between a block's commit and its prune, as a crash can today.
+  * (`BlockExecution.executeAndAdoptBlockIf`, `StagedBlockState.commitWith`), so a flush never splits a block. On the
+  * unified layout the prune's deletes, the changeset record, the anchor and the block's own records are that one call
+  * too (`PathStateStorage.commitInPlace`, and each batch of a head move), so a flush never falls between a commit and
+  * its prune. Under basic pruning on the hash layout the prune is a later call of its own, and a flush can fall between
+  * the two, as a crash can without this class.
   *
   * '''What a crash costs.''' The blocks since the last flush, which the node imports again; never consistency.
   *
@@ -45,6 +49,10 @@ import com.chipprbots.ethereum.utils.Logger
   * is held for a merge and for a lookup, never while `below` is called, so that a reader that already holds the
   * database's lock (`RocksDbDataSource.whileFree`) cannot deadlock with a flush. A flush leaves the overlay readable
   * until the write below has returned, and only then replaces it: no key vanishes meanwhile.
+  *
+  * '''Memory.''' The budget counts the writes held, keys, values and per-entry overhead, on the heap. What reads learnt
+  * absent below is counted apart, up to a quarter of the budget, and forgotten past it: it never brings a flush closer.
+  * A flush builds a write batch of up to the budget off the heap, which RocksDB copies into its memtables.
   *
   * '''Failure.''' A flush that fails throws, and the overlay stays: the update that triggered it is not merged, and the
   * next one tries again.
@@ -59,6 +67,13 @@ final class WriteBackDataSource(
   import WriteBackDataSource.*
 
   private val writer = new ReentrantLock()
+
+  /** What the disk holds after a flush, for its log line: the importer says which block is durable. */
+  @volatile var durableMark: () => String = () => ""
+
+  /** What this buffer holds at most, and for how long: for the importer's first line. */
+  def budgetBytes: Long = maxBytes
+  def maxAgeOf: FiniteDuration = maxAge
 
   /** `None` when nothing is buffered, nor may be: reads go straight below. Replaced under `writer`. */
   @volatile private var overlay: Option[Overlay] = None
@@ -130,10 +145,13 @@ final class WriteBackDataSource(
         if held.hasWrites then
           val nanos = System.nanoTime() - started
           WriteBackMetrics.recordFlush(held.writes, nanos)
-          val line =
-            s"Write-back buffer flushed: ${held.writes} entries, ${mib(held.bytes)} MiB held, ${nanos / 1000000} ms; " +
-              s"${held.cancelled} entries were written and deleted before reaching the disk"
-          if held.bytes >= MiB then log.info(line) else log.debug(line)
+          val durable =
+            try durableMark()
+            catch case NonFatal(e) => s"(what is durable could not be read: $e)"
+          log.info(
+            s"Write-back buffer flushed: ${held.writes} entries, ${mib(held.bytes)} MiB, ${nanos / 1000000} ms; " +
+              s"${held.cancelled} written and deleted before reaching the disk. $durable".trim
+          )
         WriteBackMetrics.holds(0L, 0L)
 
   private def writeBelow(updates: Seq[DataUpdate], sync: Boolean, payload: Long): Unit =
@@ -149,7 +167,7 @@ final class WriteBackDataSource(
       if overlay.exists(_.isDue(maxAge)) then flushWith(Nil, sync = false)
       overlay.foreach { held =>
         held.merge(dataSourceUpdates)
-        WriteBackMetrics.holds(held.bytes, held.writes)
+        WriteBackMetrics.holds(held.bytes + held.absentBytes, held.writes)
       }
   }
 
@@ -418,8 +436,11 @@ object WriteBackDataSource:
     private var broken: Option[Throwable] = None
     private var firstWrite: Option[Long] = None
 
-    // also raised by a reader (`learnAbsent`)
-    @volatile var bytes: Long = 0L
+    /** The writes held: what the budget is spent on. */
+    var bytes: Long = 0L
+
+    /** What reads learnt absent below (`learnAbsent`): counted apart, never toward a flush. */
+    @volatile var absentBytes: Long = 0L
     var writes: Long = 0L
     var cancelled: Long = 0L
 
@@ -482,10 +503,18 @@ object WriteBackDataSource:
       * began, or it is sealed. Not kept past the budget, which reads alone must not exceed.
       */
     def learnAbsent(namespace: Namespace, key: Array[Byte]): Unit = changing {
-      if !isSealed && knowsBelow && bytes < maxBytes then
+      if !isSealed && knowsBelow then
         val (family, wanted) = (familyOf(namespace), new ByteKey(key.clone()))
-        if !family.entries.containsKey(wanted) then replace(family, wanted, Absent)
+        if !family.entries.containsKey(wanted) then
+          // Past its share the knowledge is forgotten, never flushed for: a write of a key read as absent before it
+          // then takes a tombstone if it is removed, as any other does. A held write keeps what it knew.
+          if absentBytes + EntryOverhead + key.length > maxBytes / 4 then forgetAbsent()
+          replace(family, wanted, Absent)
     }
+
+    private def forgetAbsent(): Unit =
+      families.values.forEach(_.dropAbsent(key => account(key, Absent, -1)))
+      WriteBackMetrics.recordAbsentForgotten()
 
     private def familyOf(namespace: Namespace): Family = families.computeIfAbsent(namespace, _ => new Family)
 
@@ -537,8 +566,11 @@ object WriteBackDataSource:
       val valueBytes = entry match
         case put: Put => put.value.length
         case _        => 0
-      bytes += sign * (EntryOverhead + key.bytes.length + valueBytes)
-      if entry != Absent then writes += sign
+      val cost = sign * (EntryOverhead + key.bytes.length + valueBytes)
+      if entry == Absent then absentBytes += cost
+      else
+        bytes += cost
+        writes += sign
 
     /** From here until it is replaced, or [[keepAfterFailure]], it does not change. */
     def seal(): Unit = changing {
@@ -551,6 +583,8 @@ object WriteBackDataSource:
       knowsBelow = false
       families.values.forEach { family =>
         family.dropAbsent(key => account(key, Absent, -1))
+      }
+      families.values.forEach { family =>
         family.entries.replaceAll((_, entry) =>
           entry match
             case put: Put if put.absentBelow => new Put(put.value, absentBelow = false)
@@ -594,10 +628,11 @@ object WriteBackDataSource:
   */
 final case class WriteBackSettings(enabled: Boolean, maxBytes: Long, maxAge: FiniteDuration):
 
-  /** [[maxBytes]], but never over a quarter of the heap: the decoded-node cache and the block under execution live
-    * there too, and a flush needs as much again off the heap. Nor over what one write batch may reserve.
+  /** [[maxBytes]], but never over an eighth of the heap: the decoded-node cache and the block under execution live
+    * there too. With what reads learnt absent (a quarter more) the buffer holds at most 5/32 of `-Xmx`, and a flush
+    * needs up to the budget again off the heap for its write batch, and once more in the memtables it is copied into.
     */
-  def budget(maxHeap: Long): Long = maxBytes.min(maxHeap / 4).min(Int.MaxValue.toLong).max(1L)
+  def budget(maxHeap: Long): Long = maxBytes.min(maxHeap / 8).min(Int.MaxValue.toLong).max(1L)
 
 object WriteBackSettings:
 
@@ -608,6 +643,6 @@ object WriteBackSettings:
       if db.hasPath(path) then read(path) else default
     WriteBackSettings(
       enabled = at("enabled", true)(db.getBoolean),
-      maxBytes = at("max-bytes", 512L * 1024 * 1024)(db.getBytes(_).longValue),
+      maxBytes = at("max-bytes", 256L * 1024 * 1024)(db.getBytes(_).longValue),
       maxAge = at("max-age", 5.minutes)(path => db.getDuration(path).toMillis.millis)
     )

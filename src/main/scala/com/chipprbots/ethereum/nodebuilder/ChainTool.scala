@@ -15,6 +15,7 @@ import scala.util.control.NonFatal
 
 import com.chipprbots.ethereum.blockchain.data.ChainExporter
 import com.chipprbots.ethereum.db.dataSource.WriteBackDataSource
+import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.network.discovery.PeerDiscoveryManager
 import com.chipprbots.ethereum.utils.InstanceConfig
@@ -62,6 +63,7 @@ object ChainTool extends Logger:
           given com.chipprbots.ethereum.utils.BlockchainConfig = node.blockchainConfig
           // A fresh datadir has no genesis yet; an initialised one is checked against the configured genesis.
           node.genesisDataLoader.loadGenesisData()
+          sayBuffer(node)
           files.iterator
             .map { file =>
               // Flushed before the file is said to be imported; a flush that fails ends the tool with an error.
@@ -79,6 +81,21 @@ object ChainTool extends Logger:
             .getOrElse(0)
         }
       case _ => usage("expected `export <file> [<first> [<last>]]` or `import <file> [<file> ...]`")
+
+  /** Whether the import's writes are buffered, and from what on a block is durable (B-1128): the progress lines count
+    * blocks imported, and with a buffer a block is on disk only once a flush has written it.
+    */
+  private def sayBuffer(node: ChainToolNode): Unit =
+    node.storagesInstance.dataSource match
+      case buffer: WriteBackDataSource =>
+        val appState = WriteBackDataSource.rocksDb(buffer).map(new AppStateStorage(_))
+        buffer.durableMark = () => appState.fold("")(state => s"Durable to block ${state.getBestBlockNumber()}.")
+        log.info(
+          s"Chain import: write-back buffer on (fukuii.db.write-back-buffer), ${buffer.budgetBytes / (1024 * 1024)} " +
+            s"MiB or ${buffer.maxAgeOf.toSeconds} s a flush. A block is durable once a flush has written it: a crash " +
+            "costs the blocks after the last \"Durable to block\" line, which an import of the file again takes."
+        )
+      case _ => log.info("Chain import: write-back buffer off; every block is written as it is imported")
 
   private def parseRange(rest: List[String]): Either[String, (Option[BigInt], Option[BigInt])] =
     def num(s: String): Either[String, BigInt] =

@@ -239,6 +239,43 @@ class WriteBackDataSourceSpec extends AnyFlatSpec with Matchers with BeforeAndAf
     }
   }
 
+  it should "not flush sooner for what reads find absent, however many, and forget it past its share" taggedAs (
+    UnitTest,
+    DatabaseTest
+  ) in {
+    val below = new Below
+    val perEntry = WriteBackDataSource.EntryOverhead + 2
+    val ds = buffer(below, maxBytes = 10 * perEntry)
+    val forgotten = WriteBackMetrics.absentForgotten
+    ds.buffered {
+      ds.update(Seq(put(Nodes, "a" -> "1")))
+      (0 until 2000).foreach(i => ds.read(Nodes, f"m$i%04d") shouldBe None)
+      ds.multiGetOptimized(Nodes, (0 until 500).map(i => bytes(f"n$i%03d"))).flatten shouldBe empty
+      ds.update(Seq(put(Nodes, "b" -> "1")))
+      below.batches shouldBe empty // two writes held: far from the budget, whatever the reads
+      WriteBackMetrics.absentForgotten should be > forgotten
+    }
+    below.batches should have size 1
+  }
+
+  it should "still cancel what a read found absent after older knowledge was forgotten" taggedAs (
+    UnitTest,
+    DatabaseTest
+  ) in {
+    val below = new Below
+    val ds = buffer(below, maxBytes = 4000) // a share of 1000 bytes: a handful of keys
+    ds.buffered {
+      ds.read(Nodes, "early") shouldBe None
+      (0 until 50).foreach(i => ds.read(Nodes, s"filler$i") shouldBe None) // "early" is forgotten on the way
+      ds.read(Nodes, "late") shouldBe None
+      ds.update(Seq(put(Nodes, "early" -> "1", "late" -> "1")))
+      ds.update(Seq(del(Nodes, "early", "late")))
+      Seq("early", "late").map(ds.read(Nodes, _)) shouldBe Seq(None, None)
+    }
+    // "early" is no longer known absent: its removal is written as a tombstone; "late" is not written at all
+    below.lastRecords shouldBe (Set("early"), Map.empty)
+  }
+
   // ---- failure ----
 
   it should "throw a failed flush, keep everything, leave out the update that met it, and flush later" taggedAs (
@@ -548,10 +585,113 @@ class WriteBackDataSourceSpec extends AnyFlatSpec with Matchers with BeforeAndAf
       ds.destroy()
   }
 
+  it should "match a plain map, and never show a reader an older state than it showed before, under racing flushes" taggedAs (
+    UnitTest,
+    DatabaseTest
+  ) in {
+    import scala.collection.immutable.SortedMap
+    type State = SortedMap[String, String]
+    val keys = (0 until 30).map(i => f"k$i%02d")
+    val random = new Random(1128)
+    val ds = buffer(rocks(newDir()), maxBytes = 3000)
+    val steps = 1500
+    // the model after each step; `step` is published after the buffer has taken it
+    val states = new java.util.concurrent.atomic.AtomicReferenceArray[State](steps + 1)
+    states.set(0, SortedMap.empty)
+    @volatile var step = 0
+    @volatile var done = false
+    val pool = Executors.newFixedThreadPool(2)
+    given ExecutionContext = ExecutionContext.fromExecutor(pool)
+
+    /** The first step from `floor` to `upTo` whose state answers as `read` did, if any. A step's state is published
+      * before the step runs.
+      */
+    def matching(floor: Int, upTo: Int)(answers: State => Boolean): Option[Int] =
+      (floor to upTo).find(at => Option(states.get(at)).exists(answers))
+
+    def scanOf(state: State, from: String, until: String, limit: Int): List[(String, String)] =
+      state.range(from, until).toList.take(limit)
+
+    try
+      ds.buffered {
+        val reader = Future {
+          var floor = 0
+          var reads = 0
+          val reader = new Random(7)
+          while !done || reads < 200 do
+            val before = step
+            val read: (String, State => Boolean) = reader.nextInt(3) match
+              case 0 =>
+                val key = keys(reader.nextInt(keys.size))
+                val found = ds.read(Nodes, key)
+                (s"get $key = $found", _.get(key) == found)
+              case 1 =>
+                val found = ds.multiGetOptimized(Nodes, keys.map(bytes)).map(_.map(new String(_, "UTF-8")))
+                ("multiGet", state => keys.map(state.get) == found)
+              case _ =>
+                val (a, b) = (keys(reader.nextInt(keys.size)), keys(reader.nextInt(keys.size)))
+                val limit = 1 + reader.nextInt(10)
+                val found = rowsOf(ds, a, b, limit)
+                (s"scan [$a, $b) limit $limit", scanOf(_, a, b, limit) == found)
+            val after = step
+            val (what, answers) = read
+            withClue(s"$what, read between steps $before and $after, after one that showed step $floor: ") {
+              // the step after `after` may be under way, and seen
+              val at = matching(floor.max(before), (after + 1).min(steps))(answers)
+              at shouldBe defined
+              floor = at.get
+            }
+            reads += 1
+        }
+        val flusher = Future {
+          while !done do ds.flush()
+        }
+        try
+          (1 to steps).foreach { at =>
+            val state = states.get(at - 1)
+            def key = keys(random.nextInt(keys.size))
+            // the state after this step is published before the step runs: a reader can see it while it runs
+            val stepped: (State, () => Unit) = random.nextInt(10) match
+              case 0 | 1 | 2 =>
+                val k = key
+                (state + (k -> s"v$at"), () => ds.update(Seq(put(Nodes, k -> s"v$at"))))
+              case 3 | 4 =>
+                val k = key
+                (state - k, () => ds.update(Seq(del(Nodes, k))))
+              case 5 | 6 =>
+                val (removed, written) = (Seq.fill(2)(key), Seq.fill(3)(key))
+                (
+                  state -- removed ++ written.map(_ -> s"v$at"),
+                  () => ds.update(Seq(del(Nodes, removed*), put(Nodes, written.map(_ -> s"v$at")*)))
+                )
+              case 7 =>
+                val (a, b) = (key, key)
+                (state -- state.range(a, b).keys, () => if a < b then ds.deleteRange(Nodes, bytes(a), bytes(b)))
+              case 8 =>
+                val k = key
+                (state, () => ds.read(Nodes, k) shouldBe state.get(k))
+              case _ =>
+                val (a, b) = (key, key)
+                (state, () => rowsOf(ds, a, b) shouldBe scanOf(state, a, b, Int.MaxValue))
+            val (next, run) = stepped
+            states.set(at, next)
+            run()
+            step = at
+          }
+        finally done = true
+        Await.result(reader, 120.seconds)
+        Await.result(flusher, 30.seconds)
+        rowsOf(ds, "", "l") shouldBe states.get(steps).toList
+      }
+    finally
+      pool.shutdownNow(): Unit
+      ds.destroy()
+  }
+
   "WriteBackSettings" should "read the shipped defaults, and bound the budget by the heap" taggedAs UnitTest in {
     val shipped = WriteBackSettings.fromConfig(ConfigFactory.load().getConfig("fukuii.db"))
-    shipped shouldBe WriteBackSettings(enabled = true, 536870912L, 5.minutes)
+    shipped shouldBe WriteBackSettings(enabled = true, 268435456L, 5.minutes)
     WriteBackSettings.fromConfig(ConfigFactory.empty()) shouldBe shipped
-    shipped.budget(3L << 30) shouldBe 536870912L
-    shipped.budget(1L << 30) shouldBe (256L << 20)
+    shipped.budget(3L << 30) shouldBe (256L << 20)
+    shipped.budget(1L << 30) shouldBe (128L << 20)
   }
