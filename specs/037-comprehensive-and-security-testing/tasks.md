@@ -44,7 +44,7 @@
 - [x] T022 [P] [US3] `.semgrep/rules/nosemgrep-needs-reason.yml` + fixture
 - [x] T023 [US3] Triage the first findings of T017 to T021 on staging: true positives become backlog items (neutral wording where a fix is pending and the defect is remotely reachable, constitution VIII), routed to the rule's owner; false positives refine the rule, with the case added to its fixture as `// ok:`
   - Done 2026-12-16, before the rules landed: 4 ERROR findings of `bigint-from-untrusted` in JSON-RPC decoders fixed in the same PR (range guard, InvalidParams); 3 `unbounded-collect` warnings in the testing namespace logged as B-958 (conduit); 7 false positives suppressed with a reason (operator manifest, own store, a clamped length, a decode-time bound); `alloc-from-untrusted-length`, `secret-in-log`: none.
-- [ ] T024 [US3] After two weeks of PR runs without a false positive, ask the maintainer to add `SAST (Semgrep)` to the required checks
+- [ ] T024 [US3] After two weeks of PR runs without a false positive, ask the maintainer to add `SAST (Semgrep)` to the required checks. Ready from 2026-12-30: checked 2026-12-22, no PR run of the job has failed since 2026-12-16 (the workflow's three red PR runs were the CBOM self-test), and `sast.yml` now reports on every PR (it had a `paths:` filter, which would have left the required check "Expected" on a docs-only PR). The change must be on `main` before the ruleset lists the check
 
 ### S4: scapegoat ratchet (backlog item: scapegoat nightly)
 
@@ -141,7 +141,7 @@
     again before it pushes (its push rebuilds from the cache for the provenance and SBOM attestations). First run
     against the stale `:nightly` (0.14.0): 3 fixable CRITICALs, netty-handler 4.1.131 and bcprov 1.84, both already
     upgraded on staging (4.1.142, 1.87).
-- [ ] T061 [US5] FR-011, the maintainer's: turn on secret scanning and push protection; then run quickstart Q9's push test from a throwaway branch and record the result here
+- [ ] T061 [US5] FR-011, the maintainer's: turn on secret scanning and push protection (both on, read from the repository's settings 2026-12-22); then run quickstart Q9's push test from a throwaway branch and record the result here
 
 ### S10: CBOM (backlog item: CBOM), needs S9
 
