@@ -39,15 +39,19 @@ env:
   IMAGE_NAME: chippr-robotics/fukuii
   DOCKERHUB_IMAGE: chipprbots/fukuii
 
+# A published release is immutable (no asset can be added afterwards), so everything it carries is built and checked
+# before it is created, in three jobs:
+#   build-distribution   the JAR, the archives, the SBOM, and the .deb (built from the tarball, installed and run)
+#   windows-installer    the .msi (built from the zip on a Windows runner, installed, run and uninstalled)
+#   create-release       collects both, writes SHA256SUMS.txt, creates the draft and publishes it
+# A failure in either of the first two stops the release before anything is public.
 jobs:
-  create-release:
+  build-distribution:
     if: ${{ !inputs.images_only }}
-    name: Create Release
+    name: Build Distribution
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-    outputs:
-      version: ${{ inputs.version }}
+      contents: read
 
     steps:
       - name: Checkout code
@@ -173,12 +177,26 @@ jobs:
             cp image-scan/trivy-release.txt "release-artifacts/fukuii-image-scan-${VERSION}.txt"
           fi
 
-          # Generate SHA256 checksums
-          cd release-artifacts
-          sha256sum * > SHA256SUMS.txt
-
           echo "Release artifacts:"
-          ls -lh
+          ls -lh release-artifacts
+
+      # The Ubuntu installer (B-1112): the PPA's package (debian/), built from the tarball above and attached to the
+      # release, for `sudo apt install ./fukuii_<version>_all.deb`. Before it can ship it is installed and run in a
+      # clean container of each Ubuntu release it is offered for (not on this runner, whose JDKs would hide a
+      # missing dependency).
+      - name: Build the .deb
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends debhelper devscripts
+          packaging/deb/build.sh "release-artifacts/fukuii-${VERSION}.tgz" "$VERSION" release-artifacts
+
+      - name: Install the .deb, run it, remove it (clean Ubuntu 22.04, 24.04, 26.04)
+        env:
+          VERSION: ${{ inputs.version }}
+        run: packaging/deb/test-in-containers.sh "release-artifacts/fukuii_${VERSION}_all.deb" "$VERSION"
 
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@v7
@@ -188,6 +206,113 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
+      # The zip alone, for the Windows job: it needs nothing else from the 900 MB above. Kept a week, so a failed
+      # windows-installer job can be re-run on its own.
+      - name: Upload the zip for the Windows installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: fukuii-zip-${{ inputs.version }}
+          path: release-artifacts/fukuii-${{ inputs.version }}.zip
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+
+  # The Windows installer (B-1112): the zip above and a Java 25 runtime in one .msi, so a Windows machine needs
+  # nothing else. Built with WiX (packaging/windows), then installed silently, run and uninstalled on this runner.
+  windows-installer:
+    if: ${{ !inputs.images_only }}
+    name: Build Windows Installer
+    needs: build-distribution
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ inputs.version }}
+
+    steps:
+      - name: Checkout packaging
+        uses: actions/checkout@v7
+        with:
+          ref: v${{ inputs.version }}
+          persist-credentials: false
+
+      - name: Download the zip
+        uses: actions/download-artifact@v8
+        with:
+          name: fukuii-zip-${{ inputs.version }}
+          path: dist
+
+      # The runtime the installer bundles: the Temurin 25 JRE, the one the Chocolatey package depends on.
+      - name: Set up the Java 25 runtime to bundle
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+          java-package: 'jre'
+
+      - name: Build the .msi
+        shell: pwsh
+        run: packaging/windows/build.ps1 -Zip "dist/fukuii-$env:VERSION.zip" -Version $env:VERSION -JreHome $env:JAVA_HOME -OutDir out
+
+      - name: Install the .msi, run it, uninstall it
+        shell: pwsh
+        run: packaging/windows/test.ps1 -Msi "out/fukuii-$env:VERSION-windows-x64.msi" -Version $env:VERSION
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: fukuii-windows-installer-${{ inputs.version }}
+          path: out/fukuii-${{ inputs.version }}-windows-x64.msi
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
+
+  create-release:
+    if: ${{ !inputs.images_only }}
+    name: Create Release
+    needs: [build-distribution, windows-installer]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ inputs.version }}
+
+    steps:
+      # For the release notes: the history since the previous tag.
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: v${{ inputs.version }}
+
+      - name: Download the distribution
+        uses: actions/download-artifact@v8
+        with:
+          name: fukuii-distribution-${{ inputs.version }}
+          path: release-artifacts
+
+      - name: Download the Windows installer
+        uses: actions/download-artifact@v8
+        with:
+          name: fukuii-windows-installer-${{ inputs.version }}
+          path: release-artifacts
+
+      # Every file the release notes promise must be here, whole, before the draft is created: a published release
+      # takes no asset afterwards.
+      - name: Check the assets and write the checksums
+        run: |
+          set -euo pipefail
+          VERSION="${{ inputs.version }}"
+          cd release-artifacts
+          for f in "fukuii-${VERSION}.zip" "fukuii-${VERSION}.tgz" "fukuii-assembly-${VERSION}.jar" \
+                   "fukuii_${VERSION}_all.deb" "fukuii-${VERSION}-windows-x64.msi" \
+                   "fukuii-chainspec-schema-${VERSION}.json" "fukuii-sbom-${VERSION}.json"; do
+            [ -s "$f" ] || { echo "::error::release asset $f is missing or empty"; exit 1; }
+          done
+          sha256sum * > SHA256SUMS.txt
+          echo "Release artifacts:"
+          ls -lh
+
       - name: Generate release body
         id: release-body
         run: |
@@ -195,9 +320,22 @@ jobs:
           TIER="${{ inputs.release_tier }}"
           PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
 
-          cat > release_notes.md << 'HEADER'
+          cat > release_notes.md << INSTALLERS
           ## Quick Start
 
+          **Ubuntu** (24.04 and 22.04; installs OpenJDK 25 with it):
+          \`\`\`bash
+          sudo apt install ./fukuii_${VERSION}_all.deb
+          fukuii --help
+          \`\`\`
+
+          **Windows** (64-bit; brings its own Java runtime): download and run \`fukuii-${VERSION}-windows-x64.msi\`, then
+          open a new terminal and run \`fukuii --help\`. The installer is not code-signed, so SmartScreen may ask:
+          *More info*, then *Run anyway*. Check the download against \`SHA256SUMS.txt\` first.
+
+          INSTALLERS
+
+          cat >> release_notes.md << 'HEADER'
           **Universal JAR** (requires JDK 25+):
           ```bash
           HEADER
@@ -233,6 +371,8 @@ jobs:
           echo "" >> release_notes.md
           echo "| File | Description | Platform |" >> release_notes.md
           echo "|------|-------------|----------|" >> release_notes.md
+          echo "| \`fukuii_${VERSION}_all.deb\` | Ubuntu package: \`sudo apt install ./fukuii_${VERSION}_all.deb\` | Ubuntu 24.04, 22.04 |" >> release_notes.md
+          echo "| \`fukuii-${VERSION}-windows-x64.msi\` | Windows installer with its own Java 25 runtime | Windows x64 |" >> release_notes.md
           echo "| \`fukuii-assembly-${VERSION}.jar\` | Standalone executable JAR | All (JDK 25+) |" >> release_notes.md
           echo "| \`fukuii-${VERSION}.zip\` | Distribution with launch scripts + config | All |" >> release_notes.md
           echo "| \`fukuii-${VERSION}.tgz\` | Distribution tarball | Linux/Mac |" >> release_notes.md

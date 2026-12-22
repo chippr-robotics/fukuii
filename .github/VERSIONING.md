@@ -17,8 +17,8 @@ Versions follow semantic versioning: `MAJOR.MINOR.PATCH`
    ```bash
    gh workflow run auto-version.yml --ref staging -f increment_type=patch
    ```
-   It commits `chore: bump version to X.Y.Z`, tags `vX.Y.Z` and dispatches a patch-tier `release.yml` (JAR and zip
-   only).
+   It commits `chore: bump version to X.Y.Z`, tags `vX.Y.Z` and dispatches a patch-tier `release.yml` (JAR, zip
+   and the `.deb` and `.msi` installers; no Docker images).
 2. **Minor (`0.+1.0`) and major**: set **on staging, before the promotion to main**, by dispatching
    auto-version by hand:
    ```bash
@@ -40,7 +40,8 @@ Versions follow semantic versioning: `MAJOR.MINOR.PATCH`
     auto-version.yml --ref main` re-runs the same check, which is the retry path when a tag or
     dispatch failed.
 - **release.yml**: builds the release from the tag (`ref: v<version>`): distribution ZIP and assembly
-  JAR, release notes (not `CHANGELOG.md`), the CycloneDX SBOM generated from the build (every tier), and on the full
+  JAR, the `.deb` and Windows `.msi` installers (each installed and run before the release is published; a failure
+  there stops the release), release notes (not `CHANGELOG.md`), the CycloneDX SBOM generated from the build (every tier), and on the full
   tier signed Docker images with SLSA provenance, scanned with Trivy before tagging: the report is a release asset, and
   a CRITICAL vulnerability with a fix keeps `latest` off the image (spec 037 S9).
 - **nightly.yml**: each night, if staging has moved, the distribution ZIP and assembly JAR as a dated pre-release,
@@ -75,7 +76,7 @@ Versions follow semantic versioning: `MAJOR.MINOR.PATCH`
    already on staging (step 0); a merge-conflict resolution or a docs fix made on the promotion branch is on main
    but not in the release.
 5. For a patch release after a minor one (X.Y.1), dispatch the patch bump on staging (rule 1), which tags and
-   publishes it at the patch tier (JAR and zip only). Its release is immutable once published, so a full-tier re-run cannot change it (0.13.1: the
+   publishes it at the patch tier (JAR, zip and installers; no Docker images). Its release is immutable once published, so a full-tier re-run cannot change it (0.13.1: the
    re-run failed with "Cannot delete asset from an immutable release" and skipped Docker). To publish Docker images
    for it, dispatch `release.yml` with `version=X.Y.1`, `release_tier=full` and `images_only=true`, which skips the
    release job and builds the images from the tag; then promote.

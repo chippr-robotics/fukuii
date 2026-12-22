@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Windows installer for fukuii (WiX 5), built by packaging/windows/build.ps1.
+
+     It installs the release distribution (fukuii-<version>.zip: bin\, lib\, conf\) and a Java 25 runtime (runtime\)
+     under Program Files\Fukuii, puts that folder on the machine PATH, and adds a Start menu entry. The node's data
+     under %USERPROFILE%\.fukuii is not the installer's: an upgrade or an uninstall leaves it alone.
+
+     Preprocessor variables: Version (x.y.z), StageDir (the folder to install, as build.ps1 lays it out) and
+     LicenseRtf (the licence the first dialog shows). fukuii.cmd and fukuii.ico are found through the bind path.
+
+     UpgradeCode never changes: it is how a newer installer finds and replaces an older install. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Fukuii"
+           Manufacturer="Chippr Robotics LLC"
+           Version="$(var.Version)"
+           UpgradeCode="6B1641B4-BAA5-4BF4-A2D1-2B0DDEFB118A"
+           Scope="perMachine"
+           InstallerVersion="500"
+           Compressed="yes">
+    <SummaryInformation Description="Fukuii $(var.Version), an execution client for Ethereum Classic and Ethereum" />
+
+    <!-- A newer version replaces the installed one; an older one is refused. -->
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Fukuii is already installed. Remove it first to install this one." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="fukuii.ico" SourceFile="fukuii.ico" />
+    <Property Id="ARPPRODUCTICON" Value="fukuii.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/chippr-robotics/fukuii" />
+    <Property Id="ARPHELPLINK" Value="https://docs.fukuii.com/" />
+
+    <!-- One dialog with the licence, a progress bar, and a last page that says how to start. WixUI_Minimal also
+         sets ARPNOMODIFY: there is nothing to change after the install, only repair and remove. -->
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT"
+              Value="Open a new terminal and run 'fukuii --help', or start a node with 'fukuii mordor --tui'. Fukuii is also in the Start menu." />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Fukuii" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Fukuii" Level="1">
+      <ComponentGroupRef Id="Distribution" />
+      <ComponentRef Id="Launcher" />
+      <ComponentRef Id="StartMenu" />
+    </Feature>
+
+    <!-- Everything build.ps1 staged: bin\, lib\, conf\, runtime\, LICENSE, RELEASE. -->
+    <ComponentGroup Id="Distribution" Directory="INSTALLFOLDER">
+      <Files Include="$(var.StageDir)\**" />
+    </ComponentGroup>
+
+    <!-- fukuii.cmd runs bin\fukuii.bat on the bundled runtime; the PATH entry makes it the `fukuii` command. -->
+    <Component Id="Launcher" Directory="INSTALLFOLDER">
+      <File Id="FukuiiCmd" Source="fukuii.cmd" />
+      <Environment Id="FukuiiPath" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="yes" Permanent="no" />
+    </Component>
+
+    <!-- A command prompt in the user's home folder that starts by printing the help. -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenu">
+        <Shortcut Id="FukuiiShortcut"
+                  Name="Fukuii"
+                  Description="Fukuii command prompt"
+                  Target="[System64Folder]cmd.exe"
+                  Arguments="/k &quot;cd /d &quot;%USERPROFILE%&quot; &amp; &quot;[INSTALLFOLDER]fukuii.cmd&quot; --help&quot;"
+                  Icon="fukuii.ico" />
+        <RegistryValue Root="HKLM" Key="Software\Chippr Robotics\Fukuii" Name="StartMenuShortcut" Type="integer"
+                       Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+  </Package>
+</Wix>
