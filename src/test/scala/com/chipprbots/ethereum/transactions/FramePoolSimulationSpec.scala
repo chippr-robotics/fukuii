@@ -32,6 +32,7 @@ import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.PeerEventBusActor
 import com.chipprbots.ethereum.network.PeerId
 import com.chipprbots.ethereum.network.PeerManagerActor
+import com.chipprbots.ethereum.network.p2p.messages.ETHPackets
 import com.chipprbots.ethereum.security.SecureRandomBuilder
 import com.chipprbots.ethereum.testing.Tags.UnitTest
 import com.chipprbots.ethereum.transactions.FrameTestTxs.*
@@ -216,6 +217,21 @@ class FramePoolSimulationSpec
     val tx = fromWallet(newKey())
     pool.submit(tx) shouldBe Right(())
     pool.pooled shouldBe Set(SignedTransaction(tx))
+  }
+
+  it should "be served to a peer only when its prefix keeps the public mempool's trace rules (B-1117)" taggedAs UnitTest in {
+    def servedBy(walletCode: String): Seq[SignedTransaction] =
+      val pool = new Pool(bogota, accounts(walletCode))
+      pool.submit(fromWallet(newKey())) shouldBe Right(())
+      val pooled = pool.pooled.toSeq
+      pooled.size shouldBe 1
+      pool.ref ! ServePooledTransactions(1, pooled.map(_.payloadHash.value), PeerId("p"))
+      pool.network.expectMessageType[NetworkPeerManagerActor.SendMessageCmd](5.seconds).message.underlyingMsg match
+        case ETHPackets.PooledTransactions(_, txs, _, _) => txs
+        case other                                       => fail(s"unexpected $other")
+    servedBy(Approve).size shouldBe 1
+    // a call to a contract: taken for this node's blocks, not propagated
+    servedBy(staticCallHelper + Approve) shouldBe empty
   }
 
   it should "be refused locally by the trace rules and by its own revert" taggedAs UnitTest in {

@@ -532,6 +532,20 @@ class FramePoolPeerDebtSpec
     pool.withheld shouldBe 0L
   }
 
+  "a payload whose claim does not hold" should "disconnect each peer that supplies it, verified once (B-1109)" taggedAs UnitTest in {
+    val k = newKey()
+    val evaluator = new Refusing(1.milli)
+    val pool = new Pool(Map(Address(k) -> funded()), evaluator, noNodeShare)
+    pool.connectPeer("p1")
+    pool.connectPeer("p2")
+    val tx = selfRelay(k)
+    pool.broadcast("p1", tx)
+    pool.peerManager.expectMessageType[PeerManagerActor.DisconnectPeerFireAndForgetCmd].peerId shouldBe PeerId("p1")
+    pool.broadcast("p2", tx)
+    pool.peerManager.expectMessageType[PeerManagerActor.DisconnectPeerFireAndForgetCmd].peerId shouldBe PeerId("p2")
+    evaluator.count.get shouldBe 1
+  }
+
   "a claim refused because its verifier threw" should "be counted, not disconnect the peer: the fault may be this node's (B-1109)" taggedAs UnitTest in {
     val k = newKey()
     val gated = new Gated

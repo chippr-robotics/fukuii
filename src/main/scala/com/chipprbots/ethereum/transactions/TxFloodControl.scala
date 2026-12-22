@@ -237,8 +237,9 @@ object TxFloodControl:
     *     nonce cap, a tip above the fee cap, a set-code transaction with no authorization, a blob transaction with no
     *     blob hash. And a frame transaction that breaks a static constraint or whose proof frame's claim to a protocol
     *     verifier does not hold: EIP-8141 "Peer Handling" has a node disconnect the peer that supplies one (B-1109).
-    *     Its type gate comes before, so both are judged only where the head's fork has the type. Not a refusal by the
-    *     pool's policy, by the head's state or by the fork, for which it MUST NOT.
+    *     Not a refusal by the pool's policy, by the head's state or by the fork, for which it MUST NOT. The static
+    *     constraints are checked before the type gate, so none of them may depend on the fork: when a fork adds a frame
+    *     mode (EIP-7906), that one must move behind the gate first.
     *   - [[Outcome.BadProof]]: a sidecar or proof that does not hold. Those in [[TxAdmission.dropsPeer]] already
     *     disconnect the peer at the place they are found, which is why the pool reports nothing more for them.
     *   - [[Outcome.NotCounted]]: this node's own limit or state (no chain head to judge at, the KZG library
