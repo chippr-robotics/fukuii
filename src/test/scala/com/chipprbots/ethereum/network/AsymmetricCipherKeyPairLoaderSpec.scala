@@ -2,6 +2,8 @@ package com.chipprbots.ethereum.network
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.Paths
+import java.nio.file.attribute.PosixFilePermissions
 
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 import org.bouncycastle.crypto.params.ECPrivateKeyParameters
@@ -51,5 +53,38 @@ class AsymmetricCipherKeyPairLoaderSpec extends AnyFlatSpec with Matchers with S
       val obtainedKeyPair = network.loadAsymmetricCipherKeyPair(path, secureRandom)
 
       assert(equalKeyPairs(newKeyPair, obtainedKeyPair))
+    }
+  }
+
+  // B-1126: the node key file holds the private key in the clear.
+
+  private def assumePosix(path: String): Unit =
+    assume(
+      Files.getFileStore(Paths.get(path).getParent).supportsFileAttributeView("posix"),
+      "needs a POSIX filesystem"
+    )
+
+  private def mode(path: String): String =
+    PosixFilePermissions.toString(Files.getPosixFilePermissions(Paths.get(path)))
+
+  it should "create the key file for its owner only" taggedAs (UnitTest, NetworkTest) in {
+    withFilePath { path =>
+      assumePosix(path)
+      network.loadAsymmetricCipherKeyPair(path, secureRandom)
+
+      mode(path) shouldBe "rw-------"
+    }
+  }
+
+  it should "restrict a key file that others can read, and still load it" taggedAs (UnitTest, NetworkTest) in {
+    withFilePath { path =>
+      assumePosix(path)
+      val created = network.loadAsymmetricCipherKeyPair(path, secureRandom)
+      Files.setPosixFilePermissions(Paths.get(path), PosixFilePermissions.fromString("rw-r--r--"))
+
+      val loaded = network.loadAsymmetricCipherKeyPair(path, secureRandom)
+
+      mode(path) shouldBe "rw-------"
+      assert(equalKeyPairs(created, loaded))
     }
   }

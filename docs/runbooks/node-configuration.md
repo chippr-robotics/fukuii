@@ -785,15 +785,27 @@ Fukuii includes CLI utilities accessible via the `cli` subcommand. For help on a
 ```
 Generates a new random private key for use with Ethereum accounts.
 
+**Secrets: from a file or standard input, not the command line.** A private key or a passphrase typed as an
+argument stays in the shell's history, and every user of the machine can read it in the process list while the command
+runs. `derive-address` and `encrypt-key` read the key from `--key-file <path>`, and `encrypt-key` reads the passphrase
+from `--passphrase-file <path>`; in both, the path `-` means standard input, and the first line of the file is the
+secret. An empty first line is refused: leave `--passphrase-file` out for a key with no passphrase. The argument forms (`<private-key-hex>`, `--passphrase`, `generate-allocs --key`) still work and print a
+warning on standard error.
+
+Every command prints its result on standard output and nothing else, so it can be redirected to a file or piped. A
+usage error goes to standard error with exit code 2.
+
 **Derive Address from Private Key**:
 ```bash
-./bin/fukuii cli derive-address <private-key-hex>
+./bin/fukuii cli derive-address --key-file <path>
 ```
-Derives the Ethereum address from a given private key (without 0x prefix).
+Derives the Ethereum address from a private key (hex, without 0x prefix).
 
 Example:
 ```bash
-./bin/fukuii cli derive-address 00b11c32957057651d56cd83085ef3b259319057e0e887bd0fdaee657e6f75d0
+./bin/fukuii cli derive-address --key-file ./account.key
+# or, with the key from another program:
+some-secret-store get account-key | ./bin/fukuii cli derive-address --key-file -
 ```
 
 **Generate Key Pairs**:
@@ -809,13 +821,14 @@ Example:
 
 **Encrypt Private Key**:
 ```bash
-./bin/fukuii cli encrypt-key <private-key-hex> [--passphrase <passphrase>]
+./bin/fukuii cli encrypt-key --key-file <path> [--passphrase-file <path>]
 ```
-Encrypts a private key with an optional passphrase, producing JSON keystore format.
+Encrypts a private key with an optional passphrase, producing JSON keystore format (Web3 Secret Storage version 3,
+the only version the keystore reads).
 
 Example:
 ```bash
-./bin/fukuii cli encrypt-key 00b11c32957057651d56cd83085ef3b259319057e0e887bd0fdaee657e6f75d0 --passphrase mypassword
+(umask 077 && ./bin/fukuii cli encrypt-key --key-file ./account.key --passphrase-file ./account.pass > ./account.json)
 ```
 
 **Generate Genesis Allocs**:
@@ -823,10 +836,11 @@ Example:
 ./bin/fukuii cli generate-allocs [--key <private-key>]... [--address <address>]... --balance <amount>
 ```
 Generates genesis allocation JSON for creating private networks. You can specify multiple keys and addresses.
+Prefer `--address`: an allocation needs only the address, and `--key` puts a private key on the command line.
 
 Example:
 ```bash
-./bin/fukuii cli generate-allocs --key 00b11c32957057651d56cd83085ef3b259319057e0e887bd0fdaee657e6f75d0 --balance 1000000000000000000000
+./bin/fukuii cli generate-allocs --address c28e15ebdcbb0bdcb281d9d5084182c9c66d5d12 --balance 1000000000000000000000
 ```
 
 **State Fault Injection** (test nodes only, node stopped):
