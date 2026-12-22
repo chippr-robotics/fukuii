@@ -557,6 +557,10 @@ class BlockFetcher(
       case CanonicalHeadImported(blockNr, stateRoot) =>
         fetchBlocks(state.advancedToCanonicalHead(blockNr, stateRoot))
 
+      // it moved it to one this node has not, on a branch that may leave the chain below where fetching stands (B-589)
+      case CanonicalHeadNotExecuted(lowestToImport) =>
+        fetchBlocks(state.backToUnexecutedBranch(lowestToImport))
+
       // the importer imported an announced block: it is the last block for good (B-139)
       case AnnouncedBlockImported(blockNr) =>
         processFetchCommands(state.handoverImported(blockNr))
@@ -869,6 +873,11 @@ object BlockFetcher:
 
   /** The consensus layer named this node's own executed block `blockNr`, of state `stateRoot`, as the head (B-589). */
   final case class CanonicalHeadImported(blockNr: BigInt, stateRoot: TrieRoot) extends FetchCommand
+
+  /** The consensus layer named a head this node has not executed; `lowestToImport` is the number of the lowest block to
+    * import to reach it (B-589).
+    */
+  final case class CanonicalHeadNotExecuted(lowestToImport: BigInt) extends FetchCommand
 
   final case class InternalLastBlockImport(blockNr: BigInt) extends FetchCommand
 

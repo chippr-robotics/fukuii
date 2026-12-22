@@ -83,7 +83,10 @@ case class BlockFetcherState(
     // The number of an announced block handed to the importer, which has not said it imported it (B-139). The
     // importer drops an announce while it is busy, resolving a branch, or lacking the parent, so `lastBlock` at it is a
     // guess: a child announced next would be handed over on that guess and read as an orphan, costing a rewind.
-    unconfirmedHandover: Option[BigInt] = None
+    unconfirmedHandover: Option[BigInt] = None,
+    // The head the consensus layer named that fetching last moved forward to without fetching the blocks below it
+    // (B-589), until a branch from below it was gone back for.
+    jumpedTo: Option[BigInt] = None
 ):
 
   /** An announced block is handed to the importer: it is the last block, until the importer says otherwise. */
@@ -118,8 +121,19 @@ case class BlockFetcherState(
         .clearQueues()
         .copy(
           unconfirmedHandover = None,
-          recentCanonicalStateRoot = Some(stateRoot)
+          recentCanonicalStateRoot = Some(stateRoot),
+          jumpedTo = Some(nr)
         )
+    else this
+
+  /** The consensus layer named a head the node has not executed, on a branch whose lowest block to import is `nr`. When
+    * [[advancedToCanonicalHead]] took fetching past `nr`, that branch's blocks would never be asked for: every request
+    * starts above them. So fetching goes back to `nr`, once for each such move forward, for the head is named again
+    * every slot and going back again would discard the request in flight. Ignored with blocks queued, as there.
+    */
+  def backToUnexecutedBranch(nr: BigInt): BlockFetcherState =
+    if nr <= lastBlock && jumpedTo.exists(nr <= _) && hasEmptyBuffer then
+      invalidateBlocksFrom(nr, None)._2.copy(jumpedTo = None)
     else this
 
   def isFetching: Boolean = isFetchingHeaders || isFetchingBodies

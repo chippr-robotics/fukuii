@@ -5178,6 +5178,30 @@ class RegularSyncSpec
           headersAskedFrom(syncConfig.syncRetryInterval * 3).filter(_ <= 5) shouldBe empty
       )
 
+      // hive "Invalid Missing Ancestor Syncing ReOrg, CanonicalReOrg=True": the consensus layer drives the node to block
+      // 5, then names block 5 of another branch, stored without its ancestors, which only peers have
+      "ask for the blocks of an unexecuted branch no higher than the head it moved to (B-589)" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new FollowingTheConsensusLayer:
+          regularSync ! SyncProtocol.Start
+          val request: PeersClient.Request[?] = peersClient.expectMsgEq(blockHeadersChunkRequest(0))
+          testBlocks.take(5).foreach { block =>
+            storeAsHead(block)
+            name(block, held = true)
+          }
+          val branch: List[Block] = BlockHelpers.generateChain(4, testBlocks.head)
+          branch.last.number.value shouldBe 5
+          blockchainWriter.storeBlockByHashOnly(branch.last).commit()
+          name(branch.last, held = true)
+          status()
+          request.replyTo ! PeersClient.NoSuitablePeer
+          withClue("the lowest block missing is 4: ") {
+            headersAskedFrom(syncConfig.syncRetryInterval * 3).filter(_ <= 4) should not be empty
+          }
+      )
+
       "keep to its own imports on proof of work (B-931)" taggedAs (UnitTest, SyncTest) in sync(
         new FollowingTheConsensusLayer(merged = false):
           storeAsHead(testBlocks(4))

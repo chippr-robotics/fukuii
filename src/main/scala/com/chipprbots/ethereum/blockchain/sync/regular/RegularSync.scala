@@ -15,6 +15,7 @@ import scala.concurrent.duration.*
 
 import com.chipprbots.ethereum.blockchain.sync.Blacklist
 import com.chipprbots.ethereum.blockchain.sync.HeadChainWeight
+import com.chipprbots.ethereum.blockchain.sync.MissingAncestorProbe
 import com.chipprbots.ethereum.blockchain.sync.PeersClient
 import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
@@ -259,8 +260,9 @@ object RegularSync:
                 onNodesChain = (number, hash) => blockchainReader.getBlockHeaderByNumber(number).exists(_.hash == hash)
               )
         // B-589: the head is told of before its move is written (ForkChoiceManager.applyForkChoiceState), so the best block
-        // may still be the one before it. Its receipts are there: newPayload stores them once it has executed the block,
-        // and a block stored without executing has none.
+        // may still be the one before it. Its receipts are there: newPayload stores them once it has executed the block.
+        // A block it stored without executing has none. SNAP sync stores receipts it downloaded, but only up to its pivot,
+        // which is where regular sync starts.
         val executed: BlockHeader => Boolean = header =>
           blockchainReader.hasReceipts(header.hash) ||
             (blockchainReader.getBestBlockNumber >= header.number.value &&
@@ -276,7 +278,8 @@ object RegularSync:
           peerAhead,
           headHash,
           atHead,
-          executed
+          executed,
+          MissingAncestorProbe.lowestToImport(_, blockchainReader)
         )
           .awaitingStart(
             ProgressState(startedFetching = false, initialBlock = 0, currentBlock = 0, bestKnownNetworkBlock = 0)
@@ -310,7 +313,9 @@ object RegularSync:
       // B-931: the progress measured now, by this node's head and the consensus layer's (after the merge only)
       atHead: ProgressState => ProgressState,
       // B-589: whether this node has executed the block of that header
-      executed: BlockHeader => Boolean
+      executed: BlockHeader => Boolean,
+      // B-589: the lowest block to import to reach a head this node has not executed
+      lowestToImport: BlockHeader => Option[BigInt]
   ):
 
     def awaitingStart(progress: ProgressState): Behavior[Command] =
@@ -461,7 +466,11 @@ object RegularSync:
             val newState = named.copy(currentBlock = named.currentBlock.max(number))
             if newState.toStatus == Status.SyncDone then onCaughtUp()
             next(newState)
-          else next(named)
+          else
+            lowestToImport(header).foreach { number =>
+              pipeline.foreach(_.fetcher ! BlockFetcher.CanonicalHeadNotExecuted(number))
+            }
+            next(named)
 
         case SyncProtocol.NewCanonicalHead(hash, None) =>
           // Header was not yet in storage at FCU time. The next forkchoiceUpdated will retry with a

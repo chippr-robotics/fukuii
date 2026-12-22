@@ -97,6 +97,29 @@ class BlockFetcherStateSpec extends ScalaTestWithActorTestKit with AnyWordSpecLi
         advanced.withHeaderFetchReceived.canDispatchHeaders shouldBe true
       }
 
+      "go back, once, for a branch the node has not executed (B-589)" taggedAs (UnitTest, SyncTest) in {
+        val back = start.advancedToCanonicalHead(15, root).backToUnexecutedBranch(14)
+
+        back.nextDispatchBlock should be <= BigInt(14)
+        back.nextDispatchBlock should be <= back.knownTop // so it is dispatched
+        // named again every slot: the request in flight is not discarded
+        val asking = back.withNewHeadersFetch(2)
+        asking.backToUnexecutedBranch(14) shouldBe asking
+        // a later move forward may be gone back from again
+        back.advancedToCanonicalHead(16, root).backToUnexecutedBranch(14).nextDispatchBlock should be <= BigInt(14)
+      }
+
+      "go back for no block fetching has yet to reach, or reached by itself (B-589)" taggedAs (UnitTest, SyncTest) in {
+        val advanced = start.advancedToCanonicalHead(15, root)
+        val fetched = BlockFetcherState.initial(importer, validators.blockValidator, 15)
+
+        advanced.backToUnexecutedBranch(16) shouldBe advanced
+        fetched.backToUnexecutedBranch(14) shouldBe fetched
+        // after an invalidation the branch is ahead again
+        val invalidated = advanced.invalidateBlocksFrom(5)._2
+        invalidated.backToUnexecutedBranch(14) shouldBe invalidated
+      }
+
       "not move back" taggedAs (UnitTest, SyncTest) in {
         val at5 = BlockFetcherState.initial(importer, validators.blockValidator, 5)
 
