@@ -35,6 +35,7 @@ import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.HeadMovePlan
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.conformance.RpcCompatNode
 import com.chipprbots.ethereum.testing.Tags.*
@@ -114,6 +115,14 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
         : EphemDataSourceComponent & LocalPruningConfigBuilder & Storages.DefaultStorages =
       new Given with LocalPruningConfigBuilder with Storages.DefaultStorages with TestInstanceConfigProvider:
         override protected def statePathLive: Boolean = true
+        // Changeset records kept for 20 blocks, so that the 60-block import prunes them, the move of the head
+        // to block 35 from 50 still reaches back, and a window of the buffer holds records written and deleted
+        override protected def stateConfig: StateConfig =
+          val config = StateConfig(com.chipprbots.ethereum.utils.Config.config)
+          config.copy(
+            pruning = config.pruning.copy(history = 16),
+            retention = StateConfig.Retention(finalityMargin = 4, maxBlocks = 20, withoutFinality = 20)
+          )
 
     private val storages = storagesInstance.storages
 
@@ -162,6 +171,9 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
       outcome shouldBe a[PathStateStorage.MoveOutcome.Moved]
       best shouldBe number
 
+    /** The lowest height whose changeset records are still kept, or `None` before any was recorded. */
+    def prunedTo: Option[BigInt] = storages.appStateStorage.getChangesetPrunedTo()
+
     def anchor: Option[BigInt] = storages.appStateStorage.getStateAnchor().map(_.number)
 
     /** The end of the import, and of the process. */
@@ -193,6 +205,7 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
     val dir = newDir()
     val node = new Node(dir)
     node.imports() shouldBe 60
+    node.prunedTo.get should be > BigInt(30) // records were pruned, and the comparison covers it
     node.closes()
     dump(dir)
 
@@ -217,7 +230,7 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
     ConsensusTest
   ) in {
     val cameBackAt =
-      for (budget, crashAt) <- Seq(50000L -> 23, 150000L -> 41, 400000L -> 60, Long.MaxValue -> 30)
+      for (budget, crashAt) <- Seq(50000L -> 23, 150000L -> 41, 400000L -> 60, Long.MaxValue -> 30, Long.MaxValue -> 60)
       yield withClue(s"budget $budget, crash at $crashAt: ") {
         val dir = newDir()
         val lost = new Node(dir, Some(budget))
@@ -236,7 +249,8 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
         sameAs(expected, dump(dir))
         at
       }
-    cameBackAt.last shouldBe 0 // nothing had been flushed
+    // with no budget nothing is flushed on the way: no read or write of the import forces a flush
+    cameBackAt.takeRight(2) shouldBe Seq(0, 0)
     cameBackAt.init.exists(_ > 0) shouldBe true
   }
 
