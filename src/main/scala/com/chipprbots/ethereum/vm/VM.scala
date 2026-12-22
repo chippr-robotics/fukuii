@@ -226,6 +226,11 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
       // the target's code and the address the frame must warm (it used to be parsed from a second getCode).
       // EIP-7851: from Bogotá an ECDSA-disabled indicator (`0xef0101`) executes its delegate's code too.
       config.delegationTarget(code) match
+        // EIP-8141: a frame at a keyed account runs the default code, not the indicator's delegate, so its EVM has no
+        // code and the delegate is not accessed. A call from inside a frame follows the indicator as any call does.
+        case Some(_)
+            if context.callDepth == 0 && context.frameTx.exists(!_.pure) && FrameDefaultCode.isKeyed(config, code) =>
+          (ByteString.empty, None, None)
         // EIP-8141: a delegation to a protocol verifier resolves to empty code, as one to a precompile does, whatever
         // the target's account holds (execution-specs `disable_precompiles`; no chain can deploy code at either, so
         // only a genesis or a fixture shows it). `isDefinedAt` honours an eth_call or eth_simulateV1 override that

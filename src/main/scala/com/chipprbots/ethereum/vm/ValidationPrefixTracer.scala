@@ -152,7 +152,10 @@ final class ValidationPrefixTracer(
         else senderSlots += stack.peek(0)
       case SLOAD =>
         // "SLOAD can be used only to access tx.sender storage, including when reached transitively"
-        if state.ownAddress != sender then reject("foreign storage read")
+        // An account without a program reads storage only in the default code, for its key (`FrameDefaultCode`): a keyed
+        // paymaster. Named apart, for whether an account is keyed turns on state (`StaticTraceRules`).
+        if state.ownAddress != sender then
+          reject(if state.program.length == 0 then "keyed paymaster" else "foreign storage read")
         else senderSlots += stack.peek(0)
       case EXTCODESIZE | EXTCODECOPY | EXTCODEHASH =>
         val target = stack.addressAt(0)

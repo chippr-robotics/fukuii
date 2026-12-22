@@ -511,10 +511,11 @@ object FrameEvaluationConfig:
     * path reaches the operation can turn on the sender's own storage, so a relayer at another head may not have seen
     * it; the policy is that a validation path able to reach a forbidden operation in some state is not a compliant
     * wallet's (EIP-8141 "Mempool"), and relaying it is charged as such. Left out on purpose, as their outcome turns on
-    * state: "delegated nested target" and "empty nested target" (the target's code), "out of gas in nested call" (gas
-    * read from state: cold or warm, storage), the deploy rules "deploy sender already has code", "delegated deploy
-    * factory" and "deploy installed no sender code" (code a block can change), and "unpaired call exit" (the tracer's
-    * own fault). A rule not named here is charged its measured time once: a new tracer reason fails safe.
+    * state: "delegated nested target" and "empty nested target" (the target's code), "keyed paymaster" (the paymaster's
+    * code, which a mined set-key changes), "out of gas in nested call" (gas read from state: cold or warm, storage),
+    * the deploy rules "deploy sender already has code", "delegated deploy factory" and "deploy installed no sender
+    * code" (code a block can change), and "unpaired call exit" (the tracer's own fault). A rule not named here is
+    * charged its measured time once: a new tracer reason fails safe.
     */
   val StaticTraceRules: Set[String] = Set(
     "timestamp outside canonical expiry verifier",
