@@ -461,7 +461,7 @@ gates:
       every shipped chain (`bogota-timestamp`), so this covers devnet participation, not a release claim.
 
   # Spec 033 T006. `issue` is the backlog item of the hegota fixture work (B-761, as eest-hegota): there is no
-  # GitHub issue for spec 033. No `evidence:` (informational, and no run yet).
+  # GitHub issue for spec 033. No `evidence:` (informational).
   - id: hive-hegota
     workflow: hive-hegota.yml
     context: Hive · hegota
@@ -483,8 +483,10 @@ gates:
       request touching hive-hegota.yml, _hive-sim.yml or hive/fukuii/ runs a 62-test smoke per simulator (eip8141,
       8151 with 7851, 8483 on Bogota; the Amsterdam->Bogota fork-transition files; two BogotaToBPOIncreaseAtTime15k
       functions, the only evidence for HIVE_BPO3_*), failing below 62 or on any failed test; one entry and one
-      context for both triggers, as hive-rpc-compat. Not in any ruleset and not a required context. No run yet. Bogotá is dormant on every shipped chain, so this covers devnet
-      participation, not a release claim. The other ~34,700 Bogota tests per simulator in v1.0.0 (fork-agnostic
+      context for both triggers, as hive-rpc-compat. Not in any ruleset and not a required context. The full
+      selection passed on hegota-devnet-1 at ad9066954 (run 51073865188, dispatched): 6,891 / 6,891 on consume-rlp and
+      on consume-engine. Bogotá is dormant on every shipped chain, so this covers devnet participation, not a release
+      claim. The other ~34,700 Bogota tests per simulator in v1.0.0 (fork-agnostic
       suites rerun on fork_Bogota) are not selected by default.
 
   # B-151 has no GitHub issue of its own: `issue` is #1767, the B-135 refusal
