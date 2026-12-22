@@ -6524,8 +6524,9 @@ first argument picks the network: <code>etc</code>, <code>mordor</code>, <code>e
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>fukuii<span class="w"> </span>etc
 </span></code></pre></div>
 <p>Use <code>apt install</code> with the <code>./</code>, not <code>dpkg -i</code>: <code>apt</code> installs the OpenJDK 25 runtime the package depends on. The
-package puts the launcher at <code>/usr/bin/fukuii</code> and its configuration in <code>/etc/fukuii</code>. The launcher runs fukuii on
-Java 25 even when the machine's default Java is older; <code>FUKUII_JAVA_HOME</code> names another Java 25 or newer to use.</p>
+package puts the launcher at <code>/usr/bin/fukuii</code> and its configuration in <code>/etc/fukuii</code>. The launcher looks for a Java 25
+or newer (<code>JAVA_HOME</code>, the <code>java</code> on the PATH, then <code>/usr/lib/jvm</code>), so fukuii starts even when the machine's default
+Java is older; <code>FUKUII_JAVA_HOME</code> names the Java to use instead.</p>
 <p>A downloaded <code>.deb</code> is not updated by <code>apt upgrade</code>. For updates, add the PPA below; it publishes the same package,
 and takes over from the next release on.</p>
 <h2 id="ubuntu-ppa"><img alt="📦" class="twemoji" src="https://cdn.jsdelivr.net/gh/jdecked/twemoji@16.0.1/assets/svg/1f4e6.svg" title=":package:" /> Ubuntu (PPA)<a class="headerlink" href="#ubuntu-ppa" title="Permanent link">&para;</a></h2>
