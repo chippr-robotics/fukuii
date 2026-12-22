@@ -106,7 +106,8 @@ object FrameEvaluation:
       alternates: Seq[PendingAnnouncements.Announcement] = Nil,
       replaces: Option[ByteString] = None
   ):
-    def hash: ByteString = stx.tx.hash.value
+    /** What the job is held and matched under: these exact bytes (EIP-8141 "Networking"). */
+    def payloadHash: ByteString = stx.tx.payloadHash.value
     def sender: Address = tx.sender
 
   /** What claim verification decided, and how long it took.
@@ -635,7 +636,7 @@ final class FrameEvaluationQueue(config: FrameEvaluationConfig):
   private var queuedBytes: Long = 0L
   private var queuedCount: Int = 0
 
-  /** Whether `hash` is waiting or under verification. */
+  /** Whether the transaction with payload hash `hash` is waiting or under verification. */
   def holds(hash: ByteString): Boolean = queuedHashes.contains(hash) || running.contains(hash)
 
   /** Whether a transaction of `sender` from `debtor` is waiting or under verification. */
@@ -655,7 +656,7 @@ final class FrameEvaluationQueue(config: FrameEvaluationConfig):
     else if queuedCount >= config.maxQueued || queuedBytes + job.bytes > config.maxQueuedBytes then Left(Refusal.Full)
     else
       waiting.getOrElseUpdate(job.debtor, mutable.Queue.empty).enqueue(job)
-      queuedHashes += job.hash
+      queuedHashes += job.payloadHash
       senders += (job.debtor -> job.sender)
       perDebtor.update(job.debtor, heldFor(job.debtor) + 1)
       queuedBytes += job.bytes
@@ -689,7 +690,7 @@ final class FrameEvaluationQueue(config: FrameEvaluationConfig):
       val job = jobs.dequeue()
       waiting.remove(debtor)
       if jobs.nonEmpty then waiting.update(debtor, jobs)
-      queuedHashes -= job.hash
+      queuedHashes -= job.payloadHash
       queuedBytes -= job.bytes
       queuedCount -= 1
       Some(job)
@@ -699,7 +700,7 @@ final class FrameEvaluationQueue(config: FrameEvaluationConfig):
     * hash), from `startedAt` on the pool's clock.
     */
   def start(job: Job, ticket: Long, startedAt: Long): Unit =
-    running.update(job.hash, Running(job, ticket, startedAt))
+    running.update(job.payloadHash, Running(job, ticket, startedAt))
 
   /** `job`, just taken by [[next]], will not be verified. */
   def discard(job: Job): Unit = release(job)
@@ -709,9 +710,9 @@ final class FrameEvaluationQueue(config: FrameEvaluationConfig):
     * the watchdog gave it up, B-892).
     */
   def finish(job: Job, ticket: Long): Boolean =
-    running.get(job.hash) match
+    running.get(job.payloadHash) match
       case Some(r) if r.ticket == ticket =>
-        running.remove(job.hash)
+        running.remove(job.payloadHash)
         release(r.job)
         true
       case _ => false
@@ -740,7 +741,7 @@ final class FrameEvaluationQueue(config: FrameEvaluationConfig):
     waiting.toVector.foreach { case (debtor, jobs) =>
       val (gone, kept) = jobs.partition(_.peer == peer)
       gone.foreach { job =>
-        queuedHashes -= job.hash
+        queuedHashes -= job.payloadHash
         queuedBytes -= job.bytes
         queuedCount -= 1
         release(job)

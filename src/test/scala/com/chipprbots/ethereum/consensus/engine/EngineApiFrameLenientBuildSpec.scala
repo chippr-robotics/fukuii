@@ -218,6 +218,14 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
         .buildBlockOnParent(genesis, attrs, selected, ByteString.empty, genesis.header.gasLimit, strict = false)
         .fold(err => fail(s"build failed: $err"), _.block)
 
+    /** The transactions `BlockPreparator.prepareBlock` keeps of `block`'s, on the genesis. */
+    def prepare(block: Block): Seq[SignedTransaction] =
+      mining.blockPreparator
+        .prepareBlock(storagesInstance.storages.evmCodeStorage, block, genesis.header, None)
+        .block
+        .body
+        .transactionList
+
     /** Block import, as the fixture replays run it. */
     def importBlock(block: Block): Either[String, Unit] =
       val weight = blockchainReader.getChainWeightByHash(block.header.parentHash).getOrElse(ChainWeight.zero)
@@ -463,5 +471,30 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
       val validator = new Node
       validator.importBlock(payload) shouldBe Right(())
       validator.bestHash shouldBe payload.header.hash
+    }
+
+    "keep a frame transaction and leave out only a variant of it that shares its hash (B-1010)" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val builder = new Node
+      val chainId = builder.config.chainId.value
+      val good = SignedTransaction(
+        FrameTestTxs.signed(keyA, chainId, Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()), tip = 1)
+      )
+      val tx = good.tx.asInstanceOf[FrameTransaction]
+      val data = tx.frames.head.data.toArray
+      data(data.length - 10) = (data(data.length - 10) ^ 1).toByte
+      val variant = SignedTransaction(
+        tx.copy(frames = tx.frames.updated(0, tx.frames.head.copy(data = ByteString(data))))
+      )
+      variant.hash shouldBe good.hash
+
+      // the lenient payload build
+      val payload = builder.buildPayload(Seq(pooled(good, keyA), pooled(variant, keyA)))
+      payload.body.transactionList shouldBe Seq(good)
+      // and BlockPreparator.prepareBlock, which the miner calls
+      val prepared = builder.prepare(payload.copy(body = payload.body.copy(transactionList = Seq(good, variant))))
+      prepared shouldBe Seq(good)
     }
   }

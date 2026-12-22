@@ -47,7 +47,12 @@ form of a proof frame in the signing preimage is `flags | 0x40` with data `claim
 to a protocol verifier cost 48 calldata-floor gas each, not 64; both fee fields are below 2^128 and `max_gas` is at most
 2^32 - 1; APPROVE in a static context halts outside a VERIFY frame; a payment approval halts when the sender's nonce is
 2^64 - 1; 0xff is EIP-4758's SENDALL in every transaction type (B-1103), so a frame transaction runs it and nothing is
-deleted. `FRAME_TX_INTRINSIC_COST` stays 12,000 here, although EIP-8141 master has 9,000. The signature hash is not yet the transaction hash (B-1010).
+deleted. `FRAME_TX_INTRINSIC_COST` stays 12,000 here, although EIP-8141 master has 9,000. B-1010: the transaction hash
+is the 32-byte signature hash, so transactions that differ only in proofs of the same length share it. The pool and the
+wire track exact bytes by the payload hash, `keccak256(0x06 || payload)` (`SignedTransaction.payloadHash`, EIP-8141
+"Networking" @ `ae109e38`): announcements, requests and serving, known-by-peer sets, transactions awaiting validation
+and refusal memory. The transaction hash serves JSON-RPC, storage, removal on inclusion, and one pool check: an arrival
+whose transaction hash a validated pooled transaction has is dropped, so the first validated copy keeps the slot.
 
 The default code there (B-1012, `vm/FrameDefaultCode.scala`): a SENDER frame to the sender names its operation by the
 first data byte: `0x00 ‖ delegate` (set-delegate, 21 bytes, which refuses the zero address and `0x8141`), `0x01 ‖
@@ -70,7 +75,7 @@ and any key makes the transaction invalid.
 | `nonce_keys` (reserved) | `FrameTransaction.nonceKeys`, 7-item payload `[chain_id, nonce_keys, nonce, sender, frames, fees, blob_versioned_hashes]` | `FrameTransactionSpec`: a non-empty list (a single zero key included) round-trips and is invalid; a non-canonical key and a string in its place refused at decode | EIP text @ `2a8d5a46` | Done |
 | Constraints | `FrameTransactionRules.staticViolation` | `FrameTransactionSpec`, `FrameTransactionValidationSpec` (mode 4, >64 frames, value outside SENDER, late PROOF, any flag on a PROOF frame, nonce at 2^64 - 1, a nonce key) | EIP text @ `2a8d5a46`; fixtures v0.1.0 | Done |
 | Signature hash | `signingPreimage`, `signatureHash40`, `signatureHash` (each proof elided to its length, `flags \| 0x40`) | 11 vectors @ v1.0.0: preimage, `sigHash`, `wideSigHash`; the resolved claims of `wide-40`, `literal-40`, `literal-41`; replacing a proof leaves the hash unchanged; `ELIDED_FLAG` in a transaction refused | execution-specs `370d8cba` | Done |
-| Transaction hash | `proofDigests`, `witnessHash`, `transactionHash`; `SignedTransaction.hash` | wire round trip keeps it | v1.0.0 makes it the signature hash | **Differs** (B-1010) |
+| Transaction hash, payload hash | `FrameTransaction.transactionHash` (the signature hash); `SignedTransaction.hash`, `payloadHash`; the pool's `pooledPayloads` | `FrameTransactionSpec`: `txHash` and `payloadHash` of the 11 v1.0.0 vectors; `FramePoolPeerDebtSpec` (variants with a corrupted proof); `EngineApiFrameLenientBuildSpec` | execution-specs `370d8cba`; EIP text @ `ae109e38` "Transaction Hash", "Networking" | Done (B-1010) |
 | Validity before execution (chain id, nonce, fee budget, block reservation, activation) | `StdSignedTransactionValidator.validateFrameTransaction` | `FrameTransactionValidationSpec` | EIP text | Done |
 | Receipt encoding | `domain/Receipt.scala` `FrameTxReceipt`; `ReceiptCodecs`; `ReceiptStorage` | `FrameTxReceiptSpec` (bytes derived by hand from the grammar; the EIP has no receipt vectors) | nothing outside fukuii | **Uncompared**: no outside known answer until the `tests-bogota-devnet` fixtures are cut |
 | Networking: eth/69 receipt, eth/68 | `ETHPackets.ReceiptBloomFreeEnc` / `ReceiptBloomEnc` | `FrameTxReceiptSpec` | EIP text | Done; a blob-carrying type 6 in its EIP-7594 wrapper: see Blob handling |

@@ -289,9 +289,9 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
     q.start(second, ticket = 0, startedAt = 0)
     Seq(first, second) shouldBe Seq(a(0), b(0))
     q.next() shouldBe None // two run
-    q.holds(a(0).hash) shouldBe true
+    q.holds(a(0).payloadHash) shouldBe true
     q.finish(first, ticket = 0)
-    q.holds(a(0).hash) shouldBe false
+    q.holds(a(0).payloadHash) shouldBe false
     val third = q.next().get
     third shouldBe a(1)
     q.discard(third)
@@ -370,7 +370,7 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
     q.offer(early) shouldBe Right(())
     q.start(q.next().get, ticket = 3, startedAt = 6_000)
     q.finish(early, 1) shouldBe false
-    (q.inFlight, q.heldFor("a"), q.holds(early.hash)) shouldBe (2, 1, true)
+    (q.inFlight, q.heldFor("a"), q.holds(early.payloadHash)) shouldBe (2, 1, true)
     q.offer(job("a", 4)) shouldBe Left(q.Refusal.PeerShareFull)
     q.finish(early, 3) shouldBe true
     (q.inFlight, q.heldFor("a")) shouldBe (1, 0)
@@ -423,10 +423,10 @@ class FrameDebtSpec extends AnyFlatSpec with Matchers:
     q.removePeer(PeerId("conn-1")) shouldBe 2 // n1(1) and n1(2) waited; n1(0) runs
     (q.queued, q.heldFor("n"), q.bytes, q.inFlight) shouldBe (3, 3, 300L, 1)
     n1.drop(1).foreach { j =>
-      q.holds(j.hash) shouldBe false
+      q.holds(j.payloadHash) shouldBe false
       q.holdsSender(j.debtor, j.sender) shouldBe false
     }
-    q.holds(running.hash) shouldBe true
+    q.holds(running.payloadHash) shouldBe true
     q.removePeer(PeerId("conn-9")) shouldBe 0
     q.finish(running, ticket = 0)
     q.heldFor("n") shouldBe 2

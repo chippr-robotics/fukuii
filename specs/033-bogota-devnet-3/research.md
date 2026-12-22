@@ -373,7 +373,7 @@ noted.
 | ECDSA-authenticated txs from a `0xef0101` sender: "Transaction pools must reject"; at a new block they "should also evict" | 7851 § Validation | Reject MUST, evict SHOULD (done: T021) |
 | `ecRecover` code reads in the prefix are signer dependencies, with their code class; revalidate when a class changes, either way | 8151 § Signer Dependencies | MUST in effect (a third-party dependency). Built (P7): "The EIP-8151 signer limit as built" below |
 | Pending limit per recovered address, split between a reserved sig-hash share and a smaller other-digest share; pay-frame recoveries counted per paymaster | 8151 § Pending Transaction Limit | The split is MUST; the numbers are unspecified. Built (P7) with `txPool.frame-signers` 16 / 4, FUKUII POLICY, accepted by the owner (2026-12-12) |
-| Announce and fetch by tx hash. A blob-carrying frame tx goes in the EIP-7594 wrapper, validated as EIP-7594, and never in full `Transactions`. Plain payload in `BlockBodies` | 8141 § Networking | MUST |
+| Announce and fetch by payload hash (`keccak256(0x06 \|\| payload)`), never by tx hash, which variants with other proofs share (B-1010, EIP @ `ae109e38`). A blob-carrying frame tx goes in the EIP-7594 wrapper, validated as EIP-7594, and never in full `Transactions`. Plain payload in `BlockBodies` | 8141 § Networking | MUST |
 
 ### What fukuii does now
 

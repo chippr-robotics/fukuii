@@ -94,7 +94,7 @@ class FrameTxBlobSidecarSpec extends AnyFlatSpec with Matchers:
     val decoded = poolWrap(form).toPooledTransactions
     decoded.txs.map(_.hash) shouldBe Seq(blobFrame.hash)
     decoded.txs.head.tx shouldBe blobFrame.tx
-    decoded.blobTxRawBytes.get(blobFrame.hash.value).map(_.toSeq) shouldBe Some(form.toSeq)
+    decoded.blobTxRawBytes.get(blobFrame.payloadHash.value).map(_.toSeq) shouldBe Some(form.toSeq)
   }
 
   it should "be served in the same bytes it arrived in" in {
@@ -282,7 +282,7 @@ class FrameTxBlobSidecarSpec extends AnyFlatSpec with Matchers:
     val form = wrapped(blobKeyed)
     val fromWrapped = poolWrap(form).toPooledTransactions
     fromWrapped.txs.map(_.tx) shouldBe Seq(blobKeyed.tx)
-    fromWrapped.blobTxRawBytes.get(blobKeyed.hash.value).map(_.toSeq) shouldBe Some(form.toSeq)
+    fromWrapped.blobTxRawBytes.get(blobKeyed.payloadHash.value).map(_.toSeq) shouldBe Some(form.toSeq)
   }
 
   // ── Through the protocol decoders: a refused shape is a DecodingError, which drops the peer (DECODE_ERROR) ─────────

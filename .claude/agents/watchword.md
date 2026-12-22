@@ -160,8 +160,8 @@ Clone list and paths: `.claude/agents/REFERENCES.md`, "Post-quantum and frame tr
    `BlockchainConfig` (ETH `bogota-timestamp`, ETC Frames), never a chain-id check or a copy per chain. The ETC profile
    is the only place the chains differ, and every difference cites the Frames ECIP. A frame path on an ETC chain with
    no Frames activation is **Critical**.
-8. **Byte-exact with the other clients.** Signature hash (proof data elided), transaction hash (the two-item
-   preimage), receipt (payer, per-frame status and gas), block access list entries and state root match the fixtures
+8. **Byte-exact with the other clients.** Signature hash (proof data elided), transaction hash (the signature
+   hash; `payloadHash` for exact bytes on the wire and in the pool), receipt (payer, per-frame status and gas), block access list entries and state root match the fixtures
    and two reference clients on the same input. "Close" is a fork.
 
 ## Review checklist for a frame-transaction change

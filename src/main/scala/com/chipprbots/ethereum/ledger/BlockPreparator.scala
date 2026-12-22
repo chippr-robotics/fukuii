@@ -1096,7 +1096,8 @@ class BlockPreparator(
     result match
       case Left(TxsExecutionError(stx, StateBeforeFailure(worldState, gas, receipts, execGas, stateGas), reason)) =>
         log.debug(s"failure while preparing block because of $reason in transaction with hash ${stx.hash.toHex}")
-        val txIndex = signedTransactions.indexWhere(tx => tx.hash == stx.hash)
+        // the exact transaction: a frame transaction with its hash and other proofs keeps its place
+        val txIndex = signedTransactions.indexWhere(tx => tx.payloadHash == stx.payloadHash)
         executePreparedTransactions(
           signedTransactions.drop(txIndex + 1),
           worldState,

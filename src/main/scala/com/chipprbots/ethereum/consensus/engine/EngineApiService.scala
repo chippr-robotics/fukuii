@@ -2472,7 +2472,7 @@ class EngineApiService(
       if knownRaising.isEmpty then (transactions, Nil)
       else
         val raisingFrom: Map[Option[Address], BigInt] = transactions
-          .filter(stx => knownRaising(stx.hash.value))
+          .filter(stx => knownRaising(stx.payloadHash.value))
           .groupMapReduce(stx => SignedTransaction.getSender(stx))(_.tx.nonce)(_ min _)
         transactions.partition(stx =>
           raisingFrom.get(SignedTransaction.getSender(stx)).forall(first => stx.tx.nonce < first)
@@ -2512,7 +2512,7 @@ class EngineApiService(
             case None => throw thrown
             case Some(failedAt) =>
               val failed = txs(failedAt)
-              raisingRecord.add(parent.header.hash.value, failed.hash.value)
+              raisingRecord.add(parent.header.hash.value, failed.payloadHash.value)
               val remaining =
                 if retriesLeft > 0 then
                   val sender = SignedTransaction.getSender(failed)
@@ -2533,7 +2533,8 @@ class EngineApiService(
         case Right(Right(built)) => built
         case Right(Left(TxsExecutionError(failed, before, reason))) =>
           reportUnpaidFrame(failed, reason, parent.header, purpose)
-          val failedAt = txs.indexWhere(_.hash == failed.hash)
+          // the exact transaction: another with its hash and other proofs keeps its place
+          val failedAt = txs.indexWhere(_.payloadHash == failed.payloadHash)
           // The retries are spent on a frame transaction: the frame transactions after it go untried, the rest stay
           // ([[LenientBuildRetries]], B-891). Once: a failure after that keeps what ran before it.
           val framesUntried = retriesLeft == 0 && failed.tx.isInstanceOf[FrameTransaction]
@@ -2625,8 +2626,8 @@ class EngineApiService(
     reportPaidFrames(built, purpose)
     built
 
-  /** The transactions a lenient build found raising an exception, by the parent block they were built on: only the
-    * latest parent's are kept, which is the one every rebuild of a payload builds on.
+  /** The transactions a lenient build found raising an exception, by payload hash and by the parent block they were
+    * built on: only the latest parent's are kept, which is the one every rebuild of a payload builds on.
     */
   private val raisingTransactions = new RaisingTransactions
 

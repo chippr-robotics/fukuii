@@ -11,6 +11,9 @@ import com.chipprbots.ethereum.network.PeerId
 
 /** Which peers are known to hold which transaction, bounded by entry count and by age.
   *
+  * Every hash in this file is a payload hash ([[com.chipprbots.ethereum.domain.PayloadHash]], EIP-8141 "Networking"),
+  * the one the wire carries: a frame transaction's differs from its transaction hash.
+  *
   * Plain mutable state meant to be owned by one actor (the pool). Entries sit in a LinkedHashMap kept in last-touched
   * order, so size and age eviction both pop from the head: every operation is O(1) amortised, and the work of any one
   * message is O(its batch), never O(everything tracked). The previous immutable `Map` was rebuilt per pool eviction and

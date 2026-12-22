@@ -130,7 +130,7 @@ class FramePoolPeerDebtSpec
     private val real = FrameClaimEvaluator.onExecutor(ExecutionContext.parasitic, () => ticks.getAndAdd(each.toNanos))
     def evaluate(job: Job): Future[Verdict] =
       count.incrementAndGet()
-      verified.add(job.hash)
+      verified.add(job.payloadHash)
       real.evaluate(job)
 
   /** Refuses every claim, saying it took `elapsed`. */
@@ -345,7 +345,7 @@ class FramePoolPeerDebtSpec
           ETHPackets.NewPooledTransactionHashes(
             txs.map(_ => FrameTransaction.Type),
             txs.map(t => BigInt(wireSize(t))),
-            txs.map(_.hash.value)
+            txs.map(_.payloadHash.value)
           ),
           PeerId(peer)
         )
@@ -559,10 +559,10 @@ class FramePoolPeerDebtSpec
     // a withheld hash was not refused: once the debt has decayed below the ceiling it is fetched and verified again
     pool.advance(351.millis) // 10.35 s - 351 ms < 10 s
     // one of the withheld: a Transactions message is a set, so which 23 were verified is not the message's order
-    val withheldTx = flood.find(t => !evaluator.verified.contains(t.hash.value)).get
+    val withheldTx = flood.find(t => !evaluator.verified.contains(t.payloadHash.value)).get
     pool.announce("flood", withheldTx)
     val (_, id2, again) = pool.nextRequest()
-    again shouldBe Seq(withheldTx.hash.value)
+    again shouldBe Seq(withheldTx.payloadHash.value)
     pool.deliver("flood", id2, withheldTx)
     eventually(pool.rejected shouldBe Map("FrameClaim" -> 24L))
     evaluator.count.get shouldBe 24
@@ -770,7 +770,7 @@ class FramePoolPeerDebtSpec
     pool.floodCounted shouldBe 0L
     // not remembered: another announcer's copy is fetched
     pool.announce("p2", peerTx)
-    pool.expectRequestFor(peerTx.hash.value)
+    pool.expectRequestFor(peerTx.payloadHash.value)
   }
 
   /** Frame capacity one slot: a peer's frame tx passes the dry run into its job, then a local tx of a higher tip takes
@@ -879,7 +879,7 @@ class FramePoolPeerDebtSpec
         // given up on a tick (the pool's clock is the test's; the tick is the pool's own timer): the slot is free
         eventually(gated.size shouldBe 2)
       }
-    gated.job(1).hash shouldBe waiting.hash.value
+    gated.job(1).payloadHash shouldBe waiting.payloadHash.value
     gated.answer(1, ok())
     eventually(pool.pooled shouldBe Set(waiting))
     // nothing charged (any charge withholds at a ceiling of 0) or counted, and no refusal metric
@@ -893,9 +893,9 @@ class FramePoolPeerDebtSpec
     // once the memory ages out it is fetched again, and evaluated under a new ticket
     pool.advance(PendingTransactionsManager.RefusedFrameMemoryAge + 1.second)
     pool.announce("p3", hung)
-    pool.deliver("p3", pool.requestIdFor(hung.hash.value), hung)
+    pool.deliver("p3", pool.requestIdFor(hung.payloadHash.value), hung)
     eventually(gated.size shouldBe 3)
-    gated.job(2).hash shouldBe hung.hash.value
+    gated.job(2).payloadHash shouldBe hung.payloadHash.value
     // the given-up job's verdict, back only now: its ticket is not the running job's, so it decides nothing and
     // releases nothing, though the same hash runs again
     gated.answer(0, ok())
@@ -1128,12 +1128,12 @@ class FramePoolPeerDebtSpec
     pool.connectPeer("b")
     pool.announce("a", txs*)
     val (_, id, requested) = pool.nextRequest()
-    requested shouldBe txs.map(_.hash.value)
+    requested shouldBe txs.map(_.payloadHash.value)
     pool.announce("b", txs(3)) // b is an alternate for the fourth
     pool.deliver("a", id, txs*)
     // two queued (one of them then running), two not: the fourth is asked of b at once
     val (to, _, asked) = pool.nextRequest()
-    (to, asked) shouldBe (PeerId("b"), Seq(txs(3).hash.value))
+    (to, asked) shouldBe (PeerId("b"), Seq(txs(3).payloadHash.value))
     pool.queueFull shouldBe 2L
     // B-873: a full queue is the node's own limit: it counts toward the throttle only, never the disconnect
     pool.metrics.snapshot.floodDeferred shouldBe 2L
@@ -1179,7 +1179,7 @@ class FramePoolPeerDebtSpec
     pool.connectPeer("b")
     pool.announce("a", txs*)
     val (_, id, requested) = pool.nextRequest()
-    requested shouldBe txs.map(_.hash.value)
+    requested shouldBe txs.map(_.payloadHash.value)
     pool.announce("b", txs*)
     pool.deliver("a", id, txs*)
     // the third is not looked at: not refused, not queued, not remembered; b is asked for it
@@ -1205,7 +1205,7 @@ class FramePoolPeerDebtSpec
     pool.submit(txs(1), funded()) shouldBe Right(())
     pool.broadcast("a", txs*) // two known, one new: the new one is taken, whatever the message's order
     eventually(gated.size shouldBe 1)
-    gated.job(0).hash shouldBe txs(2).hash.value
+    gated.job(0).payloadHash shouldBe txs(2).payloadHash.value
     pool.unprocessed shouldBe 0L
   }
 
@@ -1218,7 +1218,7 @@ class FramePoolPeerDebtSpec
     pool.connectPeer("b")
     pool.announce("a", tx)
     val (_, id, requested) = pool.nextRequest()
-    requested shouldBe Seq(tx.hash.value)
+    requested shouldBe Seq(tx.payloadHash.value)
     pool.announce("b", tx) // b is an alternate, asked only if a's delivery leaves the hash undelivered
     pool.deliver("a", id, tx, tx)
     eventually(gated.size shouldBe 1)
@@ -1239,15 +1239,15 @@ class FramePoolPeerDebtSpec
     pool.connectPeer("p1")
     pool.broadcast("p1", txs*)
     eventually(gated.size shouldBe 1) // one running (parallelism 1), one waiting
-    val running = gated.job(0).hash
+    val running = gated.job(0).payloadHash
     pool.disconnect("p1")
     gated.answer(0, ok())
-    eventually(pool.pooled.map(_.hash.value) shouldBe Set(running))
+    eventually(pool.pooled.map(_.payloadHash.value) shouldBe Set(running))
     gated.size shouldBe 1 // the waiting one went with the connection
-    val other = txs.find(_.hash.value != running).get
+    val other = txs.find(_.payloadHash.value != running).get
     pool.broadcast("p2", other) // not remembered: taken from another peer
     eventually(gated.size shouldBe 2)
-    gated.job(1).hash shouldBe other.hash.value
+    gated.job(1).payloadHash shouldBe other.payloadHash.value
   }
 
   // --- while a head's revalidation is out (B-858 review W1, W3, N1) -------------------------------------------------
@@ -1300,14 +1300,14 @@ class FramePoolPeerDebtSpec
     eventually(gated.size shouldBe 2)
     pool.metrics.snapshot.frameRedispatched shouldBe 1L
     pool.metrics.snapshot.frameUnparked shouldBe 1L
-    gated.job(1).hash shouldBe first.hash.value
+    gated.job(1).payloadHash shouldBe first.payloadHash.value
     gated.job(1).attempt shouldBe 2
     gated.job(1).claimsHeld shouldBe true
     gated.job(1).head.unixTimestamp shouldBe Timestamp(headTs + 12)
     gated.answer(1, ok())
     eventually(pool.pooled shouldBe Set(held, first, local, legacy))
     eventually(gated.size shouldBe 3)
-    gated.job(2).hash shouldBe second.hash.value
+    gated.job(2).payloadHash shouldBe second.payloadHash.value
     gated.answer(2, ok())
     eventually(pool.pooled shouldBe Set(held, first, second, local, legacy))
     pool.withheld shouldBe 0L
@@ -1345,7 +1345,7 @@ class FramePoolPeerDebtSpec
     manual.runAll()
     eventually(pool.bookkeeping.unreconciled shouldBe false)
     eventually(gated.size shouldBe 1)
-    gated.job(0).hash shouldBe peerTx.hash.value
+    gated.job(0).payloadHash shouldBe peerTx.payloadHash.value
   }
 
   /** A pool whose head's batch is held on `manual`, with one local frame tx pooled; its window is open on return. */
@@ -1374,7 +1374,7 @@ class FramePoolPeerDebtSpec
     pool.submit(selfRelay(newKey()), funded()) shouldBe Right(())
     val tx = selfRelay(k)
     pool.announce("p1", tx)
-    val requestId = pool.requestIdFor(tx.hash.value)
+    val requestId = pool.requestIdFor(tx.payloadHash.value)
     pool.moveTo(accounts, headTs + 12)
     eventually(manual.pending shouldBe 1)
     pool.deliver("p1", requestId, tx)
@@ -1385,7 +1385,7 @@ class FramePoolPeerDebtSpec
     pool.expectNoRequest()
     manual.runAll()
     eventually(gated.size shouldBe 1)
-    gated.job(0).hash shouldBe tx.hash.value
+    gated.job(0).payloadHash shouldBe tx.payloadHash.value
     pool.expectNoRequest()
   }
 
@@ -1430,7 +1430,7 @@ class FramePoolPeerDebtSpec
       // one job at a time (parallelism 1): each answered in turn, in the order they came
       Seq(2, 0, 1).zipWithIndex.foreach { (t, i) =>
         eventually(gated.size shouldBe i + 1)
-        gated.job(i).hash shouldBe txs(t).hash.value
+        gated.job(i).payloadHash shouldBe txs(t).payloadHash.value
         gated.answer(i, ok())
       }
     }
@@ -1597,12 +1597,12 @@ class FramePoolPeerDebtSpec
     val pool = new Pool(keys.map(k => Address(k) -> funded()).toMap, gated)
     pool.broadcast("p1", txs*)
     eventually(gated.size shouldBe 1)
-    val running = gated.job(0).hash
+    val running = gated.job(0).payloadHash
     pool.ref ! ClearPendingTransactions
     gated.answer(0, ok())
-    eventually(pool.pooled.map(_.hash.value) shouldBe Set(running))
+    eventually(pool.pooled.map(_.payloadHash.value) shouldBe Set(running))
     gated.size shouldBe 1
-    val other = txs.find(_.hash.value != running).get
+    val other = txs.find(_.payloadHash.value != running).get
     pool.broadcast("p1", other)
     eventually(gated.size shouldBe 2)
   }
@@ -1760,7 +1760,7 @@ class FramePoolPeerDebtSpec
     pool.debt("p1") shouldBe 0L // a ceiling of 0: any charge would show
     pool.floodCounted shouldBe 0L
     pool.announce("p2", tx)
-    pool.deliver("p2", pool.requestIdFor(tx.hash.value), tx) // not remembered: fetched again
+    pool.deliver("p2", pool.requestIdFor(tx.payloadHash.value), tx) // not remembered: fetched again
     eventually(gated.size shouldBe 2)
     gated.answer(1, ok())
     eventually(pool.pooled should contain(tx))
@@ -1832,7 +1832,7 @@ class FramePoolPeerDebtSpec
     pool.moveTo(accounts, headTs + 12)
     gated.answer(0, ok(5.millis))
     eventually(gated.size shouldBe 2)
-    gated.job(1).hash shouldBe tx.hash.value
+    gated.job(1).payloadHash shouldBe tx.payloadHash.value
     gated.job(1).attempt shouldBe 2
     gated.job(1).claimsHeld shouldBe true
     gated.job(1).head.unixTimestamp shouldBe Timestamp(headTs + 12)
@@ -1889,10 +1889,14 @@ class FramePoolPeerDebtSpec
     // each verdict is of the old head
     def answerFor(tx: SignedTransaction, verdict: Verdict): Unit =
       eventually(
-        (0 until gated.size).exists(i => gated.job(i).hash == tx.hash.value && gated.job(i).attempt == 1) shouldBe true
+        (0 until gated.size).exists(i =>
+          gated.job(i).payloadHash == tx.payloadHash.value && gated.job(i).attempt == 1
+        ) shouldBe true
       )
       gated.answer(
-        (0 until gated.size).find(i => gated.job(i).hash == tx.hash.value && gated.job(i).attempt == 1).get,
+        (0 until gated.size)
+          .find(i => gated.job(i).payloadHash == tx.payloadHash.value && gated.job(i).attempt == 1)
+          .get,
         verdict
       )
     answerFor(simulatedTx, Verdict(Some(Rejection.FramePrefixInvalid("refused")), 1.milli.toNanos, simulated = true))
@@ -1995,7 +1999,7 @@ class FramePoolPeerDebtSpec
     eventually(pool.bookkeeping.heldVerdicts shouldBe 1)
     val second = selfRelay(b)
     pool.announce("p1", second)
-    val id = pool.requestIdFor(second.hash.value)
+    val id = pool.requestIdFor(second.payloadHash.value)
     pool.announce("p2", second)
     pool.deliver("p1", id, second)
     eventually(pool.metrics.snapshot.frameParked shouldBe 1L)
@@ -2004,7 +2008,7 @@ class FramePoolPeerDebtSpec
     val asked = pool.network.fishForMessage(5.seconds) {
       case NetworkPeerManagerActor.SendMessageCmd(m, peer) =>
         m.underlyingMsg match
-          case ETHPackets.GetPooledTransactions(_, hashes) if hashes.contains(second.hash.value) =>
+          case ETHPackets.GetPooledTransactions(_, hashes) if hashes.contains(second.payloadHash.value) =>
             if peer == PeerId("p2") then FishingOutcomes.complete else FishingOutcomes.fail(s"asked $peer")
           case _ => FishingOutcomes.continue
       case _ => FishingOutcomes.continue
@@ -2240,7 +2244,7 @@ class FramePoolPeerDebtSpec
     val (tx, bad) = (selfRelay(k), selfRelay(m))
     pool.broadcast("p1", tx, bad)
     eventually(gated.size shouldBe 2)
-    def index(t: SignedTransaction) = (0 until 2).find(i => gated.job(i).hash == t.hash.value).get
+    def index(t: SignedTransaction) = (0 until 2).find(i => gated.job(i).payloadHash == t.payloadHash.value).get
     gated.answer(index(bad), Verdict(Some(Rejection.FramePrefixInvalid("claim")), 1.milli.toNanos))
     eventually(pool.debt("p1") should be > 0L)
     val owed = pool.debt("p1")
@@ -2264,7 +2268,7 @@ class FramePoolPeerDebtSpec
     pool2.moveTo(accounts2, headTs + 12)
     gated2.answer(0, ok())
     eventually(gated2.size shouldBe 2) // the waiting one starts; the re-dispatch found the queue full
-    gated2.job(1).hash shouldBe selfRelay(keys(1)).hash.value
+    gated2.job(1).payloadHash shouldBe selfRelay(keys(1)).payloadHash.value
     pool2.metrics.snapshot.frameRedispatched shouldBe 0L
     pool2.debt("p1") shouldBe 0L
     pool2.floodCounted shouldBe 0L
@@ -2310,7 +2314,7 @@ class FramePoolPeerDebtSpec
     // the running one's claim refusal stands; the slot frees
     gated.answer(0, Verdict(Some(Rejection.FrameClaim(0)), 1.milli.toNanos))
     eventually(gated.size shouldBe 2)
-    gated.job(1).hash shouldBe queued.hash.value
+    gated.job(1).payloadHash shouldBe queued.payloadHash.value
     gated.job(1).attempt shouldBe 1
     gated.job(1).head.unixTimestamp shouldBe Timestamp(headTs + 12)
     gated.job(1).claimsHeld shouldBe false
@@ -2346,14 +2350,14 @@ class FramePoolPeerDebtSpec
     pool.moveTo(accounts, headTs + 12)
     gated.answer(0, ok())
     eventually(gated.size shouldBe 2)
-    gated.job(1).hash shouldBe first.hash.value
+    gated.job(1).payloadHash shouldBe first.payloadHash.value
     gated.job(1).attempt shouldBe 2
     gated.answer(1, ok())
     eventually(gated.size shouldBe 3)
-    gated.job(2).hash shouldBe other.hash.value // then p1 to the back of the round robin
+    gated.job(2).payloadHash shouldBe other.payloadHash.value // then p1 to the back of the round robin
     gated.answer(2, ok())
     eventually(gated.size shouldBe 4)
-    gated.job(3).hash shouldBe own.hash.value
+    gated.job(3).payloadHash shouldBe own.payloadHash.value
     gated.answer(3, ok())
     eventually(pool.pooled shouldBe Set(first, other, own))
   }
@@ -2400,7 +2404,7 @@ class FramePoolPeerDebtSpec
     val (tx, bad) = (selfRelay(k), selfRelay(m))
     pool.broadcast("p1", tx, bad)
     eventually(gated.size shouldBe 2)
-    def index(t: SignedTransaction) = (0 until 2).find(i => gated.job(i).hash == t.hash.value).get
+    def index(t: SignedTransaction) = (0 until 2).find(i => gated.job(i).payloadHash == t.payloadHash.value).get
     pool.moveTo(accounts, headTs + 12)
     eventually(manual.pending shouldBe 1)
     // both verdicts held while the head's batch runs: the pass re-dispatched first, then the claim's refusal puts p1
@@ -2419,7 +2423,7 @@ class FramePoolPeerDebtSpec
     */
   private def deliveredByP1(pool: Pool, tx: SignedTransaction, others: String*): Unit =
     pool.announce("p1", tx)
-    val id = pool.requestIdFor(tx.hash.value)
+    val id = pool.requestIdFor(tx.payloadHash.value)
     others.foreach(pool.announce(_, tx))
     pool.deliver("p1", id, tx)
 
@@ -2428,7 +2432,7 @@ class FramePoolPeerDebtSpec
     val _ = pool.network.fishForMessage(5.seconds) {
       case NetworkPeerManagerActor.SendMessageCmd(m, to) =>
         m.underlyingMsg match
-          case ETHPackets.GetPooledTransactions(_, hashes) if hashes.contains(tx.hash.value) =>
+          case ETHPackets.GetPooledTransactions(_, hashes) if hashes.contains(tx.payloadHash.value) =>
             if to == PeerId(peer) then FishingOutcomes.complete else FishingOutcomes.fail(s"asked $to")
           case get: ETHPackets.GetPooledTransactions => FishingOutcomes.fail(s"unexpected $get")
           case _                                     => FishingOutcomes.continue
@@ -2490,7 +2494,7 @@ class FramePoolPeerDebtSpec
     pool.moveTo(accounts, headTs + 36)
     pool.bookkeeping
     pool.announce("p3", tx)
-    pool.expectRequestFor(tx.hash.value)
+    pool.expectRequestFor(tx.payloadHash.value)
   }
 
   it should "be asked once of an alternate when withheld at dispatch for its peer's debt, skipping one in debt (S3, S1)" taggedAs UnitTest in {
@@ -2508,7 +2512,7 @@ class FramePoolPeerDebtSpec
     // tx waits, p2 and p3 its alternates, announced while neither owes
     deliveredByP1(pool, tx, "p2", "p3")
     pool.bookkeeping
-    def index(t: SignedTransaction) = (0 until 2).find(i => gated.job(i).hash == t.hash.value).get
+    def index(t: SignedTransaction) = (0 until 2).find(i => gated.job(i).payloadHash == t.payloadHash.value).get
     // both claims refused while the head's batch runs: held, then decided in turn when it applies, p2 and then p1 in
     // debt (ceiling 0) before tx would start
     pool.moveTo(accounts, headTs + 12)
@@ -2532,7 +2536,7 @@ class FramePoolPeerDebtSpec
     eventually(gated.size shouldBe 1)
     deliveredByP1(pool, tx, "p2")
     eventually(gated.size shouldBe 2)
-    def index(t: SignedTransaction) = (0 until 2).find(i => gated.job(i).hash == t.hash.value).get
+    def index(t: SignedTransaction) = (0 until 2).find(i => gated.job(i).payloadHash == t.payloadHash.value).get
     gated.answer(index(bad), Verdict(Some(Rejection.FramePrefixInvalid("claim")), 1.milli.toNanos))
     eventually(pool.debt("p1") should be > 0L)
     pool.moveTo(accounts, headTs + 12)
@@ -2717,24 +2721,24 @@ class FramePoolPeerDebtSpec
     val watcher = pool.connectPeer("watcher")
     val first = original(k)
     pool.submit(first, funded()) shouldBe Right(())
-    announced(pool) shouldBe Seq(first.hash.value)
+    announced(pool) shouldBe Seq(first.payloadHash.value)
     val replacement = bumped(k)
     pool.broadcast("p1", replacement)
     eventually(gated.size shouldBe 1)
     gated.job(0).replaces shouldBe Some(first.hash.value)
     // while it is evaluated the original stays pooled, and served
     pool.pooled shouldBe Set(first)
-    served(pool, watcher, first.hash.value) shouldBe Seq(first)
+    served(pool, watcher, first.payloadHash.value) shouldBe Seq(first)
     gated.answer(0, ok())
     eventually(pool.pooled shouldBe Set(replacement))
     pool.metrics.snapshot.replaced shouldBe 1L
     pool.rejected shouldBe empty
     pool.debt("p1") shouldBe 0L
     // announced like any newly pooled frame tx; the replaced one is not served, nor announced again
-    announced(pool) shouldBe Seq(replacement.hash.value)
-    served(pool, watcher, first.hash.value, replacement.hash.value) shouldBe Seq(replacement)
+    announced(pool) shouldBe Seq(replacement.payloadHash.value)
+    served(pool, watcher, first.payloadHash.value, replacement.payloadHash.value) shouldBe Seq(replacement)
     pool.connectPeer("late")
-    announced(pool) shouldBe Seq(replacement.hash.value)
+    announced(pool) shouldBe Seq(replacement.payloadHash.value)
   }
 
   it should "be refused in the dry run, before any job, uncharged, counted and remembered, when either fee is a wei short of the bump (B-889)" taggedAs UnitTest in {
@@ -2826,7 +2830,7 @@ class FramePoolPeerDebtSpec
     // j's still outbids what is pooled at its nonce: started against the new target (the two are dispatched in either
     // order: the message is a set)
     eventually(gated.size shouldBe 2)
-    gated.job(1).hash shouldBe top(j).hash.value
+    gated.job(1).payloadHash shouldBe top(j).payloadHash.value
     gated.job(1).replaces shouldBe Some(between(j).hash.value)
     gated.answer(1, ok())
     eventually(pool.pooled shouldBe Set(selfRelay(c), top(k), top(j)))
@@ -3040,7 +3044,7 @@ class FramePoolPeerDebtSpec
     gated.answer(1, ok())
     // started, as a new transaction, not discarded as superseded
     eventually(gated.size shouldBe 3)
-    gated.job(2).hash shouldBe bumped(k).hash.value
+    gated.job(2).payloadHash shouldBe bumped(k).payloadHash.value
     gated.job(2).replaces shouldBe None
     gated.answer(2, ok())
     eventually(pool.pooled shouldBe Set(selfRelay(c), bumped(k)))
@@ -3260,7 +3264,7 @@ class FramePoolPeerDebtSpec
     pool.expectNoRequest()
     // not remembered: a later announcement is fetched
     pool.announce("p3", tx)
-    pool.expectRequestFor(tx.hash.value)
+    pool.expectRequestFor(tx.payloadHash.value)
   }
 
   /** A set-code tx carrying an EIP-7702 authorization of `authority` at its nonce 0. */
@@ -3312,7 +3316,7 @@ class FramePoolPeerDebtSpec
     pool.moveTo(accounts, headTs + 36)
     pool.bookkeeping
     pool.announce("p3", tx)
-    pool.expectRequestFor(tx.hash.value)
+    pool.expectRequestFor(tx.payloadHash.value)
   }
 
   "node-fault verdicts at a head the pool's reset has not reached" should "be counted per head: free again at the reader's new head, though nothing cleared them (B-893)" taggedAs UnitTest in {
@@ -3405,9 +3409,9 @@ class FramePoolPeerDebtSpec
   private def fetchedAgainAndPooled(pool: Pool, gated: Gated, tx: SignedTransaction): Unit =
     val before = gated.size
     pool.announce("p2", tx)
-    pool.deliver("p2", pool.requestIdFor(tx.hash.value), tx)
+    pool.deliver("p2", pool.requestIdFor(tx.payloadHash.value), tx)
     eventually(gated.size shouldBe before + 1)
-    gated.job(before).hash shouldBe tx.hash.value
+    gated.job(before).payloadHash shouldBe tx.payloadHash.value
     gated.answer(before, pool.simulated(tx))
     eventually(pool.pooled should contain(tx))
 
@@ -3580,7 +3584,7 @@ class FramePoolPeerDebtSpec
     val tx = sponsoredBy(b, s)
     Seq("p1", "p2", "p3").zipWithIndex.foreach { (peer, i) =>
       pool.announce(peer, tx)
-      pool.deliver(peer, pool.requestIdFor(tx.hash.value), tx)
+      pool.deliver(peer, pool.requestIdFor(tx.payloadHash.value), tx)
       eventually(pool.rejected.get("FramePayerExposure") shouldBe Some(i + 1L))
       eventually(pool.floodDeferred shouldBe i + 1L)
     }
@@ -3674,4 +3678,125 @@ class FramePoolPeerDebtSpec
       true
     (momentary ++ kept.filterNot(_.isInstanceOf[Rejection.TypeNotSupported]))
       .foreach(r => PendingTransactionsManager.restampForgets(r) shouldBe momentary.contains(r))
+  }
+
+  // --- variants of one frame tx (EIP-8141 "Networking", B-1010) --------------------------------------------------------
+
+  /** `stx` with one byte of its proof changed: the same transaction hash, another payload hash, a claim that fails. */
+  private def corrupted(stx: SignedTransaction): SignedTransaction =
+    val tx = stx.tx.asInstanceOf[FrameTransaction]
+    val proof = tx.frames.head
+    val data = proof.data.toArray
+    data(data.length - 10) = (data(data.length - 10) ^ 1).toByte
+    val variant = SignedTransaction(tx.copy(frames = tx.frames.updated(0, proof.copy(data = ByteString(data)))))
+    variant.hash shouldBe stx.hash
+    variant.payloadHash should not be stx.payloadHash
+    variant
+
+  "a variant of a frame tx with a corrupted proof" should "not satisfy the request for the good one, which another announcer is asked for" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated)
+    pool.connectPeer("p1")
+    pool.connectPeer("p2")
+    val good = selfRelay(k)
+    pool.announce("p1", good)
+    // announced and requested by payload hash
+    val id = pool.requestIdFor(good.payloadHash.value)
+    pool.announce("p2", good)
+    pool.deliver("p1", id, corrupted(good))
+    val secondId = pool.requestIdFor(good.payloadHash.value)
+    pool.deliver("p2", secondId, good)
+    eventually(gated.size shouldBe 1)
+    gated.answerReal(0)
+    eventually(gated.size shouldBe 2)
+    gated.answerReal(1)
+    eventually(pool.pooled shouldBe Set(good))
+  }
+
+  it should "not stop the good one being fetched and pooled while it is verified, nor once it is refused" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated)
+    pool.connectPeer("p1")
+    pool.connectPeer("p2")
+    val good = selfRelay(k)
+    val bad = corrupted(good)
+    pool.broadcast("p1", bad)
+    eventually(gated.size shouldBe 1)
+    pool.announce("p2", good)
+    pool.deliver("p2", pool.requestIdFor(good.payloadHash.value), good)
+    gated.answerReal(0)
+    eventually(gated.size shouldBe 2)
+    gated.answerReal(1)
+    eventually(pool.pooled shouldBe Set(good))
+  }
+
+  it should "be remembered as refused by its own payload hash only" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated)
+    pool.connectPeer("p1")
+    pool.connectPeer("p2")
+    val good = selfRelay(k)
+    val bad = corrupted(good)
+    pool.broadcast("p1", bad)
+    eventually(gated.size shouldBe 1)
+    gated.answerReal(0)
+    eventually(pool.rejected.values.sum shouldBe 1L)
+    pool.announce("p2", bad)
+    pool.bookkeeping
+    pool.expectNoRequest()
+    pool.announce("p2", good)
+    pool.expectRequestFor(good.payloadHash.value)
+  }
+
+  it should "neither replace nor be verified against a pooled good one, and cost its sender nothing" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated)
+    val watcher = pool.connectPeer("watcher")
+    pool.connectPeer("p2")
+    val good = selfRelay(k)
+    val bad = corrupted(good)
+    pool.submit(good, funded()) shouldBe Right(())
+    pool.broadcast("p2", bad)
+    pool.bookkeeping
+    gated.size shouldBe 0
+    pool.floodCounted shouldBe 0L
+    pool.rejected shouldBe empty
+    served(pool, watcher, bad.payloadHash.value, good.payloadHash.value) shouldBe Seq(good)
+    // a local submission of it: already known
+    pool.submit(bad, funded()) shouldBe Left(Rejection.AlreadyKnown)
+    pool.pooled shouldBe Set(good)
+  }
+
+  it should "not enter on the good one's verdict, even when its own comes back passing" taggedAs UnitTest in {
+    val k = newKey()
+    val gated = new Gated
+    val pool = new Pool(Map(Address(k) -> funded()), gated, FrameEvaluationConfig.Default.copy(parallelism = 2))
+    val good = selfRelay(k)
+    pool.broadcast("p1", good)
+    eventually(gated.size shouldBe 1)
+    pool.broadcast("p2", corrupted(good))
+    eventually(gated.size shouldBe 2)
+    gated.answer(0, ok())
+    eventually(pool.pooled shouldBe Set(good))
+    gated.answer(1, ok())
+    pool.bookkeeping
+    pool.pooled shouldBe Set(good)
+  }
+
+  "a block with a variant of a pooled frame tx" should "remove the pooled one, which is then neither served nor held as pooled" taggedAs UnitTest in {
+    val k = newKey()
+    val pool = new Pool(Map(Address(k) -> funded()), new Gated)
+    val watcher = pool.connectPeer("watcher")
+    val good = selfRelay(k)
+    pool.submit(good, funded()) shouldBe Right(())
+    pool.ref ! HeadReset(Seq(Seq(corrupted(good))), Nil)
+    pool.pooled shouldBe empty
+    served(pool, watcher, good.payloadHash.value) shouldBe empty
+    // gone from the index announcements are checked against: fetched again when announced
+    pool.announce("watcher", good)
+    pool.expectRequestFor(good.payloadHash.value)
   }

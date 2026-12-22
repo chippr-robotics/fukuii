@@ -6,7 +6,6 @@ import org.apache.pekko.util.ByteString
 
 import org.bouncycastle.crypto.digests.SHAKEDigest
 
-import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.rlp.CanonicalInt
 import com.chipprbots.ethereum.rlp.RLPEncodeable
@@ -396,8 +395,8 @@ trait FrameTransactionRules:
 
   private def carriesElidedFlag(f: Frame): Boolean = f.isProof && (f.flags & ElidedFlag.toLong) != 0
 
-  /** Whether a proof frame of `tx` carries [[ElidedFlag]]. Such a transaction is invalid, but it can have the hash of a
-    * valid one, which must not be refused by that hash.
+  /** Whether a proof frame of `tx` carries [[ElidedFlag]]. Such a transaction is invalid, but it can have the
+    * [[transactionHash]] of a valid one, which must not be refused by that hash.
     */
   def hasElidedProof(tx: FrameTransaction): Boolean = tx.frames.exists(carriesElidedFlag)
 
@@ -455,17 +454,11 @@ trait FrameTransactionRules:
   def proofInput(f: Frame, sigHash40: ByteString): ByteString =
     resolveClaim(f.data, sigHash40).fold(f.data)(claim => claim ++ f.data.drop(claim.length))
 
-  /** One 32-byte digest per proof frame, in frame order: `keccak(data[claim_length(data):])`. */
-  def proofDigests(tx: FrameTransaction): Vector[ByteString] =
-    tx.frames.filter(_.isProof).map(f => ByteString(kec256(f.data.drop(proofStart(f.data)).toArray)))
-
-  def witnessHash(tx: FrameTransaction): ByteString = ByteString(kec256(proofDigests(tx).flatMap(_.toArray).toArray))
-
-  /** `compute_tx_hash(tx) = keccak(0x06 || rlp([sig_hash, witness_hash]))`: the identifying hash. */
-  def transactionHash(tx: FrameTransaction): ByteString =
-    ByteString(
-      kec256(Type +: rlp.encode(RLPList(RLPValue(signatureHash(tx).toArray), RLPValue(witnessHash(tx).toArray))))
-    )
+  /** `compute_tx_hash(tx) = compute_sig_hash(tx)`: the identifying hash (EIP-8141 "Transaction Hash"). Transactions
+    * that differ only in proofs of the same length share it; their bytes are told apart by
+    * [[SignedTransaction.payloadHash]].
+    */
+  def transactionHash(tx: FrameTransaction): ByteString = signatureHash(tx)
 
   private def canon(item: RLPEncodeable, field: String, maxBytes: Int): BigInt =
     CanonicalInt.decode(item, s"frame transaction $field", maxBytes)

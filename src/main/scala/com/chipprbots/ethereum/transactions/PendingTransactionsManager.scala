@@ -529,13 +529,14 @@ object PendingTransactionsManager:
       peerEventAdapter
     )
 
-    /** stores information which tx hashes are "known" by which peers; bounded by size and age (see
+    /** stores information which transactions, by payload hash, are "known" by which peers; bounded by size and age (see
       * [[KnownTransactions]])
       */
     val knownTransactions = new KnownTransactions(txPoolConfig.knownTxMaxEntries, txPoolConfig.knownTxTtl)
 
     /** The frame transactions (EIP-8141) this pool refused from a peer, or evicted at a head reset: not fetched again
-      * when announced again, never announced or served (they are not pooled). See [[RefusedHashes]].
+      * when announced again, never announced or served (they are not pooled). Keyed by payload hash, never by
+      * transaction hash, so a refused variant refuses no other. See [[RefusedHashes]].
       */
     val refusedFrames = new RefusedHashes(RefusedFrameMemory, RefusedFrameMemoryAge, clock)
 
@@ -634,7 +635,7 @@ object PendingTransactionsManager:
     /** Whether `hash`'s verdict is held (herald W4): known, so that no other copy is fetched or parked beside it. At
       * most `parallelism` are held.
       */
-    def heldVerdict(hash: ByteString): Boolean = heldVerdicts.exists(_._1.hash == hash)
+    def heldVerdict(hash: ByteString): Boolean = heldVerdicts.exists(_._1.payloadHash == hash)
 
     /** While a verdict's transaction is decided again ([[onFrameClaimsEvaluated]]): why each frame transaction was
       * refused, so that the refusal is charged by its kind ([[FrameEvaluationConfig.admissionCharge]], B-858 S4).
@@ -823,6 +824,16 @@ object PendingTransactionsManager:
       */
     var unpaidBuilds: Map[ByteString, Set[ByteString]] = Map.empty
 
+    /** Each pooled transaction by its payload hash (EIP-8141 "Networking"): payload hash to the pool's key, its
+      * transaction hash. What announcements are checked against and `GetPooledTransactions` is served from; the two
+      * hashes differ only for a frame transaction. Added by [[putPooled]] and dropped by the cache's removal listener,
+      * so it holds exactly what the pool holds.
+      */
+    val pooledPayloads = scala.collection.mutable.HashMap.empty[ByteString, ByteString]
+
+    /** Whether these exact bytes, by payload hash, are pooled. */
+    def holdsPayload(payload: ByteString): Boolean = pooledPayloads.contains(payload)
+
     /** Forget the sidecar of `hash`, if there is one. Defined ahead of the cache because its removal listener calls it.
       */
     def dropSidecar(hash: ByteString): Unit =
@@ -867,6 +878,9 @@ object PendingTransactionsManager:
           // here, so this is the one place its per-tx state is dropped. REPLACED is a put over the same hash: the tx
           // stays, and so does its state.
           def onRemoval(notification: RemovalNotification[ByteString, PendingTransaction]): Unit =
+            // for REPLACED too: [[putPooled]] adds the new bytes after its put
+            val payload = Option(notification.getValue).map(_.stx.tx.payloadHash.value)
+            payload.foreach(pooledPayloads -= _)
             if notification.getCause != RemovalCause.REPLACED then
               if notification.wasEvicted() then
                 // A transaction this node's user submitted (and got a hash for) leaving unmined is said where an
@@ -885,7 +899,7 @@ object PendingTransactionsManager:
                 if notification.getCause == RemovalCause.SIZE then metrics.evicted()
                 // its sender's pending-nonce gate is set again from what is left of it, at the next [[refresh]] (B-895)
                 Option(notification.getValue).foreach(left => gatesToSettle += left.stx.senderAddress)
-              knownTransactions.remove(notification.getKey)
+              payload.foreach(knownTransactions.remove)
               dropSidecar(notification.getKey)
               authoritiesByTx -= notification.getKey
               framePayerUses -= notification.getKey
@@ -997,10 +1011,20 @@ object PendingTransactionsManager:
       frameDependencies -= hash
       frameSignerUses -= hash
 
+    def pooledByPayload(payload: ByteString): Option[PendingTransaction] =
+      pooledPayloads.get(payload).flatMap(key => Option(pendingTransactions.asMap().get(key)))
+
     /** Put `ptx` in the pool, recording a set-code transaction's authorities. */
     def putPooled(ptx: PendingTransaction): Unit =
       val hash = ptx.stx.tx.hash.value
+      val payload = ptx.stx.tx.payloadHash.value
+      // other bytes under the same hash go: what peers know of them is not what they know of these
+      Option(pendingTransactions.asMap().get(hash))
+        .map(_.stx.tx.payloadHash.value)
+        .filter(_ != payload)
+        .foreach(knownTransactions.remove)
       pendingTransactions.put(hash, ptx)
+      if pendingTransactions.asMap().containsKey(hash) then pooledPayloads.update(payload, hash)
       ptx.stx.tx.tx match
         case sct: com.chipprbots.ethereum.domain.SetCodeTransaction if pendingTransactions.asMap().containsKey(hash) =>
           authoritiesByTx = authoritiesByTx.updated(hash, TxAdmission.setCodeAuthorities(sct))
@@ -1248,7 +1272,7 @@ object PendingTransactionsManager:
           val others = providers - failed
           blobProviders = if others.isEmpty then blobProviders - hash else blobProviders.updated(hash, others)
           others.foreach { case (peer, size) =>
-            if connectedPeers.contains(peer) && !pendingTransactions.asMap().containsKey(hash) then
+            if connectedPeers.contains(peer) && !holdsPayload(hash) then
               pendingAnnouncements.announce(hash, com.chipprbots.ethereum.domain.Transaction.Type03, size, peer)
               toAsk += peer
           }
@@ -1275,19 +1299,19 @@ object PendingTransactionsManager:
         // blob-carrying one stays on this node, B-901) and only while type 6 is active at the head.
         val announceFrames = txs.exists(_.tx.isInstanceOf[FrameTransaction]) && frameGossipActive()
         val txSeq = txs
-          .groupBy(_.hash)
+          .groupBy(_.payloadHash)
           .values
           .map(_.head)
           .toSeq
           .filter(stx =>
             stx.tx match
-              case ft: FrameTransaction => announceFrames && frameServable(ft, stx.hash.value)
+              case ft: FrameTransaction => announceFrames && frameServable(ft, stx.payloadHash.value)
               case _                    => true
           )
         peers.foreach { peer =>
           val txsToNotify = txSeq.filterNot(stx => isTxKnown(stx, peer.id))
           if txsToNotify.nonEmpty then
-            val hashes = txsToNotify.map(_.hash.value)
+            val hashes = txsToNotify.map(_.payloadHash.value)
             val types = txsToNotify.map { stx =>
               stx.tx match
                 case _: LegacyTransaction         => 0.toByte
@@ -1340,7 +1364,6 @@ object PendingTransactionsManager:
         sizes: Seq[BigInt],
         peerId: PeerId
     ): Unit =
-      val pool = pendingTransactions.asMap()
       // read once, and only for an announcement that names a type-6 hash
       lazy val frameFetchActive = frameGossipActive()
       // A peer above its frame validation debt ceiling, or any peer while the node is (B-871), has its type-6 hashes
@@ -1359,7 +1382,7 @@ object PendingTransactionsManager:
         // cannot tell a blob-carrying frame tx from a blob-less one; the delivery is refused (TxAdmission, P8).
         .collect {
           case ((hash, txType), size)
-              if !pool.containsKey(hash) && !cellsInFlight.contains(hash) && !refusedTxs.contains(hash) &&
+              if !holdsPayload(hash) && !cellsInFlight.contains(hash) && !refusedTxs.contains(hash) &&
                 (txType != FrameTransaction.Type ||
                   (frameFetchActive && !refusedFrames.contains(hash) && !nodeFaultFrames.contains(hash) &&
                     !frameQueue.holds(hash) && !parkedFrames.contains(hash) && !heldVerdict(hash) &&
@@ -1434,7 +1457,9 @@ object PendingTransactionsManager:
       */
     def sendersWithNonces(txs: Set[SignedTransactionWithSender]): Set[SignedTransactionWithSender] =
       val kept = txs.filter(stx => pendingNonces.contains(stx.senderAddress))
-      txs.foreach(stx => if !kept.contains(stx) then noteFlood(stx.tx.hash.value, TxFloodControl.Outcome.NotCounted))
+      txs.foreach(stx =>
+        if !kept.contains(stx) then noteFlood(stx.tx.payloadHash.value, TxFloodControl.Outcome.NotCounted)
+      )
       kept
 
     /** Validate transactions against the current chain state. Rejects: stale nonces, insufficient balance for value +
@@ -1490,7 +1515,7 @@ object PendingTransactionsManager:
           val below = unplaced.contains(stx.tx.hash.value)
           if replaces then metrics.rejected(TxPoolMetrics.ReplacementWithoutState)
           if below then metrics.rejected(TxPoolMetrics.NonceBelowPending)
-          if replaces || frame || below then noteFlood(stx.tx.hash.value, TxFloodControl.Outcome.NotCounted)
+          if replaces || frame || below then noteFlood(stx.tx.payloadHash.value, TxFloodControl.Outcome.NotCounted)
           !replaces && !frame && !below
         }
 
@@ -1516,7 +1541,8 @@ object PendingTransactionsManager:
               bestHeaderOpt match
                 case Some(head) =>
                   val at = ForkPoint.admission(head)
-                  (if claimsVerified.contains(stx.tx.hash.value) then FramePoolAdmission.preClaimAdmission(ft, at)
+                  (if claimsVerified.contains(stx.tx.payloadHash.value) then
+                     FramePoolAdmission.preClaimAdmission(ft, at)
                    else FramePoolAdmission.admission(ft, at)).left.toOption
                 // no head to evaluate against: a peer's is not taken; a reinjected one is as before
                 case None =>
@@ -1723,10 +1749,10 @@ object PendingTransactionsManager:
         None
       else if fromPeer then
         verdictDependencies match
-          case Some((hash, deps, at)) if hash == stx.tx.hash.value && at == head.hash =>
-            frameDependencies = frameDependencies.updated(hash, deps)
+          case Some((hash, deps, at)) if hash == stx.tx.payloadHash.value && at == head.hash =>
+            frameDependencies = frameDependencies.updated(stx.tx.hash.value, deps)
             None
-          case Some((hash, _, _)) if hash == stx.tx.hash.value =>
+          case Some((hash, _, _)) if hash == stx.tx.payloadHash.value =>
             verdictHeadMoved = true
             Some(TxAdmission.Rejection.FrameRetry("the head moved while the verdict was decided"))
           case _ if framePeerDryRun => None
@@ -2261,7 +2287,7 @@ object PendingTransactionsManager:
         parked.foreach(p =>
           byPeer.update((p.peer, p.debtor), byPeer.getOrElse((p.peer, p.debtor), Vector.empty) :+ p.stx)
         )
-        val kept = parked.iterator.map(p => p.stx.tx.hash.value -> p.alternates).toMap
+        val kept = parked.iterator.map(p => p.stx.tx.payloadHash.value -> p.alternates).toMap
         byPeer.foreach { case ((peer, debtor), txs) =>
           val undelivered = judgingDelivery(takeFramesFromPeer(txs, peer, Some(debtor), kept))
           // withheld for the debt, the queue full, the sender queued: its delivery forgot its other announcers, so
@@ -2296,8 +2322,8 @@ object PendingTransactionsManager:
           frameQueue.queued + parkedFrames.size < frameConfig.maxQueued &&
           frameQueue.bytes + parkedBytes + bytes <= frameConfig.maxQueuedBytes
       if fits then
-        val alternates = alternatesOf(stx.tx.hash.value, peer)
-        parkedFrames.update(stx.tx.hash.value, ParkedFrame(stx, peer, debtor, bytes, clock(), alternates))
+        val alternates = alternatesOf(stx.tx.payloadHash.value, peer)
+        parkedFrames.update(stx.tx.payloadHash.value, ParkedFrame(stx, peer, debtor, bytes, clock(), alternates))
         parkedBy.update(debtor, parkedBy.getOrElse(debtor, 0) + 1)
         parkedBytes += bytes
       fits
@@ -2317,10 +2343,10 @@ object PendingTransactionsManager:
       }
       val tooOld = parkedFrames.valuesIterator.filter(_.at <= now - ParkedFrameMaxAge.toMillis).toVector
       tooOld.foreach { p =>
-        parkedFrames.remove(p.stx.tx.hash.value)
+        parkedFrames.remove(p.stx.tx.payloadHash.value)
         parkedBytes -= p.bytes
         parkedBy.updateWith(p.debtor)(_.map(_ - 1).filter(_ > 0))
-        askAlternate(p.stx.tx.hash.value, p.alternates, "parked too long")
+        askAlternate(p.stx.tx.payloadHash.value, p.alternates, "parked too long")
       }
       if tooOld.nonEmpty then
         metrics.framesDeferredForRevalidation(tooOld.size)
@@ -2564,7 +2590,8 @@ object PendingTransactionsManager:
       * not.
       */
     def refuseFrame(stx: SignedTransactionWithSender, why: TxAdmission.Rejection): Unit =
-      val hash = stx.tx.hash.value
+      // by payload hash, never by transaction hash (EIP-8141 "Networking"): a variant's refusal is not another's
+      val hash = stx.tx.payloadHash.value
       verdictRefusals.foreach(_.update(hash, why))
       // a verdict decided after its head moved (B-858 review W6), or a refusal of the node's own that can be retried:
       // neither counted against the peer nor remembered, so the transaction is decided again when fetched again
@@ -2677,10 +2704,12 @@ object PendingTransactionsManager:
         val pool = pendingTransactions.asMap()
         val overflow = Set.newBuilder[ByteString]
         var parked = 0
-        frames.distinctBy(_.tx.hash.value).foreach { stx =>
-          val hash = stx.tx.hash.value
-          val known = pool.containsKey(hash) || refusedFrames.contains(hash) || nodeFaultFrames.contains(hash) ||
-            frameQueue.holds(hash) || parkedFrames.contains(hash) || heldVerdict(hash)
+        frames.distinctBy(_.tx.payloadHash.value).foreach { stx =>
+          val hash = stx.tx.payloadHash.value
+          // the one check by transaction hash: a validated copy, whatever its proofs, holds the slot
+          val known = pool.containsKey(stx.tx.hash.value) || refusedFrames.contains(hash) ||
+            nodeFaultFrames.contains(hash) || frameQueue.holds(hash) || parkedFrames.contains(hash) ||
+            heldVerdict(hash)
           if !known then
             if park(stx, peerId, debtor) then parked += 1
             else overflow += hash
@@ -2696,11 +2725,12 @@ object PendingTransactionsManager:
         // and be left undelivered, and another announcer asked for a transaction this pool already holds.
         val unknown = frames
           .filterNot { stx =>
-            val hash = stx.tx.hash.value
-            pool.containsKey(hash) || refusedFrames.contains(hash) || nodeFaultFrames.contains(hash) ||
+            val hash = stx.tx.payloadHash.value
+            // the one check by transaction hash: a validated copy, whatever its proofs, holds the slot
+            pool.containsKey(stx.tx.hash.value) || refusedFrames.contains(hash) || nodeFaultFrames.contains(hash) ||
             frameQueue.holds(hash) || heldVerdict(hash)
           }
-          .distinctBy(_.tx.hash.value)
+          .distinctBy(_.tx.payloadHash.value)
         val (fresh, unprocessed) = unknown.splitAt(frameConfig.maxQueuedPerPeer)
         // flood control (B-873): what this delivery adds, by outcome. A hash the pool holds, refused, or has queued, or
         // repeated within the message, is a refusal as an already known transaction is (Nethermind counts it).
@@ -2708,11 +2738,14 @@ object PendingTransactionsManager:
         def flooding(outcome: TxFloodControl.Outcome, n: Int): Unit =
           if flood.enabled && n > 0 then flooded(outcome) += n
         // one held apart for a node fault (review K4) is the node's, not counted
-        val faulted = frames.count(stx => nodeFaultFrames.contains(stx.tx.hash.value))
-        flooding(TxFloodControl.Outcome.Counted, frames.size - unknown.size - faulted)
+        val faulted = frames.count(stx => nodeFaultFrames.contains(stx.tx.payloadHash.value))
+        // nor is another copy, with other proofs, of a pooled transaction: already known, no one's fault
+        val variants =
+          frames.count(stx => pool.containsKey(stx.tx.hash.value) && !holdsPayload(stx.tx.payloadHash.value))
+        flooding(TxFloodControl.Outcome.Counted, frames.size - unknown.size - faulted - variants)
         flooding(TxFloodControl.Outcome.Counted, unprocessed.size)
         val undelivered = Set.newBuilder[ByteString]
-        undelivered ++= unprocessed.map(_.tx.hash.value)
+        undelivered ++= unprocessed.map(_.tx.payloadHash.value)
         metrics.framesUnprocessed(unprocessed.size)
         if unprocessed.nonEmpty then
           context.log.debug(
@@ -2727,13 +2760,13 @@ object PendingTransactionsManager:
         var senderQueued = 0
         if frameDebt.withholds(debtor) then
           withheld = fresh.size
-          undelivered ++= fresh.map(_.tx.hash.value)
+          undelivered ++= fresh.map(_.tx.payloadHash.value)
           // a delivery withheld for the peer's debt is its own refusal (Nethermind FramePeerValidationBudgetSpent)
           flooding(TxFloodControl.Outcome.Counted, fresh.size)
         else
           val (busy, candidates) = fresh.partition(stx => frameQueue.holdsSender(debtor, sender(stx)))
           senderQueued += busy.size
-          undelivered ++= busy.map(_.tx.hash.value)
+          undelivered ++= busy.map(_.tx.payloadHash.value)
           flooding(TxFloodControl.Outcome.Counted, busy.size)
           if candidates.nonEmpty then
             framePeerDryRun = true
@@ -2744,7 +2777,7 @@ object PendingTransactionsManager:
                 validateAgainstState(
                   candidates.toSet,
                   fromPeer = true,
-                  claimsVerified = candidates.iterator.map(_.tx.hash.value).toSet,
+                  claimsVerified = candidates.iterator.map(_.tx.payloadHash.value).toSet,
                   index = dryRunIndex
                 )
               finally framePeerDryRun = false
@@ -2755,15 +2788,15 @@ object PendingTransactionsManager:
             // refused by the rules that read no claims: each by its note, or counted; one left out for want of the head's
             // state (no head read) is not the peer's: undelivered, uncounted (B-858 review W3)
             candidates.iterator.filterNot(checked.txs.contains).foreach { stx =>
-              if checked.head.isEmpty then undelivered += stx.tx.hash.value
-              else flooding(floodAside.getOrElse(stx.tx.hash.value, TxFloodControl.Outcome.Counted), 1)
+              if checked.head.isEmpty then undelivered += stx.tx.payloadHash.value
+              else flooding(floodAside.getOrElse(stx.tx.payloadHash.value, TxFloodControl.Outcome.Counted), 1)
             }
             candidates.iterator.filter(checked.txs.contains).foreach { stx =>
               poolRuleRejection(stx, checked, senderIndex) match
                 case Left(r) =>
                   context.log.debug("Rejecting tx {} from {}: {}", stx.tx.hash.toHex, stx.senderAddress, r.message)
                   metrics.rejected(r)
-                  judgingPeerFrames = Set(stx.tx.hash.value)
+                  judgingPeerFrames = Set(stx.tx.payloadHash.value)
                   try refuseFrame(stx, r)
                   finally judgingPeerFrames = Set.empty
                   // a refusal for the pool's state at the moment: toward the throttle only (B-909, herald W1)
@@ -2785,7 +2818,7 @@ object PendingTransactionsManager:
                       checked.accounts
                         .get(stx.senderAddress)
                         .getOrElse(Account.empty(blockchainConfig.accountStartNonce)),
-                      alternates = alternatesOf(stx.tx.hash.value, peerId, keptAlternates),
+                      alternates = alternatesOf(stx.tx.payloadHash.value, peerId, keptAlternates),
                       replaces = replacedFrame(stx, checked, senderIndex)
                     )
                     frameQueue.offer(job) match
@@ -2799,7 +2832,7 @@ object PendingTransactionsManager:
                           // the node's own queue is full: counted toward the throttle only (Nethermind
                           // FrameSimulationDeferred)
                           flooding(TxFloodControl.Outcome.Deferred, 1)
-                        undelivered += stx.tx.hash.value
+                        undelivered += stx.tx.payloadHash.value
                   }
             }
         metrics.framesWithheld(withheld)
@@ -2850,30 +2883,34 @@ object PendingTransactionsManager:
       // peer's replacement is taken ([[validateAgainstState]]'s gate)
       def targetNow(job: FrameEvaluation.Job): Option[ByteString] =
         if !TxAdmission.poolStateRulesApply || !pendingNonces.contains(job.stx.senderAddress) then None
-        else indexNow.pooledFrameAt(job.stx.senderAddress, job.tx.nonce, job.hash)
+        else indexNow.pooledFrameAt(job.stx.senderAddress, job.tx.nonce, job.stx.tx.hash.value)
       while next.isDefined do
         val queued = next.get
-        if pendingTransactions.asMap().containsKey(queued.hash) || refusedFrames.contains(queued.hash) then
-          frameQueue.discard(queued)
+        if pendingTransactions.asMap().containsKey(queued.stx.tx.hash.value) ||
+          refusedFrames.contains(queued.payloadHash)
+        then frameQueue.discard(queued)
         else if pendingNonces.get(queued.stx.senderAddress).exists(queued.tx.nonce < _) && targetNow(queued).isEmpty &&
           !frameMarkStale(queued.stx.senderAddress, indexNow)
         then
           // its sender's nonce is pooled meanwhile, and not in a frame transaction it could replace (beacon N5):
           // superseded, not simulated; a sender with nothing pooled is judged as new (B-889 review W1)
           frameQueue.discard(queued)
-          context.log.debug("Frame transaction {}: its sender's nonce is pooled; not evaluated", queued.hash.toHex)
+          context.log.debug(
+            "Frame transaction {}: its sender's nonce is pooled; not evaluated",
+            queued.stx.tx.hash.toHex
+          )
         else if frameDebt.withholds(queued.debtor) then
           frameQueue.discard(queued)
           metrics.framesWithheld(1)
           context.log.debug(
             "Withholding frame transaction {} from peer {}: validation debt",
-            queued.hash.toHex,
+            queued.stx.tx.hash.toHex,
             queued.peer
           )
           // withheld at dispatch for the debt the peer's earlier claims ran up: a refusal like the one at delivery; a
           // re-dispatched job's end is uncounted, as every end of a second attempt the peer did not cause (herald W5)
           if queued.attempt == 1 then reportOutcomes(queued.peer, Map(TxFloodControl.Outcome.Counted -> 1))
-          askAlternate(queued.hash, queued.alternates, "withheld at dispatch")
+          askAlternate(queued.payloadHash, queued.alternates, "withheld at dispatch")
         else
           // the transaction it replaces is no longer the one pooled at its sender and nonce (pooled, replaced or gone
           // since it was queued): the pool's rules read it again before anything runs (B-889)
@@ -2882,7 +2919,7 @@ object PendingTransactionsManager:
               frameQueue.discard(queued)
               // a drop without a refusal: an alternate is asked; a refusal there, remembered or not: no one is (a
               // remembered one is settled for the helper; an unremembered one would meet the same refusal, B-893)
-              if restampRefusal.isEmpty then askAlternate(queued.hash, queued.alternates, "dropped at dispatch")
+              if restampRefusal.isEmpty then askAlternate(queued.payloadHash, queued.alternates, "dropped at dispatch")
             case Some(job) =>
               val ticket = nextFrameTicket()
               frameQueue.start(job, ticket, clock())
@@ -2917,11 +2954,11 @@ object PendingTransactionsManager:
         overdue.foreach { (job, ticket) =>
           if frameQueue.finish(job, ticket) then
             givenUp += 1
-            refusedFrames.add(job.hash)
+            refusedFrames.add(job.payloadHash)
             context.log.error(
               "Frame transaction {} from peer {}: its evaluation has not come back in {}; given up, remembered as " +
                 "refused, uncharged, its slot released ({} of {} still running)",
-              job.hash.toHex,
+              job.stx.tx.hash.toHex,
               job.peer,
               frameConfig.jobTimeout,
               frameQueue.inFlight,
@@ -3018,18 +3055,23 @@ object PendingTransactionsManager:
         case None => Some(job) // no head to read: the verdict's own checks decide
         case Some(_) =>
           framePeerDryRun = true
-          restamping = Some(job.hash)
+          restamping = Some(job.payloadHash)
           restampRefusal = None
           try
             val dryRunIndex = PoolSenderIndex.Deferred(() => poolSenderIndex())
             val checked =
-              validateAgainstState(Set(job.stx), fromPeer = true, claimsVerified = Set(job.hash), index = dryRunIndex)
+              validateAgainstState(
+                Set(job.stx),
+                fromPeer = true,
+                claimsVerified = Set(job.payloadHash),
+                index = dryRunIndex
+              )
             val senderIndex: Option[PoolSenderIndex.Deferred] =
               Option.when(TxAdmission.poolStateRulesApply)(dryRunIndex)
-            checked.head.zip(checked.txs.find(_.tx.hash.value == job.hash)).flatMap { (h, stx) =>
+            checked.head.zip(checked.txs.find(_.tx.payloadHash.value == job.payloadHash)).flatMap { (h, stx) =>
               poolRuleRejection(stx, checked, senderIndex) match
                 case Left(r) =>
-                  context.log.debug("Rejecting tx {} from {}: {}", job.hash.toHex, stx.senderAddress, r.message)
+                  context.log.debug("Rejecting tx {} from {}: {}", job.stx.tx.hash.toHex, stx.senderAddress, r.message)
                   metrics.rejected(r)
                   refuseFrame(stx, r)
                   None
@@ -3078,7 +3120,8 @@ object PendingTransactionsManager:
       *     the dry run passed and the pool's move since fails; nothing for any other.
       */
     def onFrameClaimsEvaluated(job: FrameEvaluation.Job, result: Try[FrameEvaluation.Verdict]): Unit =
-      val hash = job.hash
+      val hash = job.payloadHash
+      val txHash = job.stx.tx.hash.value
       // the head moved to other fork rules for the claims, or to one where type 0x06 is not active (a reorganisation
       // across the fork): not the peer's doing
       // the head read once for the whole decision (beacon N1)
@@ -3087,7 +3130,7 @@ object PendingTransactionsManager:
         FramePoolAdmission.claimRules(ForkPoint.admission(h)) != job.rules ||
         TxAdmission.typeRejection(job.tx, h).isDefined
       }
-      if pendingTransactions.asMap().containsKey(hash) || refusedFrames.contains(hash) then
+      if pendingTransactions.asMap().containsKey(txHash) || refusedFrames.contains(hash) then
         context.log.debug("Frame transaction {}: pooled or refused while its claims were verified", hash.toHex)
       else if staleRules then
         context.log.debug("Frame transaction {}: the fork rules changed while its claims were verified", hash.toHex)
@@ -3197,7 +3240,7 @@ object PendingTransactionsManager:
                         val admittedAt = BigInt(job.head.unixTimestamp.toLong)
                         if frameConfig.chargesExpiry(deadline - admittedAt) then
                           peerExpiries.update(
-                            hash,
+                            txHash,
                             ExpiryDebt(job.debtor, job.priorNanos + verdict.elapsedNanos, admittedAt)
                           )
                       }
@@ -3233,7 +3276,7 @@ object PendingTransactionsManager:
       * flood control and unremembered: the peer chose neither the head nor when it moved.
       */
     def redispatchFrame(job: FrameEvaluation.Job, elapsedNanos: Long): Unit =
-      val hash = job.hash
+      val hash = job.payloadHash
       if frameDebt.withholds(job.debtor) then
         metrics.framesWithheld(1)
         context.log.debug(
@@ -3252,7 +3295,7 @@ object PendingTransactionsManager:
               validateAgainstState(Set(job.stx), fromPeer = true, claimsVerified = Set(hash), index = dryRunIndex)
             val senderIndex: Option[PoolSenderIndex.Deferred] =
               Option.when(TxAdmission.poolStateRulesApply)(dryRunIndex)
-            checked.head.zip(checked.txs.find(_.tx.hash.value == hash)) match
+            checked.head.zip(checked.txs.find(_.tx.payloadHash.value == hash)) match
               case None =>
                 context.log.debug("Frame transaction {}: refused by the dry run at the new head", hash.toHex)
               case Some((head, stx)) =>
@@ -3297,8 +3340,8 @@ object PendingTransactionsManager:
       metrics.rejected(why)
       metrics.frameHeadMovedTwice()
       refuseFrame(job.stx, why)
-      context.log.debug("Frame transaction {} from peer {}: {}", job.hash.toHex, job.peer, why.message)
-      askAlternate(job.hash, job.alternates, "head moved twice")
+      context.log.debug("Frame transaction {} from peer {}: {}", job.stx.tx.hash.toHex, job.peer, why.message)
+      askAlternate(job.payloadHash, job.alternates, "head moved twice")
 
     /** Ask one other announcer of `hash` for it (B-858 S3, herald W2, W3): the transaction left this pool neither
       * pooled nor remembered, and its delivery forgot its other announcers. The first of `alternates` (read when it was
@@ -3315,7 +3358,7 @@ object PendingTransactionsManager:
       * across the fork is covered by this too.
       */
     def askAlternate(hash: ByteString, alternates: Seq[PendingAnnouncements.Announcement], why: String): Unit =
-      val settled = pendingTransactions.asMap().containsKey(hash) || refusedFrames.contains(hash) ||
+      val settled = holdsPayload(hash) || refusedFrames.contains(hash) ||
         frameQueue.holds(hash) || parkedFrames.contains(hash)
       if !settled && alternates.nonEmpty && txGossipGate.acceptTxs && frameGossipActive() then
         alternates
@@ -3339,9 +3382,9 @@ object PendingTransactionsManager:
         head: Timestamp
     ): Unit =
       if flood.enabled && valid.size != delivered.size then
-        val kept = valid.iterator.map(_.tx.hash.value).toSet
+        val kept = valid.iterator.map(_.tx.payloadHash.value).toSet
         val counts = delivered.iterator
-          .filterNot(stx => kept.contains(stx.hash.value))
+          .filterNot(stx => kept.contains(stx.payloadHash.value))
           .map { stx =>
             TxAdmission.peerStatelessRejection(stx, head).fold(TxFloodControl.Outcome.Counted)(TxFloodControl.outcome)
           }
@@ -3354,8 +3397,8 @@ object PendingTransactionsManager:
       * state and verifies no proof, and drops no peer ([[TxAdmission.dropsPeer]]).
       *
       * @return
-      *   the hashes of those that carry `ELIDED_FLAG`. A valid transaction can have such a hash, so it is not
-      *   remembered as refused, and counts as not delivered: another announcer is asked for it.
+      *   the payload hashes of those that carry `ELIDED_FLAG`. Such a copy can have a valid transaction's transaction
+      *   hash (not its payload hash); it is not remembered as refused, and counts as not delivered.
       */
     def countStatelessFrameRefusals(
         delivered: Seq[SignedTransaction],
@@ -3365,11 +3408,11 @@ object PendingTransactionsManager:
       val frames = delivered.collect { case stx @ SignedTransaction(f: FrameTransaction, _) => stx -> f }
       if frames.isEmpty then Set.empty
       else
-        val kept = valid.iterator.map(_.tx.hash.value).toSet
+        val kept = valid.iterator.map(_.tx.payloadHash.value).toSet
         frames
-          .filterNot((stx, _) => kept.contains(stx.hash.value))
+          .filterNot((stx, _) => kept.contains(stx.payloadHash.value))
           .flatMap { (stx, f) =>
-            val hash = stx.hash.value
+            val hash = stx.payloadHash.value
             val why = TxAdmission.peerStatelessRejection(stx, head).getOrElse(TxAdmission.Rejection.InvalidSignature)
             metrics.rejected(why)
             context.log.debug("Frame transaction {} refused: {}", stx.hash.toHex, why.message)
@@ -3395,20 +3438,19 @@ object PendingTransactionsManager:
       * off the wire in every form, its cells among them ([[GetBlobSidecarsReq]]).
       */
     def frameServable(ft: FrameTransaction, hash: ByteString): Boolean =
-      ft.blobVersionedHashes.isEmpty && pendingTransactions.asMap().containsKey(hash)
+      ft.blobVersionedHashes.isEmpty && holdsPayload(hash)
 
     def isTxKnown(signedTransaction: SignedTransaction, peerId: PeerId): Boolean =
-      knownTransactions.isKnown(signedTransaction.hash.value, peerId)
+      knownTransactions.isKnown(signedTransaction.payloadHash.value, peerId)
 
     def setTxKnown(signedTransaction: SignedTransaction, peerId: PeerId): Unit =
-      knownTransactions.markKnown(signedTransaction.hash.value, peerId)
+      knownTransactions.markKnown(signedTransaction.payloadHash.value, peerId)
 
     /** Record that `peerId` knows the txs it sent us, for those now in the pool. A tx the pool rejected has no entry to
       * remove it later, so marking it would leak; and it is never announced, so there is nothing to suppress.
       */
     def setPooledTxsKnown(txs: Iterable[SignedTransactionWithSender], peerId: PeerId): Unit =
-      val pool = pendingTransactions.asMap()
-      txs.foreach(stx => if pool.containsKey(stx.tx.hash.value) then setTxKnown(stx.tx, peerId))
+      txs.foreach(stx => if holdsPayload(stx.tx.payloadHash.value) then setTxKnown(stx.tx, peerId))
 
     /** Whether `form` is the sidecar the pool holds for the pooled tx `hash`: every sidecar the pool stores was
       * verified on its way in, so the same bytes need not be verified again.
@@ -3454,9 +3496,10 @@ object PendingTransactionsManager:
         while remaining.hasNext && violation.isEmpty do
           val t = remaining.next()
           val hash = t.tx.hash.value
+          val payload = t.tx.payloadHash.value
           t.tx.tx match
             case bt: com.chipprbots.ethereum.domain.BlobTransaction =>
-              val parsedForm = networkForms.get(hash).map { form =>
+              val parsedForm = networkForms.get(payload).map { form =>
                 try BlobSidecar.fromNetworkForm(form.toArray)
                 catch
                   case scala.util.control.NonFatal(e) => Left(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
@@ -3469,7 +3512,7 @@ object PendingTransactionsManager:
                     .peerDeliveryRejection(bt, sidecar, blobless)
                     .orElse(
                       if blobless then sidecar.flatMap(TxAdmission.bloblessSidecarRejection(bt, _))
-                      else if !alreadyVerified(hash, networkForms.get(hash)) then
+                      else if !alreadyVerified(hash, networkForms.get(payload)) then
                         peerSidecarCheck.fold(TxAdmission.peerSidecarRejection(bt, sidecar, head))(_(bt, sidecar, head))
                       else None
                     )
@@ -3488,7 +3531,7 @@ object PendingTransactionsManager:
                     case _ => context.log.debug("Peer blob tx {} not admitted: {}", t.tx.hash.toHex, r.message)
                   // the peer is dropped for it below where `dropsPeer`: flood control adds nothing to that
                   noteFlood(
-                    hash,
+                    payload,
                     if TxAdmission.dropsPeer(r) then TxFloodControl.Outcome.NotCounted else TxFloodControl.outcome(r)
                   )
                   if TxAdmission.dropsPeer(r) then violation = Some(s"tx ${t.tx.hash.toHex}: ${r.message}")
@@ -3556,7 +3599,13 @@ object PendingTransactionsManager:
                   .flatMap(_ => index.get.pooledAt(t.senderAddress, t.tx.tx.nonce, hash))
               )
               .flatMap(h => Option(pendingTransactions.getIfPresent(h)))
-          if poolAdmits(t, checked, senderIndex) && replacementAdmits(t, displaced, checked, index) &&
+          // the first validated copy keeps the slot: another of its hash is already known, and nobody's fault
+          if !pool.containsKey(hash) && poolAdmits(t, checked, senderIndex) && replacementAdmits(
+              t,
+              displaced,
+              checked,
+              index
+            ) &&
             sidecarStorable(t, displaced, blobSidecars)
           then
             val isLocal = local(hash)
@@ -3576,17 +3625,17 @@ object PendingTransactionsManager:
             }
             putPooled(PendingTransaction(t, timestamp, receivedFromLocalSource = isLocal))
             // it passed every rule and the pool's size pushed it out: the node's bound, not the peer's fault
-            if !pool.containsKey(hash) then noteFlood(hash, TxFloodControl.Outcome.NotCounted)
+            if !pool.containsKey(hash) then noteFlood(t.tx.payloadHash.value, TxFloodControl.Outcome.NotCounted)
             if pool.containsKey(hash) then
               putSenders += t.senderAddress
               if displaced.isDefined then metrics.replaced(1)
             if !isLocal then
               nextRemoteExpiry = nextRemoteExpiry.min(timestamp + txPoolConfig.transactionTimeout.toMillis.max(1L))
             // Held now: no announcement of it is fetched again, whoever announced it (B-028 review).
-            if pool.containsKey(hash) then pendingAnnouncements.remove(hash)
+            if pool.containsKey(hash) then pendingAnnouncements.remove(t.tx.payloadHash.value)
             // Not built yet: the build will read this tx from the pool.
             if pool.containsKey(hash) then index.built.foreach(_.add(t.senderAddress, hash, t.tx.tx))
-            blobSidecars.get(hash).foreach(storeSidecar(hash, _))
+            blobSidecars.get(t.tx.payloadHash.value).foreach(storeSidecar(hash, _))
         }
         val admitted = transactionsToAdd.filter(t => pool.containsKey(t.tx.hash.value))
         forgetUnpooled(newTxs)
@@ -3621,7 +3670,7 @@ object PendingTransactionsManager:
             senderIndex.exists(index =>
               TxAdmission.reservedOnlyByBlob(t.tx.tx, poolView(t.senderAddress, t.tx.hash.value, index.get))
             )
-          then noteFlood(t.tx.hash.value, TxFloodControl.Outcome.NotCounted)
+          then noteFlood(t.tx.payloadHash.value, TxFloodControl.Outcome.NotCounted)
           false
         case Right(victims) =>
           evictFrames(victims, "for room")
@@ -3680,7 +3729,7 @@ object PendingTransactionsManager:
         displaced: Option[PendingTransaction],
         blobSidecars: Map[ByteString, ByteString]
     ): Boolean =
-      displaced.isEmpty || blobSidecars.get(t.tx.hash.value).forall { networkForm =>
+      displaced.isEmpty || blobSidecars.get(t.tx.payloadHash.value).forall { networkForm =>
         val fits = networkForm.length.toLong <= txPoolConfig.blobSidecarBudgetBytes
         if !fits then
           context.log.warn(
@@ -3806,7 +3855,7 @@ object PendingTransactionsManager:
       pendingTransactions.invalidateAll(signedTransactions.map(_.hash.value).asJava)
       context.log.debug("Removing transactions: {}", signedTransactions.map(_.hash.toHex))
       // The removal listener has dropped what was pooled; a hash that was not pooled may still have an entry.
-      knownTransactions.removeAll(signedTransactions.map(_.hash.value))
+      knownTransactions.removeAll(signedTransactions.map(_.payloadHash.value))
       signedTransactions.foreach(stx => dropSidecar(stx.hash.value))
 
     /** Put a local tx in the pool, first dropping any pooled tx from the same sender with the same nonce. */
@@ -3827,7 +3876,7 @@ object PendingTransactionsManager:
       val timestamp = clock()
       val newPendingTx = SignedTransactionWithSender(newStx, newStxSender)
       putPooled(PendingTransaction(newPendingTx, timestamp, receivedFromLocalSource = true))
-      pendingAnnouncements.remove(newStx.hash.value)
+      pendingAnnouncements.remove(newStx.payloadHash.value)
       blobRawBytesOpt.foreach(raw => storeSidecar(newStx.hash.value, raw))
       updatePendingNonces(Seq(newPendingTx))
       pendingTxTopic ! Topic.Publish(NewPendingTransaction(newPendingTx))
@@ -4038,9 +4087,8 @@ object PendingTransactionsManager:
             peers.map(_.nodeId.map(_.toHex)),
             signedTransactions.map(_.tx.hash.toHex)
           )
-          val pendingTxMap = pendingTransactions.asMap()
           val stillPending = signedTransactions
-            .filter(stx => pendingTxMap.containsKey(stx.tx.hash))
+            .filter(stx => holdsPayload(stx.tx.payloadHash.value))
             .map(_.tx)
 
           notifyPeersOfTransactions(stillPending, peers)
@@ -4104,7 +4152,7 @@ object PendingTransactionsManager:
           val deliveredSizes: IndexedSeq[Int] = msg.originalSizes.toIndexedSeq
           val announcementViolation: Option[String] = msg.txs.zipWithIndex.iterator
             .flatMap { case (stx, idx) =>
-              pendingAnnouncements.get(stx.hash.value, peerId).flatMap {
+              pendingAnnouncements.get(stx.payloadHash.value, peerId).flatMap {
                 case PendingAnnouncements.Announcement(announcedType, announcedSize, _) =>
                   val actualType: Byte = stx.tx match
                     case _: LegacyTransaction         => 0.toByte
@@ -4152,8 +4200,9 @@ object PendingTransactionsManager:
                 // the sidecar refusals: neither kept nor waiting for cells (a blob tx whose peer is disconnected for it
                 // is noted not counted, as is one the KZG library could not judge)
                 val settled =
-                  checked._1.iterator.map(_.tx.hash.value).toSet ++ checked._2.iterator.map(_.stx.tx.hash.value)
-                reportRefused(peerId, statelessValid.iterator.map(_.tx.hash.value).filterNot(settled))
+                  checked._1.iterator.map(_.tx.payloadHash.value).toSet ++
+                    checked._2.iterator.map(_.stx.tx.payloadHash.value)
+                reportRefused(peerId, statelessValid.iterator.map(_.tx.payloadHash.value).filterNot(settled))
                 checked
               }
               // Frame transactions have their claims verified off this actor (B-871); those withheld for debt, or not
@@ -4165,14 +4214,17 @@ object PendingTransactionsManager:
                 pendingAnnouncements.delivered(
                   peerId,
                   msg.requestId,
-                  msg.txs.iterator.map(_.hash.value).filterNot(undelivered.contains).toSeq
+                  msg.txs.iterator.map(_.payloadHash.value).filterNot(undelivered.contains).toSeq
                 ),
                 "request answered"
               )
               if others.nonEmpty then
                 judgingDelivery {
                   val admitted = admit(others.toSet, msg.blobTxRawBytes)
-                  reportRefused(peerId, others.iterator.map(_.tx.hash.value).filterNot(admitted.map(_.tx.hash.value)))
+                  reportRefused(
+                    peerId,
+                    others.iterator.map(_.tx.payloadHash.value).filterNot(admitted.map(_.tx.payloadHash.value))
+                  )
                 }
                 setPooledTxsKnown(others, peerId)
               if violation.isEmpty && needCells.nonEmpty then
@@ -4217,12 +4269,11 @@ object PendingTransactionsManager:
         case ServePooledTransactions(requestId, hashes, peerId) =>
           refresh()
           val eth72 = connectedPeerCapabilities.get(peerId).contains(Capability.ETH72)
-          val pool = pendingTransactions.asMap()
           // A frame transaction (EIP-8141, spec 033 T007 P4) is served as the pool holds it, its plain payload: pooled, no
           // blob versioned hashes, type 6 active at the head. A refused or evicted one is not pooled and is left out.
           lazy val framesActive = frameGossipActive()
           val pooled = hashes.distinct
-            .flatMap(h => Option(pool.get(h)).map(h -> _.stx.tx))
+            .flatMap(h => pooledByPayload(h).map(h -> _.stx.tx))
             .filter { case (h, stx) =>
               stx.tx match
                 case ft: FrameTransaction => framesActive && frameServable(ft, h)
@@ -4231,7 +4282,7 @@ object PendingTransactionsManager:
           // A blob tx is served in its network form, sidecar and all; to an eth/72 peer without the blobs. One whose
           // form cannot be stripped is left out rather than served in a shape the peer would drop us for.
           val served = pooled.flatMap { case (hash, stx) =>
-            blobTxNetworkBytes.get(hash) match
+            blobTxNetworkBytes.get(stx.hash.value) match
               case Some(form) if eth72 => BlobCells.stripBlobs(form).toOption.map(f => (stx, Some(hash -> f)))
               case Some(form)          => Some((stx, Some(hash -> form)))
               case None                => Some((stx, None))
@@ -4360,7 +4411,10 @@ object PendingTransactionsManager:
             takeFramesFromPeer(frames.toSeq, peerId)
             val admitted = admit(others, Map.empty)
             // flood control: what the delivery carried and the pool did not take, a tx it already held included
-            reportRefused(peerId, others.iterator.map(_.tx.hash.value).filterNot(admitted.map(_.tx.hash.value)))
+            reportRefused(
+              peerId,
+              others.iterator.map(_.tx.payloadHash.value).filterNot(admitted.map(_.tx.payloadHash.value))
+            )
           }
           setPooledTxsKnown(others, peerId)
           Behaviors.same
@@ -4385,7 +4439,7 @@ object PendingTransactionsManager:
             // given up by the watchdog (B-892): its slot was released then, and a result this late decides nothing
             context.log.warn(
               "Frame transaction {} from peer {}: its evaluation came back after it was given up; ignored ({})",
-              job.hash.toHex,
+              job.stx.tx.hash.toHex,
               job.peer,
               result.fold(_.toString, _ => "a verdict")
             )
