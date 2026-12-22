@@ -14,9 +14,11 @@ import com.chipprbots.ethereum.ledger.FramePrefixSimulator.Failure
 import com.chipprbots.ethereum.ledger.FramePrefixSimulator.PrefixBounds
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.transactions.FrameEvaluationConfig
 import com.chipprbots.ethereum.transactions.FrameTestTxs
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.vm.EvmConfig
+import com.chipprbots.ethereum.vm.FrameDefaultCode
 import com.chipprbots.ethereum.vm.ProgramErrorText
 import com.chipprbots.ethereum.vm.SelfDelegateOpCode
 import com.chipprbots.ethereum.vm.ValidationPrefixTracer
@@ -617,6 +619,55 @@ class FramePrefixSimulatorSpec extends AnyFlatSpec with Matchers with AmsterdamF
     // the sponsor's proof as well: the default code approves payment, and the sponsor's balance and code are tracked
     sponsored("00", payer = Sponsor, keys = Seq(0, 1)).map(_.accounts(Sponsor)._1) shouldBe
       Right(FramePrefixSimulator.Fields(nonce = false, balance = true, code = true))
+  }
+
+  // --- keyed accounts (tests-hegota-devnet@v1.0.0, B-1012) ---------------------------------------------------------
+
+  /** `world` with `a` keyed to `owner`'s secp256k1 key. */
+  private def keyed(w: InMemoryWorldStateProxy, a: Address, owner: Address): InMemoryWorldStateProxy =
+    val stored = FrameTransaction.Secp256k1Verifier.bytes ++ ByteString(32) ++ FrameTransaction.addressKey(owner) ++
+      ByteString(new Array[Byte](11))
+    val slot = FrameDefaultCode.KeySlot.toBigInt
+    val coded = withCode(w, a, FrameDefaultCode.KeyedIndicator, Initial)
+    coded.saveStorage(
+      a,
+      coded
+        .getStorage(a)
+        .store(slot, UInt256(stored.take(32)).toBigInt)
+        .store(slot + 1, UInt256(stored.drop(32)).toBigInt)
+    )
+
+  "a keyed sender" should "be admitted on a proof of its stored key, the key's slots tracked" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val slot = FrameDefaultCode.KeySlot.toBigInt
+    val at = keyed(world("00"), Wallet, senderAddress)
+    val deps =
+      FramePrefixSimulator
+        .simulate(fromWallet(), PrefixBounds(1, None, Wallet), head, at)
+        .fold(f => fail(s"$f"), identity)
+    deps.senderSlots.keySet shouldBe Set(slot, slot + 1)
+    deps.unchangedIn(at) shouldBe true
+    // the key replaced at a later head: the prefix is simulated again, and refused
+    val moved = keyed(world("00"), Wallet, Nobody)
+    deps.unchangedIn(moved) shouldBe false
+    FramePrefixSimulator.simulate(fromWallet(), PrefixBounds(1, None, Wallet), head, moved) shouldBe
+      Left(Failure.Invalid("VERIFY frame 1 failed"))
+  }
+
+  "a keyed paymaster" should "be refused: its key is storage of an account other than the sender" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // both proofs hold, and the sponsor is keyed to the key that signed: a block would take it
+    val signers = Seq(senderKeyPair, sponsorKey)
+    val tx = FrameTestTxs.signedBy(signers, chainId, FrameTestTxs.onlyVerifyThenPay(Sponsor) :+ FrameTestTxs.call())
+    val at = keyed(world(Approve), Sponsor, Sponsor)
+    FramePrefixSimulator.simulate(tx, PrefixBounds(3, None, Sponsor), head, at) shouldBe
+      Left(Failure.Trace("keyed paymaster"))
+    // what a relayer at an earlier head could not have seen is not charged as a rule broken in any state
+    FrameEvaluationConfig.staticTraceRule("keyed paymaster") shouldBe false
   }
 
   "a pay frame that calls ECRECOVER" should "record the paymaster's signer, and never tx.sender" taggedAs (

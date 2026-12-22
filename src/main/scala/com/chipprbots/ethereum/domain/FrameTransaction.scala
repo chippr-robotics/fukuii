@@ -83,13 +83,6 @@ trait FrameTransactionRules:
   /** `ELIDED_FLAG`: marks a proof frame whose proof is elided, in the signature hash's preimage only. */
   val ElidedFlag: BigInt = 0x40
 
-  /** "Default code", set-delegate operation (EIP-7851's ECDSA-disabled delegation for a sender without code): a SENDER
-    * frame at the sender whose data starts with `keccak256("setDelegate(address)")[0:4]`, and is exactly the selector
-    * and a 20-byte delegate.
-    */
-  val SetDelegateSelector: ByteString = ByteString(0xca.toByte, 0x5e.toByte, 0xb5.toByte, 0xe1.toByte)
-  val SetDelegateDataLength: Int = 24
-
   /** Protocol verifiers (provisional devnet addresses at 2a8d5a46). `P256_VERIFIER` (0x81a2) was removed at this pin:
     * 0x81a2 is an ordinary address again.
     */
@@ -440,20 +433,20 @@ trait FrameTransactionRules:
       .flatMap(f => resolveClaim(f.data, sigHash40).map(c => (f.resolvedTarget(tx.sender).toUInt256, c)))
       .toSet
 
-  /** Whether `claims` holds the 66-byte claim `0x2020 || leftpad32(owner) || compute_sig_hash(tx)` under
-    * `SECP256K1_VERIFIER`: what the default code asks before it approves or sets a delegate ("Default code"). The
-    * 32-byte signature hash, never the 40-byte one.
+  /** `proves_key`: whether some proof frame proves, under `verifier`, the claim of `key` over the 32-byte signature
+    * hash or over the 40-byte one. The verifier decides which of the two lengths it accepts.
     */
-  def holdsSecp256k1Claim(claims: Set[Claim], owner: Address, sigHash40: ByteString): Boolean =
-    claims.contains((Secp256k1Verifier.toUInt256, encodeClaim(addressKey(owner), sigHash40.take(32))))
+  def provesKey(claims: Set[Claim], verifier: Address, key: ByteString, sigHash40: ByteString): Boolean =
+    Seq(sigHash40.take(32), sigHash40).exists(msg => claims.contains((verifier.toUInt256, encodeClaim(key, msg))))
 
-  /** "Default code", VERIFY mode: whether the default code of `owner` (the frame's resolved target, which has no code)
+  /** "Default code", VERIFY mode: whether the default code of `owner`, a frame's resolved target that has no code,
     * calls `APPROVE` with the frame's scope rather than reverting. It reverts on an empty scope, on any frame data, and
-    * without a secp256k1 claim keyed by `owner` over the signature hash. Read by the frame loop and, before any state
-    * changes, by the pool's direct evaluation (EIP-8141 "Direct Evaluation of Protocol-Defined Frames").
+    * without a secp256k1 claim keyed by `owner` over the signature hash. Read by the pool's direct evaluation (EIP-8141
+    * "Direct Evaluation of Protocol-Defined Frames") before any state changes; a block runs `vm.FrameDefaultCode`.
     */
   def defaultVerifyApproves(f: Frame, owner: Address, sigHash40: ByteString, claims: Set[Claim]): Boolean =
-    f.approveScope != Frame.ApproveNone && f.data.isEmpty && holdsSecp256k1Claim(claims, owner, sigHash40)
+    f.approveScope != Frame.ApproveNone && f.data.isEmpty &&
+      provesKey(claims, Secp256k1Verifier, addressKey(owner), sigHash40)
 
   /** A proof frame's verifier input (EIP-8141 "Behavior", PROOF mode): `claim || proof`, the claim as [[resolveClaim]]
     * returns it, both length bytes included. A contract verifier's calldata and a protocol verifier's input alike. A

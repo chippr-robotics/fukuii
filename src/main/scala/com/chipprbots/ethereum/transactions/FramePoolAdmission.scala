@@ -222,9 +222,10 @@ object FramePoolAdmission:
     *      frame transaction ... whose deadline is less than the node's view of the current block timestamp");
     *   1. for a prefix direct evaluation decides (no code runs, no deploy, the sender pays: not [[runsCode]]),
     *      `self_verify` as the frame loop runs it: the entry access (the sender is warm) within its limit, the default
-    *      code approving ([[FrameTransaction.defaultVerifyApproves]], the frame loop's own test), and for a sender that
-    *      does not exist the new-account state gas within its state limit (`FrameApproval.approve`). Any other prefix
-    *      is simulated, and [[simulationRejection]] decides (slices P5, P6);
+    *      code approving ([[FrameTransaction.defaultVerifyApproves]], what `vm.FrameDefaultCode` decides for an account
+    *      that is not keyed), and for a sender that does not exist the new-account state gas within its state limit
+    *      (`FrameApproval.approve`). Any other prefix is simulated, and [[simulationRejection]] decides (slices P5,
+    *      P6);
     *   1. the payer's balance covering `max_fee` (the sender's for `self_verify`, the `pay` frame's target's for a
     *      paymaster prefix). `max_fee` is at least the `max_cost` collected at payment in any block that can include
     *      the transaction, so payment approval cannot fail for want of balance at the head's state. What the payer's

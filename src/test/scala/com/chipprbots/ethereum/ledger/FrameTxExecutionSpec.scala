@@ -20,6 +20,7 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.vm.BlockAccessRecorder
 import com.chipprbots.ethereum.vm.EvmConfig
 import com.chipprbots.ethereum.vm.FrameApproval
+import com.chipprbots.ethereum.vm.FrameDefaultCode
 import com.chipprbots.ethereum.vm.FrameHalt
 import com.chipprbots.ethereum.vm.FrameJournal
 import com.chipprbots.ethereum.vm.FrameTxEnv
@@ -1033,7 +1034,7 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
 
   private def setDelegateFrame(delegate: Address, exec: BigInt = 10000, state: BigInt = 40000, flags: Long = 0) =
     frame(Frame.ModeSender, flags, None, exec, state)
-      .copy(data = FrameTransaction.SetDelegateSelector ++ delegate.bytes)
+      .copy(data = ByteString(FrameDefaultCode.SetDelegateSelector) ++ delegate.bytes)
   private val Ef0101Toggle: ByteString = SetCodeTransaction.addressToEcdsaDisabledDelegation(Toggle)
 
   "The set-delegate operation" should "write 0xef0101 || delegate for the sender at once, for 9,000 and AUTH_BASE" taggedAs (
@@ -1053,13 +1054,16 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
     result.worldState.getStorage(senderAddress).load(UInt256(1)) shouldBe BigInt(5)
   }
 
-  it should "revert, charging the entry access only, on malformed data or a zero delegate" taggedAs (
+  it should "revert, charging the entry access only, on malformed data, a zero delegate or DEFAULT_ACCOUNT" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
     val long =
-      setDelegateFrame(Toggle).copy(data = FrameTransaction.SetDelegateSelector ++ Toggle.bytes ++ ByteString(0))
-    Seq(long, setDelegateFrame(Address(0))).foreach { f =>
+      setDelegateFrame(Toggle).copy(data =
+        ByteString(FrameDefaultCode.SetDelegateSelector) ++ Toggle.bytes ++ ByteString(0)
+      )
+    // DEFAULT_ACCOUNT is the delegate only the set-key operation writes
+    Seq(long, setDelegateFrame(Address(0)), setDelegateFrame(FrameDefaultCode.DefaultAccount)).foreach { f =>
       val result = ok(signed(Vector(proofPlaceholder, selfApprove, f)))
       (only(result).frames(2).status, only(result).frames(2).executionGasUsed) shouldBe (0, BigInt(100))
       result.worldState.getCode(senderAddress) shouldBe ByteString.empty
@@ -1096,6 +1100,116 @@ class FrameTxExecutionSpec extends AnyFlatSpec with Matchers with AmsterdamFixtu
       case Right(r) => fail(s"executed: $r")
     err.reason should startWith("SENDER_NOT_EOA")
     err.stateBeforeError.acumReceipts.size shouldBe 1
+  }
+
+  // ── The set-key operation and keyed accounts (tests-hegota-devnet@v1.0.0, B-1012) ──
+
+  /** Set the sender's key to its own secp256k1 key, which this transaction's proof frame proves. */
+  private def setKeyFrame(exec: BigInt = 40000, state: BigInt = 300000, flags: Long = 0) =
+    frame(Frame.ModeSender, flags, None, exec, state).copy(data =
+      ByteString(FrameDefaultCode.SetKeySelector) ++ FrameTransaction.Secp256k1Verifier.bytes ++
+        FrameTransaction.addressKey(senderAddress)
+    )
+
+  "The set-key operation" should "make the sender a keyed account, which later frames authenticate by its stored key" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val result = ok(
+      signed(Vector(proofPlaceholder, selfApprove, setKeyFrame(), setKeyFrame(), setDelegateFrame(Toggle)))
+    )
+    val frames = only(result).frames
+    // 100 entry + 9,000 write + 2 x (2,100 cold + 10,000 write); 23 + 2 x 64 state bytes at 1,530
+    (frames(2).status, frames(2).executionGasUsed, frames(2).stateGasUsed) shouldBe (1, BigInt(33300), BigInt(231030))
+    // the same key again: 100 entry, the key's two warm reads, no indicator to write, two warm no-op writes
+    (frames(3).status, frames(3).executionGasUsed, frames(3).stateGasUsed) shouldBe (1, BigInt(500), BigInt(0))
+    // a keyed account moves to a wallet: 100 entry, two warm reads, 9,000; its indicator already has its bytes
+    (frames(4).status, frames(4).executionGasUsed, frames(4).stateGasUsed) shouldBe (1, BigInt(9300), BigInt(0))
+    result.worldState.getCode(senderAddress) shouldBe Ef0101Toggle
+  }
+
+  it should "store verifier, key length and key from KEY_SLOT on, under the 0x8141 indicator" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val result = ok(signed(Vector(proofPlaceholder, selfApprove, setKeyFrame())))
+    result.worldState.getCode(senderAddress) shouldBe FrameDefaultCode.KeyedIndicator
+    val stored = FrameTransaction.Secp256k1Verifier.bytes ++ ByteString(32) ++ FrameTransaction.addressKey(
+      senderAddress
+    ) ++ ByteString(new Array[Byte](11))
+    val storage = result.worldState.getStorage(senderAddress)
+    val slot = FrameDefaultCode.KeySlot.toBigInt
+    UInt256(storage.load(slot)).bytes ++ UInt256(storage.load(slot + 1)).bytes shouldBe stored
+  }
+
+  it should "revert on a key this transaction does not prove, or of a length no claim has" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val base = setKeyFrame()
+    val unproven = base.copy(data = base.data.dropRight(1) ++ ByteString((base.data.last ^ 1).toByte))
+    Seq(
+      unproven,
+      base.copy(data = base.data.dropRight(1)),
+      base.copy(data = base.data ++ ByteString(new Array[Byte](33)))
+    )
+      .foreach { f =>
+        val result = ok(signed(Vector(proofPlaceholder, selfApprove, f)))
+        (only(result).frames(2).status, only(result).frames(2).executionGasUsed) shouldBe (0, BigInt(100))
+        result.worldState.getCode(senderAddress) shouldBe ByteString.empty
+      }
+  }
+
+  it should "leave nothing when a pool cannot cover it, one short of its gas or of its state gas" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    Seq(setKeyFrame(exec = 33299), setKeyFrame(state = 231029)).foreach { f =>
+      val result = ok(signed(Vector(proofPlaceholder, selfApprove, f)))
+      val r = only(result).frames(2)
+      (r.status, r.executionGasUsed, r.stateGasUsed) shouldBe (0, f.executionLimit, BigInt(0))
+      result.worldState.getCode(senderAddress) shouldBe ByteString.empty
+      result.worldState.getStorage(senderAddress).load(FrameDefaultCode.KeySlot.toBigInt) shouldBe BigInt(0)
+    }
+    val exact = ok(signed(Vector(proofPlaceholder, selfApprove, setKeyFrame(exec = 33300, state = 231030))))
+    only(exact).frames(2).status shouldBe 1
+  }
+
+  it should "refill an earlier set-key's state gas when a later one clears a word it had set" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // a contract verifier that accepts every claim, so 64-byte keys need no signature
+    val verifier = Address(0xacce)
+    val w = withCode(world, verifier, code("00"))
+    val long = ByteString(Array.fill[Byte](64)(1))
+    val short = long.take(43) ++ ByteString(new Array[Byte](21)) // its third stored word is zero
+    def proofOf(key: ByteString) =
+      frame(Frame.ModeProof, 0, Some(verifier), 10000, 0)
+        .copy(data = FrameTransaction.encodeClaim(key, ByteString(new Array[Byte](32))))
+    def setTo(key: ByteString) =
+      setKeyFrame(exec = 60000, state = 400000)
+        .copy(data = ByteString(FrameDefaultCode.SetKeySelector) ++ verifier.bytes ++ key)
+    val t = signed(Vector(proofPlaceholder, proofOf(long), proofOf(short), selfApprove, setTo(long), setTo(short)))
+    val receipt =
+      preparator
+        .executeTransactions(Seq(SignedTransaction(t)), w, header)(using bogota)
+        .fold(e => fail(e.reason), only)
+    receipt.frames.map(_.status) shouldBe Vector(1, 1, 1, 1, 1, 1)
+    // 23 + 3 x 64 state bytes at 1,530, less the 64 of the word the second frame cleared
+    receipt.frames(4).stateGasUsed shouldBe BigInt(328950 - 97920)
+    receipt.frames(5).stateGasUsed shouldBe BigInt(0)
+  }
+
+  "The default code" should "do nothing for data that names no operation, or for none" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    Seq(ByteString.empty, ByteString(3), ByteString(0xca.toByte)).foreach { data =>
+      val result = ok(signed(Vector(proofPlaceholder, selfApprove, setKeyFrame().copy(data = data))))
+      (only(result).frames(2).status, only(result).frames(2).executionGasUsed) shouldBe (1, BigInt(100))
+      result.worldState.getCode(senderAddress) shouldBe ByteString.empty
+    }
   }
 
   // ── EIP-8565 VOUCH across the frames of a frame transaction ────────────────────────────────────────────────────

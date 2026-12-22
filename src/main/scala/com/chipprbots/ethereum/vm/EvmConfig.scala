@@ -507,6 +507,9 @@ case class EvmConfig(
   /** EIP-3198 BASEFEE: in the opcode table (ETH London; no ETC fork, B-924). */
   def eip3198Enabled: Boolean = hasOpCode(BASEFEE)
 
+  /** EIP-8565 VOUCH: in the opcode table (ETH Bogotá; no ETC fork). */
+  def eip8565Enabled: Boolean = hasOpCode(VOUCH)
+
   /** EIP-7939 CLZ: in the opcode table (ETH Osaka; no ETC fork, B-924). */
   def eip7939Enabled: Boolean = hasOpCode(CLZ)
 
