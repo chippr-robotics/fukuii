@@ -97,14 +97,18 @@ class JsonRpcBatchSpec extends AnyFlatSpec with Matchers:
     most.get shouldBe 1
   }
 
-  it should "wait for the call in flight at the deadline and keep its answer, when it is not to be cancelled" taggedAs (
+  it should "answer at the deadline while a call that is not to be cancelled runs on, and run no more" taggedAs (
     UnitTest,
     RPCTest
   ) in {
     val passed = Deferred.unsafe[IO, Unit]
+    val release = Deferred.unsafe[IO, Unit]
+    val ended = Deferred.unsafe[IO, Unit]
     val batch = s"[${call(1)},${call(2)},${call(3)}]"
-    // the second call outlives the deadline, which passes while it runs
-    val outlives = (r: JsonRpcRequest) => IO.whenA(r.id.contains(JInt(2)))(passed.complete(()) *> IO.canceled)
+    // the deadline passes while the second call runs, and that call ends only once the batch has been answered
+    val outlives = (r: JsonRpcRequest) =>
+      IO.whenA(r.id.contains(JInt(2)))(passed.complete(()) *> release.get *> ended.complete(()).void)
     run(batch, NoLimits, passed.get, outlives, cancelInFlight = false) shouldBe
-      ((Seq((JInt(1), 0), (JInt(2), 0), (JInt(3), -32002)), 2))
+      ((Seq((JInt(1), 0), (JInt(2), -32002), (JInt(3), -32002)), 2))
+    (release.complete(()) *> ended.get).unsafeRunSync() shouldBe (())
   }

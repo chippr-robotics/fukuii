@@ -134,7 +134,7 @@ class EngineApiHttpServer(
   def isStopped: Boolean = tornDown.get()
 
   // Counted in until its response has a value, on every path: a handler that throws, fatally or not, is counted out.
-  private def counted(response: => Future[HttpResponse]): Future[HttpResponse] =
+  private def counted[A](response: => Future[A]): Future[A] =
     inFlightCount.incrementAndGet()
     val answered =
       try response
@@ -219,9 +219,10 @@ class EngineApiHttpServer(
   /** Completes when a batch's time is up. A test replaces it with a signal, so that it does not wait on the clock. */
   private[engine] def batchDeadline: IO[Unit] = IO.sleep(EngineApiHttpServer.BatchTimeout)
 
-  /** The answers to a batch's elements ([[JsonRpcBatch.answers]]), its calls run one after another, as
-    * go-ethereum runs them. A call that has started is waited for, never cancelled: it can be an import or a change of
-    * head.
+  /** The answers to a batch's elements ([[JsonRpcBatch.answers]]), its calls run one after another, as go-ethereum runs
+    * them. A call that has started is never cancelled: it can be an import or a change of head. One the deadline finds
+    * running runs on, its answer dropped, and is in flight of its own until it ends, so that a close waits for it as
+    * for any other.
     */
   private def answerBatch(requests: List[JValue]): IO[Vector[ByteString]] =
     JsonRpcBatch.answers(
@@ -230,7 +231,7 @@ class EngineApiHttpServer(
       batchDeadline,
       response => compact(render(responseToJson(response))),
       cancelInFlight = false
-    )(json => IO.fromFuture(IO(answerOne(json))))
+    )(json => IO.fromFuture(IO(counted(answerOne(json)))))
 
   private def answerJson(json: JValue): HttpResponse =
     HttpResponse(entity = HttpEntity(ContentTypes.`application/json`, compact(render(json))))

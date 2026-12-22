@@ -313,6 +313,29 @@ class EngineApiHttpServerObservationSpec
     finally observed.stopSync()
   }
 
+  it should "be answered at its deadline, the running call neither cancelled nor forgotten by a close" taggedAs (
+    UnitTest
+  ) in {
+    val started = cats.effect.Deferred.unsafe[IO, Unit]
+    val release = cats.effect.Deferred.unsafe[IO, Unit]
+    val slow = new EngineApiController(new EngineApiService(null, null, null, null, None)(using null, null) {}):
+      override def handleRequest(request: JsonRpcRequest): IO[JsonRpcResponse] =
+        val done = IO.pure(answer("true", request.id.getOrElse(JNull)))
+        if request.method == "engine_slow" then started.complete(()) *> release.get *> done else done
+    val observed = new EngineApiHttpServer(slow, new JwtAuthenticator(secretHex, off), config, off):
+      override private[engine] def batchDeadline: IO[Unit] = started.get
+    try
+      val body = s"[${call("engine_a", id = "1")},${call("engine_slow", id = "2")},${call("engine_a", id = "3")}]"
+      val JArray(answers) = parse(reply(observed, body)._3): @unchecked
+      answers.map(a => (a \ "id", a \ "error" \ "code")) shouldBe
+        List((JInt(1), JNothing), (JInt(2), JInt(-32002)), (JInt(3), JInt(-32002)))
+      // the slow call is still running, and a close would wait for it
+      eventually(observed.inFlight shouldBe 1)
+      release.complete(()).unsafeRunSync()(using cats.effect.unsafe.IORuntime.global)
+      eventually(observed.inFlight shouldBe 0)
+    finally observed.stopSync()
+  }
+
   // beacon, slice 5: the stand-in's answers have the real ones' shapes by reading; this goes through the real,
   // unmodified controller for the two methods that need no chain behind them, so a field renamed there is caught.
   "The real controller behind the route" should "answer as it does without the observation, and be noted from the request" taggedAs (

@@ -41,8 +41,9 @@ object JsonRpcBatch:
   /** The answers to a batch's elements, in order, as they go on the wire; none for a notification (B-1000).
     *
     * A batch with too many elements runs none of them: it has one answer, -32600 "batch too large" with the id of its
-    * first call. When `deadline` completes, the call in flight is cancelled, or waited for and its answer kept when
-    * `cancelInFlight` is false, and every call without an answer is answered -32002 "request timed out"; once the
+    * first call. When `deadline` completes, the answers are given at once: the call in flight is cancelled, or runs on
+    * with its answer dropped when `cancelInFlight` is false, and it and every call not yet run are answered -32002
+    * "request timed out" (`callBuffer.respondWithError` there, which does not wait for the call either); once the
     * answers pass the size limit, the calls not yet run are answered -32003 "response too large". The answers already
     * computed are kept, the one that passed the limit included, and an element that is not a request keeps its own
     * refusal.
@@ -68,31 +69,39 @@ object JsonRpcBatch:
       }
       IO(Vector(bytes(JsonRpcResponse("2.0", None, Some(JsonRpcError.BatchTooLarge), firstId.getOrElse(JNull)))))
     else
-      Ref.of[IO, Vector[Option[ByteString]]](Vector.empty).flatMap { done =>
-        // whether it stopped for the size limit
-        def run(rest: List[JValue], size: Long): IO[Boolean] = rest match
-          case Nil => IO.pure(false)
-          case item :: later =>
-            val answering = IO.defer(answerOne(item)).map(_.map(bytes)).flatTap(answer => done.update(_ :+ answer))
-            (if cancelInFlight then answering else answering.uncancelable).flatMap { answer =>
-              val total = size + answer.fold(0)(_.length)
-              if limits.maxResponseBytes > 0 && total > limits.maxResponseBytes then IO.pure(true)
-              else run(later, total)
-            }
-
-        IO.race(deadline, run(items, 0L)).flatMap { ended =>
-          val unanswered = if ended.isLeft then JsonRpcError.RequestTimeout else JsonRpcError.ResponseTooLarge
-          done.get.map { answered =>
-            answered.flatten ++ items.drop(answered.size).flatMap { item =>
-              JsonRpcRequest.fromJson(item) match
-                case Left(refusal)                            => refusal.map(bytes)
-                case Right(request) if request.isNotification => None
-                case Right(request) =>
-                  Some(bytes(JsonRpcResponse("2.0", None, Some(unanswered), request.id.getOrElse(JNull))))
-            }
-          }
+      for
+        done <- Ref.of[IO, Vector[Option[ByteString]]](Vector.empty)
+        expired <- Ref.of[IO, Boolean](false)
+        // whether it stopped for the size limit; a call that has ended always has its answer kept
+        run = (rest: List[JValue]) =>
+          def next(rest: List[JValue], size: Long): IO[Boolean] = rest match
+            case Nil => IO.pure(false)
+            case item :: later =>
+              expired.get.flatMap {
+                case true => IO.pure(false)
+                case false =>
+                  IO.uncancelable { poll =>
+                    poll(IO.defer(answerOne(item))).map(_.map(bytes)).flatTap(answer => done.update(_ :+ answer))
+                  }.flatMap { answer =>
+                    val total = size + answer.fold(0)(_.length)
+                    if limits.maxResponseBytes > 0 && total > limits.maxResponseBytes then IO.pure(true)
+                    else next(later, total)
+                  }
+              }
+          next(rest, 0L)
+        running <- run(items).start
+        ended <- IO.race(deadline, running.joinWithNever)
+        _ <- IO.whenA(ended.isLeft)(expired.set(true) *> IO.whenA(cancelInFlight)(running.cancel))
+        answered <- done.get
+      yield
+        val unanswered = if ended.isLeft then JsonRpcError.RequestTimeout else JsonRpcError.ResponseTooLarge
+        answered.flatten ++ items.drop(answered.size).flatMap { item =>
+          JsonRpcRequest.fromJson(item) match
+            case Left(refusal)                            => refusal.map(bytes)
+            case Right(request) if request.isNotification => None
+            case Right(request) =>
+              Some(bytes(JsonRpcResponse("2.0", None, Some(unanswered), request.id.getOrElse(JNull))))
         }
-      }
 
   /** The answers as the JSON array a batch is answered with. */
   def entity(answers: Vector[ByteString]): HttpEntity.Strict =
