@@ -27,6 +27,7 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
+import com.chipprbots.ethereum.jsonrpc.server.JsonRpcBatch
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** The Engine API's HTTP layer with and without the dashboard's observation (spec 029 FR-042): for each request, the
@@ -279,6 +280,36 @@ class EngineApiHttpServerObservationSpec
       reply(observed, "{not json")._1 shouldBe StatusCodes.OK
       eventually(log.snapshot.total shouldBe 4)
       log.snapshot.calls.last.status shouldBe Some("unreadable request")
+    finally observed.stopSync()
+  }
+
+  "A batch of the Engine API" should "run nothing over 2,000 requests, and all of 2,000" taggedAs (UnitTest) in {
+    val log = new EngineCallLog(() => 1_000L)
+    val observed = server(log)
+    def batch(n: Int): String = (1 to n).map(i => call("engine_getBlobsV2", id = i.toString)).mkString("[", ",", "]")
+    try
+      reply(observed, batch(2001)) shouldBe ((
+        StatusCodes.OK,
+        ContentTypes.`application/json`,
+        """[{"jsonrpc":"2.0","error":{"code":-32600,"message":"batch too large"},"id":1}]"""
+      ))
+      // noted once, as a body that was no request
+      eventually(log.snapshot.total shouldBe 1)
+      val JArray(answers) = parse(reply(observed, batch(2000))._3): @unchecked
+      answers.map(_ \ "id") shouldBe (1 to 2000).map(JInt(_)).toList
+      answers.map(_ \ "error").toSet shouldBe Set(JNothing)
+    finally observed.stopSync()
+  }
+
+  it should "stop past the response size limit" taggedAs (UnitTest) in {
+    val observed = new EngineApiHttpServer(controller, new JwtAuthenticator(secretHex, off), config, off):
+      override private[engine] def batchLimits = JsonRpcBatch.Limits(maxRequests = 10, maxResponseBytes = 1L)
+    try
+      val JArray(answers) =
+        parse(
+          reply(observed, s"[${call("engine_getBlobsV2", id = "1")},${call("engine_getBlobsV2", id = "2")}]")._3
+        ): @unchecked
+      answers.map(a => (a \ "id", a \ "error" \ "code")) shouldBe List((JInt(1), JNothing), (JInt(2), JInt(-32003)))
     finally observed.stopSync()
   }
 

@@ -447,7 +447,12 @@ class JsonRpcHttpServerSpec
       {"jsonrpc":"2.0","method":"later","id":"last"}
     ]""").asInstanceOf[org.json4s.JArray].arr
 
-    val answers: List[JsonRpcResponse] = server.answerBatch(mockJsonRpcController, items).unsafeRunSync()(using runtime)
+    val answers: List[JsonRpcResponse] =
+      server
+        .answerBatch(mockJsonRpcController, items)
+        .unsafeRunSync()(using runtime)
+        .map(answer => JsonRpcHttpServerSpec.parser(answer.utf8String))
+        .toList
 
     answers.map(_.id) shouldEqual List(JInt(1), JString("two"), JInt(3), JNull, JString("last"))
     answers.map(_.error.map(_.code)) shouldEqual List(None, None, Some(-32002), Some(-32600), Some(-32002))
@@ -463,7 +468,7 @@ class JsonRpcHttpServerSpec
   it should "answer a batch within its configured deadline over HTTP" taggedAs (UnitTest, RPCTest) in new TestSetup:
     mockJsonRpcController.handleRequest
       .expects(*)
-      .twice()
+      .once() // the second call is not even asked for once the deadline has passed
       .returning(IO.never[JsonRpcResponse])
     val shortConfig: JsonRpcHttpServerConfig = new JsonRpcHttpServerConfig:
       override val mode: String = "mockJsonRpc"
@@ -492,6 +497,48 @@ class JsonRpcHttpServerSpec
           (JInt(2), Some(JsonRpcError.RequestTimeout))
         )
       }
+
+  it should "refuse a batch of more than 1,000 requests, running none, and answer one of 1,000" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    mockJsonRpcController.handleRequest
+      .expects(*)
+      .onCall { (r: JsonRpcRequest) =>
+        IO.pure(JsonRpcResponse("2.0", Some(JString("ok")), None, r.id.getOrElse(JNull)))
+      }
+      .repeated(1000)
+      .times()
+    def batch(n: Int): String =
+      (1 to n).map(i => s"""{"jsonrpc":"2.0","method":"a","id":$i}""").mkString("[", ",", "]")
+    def answers(body: String): List[JsonRpcResponse] =
+      parse(body).asInstanceOf[org.json4s.JArray].arr.map(a => JsonRpcHttpServerSpec.parser(compact(render(a))))
+
+    post(batch(1001)) ~> Route.seal(mockJsonRpcHttpServer.route) ~> check {
+      status shouldEqual StatusCodes.OK
+      answers(responseAs[String]).map(a => (a.id, a.error)) shouldEqual
+        List((JInt(1), Some(JsonRpcError(-32600, "batch too large", None))))
+    }
+    post(batch(1000)) ~> Route.seal(mockJsonRpcHttpServer.route) ~> check {
+      contentType shouldEqual ContentTypes.`application/json`
+      val all: List[JsonRpcResponse] = answers(responseAs[String])
+      all.map(_.id) shouldEqual (1 to 1000).map(JInt(_)).toList
+      all.flatMap(_.error) shouldBe empty
+    }
+
+  it should "read a batch's limits from the configuration, go-ethereum's by default" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    import com.typesafe.config.ConfigFactory
+    import com.chipprbots.ethereum.jsonrpc.server.JsonRpcBatch.Limits
+    val shipped = ConfigFactory.load().getConfig("fukuii")
+    JsonRpcHttpServerConfig(shipped).batchLimits shouldEqual Limits(1000, 25000000L)
+    val changed = ConfigFactory
+      .parseString("network.rpc.http { batch-request-limit = 5, batch-response-max-size = 0 }")
+      .withFallback(shipped)
+    JsonRpcHttpServerConfig(changed).batchLimits shouldEqual Limits(5, 0L)
+  }
 
   private def nested(depth: Int): String = "[" * depth + "]" * depth
 

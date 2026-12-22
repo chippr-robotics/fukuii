@@ -559,7 +559,7 @@ class BlockFetcher(
 
       // it moved it to one this node has not, on a branch that may leave the chain below where fetching stands (B-589)
       case CanonicalHeadNotExecuted(lowestToImport, from) =>
-        fetchBlocks(state.backToUnexecutedBranch(lowestToImport, from))
+        fetchBlocks(state.backToUnexecutedBranch(lowestToImport, from, System.nanoTime().nanos))
 
       // the importer imported an announced block: it is the last block for good (B-139)
       case AnnouncedBlockImported(blockNr) =>

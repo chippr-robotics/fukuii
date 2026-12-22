@@ -542,6 +542,9 @@ class EngineApiController(
   private val MaxBlobHashes = 128
   private val TooLargeRequest = -38004
 
+  /** go-ethereum's request bound for engine_getPayloadBodiesByRangeV1 and V2 (eth/catalyst/api.go). */
+  private val MaxPayloadBodies = 1024
+
   /** The versioned hashes a getBlobs request asks for: its one param, a list of 0x-hex strings. Anything else is -32602
     * (it was taken as an empty list and answered `[]`), more than 128 is -38004 (B-477).
     */
@@ -607,13 +610,10 @@ class EngineApiController(
 
   /** engine_getPayloadBodiesByRangeV1 (execution-apis shanghai.md) and engine_getPayloadBodiesByRangeV2 (amsterdam.md),
     * which "follows the same specification as engine_getPayloadBodiesByRangeV1". Both keep V1's range rules as
-    * implemented here: `-32602` when `start` or `count` is below 1; the canonical blocks from `start`, at most `count`
-    * and at most 1,024 of them, `null` for one below the tip this node does not hold, and no trailing `null` past the
+    * implemented here: `-32602` when `start` or `count` is below 1; `-38004` when `count` is above 1,024, wherever the
+    * range starts, as go-ethereum answers it (eth/catalyst/api.go `getBodiesByRange`; B-090); the canonical blocks from
+    * `start`, at most `count`, `null` for one below the tip this node does not hold, and no trailing `null` past the
     * tip. V2 answers ExecutionPayloadBodyV2 (EngineApiService.getPayloadBodyV2ByNumber).
-    *
-    * Above 1,024 blocks the range is cut short rather than refused: go-ethereum answers `-38004: Too large request` for
-    * `count > 1024`, which the spec's "MUST return -38004 ... if the requested range is too large" describes. The cut
-    * is V1's behaviour and is kept for V1 and V2 alike.
     */
   private def handleGetPayloadBodiesByRange(request: JsonRpcRequest, version: Int): IO[JsonRpcResponse] =
     val params = request.params.map(_.arr).getOrElse(Nil)
@@ -655,6 +655,15 @@ class EngineApiController(
           reqId(request)
         )
       )
+    else if count > MaxPayloadBodies then
+      IO.pure(
+        JsonRpcResponse(
+          "2.0",
+          None,
+          Some(JsonRpcError(TooLargeRequest, s"Too large request: $count blocks, at most $MaxPayloadBodies", None)),
+          reqId(request)
+        )
+      )
     else
       // Spec: truncate the response at the latest known canonical block — do NOT emit
       // trailing nulls for numbers past the tip. Hive's GetPayloadBodiesByRange test
@@ -662,7 +671,7 @@ class EngineApiController(
       val latest = engineApiService.getLatestBlockNumber
       if start > latest then IO.pure(JsonRpcResponse("2.0", Some(JArray(Nil)), None, reqId(request)))
       else
-        val effectiveCount = count.min(latest - start + 1).min(1024)
+        val effectiveCount = count.min(latest - start + 1)
         val bodies = (0L until effectiveCount.toLong).map { offset =>
           val number = start + offset
           if version == 1 then engineApiService.getPayloadBodyByNumber(number).map(encodePayloadBody).getOrElse(JNull)

@@ -9,6 +9,7 @@ import org.apache.pekko.http.scaladsl.Http
 import org.apache.pekko.http.scaladsl.model.*
 import org.apache.pekko.http.scaladsl.server.Directives.*
 import org.apache.pekko.http.scaladsl.server.Route
+import org.apache.pekko.util.ByteString
 
 import cats.effect.IO
 import cats.effect.unsafe.IORuntime
@@ -30,6 +31,7 @@ import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonDepthGuard
 import com.chipprbots.ethereum.jsonrpc.serialization.JsonSyntax
+import com.chipprbots.ethereum.jsonrpc.server.JsonRpcBatch
 import com.chipprbots.ethereum.tls.ListenerId
 import com.chipprbots.ethereum.tls.TlsConfigError
 import com.chipprbots.ethereum.tls.TlsServerContext
@@ -188,9 +190,10 @@ class EngineApiHttpServer(
               case Some(JArray(requests)) =>
                 // each element answered on its own; a notification not at all, and a batch of notifications only with
                 // nothing, never an empty array (section 6)
-                Future.sequence(requests.map(answerOne)).map(_.flatten).map {
-                  case Nil   => HttpResponse(StatusCodes.OK)
-                  case resps => answerJson(JArray(resps.map(responseToJson)))
+                if JsonRpcBatch.tooLarge(requests, batchLimits) then calls.observeUnreadable(startedNanos)
+                answerBatch(requests).unsafeToFuture().map {
+                  case Vector()  => HttpResponse(StatusCodes.OK)
+                  case responses => HttpResponse(entity = JsonRpcBatch.entity(responses))
                 }
               case Some(single) =>
                 answerOne(single).map {
@@ -209,6 +212,25 @@ class EngineApiHttpServer(
   private def readBody(body: String): Option[JValue] =
     if !JsonDepthGuard.withinDepth(body) || !JsonSyntax.isOneValue(body) then None
     else parseOpt(body)
+
+  /** A batch's limits; a test sets smaller ones. */
+  private[engine] def batchLimits: JsonRpcBatch.Limits = JsonRpcBatch.Limits.Engine
+
+  /** Completes when a batch's time is up. A test replaces it with a signal, so that it does not wait on the clock. */
+  private[engine] def batchDeadline: IO[Unit] = IO.sleep(EngineApiHttpServer.BatchTimeout)
+
+  /** The answers to a batch's elements ([[JsonRpcBatch.answers]]), its calls run one after another, as
+    * go-ethereum runs them. A call that has started is waited for, never cancelled: it can be an import or a change of
+    * head.
+    */
+  private def answerBatch(requests: List[JValue]): IO[Vector[ByteString]] =
+    JsonRpcBatch.answers(
+      requests,
+      batchLimits,
+      batchDeadline,
+      response => compact(render(responseToJson(response))),
+      cancelInFlight = false
+    )(json => IO.fromFuture(IO(answerOne(json))))
 
   private def answerJson(json: JValue): HttpResponse =
     HttpResponse(entity = HttpEntity(ContentTypes.`application/json`, compact(render(json))))
@@ -441,6 +463,11 @@ object EngineApiHttpServer:
   private[engine] def methodOf(json: JValue): String = json match
     case JObject(fields) => fields.collectFirst { case ("method", JString(m)) => m }.getOrElse("unknown")
     case _               => "unknown"
+
+  /** How long a batch may run before its calls not yet run are answered "request timed out": under the 30 s of
+    * `request-timeout` in engine-api-system.conf, as go-ethereum stops just short of its 30 s write timeout.
+    */
+  val BatchTimeout: FiniteDuration = 29.seconds
 
   /** How long a close waits when its caller names no bound: the shutdown step's own default. */
   val DefaultCloseDeadline: FiniteDuration = 10.seconds
