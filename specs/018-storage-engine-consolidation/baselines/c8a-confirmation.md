@@ -24,6 +24,7 @@ PR, before either C8a PR merges. This file records the relayed text; it is not t
 2. `fix/b069-c8a-retire-publish`, on top of the first: the deletions.
 
 **Gate notes for the PRs:**
-- **Reported by the coordinating session, not re-run here.** On the fix branch the unified layout has a fork-choice
-  fix (#2475, B-1139) and a hive engine pass of 383 of 383.
+- **Reported by the coordinating session, not re-run here.** The unified layout's fork-choice fix (#2475, B-1139,
+  already in staging) and a hive engine pass of 383 of 383 on that fix's branch. Hive has not run on either C8a branch.
+  With the first PR, every hive suite runs on the unified layout by default.
 - **EG-12:** accepted as a pass (#2469).
