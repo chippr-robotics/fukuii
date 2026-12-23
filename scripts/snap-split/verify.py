@@ -3582,10 +3582,21 @@ class Adoption:
         self.info(f"{f}: visibility widened on {n} line(s)")
 
 
+# G8's one exception (spec 018 C8a, B-069). The Hash storage scheme is deleted, and with it the two parameters that
+# carried it into the coordinators, ChildFactories and the recovery actors: `mptStorage` (the pivot's hash-keyed trie
+# store) and `storageScheme`. That is no adoption: nothing replaces them, the coordinators already read the position
+# store through StateIngest. So G8 lets these two names, and no other, be dropped, and only in a commit that deletes
+# snap/StorageScheme.scala. That file can be deleted once, so the exception cannot apply again. Every other storage
+# parameter dropped in that commit still fails, and so does taking a StateIngest.
+RETIRED_WITH_STORAGE_SCHEME = frozenset({"mptStorage", "storageScheme"})
+STORAGE_SCHEME_FILE = f"{SNAP}/StorageScheme.scala"
+
+
 def adoption_guard(v: "Verifier", c: str, p: str, changed: dict[str, str]):
     """G8: outside an `# adopts:` commit, no coordinator, ChildFactories or recovery-actor declaration may drop a
     storage-typed parameter or take a `StateIngest`, and the capability's visibility may not change."""
     g = v.g
+    retired_names = RETIRED_WITH_STORAGE_SCHEME if changed.get(STORAGE_SCHEME_FILE) == "D" else frozenset()
     checks = []
     for x in ADOPT_COORDINATORS:
         cf = coordinator_file(x)
@@ -3612,6 +3623,11 @@ def adoption_guard(v: "Verifier", c: str, p: str, changed: dict[str, str]):
             for O, N in zip(sides["old"], sides["new"]):
                 nn, on = {q[0] for q in N}, {q[0] for q in O}
                 dropped = [q[0] for q in O if q[0] not in nn and storage_typed(" ".join(q[1]))]
+                retired = [d for d in dropped if d in retired_names]
+                if retired:
+                    v.info(c, f"[adopts] {f}: `{key[1]}` drops {', '.join(retired)}, retired with StorageScheme "
+                              "(spec 018 C8a): not an adoption")
+                    dropped = [d for d in dropped if d not in retired_names]
                 took = [q[0] for q in N if q[0] not in on and ADOPT_CAP in q[1]]
                 if dropped or took:
                     v.err(c, "adopts", f"{f}: `{key[1]}` " + (f"drops storage parameter(s) {', '.join(dropped)}" if dropped else
