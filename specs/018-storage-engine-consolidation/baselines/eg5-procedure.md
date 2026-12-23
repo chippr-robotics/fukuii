@@ -43,7 +43,7 @@ and starts no actor. RocksDB's own lock is the "node is stopped" check: a second
 - `--network etc` or `eth` without `--allow-mainnet`; and a datadir whose genesis is the hash ETH and ETC mainnet share
   (`d4e56740…b1cb8fa3`) without `--allow-mainnet`, whatever `--network` says;
 - no `<datadir>/rocksdb`, or RocksDB open elsewhere (a running node);
-- a datadir with no live unified layout (`state.layout = path-live-1`) and anchor;
+- a datadir with no live unified layout (`state.layout = path-live-2`) and anchor;
 - `--owe-audit` on a datadir that finished no SNAP sync or checkpoint import;
 - a manifest file that already exists (it is the record of an earlier run and is never overwritten).
 

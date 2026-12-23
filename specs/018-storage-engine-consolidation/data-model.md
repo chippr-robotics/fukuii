@@ -75,7 +75,7 @@ would need a journal and re-execution after a crash and would break "a block's s
 | --- | --- | --- | --- |
 | `t` `StateTriePathNamespace` | `HP(path)` | node RLP | Unchanged encoding, now **live state**. Written by SNAP, healing and, after hand-off, by block commits. |
 | `u` `StorageTriePathNamespace` | `owner(32) ++ HP(path)` | node RLP | As `t`. `owner` is `keccak256(address)`. |
-| `v` **new** `StateChangesetNamespace` (byte `v`; taken today: `r h b n c w s k i f l m d a g q p t u j`) | `blockHash(32) ++ kind(1)` (record) or `0x00 ++ number(8, BE)` (height index) | BlockDiff record (section 4) or concatenated 32-byte hashes | **New.** Created empty on first start (RocksDB opens with `setCreateMissingColumnFamilies`, as for BlockAccessList in 0.9.0: `Namespaces.scala:53-55`). |
+| `v` **new** `StateChangesetNamespace` (byte `v`; taken today: `r h b n c w s k i f l m d a g q p t u j`) | `kind(1) ++ number(8, BE) ++ blockHash(32)` | undo or redo record (section 4) | **New.** Created empty on first start (RocksDB opens with `setCreateMissingColumnFamilies`, as for BlockAccessList in 0.9.0: `Namespaces.scala:53-55`). |
 | `s` AppState | `state.anchor`, `state.layout` (section 5) | strings | **New keys**, same string-valued convention as `BestBlockHash` (`AppStateStorage.scala:677-723`). |
 | `n` `NodeNamespace` | node hash | wrapped node, `sn`/`dr`/`bd` rows | **Retired as a state family.** Nothing writes or reads it (genesis goes to `t`/`u`, 5.4). The namespace stays in `Namespaces.nsSeq` as an empty column family, because RocksDB must be opened with every family a datadir has; no datadir created by this layout has rows in it. |
 | `d` `FlatSlotNamespace`, `a` `FlatAccountNamespace` | unchanged | unchanged | Written by SNAP only, frozen at hand-off, never read by execution (research F3). Unchanged by this track. |
@@ -214,121 +214,112 @@ presence flags, CRC); rules 2, 4 and 5 are writer assertions, checked by the wri
 
 ## 4. The changeset record (CF `v`)
 
+*(Version 2, B-1145, 2026-12-23.)* Version 1 (keys `blockHash ++ kind`, prior and next both in full, a height index) was
+never in a release and is refused; its vectors stay in `baselines/blockdiff-golden-v*.hex` as rejection vectors.
+
 ### 4.1 Keys
 
-| Key | Length | Meaning |
-| --- | --- | --- |
-| `blockHash ++ kind` | 33 | The record. `kind = 0x01` is the local (trie-node undo) part. Kind `0x02` is reserved for the exportable semantic write set of amendment #2 / spec 025: it will be stored under `blockHash ++ 0x02`, so adding it rewrites nothing. "Keyed by block hash" (FR-010) holds: the hash is the 32-byte prefix, and siblings never collide. |
-| `0x00 ++ number(8, BE)` | 9 | Height index. The value is the concatenation of the 32-byte hashes that have a record at that height. The length differs from a record key, so the two never collide. Used only to prune (4.5). |
+`kind(1) ++ blockNumber(8, BE) ++ blockHash(32)`, 41 bytes. Siblings at one height differ in the hash.
 
-*(C3a as built, 2026-11-11.)* **The two kinds of key are told apart by length on a point read, and not at all on a range
-scan.** A record key whose block hash begins with a zero byte sorts among the height keys or before them, and on a
-proof-of-work chain that is every block: an ETC mainnet hash begins with about six zero bytes, so every record key of ETC
-sorts before the height key of any height above 2^24. A scan "for the lowest height" would walk those records first, values
-included (`RocksDbDataSource.scanRange` materialises both). So `ChangesetStorage` has no scan: it prunes by point reads of the
-heights it is given, and its caller (the retention policy, C3b) keeps the height it has pruned up to. The keys themselves
-are unchanged.
+| Kind | Record | Written | Deleted |
+| --- | --- | --- | --- |
+| `0x01` | **undo**: what reversing the block needs | in the batch that applies the block | by retention (4.5) |
+| `0x02` | reserved for the exportable semantic write set (amendment #2, spec 025). A reader refuses it. | not yet | |
+| `0x03` | **redo**: what the block left, so that it can be applied again without being executed | in the batch that **reverses** the block, and at no other time | by retention, with the undo record of the same height |
 
-### 4.2 Value layout, kind 1, version 1
+The number comes first, so the records of a range of heights are one range of keys for each kind: retention needs no index of
+heights, and there is none. A reader checks the key's kind, number and hash against the record's.
 
-All integers are big-endian; `uvarint` is LEB128, at most 9 bytes.
+**How long a redo record is kept**: as long as its undo record. It is not deleted when its block is applied again (reversing
+the block once more writes the same bytes). Under `archive` both are kept for ever; only blocks that were reversed have one.
+
+### 4.2 Value layout, version 2
+
+All integers are big-endian; `uvarint` is LEB128, at most 9 bytes. Both kinds have the same header.
 
 | Offset | Size | Field |
 | --- | --- | --- |
-| 0 | 1 | `version` = `0x01`. A reader MUST refuse any other version; it never guesses. |
-| 1 | 1 | `kind` = `0x01`. Equal to the last key byte; a mismatch is corruption. |
-| 2 | 1 | `flags`. Bit 0 reserved (entries compressed). **Bit 1 = incomplete** (a tombstone: `entryCount` MUST be 0; the diff could not be recorded, 3.6, and any reverse or forward across the record is refused). Other bits reserved. A reader MUST refuse a record with an unknown bit set. |
-| 3 | 8 | `blockNumber` |
-| 11 | 32 | `blockHash` (repeated, so a key and value mix-up is detected) |
+| 0 | 1 | `version` = `0x02`. A reader MUST refuse any other version; it never guesses. |
+| 1 | 1 | `kind`. Equal to the first key byte; a mismatch is corruption. |
+| 2 | 1 | `flags`. Bit 0 reserved (entries compressed). **Bit 1 = incomplete**, undo records only (a tombstone: `entryCount` MUST be 0; the diff could not be recorded, 3.6, and any move across the record is refused). A reader MUST refuse a record with an unknown bit set, and a redo record with any. |
+| 3 | 8 | `blockNumber`, equal to the key's |
+| 11 | 32 | `blockHash`, equal to the key's |
 | 43 | 32 | `parentHash` (a reverse walk needs nothing but records) |
-| 75 | 32 | `preStateRoot`: the parent's state root. After a reverse apply the row at `(None, [])` must hash to this. |
-| 107 | 32 | `postStateRoot`. After a forward apply the same row must hash to this. |
+| 75 | 32 | `preStateRoot`: the parent's state root |
+| 107 | 32 | `postStateRoot`. Before a reverse the row at `(None, [])` must hash to this. |
 | 139 | var | `entryCount` (`uvarint`) |
 | ... | var | `entryCount` entries, sorted by `(tag, key)` ascending in unsigned byte order, unique |
 | end-4 | 4 | `crc32c` of bytes `[0, end-4)` |
 
-Entry:
+An entry begins with `tag` (`0x01` account trie, CF `t`; `0x02` storage trie, CF `u`) and `key` (`uvarint len`, then the **CF
+key**: `HP(path)` for tag 1, `owner(32) ++ HP(path)` for tag 2). Then:
 
-| Field | Encoding |
+| Kind | Rest of the entry |
 | --- | --- |
-| `tag` | `0x01` account trie (CF `t`), `0x02` storage trie (CF `u`) |
-| `key` | `uvarint len`, then the **CF key**: `HP(path)` for tag 1, `owner(32) ++ HP(path)` for tag 2. Reusing the CF key makes an apply a direct `put(cf, key, bytes)` or `delete(cf, key)` with no re-encoding. |
-| `prior` | `u8 present`; if 1: `uvarint len`, then the RLP bytes |
-| `next` | the same |
+| undo | `shape(1)`; the prior (`uvarint len`, RLP) if bits 0-1 are 1; `crc32c(next)` (4 bytes) if bit 2 is set |
+| redo | `present(1)`; if 1, the next (`uvarint len`, RLP) |
 
-An entry with `present = 0` on both sides is illegal. Apply is idempotent: a reverse apply puts `prior` or deletes the key; a
-forward apply puts `next` or deletes it. Within a record each key is unique, so batch order is irrelevant.
+`shape` bits 0-1: 0 no prior, 1 the prior in full, **2 reserved** (a delta against the next; refused), 3 refused. Bit 2: the
+block left a row. Any other bit is refused, and so is shape 0 (neither side).
 
-**What the codec rejects** (structure only): an unknown version, kind or flag bit; a kind that differs from the key's last
-byte; a `blockHash` that differs from the key; keys unsorted or repeated; an entry with both sides absent; a tombstone with
-entries; trailing bytes; a CRC mismatch. It does **not** check the inline rule or `prior != next` (3, rules 2 and 4): those are
-writer assertions. A reader that meets a tombstone returns "incomplete" to its caller, who refuses the move (`ReorgTooDeep`,
-reason `incomplete`) or the view (`StateUnavailable`); it is never an error in itself.
+**An undo record does not say what the block left**, only the checksum of it. So it has its own type in the code (`UndoRecord`,
+not `BlockDiff`): read as a diff whose next is absent it would delete rows. What follows from that:
 
-*(C3a as built, 2026-11-11.)* Four more refusals, each of something no writer produces, so that **a record the reader accepts
-re-encodes to the bytes it was read from**: a `uvarint` written in more bytes than its value needs (or in more than nine); a
-`present` byte other than 0 or 1; a tag other than 1 or 2; and a key that is no row key of its column family (no path at all,
-a storage key no longer than its 32-byte owner, or a path that is not a non-leaf hex-prefix path: a first nibble above 1, or
-an even-length flag with a non-zero pad nibble). A record that ends early is refused as truncated. None of them changes a
-byte of the three vectors. The order of the checks is: the version, alone (another version may lay out everything after it
-differently); the kind and the flags; the CRC; then the fields.
+- **Reverse** needs the undo record alone. Before anything is written: the account trie's root row is hashed and must be
+  `postStateRoot`; every position's row must match its `crc32c(next)`, or be absent where there is none. The rows just read are
+  the redo record, taken from the virtual disk before the prior is put there, since one batch may reverse several blocks. It
+  goes in that batch, so there is no moment with the block reversed and no redo record.
+- **Forward** (applying a reversed block again) needs both, with one header and one set of keys. The prior is held to the row
+  that is there, and every redo value to the undo record's checksum. A block without a matching redo record is applied from its
+  forward layer if one is held, and is otherwise not held: it is executed again. A redo record whose content fails is deleted
+  and logged at ERROR; the state is not closed over it, since executing the block makes it again.
+- **A redo record above `state.changeset.max-record-bytes` is not written, and never stops a reversal.** The tombstone bound (3.6) is
+  still on prior plus next, so a block with an undo record has a redo record within the bound; only a bound lowered since can
+  make this happen.
+- **Reverse indexes and views** read priors only.
+
+**What the codec rejects** (structure only), in this order: a key of the wrong length or kind; an unknown version, alone (another
+version may lay out everything after it differently); an unknown kind, or one that is not the key's; an unknown flag bit; a CRC
+mismatch; a number or hash that is not the key's; a tombstone with entries; then in the entries: an unknown tag, a key that is
+no row key of its column family, keys unsorted or repeated, an unknown shape or presence byte, an entry with neither side, a
+`uvarint` in more bytes than it needs, a record that ends early, and trailing bytes. A record the reader accepts re-encodes to
+the bytes it was read from. The inline rule and `prior != next` (3, rules 2 and 4) are writer assertions and not checked.
 
 ### 4.3 Golden vectors
 
-CRC32C is the Castagnoli polynomial (`java.util.zip.CRC32C`); its check value is `crc32c("123456789") = e3069283`.
-Both vectors below were computed with an independent implementation and must be re-derived and pinned by the test suite.
+CRC32C is the Castagnoli polynomial (`java.util.zip.CRC32C`); its check value is `crc32c("123456789") = e3069283`. The files are
+`baselines/changeset-v2-*.hex`, written by `baselines/ChangesetVectorsV2.java`, which shares no code with the codec.
 
-Vector 1: block number 1, hash `11*32`, parent `22*32`, pre `33*32`, post `44*32`; one account-trie entry at the root path
-(`key = 00`), prior absent, next `c2 01 02`. 153 bytes:
-
-```
-01 01 00 | 00 00 00 00 00 00 00 01 | 11*32 | 22*32 | 33*32 | 44*32 | 01 | 01 01 00 00 01 03 c2 01 02 | 8d0afd3e
- ver kind flags  number              hash    parent  pre     post   count tag klen key  prior next(len,rlp)   crc
-```
-
-Vector 2: block number 2, hash `55*32`, parent `11*32` (vector 1's block), pre `44*32` (vector 1's post), post `66*32`; one
-storage-trie entry, owner `aa*32`, path `[0xa]` (key `aa*32 ++ 1a`, 33 bytes, so `klen = 0x21`), prior a **37-byte extension
-node** `e4 82 00 ab a0 bb*32` (so the position is legitimately stored: at least 32 bytes), next absent (a deletion). 219 bytes:
+| Block | Header | Entry | Undo | Redo |
+| --- | --- | --- | --- | --- |
+| 1 | hash `11*32`, parent `22*32`, pre `33*32`, post `44*32` | account root (`key = 00`), no prior, next `c2 01 02` | `undo-1`, 152 B, `c5cab25a` | `redo-1`, 152 B, `ac506aef` |
+| 2 | hash `55*32`, parent `11*32`, pre `44*32`, post `66*32` | storage trie, `key = aa*32 1a`, prior the 37-byte extension `e4 82 00 ab a0 bb*32`, no next | `undo-2`, 218 B, `f880193f` | `redo-2`, 180 B, `274fc953` |
+| 3 | hash `77*32`, parent `55*32`, pre `66*32`, post `88*32` | a tombstone, `flags = 02` | `undo-3`, 144 B, `fa504ad7` | none |
+| 4 | hash `99*32`, parent `77*32`, pre `88*32`, post `aa*32` | as block 2, with the next `f8 20 cc*32` | `undo-4`, 222 B, `9c5bf05d` | `redo-4`, 215 B, `9fed0f41` |
 
 ```
-01 01 00 | 00 00 00 00 00 00 00 02 | 55*32 | 11*32 | 44*32 | 66*32 | 01 | 02 21 aa*32 1a | 01 25 e4 82 00 ab a0 bb*32 | 00 | 707894bf
+undo-1  02 01 00 | 0000000000000001 | 11*32 | 22*32 | 33*32 | 44*32 | 01 | 01 01 00 | 04 | 91d0ee6d            | c5cab25a
+undo-4  02 01 00 | 0000000000000004 | 99*32 | 77*32 | 88*32 | aa*32 | 01 | 02 21 aa*32 1a | 05 | 25 e4..bb | fd40c97b | 9c5bf05d
+redo-1  02 03 00 | 0000000000000001 | 11*32 | 22*32 | 33*32 | 44*32 | 01 | 01 01 00 | 01 | 03 c20102         | ac506aef
+        ver kind flags  number        hash    parent  pre     post  count tag klen key  shape/present          crc
 ```
 
-Vector 3, an **incomplete tombstone** (3.6, flag bit 1): block number 3, hash `77*32`, parent `55*32`, pre `66*32`, post
-`88*32`, `flags = 02`, `entryCount = 0`. 144 bytes:
+`BlockDiffCodecGoldenSpec` pins them, the key, an empty record, the three widths of a `uvarint` and 200-entry records over both
+tries. `BlockDiffCodecSpec` holds the rejection vectors: version 1, the reserved shape 2, unknown shape and flag bits, kind 2, a key
+and record that differ in kind, number or hash, and a bad CRC.
 
-```
-01 01 02 | 00 00 00 00 00 00 00 03 | 77*32 | 55*32 | 66*32 | 88*32 | 00 | ae4e831f
-```
+### 4.4 Evolution rule: the database's format number
 
-The three strings in full, as the test pins them:
+AppState `db.format` is one decimal number for the **whole database**, not for the state alone. This is format **1**.
 
-```
-vector 1 (153 bytes):
-0101000000000000000001111111111111111111111111111111111111111111111111111111111111111122222222222222222222222222222222222222222222222222222222222222223333333333333333333333333333333333333333333333333333333333333333444444444444444444444444444444444444444444444444444444444444444401010100000103c201028d0afd3e
-
-vector 2 (219 bytes):
-01010000000000000000025555555555555555555555555555555555555555555555555555555555555555111111111111111111111111111111111111111111111111111111111111111144444444444444444444444444444444444444444444444444444444444444446666666666666666666666666666666666666666666666666666666666666666010221aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1a0125e48200aba0bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb00707894bf
-
-vector 3 (144 bytes):
-0101020000000000000003777777777777777777777777777777777777777777777777777777777777777755555555555555555555555555555555555555555555555555555555555555556666666666666666666666666666666666666666666666666666666666666666888888888888888888888888888888888888888888888888888888888888888800ae4e831f
-```
-
-(Vector 2 changed after S0 review: its earlier 2-byte prior `c1 80` sat at a non-root path and so broke the inline rule. The
-codec would have accepted it, since the rule is a writer assertion, but a golden vector should not model a record no writer
-may produce.)
-
-Other vectors the golden-bytes suite needs: `HP(path)` keys for `[]`, `[0]`, `[0xa]`, `[0xa,0xb]`, a 63-nibble and a 64-nibble
-path; an empty record (`entryCount = 0`, legal for a block that changed no stored node); a 200-entry record spanning both
-tags; `uvarint` lengths of 127, 128 and 16384 (the LEB128 width boundaries); the height-index value for two hashes at one
-height; the `state.anchor` and `state.layout` strings of section 5.
-
-### 4.4 Evolution rule
-
-New data goes in a new **kind** under a new key (`blockHash ++ kind`), never in new fields of kind 1. A version bump of kind
-1 is allowed only to change the layout above and is a layout-marker bump (5.2): there is no legacy reader and no window, a datadir is re-synced. The
-exportable part of amendment #2 (kind `0x02`, `chainKey`, schema version, the semantic write set by hashed key with prior
-and new) is added when spec 025 Phase A freezes its record; nothing in the local part depends on it.
+- **What raises it**: any change to the bytes a released build has written. That is the layout or key of a changeset record
+  (a new kind and the reserved delta included, since an older build refuses them), a row key of any column family, the text of `state.anchor`, and the key or the
+  value format of any column family.
+- **What a release that raises it owes**: it reads every format since 1 and upgrades a database in place. It never asks for a
+  new sync. 1.0.0 is the last release that does.
+- **How it is raised**: the higher number is written, synced, **before** the first write in the new format. A build that does not
+  know the format then never finds such a write under a number it takes for its own.
+- **What a build refuses**: a higher number; a number it cannot read; and `state.layout = path-live-2` with no number.
 
 ### 4.5 Retention and pruning
 
@@ -339,9 +330,13 @@ block when a consensus client drives the chain (`ForkChoiceManager.getFinalizedB
 is absent otherwise, so ETC keeps `history` and ETH keeps about the finality lag plus a margin (16), bounded by
 `max-blocks` (default 512). ETH's finalized block is routinely 64 to 96 blocks behind the head, so a fixed 64 would refuse
 reorgs the consensus rules allow (S0 item 3, 3h). When canonical block `bn` is committed, the same batch deletes every record
-below the current floor and every height index at or below it not yet deleted (a catch-up loop of at most 16 heights per
-batch, which also absorbs a floor that moved). Because pruning is point deletes inside an atomic batch, **it needs no
-`deleteRange` and is idempotent**: a crash before the batch leaves the records, and the next batch removes them. Tombstones
+below the current floor (a catch-up of at most 16 heights per batch following the head, 1,024 after a floor that jumped) and
+moves `state.changeset.pruned-to`. *(B-1145.)* **It deletes ranges**: `[kind ++ from, kind ++ until)` for kinds 1 and 3, as
+range deletes inside the block's own atomic batch (`DataSourceRangeDelete`), each beginning where the last one ended. So the mark
+moves only in a batch that moves the epoch, a crash leaves both or neither, and nothing is ever left below the mark. **The mark
+is what says a record is gone**: every walker (the plan of a move, the ancestor window, the reverse index) takes a height below
+it as having no record without looking. A batch that reverses a block deletes nothing, and no height that an attempt holds
+(`withRecordsHeld`) is deleted. Tombstones
 (4.2) follow the same floor. `archive` keeps every record (4.6); `inmemory` is retired.
 
 *(User decision, 2026-11-11.)* **Where there is no finalized block the floor is `state.retention.without-finality`, 512 blocks,
@@ -352,8 +347,8 @@ refused and the state synced again. So: `retained = clamp(finalized ? anchor - f
 without-finality, pruning.history, max-blocks)`. The cost is one record per block kept, 512 against 64.
 
 *(B-1145, 2026-12-23.)* **The offline `import` command writes no record for a block that will be below the floor when it
-ends.** It reads its files' last block `L` first; under `basic`, a block below `floor(L)` is committed with no record and
-no index entry, and its batch deletes every record below it and moves `state.changeset.pruned-to` to the block's number
+ends.** It reads its files' last block `L` first; under `basic`, a block below `floor(L)` is committed with no record,
+and its batch deletes every record below it and moves `state.changeset.pruned-to` to the block's number
 plus one. So a height with no record is always below that mark, and no record is ever left below it, where nothing would
 delete it. From `floor(L)` on records are written as for any block, and the finished database is the one an import with
 every record leaves. `state.import-incomplete` (`v1:<floor>`) is written in the batch of the first block with no record
@@ -449,9 +444,15 @@ is not a legal state on this layout and is refused at start as corruption.
 
 ### 5.2 `state.layout`: the one layout-version marker
 
-String `path-live-1`. Present means: this datadir's state lives in `t`/`u` with a `state.anchor`, on either chain. It is stamped
+String `path-live-2`. Present means: this datadir's state lives in `t`/`u` with a `state.anchor`, on either chain. It is stamped
 with `updateSync` when the datadir is created (in the same batch as the genesis commit, 5.4) and is the only marker of its
-kind. There is no second marker for "adopted", "migrated" or "hash layout".
+kind. There is no second marker for "adopted", "migrated" or "hash layout". (`path-live-1` was the layout before 1.0.0, with version 1
+of the changeset records.)
+
+**`db.format`** (4.4) is not a layout marker but the database's format number. It is written in the write that says who created
+the datadir (`AppStateStorage.markDatadirCreated`): the genesis commit's own batch on this layout, together with the stamp. Every
+way into a datadir begins there: SNAP, a checkpoint import and an offline import all start from a stored genesis, and the
+hand-off of a sync (7.4) refuses a datadir without the number. Clearing the state for a new sync leaves it.
 
 Two more AppState keys exist for the escalation route only (Part 2, D): `state.escalation.last` (time and causing head hash, for the
 cool-down and the loop guard) and `state.reset-pending` (present between the synced escalation batch and the end of its `deleteRange`
@@ -464,8 +465,11 @@ Evaluated once by `StateLayoutGuard`, in `NodeBuilder` where `storagesInstance` 
 `SnapResumePlanner.scala:105-115`) and are deleted with the Hash scheme.
 
 ```
+format = appState.get("db.format")
+if format is higher than this build's, or not a number: REFUSE
 layout = appState.get("state.layout")
-if layout == "path-live-1":   proceed
+if layout == "path-live-2":   proceed if format is there, else REFUSE   # they are written in one batch
+if layout == "path-live-1":   REFUSE        # before 1.0.0: "needs one sync from the beginning"
 if layout is any other value: REFUSE        # a layout this build does not know
 # marker absent
 if datadirIsEmpty:            stamp "state.layout" with updateSync (with the genesis commit); proceed
@@ -1946,11 +1950,11 @@ unless it is empty, on either chain; there is no adoption of a mid-SNAP, mid-cop
 
 ## H. Golden bytes and formats
 
-Sections 2 to 5 are the answer: the CF `v` key layouts (33-byte record key, 9-byte height index); the record value (version,
-kind, flags, header, sorted entries, CRC32C) with two pinned vectors; the unchanged `t`/`u` keys (`HP(path)`,
-`owner ++ HP(path)`); the `state.anchor` string `v1:<hash>:<number>:<root>`; the `state.layout` string `path-live-1`. HP keys
-are not prefix-ordered (`PathNodeStorage.scala:154`), so nothing relies on key adjacency: pruning is point deletes through the
-height index, subtree deletion is a list taken from the diff, and the sample strata are by first key byte. The existing S0c
+Sections 2 to 5 are the answer: the CF `v` key (41 bytes: kind, number, hash); the undo and redo records (version,
+kind, flags, header, sorted entries, CRC32C) with seven pinned vectors; the `db.format` number; the unchanged `t`/`u` keys (`HP(path)`,
+`owner ++ HP(path)`); the `state.anchor` string `v1:<hash>:<number>:<root>`; the `state.layout` string `path-live-2`. HP keys
+are not prefix-ordered (`PathNodeStorage.scala:154`), so nothing relies on key adjacency: pruning is a range of record
+keys by height, subtree deletion is a list taken from the diff, and the sample strata are by first key byte. The existing S0c
 vectors for CF `t`/`u` keys are reused unchanged.
 
 ## I. Spec 022 invariants, when the path store becomes live state

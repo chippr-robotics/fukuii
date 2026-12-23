@@ -4522,3 +4522,21 @@ Branch `chore/b552-c9a-pivot-cutoff`, on PR3 (#2192, `c4c9bf6066`). Bucket C, al
    its number and is anchored on P2 itself (`HistoryCutoff.anchorAt`, encoded `:anchor@<height>`); the next hand-off at
    or above the cutoff moves it back under the cutoff. Lowering the cutoff to P2 + 1 would also be truthful there (the
    node imports P2 + 1 onwards with bodies); d1a says never, and that is kept.
+
+## B-1145, slice B: changeset record version 2 and the database's format number (2026-12-23)
+
+The last change of the stored format before 1.0.0; data-model 4 and 5.2-5.3 are the format. What was decided while writing it:
+
+- **The undo record has its own type** (`UndoRecord`), and so has the redo record. `BlockDiff`, with both sides in full,
+  stays what a commit works with, and is never read from the disk.
+- **The range deletes are in the block's own batch** (`DataSourceRangeDelete`, a new `DataUpdate`), not a later write every 64
+  heights. The mark, the epoch and the delete are one write, so there is no moment between two commits to recover from. A
+  walker takes a height below the mark as having no record all the same.
+- **The write-back buffer holds a range delete as a range**, hiding what is below it from reads and scans, and writes it before
+  the keys put after it. A flush for each block's prune would have undone B-1128.
+- **A redo record that fails its checks closes nothing.** It is deleted, the move is not written, and the block is executed
+  again: the undo record, which nothing can make again, is not in question.
+- **CF `v` is LZ4 at every level.** The shared options already compressed the upper levels with LZ4, and the bottommost with
+  ZSTD, which suits rows that stay; a changeset record is deleted within the retention.
+- **The format number is written where a datadir is created, with the genesis.** SNAP, a checkpoint and an offline import all
+  start from a stored genesis, so there is no other place. A hand-off refuses a datadir without it.
