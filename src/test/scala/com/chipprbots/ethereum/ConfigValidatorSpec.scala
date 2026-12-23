@@ -247,6 +247,13 @@ class ConfigValidatorSpec extends AnyFlatSpec with Matchers with org.scalatest.L
     Seq("testmode = true", "sync.do-snap-sync = false", "import-chain-file = \"/data/chain.rlp\"").foreach { key =>
       withClue(key)(ConfigValidator.validate(cfg(s"state.path-live = false\n$key")) should have size 1)
     }
+    withClue("pruning.mode = inmemory is refused with them, by name: ") {
+      val inMemory = ConfigValidator.validate(cfg("pruning.mode = \"inmemory\""))
+      inMemory should have size 1
+      inMemory.head should include("fukuii.pruning.mode = \"inmemory\"")
+      ConfigValidator.validate(cfg("pruning.mode = \"inmemory\""), offline = true) should have size 1
+      ConfigValidator.validate(cfg("pruning.mode = \"archive\"")) shouldBe empty
+    }
     withClue("the offline tools (`import`, `export`) are refused too: ") {
       ConfigValidator.validate(cfg("state.path-live = false"), offline = true) should have size 1
       ConfigValidator.validate(cfg("sync.snap-sync.storage-scheme = \"path\""), offline = true) should have size 1

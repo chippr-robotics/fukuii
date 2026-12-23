@@ -117,3 +117,14 @@ class ChainToolExitSpec extends AnyFlatSpec with Matchers:
         assertClosedByTheTool(node)
       }
     }
+
+  "The chain tool" should "find the state layout guard's refusal through the exceptions that wrap it (spec 018 C8a)" taggedAs
+    UnitTest in {
+      val refusal = new com.chipprbots.ethereum.db.storage.StateLayoutGuard.Refused("written by an earlier layout")
+      ChainTool.layoutRefusal(refusal) shouldBe Some(refusal)
+      ChainTool.layoutRefusal(
+        new RuntimeException("building the node", new IllegalStateException("init", refusal))
+      ) shouldBe
+        Some(refusal)
+      ChainTool.layoutRefusal(new RuntimeException("something else")) shouldBe None
+    }
