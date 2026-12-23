@@ -991,6 +991,22 @@ publish reached it: the healed-node flush buffer and its tickets, the corrupt-en
 
 **Checkpoint**: no copy and no Hash branch in SNAP; the Hash storages in `db/` remain for C8b.
 
+**Left for C8b by C8a (2026-12-22).** In the order to take them:
+1. **T284 first**: the unit and IT `application.conf` pin `state.path-live = false` for the suites that still build the
+   hash store. A CI probe that only flipped the default failed 956 tests in 147 suites
+   (`inspect-plflip/*-failed-suites.txt` on dev-node); that list is the worklist. Migrate them, then drop the pins, then
+   the key.
+2. **No caller in a node**, only in specs on the pinned layout: `RefCountTrust.withdrawAtSnapStart` and
+   `withdrawAtPathPublish`; `SnapFinalization.finishOnTheHashLayout` (the `handoff = None` side); `StorageRecoveryActor`'s
+   hash-layout body; `StateIngest.trieStore` and `getOrCreateMptStorage`.
+3. **Unreachable**: the state validation walk (`spawnAccountValidation`) and `triggerHealingForMissingNodes`. Every route
+   into `validateState()` sets `healingValidatedRoot` first. `ValidationRewalkReachabilitySpec` pins it, so deleting
+   them changes no behaviour.
+4. **Hive, needs an upstream change** in chippr-robotics/hive (the owner, 2026-12-22: nothing goes to hive without a
+   new ask; `hive/` must stay byte-identical to it). `hive/fukuii/fukuii.sh` still accepts `FUKUII_PATH_LIVE=0/false`,
+   which the node then refuses at start, and its comment and `hive/README.md` still call the layout a guard that is off
+   by default. When the key goes: delete the switch, or make 0/false exit 1 there.
+
 ---
 
 ## Phase 18: C8b, retirement 2: the Hash scheme and the guard flag (DESTRUCTIVE, the last slice)
