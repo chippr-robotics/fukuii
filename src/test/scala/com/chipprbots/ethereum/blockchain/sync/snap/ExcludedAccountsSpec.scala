@@ -51,9 +51,9 @@ final private class ScanFailingDataSource extends EphemDataSource(Map.empty):
     if limit > 1 then pageReads += 1
     super.scanRangeLimit(ns, from, to, limit)
 
-/** Spec 022 T029 (Path) and T030 (Hash), amended FR-005 and FR-006: an account whose storage or code was left
-  * incomplete never looks complete to healing. It is recorded durably, reached from the current root and completed
-  * before completion is declared, whatever made it incomplete and however the root moves.
+/** Spec 022 T029 (T030 was the Hash scheme's, deleted with it by spec 018 C8a), amended FR-005 and FR-006: an account
+  * whose storage or code was left incomplete never looks complete to healing. It is recorded durably, reached from the
+  * current root and completed before completion is declared, whatever made it incomplete and however the root moves.
   *
   * Fixture: two accounts, `acct0` over a two-slot storage trie and `acct1` over a one-slot one.
   * {{{
@@ -244,21 +244,6 @@ class ExcludedAccountsSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
       rig.peer.manual.receiveMessages(1, 30.seconds).foreach(rig.peer.answerFrom(_, rig.trie.served))
       rig.awaitComplete()
       withClue("the account was reached from the root: ")(rig.requested should contain(rig.trie("acct0").pathset))
-      rig.trie.nodes.foreach(n => withClue(s"${n.label} on disk: ")(rig.onDisk(n) shouldBe true))
-      withClue("the entry left once the account was complete: ")(rig.progress.hasExcluded shouldBe false)
-    }
-
-    "A healing coordinator on Hash" should s"seed the storage root of an account $name, resolved against the current root, and only then complete (T030)" taggedAs UnitTest in {
-      val rig = storageRig(reason, stale)
-      rig.serve(rig.trie)
-      rig.peerAvailable()
-      rig.start() // the rebuild walk stays queued on the writer executor
-      rig.settle()
-      withClue("the seed goes out without any walk having run: ")(rig.requested should contain(rig.trie("s0").pathset))
-      withClue("no completion while the entry stands: ")(
-        rig.seen() should not contain SNAPSyncController.StateHealingComplete
-      )
-      rig.awaitComplete()
       rig.trie.nodes.foreach(n => withClue(s"${n.label} on disk: ")(rig.onDisk(n) shouldBe true))
       withClue("the entry left once the account was complete: ")(rig.progress.hasExcluded shouldBe false)
     }
