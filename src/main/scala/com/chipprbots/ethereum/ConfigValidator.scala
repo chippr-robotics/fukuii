@@ -234,6 +234,8 @@ object ConfigValidator extends Logger:
     *   - `sync.snap-sync.storage-scheme`, whatever its value: deleted. SNAP writes the position rows on every network.
     *   - `state.path-live = false`: the hash layout asked for. `true`, the shipped value, is taken until C8b deletes
     *     the key.
+    *   - `pruning.mode = "inmemory"`: the hash layout's node cache, retired. Refused here with the other keys, before
+    *     the node is built, rather than by the pruning reader's exception.
     */
   def removedStateLayoutErrors(config: TypesafeConfig): List[String] =
     val scheme = Option.when(config.hasPathOrNull("sync.snap-sync.storage-scheme"))(
@@ -246,7 +248,13 @@ object ConfigValidator extends Logger:
         "layout is the only one. Remove the key. A data directory of the hash layout cannot be used: the node syncs its " +
         "state again."
     )
-    scheme.toList ++ layout
+    val inMemory = Option.when(
+      config.hasPath("pruning.mode") && config.getString("pruning.mode").trim.equalsIgnoreCase("inmemory")
+    )(
+      "fukuii.pruning.mode = \"inmemory\" was retired in 0.17.0: the unified state layout has no cache that defers " +
+        "state. Set pruning.mode to \"basic\" (the default) or \"archive\"."
+    )
+    scheme.toList ++ layout ++ inMemory
 
   /** One warning for each removed fast-sync key that `config` (a `fukuii` block) still sets, and one for
     * [[LegacyRecoveryScanKey]] set to any value.
