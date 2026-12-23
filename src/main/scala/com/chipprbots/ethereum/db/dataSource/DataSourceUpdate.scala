@@ -33,3 +33,12 @@ case class DataSourceUpdateOptimized(
     toRemove: Seq[Array[Byte]],
     toUpsert: Seq[(Array[Byte], Array[Byte])]
 ) extends DataUpdate
+
+/** Deletes every key in `[fromKey, untilKey)` (unsigned byte order) of `namespace`, in the batch it is part of: what
+  * [[DataSource.deleteRange]] does in a write of its own. The updates of a batch apply in their order, so a key written
+  * after this one in the same batch stays.
+  *
+  * One range tombstone in RocksDB, whatever the range holds. Ranges that overlap many times over make its reads of the
+  * column family dear: a caller that deletes as it goes gives each range once, from where the last one ended.
+  */
+case class DataSourceRangeDelete(namespace: Namespace, fromKey: Array[Byte], untilKey: Array[Byte]) extends DataUpdate

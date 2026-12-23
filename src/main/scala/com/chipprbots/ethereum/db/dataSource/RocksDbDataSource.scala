@@ -15,6 +15,7 @@ import org.rocksdb.*
 
 import com.chipprbots.ethereum.db.dataSource.DataSource.*
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource.*
+import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.utils.TryWithResources.withResources
 
@@ -23,7 +24,7 @@ class RocksDbDataSource(
     private val rocksDbConfig: RocksDbConfig,
     private var readOptions: ReadOptions,
     private var dbOptions: DBOptions,
-    private var cfOptions: ColumnFamilyOptions,
+    private var cfOptions: Seq[ColumnFamilyOptions],
     private val nameSpaces: Seq[Namespace],
     private var handles: Map[Namespace, ColumnFamilyHandle],
     private var statistics: Option[Statistics],
@@ -512,6 +513,11 @@ class RocksDbDataSource(
                 batch.delete(handles(namespace), key)
               }
               toUpsert.foreach { case (k, v) => batch.put(handles(namespace), k, v) }
+
+            case DataSourceRangeDelete(namespace, fromKey, untilKey) =>
+              // RocksDB takes a range that ends before it begins for corruption when it is applied
+              if java.util.Arrays.compareUnsigned(fromKey, untilKey) < 0 then
+                batch.deleteRange(handles(namespace), fromKey, untilKey)
           }
           db.write(writeOptions, batch)
         }
@@ -732,7 +738,7 @@ class RocksDbDataSource(
         // 3. Free db options and column families options
         readOptions.close()
         dbOptions.close()
-        cfOptions.close()
+        cfOptions.foreach(_.close())
         // 4. Free the Statistics handle (spec 002 US2), if statistics were enabled.
         statistics.foreach(_.close())
         statistics = None
@@ -1032,7 +1038,7 @@ object RocksDbDataSource extends Logger:
       handles: mutable.Buffer[ColumnFamilyHandle],
       readOptions: ReadOptions,
       dbOptions: DBOptions,
-      cfOptions: ColumnFamilyOptions,
+      cfOptions: Seq[ColumnFamilyOptions],
       statistics: Option[Statistics],
       memory: MemoryResources
   )
@@ -1172,9 +1178,20 @@ object RocksDbDataSource extends Logger:
           .setTableFormatConfig(tableCfg)
       acquired += cfOpts
 
+      // The changeset records (spec 018 data-model 4.1) are written once, read at a move of the head and deleted some
+      // hundred blocks later: LZ4 at every level, the bottommost too, where the shared options spend ZSTD.
+      val changesetOpts =
+        new ColumnFamilyOptions()
+          .setCompressionType(CompressionType.LZ4_COMPRESSION)
+          .setBottommostCompressionType(CompressionType.LZ4_COMPRESSION)
+          .setLevelCompactionDynamicLevelBytes(levelCompaction)
+          .setTableFormatConfig(tableCfg)
+      acquired += changesetOpts
+
       val cfDescriptors = List(new ColumnFamilyDescriptor(RocksDB.DEFAULT_COLUMN_FAMILY, cfOpts)) ++ namespaces.map {
         namespace =>
-          new ColumnFamilyDescriptor(namespace.toArray, cfOpts)
+          val opts = if namespace == Namespaces.StateChangesetNamespace then changesetOpts else cfOpts
+          new ColumnFamilyDescriptor(namespace.toArray, opts)
       }
 
       val columnFamilyHandleList = mutable.Buffer.empty[ColumnFamilyHandle]
@@ -1197,7 +1214,7 @@ object RocksDbDataSource extends Logger:
 
       log.info(s"Successfully opened RocksDB at path: $path with ${columnFamilyHandleList.size} column family handles")
 
-      OpenedDb(db, columnFamilyHandleList, readOptions, options, cfOpts, statistics, memory)
+      OpenedDb(db, columnFamilyHandleList, readOptions, options, Seq(cfOpts, changesetOpts), statistics, memory)
     catch
       case error: RocksDbDataSourceException =>
         closeAllQuietly(acquired, error)
