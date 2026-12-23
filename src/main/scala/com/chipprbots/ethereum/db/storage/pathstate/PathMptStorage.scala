@@ -46,8 +46,10 @@ import com.chipprbots.ethereum.vm.ImportProfile
   * '''The node cache''' (B-1140, [[PathNodeCache]]). A read that neither the layer nor the view's own layers and index
   * answer, on a view whose epoch has not moved, is asked of the cache first: a hit is the row on disk now, verified
   * against the same hash, so it is the answer the read of the row would give. Only such a read puts what it found, and
-  * only a reader that fills (`fills`): a scan, and a peer served a state, look and do not put. Every fault is the
-  * row's: a hole, another node, a view that has moved, a layer that is inconsistent. None of them is ever kept.
+  * only a reader that fills (`fills`): a peer served the state of a block behind the head looks and does not put. Every
+  * other reader fills, a checkpoint export too: its walk can push execution's deeper nodes out, while the account
+  * trie's top levels keep a part of the budget of their own. Every fault is the row's: a hole, another node, a view
+  * that has moved, a layer that is inconsistent. None of them is ever kept.
   */
 final class PathMptStorage private (
     view: StateView,
@@ -234,11 +236,7 @@ object PathMptStorage:
   /** `view` under a fresh layer for a block that is to commit: the layer of [[throwaway]], which also records in
     * `changes` what the block does to each position.
     */
-  private[pathstate] def staged(
-      view: StateView,
-      changes: StagedChanges,
-      cache: Option[PathNodeCache] = None
-  ): MptStorage =
+  private[pathstate] def staged(view: StateView, changes: StagedChanges, cache: Option[PathNodeCache]): MptStorage =
     new PathMptStorage(view, Some(new Layer(Some(changes))), None, cache, fills = true)
 
   private def readOnlyView: UnsupportedOperationException =

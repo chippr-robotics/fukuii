@@ -589,11 +589,6 @@ final class PathStateStorage(
   /** `block`'s state for a reader that writes nothing. */
   def readOnly(block: BlockRef): MptStorage = PathMptStorage.readOnly(view(block), nodeCache)
 
-  /** [[readOnly]] for a reader that walks a state through, or serves it: it is answered from the node cache and puts
-    * nothing in it, so that it does not push out what execution reads.
-    */
-  def readOnlyForScan(block: BlockRef): MptStorage = PathMptStorage.readOnly(view(block), nodeCache, fills = false)
-
   /** The state of the anchor, or of a block '''behind it''' that its changeset records lead back to, for a reader that
     * writes nothing: a block of the anchor's own chain, read through the records and never through an executed block
     * that is kept beside the disk. So what a caller finds by a block's number on the canonical chain is that block's
@@ -717,10 +712,6 @@ final class PathStateStorage(
     *   (`askAgain`), when as many reads behind the anchor as may be are in flight
     */
   def readOnlyInScope(block: BlockRef): MptStorage = PathMptStorage.readOnly(viewInScope(block), nodeCache)
-
-  /** [[readOnlyInScope]] for a reader that walks a state through: it puts nothing in the node cache. */
-  def readOnlyInScopeForScan(block: BlockRef): MptStorage =
-    PathMptStorage.readOnly(viewInScope(block), nodeCache, fills = false)
 
   /** [[readOnlyInScope]] for an execution that commits nothing (`eth_call`, a simulation, a trace at a block of the
     * chain): what it persists is kept beside the view, read back by that execution, and dropped with the storage.
