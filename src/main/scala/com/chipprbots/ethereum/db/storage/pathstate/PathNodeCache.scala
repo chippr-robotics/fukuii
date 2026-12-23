@@ -1,0 +1,225 @@
+package com.chipprbots.ethereum.db.storage.pathstate
+
+import java.util.Arrays
+import java.util.concurrent.atomic.AtomicLong
+
+import com.chipprbots.ethereum.db.storage.DecodedNodeCache
+import com.chipprbots.ethereum.mpt.MptNode
+import com.chipprbots.ethereum.utils.ByteBoundedLru
+import com.chipprbots.ethereum.utils.StateReadCacheConfig
+
+/** Verified, decoded trie nodes of the unified layout by '''position''' (B-1140): what the row at a position of CF `t`
+  * or CF `u` held when this process last read it, and the hash it was verified against. A hit spares a read of
+  * [[PathMptStorage]] the RocksDB get, the keccak of the row and its decode.
+  *
+  * '''What a hit means.''' The row at the position is, right now, the node with that hash. It holds because of three
+  * rules:
+  *   - '''Every in-place write evicts what it writes.''' A write of rows goes through the clock ([[StateMoveLog]]):
+  *     `inFlight` evicts the positions of its move ([[StateMove.pre]] names every position its batch writes, the same
+  *     invariant a view's reads rely on), and `inFlightBarrier` and `inFlightToNoState` clear the cache. The eviction
+  *     happens after the epoch has turned odd and before the batch is written.
+  *   - '''Only a read of the disk made at the view's own epoch is put''' ([[PathMptStorage]]): the epoch is checked
+  *     after the read and again after the put, and an entry whose recheck fails is removed. So a reader that read a row
+  *     just before a batch rewrote it either finds the epoch moved and removes its entry, or put it before the writer's
+  *     eviction, which then removes it.
+  *   - '''A hit is taken only on a view whose epoch has not moved''', and only where the view's layers and reverse
+  *     index say nothing of the position: where the view would read the row as it is on disk now.
+  *
+  * '''What a hit can hide.''' A cached node can mask a row that is missing or damaged on disk until the entry is
+  * evicted (a write of that row through the clock, a clear, a barrier, the LRU) or the node restarts: the answer is
+  * still the node the parent names, by its hash, but no fault is raised for the row. A row can only be in that state if
+  * something changed the disk outside this process's writers. So fault injection (`StateFaultInjection`, EG-5) must run
+  * on a stopped node, and the check that follows it on a node started after it.
+  *
+  * The rows written without the clock are written while there is no anchor, so while no view exists: SNAP's ranges and
+  * healing, a checkpoint import, the range deletes of a clear (data-model 7.4). Each of those ends in a hand-off, a
+  * barrier that clears the cache, or follows a clear that did. A hit can disagree with the disk only when the disk was
+  * changed outside this process's writers, which is corruption, and the answer is then still the node the parent names,
+  * by its hash. That is why every reader whose purpose is to find what is on disk reads the rows directly: the audit
+  * (`rawRowsAt`), the recovery scans ([[DirectRowMptStorage]]), a repair and a delete of a bad row (`AnchorReach`,
+  * `readNoFill`), a presence probe (`rawNodesAt`, `holdsNodeAt`) and the hand-off's root check.
+  *
+  * '''Why the position and not the hash alone.''' A node's content is fixed by its hash, so for the bytes the hash
+  * would do. But on this layout each trie has its rows of its own (`nodesSharedAcrossTries = false`): two accounts with
+  * the same storage have the same nodes at two sets of rows. Keyed by hash, a node read under one owner would answer
+  * for the other owner's row, which nobody read and which may be a hole (spec 022 V3). And an entry by position is
+  * replaced in place when the row changes, and evicted by the position a write names.
+  *
+  * '''Memory and eviction.''' One process-wide budget (`state-read-caches.path-node-cache-bytes`), weighed as
+  * [[DecodedNodeCache.weigh]] does (8x the RLP and a header) plus the key and its entry. It is two LRUs: three quarters
+  * for the account trie's nodes at depth 0 to 4 (69,905 positions at most), which every account lookup passes, and the
+  * rest for every other node. Random lookups, scans and storage tries churn the second and never the first.
+  *
+  * Thread-safe: each LRU is one monitor, held for a map operation.
+  */
+final class PathNodeCache private (private val segments: PathNodeCache.Segments, owner: Long):
+  import PathNodeCache.*
+
+  /** Bumped by every [[clear]]: a key carries the era in force when the key was made, so a clear leaves the shared LRUs
+    * to drop what was kept before it. The era is read at the put, not at the read: an entry put after a clear by a read
+    * that began before it lands under the new era. What removes that entry is the epoch recheck of [[putChecked]],
+    * which holds because [[clear]] is only called by the clock with the epoch already made odd (`inFlightBarrier`,
+    * `inFlightToNoState`), so the reader's view has moved by the time it rechecks.
+    */
+  private val era = new AtomicLong
+
+  private def keyOf(position: PositionKey): Key = Key(owner, era.get, position)
+
+  private def segmentOf(position: PositionKey): ByteBoundedLru[Key, Entry] =
+    if position.owner.isEmpty && depthOf(position) <= UpperDepth then segments.upper else segments.lower
+
+  /** The node at `position`, if it is cached and is the node `hash` names; else null. */
+  private[pathstate] def get(position: PositionKey, hash: Array[Byte]): MptNode | Null =
+    val held = segmentOf(position).getOrNull(keyOf(position))
+    if held != null && Arrays.equals(held.hash, hash) then
+      stats.hits.incrementAndGet()
+      held.node
+    else
+      stats.misses.incrementAndGet()
+      null
+
+  /** Keeps `node`, read from the row at `position` and verified against `hash`. The caller has checked that the read
+    * was of the disk at its view's epoch, and checks it again after this returns ([[PathMptStorage]]).
+    */
+  private[pathstate] def put(position: PositionKey, hash: Array[Byte], node: MptNode): Unit =
+    segmentOf(position).put(keyOf(position), Entry(hash.clone(), node))
+    stats.puts.incrementAndGet()
+
+  /** [[put]], for a read of the rows made through a view: only while `unmoved` (the view's epoch is the clock's) holds
+    * before the put, and removed again when it no longer holds after it. A batch that turned the epoch odd before the
+    * put evicted before the entry was there, and the recheck removes it; one that turns it after the recheck finds the
+    * entry and evicts it.
+    */
+  private[pathstate] def putChecked(
+      position: PositionKey,
+      hash: Array[Byte],
+      node: MptNode,
+      unmoved: () => Boolean
+  ): Unit =
+    if unmoved() then
+      put(position, hash, node)
+      if !unmoved() then remove(position)
+
+  /** Forgets what is kept for `position`: its row is being written, or a read of it was made across a write. */
+  private[pathstate] def remove(position: PositionKey): Unit = segmentOf(position).remove(keyOf(position))
+
+  /** [[remove]] for each of `positions`: the rows a batch is about to write. */
+  private[pathstate] def evict(positions: Iterable[PositionKey]): Unit =
+    var n = 0L
+    positions.foreach { position =>
+      remove(position)
+      n += 1
+    }
+    stats.invalidated.addAndGet(n)
+
+  /** Forgets everything kept for this store: every row may change, or none is held. */
+  private[pathstate] def clear(): Unit =
+    era.incrementAndGet()
+    stats.clears.incrementAndGet()
+
+  /** Whether `position` falls in the protected upper part ([[UpperDepth]]); for tests. */
+  private[pathstate] def isUpper(position: PositionKey): Boolean = segmentOf(position) eq segments.upper
+
+object PathNodeCache:
+
+  /** The account trie's deepest level that is kept in the upper part: depth 0 to 4, 1 + 16 + 256 + 4,096 + 65,536 =
+    * 69,905 positions at most.
+    */
+  val UpperDepth: Int = 4
+
+  /** The upper part's share of the budget. Full branches at depth 0 to 4 weigh about 320 MB; on the default 384 MiB
+    * budget this keeps depth 0 to 3 whole (about 20 MB) and most of depth 4.
+    */
+  val UpperShare: Double = 0.75
+
+  /** What a key and its entry cost beyond the node: the key's object and array (a tag, an owner, a path: up to 66
+    * bytes), the 32-byte hash and its array, the LRU's map entry and soft reference.
+    */
+  val EntryOverhead: Long = 320L
+
+  private[pathstate] def weigh(entry: Entry): Long = DecodedNodeCache.weigh(entry.node) + EntryOverhead
+
+  /** The number of nibbles of a position's path, from its hex-prefix encoding (as a non-leaf). */
+  private[pathstate] def depthOf(position: PositionKey): Int =
+    val hp = position.hp
+    if hp.isEmpty then 0 else (hp.length - 1) * 2 + ((hp(0) >> 4) & 1)
+
+  final private[pathstate] case class Entry(hash: Array[Byte], node: MptNode)
+
+  /** The position, as one array: a tag for the trie's kind, the owner for a storage trie, then the hex-prefix path. The
+    * tag keeps a path of the account trie from ever equalling an owner and a path.
+    */
+  final private[pathstate] class Key(val owner: Long, val era: Long, val bytes: Array[Byte]):
+    private val hashed: Int =
+      31 * (31 * java.lang.Long.hashCode(owner) + java.lang.Long.hashCode(era)) + Arrays.hashCode(bytes)
+    override def hashCode: Int = hashed
+    override def equals(that: Any): Boolean = that match // java.lang.Object.equals signature is fixed by the JVM
+      case k: Key =>
+        (k eq this) || (k.hashed == hashed && k.owner == owner && k.era == era && Arrays.equals(k.bytes, bytes))
+      case _ => false
+
+  private[pathstate] object Key:
+    def apply(owner: Long, era: Long, position: PositionKey): Key =
+      val hp = position.hp
+      val bytes = position.owner match
+        case None =>
+          val a = new Array[Byte](1 + hp.length)
+          hp.copyToArray(a, 1)
+          a
+        case Some(trie) =>
+          val a = new Array[Byte](1 + trie.length + hp.length)
+          a(0) = 1
+          trie.copyToArray(a, 1)
+          hp.copyToArray(a, 1 + trie.length)
+          a
+      new Key(owner, era, bytes)
+
+  final private[pathstate] class Segments(val upper: ByteBoundedLru[Key, Entry], val lower: ByteBoundedLru[Key, Entry]):
+    def maxBytes: Long = upper.maxBytes + lower.maxBytes
+    def sizeBytes: Long = upper.sizeBytes + lower.sizeBytes
+    def entries: Long = upper.entries.toLong + lower.entries
+    def evictions: Long = upper.evictions + lower.evictions
+
+  private def segments(maxBytes: Long, strong: Boolean): Segments =
+    val upper = (maxBytes * UpperShare).toLong
+    new Segments(
+      new ByteBoundedLru[Key, Entry](upper, weigh, strong),
+      new ByteBoundedLru[Key, Entry](maxBytes - upper, weigh, strong)
+    )
+
+  /** What every cache of the process has done since it started: what the metrics read (`db.state.node-cache.*`). */
+  final class Stats:
+    val hits = new AtomicLong
+    val misses = new AtomicLong
+    val puts = new AtomicLong
+    val invalidated = new AtomicLong
+    val clears = new AtomicLong
+
+  val stats: Stats = new Stats
+
+  private val owners = new AtomicLong
+
+  /** One budget for the whole process, so that it bounds the heap however many stores there are (a test builds
+    * hundreds).
+    */
+  private lazy val shared: Segments =
+    segments(StateReadCacheConfig.pathNodeCacheBytes, StateReadCacheConfig.pathNodeCacheStrong)
+
+  /** The bytes, entries and evictions of the process-wide budget, for the metrics. */
+  def sharedBytes: Long = shared.sizeBytes
+  def sharedEntries: Long = shared.entries
+  def sharedEvictions: Long = shared.evictions
+
+  /** A cache for one [[PathStateStorage]] on the process-wide budget; `None` when that budget is 0. Two stores never
+    * see each other's entries: each has an owner of its own.
+    */
+  def forStorage(): Option[PathNodeCache] =
+    Option.when(shared.maxBytes > 0)(new PathNodeCache(shared, owners.incrementAndGet()))
+
+  /** A cache with a budget of its own, for a test that measures it. */
+  private[pathstate] def withOwnBudget(maxBytes: Long, strong: Boolean = true): PathNodeCache =
+    new PathNodeCache(segments(maxBytes, strong), owners.incrementAndGet())
+
+  /** The bytes and entries a cache made by [[withOwnBudget]] holds, and its evictions; for tests. */
+  private[pathstate] def usage(cache: PathNodeCache): (Long, Long, Long) =
+    (cache.segments.sizeBytes, cache.segments.entries, cache.segments.evictions)

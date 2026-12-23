@@ -78,6 +78,7 @@ object StateReadCacheConfig:
     ("code-cache-bytes", 256L * 1024 * 1024, 0.05),
     ("code-size-cache-bytes", 64L * 1024 * 1024, 0.02),
     ("decoded-node-cache-bytes", 96L * 1024 * 1024, 0.04),
+    ("path-node-cache-bytes", 384L * 1024 * 1024, 0.10),
     ("jumpdest-cache-bytes", 32L * 1024 * 1024, 0.01),
     ("jumpdest-block-memo-bytes", 64L * 1024 * 1024, 0.02)
   )
@@ -121,6 +122,7 @@ object StateReadCacheConfig:
   lazy val codeCacheStrong: Boolean = resolved("code-cache-bytes").explicit
   lazy val codeSizeCacheStrong: Boolean = resolved("code-size-cache-bytes").explicit
   lazy val decodedNodeCacheStrong: Boolean = resolved("decoded-node-cache-bytes").explicit
+  lazy val pathNodeCacheStrong: Boolean = resolved("path-node-cache-bytes").explicit
 
   /** Process-wide budget of the execution-side code cache (all `EvmCodeStorage` instances share it); 0 disables it. At
     * most 5% of the max heap unless the key is set explicitly (then up to 50%).
@@ -136,6 +138,12 @@ object StateReadCacheConfig:
     * it. At most 4% of the max heap by default.
     */
   lazy val decodedNodeCacheBytes: Long = resolved("decoded-node-cache-bytes").bytes
+
+  /** Process-wide budget of the unified layout's cache of verified trie nodes by position (`PathNodeCache`), in
+    * estimated retained bytes; 0 disables it. 384 MiB, at most 10% of the max heap by default: on a 4 GB heap it holds
+    * the account trie's top five levels (69,905 positions, about 4.6 KB each when full) in its upper three quarters.
+    */
+  lazy val pathNodeCacheBytes: Long = resolved("path-node-cache-bytes").bytes
 
   /** Entries one world's base-trie read memos may hold in total; 0 disables them. At most one entry per 32 KiB of max
     * heap (about 150 bytes each, so under 0.5%).

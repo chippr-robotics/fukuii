@@ -54,12 +54,16 @@ import com.chipprbots.ethereum.utils.LazyLogger
   *   how many state moves a view outlives (`state.overlay.max-view-age-moves`)
   * @param settings
   *   what a commit is bounded by, keeps and reports
+  * @param nodeCache
+  *   verified nodes by position, which the reads of execution and of RPC go through (B-1140, [[PathNodeCache]]); the
+  *   clock evicts what every in-place write writes. `None` reads every node from its row
   */
 final class PathStateStorage(
     rows: PathNodeStorage,
     appState: AppStateStorage,
     maxViewAgeMoves: Int = 8,
-    settings: PathStateStorage.CommitSettings = PathStateStorage.CommitSettings()
+    settings: PathStateStorage.CommitSettings = PathStateStorage.CommitSettings(),
+    nodeCache: Option[PathNodeCache] = PathNodeCache.forStorage()
 ) extends LazyLogger
     with PositionRepairs:
   import PathStateStorage.*
@@ -70,7 +74,8 @@ final class PathStateStorage(
   private val changesets = new ChangesetStorage(dataSource)
 
   /** The clock of in-place moves, started from the anchor the datadir holds. */
-  val clock: StateMoveLog = new StateMoveLog(maxViewAgeMoves, appState.getStateAnchor(), settings.maxMoveLogBytes)
+  val clock: StateMoveLog =
+    new StateMoveLog(maxViewAgeMoves, appState.getStateAnchor(), settings.maxMoveLogBytes, nodeCache)
 
   /** The lock of the in-place writers (data-model 7.0). */
   val lock: StateLock = new StateLock
@@ -579,10 +584,10 @@ final class PathStateStorage(
   /** An execution is staged on `view`: the layers it reads through are in use (data-model 6.4). */
   private def staged(parent: BlockRef, view: StateView): PathStagedState =
     overlay.used(view.layers)
-    new PathStagedState(parent, view)
+    new PathStagedState(parent, view, nodeCache)
 
   /** `block`'s state for a reader that writes nothing. */
-  def readOnly(block: BlockRef): MptStorage = PathMptStorage.readOnly(view(block))
+  def readOnly(block: BlockRef): MptStorage = PathMptStorage.readOnly(view(block), nodeCache)
 
   /** The state of the anchor, or of a block '''behind it''' that its changeset records lead back to, for a reader that
     * writes nothing: a block of the anchor's own chain, read through the records and never through an executed block
@@ -600,7 +605,8 @@ final class PathStateStorage(
     *   when the calling thread holds the state lock
     */
   private[pathstate] def readOnlyBehind(block: BlockRef, reader: Reader): MptStorage =
-    PathMptStorage.readOnly(viewBehind(block, reader))
+    // a peer is served a state, and a state behind the head is read by no execution: neither fills the node cache
+    PathMptStorage.readOnly(viewBehind(block, reader), nodeCache, fills = false)
 
   /** [[readOnlyBehind]] for a peer that is served a state by its root: one request at a time, each done with its state
     * before the next is taken, so that what peers hold is one state. Whoever reads otherwise reads in a scope
@@ -705,13 +711,13 @@ final class PathStateStorage(
     *   as [[readOnlyBehind]]; when `block` is behind the anchor and the caller is in no scope; and, to be asked again
     *   (`askAgain`), when as many reads behind the anchor as may be are in flight
     */
-  def readOnlyInScope(block: BlockRef): MptStorage = PathMptStorage.readOnly(viewInScope(block))
+  def readOnlyInScope(block: BlockRef): MptStorage = PathMptStorage.readOnly(viewInScope(block), nodeCache)
 
   /** [[readOnlyInScope]] for an execution that commits nothing (`eth_call`, a simulation, a trace at a block of the
     * chain): what it persists is kept beside the view, read back by that execution, and dropped with the storage.
     * Nothing is written, no layer is kept, and no layer is read through or counted as used.
     */
-  def throwawayInScope(block: BlockRef): MptStorage = PathMptStorage.throwaway(viewInScope(block))
+  def throwawayInScope(block: BlockRef): MptStorage = PathMptStorage.throwaway(viewInScope(block), nodeCache)
 
   private def viewInScope(block: BlockRef): StateView =
     def counted(anchor: BlockRef): Unit = ReadScope.ambient match
@@ -758,7 +764,7 @@ final class PathStateStorage(
   /** `block`'s state for an execution that commits nothing: what it persists is kept beside the view and dropped with
     * the storage (`eth_call`, a simulation, a trace, a payload being built).
     */
-  def throwaway(block: BlockRef): MptStorage = PathMptStorage.throwaway(view(block))
+  def throwaway(block: BlockRef): MptStorage = PathMptStorage.throwaway(view(block), nodeCache)
 
   /** A reader of `parent`'s state for the access-list prefetch, or `None` when that state cannot be viewed: a prefetch
     * only warms caches, and a block whose parent is not the anchor simply executes without one.
@@ -769,7 +775,7 @@ final class PathStateStorage(
       budgetBytes: Long,
       onLoaded: ByteString => Unit
   ): Option[PrefetchNodeReader] =
-    try Some(PathPrefetchReader(view(parent), cache, budgetBytes, onLoaded))
+    try Some(PathPrefetchReader(view(parent), cache, budgetBytes, onLoaded, nodeCache))
     catch case _: StateFault => None
 
   /** Whether `blockHash` is the block whose state the disk holds: its changes are committed and in force. */
