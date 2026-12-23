@@ -43,6 +43,10 @@ import com.chipprbots.ethereum.metrics.Metrics
   *   - `db.state.attempt.age.seconds`: how long the oldest adoption that holds the changeset records has been open, 0
   *     when none is (B-462). While one is open every other writer of the head is refused, asking again (`StateBusy`);
   *     one that stays open for minutes is stuck
+  *   - `db.state.node-cache.hits`, `.misses`: reads of the rows the node cache answered, and those it did not (B-1140,
+  *     [[PathNodeCache]]); `.puts`: nodes it was given; `.invalidated`: positions evicted because a batch writes them;
+  *     `.clears`: times it was emptied (a clear, a hand-off, a barrier); `.evictions`: entries dropped to stay in its
+  *     budget; `.bytes`, `.entries`: what it holds, process-wide
   *
   * `db.state.anchor.lag.blocks` and `db.state.commit.degraded` arrive with what gives them a value other than zero: the
   * block importer's wiring and the overlay.
@@ -117,6 +121,16 @@ object StateMetrics extends PathStateStorage.CommitObserver:
         .map(kind => kind -> metrics.registry.counter(escalationsName, "kind", kind.text))
         .toMap
     val escalationsSuppressed: Counter = metrics.counter("db.state.recovery.escalations.suppressed")
+
+    // B-1140: the node cache, process-wide
+    metrics.functionCounter("db.state.node-cache.hits", () => PathNodeCache.stats.hits.get.toDouble)
+    metrics.functionCounter("db.state.node-cache.misses", () => PathNodeCache.stats.misses.get.toDouble)
+    metrics.functionCounter("db.state.node-cache.puts", () => PathNodeCache.stats.puts.get.toDouble)
+    metrics.functionCounter("db.state.node-cache.invalidated", () => PathNodeCache.stats.invalidated.get.toDouble)
+    metrics.functionCounter("db.state.node-cache.clears", () => PathNodeCache.stats.clears.get.toDouble)
+    metrics.functionCounter("db.state.node-cache.evictions", () => PathNodeCache.sharedEvictions.toDouble)
+    metrics.gauge("db.state.node-cache.bytes", () => PathNodeCache.sharedBytes.toDouble)
+    metrics.gauge("db.state.node-cache.entries", () => PathNodeCache.sharedEntries.toDouble)
 
     val pivotOffTheBranch: Counter = metrics.counter("db.state.recovery.pivot-requirement.attempts")
     val pivotRequirementEnded: Counter = metrics.counter("db.state.recovery.pivot-requirement.dropped")

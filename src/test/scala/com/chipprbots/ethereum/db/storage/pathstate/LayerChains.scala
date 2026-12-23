@@ -51,7 +51,8 @@ trait LayerChains:
   final class Chain(
       settings: CommitSettings = CommitSettings(),
       maxViewAgeMoves: Int = 8,
-      val source: EphemDataSource = EphemDataSource()
+      val source: EphemDataSource = EphemDataSource(),
+      nodeCache: Option[PathNodeCache] = PathNodeCache.forStorage()
   ):
     val hashed = new HashedState
     val first: BlockRef = block(1, hashed.root)
@@ -59,7 +60,7 @@ trait LayerChains:
     val appState = new AppStateStorage(source)
     writeState(rows, hashed.positions())
     appState.putStateAnchor(first).commit()
-    val state = new PathStateStorage(rows, appState, maxViewAgeMoves, settings)
+    val state = new PathStateStorage(rows, appState, maxViewAgeMoves, settings, nodeCache)
     val records = new ChangesetStorage(source)
 
     def disk: Disk = allRows(rows)

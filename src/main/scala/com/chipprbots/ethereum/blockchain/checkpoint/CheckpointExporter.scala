@@ -202,7 +202,7 @@ final class CheckpointExporter(
     * behind it is. It is the state that is not held, and no node of it is missing, so it is the error for that.
     */
   private def stateOf(header: BlockHeader): Either[ExportError, MptStorage] =
-    try Right(blockchainReader.stateAt(header))
+    try Right(blockchainReader.stateForScanAt(header))
     catch case fault: StateFault => Left(StateNotHeld(header.number.value, behind(header, fault)))
 
   /** What is said of a state that is not held. The cause is read from the fault's type, never from its message: only a

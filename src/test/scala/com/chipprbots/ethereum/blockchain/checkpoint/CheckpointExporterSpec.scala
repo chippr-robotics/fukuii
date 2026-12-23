@@ -519,7 +519,7 @@ class CheckpointExporterSpec
         s.blockAccessListStorage,
         Some(new PathStateStorage(new PathNodeStorage(rows), new AppStateStorage(rows)))
       ):
-        override def stateAt(of: BlockHeader): MptStorage = handing(super.stateAt(of))
+        override def stateForScanAt(of: BlockHeader): MptStorage = handing(super.stateForScanAt(of))
 
     def exporterOnPositions(chosen: ChosenState): CheckpointExporter =
       new CheckpointExporter(

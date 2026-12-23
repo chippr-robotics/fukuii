@@ -71,6 +71,16 @@ class BlockchainReader(
       resolved(state, block)(state.readOnly, state.readOnlyInScope)
     }
 
+  /** [[stateAt]] for a reader that walks the whole state (a checkpoint export): on the unified layout it is answered
+    * from the node cache and puts nothing in it (B-1140), so that it does not push out what execution reads. With the
+    * guard off it is [[stateAt]].
+    */
+  def stateForScanAt(header: BlockHeader): MptStorage =
+    pathState.fold(stateStorage.getReadOnlyStorage) { state =>
+      val block = refOf(header)
+      resolved(state, block)(state.readOnlyForScan, state.readOnlyInScopeForScan)
+    }
+
   /** One look at whether a forward layer holds `block`, then a view by the way that look chose. During a catch-up a
     * layer is taken away (the least recently used of `max-forward-layers`, or passed by the anchor) between the look
     * and the view, and the view then says the block is not held although the records still lead to it (B-597). So a
@@ -162,7 +172,7 @@ class BlockchainReader(
           // the disk may move between the lookup and the view: a state that is no longer held is not served
           try
             Some(
-              if block == held then state.readOnly(held) else state.readOnlyForPeer(block)
+              if block == held then state.readOnlyForScan(held) else state.readOnlyForPeer(block)
             )
           catch case _: StateFault => None
         }

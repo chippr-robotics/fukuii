@@ -16,6 +16,7 @@ import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.mpt.MptNode
 import com.chipprbots.ethereum.mpt.MptTraversals
 import com.chipprbots.ethereum.mpt.NibblePath
+import com.chipprbots.ethereum.vm.ImportProfile
 
 /** The trie-node storage of one [[StateView]] of the position-keyed store: a node is found at the position its trie
   * looks for it, and verified against the hash its parent holds (spec 018 data-model 6.2, 6.3, 9).
@@ -41,14 +42,23 @@ import com.chipprbots.ethereum.mpt.NibblePath
   *
   * A block's own commit (its changes by position, its replaced storage tries, one batch) is the staged layer of C3b,
   * which adds to the layer here.
+  *
+  * '''The node cache''' (B-1140, [[PathNodeCache]]). A read that neither the layer nor the view's own layers and index
+  * answer, on a view whose epoch has not moved, is asked of the cache first: a hit is the row on disk now, verified
+  * against the same hash, so it is the answer the read of the row would give. Only such a read puts what it found, and
+  * only a reader that fills (`fills`): a scan, and a peer served a state, look and do not put. Every fault is the
+  * row's: a hole, another node, a view that has moved, a layer that is inconsistent. None of them is ever kept.
   */
 final class PathMptStorage private (
     view: StateView,
     layer: Option[PathMptStorage.Layer],
-    scope: Option[Option[ByteString]]
+    scope: Option[Option[ByteString]],
+    cache: Option[PathNodeCache],
+    fills: Boolean
 ) extends MptStorage:
 
-  override def forOwner(owner: Option[ByteString]): MptStorage = new PathMptStorage(view, layer, Some(owner))
+  override def forOwner(owner: Option[ByteString]): MptStorage =
+    new PathMptStorage(view, layer, Some(owner), cache, fills)
 
   /** Each account has a storage trie of its own here: one found whole says nothing of another with the same root. */
   override def nodesSharedAcrossTries: Boolean = false
@@ -78,7 +88,34 @@ final class PathMptStorage private (
 
   /** The node at `position` in the view, which must be the one `hash` names. */
   private def stored(position: PositionKey, hash: Array[Byte]): MptNode =
-    view.readFrom(position) match
+    view.aboveDisk(position) match
+      case Some((answer, source)) => judged(position, hash, answer, source)
+      case None =>
+        cache match
+          case Some(nodes) if view.unmoved =>
+            val hit = nodes.get(position, hash)
+            if hit != null then
+              ImportProfile.nodeHit(ByteString.fromArrayUnsafe(hash))
+              hit
+            else
+              val node = judged(position, hash, view.fromDisk(position), StateView.Source.Disk)
+              ImportProfile.nodeMiss()
+              // The read was of the rows as they are now only if the epoch is still the view's after it. Checked again
+              // after the put: a batch that began in between may have evicted this position before the put landed.
+              if fills && view.unmoved then
+                nodes.put(position, hash, node)
+                if !view.unmoved then nodes.remove(position)
+              node
+          case _ => judged(position, hash, view.fromDisk(position), StateView.Source.Disk)
+
+  /** What the view gave for `position`, from `source`, judged against `hash`. */
+  private def judged(
+      position: PositionKey,
+      hash: Array[Byte],
+      answer: Option[Array[Byte]],
+      from: StateView.Source
+  ): MptNode =
+    (answer, from) match
       // What a layer or the reverse index says does not change, and the hash was read through this same view: asked
       // again, it is the same. It is never a missing node: that is fetched and written to the row, and the row is
       // another state's (beacon).
@@ -188,17 +225,25 @@ object PathMptStorage:
   final private[pathstate] class Layer(val changes: Option[StagedChanges] = None):
     val byHash = new ConcurrentHashMap[ByteString, Array[Byte]]()
 
-  /** `view` as a storage nothing can be written to. */
-  def readOnly(view: StateView): MptStorage = new PathMptStorage(view, None, None)
+  /** `view` as a storage nothing can be written to, reading through `cache` and, when `fills`, putting into it what it
+    * reads from the rows.
+    */
+  def readOnly(view: StateView, cache: Option[PathNodeCache] = None, fills: Boolean = true): MptStorage =
+    new PathMptStorage(view, None, None, cache, fills)
 
   /** `view` under a fresh layer that takes an execution's writes and is dropped with it. */
-  def throwaway(view: StateView): MptStorage = new PathMptStorage(view, Some(new Layer), None)
+  def throwaway(view: StateView, cache: Option[PathNodeCache] = None): MptStorage =
+    new PathMptStorage(view, Some(new Layer), None, cache, fills = true)
 
   /** `view` under a fresh layer for a block that is to commit: the layer of [[throwaway]], which also records in
     * `changes` what the block does to each position.
     */
-  private[pathstate] def staged(view: StateView, changes: StagedChanges): MptStorage =
-    new PathMptStorage(view, Some(new Layer(Some(changes))), None)
+  private[pathstate] def staged(
+      view: StateView,
+      changes: StagedChanges,
+      cache: Option[PathNodeCache] = None
+  ): MptStorage =
+    new PathMptStorage(view, Some(new Layer(Some(changes))), None, cache, fills = true)
 
   private def readOnlyView: UnsupportedOperationException =
     new UnsupportedOperationException("This view of the state is read-only")
