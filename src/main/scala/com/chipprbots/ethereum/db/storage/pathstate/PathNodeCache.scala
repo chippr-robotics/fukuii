@@ -150,8 +150,11 @@ object PathNodeCache:
     * tag keeps a path of the account trie from ever equalling an owner and a path.
     */
   final private[pathstate] class Key(val owner: Long, val era: Long, val bytes: Array[Byte]):
+    // A mixing hash of the bytes, seeded by the owner and the era. `Arrays.hashCode` (31 * h + b) of a path of 1 to 4
+    // bytes spreads over a few thousand values: positions of the account trie's upper levels collided into the same
+    // bins of the LRU's map, which turned them into trees that a non-Comparable key searches linearly (B-1142).
     private val hashed: Int =
-      31 * (31 * java.lang.Long.hashCode(owner) + java.lang.Long.hashCode(era)) + Arrays.hashCode(bytes)
+      scala.util.hashing.MurmurHash3.bytesHash(bytes, java.lang.Long.hashCode(owner * 31 + era))
     override def hashCode: Int = hashed
     override def equals(that: Any): Boolean = that match // java.lang.Object.equals signature is fixed by the JVM
       case k: Key =>

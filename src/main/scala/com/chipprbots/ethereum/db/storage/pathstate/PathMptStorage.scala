@@ -9,6 +9,7 @@ import scala.util.control.NonFatal
 
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.storage.MptStorage
+import com.chipprbots.ethereum.db.storage.NodeKey
 import com.chipprbots.ethereum.db.storage.RawNodeRead
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.CorruptNodeException
@@ -71,7 +72,7 @@ final class PathMptStorage private (
     )
 
   private def written(hash: Array[Byte]): Option[MptNode] =
-    layer.flatMap(l => Option(l.byHash.get(ByteString.fromArrayUnsafe(hash)))).map(MptStorage.decodeNode(_, hash))
+    layer.flatMap(l => Option(l.byHash.get(new NodeKey(ByteString.fromArrayUnsafe(hash))))).map(MptStorage.decodeNode(_, hash))
 
   override def getAt(path: NibblePath, hash: Array[Byte]): MptNode =
     val trie = owner(s"A read at [${path.show}]")
@@ -178,7 +179,7 @@ final class PathMptStorage private (
     val into = layer.getOrElse(throw PathMptStorage.readOnlyView)
     val collapsed = newRoot.map(root => MptTraversals.collapseTrieAt(root, NibblePath.Empty))
     val created = collapsed.fold(Seq.empty[(NibblePath, ByteString, Array[Byte])])(_._2)
-    created.foreach { case (_, hash, encoded) => into.byHash.put(hash, encoded) }
+    created.foreach { case (_, hash, encoded) => into.byHash.put(new NodeKey(hash), encoded) }
     // a block that commits also keeps what it did to each position (data-model 3)
     into.changes.foreach(_.record(trie, replaced ++ absorbed, created))
     collapsed.map(_._1)
@@ -221,7 +222,8 @@ object PathMptStorage:
     * commit, what it did to each position.
     */
   final private[pathstate] class Layer(val changes: Option[StagedChanges] = None):
-    val byHash = new ConcurrentHashMap[ByteString, Array[Byte]]()
+    // keyed by an array key: a ByteString key hashes as a Seq[Byte] on every lookup (B-1142)
+    val byHash = new ConcurrentHashMap[NodeKey, Array[Byte]]()
 
   /** `view` as a storage nothing can be written to, reading through `cache` and, when `fills`, putting into it what it
     * reads from the rows.
