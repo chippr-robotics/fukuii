@@ -27,12 +27,43 @@ class RocksDbDataSource(
     private val nameSpaces: Seq[Namespace],
     private var handles: Map[Namespace, ColumnFamilyHandle],
     private var statistics: Option[Statistics],
-    private var memory: MemoryResources
+    private var memory: MemoryResources,
+    // B-1146 prototype: the tuned options of the block families and a read-only open's log, freed with `cfOptions`
+    private var prototypeObjects: Seq[AutoCloseable] = Nil
 ) extends DataSource
     with Logger:
 
   @volatile
   private var isClosed = false
+
+  /** B-1146 prototype: the number-first keys of the block families; `None` leaves every key as the caller gave it. Its
+    * reads of `H` run inside the read or write lock its caller holds.
+    */
+  private val numberKeyed: Option[NumberKeyedBlocks] =
+    Option.when(nameSpaces.contains(BlockLayoutPrototype.NumberByHashNamespace))(
+      new NumberKeyedBlocks(hashes => rawMultiGet(readOptions, BlockLayoutPrototype.NumberByHashNamespace, hashes))
+    )
+
+  /** B-1146: whether the block families of this database are keyed by number first. */
+  def blocksAreNumberKeyed: Boolean = numberKeyed.isDefined
+
+  /** B-1146, for the read benchmark: forgets the numbers seen, so the next read by hash alone asks `H`. */
+  def forgetBlockNumbers(): Unit = numberKeyed.foreach(_.forget())
+
+  private def rawGet(options: ReadOptions, namespace: Namespace, key: Array[Byte]): Array[Byte] =
+    numberKeyed match
+      case None         => db.get(handles(namespace), options, key)
+      case Some(blocks) => blocks.read(namespace, key)(db.get(handles(namespace), options, _))
+
+  private def rawMultiGet(options: ReadOptions, namespace: Namespace, keys: Seq[Array[Byte]]) =
+    import scala.jdk.CollectionConverters.*
+    val cfList = java.util.Collections.nCopies(keys.size, handles(namespace))
+    db.multiGetAsList(options, cfList, keys.asJava).asScala.map(Option(_)).toSeq
+
+  private def multiGet(options: ReadOptions, namespace: Namespace, keys: Seq[Array[Byte]]): Seq[Option[Array[Byte]]] =
+    numberKeyed match
+      case None         => rawMultiGet(options, namespace, keys)
+      case Some(blocks) => blocks.readMany(namespace, keys)(rawMultiGet(options, namespace, _))
 
   /** This database's read/write lock: every read takes it for reading, and `doWrite`, `deleteRange` and `close()` for
     * writing, so `close()` never frees a native handle a read or write is using.
@@ -237,7 +268,7 @@ class RocksDbDataSource(
     dbLock.readLock().lock()
     try
       assureNotClosed()
-      val byteArray = db.get(handles(namespace), readOptions, key.toArray)
+      val byteArray = rawGet(readOptions, namespace, key.toArray)
       Option(ArraySeq.unsafeWrapArray(byteArray))
     catch
       case error: RocksDbDataSourceClosedException =>
@@ -261,7 +292,7 @@ class RocksDbDataSource(
     dbLock.readLock().lock()
     try
       assureNotClosed()
-      Option(db.get(handles(namespace), readOptions, key))
+      Option(rawGet(readOptions, namespace, key))
     catch
       case error: RocksDbDataSourceClosedException =>
         throw error
@@ -273,7 +304,7 @@ class RocksDbDataSource(
     dbLock.readLock().lock()
     try
       assureNotClosed()
-      Option(db.get(handles(namespace), scanReadOptions, key))
+      Option(rawGet(scanReadOptions, namespace, key))
     catch
       case error: RocksDbDataSourceClosedException =>
         throw error
@@ -289,14 +320,10 @@ class RocksDbDataSource(
   override def multiGetOptimized(namespace: Namespace, keys: Seq[Array[Byte]]): Seq[Option[Array[Byte]]] =
     if keys.isEmpty then Seq.empty
     else
-      import scala.jdk.CollectionConverters.*
       dbLock.readLock().lock()
       try
         assureNotClosed()
-        val handle = handles(namespace)
-        val cfList = java.util.Collections.nCopies(keys.size, handle)
-        val keyList = keys.asJava
-        db.multiGetAsList(readOptions, cfList, keyList).asScala.map(Option(_)).toSeq
+        multiGet(readOptions, namespace, keys)
       catch
         case error: RocksDbDataSourceClosedException => throw error
         case NonFatal(error) =>
@@ -306,13 +333,10 @@ class RocksDbDataSource(
   override def multiGetOptimizedNoFill(namespace: Namespace, keys: Seq[Array[Byte]]): Seq[Option[Array[Byte]]] =
     if keys.isEmpty then Seq.empty
     else
-      import scala.jdk.CollectionConverters.*
       dbLock.readLock().lock()
       try
         assureNotClosed()
-        val handle = handles(namespace)
-        val cfList = java.util.Collections.nCopies(keys.size, handle)
-        db.multiGetAsList(scanReadOptions, cfList, keys.asJava).asScala.map(Option(_)).toSeq
+        multiGet(scanReadOptions, namespace, keys)
       catch
         case error: RocksDbDataSourceClosedException => throw error
         case NonFatal(error) =>
@@ -498,9 +522,12 @@ class RocksDbDataSource(
     dbLock.writeLock().lock()
     try
       assureNotClosed()
+      val (updates, addedBytes) = numberKeyed.fold((dataSourceUpdates, 0L))(_.translate(dataSourceUpdates))
+      val reserved =
+        if reservedBytes == 0 then 0 else (reservedBytes + addedBytes).min(Int.MaxValue.toLong).toInt
       withResources(new WriteOptions().setSync(sync)) { writeOptions =>
-        withResources(new WriteBatch(reservedBytes)) { batch =>
-          dataSourceUpdates.foreach {
+        withResources(new WriteBatch(reserved)) { batch =>
+          updates.foreach {
             case DataSourceUpdate(namespace, toRemove, toUpsert) =>
               toRemove.foreach { key =>
                 batch.delete(handles(namespace), key.toArray)
@@ -666,7 +693,8 @@ class RocksDbDataSource(
     Stream.resource(dbIterator).flatMap(it => moveIterator(it))
 
   def iterate(namespace: Namespace): Stream[IO, Either[IterationError, (Array[Byte], Array[Byte])]] =
-    Stream.resource(namespaceIterator(namespace)).flatMap(it => moveIterator(it))
+    val rows = Stream.resource(namespaceIterator(namespace)).flatMap(it => moveIterator(it))
+    numberKeyed.fold(rows)(blocks => rows.map(_.map((key, value) => (blocks.callerKey(namespace, key), value))))
 
   /** This function is used only for tests. This function updates the DataSource by deleting all the (key-value) pairs
     * in it.
@@ -687,8 +715,22 @@ class RocksDbDataSource(
     this.cfOptions = opened.cfOptions
     this.statistics = opened.statistics
     this.memory = opened.memory
+    this.prototypeObjects = opened.prototypeObjects
+    numberKeyed.foreach(_.forget())
     this.closing = false
     this.isClosed = false
+
+  /** B-1146, for the read benchmark: a family's bytes in SST files and in blob files. */
+  def familyBytes(namespace: Namespace): (Long, Long) =
+    dbLock.readLock().lock()
+    try
+      assureNotClosed()
+      val handle = handles(namespace)
+      (
+        db.getLongProperty(handle, "rocksdb.total-sst-files-size"),
+        db.getLongProperty(handle, "rocksdb.total-blob-file-size")
+      )
+    finally dbLock.readLock().unlock()
 
   def approximateKeyCount(namespace: Namespace): Long =
     handles
@@ -733,6 +775,7 @@ class RocksDbDataSource(
         readOptions.close()
         dbOptions.close()
         cfOptions.close()
+        prototypeObjects.foreach(_.close())
         // 4. Free the Statistics handle (spec 002 US2), if statistics were enabled.
         statistics.foreach(_.close())
         statistics = None
@@ -740,6 +783,7 @@ class RocksDbDataSource(
         //    the cache), then the table-config filter, then the shared cache.
         memory.close()
       log.info(s"DataSource closed successfully in the path: ${rocksDbConfig.path}")
+      numberKeyed.foreach(blocks => log.info(s"[B-1146] number-keyed blocks, ${blocks.counts}"))
     catch
       case error: RocksDbDataSourceClosedException =>
         throw error
@@ -830,6 +874,12 @@ trait RocksDbConfig:
   // existing implementors (tests, alternate configs) compile unchanged; statistics add ~1-2% read overhead
   // and are only worth enabling to diagnose a slow heal walk.
   val enableStatistics: Boolean = false
+  // B-1146 prototype switches; see [[BlockLayoutPrototype]]. Defs with the JVM properties as defaults, so every opener
+  // of a datadir in the process has the same setting without naming it.
+  def numberKeyedBlocks: Boolean = BlockLayoutPrototype.numberKeyed
+  def blockFamilyTuning: BlockLayoutPrototype.Tuning = BlockLayoutPrototype.tuning
+  // B-1146: open without the right to write: no compaction, no flush of the replayed log, no LOCK and no LOG file.
+  def readOnly: Boolean = false
 
 /** One column family as the dashboard's Storage view shows it (spec 029 FR-043).
   *
@@ -1034,7 +1084,8 @@ object RocksDbDataSource extends Logger:
       dbOptions: DBOptions,
       cfOptions: ColumnFamilyOptions,
       statistics: Option[Statistics],
-      memory: MemoryResources
+      memory: MemoryResources,
+      prototypeObjects: Seq[AutoCloseable]
   )
 
   /** Build the shared cache, the WriteBufferManager charged to it, and the block-based table config (spec 015).
@@ -1172,9 +1223,22 @@ object RocksDbDataSource extends Logger:
           .setTableFormatConfig(tableCfg)
       acquired += cfOpts
 
+      // B-1146 prototype: the block families' own options, only when a tuning is asked for.
+      val tuning = rocksDbConfig.blockFamilyTuning
+      val blockCfOpts = Option.when(tuning != BlockLayoutPrototype.Tuning.Off)(
+        BlockLayoutPrototype.tune(tuning, new ColumnFamilyOptions(cfOpts))
+      )
+      val prototypeObjects = mutable.ArrayBuffer.empty[AutoCloseable]
+      blockCfOpts.foreach { opts =>
+        acquired += opts
+        prototypeObjects += opts
+      }
+      def optionsOf(namespace: Namespace): ColumnFamilyOptions =
+        blockCfOpts.filter(_ => BlockLayoutPrototype.tunes(tuning, namespace)).getOrElse(cfOpts)
+
       val cfDescriptors = List(new ColumnFamilyDescriptor(RocksDB.DEFAULT_COLUMN_FAMILY, cfOpts)) ++ namespaces.map {
         namespace =>
-          new ColumnFamilyDescriptor(namespace.toArray, cfOpts)
+          new ColumnFamilyDescriptor(namespace.toArray, optionsOf(namespace))
       }
 
       val columnFamilyHandleList = mutable.Buffer.empty[ColumnFamilyHandle]
@@ -1182,7 +1246,16 @@ object RocksDbDataSource extends Logger:
       log.debug(s"Opening RocksDB with ${cfDescriptors.size} column families at path: $path")
 
       val db =
-        try RocksDB.open(options, path, cfDescriptors.asJava, columnFamilyHandleList.asJava)
+        try
+          if rocksDbConfig.readOnly then
+            // RocksDB would otherwise start a new LOG in the database directory and rename the one being measured.
+            val silent = new org.rocksdb.Logger(InfoLogLevel.HEADER_LEVEL):
+              override protected def log(level: InfoLogLevel, message: String): Unit = ()
+            acquired += silent
+            prototypeObjects += silent
+            options.setLogger(silent)
+            RocksDB.openReadOnly(options, path, cfDescriptors.asJava, columnFamilyHandleList.asJava)
+          else RocksDB.open(options, path, cfDescriptors.asJava, columnFamilyHandleList.asJava)
         catch
           case error: RocksDBException =>
             throw RocksDbDataSourceException(
@@ -1197,7 +1270,7 @@ object RocksDbDataSource extends Logger:
 
       log.info(s"Successfully opened RocksDB at path: $path with ${columnFamilyHandleList.size} column family handles")
 
-      OpenedDb(db, columnFamilyHandleList, readOptions, options, cfOpts, statistics, memory)
+      OpenedDb(db, columnFamilyHandleList, readOptions, options, cfOpts, statistics, memory, prototypeObjects.toSeq)
     catch
       case error: RocksDbDataSourceException =>
         closeAllQuietly(acquired, error)
@@ -1210,7 +1283,19 @@ object RocksDbDataSource extends Logger:
         throw RocksDbDataSourceException(errorMsg, error)
     finally openLock.unlock()
 
-  def apply(rocksDbConfig: RocksDbConfig, namespaces: Seq[Namespace]): RocksDbDataSource =
+  def apply(rocksDbConfig: RocksDbConfig, requested: Seq[Namespace]): RocksDbDataSource =
+    // B-1146 prototype: a database that holds blocks (not the pool's outbox) is asked how it was made before it opens.
+    val holdsBlocks = requested.contains(com.chipprbots.ethereum.db.storage.Namespaces.HeaderNamespace)
+    val numberKeyed = holdsBlocks && rocksDbConfig.numberKeyedBlocks
+    if holdsBlocks then
+      libraryLoaded
+      BlockLayoutPrototype.checkMarker(rocksDbConfig.path, numberKeyed)
+      if numberKeyed || rocksDbConfig.blockFamilyTuning != BlockLayoutPrototype.Tuning.Off then
+        log.warn(
+          s"[B-1146] measurement prototype: ${BlockLayoutPrototype.NumberKeyedProperty}=$numberKeyed, " +
+            s"${BlockLayoutPrototype.TuningProperty}=${rocksDbConfig.blockFamilyTuning} at ${rocksDbConfig.path}"
+        )
+    val namespaces = if numberKeyed then requested :+ BlockLayoutPrototype.NumberByHashNamespace else requested
     val allNameSpaces = Seq(RocksDB.DEFAULT_COLUMN_FAMILY.toIndexedSeq) ++ namespaces
     val opened = createDB(rocksDbConfig, namespaces)
     assert(allNameSpaces.size == opened.handles.size)
@@ -1226,5 +1311,6 @@ object RocksDbDataSource extends Logger:
       allNameSpaces,
       handlesMap,
       opened.statistics,
-      opened.memory
+      opened.memory,
+      opened.prototypeObjects
     )

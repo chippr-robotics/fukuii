@@ -131,6 +131,9 @@ object RocksDbReadOnly:
         val path = dir.toAbsolutePath.toString
         val families =
           withResources(new Options())(listOptions => RocksDB.listColumnFamilies(listOptions, path)).asScala
+        // B-1146 prototype: this reader has no number-first keys and would report every block absent.
+        if families.exists(ArraySeq.unsafeWrapArray(_) == BlockLayoutPrototype.NumberByHashNamespace) then
+          throw new IllegalStateException(s"it was made with ${BlockLayoutPrototype.NumberKeyedProperty}=true")
         val logger = new DiscardingLogger
         owned += logger
         val cache = new LRUCache(CacheBytes)

@@ -13,7 +13,12 @@ object CliLauncher:
     val arguments: Seq[String] = ArraySeq.unsafeWrapArray(args)
     // The only `cli` command with exit codes (spec 028): a refusal exits 78, a failure to write 1, a usage error 2.
     ephemeryFetch(arguments, sys.env, Clock.systemUTC(), System.out, System.err)
-      .orElse(stateFaultInject(arguments, Clock.systemUTC(), System.out, System.err)) match
+      .orElse(stateFaultInject(arguments, Clock.systemUTC(), System.out, System.err))
+      .orElse(
+        Option.when(arguments.headOption.contains(BlockReadBenchCli.CommandName))(
+          BlockReadBenchCli.main(arguments.tail, System.out, System.err)
+        )
+      ) match
       case Some(code) => sys.exit(code)
       case None =>
         val code = keyCommands(arguments, sys.env, System.out, System.err)
