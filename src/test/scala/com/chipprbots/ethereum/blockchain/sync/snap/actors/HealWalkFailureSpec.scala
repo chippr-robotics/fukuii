@@ -92,3 +92,26 @@ class HealWalkFailureSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
     handOffs(h) shouldBe 0
     h.impl.verificationBFSRunning shouldBe false
   }
+
+  // Spec 018 C8a review: never given up on, but heard. A metric counts the failures in a row, and from the third one an
+  // ERROR says how many walks failed, over how long and why; a walk that ends starts the count again.
+  it should "count the failures in a row (the metric's value), say them at ERROR past the threshold, and reset when a walk ends" taggedAs UnitTest in {
+    val h = harness()
+    (1L to 2L).foreach(walk => walkFails(h, walk))
+    h.impl.consecutiveWalkFailures shouldBe 2
+    walkFails(h, 3L)
+    h.impl.consecutiveWalkFailures shouldBe 3
+    val errors = h.kit.logEntries().filter(_.level == org.slf4j.event.Level.ERROR).map(_.message)
+    errors should have size 1
+    errors.head should startWith("[HEAL-BFS] 3 walks failed over 0 min: IllegalStateException: s1: the walk threw")
+    withClue("rate-limited: a fourth failure inside the interval logs no second ERROR: ") {
+      walkFails(h, 4L)
+      h.kit.logEntries().count(_.level == org.slf4j.event.Level.ERROR) shouldBe 1
+    }
+    handOffs(h) shouldBe 0
+
+    h.impl.currentWalk = Some(5L)
+    h.impl.verificationBFSRunning = true
+    h.kit.run(VerificationBFSComplete(Root, 0L, 5L))
+    h.impl.consecutiveWalkFailures shouldBe 0
+  }

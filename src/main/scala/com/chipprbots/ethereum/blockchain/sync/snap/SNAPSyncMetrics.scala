@@ -36,6 +36,8 @@ object SNAPSyncMetrics extends MetricsContainer:
   final private val HealExcludedAccountsGauge =
     metrics.registry.gauge("snap.heal.excluded.accounts", new AtomicLong(0L))
   final private val HealRootAgeSecondsGauge = metrics.registry.gauge("snap.heal.root.age.seconds", new AtomicLong(0L))
+  final private val HealWalkFailuresGauge =
+    metrics.registry.gauge("snap.heal.walk.failures.consecutive", new AtomicLong(0L))
   final private lazy val HealNodesPerRepeg: DistributionSummary =
     DistributionSummary.builder("snap.heal.nodes.per.repeg").register(metrics.registry)
 
@@ -49,6 +51,9 @@ object SNAPSyncMetrics extends MetricsContainer:
 
   def setHealExcludedAccounts(count: Long): Unit = HealExcludedAccountsGauge.set(count)
   def setHealRootAgeSeconds(seconds: Long): Unit = HealRootAgeSecondsGauge.set(seconds)
+
+  /** Frontier walks failed in a row (spec 018 C8a review): 0 once a walk ends. Healing never gives up on them. */
+  def setHealWalkFailures(count: Long): Unit = HealWalkFailuresGauge.set(count)
   def recordHealNodesPerRepeg(nodes: Long): Unit = HealNodesPerRepeg.record(nodes.toDouble)
 
   /** One on-demand state fetch after hand-off (FR-014), `cause` being what was missing and `source` who wanted it.

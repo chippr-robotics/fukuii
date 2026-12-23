@@ -23,6 +23,7 @@ import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealRequest
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealRequestBook
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealTaskQueue
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HeldNodeSet
+import com.chipprbots.ethereum.blockchain.sync.snap.heal.WalkFailureAlarm
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
 import com.chipprbots.ethereum.db.storage.InMemoryBfsQueueStorage
 import com.chipprbots.ethereum.mpt.MptNode
@@ -323,6 +324,19 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
   private val excludedCodeAsked = mutable.LinkedHashSet.empty[ByteString]
   // How long each blocker has waited (round 2 review A): not reset by a re-peg or a heal, and not stopped by a walk.
   private val blockerClock: BlockerClock = new BlockerClock()
+
+  // Frontier walks failed in a row: never given up on, said at ERROR past a threshold (spec 018 C8a review).
+  private val walkFailures: WalkFailureAlarm = new WalkFailureAlarm()
+
+  /** Walks failed in a row, as the `snap.heal.walk.failures.consecutive` gauge shows it (for tests: the gauge is
+    * process-wide).
+    */
+  private[actors] def consecutiveWalkFailures: Int = walkFailures.consecutive
+
+  /** A walk of this incarnation ended, clean or not: the failures before it are behind it. */
+  private def walkEnded(): Unit =
+    walkFailures.succeeded()
+    SNAPSyncMetrics.setHealWalkFailures(0L)
   // The user's decision, 2026-10-30 (plan D4): only code blocked, every hash for `MaxBlockedTicks`, so the chains waiting
   // on it are written. From here until the root moves the gate walks and hands off lazily. It can still complete, but only if the
   // code turns up and the set empties. `codeHandOffSent` keeps it to one message per tick.
@@ -1295,6 +1309,7 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       Behaviors.same
 
     case FrontierRebuildComplete(missingEmitted, walkRoot, _) =>
+      walkEnded()
       verificationBFSRunning = false // rebuild walk finished — release the single-flight gate
       // spec 006 C2/D2/FR-001/FR-002/FR-003: on a genuinely CLEAN rebuild, declare completion after this
       // single walk instead of waiting for the dead-pulse watchdog to force-start a redundant second
@@ -1342,14 +1357,21 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       ignoreReplacedWalk(walk, "frontier walk (it failed)")
       Behaviors.same
 
-    case FrontierWalkFailed(_, _) =>
-      // A walk that threw, or one cancelled as its incarnation ended. Nothing is counted and healing never gives up on it:
-      // a give-up would hand off lazily, over positions no walk verified (review beacon W1).
+    case FrontierWalkFailed(_, cause) =>
+      // A walk that threw, or one cancelled as its incarnation ended. Healing never gives up on it: a give-up would hand
+      // off lazily, over positions no walk verified (review beacon W1). It counts the failures in a row and, past a
+      // threshold, says so at ERROR, at most once per interval (spec 018 C8a review).
       verificationBFSRunning = false
-      log.warn(
-        "[HEAL-BFS] Frontier walk failed — flags reset; verification will be retried by " +
-          "HealingCheckCompletion or the dead-pulse watchdog (no completion marker was set)"
-      )
+      val why = cause.fold("no cause (cancelled)")(c => s"${c.getClass.getSimpleName}: ${c.getMessage}")
+      walkFailures.failed(System.currentTimeMillis(), why) match
+        case Some(line) => log.error(line)
+        case None =>
+          log.warn(
+            s"[HEAL-BFS] Frontier walk failed (${walkFailures.consecutive} in a row: $why) — flags reset; " +
+              "verification will be retried by HealingCheckCompletion or the dead-pulse watchdog (no completion " +
+              "marker was set)"
+          )
+      SNAPSyncMetrics.setHealWalkFailures(walkFailures.consecutive.toLong)
 
       Behaviors.same
 
@@ -1606,6 +1628,7 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       Behaviors.same
 
     case VerificationBFSComplete(walkRoot, _, _) if walkRoot == stateRoot && walkInvalidated =>
+      walkEnded()
       // spec 022 T038c: a re-peg passed under this walk and came back to its root, or a node known missing was dropped
       // while it ran. It proves nothing about now; the same root, so it is no sign of a root that outruns the walk.
       verificationBFSRunning = false
@@ -1614,6 +1637,7 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       Behaviors.same
 
     case VerificationBFSComplete(walkRoot, _, _) if walkRoot != stateRoot =>
+      walkEnded()
       // STALE: the walk traversed a root the heal has since re-pegged away from. Its result proves nothing about the
       // current root, so it must NOT set verificationPassComplete. Release the single-flight gate and the per-run
       // observability flags, then verify the CURRENT root explicitly (`reverifyCurrentRoot` also clears the stale
@@ -1637,6 +1661,7 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       Behaviors.same
 
     case VerificationBFSComplete(_, missingEmitted, _) if missingEmitted > 0 =>
+      walkEnded()
       consecutiveStaleDiscards = 0
       // DIRTY pass: the walk found (and queued) missing nodes. They may all have been healed by now, so `isComplete`
       // can already be true, but the walk did not descend below any node that was missing when it reached it, and
@@ -1652,6 +1677,7 @@ private[actors] class TrieNodeHealingCoordinatorImpl(
       Behaviors.same
 
     case VerificationBFSComplete(_, _, _) =>
+      walkEnded()
       verificationBFSRunning = false
       consecutiveStaleDiscards = 0
       if isComplete then
