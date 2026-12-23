@@ -49,8 +49,8 @@ ln -s /path/to/fukuii/hive/fukuii /path/to/hive/clients/fukuii
 
 ### With the unified state layout guard (`fukuii.state.path-live`)
 
-Since 0.17.0 the unified layout is the only one and the key is `true` by default, so a plain run uses it.
-Until the key is deleted (spec 018 C8b) the build arg `FUKUII_PATH_LIVE=1` still passes it explicitly. hive passes build args only through a client file:
+The guard is off by default. To run fukuii with it on, build the client with the build arg
+`FUKUII_PATH_LIVE=1`. hive passes build args only through a client file:
 
 ```bash
 /path/to/fukuii/scripts/hive/path-live-clients.sh fukuii > clients-pathlive.yaml
