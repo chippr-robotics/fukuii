@@ -146,8 +146,10 @@ object StateConfig:
       ),
       reorgMaxDepth = reorgDepth(state),
       chainImport = ChainImport(
-        skipRecords = state.getBoolean("import.skip-changeset-records"),
-        acceptIncomplete = state.getBoolean("import.accept-incomplete")
+        // optional, as B-616's keys above: a configuration written before them reads as it did
+        skipRecords =
+          !state.hasPath("import.skip-changeset-records") || state.getBoolean("import.skip-changeset-records"),
+        acceptIncomplete = state.hasPath("import.accept-incomplete") && state.getBoolean("import.accept-incomplete")
       )
     )
 

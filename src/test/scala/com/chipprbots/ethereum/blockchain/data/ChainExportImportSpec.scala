@@ -430,6 +430,9 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
       ChainFile.lastBlockNumber(bytes.map(write(_).toString)).left.toOption.getOrElse("it was known")
     why(fixtureBytes.dropRight(10)) should include("truncated")
     why(concat(fixtureBlocks.take(3)) ++ undecodableItem) should include("block #3 in file")
+    // a header that is complete as an item, with no RLP inside: its one field says it is longer than the header is
+    val brokenHeader = Array(0xc4, 0xc3, 0xb8, 0xff, 0x01).map(_.toByte)
+    why(concat(fixtureBlocks.take(3)) ++ brokenHeader) should include("not a valid block header")
     why(concat(fixtureBlocks.take(3) ++ fixtureBlocks.slice(5, 8))) should include("block 6 follows block 3")
     why(concat(fixtureBlocks.take(3)), concat(fixtureBlocks.slice(5, 8))) should include("begins at block 6")
     why(Array.emptyByteArray) should include("no block")

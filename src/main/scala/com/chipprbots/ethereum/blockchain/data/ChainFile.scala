@@ -161,15 +161,18 @@ object ChainFile extends Logger:
         val header = readRlpItem(readFully(1)(0) & 0xff, start)
         if offset > end then
           throw ChainFileException(FormatError(index, start, "the block's header is longer than the block"))
-        val number = rawDecodeExact(header) match
-          case fields: RLPList if fields.items.sizeIs > NumberField =>
-            fields.items(NumberField) match
-              case RLPValue(bytes) => Some(BigInt(1, bytes))
-              case _               => None
-          case _ => None
+        val number =
+          try
+            rawDecodeExact(header) match
+              case fields: RLPList if fields.items.sizeIs > NumberField =>
+                fields.items(NumberField) match
+                  case RLPValue(bytes) => Right(BigInt(1, bytes))
+                  case _               => Left("its block number is a list")
+              case _ => Left("it has no block number")
+          catch case e: Exception => Left(e.getMessage)
         stream.skipNBytes(end - offset)
         offset = end
-        number.toRight(FormatError(index, start, "the block's header has no block number", recoverable = true))
+        number.left.map(why => FormatError(index, start, s"not a valid block header: $why", recoverable = true))
       }
 
     /** The next item of the file, read by `read` from its first byte (already consumed) and its offset. */

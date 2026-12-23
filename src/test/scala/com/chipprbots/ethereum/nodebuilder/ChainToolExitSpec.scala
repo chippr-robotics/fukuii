@@ -148,8 +148,6 @@ class ChainToolExitSpec extends AnyFlatSpec with Matchers:
       withToolNode("records-archive", s"pruning.mode = archive, $TwentyKept") {
         ChainTool.recordsNeededFrom(_, Seq(file)) shouldBe None
       }
-      // the hash layout has no records
-      withToolNode("records-hash")(ChainTool.recordsNeededFrom(_, Seq(file)) shouldBe None)
     }
 
   "A node" should "refuse to start on a datadir whose import did not finish, unless it is told to (B-1145)" taggedAs

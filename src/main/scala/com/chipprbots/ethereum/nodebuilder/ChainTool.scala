@@ -18,7 +18,6 @@ import com.chipprbots.ethereum.blockchain.data.ChainFile
 import com.chipprbots.ethereum.blockchain.sync.PathLiveSync
 import com.chipprbots.ethereum.db.dataSource.WriteBackDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
-import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.network.discovery.PeerDiscoveryManager
 import com.chipprbots.ethereum.utils.InstanceConfig
@@ -111,8 +110,8 @@ object ChainTool extends Logger:
       def every(why: String): Option[BigInt] =
         log.info(s"Chain import: a changeset (undo) record is written for every block: $why")
         None
-      if !StateConfig(node.instanceConfig.config).chainImport.skipRecords then
-        every("fukuii.state.import.skip-changeset-records = false")
+      if !com.chipprbots.ethereum.db.storage.pathstate.StateConfig(node.instanceConfig.config).chainImport.skipRecords
+      then every("fukuii.state.import.skip-changeset-records = false")
       else if state.importRecordsFrom(0).isEmpty then every("pruning.mode = \"archive\" keeps them all")
       else
         log.info("Chain import: reading the files through for their last block")
