@@ -72,7 +72,9 @@ final class PathMptStorage private (
     )
 
   private def written(hash: Array[Byte]): Option[MptNode] =
-    layer.flatMap(l => Option(l.byHash.get(new NodeKey(ByteString.fromArrayUnsafe(hash))))).map(MptStorage.decodeNode(_, hash))
+    layer match
+      case Some(held) if !held.byHash.isEmpty => held.node(hash)
+      case _                                  => None
 
   override def getAt(path: NibblePath, hash: Array[Byte]): MptNode =
     val trie = owner(s"A read at [${path.show}]")
@@ -224,6 +226,25 @@ object PathMptStorage:
   final private[pathstate] class Layer(val changes: Option[StagedChanges] = None):
     // keyed by an array key: a ByteString key hashes as a Seq[Byte] on every lookup (B-1142)
     val byHash = new ConcurrentHashMap[NodeKey, Array[Byte]]()
+
+    /** What of `byHash` was read back, decoded once (B-1142): a block reads the nodes it wrote, its new upper account
+      * trie, on every account lookup after its first transaction, and decoded them each time. A node is immutable under
+      * its hash, so the decode is the same whenever it is made. It lives and dies with the layer.
+      */
+    private val decoded = new ConcurrentHashMap[NodeKey, MptNode]()
+
+    /** The node this execution wrote under `hash`, if it wrote one. */
+    def node(hash: Array[Byte]): Option[MptNode] =
+      val key = new NodeKey(ByteString.fromArrayUnsafe(hash))
+      val known = decoded.get(key)
+      if known != null then Some(known)
+      else
+        val encoded = byHash.get(key)
+        if encoded == null then None
+        else
+          val made = MptStorage.decodeNode(encoded, hash)
+          decoded.putIfAbsent(new NodeKey(ByteString(hash)), made)
+          Some(made)
 
   /** `view` as a storage nothing can be written to, reading through `cache` and, when `fills`, putting into it what it
     * reads from the rows.
