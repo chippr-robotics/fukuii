@@ -121,13 +121,12 @@ FLAGS="$FLAGS -Dfukuii.blockchains.network=hive"
 # sink node is probed on 8551). StdNode binds this port last. See Dockerfile.
 FLAGS="$FLAGS -Dfukuii.network.readiness-port=${HIVE_CHECK_LIVE_PORT:-8545}"
 
-# Unified state layout guard (spec 018 Track C, B-314). The key is true by default since 0.17.0
-# (spec 018 C8a) and the node refuses false, so this only repeats the default; spec 018 C8b deletes
-# it. Passed when the image was built with the build arg FUKUII_PATH_LIVE=1 (Dockerfile ARG -> ENV); hive passes build args to a client
+# Unified state layout guard (spec 018 Track C, B-314). OFF unless the image was built with
+# the build arg FUKUII_PATH_LIVE=1 (Dockerfile ARG -> ENV); hive passes build args to a client
 # only through a --client-file entry (scripts/hive/path-live-clients.sh writes one). Not a
 # HIVE_* name: hive never sets it, and HiveAdapterForkEnvSpec forbids invented HIVE_* names.
 # Unset or empty leaves the command line exactly as without this block. Any value other than
-# 1/true/0/false stops the container: a typo must not pass silently.
+# 1/true/0/false stops the container: a typo must not run a gate silently without the guard.
 case "${FUKUII_PATH_LIVE:-}" in
     1|true|TRUE|True)
         FLAGS="$FLAGS -Dfukuii.state.path-live=true"
