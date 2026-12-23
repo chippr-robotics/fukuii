@@ -513,6 +513,22 @@ receipts root, state root, logs bloom, requests hash and access-list hash. Nothi
   imported. Each block, with its state, receipts and the head pointer, is written in one atomic commit, so a failed
   block — or a killed process — leaves nothing half-written, and re-running the same command resumes.
 
+**Undo records.** On the unified state layout (`fukuii.state.path-live = true`) with `pruning.mode = "basic"`, the
+offline command writes no undo (changeset) records for blocks that will be too deep to be reorganised once the import has
+finished. It reads the files through once first, for their last block, and logs the block it writes records from. A
+finished import leaves the same database as one that wrote them all. Until then:
+
+- the head cannot be moved back, and an import that stops early logs a warning that says so;
+- a node does not start on the data directory. Either run the import again with the same files, which goes on from the
+  head, or delete the database directory and sync. To start the node anyway, set
+  `fukuii.state.import.accept-incomplete = true`: a reorganisation deeper than the blocks added since then makes the node
+  sync its state again. The refusal ends by itself once the head has the undo depth that retention keeps
+  (`fukuii.state.retention`, 512 blocks on a proof-of-work chain).
+
+If the last block of the files cannot be read (a truncated file, or files with a gap between them), every record is
+written. `fukuii.state.import.skip-changeset-records = false` turns the skipping off. `admin_importChain` and archive
+nodes always write every record.
+
 The startup option `-Dfukuii.import-chain-file=<file>` reads the same format but is the **hive / test-fixture loader**:
 it continues past invalid blocks (consensus fixtures deliberately contain them) instead of stopping. Use the `import`
 command or `admin_importChain` for operator restores.
