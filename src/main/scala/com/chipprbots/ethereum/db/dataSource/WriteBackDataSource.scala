@@ -371,7 +371,9 @@ object WriteBackDataSource:
   private val KeyOrder: java.util.Comparator[Array[Byte]] = (a, b) => java.util.Arrays.compareUnsigned(a, b)
 
   final private class ByteKey(val bytes: Array[Byte]):
-    private val hash = java.util.Arrays.hashCode(bytes)
+    // a mixing hash: `Arrays.hashCode` of the short keys of the account trie's rows (a hex-prefix path of 1 to 4 bytes)
+    // spreads over a few thousand values, and their bins in the map turn into trees (B-1142)
+    private val hash = scala.util.hashing.MurmurHash3.bytesHash(bytes)
     override def hashCode: Int = hash
     override def equals(other: Any): Boolean = other match
       case that: ByteKey => hash == that.hash && java.util.Arrays.equals(bytes, that.bytes)
@@ -429,6 +431,15 @@ object WriteBackDataSource:
   final private class Overlay(maxBytes: Long, nanoTime: () => Long):
     private val lock = new ReentrantReadWriteLock()
     private val families = new java.util.HashMap[Namespace, Family]()
+
+    /** The families of one-byte namespaces (every namespace of the node), by that byte: a read finds its family without
+      * hashing the namespace, which is an `IndexedSeq[Byte]` whose `hashCode` is a `MurmurHash3.seqHash` over boxed
+      * bytes (B-1142). Filled with `families`, under the write lock; read under either lock.
+      */
+    private val byFirstByte = new Array[Family | Null](256)
+
+    private def familyAt(namespace: Namespace): Family | Null =
+      if namespace.length == 1 then byFirstByte(namespace(0) & 0xff) else families.get(namespace)
     // no change to it, and nothing learnt from the database, while it is being written
     private var isSealed = false
     // false once a write below failed: it may have landed all the same, so what was known absent no longer is
@@ -468,7 +479,7 @@ object WriteBackDataSource:
       }
 
     private def entryOf(namespace: Namespace, key: ByteKey): Entry | Null =
-      val family = families.get(namespace)
+      val family = familyAt(namespace)
       if family == null then null else family.entries.get(key)
 
     def lookup(namespace: Namespace, key: Array[Byte]): Entry | Null =
@@ -488,7 +499,7 @@ object WriteBackDataSource:
     ): Seq[(Array[Byte], Option[Array[Byte]])] = changing {
       refuseIfBroken()
       val found = ArrayBuffer.empty[(Array[Byte], Option[Array[Byte]])]
-      val family = families.get(namespace)
+      val family = familyAt(namespace)
       if family != null then
         family.keysBetween(from, until).forEach { key =>
           family.entries.get(new ByteKey(key)) match
@@ -516,7 +527,13 @@ object WriteBackDataSource:
       families.values.forEach(_.dropAbsent(key => account(key, Absent, -1)))
       WriteBackMetrics.recordAbsentForgotten()
 
-    private def familyOf(namespace: Namespace): Family = families.computeIfAbsent(namespace, _ => new Family)
+    private def familyOf(namespace: Namespace): Family =
+      val held = familyAt(namespace)
+      if held != null then held
+      else
+        val made = families.computeIfAbsent(namespace, _ => new Family)
+        if namespace.length == 1 then byFirstByte(namespace(0) & 0xff) = made
+        made
 
     /** One `update` call, seen by readers whole or not at all, in its own order. */
     def merge(updates: Seq[DataUpdate]): Unit = changing {

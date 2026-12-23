@@ -9,6 +9,7 @@ import scala.util.control.NonFatal
 
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.storage.MptStorage
+import com.chipprbots.ethereum.db.storage.NodeKey
 import com.chipprbots.ethereum.db.storage.RawNodeRead
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.CorruptNodeException
@@ -71,11 +72,24 @@ final class PathMptStorage private (
     )
 
   private def written(hash: Array[Byte]): Option[MptNode] =
-    layer.flatMap(l => Option(l.byHash.get(ByteString.fromArrayUnsafe(hash)))).map(MptStorage.decodeNode(_, hash))
+    layer match
+      case Some(held) if held.mayHold(hash) => held.node(hash)
+      case _                                => None
 
   override def getAt(path: NibblePath, hash: Array[Byte]): MptNode =
     val trie = owner(s"A read at [${path.show}]")
-    written(hash).getOrElse(stored(PositionKey.at(trie, path), hash))
+    written(hash).getOrElse {
+      // The account trie's top levels, on a view that reads the rows as they are now, from the cache's front: the hit
+      // `stored` would make, without making the position first. A miss goes the whole way, and is counted there.
+      val front = cache match
+        case Some(nodes) if trie.isEmpty && path.length <= PathNodeCache.FrontDepth && !view.layered && view.unmoved =>
+          nodes.getAccountAt(path, hash)
+        case _ => null
+      if front != null then
+        ImportProfile.nodeHit(ByteString.fromArrayUnsafe(hash))
+        front
+      else stored(PositionKey.at(trie, path), hash)
+    }
 
   override def get(nodeId: Array[Byte]): MptNode =
     written(nodeId)
@@ -178,7 +192,7 @@ final class PathMptStorage private (
     val into = layer.getOrElse(throw PathMptStorage.readOnlyView)
     val collapsed = newRoot.map(root => MptTraversals.collapseTrieAt(root, NibblePath.Empty))
     val created = collapsed.fold(Seq.empty[(NibblePath, ByteString, Array[Byte])])(_._2)
-    created.foreach { case (_, hash, encoded) => into.byHash.put(hash, encoded) }
+    created.foreach { case (_, hash, encoded) => into.put(hash, encoded) }
     // a block that commits also keeps what it did to each position (data-model 3)
     into.changes.foreach(_.record(trie, replaced ++ absorbed, created))
     collapsed.map(_._1)
@@ -221,7 +235,78 @@ object PathMptStorage:
     * commit, what it did to each position.
     */
   final private[pathstate] class Layer(val changes: Option[StagedChanges] = None):
-    val byHash = new ConcurrentHashMap[ByteString, Array[Byte]]()
+    // keyed by an array key: a ByteString key hashes as a Seq[Byte] on every lookup (B-1142)
+    val byHash = new ConcurrentHashMap[NodeKey, Array[Byte]]()
+
+    /** A filter of the hashes in `byHash` (B-1142): 65,536 bits, two per hash, taken from the hash's own bytes (a
+      * keccak is already uniform). Most nodes an execution reads are not ones it wrote, and each read asked the map
+      * first. A bit is set before its node is put, so a node that is in the map always passes; a hash that does not
+      * pass was never put. One that passes and is not there costs the map lookup it cost before. A block writes some
+      * thousands of nodes: at 5,000 the filter passes about 2% of the others.
+      */
+    private val bits = new java.util.concurrent.atomic.AtomicLongArray(Layer.FilterWords)
+
+    private def setBit(i: Int): Unit =
+      val _ = bits.getAndAccumulate(i >>> 6, 1L << (i & 63), (word, mask) => word | mask)
+
+    private def bit(i: Int): Boolean = (bits.get(i >>> 6) & (1L << (i & 63))) != 0
+
+    /** Puts a node this execution wrote. */
+    def put(hash: ByteString, encoded: Array[Byte]): Unit =
+      if hash.length >= Layer.FilterBytes then
+        setBit(Layer.first(hash(0), hash(1)))
+        setBit(Layer.second(hash(2), hash(3)))
+      else short.set(true)
+      byHash.put(new NodeKey(hash), encoded): Unit
+
+    // a hash too short to filter by: then every lookup asks the map (a trie's reference is a 32-byte keccak)
+    private val short = new java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** False only when no node was put under `hash`. */
+    def mayHold(hash: Array[Byte]): Boolean =
+      if hash.length < Layer.FilterBytes || short.get then !byHash.isEmpty
+      else bit(Layer.first(hash(0), hash(1))) && bit(Layer.second(hash(2), hash(3)))
+
+    /** What of `byHash` was read back, decoded once (B-1142): a block reads the nodes it wrote, its new upper account
+      * trie, on every account lookup after its first transaction, and decoded them each time. A node is immutable under
+      * its hash, so the decode is the same whenever it is made.
+      *
+      * It lives and dies with the layer, and a layer with its execution: the layer is reachable only from the
+      * [[PathMptStorage]] made for one execution ([[throwaway]], [[staged]]) and the storages `forOwner` derives from
+      * it. What a block keeps after it ends, a [[ForwardLayer]], is built from its [[StagedChanges]] and holds no
+      * layer, so nothing here outlives a block, an `eth_call` or a simulation. Within one, it is capped at
+      * [[Layer.DecodedMaxBytes]] at the cache's weights (8x the RLP): past it a read decodes as it did before, so a
+      * long execution that writes much holds no more than `byHash` itself and this bound.
+      */
+    private val decoded = new ConcurrentHashMap[NodeKey, MptNode]()
+    private val decodedBytes = new java.util.concurrent.atomic.AtomicLong
+
+    /** The node this execution wrote under `hash`, if it wrote one. */
+    def node(hash: Array[Byte]): Option[MptNode] =
+      val key = new NodeKey(ByteString.fromArrayUnsafe(hash))
+      val known = decoded.get(key)
+      if known != null then Some(known)
+      else
+        val encoded = byHash.get(key)
+        if encoded == null then None
+        else
+          val made = MptStorage.decodeNode(encoded, hash)
+          val weight = com.chipprbots.ethereum.db.storage.DecodedNodeCache.weigh(made)
+          if decodedBytes.addAndGet(weight) <= Layer.DecodedMaxBytes then
+            decoded.putIfAbsent(new NodeKey(ByteString(hash)), made): Unit
+          else decodedBytes.addAndGet(-weight): Unit
+          Some(made)
+
+  private[pathstate] object Layer:
+    val FilterWords: Int = 1024
+    val FilterBytes: Int = 4
+
+    /** The most one layer keeps decoded: 32 MiB at the cache's weights, about 7,500 full branches; a block's own upper
+      * trie is a few hundred.
+      */
+    val DecodedMaxBytes: Long = 32L * 1024 * 1024
+    def first(a: Byte, b: Byte): Int = ((a & 0xff) << 8) | (b & 0xff)
+    def second(a: Byte, b: Byte): Int = ((a & 0xff) << 8) | (b & 0xff)
 
   /** `view` as a storage nothing can be written to, reading through `cache` and, when `fills`, putting into it what it
     * reads from the rows.

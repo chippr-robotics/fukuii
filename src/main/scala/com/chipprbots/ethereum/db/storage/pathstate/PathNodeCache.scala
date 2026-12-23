@@ -4,6 +4,7 @@ import java.util.Arrays
 import java.util.concurrent.atomic.AtomicLong
 
 import com.chipprbots.ethereum.db.storage.DecodedNodeCache
+import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.mpt.MptNode
 import com.chipprbots.ethereum.utils.ByteBoundedLru
 import com.chipprbots.ethereum.utils.StateReadCacheConfig
@@ -45,12 +46,22 @@ import com.chipprbots.ethereum.utils.StateReadCacheConfig
   * for the other owner's row, which nobody read and which may be a hole (spec 022 V3). And an entry by position is
   * replaced in place when the row changes, and evicted by the position a write names.
   *
-  * '''Memory and eviction.''' One process-wide budget (`state-read-caches.path-node-cache-bytes`), weighed as
-  * [[DecodedNodeCache.weigh]] does (8x the RLP and a header) plus the key and its entry. It is two LRUs: three quarters
-  * for the account trie's nodes at depth 0 to 4 (69,905 positions at most), which every account lookup passes, and the
-  * rest for every other node. Random lookups, scans and storage tries churn the second and never the first.
+  * '''Memory and eviction.''' One process-wide budget (`state-read-caches.path-node-cache-bytes`), in two LRUs: 40% for
+  * the account trie's nodes at depth 0 to 4 (69,905 positions at most), which every account lookup passes, kept decoded
+  * and weighed as [[DecodedNodeCache.weigh]] does (8x the RLP and a header) plus the key and its entry; and the rest
+  * for every other node, kept as the verified row's bytes and decoded on a hit ([[Entry]]). Random lookups, scans and
+  * storage tries churn the second and never the first.
   *
-  * Thread-safe: each LRU is one monitor, held for a map operation.
+  * '''The front.''' The account trie's depth 0 to 3 (4,369 positions) is not in an LRU at all but in an array of this
+  * store's own, one slot per position, indexed by the path's nibbles (B-1142): every account lookup passes four of
+  * them, and a map lookup each was the largest cost left on the read path. It is bounded by its slot count: at most
+  * 4,369 branches of 532 bytes of RLP, about 21 MB at the cache's weights ([[FrontMaxBytes]]), and that bound is taken
+  * out of the upper share of the budget, whether the slots are full or not. A budget whose upper share is smaller than
+  * the bound has no front: those positions go to the upper LRU. A slot follows the rules of an entry: evicted by
+  * position, emptied by a clear, put only by [[putChecked]]. The reserve is taken once from the shared budget; a node
+  * has one store (tests, which build many, have one front each beside it).
+  *
+  * Thread-safe: each LRU is one monitor, held for a map operation; the front's slots are volatile.
   */
 final class PathNodeCache private (private val segments: PathNodeCache.Segments, owner: Long):
   import PathNodeCache.*
@@ -65,24 +76,58 @@ final class PathNodeCache private (private val segments: PathNodeCache.Segments,
 
   private def keyOf(position: PositionKey): Key = Key(owner, era.get, position)
 
+  private val front = new java.util.concurrent.atomic.AtomicReferenceArray[Entry](FrontSlots)
+
+  private def fromFront(slot: Int, hash: Array[Byte]): MptNode | Null =
+    val held = front.get(slot)
+    if held != null && Arrays.equals(held.hash, hash) then
+      stats.hits.incrementAndGet()
+      held.nodeFor()
+    else
+      stats.misses.incrementAndGet()
+      null
+
+  /** [[get]] for a read of the account trie at `path`, without making its position: only the front answers it, and null
+    * means "not there" (the caller reads the row as it would on a miss). For a path below the front, null.
+    */
+  private[pathstate] def getAccountAt(path: com.chipprbots.ethereum.mpt.NibblePath, hash: Array[Byte]): MptNode | Null =
+    val slot = if segments.front then frontSlotOf(path) else -1
+    if slot < 0 then null
+    else
+      val held = front.get(slot)
+      if held != null && Arrays.equals(held.hash, hash) then
+        stats.hits.incrementAndGet()
+        held.nodeFor()
+      else null
+
   private def segmentOf(position: PositionKey): ByteBoundedLru[Key, Entry] =
     if position.owner.isEmpty && depthOf(position) <= UpperDepth then segments.upper else segments.lower
 
   /** The node at `position`, if it is cached and is the node `hash` names; else null. */
   private[pathstate] def get(position: PositionKey, hash: Array[Byte]): MptNode | Null =
-    val held = segmentOf(position).getOrNull(keyOf(position))
-    if held != null && Arrays.equals(held.hash, hash) then
-      stats.hits.incrementAndGet()
-      held.node
+    val slot = slotOf(position)
+    if slot >= 0 then fromFront(slot, hash)
     else
-      stats.misses.incrementAndGet()
-      null
+      val held = segmentOf(position).getOrNull(keyOf(position))
+      if held != null && Arrays.equals(held.hash, hash) then
+        stats.hits.incrementAndGet()
+        held.nodeFor()
+      else
+        stats.misses.incrementAndGet()
+        null
 
   /** Keeps `node`, read from the row at `position` and verified against `hash`. The caller has checked that the read
     * was of the disk at its view's epoch, and checks it again after this returns ([[PathMptStorage]]).
     */
   private[pathstate] def put(position: PositionKey, hash: Array[Byte], node: MptNode): Unit =
-    segmentOf(position).put(keyOf(position), Entry(hash.clone(), node))
+    val slot = slotOf(position)
+    if slot >= 0 then front.set(slot, new Entry(hash.clone(), node, null))
+    else
+      val segment = segmentOf(position)
+      val entry =
+        if segment eq segments.upper then new Entry(hash.clone(), node, null)
+        else new Entry(hash.clone(), null, node.cachedRlpEncoded.getOrElse(node.encode))
+      segment.put(keyOf(position), entry)
     stats.puts.incrementAndGet()
 
   /** [[put]], for a read of the rows made through a view: only while `unmoved` (the view's epoch is the clock's) holds
@@ -101,7 +146,9 @@ final class PathNodeCache private (private val segments: PathNodeCache.Segments,
       if !unmoved() then remove(position)
 
   /** Forgets what is kept for `position`: its row is being written, or a read of it was made across a write. */
-  private[pathstate] def remove(position: PositionKey): Unit = segmentOf(position).remove(keyOf(position))
+  private[pathstate] def remove(position: PositionKey): Unit =
+    val slot = slotOf(position)
+    if slot >= 0 then front.set(slot, null) else segmentOf(position).remove(keyOf(position))
 
   /** [[remove]] for each of `positions`: the rows a batch is about to write. */
   private[pathstate] def evict(positions: Iterable[PositionKey]): Unit =
@@ -115,10 +162,34 @@ final class PathNodeCache private (private val segments: PathNodeCache.Segments,
   /** Forgets everything kept for this store: every row may change, or none is held. */
   private[pathstate] def clear(): Unit =
     era.incrementAndGet()
+    var i = 0
+    while i < FrontSlots do
+      front.set(i, null)
+      i += 1
     stats.clears.incrementAndGet()
 
+  /** The bytes and entries the front holds, at the cache's weights. */
+  private[pathstate] def frontUsage: (Long, Long) =
+    var bytes = 0L
+    var entries = 0L
+    var i = 0
+    while i < FrontSlots do
+      val held = front.get(i)
+      if held != null then
+        bytes += weigh(held)
+        entries += 1
+      i += 1
+    (bytes, entries)
+
   /** Whether `position` falls in the protected upper part ([[UpperDepth]]); for tests. */
-  private[pathstate] def isUpper(position: PositionKey): Boolean = segmentOf(position) eq segments.upper
+  private[pathstate] def isUpper(position: PositionKey): Boolean =
+    slotOf(position) >= 0 || (segmentOf(position) eq segments.upper)
+
+  /** Whether `position` is in the front; for tests. */
+  private[pathstate] def isFront(position: PositionKey): Boolean = slotOf(position) >= 0
+
+  /** The front's slot of `position`, or -1: also when this cache has no front. */
+  private def slotOf(position: PositionKey): Int = if segments.front then frontSlotOf(position) else -1
 
 object PathNodeCache:
 
@@ -127,31 +198,93 @@ object PathNodeCache:
     */
   val UpperDepth: Int = 4
 
-  /** The upper part's share of the budget. Full branches at depth 0 to 4 weigh about 320 MB; on the default 384 MiB
-    * budget this keeps depth 0 to 3 whole (about 20 MB) and most of depth 4.
+  /** The account trie's deepest level that is kept in the front ([[PathNodeCache]]): depth 0 to 3. */
+  val FrontDepth: Int = 3
+
+  /** Where each depth's slots begin: 16^0 + ... + 16^(d-1). */
+  private val FrontBase: Array[Int] = Array(0, 1, 17, 273, 4369)
+  val FrontSlots: Int = FrontBase(FrontDepth + 1)
+
+  /** The most the front can hold, beside the budget: every slot a full branch (532 bytes of RLP) at the cache's
+    * weights, about 21 MB.
     */
-  val UpperShare: Double = 0.75
+  val FrontMaxBytes: Long = FrontSlots.toLong * (532L * 8 + 160 + EntryOverhead)
+
+  /** The front's slot of an account-trie path, or -1. */
+  private[pathstate] def frontSlotOf(path: com.chipprbots.ethereum.mpt.NibblePath): Int =
+    val n = path.length
+    if n > FrontDepth then -1
+    else
+      var value = 0
+      var i = 0
+      while i < n do
+        value = (value << 4) | (path(i) & 0xf)
+        i += 1
+      FrontBase(n) + value
+
+  /** The front's slot of a position, or -1: from its hex-prefix path, without decoding it to nibbles. */
+  private[pathstate] def frontSlotOf(position: PositionKey): Int =
+    if position.owner.isDefined then -1
+    else
+      val n = depthOf(position)
+      if n > FrontDepth then -1
+      else
+        val hp = position.hp
+        // an odd path's first nibble is the low half of the first byte; then two nibbles a byte
+        var value = if n % 2 == 1 then hp(0) & 0xf else 0
+        var i = 1
+        while i < hp.length do
+          value = (value << 8) | (hp(i) & 0xff)
+          i += 1
+        FrontBase(n) + value
+
+  /** The upper part's share of the budget (B-1142). ETH mainnet's account trie at block 2,331,337 has 4,369 full
+    * branches at depth 0 to 3 and 65,528 rows at depth 4 (248 bytes of RLP on average): about 182 MB decoded at these
+    * weights, which 40% of the default 512 MiB holds. On today's mainnet depth 4 is full branches (about 310 MB) and
+    * the upper part keeps what it can of it, by LRU.
+    */
+  val UpperShare: Double = 0.4
 
   /** What a key and its entry cost beyond the node: the key's object and array (a tag, an owner, a path: up to 66
     * bytes), the 32-byte hash and its array, the LRU's map entry and soft reference.
     */
   val EntryOverhead: Long = 320L
 
-  private[pathstate] def weigh(entry: Entry): Long = DecodedNodeCache.weigh(entry.node) + EntryOverhead
+  /** The same for an entry of the lower part, which keeps the verified row's bytes and no decoded node: the bytes'
+    * array header, the entry, and the rest as [[EntryOverhead]] without the decoded node's share.
+    */
+  val RawOverhead: Long = 256L
+
+  private[pathstate] def weigh(entry: Entry): Long =
+    val node = entry.node
+    if node != null then DecodedNodeCache.weigh(node) + EntryOverhead
+    else entry.raw.nn.length.toLong + RawOverhead
 
   /** The number of nibbles of a position's path, from its hex-prefix encoding (as a non-leaf). */
   private[pathstate] def depthOf(position: PositionKey): Int =
     val hp = position.hp
     if hp.isEmpty then 0 else (hp.length - 1) * 2 + ((hp(0) >> 4) & 1)
 
-  final private[pathstate] case class Entry(hash: Array[Byte], node: MptNode)
+  /** A node verified against `hash`: decoded (`node`) in the upper part, where every account lookup passes and a decode
+    * on every hit would cost more than it saves; as the row's bytes (`raw`) in the lower part, decoded on a hit
+    * (B-1142). A deep node is mostly a leaf of about 100 bytes, which decoded weighs about 1.3 KB here and as bytes
+    * about 360: depth 5 of the account trie at block 2,331,337 (469,700 rows) is about 610 MB decoded and 170 MB as
+    * bytes. A hit on bytes still spares the RocksDB read and the keccak: the bytes were verified when they were put.
+    */
+  final private[pathstate] class Entry(val hash: Array[Byte], val node: MptNode | Null, val raw: Array[Byte] | Null):
+    def nodeFor(): MptNode =
+      val decoded = node
+      if decoded != null then decoded else MptStorage.decodeNode(raw.nn, hash)
 
   /** The position, as one array: a tag for the trie's kind, the owner for a storage trie, then the hex-prefix path. The
     * tag keeps a path of the account trie from ever equalling an owner and a path.
     */
   final private[pathstate] class Key(val owner: Long, val era: Long, val bytes: Array[Byte]):
+    // A mixing hash of the bytes, seeded by the owner and the era. `Arrays.hashCode` (31 * h + b) of a path of 1 to 4
+    // bytes spreads over a few thousand values: positions of the account trie's upper levels collided into the same
+    // bins of the LRU's map, which turned them into trees that a non-Comparable key searches linearly (B-1142).
     private val hashed: Int =
-      31 * (31 * java.lang.Long.hashCode(owner) + java.lang.Long.hashCode(era)) + Arrays.hashCode(bytes)
+      scala.util.hashing.MurmurHash3.bytesHash(bytes, java.lang.Long.hashCode(owner * 31 + era))
     override def hashCode: Int = hashed
     override def equals(that: Any): Boolean = that match // java.lang.Object.equals signature is fixed by the JVM
       case k: Key =>
@@ -174,17 +307,24 @@ object PathNodeCache:
           a
       new Key(owner, era, bytes)
 
-  final private[pathstate] class Segments(val upper: ByteBoundedLru[Key, Entry], val lower: ByteBoundedLru[Key, Entry]):
-    def maxBytes: Long = upper.maxBytes + lower.maxBytes
+  /** The two LRUs, and whether the upper share keeps the front's reserve ([[FrontMaxBytes]]) for it. */
+  final private[pathstate] class Segments(
+      val upper: ByteBoundedLru[Key, Entry],
+      val lower: ByteBoundedLru[Key, Entry],
+      val front: Boolean
+  ):
+    def maxBytes: Long = upper.maxBytes + lower.maxBytes + (if front then FrontMaxBytes else 0L)
     def sizeBytes: Long = upper.sizeBytes + lower.sizeBytes
     def entries: Long = upper.entries.toLong + lower.entries
     def evictions: Long = upper.evictions + lower.evictions
 
   private def segments(maxBytes: Long, strong: Boolean): Segments =
     val upper = (maxBytes * UpperShare).toLong
+    val front = maxBytes > 0 && upper >= FrontMaxBytes
     new Segments(
-      new ByteBoundedLru[Key, Entry](upper, weigh, strong),
-      new ByteBoundedLru[Key, Entry](maxBytes - upper, weigh, strong)
+      new ByteBoundedLru[Key, Entry](if front then upper - FrontMaxBytes else upper, weigh, strong),
+      new ByteBoundedLru[Key, Entry](maxBytes - upper, weigh, strong),
+      front
     )
 
   /** What every cache of the process has done since it started: what the metrics read (`db.state.node-cache.*`). */
@@ -222,4 +362,5 @@ object PathNodeCache:
 
   /** The bytes and entries a cache made by [[withOwnBudget]] holds, and its evictions; for tests. */
   private[pathstate] def usage(cache: PathNodeCache): (Long, Long, Long) =
-    (cache.segments.sizeBytes, cache.segments.entries, cache.segments.evictions)
+    val (frontBytes, frontEntries) = cache.frontUsage
+    (cache.segments.sizeBytes + frontBytes, cache.segments.entries + frontEntries, cache.segments.evictions)

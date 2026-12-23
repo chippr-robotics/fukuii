@@ -16,6 +16,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.storage.DecodedNodeCache
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.RawNodeRead
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
@@ -77,9 +78,11 @@ class PathNodeCacheSpec extends AnyFlatSpec with Matchers with LayerChains with 
   }
 
   it should "stay within its budget, and keep the account trie's top levels while deeper nodes churn" taggedAs UnitTest in {
-    val budget = 256L * 1024
+    val top = sample.filter((p, _) => PathNodeCache.withOwnBudget(1L).isUpper(p))
+    // an upper part that holds the top levels with room to spare, and a lower part a fraction of the flood below
+    val topWeight = top.map((_, b) => DecodedNodeCache.weigh(nodeOf(b)) + PathNodeCache.EntryOverhead).sum
+    val budget = (topWeight * 1.5 / PathNodeCache.UpperShare).toLong
     val cache = PathNodeCache.withOwnBudget(budget)
-    val top = sample.filter((p, _) => cache.isUpper(p))
     top should not be empty
     top.foreach((p, b) => cache.put(p, kec256(b), nodeOf(b)))
     // a flood of storage-trie positions, many times the budget
@@ -95,6 +98,97 @@ class PathNodeCacheSpec extends AnyFlatSpec with Matchers with LayerChains with 
     top.foreach((p, b) => withClue(p.show)(cache.get(p, kec256(b)) should not be null))
   }
 
+  it should "keep a deep node as its row's bytes, weighed as such, and give back the same node on a hit" taggedAs UnitTest in {
+    val cache = PathNodeCache.withOwnBudget(64L * 1024 * 1024)
+    val (deep, bytes) = sample.find((p, _) => !cache.isUpper(p)).get
+    val (top, topBytes) = sample.find((p, _) => cache.isUpper(p)).get
+    cache.put(deep, kec256(bytes), nodeOf(bytes))
+    PathNodeCache.usage(cache)._1 shouldBe bytes.length + PathNodeCache.RawOverhead
+    val hit = cache.get(deep, kec256(bytes))
+    hit should not be null
+    hit.nn.encode.toSeq shouldBe bytes.toSeq
+    hit.nn.hash.toSeq shouldBe kec256(bytes).toSeq
+    hit.nn shouldBe nodeOf(bytes)
+    // the top levels are kept decoded: the very node that was put
+    val node = nodeOf(topBytes)
+    cache.put(top, kec256(topBytes), node)
+    (cache.get(top, kec256(topBytes)) should be).theSameInstanceAs(node)
+  }
+
+  it should "give each of the account trie's 4,369 top positions a slot of its own, the same by path and by position" taggedAs UnitTest in {
+    val paths = (0 to PathNodeCache.FrontDepth).flatMap { depth =>
+      (0 until (1 << (4 * depth))).map(v =>
+        NibblePath.fromNibbles((0 until depth).map(i => ((v >> (4 * (depth - 1 - i))) & 0xf).toByte).toArray)
+      )
+    }
+    paths.size shouldBe PathNodeCache.FrontSlots
+    val slots = paths.map { path =>
+      val byPath = PathNodeCache.frontSlotOf(path)
+      PathNodeCache.frontSlotOf(PositionKey.at(None, path)) shouldBe byPath
+      byPath
+    }
+    slots.toSet shouldBe (0 until PathNodeCache.FrontSlots).toSet
+    // below the front, and any storage trie: no slot
+    PathNodeCache.frontSlotOf(NibblePath.fromNibbles(Array[Byte](1, 2, 3, 4))) shouldBe -1
+    PathNodeCache.frontSlotOf(PositionKey.at(Some(owner(alice)), NibblePath.Empty)) shouldBe -1
+  }
+
+  it should "answer a top position by path as it does by position, and forget it the same way" taggedAs UnitTest in {
+    val cache = PathNodeCache.withOwnBudget(64L * 1024 * 1024)
+    val (top, bytes) = sample.find((p, _) => cache.isFront(p)).get
+    val hash = kec256(bytes)
+    cache.getAccountAt(top.path, hash) shouldBe null
+    cache.put(top, hash, nodeOf(bytes))
+    (cache.getAccountAt(top.path, hash) should be).theSameInstanceAs(cache.get(top, hash))
+    cache.getAccountAt(top.path, kec256(bytes ++ Array[Byte](0))) shouldBe null
+    cache.evict(Seq(top))
+    cache.getAccountAt(top.path, hash) shouldBe null
+    cache.put(top, hash, nodeOf(bytes))
+    cache.clear()
+    cache.getAccountAt(top.path, hash) shouldBe null
+  }
+
+  "A read of the account trie's top levels" should "be answered from the front only on an unmoved view of the rows, for its own hash" taggedAs UnitTest in {
+    val cache = PathNodeCache.withOwnBudget(64L * 1024 * 1024)
+    val chain = new Chain(nodeCache = Some(cache))
+    val root = PositionKey.AccountRoot
+    val rootHash = chain.first.stateRoot.toArray
+    val rootBytes = positionsOf(chain, chain.first)(root)
+    // a node that is not the root, put in the root's slot: whoever is answered from the slot gets it
+    val (_, otherBytes) = sample.find((p, _) => p != root).get
+    val poison = nodeOf(otherBytes)
+    def readRoot(storage: MptStorage, hash: Array[Byte]): ByteString =
+      ByteString(storage.forOwner(None).getAt(NibblePath.Empty, hash).encode)
+
+    // the slot does answer: an unmoved view of the rows, the hash the slot holds
+    val anchorView = chain.state.view(chain.first)
+    cache.put(root, rootHash, poison)
+    readRoot(PathMptStorage.readOnly(anchorView, Some(cache)), rootHash) shouldBe ByteString(otherBytes)
+
+    // another hash: the row
+    cache.put(root, kec256(rootBytes.toArray ++ Array[Byte](1)), poison)
+    readRoot(PathMptStorage.readOnly(anchorView, Some(cache)), rootHash) shouldBe rootBytes
+
+    // a layered view: its layer
+    val layered = chain.on(chain.first)(fourBlocks.head*)
+    layered.layered()
+    val layeredView = chain.state.view(layered.ref)
+    layeredView.layered shouldBe true
+    cache.put(root, layered.ref.stateRoot.toArray, poison)
+    readRoot(PathMptStorage.readOnly(layeredView, Some(cache)), layered.ref.stateRoot.toArray) should not be
+      ByteString(otherBytes)
+    readRoot(PathMptStorage.readOnly(layeredView, Some(cache)), layered.ref.stateRoot.toArray) shouldBe
+      chain.rowsOf(layered.ref.stateRoot)._1(root.hp)
+
+    // a view the disk has moved past: what the row held for it, from the log of moves
+    val movedView = chain.state.view(chain.first)
+    val next = chain.on(chain.first)(fourBlocks(1)*)
+    next.inPlace()
+    movedView.unmoved shouldBe false
+    cache.put(root, rootHash, poison)
+    readRoot(PathMptStorage.readOnly(movedView, Some(cache)), rootHash) shouldBe rootBytes
+  }
+
   it should "give every reader of many threads the node of the hash it asked for" taggedAs UnitTest in {
     // one that holds the whole sample, so that hits do not rest on how the threads were scheduled; and one that
     // evicts all the time, for the bound
@@ -102,6 +196,7 @@ class PathNodeCacheSpec extends AnyFlatSpec with Matchers with LayerChains with 
     val small = PathNodeCache.withOwnBudget(32L * 1024)
     hammered(small)
     PathNodeCache.usage(small)._1 should be <= 32L * 1024
+    small.frontUsage._1 should be <= PathNodeCache.FrontMaxBytes
   }
 
   it should "be on in this build's tests, as in the node" taggedAs UnitTest in {
@@ -355,6 +450,7 @@ class PathNodeCacheSpec extends AnyFlatSpec with Matchers with LayerChains with 
     warmed(chain, ref)
     PathNodeCache.usage(cache)._1 should be <= budget
     PathNodeCache.usage(cache)._3 should be > 0L
+    cache.frontUsage._1 should be <= PathNodeCache.FrontMaxBytes
     chain.disk shouldBe chain.rowsOf(ref.stateRoot)
   }
 
