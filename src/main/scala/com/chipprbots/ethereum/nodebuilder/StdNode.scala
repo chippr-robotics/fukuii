@@ -231,6 +231,7 @@ abstract class BaseNode extends Node:
           // a clear of the state that a kill interrupted is finished first: its rows are deleted before the state is
           // looked at (spec 018 C5a part 3). It refuses a datadir that has the mark of one and a state.
           refuseSnapRepairOnTheGuard()
+          refuseAnUnfinishedImport()
           finishPendingStateClear()
           forgetGivenUpBranchesIfAsked()
           reconcileState()
@@ -1367,6 +1368,24 @@ abstract class BaseNode extends Node:
     com.chipprbots.ethereum.blockchain.sync.PathLiveSync
       .snapRepairRefusal(System.getProperty("fukuii.snap.clearDoneOnStart", "false").toBoolean)
       .foreach(why => throw new IllegalStateException(why))
+
+  /** A datadir whose offline chain import has not finished (B-1145): refused, with nothing written, unless the operator
+    * accepts it ([[com.chipprbots.ethereum.blockchain.sync.PathLiveSync.unfinishedImportRefusal]]). The import command
+    * itself never comes here: it starts nothing.
+    */
+  def refuseAnUnfinishedImport(): Unit =
+    import com.chipprbots.ethereum.blockchain.sync.PathLiveSync
+    val appState = storagesInstance.storages.appStateStorage
+    val accepted = com.chipprbots.ethereum.db.storage.pathstate
+      .StateConfig(instanceConfig.config)
+      .chainImport
+      .acceptIncomplete
+    PathLiveSync
+      .unfinishedImportRefusal(appState, accepted)
+      .foreach(why => throw StdNode.startupRefusal(s"Refusing to start: $why"))
+    PathLiveSync
+      .unfinishedImport(appState)
+      .foreach(what => log.warn(s"Starting all the same (fukuii.state.import.accept-incomplete = true): $what"))
 
   /** A node on the unified state layout that would run regular sync with no state at all (spec 018 C5a part 10):
     * refused, and the node does not start

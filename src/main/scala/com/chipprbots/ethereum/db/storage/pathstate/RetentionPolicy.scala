@@ -17,7 +17,13 @@ final class RetentionPolicy(mode: StateConfig.Mode, retained: (BigInt, Option[Bi
     */
   def floor(number: BigInt, finalized: Option[BigInt]): Option[BigInt] = mode match
     case StateConfig.Mode.Archive => None
-    case StateConfig.Mode.Basic   => Some((number - retained(number, finalized) + 1).max(0).min(number))
+    case StateConfig.Mode.Basic   => Some(fullReach(number, finalized))
+
+  /** The lowest height whose record is there when the anchor, at `number`, can be moved back as far as this node goes:
+    * the floor, in either mode. Under `archive` more is kept, and this is the least that is.
+    */
+  def fullReach(number: BigInt, finalized: Option[BigInt]): BigInt =
+    (number - retained(number, finalized) + 1).max(0).min(number)
 
   /** How many heights one batch prunes when the floor is `behind` heights above what has been pruned. Following the
     * head it is one or two; after a floor that jumped (a node switched from `archive`, a state synced again far above

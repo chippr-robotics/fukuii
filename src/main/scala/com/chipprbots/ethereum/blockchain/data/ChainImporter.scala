@@ -468,9 +468,15 @@ class ChainImporter(
     * ([[ChainImporter.Prewarm]]). The blocks are imported one at a time, in file order, by the code below, unchanged: a
     * result computed ahead is the one the import would have computed, and the file's own errors are met at the block
     * they were met at before.
+    *
+    * @param recordsFrom
+    *   on the unified layout, the height from which blocks are written with their changeset record (B-1145). '''Only
+    *   the offline `import` command passes it''' ([[com.chipprbots.ethereum.nodebuilder.ChainTool]]), which knows where
+    *   its files end; `admin_importChain` runs in a node that may be reorganised at any block, and writes every record
     */
   def importChainFileStrict(
-      filePath: String
+      filePath: String,
+      recordsFrom: Option[BigInt] = None
   )(implicit blockchainConfig: BlockchainConfig): Either[ChainImporter.ImportFailure, ChainImporter.ImportSummary] =
     import ChainImporter.*
     val path = java.nio.file.Paths.get(filePath)
@@ -482,7 +488,7 @@ class ChainImporter(
     else
       try
         val in = ChainFile.openInput(path)
-        try onEvmThread(importStrict(new ChainFile.Reader(in, filePath), filePath, progress))
+        try onEvmThread(importStrict(new ChainFile.Reader(in, filePath), filePath, progress, recordsFrom))
         finally in.close()
       catch
         // refused, with nothing of the block written, because another thread's adoption holds the head (B-294): no
@@ -507,7 +513,12 @@ class ChainImporter(
           Left(failure)
       finally strictImportRunning.set(false)
 
-  private def importStrict(reader: ChainFile.Reader, source: String, progress: ChainImporter.StrictProgress)(implicit
+  private def importStrict(
+      reader: ChainFile.Reader,
+      source: String,
+      progress: ChainImporter.StrictProgress,
+      recordsFrom: Option[BigInt]
+  )(implicit
       blockchainConfig: BlockchainConfig
   ): Either[ChainImporter.ImportFailure, ChainImporter.ImportSummary] =
     import ChainImporter.*
@@ -546,7 +557,7 @@ class ChainImporter(
                       s"${blockchainReader.genesisHeader.hashAsHexString}: the file is for a different network"
                   )
               else
-                strictlyUnderTheLocks(block) match
+                strictlyUnderTheLocks(block, recordsFrom) match
                   case Left(message) => fail(message)
                   case Right(true)   => progress.skipped += 1
                   case Right(false) =>
@@ -580,18 +591,21 @@ class ChainImporter(
     * head's lock is taken before the chain insert lock, as every holder of both takes them.
     */
   private def strictlyUnderTheLocks(
-      block: Block
+      block: Block,
+      recordsFrom: Option[BigInt]
   )(implicit blockchainConfig: BlockchainConfig): Either[String, Boolean] =
-    if blockchainReader.holdsStateInPlace then ChainInsertLock.exclusive(importOneStrict(block))
+    if blockchainReader.holdsStateInPlace then ChainInsertLock.exclusive(importOneStrict(block, recordsFrom))
     else
       CanonicalHeadLock.held(s"the strict import of block ${block.header.number.value}")(
-        ChainInsertLock.exclusive(importOneStrict(block))
+        ChainInsertLock.exclusive(importOneStrict(block, recordsFrom))
       )
 
   /** One block of a strict import, under the chain insert lock. `Right(true)`: already present, skipped;
     * `Right(false)`: imported as the new head; `Left`: why it was refused.
     */
-  private def importOneStrict(block: Block)(implicit blockchainConfig: BlockchainConfig): Either[String, Boolean] =
+  private def importOneStrict(block: Block, recordsFrom: Option[BigInt])(implicit
+      blockchainConfig: BlockchainConfig
+  ): Either[String, Boolean] =
     val header = block.header
     val number = header.number.value
     // under the lock the fence's step 5 takes: once the fence's barrier has passed, no block of this import commits
@@ -621,7 +635,7 @@ class ChainImporter(
           else
             headMoved = true
             Some(BlockExecutionError.ValidationAfterExecError(ChainImporter.HeadMoved))
-        blockExecution.executeAndAdoptBlockIf(block, parentWeight, stillOnHead) match
+        blockExecution.executeAndAdoptBlockIf(block, parentWeight, stillOnHead, recordsFrom) match
           case Right(_) => Right(false)
           case Left(_) if headMoved =>
             val now = blockchainReader.getBestBlockHeader.map(h => s"#${h.number} (${h.hashAsHexString})")

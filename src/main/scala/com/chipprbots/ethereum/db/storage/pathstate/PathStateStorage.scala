@@ -975,11 +975,15 @@ final class PathStateStorage(
     * @throws StateBusy
     *   while another thread's attempt that holds the records is open ([[withRecordsHeld]]): nothing is written, and the
     *   caller asks again once it has ended
+    * @param recordsFrom
+    *   for the offline chain import alone (B-1145): a block below this height is written with no changeset record,
+    *   where [[skipsRecord]] allows it. `None`, for everyone else, writes one for every block
     */
   def commitCanonical(
       staged: Option[PathStagedState],
       block: BlockRef,
-      extra: Option[DataSourceBatchUpdate]
+      extra: Option[DataSourceBatchUpdate],
+      recordsFrom: Option[BigInt] = None
   ): CommitOutcome =
     extra.foreach(other =>
       require(other.dataSource eq dataSource, "a block and its state are written in one batch, to one data source")
@@ -1007,7 +1011,8 @@ final class PathStateStorage(
               // in rows and in bytes, since they are held in memory and the lock is held meanwhile.
               val finalised =
                 executed.changes.finalise(owner => rows.storageRows(owner, maxOwnerRows, settings.maxOwnerScanBytes))
-              val applied = commitInPlace(finalised, diffOf(finalised, held, block), block, extra, finalized)
+              val applied =
+                commitInPlace(finalised, diffOf(finalised, held, block), block, extra, finalized, recordsFrom)
               movedTo(held, block, applied)
               applied
             case Some(executed) =>
@@ -1028,6 +1033,16 @@ final class PathStateStorage(
         overlayTold()
       case CommitOutcome.AlreadyApplied => ()
     outcome
+
+  /** The height from which an offline import that ends at block `last` must write changeset records, so that it leaves
+    * the records it would leave had it written them all (B-1145): the floor of retention at `last`, with no finalized
+    * block or with the one this store holds, whichever keeps more. `None` when every record is kept (`archive`).
+    */
+  def importRecordsFrom(last: BigInt): Option[BigInt] =
+    for
+      unnamed <- settings.retention.floor(last, None)
+      named <- settings.retention.floor(last, finalizedNow().map(_.number))
+    yield unnamed.min(named)
 
   // ---- repair and on-demand writes by position (data-model 7.5, C5b) ----
 
@@ -2257,6 +2272,7 @@ final class PathStateStorage(
     }
     val updates: Seq[DataUpdate] =
       extra.toSeq.flatMap(_.updates) ++ rows.rowUpdates(built.written) ++ changesetUpdates ++
+        importEnded(chunk.head, prunedTo, finalized) ++
         appState.putStateAnchor(chunk.head).updates
 
     val started = System.nanoTime()
@@ -2324,16 +2340,21 @@ final class PathStateStorage(
     overlayTold()
 
   /** The anchor has moved from `parent` to `block`, whose batch has returned. The window of ancestors follows it, when
-    * there is one: `parent` is now the nearest, unless the block's record is a tombstone, which nothing is read across;
-    * and the ancestors whose records the batch pruned are gone. Then the layers: the block's own, and every one that
-    * nothing leads to any more. Only now: a view that is being made finds either the layer or a moved epoch (see
-    * [[viewAfter]]).
+    * there is one: `parent` is now the nearest, unless the block's record is a tombstone, which nothing is read across,
+    * or the block was written with none (B-1145); and the ancestors whose records the batch pruned are gone. Then the
+    * layers: the block's own, and every one that nothing leads to any more. Only now: a view that is being made finds
+    * either the layer or a moved epoch (see [[viewAfter]]).
     */
   private def movedTo(parent: BlockRef, block: BlockRef, outcome: CommitOutcome)(using StateLockHeld): Unit =
     val advanced = (window.get, outcome) match
       case (Some(known), CommitOutcome.Applied(commit)) if known.anchor == parent =>
         Some(
-          known.advancedTo(block, commit.tombstone.isDefined, floor = commit.prunedTo - 1, settings.maxReverseHops)
+          known.advancedTo(
+            block,
+            tombstone = commit.tombstone.isDefined || !commit.recorded,
+            floor = commit.prunedTo - 1,
+            settings.maxReverseHops
+          )
         )
       case _ => None
     window.set(advanced)
@@ -2355,13 +2376,18 @@ final class PathStateStorage(
       diff: BlockDiff,
       block: BlockRef,
       extra: Option[DataSourceBatchUpdate],
-      finalized: Option[BigInt]
+      finalized: Option[BigInt],
+      recordsFrom: Option[BigInt]
   )(using StateLockHeld): CommitOutcome =
+    val skipped = recordsFrom.filter(from => skipsRecord(block, from, finalized))
     val tombstone: Option[TombstoneCause] =
-      if finalised.unlisted.nonEmpty then Some(TombstoneCause.OwnerDeleteBound)
+      if skipped.isDefined then None
+      else if finalised.unlisted.nonEmpty then Some(TombstoneCause.OwnerDeleteBound)
       else if BlockDiffCodec.encodedLength(diff) > settings.maxRecordBytes then Some(TombstoneCause.RecordSize)
       else None
-    val record = if tombstone.isEmpty then diff else diff.copy(changes = Map.empty, incomplete = true)
+    val record: Option[BlockDiff] = Option.when(skipped.isEmpty)(
+      if tombstone.isEmpty then diff else diff.copy(changes = Map.empty, incomplete = true)
+    )
 
     // What the batch leaves at each position it writes, and what a reader of the parent's state must go on seeing
     // there. For a trie whose old rows were not listed, the second is read: one point read for each row written.
@@ -2378,15 +2404,16 @@ final class PathStateStorage(
         unrecorded.keysIterator.map(position => position -> rows.read(position).map(ByteString(_)))
 
     val (changesetUpdates, prunedHeights, prunedTo) = changesetIndexed(block) {
-      val pruned = pruning(block, finalized)
+      val pruned = if skipped.isDefined then pruningThrough(block) else pruning(block, finalized)
       // The deletes come before the record: a batch applies its updates in order, and no delete may follow the write
       // of a key it names.
       val moved = pruned.movedTo.toSeq.flatMap(appState.putChangesetPrunedTo(_).updates)
-      (pruned.deletes ++ changesets.recordUpdates(record) ++ moved, pruned.heights, pruned.reached)
+      (pruned.deletes ++ record.toSeq.flatMap(changesets.recordUpdates) ++ moved, pruned.heights, pruned.reached)
     }
 
     val updates: Seq[DataUpdate] =
       extra.toSeq.flatMap(_.updates) ++ rows.rowUpdates(written) ++ changesetUpdates ++
+        skipped.fold(importEnded(block, prunedTo, finalized))(importUnderWay) ++
         appState.putStateAnchor(block).updates
 
     val started = System.nanoTime()
@@ -2403,14 +2430,63 @@ final class PathStateStorage(
         positions = written.size,
         stateBytes =
           written.iterator.map((position, node) => position.rowKey.length.toLong + node.fold(0)(_.length)).sum,
-        recordBytes = BlockDiffCodec.encodedLength(record),
+        recordBytes = record.fold(0L)(BlockDiffCodec.encodedLength),
         tombstone = tombstone,
         unlistedOwners = finalised.unlisted,
         prunedHeights = prunedHeights,
         prunedTo = prunedTo,
-        nanos = System.nanoTime() - started
+        nanos = System.nanoTime() - started,
+        recorded = record.isDefined
       )
     )
+
+  /** Whether `block`, committed by the offline import, is written with no changeset record (B-1145): it is below
+    * `recordsFrom`, retention deletes records at all (never under `archive`), and
+    *
+    *   - no attempt holds the records ([[withRecordsHeld]]): they are its way back;
+    *   - what retention still has to delete is no more than it deletes in one batch. A block with no record deletes
+    *     every record below it in its own batch ([[pruningThrough]]). A datadir that is far behind (one that was an
+    *     archive's) is written with records until retention has caught up, so that this batch stays bounded.
+    */
+  private def skipsRecord(block: BlockRef, recordsFrom: BigInt, finalized: Option[BigInt])(using
+      StateLockHeld
+  ): Boolean =
+    block.number < recordsFrom && heldFrom.isEmpty &&
+      settings.retention.floor(block.number, finalized).exists { floor =>
+        appState.getChangesetPrunedTo().forall(floor - _ <= RetentionPolicy.CatchUpHeights)
+      }
+
+  /** What retention does in the batch of a block that is written with no record: nothing leads back from the block, so
+    * the records of the blocks below it lead nowhere, and they are deleted, with the record of any other block at its
+    * height. The mark moves past the block, so that its missing record is one that is no longer kept and never this
+    * datadir's corruption, and no record is left below the mark, where nothing would delete it.
+    */
+  private def pruningThrough(block: BlockRef)(using StateLockHeld): Pruning =
+    val from = appState.getChangesetPrunedTo().getOrElse(block.number)
+    val end = block.number + 1
+    val (deletes, reached) = changesets.pruneUpdates(from, end, (end - from).max(0).toInt)
+    Pruning(
+      deletes,
+      movedTo = Option.when(reached > from)(reached),
+      reached = reached,
+      heights = (block.number - from).max(0).toInt
+    )
+
+  /** The mark of an import that has not given the head its undo depth ([[StateImportIncomplete]]), in the batch of a
+    * block written with no record: written once, and again when an import with another last block goes on.
+    */
+  private def importUnderWay(recordsFrom: BigInt): Seq[DataUpdate] =
+    val mark = StateImportIncomplete(recordsFrom)
+    if appState.getStateImportIncomplete().contains(mark) then Nil
+    else appState.putStateImportIncomplete(mark).updates
+
+  /** The removal of that mark, in the batch that leaves `head` with every record retention keeps below it, `reached`
+    * being the lowest height with one.
+    */
+  private def importEnded(head: BlockRef, reached: BigInt, finalized: Option[BigInt]): Seq[DataUpdate] =
+    if reached <= settings.retention.fullReach(head.number, finalized) && appState.getStateImportIncomplete().isDefined
+    then appState.removeStateImportIncomplete().updates
+    else Nil
 
   /** What retention does in this block's batch. The first block committed on a datadir starts the count at itself: no
     * height below it has a record.
@@ -2732,6 +2808,9 @@ object PathStateStorage:
     *   heights whose records retention deleted in this batch
     * @param prunedTo
     *   the lowest height that may still hold a record
+    * @param recorded
+    *   whether the block has a changeset record, a tombstone among them: false for a block of the offline import far
+    *   below its last one (B-1145)
     */
   final case class Commit(
       block: BlockRef,
@@ -2742,7 +2821,8 @@ object PathStateStorage:
       unlistedOwners: Seq[ByteString],
       prunedHeights: Int,
       prunedTo: BigInt,
-      nanos: Long
+      nanos: Long,
+      recorded: Boolean = true
   )
 
   /** One batch of a head move, as it was written. */

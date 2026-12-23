@@ -641,7 +641,8 @@ class BlockExecution(
       adoptEachBlock: Boolean,
       suppliedBlockAccessList: Option[BlockAccessList],
       beforeCommit: () => Option[BlockExecutionError],
-      pin: Option[BranchPin] = None
+      pin: Option[BranchPin] = None,
+      recordsFrom: Option[BigInt] = None
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockExecutionError, BlockData] =
     val blockHash = blockToExecute.header.hash.value
     // One execution + commit per block hash at a time, across the Engine API and this importer. A block the other
@@ -656,6 +657,7 @@ class BlockExecution(
       val staged =
         if apart then blockchain.stageBlockStateApart(blockToExecute.header)
         else blockchain.stageBlockState(blockToExecute.header)
+      recordsFrom.foreach(staged.recordsNeededFrom)
       val outcome =
         try
           BlockImportGate.alreadyExecuted(blockHash, staged) match
@@ -786,13 +788,19 @@ class BlockExecution(
     * execution, validation and atomic commit (with the head pointer) as [[executeAndValidateBlocks]], plus
     * `beforeCommit`, checked after validation and immediately before the commit, so a head that moved meanwhile (a
     * consensus client's forkchoiceUpdated is not under the lock) fails the block instead of being overwritten.
+    *
+    * @param recordsFrom
+    *   for the offline import command alone (B-1145): on the unified layout, a block below this height is written with
+    *   no changeset record. Nothing of the block's execution or validation depends on it
     */
   def executeAndAdoptBlockIf(
       block: Block,
       parentWeight: ChainWeight,
-      beforeCommit: () => Option[BlockExecutionError]
+      beforeCommit: () => Option[BlockExecutionError],
+      recordsFrom: Option[BigInt] = None
   )(implicit blockchainConfig: BlockchainConfig): Either[BlockExecutionError, BlockData] =
-    val result = executeAndCommit(block, parentWeight, adoptEachBlock = true, None, beforeCommit)
+    val result =
+      executeAndCommit(block, parentWeight, adoptEachBlock = true, None, beforeCommit, recordsFrom = recordsFrom)
     result.foreach { _ =>
       blockchain.saveBlockState(block.header.number.value)
       blockchainReader.recordBlockDifficulty(block.header.difficulty)

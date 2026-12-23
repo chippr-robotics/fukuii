@@ -72,6 +72,12 @@ trait StagedBlockState:
     */
   def stageStateRoot(@unused root: ByteString): Unit = ()
 
+  /** The block is of an offline chain import that needs no changeset record below height `from` (B-1145). The unified
+    * layout alone keeps such records ([[pathstate.PathStagedBlock]]); the others have nothing to leave out. A staged
+    * state that wraps another and does not forward this has every record written.
+    */
+  def recordsNeededFrom(@unused from: BigInt): Unit = ()
+
   /** The staged code write, taken: it is written by the commit that takes it, once. */
   final protected def takeStagedCode(): Option[DataSourceBatchUpdate] = synchronized {
     val taken = stagedCode

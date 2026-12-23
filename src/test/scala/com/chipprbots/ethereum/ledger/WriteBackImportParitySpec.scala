@@ -17,6 +17,7 @@ import com.chipprbots.ethereum.TestInstanceConfigProvider
 import com.chipprbots.ethereum.blockchain.data.ChainFile
 import com.chipprbots.ethereum.blockchain.data.ChainImporter
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
+import com.chipprbots.ethereum.blockchain.sync.PathLiveSync
 import com.chipprbots.ethereum.consensus.engine.PoSBlockHeaderValidator
 import com.chipprbots.ethereum.consensus.mining.GetBlockHeaderByHash
 import com.chipprbots.ethereum.consensus.pow.validators.MockedPowBlockHeaderValidator
@@ -31,11 +32,16 @@ import com.chipprbots.ethereum.db.dataSource.BufferedEphemDataSource
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
+import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
+import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
 import com.chipprbots.ethereum.db.storage.pathstate.HeadMovePlan
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
+import com.chipprbots.ethereum.db.storage.pathstate.ReorgRefusal
 import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
+import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.conformance.RpcCompatNode
 import com.chipprbots.ethereum.testing.Tags.*
@@ -104,7 +110,7 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
     * the best block is held to the state (`StateReconciliation`), as at every start. Its import is buffered from there
     * on when `budget` is given.
     */
-  private class Node(dir: String, budget: Option[Long] = None) extends RpcCompatNode:
+  private class Node(dir: String, budget: Option[Long] = None, archive: Boolean = false) extends RpcCompatNode:
     private val database = rocks(dir)
     private val source = new BufferedEphemDataSource(budget.getOrElse(1L), Some(database))
 
@@ -120,7 +126,7 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
         override protected def stateConfig: StateConfig =
           val config = StateConfig(com.chipprbots.ethereum.utils.Config.config)
           config.copy(
-            pruning = config.pruning.copy(history = 16),
+            pruning = StateConfig.Pruning(if archive then StateConfig.Mode.Archive else StateConfig.Mode.Basic, 16),
             retention = StateConfig.Retention(finalityMargin = 4, maxBlocks = 20, withoutFinality = 20)
           )
 
@@ -148,17 +154,58 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
 
     def best: Int = blockchainReader.getBestBlockNumber.toInt
 
-    /** The strict import of the first `blocks` blocks of the fixture; how many of them were not there already. */
-    def imports(blocks: Int = 60): Long =
-      importer.importChainFileStrict(fixture(blocks)) match
+    /** The strict import of the first `blocks` blocks of the fixture; how many of them were not there already. With
+      * `recordsFrom`, as the import command runs it (B-1145): no changeset record below that height.
+      */
+    def imports(blocks: Int = 60, recordsFrom: Option[BigInt] = None): Long =
+      importsFile(fixture(blocks), blocks, recordsFrom)
+
+    def importsFile(file: String, endsAt: Int, recordsFrom: Option[BigInt]): Long =
+      importer.importChainFileStrict(file, recordsFrom) match
         case Right(summary) =>
-          best shouldBe blocks
+          best shouldBe endsAt
           summary.imported
         case Left(failure) => fail(failure.describe)
 
+    /** The import command's import of the first `blocks` blocks, out of files that end at block `last`. */
+    def skips(blocks: Int, last: Int = 60): Long = imports(blocks, state.importRecordsFrom(last))
+
+    def state: PathStateStorage = storages.pathStateStorage.get
+    def appState: AppStateStorage = storages.appStateStorage
+
+    /** The heights up to 60 that have a changeset record or an index entry. */
+    def recorded: Seq[Int] =
+      val records = new ChangesetStorage(appState.dataSource)
+      (0 to 60).filter(n => records.hashesAt(n).nonEmpty)
+
+    /** Why a node would not start on this datadir. */
+    def refusal(accepted: Boolean = false): Option[String] = PathLiveSync.unfinishedImportRefusal(appState, accepted)
+
+    /** The accounts the fixture's blocks pay or call, in the state of block `number`, read as the JSON-RPC reads it. */
+    def balancesAt(number: Int): Seq[(Address, Option[Account])] =
+      val header = blockchainReader.getBlockHeaderByNumber(number).get
+      ReadScope.run {
+        fixtureBlocks
+          .flatMap(b => Address(b.header.beneficiary) +: b.body.transactionList.flatMap(_.tx.receivingAddress))
+          .distinct
+          .map(address => address -> blockchainReader.accountAt(header, address))
+          .filter(_._2.isDefined)
+      }
+
+    def marked: Boolean = appState.getStateImportIncomplete().isDefined
+
+    /** Why the head cannot be moved back to block `number`, if it cannot. */
+    def refusesMoveTo(number: Int): Option[ReorgRefusal] =
+      state
+        .refusalOfMoveTo(
+          refOf(headers.values.find(_.number.value == number).get),
+          hash => headers.get(hash).map(h => HeadMovePlan.Link(refOf(h), h.parentHash.value))
+        )
+        .map(_.reason)
+
     private def refOf(header: BlockHeader) = BlockRef(header.hash.value, header.number.value, header.stateRoot.value)
     private lazy val headers: Map[ByteString, BlockHeader] =
-      (0 to best).map(n => blockchainReader.getBlockHeaderByNumber(n).get).map(h => h.hash.value -> h).toMap
+      (blockchainReader.genesisHeader +: fixtureBlocks.map(_.header)).map(h => h.hash.value -> h).toMap
 
     /** The head and the state moved to block `number` of the fixture, by the changeset records. */
     def moveTo(number: Int): Unit =
@@ -191,9 +238,11 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
       Iterator.continually(reader.next()).takeWhile(_ != Right(None)).map(_.toOption.get.get).toVector
     finally in.close()
 
-  private def fixture(blocks: Int): String =
+  private def fixture(blocks: Int): String = fileOf(fixtureBlocks.take(blocks))
+
+  private def fileOf(blocks: Seq[Block]): String =
     val file = tempDirs.create("write-back-chain").resolve("chain.rlp")
-    Files.write(file, fixtureBlocks.take(blocks).flatMap(b => ChainFile.encode(b).toSeq).toArray).toString
+    Files.write(file, blocks.flatMap(b => ChainFile.encode(b).toSeq).toArray).toString
 
   private def newDir(): String = tempDirs.create("write-back-node").toString
 
@@ -294,4 +343,211 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
         again.closes()
         sameAs(expected, dump(crashed))
       }
+  }
+
+  // B-1145: the import command writes no changeset record for a block that will be below the retention floor when the
+  // import ends. With 20 records kept, an import that ends at block 60 needs them from block 41 on.
+
+  "An import that leaves out the records no reorganisation can reach" should "store what the import that writes them all stores" taggedAs (
+    UnitTest,
+    DatabaseTest,
+    ConsensusTest
+  ) in {
+    for budget <- Seq(None, Some(1L), Some(100000L), Some(Long.MaxValue)) do
+      withClue(s"budget $budget: ") {
+        val dir = newDir()
+        val node = new Node(dir, budget)
+        node.state.importRecordsFrom(60) shouldBe Some(BigInt(41))
+        node.skips(60) shouldBe 60
+        node.recorded shouldBe (41 to 60)
+        node.closes()
+        // every key of every namespace: the state's rows, the records and their index, pruned-to, and no mark left
+        sameAs(expected, dump(dir))
+      }
+  }
+
+  it should "write the first record at the floor, and count as finished once the head has its whole undo depth" taggedAs (
+    UnitTest,
+    DatabaseTest
+  ) in {
+    val dir = newDir()
+    val node = new Node(dir)
+    node.skips(1) shouldBe 1
+    (node.recorded, node.prunedTo, node.marked) shouldBe (Nil, Some(BigInt(2)), true)
+    node.skips(40) shouldBe 39
+    (node.recorded, node.prunedTo, node.marked) shouldBe (Nil, Some(BigInt(41)), true)
+    node.skips(41) shouldBe 1
+    (node.recorded, node.prunedTo, node.marked) shouldBe (Seq(41), Some(BigInt(41)), true)
+    node.skips(59) shouldBe 18
+    (node.recorded, node.prunedTo, node.marked) shouldBe (41 to 59, Some(BigInt(41)), true)
+    node.skips(60) shouldBe 1
+    (node.recorded, node.prunedTo, node.marked) shouldBe (41 to 60, Some(BigInt(41)), false)
+    node.closes()
+    sameAs(expected, dump(dir))
+  }
+
+  it should "leave out nothing of files no longer than what is kept" taggedAs (UnitTest, DatabaseTest) in {
+    val plain = newDir()
+    val all = new Node(plain)
+    all.imports(20) shouldBe 20
+    all.closes()
+    val dir = newDir()
+    val node = new Node(dir)
+    node.skips(20, last = 20) shouldBe 20
+    node.recorded shouldBe (1 to 20)
+    node.marked shouldBe false
+    node.closes()
+    sameAs(dump(plain), dump(dir))
+  }
+
+  it should "take the end of the last of several files" taggedAs (UnitTest, DatabaseTest) in {
+    val files = Seq(fileOf(fixtureBlocks.take(30)), fileOf(fixtureBlocks.drop(30)))
+    val last = ChainFile.lastBlockNumber(files)
+    last shouldBe Right(BigInt(60))
+    val dir = newDir()
+    val node = new Node(dir)
+    val from = last.toOption.flatMap(node.state.importRecordsFrom)
+    node.importsFile(files(0), 30, from) shouldBe 30
+    node.recorded shouldBe Nil
+    node.importsFile(files(1), 60, from) shouldBe 30
+    node.closes()
+    sameAs(expected, dump(dir))
+  }
+
+  it should "leave no record behind of an earlier import that had finished lower" taggedAs (UnitTest, DatabaseTest) in {
+    val dir = newDir()
+    val node = new Node(dir)
+    node.skips(30, last = 30) shouldBe 30
+    (node.recorded, node.marked) shouldBe (11 to 30, false)
+    // the first block with no record deletes them all: nothing leads back from it
+    node.skips(31) shouldBe 1
+    (node.recorded, node.prunedTo, node.marked) shouldBe (Nil, Some(BigInt(32)), true)
+    node.skips(60) shouldBe 29
+    node.closes()
+    sameAs(expected, dump(dir))
+  }
+
+  it should "leave no record behind of blocks the head was moved back from" taggedAs (UnitTest, DatabaseTest) in {
+    def moves(node: Node)(rest: Node => Long): Unit =
+      node.imports(50) shouldBe 50
+      node.moveTo(35)
+      rest(node) shouldBe 25
+      node.closes()
+    val plain = newDir()
+    moves(new Node(plain))(_.imports())
+    val dir = newDir()
+    moves(new Node(dir))(_.skips(60))
+    sameAs(dump(plain), dump(dir))
+  }
+
+  "An import that was stopped below the floor" should "leave a datadir a node does not start on, whose head is not moved back, and that the next import finishes" taggedAs (
+    UnitTest,
+    DatabaseTest
+  ) in {
+    val dir = newDir()
+    val stopped = new Node(dir)
+    stopped.skips(25) shouldBe 25
+    stopped.closes()
+
+    val node = new Node(dir)
+    node.reconciled.get shouldBe a[StateReconciliation.Outcome.Consistent]
+    val why = node.refusal().get
+    why should include("did not finish")
+    why should include("below block 41")
+    why should include("block 25, can be moved back by 0 block(s)")
+    why should include("run `fukuii <network> import <file>` again")
+    why should include("delete the database directory")
+    why should include("fukuii.state.import.accept-incomplete = true")
+    node.refusal(accepted = true) shouldBe None
+    // too deep, and never this datadir's corruption: the state stays open
+    node.refusesMoveTo(24) shouldBe Some(ReorgRefusal.Deep)
+    node.refusesMoveTo(3) shouldBe Some(ReorgRefusal.Deep)
+    val view = the[StateUnavailable] thrownBy node.balancesAt(24)
+    view.getMessage should include("block 24")
+    node.state.hasFailedClosed shouldBe false
+    node.appState.getStateFault() shouldBe None
+
+    node.skips(60) shouldBe 35
+    node.refusal() shouldBe None
+    node.closes()
+    sameAs(expected, dump(dir))
+  }
+
+  it should "come back from a crash, and store the same once finished" taggedAs (UnitTest, DatabaseTest) in {
+    val cameBackAt =
+      for (budget, crashAt) <- Seq(50000L -> 23, 150000L -> 38, 150000L -> 52)
+      yield withClue(s"budget $budget, crash at $crashAt: ") {
+        val dir = newDir()
+        val lost = new Node(dir, Some(budget))
+        lost.skips(crashAt) shouldBe crashAt
+        lost.crashes()
+        val again = new Node(dir, Some(budget))
+        val at = again.best
+        // the mark is in the batch of the block it is of: there with the first block, whatever the crash took
+        again.marked shouldBe at > 0
+        again.recorded shouldBe (41 to at)
+        again.skips(60) shouldBe 60 - at
+        again.closes()
+        sameAs(expected, dump(dir))
+        at
+      }
+    cameBackAt.exists(_ > 0) shouldBe true
+  }
+
+  it should "stay unfinished after a shorter import, until the head has its undo depth again" taggedAs (
+    UnitTest,
+    DatabaseTest
+  ) in {
+    val dir = newDir()
+    val node = new Node(dir)
+    node.skips(35) shouldBe 35
+    // files that end at 45 need records from 26: every block after 35 has one, and that is 10 of the 20
+    node.skips(45, last = 45) shouldBe 10
+    (node.recorded, node.marked) shouldBe (36 to 45, true)
+    node.refusesMoveTo(35) shouldBe None
+    node.refusesMoveTo(34) shouldBe Some(ReorgRefusal.Deep)
+    // whoever adds the blocks: here an import that writes every record, as a node does
+    node.imports(54) shouldBe 9
+    node.marked shouldBe true
+    node.imports(55) shouldBe 1
+    (node.recorded, node.marked) shouldBe (36 to 55, false)
+    node.closes()
+  }
+
+  "The records of a finished import" should "lead a view and a move of the head back, as those of a synced node do" taggedAs (
+    UnitTest,
+    DatabaseTest
+  ) in {
+    def walked(node: Node): Unit =
+      node.balancesAt(45) should not be empty
+      node.refusesMoveTo(39) shouldBe Some(ReorgRefusal.Deep)
+      node.moveTo(41)
+      node.moveTo(60)
+    val plain = newDir()
+    val all = new Node(plain)
+    all.imports() shouldBe 60
+    val dir = newDir()
+    val node = new Node(dir)
+    node.skips(60) shouldBe 60
+    for height <- Seq(40, 45, 59) do node.balancesAt(height) shouldBe all.balancesAt(height)
+    walked(all)
+    walked(node)
+    all.closes()
+    node.closes()
+    sameAs(dump(plain), dump(dir))
+  }
+
+  "An archive" should "keep every record, whatever the import is told" taggedAs (UnitTest, DatabaseTest) in {
+    val plain = newDir()
+    val all = new Node(plain, archive = true)
+    all.state.importRecordsFrom(60) shouldBe None
+    all.imports() shouldBe 60
+    all.closes()
+    val dir = newDir()
+    val node = new Node(dir, archive = true)
+    node.imports(60, recordsFrom = Some(41)) shouldBe 60
+    node.recorded shouldBe (1 to 60)
+    node.marked shouldBe false
+    node.closes()
+    sameAs(dump(plain), dump(dir))
   }

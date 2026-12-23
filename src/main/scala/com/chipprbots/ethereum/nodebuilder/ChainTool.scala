@@ -14,8 +14,11 @@ import scala.util.Try
 import scala.util.control.NonFatal
 
 import com.chipprbots.ethereum.blockchain.data.ChainExporter
+import com.chipprbots.ethereum.blockchain.data.ChainFile
+import com.chipprbots.ethereum.blockchain.sync.PathLiveSync
 import com.chipprbots.ethereum.db.dataSource.WriteBackDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.network.discovery.PeerDiscoveryManager
 import com.chipprbots.ethereum.utils.InstanceConfig
@@ -64,11 +67,12 @@ object ChainTool extends Logger:
           // A fresh datadir has no genesis yet; an initialised one is checked against the configured genesis.
           node.genesisDataLoader.loadGenesisData()
           sayBuffer(node)
+          val recordsFrom = recordsNeededFrom(node, files)
           files.iterator
             .map { file =>
               // Flushed before the file is said to be imported; a flush that fails ends the tool with an error.
               WriteBackDataSource.buffered(node.storagesInstance.dataSource)(
-                node.chainImporter.importChainFileStrict(file)
+                node.chainImporter.importChainFileStrict(file, recordsFrom)
               ) match
                 case Right(summary) =>
                   log.info(s"Imported $file: ${summary.imported} imported, ${summary.skipped} already present")
@@ -96,6 +100,34 @@ object ChainTool extends Logger:
             "costs the blocks after the last \"Durable to block\" line, which an import of the file again takes."
         )
       case _ => log.info("Chain import: write-back buffer off; every block is written as it is imported")
+
+  /** The height from which the import of `files` writes changeset records (B-1145): a block that will be below the
+    * retention floor when the import ends is out of every reorganisation's reach. `None` writes them all: on the hash
+    * layout, which has none; under `archive`, which keeps them all; when it is switched off; and when the files do not
+    * say where they end.
+    */
+  private[nodebuilder] def recordsNeededFrom(node: ChainToolNode, files: Seq[String]): Option[BigInt] =
+    node.storagesInstance.storages.pathStateStorage.flatMap { state =>
+      def every(why: String): Option[BigInt] =
+        log.info(s"Chain import: a changeset (undo) record is written for every block: $why")
+        None
+      if !StateConfig(node.instanceConfig.config).chainImport.skipRecords then
+        every("fukuii.state.import.skip-changeset-records = false")
+      else if state.importRecordsFrom(0).isEmpty then every("pruning.mode = \"archive\" keeps them all")
+      else
+        log.info("Chain import: reading the files through for their last block")
+        ChainFile.lastBlockNumber(files) match
+          case Left(why) => every(s"the last block of the import is not known ($why)")
+          case Right(last) =>
+            val from = state.importRecordsFrom(last)
+            from.foreach { floor =>
+              log.info(
+                s"Chain import: the last block is $last. Changeset (undo) records are written from block $floor on; " +
+                  "the blocks below it are out of reach of a reorganisation once the import has finished"
+              )
+            }
+            from
+    }
 
   private def parseRange(rest: List[String]): Either[String, (Option[BigInt], Option[BigInt])] =
     def num(s: String): Either[String, BigInt] =
@@ -183,6 +215,7 @@ object ChainTool extends Logger:
       synchronized {
         if !closed then
           closed = true
+          sayUnfinishedImport()
           val actorsStopped = Try(Await.ready(classicSystem.terminate(), ActorSystemWait)) match
             case Success(_) => true
             case Failure(e) =>
@@ -195,6 +228,11 @@ object ChainTool extends Logger:
               false
           closedCleanly = actorsStopped && dbClosed
       }
+
+    /** On every way out, the interrupt's too: what an import that has not finished leaves (B-1145). */
+    private def sayUnfinishedImport(): Unit =
+      try PathLiveSync.unfinishedImport(storagesInstance.storages.appStateStorage).foreach(log.warn(_))
+      catch case NonFatal(e) => log.warn("Whether a chain import is unfinished could not be read", e)
 
   private[nodebuilder] object ChainToolNode:
     /** The names of the inert stand-ins for the discovery manager and the peer manager. */

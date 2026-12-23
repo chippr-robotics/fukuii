@@ -21,7 +21,8 @@ final case class StateConfig(
     maxBlocksPerMoveBatch: Int,
     archiveViewReach: Int,
     recovery: StateConfig.Recovery,
-    reorgMaxDepth: StateConfig.ReorgDepth
+    reorgMaxDepth: StateConfig.ReorgDepth,
+    chainImport: StateConfig.ChainImport = StateConfig.ChainImport()
 ):
 
   /** How many blocks below the anchor keep their changeset record (data-model 4.5), never fewer than the history and
@@ -79,6 +80,15 @@ object StateConfig:
       maxCatchUp: Int = 0
   )
 
+  /** The offline chain import (B-1145).
+    *
+    * @param skipRecords
+    *   it writes no changeset record for blocks that will be too deep to be reorganised when it ends
+    * @param acceptIncomplete
+    *   a node starts on a datadir whose import has not finished ([[StateImportIncomplete]])
+    */
+  final case class ChainImport(skipRecords: Boolean = true, acceptIncomplete: Boolean = false)
+
   enum ReorgDepth:
     /** The retention floor: what the changeset records cover. */
     case Floor
@@ -134,7 +144,11 @@ object StateConfig:
         forgetGivenUpBranches = state.getBoolean("recovery.forget-given-up-branches"),
         maxCatchUp = state.getInt("recovery.max-catch-up")
       ),
-      reorgMaxDepth = reorgDepth(state)
+      reorgMaxDepth = reorgDepth(state),
+      chainImport = ChainImport(
+        skipRecords = state.getBoolean("import.skip-changeset-records"),
+        acceptIncomplete = state.getBoolean("import.accept-incomplete")
+      )
     )
 
   private def pruningMode(mode: String): Mode = mode match
