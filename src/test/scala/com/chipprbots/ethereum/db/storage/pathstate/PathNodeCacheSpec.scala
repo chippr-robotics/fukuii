@@ -18,6 +18,7 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.RawNodeRead
+import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.CorruptNodeException
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.mpt.MptNode
@@ -62,7 +63,7 @@ class PathNodeCacheSpec extends AnyFlatSpec with Matchers with LayerChains with 
     cache.get(position, hash) shouldBe null
   }
 
-  it should "forget every entry at a clear, and an entry put by a read that began before it" taggedAs UnitTest in {
+  it should "forget every entry at a clear, and keep the stores on one budget apart" taggedAs UnitTest in {
     val cache = PathNodeCache.withOwnBudget(64L * 1024 * 1024)
     sample.foreach((p, b) => cache.put(p, kec256(b), nodeOf(b)))
     sample.foreach((p, b) => cache.get(p, kec256(b)) should not be null)
@@ -408,4 +409,170 @@ class PathNodeCacheSpec extends AnyFlatSpec with Matchers with LayerChains with 
     wrong.asScala shouldBe empty
     reads.get should be > 0L
     chain.disk shouldBe chain.rowsOf(refs.last.stateRoot)
+  }
+
+  // ---- eviction, seen in the cache itself: a hash check alone would refuse a stale entry and hide a missing evict ----
+
+  /** The old state's nodes at the positions `to` holds otherwise: each must be gone from the cache, by its OLD hash,
+    * right after the write and before anything reads the new state.
+    */
+  private def evicted(cache: PathNodeCache, from: Map[PositionKey, ByteString], to: Map[PositionKey, ByteString]): Int =
+    val changed = from.filter((p, node) => !to.get(p).contains(node))
+    changed.foreach((p, node) => withClue(p.show)(cache.get(p, kec256(node.toArray)) shouldBe null))
+    changed.size
+
+  /** Every position of `ref`'s state in `cache`: each kept. */
+  private def warm(chain: Chain, cache: PathNodeCache, ref: BlockRef): Map[PositionKey, ByteString] =
+    warmed(chain, ref)
+    val held = positionsOf(chain, ref)
+    held.foreach((p, node) => withClue(p.show)(cache.get(p, kec256(node.toArray)) should not be null))
+    held
+
+  "Each writer of rows" should "evict, by position, every row it writes: an in-place commit, its deletes, a replaced trie" taggedAs UnitTest in {
+    val cache = PathNodeCache.withOwnBudget(64L * 1024 * 1024)
+    val chain = new Chain(nodeCache = Some(cache))
+    val before = warm(chain, cache, chain.first)
+    // alice's storage trie destroyed and made again (its rows listed: the default bound), crowd(3) deleted
+    val block =
+      chain.on(chain.first)(delete(alice), slots(alice, 1 -> 1, 2 -> 2), delete(crowd(3)), account(dave, 9, 9))
+    block.inPlace()
+    val after = positionsOf(chain, block.ref)
+    val deleted = before.keySet -- after.keySet
+    deleted should not be empty
+    deleted.exists(_.owner.contains(owner(alice))) shouldBe true
+    deleted.exists(_.owner.isEmpty) shouldBe true
+    evicted(cache, before, after) should be > deleted.size
+  }
+
+  it should "evict the rows of a move of the head, reversed and applied" taggedAs UnitTest in {
+    val cache = PathNodeCache.withOwnBudget(64L * 1024 * 1024)
+    val chain = new Chain(nodeCache = Some(cache))
+    val links = mutable.Map(chain.first.hash -> Link(chain.first, hashOf("block 0")))
+    def moveTo(target: BlockRef): Unit =
+      chain.state.moveHead(target, links.get, chunk => chain.pointer(chunk.head)) shouldBe a[MoveOutcome.Moved]
+    val ours = fourBlocks.take(2).foldLeft(Vector(chain.first)) { (done, txs) =>
+      val block = chain.on(done.last)(txs*)
+      block.inPlace()
+      links(block.ref.hash) = Link(block.ref, block.parent.hash)
+      done :+ block.ref
+    }
+    // reversed: down to the first block
+    val atHead = warm(chain, cache, ours.last)
+    moveTo(chain.first)
+    evicted(cache, atHead, positionsOf(chain, chain.first)) should be > 0
+    // applied: up again by the records
+    val atFirst = warm(chain, cache, chain.first)
+    moveTo(ours.last)
+    evicted(cache, atFirst, positionsOf(chain, ours.last)) should be > 0
+    // applied from a layer
+    val layered = chain.on(ours.last)(fourBlocks(2)*)
+    layered.layered()
+    links(layered.ref.hash) = Link(layered.ref, layered.parent.hash)
+    val atTop = warm(chain, cache, ours.last)
+    moveTo(layered.ref)
+    evicted(cache, atTop, positionsOf(chain, layered.ref)) should be > 0
+  }
+
+  it should "empty the cache at a barrier, unchanged rows too" taggedAs UnitTest in {
+    val cache = PathNodeCache.withOwnBudget(64L * 1024 * 1024)
+    val chain = new Chain(PathStateStorage.CommitSettings(maxMovePreBytes = 1L), nodeCache = Some(cache))
+    val before = warm(chain, cache, chain.first)
+    chain.on(chain.first)(fourBlocks.head*).inPlace()
+    before.foreach((p, node) => withClue(p.show)(cache.get(p, kec256(node.toArray)) shouldBe null))
+  }
+
+  it should "evict the row a repair writes" taggedAs UnitTest in {
+    val cache = PathNodeCache.withOwnBudget(64L * 1024 * 1024)
+    val chain = new Chain(nodeCache = Some(cache))
+    val held = warm(chain, cache, chain.first)
+    val (position, node) = held.find((p, _) => p.owner.isDefined && p.hp.length > 1).get
+    val hash = kec256(node.toArray)
+    chain.source.update(chain.rows.rowUpdates(Seq(position -> None)))
+    cache.get(position, hash) should not be null
+    chain.state.repairNodeAt(position, ByteString(hash), node.toArray) shouldBe
+      com.chipprbots.ethereum.db.storage.RepairOutcome.Written
+    cache.get(position, hash) shouldBe null
+    // and only that row
+    held.removed(position).foreach((p, n) => withClue(p.show)(cache.get(p, kec256(n.toArray)) should not be null))
+  }
+
+  it should "evict the rows a genesis writes" taggedAs UnitTest in {
+    val cache = PathNodeCache.withOwnBudget(64L * 1024 * 1024)
+    val chain = new Chain(PathStateStorage.CommitSettings(allowsStateDestruction = true), nodeCache = Some(cache))
+    chain.state.destroyStateForNewGenesis() should be > 0
+    // a genesis state built on its layer, and the same on the hash store, which says where its rows are
+    val layer = chain.state.genesisLayer()
+    // accounts and a storage trie, and nothing removed: a genesis replaces no trie
+    val txs: Seq[Tx] = Seq(slots(alice, manySlots*), account(dave, 1, 1)) ++ crowd.take(20).map(account(_, 1, 1))
+    def run(world: World): World = txs.foldLeft(world)((w, tx) => InMemoryWorldStateProxy.persistState(tx(w)))
+    val root = run(worldOver(layer.storage, EmptyRoot, chain.hashed.codes)).stateRootHash
+    run(chain.hashed.world(EmptyRoot)).stateRootHash shouldBe root
+    val genesis = BlockRef(hashOf("a new genesis"), 0, root)
+    val rows = positionsOf(chain, genesis)
+    rows should not be empty
+    // entries at those positions, as a store that had them would hold
+    rows.foreach((p, node) => cache.put(p, kec256(node.toArray), nodeOf(node.toArray)))
+    chain.state.commitGenesis(layer, genesis, None)
+    rows.foreach((p, node) => withClue(p.show)(cache.get(p, kec256(node.toArray)) shouldBe null))
+  }
+
+  // ---- the seam between a reader's put and a writer's evict (StateMoveLog.publish / settled) ----
+
+  final private class Seam:
+    val cache: PathNodeCache = PathNodeCache.withOwnBudget(64L * 1024 * 1024)
+    val (position, bytes) = sample.find(_._1.owner.isDefined).get
+    val hash: Array[Byte] = kec256(bytes)
+    val anchor: BlockRef = block(1, EmptyRoot)
+    val clock = new StateMoveLog(8, Some(anchor), nodeCache = Some(cache))
+    // the view a reader read the row through, made at rest
+    val view = new StateView(
+      anchor,
+      clock.epoch,
+      clock,
+      new com.chipprbots.ethereum.db.storage.PathNodeStorage(
+        com.chipprbots.ethereum.db.dataSource.EphemDataSource()
+      )
+    )
+    val move: StateMove = StateMove(block(2, EmptyRoot), Map(position -> None))
+    var looks = 0
+
+    /** `view.unmoved`, with `between` run after the first look: what happens between the reader's two looks. */
+    def unmoved(between: () => Unit): () => Boolean = () =>
+      looks += 1
+      val now = view.unmoved
+      if looks == 1 then between()
+      now
+    def put(between: () => Unit): Unit = cache.putChecked(position, hash, nodeOf(bytes), unmoved(between))
+    def kept: Boolean = cache.get(position, hash) != null
+
+  "A reader's put and a writer's evict" should "leave no entry when the batch is published after the read and before the put" taggedAs UnitTest in {
+    val seam = new Seam
+    // read at epoch e; publish (which evicts: nothing is there yet); then the put; then the recheck
+    seam.put(() => seam.clock.publish(seam.move))
+    seam.looks shouldBe 2
+    seam.kept shouldBe false
+    seam.clock.settled()
+    seam.kept shouldBe false
+  }
+
+  it should "leave no entry when the put lands before the batch is published" taggedAs UnitTest in {
+    val seam = new Seam
+    // the put and its recheck both at epoch e: the entry is there
+    seam.put(() => ())
+    seam.kept shouldBe true
+    // then the batch: published, which evicts what it writes
+    seam.clock.publish(seam.move)
+    seam.kept shouldBe false
+    seam.clock.settled()
+    seam.kept shouldBe false
+  }
+
+  it should "leave no entry when a clear comes between the read and the put, though the put lands in the new era" taggedAs UnitTest in {
+    val seam = new Seam
+    // the clear is only ever made with the epoch moved: a barrier, whose batch is written in between
+    seam.put(() => seam.clock.inFlightBarrier(seam.anchor)(()))
+    seam.kept shouldBe false
+    // the put itself, with no recheck, would have been found: what removed it was the recheck
+    seam.cache.put(seam.position, seam.hash, nodeOf(seam.bytes))
+    seam.kept shouldBe true
   }

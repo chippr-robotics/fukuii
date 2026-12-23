@@ -25,6 +25,12 @@ import com.chipprbots.ethereum.utils.StateReadCacheConfig
   *   - '''A hit is taken only on a view whose epoch has not moved''', and only where the view's layers and reverse
   *     index say nothing of the position: where the view would read the row as it is on disk now.
   *
+  * '''What a hit can hide.''' A cached node can mask a row that is missing or damaged on disk until the entry is
+  * evicted (a write of that row through the clock, a clear, a barrier, the LRU) or the node restarts: the answer is
+  * still the node the parent names, by its hash, but no fault is raised for the row. A row can only be in that state if
+  * something changed the disk outside this process's writers. So fault injection (`StateFaultInjection`, EG-5) must run
+  * on a stopped node, and the check that follows it on a node started after it.
+  *
   * The rows written without the clock are written while there is no anchor, so while no view exists: SNAP's ranges and
   * healing, a checkpoint import, the range deletes of a clear (data-model 7.4). Each of those ends in a hand-off, a
   * barrier that clears the cache, or follows a clear that did. A hit can disagree with the disk only when the disk was
@@ -49,8 +55,11 @@ import com.chipprbots.ethereum.utils.StateReadCacheConfig
 final class PathNodeCache private (private val segments: PathNodeCache.Segments, owner: Long):
   import PathNodeCache.*
 
-  /** Bumped by every [[clear]]: a key carries the one in force when it was made, so a clear leaves the shared LRUs to
-    * drop what was kept before it, and an entry put by a read that began before a clear is never found.
+  /** Bumped by every [[clear]]: a key carries the era in force when the key was made, so a clear leaves the shared LRUs
+    * to drop what was kept before it. The era is read at the put, not at the read: an entry put after a clear by a read
+    * that began before it lands under the new era. What removes that entry is the epoch recheck of [[putChecked]],
+    * which holds because [[clear]] is only called by the clock with the epoch already made odd (`inFlightBarrier`,
+    * `inFlightToNoState`), so the reader's view has moved by the time it rechecks.
     */
   private val era = new AtomicLong
 
@@ -75,6 +84,21 @@ final class PathNodeCache private (private val segments: PathNodeCache.Segments,
   private[pathstate] def put(position: PositionKey, hash: Array[Byte], node: MptNode): Unit =
     segmentOf(position).put(keyOf(position), Entry(hash.clone(), node))
     stats.puts.incrementAndGet()
+
+  /** [[put]], for a read of the rows made through a view: only while `unmoved` (the view's epoch is the clock's) holds
+    * before the put, and removed again when it no longer holds after it. A batch that turned the epoch odd before the
+    * put evicted before the entry was there, and the recheck removes it; one that turns it after the recheck finds the
+    * entry and evicts it.
+    */
+  private[pathstate] def putChecked(
+      position: PositionKey,
+      hash: Array[Byte],
+      node: MptNode,
+      unmoved: () => Boolean
+  ): Unit =
+    if unmoved() then
+      put(position, hash, node)
+      if !unmoved() then remove(position)
 
   /** Forgets what is kept for `position`: its row is being written, or a read of it was made across a write. */
   private[pathstate] def remove(position: PositionKey): Unit = segmentOf(position).remove(keyOf(position))

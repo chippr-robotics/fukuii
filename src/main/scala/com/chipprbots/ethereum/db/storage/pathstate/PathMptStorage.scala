@@ -100,11 +100,7 @@ final class PathMptStorage private (
             else
               val node = judged(position, hash, view.fromDisk(position), StateView.Source.Disk)
               ImportProfile.nodeMiss()
-              // The read was of the rows as they are now only if the epoch is still the view's after it. Checked again
-              // after the put: a batch that began in between may have evicted this position before the put landed.
-              if fills && view.unmoved then
-                nodes.put(position, hash, node)
-                if !view.unmoved then nodes.remove(position)
+              if fills then nodes.putChecked(position, hash, node, () => view.unmoved)
               node
           case _ => judged(position, hash, view.fromDisk(position), StateView.Source.Disk)
 
