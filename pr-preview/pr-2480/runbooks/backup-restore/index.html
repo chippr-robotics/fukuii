@@ -7939,11 +7939,22 @@ finished. It reads the files through once first, for their last block, and logs 
 finished import leaves the same database as one that wrote them all. Until then:</p>
 <ul>
 <li>the head cannot be moved back, and an import that stops early logs a warning that says so;</li>
-<li>a node does not start on the data directory. Either run the import again with the same files, which goes on from the
-  head, or delete the database directory and sync. To start the node anyway, set
-  <code>fukuii.state.import.accept-incomplete = true</code>: a reorganisation deeper than the blocks added since then makes the node
-  sync its state again. The refusal ends by itself once the head has the undo depth that retention keeps
-  (<code>fukuii.state.retention</code>, 512 blocks on a proof-of-work chain).</li>
+<li>a node does not start on the data directory. The refusal ends once blocks added above the head have given it the undo
+  depth that retention keeps (<code>fukuii.state.retention</code>, 512 blocks on a proof-of-work chain).</li>
+</ul>
+<p>The ways out:</p>
+<ul>
+<li><strong>The import was interrupted</strong> (stopped, or the host went down): run it again with the same files. It goes on from the
+  head.</li>
+<li><strong>The import stopped at a bad block, or its files end at or below the head</strong>: the same files cannot finish it, and
+  neither can a file cut off before the bad block, since every block it holds is already there. The import says so when
+  it added no block. Import a corrected or continuing file that reaches further above the head.</li>
+<li><strong>That file may stop early too</strong>: import it with <code>fukuii.state.import.skip-changeset-records = false</code>. Every block it
+  adds then has an undo record and counts towards the depth, wherever it stops.</li>
+<li><strong>Start the node as it is</strong>: set <code>fukuii.state.import.accept-incomplete = true</code>. A reorganisation deeper than the blocks
+  added since then makes the node sync its state again. The key can go once the node has added the blocks retention
+  keeps.</li>
+<li><strong>Sync again</strong>: delete the database directory and start the node.</li>
 </ul>
 <p>If the last block of the files cannot be read (a truncated file, or files with a gap between them), every record is
 written. <code>fukuii.state.import.skip-changeset-records = false</code> turns the skipping off. <code>admin_importChain</code> and archive
