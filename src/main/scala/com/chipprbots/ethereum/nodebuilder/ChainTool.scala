@@ -67,7 +67,9 @@ object ChainTool extends Logger:
           node.genesisDataLoader.loadGenesisData()
           sayBuffer(node)
           val recordsFrom = recordsNeededFrom(node, files)
-          files.iterator
+          val appState = node.storagesInstance.storages.appStateStorage
+          val headBefore = appState.getBestBlockNumber()
+          val exit = files.iterator
             .map { file =>
               // Flushed before the file is said to be imported; a flush that fails ends the tool with an error.
               WriteBackDataSource.buffered(node.storagesInstance.dataSource)(
@@ -82,6 +84,9 @@ object ChainTool extends Logger:
             }
             .find(_ != 0)
             .getOrElse(0)
+          addedNothing(headBefore, appState.getBestBlockNumber(), appState.getStateImportIncomplete().isDefined)
+            .foreach(log.warn(_))
+          exit
         }
       case _ => usage("expected `export <file> [<first> [<last>]]` or `import <file> [<file> ...]`")
 
@@ -127,6 +132,16 @@ object ChainTool extends Logger:
             }
             from
     }
+
+  /** What an import that added no block says on a datadir whose import is unfinished (B-1145): running it again cannot
+    * finish it. The mark stays, and [[ChainToolNode]] names the ways out as it closes.
+    */
+  private[nodebuilder] def addedNothing(headBefore: BigInt, head: BigInt, unfinished: Boolean): Option[String] =
+    Option.when(unfinished && head <= headBefore)(
+      s"This import added no block: the head is block $head, as before. The import of this data directory stays " +
+        s"unfinished, and files that end at or below block $head, or whose next block is refused, will not finish it: " +
+        "it takes a file that adds blocks above the head."
+    )
 
   private def parseRange(rest: List[String]): Either[String, (Option[BigInt], Option[BigInt])] =
     def num(s: String): Either[String, BigInt] =
@@ -230,7 +245,11 @@ object ChainTool extends Logger:
 
     /** On every way out, the interrupt's too: what an import that has not finished leaves (B-1145). */
     private def sayUnfinishedImport(): Unit =
-      try PathLiveSync.unfinishedImport(storagesInstance.storages.appStateStorage).foreach(log.warn(_))
+      // as the node will say it: with the key that starts it all the same
+      try
+        PathLiveSync
+          .unfinishedImportRefusal(storagesInstance.storages.appStateStorage, accepted = false)
+          .foreach(log.warn(_))
       catch case NonFatal(e) => log.warn("Whether a chain import is unfinished could not be read", e)
 
   private[nodebuilder] object ChainToolNode:

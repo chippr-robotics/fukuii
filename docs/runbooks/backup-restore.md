@@ -519,11 +519,22 @@ finished. It reads the files through once first, for their last block, and logs 
 finished import leaves the same database as one that wrote them all. Until then:
 
 - the head cannot be moved back, and an import that stops early logs a warning that says so;
-- a node does not start on the data directory. Either run the import again with the same files, which goes on from the
-  head, or delete the database directory and sync. To start the node anyway, set
-  `fukuii.state.import.accept-incomplete = true`: a reorganisation deeper than the blocks added since then makes the node
-  sync its state again. The refusal ends by itself once the head has the undo depth that retention keeps
-  (`fukuii.state.retention`, 512 blocks on a proof-of-work chain).
+- a node does not start on the data directory. The refusal ends once blocks added above the head have given it the undo
+  depth that retention keeps (`fukuii.state.retention`, 512 blocks on a proof-of-work chain).
+
+The ways out:
+
+- **The import was interrupted** (stopped, or the host went down): run it again with the same files. It goes on from the
+  head.
+- **The import stopped at a bad block, or its files end at or below the head**: the same files cannot finish it, and
+  neither can a file cut off before the bad block, since every block it holds is already there. The import says so when
+  it added no block. Import a corrected or continuing file that reaches further above the head.
+- **That file may stop early too**: import it with `fukuii.state.import.skip-changeset-records = false`. Every block it
+  adds then has an undo record and counts towards the depth, wherever it stops.
+- **Start the node as it is**: set `fukuii.state.import.accept-incomplete = true`. A reorganisation deeper than the blocks
+  added since then makes the node sync its state again. The key can go once the node has added the blocks retention
+  keeps.
+- **Sync again**: delete the database directory and start the node.
 
 If the last block of the files cannot be read (a truncated file, or files with a gap between them), every record is
 written. `fukuii.state.import.skip-changeset-records = false` turns the skipping off. `admin_importChain` and archive

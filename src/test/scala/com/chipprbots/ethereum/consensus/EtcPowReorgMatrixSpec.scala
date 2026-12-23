@@ -15,6 +15,7 @@ import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.PathLiveSync
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockEnqueued
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportFailed
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportResult
@@ -35,6 +36,8 @@ import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
+import com.chipprbots.ethereum.db.storage.pathstate.ReorgRefusal
+import com.chipprbots.ethereum.db.storage.pathstate.ReorgTooDeep
 import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.ledger.BranchResolution
@@ -111,6 +114,42 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
     onPositions shouldBe a[BlockImportStateFault]
     unified.bestHash shouldBe atHistory.last.hash
     unifiedHolds(atHistory.last)
+
+  // B-1145: an offline import that stopped below the floor leaves a head with no records behind it. Started on all the
+  // same (`state.import.accept-incomplete`), the node meets a heavier fork of depth 1 as one it cannot follow.
+  "A heavier fork on a node started on an unfinished offline import" should "be refused as too deep, move nothing and leave the state open, until the head has records behind it" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in new Matrix(History):
+    val h: List[Block] = oracle.extend(oracle.genesis, 30, difficulty = 1000)
+    // as the import command adopts its blocks, for files that end at block 40: records from 35 on
+    h.take(20).foreach(unified.importWithNoRecord(_, recordsFrom = 35))
+    hashes.importAll(h.take(20)) shouldBe a[BlockImportedToTop]
+    val storages = unified.storagesInstance.storages
+    PathLiveSync.unfinishedImportRefusal(storages.appStateStorage, accepted = false) should not be empty
+    PathLiveSync.unfinishedImportRefusal(storages.appStateStorage, accepted = true) shouldBe None
+    headIs(h(19), canonical = h.take(20))
+
+    val side: List[Block] = oracle.side(h(18), 2, difficulty = 1000, tag = 0x35)
+    val (onHashes, onPositions) = both(_.importAll(side))
+    onHashes shouldBe a[ChainReorganised]
+    onPositions match
+      case BlockImportStateFault(deep: ReorgTooDeep, imported) =>
+        (deep.reason, imported) shouldBe (ReorgRefusal.Deep, Nil)
+      case other => fail(s"not refused for its depth: $other")
+    unified.bestHash shouldBe h(19).hash
+    storages.pathStateStorage.get.anchor shouldBe Some(refOf(h(19).header))
+    unifiedHolds(h(19))
+    storages.pathStateStorage.get.hasFailedClosed shouldBe false
+    storages.appStateStorage.getStateFault() shouldBe None
+    storages.appStateStorage.getStateImportIncomplete() should not be empty
+
+    // it goes on with its own chain, and has the depth of a synced node six blocks on
+    unified.importAll(h.slice(20, 26)) shouldBe a[BlockImportedToTop]
+    storages.appStateStorage.getStateImportIncomplete() shouldBe None
+    val deeper: List[Block] = oracle.side(h(19), HistoryBlocks + 1, difficulty = 1000, tag = 0x36)
+    unified.importAll(deeper) shouldBe a[ChainReorganised]
+    unifiedHolds(deeper.last)
 
   // REORG-PARTIAL: the branch as a whole outweighs the head, its executed prefix does not, and its last block is not
   // valid. The old head stays; the prefix is executed, kept beside it, and queued again; the invalid block is not. A
@@ -674,6 +713,14 @@ object EtcPowReorgMatrixSpec:
     def importAll(blocks: List[Block]): BlockImportResult =
       offered ++= blocks
       consensusAdapter.evaluateBranch(NonEmptyList.fromListUnsafe(blocks)).unsafeRunSync()
+
+    /** `block` adopted as the offline import command adopts one below the height it writes records from (B-1145). */
+    def importWithNoRecord(block: Block, recordsFrom: BigInt): Unit =
+      offered += block
+      val weight = blockchainReader.getChainWeightByHash(block.header.parentHash).get
+      blockExecution.executeAndAdoptBlockIf(block, weight, () => None, Some(recordsFrom)) match
+        case Right(_)    => ()
+        case Left(error) => throw new IllegalStateException(s"block ${block.number} was not imported: $error")
 
     /** As BlockImporter's `MinedBlock` arm imports a block this node sealed. */
     def importOne(block: Block): BlockImportResult =

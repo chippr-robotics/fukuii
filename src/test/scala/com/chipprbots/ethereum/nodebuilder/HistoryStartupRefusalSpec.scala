@@ -21,6 +21,7 @@ import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
 import com.chipprbots.ethereum.db.storage.history.HistoryPolicy
+import com.chipprbots.ethereum.db.storage.pathstate.StateImportIncomplete
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.testing.Tags.*
@@ -304,3 +305,22 @@ class HistoryStartupRefusalSpec extends AnyFlatSpec with Matchers:
       node.steps.asScala.toList shouldBe Nil
       node.storagesInstance.storages.appStateStorage.getHistoryCutoff() shouldBe None
     }
+
+    // B-1145: refused before the history check, which sets the transaction-index window and may record a cutoff
+    if pathLive then
+      it should "refuse a datadir whose offline import did not finish before any step writes to the database" taggedAs UnitTest in {
+        val node = new RefusedNode("none", pathLive, transactions = 2350000)
+        val appState = node.storagesInstance.storages.appStateStorage
+        appState.put(StateImportIncomplete.Key, "v1:41").commit()
+        def written =
+          node.storagesInstance.dataSource.storage.map((k, v) => ByteString(k.array()) -> ByteString(v)).toMap
+        val before = written
+        val refusal = the[EngineApiStartupRefusal] thrownBy node.start()
+        refusal.getMessage should startWith(
+          "Refusing to start: An offline chain import into this data directory did not"
+        )
+        refusal.getMessage should include("fukuii.state.import.accept-incomplete = true")
+        node.steps.asScala.toList shouldBe Nil
+        written shouldBe before
+        appState.txIndexWindow shouldBe BigInt(0)
+      }

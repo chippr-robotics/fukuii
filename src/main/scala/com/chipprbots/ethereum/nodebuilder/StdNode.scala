@@ -201,6 +201,9 @@ abstract class BaseNode extends Node:
     // A static node or bootnode that is not on the enabled node allowlist refuses the start too (spec 030 FR-053),
     // before any listener or the P2P server starts.
     case StartStep.CheckNodeAllowlist => StdNode.failIfRefused(nodeAllowlistStore)
+    // B-1145: before the checks below, which write a record of the chain, the history policy's cutoff and the
+    // transaction-index window
+    case StartStep.RefuseUnfinishedImport => refuseAnUnfinishedImport()
     // spec 024 DC-6: a datadir made for another chain, or one whose recorded fork schedule moved an activation the head
     // has passed, refuses the start here, before any repair or store writer touches it.
     case StartStep.CheckDatadirChainRecord => checkDatadirChainRecord()
@@ -231,7 +234,6 @@ abstract class BaseNode extends Node:
           // a clear of the state that a kill interrupted is finished first: its rows are deleted before the state is
           // looked at (spec 018 C5a part 3). It refuses a datadir that has the mark of one and a state.
           refuseSnapRepairOnTheGuard()
-          refuseAnUnfinishedImport()
           finishPendingStateClear()
           forgetGivenUpBranchesIfAsked()
           reconcileState()
@@ -1369,9 +1371,10 @@ abstract class BaseNode extends Node:
       .snapRepairRefusal(System.getProperty("fukuii.snap.clearDoneOnStart", "false").toBoolean)
       .foreach(why => throw new IllegalStateException(why))
 
-  /** A datadir whose offline chain import has not finished (B-1145): refused, with nothing written, unless the operator
-    * accepts it ([[com.chipprbots.ethereum.blockchain.sync.PathLiveSync.unfinishedImportRefusal]]). The import command
-    * itself never comes here: it starts nothing.
+  /** A datadir whose offline chain import has not finished (B-1145): refused, before any step of the start has written
+    * to the database, unless the operator accepts it
+    * ([[com.chipprbots.ethereum.blockchain.sync.PathLiveSync.unfinishedImportRefusal]]). The import command itself
+    * never comes here: it starts nothing. The mark is only ever set on the unified layout.
     */
   def refuseAnUnfinishedImport(): Unit =
     import com.chipprbots.ethereum.blockchain.sync.PathLiveSync

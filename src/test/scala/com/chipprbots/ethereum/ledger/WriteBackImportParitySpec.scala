@@ -36,6 +36,7 @@ import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
+import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
 import com.chipprbots.ethereum.db.storage.pathstate.HeadMovePlan
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
@@ -166,6 +167,12 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
           best shouldBe endsAt
           summary.imported
         case Left(failure) => fail(failure.describe)
+
+    /** An import the importer stops: why, with the head it leaves. */
+    def stopsIn(file: String, recordsFrom: Option[BigInt]): (String, Int) =
+      importer.importChainFileStrict(file, recordsFrom) match
+        case Left(failure)  => (failure.describe, best)
+        case Right(summary) => fail(s"not stopped: $summary")
 
     /** The import command's import of the first `blocks` blocks, out of files that end at block `last`. */
     def skips(blocks: Int, last: Int = 60): Long = imports(blocks, state.importRecordsFrom(last))
@@ -456,6 +463,8 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
     why should include("below block 41")
     why should include("block 25, can be moved back by 0 block(s)")
     why should include("run `fukuii <network> import <file>` again")
+    why should include("end at or below block 25, the same files cannot finish it")
+    why should include("fukuii.state.import.skip-changeset-records = false")
     why should include("delete the database directory")
     why should include("fukuii.state.import.accept-incomplete = true")
     node.refusal(accepted = true) shouldBe None
@@ -473,7 +482,100 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
     sameAs(expected, dump(dir))
   }
 
-  it should "come back from a crash, and store the same once finished" taggedAs (UnitTest, DatabaseTest) in {
+  // The last block of a file is read from its headers' numbers: nothing says before the import that a block is bad
+  "An import stopped by a bad block" should "not be finished by the same file or one cut before the block, but by a corrected one, with or without records left out" taggedAs (
+    UnitTest,
+    DatabaseTest,
+    ConsensusTest
+  ) in {
+    // below the floor of 41 (block 31), and above it, where some records are there (block 51)
+    for badAt <- Seq(31, 51) do
+      val bad = fixtureBlocks(badAt - 1)
+      val wrong = bad.copy(header = bad.header.copy(stateRoot = TrieRoot(ByteString(Array.fill[Byte](32)(0x11)))))
+      // what follows it stands on it, as in a file its writer exported
+      val tail = fixtureBlocks.drop(badAt).scanLeft(wrong) { (parent, block) =>
+        block.copy(header = block.header.copy(parentHash = parent.header.hash))
+      }
+      val file = fileOf(fixtureBlocks.take(badAt - 1) ++ tail)
+      ChainFile.lastBlockNumber(Seq(file)) shouldBe Right(BigInt(60))
+
+      def stopped(dir: String): Node =
+        val node = new Node(dir)
+        val (why, head) = node.stopsIn(file, node.state.importRecordsFrom(60))
+        why should include(s"block #$badAt")
+        why should include("is invalid")
+        (head, node.marked, node.recorded) shouldBe (badAt - 1, true, 41 until badAt)
+        node.refusal() should not be empty
+        // the same file again, and one cut before the bad block: no block is added, and the mark stays
+        node.stopsIn(file, node.state.importRecordsFrom(60))._2 shouldBe badAt - 1
+        node.skips(badAt - 1, last = badAt - 1) shouldBe 0
+        node.imports(badAt - 1) shouldBe 0
+        node.refusal() should not be empty
+        node
+
+      withClue(s"block $badAt bad, a corrected file: ") {
+        val dir = newDir()
+        val node = stopped(dir)
+        node.skips(60) shouldBe 61 - badAt
+        node.refusal() shouldBe None
+        node.closes()
+        sameAs(expected, dump(dir))
+      }
+      withClue(s"block $badAt bad, a corrected file with every record written: ") {
+        val dir = newDir()
+        val node = stopped(dir)
+        node.imports() shouldBe 61 - badAt
+        node.refusal() shouldBe None
+        node.closes()
+        sameAs(expected, dump(dir))
+      }
+      withClue(s"block $badAt bad, started as it is: ") {
+        val node = stopped(newDir())
+        node.refusal(accepted = true) shouldBe None
+        node.marked shouldBe true
+        // it follows the chain as a node does, with every record, and is finished once its head has the whole depth
+        val whole = if badAt == 31 then 50 else 60
+        node.imports(whole - 1) shouldBe whole - badAt
+        node.marked shouldBe true
+        node.imports(whole) shouldBe 1
+        node.refusal() shouldBe None
+        node.closes()
+      }
+  }
+
+  "An import on a datadir that names a finalized block" should "leave out records, and store what the import that writes them all stores" taggedAs (
+    UnitTest,
+    DatabaseTest,
+    ConsensusTest
+  ) in {
+    val finalized = FinalizedBlock(45, fixtureBlocks(44).header.hash.value)
+    def named(): String =
+      val dir = newDir()
+      val node = new Node(dir)
+      node.appState.put(AppStateStorage.Keys.StateFinalized, FinalizedBlock.encode(finalized)).commit()
+      node.closes()
+      dir
+    val plain = named()
+    val all = new Node(plain)
+    all.state.finalizedBlock shouldBe Some(finalized)
+    all.imports() shouldBe 60
+    all.closes()
+    val dir = named()
+    val node = new Node(dir)
+    // 60 - 45 + 4 blocks are kept, and 20 with no finalized block: whichever keeps more
+    node.state.importRecordsFrom(60) shouldBe Some(BigInt(41))
+    node.skips(40) shouldBe 40
+    (node.recorded, node.marked) shouldBe (Nil, true)
+    node.skips(60) shouldBe 20
+    (node.recorded, node.prunedTo, node.marked) shouldBe (42 to 60, Some(BigInt(42)), false)
+    node.closes()
+    sameAs(dump(plain), dump(dir))
+  }
+
+  "An import that was stopped below the floor" should "come back from a crash, and store the same once finished" taggedAs (
+    UnitTest,
+    DatabaseTest
+  ) in {
     val cameBackAt =
       for (budget, crashAt) <- Seq(50000L -> 23, 150000L -> 38, 150000L -> 52)
       yield withClue(s"budget $budget, crash at $crashAt: ") {

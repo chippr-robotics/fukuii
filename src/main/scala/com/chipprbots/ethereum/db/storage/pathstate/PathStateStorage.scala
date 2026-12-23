@@ -2460,6 +2460,12 @@ final class PathStateStorage(
     * the records of the blocks below it lead nowhere, and they are deleted, with the record of any other block at its
     * height. The mark moves past the block, so that its missing record is one that is no longer kept and never this
     * datadir's corruption, and no record is left below the mark, where nothing would delete it.
+    *
+    * '''The batch is bounded''', though no `heightsPerBatch` cuts it here. [[skipsRecord]], the one way in, lets a
+    * block skip only while the floor is at most `CatchUpHeights` (1024) above the mark, and the floor is less than
+    * `retention.max-blocks` (512) below the block: 1024 + 512 = 1,536 heights at most, as configured. That is the first
+    * skipping block of an import onto a datadir that has records. The mark is then right above that block, and each
+    * block after it deletes its own height only.
     */
   private def pruningThrough(block: BlockRef)(using StateLockHeld): Pruning =
     val from = appState.getChangesetPrunedTo().getOrElse(block.number)

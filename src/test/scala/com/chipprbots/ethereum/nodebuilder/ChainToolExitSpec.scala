@@ -150,6 +150,13 @@ class ChainToolExitSpec extends AnyFlatSpec with Matchers:
       }
     }
 
+  it should "say so when it added no block to a datadir whose import is unfinished (B-1145)" taggedAs UnitTest in {
+    ChainTool.addedNothing(headBefore = 30, head = 30, unfinished = true).get should
+      (include("added no block").and(include("end at or below block 30")))
+    ChainTool.addedNothing(headBefore = 30, head = 31, unfinished = true) shouldBe None
+    ChainTool.addedNothing(headBefore = 30, head = 30, unfinished = false) shouldBe None
+  }
+
   "A node" should "refuse to start on a datadir whose import did not finish, unless it is told to (B-1145)" taggedAs
     UnitTest in {
       def unfinished(node: ObservedToolNode): Unit =
