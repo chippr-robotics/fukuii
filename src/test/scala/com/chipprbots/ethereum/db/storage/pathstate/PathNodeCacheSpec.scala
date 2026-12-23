@@ -115,6 +115,37 @@ class PathNodeCacheSpec extends AnyFlatSpec with Matchers with LayerChains with 
     cache.get(top, kec256(topBytes)) should be theSameInstanceAs node
   }
 
+  it should "give each of the account trie's 4,369 top positions a slot of its own, the same by path and by position" taggedAs UnitTest in {
+    val paths = (0 to PathNodeCache.FrontDepth).flatMap { depth =>
+      (0 until (1 << (4 * depth))).map(v => NibblePath.fromNibbles((0 until depth).map(i => ((v >> (4 * (depth - 1 - i))) & 0xf).toByte).toArray))
+    }
+    paths.size shouldBe PathNodeCache.FrontSlots
+    val slots = paths.map { path =>
+      val byPath = PathNodeCache.frontSlotOf(path)
+      PathNodeCache.frontSlotOf(PositionKey.at(None, path)) shouldBe byPath
+      byPath
+    }
+    slots.toSet shouldBe (0 until PathNodeCache.FrontSlots).toSet
+    // below the front, and any storage trie: no slot
+    PathNodeCache.frontSlotOf(NibblePath.fromNibbles(Array[Byte](1, 2, 3, 4))) shouldBe -1
+    PathNodeCache.frontSlotOf(PositionKey.at(Some(owner(alice)), NibblePath.Empty)) shouldBe -1
+  }
+
+  it should "answer a top position by path as it does by position, and forget it the same way" taggedAs UnitTest in {
+    val cache = PathNodeCache.withOwnBudget(64L * 1024 * 1024)
+    val (top, bytes) = sample.find((p, _) => cache.isFront(p)).get
+    val hash = kec256(bytes)
+    cache.getAccountAt(top.path, hash) shouldBe null
+    cache.put(top, hash, nodeOf(bytes))
+    cache.getAccountAt(top.path, hash) should be theSameInstanceAs cache.get(top, hash)
+    cache.getAccountAt(top.path, kec256(bytes ++ Array[Byte](0))) shouldBe null
+    cache.evict(Seq(top))
+    cache.getAccountAt(top.path, hash) shouldBe null
+    cache.put(top, hash, nodeOf(bytes))
+    cache.clear()
+    cache.getAccountAt(top.path, hash) shouldBe null
+  }
+
   it should "give every reader of many threads the node of the hash it asked for" taggedAs UnitTest in {
     // one that holds the whole sample, so that hits do not rest on how the threads were scheduled; and one that
     // evicts all the time, for the bound
@@ -122,6 +153,7 @@ class PathNodeCacheSpec extends AnyFlatSpec with Matchers with LayerChains with 
     val small = PathNodeCache.withOwnBudget(32L * 1024)
     hammered(small)
     PathNodeCache.usage(small)._1 should be <= 32L * 1024
+    small.frontUsage._1 should be <= PathNodeCache.FrontMaxBytes
   }
 
   it should "be on in this build's tests, as in the node" taggedAs UnitTest in {
@@ -375,6 +407,7 @@ class PathNodeCacheSpec extends AnyFlatSpec with Matchers with LayerChains with 
     warmed(chain, ref)
     PathNodeCache.usage(cache)._1 should be <= budget
     PathNodeCache.usage(cache)._3 should be > 0L
+    cache.frontUsage._1 should be <= PathNodeCache.FrontMaxBytes
     chain.disk shouldBe chain.rowsOf(ref.stateRoot)
   }
 

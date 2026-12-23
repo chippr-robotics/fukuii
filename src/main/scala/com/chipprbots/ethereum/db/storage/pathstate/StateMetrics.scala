@@ -46,7 +46,8 @@ import com.chipprbots.ethereum.metrics.Metrics
   *   - `db.state.node-cache.hits`, `.misses`: reads of the rows the node cache answered, and those it did not (B-1140,
   *     [[PathNodeCache]]); `.puts`: nodes it was given; `.invalidated`: positions evicted because a batch writes them;
   *     `.clears`: times it was emptied (a clear, a hand-off, a barrier); `.evictions`: entries dropped to stay in its
-  *     budget; `.bytes`, `.entries`: what it holds, process-wide
+  *     budget; `.bytes`, `.entries`: what its LRUs hold, process-wide (each store's front, the account trie's depth
+  *     0 to 3, at most about 21 MB, is not in them)
   *
   * `db.state.anchor.lag.blocks` and `db.state.commit.degraded` arrive with what gives them a value other than zero: the
   * block importer's wiring and the overlay.

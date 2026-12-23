@@ -78,7 +78,18 @@ final class PathMptStorage private (
 
   override def getAt(path: NibblePath, hash: Array[Byte]): MptNode =
     val trie = owner(s"A read at [${path.show}]")
-    written(hash).getOrElse(stored(PositionKey.at(trie, path), hash))
+    written(hash).getOrElse {
+      // The account trie's top levels, on a view that reads the rows as they are now, from the cache's front: the hit
+      // `stored` would make, without making the position first. A miss goes the whole way, and is counted there.
+      val front = cache match
+        case Some(nodes) if trie.isEmpty && path.length <= PathNodeCache.FrontDepth && !view.layered && view.unmoved =>
+          nodes.getAccountAt(path, hash)
+        case _ => null
+      if front != null then
+        ImportProfile.nodeHit(ByteString.fromArrayUnsafe(hash))
+        front
+      else stored(PositionKey.at(trie, path), hash)
+    }
 
   override def get(nodeId: Array[Byte]): MptNode =
     written(nodeId)
