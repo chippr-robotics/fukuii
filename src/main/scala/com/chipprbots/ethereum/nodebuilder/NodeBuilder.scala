@@ -480,7 +480,10 @@ trait ConsensusBuilder:
       // on the hash store, a block after the merge stored with its state is made the head without being executed again
       Some(ChainImporter.knownBlockAsHead(blockchainReader, blockchainWriter, blockchain)),
       // spec 023 S5b-4: admin_importChain stops at a block boundary once the node is fenced
-      fence = chainImportFence
+      fence = chainImportFence,
+      // B-1092: a strict import has the senders of the blocks it reads ahead recovered on the verification pool, and
+      // their seals checked there where this node checks seals
+      prewarm = ChainImporter.Prewarm.shared(checksSeals = ChainImporter.checksEthashSeals(mining.protocol))
     )
 
   /** The fence a strict chain import looks at before each block: the node's fence signal ([[Node]]), none in a cake
@@ -2009,7 +2012,9 @@ trait EngineApiBuilder extends Logger:
       escalationWatch = escalationWatch,
       txPoolHead = txPoolHead,
       // go-ethereum's `miner.ExtraData` for payloads (B-666): mining.header-extra-data, "fukuii" unless configured
-      builderExtraData = mining.config.generic.headerExtraData
+      builderExtraData = mining.config.generic.headerExtraData,
+      // B-1139: a fork choice to a head a few blocks above the state held waits this long for their execution again
+      forkChoiceRecoveryWait = EngineApiService.ForkChoiceRecoveryWait
     )(using blockchainConfig, typedScheduler)
 
   // The controller's fork gates read the same schedule its service executes with (not the process-global config, which

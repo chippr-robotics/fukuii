@@ -345,6 +345,11 @@ object SignedTransaction:
   def releaseSenders(bodies: Seq[BlockBody])(implicit blockchainConfig: BlockchainConfig): Unit =
     recoveries.release(bodies)
 
+  /** Forgets the senders of `bodies`, prewarmed or recovered: for a test that must see them recovered again (B-1092).
+    */
+  private[ethereum] def forgetSenders(bodies: Seq[BlockBody])(implicit blockchainConfig: BlockchainConfig): Unit =
+    recoveries.forget(bodies)
+
   /** Transaction specific piece of code. This should be moved to the Signer architecture once available.
     *
     * Extract pre-eip 155 payload to sign for legacy transaction

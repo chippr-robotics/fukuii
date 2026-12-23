@@ -171,7 +171,9 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
         escalation: Option[com.chipprbots.ethereum.blockchain.sync.EscalationWatch] = None,
         pool: Option[
           org.apache.pekko.actor.typed.ActorRef[com.chipprbots.ethereum.transactions.PendingTransactionsManager.Command]
-        ] = None
+        ] = None,
+        // B-1139: how long a fork choice waits for a short recovery; none by default, as before
+        recoveryWait: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.Duration.Zero
     ): EngineApiService =
       given org.apache.pekko.actor.typed.Scheduler = system.scheduler
       new EngineApiService(
@@ -182,7 +184,8 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
         pool,
         stateHeldInPlace = Some(held),
         stateRecovery = recovery,
-        escalationWatch = escalation
+        escalationWatch = escalation,
+        forkChoiceRecoveryWait = recoveryWait
       )
 
     /** A recovery over this node's state, which keeps the tickets it hands out and the blocks it executes, in order, by
@@ -1162,13 +1165,15 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       on: Node,
       recovery: StateRecovery,
       escalation: Option[com.chipprbots.ethereum.blockchain.sync.EscalationWatch] = None,
-      choices: Option[ForkChoiceManager] = None
+      choices: Option[ForkChoiceManager] = None,
+      recoveryWait: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.Duration.Zero
   ) =
     val engine = on.engine(
       () => on.pathState.anchor.map(_.hash),
       choices = choices.getOrElse(on.node.forkChoiceManager),
       recovery = Some(recovery),
-      escalation = escalation
+      escalation = escalation,
+      recoveryWait = recoveryWait
     )
     given cats.effect.unsafe.IORuntime = cats.effect.unsafe.IORuntime.global
     (
@@ -1830,6 +1835,187 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
         .outcome
         .get(60, java.util.concurrent.TimeUnit.SECONDS) shouldBe StateRecovery.Outcome.Adopted(2)
       recovery.adoptedBlocks shouldBe Seq(BigInt(43), BigInt(44))
+    }
+
+  // B-1139 (hive engine "Multiple New Payloads Extending Canonical Chain, Set Head to First Payload Received", Paris
+  // and Cancun): many sibling payloads on the block whose state is held, each VALID, then a fork choice to the first,
+  // whose layer the later ones pushed out. go-ethereum executes it again inside the fork choice (`SetCanonical`'s
+  // `recoverAncestors`) and answers VALID; so does fukuii now, the execution on the recovery's thread and the answer
+  // waiting for it, bounded. The overlay keeps four layers here, and a recovery as layers covers two blocks.
+  private val waitLong = scala.concurrent.duration.FiniteDuration(60, java.util.concurrent.TimeUnit.SECONDS)
+
+  private def siblings(of: Block, n: Int): Vector[Block] =
+    Vector.tabulate(n)(i => of.copy(header = of.header.copy(extraData = ByteString(s"sibling payload $i".getBytes))))
+
+  "A fork choice to a payload whose layer was pushed out" should "have it executed again and be answered VALID, the head moved to it" taggedAs
+    (UnitTest, ConsensusTest) in {
+      def scene(wait: scala.concurrent.duration.FiniteDuration) =
+        val on = new Node(overlay = _.copy(maxForwardLayers = 4))
+        val chain = blocks.take(39)
+        chain.foreach(on.imports)
+        val recovery = new on.Recovery(maxBlocks = 2)
+        val (newPayload, choose) = recoveringEngine(on, recovery, recoveryWait = wait)
+        // more siblings on the held block than the overlay keeps layers: each VALID, executed on the anchor
+        val payloads = siblings(blocks(39), 6)
+        payloads.foreach(block => newPayload(block).status shouldBe PayloadStatus.Valid)
+        val first = payloads.head
+        // the first one's layer was pushed out by those after it, least recently used first: the block is stored with
+        // its receipts, and its parent is the block whose state the disk holds
+        on.pathState.stateAvailable(refOf(first.header)) shouldBe false
+        on.pathState.stateAvailable(refOf(payloads.last.header)) shouldBe true
+        on.reader.getReceiptsByHash(first.header.hash) should not be empty
+        on.pathState.anchor shouldBe Some(refOf(chain.last.header))
+        (on, chain, recovery, first, choose(first))
+      // as the node answered before: no wait, SYNCING, and the recovery under way (the hive failure)
+      val (_, _, before, _, unwaited) = scene(scala.concurrent.duration.Duration.Zero)
+      statusOf(unwaited) shouldBe PayloadStatus.Syncing
+      before.outcomes shouldBe Seq(StateRecovery.Outcome.Recovered(1))
+      // with the wait: the block is executed again, on the recovery's thread, and the head moves to it at once
+      val (on, chain, recovery, first, answer) = scene(waitLong)
+      val status = answer.toOption.get.payloadStatus
+      status.status shouldBe PayloadStatus.Valid
+      status.latestValidHash shouldBe Some(first.header.hash.value)
+      recovery.outcomes shouldBe Seq(StateRecovery.Outcome.Recovered(1))
+      recovery.executedBlocks shouldBe Seq(BigInt(40))
+      recovery.threads shouldBe Set(StateRecovery.ThreadName)
+      on.holds(first.header, chain :+ first)
+      on.node.forkChoiceManager.getHeadBlockHash shouldBe Some(first.header.hash.value)
+      on.source.offTheLock.toArray.toSeq shouldBe empty
+    }
+
+  it should "answer INVALID, with the parent the latest valid block, when the block executed again fails a rule of consensus" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node
+      val chain = blocks.take(39)
+      chain.foreach(on.imports)
+      // a block stored with its place in the index and never executed (no receipts), on the block whose state is held,
+      // whose header names another state than its execution leaves: the fork choice is planned, and finds no state
+      val bad = blocks(39).pipe(b => b.copy(header = b.header.copy(stateRoot = TrieRoot.Empty)))
+      on.writer.storeBlock(bad).commit()
+      on.reader.getReceiptsByHash(bad.header.hash) shouldBe None
+      val recovery = new on.Recovery(maxBlocks = 2)
+      val (_, choose) = recoveringEngine(on, recovery, recoveryWait = waitLong)
+      val status = choose(bad).toOption.get.payloadStatus
+      status.status shouldBe PayloadStatus.Invalid
+      status.latestValidHash shouldBe Some(chain.last.header.hash.value)
+      status.validationError should not be empty
+      recovery.outcomes.head shouldBe a[StateRecovery.Outcome.Invalid]
+      // nothing moved (the index entry at its height is this test's own write, and is left to it), nothing of the bad
+      // block kept; the next fork choice to it is INVALID too
+      on.pathState.anchor shouldBe Some(refOf(chain.last.header))
+      on.reader.getBestBlockNumber shouldBe chain.last.header.number.value
+      on.disk shouldBe stateOf(chain.last.header)
+      on.reader.getBlockHeaderByHash(bad.header.hash) shouldBe None
+      choose(bad).toOption.get.payloadStatus.status shouldBe PayloadStatus.Invalid
+    }
+
+  it should "answer SYNCING, waiting for nothing, when more blocks than a recovery as layers covers have no state" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node
+      val chain = blocks.take(39)
+      chain.foreach(on.imports)
+      // the recovery, which commits the branch in place, is held at its first block until the fork choice has answered:
+      // an answer that waited for it would wait the whole minute, and find it not done
+      val released = new java.util.concurrent.CountDownLatch(1)
+      def held(): Unit =
+        val _ = released.await(60, java.util.concurrent.TimeUnit.SECONDS)
+      val holding = new java.util.concurrent.atomic.AtomicBoolean(false)
+      val recovery = new on.Recovery(
+        maxBlocks = 1,
+        after = (_, _) => if holding.get then held(),
+        adopting = _ => if holding.get then held()
+      )
+      val (newPayload, choose) = recoveringEngine(on, recovery, recoveryWait = waitLong)
+      val (forty, fortyOne) = (blocks(39), blocks(40))
+      Seq(forty, fortyOne).foreach(block => newPayload(block).status shouldBe PayloadStatus.Valid)
+      Seq(fortyOne, forty).foreach(block => on.writer.dropForwardLayer(block.header.hash.value))
+      recovery.recoversAsLayers(fortyOne.header.hash.value) shouldBe None
+      holding.set(true)
+      // two blocks, over the bound of one: SYNCING as before, answered while the recovery it asked for is still held
+      statusOf(choose(fortyOne)) shouldBe PayloadStatus.Syncing
+      recovery.tickets.size shouldBe 1
+      recovery.tickets.peek().outcome.isDone shouldBe false
+      released.countDown()
+      recovery.outcomes should have size 1
+    }
+
+  it should "not move the head back to the head it names once its recovery ends, when another fork choice moved the head meanwhile" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node
+      val chain = blocks.take(39)
+      chain.foreach(on.imports)
+      val (a, b) = (blocks(39), siblingOf(blocks(39)))
+      val executing = new java.util.concurrent.CountDownLatch(1)
+      val released = new java.util.concurrent.CountDownLatch(1)
+      val holding = new java.util.concurrent.atomic.AtomicBoolean(false)
+      // block A's execution again is held, after it has executed, until the test has had the head moved to B
+      val recovery = new on.Recovery(
+        maxBlocks = 2,
+        after = (block, _) =>
+          if holding.get && block.header.hash == a.header.hash then
+            executing.countDown()
+            val _ = released.await(60, java.util.concurrent.TimeUnit.SECONDS)
+      )
+      val engine =
+        on.engine(() => on.pathState.anchor.map(_.hash), recovery = Some(recovery), recoveryWait = waitLong)
+      given cats.effect.unsafe.IORuntime = cats.effect.unsafe.IORuntime.global
+      def choice(head: Block) =
+        engine.forkchoiceUpdated(
+          ForkChoiceState(head.header.hash.value, ForkChoiceManager.ZeroHash, ForkChoiceManager.ZeroHash),
+          None
+        )
+      Seq(a, b).foreach { block =>
+        engine.newPayload(payloadOf(block)).unsafeRunSync().status shouldBe PayloadStatus.Valid
+      }
+      on.writer.dropForwardLayer(a.header.hash.value)
+      holding.set(true)
+      // the fork choice to A waits for its recovery; meanwhile the consensus client names B, whose layer is held
+      val first = choice(a).unsafeToFuture()
+      executing.await(60, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+      statusOf(choice(b).unsafeRunSync()) shouldBe PayloadStatus.Valid
+      on.holds(b.header, chain :+ b)
+      released.countDown()
+      // A's state is held again, and A is no longer the head named: SYNCING, and the head stays on B
+      statusOf(scala.concurrent.Await.result(first, scala.concurrent.duration.Duration(60, "seconds"))) shouldBe
+        PayloadStatus.Syncing
+      recovery.outcomes should have size 1
+      on.holds(b.header, chain :+ b)
+      on.node.forkChoiceManager.getRequestedHeadBlockHash shouldBe Some(b.header.hash.value)
+    }
+
+  it should "answer SYNCING when the execution again does not end within the wait, and VALID at the next fork choice" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node
+      val chain = blocks.take(39)
+      chain.foreach(on.imports)
+      val forty = blocks(39)
+      val released = new java.util.concurrent.CountDownLatch(1)
+      val holding = new java.util.concurrent.atomic.AtomicBoolean(false)
+      val recovery = new on.Recovery(
+        maxBlocks = 2,
+        // the block executed again waits for the test once the fork choice has asked for it: a block slower than the
+        // wait, with no clock in the test
+        after = (block, _) =>
+          if holding.get && block.header.hash == forty.header.hash then
+            val _ = released.await(60, java.util.concurrent.TimeUnit.SECONDS)
+      )
+      val (newPayload, choose) =
+        recoveringEngine(
+          on,
+          recovery,
+          recoveryWait = scala.concurrent.duration.FiniteDuration(50, java.util.concurrent.TimeUnit.MILLISECONDS)
+        )
+      newPayload(forty).status shouldBe PayloadStatus.Valid
+      on.writer.dropForwardLayer(forty.header.hash.value)
+      holding.set(true)
+      statusOf(choose(forty)) shouldBe PayloadStatus.Syncing
+      on.holds(chain.last.header, chain)
+      released.countDown()
+      recovery.outcomes shouldBe Seq(StateRecovery.Outcome.Recovered(1))
+      statusOf(choose(forty)) shouldBe PayloadStatus.Valid
+      on.holds(forty.header, chain :+ forty)
+      // the second fork choice found the state held: no second recovery was asked for
+      recovery.tickets.size shouldBe 1
     }
 
   // C4d part 4 (T159): a branch longer than the forward layers may hold is committed in place for a fork choice that
