@@ -4,6 +4,7 @@ import java.util.Arrays
 import java.util.concurrent.atomic.AtomicLong
 
 import com.chipprbots.ethereum.db.storage.DecodedNodeCache
+import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.mpt.MptNode
 import com.chipprbots.ethereum.utils.ByteBoundedLru
 import com.chipprbots.ethereum.utils.StateReadCacheConfig
@@ -45,10 +46,11 @@ import com.chipprbots.ethereum.utils.StateReadCacheConfig
   * for the other owner's row, which nobody read and which may be a hole (spec 022 V3). And an entry by position is
   * replaced in place when the row changes, and evicted by the position a write names.
   *
-  * '''Memory and eviction.''' One process-wide budget (`state-read-caches.path-node-cache-bytes`), weighed as
-  * [[DecodedNodeCache.weigh]] does (8x the RLP and a header) plus the key and its entry. It is two LRUs: three quarters
-  * for the account trie's nodes at depth 0 to 4 (69,905 positions at most), which every account lookup passes, and the
-  * rest for every other node. Random lookups, scans and storage tries churn the second and never the first.
+  * '''Memory and eviction.''' One process-wide budget (`state-read-caches.path-node-cache-bytes`), in two LRUs: 40%
+  * for the account trie's nodes at depth 0 to 4 (69,905 positions at most), which every account lookup passes, kept
+  * decoded and weighed as [[DecodedNodeCache.weigh]] does (8x the RLP and a header) plus the key and its entry; and the
+  * rest for every other node, kept as the verified row's bytes and decoded on a hit ([[Entry]]). Random lookups, scans
+  * and storage tries churn the second and never the first.
   *
   * Thread-safe: each LRU is one monitor, held for a map operation.
   */
@@ -73,7 +75,7 @@ final class PathNodeCache private (private val segments: PathNodeCache.Segments,
     val held = segmentOf(position).getOrNull(keyOf(position))
     if held != null && Arrays.equals(held.hash, hash) then
       stats.hits.incrementAndGet()
-      held.node
+      held.nodeFor()
     else
       stats.misses.incrementAndGet()
       null
@@ -82,7 +84,11 @@ final class PathNodeCache private (private val segments: PathNodeCache.Segments,
     * was of the disk at its view's epoch, and checks it again after this returns ([[PathMptStorage]]).
     */
   private[pathstate] def put(position: PositionKey, hash: Array[Byte], node: MptNode): Unit =
-    segmentOf(position).put(keyOf(position), Entry(hash.clone(), node))
+    val segment = segmentOf(position)
+    val entry =
+      if segment eq segments.upper then new Entry(hash.clone(), node, null)
+      else new Entry(hash.clone(), null, node.cachedRlpEncoded.getOrElse(node.encode))
+    segment.put(keyOf(position), entry)
     stats.puts.incrementAndGet()
 
   /** [[put]], for a read of the rows made through a view: only while `unmoved` (the view's epoch is the clock's) holds
@@ -127,24 +133,43 @@ object PathNodeCache:
     */
   val UpperDepth: Int = 4
 
-  /** The upper part's share of the budget. Full branches at depth 0 to 4 weigh about 320 MB; on the default 384 MiB
-    * budget this keeps depth 0 to 3 whole (about 20 MB) and most of depth 4.
+  /** The upper part's share of the budget (B-1142). ETH mainnet's account trie at block 2,331,337 has 4,369 full
+    * branches at depth 0 to 3 and 65,528 rows at depth 4 (248 bytes of RLP on average): about 182 MB decoded at these
+    * weights, which 40% of the default 512 MiB holds. On today's mainnet depth 4 is full branches (about 310 MB) and
+    * the upper part keeps what it can of it, by LRU.
     */
-  val UpperShare: Double = 0.75
+  val UpperShare: Double = 0.4
 
   /** What a key and its entry cost beyond the node: the key's object and array (a tag, an owner, a path: up to 66
     * bytes), the 32-byte hash and its array, the LRU's map entry and soft reference.
     */
   val EntryOverhead: Long = 320L
 
-  private[pathstate] def weigh(entry: Entry): Long = DecodedNodeCache.weigh(entry.node) + EntryOverhead
+  /** The same for an entry of the lower part, which keeps the verified row's bytes and no decoded node: the bytes'
+    * array header, the entry, and the rest as [[EntryOverhead]] without the decoded node's share.
+    */
+  val RawOverhead: Long = 256L
+
+  private[pathstate] def weigh(entry: Entry): Long =
+    val node = entry.node
+    if node != null then DecodedNodeCache.weigh(node) + EntryOverhead
+    else entry.raw.nn.length.toLong + RawOverhead
 
   /** The number of nibbles of a position's path, from its hex-prefix encoding (as a non-leaf). */
   private[pathstate] def depthOf(position: PositionKey): Int =
     val hp = position.hp
     if hp.isEmpty then 0 else (hp.length - 1) * 2 + ((hp(0) >> 4) & 1)
 
-  final private[pathstate] case class Entry(hash: Array[Byte], node: MptNode)
+  /** A node verified against `hash`: decoded (`node`) in the upper part, where every account lookup passes and a
+    * decode on every hit would cost more than it saves; as the row's bytes (`raw`) in the lower part, decoded on a hit
+    * (B-1142). A deep node is mostly a leaf of about 100 bytes, which decoded weighs about 1.3 KB here and as bytes
+    * about 360: depth 5 of the account trie at block 2,331,337 (469,700 rows) is about 610 MB decoded and 170 MB as
+    * bytes. A hit on bytes still spares the RocksDB read and the keccak: the bytes were verified when they were put.
+    */
+  final private[pathstate] class Entry(val hash: Array[Byte], val node: MptNode | Null, val raw: Array[Byte] | Null):
+    def nodeFor(): MptNode =
+      val decoded = node
+      if decoded != null then decoded else MptStorage.decodeNode(raw.nn, hash)
 
   /** The position, as one array: a tag for the trie's kind, the owner for a storage trie, then the hex-prefix path. The
     * tag keeps a path of the account trie from ever equalling an owner and a path.
@@ -226,3 +251,4 @@ object PathNodeCache:
   /** The bytes and entries a cache made by [[withOwnBudget]] holds, and its evictions; for tests. */
   private[pathstate] def usage(cache: PathNodeCache): (Long, Long, Long) =
     (cache.segments.sizeBytes, cache.segments.entries, cache.segments.evictions)
+

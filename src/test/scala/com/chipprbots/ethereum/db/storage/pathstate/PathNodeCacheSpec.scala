@@ -16,6 +16,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.storage.DecodedNodeCache
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.RawNodeRead
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
@@ -77,9 +78,11 @@ class PathNodeCacheSpec extends AnyFlatSpec with Matchers with LayerChains with 
   }
 
   it should "stay within its budget, and keep the account trie's top levels while deeper nodes churn" taggedAs UnitTest in {
-    val budget = 256L * 1024
+    val top = sample.filter((p, _) => PathNodeCache.withOwnBudget(1L).isUpper(p))
+    // an upper part that holds the top levels with room to spare, and a lower part a fraction of the flood below
+    val topWeight = top.map((_, b) => DecodedNodeCache.weigh(nodeOf(b)) + PathNodeCache.EntryOverhead).sum
+    val budget = (topWeight * 1.5 / PathNodeCache.UpperShare).toLong
     val cache = PathNodeCache.withOwnBudget(budget)
-    val top = sample.filter((p, _) => cache.isUpper(p))
     top should not be empty
     top.foreach((p, b) => cache.put(p, kec256(b), nodeOf(b)))
     // a flood of storage-trie positions, many times the budget
@@ -93,6 +96,23 @@ class PathNodeCacheSpec extends AnyFlatSpec with Matchers with LayerChains with 
     entries should be > 0L
     evictions should be > 0L
     top.foreach((p, b) => withClue(p.show)(cache.get(p, kec256(b)) should not be null))
+  }
+
+  it should "keep a deep node as its row's bytes, weighed as such, and give back the same node on a hit" taggedAs UnitTest in {
+    val cache = PathNodeCache.withOwnBudget(64L * 1024 * 1024)
+    val (deep, bytes) = sample.find((p, _) => !cache.isUpper(p)).get
+    val (top, topBytes) = sample.find((p, _) => cache.isUpper(p)).get
+    cache.put(deep, kec256(bytes), nodeOf(bytes))
+    PathNodeCache.usage(cache)._1 shouldBe bytes.length + PathNodeCache.RawOverhead
+    val hit = cache.get(deep, kec256(bytes))
+    hit should not be null
+    hit.nn.encode.toSeq shouldBe bytes.toSeq
+    hit.nn.hash.toSeq shouldBe kec256(bytes).toSeq
+    hit.nn shouldBe nodeOf(bytes)
+    // the top levels are kept decoded: the very node that was put
+    val node = nodeOf(topBytes)
+    cache.put(top, kec256(topBytes), node)
+    cache.get(top, kec256(topBytes)) should be theSameInstanceAs node
   }
 
   it should "give every reader of many threads the node of the hash it asked for" taggedAs UnitTest in {
