@@ -239,19 +239,19 @@ object ConfigValidator extends Logger:
     */
   def removedStateLayoutErrors(config: TypesafeConfig): List[String] =
     val scheme = Option.when(config.hasPathOrNull("sync.snap-sync.storage-scheme"))(
-      "fukuii.sync.snap-sync.storage-scheme was removed in 0.17.0: SNAP sync writes the unified state layout on every " +
+      "fukuii.sync.snap-sync.storage-scheme was removed in 1.0.0: SNAP sync writes the unified state layout on every " +
         "network, and there is no hash scheme to choose. Remove the key. A data directory of the hash layout cannot be " +
         "used: the node syncs its state again."
     )
     val layout = Option.when(config.hasPath("state.path-live") && !config.getBoolean("state.path-live"))(
-      "fukuii.state.path-live = false asks for the hash-keyed state layout, which was removed in 0.17.0: the unified " +
+      "fukuii.state.path-live = false asks for the hash-keyed state layout, which was removed in 1.0.0: the unified " +
         "layout is the only one. Remove the key. A data directory of the hash layout cannot be used: the node syncs its " +
         "state again."
     )
     val inMemory = Option.when(
       config.hasPath("pruning.mode") && config.getString("pruning.mode").trim.equalsIgnoreCase("inmemory")
     )(
-      "fukuii.pruning.mode = \"inmemory\" was retired in 0.17.0: the unified state layout has no cache that defers " +
+      "fukuii.pruning.mode = \"inmemory\" was retired in 1.0.0: the unified state layout has no cache that defers " +
         "state. Set pruning.mode to \"basic\" (the default) or \"archive\"."
     )
     scheme.toList ++ layout ++ inMemory

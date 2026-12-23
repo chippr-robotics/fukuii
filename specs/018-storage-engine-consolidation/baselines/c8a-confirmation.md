@@ -28,3 +28,7 @@ PR, before either C8a PR merges. This file records the relayed text; it is not t
   already in staging) and a hive engine pass of 383 of 383 on that fix's branch. Hive has not run on either C8a branch.
   With the first PR, every hive suite runs on the unified layout by default.
 - **EG-12:** accepted as a pass (#2469).
+
+**2026-12-23, the owner:** the release that carries this is **1.0.0**, not 0.17.0. A migration tool was considered and
+declined ("this is a one time issue and we do not want the tech debt"): the resync is required once, in 1.0.0, and will
+not be required again. Later changes of the on-disk format must upgrade in place.

@@ -51,7 +51,7 @@ object StateLayoutGuard:
       case (true, None) if !empty =>
         Some(
           "This data directory was written by an earlier storage layout (the hash-keyed state of a version before " +
-            "0.17.0), which this version cannot read or convert. Stop the node, move or delete the rocksdb directory " +
+            "1.0.0), which this version cannot read or convert. Stop the node, move or delete the rocksdb directory " +
             "under the data directory, and start again: the node syncs from the beginning."
         )
       // with the guard on, an empty directory: the genesis commit that follows stamps it. With the guard off, a

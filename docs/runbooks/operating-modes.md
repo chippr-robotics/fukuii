@@ -187,7 +187,7 @@ When synced, returns `false`:
 ## Archive Node
 
 An **Archive Node** keeps the changeset record of every block, so it follows a reorganisation of any depth without
-syncing its state again. **Since 0.17.0 (the unified state layout) it does not answer state reads at every block:**
+syncing its state again. **Since 1.0.0 (the unified state layout) it does not answer state reads at every block:**
 `eth_call`, `eth_getBalance`, `eth_getStorageAt`, `eth_getCode`, traces and the other state reads reach only
 `fukuii.state.archive.view-reach` blocks behind the head (1024 by default). A read further back is refused. Block,
 transaction, receipt and log queries are not affected.
@@ -296,7 +296,7 @@ curl -X POST --data '{
 ```
 
 The archive node returns the balance at that block. A block further back than `view-reach` is refused, in archive mode
-too: since 0.17.0 no mode answers state reads at every block.
+too: since 1.0.0 no mode answers state reads at every block.
 
 ### Resource Requirements
 
