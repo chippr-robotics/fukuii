@@ -351,6 +351,16 @@ pay for (ETC by 3,000 to 7,000 blocks in 2020; MESS returns only with Olympia), 
 refused and the state synced again. So: `retained = clamp(finalized ? anchor - finalized + finality-margin :
 without-finality, pruning.history, max-blocks)`. The cost is one record per block kept, 512 against 64.
 
+*(B-1145, 2026-12-23.)* **The offline `import` command writes no record for a block that will be below the floor when it
+ends.** It reads its files' last block `L` first; under `basic`, a block below `floor(L)` is committed with no record and
+no index entry, and its batch deletes every record below it and moves `state.changeset.pruned-to` to the block's number
+plus one. So a height with no record is always below that mark, and no record is ever left below it, where nothing would
+delete it. From `floor(L)` on records are written as for any block, and the finished database is the one an import with
+every record leaves. `state.import-incomplete` (`v1:<floor>`) is written in the batch of the first block with no record
+and removed in the batch of the first block that leaves the head with a record for every height from its floor up,
+whoever commits it. A node refuses to start while it is there, unless `state.import.accept-incomplete` is set.
+`admin_importChain`, sync and the Engine API write every record.
+
 ### 4.6 The two pruning modes on the unified layout (both chains)
 
 `basic` and `archive`. **`pruning.mode = "inmemory"` is retired** (user decision, 2026-11-06, which reverses the earlier "keep all

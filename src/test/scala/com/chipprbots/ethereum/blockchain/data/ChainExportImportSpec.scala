@@ -220,13 +220,14 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
           override def executeAndAdoptBlockIf(
               block: Block,
               parentWeight: ChainWeight,
-              beforeCommit: () => Option[BlockExecutionError]
+              beforeCommit: () => Option[BlockExecutionError],
+              recordsFrom: Option[BigInt]
           )(implicit blockchainConfig: BlockchainConfig): Either[BlockExecutionError, BlockData] =
             executedOn.add(Thread.currentThread()): Unit
             val hook = beforeExecution
             beforeExecution = None
             hook.foreach(_())
-            super.executeAndAdoptBlockIf(block, parentWeight, beforeCommit)
+            super.executeAndAdoptBlockIf(block, parentWeight, beforeCommit, recordsFrom)
       new ChainImporter(
         blockchainReader,
         execution,
@@ -404,6 +405,40 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     val file = write(Array[Byte](1, 2, 3))
     ChainExporter.exportChain(source.blockchainReader, file, 1, 2).left.toOption.get should include("already exists")
     Files.readAllBytes(file) shouldBe Array[Byte](1, 2, 3)
+  }
+
+  "The last block of chain files" should "be read from their headers, in either framing and gzipped, over all of them" taggedAs UnitTest in {
+    def file(from: Int, to: Int): String = write(concat(fixtureBlocks.slice(from - 1, to))).toString
+    ChainFile.lastBlockNumber(Seq(file(1, 60))) shouldBe Right(BigInt(60))
+    ChainFile.lastBlockNumber(Seq(file(1, 30), file(31, 47))) shouldBe Right(BigInt(47))
+    // files that overlap, or that hold only what an earlier one does
+    ChainFile.lastBlockNumber(Seq(file(1, 30), file(20, 40), file(5, 9))) shouldBe Right(BigInt(40))
+    val zipped = tempDir().resolve("chain.rlp.gz")
+    val out = ChainFile.wrapOutput(zipped, Files.newOutputStream(zipped))
+    try out.write(fixtureBytes)
+    finally out.close()
+    ChainFile.lastBlockNumber(Seq(zipped.toString)) shouldBe Right(BigInt(60))
+    val prefixed = fixtureBlocks.take(12).toArray.flatMap { block =>
+      val bytes = ChainFile.encode(block)
+      java.nio.ByteBuffer.allocate(4 + bytes.length).putInt(bytes.length).put(bytes).array()
+    }
+    ChainFile.lastBlockNumber(Seq(write(prefixed).toString)) shouldBe Right(BigInt(12))
+  }
+
+  it should "not be known, with why, when a file is unreadable, broken or not one chain" taggedAs UnitTest in {
+    def why(bytes: Array[Byte]*): String =
+      ChainFile.lastBlockNumber(bytes.map(write(_).toString)).left.toOption.getOrElse("it was known")
+    why(fixtureBytes.dropRight(10)) should include("truncated")
+    why(concat(fixtureBlocks.take(3)) ++ undecodableItem) should include("block #3 in file")
+    // a header that is complete as an item, with no RLP inside: its one field says it is longer than the header is
+    val brokenHeader = Array(0xc4, 0xc3, 0xb8, 0xff, 0x01).map(_.toByte)
+    why(concat(fixtureBlocks.take(3)) ++ brokenHeader) should include("not a valid block header")
+    why(concat(fixtureBlocks.take(3) ++ fixtureBlocks.slice(5, 8))) should include("block 6 follows block 3")
+    why(concat(fixtureBlocks.take(3)), concat(fixtureBlocks.slice(5, 8))) should include("begins at block 6")
+    why(Array.emptyByteArray) should include("no block")
+    ChainFile.lastBlockNumber(Seq(tempDir().resolve("absent.rlp").toString)).left.toOption.get should include(
+      "NoSuchFileException"
+    )
   }
 
   "importChainFileStrict" should "stop at a truncated file, keeping the blocks before it" taggedAs UnitTest in {

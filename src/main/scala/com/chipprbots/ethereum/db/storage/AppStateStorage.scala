@@ -87,7 +87,8 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
         Keys.StateLayout,
         Keys.StateChangesetPrunedTo,
         Keys.StateFinalized,
-        Keys.StateFault
+        Keys.StateFault,
+        Keys.StateImportIncomplete
       ),
       Nil
     )
@@ -315,6 +316,8 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
         Keys.StateOrigin,
         Keys.StateFinalized,
         Keys.StateChangesetPrunedTo,
+        // the offline import that left the state without its undo depth (B-1145): there is no head to undo any more
+        Keys.StateImportIncomplete,
         // the fault found in the state goes with it (B-252)
         Keys.StateFault,
         Keys.FastSyncDone,
@@ -381,6 +384,19 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
     */
   private[storage] def putChangesetPrunedTo(height: BigInt): DataSourceBatchUpdate =
     put(Keys.StateChangesetPrunedTo, height.toString)
+
+  /** The offline chain import that wrote blocks with no changeset record and has not yet given the head back its undo
+    * depth ([[pathstate.StateImportIncomplete]], B-1145), or none.
+    */
+  def getStateImportIncomplete(): Option[pathstate.StateImportIncomplete] =
+    get(Keys.StateImportIncomplete).map(pathstate.StateImportIncomplete.decode)
+
+  /** The updates that set and remove [[getStateImportIncomplete]]. Each belongs in the batch of the block that makes it
+    * so, which only the path state storage builds.
+    */
+  private[storage] def putStateImportIncomplete(mark: pathstate.StateImportIncomplete): DataSourceBatchUpdate =
+    put(Keys.StateImportIncomplete, pathstate.StateImportIncomplete.encode(mark))
+  private[storage] def removeStateImportIncomplete(): DataSourceBatchUpdate = remove(Keys.StateImportIncomplete)
 
   /** Whether fast sync finished on this node. Fast sync was removed and nothing in the node sets this flag any more; a
     * database that fast sync completed earlier still carries it. `SyncController` reads it in two places: to tell a
@@ -1547,6 +1563,7 @@ object AppStateStorage:
     val StateEscalationGivenUp = com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranches.Key
     val StateResetPending = com.chipprbots.ethereum.db.storage.pathstate.StateResetPending.Key
     val StateFault = com.chipprbots.ethereum.db.storage.pathstate.StateFaultMark.Key
+    val StateImportIncomplete = com.chipprbots.ethereum.db.storage.pathstate.StateImportIncomplete.Key
     val StateResetTrim = com.chipprbots.ethereum.db.storage.pathstate.StateResetTrim.Key
     val PivotOnBranch = com.chipprbots.ethereum.db.storage.pathstate.PivotOnBranch.Key
     val StateChangesetPrunedTo = "state.changeset.pruned-to"

@@ -296,6 +296,13 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
         case (List(_), None) => ()
         case other           => fail(s"block ${block.header.number.value} was not imported: $other")
 
+    /** The same, by the offline import command, below the height it writes records from (B-1145). */
+    def importsWithNoRecord(block: Block, recordsFrom: BigInt): Unit =
+      val weight = node.blockchainReader.getChainWeightByHash(block.header.parentHash).getOrElse(ChainWeight.zero)
+      execution.executeAndAdoptBlockIf(block, weight, () => None, Some(recordsFrom)) match
+        case Right(_)    => ()
+        case Left(error) => fail(s"block ${block.header.number.value} was not imported: $error")
+
     def pathState: PathStateStorage = node.storagesInstance.storages.pathStateStorage.get
     def reader = node.blockchainReader
     def writer = node.blockchainWriter
@@ -3258,6 +3265,31 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     on.everything shouldBe before
     on.holds(chain.last.header, chain)
   }
+
+  // B-1145: a node started on an unfinished offline import (`state.import.accept-incomplete`): no record leads back
+  "A fork choice to a sibling of the head of an unfinished offline import" should "be answered SYNCING, move nothing and leave the state open" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node(tuned = config => config.copy(pruning = config.pruning.copy(mode = StateConfig.Mode.Basic)))
+      val chain = blocks.take(40)
+      chain.foreach(on.importsWithNoRecord(_, recordsFrom = 100))
+      on.holds(chain.last.header, chain)
+      on.storages.appStateStorage.getStateImportIncomplete() should not be empty
+      val recovery = new on.Recovery(maxBlocks = 8)
+      val (newPayload, choose) = recoveringEngine(on, recovery)
+      val side = siblingOf(chain.last)
+      // its parent is on the chain, and its state cannot be had: no record leads back to it
+      newPayload(side).status shouldBe PayloadStatus.Syncing
+      statusOf(choose(side)) shouldBe PayloadStatus.Syncing
+      recovery.outcomes.last shouldBe a[StateRecovery.Outcome.NotAdopted]
+      recovery.adoptedBlocks shouldBe empty
+      on.holds(chain.last.header, chain)
+      on.pathState.hasFailedClosed shouldBe false
+      on.storages.appStateStorage.getStateFault() shouldBe None
+      // and the head goes on: the next block is followed
+      newPayload(blocks(40)).status shouldBe PayloadStatus.Valid
+      statusOf(choose(blocks(40))) shouldBe PayloadStatus.Valid
+      on.holds(blocks(40).header, blocks.take(41))
+    }
 
   "A fork choice to a head never executed" should "be -38002 when its chain names another block below the finalized one, and not when its chain is not known there" taggedAs
     (UnitTest, ConsensusTest) in {
