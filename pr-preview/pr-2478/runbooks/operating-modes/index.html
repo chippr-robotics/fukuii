@@ -8017,8 +8017,8 @@
 <td><strong>Archive Node</strong></td>
 <td>~600-800 GB</td>
 <td>Days/Weeks</td>
-<td>Historical queries, analytics</td>
-<td>All blocks since genesis</td>
+<td>Deep reorgs, recent historical queries</td>
+<td>Every block's changes; state reads 1024 blocks back</td>
 </tr>
 <tr>
 <td><strong>Boot Node</strong></td>
@@ -8063,7 +8063,10 @@
 <li><strong>Default Mode</strong>: No special configuration required</li>
 <li><strong>Sync Strategy</strong>: SNAP sync (downloads recent state from snap/1 peers, then imports blocks from there)</li>
 <li><strong>State Storage</strong>: Maintains current state with limited history (default: 64 blocks)</li>
-<li><strong>Pruning</strong>: Enabled (<code>basic</code> mode - reference count based pruning)</li>
+<li><strong>Pruning</strong>: Enabled (<code>basic</code> mode): the changeset records of the last <code>state.retention</code> blocks are kept</li>
+<li><strong>Deep reorgs</strong>: on a proof-of-work chain (ETC, Mordor) a reorganisation deeper than
+  <code>fukuii.state.retention.without-finality</code> (512 blocks, about two hours of ETC) cannot be followed in place, and the
+  node syncs its state again. Run an archive node to follow one of any depth</li>
 <li><strong>RPC Capabilities</strong>: Full current state queries, limited historical queries</li>
 <li><strong>Disk Requirements</strong>: ~400 GB (Ethereum Classic as of 2025)</li>
 <li><strong>Initial Sync Time</strong>: hours on Mordor, a day or more on ETC mainnet (peer-bound; see <a href="../../operations/sync-lifecycle/">Sync Lifecycle</a>)</li>
@@ -8172,21 +8175,25 @@
 </tbody>
 </table>
 <h2 id="archive-node">Archive Node<a class="headerlink" href="#archive-node" title="Permanent link">&para;</a></h2>
-<p>An <strong>Archive Node</strong> stores the complete historical state of the blockchain at every block, making it suitable for analytics, historical queries, and block explorers.</p>
+<p>An <strong>Archive Node</strong> keeps the changeset record of every block, so it follows a reorganisation of any depth without
+syncing its state again. <strong>Since 0.17.0 (the unified state layout) it does not answer state reads at every block:</strong>
+<code>eth_call</code>, <code>eth_getBalance</code>, <code>eth_getStorageAt</code>, <code>eth_getCode</code>, traces and the other state reads reach only
+<code>fukuii.state.archive.view-reach</code> blocks behind the head (1024 by default). A read further back is refused. Block,
+transaction, receipt and log queries are not affected.</p>
 <h3 id="characteristics_1">Characteristics<a class="headerlink" href="#characteristics_1" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong>State Storage</strong>: Complete historical state for all blocks</li>
+<li><strong>State Storage</strong>: The current state, and the changeset record of every block</li>
 <li><strong>Pruning</strong>: Disabled (<code>archive</code> mode)</li>
 <li><strong>Sync Strategy</strong>: Full sync from genesis (SNAP sync not compatible with archive mode)</li>
-<li><strong>RPC Capabilities</strong>: Full historical queries (e.g., <code>eth_getBalance</code> at any block)</li>
+<li><strong>RPC Capabilities</strong>: State queries (e.g., <code>eth_getBalance</code>) up to <code>state.archive.view-reach</code> blocks (1024) behind the head; not at any block</li>
 <li><strong>Disk Requirements</strong>: ~600-800 GB initial, growing ~50-60 GB/year (ETC)</li>
 <li><strong>Initial Sync Time</strong>: 7-14 days (full validation from genesis)</li>
 </ul>
 <h3 id="when-to-use_1">When to Use<a class="headerlink" href="#when-to-use_1" title="Permanent link">&para;</a></h3>
 <p>✅ <strong>Use Archive Node when:</strong>
-- Running a block explorer or chain analytics service
-- Need historical state queries (account balances, contract state at past blocks)
-- Providing public RPC infrastructure with full historical access
+- The node must follow a reorganisation deeper than <code>state.retention.without-finality</code> (512 blocks on a proof-of-work
+  chain) without syncing its state again
+- Need state queries at recent past blocks, up to <code>state.archive.view-reach</code> (1024) behind the head
 - Auditing and compliance requirements
 - Research and data analysis</p>
 <p>❌ <strong>Don't use Archive Node when:</strong>
@@ -8249,17 +8256,17 @@
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>./bin/fukuii<span class="w"> </span>-Dconfig.file<span class="o">=</span>/path/to/archive-node.conf<span class="w"> </span>etc
 </span></code></pre></div></p>
 <h3 id="verifying-archive-mode">Verifying Archive Mode<a class="headerlink" href="#verifying-archive-mode" title="Permanent link">&para;</a></h3>
-<p>Query historical state to verify archive capabilities:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="c1"># Query account balance at an early block (e.g., block 100,000)</span>
-</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="c1"># This is well before default pruning history of 64 blocks</span>
-</span><span id="__span-11-3"><a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{</span>
-</span><span id="__span-11-4"><a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="s1">  "jsonrpc":"2.0",</span>
-</span><span id="__span-11-5"><a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a><span class="s1">  "method":"eth_getBalance",</span>
-</span><span id="__span-11-6"><a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a><span class="s1">  "params":["0x0000000000000000000000000000000000000000", "0x186A0"],</span>
-</span><span id="__span-11-7"><a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a><span class="s1">  "id":1</span>
-</span><span id="__span-11-8"><a id="__codelineno-11-8" name="__codelineno-11-8" href="#__codelineno-11-8"></a><span class="s1">}'</span><span class="w"> </span>http://localhost:8546
+<p>Query state at a block within <code>state.archive.view-reach</code> of the head (1024 by default):</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="c1"># Replace 0x... with a block number less than 1024 blocks behind the head</span>
+</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{</span>
+</span><span id="__span-11-3"><a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="s1">  "jsonrpc":"2.0",</span>
+</span><span id="__span-11-4"><a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="s1">  "method":"eth_getBalance",</span>
+</span><span id="__span-11-5"><a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a><span class="s1">  "params":["0x0000000000000000000000000000000000000000", "0x..."],</span>
+</span><span id="__span-11-6"><a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a><span class="s1">  "id":1</span>
+</span><span id="__span-11-7"><a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a><span class="s1">}'</span><span class="w"> </span>http://localhost:8546
 </span></code></pre></div>
-<p>Archive node should return the balance at that historical block; full node will likely return an error for blocks outside its pruning history window (~64 blocks).</p>
+<p>The archive node returns the balance at that block. A block further back than <code>view-reach</code> is refused, in archive mode
+too: since 0.17.0 no mode answers state reads at every block.</p>
 <h3 id="resource-requirements_1">Resource Requirements<a class="headerlink" href="#resource-requirements_1" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
