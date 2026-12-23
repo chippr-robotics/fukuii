@@ -55,8 +55,11 @@ import com.chipprbots.ethereum.utils.StateReadCacheConfig
   * '''The front.''' The account trie's depth 0 to 3 (4,369 positions) is not in an LRU at all but in an array of this
   * store's own, one slot per position, indexed by the path's nibbles (B-1142): every account lookup passes four of
   * them, and a map lookup each was the largest cost left on the read path. It is bounded by its slot count: at most
-  * 4,369 branches of 532 bytes of RLP, about 21 MB at the cache's weights, beside the budget. A slot follows the rules
-  * of an entry: evicted by position, emptied by a clear, put only by [[putChecked]].
+  * 4,369 branches of 532 bytes of RLP, about 21 MB at the cache's weights ([[FrontMaxBytes]]), and that bound is taken
+  * out of the upper share of the budget, whether the slots are full or not. A budget whose upper share is smaller than
+  * the bound has no front: those positions go to the upper LRU. A slot follows the rules of an entry: evicted by
+  * position, emptied by a clear, put only by [[putChecked]]. The reserve is taken once from the shared budget; a node
+  * has one store (tests, which build many, have one front each beside it).
   *
   * Thread-safe: each LRU is one monitor, held for a map operation; the front's slots are volatile.
   */
@@ -88,7 +91,7 @@ final class PathNodeCache private (private val segments: PathNodeCache.Segments,
     * means "not there" (the caller reads the row as it would on a miss). For a path below the front, null.
     */
   private[pathstate] def getAccountAt(path: com.chipprbots.ethereum.mpt.NibblePath, hash: Array[Byte]): MptNode | Null =
-    val slot = frontSlotOf(path)
+    val slot = if segments.front then frontSlotOf(path) else -1
     if slot < 0 then null
     else
       val held = front.get(slot)
@@ -102,7 +105,7 @@ final class PathNodeCache private (private val segments: PathNodeCache.Segments,
 
   /** The node at `position`, if it is cached and is the node `hash` names; else null. */
   private[pathstate] def get(position: PositionKey, hash: Array[Byte]): MptNode | Null =
-    val slot = frontSlotOf(position)
+    val slot = slotOf(position)
     if slot >= 0 then fromFront(slot, hash)
     else
       val held = segmentOf(position).getOrNull(keyOf(position))
@@ -117,7 +120,7 @@ final class PathNodeCache private (private val segments: PathNodeCache.Segments,
     * was of the disk at its view's epoch, and checks it again after this returns ([[PathMptStorage]]).
     */
   private[pathstate] def put(position: PositionKey, hash: Array[Byte], node: MptNode): Unit =
-    val slot = frontSlotOf(position)
+    val slot = slotOf(position)
     if slot >= 0 then front.set(slot, new Entry(hash.clone(), node, null))
     else
       val segment = segmentOf(position)
@@ -144,7 +147,7 @@ final class PathNodeCache private (private val segments: PathNodeCache.Segments,
 
   /** Forgets what is kept for `position`: its row is being written, or a read of it was made across a write. */
   private[pathstate] def remove(position: PositionKey): Unit =
-    val slot = frontSlotOf(position)
+    val slot = slotOf(position)
     if slot >= 0 then front.set(slot, null) else segmentOf(position).remove(keyOf(position))
 
   /** [[remove]] for each of `positions`: the rows a batch is about to write. */
@@ -180,10 +183,13 @@ final class PathNodeCache private (private val segments: PathNodeCache.Segments,
 
   /** Whether `position` falls in the protected upper part ([[UpperDepth]]); for tests. */
   private[pathstate] def isUpper(position: PositionKey): Boolean =
-    frontSlotOf(position) >= 0 || (segmentOf(position) eq segments.upper)
+    slotOf(position) >= 0 || (segmentOf(position) eq segments.upper)
 
   /** Whether `position` is in the front; for tests. */
-  private[pathstate] def isFront(position: PositionKey): Boolean = frontSlotOf(position) >= 0
+  private[pathstate] def isFront(position: PositionKey): Boolean = slotOf(position) >= 0
+
+  /** The front's slot of `position`, or -1: also when this cache has no front. */
+  private def slotOf(position: PositionKey): Int = if segments.front then frontSlotOf(position) else -1
 
 object PathNodeCache:
 
@@ -301,17 +307,24 @@ object PathNodeCache:
           a
       new Key(owner, era, bytes)
 
-  final private[pathstate] class Segments(val upper: ByteBoundedLru[Key, Entry], val lower: ByteBoundedLru[Key, Entry]):
-    def maxBytes: Long = upper.maxBytes + lower.maxBytes
+  /** The two LRUs, and whether the upper share keeps the front's reserve ([[FrontMaxBytes]]) for it. */
+  final private[pathstate] class Segments(
+      val upper: ByteBoundedLru[Key, Entry],
+      val lower: ByteBoundedLru[Key, Entry],
+      val front: Boolean
+  ):
+    def maxBytes: Long = upper.maxBytes + lower.maxBytes + (if front then FrontMaxBytes else 0L)
     def sizeBytes: Long = upper.sizeBytes + lower.sizeBytes
     def entries: Long = upper.entries.toLong + lower.entries
     def evictions: Long = upper.evictions + lower.evictions
 
   private def segments(maxBytes: Long, strong: Boolean): Segments =
     val upper = (maxBytes * UpperShare).toLong
+    val front = maxBytes > 0 && upper >= FrontMaxBytes
     new Segments(
-      new ByteBoundedLru[Key, Entry](upper, weigh, strong),
-      new ByteBoundedLru[Key, Entry](maxBytes - upper, weigh, strong)
+      new ByteBoundedLru[Key, Entry](if front then upper - FrontMaxBytes else upper, weigh, strong),
+      new ByteBoundedLru[Key, Entry](maxBytes - upper, weigh, strong),
+      front
     )
 
   /** What every cache of the process has done since it started: what the metrics read (`db.state.node-cache.*`). */
@@ -349,4 +362,5 @@ object PathNodeCache:
 
   /** The bytes and entries a cache made by [[withOwnBudget]] holds, and its evictions; for tests. */
   private[pathstate] def usage(cache: PathNodeCache): (Long, Long, Long) =
-    (cache.segments.sizeBytes, cache.segments.entries, cache.segments.evictions)
+    val (frontBytes, frontEntries) = cache.frontUsage
+    (cache.segments.sizeBytes + frontBytes, cache.segments.entries + frontEntries, cache.segments.evictions)

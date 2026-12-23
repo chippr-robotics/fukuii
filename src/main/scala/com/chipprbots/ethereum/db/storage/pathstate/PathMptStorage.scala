@@ -269,9 +269,17 @@ object PathMptStorage:
 
     /** What of `byHash` was read back, decoded once (B-1142): a block reads the nodes it wrote, its new upper account
       * trie, on every account lookup after its first transaction, and decoded them each time. A node is immutable under
-      * its hash, so the decode is the same whenever it is made. It lives and dies with the layer.
+      * its hash, so the decode is the same whenever it is made.
+      *
+      * It lives and dies with the layer, and a layer with its execution: the layer is reachable only from the
+      * [[PathMptStorage]] made for one execution ([[throwaway]], [[staged]]) and the storages `forOwner` derives from
+      * it. What a block keeps after it ends, a [[ForwardLayer]], is built from its [[StagedChanges]] and holds no
+      * layer, so nothing here outlives a block, an `eth_call` or a simulation. Within one, it is capped at
+      * [[Layer.DecodedMaxBytes]] at the cache's weights (8x the RLP): past it a read decodes as it did before, so a
+      * long execution that writes much holds no more than `byHash` itself and this bound.
       */
     private val decoded = new ConcurrentHashMap[NodeKey, MptNode]()
+    private val decodedBytes = new java.util.concurrent.atomic.AtomicLong
 
     /** The node this execution wrote under `hash`, if it wrote one. */
     def node(hash: Array[Byte]): Option[MptNode] =
@@ -283,12 +291,20 @@ object PathMptStorage:
         if encoded == null then None
         else
           val made = MptStorage.decodeNode(encoded, hash)
-          decoded.putIfAbsent(new NodeKey(ByteString(hash)), made)
+          val weight = com.chipprbots.ethereum.db.storage.DecodedNodeCache.weigh(made)
+          if decodedBytes.addAndGet(weight) <= Layer.DecodedMaxBytes then
+            decoded.putIfAbsent(new NodeKey(ByteString(hash)), made): Unit
+          else decodedBytes.addAndGet(-weight): Unit
           Some(made)
 
   private[pathstate] object Layer:
     val FilterWords: Int = 1024
     val FilterBytes: Int = 4
+
+    /** The most one layer keeps decoded: 32 MiB at the cache's weights, about 7,500 full branches; a block's own upper
+      * trie is a few hundred.
+      */
+    val DecodedMaxBytes: Long = 32L * 1024 * 1024
     def first(a: Byte, b: Byte): Int = ((a & 0xff) << 8) | (b & 0xff)
     def second(a: Byte, b: Byte): Int = ((a & 0xff) << 8) | (b & 0xff)
 

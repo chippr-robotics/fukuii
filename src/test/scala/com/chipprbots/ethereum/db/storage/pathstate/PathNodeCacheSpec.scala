@@ -148,6 +148,47 @@ class PathNodeCacheSpec extends AnyFlatSpec with Matchers with LayerChains with 
     cache.getAccountAt(top.path, hash) shouldBe null
   }
 
+  "A read of the account trie's top levels" should "be answered from the front only on an unmoved view of the rows, for its own hash" taggedAs UnitTest in {
+    val cache = PathNodeCache.withOwnBudget(64L * 1024 * 1024)
+    val chain = new Chain(nodeCache = Some(cache))
+    val root = PositionKey.AccountRoot
+    val rootHash = chain.first.stateRoot.toArray
+    val rootBytes = positionsOf(chain, chain.first)(root)
+    // a node that is not the root, put in the root's slot: whoever is answered from the slot gets it
+    val (_, otherBytes) = sample.find((p, _) => p != root).get
+    val poison = nodeOf(otherBytes)
+    def readRoot(storage: MptStorage, hash: Array[Byte]): ByteString =
+      ByteString(storage.forOwner(None).getAt(NibblePath.Empty, hash).encode)
+
+    // the slot does answer: an unmoved view of the rows, the hash the slot holds
+    val anchorView = chain.state.view(chain.first)
+    cache.put(root, rootHash, poison)
+    readRoot(PathMptStorage.readOnly(anchorView, Some(cache)), rootHash) shouldBe ByteString(otherBytes)
+
+    // another hash: the row
+    cache.put(root, kec256(rootBytes.toArray ++ Array[Byte](1)), poison)
+    readRoot(PathMptStorage.readOnly(anchorView, Some(cache)), rootHash) shouldBe rootBytes
+
+    // a layered view: its layer
+    val layered = chain.on(chain.first)(fourBlocks.head*)
+    layered.layered()
+    val layeredView = chain.state.view(layered.ref)
+    layeredView.layered shouldBe true
+    cache.put(root, layered.ref.stateRoot.toArray, poison)
+    readRoot(PathMptStorage.readOnly(layeredView, Some(cache)), layered.ref.stateRoot.toArray) should not be
+      ByteString(otherBytes)
+    readRoot(PathMptStorage.readOnly(layeredView, Some(cache)), layered.ref.stateRoot.toArray) shouldBe
+      chain.rowsOf(layered.ref.stateRoot)._1(root.hp)
+
+    // a view the disk has moved past: what the row held for it, from the log of moves
+    val movedView = chain.state.view(chain.first)
+    val next = chain.on(chain.first)(fourBlocks(1)*)
+    next.inPlace()
+    movedView.unmoved shouldBe false
+    cache.put(root, rootHash, poison)
+    readRoot(PathMptStorage.readOnly(movedView, Some(cache)), rootHash) shouldBe rootBytes
+  }
+
   it should "give every reader of many threads the node of the hash it asked for" taggedAs UnitTest in {
     // one that holds the whole sample, so that hits do not rest on how the threads were scheduled; and one that
     // evicts all the time, for the bound

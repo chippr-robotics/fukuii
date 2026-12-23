@@ -52,6 +52,43 @@ class StagedLayerReadSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  "The layer's filter" should "pass every hash that was put, short ones too, and turn most others away" taggedAs UnitTest in {
+    val random = new scala.util.Random(1142)
+    def hashOf(length: Int): Array[Byte] =
+      val bytes = new Array[Byte](length)
+      random.nextBytes(bytes)
+      bytes
+    // any node's encoding will do: the layer keeps what it is given under the hash it is given
+    val encoded = com.chipprbots.ethereum.mpt
+      .LeafNode(
+        org.apache.pekko.util.ByteString(Array[Byte](1, 2)),
+        org.apache.pekko.util.ByteString(Array[Byte](3))
+      )
+      .encode
+    val put = (1 to 20000).map(_ => hashOf(32))
+    val never = (1 to 20000).map(_ => hashOf(32))
+
+    val layer = new PathMptStorage.Layer()
+    put.foreach(h => layer.put(org.apache.pekko.util.ByteString(h), encoded))
+    put.foreach { h =>
+      layer.mayHold(h) shouldBe true
+      layer.node(h) shouldBe defined
+    }
+    val passed = never.count(layer.mayHold)
+    // two bits a hash of 65,536, with 20,000 put: about 21% of the others pass
+    passed should be < (never.size / 3)
+    never.filter(layer.mayHold).foreach(h => layer.node(h) shouldBe None)
+
+    // with hashes of 1 to 3 bytes among them, every one is still found
+    val withShort = new PathMptStorage.Layer()
+    val short = (1 to 3).map(hashOf)
+    (put ++ short).foreach(h => withShort.put(org.apache.pekko.util.ByteString(h), encoded))
+    (put ++ short).foreach { h =>
+      withShort.mayHold(h) shouldBe true
+      withShort.node(h) shouldBe defined
+    }
+  }
+
   it should "leave the reads of a view to the view while it holds nothing" taggedAs UnitTest in {
     val chain = new LayerChainsFixture
     val storage = PathMptStorage.throwaway(chain.state.view(chain.first))

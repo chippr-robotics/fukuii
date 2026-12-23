@@ -142,7 +142,8 @@ object StateReadCacheConfig:
   /** Process-wide budget of the unified layout's cache of verified trie nodes by position (`PathNodeCache`), in
     * estimated retained bytes; 0 disables it. 512 MiB, at most 12.5% of the max heap by default: on a 4 GB heap that is
     * the whole of it, and holds ETH mainnet's account trie to depth 6 in the 2016 range (depth 0 to 4 decoded in the
-    * upper 40%, about 182 MB; depth 5 and 6 as row bytes, about 265 MB). B-1142.
+    * upper 40%, about 182 MB, of which depth 0 to 3 in a fixed array reserved out of that share; depth 5 and 6 as row
+    * bytes, about 265 MB). On a 2 GB heap it is 256 MiB: about half of depth 4 and most of depth 5. B-1142.
     */
   lazy val pathNodeCacheBytes: Long = resolved("path-node-cache-bytes").bytes
 
