@@ -74,7 +74,7 @@ final class PathMptStorage private (
   private def written(hash: Array[Byte]): Option[MptNode] =
     layer match
       case Some(held) if held.mayHold(hash) => held.node(hash)
-      case _                                  => None
+      case _                                => None
 
   override def getAt(path: NibblePath, hash: Array[Byte]): MptNode =
     val trie = owner(s"A read at [${path.show}]")

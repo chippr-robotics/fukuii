@@ -112,12 +112,14 @@ class PathNodeCacheSpec extends AnyFlatSpec with Matchers with LayerChains with 
     // the top levels are kept decoded: the very node that was put
     val node = nodeOf(topBytes)
     cache.put(top, kec256(topBytes), node)
-    cache.get(top, kec256(topBytes)) should be theSameInstanceAs node
+    (cache.get(top, kec256(topBytes)) should be).theSameInstanceAs(node)
   }
 
   it should "give each of the account trie's 4,369 top positions a slot of its own, the same by path and by position" taggedAs UnitTest in {
     val paths = (0 to PathNodeCache.FrontDepth).flatMap { depth =>
-      (0 until (1 << (4 * depth))).map(v => NibblePath.fromNibbles((0 until depth).map(i => ((v >> (4 * (depth - 1 - i))) & 0xf).toByte).toArray))
+      (0 until (1 << (4 * depth))).map(v =>
+        NibblePath.fromNibbles((0 until depth).map(i => ((v >> (4 * (depth - 1 - i))) & 0xf).toByte).toArray)
+      )
     }
     paths.size shouldBe PathNodeCache.FrontSlots
     val slots = paths.map { path =>
@@ -137,7 +139,7 @@ class PathNodeCacheSpec extends AnyFlatSpec with Matchers with LayerChains with 
     val hash = kec256(bytes)
     cache.getAccountAt(top.path, hash) shouldBe null
     cache.put(top, hash, nodeOf(bytes))
-    cache.getAccountAt(top.path, hash) should be theSameInstanceAs cache.get(top, hash)
+    (cache.getAccountAt(top.path, hash) should be).theSameInstanceAs(cache.get(top, hash))
     cache.getAccountAt(top.path, kec256(bytes ++ Array[Byte](0))) shouldBe null
     cache.evict(Seq(top))
     cache.getAccountAt(top.path, hash) shouldBe null

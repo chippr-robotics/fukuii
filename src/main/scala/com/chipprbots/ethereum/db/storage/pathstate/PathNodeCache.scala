@@ -46,11 +46,11 @@ import com.chipprbots.ethereum.utils.StateReadCacheConfig
   * for the other owner's row, which nobody read and which may be a hole (spec 022 V3). And an entry by position is
   * replaced in place when the row changes, and evicted by the position a write names.
   *
-  * '''Memory and eviction.''' One process-wide budget (`state-read-caches.path-node-cache-bytes`), in two LRUs: 40%
-  * for the account trie's nodes at depth 0 to 4 (69,905 positions at most), which every account lookup passes, kept
-  * decoded and weighed as [[DecodedNodeCache.weigh]] does (8x the RLP and a header) plus the key and its entry; and the
-  * rest for every other node, kept as the verified row's bytes and decoded on a hit ([[Entry]]). Random lookups, scans
-  * and storage tries churn the second and never the first.
+  * '''Memory and eviction.''' One process-wide budget (`state-read-caches.path-node-cache-bytes`), in two LRUs: 40% for
+  * the account trie's nodes at depth 0 to 4 (69,905 positions at most), which every account lookup passes, kept decoded
+  * and weighed as [[DecodedNodeCache.weigh]] does (8x the RLP and a header) plus the key and its entry; and the rest
+  * for every other node, kept as the verified row's bytes and decoded on a hit ([[Entry]]). Random lookups, scans and
+  * storage tries churn the second and never the first.
   *
   * '''The front.''' The account trie's depth 0 to 3 (4,369 positions) is not in an LRU at all but in an array of this
   * store's own, one slot per position, indexed by the path's nibbles (B-1142): every account lookup passes four of
@@ -84,8 +84,8 @@ final class PathNodeCache private (private val segments: PathNodeCache.Segments,
       stats.misses.incrementAndGet()
       null
 
-  /** [[get]] for a read of the account trie at `path`, without making its position: only the front answers it, and
-    * null means "not there" (the caller reads the row as it would on a miss). For a path below the front, null.
+  /** [[get]] for a read of the account trie at `path`, without making its position: only the front answers it, and null
+    * means "not there" (the caller reads the row as it would on a miss). For a path below the front, null.
     */
   private[pathstate] def getAccountAt(path: com.chipprbots.ethereum.mpt.NibblePath, hash: Array[Byte]): MptNode | Null =
     val slot = frontSlotOf(path)
@@ -259,8 +259,8 @@ object PathNodeCache:
     val hp = position.hp
     if hp.isEmpty then 0 else (hp.length - 1) * 2 + ((hp(0) >> 4) & 1)
 
-  /** A node verified against `hash`: decoded (`node`) in the upper part, where every account lookup passes and a
-    * decode on every hit would cost more than it saves; as the row's bytes (`raw`) in the lower part, decoded on a hit
+  /** A node verified against `hash`: decoded (`node`) in the upper part, where every account lookup passes and a decode
+    * on every hit would cost more than it saves; as the row's bytes (`raw`) in the lower part, decoded on a hit
     * (B-1142). A deep node is mostly a leaf of about 100 bytes, which decoded weighs about 1.3 KB here and as bytes
     * about 360: depth 5 of the account trie at block 2,331,337 (469,700 rows) is about 610 MB decoded and 170 MB as
     * bytes. A hit on bytes still spares the RocksDB read and the keccak: the bytes were verified when they were put.
@@ -350,4 +350,3 @@ object PathNodeCache:
   /** The bytes and entries a cache made by [[withOwnBudget]] holds, and its evictions; for tests. */
   private[pathstate] def usage(cache: PathNodeCache): (Long, Long, Long) =
     (cache.segments.sizeBytes, cache.segments.entries, cache.segments.evictions)
-
