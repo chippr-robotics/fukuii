@@ -95,7 +95,20 @@ class PathNodeCacheSpec extends AnyFlatSpec with Matchers with LayerChains with 
   }
 
   it should "give every reader of many threads the node of the hash it asked for" taggedAs UnitTest in {
-    val cache = PathNodeCache.withOwnBudget(32L * 1024)
+    // one that holds the whole sample, so that hits do not rest on how the threads were scheduled; and one that
+    // evicts all the time, for the bound
+    hammered(PathNodeCache.withOwnBudget(64L * 1024 * 1024)) should be > 0L
+    val small = PathNodeCache.withOwnBudget(32L * 1024)
+    hammered(small)
+    PathNodeCache.usage(small)._1 should be <= 32L * 1024
+  }
+
+  it should "be on in this build's tests, as in the node" taggedAs UnitTest in {
+    PathNodeCache.forStorage() shouldBe defined
+  }
+
+  /** Eight threads that read, fill, remove and clear one cache; the hits, each checked against the hash asked for. */
+  private def hammered(cache: PathNodeCache): Long =
     val pool = Executors.newFixedThreadPool(8)
     val start = new CountDownLatch(1)
     val wrong = new ConcurrentLinkedQueue[String]()
@@ -121,9 +134,7 @@ class PathNodeCacheSpec extends AnyFlatSpec with Matchers with LayerChains with 
       done.foreach(_.get(60, TimeUnit.SECONDS))
     finally pool.shutdownNow()
     wrong.asScala shouldBe empty
-    hits.get should be > 0L
-    PathNodeCache.usage(cache)._1 should be <= 32L * 1024
-  }
+    hits.get
 
   // ---- the cache in front of the rows ----
 
@@ -225,6 +236,50 @@ class PathNodeCacheSpec extends AnyFlatSpec with Matchers with LayerChains with 
     // what the old state had at a position this block rewrote or deleted is not answered on the new one
     gone.foreach((position, node) => refused(storage, position, node))
     chain.readThrough(storage, block.ref)
+  }
+
+  "A move of the head" should "evict every row it writes: the old head's nodes there are refused on the new head" taggedAs UnitTest in {
+    for (named, settings) <- Seq(
+        "logged" -> PathStateStorage.CommitSettings(),
+        // every move above its bound of prior values is a barrier, which empties the cache
+        "a barrier" -> PathStateStorage.CommitSettings(maxMovePreBytes = 1L)
+      )
+    do
+      withClue(s"$named: ") {
+        val chain = new Chain(settings, nodeCache = Some(PathNodeCache.withOwnBudget(64L * 1024 * 1024)))
+        val links = mutable.Map(chain.first.hash -> Link(chain.first, hashOf("block 0")))
+        def noted(block: chain.Executed): BlockRef =
+          links(block.ref.hash) = Link(block.ref, block.parent.hash)
+          block.ref
+        val ours = fourBlocks.take(2).foldLeft(Vector(chain.first)) { (done, txs) =>
+          val block = chain.on(done.last)(txs*)
+          block.inPlace()
+          done :+ noted(block)
+        }
+        val fork = chain.onAny(chain.first)(fourBlocks(3)*)
+        fork.layered()
+        val target = noted(fork)
+        val old = positionsOf(chain, ours.last)
+        warmed(chain, ours.last)
+        chain.state.moveHead(target, links.get, chunk => chain.pointer(chunk.head)) shouldBe a[MoveOutcome.Moved]
+        val now = positionsOf(chain, target)
+        val storage = chain.state.readOnly(target)
+        val rewritten = old.filter((p, node) => !now.get(p).contains(node))
+        rewritten should not be empty
+        rewritten.foreach((p, node) => refused(storage, p, node))
+        chain.readThrough(storage, target)
+        chain.disk shouldBe chain.rowsOf(target.stateRoot)
+      }
+  }
+
+  "A destruction of the state" should "leave nothing of it to be answered from" taggedAs UnitTest in {
+    val cache = PathNodeCache.withOwnBudget(64L * 1024 * 1024)
+    val chain = new Chain(PathStateStorage.CommitSettings(allowsStateDestruction = true), nodeCache = Some(cache))
+    warmed(chain, chain.first)
+    val kept = positionsOf(chain, chain.first)
+    kept.foreach((p, node) => cache.get(p, kec256(node.toArray)) should not be null)
+    chain.state.destroyStateForNewGenesis() should be > 0
+    kept.foreach((p, node) => cache.get(p, kec256(node.toArray)) shouldBe null)
   }
 
   "A storage trie replaced whole" should "have its old rows refused and its new ones read, with its old entries warm" taggedAs UnitTest in {
