@@ -21,6 +21,8 @@ import com.chipprbots.ethereum.db.storage.NodeStorage.NodeHash
 import com.chipprbots.ethereum.db.storage.SerializingMptStorage
 import com.chipprbots.ethereum.db.storage.StagedBlockState
 import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.diffOver
+import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.Block.toBlock
 import com.chipprbots.ethereum.utils.BlobSchedule
@@ -359,7 +361,7 @@ object EestBlockchainReplay:
       Option.unless(
         storages.appStateStorage
           .getStateLayout()
-          .contains(com.chipprbots.ethereum.db.storage.pathstate.StateLayout.PathLive1)
+          .contains(com.chipprbots.ethereum.db.storage.pathstate.StateLayout.PathLive2)
       )(
         "the datadir has no layout stamp"
       ),
@@ -502,7 +504,12 @@ object EestBlockchainReplay:
                 kept += 1
                 val header = block.header
                 val now = disk
-                val record = records.get(header.hash.value).flatMap(_.toOption)
+                val record = records
+                  .undoOf(header.hash.value)
+                  .flatMap(_.toOption)
+                  .map(_.diffOver { position =>
+                    (if position.owner.isEmpty then now._1 else now._2).get(ByteString(position.rowKey))
+                  })
                 val reversed: Option[Disk] = record.map { diff =>
                   diff.changes.foldLeft(now) { case ((accounts, storage), (position, change)) =>
                     val key = ByteString(position.rowKey)

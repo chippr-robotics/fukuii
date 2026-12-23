@@ -20,6 +20,8 @@ import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
+import com.chipprbots.ethereum.db.storage.pathstate.diffOver
+import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHeader
@@ -125,7 +127,12 @@ class MordorImportOnPositionsSpec extends AnyFlatSpec with Matchers:
           onPositions.blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(header.hash)
           onPositions.blockchainReader.getChainWeightByHash(header.hash) shouldBe
             onHashes.blockchainReader.getChainWeightByHash(header.hash)
-          records.get(header.hash.value).flatMap(_.toOption).map(_.validate) shouldBe Some(Nil)
+          val (accounts, storage) = disk
+          records
+            .undoOf(header.hash.value)
+            .flatMap(_.toOption)
+            .map(_.diffOver(p => (if p.owner.isEmpty then accounts else storage).get(ByteString(p.rowKey))).validate) shouldBe
+            Some(Nil)
         }
         miners += header.beneficiary
       }
@@ -146,8 +153,8 @@ class MordorImportOnPositionsSpec extends AnyFlatSpec with Matchers:
       // and the records take the rows back to the genesis state
       val chain = genesis +: blocks.map(_.header)
       chain.zip(chain.tail).reverse.foreach { (parent, header) =>
-        val record = records.get(header.hash.value).flatMap(_.toOption).get
-        source.update(rows.rowUpdates(record.changes.view.mapValues(_.prior)))
+        val record = records.undoOf(header.hash.value).flatMap(_.toOption).get
+        source.update(rows.rowUpdates(record.entries.view.mapValues(_.prior)))
         withClue(s"Mordor block ${header.number} undone: ")(disk shouldBe stateOf(parent))
       }
       info(s"${blocks.size} Mordor blocks, ${miners.size} miners paid")

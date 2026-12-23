@@ -39,6 +39,7 @@ import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgRefusal
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgTooDeep
 import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
+import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.ledger.BranchResolution
 import com.chipprbots.ethereum.ledger.NewBetterBranch
@@ -241,7 +242,7 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
     }
     headIs(h.last, canonical = h)
     h.foreach(block =>
-      unifiedRecords.get(block.hash.value).map(_.map(_.number)) shouldBe Some(Right(block.number.value))
+      unifiedRecords.undoOf(block.hash.value).map(_.map(_.number)) shouldBe Some(Right(block.number.value))
     )
 
   // MinedBlockImport (BlockImporter's `MinedBlock` arm) imports a block this node sealed through
@@ -528,7 +529,7 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
 
     /** The changeset records of the blocks offered to the unified layout that are tombstones. */
     def tombstones: Int =
-      unified.offered.toSeq.flatMap(block => unifiedRecords.get(block.hash.value)).count {
+      unified.offered.toSeq.flatMap(block => unifiedRecords.undoOf(block.hash.value)).count {
         case Right(diff) => diff.incomplete
         case Left(why)   => fail(s"a record that does not decode: $why")
       }

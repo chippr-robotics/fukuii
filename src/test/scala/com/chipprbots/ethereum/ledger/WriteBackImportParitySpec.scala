@@ -43,6 +43,7 @@ import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgRefusal
 import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
+import com.chipprbots.ethereum.db.storage.pathstate.hashesAt
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.conformance.RpcCompatNode
 import com.chipprbots.ethereum.testing.Tags.*
@@ -253,6 +254,9 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
 
   private def newDir(): String = tempDirs.create("write-back-node").toString
 
+  private def withoutRedo(rows: Map[String, String]): Map[String, String] =
+    rows.filterNot((key, _) => key.startsWith("v:03"))
+
   private def sameAs(expected: Map[String, String], actual: Map[String, String]): Unit =
     val differing = (expected.keySet ++ actual.keySet).filter(k => expected.get(k) != actual.get(k))
     differing.toList.sorted.map(k => (k, expected.get(k), actual.get(k))) shouldBe Nil
@@ -348,7 +352,8 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
           again.anchor shouldBe Some(BigInt(at))
         again.imports() shouldBe 60 - at
         again.closes()
-        sameAs(expected, dump(crashed))
+        // what a reversed block left is there only where this node kept the move that reversed it
+        sameAs(withoutRedo(expected), withoutRedo(dump(crashed)))
       }
   }
 

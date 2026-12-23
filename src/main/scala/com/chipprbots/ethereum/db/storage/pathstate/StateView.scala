@@ -70,11 +70,15 @@ object StateAnchor:
 
 /** The layout stamp (spec 018 data-model 5.2): the AppState key `state.layout`, and the one value there is. A datadir
   * that has it holds its state in CF `t` and CF `u` under a [[StateAnchor]]. It is written in the batch that first
-  * gives a datadir an anchor, and there is no second marker of its kind.
+  * gives a datadir an anchor, and there is no second marker of its kind. `path-live-1`
+  * was the layout before version 1.0.0, with changeset records keyed by hash alone, and is refused.
   */
 object StateLayout:
   val Key: String = "state.layout"
+
+  /** What a release candidate or a development build before 1.0.0 stamped. */
   val PathLive1: String = "path-live-1"
+  val PathLive2: String = "path-live-2"
 
 /** One in-place change of the state on disk (data-model 6.3.1): the anchor it moves to, and for every position its
   * batch writes, the value a reader of the state '''before''' the move must see there (`None`: no row).

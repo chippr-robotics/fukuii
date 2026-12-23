@@ -141,8 +141,11 @@ object DatadirCompatibility:
             () => headers.get(appState.getBestBlockInfo().hash),
             number => numbers.get(number).flatMap(headers.get)
           )
-          val stored = appState.getDatadirChainRecord()
-          ReadOnlyResult.Checked(stored, onOpen(stored, chainKey, config, head))
+          com.chipprbots.ethereum.db.storage.DatabaseFormat.refusalOf(appState) match
+            case Some(why) => ReadOnlyResult.Unreadable(why)
+            case None =>
+              val stored = appState.getDatadirChainRecord()
+              ReadOnlyResult.Checked(stored, onOpen(stored, chainKey, config, head))
         catch case NonFatal(e) => ReadOnlyResult.Unreadable(s"${e.getClass.getSimpleName}: ${e.getMessage}")
         finally db.close()
 

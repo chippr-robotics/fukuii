@@ -61,7 +61,7 @@ class HandoffCommitSpec extends AnyFlatSpec with Matchers:
     val hashed = new HashedState
     val appState = new AppStateStorage(source)
     writeState(new PathNodeStorage(source), hashed.positions())
-    if stamped then appState.putStateLayout().commit()
+    if stamped then appState.putStateLayout().and(appState.markDatadirCreated(countsExact = false)).commit()
     val pivot: BlockRef = block(5000, hashed.root)
     val state = new PathStateStorage(new PathNodeStorage(source), appState)
     source.writes = Vector.empty
@@ -233,7 +233,7 @@ class HandoffCommitSpec extends AnyFlatSpec with Matchers:
   it should "refuse a pivot with a state when the rows hold none" taggedAs UnitTest in {
     val source = new Recording
     val appState = new AppStateStorage(source)
-    appState.putStateLayout().commit()
+    appState.putStateLayout().and(appState.markDatadirCreated(countsExact = false)).commit()
     val state = new PathStateStorage(new PathNodeStorage(source), appState)
     an[IllegalStateException] should be thrownBy state.commitHandoff(block(7, new HashedState().root), None)
     state.anchor shouldBe None
@@ -249,7 +249,7 @@ class HandoffCommitSpec extends AnyFlatSpec with Matchers:
   it should "hand off at a pivot whose state is empty, over rows that hold none" taggedAs UnitTest in {
     val source = new Recording
     val appState = new AppStateStorage(source)
-    appState.putStateLayout().commit()
+    appState.putStateLayout().and(appState.markDatadirCreated(countsExact = false)).commit()
     val state = new PathStateStorage(new PathNodeStorage(source), appState)
     val pivot = block(7, EmptyRoot)
     state.commitHandoff(pivot, None)

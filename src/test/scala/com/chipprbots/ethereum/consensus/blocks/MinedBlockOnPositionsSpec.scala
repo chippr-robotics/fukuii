@@ -28,6 +28,7 @@ import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
+import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.BlockParam
 import com.chipprbots.ethereum.jsonrpc.CallErrors
@@ -411,7 +412,7 @@ class MinedBlockOnPositionsSpec extends AnyFlatSpec with Matchers:
             treasuryAt(onPositions, prepared.header) shouldBe treasuryAt(onHashes, reference.header)
             disk shouldBe stateOf(prepared.header)
             PathStateTestKit.hashStoreRows(onPositions.source) shouldBe empty
-            val record = records.get(prepared.header.hash.value) match
+            val record = records.undoOf(prepared.header.hash.value) match
               case Some(Right(diff)) => diff
               case other             => fail(s"no record of the block: $other")
             record.postStateRoot shouldBe prepared.header.stateRoot.value

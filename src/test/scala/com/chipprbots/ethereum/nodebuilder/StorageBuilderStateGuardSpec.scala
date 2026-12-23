@@ -97,7 +97,7 @@ class StorageBuilderStateGuardSpec extends AnyFlatSpec with Matchers:
       val dir = Files.createTempDirectory("storage-builder-stamped")
       try
         val unified = over(dir, guard = true)
-        unified.storagesInstance.storages.appStateStorage.put(StateLayout.Key, StateLayout.PathLive1).commit()
+        unified.storagesInstance.storages.appStateStorage.put(StateLayout.Key, StateLayout.PathLive2).and(unified.storagesInstance.storages.appStateStorage.markDatadirCreated(countsExact = false)).commit()
         unified.storagesInstance.dataSource.close()
 
         val refused = intercept[StateLayoutGuard.Refused](over(dir, guard = false).storagesInstance)
@@ -105,7 +105,7 @@ class StorageBuilderStateGuardSpec extends AnyFlatSpec with Matchers:
 
         // and it is left as it was: opened with the guard on again, the stamp is there
         val again = over(dir, guard = true)
-        again.storagesInstance.storages.appStateStorage.getStateLayout() shouldBe Some(StateLayout.PathLive1)
+        again.storagesInstance.storages.appStateStorage.getStateLayout() shouldBe Some(StateLayout.PathLive2)
         again.storagesInstance.dataSource.close()
       finally deleteTree(dir)
     }

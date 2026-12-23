@@ -18,6 +18,8 @@ import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
+import com.chipprbots.ethereum.db.storage.pathstate.diffOver
+import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.ledger.BlockData
 import com.chipprbots.ethereum.ledger.BlockExecution
@@ -192,7 +194,11 @@ class ECIP1017OnPositionsTest extends AnyFlatSpec with Matchers:
         // the recorded root, held on the unified layout as the hash store holds it
         pathState.anchor shouldBe Some(BlockRef(header.hash.value, header.number.value, header.stateRoot.value))
         disk shouldBe stateOf(header)
-        val record = records.get(header.hash.value).flatMap(_.toOption)
+        val (accounts, storage) = disk
+        val record = records
+          .undoOf(header.hash.value)
+          .flatMap(_.toOption)
+          .map(_.diffOver(p => (if p.owner.isEmpty then accounts else storage).get(ByteString(p.rowKey))))
         record.map(_.validate) shouldBe Some(Nil)
         tombstones += record.count(_.incomplete)
 

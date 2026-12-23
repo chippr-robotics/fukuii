@@ -188,6 +188,32 @@ class HeadMovePlanSpec extends AnyFlatSpec with Matchers with LayerChains with P
       bySource(model.planned(b.last, a.last)) shouldBe Vector("record", "record", "record")
     }
 
+  it should "be applied from its records only where it has both: an undo record alone does not say what the block left" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val unreadable = Left(BlockDiffCodec.Rejected(BlockDiffCodec.Rejection.BadCrc, "a bit flipped"))
+      val redos: Seq[(String, BlockDiffCodec.Header => Option[Either[BlockDiffCodec.Rejected, BlockDiffCodec.Header]])] =
+        Seq(
+          "none" -> (_ => None),
+          "unreadable" -> (_ => Some(unreadable)),
+          "on another parent" -> (undo => Some(Right(undo.copy(parentHash = hashOf("other"))))),
+          "of another number of entries" -> (undo => Some(Right(undo.copy(entries = undo.entries + 1))))
+        )
+      redos.foreach { (what, redo) =>
+        withClue(s"the redo record: $what: ") {
+          val model = new Model
+          val base = model.chain(model.genesis, 2, "base")(model.recorded).last
+          val b = model.chain(base, 2, "b")(model.recorded)
+          val a = model.chain(base, 2, "a")(model.recorded)
+          model.redos(a(1).hash) = redo(model.recordOf(a(0), a(1)))
+          model.plan(b.last, a.last) match
+            case Outcome.NotHeld(_, heldTo) => heldTo shouldBe Some(a(0))
+            case other                      => fail(s"$other")
+          model.layers(a(1)) = model.layerOf(a(0), a(1))
+          bySource(model.planned(b.last, a.last)) shouldBe Vector("record", "layer")
+        }
+      }
+    }
+
   it should "be applied from its layer where its record is a tombstone, is not its own or does not lead from its parent, and not be held without one" taggedAs
     (UnitTest, ConsensusTest) in {
       val model = new Model

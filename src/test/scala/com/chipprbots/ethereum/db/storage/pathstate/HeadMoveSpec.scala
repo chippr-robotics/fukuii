@@ -79,12 +79,12 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
         best shouldBe ref.hash
       }
 
-    /** Every hash an index of a height names has a record, and every one of `blocks` is named at its height. */
-    def recordsOf(blocks: Iterable[BlockRef]): Map[ByteString, BlockDiff] =
+    /** The undo record of each of `blocks`, which is there at its height. */
+    def recordsOf(blocks: Iterable[BlockRef]): Map[ByteString, UndoRecord] =
       blocks.map { block =>
         withClue(s"the record of block ${block.show}: ") {
           chain.records.hashesAt(block.number) should contain(block.hash)
-          block.hash -> chain.records.get(block.hash).flatMap(_.toOption).get
+          block.hash -> chain.records.undoOf(block.hash).flatMap(_.toOption).get
         }
       }.toMap
 
@@ -423,7 +423,7 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
       gone.getMessage should include("cannot be held")
     }
 
-  "A move up of many blocks" should "prune no height it records, and leave no record without its index or index without its record" taggedAs
+  "A move up of many blocks" should "prune no height it records, and leave no record below the mark" taggedAs
     (UnitTest, ConsensusTest) in {
       val net = new Net(CommitSettings(retention = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 2)))
       val first = grown(net.chain.first, fourBlocks)((p, txs) => net.inPlace(p, txs*))
@@ -436,7 +436,7 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
       (BigInt(1) to layers.last.number).foreach { height =>
         withClue(s"height $height: ") {
           val named = net.chain.records.hashesAt(height)
-          named.foreach(hash => net.chain.records.get(hash) should not be empty)
+          named.foreach(hash => net.chain.records.undoOf(hash) should not be empty)
           if height < layers.head.number then named shouldBe empty
         }
       }
@@ -782,14 +782,14 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
         net.anchor shouldBe ours.last
         net.chain.state.moveInProgress shouldBe false
 
-      def rewritten(net: Net, block: BlockRef)(change: BlockDiff => BlockDiff): Unit =
-        val record = net.chain.records.get(block.hash).flatMap(_.toOption).get
-        net.chain.state.lock.locked("a test's damage")(net.chain.records.put(change(record)))
+      def rewritten(net: Net, block: BlockRef)(change: UndoRecord => UndoRecord): Unit =
+        val record = net.chain.records.undoOf(block.hash).flatMap(_.toOption).get
+        net.chain.records.putUndo(change(record))
 
       // a position of the head's record, not the account trie's root, whose two sides both hold a node
-      def interior(record: BlockDiff): PositionKey =
-        record.changes.collectFirst {
-          case (position, Change(Some(_), Some(_))) if position != PositionKey.AccountRoot => position
+      def interior(record: UndoRecord): PositionKey =
+        record.entries.collectFirst {
+          case (position, Undo(Some(_), Some(_))) if position != PositionKey.AccountRoot => position
         }.get
 
       withClue("what the head's record says it left at a position is not what is there: ") {
@@ -797,11 +797,11 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
           (net, ours) =>
             rewritten(net, ours.last) { record =>
               val position = interior(record)
-              val change = record.changes(position)
-              // another node than the one the block wrote there
-              val other = record.changes(PositionKey.AccountRoot).next
-              other should not be change.next
-              record.copy(changes = record.changes.updated(position, change.copy(next = other)))
+              val entry = record.entries(position)
+              // the checksum of another node than the one the block wrote there
+              val other = record.entries(PositionKey.AccountRoot).nextCrc
+              other should not be entry.nextCrc
+              record.copy(entries = record.entries.updated(position, entry.copy(nextCrc = other)))
             },
           _(2)
         )
@@ -809,9 +809,9 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
       withClue("a row the head's block wrote was changed on disk since: ") {
         damaged(
           (net, ours) =>
-            val record = net.chain.records.get(ours.last.hash).flatMap(_.toOption).get
+            val record = net.chain.records.undoOf(ours.last.hash).flatMap(_.toOption).get
             val position = interior(record)
-            net.chain.source.update(net.chain.rows.rowUpdates(Seq(position -> record.changes(position).prior)))
+            net.chain.source.update(net.chain.rows.rowUpdates(Seq(position -> record.entries(position).prior)))
           ,
           _(2)
         )
@@ -820,9 +820,9 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
         damaged(
           (net, ours) =>
             rewritten(net, ours.last) { record =>
-              val root = record.changes(PositionKey.AccountRoot)
-              val other = record.changes(interior(record)).prior
-              record.copy(changes = record.changes.updated(PositionKey.AccountRoot, root.copy(prior = other)))
+              val root = record.entries(PositionKey.AccountRoot)
+              val other = record.entries(interior(record)).prior
+              record.copy(entries = record.entries.updated(PositionKey.AccountRoot, root.copy(prior = other)))
             },
           _(2)
         )
@@ -836,14 +836,14 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
       val theirs = grown(ours(0), branch)((p, txs) => net.onFork(p, txs*))
       net.moved(theirs.last)
       // the record of a block of the old branch says it was applied over another node than its parent's state holds
-      val record = net.chain.records.get(ours(1).hash).flatMap(_.toOption).get
-      val position = record.changes.collectFirst {
-        case (position, Change(Some(_), Some(_))) if position != PositionKey.AccountRoot => position
+      val record = net.chain.records.undoOf(ours(1).hash).flatMap(_.toOption).get
+      val position = record.entries.collectFirst {
+        case (position, Undo(Some(_), Some(_))) if position != PositionKey.AccountRoot => position
       }.get
-      val other = record.changes(PositionKey.AccountRoot).next
+      val other = record.entries(PositionKey.AccountRoot).prior
       val damaged =
-        record.copy(changes = record.changes.updated(position, record.changes(position).copy(prior = other)))
-      net.chain.state.lock.locked("a test's damage")(net.chain.records.put(damaged))
+        record.copy(entries = record.entries.updated(position, record.entries(position).copy(prior = other)))
+      net.chain.records.putUndo(damaged)
       val before = net.chain.everything
       (the[ReorgTooDeep] thrownBy net.move(ours.last)).reason shouldBe ReorgRefusal.Corrupt
       net.chain.everything shouldBe before
@@ -854,14 +854,12 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
     (UnitTest, ConsensusTest) in {
       val net = new Net()
       val ours = grown(net.chain.first, fourBlocks)((p, txs) => net.inPlace(p, txs*))
-      val record = net.chain.records.get(ours.last.hash).flatMap(_.toOption).get
+      val record = net.chain.records.undoOf(ours.last.hash).flatMap(_.toOption).get
       var before = Map.empty[ByteString, ByteString]
       val refused = the[ReorgTooDeep] thrownBy net.move(
         ours(2),
         chunk =>
-          net.chain.state.lock.locked("a test's damage")(
-            net.chain.records.put(record.copy(changes = Map.empty, incomplete = true))
-          )
+          net.chain.records.putUndo(record.copy(entries = Map.empty, incomplete = true))
           before = net.chain.everything
           net.pointers(chunk)
       )
@@ -1238,4 +1236,332 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
         include("is not read")
       promoted.anchor shouldBe block
       promoted.chain.state.forwardLayer(block.hash) shouldBe None
+    }
+
+  // ---- what a reversed block left (B-1145): the redo record, against an oracle that keeps every next ----
+
+  /** The whole diff of each block, its nexts from the reference's state: what version 1 of the record held. */
+  private def oracleOf(net: Net, blocks: Seq[BlockRef]): Map[BlockRef, BlockDiff] =
+    blocks.map { block =>
+      val (accounts, storage) = net.chain.rowsOf(block.stateRoot)
+      val undo = net.chain.records.undoOf(block.hash).flatMap(_.toOption).get
+      block -> undo.diffOver(p => (if p.owner.isEmpty then accounts else storage).get(ByteString(p.rowKey)))
+    }.toMap
+
+  private def redoOf(net: Net, block: BlockRef): Option[RedoRecord] =
+    net.chain.records.redoOf(block.hash).map(_.fold(why => fail(s"block ${block.show}: $why"), identity))
+
+  private def without(net: Net, kind: Byte): Map[ByteString, ByteString] =
+    val prefix = ByteString(Namespaces.StateChangesetNamespace.toArray :+ kind)
+    net.chain.everything.filterNot((key, _) => key.startsWith(prefix))
+
+  /** The state on the same store, as a node that starts again has it. */
+  private def restartedOn(net: Net, settings: CommitSettings): PathStateStorage =
+    new PathStateStorage(net.chain.rows, net.chain.appState, settings = settings)
+
+  /** Blocks that replace and clear storage tries, delete accounts, and destroy a contract and make it again in one. */
+  private val everyShape: Seq[Seq[Tx]] = fourBlocks ++ branch
+
+  "What a reversed block left" should "be recorded as it was, and applied again to the same rows, however the move is cut, again and again, and after a restart" taggedAs
+    (UnitTest, ConsensusTest) in {
+      Seq(1, 3, 256).foreach { perBatch =>
+        withClue(s"$perBatch blocks to a batch: ") {
+          val settings = CommitSettings(maxBlocksPerMove = perBatch)
+          val net = new Net(settings)
+          val ours = grown(net.chain.first, everyShape)((p, txs) => net.inPlace(p, txs*))
+          val oracle = oracleOf(net, ours)
+          val undos = net.recordsOf(ours)
+          val atTheHead = net.chain.everything
+          net.chain.records.keysOf(BlockDiffCodec.RedoKind) shouldBe empty
+
+          def redosAreTheOracles(): Unit = ours.foreach { block =>
+            withClue(s"block ${block.show}: ") {
+              val redo = redoOf(net, block).get
+              redo.nexts shouldBe oracle(block).changes.view.mapValues(_.next).toMap
+              redo.header shouldBe undos(block.hash).header
+            }
+          }
+          net.moved(net.chain.first).reversed shouldBe ours.size
+          net.holds(net.chain.first)
+          redosAreTheOracles()
+          val up = net.moved(ours.last)
+          (up.applied, up.recorded) shouldBe (ours.size, 0)
+          net.holds(ours.last)
+          net.recordsOf(ours) shouldBe undos
+          // all that a move there and back adds to the store is what the reversed blocks left
+          without(net, BlockDiffCodec.RedoKind) shouldBe atTheHead
+
+          // from the middle, and by a node that was started again: nothing in memory is needed
+          net.moved(ours(2))
+          net.holds(ours(2))
+          val restarted = restartedOn(net, settings)
+          restarted.moveHead(ours(6), net.links.get, net.pointers) shouldBe a[MoveOutcome.Moved]
+          net.chain.disk shouldBe net.chain.rowsOf(ours(6).stateRoot)
+          restarted.moveHead(ours.last, net.links.get, net.pointers) shouldBe a[MoveOutcome.Moved]
+          net.chain.disk shouldBe net.chain.rowsOf(ours.last.stateRoot)
+          redosAreTheOracles()
+          without(net, BlockDiffCodec.RedoKind) shouldBe atTheHead
+        }
+      }
+    }
+
+  it should "take the head to a branch and back, deeper than 64 blocks, under archive; and be kept there" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val net = new Net(CommitSettings(maxBlocksPerMove = 64))
+      val fork = net.inPlace(net.chain.first, slots(alice, 99 -> 1))
+      val ours = grown(fork, (1 to 70).map(i => Seq(account(dave, i, i), slots(alice, 1 -> i))))((p, txs) =>
+        net.inPlace(p, txs*)
+      )
+      net.moved(fork).reversed shouldBe 70
+      val theirs = grown(fork, branch)((p, txs) => net.inPlace(p, txs*))
+      for _ <- 1 to 2 do
+        val back = net.moved(ours.last)
+        (back.reversed, back.applied, back.recorded) shouldBe (theirs.size, 70, 0)
+        net.holds(ours.last)
+        val over = net.moved(theirs.last)
+        (over.reversed, over.applied, over.recorded) shouldBe (70, theirs.size, 0)
+        net.holds(theirs.last)
+      // archive deletes no record, of either kind
+      net.inPlace(theirs.last, slots(carol, 1 -> 1))
+      (ours ++ theirs).foreach(block => redoOf(net, block) should not be empty)
+    }
+
+  it should "be there for every block a move that stopped between two batches had reversed, and for no other" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val source = new Failing
+      val settings = CommitSettings(maxBlocksPerMove = 2)
+      val net = new Net(settings, source)
+      val ours = grown(net.chain.first, everyShape)((p, txs) => net.inPlace(p, txs*))
+      var batches = 0
+      an[java.io.IOException] should be thrownBy net.move(
+        net.chain.first,
+        chunk =>
+          batches += 1
+          source.fails = batches == 3
+          net.pointers(chunk)
+      )
+      source.fails = false
+      net.holds(ours(3))
+      ours.zipWithIndex.foreach { (block, at) =>
+        withClue(s"block ${block.show}: ")(redoOf(net, block).isDefined shouldBe at > 3)
+      }
+      // a node that starts there goes up again by them, or down the rest of the way and up
+      restartedOn(net, settings).moveHead(ours.last, net.links.get, net.pointers) shouldBe a[MoveOutcome.Moved]
+      net.chain.disk shouldBe net.chain.rowsOf(ours.last.stateRoot)
+      val again = restartedOn(net, settings)
+      again.moveHead(net.chain.first, net.links.get, net.pointers) shouldBe a[MoveOutcome.Moved]
+      net.chain.disk shouldBe net.chain.rowsOf(net.chain.first.stateRoot)
+      again.moveHead(ours.last, net.links.get, net.pointers) shouldBe a[MoveOutcome.Moved]
+      net.chain.disk shouldBe net.chain.rowsOf(ours.last.stateRoot)
+    }
+
+  it should "not be needed where the block is held as a layer, and leave the block not held where it is not" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val net = new Net()
+      val ours = grown(net.chain.first, everyShape)((p, txs) => net.inPlace(p, txs*))
+      val undos = net.recordsOf(ours)
+      net.moved(ours(3))
+      net.chain.state.lock.locked("a test's damage") {
+        net.chain.source.update(net.chain.records.redoRemoval(ours(5).number, ours(5).hash))
+      }
+      val before = net.chain.everything
+      (the[StateUnavailable] thrownBy net.move(ours.last)).heldTo shouldBe Some(ours(4))
+      net.chain.everything shouldBe before
+      // what can be reached is reached; the block is executed again and applied from its layer; the rest by records
+      net.moved(ours(4))
+      net.layered(ours(4), everyShape(5)*) shouldBe ours(5)
+      val up = net.moved(ours.last)
+      (up.applied, up.recorded) shouldBe (3, 1)
+      net.holds(ours.last)
+      net.recordsOf(ours) shouldBe undos
+    }
+
+  it should "be refused and deleted where it is not what the undo record says the block left, with nothing written" taggedAs
+    (UnitTest, ConsensusTest) in {
+      def node(redo: RedoRecord): PositionKey =
+        redo.nexts.collectFirst { case (p, Some(_)) if p != PositionKey.AccountRoot => p }.get
+      val damages: Seq[(String, RedoRecord => RedoRecord)] = Seq(
+        "another node at a position" ->
+          (redo => redo.copy(nexts = redo.nexts.updated(node(redo), redo.nexts(PositionKey.AccountRoot)))),
+        "no node where the block left one" -> (redo => redo.copy(nexts = redo.nexts.updated(node(redo), None))),
+        "another position" -> (redo =>
+          redo.copy(nexts =
+            redo.nexts - node(redo) + (PositionKey(Some(hashOf("nobody")), ByteString(0)) -> redo.nexts(node(redo)))
+          )
+        )
+      )
+      damages.foreach { (what, damage) =>
+        withClue(s"$what: ") {
+          val net = new Net()
+          val ours = grown(net.chain.first, everyShape)((p, txs) => net.inPlace(p, txs*))
+          net.moved(ours(3))
+          net.chain.records.putRedo(damage(redoOf(net, ours(5)).get))
+          val others = without(net, BlockDiffCodec.RedoKind)
+          (the[StateUnavailable] thrownBy net.move(ours.last)).getMessage should include("redo record")
+          net.anchor shouldBe ours(3)
+          without(net, BlockDiffCodec.RedoKind) shouldBe others
+          redoOf(net, ours(5)) shouldBe None
+          // the state is not closed over it: the block is one that is not held, like any other
+          net.chain.state.hasFailedClosed shouldBe false
+          (the[StateUnavailable] thrownBy net.move(ours.last)).heldTo shouldBe Some(ours(4))
+          net.moved(ours(4))
+          net.layered(ours(4), everyShape(5)*)
+          net.moved(ours.last)
+          net.holds(ours.last)
+        }
+      }
+      // of another block, or not to be read: the plan already passes it over
+      Seq[(Net, BlockRef) => Unit](
+        (net, block) => net.chain.records.putRedo(redoOf(net, block).get.copy(parentHash = hashOf("another"))),
+        (net, block) =>
+          net.chain.records
+            .write(ChangesetStorage.redoKey(block.number, block.hash), Array[Byte](2, 3, 0))
+      ).foreach { damage =>
+        val net = new Net()
+        val ours = grown(net.chain.first, fourBlocks)((p, txs) => net.inPlace(p, txs*))
+        net.moved(ours(0))
+        damage(net, ours(2))
+        (the[StateUnavailable] thrownBy net.move(ours.last)).heldTo shouldBe Some(ours(1))
+        net.holds(ours(0))
+      }
+    }
+
+  it should "not be recorded above a record's size, and never stop the reversal" taggedAs (UnitTest, ConsensusTest) in {
+    // Committed within the bound, a block's two records are within it. A node started again with a lower bound is where
+    // a redo record can be above it.
+    val net = new Net()
+    val ours = grown(net.chain.first, everyShape)((p, txs) => net.inPlace(p, txs*))
+    val low = restartedOn(net, CommitSettings(maxRecordBytes = 300))
+    low.moveHead(net.chain.first, net.links.get, net.pointers) shouldBe a[MoveOutcome.Moved]
+    net.chain.disk shouldBe net.chain.rowsOf(net.chain.first.stateRoot)
+    net.chain.records.keysOf(BlockDiffCodec.RedoKind) shouldBe empty
+    // the way up is not held, and is executed again
+    val notHeld = the[StateUnavailable] thrownBy low.moveHead(ours.last, net.links.get, net.pointers)
+    notHeld.heldTo shouldBe Some(net.chain.first)
+    net.chain.disk shouldBe net.chain.rowsOf(net.chain.first.stateRoot)
+  }
+
+  "A block to reverse" should "be refused where the account trie's root row is not its state root's node, or a row it left has changed" taggedAs
+    (UnitTest, ConsensusTest) in {
+      // the root row changed on disk, which its own checksum would find too; and a block that changed no row at the
+      // root has none to be found by: the state root is asked for every block
+      val net = new Net()
+      val ours = grown(net.chain.first, fourBlocks)((p, txs) => net.inPlace(p, txs*))
+      val root = net.chain.rows.read(PositionKey.AccountRoot).get
+      root(root.length - 1) = (root(root.length - 1) ^ 1).toByte
+      net.chain.source.update(net.chain.rows.rowUpdates(Seq(PositionKey.AccountRoot -> Some(ByteString(root)))))
+      val before = net.chain.everything
+      val refused = the[ReorgTooDeep] thrownBy net.move(ours(2))
+      refused.reason shouldBe ReorgRefusal.Corrupt
+      refused.getMessage should include("root row")
+      net.chain.everything shouldBe before
+
+      // one bit of any row the block left, one after the other: each is found
+      val each = new Net()
+      val blocks = grown(each.chain.first, fourBlocks)((p, txs) => each.inPlace(p, txs*))
+      val left = oracleOf(each, Seq(blocks.last))(blocks.last).changes.collect {
+        case (position, Change(_, Some(next))) if position != PositionKey.AccountRoot => position -> next
+      }
+      left.size should be > 3
+      left.foreach { (position, node) =>
+        def put(row: ByteString): Unit =
+          each.chain.source.update(each.chain.rows.rowUpdates(Seq(position -> Some(row))))
+        put(ByteString(node.toArray.updated(node.length / 2, (node(node.length / 2) ^ 0x20).toByte)))
+        withClue(s"${position.show}: ") {
+          (the[ReorgTooDeep] thrownBy each.move(blocks(2))).reason shouldBe ReorgRefusal.Corrupt
+        }
+        put(node)
+      }
+      each.moved(blocks(2))
+      each.holds(blocks(2))
+    }
+
+  "The mark of what was pruned" should "be what says a record is gone: one that is still there below it is read by nobody" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val settings = CommitSettings(retention = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 3))
+      val net = new Net(settings)
+      val kept = mutable.Map.empty[BlockRef, UndoRecord]
+      val ours = grown(net.chain.first, everyShape) { (p, txs) =>
+        val block = net.inPlace(p, txs*)
+        kept(block) = net.recordsOf(Seq(block))(block.hash)
+        block
+      }
+      val prunedTo = net.chain.appState.getChangesetPrunedTo().get
+      prunedTo shouldBe ours.last.number - 2
+      // the last block that was pruned, put back as if its bytes had never gone
+      val last = ours.find(_.number == prunedTo - 1).get
+      net.chain.records.undoOf(last.hash) shouldBe None
+      net.chain.records.putUndo(kept(last))
+      net.chain.records.undoOf(last.hash) should not be empty
+
+      val below = ours.find(_.number == last.number - 1).get
+      Seq(net.chain.state, restartedOn(net, settings)).foreach { state =>
+        // to the state it left the records above it lead, and past it nothing does
+        state.viewOf(last).isAnchorViewNow shouldBe false
+        a[StateUnavailable] should be thrownBy state.viewOf(below)
+        state.planMove(below, net.links.get) match
+          case HeadMovePlan.Outcome.Refused(reason, _) => reason shouldBe ReorgRefusal.Deep
+          case other                                   => fail(s"$other")
+      }
+      net.moved(last)
+      net.holds(last)
+    }
+
+  "Retention" should "leave no record of either kind below its mark, and every one from it up, whatever finality does and whichever branch is the head" taggedAs
+    (UnitTest, ConsensusTest) in {
+      var finalized = Option.empty[FinalizedBlock]
+      // the finalized block and what is above it, six blocks where there is none, and never fewer than two
+      val settings = CommitSettings(
+        retention = new RetentionPolicy(
+          StateConfig.Mode.Basic,
+          (number, last) => last.fold(6)(at => (number - at + 1).toInt.max(2))
+        ),
+        finalized = () => finalized
+      )
+      val net = new Net(settings)
+      var recorded = Vector.empty[BlockRef]
+      var marks = Vector.empty[BigInt]
+      def step(parent: BlockRef, n: Int): BlockRef =
+        val block = net.inPlace(parent, account(dave, n, n), slots(alice, 1 -> n))
+        recorded :+= block
+        val mark = net.chain.appState.getChangesetPrunedTo().get
+        marks :+= mark
+        withClue(s"block ${block.show}, pruned to $mark: ") {
+          def heights(kind: Byte): Vector[BigInt] =
+            net.chain.records.keysOf(kind).map(key => BigInt(1, key.slice(1, 9).toArray))
+          heights(BlockDiffCodec.UndoKind) shouldBe recorded.map(_.number).filter(_ >= mark).sorted
+          heights(BlockDiffCodec.RedoKind).filter(_ < mark) shouldBe empty
+        }
+        block
+      def steps(from: BlockRef, ns: Seq[Int]): BlockRef = ns.foldLeft(from)(step)
+
+      val eighth = steps(net.chain.first, 1 to 8)
+      // a view behind the head, open while the records it was made of are pruned: it reads right, or is stale
+      val behind = net.chain.state.readOnlyBehind(
+        BlockRef(eighth.hash, eighth.number, eighth.stateRoot),
+        PathStateStorage.Reader.Rpc
+      )
+      // two reorganisations of three blocks: siblings at three heights, and redo records of the branch that lost
+      val fork = recorded(recorded.size - 4)
+      net.moved(fork)
+      val sibling = steps(fork, 101 to 104)
+      net.chain.records.hashesAt(fork.number + 1) should have size 2
+      net.moved(eighth)
+      net.moved(sibling)
+      net.chain.records.keysOf(BlockDiffCodec.RedoKind) should not be empty
+      try net.chain.readThrough(behind, eighth)
+      catch case _: StaleStateViewException => ()
+
+      val later = steps(sibling, 105 to 108)
+      // finality jumps to the head's parent, then stands still while the chain goes on
+      finalized = Some(FinalizedBlock(later.number - 1, recorded(recorded.size - 2).hash))
+      val jumped = step(later, 109)
+      marks.last shouldBe jumped.number - 2
+      net.chain.records.keysOf(BlockDiffCodec.RedoKind) shouldBe empty
+      val head = steps(jumped, 110 to 130)
+      marks.last shouldBe jumped.number - 2
+      marks shouldBe marks.sorted
+      net.holds(head)
+      net.moved(jumped)
+      net.holds(jumped)
     }

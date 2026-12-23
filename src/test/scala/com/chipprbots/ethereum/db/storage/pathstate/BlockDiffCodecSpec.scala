@@ -28,7 +28,9 @@ class BlockDiffCodecSpec extends AnyFlatSpec with Matchers:
 
   private def fill(byte: Int, length: Int = 32): Array[Byte] = Array.fill[Byte](length)(byte.toByte)
   private val hash = fill(0x11)
-  private val key: Array[Byte] = hash :+ 0x01.toByte
+  private def keyFor(kind: Int, number: Int = 9, of: Array[Byte] = hash): Array[Byte] =
+    bytes(kind, 0, 0, 0, 0, 0, 0, 0, number) ++ of
+  private val key: Array[Byte] = keyFor(1)
 
   private def bytes(values: Int*): Array[Byte] = values.map(_.toByte).toArray
 
@@ -42,7 +44,7 @@ class BlockDiffCodecSpec extends AnyFlatSpec with Matchers:
   /** A record made by hand: its header, then `afterHeader` (the entry count and the entries), then the checksum. */
   private def record(
       afterHeader: Array[Byte],
-      version: Int = 1,
+      version: Int = 2,
       kind: Int = 1,
       flags: Int = 0,
       blockHash: Array[Byte] = hash
@@ -57,33 +59,50 @@ class BlockDiffCodecSpec extends AnyFlatSpec with Matchers:
     out.write(afterHeader)
     withCrc(out.toByteArray)
 
-  /** One entry of the account trie at path `[a]`: no prior, a three-byte next. */
-  private val entryA = bytes(0x01, 0x01, 0x1a, 0x00, 0x01, 0x03, 0xc2, 0x01, 0x02)
-  private val entryB = bytes(0x01, 0x01, 0x1b, 0x00, 0x01, 0x03, 0xc2, 0x01, 0x02)
+  /** One entry of the account trie at path `[a]`: a three-byte prior, no next. */
+  private val entryA = bytes(0x01, 0x01, 0x1a, 0x01, 0x03, 0xc2, 0x01, 0x02)
+  private val entryB = bytes(0x01, 0x01, 0x1b, 0x01, 0x03, 0xc2, 0x01, 0x02)
+
+  private def rejectedRedo(record: Array[Byte], recordKey: Array[Byte] = keyFor(3)): Rejection =
+    BlockDiffCodec.decodeRedo(recordKey, record) match
+      case Left(refused) => refused.reason
+      case Right(redo)   => fail(s"accepted: $redo")
 
   private def rejected(record: Array[Byte], recordKey: Array[Byte] = key): Rejection =
-    BlockDiffCodec.decode(recordKey, record) match
+    BlockDiffCodec.decodeUndo(recordKey, record) match
       case Left(refused) => refused.reason
       case Right(diff)   => fail(s"accepted: $diff")
 
   "The record's reader" should "accept a well-formed record made by hand" taggedAs UnitTest in {
-    val diff = BlockDiffCodec.decode(key, record(bytes(0x02) ++ entryA ++ entryB)).toOption.get
+    val diff = BlockDiffCodec.decodeUndo(key, record(bytes(0x02) ++ entryA ++ entryB)).toOption.get
     diff.number shouldBe 9
-    diff.changes.keySet shouldBe Set(PositionKey.at(None, NibblePath(0xa)), PositionKey.at(None, NibblePath(0xb)))
+    diff.entries.keySet shouldBe Set(PositionKey.at(None, NibblePath(0xa)), PositionKey.at(None, NibblePath(0xb)))
     diff.incomplete shouldBe false
   }
 
   it should "refuse a version it does not know, before anything else" taggedAs UnitTest in {
-    rejected(record(bytes(0x00), version = 2)) shouldBe Rejection.UnknownVersion
+    // version 1 has no reader: no released datadir has it
+    rejected(record(bytes(0x00), version = 1)) shouldBe Rejection.UnknownVersion
+    rejected(record(bytes(0x00), version = 3)) shouldBe Rejection.UnknownVersion
     rejected(record(bytes(0x00), version = 0)) shouldBe Rejection.UnknownVersion
     // also when nothing after the version would make sense in this version's layout
-    rejected(bytes(0x02, 0xff, 0xff)) shouldBe Rejection.UnknownVersion
+    rejected(bytes(0x01, 0xff, 0xff)) shouldBe Rejection.UnknownVersion
+    rejectedRedo(record(bytes(0x00), version = 1, kind = 3)) shouldBe Rejection.UnknownVersion
   }
 
   it should "refuse a kind it does not know, and a kind or a block hash that is not its key's" taggedAs UnitTest in {
-    rejected(record(bytes(0x00), kind = 2), hash :+ 0x02.toByte) shouldBe Rejection.UnknownKind
-    rejected(record(bytes(0x00)), hash :+ 0x02.toByte) shouldBe Rejection.KeyMismatch
+    // the kind reserved for the exportable write set, under this kind's key and under its own
+    rejected(record(bytes(0x00), kind = 2)) shouldBe Rejection.UnknownKind
+    rejected(record(bytes(0x00), kind = 4)) shouldBe Rejection.UnknownKind
+    rejected(record(bytes(0x00), kind = 2), keyFor(2)) shouldBe Rejection.KeyMismatch
+    // a redo record under an undo record's key, and an undo record asked for by a redo record's
+    rejected(record(bytes(0x00), kind = 3)) shouldBe Rejection.KeyMismatch
+    rejected(record(bytes(0x00)), keyFor(3)) shouldBe Rejection.KeyMismatch
+    rejectedRedo(record(bytes(0x00))) shouldBe Rejection.KeyMismatch
+    // another block's hash, another height, a key of version 1
     rejected(record(bytes(0x00), blockHash = fill(0x12))) shouldBe Rejection.KeyMismatch
+    rejected(record(bytes(0x00)), keyFor(1, number = 10)) shouldBe Rejection.KeyMismatch
+    rejected(record(bytes(0x00)), hash :+ 0x01.toByte) shouldBe Rejection.KeyMismatch
     rejected(record(bytes(0x00)), hash) shouldBe Rejection.KeyMismatch
   }
 
@@ -91,7 +110,9 @@ class BlockDiffCodecSpec extends AnyFlatSpec with Matchers:
     Seq(0x01, 0x03, 0x04, 0x80, 0xff).foreach { flags =>
       withClue(f"flags $flags%02x: ")(rejected(record(bytes(0x00), flags = flags)) shouldBe Rejection.UnknownFlags)
     }
-    BlockDiffCodec.decode(key, record(bytes(0x00), flags = 0x02)).map(_.incomplete) shouldBe Right(true)
+    BlockDiffCodec.decodeUndo(key, record(bytes(0x00), flags = 0x02)).map(_.incomplete) shouldBe Right(true)
+    // a redo record is never a tombstone: one that would be too large is not written
+    rejectedRedo(record(bytes(0x00), kind = 3, flags = 0x02)) shouldBe Rejection.UnknownFlags
   }
 
   it should "refuse a tombstone that has entries" taggedAs UnitTest in {
@@ -100,7 +121,7 @@ class BlockDiffCodecSpec extends AnyFlatSpec with Matchers:
 
   it should "refuse a record whose checksum does not match, wherever the damage is" taggedAs UnitTest in {
     val good = record(bytes(0x01) ++ entryA)
-    Seq(3, 20, 60, 139, 141, good.length - 5, good.length - 1).foreach { at =>
+    Seq(3, 60, 100, 139, 141, good.length - 5, good.length - 1).foreach { at =>
       val damaged = good.clone()
       damaged(at) = (damaged(at) ^ 0x01).toByte
       withClue(s"byte $at: ")(rejected(damaged) shouldBe Rejection.BadCrc)
@@ -109,13 +130,14 @@ class BlockDiffCodecSpec extends AnyFlatSpec with Matchers:
 
   it should "refuse a record that ends early, and one with bytes after its last entry" taggedAs UnitTest in {
     rejected(Array.emptyByteArray) shouldBe Rejection.Truncated
-    rejected(bytes(0x01, 0x01, 0x00)) shouldBe Rejection.Truncated
+    rejected(bytes(0x02, 0x01, 0x00)) shouldBe Rejection.Truncated
     // the count says two entries and there is one
     rejected(record(bytes(0x02) ++ entryA)) shouldBe Rejection.Truncated
-    // an entry cut inside its next
+    // an entry cut inside its prior, and one cut inside the checksum of its next
     rejected(record(bytes(0x01) ++ entryA.dropRight(2))) shouldBe Rejection.Truncated
+    rejected(record(bytes(0x01, 0x01, 0x01, 0x1a, 0x04, 0xaa, 0xbb, 0xcc))) shouldBe Rejection.Truncated
     // a length that reaches past the end
-    rejected(record(bytes(0x01, 0x01, 0x01, 0x1a, 0x00, 0x01, 0x7f, 0xc2))) shouldBe Rejection.Truncated
+    rejected(record(bytes(0x01, 0x01, 0x01, 0x1a, 0x01, 0x7f, 0xc2))) shouldBe Rejection.Truncated
     rejected(record(bytes(0x01) ++ entryA ++ bytes(0x00))) shouldBe Rejection.TrailingBytes
     rejected(record(bytes(0x00) ++ entryA)) shouldBe Rejection.TrailingBytes
   }
@@ -127,54 +149,100 @@ class BlockDiffCodecSpec extends AnyFlatSpec with Matchers:
     rejected(record(bytes(0x80, 0x00))) shouldBe Rejection.BadVarint
     // a key length of 1 as two bytes
     rejected(
-      record(bytes(0x01, 0x01, 0x81, 0x00, 0x1a, 0x00, 0x01, 0x03, 0xc2, 0x01, 0x02))
+      record(bytes(0x01, 0x01, 0x81, 0x00, 0x1a, 0x01, 0x03, 0xc2, 0x01, 0x02))
     ) shouldBe Rejection.BadVarint
     rejected(record(Array.fill[Byte](10)(0x80.toByte) ++ bytes(0x01))) shouldBe Rejection.BadVarint
   }
 
   it should "refuse a tag that names no trie, and a key that is no row key of its trie" taggedAs UnitTest in {
-    rejected(record(bytes(0x01, 0x00, 0x01, 0x1a, 0x00, 0x01, 0x01, 0xc0))) shouldBe Rejection.UnknownTag
-    rejected(record(bytes(0x01, 0x03, 0x01, 0x1a, 0x00, 0x01, 0x01, 0xc0))) shouldBe Rejection.UnknownTag
+    rejected(record(bytes(0x01, 0x00, 0x01, 0x1a, 0x01, 0x01, 0xc0))) shouldBe Rejection.UnknownTag
+    rejected(record(bytes(0x01, 0x03, 0x01, 0x1a, 0x01, 0x01, 0xc0))) shouldBe Rejection.UnknownTag
     // an account-trie key with no path at all
-    rejected(record(bytes(0x01, 0x01, 0x00, 0x00, 0x01, 0x01, 0xc0))) shouldBe Rejection.BadKey
+    rejected(record(bytes(0x01, 0x01, 0x00, 0x01, 0x01, 0xc0))) shouldBe Rejection.BadKey
     // a storage-trie key that is only an owner
-    rejected(record(bytes(0x01, 0x02, 0x20) ++ fill(0xaa) ++ bytes(0x00, 0x01, 0x01, 0xc0))) shouldBe Rejection.BadKey
+    rejected(record(bytes(0x01, 0x02, 0x20) ++ fill(0xaa) ++ bytes(0x01, 0x01, 0xc0))) shouldBe Rejection.BadKey
     // paths that are not hex-prefix paths of a branch or an extension: a leaf's flag, and a padded odd nibble
     Seq(0x20, 0x3a, 0x05, 0xff).foreach { first =>
       withClue(f"a path beginning $first%02x: ") {
-        rejected(record(bytes(0x01, 0x01, 0x01, first, 0x00, 0x01, 0x01, 0xc0))) shouldBe Rejection.BadKey
+        rejected(record(bytes(0x01, 0x01, 0x01, first, 0x01, 0x01, 0xc0))) shouldBe Rejection.BadKey
       }
     }
   }
 
-  it should "refuse an entry with a presence byte that is neither 0 nor 1, and one with neither side" taggedAs
+  it should "refuse a shape it does not know, the reserved form of a prior, and an entry with neither side" taggedAs
     UnitTest in {
-      rejected(record(bytes(0x01, 0x01, 0x01, 0x1a, 0x02, 0x01, 0x01, 0xc0))) shouldBe Rejection.BadPresence
-      rejected(record(bytes(0x01, 0x01, 0x01, 0x1a, 0x00, 0x02, 0x01, 0xc0))) shouldBe Rejection.BadPresence
-      rejected(record(bytes(0x01, 0x01, 0x01, 0x1a, 0x00, 0x00))) shouldBe Rejection.BothAbsent
+      val rest = bytes(0x01, 0xc0, 0x00, 0x00, 0x00, 0x00)
+      // 2 is reserved for a delta, with a next and without; 3 is nothing; 8 and up are bits this build does not know
+      Seq(0x02, 0x06, 0x03, 0x07, 0x08, 0x09, 0x0d, 0x10, 0x81, 0xff).foreach { shape =>
+        withClue(f"shape $shape%02x: ") {
+          rejected(record(bytes(0x01, 0x01, 0x01, 0x1a, shape) ++ rest)) shouldBe Rejection.BadShape
+        }
+      }
+      rejected(record(bytes(0x01, 0x01, 0x01, 0x1a, 0x00))) shouldBe Rejection.BothAbsent
     }
 
-  it should "refuse entries out of order, and a key that appears twice" taggedAs UnitTest in {
+  it should "read the three shapes there are, and a next that is present as its checksum alone" taggedAs UnitTest in {
+    val position = PositionKey.at(None, NibblePath(0xa))
+    def entry(after: Int*): Undo =
+      BlockDiffCodec.decodeUndo(key, record(bytes(0x01, 0x01, 0x01, 0x1a) ++ bytes(after*))).toOption.get.entries(position)
+    val node = ByteString(0xc2, 0x01, 0x02)
+    val crc = 0x91d0ee6d
+    entry(0x01, 0x03, 0xc2, 0x01, 0x02) shouldBe Undo(Some(node), None)
+    entry(0x04, 0x91, 0xd0, 0xee, 0x6d) shouldBe Undo(None, Some(crc))
+    entry(0x05, 0x03, 0xc2, 0x01, 0x02, 0x91, 0xd0, 0xee, 0x6d) shouldBe Undo(Some(node), Some(crc))
+    // what the block left: that node, and nothing else; or no row, and no node
+    Undo(None, Some(crc)).left(Some(node)) shouldBe true
+    Undo(None, Some(crc)).left(Some(ByteString(0xc2, 0x01, 0x03))) shouldBe false
+    Undo(None, Some(crc)).left(None) shouldBe false
+    Undo(Some(node), None).left(None) shouldBe true
+    Undo(Some(node), None).left(Some(node)) shouldBe false
+  }
+
+  "The redo record's reader" should "refuse a presence byte that is neither 0 nor 1, and hold everything else as the undo record's does" taggedAs
+    UnitTest in {
+      def redo(afterHeader: Array[Byte]): Array[Byte] = record(afterHeader, kind = 3)
+      Seq(0x02, 0x04, 0xff).foreach { present =>
+        rejectedRedo(redo(bytes(0x01, 0x01, 0x01, 0x1a, present, 0x01, 0xc0))) shouldBe Rejection.BadPresence
+      }
+      // no next: the block deleted the row
+      BlockDiffCodec.decodeRedo(keyFor(3), redo(bytes(0x01, 0x01, 0x01, 0x1a, 0x00))).map(_.nexts) shouldBe
+        Right(Map(PositionKey.at(None, NibblePath(0xa)) -> None))
+      rejectedRedo(redo(bytes(0x02) ++ entryB ++ entryA)) shouldBe Rejection.Unsorted
+      rejectedRedo(redo(bytes(0x02) ++ entryA ++ entryA)) shouldBe Rejection.Duplicate
+      rejectedRedo(redo(bytes(0x01) ++ entryA ++ bytes(0x00))) shouldBe Rejection.TrailingBytes
+      val damaged = redo(bytes(0x01) ++ entryA)
+      damaged(145) = (damaged(145) ^ 0x01).toByte
+      rejectedRedo(damaged) shouldBe Rejection.BadCrc
+      rejectedRedo(redo(bytes(0x01) ++ entryA), keyFor(3, number = 8)) shouldBe Rejection.KeyMismatch
+    }
+
+  "An undo record" should "have no way to be taken for a diff that deletes what the block left" taggedAs UnitTest in {
+    assertDoesNotCompile("""val diff: BlockDiff = BlockDiffCodec.decodeUndo(key, Array.emptyByteArray).toOption.get""")
+    assertDoesNotCompile("""Undo(None, Some(1)).next""")
+    assertCompiles("""val undo: UndoRecord = BlockDiffCodec.decodeUndo(key, Array.emptyByteArray).toOption.get""")
+  }
+
+  "The undo record's reader" should "refuse entries out of order, and a key that appears twice" taggedAs UnitTest in {
     rejected(record(bytes(0x02) ++ entryB ++ entryA)) shouldBe Rejection.Unsorted
     rejected(record(bytes(0x02) ++ entryA ++ entryA)) shouldBe Rejection.Duplicate
     // a storage-trie entry before an account-trie entry
-    val inStorage = bytes(0x02, 0x21) ++ fill(0x01) ++ bytes(0x1a, 0x00, 0x01, 0x01, 0xc0)
+    val inStorage = bytes(0x02, 0x21) ++ fill(0x01) ++ bytes(0x1a, 0x01, 0x01, 0xc0)
     rejected(record(bytes(0x02) ++ inStorage ++ entryA)) shouldBe Rejection.Unsorted
-    BlockDiffCodec.decode(key, record(bytes(0x02) ++ entryA ++ inStorage)).map(_.changes.size) shouldBe Right(2)
+    BlockDiffCodec.decodeUndo(key, record(bytes(0x02) ++ entryA ++ inStorage)).map(_.entries.size) shouldBe Right(2)
     // keys compare unsigned: 0x80.. sorts after 0x7f.., and a key sorts after its own prefix
-    def at(path: Int*): Array[Byte] = bytes(0x01, path.length) ++ bytes(path*) ++ bytes(0x00, 0x01, 0x01, 0xc0)
-    BlockDiffCodec.decode(key, record(bytes(0x02) ++ at(0x00, 0x7f) ++ at(0x00, 0x80))).isRight shouldBe true
+    def at(path: Int*): Array[Byte] = bytes(0x01, path.length) ++ bytes(path*) ++ bytes(0x01, 0x01, 0xc0)
+    BlockDiffCodec.decodeUndo(key, record(bytes(0x02) ++ at(0x00, 0x7f) ++ at(0x00, 0x80))).isRight shouldBe true
     rejected(record(bytes(0x02) ++ at(0x00, 0x80) ++ at(0x00, 0x7f))) shouldBe Rejection.Unsorted
-    BlockDiffCodec.decode(key, record(bytes(0x02) ++ at(0x00) ++ at(0x00, 0x01))).isRight shouldBe true
+    BlockDiffCodec.decodeUndo(key, record(bytes(0x02) ++ at(0x00) ++ at(0x00, 0x01))).isRight shouldBe true
     rejected(record(bytes(0x02) ++ at(0x00, 0x01) ++ at(0x00))) shouldBe Rejection.Unsorted
   }
 
   it should "not look at the writer's rules: a node too small to be stored, a prior equal to its next" taggedAs
     UnitTest in {
       // a two-byte prior at a path that is not a root: no writer may produce it, and the reader takes it
-      val small = BlockDiffCodec.decode(key, record(bytes(0x01, 0x01, 0x01, 0x1a, 0x01, 0x02, 0xc1, 0x80, 0x00)))
-      small.isRight shouldBe true
-      small.toOption.get.validate should contain("the account trie at [a]: the prior is not a stored node")
+      BlockDiffCodec
+        .decodeUndo(key, record(bytes(0x01, 0x01, 0x01, 0x1a, 0x01, 0x02, 0xc1, 0x80)))
+        .isRight shouldBe true
 
       val same = ByteString(fill(0xc5, 40))
       val noop = BlockDiff(
@@ -185,7 +253,7 @@ class BlockDiffCodecSpec extends AnyFlatSpec with Matchers:
         ByteString(fill(0x44)),
         Map(PositionKey.at(None, NibblePath(0xa)) -> Change(Some(same), Some(same)))
       )
-      BlockDiffCodec.decode(key, BlockDiffCodec.encode(noop)) shouldBe Right(noop)
+      BlockDiffCodec.decodeUndo(key, BlockDiffCodec.encode(noop)) shouldBe Right(UndoRecord.of(noop))
       noop.validate should contain("the account trie at [a]: prior equals next")
     }
 
@@ -209,7 +277,8 @@ class BlockDiffCodecSpec extends AnyFlatSpec with Matchers:
     )
     // the largest number the record holds
     val last = good.copy(number = BlockDiff.MaxNumber)
-    BlockDiffCodec.decode(key, BlockDiffCodec.encode(last)) shouldBe Right(last)
+    BlockDiffCodec.decodeUndo(BlockDiffCodec.key(0x01, last.number, last.blockHash), BlockDiffCodec.encode(last)) shouldBe
+      Right(UndoRecord.of(last))
   }
 
   "Any diff a writer may produce" should "be read back as it was written, and written again to the same bytes" taggedAs
@@ -245,12 +314,34 @@ class BlockDiffCodecSpec extends AnyFlatSpec with Matchers:
         withClue(s"round $round: ") {
           diff.validate shouldBe empty
           val encoded = BlockDiffCodec.encode(diff)
-          val decoded = BlockDiffCodec.decode(BlockDiffCodec.key(diff.blockHash), encoded)
-          decoded shouldBe Right(diff)
+          val decoded = BlockDiffCodec.decodeUndo(BlockDiffCodec.key(0x01, diff.number, diff.blockHash), encoded)
+          decoded shouldBe Right(UndoRecord.of(diff))
+          // with the rows the block left, the whole diff again
+          decoded.toOption.get.diffOver(position => diff.changes(position).next) shouldBe diff
           ByteString(BlockDiffCodec.encode(decoded.toOption.get)) shouldBe ByteString(encoded)
           diff.byHash.size shouldBe diff.changes.values.flatMap(_.next).toSet.size
           // the length a writer holds against its bound, without making the bytes
           BlockDiffCodec.encodedLength(diff) shouldBe encoded.length
+          val undo = UndoRecord.of(diff)
+          val redo = RedoRecord(
+            undo.blockHash,
+            undo.number,
+            undo.parentHash,
+            undo.preStateRoot,
+            undo.postStateRoot,
+            diff.changes.view.mapValues(_.next).toMap
+          )
+          val encodedRedo = BlockDiffCodec.encode(redo)
+          BlockDiffCodec
+            .decodeRedo(BlockDiffCodec.key(0x03, diff.number, diff.blockHash), encodedRedo) shouldBe Right(redo)
+          redo.header shouldBe undo.header
+          // the bound is on both sides together, so neither record of a block within it is above it
+          BlockDiffCodec.boundedLength(diff) should be >= encodedRedo.length.toLong
+          // the envelope and the keys once, the checksums not at all
+          val envelope = BlockDiffCodec.encodedLength(diff.copy(changes = Map.empty))
+          val keys = diff.changes.keysIterator.map(position => 2 + position.rowKey.length).sum
+          BlockDiffCodec.boundedLength(diff) shouldBe
+            encoded.length + encodedRedo.length - envelope - keys - 4 * diff.changes.values.count(_.next.isDefined)
         }
       }
     }
