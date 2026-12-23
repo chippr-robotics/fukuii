@@ -2009,7 +2009,9 @@ trait EngineApiBuilder extends Logger:
       escalationWatch = escalationWatch,
       txPoolHead = txPoolHead,
       // go-ethereum's `miner.ExtraData` for payloads (B-666): mining.header-extra-data, "fukuii" unless configured
-      builderExtraData = mining.config.generic.headerExtraData
+      builderExtraData = mining.config.generic.headerExtraData,
+      // B-1139: a fork choice to a head a few blocks above the state held waits this long for their execution again
+      forkChoiceRecoveryWait = EngineApiService.ForkChoiceRecoveryWait
     )(using blockchainConfig, typedScheduler)
 
   // The controller's fork gates read the same schedule its service executes with (not the process-global config, which

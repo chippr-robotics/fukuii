@@ -70,7 +70,13 @@ class EngineApiService(
     txPoolHead: com.chipprbots.ethereum.transactions.TxPoolHead = new com.chipprbots.ethereum.transactions.TxPoolHead,
     // The extra data of this node's payloads: go-ethereum's `miner.ExtraData` (B-666). The node passes its
     // `mining.header-extra-data`; the default is what `conf/base/mining.conf` ships, the bytes payloads always carried.
-    builderExtraData: ByteString = EngineApiService.DefaultBuilderExtraData
+    builderExtraData: ByteString = EngineApiService.DefaultBuilderExtraData,
+    // B-1139: how long a forkchoiceUpdated whose head's state is no longer held waits for the recovery it asks for,
+    // when that recovery executes no more than the recovery's layered bound (StateRecovery.recoversAsLayers), before it
+    // answers SYNCING: go-ethereum executes such a head again inside the fork choice (`SetCanonical`'s
+    // `recoverAncestors`) and answers VALID. The execution stays on the recovery's thread (data-model Part 2 D, "never
+    // inline"); only the answer waits. Zero, no wait, for specs; the node passes EngineApiService.ForkChoiceRecoveryWait.
+    forkChoiceRecoveryWait: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.Duration.Zero
 )(implicit blockchainConfig: BlockchainConfig, typedScheduler: org.apache.pekko.actor.typed.Scheduler)
     extends Logger:
 
@@ -671,10 +677,21 @@ class EngineApiService(
       authority: com.chipprbots.ethereum.ledger.StateRecovery.Authority =
         com.chipprbots.ethereum.ledger.StateRecovery.Authority.Payload
   ): Unit =
+    val _ = recoveryOf(hash, why, authority)
+
+  /** [[recoverStateOf]], and the recovery asked for: `None` when none was (no recovery on this layout, or no state held
+    * to recover from).
+    */
+  private def recoveryOf(
+      hash: ByteString,
+      why: String,
+      authority: com.chipprbots.ethereum.ledger.StateRecovery.Authority
+  ): Option[com.chipprbots.ethereum.ledger.StateRecovery.Ticket] =
     // With no state held, a sync from scratch runs (spec 018 C5a part 10, beacon C5): there is nothing to recover from,
     // and a walk from no anchor would end as a fault, or as a chain that cannot be reached, and be counted.
-    if stateHeldInPlace.forall(_().isDefined) then
-      stateRecovery.foreach { recovery =>
+    if !stateHeldInPlace.forall(_().isDefined) then None
+    else
+      stateRecovery.map { recovery =>
         val ticket = recovery.requestFor(hash, recoverySink, why, authority)
         // Only what a fork choice asked for is counted: the consensus client names a head with it, and a payload's
         // recovery never moves the head. A recovery that is cooling down ends at once, with what it ended with last:
@@ -694,6 +711,7 @@ class EngineApiService(
                     log.error("[STATE-ESCALATION] the end of a recovery could not be counted", e)
               }
           }
+        ticket
       }
 
   /** The consensus layer's branch handed over by the p2p import path (spec 018 C5a, B-297): a branch longer than the
@@ -711,6 +729,54 @@ class EngineApiService(
       recovery.requestFor(tip, recoverySink, why, com.chipprbots.ethereum.ledger.StateRecovery.Authority.ForkChoice)
       true
     }
+
+  /** B-1139: for a fork choice whose head's state is not held, the recovery of it asked for and waited for, at most
+    * `forkChoiceRecoveryWait`, when it executes the blocks below the head again as forward layers and no more than the
+    * recovery's layered bound ([[com.chipprbots.ethereum.ledger.StateRecovery.recoversAsLayers]]): what it came to, or
+    * `None` when none was waited for (no wait configured, a longer chain, one adopted in place) or the wait ran out.
+    * `asked` is set when a recovery was asked for, so that the fork choice does not ask again.
+    *
+    * The blocks execute on the recovery's own thread, as they would without the wait; the fork choice holds no lock
+    * while it waits, and no thread: the wait is on a copy of the ticket's future, so one that runs out cancels nothing
+    * (the ticket is shared with the escalation's watch, and with other fork choices that name the head).
+    */
+  private def recoveryAwaited(
+      head: ByteString,
+      asked: java.util.concurrent.atomic.AtomicBoolean
+  ): IO[Option[com.chipprbots.ethereum.ledger.StateRecovery.Outcome]] =
+    if forkChoiceRecoveryWait <= Duration.Zero || stateRecovery.isEmpty then IO.pure(None)
+    else
+      IO.blocking(stateRecovery.flatMap(_.recoversAsLayers(head))).flatMap {
+        case None => IO.pure(None)
+        case Some(blocks) =>
+          recoveryOf(
+            head,
+            "forkchoiceUpdated to a head whose state is not held",
+            com.chipprbots.ethereum.ledger.StateRecovery.Authority.ForkChoice
+          ) match
+            case None => IO.pure(None)
+            case Some(ticket) =>
+              asked.set(true)
+              log.info(
+                "[ENGINE-API] forkchoiceUpdated names {}: {} block(s) below it are executed again, waited for up to {}",
+                hexOf(head),
+                blocks,
+                forkChoiceRecoveryWait
+              )
+              IO.fromCompletableFuture(IO(ticket.outcome.copy()))
+                .map(Option(_))
+                .timeoutTo(
+                  forkChoiceRecoveryWait,
+                  IO {
+                    log.info(
+                      "[ENGINE-API] forkchoiceUpdated names {}: its recovery did not end within {}, answered SYNCING",
+                      hexOf(head),
+                      forkChoiceRecoveryWait
+                    )
+                    None
+                  }
+                )
+      }
 
   // the recoveries whose end the escalation's watch is told of: each once
   private val watchedRecoveries =
@@ -1506,7 +1572,71 @@ class EngineApiService(
         val applied: IO[Either[ForkChoiceManager.Refusal, Unit]] =
           IO.blocking(forkChoiceManager.applyForkChoiceState(forkChoiceState))
 
-        applied.flatMap {
+        // B-1139: a head whose chain is held up to a block a few blocks below it (a layer evicted by the ones executed
+        // after it, as by 80 sibling payloads on one parent) has those blocks executed again, on the recovery's
+        // thread, and the answer waits for it, bounded: once they are held the fork choice is applied again, once, and
+        // answered as any other (go-ethereum: `SetCanonical` executes them inside the fork choice and answers VALID).
+        // A block found invalid on the way is answered INVALID below; anything else, or a wait that runs out, SYNCING,
+        // with the recovery going on as before.
+        val recoveryAsked = new java.util.concurrent.atomic.AtomicBoolean(false)
+        val rejectedOnTheWay = new java.util.concurrent.atomic.AtomicReference[Option[String]](None)
+        val appliedOrRecovered: IO[Either[ForkChoiceManager.Refusal, Unit]] = applied.flatMap {
+          case notHeld @ Left(ForkChoiceManager.Refusal.NotHeld(_)) =>
+            recoveryAwaited(forkChoiceState.headBlockHash, recoveryAsked).flatMap {
+              case Some(
+                    com.chipprbots.ethereum.ledger.StateRecovery.Outcome.Recovered(_) |
+                    com.chipprbots.ethereum.ledger.StateRecovery.Outcome.AlreadyHeld |
+                    com.chipprbots.ethereum.ledger.StateRecovery.Outcome.Adopted(_)
+                  ) =>
+                // Nothing serialises forkchoiceUpdated calls: a fork choice to another head that came during the wait
+                // may have moved the head since, and this one, applied again, would move it back to a head the
+                // consensus client has left (forge, B-1139). Applied again only while it is still the head named last
+                // (applyForkChoiceState records it first); otherwise SYNCING, and nothing written.
+                IO(forkChoiceManager.getRequestedHeadBlockHash.contains(forkChoiceState.headBlockHash)).flatMap {
+                  case true => applied
+                  case false =>
+                    IO {
+                      log.info(
+                        "[ENGINE-API] forkchoiceUpdated names {}: its state is held again, and another head was " +
+                          "named meanwhile: not applied, answered SYNCING",
+                        hexOf(forkChoiceState.headBlockHash)
+                      )
+                      notHeld
+                    }
+                }
+              case Some(com.chipprbots.ethereum.ledger.StateRecovery.Outcome.Invalid(block, reason)) =>
+                IO {
+                  rejectedOnTheWay.set(Some(s"block ${block.show} is invalid: $reason"))
+                  notHeld
+                }
+              case _ => IO.pure(notHeld)
+            }
+          case other => IO.pure(other)
+        }
+
+        appliedOrRecovered.flatMap {
+          case Left(_) if rejectedOnTheWay.get.isDefined && invalidBlocks.containsKey(forkChoiceState.headBlockHash) =>
+            // B-1139: the head's chain was executed again while the fork choice waited, and a block of it, never
+            // executed before, fails a rule of consensus: the recovery's sink marked it and what stands on it, the head
+            // among them, with its parent the latest valid block (as engine_newPayload would have). Nothing was moved.
+            val latestValid = Option(invalidBlocks.get(forkChoiceState.headBlockHash))
+            log.warn(
+              "[ENGINE-API] forkchoiceUpdated names {}, whose chain was executed again and found invalid: {}",
+              hexOf(forkChoiceState.headBlockHash),
+              rejectedOnTheWay.get.getOrElse("")
+            )
+            EngineApiMetrics.recordForkchoiceUpdated("INVALID")
+            IO.pure(
+              Right(
+                ForkchoiceUpdatedResponse(
+                  payloadStatus = PayloadStatusV1(
+                    Invalid,
+                    latestValidHash = latestValid,
+                    validationError = rejectedOnTheWay.get
+                  )
+                )
+              )
+            )
           case Left(_) if stateHeldInPlace.isDefined && isNowAnAncestorOfTheHead(headHeader) =>
             // The head was the block whose state is held when it was looked at, and the next block was committed in
             // place before the fork choice was written: the head it names is now a VALID ancestor of the canonical
@@ -1540,6 +1670,8 @@ class EngineApiService(
             // Head not known — return SYNCING so CL knows we need newPayload. On the unified layout a head whose chain is
             // held only up to a block below it has the blocks above that executed again meanwhile (C4d part 3).
             refused match
+              // asked for already when the fork choice waited for it (B-1139)
+              case ForkChoiceManager.Refusal.NotHeld(_) if recoveryAsked.get => ()
               case ForkChoiceManager.Refusal.NotHeld(_) =>
                 recoverStateOf(
                   forkChoiceState.headBlockHash,
@@ -3822,6 +3954,16 @@ object EngineApiService:
     * each (spec 018 C4d part 4b).
     */
   val FinalizedSearch: Int = 1_024
+
+  /** How long a forkchoiceUpdated waits for the execution again of the blocks below its head whose state is no longer
+    * held, when they are no more than the recovery's layered bound (B-1139), before it answers SYNCING. The consensus
+    * client gives engine_forkchoiceUpdated 8 s (execution-apis common.md, "Timeouts"), and a payload build may follow
+    * the wait in the same call (a build with six Osaka blobs takes about 4.3 s, see resolvePayload): 2 s leaves the
+    * build and the move of the head their room. A block that takes longer (6 to 60 s have been seen on Platåberget) is
+    * answered SYNCING, as before, and the next fork choice finds its state.
+    */
+  val ForkChoiceRecoveryWait: scala.concurrent.duration.FiniteDuration =
+    scala.concurrent.duration.FiniteDuration(2, java.util.concurrent.TimeUnit.SECONDS)
 
   /** How long engine_getPayload may spend bringing a payload up to date with the pool (`resolvePayload`) before it
     * serves the payload as built. The CL waits 1 s for engine_getPayload (execution-apis common.md, "Timeouts"); half

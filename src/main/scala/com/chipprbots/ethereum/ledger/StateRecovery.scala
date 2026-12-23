@@ -182,6 +182,20 @@ class StateRecovery(
                     ticket.finish(outcome)
                     ticket
 
+  /** How many stored blocks a fork choice's recovery of `head` would execute again, when it would execute them as
+    * forward layers, no more than [[maxBlocks]] with the layers they stand on, and commit nothing in place: the
+    * recoveries short enough for the Engine API to wait for (B-1139). `None` for any other: a chain longer than that,
+    * one the walk does not reach the held state from, one that would be adopted or caught up over in place.
+    *
+    * Read as things are, with no lock: the recovery walks again and decides for itself. Reads no more than
+    * [[maxBlocks]] headers. Never executes anything.
+    */
+  def recoversAsLayers(head: ByteString): Option[Int] =
+    walk(head, maxBlocks, byRecords = true) match
+      case Right(Walked(held, chain, false)) if chain.size + state.heldDepth(refOf(held)).getOrElse(0) <= maxBlocks =>
+        Some(chain.size)
+      case _ => None
+
   /** The heads being recovered, or waiting to be. */
   def inFlight: Int = running.size
 
