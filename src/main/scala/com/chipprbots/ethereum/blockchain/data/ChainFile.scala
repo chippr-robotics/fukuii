@@ -84,6 +84,9 @@ object ChainFile extends Logger:
     /** Number of blocks read so far. */
     def blocksRead: Long = index
 
+    /** Bytes of the (gunzipped) stream read so far: a block's size is the difference across its [[next]]. */
+    def bytesRead: Long = offset
+
     /** The next block, `Right(None)` at a clean end of file, or the reason the file cannot be read further. */
     def next(): Either[FormatError, Option[Block]] =
       try
