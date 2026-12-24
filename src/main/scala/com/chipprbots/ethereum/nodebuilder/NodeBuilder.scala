@@ -158,6 +158,17 @@ trait StorageBuilder:
       built.storages.appStateStorage,
       built.storages.blockNumberMappingStorage
     )(built.dataSource.close())
+    // Then the state history (data-model 15.8), before any block: begun on an archive that has none, refused or given
+    // up where the mode is no archive's. Not sooner: a directory the guard refuses is not written to.
+    built.storages.pathStateStorage.foreach { state =>
+      val config = com.chipprbots.ethereum.db.storage.pathstate.StateConfig(instanceConfig.config)
+      try state.settleHistory(config.dropHistory)
+      catch
+        case refused: com.chipprbots.ethereum.db.storage.StateLayoutGuard.Refused =>
+          try built.dataSource.close()
+          catch case scala.util.control.NonFatal(failed) => refused.addSuppressed(failed)
+          throw refused
+    }
     built
 
   /** Whether the storages are built to buffer a bulk import's writes (`RocksDbDataSourceComponent`): the offline chain

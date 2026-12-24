@@ -40,6 +40,9 @@ class PathNodeStorage(val dataSource: DataSource):
   private val acctNs: IndexedSeq[Byte] = Namespaces.StateTriePathNamespace
   private val storageNs: IndexedSeq[Byte] = Namespaces.StorageTriePathNamespace
 
+  // what every direct write of a row goes through, and `rowUpdates`, the state store's own, does not
+  private lazy val directWrites = DirectRowWrites.of(dataSource)
+
   // ---- account trie (STATE_TRIE_PATH column family) ----
 
   /** Write an account-trie node at `nibblePath`.
@@ -60,6 +63,7 @@ class PathNodeStorage(val dataSource: DataSource):
     * bytes as [[writeAccountNode]]; the account-trie mirror of [[storageNodeUpsert]].
     */
   def accountNodeUpsert(nibblePath: Array[Byte], rlp: Array[Byte]): DataSourceUpdateOptimized =
+    directWrites.check()
     DataSourceUpdateOptimized(namespace = acctNs, toRemove = Nil, toUpsert = Seq(encodePath(nibblePath) -> rlp))
 
   /** Read an account-trie node by nibble path. Returns `None` if no node is stored at that path. */
@@ -73,6 +77,7 @@ class PathNodeStorage(val dataSource: DataSource):
 
   /** The single-node update [[deleteAccountNode]] commits; see [[accountNodeUpsert]]. */
   def accountNodeRemoval(nibblePath: Array[Byte]): DataSourceUpdateOptimized =
+    directWrites.check()
     DataSourceUpdateOptimized(namespace = acctNs, toRemove = Seq(encodePath(nibblePath)), toUpsert = Nil)
 
   // ---- storage trie (STORAGE_TRIE_PATH column family) ----
@@ -96,6 +101,7 @@ class PathNodeStorage(val dataSource: DataSource):
     * bytes as [[writeStorageNode]].
     */
   def storageNodeUpsert(accountHash: ByteString, nibblePath: Array[Byte], rlp: Array[Byte]): DataSourceUpdateOptimized =
+    directWrites.check()
     DataSourceUpdateOptimized(
       namespace = storageNs,
       toRemove = Nil,
@@ -113,6 +119,7 @@ class PathNodeStorage(val dataSource: DataSource):
 
   /** The single-node update [[deleteStorageNode]] commits; see [[storageNodeUpsert]]. */
   def storageNodeRemoval(accountHash: ByteString, nibblePath: Array[Byte]): DataSourceUpdateOptimized =
+    directWrites.check()
     DataSourceUpdateOptimized(
       namespace = storageNs,
       toRemove = Seq(storageKey(accountHash, nibblePath)),

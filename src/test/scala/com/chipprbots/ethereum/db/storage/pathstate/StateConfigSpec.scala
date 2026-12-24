@@ -154,6 +154,7 @@ class StateConfigSpec extends AnyFlatSpec with Matchers:
       "overlay.max-sharers-per-block-behind-head",
       "move.max-blocks-per-batch",
       "archive.view-reach",
+      "archive.drop-history",
       "recovery.max-blocks",
       "recovery.escalation-refusals",
       "recovery.escalation-cooldown",
@@ -163,6 +164,15 @@ class StateConfigSpec extends AnyFlatSpec with Matchers:
       "import.accept-incomplete",
       "reorg.max-depth"
     )
+  }
+
+  it should "keep a history under archive alone, and give it up only when told to (B-1149)" taggedAs UnitTest in {
+    def settings(text: String) =
+      PathStateStorage.CommitSettings.of(StateConfig(fukuii(text)), () => None, PathStateStorage.CommitObserver.Silent)
+    settings("").keepsHistory shouldBe false
+    settings("""fukuii.pruning.mode = "archive"""").keepsHistory shouldBe true
+    StateConfig(fukuii()).dropHistory shouldBe false
+    StateConfig(fukuii("fukuii.state.archive.drop-history = true")).dropHistory shouldBe true
   }
 
   it should "let a re-execution cover as many blocks as the history, whatever the history is set to" taggedAs
