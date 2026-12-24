@@ -209,13 +209,18 @@ trait ArchiveChains:
     def promote(block: BlockRef): Unit =
       state.promote(block, pointer(block)) shouldBe a[CommitOutcome.Applied]
 
-    def move(target: BlockRef): MoveOutcome =
+    /** @param between
+      *   run before each batch of the move, with the state at rest on the block the batch starts from
+      */
+    def move(target: BlockRef, between: HeadMovePlan.Chunk => Unit = _ => ()): MoveOutcome =
       state.moveHead(
         target,
         hash =>
           if hash == first.hash then Some(HeadMovePlan.Link(first, ByteString(kec256("before".getBytes))))
           else made.get(hash).map(m => HeadMovePlan.Link(m.ref, m.parent.hash)),
-        chunk => pointer(chunk.head)
+        chunk =>
+          between(chunk)
+          pointer(chunk.head)
       )
 
     /** The blocks from the first to `tip`, the first left out. */
@@ -285,7 +290,8 @@ trait ArchiveChains:
         copies.flatMap(_._2).groupMap(_._1)(_._2).view.mapValues(_.toSet).toMap
       copies.filter((height, _) => height >= start.get.number && height < anchor.number).foreach { (height, copy) =>
         ReadScope.run {
-          val doors = Seq(state.readOnlyInScope(refAt(height)), state.readOnlyForPeer(refAt(height)))
+          val byTheHistory = state.readOnlyInScope(refAt(height))
+          val doors = Seq(byTheHistory, state.readOnlyForPeer(refAt(height)))
           versions.foreach { (code, held) =>
             val position = positionOf(code)
             doors.foreach { door =>
@@ -293,8 +299,10 @@ trait ArchiveChains:
               held.foreach { node =>
                 val hash = ByteString(kec256(node.toArray))
                 val answer = trie.rawNodesAt(Seq(position.path -> hash)).head match
-                  case RawNodeRead.Bytes(bytes) => Some(ByteString(bytes))
-                  case _                        => None
+                  // the records give a row whatever it hashes to, and whoever asks for one judges it; the history does not
+                  case RawNodeRead.Bytes(bytes) if door == byTheHistory || ByteString(kec256(bytes)) == hash =>
+                    Some(ByteString(bytes))
+                  case _ => None
                 val expected = copy.get(code).filter(_ == node)
                 if answer != expected then
                   fail(s"block $height, ${position.show}: asked for $node, read $answer, and the copy has $expected")
@@ -316,8 +324,13 @@ trait ArchiveChains:
       }
       (copies, other.records)
 
-  /** Random blocks, some of them on forks, and moves of the head up, back and across. */
-  def wander(net: Net, seed: Int, steps: Int): Unit =
+  /** Random blocks, some of them on forks, and moves of the head up, back and across.
+    *
+    * @param reads
+    *   whether the oracle of the node's own readers is asked '''after each step, and between the batches of each
+    *   move'''
+    */
+  def wander(net: Net, seed: Int, steps: Int, reads: Boolean = false): Unit =
     val random = new Random(seed)
     def tx(): Tx =
       val who = Seq(alice, bob, carol, dave, crowd(random.nextInt(crowd.size)))(random.nextInt(5))
@@ -329,7 +342,7 @@ trait ArchiveChains:
     def block(): Seq[Tx] = Seq.fill(1 + random.nextInt(3))(tx())
     def moves(target: BlockRef): Unit =
       val there = net.anchor == target
-      val outcome = net.move(target)
+      val outcome = net.move(target, chunk => if reads && chunk.from != chunk.head then net.isReadAsTheCopies())
       if there then outcome shouldBe MoveOutcome.AlreadyThere else outcome shouldBe a[MoveOutcome.Moved]
       net.anchor shouldBe target
     for step <- 1 to steps do
@@ -350,6 +363,7 @@ trait ArchiveChains:
             moves(behind(behind.size - 1 - random.nextInt(behind.size.min(6))))
             if random.nextBoolean() then moves(tip)
         if step % 4 == 0 then net.isTheStraightChains()
+        if reads then net.isReadAsTheCopies()
       }
     net.isTheStraightChains()
     net.servesEveryState()

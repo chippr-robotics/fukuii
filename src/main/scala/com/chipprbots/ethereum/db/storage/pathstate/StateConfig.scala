@@ -24,7 +24,9 @@ final case class StateConfig(
     reorgMaxDepth: StateConfig.ReorgDepth,
     chainImport: StateConfig.ChainImport = StateConfig.ChainImport(),
     // gives the state history of an archive up, at a start under `basic` (B-1149)
-    dropHistory: Boolean = false
+    dropHistory: Boolean = false,
+    // how many requests may read the state history of an archive at once (B-1149)
+    archiveMaxHistoryReads: Int = 64
 ):
 
   /** How many blocks below the anchor keep their changeset record (data-model 4.5), never fewer than the history and
@@ -154,7 +156,9 @@ object StateConfig:
         acceptIncomplete = state.hasPath("import.accept-incomplete") && state.getBoolean("import.accept-incomplete")
       ),
       // optional, for the same reason
-      dropHistory = state.hasPath("archive.drop-history") && state.getBoolean("archive.drop-history")
+      dropHistory = state.hasPath("archive.drop-history") && state.getBoolean("archive.drop-history"),
+      archiveMaxHistoryReads =
+        if state.hasPath("archive.max-history-reads") then state.getInt("archive.max-history-reads") else 64
     )
 
   private def pruningMode(mode: String): Mode = mode match

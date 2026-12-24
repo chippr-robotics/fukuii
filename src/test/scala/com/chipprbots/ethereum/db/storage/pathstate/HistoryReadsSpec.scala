@@ -92,7 +92,8 @@ class HistoryReadsSpec extends AnyFlatSpec with Matchers with ArchiveChains:
           }
           net.anchor.number - net.first.number should be > BigInt(15)
           net.isReadAsTheCopies()
-          told.indexes.get shouldBe 0
+          // the one a peer is served the block right behind the head by; a reader of RPC makes none
+          told.indexes.get shouldBe 1
           told.seeks.get should be > 0L
           told.live.get should ((be > 0L).and(be < told.seeks.get))
           told.rows.get shouldBe (net.held.y.size + net.held.z.size)
@@ -108,8 +109,9 @@ class HistoryReadsSpec extends AnyFlatSpec with Matchers with ArchiveChains:
                     now.getStorage(address).load(BigInt(slot)) shouldBe was.getStorage(address).load(BigInt(slot))
                   }
               }
-              // no permit: it holds no index
+              // no permit of the reads that hold an index: one of the reads that hold a thread
               (net.state.readsBehindInFlight, net.state.readsNearHeadInFlight) shouldBe ((0, 0))
+              net.state.historyReadsInFlight shouldBe 1
             }
           }
         }
@@ -134,8 +136,7 @@ class HistoryReadsSpec extends AnyFlatSpec with Matchers with ArchiveChains:
     withClue(s"$named: ")(
       on { source =>
         val net = new Net(archive.copy(maxBlocksPerMove = 1 + n), source)
-        wander(net, 200 + n, steps = 16)
-        net.isReadAsTheCopies()
+        wander(net, 200 + n, steps = 16, reads = true)
       }
     )
   }
@@ -178,7 +179,8 @@ class HistoryReadsSpec extends AnyFlatSpec with Matchers with ArchiveChains:
     refused.cause shouldBe Some(UnavailableCause.BeforeHistory(basic.last.number))
     refused.reason should include(s"begins at block ${basic.last.number} ")
     refused.askAgain shouldBe false
-    a[StateUnavailable] should be thrownBy net.state.readOnlyForPeer(net.first)
+    // a peer is served by the records, which lead further back here
+    nodeAt(net.state.readOnlyForPeer(net.first), PositionKey.AccountRoot, net.first.stateRoot)
   }
 
   it should "be refused for a block that is not of the chain, and outside a scope" taggedAs UnitTest in {
@@ -187,18 +189,23 @@ class HistoryReadsSpec extends AnyFlatSpec with Matchers with ArchiveChains:
     val left = net.commit(slots(alice, 1 -> 3))
     net.commit(slots(alice, 1 -> 4))
     val kept = net.layer(fork, slots(alice, 1 -> 5))
-    def cause(ref: BlockRef) = (the[StateUnavailable] thrownBy net.reading(ref)(_ => ())).cause
+    def cause(ref: BlockRef) =
+      val refused = the[StateUnavailable] thrownBy net.reading(ref)(_ => ())
+      // asking again finds the same
+      refused.askAgain shouldBe false
+      refused.cause
+    val notOnTheChain = Some(UnavailableCause.NotOnTheChain)
     // an executed block kept beside the disk, at the height of one of the chain
-    cause(kept) shouldBe None
+    cause(kept) shouldBe notOnTheChain
     // above the head, and beside it
-    cause(net.layer(net.anchor, slots(alice, 1 -> 9))) shouldBe None
-    cause(net.anchor.copy(hash = kept.hash)) shouldBe None
+    cause(net.layer(net.anchor, slots(alice, 1 -> 9))) shouldBe notOnTheChain
+    cause(net.anchor.copy(hash = kept.hash)) shouldBe notOnTheChain
     // one the head left; and served again when it is back
     val tip = net.anchor
     net.reading(left)(nodeAt(_, PositionKey.AccountRoot, left.stateRoot))
     net.move(kept) shouldBe a[MoveOutcome.Moved]
     net.commit(slots(alice, 1 -> 6))
-    cause(left) shouldBe None
+    cause(left) shouldBe notOnTheChain
     net.move(tip) shouldBe a[MoveOutcome.Moved]
     net.reading(left)(nodeAt(_, PositionKey.AccountRoot, left.stateRoot))
     // one state is one state: another block's with the root of the chain's block at its height
@@ -340,9 +347,9 @@ class HistoryReadsSpec extends AnyFlatSpec with Matchers with ArchiveChains:
               if read != node then throw new AssertionError(s"block ${ref.show}: another node was given")
           })
           outcome match
-            case Success(_)                                                => right.incrementAndGet()
-            case Failure(_: StaleStateViewException | _: StateUnavailable) => refused.incrementAndGet()
-            case Failure(wrong)                                            => throw wrong
+            case Success(_)                                                               => right.incrementAndGet()
+            case Failure(_: StaleStateViewException | _: StateUnavailable | _: StateBusy) => refused.incrementAndGet()
+            case Failure(wrong)                                                           => throw wrong
       val readers = (0 to 2).map(i => RecordReads.onThread(s"reader $i")(readAll(i * 5)))
       try
         made.zipWithIndex.foreach { (block, i) =>

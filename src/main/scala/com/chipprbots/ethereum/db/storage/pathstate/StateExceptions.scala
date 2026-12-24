@@ -60,6 +60,17 @@ enum UnavailableCause:
   /** The node is an archive, and the block is below `first`, the lowest block whose state its history serves. */
   case BeforeHistory(first: BigInt)
 
+  /** The node is an archive, and the block is not one the head stands on: it is not below the block the disk holds, or
+    * the state at its height is another block's. What a reader is told of it depends on whether the head was moved
+    * meanwhile ([[PathStateStorage.readOnlyInScope]]).
+    */
+  case NotOnTheChain
+
+  /** The node is an archive and the block is canonical, and what the disk holds as the root of its state is not the
+    * node its header names, with the disk at rest: the data directory is damaged.
+    */
+  case RootDamaged
+
 /** A write of the head was refused, with nothing written, because another thread's adoption holds the head (spec 018
   * C4e part 4, B-294, B-462): it moves the head to a branch and commits the branch in place, and may move it back. It
   * is no fault of this node's state and no verdict on any block: the writer asks again once the adoption has ended. So
