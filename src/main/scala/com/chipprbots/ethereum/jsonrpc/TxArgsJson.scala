@@ -73,6 +73,7 @@ object TxArgsJson:
   def decodeObject(obj: JObject, argIndex: Int = 0): Either[JsonRpcError, TxArgs] =
     val d = new FieldDecoder(foldKeys(obj.obj), argIndex, StructName)
     for
+      _ <- d.noFrameFields
       from <- d.opt("from")(d.address)
       to <- d.opt("to")(d.address)
       gas <- d.opt("gas")(d.uint64).map(_.map(GasAmount(_)))
@@ -205,6 +206,16 @@ object TxArgsJson:
       lookup(name) match
         case None    => Left(err(s"missing required field '$name' for $structName"))
         case Some(v) => dec(v, name)
+
+    /** An EIP-8141 frame transaction's own fields (execution-apis PR-907) are refused, not ignored as an unknown key is:
+      * without them the request is an ordinary transaction that its sender did not ask for, which would be filled,
+      * signed or sent (B-1150). Null is absent, and an empty `nonceKeys` says nothing: PR-907 allows it on any request.
+      */
+    def noFrameFields: Either[JsonRpcError, Unit] =
+      List("frames", "maxFee", "nonceKeys")
+        .find(name => lookup(name).exists(v => name != "nonceKeys" || v != JArray(Nil)))
+        .map(name => err(s"'$name' belongs to a frame transaction (EIP-8141), which this node does not take here"))
+        .toLeft(())
 
     private def err(msg: String): JsonRpcError = InvalidParams(s"invalid argument $argIndex: $msg")
 
