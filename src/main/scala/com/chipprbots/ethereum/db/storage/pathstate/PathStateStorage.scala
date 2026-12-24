@@ -2291,7 +2291,7 @@ final class PathStateStorage(
           s"(${settings.maxRecordBytes}): it is reversed, and applying it again takes its execution"
       )
     }
-    val (changesetUpdates, prunedHeights, prunedTo) = {
+    val (changesetUpdates, prunedHeights, prunedTo) =
       val pruned =
         if chunk.reverse.isEmpty then pruning(chunk.forward.head.block.number, chunk.head.number, finalized)
         else
@@ -2313,7 +2313,6 @@ final class PathStateStorage(
         pruned.heights,
         pruned.reached
       )
-    }
     val updates: Seq[DataUpdate] =
       extra.toSeq.flatMap(_.updates) ++ rows.rowUpdates(built.written) ++ changesetUpdates ++
         importEnded(chunk.head, prunedTo, finalized) ++
@@ -2447,13 +2446,12 @@ final class PathStateStorage(
       diff.changes.view.mapValues(_.prior).toMap ++
         unrecorded.keysIterator.map(position => position -> rows.read(position).map(ByteString(_)))
 
-    val (changesetUpdates, prunedHeights, prunedTo) = {
+    val (changesetUpdates, prunedHeights, prunedTo) =
       val pruned = if skipped.isDefined then pruningThrough(block) else pruning(block, finalized)
       // The deletes come before the record: a batch applies its updates in order, and no delete may follow the write
       // of a key it names.
       val moved = pruned.movedTo.toSeq.flatMap(appState.putChangesetPrunedTo(_).updates)
       (pruned.deletes ++ record.toSeq.flatMap(changesets.recordUpdates) ++ moved, pruned.heights, pruned.reached)
-    }
 
     val updates: Seq[DataUpdate] =
       extra.toSeq.flatMap(_.updates) ++ rows.rowUpdates(written) ++ changesetUpdates ++

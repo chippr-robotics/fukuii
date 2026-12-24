@@ -353,7 +353,9 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
         again.imports() shouldBe 60 - at
         again.closes()
         // what a reversed block left is there only where this node kept the move that reversed it
-        sameAs(withoutRedo(expected), withoutRedo(dump(crashed)))
+        val after = dump(crashed)
+        sameAs(withoutRedo(expected), withoutRedo(after))
+        (after.toSet -- expected.toSet) shouldBe empty
       }
   }
 

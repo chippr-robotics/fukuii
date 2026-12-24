@@ -142,8 +142,8 @@ final private[pathstate] case class AncestorWindow(anchor: BlockRef, ancestors: 
 
 private[pathstate] object AncestorWindow:
 
-  /** The window of `anchor`, by a walk of the headers of its records: until a record is not there, is below
-    * `prunedTo`, is a tombstone or cannot be read, or `maxHops` are made.
+  /** The window of `anchor`, by a walk of the headers of its records: until a record is not there, is below `prunedTo`,
+    * is a tombstone or cannot be read, or `maxHops` are made.
     */
   def of(
       records: ChangesetStorage,

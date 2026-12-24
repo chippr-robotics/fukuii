@@ -115,7 +115,9 @@ class StateLayoutGuardSpec extends AnyFlatSpec with Matchers:
       val source = EphemDataSource()
       val lost = new Opened(source, pathLive = true)
       lost.loadGenesis()
-      source.update(Seq(DataSourceUpdateOptimized(Namespaces.AppStateNamespace, Seq(DatabaseFormat.Key.getBytes("UTF-8")), Nil)))
+      source.update(
+        Seq(DataSourceUpdateOptimized(Namespaces.AppStateNamespace, Seq(DatabaseFormat.Key.getBytes("UTF-8")), Nil))
+      )
       lost.refusal.get should include("no database format")
       // and a hand-off refuses it too, before it looks at anything else of the state
       val state = lost.storages.pathStateStorage.get

@@ -7,9 +7,9 @@ import java.util.zip.CRC32C
 
 import org.apache.pekko.util.ByteString
 
-/** What a block's undo record says of one position: what it held before the block, and the CRC32C of what the block left
-  * there. The node the block left is '''not here''': `nextCrc` is `None` when the block left no row, and is never a reason to
-  * write one or to delete one going forward. That is a [[RedoRecord]]'s to say.
+/** What a block's undo record says of one position: what it held before the block, and the CRC32C of what the block
+  * left there. The node the block left is '''not here''': `nextCrc` is `None` when the block left no row, and is never
+  * a reason to write one or to delete one going forward. That is a [[RedoRecord]]'s to say.
   */
 final case class Undo(prior: Option[ByteString], nextCrc: Option[Int]):
   /** Whether `row` is what the block left. A CRC, against damage and not against design: the state root is what says a
@@ -66,9 +66,10 @@ final case class RedoRecord(
       nexts.size.toLong
     )
 
-/** The records of CF `v` (spec 018 data-model 4.2), version 2. '''The layout is frozen''': golden vectors pin it byte for
-  * byte, and any change to it raises the database's format number ([[com.chipprbots.ethereum.db.storage.DatabaseFormat]],
-  * data-model 4.4). Version 1 was never released and is refused.
+/** The records of CF `v` (spec 018 data-model 4.2), version 2. '''The layout is frozen''': golden vectors pin it byte
+  * for byte, and any change to it raises the database's format number
+  * ([[com.chipprbots.ethereum.db.storage.DatabaseFormat]], data-model 4.4). Version 1 was never released and is
+  * refused.
   *
   * {{{
   * key:    kind(1) | blockNumber(8) | blockHash(32)
@@ -85,8 +86,8 @@ final case class RedoRecord(
   * bytes compared unsigned, and unique. The CRC is CRC32C (Castagnoli) of every byte before it. The number comes first
   * in the key after the kind, so the records of a range of heights are one range of keys.
   *
-  * The codec checks '''structure only''': what it rejects is listed in [[BlockDiffCodec.Rejection]]. It does not ask whether
-  * a node is large enough to be stored or whether a prior differs from its next: those are the writer's rules
+  * The codec checks '''structure only''': what it rejects is listed in [[BlockDiffCodec.Rejection]]. It does not ask
+  * whether a node is large enough to be stored or whether a prior differs from its next: those are the writer's rules
   * ([[BlockDiff.validate]]). What it accepts it re-encodes to the same bytes, which is why a length written in more
   * bytes than it needs is refused.
   */
@@ -164,8 +165,8 @@ object BlockDiffCodec:
 
   def crc32c(node: ByteString): Int = crc32c(node.toArray, 0, node.length)
 
-  /** The undo record of `diff`. A diff with no structure to write (a hash that is not 32 bytes, a number past 8 bytes, a
-    * tombstone with entries, an entry with neither side) is a bug in its writer and throws.
+  /** The undo record of `diff`. A diff with no structure to write (a hash that is not 32 bytes, a number past 8 bytes,
+    * a tombstone with entries, an entry with neither side) is a bug in its writer and throws.
     */
   def encode(diff: BlockDiff): Array[Byte] = encode(UndoRecord.of(diff))
 
@@ -222,9 +223,9 @@ object BlockDiffCodec:
   def encodedLength(diff: BlockDiff): Long =
     lengthWith(diff)(change => 1L + change.prior.fold(0L)(nodeLength) + change.next.fold(0L)(_ => CrcLength.toLong))
 
-  /** What a writer holds against its bound on a record's size before it decides to write one at all: the priors '''and the
-    * nexts''', though an undo record holds no next. A block whose changes are beyond the bound is a tombstone whichever of
-    * the two sides makes it so, and a redo record is then never beyond a bound its undo was within.
+  /** What a writer holds against its bound on a record's size before it decides to write one at all: the priors '''and
+    * the nexts''', though an undo record holds no next. A block whose changes are beyond the bound is a tombstone
+    * whichever of the two sides makes it so, and a redo record is then never beyond a bound its undo was within.
     */
   def boundedLength(diff: BlockDiff): Long =
     lengthWith(diff)(change => 2L + change.prior.fold(0L)(nodeLength) + change.next.fold(0L)(nodeLength))
@@ -340,8 +341,7 @@ object BlockDiffCodec:
       if record(0) != Version then refuse(Rejection.UnknownVersion, s"version ${record(0) & 0xff}")
       if record.length < HeaderLength + 1 + CrcLength then
         refuse(Rejection.Truncated, s"${record.length} bytes cannot hold a record")
-      if record(1) != UndoKind && record(1) != RedoKind then
-        refuse(Rejection.UnknownKind, s"kind ${record(1) & 0xff}")
+      if record(1) != UndoKind && record(1) != RedoKind then refuse(Rejection.UnknownKind, s"kind ${record(1) & 0xff}")
       if record(1) != kind then
         refuse(Rejection.KeyMismatch, s"kind ${record(1) & 0xff} under a key of kind ${kind & 0xff}")
       val flags = record(2) & 0xff

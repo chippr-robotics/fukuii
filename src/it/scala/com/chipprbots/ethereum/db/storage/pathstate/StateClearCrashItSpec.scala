@@ -96,6 +96,7 @@ class StateClearCrashItSpec extends AnyFlatSpec with Matchers:
           appState.getSnapSyncPivotBlock() shouldBe None
           appState.getBestBlockInfo() shouldBe BlockInfo(GenesisHash, 0)
           appState.getStateLayout() shouldBe Some(StateLayout.PathLive2)
+          appState.getDatabaseFormat() shouldBe Some("1")
           appState.getStateEscalationLast() shouldBe Some(Escalation)
           HealInvariant.isEmpty(appState, Some(new PathNodeStorage(source))) shouldBe true
       finally source.close()

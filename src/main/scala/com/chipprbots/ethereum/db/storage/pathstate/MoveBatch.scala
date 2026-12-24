@@ -102,8 +102,8 @@ final private[pathstate] class MoveBatch(
 
   private def corrupt(detail: String): Nothing = throw new ReorgTooDeep(ReorgRefusal.Corrupt, detail)
 
-  /** The complete undo record of `block` on `parent`, held to both: the plan read its header, and the state lock has been
-    * held since the anchor and the epoch were found to be the plan's, so a record that is not this is corruption.
+  /** The complete undo record of `block` on `parent`, held to both: the plan read its header, and the state lock has
+    * been held since the anchor and the epoch were found to be the plan's, so a record that is not this is corruption.
     */
   private def complete(block: BlockRef, parent: BlockRef): UndoRecord =
     undoOf(block) match

@@ -412,7 +412,9 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       // the transactions the two third blocks share are found in the one that is canonical
       txs.foreach(tx => on.lookup(tx) shouldBe Some(chain(2).header.hash.value))
       // every block of both branches keeps its record
-      (chain :+ competing).foreach(block => on.records.undoOf(block.header.hash.value).map(_.isRight) shouldBe Some(true))
+      (chain :+ competing).foreach(block =>
+        on.records.undoOf(block.header.hash.value).map(_.isRight) shouldBe Some(true)
+      )
     }
 
   it should "keep the index, the pointer and the lookups those of the state's block after each batch of a move across" taggedAs

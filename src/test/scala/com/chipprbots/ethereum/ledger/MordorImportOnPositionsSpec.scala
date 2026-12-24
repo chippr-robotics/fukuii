@@ -131,7 +131,9 @@ class MordorImportOnPositionsSpec extends AnyFlatSpec with Matchers:
           records
             .undoOf(header.hash.value)
             .flatMap(_.toOption)
-            .map(_.diffOver(p => (if p.owner.isEmpty then accounts else storage).get(ByteString(p.rowKey))).validate) shouldBe
+            .map(
+              _.diffOver(p => (if p.owner.isEmpty then accounts else storage).get(ByteString(p.rowKey))).validate
+            ) shouldBe
             Some(Nil)
         }
         miners += header.beneficiary

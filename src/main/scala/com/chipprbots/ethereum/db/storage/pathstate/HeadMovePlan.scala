@@ -115,10 +115,16 @@ object HeadMovePlan extends LazyLogger:
   trait Sources:
 
     /** The header of the undo record of a block: `None` when there is none. */
-    def undoHeader(number: BigInt, blockHash: ByteString): Option[Either[BlockDiffCodec.Rejected, BlockDiffCodec.Header]]
+    def undoHeader(
+        number: BigInt,
+        blockHash: ByteString
+    ): Option[Either[BlockDiffCodec.Rejected, BlockDiffCodec.Header]]
 
     /** The header of the redo record of a block, which it has once it was reversed. */
-    def redoHeader(number: BigInt, blockHash: ByteString): Option[Either[BlockDiffCodec.Rejected, BlockDiffCodec.Header]]
+    def redoHeader(
+        number: BigInt,
+        blockHash: ByteString
+    ): Option[Either[BlockDiffCodec.Rejected, BlockDiffCodec.Header]]
 
     /** The layer kept of the executed block `block`, if one is. */
     def layer(block: BlockRef): Option[ForwardLayer]

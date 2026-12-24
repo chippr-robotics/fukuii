@@ -87,11 +87,16 @@ class ChangesetColumnFamilySpec extends AnyFlatSpec with Matchers:
       RocksDbDataSource(config(directory), Namespaces.nsSeq).close()
       // what RocksDB says it opened each family with
       val options = directory.listFiles().filter(_.getName.startsWith("OPTIONS-")).maxBy(_.getName)
-      val families = Files.readString(options.toPath).split("\\[CFOptions \"").drop(1).map { section =>
-        val name = section.takeWhile(_ != '"')
-        val set = section.linesIterator.takeWhile(!_.startsWith("[TableOptions")).map(_.trim).toSet
-        name -> (set("compression=kLZ4Compression"), set("bottommost_compression=kLZ4Compression"))
-      }.toMap
+      val families = Files
+        .readString(options.toPath)
+        .split("\\[CFOptions \"")
+        .drop(1)
+        .map { section =>
+          val name = section.takeWhile(_ != '"')
+          val set = section.linesIterator.takeWhile(!_.startsWith("[TableOptions")).map(_.trim).toSet
+          name -> (set("compression=kLZ4Compression"), set("bottommost_compression=kLZ4Compression"))
+        }
+        .toMap
       families("v") shouldBe (true, true)
       families.size shouldBe Namespaces.nsSeq.size + 1
       families.removed("v").values.toSet shouldBe Set((true, false))

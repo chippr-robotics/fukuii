@@ -191,7 +191,8 @@ class HeadMovePlanSpec extends AnyFlatSpec with Matchers with LayerChains with P
   it should "be applied from its records only where it has both: an undo record alone does not say what the block left" taggedAs
     (UnitTest, ConsensusTest) in {
       val unreadable = Left(BlockDiffCodec.Rejected(BlockDiffCodec.Rejection.BadCrc, "a bit flipped"))
-      val redos: Seq[(String, BlockDiffCodec.Header => Option[Either[BlockDiffCodec.Rejected, BlockDiffCodec.Header]])] =
+      val redos
+          : Seq[(String, BlockDiffCodec.Header => Option[Either[BlockDiffCodec.Rejected, BlockDiffCodec.Header]])] =
         Seq(
           "none" -> (_ => None),
           "unreadable" -> (_ => Some(unreadable)),

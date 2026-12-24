@@ -47,7 +47,6 @@ extension (records: ChangesetStorage)
     write(ChangesetStorage.redoKey(redo.number, redo.blockHash), BlockDiffCodec.encode(redo))
 
 extension (undo: UndoRecord)
-
   /** The whole diff the record is of, its nexts read from `after`, the rows of the state the block left: each must have
     * the checksum the record gives.
     */

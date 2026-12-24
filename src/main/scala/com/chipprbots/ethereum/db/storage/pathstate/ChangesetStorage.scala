@@ -31,8 +31,8 @@ final class ChangesetStorage(val dataSource: DataSource):
   def recordUpdates(diff: BlockDiff)(using StateLockHeld): Seq[DataSourceUpdateOptimized] =
     Seq(written(undoKey(diff.number, diff.blockHash), BlockDiffCodec.encode(diff)))
 
-  /** The updates that record what a reversed block left, already encoded (its size is held to a bound first). It belongs
-    * in the batch that reverses the block.
+  /** The updates that record what a reversed block left, already encoded (its size is held to a bound first). It
+    * belongs in the batch that reverses the block.
     */
   def redoUpdates(number: BigInt, blockHash: ByteString, encoded: Array[Byte])(using
       StateLockHeld

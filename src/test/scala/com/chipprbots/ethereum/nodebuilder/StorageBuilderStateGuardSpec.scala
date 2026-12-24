@@ -97,7 +97,10 @@ class StorageBuilderStateGuardSpec extends AnyFlatSpec with Matchers:
       val dir = Files.createTempDirectory("storage-builder-stamped")
       try
         val unified = over(dir, guard = true)
-        unified.storagesInstance.storages.appStateStorage.put(StateLayout.Key, StateLayout.PathLive2).and(unified.storagesInstance.storages.appStateStorage.markDatadirCreated(countsExact = false)).commit()
+        unified.storagesInstance.storages.appStateStorage
+          .put(StateLayout.Key, StateLayout.PathLive2)
+          .and(unified.storagesInstance.storages.appStateStorage.markDatadirCreated(countsExact = false))
+          .commit()
         unified.storagesInstance.dataSource.close()
 
         val refused = intercept[StateLayoutGuard.Refused](over(dir, guard = false).storagesInstance)

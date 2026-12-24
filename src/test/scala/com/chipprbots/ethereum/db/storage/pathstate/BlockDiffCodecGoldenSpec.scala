@@ -17,10 +17,10 @@ import com.chipprbots.ethereum.testing.Tags.*
   * one-way door''': these bytes are what a datadir holds, and a change to them raises the database's format number.
   *
   * The vectors are the files `baselines/changeset-v2-*.hex`, written by `ChangesetVectorsV2.java`, which shares no code
-  * with the codec. Each is decoded and compared field by field with the construction of data-model 4.3, encoded again to
-  * the same bytes, and its checksum derived here with `java.util.zip.CRC32C`. The further values (an empty record, the
-  * three widths of a length, records of 200 entries over both tries) were computed by a third implementation, in Python.
-  * The files `blockdiff-golden-v*.hex` are version 1's, which is refused.
+  * with the codec. Each is decoded and compared field by field with the construction of data-model 4.3, encoded again
+  * to the same bytes, and its checksum derived here with `java.util.zip.CRC32C`. The further values (an empty record,
+  * the three widths of a length, records of 200 entries over both tries) were computed by a third implementation, in
+  * Python. The files `blockdiff-golden-v*.hex` are version 1's, which is refused.
   */
 class BlockDiffCodecGoldenSpec extends AnyFlatSpec with Matchers:
 
@@ -206,9 +206,7 @@ class BlockDiffCodecGoldenSpec extends AnyFlatSpec with Matchers:
         (undo.length, redo.length) shouldBe (size, size)
         (tail(undo), tail(redo)) shouldBe (undoCrc, redoCrc)
         // header 139, count 1, tag 1, key length 1, key 1, shape or presence 1: the length starts at 144
-        Seq(undo, redo).foreach(bytes =>
-          Hex.toHexString(bytes.slice(144, 144 + encoded.length / 2)) shouldBe encoded
-        )
+        Seq(undo, redo).foreach(bytes => Hex.toHexString(bytes.slice(144, 144 + encoded.length / 2)) shouldBe encoded)
       }
     }
   }

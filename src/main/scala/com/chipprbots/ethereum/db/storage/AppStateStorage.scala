@@ -73,14 +73,15 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
   def getDatabaseFormat(): Option[String] = get(Keys.DatabaseFormat)
 
   /** The height the changeset records have been pruned up to (spec 018 data-model 4.5): every height below it has had
-    * its records deleted, or never had one. `None` on a datadir no block has been committed to in place. Whoever
-    * reads the records takes one below it for gone, whether or not its bytes are.
+    * its records deleted, or never had one. `None` on a datadir no block has been committed to in place. Whoever reads
+    * the records takes one below it for gone, whether or not its bytes are.
     */
   def getChangesetPrunedTo(): Option[BigInt] = get(Keys.StateChangesetPrunedTo).map(BigInt(_))
 
   /** The removal of everything that says this datadir holds a state on the unified layout: the anchor, the layout stamp
-    * and the count of pruned changeset records. The database's format stays: it is not the state's. It belongs in the batch that deletes every row and every record, and
-    * nowhere else: [[pathstate.PathStateStorage.destroyStateForNewGenesis]], which only test mode may call.
+    * and the count of pruned changeset records. The database's format stays: it is not the state's. It belongs in the
+    * batch that deletes every row and every record, and nowhere else:
+    * [[pathstate.PathStateStorage.destroyStateForNewGenesis]], which only test mode may call.
     */
   private[storage] def removeStateMarks(): DataSourceBatchUpdate =
     update(
@@ -711,11 +712,10 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
     remove(Keys.RefCountsExact)
 
   /** The write that follows a datadir's genesis being stored for the first time: who created it, the database's format
-    * ([[DatabaseFormat]]), and, when
-    * `countsExact`, that its counts are exact. One write, so a crash cannot leave one without the other. `countsExact`
-    * is what the genesis load says (`GenesisDataLoader.countsExact`): a genesis that puts a shared subtree under two
-    * accounts counts it once, and its datadir is left unstamped. A crash between the genesis and this write leaves a
-    * datadir with no stamp, which only costs it the reclaiming of dead nodes.
+    * ([[DatabaseFormat]]), and, when `countsExact`, that its counts are exact. One write, so a crash cannot leave one
+    * without the other. `countsExact` is what the genesis load says (`GenesisDataLoader.countsExact`): a genesis that
+    * puts a shared subtree under two accounts counts it once, and its datadir is left unstamped. A crash between the
+    * genesis and this write leaves a datadir with no stamp, which only costs it the reclaiming of dead nodes.
     *
     * It also sets the chain-weight marker (#1654): the only stored weight is the genesis's own difficulty, and import
     * derives every later one from its parent. A crash before this write costs one `ChainWeightReconcile` pass.

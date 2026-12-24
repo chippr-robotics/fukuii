@@ -11,8 +11,8 @@ import com.chipprbots.ethereum.db.storage.pathstate.BlockDiffCodec.Rejection
 import com.chipprbots.ethereum.mpt.NibblePath
 import com.chipprbots.ethereum.testing.Tags.*
 
-/** Spec 018 Track C, T067: the changeset records of CF `v` (data-model 4.1, 4.5): a record under its kind,
-  * its block's height and its hash, and pruning below a floor, on `EphemDataSource` and on RocksDB.
+/** Spec 018 Track C, T067: the changeset records of CF `v` (data-model 4.1, 4.5): a record under its kind, its block's
+  * height and its hash, and pruning below a floor, on `EphemDataSource` and on RocksDB.
   */
 class ChangesetStorageSpec extends AnyFlatSpec with Matchers:
   import PathStateTestKit.dataSources
@@ -128,7 +128,11 @@ class ChangesetStorageSpec extends AnyFlatSpec with Matchers:
             dataSource.update(storage.redoUpdates(block.number, block.blockHash, BlockDiffCodec.encode(redo(block))))
           }
           def left: Set[(BigInt, Boolean, Boolean)] = blocks.map { block =>
-            (block.number, storage.undoOf(block).isDefined, storage.redoUncached(block.number, block.blockHash).isDefined)
+            (
+              block.number,
+              storage.undoOf(block).isDefined,
+              storage.redoUncached(block.number, block.blockHash).isDefined
+            )
           }.toSet
           def from(height: Int): Set[(BigInt, Boolean, Boolean)] =
             (1 to 10).map(n => (BigInt(n), n >= height, n >= height)).toSet

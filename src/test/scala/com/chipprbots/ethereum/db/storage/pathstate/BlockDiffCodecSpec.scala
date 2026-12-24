@@ -184,7 +184,11 @@ class BlockDiffCodecSpec extends AnyFlatSpec with Matchers:
   it should "read the three shapes there are, and a next that is present as its checksum alone" taggedAs UnitTest in {
     val position = PositionKey.at(None, NibblePath(0xa))
     def entry(after: Int*): Undo =
-      BlockDiffCodec.decodeUndo(key, record(bytes(0x01, 0x01, 0x01, 0x1a) ++ bytes(after*))).toOption.get.entries(position)
+      BlockDiffCodec
+        .decodeUndo(key, record(bytes(0x01, 0x01, 0x01, 0x1a) ++ bytes(after*)))
+        .toOption
+        .get
+        .entries(position)
     val node = ByteString(0xc2, 0x01, 0x02)
     val crc = 0x91d0ee6d
     entry(0x01, 0x03, 0xc2, 0x01, 0x02) shouldBe Undo(Some(node), None)
@@ -277,7 +281,10 @@ class BlockDiffCodecSpec extends AnyFlatSpec with Matchers:
     )
     // the largest number the record holds
     val last = good.copy(number = BlockDiff.MaxNumber)
-    BlockDiffCodec.decodeUndo(BlockDiffCodec.key(0x01, last.number, last.blockHash), BlockDiffCodec.encode(last)) shouldBe
+    BlockDiffCodec.decodeUndo(
+      BlockDiffCodec.key(0x01, last.number, last.blockHash),
+      BlockDiffCodec.encode(last)
+    ) shouldBe
       Right(UndoRecord.of(last))
   }
 

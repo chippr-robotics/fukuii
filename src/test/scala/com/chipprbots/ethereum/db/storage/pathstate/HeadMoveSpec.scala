@@ -1307,7 +1307,9 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
 
   it should "take the head to a branch and back, deeper than 64 blocks, under archive; and be kept there" taggedAs
     (UnitTest, ConsensusTest) in {
-      val net = new Net(CommitSettings(maxBlocksPerMove = 64))
+      // three blocks is what `basic` would keep here
+      val archive = new RetentionPolicy(StateConfig.Mode.Archive, (_, _) => 3)
+      val net = new Net(CommitSettings(maxBlocksPerMove = 64, retention = archive))
       val fork = net.inPlace(net.chain.first, slots(alice, 99 -> 1))
       val ours = grown(fork, (1 to 70).map(i => Seq(account(dave, i, i), slots(alice, 1 -> i))))((p, txs) =>
         net.inPlace(p, txs*)
@@ -1321,8 +1323,8 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
         val over = net.moved(theirs.last)
         (over.reversed, over.applied, over.recorded) shouldBe (70, theirs.size, 0)
         net.holds(theirs.last)
-      // archive deletes no record, of either kind
-      net.inPlace(theirs.last, slots(carol, 1 -> 1))
+      // archive deletes no record, of either kind, however far the head goes on
+      grown(theirs.last, (1 to 40).map(i => Seq(account(dave, 200 + i, i))))((p, txs) => net.inPlace(p, txs*))
       (ours ++ theirs).foreach(block => redoOf(net, block) should not be empty)
     }
 
@@ -1564,4 +1566,23 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
       net.holds(head)
       net.moved(jumped)
       net.holds(jumped)
+    }
+
+  it should "keep 512 blocks where nothing is finalized, by the policy a node has, and the head goes back that far" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val config = StateConfig(com.chipprbots.ethereum.utils.Config.config)
+      val policy = new RetentionPolicy(StateConfig.Mode.Basic, config.retained)
+      val net = new Net(CommitSettings(retention = policy, maxReorgDepth = config.retained))
+      val blocks =
+        grown(net.chain.first, (1 to 540).map(i => Seq(account(dave, i, i))))((p, txs) => net.inPlace(p, txs*))
+      val head = blocks.last
+      net.chain.appState.getChangesetPrunedTo() shouldBe Some(head.number - 511)
+      net.chain.records.keysOf(BlockDiffCodec.UndoKind) should have size 512
+      val deepest = blocks.find(_.number == head.number - 512).get
+      val beyond = blocks.find(_.number == head.number - 513).get
+      (the[ReorgTooDeep] thrownBy net.move(beyond)).reason shouldBe ReorgRefusal.Deep
+      net.moved(deepest).reversed shouldBe 512
+      net.holds(deepest)
+      net.moved(head).applied shouldBe 512
+      net.holds(head)
     }

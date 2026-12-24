@@ -209,8 +209,13 @@ class ReverseIndexSpec extends AnyFlatSpec with Matchers with LayerChains:
       // a record that is itself more than an index may hold is not decoded to find that out
       (the[StateUnavailable] thrownBy between(maxBytes = 64)).getMessage should include("the changeset record of block")
       chain.records.undoForWalk(refs.last.number, refs.last.hash, 64) shouldBe a[ChangesetStorage.Walked.TooLarge]
-      chain.records.undoForWalk(refs.last.number, refs.last.hash, Long.MaxValue) shouldBe a[ChangesetStorage.Walked.Read]
-      chain.records.undoForWalk(chain.first.number, chain.first.hash, Long.MaxValue) shouldBe ChangesetStorage.Walked.Absent
+      chain.records
+        .undoForWalk(refs.last.number, refs.last.hash, Long.MaxValue) shouldBe a[ChangesetStorage.Walked.Read]
+      chain.records.undoForWalk(
+        chain.first.number,
+        chain.first.hash,
+        Long.MaxValue
+      ) shouldBe ChangesetStorage.Walked.Absent
       (the[StateUnavailable] thrownBy
         ReverseIndex.between(
           chain.records,

@@ -12,8 +12,8 @@ import com.chipprbots.ethereum.db.storage.pathstate.StateLayout
   * finds such a write under a number it takes for its own.
   *
   * The number is written with the genesis, in the write that says who created the database
-  * ([[AppStateStorage.markDatadirCreated]]). Every database begins with one: a sync and a checkpoint start from a stored
-  * genesis, and the hand-off of a sync refuses a database without the number.
+  * ([[AppStateStorage.markDatadirCreated]]). Every database begins with one: a sync and a checkpoint start from a
+  * stored genesis, and the hand-off of a sync refuses a database without the number.
   */
 object DatabaseFormat:
 
