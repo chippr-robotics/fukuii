@@ -1286,8 +1286,8 @@ set again on 2026-11-30 (T293 done, T343 added), and the totals include them.
 ## B-1149: the state history of an archive node (1.0.0, added 2026-12-24)
 
 Design: data-model.md section 15, reviewed by `beacon` and `forge` on 2026-12-24 (B1 to B4, W1 to W5 there). Three PRs, in this order; PR 1 is under way. The totals above do not count these tasks.
-Every PR: tests first and failing first, `sbt pp` and `sbt formatCheck`, a changelog fragment, `Backlog: B-1149`. The three
-open questions of 15.12 are the user's; PR 1 depends on none of them.
+Every PR: tests first and failing first, `sbt pp` and `sbt formatCheck`, a changelog fragment, `Backlog: B-1149`. The user
+answered the three questions of 15.12 on 2026-12-24: archive in 1.0.0 is for ETC, Mordor and testnets; a held archive stops and waits; history begins where the node starts.
 
 ### PR 1: the format and everything that writes it (one-way door; signed by `vault`, `beacon`, `forge`)
 
@@ -1301,14 +1301,14 @@ Archive reads still go through the records after this PR, and every record is st
 - [ ] T349 `state.archive`, written in the genesis' and the hand-off's own batch; `min(X, F)` on a reversal (W2); the start rules and refusals of 15.8, `y` and `z` emptied whenever the key is absent (W1), `drop-history`; `y`, `z` and the key in every clear.
 - [ ] T349a The interlock of 15.3: the direct writers of `t` and `u` (`StorageOrderedApply`, `AccountTrieAssembly`, `HealResponseProcessing`, `TrieNodeHealingCoordinator`, `CheckpointImporter`) throw on an anchored archive. No point read for each row: a flag in memory. **[beacon]**
 - [ ] T350 The fixture `database-format-1-archive/` and its spec; data-model 4.4's list of covered families.
-- [ ] T351 **Measure before merge**: archive import of ETH 0 to 1.0M (time, size of `y` and `z`, bytes written) and 5,000 blocks at 2.42M (priors per block, compressed size); block size 16 against 32 KiB; **the key of 15.1 against the padded one with a filter on the whole position** (size, import time, cold seeks). If neighbouring versions do not compress, decide on the delta value **before** merging. Replace the estimates of 15.10 with the figures. ETC 2.2M to 2.7M when a chain file of it is at hand; it blocks nothing.
+- [ ] T351 **Measure before merge**: archive import of ETH 0 to 1.0M (time, size of `y` and `z`, bytes written) and 5,000 blocks at 2.42M (priors per block, compressed size); block size 16 against 32 KiB; **the key of 15.1 against the padded one with a filter on the whole position** (size, import time, cold seeks). If neighbouring versions do not compress, decide on the delta value **before** merging. Replace the estimates of 15.10 with the figures. ETC 2.2M to 2.7M when a chain file of it is at hand, and Mordor: they are what 1.0.0 promises, but PR 1 does not wait for them. ETH mainnet stays unmeasured.
 
 ### PR 2: reading and serving (after PR 1)
 
 - [ ] T351a The bounded seek in `DataSource`, `RocksDbDataSource`, `WriteBackDataSource` and `EphemDataSource`: honours removals in the overlay, takes an empty value as a row (15.10).
 - [ ] T352 Tests: the read rule against the oracle at every height; the root check; exclusion proofs at depth and through a node that went from stored to embedded and back; a hand-off hole in a trie replaced before it was read (B3); no unverified bytes from a history view (B4); a commit and a reversal between the seek and the live read; faults never placed on the anchor's row.
 - [ ] T353 The history view beside `StateView`; `PathStateStorage.viewBehind` and `viewInScope` use it in archive mode, with no permit; `stageOf` is untouched.
-- [ ] T354 RPC tests at depth for every method group of 15.9 **and for GraphQL**, `eth_getProof` verified against the header; the answer below the beginning. **[conduit]**
+- [ ] T354 RPC tests at depth for every method group of 15.9 **and for GraphQL**, `eth_getProof` verified against the header; the answer below the beginning, exact at its edge and naming the first block served. **[conduit]**
 - [ ] T355 Metrics: history rows and bytes written per block, seeks and live fallbacks per read, faults, the first block served. Log tag `[STATE-HISTORY]`.
 - [ ] T356 Live: the deep-read gate of 15.13.
 - [ ] T356a Live, proof of stake (B2): a post-Cancun chain followed with a consensus client in archive mode, with reorganisations, withdrawals, system contracts and EIP-6780 self-destructs, so that blocks go layer, promotion, `writeChunk`; every block read back. **[beacon]**
@@ -1316,7 +1316,7 @@ Archive reads still go through the records after this PR, and every record is st
 ### PR 3: fewer records, and guarding the archive (after PR 2)
 
 - [ ] T357 `state.archive.record-blocks`, 512 to 65,536, refused outside it (W4). It holds without finality, not capped by `retention.max-blocks`, and the depth of a move stays 65,536; **the batch of `pruningThrough` cut to 1,024 heights** (it would be 66,560); the history of a height is on disk before its record is pruned, never the other way round. Retention and the offline import's record skipping under `archive`; tests with a move back of 7,000 blocks, one above the bound, and T183's branch that forks below `view-reach`, still followed.
-- [ ] T358 `state.archive.allow-clear`: an escalation does not clear an archive (the user's decision, 15.12); the key names the refused branch and permits one clear (W5). On proof of work a held archive stops sealing and `getWork`, and `eth_syncing` and the health endpoint report it. Tests on both chains. **[beacon, forge]**
+- [ ] T358 `state.archive.allow-clear`: an escalation does not clear an archive: it stops and waits (the user, 15.12); the key names the refused branch and permits one clear (W5). On proof of work a held archive stops sealing and `getWork`, and `eth_syncing` and the health endpoint report it. Tests on both chains. **[beacon, forge]**
 - [ ] T359 The ancestor window at constant cost per commit, in both modes; `state.archive.view-reach` bounds fork executions only, and its comment in `state.conf` says so.
 - [ ] T360 Operator documentation: choosing archive, what a SNAP-synced archive holds and that a hole of its hand-off may be permanent (B3), disk figures from T351, going back to `basic`.
 - [ ] T361 Live: import ETH 0 to 1.0M again with PR 3, the deep-read gate again, and database size and import time against T351.

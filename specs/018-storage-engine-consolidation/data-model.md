@@ -2335,8 +2335,8 @@ D). For an archive that is years of history. So in archive mode the escalation s
 SYNCING, and asks the operator for `state.archive.allow-clear`. The clear of a genesis state as SNAP starts is not an escalation and is not held up.
 
 Two conditions on it (W5):
-- *On proof of work a held archive must not work on the lighter chain.* While it is held, sealing and `getWork` stop, and `eth_syncing` and the health endpoint say so. If that is not
-  in place, stopping the node is the honest alternative. Which of the two an archive does is the user's decision (15.12).
+- *On proof of work a held archive must not work on the lighter chain.* While it is held, sealing and `getWork` stop, and `eth_syncing` and the health endpoint say so. That it stops
+  and waits is the user's decision (15.12); T358 does not ship without these reports.
 - *`allow-clear` is one-shot and names what it is for*: its value is the hash of the refused branch's block as the log gives it, not a boolean left on. It permits that clear once; another branch, or a second refusal, asks again.
 
 *A deeper reversal is possible in principle*: scan `y` and `z`, and for each position take the first row above the fork. That is an offline tool for later;
@@ -2422,7 +2422,7 @@ They all pass through `BlockchainReader.stateAt`, `scratchStateAt` and `stateFor
   and `StateRead.ReadingPermits` goes on bounding executions.
 - **The ancestor window** stays, for forward layers and fork executions only, with the reach it has (1,024 under `archive`, 512 under `basic`). It is copied at every commit, in both modes. It becomes a structure
   that adds at one end, drops at the other and finds a block by its height, so a commit costs the same whatever the reach.
-- **Below the beginning** an RPC is answered as a state that is not held (`JsonRpcError.StateNotHeld`), and the log names the first block served.
+- **Below the beginning** an RPC is answered as a state that is not held (`JsonRpcError.StateNotHeld`), and **the message names the first block served**, from `state.archive`. The refusal is exact: the block the history begins at is answered, the one below it is not.
 
 ### 15.10 Cost
 
@@ -2447,8 +2447,8 @@ in `v` they lie a record apart. **It is not measured.** PR 1 measures it before 
 suggests up to 1 MB of priors a block. Over 400,000 blocks that is **up to a few hundred GB before compression**: an order of magnitude, from runs that were not
 made to measure it. PR 1 measures 5,000 blocks there.
 
-**ETH mainnet today.** With the unmeasured figure of 4.6 (10,000 nodes of 250 bytes a block): 2.5 MB of priors a block, 18 GB a day, 6 to 7 TB a year, all raw.
-An archive of all of mainnet is not a claim 1.0.0 should make until this is measured.
+**ETH mainnet today: unmeasured, and no promise of 1.0.0** (15.12). With the unmeasured figure of 4.6 (10,000 nodes of 250 bytes a block): 2.5 MB of priors a block, 18 GB a day, 6 to 7 TB a year, all raw.
+Nothing in the layout rules such an archive out.
 
 **Import time.** Records cost the archive import 850 s in 1.0M blocks. The history writes as many bytes, in some tens of small rows a block instead of one, and
 unlike `v` they arrive out of order and are compacted: 3 to 6 times rewritten at this size, more at terabytes, against once. Rule 2 adds a point read per created node.
@@ -2484,10 +2484,12 @@ The key is lowered only after the rows are there, so a builder killed half way l
 range tombstone the brief describes is not in the code. Records are kept for 65,536 blocks and not at the normal retention (15.6). The prefix
 filter on the position depends on a padded key (15.1, 15.10). There are two families and not one, as there are two live ones. An archive's escalation waits for the operator (15.6). The saving on disk is likely but not certain (15.10).
 
-**Open, for the user.** None of them changes the format, and PR 1 depends on none.
-1. Is archive mode on ETH mainnet promised in 1.0.0, or named as unmeasured (15.10)?
-2. Does an archive that would have to give its state up stop and wait for the operator (15.6)? For a validator that means missed duties until someone acts; on proof of work, that sealing stops.
-3. Does the history of a SNAP-synced archive begin at its pivot? "Any depth" needs the chain executed from genesis: on ETH, an offline import of chain files and then a consensus client.
+**Decided by the user, 2026-12-24** (relayed by the coordinator, in the user's words). None changes the format.
+1. *Scope of archive mode in 1.0.0*: "etc, mordor, testnets with assumption the model scales to eth mainnet". The gates and the cost measurements are of ETC, Mordor and testnets. An archive of ETH
+   mainnet is not promised in 1.0.0, and nothing in the layout may rule it out: its figures in 15.10 stay, marked unmeasured.
+2. *An archive that cannot follow its chain*: "yes stop and wait". Where another node would clear its state and sync again, an archive stops and waits for its operator, on the conditions of 15.6: sealing and `getWork`
+   stop, `eth_syncing` and the health endpoint report it, and `allow-clear` is one-shot and bound to the refused branch.
+3. *An archive synced by SNAP*: "yes history begins where the node starts". It serves the history from its start block. Below that block a read is refused exactly, and the message says where the history begins (15.9).
 
 **Settled by the reviews of 2026-12-24** (`beacon`, `forge`)
 - The key (15.1) and the read rule with the root row as the canonical check (15.2) hold.
