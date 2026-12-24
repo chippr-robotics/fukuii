@@ -31,6 +31,7 @@ import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.PendingSource
 import com.chipprbots.ethereum.jsonrpc.ProofService.GetProofRequest
+import com.chipprbots.ethereum.jsonrpc.ProofService.ProofAccount
 import com.chipprbots.ethereum.jsonrpc.ProofService.StorageProofKey
 import com.chipprbots.ethereum.jsonrpc.TraceService
 import com.chipprbots.ethereum.ledger.BlockExecution
@@ -38,7 +39,6 @@ import com.chipprbots.ethereum.ledger.BlockValidation
 import com.chipprbots.ethereum.ledger.HeaderTrustingBlockExecution
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Config
-import com.chipprbots.ethereum.jsonrpc.ProofService.ProofAccount
 
 /** The execution-apis test chain of hive's rpc-compat simulator ([[RpcCompatNode]]) imported twice from its genesis, on
   * a hash store and on the unified layout, and what asks both the same: the JSON-RPC controller, and the services it is
