@@ -489,6 +489,37 @@ class RocksDbDataSource(
         throw RocksDbDataSourceException(s"scanRange failed for namespace $namespace", error)
     finally dbLock.readLock().unlock()
 
+  /** One seek, bounded above, so that it stops at the end of the range however many deleted keys lie behind it. The
+    * iterator that finds nothing is asked why: a failed read must not pass for an empty range.
+    */
+  override def firstInRange(
+      namespace: Namespace,
+      fromKey: Array[Byte],
+      toKeyExclusive: Array[Byte]
+  ): Option[(Array[Byte], Array[Byte])] =
+    dbLock.readLock().lock()
+    try
+      assureNotClosed()
+      // closed in the other order: the iterator reads through the options, and they through the bound
+      withResources(new Slice(toKeyExclusive)) { bound =>
+        withResources(new ReadOptions()) { options =>
+          options.setVerifyChecksums(rocksDbConfig.verifyChecksums).setIterateUpperBound(bound)
+          val it = db.newIterator(handles(namespace), options)
+          try
+            it.seek(fromKey)
+            if it.isValid then Some((it.key(), it.value()))
+            else
+              it.status()
+              None
+          finally it.close()
+        }
+      }
+    catch
+      case error: RocksDbDataSourceClosedException => throw error
+      case NonFatal(error) =>
+        throw RocksDbDataSourceException(s"firstInRange failed for namespace $namespace", error)
+    finally dbLock.readLock().unlock()
+
   /** [[update]] or [[updateSync]] for a large batch of about `payloadBytes`: its memory is reserved at once, where a
     * batch that grows doubles, and holds the old copy beside the new one while it does (B-1128).
     */
