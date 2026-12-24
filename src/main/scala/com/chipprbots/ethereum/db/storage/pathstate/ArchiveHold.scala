@@ -21,21 +21,30 @@ import com.chipprbots.ethereum.utils.Hex
   *   the chain at, on proof of stake the head the consensus client named as the hold began. '''Its hash is what an
   *   operator permits a clear with''' (`state.archive.allow-clear`)
   * @param totalDifficulty
-  *   on proof of work, the weight of the refused branch as it was last written: the hold ends by itself when the head
-  *   is no lighter. None on proof of stake, where a fork choice that is followed ends it
+  *   on proof of work, the weight of the refused branch as it was last written: what the head is measured by. None on
+  *   proof of stake, where the head the consensus client names is
+  * @param clearedBefore
+  *   on proof of work, whether the state was given up for this branch before, by the rule of the guard of the
+  *   escalations (any block of the branch, not its name alone), as of the last time it was refused
+  * @param reach
+  *   how many blocks the branch reaches above the block it leaves the chain at, where that, and nothing else, is what
+  *   it was refused for: more than `sync.max-ready-blocks-queue-size`, with a fork the records reach. A node that may
+  *   hold as many ready follows it
   */
 final case class ArchiveHold(
     sinceMillis: Long,
     kind: EscalationKind,
     branch: GivenUpBranch,
     totalDifficulty: Option[BigInt],
-    why: String
+    why: String,
+    clearedBefore: Boolean = false,
+    reach: Option[BigInt] = None
 ):
   /** Whether its clear was made before: `state.archive.allow-clear` permits one. The records of the clears that were
     * made say so, which each clear writes in the batch that removes the hold.
     */
   def wasClearedFor(last: Option[StateEscalation], givenUp: Set[GivenUpBranch]): Boolean =
-    if totalDifficulty.isDefined then givenUp.exists(_.hash == branch.hash)
+    if totalDifficulty.isDefined then (clearedBefore && givenUp.nonEmpty) || givenUp.contains(branch)
     else last.exists(_.headHash == branch.hash)
 
 object ArchiveHold:
@@ -43,26 +52,32 @@ object ArchiveHold:
 
   private val Version = "v1"
   private val HashHexLength = 64
-  private val NoWeight = "-"
+  private val Absent = "-"
+  private val Cleared = "cleared"
 
   def encode(hold: ArchiveHold): String =
     s"$Version:${hold.sinceMillis}:${hold.kind.text}:${hold.branch.number}:" +
-      s"${Hex.toHexString(hold.branch.hash.toArray)}:${hold.totalDifficulty.fold(NoWeight)(_.toString)}:${hold.why}"
+      s"${Hex.toHexString(hold.branch.hash.toArray)}:${number(hold.totalDifficulty)}:" +
+      s"${if hold.clearedBefore then Cleared else Absent}:${number(hold.reach)}:${hold.why}"
+
+  private def number(value: Option[BigInt]): String = value.fold(Absent)(_.toString)
 
   /** The hold a stored value names. One this build cannot read throws: whoever asks takes the node for held. */
   def decode(value: String): ArchiveHold =
     def malformed: Nothing = throw new IllegalStateException(s"$Key is not a $Version hold: '$value'")
     def digits(text: String): Boolean = text.nonEmpty && text.forall(_.isDigit)
-    value.split(":", 7) match
-      case Array(Version, since, kind, number, hash, weight, why)
-          if digits(since) && digits(number) && hash.length == HashHexLength && (weight == NoWeight || digits(
-            weight
-          )) =>
+    def optional(text: String): Boolean = text == Absent || digits(text)
+    value.split(":", 9) match
+      case Array(Version, since, kind, number, hash, weight, cleared, reach, why)
+          if digits(since) && digits(number) && hash.length == HashHexLength && optional(weight) &&
+            optional(reach) && (cleared == Absent || cleared == Cleared) =>
         ArchiveHold(
           Try(since.toLong).getOrElse(malformed),
           EscalationKind.values.find(_.text == kind).getOrElse(malformed),
           GivenUpBranch(BigInt(number), Try(ByteString(Hex.decode(hash))).getOrElse(malformed)),
-          Option.when(weight != NoWeight)(BigInt(weight)),
-          why
+          Option.when(weight != Absent)(BigInt(weight)),
+          why,
+          clearedBefore = cleared == Cleared,
+          reach = Option.when(reach != Absent)(BigInt(reach))
         )
       case _ => malformed

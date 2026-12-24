@@ -559,6 +559,31 @@ class EthMiningServiceSpec
     syncingController.expectMsgType[SyncController.WrappedSyncProtocol].msg shouldBe a[SyncProtocol.MinedBlock]
     minedCount.get shouldBe 1
 
+  // B-1149 (forge F3): an archive that waits for its operator imports no block sealed on its chain
+  it should "answer false to eth_submitWork while an archive is held, count and import nothing, and take the work after" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val req: SubmitWorkRequest = SubmitWorkRequest(ByteString("nonce"), powHash, ByteString(Hex.decode("01" * 32)))
+    blockchainWriter.save(parentBlock, Nil, ChainWeight.totalDifficultyOnly(parentBlock.header.difficulty.value), true)
+    held = true
+    ethMiningService.submitWork(req).unsafeRunSync() shouldEqual Right(SubmitWorkResponse(false))
+    syncingController.expectNoMessage(300.millis)
+    minedCount.get shouldBe 0
+    ethMiningService.getWork(GetWorkRequest()).unsafeRunSync() shouldEqual
+      Left(JsonRpcError.LogicError(EthMiningService.NoWorkYet))
+    pendingTransactionsManager.expectNoMessage(200.millis)
+    // a miner's hashrate is counted as before
+    ethMiningService.submitHashRate(SubmitHashRateRequest(12, ByteString("id"))).unsafeRunSync() shouldEqual
+      Right(SubmitHashRateResponse(true))
+    ethMiningService.hashRate should have size 1
+
+    held = false
+    blockGenerator.getPrepared.expects(powHash).returning(Some(PendingBlock(block, Nil)))
+    ethMiningService.submitWork(req).unsafeRunSync() shouldEqual Right(SubmitWorkResponse(true))
+    syncingController.expectMsgType[SyncController.WrappedSyncProtocol].msg shouldBe a[SyncProtocol.MinedBlock]
+    minedCount.get shouldBe 1
+
   it should "give no work while the node is fenced, and build none (S5b-2)" taggedAs (
     UnitTest,
     RPCTest
@@ -1360,7 +1385,8 @@ class EthMiningServiceSpec
     val nodeSyncing = new java.util.concurrent.atomic.AtomicBoolean(false)
     lazy val syncingProbe: SyncingProbe = new SyncingProbe(
       cats.effect.IO(
-        if nodeSyncing.get then SyncProtocol.Status.Syncing(0, SyncProtocol.Status.Progress(1, 100), None)
+        if held then SyncProtocol.Status.Stopped("this archive waits for its operator")
+        else if nodeSyncing.get then SyncProtocol.Status.Syncing(0, SyncProtocol.Status.Progress(1, 100), None)
         else SyncProtocol.Status.NotSyncing
       ),
       cacheFor = 0.seconds
@@ -1397,6 +1423,9 @@ class EthMiningServiceSpec
     // the node's fence (spec 023 S5b-2): a test raises it
     val fence: FenceSignal = new FenceSignal
 
+    // whether the node is an archive that waits for its operator (B-1149)
+    @volatile var held: Boolean = false
+
     lazy val ethMiningService = new EthMiningService(
       blockchainReader,
       mining,
@@ -1408,7 +1437,8 @@ class EthMiningServiceSpec
       syncingProbe,
       () => clock,
       () => (minedCount.incrementAndGet(): Unit),
-      fence = fence
+      fence = fence,
+      held = () => held
     )
 
     // a reader of the `pending` tag on the same source as eth_getWork: they are asked for the one block (B-624)

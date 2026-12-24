@@ -19,6 +19,8 @@ import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.Withdrawal
+import com.chipprbots.ethereum.jsonrpc.EthInfoService
+import com.chipprbots.ethereum.jsonrpc.EthJsonMethodsImplicits.eth_syncing
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
@@ -37,12 +39,16 @@ import com.chipprbots.ethereum.utils.Logger
   * @param fence
   *   the node's fence (spec 023 S5b-3): while it is up every `engine_*` method but the two that read no chain state
   *   answers [[JsonRpcError.IngestFenced]] ([[EngineApiController.refusedWhileFenced]])
+  * @param syncingWhileHeld
+  *   what `eth_syncing` answers here while the node waits for its operator, an archive that cannot follow its chain
+  *   (B-1149); none where it does not
   */
 class EngineApiController(
     engineApiService: EngineApiService,
     jsonRpcControllerOpt: Option[com.chipprbots.ethereum.jsonrpc.JsonRpcController] = None,
     blockchainConfig: BlockchainConfig = com.chipprbots.ethereum.utils.Config.blockchains.blockchainConfig,
-    fence: FenceState = FenceState.Never
+    fence: FenceState = FenceState.Never,
+    syncingWhileHeld: () => Option[EthInfoService.SyncingStatus] = () => None
 ) extends Logger:
 
   private def reqId(request: JsonRpcRequest): JValue = request.id.getOrElse(JNull)
@@ -92,6 +98,18 @@ class EngineApiController(
         handleGetPayloadBodiesByRange(request, version = 1)
       case "engine_getPayloadBodiesByRangeV2" =>
         handleGetPayloadBodiesByRange(request, version = 2)
+      // B-1149: an archive that waits for its operator. The consensus client's fork choices are what ends that wait, and a
+      // client that finds its execution client failing may send it none: it is told of a node that is syncing, which is
+      // what its fork choices are answered. The public port says why the node does no work.
+      case "eth_syncing" if syncingWhileHeld().isDefined =>
+        IO(
+          JsonRpcResponse(
+            "2.0",
+            Some(eth_syncing.encodeJson(EthInfoService.SyncingResponse(syncingWhileHeld()))),
+            None,
+            reqId(request)
+          )
+        )
       // CL clients and hive tests send eth_* methods through the authrpc port.
       // Forward to the real JSON-RPC controller for proper responses.
       case method if method.startsWith("eth_") || method.startsWith("net_") || method.startsWith("web3_") =>

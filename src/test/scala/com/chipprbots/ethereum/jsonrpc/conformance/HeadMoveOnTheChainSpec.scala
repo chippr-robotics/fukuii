@@ -1537,7 +1537,11 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
         hash => blocks.find(_.header.hash.value == hash).map(_.header.number.value),
         () => System.currentTimeMillis(),
         _ => (),
-        _ => ()
+        _ => (),
+        chain = new ArchiveHolds.Chain:
+          def headNumber(): BigInt = on.reader.getBestBlockNumber
+          def hashAt(number: BigInt): Option[ByteString] = on.reader.getCanonicalHashByNumber(number).map(_.value)
+          def headWeight(): Option[BigInt] = None
       )
       val handedOn = new java.util.concurrent.atomic.AtomicInteger(0)
       val told = new java.util.concurrent.LinkedBlockingQueue[Boolean]()
@@ -1550,17 +1554,18 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
           if holds.onVerdict(request) then handedOn.incrementAndGet(): Unit
           told.put(true)
         ,
-        () => holds.followed()
+        holds.over
       )
       val (forty, fortyOne) = (blocks(39), blocks(40))
-      val recovery = new on.Recovery(
+      val failing = new java.util.concurrent.atomic.AtomicBoolean(true)
+      def recovering() = new on.Recovery(
         maxBlocks = 1,
         fails = block =>
-          Option.when(block.header.hash == forty.header.hash)(
+          Option.when(failing.get && block.header.hash == forty.header.hash)(
             BlockExecutionError.ValidationAfterExecError("a disk that returns another state")
           )
       )
-      val (newPayload, choose) = recoveringEngine(on, recovery, Some(watch))
+      val (newPayload, choose) = recoveringEngine(on, recovering(), Some(watch))
       Seq(forty, fortyOne).foreach(block => newPayload(block).status shouldBe PayloadStatus.Valid)
       Seq(fortyOne, forty).foreach(block => on.writer.dropForwardLayer(block.header.hash.value))
       (1 to 3).foreach { _ =>
@@ -1569,9 +1574,94 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
         holds.held.map(_.branch.hash) shouldBe Some(fortyOne.header.hash.value)
       }
       handedOn.get shouldBe 0
-      statusOf(choose(blocks(38))) shouldBe PayloadStatus.Valid
+      // beacon B1: VALID, and no move toward the head that is refused: the head itself, and an ancestor of it
+      Seq(38, 36).foreach { at =>
+        statusOf(choose(blocks(at))) shouldBe PayloadStatus.Valid
+        holds.held.map(_.branch.hash) shouldBe Some(fortyOne.header.hash.value)
+      }
+      // the fault mends: another recovery over the same datadir brings the head, which a fork choice then sets
+      failing.set(false)
+      val mended = recovering()
+      val (_, chooseAgain) = recoveringEngine(on, mended, Some(watch))
+      if statusOf(chooseAgain(fortyOne)) == PayloadStatus.Syncing then
+        mended.outcomes
+        statusOf(chooseAgain(fortyOne)) shouldBe PayloadStatus.Valid
       holds.held shouldBe None
+      handedOn.get shouldBe 0
     }
+
+  // B-1149 (beacon): refused at once, with no recovery asked for, and with the attributes of a payload
+  it should "hold an archive at a head it cannot reach, and build no payload on it" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
+    import com.chipprbots.ethereum.db.storage.pathstate.EscalationKind
+    val on = new Node(tuned =
+      config =>
+        config.copy(
+          pruning = config.pruning.copy(mode = StateConfig.Mode.Archive, history = 8),
+          archiveRecordBlocks = 8
+        )
+    )
+    blocks.take(39).foreach(on.imports)
+    val handedOn = new java.util.concurrent.ConcurrentLinkedQueue[EscalationWatch.Request]()
+    on.node.escalationRequests.set(request => handedOn.add(request): Unit)
+    val holds = on.node.archiveHolds.get
+    // a sibling chain that leaves this one at block 20, far below the records of 8 blocks
+    val side = (0 until 21).foldLeft(Vector(blocks(19))) { (made, _) =>
+      val parent = made.last
+      made :+ parent.copy(header =
+        parent.header.copy(
+          parentHash = parent.header.hash,
+          number = parent.header.number + 1,
+          extraData = ByteString("side".getBytes)
+        )
+      )
+    }
+    side.tail.foreach(block => on.writer.storeBlockByHashOnly(block).commit())
+    val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 1)
+    val engine = on.engine(
+      () => on.pathState.anchor.map(_.hash),
+      recovery = Some(recovery),
+      escalation = on.node.escalationWatch
+    )
+    given cats.effect.unsafe.IORuntime = cats.effect.unsafe.IORuntime.global
+    def choose(head: Block, attributes: Boolean) = engine
+      .forkchoiceUpdated(
+        ForkChoiceState(head.header.hash.value, ForkChoiceManager.ZeroHash, ForkChoiceManager.ZeroHash),
+        Option.when(attributes)(
+          com.chipprbots.ethereum.consensus.engine.PayloadAttributes(
+            timestamp = head.header.unixTimestamp.toLong + 12,
+            prevRandao = ByteString(new Array[Byte](32)),
+            suggestedFeeRecipient = com.chipprbots.ethereum.domain.Address(0)
+          )
+        )
+      )
+      .unsafeRunSync()
+      .toOption
+      .get
+    val head = side.last
+    Seq(false, true).foreach { attributes =>
+      val answer = choose(head, attributes)
+      (answer.payloadStatus.status, answer.payloadId) shouldBe ((PayloadStatus.Syncing, None))
+      recovery.outcomes
+      eventuallyHeld(holds) shouldBe Some((EscalationKind.Unreachable, head.header.hash.value))
+    }
+    // an ancestor of its own head: VALID, and it waits on
+    choose(blocks(36), attributes = true).payloadId shouldBe None
+    holds.held should not be empty
+    handedOn.isEmpty shouldBe true
+    on.reader.getBestBlockNumber shouldBe BigInt(39)
+    // what the consensus client is told of the sync meanwhile
+    holds.syncing.map(status => (status.currentBlock, status.highestBlock)) shouldBe Some((BigInt(39), BigInt(41)))
+  }
+
+  // the end of a recovery is told to the watch on the recovery's thread
+  private def eventuallyHeld(holds: com.chipprbots.ethereum.blockchain.sync.ArchiveHolds) =
+    val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20)
+    while holds.held.isEmpty && System.nanoTime() < deadline do Thread.onSpinWait()
+    holds.held.map(hold => (hold.kind, hold.branch.hash))
 
   it should "execute nothing for a chain longer than it covers, a missing body, or a head below no held state, and not try such a head again at once" taggedAs
     (UnitTest, ConsensusTest) in {

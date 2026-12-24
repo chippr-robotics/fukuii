@@ -24,9 +24,11 @@ import com.chipprbots.ethereum.ledger.StateRecovery.Outcome
   * @param request
   *   told each time the verdict is to escalate, with what it is for: the handler's (part 7), which decides whether it
   *   is acted on. It is told inside the watch's monitor, on the thread that fed the watch, and is to hand the work on
-  * @param followed
-  *   told each time a run is over: the head is where it should be, or the state was cleared. In the monitor as well, so
-  *   that it and `request` are told in the order things happened
+  * @param over
+  *   asked whether a run is over, each time something says it is: the head is where it should be, or the state was
+  *   cleared. Where the answer is no, nothing is: the count goes on, and so does the run (an archive that waits for its
+  *   operator, [[ArchiveHolds.over]]). In the monitor as well, so that it and `request` are told in the order things
+  *   happened
   */
 final class EscalationWatch(
     trigger: EscalationTrigger,
@@ -34,7 +36,7 @@ final class EscalationWatch(
     escalate: EscalationKind => Unit,
     said: (EscalationKind, String) => Unit,
     request: EscalationWatch.Request => Unit = _ => (),
-    followed: () => Unit = () => ()
+    over: EscalationWatch.End => Boolean = _ => true
 ):
   import EscalationWatch.*
 
@@ -51,7 +53,8 @@ final class EscalationWatch(
     */
   def ended(outcome: Outcome, head: String, askedIn: Long, hash: Option[ByteString] = None): Unit = synchronized {
     classify(outcome) match
-      case Signal.HeadMoved        => moved()
+      // what was recovered may be a head the node has since moved past: no head is said to be set by it
+      case Signal.HeadMoved        => val _ = moved(End.AtTheHead)
       case _ if askedIn != run     => ()
       case Signal.Nothing          => ()
       case Signal.Unreachable(why) => told(trigger.unreachable(), s"head $head cannot be reached: $why", hash, None)
@@ -87,17 +90,31 @@ final class EscalationWatch(
     )
   }
 
-  /** The head is where the consensus client named it: a fork choice answered VALID, however it came to be. */
-  def headMoved(): Unit = synchronized(moved())
+  /** The head is where the consensus client named it, though nothing was moved for it: a fork choice that names an
+    * ancestor of the head is answered VALID.
+    */
+  def headMoved(): Unit = synchronized { val _ = moved(End.AtTheHead) }
 
-  /** The state was cleared for a sync from scratch: what was counted is of a state that is gone. */
-  def stateCleared(): Unit = synchronized(moved())
+  /** A fork choice was followed: the head was set to block `number`. */
+  def headSet(number: BigInt): Unit = synchronized { val _ = moved(End.HeadSet(number)) }
 
-  private def moved(): Unit =
-    trigger.headMoved()
-    saying = None
-    run += 1
-    followed()
+  /** On proof of work: blocks became the head, and it is not known to be lighter than a branch that was refused.
+    * Whether the run is over with it.
+    */
+  def headMovedByWeight(): Boolean = synchronized(moved(End.ByWeight))
+
+  /** The state was cleared for a sync from scratch, or is the one such a sync ended with: what was counted is of a
+    * state that is gone.
+    */
+  def stateCleared(): Unit = synchronized { val _ = moved(End.StateReplaced) }
+
+  private def moved(end: End): Boolean =
+    val ended = over(end)
+    if ended then
+      trigger.headMoved()
+      saying = None
+      run += 1
+    ended
 
   private def told(verdict: Verdict, why: String, head: Option[ByteString], branch: Option[Branch]): Unit =
     verdict match
@@ -110,6 +127,22 @@ final class EscalationWatch(
           said(kind, why)
 
 object EscalationWatch:
+
+  /** What says that a run of refusals is over. */
+  enum End:
+    /** On proof of stake, the head named is the head or an ancestor of it, or its state is held: nothing says that the
+      * head moved.
+      */
+    case AtTheHead
+
+    /** On proof of stake, the head was set to block `number`. */
+    case HeadSet(number: BigInt)
+
+    /** On proof of work, the head moved. */
+    case ByWeight
+
+    /** The state the run was of is gone. */
+    case StateReplaced
 
   /** A verdict to give the state up, with what it is for.
     *
@@ -129,11 +162,15 @@ object EscalationWatch:
     *   again by, whatever the number index says. Walked only as far as it is needed
     * @param totalDifficulty
     *   its weight at the tip of what was refused
+    * @param reach
+    *   how far it reaches above the block it leaves the chain at, where it was refused for that alone
+    *   ([[com.chipprbots.ethereum.db.storage.pathstate.ReorgRefusal.BeyondTheFetch]])
     */
   final case class Branch(
       first: GivenUpBranch,
       lineage: () => Iterator[GivenUpBranch],
-      totalDifficulty: Option[BigInt] = None
+      totalDifficulty: Option[BigInt] = None,
+      reach: Option[BigInt] = None
   )
 
   /** A slot of the consensus layer: the least time a run of refused fork choices lasts is so many of them. */

@@ -1699,7 +1699,7 @@ class EngineApiService(
           case Right(()) =>
             // the node follows the head it was named: whatever it could not follow before is behind it (the head is
             // set even when the attributes that came with it are refused below)
-            escalationWatch.foreach(_.headMoved())
+            escalationWatch.foreach(watch => headHeader.map(_.number.value).fold(watch.headMoved())(watch.headSet))
             // The head is set: go-ethereum's `api.eth.SetSynced()`, which opens tx gossip from peers (eth/catalyst/api.go,
             // after SetCanonical and before the finalized/safe updates and payload building).
             txGossipGate.foreach(_.markSynced("forkchoiceUpdated set the head"))

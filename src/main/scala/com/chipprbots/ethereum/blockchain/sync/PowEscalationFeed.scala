@@ -197,7 +197,10 @@ final class PowEscalationFeed(
     val refusedBranch = EscalationWatch.Branch(
       GivenUpBranch(first.number.value, first.hash.value),
       () => lineage(headers, headerOf),
-      Some(of.totalDifficulty.value)
+      Some(of.totalDifficulty.value),
+      fault match
+        case deep: ReorgTooDeep => deep.reach
+        case _                  => None
     )
     classify(fault) match
       case Refusal.Unreachable => watch.branchUnreachable(refusedBranch, name, fault.getMessage)
@@ -262,9 +265,9 @@ final class PowEscalationFeed(
         of <- refused
         head <- headWeight()
       yield head < of
-      if !stillBehind.contains(true) then
-        refused = None
-        watch.headMoved()
+      // a branch stays refused until the watch says the run is over: an archive that waits for its operator says it is
+      // not where a weight is not known
+      if !stillBehind.contains(true) && watch.headMovedByWeight() then refused = None
 
 object PowEscalationFeed:
 
