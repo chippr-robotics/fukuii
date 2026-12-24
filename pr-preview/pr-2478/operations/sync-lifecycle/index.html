@@ -6519,7 +6519,7 @@ is fetched on demand from SNAP peers and import continues — occasional
 <h2 id="checkpoint-import-archive-format-version-2">Checkpoint import (archive format version 2)<a class="headerlink" href="#checkpoint-import-archive-format-version-2" title="Permanent link">&para;</a></h2>
 <p>Instead of SNAP, a fresh node can import a <code>.checkpoint</code> archive: <code>fukuii.sync.checkpoint-sync-file</code> (a path, <code>.gz</code>
 accepted) or <code>fukuii.sync.checkpoint-sync-url</code>. It runs only while the best block is 0 and no sync is done. It writes
-the unified state layout, the only one since 0.17.0. Version 1 archives are refused: export again with this
+the unified state layout, the only one since 1.0.0. Version 1 archives are refused: export again with this
 release. <strong>Stop sync before exporting</strong>: an export takes hours and fails with <code>StateNotHeld</code> if the state moves.</p>
 <p><strong>Published archives.</strong> Each one is pinned by its block hash in the chain config, so setting the URL is enough:</p>
 <table>

@@ -8176,7 +8176,7 @@
 </table>
 <h2 id="archive-node">Archive Node<a class="headerlink" href="#archive-node" title="Permanent link">&para;</a></h2>
 <p>An <strong>Archive Node</strong> keeps the changeset record of every block, so it follows a reorganisation of any depth without
-syncing its state again. <strong>Since 0.17.0 (the unified state layout) it does not answer state reads at every block:</strong>
+syncing its state again. <strong>Since 1.0.0 (the unified state layout) it does not answer state reads at every block:</strong>
 <code>eth_call</code>, <code>eth_getBalance</code>, <code>eth_getStorageAt</code>, <code>eth_getCode</code>, traces and the other state reads reach only
 <code>fukuii.state.archive.view-reach</code> blocks behind the head (1024 by default). A read further back is refused. Block,
 transaction, receipt and log queries are not affected.</p>
@@ -8266,7 +8266,7 @@ transaction, receipt and log queries are not affected.</p>
 </span><span id="__span-11-7"><a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a><span class="s1">}'</span><span class="w"> </span>http://localhost:8546
 </span></code></pre></div>
 <p>The archive node returns the balance at that block. A block further back than <code>view-reach</code> is refused, in archive mode
-too: since 0.17.0 no mode answers state reads at every block.</p>
+too: since 1.0.0 no mode answers state reads at every block.</p>
 <h3 id="resource-requirements_1">Resource Requirements<a class="headerlink" href="#resource-requirements_1" title="Permanent link">&para;</a></h3>
 <table>
 <thead>

@@ -6534,10 +6534,10 @@ failures depend on how many clients run at once: a heavy vector that passes with
 at lower parallelism therefore needs its CI counterpart before anyone relies on it.</p>
 <h2 id="runs-with-the-unified-state-layout-guard-path-live">Runs with the unified state layout guard (<code>path-live</code>)<a class="headerlink" href="#runs-with-the-unified-state-layout-guard-path-live" title="Permanent link">&para;</a></h2>
 <p><code>fukuii.state.path-live</code> was the in-development guard of spec 018 Track C (<code>base/state.conf</code>). <strong>Since
-0.17.0 (spec 018 C8a) it is <code>true</code> in every configuration and the node refuses <code>false</code></strong>, so every
+1.0.0 (spec 018 C8a) it is <code>true</code> in every configuration and the node refuses <code>false</code></strong>, so every
 hive run uses the unified layout, with or without the switch below. The switch stays, and only
 repeats the default, until spec 018 C8b deletes the key. To compare with the old hash layout, build
-the client from a release before 0.17.0.</p>
+the client from a release before 1.0.0.</p>
 <ul>
 <li><code>hive/fukuii/Dockerfile</code> declares the build arg <code>FUKUII_PATH_LIVE</code> (empty by default) and
   exports it as an environment variable.</li>
@@ -6568,7 +6568,7 @@ other failures (<code>scripts/ci/hive_launch_failures.py</code>). They still fai
 </span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="nv">HIVE_DIR</span><span class="o">=</span>~/hive-master<span class="w"> </span>scripts/hive/local.sh<span class="w"> </span>ethereum/engine<span class="w"> </span><span class="se">\</span>
 </span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="w">  </span>--limit<span class="w"> </span><span class="s1">'/re-?org'</span><span class="w"> </span>--path-live<span class="w"> </span>--parallelism<span class="w"> </span><span class="m">2</span>
 </span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>
-</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a><span class="c1"># The same tests without the switch: the same layout since 0.17.0 (reuses the assembly)</span>
+</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a><span class="c1"># The same tests without the switch: the same layout since 1.0.0 (reuses the assembly)</span>
 </span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="nv">HIVE_DIR</span><span class="o">=</span>~/hive-master<span class="w"> </span>scripts/hive/local.sh<span class="w"> </span>ethereum/engine<span class="w"> </span><span class="se">\</span>
 </span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a><span class="w">  </span>--limit<span class="w"> </span><span class="s1">'/re-?org'</span><span class="w"> </span>--parallelism<span class="w"> </span><span class="m">2</span><span class="w"> </span>--skip-build
 </span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a>
