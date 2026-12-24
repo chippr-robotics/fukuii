@@ -13,6 +13,9 @@ import java.util.zip.GZIPOutputStream
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.Block.BlockEnc
 import com.chipprbots.ethereum.domain.Block.toBlock
+import com.chipprbots.ethereum.rlp.RLPList
+import com.chipprbots.ethereum.rlp.RLPValue
+import com.chipprbots.ethereum.rlp.rawDecodeExact
 import com.chipprbots.ethereum.utils.Logger
 
 /** The chain file format shared by `admin_exportChain`, `admin_importChain`, the `export` / `import` launcher commands
@@ -64,6 +67,48 @@ object ChainFile extends Logger:
     val buffered = new BufferedOutputStream(out, 1 << 16)
     if isGzip(path) then new GZIPOutputStream(buffered, 1 << 16) else buffered
 
+  /** The number of the highest block in `files`, imported in this order (B-1145): one pass over each, reading the
+    * blocks' headers and passing over their bodies (a file is sought through; a `.gz` one is gunzipped whole).
+    *
+    * `Left`, with why, when the files do not say where an import of them ends: one cannot be read to its end, holds
+    * blocks that do not follow each other, or begins after a gap. Nothing is said of whether the blocks are valid.
+    */
+  def lastBlockNumber(files: Seq[String]): Either[String, BigInt] =
+    files
+      .foldLeft[Either[String, Option[BigInt]]](Right(None)) { (before, file) =>
+        before.flatMap { reached =>
+          numbersIn(file).flatMap {
+            case None => Right(reached)
+            case Some((first, _)) if reached.exists(first > _ + 1) =>
+              Left(
+                s"$file begins at block $first, and the files before it end at block ${reached.fold("?")(_.toString)}"
+              )
+            case Some((_, last)) => Right(Some(reached.fold(last)(_.max(last))))
+          }
+        }
+      }
+      .flatMap(_.toRight("there is no block in it"))
+
+  /** The first and the last block number of `file`, whose blocks follow each other; `None` of an empty file. */
+  private def numbersIn(file: String): Either[String, Option[(BigInt, BigInt)]] =
+    try
+      val in = openInput(java.nio.file.Paths.get(file))
+      try
+        val reader = new Reader(in, file)
+        @scala.annotation.tailrec
+        def go(seen: Option[(BigInt, BigInt)]): Either[String, Option[(BigInt, BigInt)]] =
+          reader.nextNumber() match
+            case Left(error) => Left(s"$file: ${error.describe}")
+            case Right(None) => Right(seen)
+            case Right(Some(number)) =>
+              seen match
+                case Some((_, last)) if number != last + 1 => Left(s"$file: block $number follows block $last")
+                case Some((first, _))                      => go(Some((first, number)))
+                case None                                  => go(Some((number, number)))
+        go(None)
+      finally in.close()
+    catch case e: java.io.IOException => Left(s"$file: ${e.getClass.getSimpleName}: ${e.getMessage}")
+
   /** Reads one block at a time from a chain file stream; never holds more than one block in memory.
     *
     * The format is detected from the first bytes. A bare stream starts with an RLP list prefix (`0xc0`..`0xff`; a block
@@ -89,6 +134,49 @@ object ChainFile extends Logger:
 
     /** The next block, `Right(None)` at a clean end of file, or the reason the file cannot be read further. */
     def next(): Either[FormatError, Option[Block]] =
+      nextItem { (first, start) =>
+        val bytes =
+          if lengthPrefixed then readLengthPrefixed(first, start)
+          else readRlpItem(first, start)
+        // the item was read to its end either way, so the next one starts at `offset`
+        try Right(bytes.toBlock)
+        catch
+          case e: Exception =>
+            Left(FormatError(index, start, s"not a valid block: ${e.getMessage}", recoverable = true))
+      }
+
+    /** The number of the next block, as its header gives it, with the rest of the block passed over and not decoded;
+      * otherwise as [[next]].
+      */
+    def nextNumber(): Either[FormatError, Option[BigInt]] =
+      nextItem { (first, start) =>
+        // the block's list prefix: after its 4-byte length in a length-prefixed file
+        val blockFirst =
+          if lengthPrefixed then
+            checkSize(lengthAfter(first), start)
+            readFully(1)(0) & 0xff
+          else first
+        val payload = readListPrefix(blockFirst, start)._2
+        val end = offset + payload
+        val header = readRlpItem(readFully(1)(0) & 0xff, start)
+        if offset > end then
+          throw ChainFileException(FormatError(index, start, "the block's header is longer than the block"))
+        val number =
+          try
+            rawDecodeExact(header) match
+              case fields: RLPList if fields.items.sizeIs > NumberField =>
+                fields.items(NumberField) match
+                  case RLPValue(bytes) => Right(BigInt(1, bytes))
+                  case _               => Left("its block number is a list")
+              case _ => Left("it has no block number")
+          catch case e: Exception => Left(e.getMessage)
+        stream.skipNBytes(end - offset)
+        offset = end
+        number.left.map(why => FormatError(index, start, s"not a valid block header: $why", recoverable = true))
+      }
+
+    /** The next item of the file, read by `read` from its first byte (already consumed) and its offset. */
+    private def nextItem[A](read: (Int, Long) => Either[FormatError, A]): Either[FormatError, Option[A]] =
       try
         if !formatKnown then detectFormat()
         val first = stream.read()
@@ -96,17 +184,9 @@ object ChainFile extends Logger:
         else
           val start = offset
           offset += 1
-          val bytes =
-            if lengthPrefixed then readLengthPrefixed(first, start)
-            else readRlpItem(first, start)
-          val decoded: Either[FormatError, Block] =
-            try Right(bytes.toBlock)
-            catch
-              case e: Exception =>
-                Left(FormatError(index, start, s"not a valid block: ${e.getMessage}", recoverable = true))
-          // the item was read to its end either way, so the next one starts at `offset`
+          val item = read(first, start)
           index += 1
-          decoded.map(Some(_))
+          item.map(Some(_))
       catch
         case ChainFileException(err) => Left(err)
         case e: java.util.zip.ZipException =>
@@ -131,6 +211,17 @@ object ChainFile extends Logger:
 
     /** Reads the rest of an RLP list whose first byte (already consumed) is `first`. */
     private def readRlpItem(first: Int, start: Long): Array[Byte] =
+      val (lengthBytes, payloadLength) = readListPrefix(first, start)
+      val lengthOfLength = lengthBytes.length
+      val out = new Array[Byte](1 + lengthOfLength + payloadLength.toInt)
+      out(0) = first.toByte
+      System.arraycopy(lengthBytes, 0, out, 1, lengthOfLength)
+      readInto(out, 1 + lengthOfLength)
+      out
+
+    /** The rest of the prefix of an RLP list whose first byte is `first`: its length bytes, and the length they give.
+      */
+    private def readListPrefix(first: Int, start: Long): (Array[Byte], Long) =
       if first < 0xc0 then
         throw ChainFileException(
           FormatError(index, start, f"expected an RLP list (a block), found prefix byte 0x$first%02x")
@@ -146,21 +237,20 @@ object ChainFile extends Logger:
         if first <= 0xf7 then (first - 0xc0).toLong
         else lengthBytes.foldLeft(0L)((acc, b) => (acc << 8) | (b & 0xff))
       checkSize(payloadLength, start)
-      val lengthOfLength = lengthBytes.length
-      val out = new Array[Byte](1 + lengthOfLength + payloadLength.toInt)
-      out(0) = first.toByte
-      System.arraycopy(lengthBytes, 0, out, 1, lengthOfLength)
-      readInto(out, 1 + lengthOfLength)
-      out
+      (lengthBytes, payloadLength)
 
     private def readLengthPrefixed(first: Int, start: Long): Array[Byte] =
-      val rest = readFully(3)
-      val length = ((first.toLong & 0xff) << 24) | ((rest(0).toLong & 0xff) << 16) |
-        ((rest(1).toLong & 0xff) << 8) | (rest(2).toLong & 0xff)
+      val length = lengthAfter(first)
       checkSize(length, start)
       val out = new Array[Byte](length.toInt)
       readInto(out, 0)
       out
+
+    /** The 4-byte big-endian length whose first byte (already consumed) is `first`. */
+    private def lengthAfter(first: Int): Long =
+      val rest = readFully(3)
+      ((first.toLong & 0xff) << 24) | ((rest(0).toLong & 0xff) << 16) |
+        ((rest(1).toLong & 0xff) << 8) | (rest(2).toLong & 0xff)
 
     private def checkSize(length: Long, start: Long): Unit =
       if length <= 0 || length > MaxBlockBytes then
@@ -178,5 +268,8 @@ object ChainFile extends Logger:
       val got = stream.readNBytes(buf, from, wanted)
       offset += got
       if got < wanted then throw new EOFException()
+
+  /** Where a header has its block's number, in every fork. */
+  private val NumberField = 8
 
   final private case class ChainFileException(error: FormatError) extends Exception(error.describe)

@@ -664,6 +664,55 @@ class ConsensusImpl(
           ended(outcome, toRun.branch).getOrElse(ChunkedRun.Ended.Whole)
         )
 
+  /** The head moved back to `oldHead`, up the chain it left, by the records its reversal wrote. A block of that chain
+    * whose redo record is refused, or was never written, is executed there and committed in place, and the move goes on
+    * after it (B-1145): the block was the node's own, its body is stored, and its records are held from retention while
+    * this runs. Each round executes one block more of `oldCanonical`, so it ends.
+    *
+    * '''Bounded by the depth of the reorganisation and by nothing else.''' A bound such as the one a fork choice's
+    * branch has would leave the head part of the way, on a chain lighter than the one it left. As many blocks are
+    * executed as have no usable record, which on a sound disk is none: a peer cannot cause it.
+    *
+    * @throws StateFault
+    *   when the head cannot be moved back: it is on a block the last batch or commit reached
+    */
+  @tailrec
+  private def alongTheOldChain(
+      oldHead: BlockHeader,
+      oldCanonical: List[(BigInt, BlockHash)],
+      accessLists: Map[ByteString, BlockAccessList]
+  )(implicit blockchainConfig: BlockchainConfig): Unit =
+    // to `target`, or to the highest block below it the records lead to
+    @tailrec
+    def asFarAsHeld(target: BlockHeader): BlockHeader =
+      val refused: Option[StateUnavailable] =
+        try
+          blockchainWriter.moveHeadInPlace(target, blockchainReader)
+          None
+        catch case unavailable: StateUnavailable if unavailable.heldTo.isDefined => Some(unavailable)
+      refused match
+        case None => target
+        case Some(unavailable) =>
+          unavailable.heldTo
+            .flatMap(held => blockchainReader.getBlockHeaderByHash(BlockHash(held.hash)))
+            .filter(_.number.value < target.number.value) match
+            case Some(lower) => asFarAsHeld(lower)
+            case None        => throw unavailable
+    val at = asFarAsHeld(oldHead)
+    if at.hash != oldHead.hash then
+      def lost(why: String) = new StateUnavailable(s"the block after ${at.number} on the chain the head left $why")
+      val next = oldCanonical.find((number, _) => number == at.number.value + 1).getOrElse(throw lost("is not known"))
+      if !blockchainReader.getBlockHeaderByHash(next._2).exists(_.parentHash == at.hash) then
+        throw lost("does not stand on it")
+      val weight =
+        blockchainReader.getChainWeightByHash(at.hash).getOrElse(throw lost("has a parent of no known weight"))
+      log.warn("REORG-AT-THE-CAP: block {} of the chain the head left has no records to apply: it is executed", next._1)
+      executeInChunks(ToRun(List(next), Nil, at.hash), weight, adoptEachBlock = true, accessLists).ended match
+        case ChunkedRun.Ended.Whole            => ()
+        case ChunkedRun.Ended.Faulted(fault)   => throw fault
+        case ChunkedRun.Ended.Failed(_, error) => throw lost(s"failed when it was executed again: ${error.describe}")
+      alongTheOldChain(oldHead, oldCanonical, accessLists)
+
   /** The best-block pointer, set to the last block of a batch that was adopted.
     *
     * '''On the unified state layout it writes nothing''' (spec 018 data-model 7.1): there the pointer moves with the
@@ -1135,7 +1184,7 @@ class ConsensusImpl(
         // whether the head is the old head again: a move back that fails leaves it on a block of the branch
         def backToTheOldHead(): Boolean =
           try
-            blockchainWriter.moveHeadInPlace(oldHead, blockchainReader)
+            alongTheOldChain(oldHead, oldCanonical, accessLists)
             log.info("REORG-AT-THE-CAP: the head is back at block {}", oldHead.number)
             true
           catch

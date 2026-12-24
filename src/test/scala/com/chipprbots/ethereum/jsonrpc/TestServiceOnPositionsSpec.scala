@@ -34,6 +34,7 @@ import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
+import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.Block.*
 import com.chipprbots.ethereum.jsonrpc.TestService.*
@@ -299,12 +300,12 @@ class TestServiceOnPositionsSpec
       * refused for. What was there is returned, to be put back with [[putRecordBack]].
       */
     def loseRecordOf(block: Block): Array[Byte] =
-      val key = ChangesetStorage.recordKey(block.header.hash.value)
+      val key = ChangesetStorage.undoKey(block.header.number.value, block.header.hash.value)
       val kept = source.getOptimized(Namespaces.StateChangesetNamespace, key).get
       source.update(Seq(DataSourceUpdateOptimized(Namespaces.StateChangesetNamespace, Seq(key), Nil)))
       kept
     def putRecordBack(block: Block, record: Array[Byte]): Unit =
-      val key = ChangesetStorage.recordKey(block.header.hash.value)
+      val key = ChangesetStorage.undoKey(block.header.number.value, block.header.hash.value)
       source.update(Seq(DataSourceUpdateOptimized(Namespaces.StateChangesetNamespace, Nil, Seq(key -> record))))
 
     /** The datadir but for contract code, which is kept by its hash and is never taken away. */
@@ -687,7 +688,7 @@ class TestServiceOnPositionsSpec
       onPositions.blockchainReader.getBlockHeaderByNumber(2).map(_.hash) shouldBe Some(sideTwo.header.hash)
       // the block it left is stored by its hash, with the record that leads back to it
       onPositions.blockchainReader.getBlockByHash(own.header.hash) shouldBe Some(own)
-      new ChangesetStorage(onPositions.source).get(sideTwo.header.hash.value).map(_.isRight) shouldBe Some(true)
+      new ChangesetStorage(onPositions.source).undoOf(sideTwo.header.hash.value).map(_.isRight) shouldBe Some(true)
       onPositions.pathState.clock.atRest should not be empty
 
       // the chain goes on from the new head, on both
@@ -1104,7 +1105,7 @@ class TestServiceOnPositionsSpec
       onPositions.cleared shouldBe cleared + 3
       // the block it left is known by its hash still, with its record: the way back up
       onPositions.blockchainReader.getBlockByHash(secondBlock.header.hash) shouldBe Some(secondBlock)
-      new ChangesetStorage(onPositions.source).get(secondBlock.header.hash.value).map(_.isRight) shouldBe Some(true)
+      new ChangesetStorage(onPositions.source).undoOf(secondBlock.header.hash.value).map(_.isRight) shouldBe Some(true)
 
       // and mined again on it, at its time, it is executed again to the block it was, on both: on the unified layout a
       // block that is known by its hash and has a record is committed in place as any other is

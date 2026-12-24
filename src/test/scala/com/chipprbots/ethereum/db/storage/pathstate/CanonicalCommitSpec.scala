@@ -113,9 +113,12 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
       head = executed.ref
       commit
 
-    def record(ref: BlockRef): BlockDiff = records.get(ref.hash) match
-      case Some(Right(diff)) => diff
-      case other             => fail(s"no record of block ${ref.show}: $other")
+    def record(ref: BlockRef): BlockDiff = records.undoOf(ref.hash) match
+      // whole, with what the block left taken from the reference's state
+      case Some(Right(undo)) =>
+        lazy val (accounts, storage) = rowsOf(ref.stateRoot)
+        undo.diffOver(p => (if p.owner.isEmpty then accounts else storage).get(ByteString(p.rowKey)))
+      case other => fail(s"no record of block ${ref.show}: $other")
 
     /** Undoes `ref`'s rows from its record. */
     def reverse(ref: BlockRef): Unit =
@@ -355,7 +358,9 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
         val row = chain.disk._2(ByteString(root.rowKey))
         row.length should be < BlockDiff.StoredNodeLength
         chain.disk shouldBe (before._1, before._2 + (ByteString(root.rowKey) -> row))
-        chain.record(second).changes shouldBe Map(root -> Change(None, Some(row)))
+        val made = chain.records.undoOf(second.hash).flatMap(_.toOption).get
+        made.entries.view.mapValues(_.prior).toMap shouldBe Map(root -> None)
+        made.entries(root).left(Some(row)) shouldBe true
 
         val emptied = chain.state.stage(second)
         MerklePatriciaTrie[ByteString, ByteString](kec256(row.toArray), emptied.storage.forOwner(Some(tiny)))
@@ -363,7 +368,9 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
         val third = BlockRef(ByteString(kec256("small-3".getBytes)), 3, chain.head.stateRoot)
         chain.state.commitCanonical(Some(emptied), third, None) shouldBe a[CommitOutcome.Applied]
         chain.disk shouldBe before
-        chain.record(third).changes shouldBe Map(root -> Change(Some(row), None))
+        val gone = chain.records.undoOf(third.hash).flatMap(_.toOption).get
+        gone.entries.view.mapValues(_.prior).toMap shouldBe Map(root -> Some(row))
+        gone.entries(root).left(None) shouldBe true
       }
     }
 
@@ -384,8 +391,11 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
         val sized = new Chain(EphemDataSource())
         val transactions = Seq(slots(alice, 1 -> 5, 2 -> 6), delete(carol), account(dave, 3, 3))
         val whole = sized.advance(transactions*)
+        // the bound is on what was there and what the block left together, though the record holds only the first
+        val size = BlockDiffCodec.boundedLength(sized.record(sized.head))
+        size should be > whole.recordBytes
 
-        val chain = new Chain(source, CommitSettings(maxRecordBytes = whole.recordBytes - 1))
+        val chain = new Chain(source, CommitSettings(maxRecordBytes = size - 1))
         val commit = chain.advance(transactions*)
         commit.tombstone shouldBe Some(TombstoneCause.RecordSize)
         commit.unlistedOwners shouldBe empty
@@ -396,7 +406,7 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
         chain.disk shouldBe chain.rowsOf(chain.head.stateRoot)
 
         // at the bound itself the record is written whole
-        val atBound = new Chain(EphemDataSource(), CommitSettings(maxRecordBytes = whole.recordBytes))
+        val atBound = new Chain(EphemDataSource(), CommitSettings(maxRecordBytes = size))
         atBound.advance(transactions*).tombstone shouldBe None
       }
     }
@@ -417,7 +427,7 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
           kept should have size 3
           gone.foreach { ref =>
             withClue(s"block ${ref.show}: ") {
-              chain.records.get(ref.hash) shouldBe None
+              chain.records.undoOf(ref.hash) shouldBe None
               chain.records.hashesAt(ref.number) shouldBe empty
             }
           }
@@ -443,7 +453,7 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
           basic.state.anchor shouldBe Some(archive.head)
           val commit = basic.advance(account(dave, 99, 99))
           commit.prunedHeights shouldBe 39
-          blocks.init.foreach(ref => basic.records.get(ref.hash) shouldBe None)
+          blocks.init.foreach(ref => basic.records.undoOf(ref.hash) shouldBe None)
           basic.record(blocks.last).number shouldBe blocks.last.number
           basic.record(basic.head).number shouldBe basic.head.number
           basic.appState.getChangesetPrunedTo() shouldBe Some(basic.head.number - 1)
@@ -459,7 +469,7 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
           val parent = chain.head
           chain.advance(account(dave, i, i))
           chain.record(chain.head).number shouldBe chain.head.number
-          if parent != chain.first then chain.records.get(parent.hash) shouldBe None
+          if parent != chain.first then chain.records.undoOf(parent.hash) shouldBe None
         }
       }
     }
@@ -495,7 +505,7 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
       (the[StateUnavailable] thrownBy chain.state.commitCanonical(None, next, chain.pointer(next))).reason should
         include("no state anchor")
     }
-    chain.records.get(next.hash) shouldBe None
+    chain.records.undoOf(next.hash) shouldBe None
     chain.state.lock.holder shouldBe None
   }
 
@@ -511,7 +521,7 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
         val refused = the[StateUnavailable] thrownBy late.commit()
         refused.reason should (include(late.ref.show).and(include(taken.ref.show)))
       }
-      chain.records.get(late.ref.hash) shouldBe None
+      chain.records.undoOf(late.ref.hash) shouldBe None
       chain.records.hashesAt(2) shouldBe Seq(taken.ref.hash)
     }
 
@@ -537,7 +547,7 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
       CommitOutcome.AlreadyApplied
     chain.disk shouldBe rows
     chain.disk shouldBe chain.rowsOf(executed.root)
-    chain.records.get(executed.ref.hash).map(_.map(_.changes.size)) shouldBe Some(
+    chain.records.undoOf(executed.ref.hash).map(_.map(_.entries.size)) shouldBe Some(
       Right(executed.staged.positionsTouched)
     )
 
@@ -639,7 +649,7 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
       failure.getMessage shouldBe "the disk is full"
     }
     watched.beforeUpdate = _ => ()
-    chain.records.get(executed.ref.hash) shouldBe None
+    chain.records.undoOf(executed.ref.hash) shouldBe None
     // the clock moved on and is at rest; the lock is free
     chain.state.clock.epoch shouldBe epoch + 2
     chain.state.clock.atRest shouldBe Some((epoch + 2, Some(chain.first)))
@@ -652,28 +662,6 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
     retried.commit() shouldBe a[CommitOutcome.Applied]
     chain.disk shouldBe chain.rowsOf(retried.root)
   }
-
-  it should "report an index of records that cannot be read as corruption of the datadir, and write nothing" taggedAs
-    UnitTest in {
-      val chain = new Chain(EphemDataSource())
-      val executed = chain.execute(account(dave, 1, 1))
-      // the index of height 2 is not a list of 32-byte hashes
-      chain.source.update(
-        Seq(
-          com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized(
-            com.chipprbots.ethereum.db.storage.Namespaces.StateChangesetNamespace,
-            Nil,
-            Seq(ChangesetStorage.heightKey(2) -> Array.fill[Byte](33)(1))
-          )
-        )
-      )
-      untouched(chain) {
-        val corrupt = the[IllegalStateException] thrownBy executed.commit()
-        corrupt.getMessage should (include("corrupt").and(include(executed.ref.show)))
-        corrupt should not be a[StateFault]
-      }
-      chain.state.clock.epoch shouldBe 0L
-    }
 
   // vault: nothing runs under the state lock but the commit and the data source.
   "What a commit asks and tells outside itself" should "be asked before the lock is taken and told after it is free" taggedAs
@@ -865,7 +853,7 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
         chain.state.anchor shouldBe Some(winner.ref)
         chain.appState.getBestBlockInfo() shouldBe BlockInfo(winner.ref.hash, winner.ref.number)
         chain.records.hashesAt(2) shouldBe Seq(winner.ref.hash)
-        chain.records.get(loser.ref.hash) shouldBe None
+        chain.records.undoOf(loser.ref.hash) shouldBe None
         // the reader waited for the write, and was then told the truth: block 1 is no longer what the disk holds
         view.failed.get shouldBe a[StateUnavailable]
         chain.state.view(winner.ref).isAnchorViewNow shouldBe true

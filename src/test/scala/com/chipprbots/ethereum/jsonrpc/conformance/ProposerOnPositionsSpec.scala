@@ -32,6 +32,7 @@ import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
 import com.chipprbots.ethereum.db.storage.pathstate.StaleStateViewException
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
+import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlobTransaction
 import com.chipprbots.ethereum.domain.Block
@@ -282,7 +283,7 @@ class ProposerOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
             rig.allButCode shouldBe before
             rig.pathState.clock.epoch shouldBe epoch
             rig.pathState.anchor shouldBe anchor
-            new ChangesetStorage(rig.source).get(block.header.hash.value) shouldBe None
+            new ChangesetStorage(rig.source).undoOf(block.header.hash.value) shouldBe None
             PathStateTestKit.hashStoreRows(rig.source) shouldBe empty
             // but for contract code, which is kept by its hash
             (rig.code -- codeBefore.keys).foreach((hash, bytes) => ByteString(kec256(bytes)) shouldBe hash)
@@ -580,7 +581,7 @@ class ProposerOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
       now.hash.value shouldBe committed
       now.parentHash shouldBe head.hash
       rig.pathState.anchor shouldBe Some(rig.refOf(now))
-      new ChangesetStorage(rig.source).get(committed).flatMap(_.toOption).map(_.parentHash) shouldBe
+      new ChangesetStorage(rig.source).undoOf(committed).flatMap(_.toOption).map(_.parentHash) shouldBe
         Some(head.hash.value)
       PathStateTestKit.hashStoreRows(rig.source) shouldBe empty
     }

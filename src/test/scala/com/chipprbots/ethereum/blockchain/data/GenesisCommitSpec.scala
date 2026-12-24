@@ -105,7 +105,7 @@ class GenesisCommitSpec extends AnyFlatSpec with Matchers:
       onHashes.blockchainReader.getChainWeightByHash(header.hash)
     onPositions.blockchainReader.getBlockBodyByHash(header.hash) shouldBe
       onHashes.blockchainReader.getBlockBodyByHash(header.hash)
-    onPositions.storages.appStateStorage.getStateLayout() shouldBe Some(StateLayout.PathLive1)
+    onPositions.storages.appStateStorage.getStateLayout() shouldBe Some(StateLayout.PathLive2)
     onPositions.storages.appStateStorage.isDatadirCreatedUnderInvariant() shouldBe true
     onPositions.storages.appStateStorage.hasChainWeightInvariant() shouldBe true
     // nothing on this layout has reference counts: it is never said that they are exact
@@ -250,6 +250,8 @@ class GenesisCommitSpec extends AnyFlatSpec with Matchers:
       upserts.map((key, _) => new String(key.toArray, "UTF-8"))
     }.flatten
     keys should contain(StateLayout.Key)
+    // the stamp and the database's format in one write: neither is ever there without the other
+    keys should contain(com.chipprbots.ethereum.db.storage.DatabaseFormat.Key)
     keys should contain("BestBlockNumber")
     batches.head.last match
       case DataSourceUpdate(_, _, upserts) =>
@@ -504,11 +506,11 @@ class GenesisCommitSpec extends AnyFlatSpec with Matchers:
     import GenesisDataLoader.layoutRefusal
     layoutRefusal(pathLive = false, stamp = None, genesisStored = true) shouldBe None
     layoutRefusal(pathLive = false, stamp = None, genesisStored = false) shouldBe None
-    layoutRefusal(pathLive = false, stamp = Some(StateLayout.PathLive1), genesisStored = true) should not be empty
-    layoutRefusal(pathLive = true, stamp = Some(StateLayout.PathLive1), genesisStored = true) shouldBe None
+    layoutRefusal(pathLive = false, stamp = Some(StateLayout.PathLive2), genesisStored = true) should not be empty
+    layoutRefusal(pathLive = true, stamp = Some(StateLayout.PathLive2), genesisStored = true) shouldBe None
     layoutRefusal(pathLive = true, stamp = None, genesisStored = false) shouldBe None
     layoutRefusal(pathLive = true, stamp = None, genesisStored = true) should not be empty
-    layoutRefusal(pathLive = true, stamp = Some("path-live-2"), genesisStored = true).get should include(
+    layoutRefusal(pathLive = true, stamp = Some("path-live-9"), genesisStored = true).get should include(
       "does not know"
     )
   }

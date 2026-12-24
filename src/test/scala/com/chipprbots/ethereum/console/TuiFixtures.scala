@@ -952,7 +952,7 @@ object TuiFixtures:
   )
 
   val markers: Vector[(String, String)] = Vector(
-    "State layout" -> "unified path layout (path-live-1)",
+    "State layout" -> "unified path layout (path-live-2)",
     "SNAP sync" -> "done (SNAP, pivot 21883000)",
     "Heal invariant" -> "marked (SNAP walk: what is present has its subtree)",
     "Checkpoint import" -> "none",

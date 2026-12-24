@@ -67,17 +67,21 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
     * state anchor, which only the path state storage builds.
     */
   private[storage] def putStateLayout(): DataSourceBatchUpdate =
-    put(Keys.StateLayout, pathstate.StateLayout.PathLive1)
+    put(Keys.StateLayout, pathstate.StateLayout.PathLive2)
+
+  /** The format of the whole database, as it is stored ([[DatabaseFormat]]): written with the genesis. */
+  def getDatabaseFormat(): Option[String] = get(Keys.DatabaseFormat)
 
   /** The height the changeset records have been pruned up to (spec 018 data-model 4.5): every height below it has had
-    * its records deleted, or never had one. `None` on a datadir no block has been committed to in place. The records
-    * cannot be scanned for their lowest height (data-model 4.1), so this is the only thing that knows it.
+    * its records deleted, or never had one. `None` on a datadir no block has been committed to in place. Whoever reads
+    * the records takes one below it for gone, whether or not its bytes are.
     */
   def getChangesetPrunedTo(): Option[BigInt] = get(Keys.StateChangesetPrunedTo).map(BigInt(_))
 
   /** The removal of everything that says this datadir holds a state on the unified layout: the anchor, the layout stamp
-    * and the count of pruned changeset records. It belongs in the batch that deletes every row and every record, and
-    * nowhere else: [[pathstate.PathStateStorage.destroyStateForNewGenesis]], which only test mode may call.
+    * and the count of pruned changeset records. The database's format stays: it is not the state's. It belongs in the
+    * batch that deletes every row and every record, and nowhere else:
+    * [[pathstate.PathStateStorage.destroyStateForNewGenesis]], which only test mode may call.
     */
   private[storage] def removeStateMarks(): DataSourceBatchUpdate =
     update(
@@ -87,7 +91,8 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
         Keys.StateLayout,
         Keys.StateChangesetPrunedTo,
         Keys.StateFinalized,
-        Keys.StateFault
+        Keys.StateFault,
+        Keys.StateImportIncomplete
       ),
       Nil
     )
@@ -315,6 +320,8 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
         Keys.StateOrigin,
         Keys.StateFinalized,
         Keys.StateChangesetPrunedTo,
+        // the offline import that left the state without its undo depth (B-1145): there is no head to undo any more
+        Keys.StateImportIncomplete,
         // the fault found in the state goes with it (B-252)
         Keys.StateFault,
         Keys.FastSyncDone,
@@ -381,6 +388,19 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
     */
   private[storage] def putChangesetPrunedTo(height: BigInt): DataSourceBatchUpdate =
     put(Keys.StateChangesetPrunedTo, height.toString)
+
+  /** The offline chain import that wrote blocks with no changeset record and has not yet given the head back its undo
+    * depth ([[pathstate.StateImportIncomplete]], B-1145), or none.
+    */
+  def getStateImportIncomplete(): Option[pathstate.StateImportIncomplete] =
+    get(Keys.StateImportIncomplete).map(pathstate.StateImportIncomplete.decode)
+
+  /** The updates that set and remove [[getStateImportIncomplete]]. Each belongs in the batch of the block that makes it
+    * so, which only the path state storage builds.
+    */
+  private[storage] def putStateImportIncomplete(mark: pathstate.StateImportIncomplete): DataSourceBatchUpdate =
+    put(Keys.StateImportIncomplete, pathstate.StateImportIncomplete.encode(mark))
+  private[storage] def removeStateImportIncomplete(): DataSourceBatchUpdate = remove(Keys.StateImportIncomplete)
 
   /** Whether fast sync finished on this node. Fast sync was removed and nothing in the node sets this flag any more; a
     * database that fast sync completed earlier still carries it. `SyncController` reads it in two places: to tell a
@@ -691,17 +711,19 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
   def clearRefCountsExact(): DataSourceBatchUpdate =
     remove(Keys.RefCountsExact)
 
-  /** The write that follows a datadir's genesis being stored for the first time: who created it, and, when
-    * `countsExact`, that its counts are exact. One write, so a crash cannot leave one without the other. `countsExact`
-    * is what the genesis load says (`GenesisDataLoader.countsExact`): a genesis that puts a shared subtree under two
-    * accounts counts it once, and its datadir is left unstamped. A crash between the genesis and this write leaves a
-    * datadir with no stamp, which only costs it the reclaiming of dead nodes.
+  /** The write that follows a datadir's genesis being stored for the first time: who created it, the database's format
+    * ([[DatabaseFormat]]), and, when `countsExact`, that its counts are exact. One write, so a crash cannot leave one
+    * without the other. `countsExact` is what the genesis load says (`GenesisDataLoader.countsExact`): a genesis that
+    * puts a shared subtree under two accounts counts it once, and its datadir is left unstamped. A crash between the
+    * genesis and this write leaves a datadir with no stamp, which only costs it the reclaiming of dead nodes.
     *
     * It also sets the chain-weight marker (#1654): the only stored weight is the genesis's own difficulty, and import
     * derives every later one from its parent. A crash before this write costs one `ChainWeightReconcile` pass.
     */
   def markDatadirCreated(countsExact: Boolean): DataSourceBatchUpdate =
-    val created = markDatadirCreatedUnderInvariant().and(markChainWeightInvariant())
+    val created = markDatadirCreatedUnderInvariant()
+      .and(markChainWeightInvariant())
+      .and(put(Keys.DatabaseFormat, DatabaseFormat.Current.toString))
     if countsExact then created.and(markRefCountsExact()) else created
 
   // ========================================
@@ -1547,9 +1569,11 @@ object AppStateStorage:
     val StateEscalationGivenUp = com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranches.Key
     val StateResetPending = com.chipprbots.ethereum.db.storage.pathstate.StateResetPending.Key
     val StateFault = com.chipprbots.ethereum.db.storage.pathstate.StateFaultMark.Key
+    val StateImportIncomplete = com.chipprbots.ethereum.db.storage.pathstate.StateImportIncomplete.Key
     val StateResetTrim = com.chipprbots.ethereum.db.storage.pathstate.StateResetTrim.Key
     val PivotOnBranch = com.chipprbots.ethereum.db.storage.pathstate.PivotOnBranch.Key
     val StateChangesetPrunedTo = "state.changeset.pruned-to"
+    val DatabaseFormat = com.chipprbots.ethereum.db.storage.DatabaseFormat.Key
     val StateLayout = com.chipprbots.ethereum.db.storage.pathstate.StateLayout.Key
     val ChainWeightInvariant = "chain.weight.invariant"
     val ChainWeightReconcileProgress = "chain.weight.reconcileProgress"

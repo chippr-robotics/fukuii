@@ -78,6 +78,7 @@ object StateReadCacheConfig:
     ("code-cache-bytes", 256L * 1024 * 1024, 0.05),
     ("code-size-cache-bytes", 64L * 1024 * 1024, 0.02),
     ("decoded-node-cache-bytes", 96L * 1024 * 1024, 0.04),
+    ("path-node-cache-bytes", 512L * 1024 * 1024, 0.125),
     ("jumpdest-cache-bytes", 32L * 1024 * 1024, 0.01),
     ("jumpdest-block-memo-bytes", 64L * 1024 * 1024, 0.02)
   )
@@ -121,6 +122,7 @@ object StateReadCacheConfig:
   lazy val codeCacheStrong: Boolean = resolved("code-cache-bytes").explicit
   lazy val codeSizeCacheStrong: Boolean = resolved("code-size-cache-bytes").explicit
   lazy val decodedNodeCacheStrong: Boolean = resolved("decoded-node-cache-bytes").explicit
+  lazy val pathNodeCacheStrong: Boolean = resolved("path-node-cache-bytes").explicit
 
   /** Process-wide budget of the execution-side code cache (all `EvmCodeStorage` instances share it); 0 disables it. At
     * most 5% of the max heap unless the key is set explicitly (then up to 50%).
@@ -136,6 +138,14 @@ object StateReadCacheConfig:
     * it. At most 4% of the max heap by default.
     */
   lazy val decodedNodeCacheBytes: Long = resolved("decoded-node-cache-bytes").bytes
+
+  /** Process-wide budget of the unified layout's cache of verified trie nodes by position (`PathNodeCache`), in
+    * estimated retained bytes; 0 disables it. 512 MiB, at most 12.5% of the max heap by default: on a 4 GB heap that is
+    * the whole of it, and holds ETH mainnet's account trie to depth 6 in the 2016 range (depth 0 to 4 decoded in the
+    * upper 40%, about 182 MB, of which depth 0 to 3 in a fixed array reserved out of that share; depth 5 and 6 as row
+    * bytes, about 265 MB). On a 2 GB heap it is 256 MiB: about half of depth 4 and most of depth 5. B-1142.
+    */
+  lazy val pathNodeCacheBytes: Long = resolved("path-node-cache-bytes").bytes
 
   /** Entries one world's base-trie read memos may hold in total; 0 disables them. At most one entry per 32 KiB of max
     * heap (about 150 bytes each, so under 0.5%).

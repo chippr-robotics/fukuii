@@ -336,11 +336,14 @@ object StateFaultInjection:
 
   /** Why a datadir cannot take the injection, if it cannot: the unified layout must be live, with an anchor. */
   def pathLiveProblem(appState: AppStateStorage): Option[String] =
+    com.chipprbots.ethereum.db.storage.DatabaseFormat.refusalOf(appState).orElse(layoutProblem(appState))
+
+  private def layoutProblem(appState: AppStateStorage): Option[String] =
     appState.getStateLayout() match
-      case Some(StateLayout.PathLive1) =>
+      case Some(StateLayout.PathLive2) =>
         if appState.getStateAnchor().isEmpty then Some("the unified layout is marked live but holds no anchor")
         else None
-      case Some(other) => Some(s"the state layout is '$other', not '${StateLayout.PathLive1}'")
+      case Some(other) => Some(s"the state layout is '$other', not '${StateLayout.PathLive2}'")
       case None        => Some("the datadir has no unified (path-live) state layout: it is on the hash layout")
 
   // ---- the manifest --------------------------------------------------------------------------------------------------

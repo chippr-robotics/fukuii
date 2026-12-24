@@ -159,6 +159,8 @@ class StateConfigSpec extends AnyFlatSpec with Matchers:
       "recovery.escalation-cooldown",
       "recovery.forget-given-up-branches",
       "recovery.max-catch-up",
+      "import.skip-changeset-records",
+      "import.accept-incomplete",
       "reorg.max-depth"
     )
   }

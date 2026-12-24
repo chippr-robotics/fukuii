@@ -50,7 +50,7 @@ class StagedChangesSpec extends AnyFlatSpec with Matchers:
     private val view = new PathStateStorage(new PathNodeStorage(source), new AppStateStorage(source)).view(anchor)
 
     val changes = new StagedChanges
-    val staged: MptStorage = PathMptStorage.staged(view, changes)
+    val staged: MptStorage = PathMptStorage.staged(view, changes, None)
 
     /** The worlds after each transaction, each persisted before the next begins, as execution does. */
     private def run(start: World): Seq[World] =
@@ -306,7 +306,7 @@ class StagedChangesSpec extends AnyFlatSpec with Matchers:
     seedPositions(source, Map(Option(trieOwner) -> parentRows.map((position, node) => position.hp -> node)), anchor)
     private val view = new PathStateStorage(new PathNodeStorage(source), new AppStateStorage(source)).view(anchor)
     val changes = new StagedChanges
-    private val staged = PathMptStorage.staged(view, changes).forOwner(Some(trieOwner))
+    private val staged = PathMptStorage.staged(view, changes, None).forOwner(Some(trieOwner))
 
     private val onPositions =
       steps.foldLeft(MerklePatriciaTrie[ByteString, ByteString](parentTrie.getRootHash, staged))((trie, step) =>

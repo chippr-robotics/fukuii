@@ -49,10 +49,12 @@ import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.StagedBlockState
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage.TransactionLocation
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
+import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
 import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
 import com.chipprbots.ethereum.db.storage.pathstate.HandedToRecovery
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
+import com.chipprbots.ethereum.db.storage.pathstate.PositionKey
 import com.chipprbots.ethereum.db.storage.pathstate.RefusedForThisHead
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgRefusal
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgTooDeep
@@ -61,6 +63,9 @@ import com.chipprbots.ethereum.db.storage.pathstate.StateBusy
 import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
 import com.chipprbots.ethereum.db.storage.pathstate.StateFault
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
+import com.chipprbots.ethereum.db.storage.pathstate.dropRedo
+import com.chipprbots.ethereum.db.storage.pathstate.putRedo
+import com.chipprbots.ethereum.db.storage.pathstate.redoOf
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.ledger.BlockExecutionError
@@ -622,6 +627,80 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
     val result: Either[Throwable, ConsensusResult] = evaluate(branch)
     settledOn(oldChain(5))
     toldWhereTheHeadIs(result, oldChain(5))
+    adoptedAgain()
+  )
+
+  // B-1145: the way back is made of the redo records the way down wrote. A damaged one is refused as it is applied, and
+  // one that is gone is met by the plan; the blocks they are of are the node's own, and are executed where they stand.
+  it should "be moved back from to the old head over blocks whose redo records are damaged or gone, by executing those alone" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // heights on the old chain h1..h12, above the fork h3; a batch of the move back is three blocks
+    for (damaged, gone) <- Seq(
+        (Seq(7), Nil),
+        (Nil, Seq(7)),
+        (Seq(4, 9, 12), Seq(5)),
+        ((4 to 12), Nil),
+        (Nil, (4 to 12))
+      )
+    do
+      withClue(s"damaged at $damaged, gone at $gone: ") {
+        val _ = new FaultedReorg:
+          private val records = new ChangesetStorage(datadir)
+          private def rows = PathStateTestKit.allRows(new com.chipprbots.ethereum.db.storage.PathNodeStorage(datadir))
+          private val before = rows
+          private def hashAt(height: Int): ByteString = oldChain(height - 1).hash.value
+          private def damage(): Unit =
+            damaged.foreach { height =>
+              val redo = records.redoOf(hashAt(height)).flatMap(_.toOption).get
+              val root = redo.nexts(PositionKey.AccountRoot).get
+              val other = ByteString(root.toArray.updated(root.length - 1, (root.last ^ 1).toByte))
+              records.putRedo(redo.copy(nexts = redo.nexts.updated(PositionKey.AccountRoot, Some(other))))
+            }
+            gone.foreach(height => records.dropRedo(height, hashAt(height)))
+          // the records are on disk once the head has gone down to the fork: damaged there, before the way back
+          datadir.failAt(branch(3), { damage(); injected("the commit of block 7") })
+          private val executedBefore = node.executedBlocks.size
+          evaluate(branch) match
+            case Right(ConsensusStateFault(fault, imported, queued)) =>
+              fault.getMessage should include("the commit of block 7")
+              imported shouldBe Nil
+              queued.map(_.hash) shouldBe branch.map(_.hash)
+            case other => fail(s"not a fault of this node: $other")
+          settledOn(oldChain.last)
+          rows shouldBe before
+          // of the old chain, those blocks and no other, each once and in order
+          node.executedBlocks.drop(executedBefore).filter(oldChain.map(_.hash).toSet) shouldBe
+            (damaged ++ gone).sorted.map(height => oldChain(height - 1).hash)
+          node.storagesInstance.storages.pathStateStorage.get.hasFailedClosed shouldBe false
+          adoptedAgain()
+      }
+  }
+
+  it should "leave the head on the last block of the old chain it executed when the next one fails on the way back" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in (new FaultedReorg:
+    private val records = new ChangesetStorage(datadir)
+    // no block of the way back has a record: h4 to h7 are executed, and h8 fails as it is committed
+    datadir.failAt(
+      branch(3), {
+        oldChain.drop(3).foreach(block => records.dropRedo(block.number.value, block.hash.value))
+        injected("the commit of block 7")
+      }
+    )
+    datadir.failAt(oldChain(7), injected("the commit of block 8 again"))
+    private val executedBefore = node.executedBlocks.size
+    val result: Either[Throwable, ConsensusResult] = evaluate(branch)
+    settledOn(oldChain(6))
+    // executed, and h8 executed too and not committed
+    node.executedBlocks.drop(executedBefore).filter(oldChain.map(_.hash).toSet) shouldBe
+      oldChain.slice(3, 8).map(_.hash)
+    weightOf(node, oldChain(6).hash).totalDifficulty.value shouldBe
+      weightOf(node, fork.hash).totalDifficulty.value + 4 * 1000
+    node.storagesInstance.storages.pathStateStorage.get.hasFailedClosed shouldBe false
+    toldWhereTheHeadIs(result, oldChain(6))
     adoptedAgain()
   )
 
@@ -3482,6 +3561,9 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
         PowForkChoice.ofEtherbase(() => coinbaseProvider.ownBlocksEtherbase(miningConfig.miningEnabled))
       )
 
+    /** The blocks executed, in order, however they are executed and whether or not they were committed (B-1145). */
+    lazy val executedBlocks: ArrayBuffer[BlockHash] = ArrayBuffer.empty
+
     // the node's, built as the node builds it, with `beforeExecution` run as the consensus executes a branch's blocks
     // (the two ways `ConsensusImpl` executes them)
     override lazy val blockExecution: BlockExecution =
@@ -3493,6 +3575,12 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
         mining.blockPreparator,
         blockValidation
       ):
+        override def executeAndValidateStaged(block: Block, alreadyValidated: Boolean, staged: StagedBlockState)(
+            implicit blockchainConfig: BlockchainConfig
+        ): Either[BlockExecutionError, (Seq[Receipt], Seq[ByteString], Option[BlockAccessList])] =
+          executedBlocks += block.hash
+          super.executeAndValidateStaged(block, alreadyValidated, staged)
+
         override def executeAndValidateBranch(
             blocks: List[Block],
             parentChainWeight: ChainWeight,

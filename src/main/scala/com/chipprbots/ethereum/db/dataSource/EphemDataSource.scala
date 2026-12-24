@@ -26,6 +26,10 @@ class EphemDataSource(var storage: Map[ByteBuffer, Array[Byte]]) extends DataSou
     get(namespace, key.toIndexedSeq).map(_.toArray)
 
   override def deleteRange(namespace: Namespace, fromKey: Array[Byte], toKeyExclusive: Array[Byte]): Unit =
+    removeRange(namespace, fromKey, toKeyExclusive)
+
+  // apart from `deleteRange`, which a subclass overrides: a range in an update is this map's own
+  private def removeRange(namespace: Namespace, fromKey: Array[Byte], toKeyExclusive: Array[Byte]): Unit =
     synchronized {
       def cmp(a: Array[Byte], b: Array[Byte]): Int =
         val n = math.min(a.length, b.length)
@@ -79,6 +83,8 @@ class EphemDataSource(var storage: Map[ByteBuffer, Array[Byte]]) extends DataSou
         update(namespace, toRemove, toUpsert)
       case DataSourceUpdateOptimized(namespace, toRemove, toUpsert) =>
         updateOptimized(namespace, toRemove, toUpsert)
+      case DataSourceRangeDelete(namespace, fromKey, untilKey) =>
+        removeRange(namespace, fromKey, untilKey)
     }
   }
 

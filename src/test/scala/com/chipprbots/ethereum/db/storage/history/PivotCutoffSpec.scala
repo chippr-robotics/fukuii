@@ -914,7 +914,7 @@ class PivotCutoffUnifiedHandOffSpec
     private val rows = new com.chipprbots.ethereum.db.storage.PathNodeStorage(storages.flatSlotStorage.dataSource)
     com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit.writeState(rows, hashed.positions())
     // the stamp a unified datadir carries before any sync (a hand-off refuses a datadir without it)
-    appStateStorage.putStateLayout().commit()
+    appStateStorage.putStateLayout().and(appStateStorage.markDatadirCreated(countsExact = false)).commit()
     val handoff = new com.chipprbots.ethereum.db.storage.pathstate.SyncHandoff(
       storages.pathStateStorage.get,
       rows,

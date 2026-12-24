@@ -256,12 +256,12 @@ class MerklePatriciaTrie[K, V] private (private[mpt] val rootNode: Option[MptNod
           // In proofMode (getProof) include the leaf even on key mismatch — the diverging leaf
           // IS the EIP-1186 proof of absence. In normal mode (get) pass None so the callback
           // returns None and .flatten produces None, correctly signalling key-not-found.
-          if key.toArray[Byte].sameElements(searchKey) || proofMode then Some(op(acc, Some(leafNode)))
+          if java.util.Arrays.equals(key.toArrayUnsafe(), searchKey) || proofMode then Some(op(acc, Some(leafNode)))
           else Some(op(acc, None))
 
         case extNode @ ExtensionNode(sharedKey, _, _, _, _) =>
           val (commonKey, remainingKey) = searchKey.splitAt(sharedKey.length)
-          if searchKey.length >= sharedKey.length && (sharedKey.toArray[Byte].sameElements(commonKey)) then
+          if searchKey.length >= sharedKey.length && java.util.Arrays.equals(sharedKey.toArrayUnsafe(), commonKey) then
             pathTraverse(op(acc, Some(node)), extNode.next, remainingKey, accPath ++ sharedKey, op)
           else if proofMode then Some(op(acc, Some(node))) // include diverging extension as proof of absence (EIP-1186)
           else Some(op(acc, None))
@@ -285,7 +285,8 @@ class MerklePatriciaTrie[K, V] private (private[mpt] val rootNode: Option[MptNod
                 throw located(e, ByteString(accPath.toHexPrefix))
           pathTraverse(acc, resolved, searchKey, accPath, op)
 
-        case NullNode =>
+        // a type test: `case NullNode` is an equality test, MptNode.equals, which compares hashes as boxed sequences
+        case _: NullNode.type =>
           Some(op(acc, None))
 
     rootNode match

@@ -279,7 +279,7 @@ class ReorgDepthRefusalSpec extends AnyFlatSpec with Matchers with LayerChains w
         Seq(
           DataSourceUpdateOptimized(
             Namespaces.StateChangesetNamespace,
-            toRemove = Seq(ChangesetStorage.recordKey(below(2).hash)),
+            toRemove = Seq(ChangesetStorage.undoKey(below(2).number, below(2).hash)),
             toUpsert = Nil
           )
         )

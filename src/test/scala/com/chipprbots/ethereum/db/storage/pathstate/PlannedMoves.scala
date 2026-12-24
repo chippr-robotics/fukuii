@@ -20,6 +20,9 @@ trait PlannedMoves:
   final class Model:
     type Record = Either[BlockDiffCodec.Rejected, BlockDiffCodec.Header]
     val records: mutable.Map[ByteString, Record] = mutable.Map.empty
+
+    /** The redo records, where they are not what goes with the undo record: a block with an undo record has one. */
+    val redos: mutable.Map[ByteString, Option[Record]] = mutable.Map.empty
     val layers: mutable.Map[BlockRef, ForwardLayer] = mutable.Map.empty
     val links: mutable.Map[ByteString, Link] = mutable.Map.empty
     val asked: mutable.Buffer[(String, ByteString)] = mutable.Buffer.empty
@@ -34,7 +37,7 @@ trait PlannedMoves:
       ref
 
     def recordOf(parent: BlockRef, ref: BlockRef, incomplete: Boolean = false): BlockDiffCodec.Header =
-      BlockDiffCodec.Header(ref.hash, ref.number, parent.hash, parent.stateRoot, ref.stateRoot, incomplete)
+      BlockDiffCodec.Header(ref.hash, ref.number, parent.hash, parent.stateRoot, ref.stateRoot, incomplete, entries = 0)
 
     /** A block that was applied in place: it has a record. */
     def recorded(parent: BlockRef, name: String): BlockRef =
@@ -63,9 +66,12 @@ trait PlannedMoves:
       }
 
     val sources: Sources = new Sources:
-      def recordHeader(blockHash: ByteString): Option[Record] =
+      def undoHeader(number: BigInt, blockHash: ByteString): Option[Record] =
         asked += "record" -> blockHash
         records.get(blockHash)
+      def redoHeader(number: BigInt, blockHash: ByteString): Option[Record] =
+        asked += "redo" -> blockHash
+        redos.getOrElse(blockHash, records.get(blockHash))
       def layer(block: BlockRef): Option[ForwardLayer] =
         asked += "layer" -> block.hash
         layers.get(block)

@@ -56,7 +56,10 @@ class StateFaultInjectionSpec
   /** A path-live datadir that finished SNAP, with the audit not owed (as after a clean pass). */
   private def datadir(): PositionRepairFixture =
     val f = new PositionRepairFixture
-    f.appState.put(StateLayout.Key, StateLayout.PathLive1).commit()
+    f.appState
+      .put(StateLayout.Key, StateLayout.PathLive2)
+      .and(f.appState.markDatadirCreated(countsExact = false))
+      .commit()
     f.appState.putSnapSyncPivotBlock(5).commit()
     f.appState.snapSyncDone().commit()
     f.appState.recoveryDone().commit()
@@ -186,7 +189,7 @@ class StateFaultInjectionSpec
     f.appState.getSnapAuditCleanAnchor() shouldBe None
     f.appState.getSnapSyncPivotBlock() shouldBe pivot
     f.appState.getStateAnchor() shouldBe Some(f.anchor)
-    f.appState.getStateLayout() shouldBe Some(StateLayout.PathLive1)
+    f.appState.getStateLayout() shouldBe Some(StateLayout.PathLive2)
   }
 
   it should "refuse a datadir that is not on the live unified layout" taggedAs UnitTest in {
@@ -194,10 +197,16 @@ class StateFaultInjectionSpec
     StateFaultInjection.pathLiveProblem(f.appState) should not be empty // no layout stamp
     f.appState.put(StateLayout.Key, "path-live-0").commit()
     StateFaultInjection.pathLiveProblem(f.appState).value should include("path-live-0")
-    f.appState.put(StateLayout.Key, StateLayout.PathLive1).commit()
+    f.appState
+      .put(StateLayout.Key, StateLayout.PathLive2)
+      .and(f.appState.markDatadirCreated(countsExact = false))
+      .commit()
     StateFaultInjection.pathLiveProblem(f.appState) shouldBe None
     val noAnchor = new PositionRepairFixture(withAnchor = false)
-    noAnchor.appState.put(StateLayout.Key, StateLayout.PathLive1).commit()
+    noAnchor.appState
+      .put(StateLayout.Key, StateLayout.PathLive2)
+      .and(noAnchor.appState.markDatadirCreated(countsExact = false))
+      .commit()
     StateFaultInjection.pathLiveProblem(noAnchor.appState).value should include("no anchor")
   }
 

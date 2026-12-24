@@ -52,7 +52,8 @@ object HandoffCrashChild:
     val rocks = RocksDbDataSource(rocksConfig(dbPath), Namespaces.nsSeq)
     val hashed = synced()
     // the datadir's stamp is its genesis commit's, long before; the rows are the sync's, written with no sync
-    new AppStateStorage(rocks).putStateLayout().commitSync()
+    val created = new AppStateStorage(rocks)
+    created.putStateLayout().and(created.markDatadirCreated(countsExact = false)).commitSync()
     PathStateTestKit.writeState(new PathNodeStorage(rocks), hashed.positions())
     val gate = new Gated(rocks, point)
     val appState = new AppStateStorage(gate)

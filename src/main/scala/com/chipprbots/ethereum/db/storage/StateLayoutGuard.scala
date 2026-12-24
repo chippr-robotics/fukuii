@@ -45,7 +45,13 @@ object StateLayoutGuard:
             "fukuii.state.path-live is off: this build would read a state store that holds nothing of it. Turn " +
             "fukuii.state.path-live on, or use another data directory."
         )
-      case (true, Some(StateLayout.PathLive1)) => None
+      case (true, Some(StateLayout.PathLive2)) => None
+      case (true, Some(StateLayout.PathLive1)) =>
+        Some(
+          s"This data directory was written in the state layout '${StateLayout.PathLive1}' of a version before 1.0.0, " +
+            "which this version cannot read or convert: 1.0.0 needs one sync from the beginning. Stop the node, move " +
+            "or delete the rocksdb directory under the data directory, and start again."
+        )
       case (true, Some(other)) =>
         Some(s"This data directory was written by a state layout this build does not know (state.layout = '$other').")
       case (true, None) if !empty =>
@@ -66,7 +72,8 @@ object StateLayoutGuard:
   ): Option[String] =
     val best = appState.getBestBlockInfo()
     val empty = best.hash.isEmpty && best.number == 0 && blockNumbers.get(BigInt(0)).isEmpty
-    refusal(pathLive, appState.getStateLayout(), empty)
+    // the database's format first: a higher one may mean the layout's stamp is not what this build takes it for
+    DatabaseFormat.refusalOf(appState).orElse(refusal(pathLive, appState.getStateLayout(), empty))
 
   /** [[check]] for whoever has just opened the directory: one that is refused is closed, not held, and the refusal is
     * what is thrown whatever the close does.

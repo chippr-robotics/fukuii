@@ -70,11 +70,15 @@ object StateAnchor:
 
 /** The layout stamp (spec 018 data-model 5.2): the AppState key `state.layout`, and the one value there is. A datadir
   * that has it holds its state in CF `t` and CF `u` under a [[StateAnchor]]. It is written in the batch that first
-  * gives a datadir an anchor, and there is no second marker of its kind.
+  * gives a datadir an anchor, and there is no second marker of its kind. `path-live-1` was the layout before version
+  * 1.0.0, with changeset records keyed by hash alone, and is refused.
   */
 object StateLayout:
   val Key: String = "state.layout"
+
+  /** What a release candidate or a development build before 1.0.0 stamped. */
   val PathLive1: String = "path-live-1"
+  val PathLive2: String = "path-live-2"
 
 /** One in-place change of the state on disk (data-model 6.3.1): the anchor it moves to, and for every position its
   * batch writes, the value a reader of the state '''before''' the move must see there (`None`: no row).
@@ -104,8 +108,12 @@ trait StateClock:
   *
   * The in-place writers arrive with the staged commit (C3b). Until then nothing in the node calls [[publish]].
   */
-final class StateMoveLog(maxMoves: Int, initialAnchor: Option[BlockRef], maxBytes: Long = Long.MaxValue)
-    extends StateClock:
+final class StateMoveLog(
+    maxMoves: Int,
+    initialAnchor: Option[BlockRef],
+    maxBytes: Long = Long.MaxValue,
+    nodeCache: Option[PathNodeCache] = None
+) extends StateClock:
   require(maxMoves > 0, "the move log keeps at least one move")
 
   @volatile private var current: Long = 0L
@@ -147,6 +155,9 @@ final class StateMoveLog(maxMoves: Int, initialAnchor: Option[BlockRef], maxByte
     // the newest move stays whatever it holds: a reader of the batch in flight must find it
     while log.size > maxMoves || (bytesHeld > maxBytes && log.size > 1) do bytesHeld -= bytesOf(log.removeFirst()._2)
     current += 1
+    // After the epoch has turned odd, before the batch: a reader that put a row it read before this is either removed
+    // here or finds the epoch moved and removes its own entry (PathNodeCache)
+    nodeCache.foreach(_.evict(move.pre.keys))
   }
 
   /** The batch [[publish]] announced has returned. `committed = false` when it failed and the disk is as it was: the
@@ -187,6 +198,8 @@ final class StateMoveLog(maxMoves: Int, initialAnchor: Option[BlockRef], maxByte
       log.clear()
       bytesHeld = 0L
       current += 1
+      // every row may be written: nothing kept of them stands (PathNodeCache)
+      nodeCache.foreach(_.clear())
     }
     var committed = false
     try
@@ -217,6 +230,8 @@ final class StateMoveLog(maxMoves: Int, initialAnchor: Option[BlockRef], maxByte
       log.clear()
       bytesHeld = 0L
       current += 1
+      // the rows go, with this batch or with the range deletes after it (PathNodeCache)
+      nodeCache.foreach(_.clear())
     }
     var committed = false
     try
@@ -290,15 +305,24 @@ final class StateView private[pathstate] (
     * as the base held it.
     */
   private[pathstate] def readFrom(p: PositionKey): (Option[Array[Byte]], StateView.Source) =
+    aboveDisk(p).getOrElse((onDiskAsOfBase(p), StateView.Source.Disk))
+
+  /** What this view's layers, else its reverse index, say position `p` held, or `None` when neither says anything and
+    * the row as the base held it is the answer ([[fromDisk]]).
+    */
+  private[pathstate] def aboveDisk(p: PositionKey): Option[(Option[Array[Byte]], StateView.Source)] =
     // the anchor's view, which every block of a node that follows the head is executed on, has nothing to look through
-    if forward.isEmpty && reverse.isEmpty then (onDiskAsOfBase(p), StateView.Source.Disk)
+    if forward.isEmpty && reverse.isEmpty then None
     else
       forward.iterator.map(_.lookup(p)).collectFirst { case Some(left) => left.map(_.toArray) } match
-        case Some(answer) => (answer, StateView.Source.Layer)
-        case None =>
-          reverse.flatMap(_.lookup(p)) match
-            case Some(held) => (held.map(_.toArray), StateView.Source.Index)
-            case None       => (onDiskAsOfBase(p), StateView.Source.Disk)
+        case Some(answer) => Some((answer, StateView.Source.Layer))
+        case None         => reverse.flatMap(_.lookup(p)).map(held => (held.map(_.toArray), StateView.Source.Index))
+
+  /** The row at `p` as this view's base held it: the row now, or what the log of moves says was there before. */
+  private[pathstate] def fromDisk(p: PositionKey): Option[Array[Byte]] = onDiskAsOfBase(p)
+
+  /** Whether nothing has moved since this view was made: its reads of the disk are of the rows as they are now. */
+  private[pathstate] def unmoved: Boolean = clock.epoch == createdAt
 
   /** A node one of this view's layers leaves, by its hash. */
   private[pathstate] def layerNode(hash: ByteString): Option[Array[Byte]] =

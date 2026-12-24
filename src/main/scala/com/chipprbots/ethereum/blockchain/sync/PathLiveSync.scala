@@ -7,6 +7,7 @@ import scala.concurrent.duration.*
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.StateImportIncomplete
 import com.chipprbots.ethereum.db.storage.pathstate.SyncHandoff
 
 /** A sync on the unified state layout (spec 018 C5a part 10): the hand-off each SNAP sync ends with, and the check
@@ -109,6 +110,24 @@ object PathLiveSync:
         "regular sync has no state to execute the first block on. Set fukuii.sync.do-snap-sync = true to sync by " +
         "SNAP, or start from a fresh datadir to regular-sync from the genesis."
     )
+
+  /** Why a node does not start on a datadir whose offline chain import has not finished (B-1145): its head has little
+    * or no undo depth, so the first reorganisation would make it sync its state again. `accepted`
+    * (`state.import.accept-incomplete`) starts it all the same.
+    */
+  def unfinishedImportRefusal(appState: AppStateStorage, accepted: Boolean): Option[String] =
+    unfinishedImport(appState)
+      .filterNot(_ => accepted)
+      .map(what =>
+        s"$what To start on it as it is, and have the node sync its state again at a reorganisation it cannot follow, " +
+          "set fukuii.state.import.accept-incomplete = true."
+      )
+
+  /** What is unfinished of an offline chain import into this datadir, and the ways out of it; `None` of nothing. */
+  def unfinishedImport(appState: AppStateStorage): Option[String] =
+    appState
+      .getStateImportIncomplete()
+      .map(StateImportIncomplete.describe(_, appState.getBestBlockNumber(), appState.getChangesetPrunedTo()))
 
   /** What the snap-peer precondition at SNAP's start counts against, on the unified layout (spec 018 C6, T241/T242; the
     * user's decisions of 2026-11-18).

@@ -13,6 +13,7 @@ import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
 import com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranch
 import com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranches
 import com.chipprbots.ethereum.db.storage.pathstate.StateEscalation
+import com.chipprbots.ethereum.db.storage.pathstate.StateImportIncomplete
 import com.chipprbots.ethereum.db.storage.pathstate.StateLayout
 import com.chipprbots.ethereum.domain.appstate.BlockInfo
 import com.chipprbots.ethereum.testing.Tags.*
@@ -60,6 +61,7 @@ class StateClearBatchSpec extends AnyFlatSpec with Matchers:
       .and(appState.putStateOrigin(BlockRef(hash(5), 4000, hash(6))))
       .and(appState.putStateFinalized(FinalizedBlock(4900, hash(4))))
       .and(appState.putChangesetPrunedTo(4400))
+      .and(appState.putStateImportIncomplete(StateImportIncomplete(4600)))
       .and(appState.putBestBlockInfo(BlockInfo(head.hash, head.number)))
       .and(appState.snapSyncDone())
       .and(appState.fastSyncDone())
@@ -85,6 +87,7 @@ class StateClearBatchSpec extends AnyFlatSpec with Matchers:
       appState.getStateOrigin() shouldBe None
       appState.getStateFinalized() shouldBe None
       appState.getChangesetPrunedTo() shouldBe None
+      appState.getStateImportIncomplete() shouldBe None
       appState.isSnapSyncDone() shouldBe false
       appState.isFastSyncDone() shouldBe false
       // what the last run kept is gone: the next one does not skip a phase over rows that are gone, and owes no repair
@@ -99,7 +102,7 @@ class StateClearBatchSpec extends AnyFlatSpec with Matchers:
       HealInvariant.isEmpty(appState, None) shouldBe true
 
       // kept: the directory is the unified layout's still, and was created under the invariant
-      appState.getStateLayout() shouldBe Some(StateLayout.PathLive1)
+      appState.getStateLayout() shouldBe Some(StateLayout.PathLive2)
       appState.isDatadirCreatedUnderInvariant() shouldBe true
       // and the two marks of the clear
       appState.getStateEscalationLast() shouldBe Some(escalation)

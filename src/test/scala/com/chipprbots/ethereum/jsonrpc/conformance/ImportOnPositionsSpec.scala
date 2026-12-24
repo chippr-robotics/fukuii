@@ -15,10 +15,12 @@ import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
-import com.chipprbots.ethereum.db.storage.pathstate.BlockDiff
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
+import com.chipprbots.ethereum.db.storage.pathstate.UndoRecord
+import com.chipprbots.ethereum.db.storage.pathstate.diffOver
+import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.ChainWeight
@@ -123,7 +125,7 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
   private def pathState = onPositions.storagesInstance.storages.pathStateStorage.get
   private def disk: Disk = PathStateTestKit.allRows(new PathNodeStorage(source))
   private lazy val records = new ChangesetStorage(source)
-  private def record(header: BlockHeader): BlockDiff = records.get(header.hash.value) match
+  private def record(header: BlockHeader): UndoRecord = records.undoOf(header.hash.value) match
     case Some(Right(diff)) => diff
     case other             => fail(s"no changeset record of block ${header.number}: $other")
 
@@ -187,7 +189,7 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
             disk shouldBe before
             pathState.anchor shouldBe Some(refOf(parent))
             onPositions.blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(parent.hash)
-            records.get(wrong.header.hash.value) shouldBe None
+            records.undoOf(wrong.header.hash.value) shouldBe None
 
           val (imported, error) = importOne(onPositions, execution, block)
           error shouldBe None
@@ -204,14 +206,17 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
             reference.blockchainReader.getBlockAccessListByHash(header.hash)
 
           val diff = record(header)
-          diff.validate shouldBe empty
+          val (accounts, storage) = disk
+          diff
+            .diffOver(p => (if p.owner.isEmpty then accounts else storage).get(ByteString(p.rowKey)))
+            .validate shouldBe empty
           diff.incomplete shouldBe false
           (diff.parentHash, diff.preStateRoot, diff.postStateRoot) shouldBe
             (parent.hash.value, parent.stateRoot.value, header.stateRoot.value)
           tombstones += (if diff.incomplete then 1 else 0)
-          positions += diff.changes.size
-          storageRowsDeleted += diff.changes.count((position, change) =>
-            position.owner.isDefined && change.next.isEmpty
+          positions += diff.entries.size
+          storageRowsDeleted += diff.entries.count((position, change) =>
+            position.owner.isDefined && change.nextCrc.isEmpty
           )
         }
         parent = header
@@ -242,7 +247,7 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     val rows = new PathNodeStorage(source)
     val headers = genesis +: blocks.map(_.header)
     headers.zip(headers.tail).reverse.foreach { (parent, header) =>
-      source.update(rows.rowUpdates(record(header).changes.view.mapValues(_.prior)))
+      source.update(rows.rowUpdates(record(header).entries.view.mapValues(_.prior)))
       withClue(s"block ${header.number} undone: ")(disk shouldBe stateOf(parent))
     }
     disk shouldBe stateOf(genesis)

@@ -72,7 +72,7 @@ object StateReconciliation extends Logger:
       window: Int = DefaultWindow,
       scanAbove: Int = DefaultScanAbove
   ): Outcome =
-    if !appState.getStateLayout().contains(StateLayout.PathLive1) then Outcome.NotOnTheUnifiedLayout
+    if !appState.getStateLayout().contains(StateLayout.PathLive2) then Outcome.NotOnTheUnifiedLayout
     else
       appState.getStateAnchor() match
         case None =>

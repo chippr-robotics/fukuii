@@ -412,8 +412,8 @@ class ForwardLayerSpec extends AnyFlatSpec with Matchers with LayerChains:
       // and each is deleted, and listed in the block's record, when the layer is promoted
       large.promote(ofLarge.block).tombstone shouldBe None
       large.disk._2.keys.exists(_.startsWith(owner(bob))) shouldBe false
-      val record = large.records.get(ofLarge.block.hash).flatMap(_.toOption).get
-      record.changes.keys.count(_.owner.contains(owner(bob))) shouldBe rows.size
+      val record = large.records.undoOf(ofLarge.block.hash).flatMap(_.toOption).get
+      record.entries.keys.count(_.owner.contains(owner(bob))) shouldBe rows.size
     }
 
   "The layers nothing leads to" should "go with the layer they were built on, and when the block they forked from is led back to no more" taggedAs
@@ -446,7 +446,7 @@ class ForwardLayerSpec extends AnyFlatSpec with Matchers with LayerChains:
       chain.promote(c.ref)
       Seq(beside, onSibling.ref).foreach(kept => chain.state.forwardLayer(kept.hash) should not be empty)
       chain.promote(d.ref)
-      chain.records.get(b.ref.hash) shouldBe None
+      chain.records.undoOf(b.ref.hash) shouldBe None
       Seq(beside, onSibling.ref).foreach(gone => chain.state.forwardLayer(gone.hash) shouldBe None)
       // a block that was executed on the sibling meanwhile is not kept: its parent's state is held nowhere
       a[StateUnavailable] should be thrownBy chain.state.commitOverlay(late.staged, late.ref)
