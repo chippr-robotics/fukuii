@@ -92,6 +92,18 @@ trait DataSource:
   ): Iterator[(Array[Byte], Array[Byte])] =
     scanRange(namespace, fromKey, toKeyExclusive).take(limit)
 
+  /** The first entry of `[fromKey, toKeyExclusive)`, or `None` when the range holds none: one bounded seek, for a point
+    * read whose key is known only up to the next one there is (the state history of an archive, B-1149). An empty value
+    * is an entry like any other. The default is [[scanRangeLimit]] with a limit of one; [[RocksDbDataSource]] keeps the
+    * block it read in its block cache, as for a point read, which a scan does not.
+    */
+  def firstInRange(
+      namespace: Namespace,
+      fromKey: Array[Byte],
+      toKeyExclusive: Array[Byte]
+  ): Option[(Array[Byte], Array[Byte])] =
+    scanRangeLimit(namespace, fromKey, toKeyExclusive, 1).nextOption()
+
   /** Delete every key in `[fromKey, toKeyExclusive)` (lexicographic byte order) within `namespace`.
     *
     * Implementations should prefer a storage-native range delete over per-key tombstones: RocksDB writes a SINGLE range

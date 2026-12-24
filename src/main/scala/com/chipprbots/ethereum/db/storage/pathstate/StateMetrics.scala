@@ -49,6 +49,13 @@ import com.chipprbots.ethereum.metrics.Metrics
   *     budget; `.bytes`, `.entries`: what its LRUs hold, process-wide (each store's front, the account trie's depth 0
   *     to 3, is not in them: its bound, about 21 MB, is reserved out of the budget's upper share)
   *
+  *   - `db.state.history.rows`, `.bytes`: rows the state history of an archive was given, and their bytes with their
+  *     keys (B-1149); `db.state.history.seeks`: nodes of a state behind the head looked for in it, and
+  *     `db.state.history.live`: those it had no row for, which were read from the live row; `db.state.history.faults`:
+  *     nodes it should have led to and did not, by kind: `hole` (left by the sync the state began with) or `damaged`,
+  *     which must stay at zero; `db.state.history.first`: the lowest block whose state it serves, -1 on a node that is
+  *     no archive
+  *
   * `db.state.anchor.lag.blocks` and `db.state.commit.degraded` arrive with what gives them a value other than zero: the
   * block importer's wiring and the overlay.
   */
@@ -61,6 +68,7 @@ object StateMetrics extends PathStateStorage.CommitObserver:
   private val overlayNow = new AtomicReference(OverlayUsage(0, 0L, 0, 0L, 0L))
   // B-462: how to read the age of the oldest attempt that holds the records, from the store, by its clock
   private val attemptAge = new AtomicReference[() => Option[Long]](() => None)
+  private val historyFirst = new AtomicReference[() => Option[BigInt]](() => None)
 
   /** The meters, on the registry that is in use. The object is first touched when the storages are built, before
     * `Metrics.configure` installs the exported registry (B-425, as B-400 for the allowlist), so meters held from first
@@ -72,6 +80,19 @@ object StateMetrics extends PathStateStorage.CommitObserver:
     metrics.gauge("db.state.anchor.number", () => anchorNumber.get.toDouble)
     metrics.gauge("db.state.changeset.records", () => recordsKept.get.toDouble)
     metrics.gauge("db.state.attempt.age.seconds", () => attemptAgeSeconds)
+
+    // the store may be closed by the time it is asked: then it is as with no history
+    metrics.gauge(
+      "db.state.history.first",
+      () => scala.util.Try(historyFirst.get()()).toOption.flatten.fold(-1.0)(_.toDouble)
+    )
+    val historyRows: Counter = metrics.counter("db.state.history.rows")
+    val historyBytes: Counter = metrics.counter("db.state.history.bytes")
+    val historySeeks: Counter = metrics.counter("db.state.history.seeks")
+    val historyLive: Counter = metrics.counter("db.state.history.live")
+    val historyFaults: String = s"${metrics.metricsPrefix}.db.state.history.faults"
+    val historyHoles: Counter = metrics.registry.counter(historyFaults, "kind", "hole")
+    val historyDamage: Counter = metrics.registry.counter(historyFaults, "kind", "damaged")
 
     val commitTimer: Timer = metrics.timer("db.state.commit.seconds")
     val commitPositions: DistributionSummary = metrics.distribution("db.state.commit.positions")
@@ -197,6 +218,22 @@ object StateMetrics extends PathStateStorage.CommitObserver:
   override def repairOverwrote(): Unit = m.repairOverwrites.increment()
 
   override def attemptAgeOf(ageMillis: () => Option[Long]): Unit = attemptAge.set(ageMillis)
+
+  override def historyWritten(rows: Long, bytes: Long): Unit =
+    val meters = m
+    meters.historyRows.increment(rows.toDouble)
+    meters.historyBytes.increment(bytes.toDouble)
+
+  override def historySought(live: Boolean): Unit =
+    val meters = m
+    meters.historySeeks.increment()
+    if live then meters.historyLive.increment()
+
+  override def historyFault(hole: Boolean): Unit =
+    val meters = m
+    (if hole then meters.historyHoles else meters.historyDamage).increment()
+
+  override def historyBeginsAt(first: () => Option[BigInt]): Unit = historyFirst.set(first)
 
   /** What the gauge of the open attempt's age reads: 0 when none is open (B-462). */
   private[pathstate] def attemptAgeSeconds: Double = attemptAge.get()().fold(0.0)(_ / 1000.0)

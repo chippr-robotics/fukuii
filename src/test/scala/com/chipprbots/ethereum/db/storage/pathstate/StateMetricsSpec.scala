@@ -204,3 +204,34 @@ class StateMetricsSpec extends AnyFlatSpec with Matchers:
     }
     StateMetrics.attemptAgeSeconds shouldBe 0d
   }
+
+  // B-1149
+  it should "count what an archive writes of its history and reads of it, and say where it begins" taggedAs UnitTest in {
+    StateMetrics.register()
+    def counted(name: String, tags: String*): Double =
+      registry.find(s"$prefix.db.state.history.$name").tags(tags*).counter().count()
+    def first: Double = registry.find(s"$prefix.db.state.history.first").gauge().value()
+    val chains = new ArchiveChains with org.scalatest.matchers.should.Matchers {}
+    val basic = new chains.Net(CommitSettings(observer = StateMetrics))
+    basic.commit(chains.account(dave, 1, 1))
+    first shouldBe -1d
+    val before = Seq("rows", "bytes", "seeks", "live").map(name => name -> counted(name)).toMap
+
+    val net = new chains.Net(chains.archive.copy(observer = StateMetrics))
+    first shouldBe 1d
+    net.commit(chains.slots(bob, 1 -> 1))
+    val held = net.held
+    counted("rows") - before("rows") shouldBe (held.y.size + held.z.size).toDouble
+    counted("bytes") - before("bytes") shouldBe (held.y ++ held.z).map((k, v) => k.length + v.length).sum.toDouble
+    // the root, when the state is opened: the block above it changed it, so the live row is not read
+    net.reading(net.first)(_ => ())
+    counted("seeks") - before("seeks") shouldBe 1d
+    counted("live") - before("live") shouldBe 0d
+    // a node no block changed since is
+    val alices = net.hashed.world(net.first.stateRoot).getAccount(alice).get.storageRoot.value
+    net.reading(net.first) {
+      _.forOwner(Some(owner(alice))).getAt(com.chipprbots.ethereum.mpt.NibblePath.Empty, alices.toArray)
+    }
+    counted("live") - before("live") shouldBe 1d
+    (counted("faults", "kind", "hole"), counted("faults", "kind", "damaged")) shouldBe ((0d, 0d))
+  }

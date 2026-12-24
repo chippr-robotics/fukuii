@@ -133,6 +133,16 @@ object JsonRpcError extends JsonMethodsImplicits:
   val StateNotHeld: JsonRpcError =
     JsonRpcError(-32000, "missing trie node: the state of that block is not held", None)
 
+  /** [[StateNotHeld]] on an archive, of a block below `first`, the lowest one whose state its history serves: it says
+    * so (B-1149). A trace of `first` itself is answered with it too, since a block is traced on its parent's state; so
+    * it says where traces begin.
+    */
+  def stateBeforeHistory(first: BigInt): JsonRpcError =
+    StateNotHeld.copy(message =
+      s"${StateNotHeld.message}; the state history of this node begins at block $first, and traces, which run on the " +
+        s"state of the parent block, at block ${first + 1}"
+    )
+
   /** The state is held and is not handed out right now: as many reads behind the head as may be are in flight. */
   val StateBusy: JsonRpcError =
     JsonRpcError(-32005, "too many reads of states behind the head are in flight, ask again shortly", None)

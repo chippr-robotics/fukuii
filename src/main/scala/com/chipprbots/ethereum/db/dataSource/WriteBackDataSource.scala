@@ -280,6 +280,35 @@ final class WriteBackDataSource(
           import scala.jdk.CollectionConverters.*
           merged.entrySet.iterator.asScala.map(row => (row.getKey, row.getValue)).take(limit)
 
+  /** The first of the overlay's writes and of the rows below, at one moment as in [[readMany]]. A row below that the
+    * overlay removes is passed over, by one more seek for each; one that it overwrites is not met, because the seek
+    * below ends at the first key the overlay puts.
+    */
+  override def firstInRange(
+      namespace: Namespace,
+      fromKey: Array[Byte],
+      toKeyExclusive: Array[Byte]
+  ): Option[(Array[Byte], Array[Byte])] =
+    overlay match
+      case None => below.firstInRange(namespace, fromKey, toKeyExclusive)
+      case Some(held) =>
+        val (laidOver, notHidden) = held.range(namespace, fromKey, toKeyExclusive)
+        val firstPut = laidOver.collectFirst { case (key, Some(value)) => (key, value) }
+        def removed(key: Array[Byte]): Boolean =
+          laidOver.exists((held, value) => value.isEmpty && java.util.Arrays.equals(held, key))
+        @annotation.tailrec
+        def seek(from: Array[Byte], until: Array[Byte]): Option[(Array[Byte], Array[Byte])] =
+          val end = firstPut.fold(until)((key, _) => if KeyOrder.compare(key, until) < 0 then key else until)
+          if KeyOrder.compare(from, end) >= 0 then None
+          else
+            below.firstInRange(namespace, from, end) match
+              // the least key above it
+              case Some((key, _)) if removed(key) => seek(key :+ 0.toByte, until)
+              case answer                         => answer
+        val found = notHidden.iterator.map(seek).collectFirst { case Some(row) => row }
+        if !overlay.exists(_ eq held) then firstInRange(namespace, fromKey, toKeyExclusive)
+        else found.orElse(firstPut.map((key, value) => (key.clone(), value.clone())))
+
   // A walk of a whole column family is made below alone, so what is buffered is flushed first. No import makes one.
 
   override def iterate(): Stream[IO, Either[IterationError, (Array[Byte], Array[Byte])]] =

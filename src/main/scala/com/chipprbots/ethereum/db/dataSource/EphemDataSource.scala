@@ -77,6 +77,24 @@ class EphemDataSource(var storage: Map[ByteBuffer, Array[Byte]]) extends DataSou
       .iterator
   }
 
+  // one pass over the map, where a scan sorts what it finds
+  override def firstInRange(
+      namespace: Namespace,
+      fromKey: Array[Byte],
+      toKeyExclusive: Array[Byte]
+  ): Option[(Array[Byte], Array[Byte])] = synchronized {
+    val (ns, order) = (namespace.toArray, java.util.Arrays.compareUnsigned(_: Array[Byte], _: Array[Byte]))
+    val (from, until) = (ns ++ fromKey, ns ++ toKeyExclusive)
+    var first: Option[(Array[Byte], Array[Byte])] = None
+    storage.foreach { (key, value) =>
+      val raw = key.array()
+      if raw.startsWith(ns) && order(raw, from) >= 0 && order(raw, until) < 0 &&
+        first.forall((best, _) => order(raw, best) < 0)
+      then first = Some((raw, value))
+    }
+    first.map((raw, value) => (raw.drop(ns.length), value))
+  }
+
   override def update(dataSourceUpdates: Seq[DataUpdate]): Unit = synchronized {
     dataSourceUpdates.foreach {
       case DataSourceUpdate(namespace, toRemove, toUpsert) =>

@@ -2,8 +2,6 @@ package com.chipprbots.ethereum.db.storage.pathstate
 
 import org.apache.pekko.util.ByteString
 
-import scala.util.Random
-
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -21,46 +19,6 @@ class ArchiveWritesSpec extends AnyFlatSpec with Matchers with ArchiveChains:
 
   import PathStateStorage.*
   import PathStateTestKit.*
-
-  private val many = (1 to 40).map(i => i -> (i + 7))
-
-  /** Blocks that replace storage tries in every way: destroyed; destroyed and made again as it was, in one block and in
-    * a later one; written before it is destroyed; made again and destroyed again.
-    */
-  private val replacing: Seq[(String, Seq[Seq[Tx]])] = Seq(
-    "destroyed" -> Seq(Seq(delete(bob)), Seq(account(dave, 8, 8))),
-    "made again as it was, in the same block" -> Seq(
-      Seq(delete(bob), slots(bob, manySlots*), account(dave, 9, 9)),
-      Seq(slots(bob, 1 -> 1))
-    ),
-    "made again as it was, in the same block, and nothing else changed" -> Seq(
-      Seq(delete(bob), slots(bob, manySlots*)),
-      Seq(slots(bob, 1 -> 1))
-    ),
-    "made again as it was, in a later block" -> Seq(
-      Seq(delete(bob)),
-      Seq(account(dave, 1, 2)),
-      Seq(slots(bob, manySlots*)),
-      Seq(slots(bob, 3 -> 0))
-    ),
-    "made again otherwise" -> Seq(
-      Seq(delete(bob), slots(bob, many*)),
-      Seq(delete(bob)),
-      Seq(slots(bob, manySlots.take(9)*))
-    ),
-    "written before it is destroyed" -> Seq(
-      Seq(slots(bob, 1 -> 77, 2 -> 0, 900 -> 9), delete(bob)),
-      Seq(account(dave, 5, 5))
-    ),
-    "written, destroyed, made again and written" -> Seq(
-      Seq(slots(bob, 1 -> 77, 900 -> 9), delete(bob), slots(bob, many*), slots(bob, 1 -> 0, 2 -> 0, 5 -> 5)),
-      Seq(slots(bob, manySlots*))
-    ),
-    "destroyed twice in one block" -> Seq(
-      Seq(delete(bob), slots(bob, many*), delete(bob), slots(bob, 1 -> 1)),
-      Seq(delete(bob), slots(carol, 1 -> 1))
-    )
-  )
 
   /** Each made `as` a route takes blocks to the disk. */
   private def layeredThenMoved(net: Net, blocks: Seq[Seq[Tx]]): BlockRef =
@@ -176,44 +134,6 @@ class ArchiveWritesSpec extends AnyFlatSpec with Matchers with ArchiveChains:
         net.held shouldBe after
       }
   }
-
-  /** Random blocks, some of them on forks, and moves of the head up, back and across. */
-  private def wander(net: Net, seed: Int, steps: Int): Unit =
-    val random = new Random(seed)
-    def tx(): Tx =
-      val who = Seq(alice, bob, carol, dave, crowd(random.nextInt(crowd.size)))(random.nextInt(5))
-      random.nextInt(6) match
-        case 0 => delete(who)
-        case 1 => account(who, random.nextInt(4), random.nextInt(4))
-        case 2 => slots(who, manySlots.take(1 + random.nextInt(40))*)
-        case _ => slots(who, Seq.fill(1 + random.nextInt(6))((1 + random.nextInt(45)) -> random.nextInt(3) * 5)*)
-    def block(): Seq[Tx] = Seq.fill(1 + random.nextInt(3))(tx())
-    def moves(target: BlockRef): Unit =
-      val there = net.anchor == target
-      val outcome = net.move(target)
-      if there then outcome shouldBe MoveOutcome.AlreadyThere else outcome shouldBe a[MoveOutcome.Moved]
-      net.anchor shouldBe target
-    for step <- 1 to steps do
-      withClue(s"seed $seed, step $step: ") {
-        random.nextInt(5) match
-          case 0 | 1 => net.commit(block()*)
-          case 2 =>
-            val tip = Seq.fill(1 + random.nextInt(3))(block()).foldLeft(net.anchor)((on, txs) => net.layer(on, txs*))
-            moves(tip)
-          case 3 =>
-            val behind = net.first +: net.pathTo(net.anchor).map(_.ref)
-            val fork = behind(behind.size - 1 - random.nextInt(behind.size.min(5)))
-            val tip = Seq.fill(1 + random.nextInt(4))(block()).foldLeft(fork)((on, txs) => net.layer(on, txs*))
-            moves(tip)
-          case _ =>
-            val behind = net.first +: net.pathTo(net.anchor).map(_.ref)
-            val tip = net.anchor
-            moves(behind(behind.size - 1 - random.nextInt(behind.size.min(6))))
-            if random.nextBoolean() then moves(tip)
-        if step % 4 == 0 then net.isTheStraightChains()
-      }
-    net.isTheStraightChains()
-    net.servesEveryState()
 
   "Any chain" should "hold at every height what a full copy of that height holds, whatever way the head went" taggedAs
     (UnitTest, ConsensusTest) in {

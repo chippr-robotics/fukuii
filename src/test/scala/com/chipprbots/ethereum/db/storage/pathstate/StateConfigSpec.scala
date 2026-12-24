@@ -154,6 +154,7 @@ class StateConfigSpec extends AnyFlatSpec with Matchers:
       "overlay.max-sharers-per-block-behind-head",
       "move.max-blocks-per-batch",
       "archive.view-reach",
+      "archive.max-history-reads",
       "archive.drop-history",
       "recovery.max-blocks",
       "recovery.escalation-refusals",
@@ -171,6 +172,13 @@ class StateConfigSpec extends AnyFlatSpec with Matchers:
       PathStateStorage.CommitSettings.of(StateConfig(fukuii(text)), () => None, PathStateStorage.CommitObserver.Silent)
     settings("").keepsHistory shouldBe false
     settings("""fukuii.pruning.mode = "archive"""").keepsHistory shouldBe true
+    settings("").maxHistoryReads shouldBe 64
+    settings("fukuii.state.archive.max-history-reads = 7").maxHistoryReads shouldBe 7
+    Seq(0, 4097).foreach { bad =>
+      (the[IllegalArgumentException] thrownBy settings(
+        s"fukuii.state.archive.max-history-reads = $bad"
+      )).getMessage should include(s"state.archive.max-history-reads ($bad)")
+    }
     StateConfig(fukuii()).dropHistory shouldBe false
     StateConfig(fukuii("fukuii.state.archive.drop-history = true")).dropHistory shouldBe true
   }

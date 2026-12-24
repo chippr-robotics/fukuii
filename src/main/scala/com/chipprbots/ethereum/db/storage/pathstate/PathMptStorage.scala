@@ -34,6 +34,9 @@ import com.chipprbots.ethereum.vm.ImportProfile
   *
   * `get(hash)` finds a node by hash alone only where a position store can: the layer, and the root of the account trie.
   *
+  * On a view of the state history ([[PastState]], an archive's reader of a block behind the head) a node is asked for
+  * by position and hash together, and its faults are its own: never a corrupt row, never a missing node with a place.
+  *
   * '''Writes.''' There are two kinds of this storage, and neither writes a row.
   *   - [[PathMptStorage.readOnly]] refuses every update.
   *   - [[PathMptStorage.throwaway]] keeps what the tries write in a layer of its own, by hash, every version: an
@@ -96,14 +99,21 @@ final class PathMptStorage private (
       // a node one of the view's forward layers leaves: its bytes were hashed when the layer was made
       .orElse(view.layerNode(ByteString.fromArrayUnsafe(nodeId)).map(MptStorage.decodeNode(_, nodeId)))
       .getOrElse {
-        view.read(PositionKey.AccountRoot) match
-          case Some(encoded) if Arrays.equals(kec256(encoded), nodeId) =>
-            decoded(PositionKey.AccountRoot, encoded, nodeId)
-          case _ => throw new MissingNodeException(ByteString(nodeId))
+        view.ofThePast match
+          case Some(past) => past.root(nodeId, cache)
+          case None =>
+            view.read(PositionKey.AccountRoot) match
+              case Some(encoded) if Arrays.equals(kec256(encoded), nodeId) =>
+                decoded(PositionKey.AccountRoot, encoded, nodeId)
+              case _ => throw new MissingNodeException(ByteString(nodeId))
       }
 
   /** The node at `position` in the view, which must be the one `hash` names. */
-  private def stored(position: PositionKey, hash: Array[Byte]): MptNode =
+  private def stored(position: PositionKey, hash: Array[Byte]): MptNode = view.ofThePast match
+    case Some(past) => past.node(position, hash, cache)
+    case None       => ofTheView(position, hash)
+
+  private def ofTheView(position: PositionKey, hash: Array[Byte]): MptNode =
     view.aboveDisk(position) match
       case Some((answer, source)) => judged(position, hash, answer, source)
       case None =>
@@ -211,11 +221,16 @@ final class PathMptStorage private (
   override def storeRawNodes(nodes: Seq[(ByteString, Array[Byte])]): Unit =
     throw new UnsupportedOperationException("A position store cannot place a node it is given by hash alone")
 
-  /** The rows at the positions asked for, as the view holds them, for a caller that judges each entry itself. */
+  /** The rows at the positions asked for, as the view holds them, for a caller that judges each entry itself. A view of
+    * the state history gives only the node that is asked for, and is `Absent` where that is not there (beacon, B4).
+    */
   override def rawNodesAt(requests: Seq[(NibblePath, ByteString)]): Seq[RawNodeRead] =
     val trie = owner("A raw read")
-    requests.map { case (path, _) =>
-      view.read(PositionKey.at(trie, path)).fold[RawNodeRead](RawNodeRead.Absent)(RawNodeRead.Bytes(_))
+    requests.map { case (path, hash) =>
+      val position = PositionKey.at(trie, path)
+      view.ofThePast
+        .fold(view.read(position))(_.bytes(position, hash.toArray))
+        .fold[RawNodeRead](RawNodeRead.Absent)(RawNodeRead.Bytes(_))
     }
 
   // A batch of hashes says nothing of where its nodes sit. The trait's defaults would answer "absent" for nearly every

@@ -12,6 +12,7 @@ import com.chipprbots.ethereum.db.storage.pathstate.StaleStateViewException
 import com.chipprbots.ethereum.db.storage.pathstate.StateBusy
 import com.chipprbots.ethereum.db.storage.pathstate.StateFault
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
+import com.chipprbots.ethereum.db.storage.pathstate.UnavailableCause
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
@@ -158,6 +159,48 @@ object StateRead extends Logger:
     */
   def reading[A](body: => A): IO[A] = readingPermits.permit.surround(IO.blocking(scoped(body)))
 
+  /** `body`, which reads the states of a range of blocks, each in a scope of its own ([[answering]]): on a thread of
+    * the blocking pool and with one of the [[ReadingPermits]] permits, as [[reading]], and in no scope of its own.
+    */
+  def ranging[A](body: => A): IO[A] = readingPermits.permit.surround(IO.blocking(body))
+
+  /** `body`, which finds a block by the name a client gives it and reads that block's state: in one scope, and run
+    * again, '''with the finding''', when the state moved under it. So a block found by its number and replaced before
+    * its state was read is answered with the block that took its place; and one that was named by its hash is answered
+    * as not held, which it then is.
+    */
+  def answering[A](body: => Either[JsonRpcError, A]): Either[JsonRpcError, A] =
+    @tailrec def attempt(left: Int): Either[JsonRpcError, A] =
+      val outcome =
+        try scoped(body)
+        catch
+          case _: StaleStateViewException if left > 1 => Left(JsonRpcError.StateMoved)
+          case fault: StateFault                      => Left(unavailable(fault, Attempts - left + 1))
+      outcome match
+        // thrown here, or answered by a read inside `body` that had every view of the block it was given
+        case Left(JsonRpcError.StateMoved) if left > 1 => attempt(left - 1)
+        case answer                                    => answer
+    attempt(Attempts)
+
+  /** [[answering]], for a request that names `block` and reads a few nodes of its state (a balance, a slot, a proof).
+    *
+    * The head's state is read on the calling fiber's thread, as ever: most of it is in memory. Any other block's is
+    * read from the disk, a node at a time, so it is read on the blocking pool and does not hold up the compute pool,
+    * which block processing shares. How many read behind the head at once is the store's to bound
+    * ([[com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage.readOnlyInScope]]): what is over it is refused at
+    * once, so threads do not pile up behind it.
+    */
+  def answeringAt[A](block: BlockParam)(body: => Either[JsonRpcError, A]): IO[Either[JsonRpcError, A]] =
+    block match
+      case BlockParam.Latest | BlockParam.Pending => IO(answering(body))
+      case _                                      => IO.blocking(answering(body))
+
+  /** The most storage slots one `eth_getProof` or `eth_getStorageValues` may ask for: each is a walk down a trie, and
+    * all of them are read under one permit. go-ethereum's `maxGetProofKeys` and `maxGetStorageSlots`
+    * (internal/ethapi/api.go).
+    */
+  val MaxSlots: Int = 1024
+
   /** A whole request that executes on a block's state and changes nothing but its answer (`eth_call`, a simulation, a
     * trace). It builds a world and holds it across many reads, so no single read can be run again on its own: when the
     * state moves under it the request runs again from the start, and takes a fresh state when it does.
@@ -182,8 +225,9 @@ object StateRead extends Logger:
     * a method, and must not give it for a state that could not be read.
     */
   def isStateError(error: JsonRpcError): Boolean =
-    error == JsonRpcError.StateNotHeld || error == JsonRpcError.StateBusy || error == JsonRpcError.StateMoved ||
-      error == JsonRpcError.HeadBusy
+    error == JsonRpcError.StateBusy || error == JsonRpcError.StateMoved || error == JsonRpcError.HeadBusy ||
+      // also with where an archive's history begins ([[JsonRpcError.stateBeforeHistory]])
+      (error.code == JsonRpcError.StateNotHeld.code && error.message.startsWith(JsonRpcError.StateNotHeld.message))
 
   /** The refusals said at INFO: one a second for each kind, so that the many that ask again do not hide the few that
     * say a state is not held, nor a prune hide an anchor that moved (B-597).
@@ -204,7 +248,11 @@ object StateRead extends Logger:
       // another thread's adoption is moving the head (B-462): nothing was written, ask again
       case _: StateBusy                                  => JsonRpcError.HeadBusy
       case refused: StateUnavailable if refused.askAgain => JsonRpcError.StateBusy
-      case _                                             => JsonRpcError.StateNotHeld
+      case refused: StateUnavailable =>
+        refused.cause match
+          case Some(UnavailableCause.BeforeHistory(first)) => JsonRpcError.stateBeforeHistory(first)
+          case _                                           => JsonRpcError.StateNotHeld
+      case _ => JsonRpcError.StateNotHeld
 
 /** At most one line a period for each kind of line: the kinds are told by a key, and a key that comes when `maxKinds`
   * are known shares the key `other`, so that what keys are made of cannot grow the table without bound.
