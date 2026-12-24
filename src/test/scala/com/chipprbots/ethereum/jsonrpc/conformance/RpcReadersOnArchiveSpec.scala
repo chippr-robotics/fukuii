@@ -75,6 +75,24 @@ class RpcReadersOnArchiveSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     }
   }
 
+  it should "refuse a request for more slots than one may ask for, and answer one for as many" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val at = BlockParam.WithNumber(behind.last)
+    proof(onPositions, accounts.head, 1 to 1025, at) shouldBe
+      Left(JsonRpcError.InvalidParams("too many storage keys requested (max 1024, got 1025)"))
+    proof(onPositions, accounts.head, 1 to 1024, at).map(_.storageProof.size) shouldBe Right(1024)
+    def values(of: Seq[Int]) =
+      val entries = accounts.take(of.size).zip(of).map { (address, slots) =>
+        address -> JArray((1 to slots).map(slot => hex(slot)).toList)
+      }
+      ask(onPositions, "eth_getStorageValues", JObject(entries.toList), hex(behind.last))
+    (values(Seq(1000, 25)) \ "error" \ "code") shouldBe JInt(-38026)
+    (values(Seq(1000, 25)) \ "error" \ "message") shouldBe JString("too many slots (max 1024)")
+    (values(Seq(1000, 24)) \ "error") shouldBe JNothing
+  }
+
   it should "execute eth_call, eth_estimateGas, eth_createAccessList and eth_simulateV1 as the hash store does" taggedAs
     (UnitTest, RPCTest) in {
       val from = accounts.head
@@ -127,6 +145,57 @@ class RpcReadersOnArchiveSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
       filtered.map(_.traces.nonEmpty) shouldBe Right(true)
     }
 
+  it should "answer calls into the contracts that keep block hashes and beacon roots, and BLOCKHASH, with the headers' own" taggedAs
+    (UnitTest, RPCTest) in {
+      def word(n: BigInt): String = "%064x".format(n.bigInteger)
+      def result(call: JObject, at: BigInt): String =
+        (bothAnswer("eth_call", call, hex(at)) \ "result").asInstanceOf[JString].s
+      def header(number: BigInt) = onHashes.blockchainReader.getBlockHeaderByNumber(number).get
+      def said(bytes: ByteString): String = "0x" + com.chipprbots.ethereum.utils.Hex.toHexString(bytes.toArray)
+      val from = "from" -> JString(accounts.head)
+      var roots, hashes, opcodes = 0
+      behind.foreach { number =>
+        val here = header(number)
+        // EIP-4788: the beacon root of the parent, asked for by the block's own timestamp
+        here.parentBeaconBlockRoot.foreach { root =>
+          result(
+            JObject(
+              from,
+              "to" -> JString("0x000f3df6d732807ef1319fb7b8bb8522d0beac02"),
+              "data" -> JString("0x" + word(here.unixTimestamp.toLong))
+            ),
+            number
+          ) shouldBe said(root.value)
+          roots += 1
+        }
+        // EIP-2935: the hash of the parent, and of the block before it when the contract was told that one too
+        if here.unixTimestamp.toLong >= 450 then
+          Seq(number - 1, number - 2).filter(n => header(n + 1).unixTimestamp.toLong >= 450).foreach { asked =>
+            result(
+              JObject(
+                from,
+                "to" -> JString("0x0000f90827f1c53a10cb7a02335b175320002935"),
+                "data" -> JString("0x" + word(asked))
+              ),
+              number
+            ) shouldBe said(header(asked).hash.value)
+            hashes += 1
+          }
+        // BLOCKHASH: a creation whose code is the hash, which none may be that begins with 0xef (EIP-3541)
+        Seq(1, 2, 9).map(number - _).filter(n => n >= 0 && header(n).hash.value.head != 0xef.toByte).foreach { asked =>
+          result(
+            JObject(from, "data" -> JString(s"0x61${word(asked).takeRight(4)}4060005260206000f3")),
+            number
+          ) shouldBe
+            said(header(asked).hash.value)
+          opcodes += 1
+        }
+      }
+      roots should be > 5
+      hashes should be > 5
+      opcodes should be > 100
+    }
+
   it should "answer GraphQL as the hash store does" taggedAs (UnitTest, RPCTest) in {
     val slot = "0x" + "0" * 64
     var answered = 0
@@ -153,12 +222,14 @@ class RpcReadersOnArchiveSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
         ByteString(served.getAt(NibblePath.Empty, header.stateRoot.value.toArray).encode) shouldBe
           ByteString(onHashes.blockchainReader.stateAt(header).get(header.stateRoot.value.toArray).encode)
       }
-      // more than `max-reads-behind-head`: a state out of the history holds no index, and takes no permit
+      // more than `max-reads-behind-head`: a state out of the history holds no index, and the request is counted once
+      // for all the deep ones, and once for those near the head
       StateRead.scoped {
         headers.foreach(onPositions.blockchainReader.stateAt)
         (state.readsBehindInFlight, state.readsNearHeadInFlight) shouldBe ((0, 0))
+        state.historyReadsInFlight shouldBe 2
       }
-      state.overlayUsage.reverseIndexes shouldBe 0
+      state.historyReadsInFlight shouldBe 0
     }
 
   "An archive that began at a block" should "say so of the blocks below it, over JSON-RPC and GraphQL, and answer from it on" taggedAs
@@ -179,7 +250,8 @@ class RpcReadersOnArchiveSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
 
       val address = JString(accounts.head)
       val said =
-        "missing trie node: the state of that block is not held; the state history of this node begins at block 20"
+        "missing trie node: the state of that block is not held; the state history of this node begins at block 20, " +
+          "and traces, which run on the state of the parent block, at block 21"
       Seq(0, 1, 19).foreach { number =>
         val call = JObject("from" -> address, "to" -> address, "data" -> JString("0x"))
         Seq(
@@ -203,6 +275,14 @@ class RpcReadersOnArchiveSpec extends ScalaTestWithActorTestKit with AnyFlatSpec
           (answer should not).include("\"estimateGas\":0")
         }
       }
+      // a block is traced on its parent's state: the first that can be is one above the first that can be read
+      def traced(number: Int) =
+        com.chipprbots.ethereum.jsonrpc.StateRead
+          .request(debug(archive).traceBlockByNumber(TraceBlockByNumberRequest(BlockParam.WithNumber(number))))
+          .unsafeRunSync()
+      RpcCompatNode.blocks(19).body.transactionList should not be empty
+      traced(20) shouldBe Left(JsonRpcError.stateBeforeHistory(20))
+      traced(21).isRight shouldBe true
       (20 to head.header.number.value.toInt).foreach { number =>
         accounts.foreach { of =>
           ask(archive, "eth_getBalance", JString(of), hex(number)) shouldBe

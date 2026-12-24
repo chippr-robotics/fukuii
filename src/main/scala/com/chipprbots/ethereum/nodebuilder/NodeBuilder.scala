@@ -2157,7 +2157,9 @@ trait GraphQLServiceBuilder:
   lazy val maybeGraphQLService: Option[com.chipprbots.ethereum.jsonrpc.graphql.GraphQLService] =
     if !graphQLConfig.enabled then None
     else
-      given ec: scala.concurrent.ExecutionContext = classicSystem.dispatcher
+      // the resolvers read state and blocks from the disk: not on the dispatcher the actors run on (B-1149)
+      given ec: scala.concurrent.ExecutionContext =
+        classicSystem.dispatchers.lookup("pekko.actor.default-blocking-io-dispatcher")
       given runtime: cats.effect.unsafe.IORuntime = cats.effect.unsafe.IORuntime.global
       val ctx = com.chipprbots.ethereum.jsonrpc.graphql.GraphQLContext(
         blockchain = blockchain,

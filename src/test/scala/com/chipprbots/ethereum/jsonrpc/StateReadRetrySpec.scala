@@ -218,3 +218,65 @@ class StateReadRetrySpec extends AnyFlatSpec with Matchers:
         .unsafeRunSync()
       runs shouldBe 3
     }
+
+  "A read of a block found by its name" should "run again with the finding when the state moved, and as often as a view" taggedAs
+    UnitTest in {
+      var found = 0
+      StateRead.answering {
+        found += 1
+        // the block found first is replaced under every view of it, and the next one is not
+        StateRead.retrying(new States().next)(_ => if found == 1 then throw stale else found)
+      } shouldBe Right(2)
+      found = 0
+      StateRead.answering[Int] {
+        found += 1
+        throw stale
+      } shouldBe Left(JsonRpcError.StateMoved)
+      found shouldBe StateRead.Attempts
+      found = 0
+      StateRead.answering[Int] {
+        found += 1
+        Left(JsonRpcError.StateNotHeld)
+      } shouldBe Left(JsonRpcError.StateNotHeld)
+      found shouldBe 1
+    }
+
+  it should "keep the compute pool free of any but the head's" taggedAs UnitTest in {
+    import java.util.concurrent.Executors
+    import java.util.concurrent.ThreadFactory
+    import scala.concurrent.ExecutionContext
+    import cats.effect.unsafe.IORuntime
+    import cats.effect.unsafe.IORuntimeConfig
+    import cats.effect.unsafe.Scheduler
+    def pool(name: String) =
+      val named: ThreadFactory = body =>
+        val thread = new Thread(body, name)
+        thread.setDaemon(true)
+        thread
+      Executors.newSingleThreadExecutor(named)
+    val (compute, blocking) = (pool("compute"), pool("blocking"))
+    val (scheduler, stop) = Scheduler.createDefaultScheduler()
+    val runtime = IORuntime(
+      ExecutionContext.fromExecutor(compute),
+      ExecutionContext.fromExecutor(blocking),
+      scheduler,
+      () => stop(),
+      IORuntimeConfig()
+    )
+    def runsOn(at: BlockParam) =
+      StateRead.answeringAt(at)(Right(Thread.currentThread.getName)).unsafeRunSync()(using runtime)
+    try
+      Seq(BlockParam.Latest, BlockParam.Pending).foreach(runsOn(_) shouldBe Right("compute"))
+      Seq(
+        BlockParam.WithNumber(1),
+        BlockParam.WithHash(ByteString(1)),
+        BlockParam.Earliest,
+        BlockParam.Safe,
+        BlockParam.Finalized
+      ).foreach(runsOn(_) shouldBe Right("blocking"))
+      StateRead.ranging(Thread.currentThread.getName).unsafeRunSync()(using runtime) shouldBe "blocking"
+    finally
+      runtime.shutdown()
+      compute.shutdown()
+      blocking.shutdown()
+  }
