@@ -868,7 +868,7 @@ requirements cite.
 - **`StorageMetrics`**: the engine-neutral gauge seam.
 - **`ReadTxn` / `WriteTxn`**: the typed transaction capabilities of DC-12.
 - **Changeset**: per block, the previous values the block overwrote (flat keys and trie nodes), keyed by block hash
-  with a height index (FR-010; dm 4.1); the unit of rollback and pruning.
+  ordered by height (FR-010; dm 4.1); the unit of rollback and pruning.
 - **Flat state**: accounts by `keccak(address)` (namespace `a`), slots by `keccak(address) ++ keccak(slot)` (namespace
   `d`), read by execution under `StateAccess`.
 - **Path-keyed trie**: the one commitment structure, nodes addressed by nibble path and verified by hash (namespaces

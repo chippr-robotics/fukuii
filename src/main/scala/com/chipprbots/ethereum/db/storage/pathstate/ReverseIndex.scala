@@ -58,7 +58,8 @@ private[pathstate] object ReverseIndex extends LazyLogger:
       anchor: BlockRef,
       fork: BlockRef,
       maxHops: Int,
-      maxBytes: Long
+      maxBytes: Long,
+      prunedTo: Option[BigInt] = None
   ): ReverseIndex =
     val merged = mutable.HashMap.empty[PositionKey, Option[ByteString]]
     var held = 0L
@@ -74,7 +75,10 @@ private[pathstate] object ReverseIndex extends LazyLogger:
       if hops >= maxHops then
         unavailable(s"it is more than $maxHops blocks back", Some(UnavailableCause.RecordsReach(maxHops)))
       // a record that is by itself more than an index may hold is not decoded to find that out
-      records.getForWalk(at.hash, maxBytes) match
+      val walked =
+        if HeadMovePlan.isPruned(prunedTo, at.number) then ChangesetStorage.Walked.Absent
+        else records.undoForWalk(at.number, at.hash, maxBytes)
+      walked match
         case ChangesetStorage.Walked.Absent => unavailable(s"the changeset record of block ${at.show} is not there")
         case ChangesetStorage.Walked.TooLarge(encoded) =>
           unavailable(
@@ -98,10 +102,10 @@ private[pathstate] object ReverseIndex extends LazyLogger:
             unavailable(s"the changeset record of block ${at.show} is not that block's")
           if record.incomplete then
             unavailable(s"block ${at.show} changed more than a record holds, and its record lists nothing")
-          record.changes.foreach { (position, change) =>
+          record.entries.foreach { (position, entry) =>
             // an earlier block is walked later, and its prior stands: it is what the state before it held
-            val before = merged.put(position, change.prior)
-            held += change.prior.fold(0L)(_.length.toLong) - before.flatten.fold(0L)(_.length.toLong)
+            val before = merged.put(position, entry.prior)
+            held += entry.prior.fold(0L)(_.length.toLong) - before.flatten.fold(0L)(_.length.toLong)
             if before.isEmpty then held += EntryOverhead + position.rowKey.length
           }
           if held > maxBytes then
@@ -138,16 +142,21 @@ final private[pathstate] case class AncestorWindow(anchor: BlockRef, ancestors: 
 
 private[pathstate] object AncestorWindow:
 
-  /** The window of `anchor`, by a walk of the headers of its records: until a record is not there, is a tombstone or
-    * cannot be read, or `maxHops` are made.
+  /** The window of `anchor`, by a walk of the headers of its records: until a record is not there, is below `prunedTo`,
+    * is a tombstone or cannot be read, or `maxHops` are made.
     */
-  def of(records: ChangesetStorage, anchor: BlockRef, maxHops: Int): AncestorWindow =
+  def of(
+      records: ChangesetStorage,
+      anchor: BlockRef,
+      maxHops: Int,
+      prunedTo: Option[BigInt] = None
+  ): AncestorWindow =
     val ancestors = Vector.newBuilder[BlockRef]
     var at = anchor
     var hops = 0
     var more = true
-    while more && hops < maxHops do
-      records.header(at.hash) match
+    while more && hops < maxHops && !HeadMovePlan.isPruned(prunedTo, at.number) do
+      records.undoHeader(at.number, at.hash) match
         case Some(Right(header))
             if !header.incomplete && header.number == at.number && header.postStateRoot == at.stateRoot &&
               header.number > 0 =>

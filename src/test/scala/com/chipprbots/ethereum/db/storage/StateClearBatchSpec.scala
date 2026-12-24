@@ -102,7 +102,7 @@ class StateClearBatchSpec extends AnyFlatSpec with Matchers:
       HealInvariant.isEmpty(appState, None) shouldBe true
 
       // kept: the directory is the unified layout's still, and was created under the invariant
-      appState.getStateLayout() shouldBe Some(StateLayout.PathLive1)
+      appState.getStateLayout() shouldBe Some(StateLayout.PathLive2)
       appState.isDatadirCreatedUnderInvariant() shouldBe true
       // and the two marks of the clear
       appState.getStateEscalationLast() shouldBe Some(escalation)

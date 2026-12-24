@@ -158,14 +158,14 @@ class ReverseIndexSpec extends AnyFlatSpec with Matchers with LayerChains:
       val pruning = new Chain(CommitSettings(retention = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 3)))
       val pruned = grown(pruning, 7)
       reads(pruning, pruning.state.viewOf(pruned(pruned.size - 4)), pruned(pruned.size - 4))
-      pruning.records.get(pruned(pruned.size - 4).hash) shouldBe None
+      pruning.records.undoOf(pruned(pruned.size - 4).hash) shouldBe None
       (the[StateUnavailable] thrownBy pruning.state.viewOf(pruned(pruned.size - 5))).getMessage should
         include("is not held")
 
       // a tombstone: bob's trie has more rows than may be listed when the third block replaces it
       val bounded = new Chain(CommitSettings(maxEntriesPerOwnerDelete = 5))
       val over = grown(bounded, 5)
-      bounded.records.get(over(3).hash).flatMap(_.toOption).map(_.incomplete) shouldBe Some(true)
+      bounded.records.undoOf(over(3).hash).flatMap(_.toOption).map(_.incomplete) shouldBe Some(true)
       // the block the tombstone is of, and what came after it, are read; what came before is not
       bounded.readThrough(PathMptStorage.readOnly(bounded.state.viewOf(over(4))), over(4))
       bounded.readThrough(PathMptStorage.readOnly(bounded.state.viewOf(over(3))), over(3))
@@ -177,8 +177,8 @@ class ReverseIndexSpec extends AnyFlatSpec with Matchers with LayerChains:
       val reversed = new Chain(CommitSettings(maxEntriesPerOwnerDelete = 5))
       grown(reversed, 5) shouldBe over
       Seq(over(5), over(4)).foreach { undone =>
-        val record = reversed.records.get(undone.hash).flatMap(_.toOption).get
-        reversed.source.update(reversed.rows.rowUpdates(record.changes.view.mapValues(_.prior)))
+        val record = reversed.records.undoOf(undone.hash).flatMap(_.toOption).get
+        reversed.source.update(reversed.rows.rowUpdates(record.entries.view.mapValues(_.prior)))
       }
       val bobsThen = reversed.disk._2.filter(_._1.startsWith(owner(bob)))
       bobsThen.size should be > bounded.rowsOf(over(3), owner(bob)).size
@@ -208,9 +208,14 @@ class ReverseIndexSpec extends AnyFlatSpec with Matchers with LayerChains:
       (the[StateUnavailable] thrownBy between(maxBytes = whole - 1)).getMessage should include("bytes")
       // a record that is itself more than an index may hold is not decoded to find that out
       (the[StateUnavailable] thrownBy between(maxBytes = 64)).getMessage should include("the changeset record of block")
-      chain.records.getForWalk(refs.last.hash, 64) shouldBe a[ChangesetStorage.Walked.TooLarge]
-      chain.records.getForWalk(refs.last.hash, Long.MaxValue) shouldBe a[ChangesetStorage.Walked.Read]
-      chain.records.getForWalk(chain.first.hash, Long.MaxValue) shouldBe ChangesetStorage.Walked.Absent
+      chain.records.undoForWalk(refs.last.number, refs.last.hash, 64) shouldBe a[ChangesetStorage.Walked.TooLarge]
+      chain.records
+        .undoForWalk(refs.last.number, refs.last.hash, Long.MaxValue) shouldBe a[ChangesetStorage.Walked.Read]
+      chain.records.undoForWalk(
+        chain.first.number,
+        chain.first.hash,
+        Long.MaxValue
+      ) shouldBe ChangesetStorage.Walked.Absent
       (the[StateUnavailable] thrownBy
         ReverseIndex.between(
           chain.records,
@@ -231,7 +236,7 @@ class ReverseIndexSpec extends AnyFlatSpec with Matchers with LayerChains:
         )).getMessage should
         include("is not that block's")
       // a byte of the fourth block's record is turned
-      val key = ChangesetStorage.recordKey(refs(4).hash)
+      val key = ChangesetStorage.undoKey(refs(4).number, refs(4).hash)
       val record = chain.source.getOptimized(Namespaces.StateChangesetNamespace, key).get
       record(record.length / 2) = (record(record.length / 2) ^ 0x40).toByte
       chain.source.update(
@@ -254,16 +259,16 @@ class ReverseIndexSpec extends AnyFlatSpec with Matchers with LayerChains:
       val other = chain.rowsOf(refs.last, owner(alice)).values.head
 
       // a position the records give a node for, asked for under another hash
-      val diff = chain.records.get(refs(2).hash).flatMap(_.toOption).get
-      val (held, node) = diff.changes.collectFirst {
-        case (p, Change(Some(prior), _)) if p.owner.nonEmpty => p -> prior
+      val diff = chain.records.undoOf(refs(2).hash).flatMap(_.toOption).get
+      val (held, node) = diff.entries.collectFirst {
+        case (p, Undo(Some(prior), _)) if p.owner.nonEmpty => p -> prior
       }.get
       index.lookup(held) shouldBe Some(Some(node))
       ByteString(storage.forOwner(held.owner).getAt(held.path, kec256(node.toArray)).encode) shouldBe node
       a[LayerInconsistent] should be thrownBy storage.forOwner(held.owner).getAt(held.path, kec256(other.toArray))
 
       // a position that came to be after the block: the records say no row was there, and a node is named
-      val (made, _) = diff.changes.collectFirst { case (p, Change(None, Some(next))) => p -> next }.get
+      val made = diff.entries.collectFirst { case (p, Undo(None, Some(_))) => p }.get
       index.lookup(made) shouldBe Some(None)
       a[LayerInconsistent] should be thrownBy storage.forOwner(made.owner).getAt(made.path, kec256(other.toArray))
 

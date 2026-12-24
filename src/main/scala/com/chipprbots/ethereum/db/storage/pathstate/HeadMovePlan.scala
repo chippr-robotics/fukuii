@@ -94,7 +94,9 @@ object HeadMovePlan extends LazyLogger:
 
   /** Where the changes of a block to apply are taken from. */
   enum Source:
-    /** Its changeset record: the block was applied before and reversed since, or was committed beside the head. */
+    /** Its changeset records: the block was applied before and reversed since. Its undo record says what was there
+      * before it, and its redo record, written when it was reversed, what it left.
+      */
     case Record
 
     /** The layer its execution left, which has no record yet. */
@@ -109,11 +111,20 @@ object HeadMovePlan extends LazyLogger:
   /** A block of the target's chain, and the block before it, as their headers say. */
   final case class Link(block: BlockRef, parentHash: ByteString)
 
-  /** What a plan is made from, each asked by a block's hash. */
+  /** What a plan is made from. */
   trait Sources:
 
-    /** The header of the changeset record of the block `blockHash`: `None` when there is none. */
-    def recordHeader(blockHash: ByteString): Option[Either[BlockDiffCodec.Rejected, BlockDiffCodec.Header]]
+    /** The header of the undo record of a block: `None` when there is none. */
+    def undoHeader(
+        number: BigInt,
+        blockHash: ByteString
+    ): Option[Either[BlockDiffCodec.Rejected, BlockDiffCodec.Header]]
+
+    /** The header of the redo record of a block, which it has once it was reversed. */
+    def redoHeader(
+        number: BigInt,
+        blockHash: ByteString
+    ): Option[Either[BlockDiffCodec.Rejected, BlockDiffCodec.Header]]
 
     /** The layer kept of the executed block `block`, if one is. */
     def layer(block: BlockRef): Option[ForwardLayer]
@@ -172,8 +183,14 @@ object HeadMovePlan extends LazyLogger:
     case Absent
     case Unreadable(why: String)
 
-  private def read(sources: Sources, block: BlockRef): Read =
-    sources.recordHeader(block.hash) match
+  /** Whether the records of height `number` are no longer kept. A record below the mark is not read, also when it is
+    * still there: the mark is what says it is gone, and not when its bytes went.
+    */
+  def isPruned(prunedTo: Option[BigInt], number: BigInt): Boolean = prunedTo.exists(number < _)
+
+  private def read(sources: Sources, limits: Limits, block: BlockRef): Read =
+    val header = if isPruned(limits.prunedTo, block.number) then None else sources.undoHeader(block.number, block.hash)
+    header match
       case None                 => Read.Absent
       case Some(Left(rejected)) => Read.Unreadable(s"it cannot be read (${rejected.reason}: ${rejected.detail})")
       case Some(Right(header)) =>
@@ -235,7 +252,7 @@ object HeadMovePlan extends LazyLogger:
           ReorgRefusal.Corrupt,
           s"the changeset records lead to block ${at.show} with another number or state root than its header's"
         )
-      else sourced(HeadMovePlan(anchor, epoch, at, target, reverse, Vector.empty), forward, sources)
+      else sourced(HeadMovePlan(anchor, epoch, at, target, reverse, Vector.empty), forward, sources, limits)
     else
       // the higher of the two comes down first; at one height, both
       val reversing = at.number >= up.block.number
@@ -278,7 +295,7 @@ object HeadMovePlan extends LazyLogger:
     else if reversedSoFar >= limits.maxReverse then
       refused(ReorgRefusal.Deep, s"the fork point is more than ${limits.maxReverse} blocks below the head")
     else
-      read(sources, at) match
+      read(sources, limits, at) match
         case Read.Complete(header) => Right(BlockRef(header.parentHash, at.number - 1, header.preStateRoot))
         case Read.Tombstone =>
           refused(ReorgRefusal.Incomplete, s"block ${at.show} changed more than a record holds, and cannot be reversed")
@@ -301,19 +318,25 @@ object HeadMovePlan extends LazyLogger:
         Left(s"the header of the parent of block ${link.block.show} is not that of the block before it")
       case Some(parent) => Right(parent)
 
-  /** `plan`, which reaches the fork, with each block above it given what it is applied from: its record where it has a
-    * complete one that leads from its parent, and a layer otherwise. A record is exact and needs no settling, so it
-    * comes first where a block has both.
+  /** `plan`, which reaches the fork, with each block above it given what it is applied from: its records where it has a
+    * complete undo record that leads from its parent and the redo record that goes with it, and a layer otherwise. An
+    * undo record alone does not do: it does not say what the block left. Records are exact and need no settling, so
+    * they come first where a block has both.
     */
-  private def sourced(plan: HeadMovePlan, forward: List[Link], sources: Sources): Outcome =
+  private def sourced(plan: HeadMovePlan, forward: List[Link], sources: Sources, limits: Limits): Outcome =
     @tailrec
     def go(parent: BlockRef, left: List[Link], done: Vector[Forwarded]): Outcome = left match
       case Nil => Outcome.Planned(plan.copy(forward = done))
       case link :: above =>
         val block = link.block
-        val byRecord = read(sources, block) match
+        val byRecord = read(sources, limits, block) match
           case Read.Complete(header) if header.parentHash == parent.hash && header.preStateRoot == parent.stateRoot =>
-            Some(Source.Record)
+            sources.redoHeader(block.number, block.hash) match
+              case Some(Right(redo)) if redo == header => Some(Source.Record)
+              case Some(Right(_)) => passedOver(block, "its redo record is not of the block its undo record is of")
+              case Some(Left(rejected)) =>
+                passedOver(block, s"its redo record cannot be read (${rejected.reason}: ${rejected.detail})")
+              case None => None
           case Read.Complete(_) =>
             passedOver(block, s"it does not lead from the block before it, ${parent.show}")
           case Read.Unreadable(why)         => passedOver(block, why)
@@ -322,8 +345,8 @@ object HeadMovePlan extends LazyLogger:
           case Some(source) => go(block, above, done :+ Forwarded(block, parent, source))
           case None =>
             Outcome.NotHeld(
-              s"block ${block.show} on the way to ${plan.target.show} has neither a changeset record nor an " +
-                "executed block kept for it",
+              s"block ${block.show} on the way to ${plan.target.show} has neither the records to apply it " +
+                "from nor an executed block kept for it",
               Some(parent)
             )
     go(plan.fork, forward, Vector.empty)

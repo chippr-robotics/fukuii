@@ -37,11 +37,16 @@ import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
 import com.chipprbots.ethereum.db.storage.pathstate.HeadMovePlan
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
+import com.chipprbots.ethereum.db.storage.pathstate.PositionKey
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgRefusal
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgTooDeep
 import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
 import com.chipprbots.ethereum.db.storage.pathstate.StateFaultMark
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
+import com.chipprbots.ethereum.db.storage.pathstate.dropRedo
+import com.chipprbots.ethereum.db.storage.pathstate.putRedo
+import com.chipprbots.ethereum.db.storage.pathstate.redoOf
+import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainWriter
@@ -411,7 +416,9 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       // the transactions the two third blocks share are found in the one that is canonical
       txs.foreach(tx => on.lookup(tx) shouldBe Some(chain(2).header.hash.value))
       // every block of both branches keeps its record
-      (chain :+ competing).foreach(block => on.records.get(block.header.hash.value).map(_.isRight) shouldBe Some(true))
+      (chain :+ competing).foreach(block =>
+        on.records.undoOf(block.header.hash.value).map(_.isRight) shouldBe Some(true)
+      )
     }
 
   it should "keep the index, the pointer and the lookups those of the state's block after each batch of a move across" taggedAs
@@ -918,7 +925,7 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
         Seq(
           DataSourceUpdateOptimized(
             Namespaces.StateChangesetNamespace,
-            Seq(ChangesetStorage.recordKey(chain.last.header.hash.value)),
+            Seq(ChangesetStorage.undoKey(chain.last.header.number.value, chain.last.header.hash.value)),
             Nil
           )
         )
@@ -2698,6 +2705,352 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     blocks.take(20).foreach(on.imports)
     blocks.slice(20, upTo).foreach(block => on.writer.storeBlockByHashOnly(block).commit())
     on
+
+  // B-1145: what a reversed block left is in its redo record. The way back to a branch by the records, through the fork
+  // choice and the recovery it asks for, to its end.
+  private def damagedRedo(on: Node, block: Block): Unit =
+    val redo = on.records.redoOf(block.header.hash.value).flatMap(_.toOption).get
+    val root = redo.nexts(PositionKey.AccountRoot).get
+    val other = ByteString(root.toArray.updated(root.length - 1, (root.last ^ 1).toByte))
+    on.records.putRedo(redo.copy(nexts = redo.nexts.updated(PositionKey.AccountRoot, Some(other))))
+
+  /** INVALID, with the last valid block of the head's chain named, as execution-apis paris.md says. */
+  private def answeredInvalid(answer: Either[String, ForkchoiceUpdatedResponse], lastValid: Block): Unit =
+    val status = answer.fold(fail(_), _.payloadStatus)
+    status.status shouldBe PayloadStatus.Invalid
+    status.latestValidHash shouldBe Some(lastValid.header.hash.value)
+
+  "A branch the head goes back to, longer than one is adopted over" should "have only the block executed whose redo record is damaged or gone, and be followed by the next fork choice" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val chain = blocks.take(39)
+      val ours = blocks.slice(39, 45) // 40 to 45
+      val gone = (on: Node, block: Block) => on.records.dropRedo(block.header.number.value, block.header.hash.value)
+      val ofAnother = (on: Node, block: Block) =>
+        val redo = on.records.redoOf(block.header.hash.value).flatMap(_.toOption).get
+        on.records.putRedo(redo.copy(parentHash = ByteString(Array.fill[Byte](32)(7))))
+      val damages =
+        Seq[(String, (Node, Block) => Unit)]("damaged" -> damagedRedo, "gone" -> gone, "of another" -> ofAnother)
+      for
+        (what, damage) <- damages
+        at <- Seq(0, 2, 5)
+      do
+        withClue(s"the redo record of block ${40 + at}, $what: ") {
+          val on = new Node
+          (chain ++ ours).foreach(on.imports)
+          val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 2, catchUp = 30)
+          val (newPayload, choose) = recoveringEngine(on, recovery)
+          val theirs = siblingOf(ours.head)
+          newPayload(theirs).status shouldBe PayloadStatus.Valid
+          statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+          on.holds(theirs.header, chain :+ theirs)
+          damage(on, ours(at))
+          statusOf(choose(ours.last)) shouldBe PayloadStatus.Syncing
+          recovery.outcomes shouldBe Seq(StateRecovery.Outcome.Adopted(1))
+          recovery.adoptedBlocks shouldBe Seq(BigInt(40 + at))
+          recovery.executedBlocks shouldBe empty
+          on.holds(ours(at).header, chain ++ ours.take(at + 1))
+          statusOf(choose(ours.last)) shouldBe PayloadStatus.Valid
+          on.holds(ours.last.header, chain ++ ours)
+          recovery.adoptedBlocks should have size 1
+          // and the way to the other branch is still there
+          statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+          on.holds(theirs.header, chain :+ theirs)
+          on.source.offTheLock.toArray.toSeq shouldBe empty
+        }
+    }
+
+  // The fork choice that goes back to a branch names, more often than not, a block the branch has got since. The
+  // records lead to the block it stands on, so it alone is executed; an invalid one takes the head back.
+  it should "have the blocks it got since it was left executed on what its records lead to, and the head taken back when one is invalid" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val chain = blocks.take(39)
+      val ours = blocks.slice(39, 44) // 40 to 44, more than a branch is adopted over
+      for valid <- Seq(true, false) do
+        withClue(s"block 45 valid: $valid: ") {
+          val on = new Node
+          (chain ++ ours).foreach(on.imports)
+          val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 2, catchUp = 30)
+          val (newPayload, choose) = recoveringEngine(on, recovery)
+          val theirs = siblingOf(ours.head)
+          newPayload(theirs).status shouldBe PayloadStatus.Valid
+          statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+          val since =
+            if valid then blocks(44)
+            else blocks(44).pipe(b => b.copy(header = b.header.copy(stateRoot = TrieRoot.Empty)))
+          on.writer.storeBlockByHashOnly(since).commit()
+          statusOf(choose(since)) shouldBe PayloadStatus.Syncing
+          if valid then
+            recovery.outcomes.last shouldBe StateRecovery.Outcome.Adopted(1)
+            recovery.adoptedBlocks shouldBe Seq(BigInt(45))
+            statusOf(choose(since)) shouldBe PayloadStatus.Valid
+            on.holds(since.header, chain ++ ours :+ since)
+          else
+            recovery.outcomes.last shouldBe a[StateRecovery.Outcome.Invalid]
+            recovery.adoptedBlocks shouldBe empty
+            on.holds(theirs.header, chain :+ theirs)
+            answeredInvalid(choose(since), lastValid = ours.last)
+        }
+    }
+
+  // Two steps: the first leaves the head on the branch, at the block a gone redo record cost, and the second finds the
+  // branch an extension of the head. It goes on by the records (nothing with a record is executed), and on an invalid
+  // block the head is where the last fork choice answered VALID put it, not on the branch.
+  it should "be gone on with by the records from the block a gone one cost, to the blocks it got since, and be left when one of those is invalid" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val chain = blocks.take(39)
+      val ours = blocks.slice(39, 45) // 40 to 45
+      for
+        valid <- Seq(true, false)
+        // found by the plan of the move, or as the record is applied
+        (what, damage) <- Seq[(String, Node => Unit)](
+          "gone" -> (_.records.dropRedo(41, ours(1).header.hash.value)),
+          "damaged" -> (damagedRedo(_, ours(1)))
+        )
+      do
+        withClue(s"block 46 valid: $valid, the redo record of 41 $what: ") {
+          val on = new Node
+          (chain ++ ours).foreach(on.imports)
+          val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 2, catchUp = 30)
+          val (newPayload, choose) = recoveringEngine(on, recovery)
+          val theirs = siblingOf(ours.head)
+          newPayload(theirs).status shouldBe PayloadStatus.Valid
+          statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+          damage(on)
+          val since =
+            if valid then blocks(45)
+            else blocks(45).pipe(b => b.copy(header = b.header.copy(stateRoot = TrieRoot.Empty)))
+          on.writer.storeBlockByHashOnly(since).commit()
+          statusOf(choose(since)) shouldBe PayloadStatus.Syncing
+          recovery.outcomes shouldBe Seq(StateRecovery.Outcome.Adopted(1))
+          on.holds(ours(1).header, chain ++ ours.take(2))
+          statusOf(choose(since)) shouldBe PayloadStatus.Syncing
+          if valid then
+            recovery.outcomes.last shouldBe StateRecovery.Outcome.Adopted(1)
+            recovery.adoptedBlocks shouldBe Seq(BigInt(41), BigInt(46))
+            statusOf(choose(since)) shouldBe PayloadStatus.Valid
+            on.holds(since.header, chain ++ ours :+ since)
+          else
+            recovery.outcomes.last shouldBe a[StateRecovery.Outcome.Invalid]
+            recovery.adoptedBlocks shouldBe Seq(BigInt(41))
+            on.holds(theirs.header, chain :+ theirs)
+            answeredInvalid(choose(since), lastValid = ours.last)
+            on.holds(theirs.header, chain :+ theirs)
+            on.node.forkChoiceManager.getHeadBlockHash shouldBe Some(theirs.header.hash.value)
+          recovery.executedBlocks shouldBe empty
+          on.source.offTheLock.toArray.toSeq shouldBe empty
+        }
+    }
+
+  // What is left above the first step is short enough to be executed as layers, or is caught up over: neither moves
+  // the head back itself.
+  it should "be left for the head followed last when an invalid block is found by an execution as layers or by a catch-up" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val chain = blocks.take(39)
+      val ours = blocks.slice(39, 41) // 40 and 41
+      // the blocks above 41 were never executed, and the last of them is invalid
+      for (what, above, maxBlocks, maxAdopted) <- Seq(("as layers", 1, 2, 2), ("by a catch-up", 4, 1, 3))
+      do
+        withClue(s"$what: ") {
+          val on = new Node
+          (chain ++ ours).foreach(on.imports)
+          val theirs = siblingOf(ours.head)
+          val recovery = new on.Recovery(maxBlocks = maxBlocks, maxAdopted = maxAdopted, catchUp = 30)
+          val (newPayload, choose) = recoveringEngine(on, recovery)
+          newPayload(theirs).status shouldBe PayloadStatus.Valid
+          statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+          // the head on the branch, as a step before left it, and no fork choice to it followed
+          on.move(ours.last.header) shouldBe a[PathStateStorage.MoveOutcome.Moved]
+          val valid = blocks.slice(41, 41 + above - 1)
+          val bad = blocks(41 + above - 1).pipe(b => b.copy(header = b.header.copy(stateRoot = TrieRoot.Empty)))
+          (valid :+ bad).foreach(block => on.writer.storeBlockByHashOnly(block).commit())
+          statusOf(choose(bad)) shouldBe PayloadStatus.Syncing
+          recovery.outcomes.last shouldBe a[StateRecovery.Outcome.Invalid]
+          on.holds(theirs.header, chain :+ theirs)
+          answeredInvalid(choose(bad), lastValid = (ours ++ valid).last)
+        }
+    }
+
+  it should "be left for another head named between two steps, and gone back to" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val chain = blocks.take(39)
+      val ours = blocks.slice(39, 45)
+      val theirs = siblingOf(ours.head)
+      val other = siblingOf(ours(1)) // on 40, which is on the branch
+      for (what, named, ancestry) <- Seq(
+          ("the head it was left for", theirs, chain :+ theirs),
+          ("a third", other, chain :+ ours.head :+ other)
+        )
+      do
+        withClue(s"$what: ") {
+          val on = new Node
+          (chain ++ ours).foreach(on.imports)
+          val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 2, catchUp = 30)
+          val (newPayload, choose) = recoveringEngine(on, recovery)
+          newPayload(theirs).status shouldBe PayloadStatus.Valid
+          statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+          on.records.dropRedo(42, ours(2).header.hash.value)
+          statusOf(choose(ours.last)) shouldBe PayloadStatus.Syncing
+          recovery.outcomes shouldBe Seq(StateRecovery.Outcome.Adopted(1))
+          on.holds(ours(2).header, chain ++ ours.take(3))
+          newPayload(named).status shouldBe PayloadStatus.Valid
+          statusOf(choose(named)) shouldBe PayloadStatus.Valid
+          on.holds(named.header, ancestry)
+          // the branch has every record again
+          statusOf(choose(ours.last)) shouldBe PayloadStatus.Valid
+          on.holds(ours.last.header, chain ++ ours)
+          recovery.adoptedBlocks shouldBe Seq(BigInt(42))
+        }
+    }
+
+  it should "not be disturbed by a payload that comes while the block a gone record cost is committed" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val chain = blocks.take(39)
+      val ours = blocks.slice(39, 45)
+      val next = blocks(45) // on the branch's tip, whose state is not held meanwhile
+      val on = new Node
+      (chain ++ ours).foreach(on.imports)
+      val meanwhile = new java.util.concurrent.atomic.AtomicReference[() => Unit](() => ())
+      val recovery =
+        new on.Recovery(maxBlocks = 1, maxAdopted = 2, catchUp = 30, adopting = _ => meanwhile.get().apply())
+      val (newPayload, choose) = recoveringEngine(on, recovery)
+      val theirs = siblingOf(ours.head)
+      newPayload(theirs).status shouldBe PayloadStatus.Valid
+      statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+      on.records.dropRedo(42, ours(2).header.hash.value)
+      val answered = new java.util.concurrent.atomic.AtomicReference[Option[PayloadStatusV1]](None)
+      meanwhile.set(() => answered.set(Some(newPayload(next))))
+      statusOf(choose(ours.last)) shouldBe PayloadStatus.Syncing
+      recovery.tickets.peek().outcome.get(60, java.util.concurrent.TimeUnit.SECONDS) shouldBe
+        StateRecovery.Outcome.Adopted(1)
+      meanwhile.set(() => ())
+      answered.get().map(_.status) should (be(Some(PayloadStatus.Accepted)).or(be(Some(PayloadStatus.Syncing))))
+      // the recovery the payload asked for has ended, and moved nothing
+      recovery.outcomes.size should be >= 1
+      on.holds(ours(2).header, chain ++ ours.take(3))
+      statusOf(choose(ours.last)) shouldBe PayloadStatus.Valid
+      newPayload(next).status shouldBe PayloadStatus.Valid
+      statusOf(choose(next)) shouldBe PayloadStatus.Valid
+      on.holds(next.header, chain ++ ours :+ next)
+    }
+
+  it should "go on from the batches that were written when a damaged redo record is met in a later one" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node(tuned = _.copy(maxBlocksPerMoveBatch = 2))
+      val chain = blocks.take(39)
+      val ours = blocks.slice(39, 45)
+      (chain ++ ours).foreach(on.imports)
+      val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 2, catchUp = 30)
+      val (newPayload, choose) = recoveringEngine(on, recovery)
+      val theirs = siblingOf(ours.head)
+      newPayload(theirs).status shouldBe PayloadStatus.Valid
+      statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+      damagedRedo(on, ours(3)) // block 43
+      statusOf(choose(ours.last)) shouldBe PayloadStatus.Syncing
+      // the head was left on the branch, below 43: what is above it is a straight extension, and is not caught up over
+      recovery.outcomes shouldBe Seq(StateRecovery.Outcome.Adopted(1))
+      recovery.adoptedBlocks shouldBe Seq(BigInt(43))
+      on.holds(ours(3).header, chain ++ ours.take(4))
+      statusOf(choose(ours.last)) shouldBe PayloadStatus.Valid
+      on.holds(ours.last.header, chain ++ ours)
+    }
+
+  it should "still be a head that cannot be reached when more of its blocks have no records than a branch is adopted over" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node
+      val chain = blocks.take(39)
+      val ours = blocks.slice(39, 45)
+      (chain ++ ours).foreach(on.imports)
+      val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 2, catchUp = 30)
+      val (newPayload, choose) = recoveringEngine(on, recovery)
+      val theirs = siblingOf(ours.head)
+      newPayload(theirs).status shouldBe PayloadStatus.Valid
+      statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+      Seq(1, 3, 5).foreach(at => on.records.dropRedo(40 + at, ours(at).header.hash.value))
+      val before = on.withoutFinalized
+      statusOf(choose(ours.last)) shouldBe PayloadStatus.Syncing
+      recovery.outcomes.last shouldBe a[StateRecovery.Outcome.TooLong]
+      on.withoutFinalized shouldBe before
+    }
+
+  it should "be gone back to beyond 64 blocks by the records alone, and over a damaged one with one block executed" taggedAs
+    (UnitTest, ConsensusTest) in {
+      given cats.effect.unsafe.IORuntime = cats.effect.unsafe.IORuntime.global
+      val on = new Node
+      // in Osaka: each block writes its parent's hash and the time of its beacon root, so each changes the state
+      val chain = blocks.take(49)
+      chain.foreach(on.imports)
+      // the bounds a node has
+      val recovery = new on.Recovery(maxBlocks = 64, catchUp = 8192)
+      val engine = on.engine(() => on.pathState.anchor.map(_.hash), recovery = Some(recovery))
+      def choose(head: Block, attributes: Option[PayloadAttributes] = None) =
+        engine
+          .forkchoiceUpdated(
+            ForkChoiceState(head.header.hash.value, ForkChoiceManager.ZeroHash, ForkChoiceManager.ZeroHash),
+            attributes
+          )
+          .unsafeRunSync()
+      def built(on: Block): Block =
+        val attributes = PayloadAttributes(
+          on.header.unixTimestamp.toLong + 1,
+          ByteString(new Array[Byte](32)),
+          com.chipprbots.ethereum.domain.Address(0x42),
+          withdrawals = Some(Nil),
+          parentBeaconBlockRoot = Some(ByteString(new Array[Byte](32)))
+        )
+        val answer = choose(on, Some(attributes)).fold(fail(_), identity)
+        val block = engine.getPayload(answer.payloadId.get).unsafeRunSync().fold(fail(_), identity)
+        engine.newPayload(payloadOf(block)).unsafeRunSync().status shouldBe PayloadStatus.Valid
+        block
+      val ours = Iterator.iterate(built(chain.last))(built).take(70).toVector
+      ours.map(_.header.stateRoot).distinct should have size 70
+      statusOf(choose(ours.last)) shouldBe PayloadStatus.Valid
+      val rows = on.disk
+      val theirs = siblingOf(ours.head)
+      engine.newPayload(payloadOf(theirs)).unsafeRunSync().status shouldBe PayloadStatus.Valid
+      def head = on.pathState.anchor.map(_.hash)
+      statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+      head shouldBe Some(theirs.header.hash.value)
+      // A-B-A: nothing executed
+      statusOf(choose(ours.last)) shouldBe PayloadStatus.Valid
+      head shouldBe Some(ours.last.header.hash.value)
+      on.disk shouldBe rows
+      recovery.outcomes shouldBe empty
+      // and with one damaged near the fork, 67 blocks below the head
+      statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+      damagedRedo(on, ours(2))
+      statusOf(choose(ours.last)) shouldBe PayloadStatus.Syncing
+      recovery.outcomes shouldBe Seq(StateRecovery.Outcome.Adopted(1))
+      recovery.adoptedBlocks shouldBe Seq(ours(2).header.number.value)
+      statusOf(choose(ours.last)) shouldBe PayloadStatus.Valid
+      head shouldBe Some(ours.last.header.hash.value)
+      on.disk shouldBe rows
+      on.index shouldBe (chain ++ ours).map(_.header.hash.value).toVector
+
+      // a block the branch got since it was left, valid or not, at the same bounds
+      val since = built(ours.last)
+      val bad = since.copy(header = since.header.copy(stateRoot = TrieRoot.Empty))
+      statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+      on.writer.dropForwardLayer(since.header.hash.value)
+      statusOf(choose(since)) shouldBe PayloadStatus.Syncing
+      recovery.outcomes.last shouldBe StateRecovery.Outcome.Adopted(1)
+      recovery.adoptedBlocks shouldBe Seq(ours(2), since).map(_.header.number.value)
+      statusOf(choose(since)) shouldBe PayloadStatus.Valid
+      head shouldBe Some(since.header.hash.value)
+      statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+      val theirRows = on.disk
+      on.records.dropRedo(ours(2).header.number.value, ours(2).header.hash.value)
+      on.writer.storeBlockByHashOnly(bad).commit()
+      statusOf(choose(bad)) shouldBe PayloadStatus.Syncing
+      recovery.outcomes.last shouldBe StateRecovery.Outcome.Adopted(1)
+      head shouldBe Some(ours(2).header.hash.value)
+      statusOf(choose(bad)) shouldBe PayloadStatus.Syncing
+      recovery.outcomes.last shouldBe a[StateRecovery.Outcome.Invalid]
+      // the 67 blocks between were not executed
+      recovery.adoptedBlocks shouldBe Seq(ours(2), since, ours(2)).map(_.header.number.value)
+      head shouldBe Some(theirs.header.hash.value)
+      on.disk shouldBe theirRows
+      answeredInvalid(choose(bad), lastValid = ours.last)
+    }
 
   "A straight extension of the head, longer than a branch is adopted over" should "be caught up over in place, a chunk at a time, for a fork choice to its tip" taggedAs
     (UnitTest, ConsensusTest) in {

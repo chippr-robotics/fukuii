@@ -29,6 +29,7 @@ import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
 import com.chipprbots.ethereum.db.storage.pathstate.StaleStateViewException
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
+import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockAccessList
 import com.chipprbots.ethereum.domain.BlockHeader
@@ -199,11 +200,11 @@ class StateFaultInABatchSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       // the first two are on the chain with their records; the third has none, and the last two were never stored
       batch.take(2).foreach { block =>
         on.node.blockchainReader.getCanonicalHashByNumber(block.header.number.value) shouldBe Some(block.header.hash)
-        on.records.get(block.header.hash.value).map(_.isRight) shouldBe Some(true)
+        on.records.undoOf(block.header.hash.value).map(_.isRight) shouldBe Some(true)
       }
       on.node.blockchainReader.getCanonicalHashByNumber(batch(2).header.number.value) shouldBe
         Some(competing.header.hash)
-      on.records.get(batch(2).header.hash.value) shouldBe None
+      on.records.undoOf(batch(2).header.hash.value) shouldBe None
       batch.drop(3).foreach { block =>
         on.node.blockchainReader.getBlockHeaderByHash(block.header.hash) shouldBe None
         on.node.blockchainReader.getCanonicalHashByNumber(block.header.number.value) shouldBe None
@@ -230,7 +231,7 @@ class StateFaultInABatchSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       on.pathState.anchor shouldBe Some(refOf(competing.header))
       on.best.map(_.hash) shouldBe Some(competing.header.hash)
       on.disk shouldBe stateOf(batch(2).header)
-      on.records.get(batch(2).header.hash.value) shouldBe None
+      on.records.undoOf(batch(2).header.hash.value) shouldBe None
     }
 
   "Any fault of the state met in a batch" should "end it with the blocks before adopted and the fault itself, not thrown" taggedAs

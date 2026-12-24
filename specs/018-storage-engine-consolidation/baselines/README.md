@@ -5,7 +5,8 @@ kept beside the pinned jar, outside the tree, and its SHA-256 is recorded in the
 
 | File | Task | Produced by | Status |
 | --- | --- | --- | --- |
-| `blockdiff-golden-v1.hex`, `-v2.hex`, `-v3.hex` | T014 | `GoldenVectors.java` (run with `java GoldenVectors.java <outdir>`, JDK 25) | **Frozen 2026-11-07.** 153 B `8d0afd3e`, 219 B `707894bf`, 144 B `ae4e831f`; the CRC32C check value `e3069283` holds. Re-derived independently by vault, beacon, forge and this program. Any change reopens S0 (one-way door). |
+| `blockdiff-golden-v1.hex`, `-v2.hex`, `-v3.hex` | T014 | `GoldenVectors.java` (run with `java GoldenVectors.java <outdir>`, JDK 25) | **Frozen 2026-11-07.** 153 B `8d0afd3e`, 219 B `707894bf`, 144 B `ae4e831f`; the CRC32C check value `e3069283` holds. Re-derived independently by vault, beacon, forge and this program. **Superseded 2026-12-23 (B-1145)**: version 1 was never released; the files stay as rejection vectors. |
+| `changeset-v2-undo-1.hex` to `-4`, `changeset-v2-redo-1.hex`, `-2`, `-4` | B-1145 | `ChangesetVectorsV2.java` (run with `java ChangesetVectorsV2.java <outdir>`, JDK 25) | Version 2 of the changeset records (data-model 4.3). Any change to them raises `db.format` (data-model 4.4). |
 | `pinned-jar.md` | T002 | the release jar, kept out of tree | **pinned 2026-11-17: v0.12.1** (the user's choice over the pre-track 0.11.0; the cost is recorded there), `fukuii-assembly-0.12.1.jar` SHA-256 `2100c4ce…08fec9`, staging `21cfa13d`; fallback 0.11.0 `22057022…68568f1`. Open: the keeper and the NFS path |
 | `ranges.md` | T003 | user, beacon, forge | open |
 | `roots-*.txt` | T004 | the pinned jar | open (needs T002, T003) |

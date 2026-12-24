@@ -182,7 +182,7 @@ final class PathStateStorage(
     window.get match
       case Some(known) if known.anchor == held => known
       case _ =>
-        val built = AncestorWindow.of(changesets, held, settings.maxReverseHops)
+        val built = AncestorWindow.of(changesets, held, settings.maxReverseHops, appState.getChangesetPrunedTo())
         window.set(Some(built))
         built
 
@@ -197,7 +197,7 @@ final class PathStateStorage(
   private def windowFor(held: BlockRef, epoch: Long): Option[AncestorWindow] =
     val seen = window.get
     seen.filter(_.anchor == held).orElse {
-      val built = AncestorWindow.of(changesets, held, settings.maxReverseHops)
+      val built = AncestorWindow.of(changesets, held, settings.maxReverseHops, appState.getChangesetPrunedTo())
       Option.when(clock.epoch == epoch && clock.anchor.contains(held)) {
         // not over a window a writer put there meanwhile, which is of a later anchor
         window.compareAndSet(seen, Some(built))
@@ -263,7 +263,14 @@ final class PathStateStorage(
               // built and kept between the look above and now
               val built = indexes.find(anchor, fork, epoch, reader.isDefined).getOrElse {
                 val made =
-                  ReverseIndex.between(changesets, anchor, fork, settings.maxReverseHops, settings.maxReverseIndexBytes)
+                  ReverseIndex.between(
+                    changesets,
+                    anchor,
+                    fork,
+                    settings.maxReverseHops,
+                    settings.maxReverseIndexBytes,
+                    appState.getChangesetPrunedTo()
+                  )
                 indexes.keep(made, epoch, reader.isDefined)
                 told("an index that was built")(settings.observer.indexBuilt(made.bytes))
                 made
@@ -372,7 +379,41 @@ final class PathStateStorage(
       case HeadMovePlan.Outcome.Refused(reason, detail) => Some(new ReorgTooDeep(reason, detail))
       case _                                            => None
 
-  /** [[planMove]], and the size of each changeset record it read, by block hash: what a move cuts its batches by. */
+  /** The blocks to execute on the way to `target`, where the records lead part of the way and go on after them: a redo
+    * record that was damaged, or never written, on a way that is otherwise recorded. `None` where the move is planned
+    * or refused, and where nothing says how far it could be made. It changes nothing: whoever executes them moves the
+    * head to `heldTo` first, and that move is held to everything a move is.
+    */
+  def gapOnTheWayTo(target: BlockRef, link: ByteString => Option[HeadMovePlan.Link]): Option[PathStateStorage.Gap] =
+    planMove(target, link) match
+      case HeadMovePlan.Outcome.NotHeld(_, Some(heldTo)) =>
+        @annotation.tailrec
+        def above(at: ByteString, found: List[HeadMovePlan.Link]): Option[List[HeadMovePlan.Link]] =
+          if at == heldTo.hash then Some(found)
+          else
+            link(at) match
+              case Some(block) if block.block.number > heldTo.number => above(block.parentHash, block :: found)
+              case _                                                 => None
+        val prunedTo = appState.getChangesetPrunedTo()
+        def recorded(at: HeadMovePlan.Link): Boolean =
+          val block = at.block
+          !HeadMovePlan.isPruned(prunedTo, block.number) &&
+          changesets.undoHeaderAndLength(block.number, block.hash).flatMap(_._1.toOption).exists { undo =>
+            !undo.incomplete && undo.number == block.number && undo.postStateRoot == block.stateRoot &&
+            undo.parentHash == at.parentHash &&
+            changesets.redoHeaderAndLength(block.number, block.hash).flatMap(_._1.toOption).contains(undo)
+          }
+        above(target.hash, Nil).flatMap { blocks =>
+          val marked = blocks.map(block => block.block -> recorded(block))
+          val first = marked.takeWhile((_, isRecorded) => !isRecorded).map(_._1)
+          Option.when(first.nonEmpty)(PathStateStorage.Gap(heldTo, first, marked.count((_, isRecorded) => !isRecorded)))
+        }
+      case _ => None
+
+  /** [[planMove]], and what each block whose records it read costs a batch, by block hash: what a move cuts its batches
+    * by. A block to apply costs its two records. One to reverse costs its undo record and what its redo record can be
+    * at most ([[MaxNodeEntryBytes]] for each entry): how long that is, is known once the rows are read.
+    */
   private def planMoveSized(
       target: BlockRef,
       link: ByteString => Option[HeadMovePlan.Link]
@@ -419,11 +460,23 @@ final class PathStateStorage(
         val finalized = finalizedNow()
         val headers = link
         val sources = new HeadMovePlan.Sources:
-          def recordHeader(
+          private val undoLengths = collection.mutable.HashMap.empty[ByteString, Long]
+          def undoHeader(
+              number: BigInt,
               blockHash: ByteString
           ): Option[Either[BlockDiffCodec.Rejected, BlockDiffCodec.Header]] =
-            changesets.headerAndLength(blockHash).map { (header, length) =>
-              sizes.foreach(_.update(blockHash, length))
+            changesets.undoHeaderAndLength(number, blockHash).map { (header, length) =>
+              undoLengths.update(blockHash, length)
+              sizes.foreach(_.update(blockHash, length + header.fold(_ => 0L, _.entries * MaxNodeEntryBytes)))
+              header
+            }
+          // asked only of a block to apply, after its undo record
+          def redoHeader(
+              number: BigInt,
+              blockHash: ByteString
+          ): Option[Either[BlockDiffCodec.Rejected, BlockDiffCodec.Header]] =
+            changesets.redoHeaderAndLength(number, blockHash).map { (header, length) =>
+              sizes.foreach(_.update(blockHash, undoLengths.getOrElse(blockHash, 0L) + length))
               header
             }
           def layer(block: BlockRef): Option[ForwardLayer] = overlay.layerOf(block)
@@ -912,7 +965,10 @@ final class PathStateStorage(
             s"A sync cannot hand off at block ${pivot.show} on a data directory that already holds " +
               held.mkString(", ")
           )
-        if !appState.getStateLayout().contains(StateLayout.PathLive1) then
+        com.chipprbots.ethereum.db.storage.DatabaseFormat.refusalOf(appState).foreach { why =>
+          throw new IllegalStateException(s"A sync cannot hand off at block ${pivot.show}: $why")
+        }
+        if !appState.getStateLayout().contains(StateLayout.PathLive2) then
           throw new IllegalStateException(
             s"A sync cannot hand off at block ${pivot.show}: the data directory is not stamped as the unified " +
               s"layout's (${appState.getStateLayout().fold("no stamp")(stamp => s"'$stamp'")})"
@@ -2230,7 +2286,8 @@ final class PathStateStorage(
     val batch = new MoveBatch(
       position => rows.read(position).map(ByteString(_)),
       (owner, maxRows, maxBytes) => rows.storageRows(owner, maxRows, maxBytes),
-      changesets.getUncached,
+      block => changesets.undoUncached(block.number, block.hash),
+      block => changesets.redoUncached(block.number, block.hash),
       diffOf,
       maxOwnerRows,
       settings.maxOwnerScanBytes,
@@ -2246,11 +2303,28 @@ final class PathStateStorage(
           overlay.drop(refused.block.hash)
           dropUnreachable(chunk.from)
           throw refused.cause
+        case refused: MoveBatch.RedoRefused =>
+          // In a write of its own: it is no part of the state, and a plan that has seen it finds it gone, as here.
+          log.error(
+            s"[STATE-MOVE] The move from ${chunk.from.show} to ${chunk.head.show} was not written: " +
+              s"${refused.getMessage}. This data directory's changeset records are corrupt. The record is deleted, " +
+              "and the block is executed again"
+          )
+          dataSource.update(changesets.redoRemoval(refused.block.number, refused.block.hash))
+          // the blocks before it were applied, here or in a batch before, from records that hold: a move gets that far,
+          // and the block is executed there
+          throw new StateUnavailable(refused.getMessage, heldTo = Some(refused.parent))
         case corrupt: ReorgTooDeep =>
           log.error(s"[STATE-MOVE] The move from ${chunk.from.show} to ${chunk.head.show} was not written: $corrupt")
           throw corrupt
 
-    val (changesetUpdates, prunedHeights, prunedTo) = changesetIndexed(chunk.head) {
+    built.redos.filter(_.record.isEmpty).foreach { redo =>
+      log.warn(
+        s"[STATE-MOVE] What block ${redo.block.show} left is ${redo.bytes} bytes, more than a record may be " +
+          s"(${settings.maxRecordBytes}): it is reversed, and applying it again takes its execution"
+      )
+    }
+    val (changesetUpdates, prunedHeights, prunedTo) =
       val pruned =
         if chunk.reverse.isEmpty then pruning(chunk.forward.head.block.number, chunk.head.number, finalized)
         else
@@ -2265,11 +2339,16 @@ final class PathStateStorage(
       // of a key it names.
       val moved = pruned.movedTo.toSeq.flatMap(appState.putChangesetPrunedTo(_).updates)
       (
-        pruned.deletes ++ built.records.flatMap(written => changesets.recordUpdates(written.record)) ++ moved,
+        pruned.deletes ++ built.records.flatMap(written => changesets.recordUpdates(written.record)) ++
+          built.redos.flatMap { redo =>
+            // one too large to record leaves none: not the one an earlier reversal of the block wrote either
+            redo.record.fold(changesets.redoRemoval(redo.block.number, redo.block.hash))(
+              changesets.redoUpdates(redo.block.number, redo.block.hash, _)
+            )
+          } ++ moved,
         pruned.heights,
         pruned.reached
       )
-    }
     val updates: Seq[DataUpdate] =
       extra.toSeq.flatMap(_.updates) ++ rows.rowUpdates(built.written) ++ changesetUpdates ++
         importEnded(chunk.head, prunedTo, finalized) ++
@@ -2383,7 +2462,7 @@ final class PathStateStorage(
     val tombstone: Option[TombstoneCause] =
       if skipped.isDefined then None
       else if finalised.unlisted.nonEmpty then Some(TombstoneCause.OwnerDeleteBound)
-      else if BlockDiffCodec.encodedLength(diff) > settings.maxRecordBytes then Some(TombstoneCause.RecordSize)
+      else if BlockDiffCodec.boundedLength(diff) > settings.maxRecordBytes then Some(TombstoneCause.RecordSize)
       else None
     val record: Option[BlockDiff] = Option.when(skipped.isEmpty)(
       if tombstone.isEmpty then diff else diff.copy(changes = Map.empty, incomplete = true)
@@ -2403,13 +2482,12 @@ final class PathStateStorage(
       diff.changes.view.mapValues(_.prior).toMap ++
         unrecorded.keysIterator.map(position => position -> rows.read(position).map(ByteString(_)))
 
-    val (changesetUpdates, prunedHeights, prunedTo) = changesetIndexed(block) {
+    val (changesetUpdates, prunedHeights, prunedTo) =
       val pruned = if skipped.isDefined then pruningThrough(block) else pruning(block, finalized)
       // The deletes come before the record: a batch applies its updates in order, and no delete may follow the write
       // of a key it names.
       val moved = pruned.movedTo.toSeq.flatMap(appState.putChangesetPrunedTo(_).updates)
       (pruned.deletes ++ record.toSeq.flatMap(changesets.recordUpdates) ++ moved, pruned.heights, pruned.reached)
-    }
 
     val updates: Seq[DataUpdate] =
       extra.toSeq.flatMap(_.updates) ++ rows.rowUpdates(written) ++ changesetUpdates ++
@@ -2501,8 +2579,7 @@ final class PathStateStorage(
     pruning(block.number, block.number, finalized)
 
   /** [[pruning]], in a batch that records the blocks from height `first` up to `head`. No height from `first` up is
-    * pruned in it: the index of a height is read from the disk, which does not hold what this batch writes there, and a
-    * record written and deleted in one batch would be left behind with nothing to name it (beacon).
+    * pruned in it: what it records there is what the way back is made of.
     */
   private def pruning(first: BigInt, head: BigInt, finalized: Option[BigInt])(using StateLockHeld): Pruning =
     appState.getChangesetPrunedTo() match
@@ -2514,18 +2591,6 @@ final class PathStateStorage(
             val (deletes, next) = changesets.pruneUpdates(from, floor, settings.retention.heightsPerBatch(floor - from))
             Pruning(deletes, Option.when(next > from)(next), reached = next, heights = (next - from).toInt)
           case _ => Pruning(Nil, movedTo = None, reached = from, heights = 0)
-
-  /** `build`, which reads the index of changeset records. An index that cannot be read is this datadir's corruption,
-    * and is said as that, with the block that met it: it is no fault of the block.
-    */
-  private def changesetIndexed[A](block: BlockRef)(build: => A): A =
-    try build
-    catch
-      case e: ChangesetStorage.CorruptIndex =>
-        throw new IllegalStateException(
-          s"The index of changeset records is corrupt; block ${block.show} was not committed: ${e.getMessage}",
-          e
-        )
 
 object PathStateStorage:
 
@@ -2543,6 +2608,22 @@ object PathStateStorage:
   val IndexTrimSaidEvery: Int = 100
 
   private val MaxFaultsShown = 3
+
+  /** What a move is held up by, and is not beyond ([[PathStateStorage.gapOnTheWayTo]]).
+    *
+    * @param heldTo
+    *   the highest block of the way a move could be made to
+    * @param blocks
+    *   the blocks right above it that have no records to apply them from, oldest first
+    * @param notRecorded
+    *   how many blocks of the whole way above `heldTo` have none, those among them
+    */
+  final case class Gap(heldTo: BlockRef, blocks: List[BlockRef], notRecorded: Int)
+
+  /** The most bytes an entry of a redo record has: a branch of the account trie (16 children of 33 bytes, an empty
+    * value, and the list's 3 bytes), the longest key (an owner and a path of 64 nibbles) and the lengths and marks.
+    */
+  private val MaxNodeEntryBytes: Long = 532L + 65 + 8
 
   /** How often a move of the head is planned again because the state, or a layer of the plan, changed under it. */
   private val MoveReplans = 3

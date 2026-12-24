@@ -260,9 +260,13 @@ final class WriteBackDataSource(
     overlay match
       case None => below.scanRangeLimit(namespace, fromKey, toKeyExclusive, limit)
       case Some(held) =>
-        val laidOver = held.range(namespace, fromKey, toKeyExclusive)
+        val (laidOver, notHidden) = held.range(namespace, fromKey, toKeyExclusive)
         val ask = (limit.toLong + laidOver.size).min(Int.MaxValue.toLong).toInt
-        val rows = below.scanRangeLimit(namespace, fromKey, toKeyExclusive, ask)
+        // not where a range delete that is still held hides what is below
+        val rows = notHidden match
+          case Seq((from, until)) => below.scanRangeLimit(namespace, from, until, ask)
+          case parts =>
+            parts.iterator.flatMap((from, until) => below.scanRangeLimit(namespace, from, until, ask)).take(ask)
         if !overlay.exists(_ eq held) then scanRangeLimit(namespace, fromKey, toKeyExclusive, limit)
         else if laidOver.isEmpty then rows
         else
@@ -391,6 +395,19 @@ object WriteBackDataSource:
   /** A read found the database does not hold the key. Nothing to write. */
   private case object Absent extends Entry
 
+  /** The keys from `from` up to, and without, `until`. */
+  final private case class KeyRange(from: Array[Byte], until: Array[Byte]):
+    def holds(key: Array[Byte]): Boolean = KeyOrder.compare(from, key) <= 0 && KeyOrder.compare(key, until) < 0
+
+    /** They share a key, or one ends where the other begins. */
+    def touches(otherFrom: Array[Byte], otherUntil: Array[Byte]): Boolean =
+      KeyOrder.compare(from, otherUntil) <= 0 && KeyOrder.compare(otherFrom, until) <= 0
+    def and(other: KeyRange): KeyRange =
+      KeyRange(
+        if KeyOrder.compare(from, other.from) <= 0 then from else other.from,
+        if KeyOrder.compare(until, other.until) >= 0 then until else other.until
+      )
+
   /** What is held of one column family. */
   final private class Family:
     val entries = new java.util.HashMap[ByteKey, Entry]()
@@ -399,6 +416,11 @@ object WriteBackDataSource:
       * for the order.
       */
     private var inOrder: Option[java.util.TreeSet[Array[Byte]]] = None
+
+    /** The ranges deleted and not yet written, in order and apart from each other. A key of `entries` inside one was
+      * written after it.
+      */
+    var ranges: Vector[KeyRange] = Vector.empty
 
     def put(key: ByteKey, entry: Entry): Entry | Null =
       inOrder.foreach(_.add(key.bytes))
@@ -480,7 +502,10 @@ object WriteBackDataSource:
 
     private def entryOf(namespace: Namespace, key: ByteKey): Entry | Null =
       val family = familyAt(namespace)
-      if family == null then null else family.entries.get(key)
+      if family == null then null
+      else
+        val entry = family.entries.get(key)
+        if entry == null && family.ranges.exists(_.holds(key.bytes)) then Removed else entry
 
     def lookup(namespace: Namespace, key: Array[Byte]): Entry | Null =
       val wanted = new ByteKey(key)
@@ -489,14 +514,15 @@ object WriteBackDataSource:
     def lookupAll(namespace: Namespace, keys: Array[Array[Byte]]): Array[Entry | Null] =
       reading(keys.map(key => entryOf(namespace, new ByteKey(key))))
 
-    /** The writes held in `[from, until)`: the value, or `None` for a removal. Under the write lock: the first one
-      * sorts the family's keys.
+    /** The writes held in `[from, until)`: the value, or `None` for a removal; and the parts of it where what is below
+      * is not hidden by a range delete that is held. Both at one moment. Under the write lock: the first one sorts the
+      * family's keys.
       */
     def range(
         namespace: Namespace,
         from: Array[Byte],
         until: Array[Byte]
-    ): Seq[(Array[Byte], Option[Array[Byte]])] = changing {
+    ): (Seq[(Array[Byte], Option[Array[Byte]])], Seq[(Array[Byte], Array[Byte])]) = changing {
       refuseIfBroken()
       val found = ArrayBuffer.empty[(Array[Byte], Option[Array[Byte]])]
       val family = familyAt(namespace)
@@ -507,7 +533,7 @@ object WriteBackDataSource:
             case Removed  => found += key -> None
             case _        => ()
         }
-      found.toSeq
+      (found.toSeq, visibleBelow(family, from, until))
     }
 
     /** The database was read and does not hold `key`. It still does not: nothing was written to it since this overlay
@@ -550,6 +576,9 @@ object WriteBackDataSource:
             val family = familyOf(namespace)
             toRemove.foreach(key => remove(family, new ByteKey(key.clone())))
             toUpsert.foreach((key, value) => put(family, new ByteKey(key.clone()), value.clone()))
+          case DataSourceRangeDelete(namespace, fromKey, untilKey) =>
+            if KeyOrder.compare(fromKey, untilKey) < 0 then
+              removeRange(familyOf(namespace), fromKey.clone(), untilKey.clone())
         }
       catch
         case failure: Throwable =>
@@ -573,6 +602,47 @@ object WriteBackDataSource:
           WriteBackMetrics.recordCancelled()
         case Absent => ()
         case _      => replace(family, key, Removed)
+
+    /** What is held in the range is dropped, and the range is held in its place: until the flush it hides what is
+      * below, and the flush writes it before the family's keys, so that one put after it stays.
+      */
+    private def removeRange(family: Family, from: Array[Byte], until: Array[Byte]): Unit =
+      val keys = new java.util.ArrayList(family.keysBetween(from, until))
+      keys.forEach { bytes =>
+        val key = new ByteKey(bytes)
+        val entry = family.entries.get(key)
+        // what is known absent stays known: the range takes nothing back
+        if entry != Absent then
+          family.drop(key)
+          account(key, entry.asInstanceOf[Entry], -1)
+          if entry.isInstanceOf[Put] then
+            cancelled += 1
+            WriteBackMetrics.recordCancelled()
+      }
+      def cost(range: KeyRange): Long = EntryOverhead + range.from.length + range.until.length
+      val (joined, apart) = family.ranges.partition(_.touches(from, until))
+      val whole = joined.foldLeft(KeyRange(from, until))(_.and(_))
+      bytes += cost(whole) - joined.iterator.map(cost).sum
+      writes += 1 - joined.size
+      family.ranges = (apart :+ whole).sortWith((a, b) => KeyOrder.compare(a.from, b.from) < 0)
+
+    /** The parts of `[from, until)` that no held range delete hides, in order: where a scan looks below. */
+    private def visibleBelow(
+        family: Family | Null,
+        from: Array[Byte],
+        until: Array[Byte]
+    ): Seq[(Array[Byte], Array[Byte])] =
+      if family == null || family.ranges.isEmpty then Seq(from -> until)
+      else
+        val parts = ArrayBuffer.empty[(Array[Byte], Array[Byte])]
+        var at = from
+        family.ranges.foreach { range =>
+          if KeyOrder.compare(range.from, until) < 0 && KeyOrder.compare(range.until, at) > 0 then
+            if KeyOrder.compare(at, range.from) < 0 then parts += at -> range.from
+            at = range.until
+        }
+        if KeyOrder.compare(at, until) < 0 then parts += at -> until
+        parts.toSeq
 
     private def replace(family: Family, key: ByteKey, entry: Entry): Unit =
       val before = family.put(key, entry)
@@ -618,6 +688,11 @@ object WriteBackDataSource:
       families.forEach { (namespace, family) =>
         val removes = ArrayBuffer.empty[Array[Byte]]
         val upserts = ArrayBuffer.empty[(Array[Byte], Array[Byte])]
+        // before the keys: one that was put after its range was deleted is written over it
+        family.ranges.foreach { range =>
+          all += DataSourceRangeDelete(namespace, range.from, range.until)
+          payload += BatchRecordOverhead + range.from.length + range.until.length
+        }
         family.entries.forEach { (key, entry) =>
           entry match
             case put: Put =>

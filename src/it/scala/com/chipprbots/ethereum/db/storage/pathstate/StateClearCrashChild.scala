@@ -85,7 +85,7 @@ object StateClearCrashChild:
     )
     val appState = new AppStateStorage(rocks)
     appState
-      .markDatadirCreatedUnderInvariant()
+      .markDatadirCreated(countsExact = false)
       .and(appState.putStateLayout())
       .and(appState.putStateAnchor(Held))
       .and(

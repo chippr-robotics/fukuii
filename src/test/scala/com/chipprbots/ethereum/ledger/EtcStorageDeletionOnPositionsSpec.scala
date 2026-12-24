@@ -21,6 +21,8 @@ import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
+import com.chipprbots.ethereum.db.storage.pathstate.diffOver
+import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.CallErrors
 import com.chipprbots.ethereum.mpt.PositionTestKit.RawTrieWalk
@@ -232,7 +234,11 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
           Some(BlockRef(prepared.header.hash.value, prepared.header.number.value, prepared.header.stateRoot.value))
         disk shouldBe stateOf(prepared.header)
         PathStateTestKit.hashStoreRows(onPositions.source) shouldBe empty
-        val record = records.get(prepared.header.hash.value).flatMap(_.toOption)
+        val (accounts, storage) = disk
+        val record = records
+          .undoOf(prepared.header.hash.value)
+          .flatMap(_.toOption)
+          .map(_.diffOver(p => (if p.owner.isEmpty then accounts else storage).get(ByteString(p.rowKey))))
         record.map(_.validate) shouldBe Some(Nil)
         record.foreach { diff =>
           tombstones += (if diff.incomplete then 1 else 0)
@@ -256,8 +262,8 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
     def undoAll(): Unit =
       tombstones shouldBe 0
       chain.zip(chain.tail).reverse.foreach { (parent, header) =>
-        val record = records.get(header.hash.value).flatMap(_.toOption).get
-        onPositions.source.update(rows.rowUpdates(record.changes.view.mapValues(_.prior)))
+        val record = records.undoOf(header.hash.value).flatMap(_.toOption).get
+        onPositions.source.update(rows.rowUpdates(record.entries.view.mapValues(_.prior)))
         withClue(s"${fork.name}, block ${header.number} undone: ")(disk shouldBe stateOf(parent))
       }
 
