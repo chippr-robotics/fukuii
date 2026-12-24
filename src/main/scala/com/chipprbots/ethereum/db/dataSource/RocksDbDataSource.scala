@@ -1201,7 +1201,10 @@ object RocksDbDataSource extends Logger:
       val db =
         try RocksDB.open(options, path, cfDescriptors.asJava, columnFamilyHandleList.asJava)
         catch
-          // before a row can be read, the database's format number (`DatabaseFormat`) among them
+          // The families on disk that this build does not open, and nothing else: a lock held or a corrupt file says
+          // something else, and is told as it is below. It comes before a row can be read, the database's format number
+          // (`DatabaseFormat`) among them. That a later version wrote them holds as long as no release stops opening a
+          // family that an earlier one made: one that has no more use for it drops it as it upgrades the database.
           case error: RocksDBException if Option(error.getMessage).exists(_.contains("Column families not opened")) =>
             throw RocksDbDataSourceException(
               s"RocksDB failed to open database at path: $path - it has column families this build does not know: it " +

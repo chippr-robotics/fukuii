@@ -103,6 +103,25 @@ class ChangesetColumnFamilySpec extends AnyFlatSpec with Matchers:
     finally deleteRecursively(directory)
   }
 
+  "A database that is open already, or damaged" should "not be said to be a later version's" taggedAs UnitTest in {
+    val directory = Files.createTempDirectory("not-later-rocksdb").toFile
+    def refused(): String =
+      (the[RocksDbDataSource.RocksDbDataSourceException] thrownBy
+        RocksDbDataSource(config(directory), Namespaces.nsSeq)).getMessage
+    try
+      val open = RocksDbDataSource(config(directory), Namespaces.nsSeq)
+      try
+        val locked = refused()
+        locked should include("failed to open")
+        (locked should not).include("later version")
+      finally open.close()
+      Files.writeString(new File(directory, "CURRENT").toPath, "not a manifest")
+      val damaged = refused()
+      damaged should include("failed to open")
+      (damaged should not).include("later version")
+    finally deleteRecursively(directory)
+  }
+
   "A database with a column family this build does not know" should "be refused as a later version's, and be left as it was" taggedAs
     UnitTest in {
       val directory = Files.createTempDirectory("later-cf-rocksdb").toFile

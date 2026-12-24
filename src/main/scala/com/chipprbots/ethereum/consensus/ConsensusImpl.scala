@@ -669,6 +669,10 @@ class ConsensusImpl(
     * after it (B-1145): the block was the node's own, its body is stored, and its records are held from retention while
     * this runs. Each round executes one block more of `oldCanonical`, so it ends.
     *
+    * '''Bounded by the depth of the reorganisation and by nothing else.''' A bound such as the one a fork choice's
+    * branch has would leave the head part of the way, on a chain lighter than the one it left. As many blocks are
+    * executed as have no usable record, which on a sound disk is none: a peer cannot cause it.
+    *
     * @throws StateFault
     *   when the head cannot be moved back: it is on a block the last batch or commit reached
     */

@@ -18,7 +18,8 @@ import com.chipprbots.ethereum.db.storage.pathstate.StateLayout
   * stored genesis, and the hand-off of a sync refuses a database without the number.
   *
   * A later release that adds a column family raises the number too, but an older build does not get to read it: RocksDB
-  * does not open a database with a family it is not given, and `RocksDbDataSource` says why. The stratum event store
+  * does not open a database with a family it is not given, and `RocksDbDataSource` says why. A release that has no more
+  * use for a family goes on opening it, and may drop it only in the upgrade of a database. The stratum event store
   * (`<datadir>/pool-events`, `EventOutbox`) is a RocksDB of its own, which this number is not of: it has its own
   * version, `EventOutbox.StoreVersion`, and refuses every other.
   */

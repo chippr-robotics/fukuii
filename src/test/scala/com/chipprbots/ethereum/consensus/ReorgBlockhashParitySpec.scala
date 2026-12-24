@@ -661,6 +661,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
             gone.foreach(height => records.dropRedo(height, hashAt(height)))
           // the records are on disk once the head has gone down to the fork: damaged there, before the way back
           datadir.failAt(branch(3), { damage(); injected("the commit of block 7") })
+          private val executedBefore = node.executedBlocks.size
           evaluate(branch) match
             case Right(ConsensusStateFault(fault, imported, queued)) =>
               fault.getMessage should include("the commit of block 7")
@@ -669,10 +670,39 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
             case other => fail(s"not a fault of this node: $other")
           settledOn(oldChain.last)
           rows shouldBe before
+          // of the old chain, those blocks and no other, each once and in order
+          node.executedBlocks.drop(executedBefore).filter(oldChain.map(_.hash).toSet) shouldBe
+            (damaged ++ gone).sorted.map(height => oldChain(height - 1).hash)
           node.storagesInstance.storages.pathStateStorage.get.hasFailedClosed shouldBe false
           adoptedAgain()
       }
   }
+
+  it should "leave the head on the last block of the old chain it executed when the next one fails on the way back" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in (new FaultedReorg:
+    private val records = new ChangesetStorage(datadir)
+    // no block of the way back has a record: h4 to h7 are executed, and h8 fails as it is committed
+    datadir.failAt(
+      branch(3), {
+        oldChain.drop(3).foreach(block => records.dropRedo(block.number.value, block.hash.value))
+        injected("the commit of block 7")
+      }
+    )
+    datadir.failAt(oldChain(7), injected("the commit of block 8 again"))
+    private val executedBefore = node.executedBlocks.size
+    val result: Either[Throwable, ConsensusResult] = evaluate(branch)
+    settledOn(oldChain(6))
+    // executed, and h8 executed too and not committed
+    node.executedBlocks.drop(executedBefore).filter(oldChain.map(_.hash).toSet) shouldBe
+      oldChain.slice(3, 8).map(_.hash)
+    weightOf(node, oldChain(6).hash).totalDifficulty.value shouldBe
+      weightOf(node, fork.hash).totalDifficulty.value + 4 * 1000
+    node.storagesInstance.storages.pathStateStorage.get.hasFailedClosed shouldBe false
+    toldWhereTheHeadIs(result, oldChain(6))
+    adoptedAgain()
+  )
 
   it should "go back to the old head when the move to the fork stops part of the way" taggedAs (
     UnitTest,
@@ -3531,6 +3561,9 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
         PowForkChoice.ofEtherbase(() => coinbaseProvider.ownBlocksEtherbase(miningConfig.miningEnabled))
       )
 
+    /** The blocks executed, in order, however they are executed and whether or not they were committed (B-1145). */
+    lazy val executedBlocks: ArrayBuffer[BlockHash] = ArrayBuffer.empty
+
     // the node's, built as the node builds it, with `beforeExecution` run as the consensus executes a branch's blocks
     // (the two ways `ConsensusImpl` executes them)
     override lazy val blockExecution: BlockExecution =
@@ -3542,6 +3575,12 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
         mining.blockPreparator,
         blockValidation
       ):
+        override def executeAndValidateStaged(block: Block, alreadyValidated: Boolean, staged: StagedBlockState)(
+            implicit blockchainConfig: BlockchainConfig
+        ): Either[BlockExecutionError, (Seq[Receipt], Seq[ByteString], Option[BlockAccessList])] =
+          executedBlocks += block.hash
+          super.executeAndValidateStaged(block, alreadyValidated, staged)
+
         override def executeAndValidateBranch(
             blocks: List[Block],
             parentChainWeight: ChainWeight,

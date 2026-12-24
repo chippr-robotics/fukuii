@@ -274,19 +274,26 @@ not `BlockDiff`): read as a diff whose next is absent it would delete rows. What
   forward layer if one is held, and is otherwise not held: it is executed again. A redo record whose content fails is deleted
   and logged at ERROR; the state is not closed over it, since executing the block makes it again.
 - **What a damaged or missing redo record costs.** The refusal says how far the records lead (`heldTo`, the block before it),
-  and no state is given up for it alone. On proof of work, the way back to the old head executes that one block in place and goes
-  on by the records, in one call. On the Engine API it depends on what is above the fork:
+  and no state is given up for it alone.
+
+  On **proof of work**, the way back to the old head executes the blocks without a usable record in place, each where it stands,
+  and goes on by the records, in one call. It is bounded by the depth of the reorganisation and by nothing else:
+  `state.recovery.max-blocks` does not apply. A bound would leave the head part of the way, on a chain lighter than the one it
+  left. If one of those blocks fails, the head is left on the last one that did not, and both chains are queued again.
+
+  On the **Engine API** it depends on what is above the fork:
   - no more than `state.recovery.max-blocks` (64) blocks: they are all executed again from the fork, as for any head whose
     state is not held;
   - more: the head goes to `heldTo`, the blocks without records that come next are executed and committed in place, and the next
     fork choice goes on by the records above them. The same holds for blocks the branch got since it was left, which have no
-    records either;
-  - the record was refused in a later batch of the move, so the head is on the branch already: what is above it is caught up
-    over in place, block by block, as far as `state.recovery.max-catch-up`.
+    records either, and where the head is on the branch already, left there by such a step or by the first batches of a move
+    that a later one's record refused: blocks with records are not executed again.
+  - a block found invalid on the way, at whichever step, takes the head back to the head of the last fork choice followed, as an
+    INVALID answer changes no head. Where there is none (after a hand-off or a restart) it stays at the last valid block.
 
-  The limit: where **more than `state.recovery.max-blocks` blocks of the way have no records**, a fork choice to the branch is
-  refused as too long, as a branch never executed is, and ends in a new sync of the state. Damaged records whose headers can be
-  read are found one at each attempt. Damage of a record is damage of the local disk: no peer can cause it.
+  The limit, on the Engine API: where **more than `state.recovery.max-blocks` blocks of the way have no records**, a fork choice to the branch is
+  refused as too long, as a branch never executed is, and ends in a new sync of the state. A damaged
+  record whose header can be read is found as it is applied, and the attempt goes on with one block more to execute. Damage of a record is damage of the local disk: no peer can cause it.
 - **A redo record above `state.changeset.max-record-bytes` is not written, and never stops a reversal.** The tombstone bound (3.6) is
   still on prior plus next, so a block with an undo record has a redo record within the bound; only a bound lowered since can
   make this happen. A redo record that an earlier reversal of the block wrote is deleted in the same batch.
@@ -335,11 +342,22 @@ AppState `db.format` is one decimal number for the **whole database**, not for t
 - **What it is not of**: the stratum event store (`<datadir>/pool-events`, `EventOutbox`) is a RocksDB of its own. It carries
   its own version (`EventOutbox.StoreVersion`, key `v` of its `m` family) and refuses every other.
 - **A new column family** raises it, but an older build never gets to read the number: RocksDB does not open a database with a
-  family it is not given. `RocksDbDataSource` says then that a later version wrote it.
+  family it is not given. `RocksDbDataSource` says then that a later version wrote it; a held lock and a corrupt file are told as
+  they are.
+- **A column family that is no longer used** is still opened by every later release, and dropped only as part of the upgrade of a
+  database. A release that merely stopped naming it could not open an earlier database at all, and would call it a later one's.
 - **Until the 1.0.0 tag**: every build from B-1145 on stamps `db.format = 1`. A further change of the bytes before the tag
   cannot be told by the number and needs a new `state.layout` stamp, as `path-live-2` was for this one.
-- **What holds a later release to it**: `src/test/resources/spec018/database-format-1.rows.gz`, every row of a small node's
-  database at format 1. `HeadMoveOnTheChainSpec` holds this build's rows to it, and opens it, moves its head and goes on.
+- **What holds a later release to it**: `src/test/resources/spec018/database-format-1/`, every row of a small node's database at
+  format 1 with the chain it was made of, and `DatabaseFormatFixtureSpec`.
+  - *Reading*: the rows are put in a RocksDB and read by the current build: head, state root, an account, every block by hash and
+    number, a move of one block back and forth. The fixture is never written again for format 1, so this binds every later release.
+  - *Writing*: the same chain is stored by the current build and compared row by row. A difference fails, but for a short list of
+    keys that may differ, each with its reason. It is the sign that the number must be raised, not that the fixture is old.
+  - *Covered*: headers, bodies, receipts, the index by number, transaction lookups, code, chain weights, AppState, both tries by
+    position, changeset records of both kinds, and one block access list (`h b r i l c w s t u v j`).
+  - *Not covered*: the hash store `n`, flat state `d` `a`, sync progress `g` `q` `p` `f`, known nodes `k`, first-seen times `m`,
+    and AppState keys that only a sync, an import or a checkpoint writes. The rule holds for them; no test does.
 - **What a release that raises it owes**: it reads every format since 1 and upgrades a database in place. It never asks for a
   new sync. 1.0.0 is the last release that does.
 - **How it is raised**: the higher number is written, synced, **before** the first write in the new format. A build that does not
