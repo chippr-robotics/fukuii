@@ -14,7 +14,7 @@
     "storage_members": []
   },
   "counter": 2,
-  "storage_refs_total": 538,
+  "storage_refs_total": 537,
   "storage_refs": {
     "controller/SnapResumePlanner.scala": 93,
     "SNAPSyncController.scala": 73,
@@ -27,7 +27,7 @@
     "controller/SyncLifecycle.scala": 18,
     "actors/TrieNodeHealingCoordinator.scala": 19,
     "actors/AccountRangeCoordinator.scala": 16,
-    "actors/storage/StorageOrderedApply.scala": 13,
+    "actors/storage/StorageOrderedApply.scala": 12,
     "actors/storage/StorageDoneMarkers.scala": 10,
     "controller/PivotRefresher.scala": 6,
     "actors/account/AccountRangeEnv.scala": 6,
