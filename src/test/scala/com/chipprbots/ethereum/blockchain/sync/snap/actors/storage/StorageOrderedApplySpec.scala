@@ -38,6 +38,8 @@ import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
@@ -320,6 +322,33 @@ class StorageOrderedApplySpec extends AnyFlatSpec with Matchers:
     m.trieNodeWrites shouldBe empty
     store.foreachStorageNodeChunk(1000)(chunk => stored += chunk.size)
     stored should be > 0
+  }
+
+  it should "refuse, as they are flushed, nodes buffered before an archive held a state (B-1149)" taggedAs UnitTest in {
+    val source = EphemDataSource()
+    val store = new PathNodeStorage(source)
+    val settings = PathStateStorage.CommitSettings(keepsHistory = true)
+    val state = new PathStateStorage(store, new AppStateStorage(source), settings = settings)
+    val m =
+      module(
+        TestInbox[SNAPSyncController.Command](),
+        StorageScheme.Path,
+        deferredMerkleization = false,
+        pathNodes = Some(store)
+      )
+    val task = StorageTask(Account, Root, m.zeroSlotHash, key(0x7f))
+    m.applyOrderedStorageChunk(peer("p1"), task, slots(0x10, 0x20, 0x30), Seq.empty)
+    val buffered = m.trieNodeWrites.toList
+    buffered should not be empty
+
+    val anchor = BlockRef(ByteString(Array.fill[Byte](32)(1)), 0, ByteString(MerklePatriciaTrie.EmptyRootHash))
+    state.commitGenesis(state.genesisLayer(), anchor, None)
+
+    an[IllegalStateException] should be thrownBy m.flushTrieNodeWrites()
+    m.trieNodeWrites.toList shouldBe buffered
+    var stored = 0
+    store.foreachStorageNodeChunk(1000)(chunk => stored += chunk.size)
+    stored shouldBe 0
   }
 
   // spec 022 T050a (beacon): the marker holds on Path under pruning.mode = inmemory only because a Path write never goes

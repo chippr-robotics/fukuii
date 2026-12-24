@@ -189,7 +189,7 @@ private[actors] trait StorageOrderedApply extends StorageTrieFlushApi with Stora
       val pns = stateIngest.pathNodes.getOrElse(
         throw new IllegalStateException("PathScheme requires pathNodeStorage to be set")
       )
-      StorageOrderedApply.commitBuffered(trieNodeWrites)(pns.dataSource.update)
+      StorageOrderedApply.commitBuffered(trieNodeWrites)(pns.commitDirect)
       trieWriteNanos += System.nanoTime() - startNs
 
   /** Write the nodes a worker built for an account served whole in one response. */
