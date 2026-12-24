@@ -76,7 +76,7 @@ class HealthReporterSpec extends AnyFlatSpec with Matchers:
   private val followerKeys = List("retentionWindow", "fault", "seedBlock")
 
   "the health body" should "carry the exporter fields on ingest only" taggedAs UnitTest in {
-    keys(snap(new Sources(Role.Ingest))) shouldBe common ++ exportKeys ++ List("version", "timestamp")
+    keys(snap(new Sources(Role.Ingest))) shouldBe common ++ exportKeys ++ List("syncStopped", "version", "timestamp")
   }
 
   it should "carry the retention window, fault and seed block on the followers only" taggedAs UnitTest in {
@@ -104,7 +104,7 @@ class HealthReporterSpec extends AnyFlatSpec with Matchers:
         s""""finalized":{"number":9123392,"hash":"0x$f"},""" +
         """"sourceLag":0,"ready":true,"fenced":false,"lifecycle":"running",""" +
         """"exportLag":null,"exportQueueDepth":null,"exportBufferBytes":null,"exportLastError":null,"exportState":null,""" +
-        """"version":"fukuii/test","timestamp":1793490000000}"""
+        """"syncStopped":null,"version":"fukuii/test","timestamp":1793490000000}"""
     }
 
   it should "match the golden string for a fixed replica snapshot (ETC family, 026's sources registered)" taggedAs
@@ -249,8 +249,11 @@ class HealthReporterSpec extends AnyFlatSpec with Matchers:
 
   it should "not be ready when the sync stopped, or does not answer" taggedAs UnitTest in {
     val s = new Sources(Role.Ingest)
+    HealthReporter.toJson(snap(s)) \ "syncStopped" shouldBe JNull
     s.status = IO.pure(Status.Stopped("the store failed"))
     (snap(s).sourceLag, snap(s).ready) shouldBe (None, false)
+    // and says why (B-1149)
+    HealthReporter.toJson(snap(s)) \ "syncStopped" shouldBe org.json4s.JString("the store failed")
     s.status = IO.raiseError(new RuntimeException("ask timed out"))
     (snap(s).sourceLag, snap(s).ready) shouldBe (None, false)
   }

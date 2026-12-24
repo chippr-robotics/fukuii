@@ -1522,6 +1522,57 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       withClue("said once for the run: ")(said.isEmpty shouldBe true)
     }
 
+  // T358 (B-1149)
+  it should "answer SYNCING while an archive waits for its operator, and end the wait with a head it follows" taggedAs
+    (UnitTest, ConsensusTest) in {
+      import com.chipprbots.ethereum.blockchain.sync.ArchiveHolds
+      import com.chipprbots.ethereum.blockchain.sync.EscalationTrigger
+      import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
+      import com.chipprbots.ethereum.db.storage.AppStateStorage
+      val on = new Node
+      blocks.take(39).foreach(on.imports)
+      val holds = new ArchiveHolds(
+        new AppStateStorage(EphemDataSource()),
+        None,
+        hash => blocks.find(_.header.hash.value == hash).map(_.header.number.value),
+        () => System.currentTimeMillis(),
+        _ => (),
+        _ => ()
+      )
+      val handedOn = new java.util.concurrent.atomic.AtomicInteger(0)
+      val told = new java.util.concurrent.LinkedBlockingQueue[Boolean]()
+      val watch = new EscalationWatch(
+        new EscalationTrigger(refusals = 1),
+        () => System.currentTimeMillis(),
+        _ => (),
+        (_, _) => (),
+        request =>
+          if holds.onVerdict(request) then handedOn.incrementAndGet(): Unit
+          told.put(true)
+        ,
+        () => holds.followed()
+      )
+      val (forty, fortyOne) = (blocks(39), blocks(40))
+      val recovery = new on.Recovery(
+        maxBlocks = 1,
+        fails = block =>
+          Option.when(block.header.hash == forty.header.hash)(
+            BlockExecutionError.ValidationAfterExecError("a disk that returns another state")
+          )
+      )
+      val (newPayload, choose) = recoveringEngine(on, recovery, Some(watch))
+      Seq(forty, fortyOne).foreach(block => newPayload(block).status shouldBe PayloadStatus.Valid)
+      Seq(fortyOne, forty).foreach(block => on.writer.dropForwardLayer(block.header.hash.value))
+      (1 to 3).foreach { _ =>
+        statusOf(choose(fortyOne)) shouldBe PayloadStatus.Syncing
+        told.poll(60, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+        holds.held.map(_.branch.hash) shouldBe Some(fortyOne.header.hash.value)
+      }
+      handedOn.get shouldBe 0
+      statusOf(choose(blocks(38))) shouldBe PayloadStatus.Valid
+      holds.held shouldBe None
+    }
+
   it should "execute nothing for a chain longer than it covers, a missing body, or a head below no held state, and not try such a head again at once" taggedAs
     (UnitTest, ConsensusTest) in {
       val on = new Node

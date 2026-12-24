@@ -496,8 +496,12 @@ final class PathStateStorage(
           maxReverse = heldFrom.fold(settings.maxReorgDepth(anchor.number, finalized.map(_.number))) { from =>
             settings.maxReorgDepth(anchor.number, finalized.map(_.number)).max((anchor.number - from + 1).toInt)
           },
-          // above the anchor a block is applied from a layer, or from the record of a branch that was the head
-          maxForward = (settings.maxReverseHops.toLong + settings.maxForwardLayers).min(Int.MaxValue.toLong).toInt,
+          // Above the anchor a block is applied from a layer, or from the record of a branch that was the head. The way
+          // back up from an attempt is as long as the way down was, which under `archive` is as far as a plan goes
+          maxForward =
+            val byRecords = heldFrom.fold(settings.maxReverseHops)(_ => settings.maxReverseHops.max(HeadMovePlan.MaxBlocks))
+            (byRecords.toLong + settings.maxForwardLayers).min(Int.MaxValue.toLong).toInt
+          ,
           prunedTo = appState.getChangesetPrunedTo(),
           origin = appState.getStateOrigin(),
           finalized = finalized
@@ -1263,7 +1267,7 @@ final class PathStateStorage(
           throw anArchiveUnderBasic(start)
         case (false, Some(start)) =>
           archiveStartIsWritten()
-          appState.removeArchiveStart().commitSync()
+          appState.removeArchiveStart().and(appState.removeArchiveHold()).commitSync()
           history.clear()
           log.warn(s"[STATE-HISTORY] The state history from block ${start.show} on is given up, and deleted")
         case (keeps, None) =>
@@ -1307,6 +1311,29 @@ final class PathStateStorage(
     */
   private def refuseToEndAHistory()(using StateLockHeld): Unit =
     if !settings.keepsHistory then archiveStart().foreach(start => throw anArchiveUnderBasic(start))
+
+  /** Whether this node is an archive by its configuration, its history begun or not (`pruning.mode = "archive"`). */
+  def keepsHistory: Boolean = settings.keepsHistory
+
+  /** What its operator permits one clear for (`state.archive.allow-clear`). */
+  def allowClear: Option[ByteString] = settings.allowClear
+
+  /** An archive gives its state up, and its history with it, on its operator's word alone (data-model 15.6): where
+    * `state.archive.allow-clear` names what the node waits at ([[ArchiveHold]]), once. Who asks for an escalation's
+    * clear has looked already ([[com.chipprbots.ethereum.blockchain.sync.ArchiveHolds]]); it is looked at again here,
+    * where the clear is written, so that no way to it goes by without. A hold that ended meanwhile is no longer there.
+    */
+  private def refuseToClearAnArchive()(using StateLockHeld): Unit =
+    if settings.keepsHistory then
+      val permitted = scala.util.Try(appState.getArchiveHold().exists { hold =>
+        settings.allowClear.contains(hold.branch.hash) &&
+        !hold.wasClearedFor(appState.getStateEscalationLast(), appState.getStateEscalationGivenUp())
+      })
+      if !permitted.getOrElse(false) then
+        throw new StateClearRefused(
+          "this node is an archive, whose history would be lost, and state.archive.allow-clear does not name what it " +
+            s"waits at${permitted.failed.toOption.fold("")(why => s" (${why.getMessage})")}"
+        )
 
   private def anArchiveUnderBasic(start: ArchiveStart): StateLayoutGuard.Refused =
     new StateLayoutGuard.Refused(
@@ -1435,7 +1462,7 @@ final class PathStateStorage(
 
   /** The height from which an offline import that ends at block `last` must write changeset records, so that it leaves
     * the records it would leave had it written them all (B-1145): the floor of retention at `last`, with no finalized
-    * block or with the one this store holds, whichever keeps more. `None` when every record is kept (`archive`).
+    * block or with the one this store holds, whichever keeps more. `None` when every record is kept, as no node does.
     */
   def importRecordsFrom(last: BigInt): Option[BigInt] =
     for
@@ -1653,7 +1680,9 @@ final class PathStateStorage(
     * @param givenUpFor
     *   on proof of work, the branch the escalation is for ([[GivenUpBranches]]): recorded in the same batch
     */
-  @throws[StateClearRefused]("when an attempt holds the records: nothing was written")
+  @throws[StateClearRefused](
+    "when an attempt holds the records, or for an escalation of an archive its operator has not permitted: nothing was written"
+  )
   def clearForResync(
       genesisHash: ByteString,
       atMillis: Long,
@@ -1698,6 +1727,7 @@ final class PathStateStorage(
           )
         }
         refuseToEndAHistory()
+        if escalation.isDefined then refuseToClearAnArchive()
         val index = new BlockNumberMappingStorage(dataSource)
         val retry =
           if again then
@@ -2842,13 +2872,14 @@ final class PathStateStorage(
       finalized: Option[BigInt],
       recordsFrom: Option[BigInt]
   )(using StateLockHeld): CommitOutcome =
-    val skipped = recordsFrom.filter(from => skipsRecord(block, from, finalized))
+    val withRecords = recordsFrom.fold[Records](Records.Kept)(recordsOf(block, _, finalized))
+    val skipped = withRecords.isInstanceOf[Records.Skipped]
     val tombstone: Option[TombstoneCause] =
-      if skipped.isDefined then None
+      if skipped then None
       else if finalised.unlisted.nonEmpty then Some(TombstoneCause.OwnerDeleteBound)
       else if BlockDiffCodec.boundedLength(diff) > settings.maxRecordBytes then Some(TombstoneCause.RecordSize)
       else None
-    val record: Option[BlockDiff] = Option.when(skipped.isEmpty)(
+    val record: Option[BlockDiff] = Option.when(!skipped)(
       if tombstone.isEmpty then diff else diff.copy(changes = Map.empty, incomplete = true)
     )
 
@@ -2867,7 +2898,10 @@ final class PathStateStorage(
         unrecorded.keysIterator.map(position => position -> rows.read(position).map(ByteString(_)))
 
     val (changesetUpdates, prunedHeights, prunedTo) =
-      val pruned = if skipped.isDefined then pruningThrough(block) else pruning(block, finalized)
+      val pruned = withRecords match
+        case Records.Kept         => pruning(block, finalized)
+        case Records.DrawnDown(_) => pruningUnder(block, block.number)
+        case Records.Skipped(_)   => pruningUnder(block, block.number + 1)
       // The deletes come before the record: a batch applies its updates in order, and no delete may follow the write
       // of a key it names.
       val moved = pruned.movedTo.toSeq.flatMap(appState.putChangesetPrunedTo(_).updates)
@@ -2883,7 +2917,11 @@ final class PathStateStorage(
 
     val updates: Seq[DataUpdate] =
       extra.toSeq.flatMap(_.updates) ++ rows.rowUpdates(written) ++ historyUpdates ++ changesetUpdates ++
-        skipped.fold(importEnded(block, prunedTo, finalized))(importUnderWay) ++
+        (withRecords match
+          case Records.Kept            => importEnded(block, prunedTo, finalized)
+          case Records.DrawnDown(from) => importUnderWay(from)
+          case Records.Skipped(from)   => importUnderWay(from)
+        ) ++
         appState.putStateAnchor(block).updates
 
     val started = System.nanoTime()
@@ -2912,42 +2950,43 @@ final class PathStateStorage(
       )
     )
 
-  /** Whether `block`, committed by the offline import, is written with no changeset record (B-1145): it is below
-    * `recordsFrom`, retention deletes records at all (never under `archive`), and
+  /** What is done with the changeset records of `block`, committed by the offline import that needs records from height
+    * `recordsFrom` up (B-1145). Below that height a block is written with none, unless
     *
-    *   - no attempt holds the records ([[withRecordsHeld]]): they are its way back;
-    *   - what retention still has to delete is no more than it deletes in one batch. A block with no record deletes
-    *     every record below it in its own batch ([[pruningThrough]]). A datadir that is far behind (one that was an
-    *     archive's) is written with records until retention has caught up, so that this batch stays bounded.
+    *   - every record is kept, or an attempt holds the records ([[withRecordsHeld]]): they are its way back;
+    *   - more heights below it may still have records than one batch deletes. Nothing leads back from a block with no
+    *     record, so the records under it go with it, and they go in its own batch. So before the first such block the
+    *     records under the blocks being written are drawn down, [[RetentionPolicy.CatchUpHeights]] to a batch, by
+    *     blocks that are written with theirs: a few blocks on a data directory that has followed the chain, about a
+    *     thousand on an archive that kept a million (T357).
     */
-  private def skipsRecord(block: BlockRef, recordsFrom: BigInt, finalized: Option[BigInt])(using
+  private def recordsOf(block: BlockRef, recordsFrom: BigInt, finalized: Option[BigInt])(using
       StateLockHeld
-  ): Boolean =
-    block.number < recordsFrom && heldFrom.isEmpty &&
-      settings.retention.floor(block.number, finalized).exists { floor =>
-        appState.getChangesetPrunedTo().forall(floor - _ <= RetentionPolicy.CatchUpHeights)
-      }
+  ): Records =
+    if block.number >= recordsFrom || heldFrom.isDefined || settings.retention.floor(block.number, finalized).isEmpty
+    then Records.Kept
+    else if appState.getChangesetPrunedTo().forall(block.number + 1 - _ <= RetentionPolicy.CatchUpHeights) then
+      Records.Skipped(recordsFrom)
+    else Records.DrawnDown(recordsFrom)
 
-  /** What retention does in the batch of a block that is written with no record: nothing leads back from the block, so
-    * the records of the blocks below it lead nowhere, and they are deleted, with the record of any other block at its
-    * height. The mark moves past the block, so that its missing record is one that is no longer kept and never this
-    * datadir's corruption, and no record is left below the mark, where nothing would delete it.
+  /** What retention does in the batch of a block of an import that [[recordsOf]] says goes with no record, or draws the
+    * records down before one that does: the records below height `end`, which is at or right above `block`, are
+    * deleted, no more than [[RetentionPolicy.CatchUpHeights]] heights of them. The mark moves with them in the batch, past the block itself
+    * when it has none, so that its missing record is one that is no longer kept and never this datadir's corruption,
+    * and no record is left below the mark, where nothing would delete it.
     *
-    * '''The batch is bounded''', though no `heightsPerBatch` cuts it here. [[skipsRecord]], the one way in, lets a
-    * block skip only while the floor is at most `CatchUpHeights` (1024) above the mark, and the floor is less than
-    * `retention.max-blocks` (512) below the block: 1024 + 512 = 1,536 heights at most, as configured. That is the first
-    * skipping block of an import onto a datadir that has records. The mark is then right above that block, and each
-    * block after it deletes its own height only.
+    * '''It deletes records retention would keep''', so the batch says that the import is under way
+    * ([[importUnderWay]]): a node does not start on what a kill leaves in the middle of it.
     */
-  private def pruningThrough(block: BlockRef)(using StateLockHeld): Pruning =
+  private def pruningUnder(block: BlockRef, end: BigInt)(using StateLockHeld): Pruning =
     val from = appState.getChangesetPrunedTo().getOrElse(block.number)
-    val end = block.number + 1
-    val (deletes, reached) = changesets.pruneUpdates(from, end, (end - from).max(0).toInt)
+    val (deletes, reached) = changesets.pruneUpdates(from, end, RetentionPolicy.CatchUpHeights)
     Pruning(
       deletes,
       movedTo = Option.when(reached > from)(reached),
       reached = reached,
-      heights = (block.number - from).max(0).toInt
+      // the block's own height has no record to delete, but for another block's
+      heights = (reached.min(block.number) - from).max(0).toInt
     )
 
   /** The mark of an import that has not given the head its undo depth ([[StateImportIncomplete]]), in the batch of a
@@ -2987,6 +3026,19 @@ final class PathStateStorage(
           case _ => Pruning(Nil, movedTo = None, reached = from, heights = 0)
 
 object PathStateStorage:
+
+  /** What a block of the offline import does with changeset records ([[PathStateStorage.recordsOf]]). `from` is the
+    * height the import needs records from.
+    */
+  private enum Records:
+    /** It is written with its own, and retention deletes what it always does. */
+    case Kept
+
+    /** It is written with its own, and the oldest are deleted, whether retention would keep them or not. */
+    case DrawnDown(from: BigInt)
+
+    /** It is written with none, and those below it go. */
+    case Skipped(from: BigInt)
 
   /** How many damaged roots are remembered as said. */
   private val MaxDamagedRootsSaid: Int = 1024
@@ -3205,6 +3257,8 @@ object PathStateStorage:
       // How many scopes may read an archive's state history at once (`state.archive.max-history-reads`), those of
       // blocks near the anchor apart.
       maxHistoryReads: Int = 64,
+      // What an archive that waits for its operator may be cleared for, once (`state.archive.allow-clear`, B-1149).
+      allowClear: Option[ByteString] = None,
       // The wall clock, in milliseconds: what the age of an attempt that holds the records is read by (B-462).
       nowMillis: () => Long = () => System.currentTimeMillis(),
       // How long an attempt may hold the records before a writer it refuses says so at WARN, once (B-462).
@@ -3268,16 +3322,16 @@ object PathStateStorage:
         maxForwardBytes = config.overlay.maxBytes / 2,
         maxLayerBytes = config.overlay.maxLayerBytes,
         pinnedMaxBytes = config.overlay.pinnedMaxBytes,
-        // How far behind the anchor a view reaches (data-model 4.5): as far as the records that are kept, which in
-        // the archive mode are all of them, so that there it is a number of its own.
+        // How far behind the anchor a block is executed on a view (data-model 4.5): as far as the records that are
+        // kept, which in the archive mode are 65,536 blocks of them, so that there it is a number of its own.
         maxReverseHops = config.pruning.mode match
           case StateConfig.Mode.Archive => config.archiveViewReach
           case StateConfig.Mode.Basic   => config.retention.maxBlocks
         ,
         maxBlocksPerMove = config.maxBlocksPerMoveBatch,
         checksBestBlock = true,
-        // The archive mode keeps every record, so there the floor of retention is no bound: a depth that is
-        // configured is, and otherwise what one plan holds.
+        // Under `archive` the depth is what one plan holds, or the one that is configured: what bounds a move there is
+        // the records that are kept (`archive.record-blocks`), and not the finalized block's distance as it is now.
         maxReorgDepth = (config.pruning.mode, config.reorgMaxDepth) match
           case (StateConfig.Mode.Archive, StateConfig.ReorgDepth.Floor) => (_, _) => HeadMovePlan.MaxBlocks
           case _                                                        => config.maxReorgDepth
@@ -3289,6 +3343,7 @@ object PathStateStorage:
         nearHeadBlocks = config.overlay.nearHeadBlocks,
         maxReadsNearHead = config.overlay.maxReadsNearHead,
         maxHistoryReads = config.archiveMaxHistoryReads,
+        allowClear = config.archiveAllowClear,
         keepsHistory = config.pruning.mode == StateConfig.Mode.Archive
       )
 

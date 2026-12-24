@@ -129,7 +129,8 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
           val config = StateConfig(com.chipprbots.ethereum.utils.Config.config)
           config.copy(
             pruning = StateConfig.Pruning(if archive then StateConfig.Mode.Archive else StateConfig.Mode.Basic, 16),
-            retention = StateConfig.Retention(finalityMargin = 4, maxBlocks = 20, withoutFinality = 20)
+            retention = StateConfig.Retention(finalityMargin = 4, maxBlocks = 20, withoutFinality = 20),
+            archiveRecordBlocks = 20
           )
 
     private val storages = storagesInstance.storages
@@ -646,19 +647,29 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
     sameAs(dump(plain), dump(dir))
   }
 
-  "An archive" should "keep every record, whatever the import is told" taggedAs (UnitTest, DatabaseTest) in {
+  "An archive" should "be left the same, its state history with it, by an import that writes every record and by one that leaves out those no reorganisation reaches" taggedAs (
+    UnitTest,
+    DatabaseTest,
+    ConsensusTest
+  ) in {
     val plain = newDir()
     val all = new Node(plain, archive = true)
-    all.state.importRecordsFrom(60) shouldBe None
     all.imports() shouldBe 60
+    all.recorded shouldBe (41 to 60)
     all.closes()
-    val dir = newDir()
-    val node = new Node(dir, archive = true)
-    node.imports(60, recordsFrom = Some(41)) shouldBe 60
-    node.recorded shouldBe (1 to 60)
-    node.marked shouldBe false
-    node.closes()
-    sameAs(dump(plain), dump(dir))
+    val whole = dump(plain)
+    Seq("y:", "z:").foreach(family => whole.keys.count(_.startsWith(family)) should be > 0)
+    for budget <- Seq(None, Some(1L), Some(100000L), Some(Long.MaxValue)) do
+      withClue(s"budget $budget: ") {
+        val dir = newDir()
+        val node = new Node(dir, budget, archive = true)
+        node.state.importRecordsFrom(60) shouldBe Some(BigInt(41))
+        node.skips(60) shouldBe 60
+        node.recorded shouldBe (41 to 60)
+        node.marked shouldBe false
+        node.closes()
+        sameAs(whole, dump(dir))
+      }
   }
 
   it should "leave the same state history whatever its import buffers, over moves of the head and a crash (B-1149)" taggedAs (

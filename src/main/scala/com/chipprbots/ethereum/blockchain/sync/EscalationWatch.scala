@@ -24,13 +24,17 @@ import com.chipprbots.ethereum.ledger.StateRecovery.Outcome
   * @param request
   *   told each time the verdict is to escalate, with what it is for: the handler's (part 7), which decides whether it
   *   is acted on. It is told inside the watch's monitor, on the thread that fed the watch, and is to hand the work on
+  * @param followed
+  *   told each time a run is over: the head is where it should be, or the state was cleared. In the monitor as well, so
+  *   that it and `request` are told in the order things happened
   */
 final class EscalationWatch(
     trigger: EscalationTrigger,
     now: () => Long,
     escalate: EscalationKind => Unit,
     said: (EscalationKind, String) => Unit,
-    request: EscalationWatch.Request => Unit = _ => ()
+    request: EscalationWatch.Request => Unit = _ => (),
+    followed: () => Unit = () => ()
 ):
   import EscalationWatch.*
 
@@ -93,6 +97,7 @@ final class EscalationWatch(
     trigger.headMoved()
     saying = None
     run += 1
+    followed()
 
   private def told(verdict: Verdict, why: String, head: Option[ByteString], branch: Option[Branch]): Unit =
     verdict match
@@ -122,8 +127,14 @@ object EscalationWatch:
     * @param lineage
     *   its blocks from the tip of what was refused down, then the stored blocks under them: what a branch is known
     *   again by, whatever the number index says. Walked only as far as it is needed
+    * @param totalDifficulty
+    *   its weight at the tip of what was refused
     */
-  final case class Branch(first: GivenUpBranch, lineage: () => Iterator[GivenUpBranch])
+  final case class Branch(
+      first: GivenUpBranch,
+      lineage: () => Iterator[GivenUpBranch],
+      totalDifficulty: Option[BigInt] = None
+  )
 
   /** A slot of the consensus layer: the least time a run of refused fork choices lasts is so many of them. */
   val SlotMillis: Long = 12000L

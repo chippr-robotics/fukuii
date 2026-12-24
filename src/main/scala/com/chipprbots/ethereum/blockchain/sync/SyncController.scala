@@ -143,6 +143,9 @@ object SyncController:
         givenUpFor: Option[com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranch]
     ): Boolean
 
+    /** Why this node does no work on the chain it has, while an archive waits for its operator ([[ArchiveHolds]]). */
+    def held: Option[String] = None
+
     /** Counts a state that was given up. */
     def escalated(kind: com.chipprbots.ethereum.db.storage.pathstate.EscalationKind): Unit
 
@@ -1868,6 +1871,20 @@ object SyncController:
         other: Any
     ): Behavior[Command] = // Any: unwrapped Classic msg
       other match
+        // B-1149: an archive that waits for its operator goes on importing, so that it sees its chain become the one to
+        // follow again; but it is not at the head, and whoever asks is told so with the reason. That answer is what
+        // stops the work on its chain: the built-in miner, eth_getWork, the pending block and stratum all wait on it
+        case msg: SyncProtocol.GetStatus if stateEscalation.exists(_.held.isDefined) =>
+          stateEscalation.flatMap(_.held).foreach(why => msg.replyTo ! SyncProtocol.Status.Stopped(why))
+          Behaviors.same
+        // what was handed out before it stopped may still come back sealed
+        case SyncProtocol.MinedBlock(block) if stateEscalation.exists(_.held.isDefined) =>
+          RegularSyncMetrics.incrementMinedBlocksDropped(RegularSyncMetrics.MinedDroppedHeld)
+          log.warn(
+            s"[STATE-HOLD] A mined block was dropped: this archive waits for its operator, on a chain that is not the " +
+              s"one to follow: block ${block.header.number} (${block.header.hashAsHexString})"
+          )
+          Behaviors.same
         case RegularSyncTerminated(actor) if actor == regularSync =>
           log.error("RegularSync actor terminated unexpectedly — restarting regular sync.")
           startRegularSync(resumeBackfill = false)._2

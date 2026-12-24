@@ -67,6 +67,9 @@ import com.chipprbots.ethereum.domain.ChainWeight
   *   a coin would decide is not counted: a coin is never a reason to give this node's state up, and none is tossed for
   *   headers not yet validated (forge B1, W1). A node on a chain that declares no terminal total difficulty gives its
   *   consensus's. The default keeps the head on a tie, as this did before
+  * @param refusedBefore
+  *   the weight of a branch that stood refused when the node last ran, where that is kept (an archive that waits for its
+  *   operator, [[ArchiveHolds]]): a head lighter than it is still behind
   */
 final class PowEscalationFeed(
     watch: EscalationWatch,
@@ -78,11 +81,12 @@ final class PowEscalationFeed(
     note: String => Unit = _ => (),
     chainHashAt: BigInt => Option[BlockHash] = _ => None,
     head: () => Option[BlockHeader] = () => None,
-    forkChoice: PowForkChoice = PowForkChoice.HeavierOnly
+    forkChoice: PowForkChoice = PowForkChoice.HeavierOnly,
+    refusedBefore: Option[ChainWeight] = None
 ):
   import PowEscalationFeed.*
 
-  @volatile private var refused: Option[ChainWeight] = None
+  @volatile private var refused: Option[ChainWeight] = refusedBefore
 
   /** The weight of the heaviest branch that stands refused, if one does. */
   def refusedWeight: Option[ChainWeight] = refused
@@ -192,7 +196,8 @@ final class PowEscalationFeed(
     if refused.forall(_ < of) then refused = Some(of)
     val refusedBranch = EscalationWatch.Branch(
       GivenUpBranch(first.number.value, first.hash.value),
-      () => lineage(headers, headerOf)
+      () => lineage(headers, headerOf),
+      Some(of.totalDifficulty.value)
     )
     classify(fault) match
       case Refusal.Unreachable => watch.branchUnreachable(refusedBranch, name, fault.getMessage)

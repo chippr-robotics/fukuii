@@ -68,6 +68,8 @@ object StateMetrics extends PathStateStorage.CommitObserver:
   private val overlayNow = new AtomicReference(OverlayUsage(0, 0L, 0, 0L, 0L))
   // B-462: how to read the age of the oldest attempt that holds the records, from the store, by its clock
   private val attemptAge = new AtomicReference[() => Option[Long]](() => None)
+  // B-1149: 1 while an archive waits for its operator
+  private val archiveHeld = new AtomicLong(0L)
   private val historyFirst = new AtomicReference[() => Option[BigInt]](() => None)
 
   /** The meters, on the registry that is in use. The object is first touched when the storages are built, before
@@ -80,6 +82,8 @@ object StateMetrics extends PathStateStorage.CommitObserver:
     metrics.gauge("db.state.anchor.number", () => anchorNumber.get.toDouble)
     metrics.gauge("db.state.changeset.records", () => recordsKept.get.toDouble)
     metrics.gauge("db.state.attempt.age.seconds", () => attemptAgeSeconds)
+
+    metrics.gauge("db.state.archive.held", () => archiveHeld.get.toDouble)
 
     // the store may be closed by the time it is asked: then it is as with no history
     metrics.gauge(
@@ -191,6 +195,11 @@ object StateMetrics extends PathStateStorage.CommitObserver:
 
   /** The state was given up and a sync from scratch begun. */
   def escalated(kind: EscalationKind): Unit = m.escalations(kind).increment()
+
+  /** Whether this archive stopped and waits for its operator ([[ArchiveHold]]). */
+  def archiveIsHeld(held: Boolean): Unit =
+    val _ = m
+    archiveHeld.set(if held then 1L else 0L)
 
   /** A verdict that was not acted on: inside the cool-down after the last escalation, or for a branch that already
     * caused one.

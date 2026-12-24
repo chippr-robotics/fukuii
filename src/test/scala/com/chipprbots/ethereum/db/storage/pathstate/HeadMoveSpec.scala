@@ -305,7 +305,7 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
 
   "A move down" should "leave the state of the ancestor, keep every record and prune nothing; and the way up again is by the records" taggedAs
     (UnitTest, ConsensusTest) in {
-      val net = new Net(CommitSettings(retention = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 4)))
+      val net = new Net(CommitSettings(retention = new RetentionPolicy((_, _) => 4)))
       val ours = grown(net.chain.first, fourBlocks ++ branch)((p, txs) => net.inPlace(p, txs*))
       val prunedTo = net.chain.appState.getChangesetPrunedTo()
       prunedTo shouldBe Some(ours.last.number - 4 + 1)
@@ -383,7 +383,7 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
         // two blocks keep their record, and a move may undo no more than two, as `reorg.max-depth = floor` makes it
         val net = new Net(
           CommitSettings(
-            retention = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 2),
+            retention = new RetentionPolicy((_, _) => 2),
             maxReorgDepth = (_, _) => 2
           )
         )
@@ -425,7 +425,7 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
 
   "A move up of many blocks" should "prune no height it records, and leave no record below the mark" taggedAs
     (UnitTest, ConsensusTest) in {
-      val net = new Net(CommitSettings(retention = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 2)))
+      val net = new Net(CommitSettings(retention = new RetentionPolicy((_, _) => 2)))
       val first = grown(net.chain.first, fourBlocks)((p, txs) => net.inPlace(p, txs*))
       val layers = grown(first.last, branch)((p, txs) => net.layered(p, txs*))
       net.moved(layers.last).recorded shouldBe 4
@@ -726,7 +726,7 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
       override def moved(move: MoveOutcome.Moved): Unit = told :+= move
       override def moveRefused(reason: ReorgRefusal): Unit = told :+= reason
     val net =
-      new Net(CommitSettings(observer = observer, retention = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 2)))
+      new Net(CommitSettings(observer = observer, retention = new RetentionPolicy((_, _) => 2)))
     val ours = grown(net.chain.first, fourBlocks)((p, txs) => net.inPlace(p, txs*))
     val moved = net.moved(ours(2))
     told shouldBe Vector(moved)
@@ -1307,9 +1307,7 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
 
   it should "take the head to a branch and back, deeper than 64 blocks, under archive; and be kept there" taggedAs
     (UnitTest, ConsensusTest) in {
-      // three blocks is what `basic` would keep here
-      val archive = new RetentionPolicy(StateConfig.Mode.Archive, (_, _) => 3)
-      val net = new Net(CommitSettings(maxBlocksPerMove = 64, retention = archive))
+      val net = new Net(CommitSettings(maxBlocksPerMove = 64, retention = new RetentionPolicy((_, _) => 512)))
       val fork = net.inPlace(net.chain.first, slots(alice, 99 -> 1))
       val ours = grown(fork, (1 to 70).map(i => Seq(account(dave, i, i), slots(alice, 1 -> i))))((p, txs) =>
         net.inPlace(p, txs*)
@@ -1323,7 +1321,7 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
         val over = net.moved(theirs.last)
         (over.reversed, over.applied, over.recorded) shouldBe (70, theirs.size, 0)
         net.holds(theirs.last)
-      // archive deletes no record, of either kind, however far the head goes on
+      // no record goes, of either kind, while the head goes on within what is kept
       grown(theirs.last, (1 to 40).map(i => Seq(account(dave, 200 + i, i))))((p, txs) => net.inPlace(p, txs*))
       (ours ++ theirs).foreach(block => redoOf(net, block) should not be empty)
     }
@@ -1512,7 +1510,7 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
 
   "The mark of what was pruned" should "be what says a record is gone: one that is still there below it is read by nobody" taggedAs
     (UnitTest, ConsensusTest) in {
-      val settings = CommitSettings(retention = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 3))
+      val settings = CommitSettings(retention = new RetentionPolicy((_, _) => 3))
       val net = new Net(settings)
       val kept = mutable.Map.empty[BlockRef, UndoRecord]
       val ours = grown(net.chain.first, everyShape) { (p, txs) =>
@@ -1546,9 +1544,7 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
       var finalized = Option.empty[FinalizedBlock]
       // the finalized block and what is above it, six blocks where there is none, and never fewer than two
       val settings = CommitSettings(
-        retention = new RetentionPolicy(
-          StateConfig.Mode.Basic,
-          (number, last) => last.fold(6)(at => (number - at + 1).toInt.max(2))
+        retention = new RetentionPolicy((number, last) => last.fold(6)(at => (number - at + 1).toInt.max(2))
         ),
         finalized = () => finalized
       )
@@ -1603,7 +1599,7 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
   it should "keep 512 blocks where nothing is finalized, by the policy a node has, and the head goes back that far" taggedAs
     (UnitTest, ConsensusTest) in {
       val config = StateConfig(com.chipprbots.ethereum.utils.Config.config)
-      val policy = new RetentionPolicy(StateConfig.Mode.Basic, config.retained)
+      val policy = new RetentionPolicy(config.retained)
       val net = new Net(CommitSettings(retention = policy, maxReorgDepth = config.retained))
       val blocks =
         grown(net.chain.first, (1 to 540).map(i => Seq(account(dave, i, i))))((p, txs) => net.inPlace(p, txs*))

@@ -19,7 +19,7 @@ class ImportWithoutRecordsSpec extends AnyFlatSpec with Matchers with LayerChain
   private def hashOf(name: String): ByteString = ByteString(kec256(name.getBytes("UTF-8")))
 
   private def keeping(blocks: Int): CommitSettings =
-    CommitSettings(retention = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => blocks))
+    CommitSettings(retention = new RetentionPolicy((_, _) => blocks))
 
   private def committed(state: PathStateStorage, chain: Chain, block: Chain#Executed, recordsFrom: BigInt): Commit =
     state.commitCanonical(Some(block.staged), block.ref, chain.pointer(block.ref), Some(recordsFrom)) match
@@ -195,7 +195,7 @@ class ImportWithoutRecordsSpec extends AnyFlatSpec with Matchers with LayerChain
   "The height an import needs records from" should "be the floor of whichever keeps more, the finalized block this store holds or none" taggedAs
     UnitTest in {
       // a finalized block keeps the distance to it, and none keeps 8
-      val policy = new RetentionPolicy(StateConfig.Mode.Basic, (head, named) => named.fold(8)(f => (head - f).toInt))
+      val policy = new RetentionPolicy((head, named) => named.fold(8)(f => (head - f).toInt))
       def from(named: Option[Int]): Option[BigInt] =
         val settings =
           CommitSettings(retention = policy, finalized = () => named.map(FinalizedBlock(_, hashOf("finalized"))))

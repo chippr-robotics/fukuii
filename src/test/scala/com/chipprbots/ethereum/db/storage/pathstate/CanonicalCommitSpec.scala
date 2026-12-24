@@ -415,7 +415,7 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
     it should "delete the records below the retention floor in the batch of the block that puts them there" taggedAs
       UnitTest in {
         onDataSource { source =>
-          val keepThree = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 3)
+          val keepThree = new RetentionPolicy((_, _) => 3)
           val chain = new Chain(source, CommitSettings(retention = keepThree))
           val blocks = (1 to 9).map { i =>
             chain.advance(account(dave, i, i), slots(carol, 3 -> i))
@@ -447,7 +447,7 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
           archive.appState.getChangesetPrunedTo() shouldBe Some(BigInt(2))
 
           // the same datadir, opened with records kept for two blocks
-          val keepTwo = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 2)
+          val keepTwo = new RetentionPolicy((_, _) => 2)
           val basic = new Chain(source, CommitSettings(retention = keepTwo), seeded = Some(archive.hashed))
           basic.head = archive.head
           basic.state.anchor shouldBe Some(archive.head)
@@ -463,7 +463,7 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
     // The record of the block being committed is written in the batch that prunes: the deletes must not reach it.
     it should "keep the record of the block it commits when nothing else is kept" taggedAs UnitTest in {
       onDataSource { source =>
-        val keepOne = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 1)
+        val keepOne = new RetentionPolicy((_, _) => 1)
         val chain = new Chain(source, CommitSettings(retention = keepOne))
         (1 to 4).foreach { i =>
           val parent = chain.head
@@ -671,9 +671,7 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
       lazy val chain: Chain = new Chain(
         EphemDataSource(),
         CommitSettings(
-          retention = new RetentionPolicy(
-            StateConfig.Mode.Basic,
-            (_, finalized) => if finalized.contains(BigInt(1)) then 2 else 9
+          retention = new RetentionPolicy((_, finalized) => if finalized.contains(BigInt(1)) then 2 else 9
           ),
           finalized = () =>
             heldWhenAsked = Some(chain.state.lock.holder.isDefined)

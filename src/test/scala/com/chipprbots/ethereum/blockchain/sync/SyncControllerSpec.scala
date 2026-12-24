@@ -1215,6 +1215,9 @@ class SyncControllerSpec
       cleared.add((record, givenUpFor, counted.isEmpty))
       clears
     def escalated(kind: EscalationKind): Unit = counted.add(kind)
+    // why an archive waits for its operator, while it does (B-1149)
+    @volatile var waits: Option[String] = None
+    override def held: Option[String] = waits
     val regularSyncStarts = new java.util.concurrent.atomic.AtomicInteger(0)
     def regularSyncStarted(): Unit =
       regularSyncStarts.incrementAndGet(); ()
@@ -1278,6 +1281,41 @@ class SyncControllerSpec
     someTimePasses()
     port.asked.get() shouldBe 1
     port.cleared.size() shouldBe 1
+  }
+
+  // T358 (B-1149): the work a node hands out waits on this answer (the miner, eth_getWork, the pending block, stratum)
+  it should "say it stopped, and drop what was mined, while an archive waits for its operator, and no longer" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in withTestSetup() { testSetup =>
+    import testSetup.*
+    import com.chipprbots.ethereum.blockchain.sync.regular.RegularSyncMetrics
+    val port = new EscalationPort()
+    stateEscalation = Some(port)
+    storagesInstance.storages.appStateStorage.fastSyncDone().commit()
+    syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+    val child = regularSyncChild(testSetup)
+    def status(): SyncProtocol.Status =
+      val asker = TestProbe()
+      syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.GetStatus(asker.ref.toTyped[SyncProtocol.Status]))
+      asker.expectMsgType[SyncProtocol.Status]
+    def dropped: Double = RegularSyncMetrics.minedBlocksDropped(RegularSyncMetrics.MinedDroppedHeld)
+    val mined = SyncController.WrappedSyncProtocol(SyncProtocol.MinedBlock(Fixtures.Blocks.ValidBlock.block))
+    val before = dropped
+    status() should not be a[SyncProtocol.Status.Stopped]
+
+    port.waits = Some("this archive waits for its operator")
+    status() shouldBe SyncProtocol.Status.Stopped("this archive waits for its operator")
+    syncController ! mined
+    dropped shouldBe before + 1
+    // its regular sync goes on: it is how the node sees that it can follow the chain again
+    regularSyncChild(testSetup) shouldBe child
+
+    port.waits = None
+    status() should not be a[SyncProtocol.Status.Stopped]
+    syncController ! mined
+    dropped shouldBe before + 1
+    port.cleared.size() shouldBe 0
   }
 
   // B-307 (c): the sync after an escalation for a branch found another chain's headers under its pivot

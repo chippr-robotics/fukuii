@@ -93,6 +93,8 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
         Keys.StateFinalized,
         Keys.StateFault,
         Keys.StateArchive,
+        // what an archive waited for its operator's word on: this clear is what the word permitted
+        Keys.StateArchiveHold,
         Keys.StateImportIncomplete
       ),
       Nil
@@ -413,6 +415,18 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
   private[storage] def putArchiveStart(start: pathstate.ArchiveStart): DataSourceBatchUpdate =
     put(Keys.StateArchive, pathstate.ArchiveStart.encode(start))
   private[storage] def removeArchiveStart(): DataSourceBatchUpdate = remove(Keys.StateArchive)
+
+  /** Why this archive stopped and waits for its operator ([[pathstate.ArchiveHold]], B-1149), while it does. A value
+    * that cannot be read throws, and is to be taken for a hold.
+    */
+  def getArchiveHold(): Option[pathstate.ArchiveHold] = get(Keys.StateArchiveHold).map(pathstate.ArchiveHold.decode)
+
+  /** The updates that set and remove [[getArchiveHold]]: [[com.chipprbots.ethereum.blockchain.sync.ArchiveHolds]]'s,
+    * which commits them synced. A clear of the state removes it as well ([[stateClearRemovals]]).
+    */
+  def putArchiveHold(hold: pathstate.ArchiveHold): DataSourceBatchUpdate =
+    put(Keys.StateArchiveHold, pathstate.ArchiveHold.encode(hold))
+  def removeArchiveHold(): DataSourceBatchUpdate = remove(Keys.StateArchiveHold)
 
   /** Whether fast sync finished on this node. Fast sync was removed and nothing in the node sets this flag any more; a
     * database that fast sync completed earlier still carries it. `SyncController` reads it in two places: to tell a
@@ -1583,6 +1597,7 @@ object AppStateStorage:
     val StateFault = com.chipprbots.ethereum.db.storage.pathstate.StateFaultMark.Key
     val StateImportIncomplete = com.chipprbots.ethereum.db.storage.pathstate.StateImportIncomplete.Key
     val StateArchive = com.chipprbots.ethereum.db.storage.pathstate.ArchiveStart.Key
+    val StateArchiveHold = com.chipprbots.ethereum.db.storage.pathstate.ArchiveHold.Key
     val StateResetTrim = com.chipprbots.ethereum.db.storage.pathstate.StateResetTrim.Key
     val PivotOnBranch = com.chipprbots.ethereum.db.storage.pathstate.PivotOnBranch.Key
     val StateChangesetPrunedTo = "state.changeset.pruned-to"
