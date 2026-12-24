@@ -1293,14 +1293,14 @@ answered the three questions of 15.12 on 2026-12-24: archive in 1.0.0 is for ETC
 
 Archive reads still go through the records after this PR, and every record is still kept.
 
-- [ ] T344 [P] Amend spec.md NG-6, OQ-3 and the `archive` half of FR-033 to section 15, with a decision-log line (the user, 2026-12-24).
+- [x] T344 [P] Amend spec.md NG-6, OQ-3 and the `archive` half of FR-033 to section 15, with a decision-log line (the user, 2026-12-24).
 - [x] T345 [P] Tests: golden vectors of keys and values from a generator that shares no code with the codec; order, contiguity and prefix-freedom over random positions; reserved value bytes refused.
 - [x] T346 Tests, all **before PR 1 merges**, with a reader of `y` and `z` that is the test's own: every position at every height against a full copy of `t` and `u`; destroy and CREATE2 in the same and in a later block, byte-identical over the dead rows (B1), and write before destroy (W3), each then reversed with `u`, `y`, `z` byte-identical; the three routes byte-identical; reversal and application at one height in one batch; reversal below the beginning, chunked and combined (W2); a kill at each chunk and in `drop-history` (W1); a proof-of-work move back through `commitInPlaceAtTheCap` with failure and return; the buffered import on real RocksDB, seeking over removals; a block with uncle rewards; the `basic` fixture unchanged.
 - [x] T347 `Namespaces` `y` and `z` in `nsSeq`; the history codec; column-family options (15.10).
 - [x] T348 The write rule (15.3) in `commitInPlace` and `MoveBatch`, from one function: priors from the rows; **prior equal to next filtered after the point read and before `diffOf`** (B1); no deletion of a replaced trie, a position it wrote and lost included (W3); the undo record complete. `basic` byte-identical, held by the existing fixture.
 - [x] T349 `state.archive`, written in the genesis' and the hand-off's own batch; `min(X, F)` on a reversal (W2); the start rules and refusals of 15.8, `y` and `z` emptied whenever the key is absent (W1), `drop-history`; `y`, `z` and the key in every clear.
 - [x] T349a The interlock of 15.3: the direct writers of `t` and `u` (`StorageOrderedApply`, `AccountTrieAssembly`, `HealResponseProcessing`, `TrieNodeHealingCoordinator`, `CheckpointImporter`) throw on an anchored archive. No point read for each row: a flag in memory. **[beacon]**
-- [ ] T350 The fixture `database-format-1-archive/` and its spec; data-model 4.4's list of covered families.
+- [x] T350 The fixture `database-format-1-archive/` and its spec; data-model 4.4's list of covered families.
 - [ ] T351 **Measure before merge** (the key and the compression are done, without a node: 15.10; the import and 2.42M are left): archive import of ETH 0 to 1.0M (time, size of `y` and `z`, bytes written) and 5,000 blocks at 2.42M (priors per block, compressed size); block size 16 against 32 KiB; **the key of 15.1 against the padded one with a filter on the whole position** (size, import time, cold seeks). If neighbouring versions do not compress, decide on the delta value **before** merging. Replace the estimates of 15.10 with the figures. ETC 2.2M to 2.7M when a chain file of it is at hand, and Mordor: they are what 1.0.0 promises, but PR 1 does not wait for them. ETH mainnet stays unmeasured.
 
 ### PR 2: reading and serving (after PR 1)

@@ -360,6 +360,8 @@ AppState `db.format` is one decimal number for the **whole database**, not for t
   - *Covered*: headers, bodies, receipts, the index by number, transaction lookups, code, chain weights, AppState, both tries by
     position, changeset records of both kinds, and one block access list, encoded by hand and not by an
     execution (`h b r i l c w s t u v j`).
+  - *An archive's* are held by a second fixture of the same shape, `database-format-1-archive/`, and `DatabaseFormatArchiveFixtureSpec` (B-1149): the history
+    `y` and `z` and `state.archive` as well, on a chain that destroys and deploys one contract. Every node of the state of every block is read back from it.
   - *Not covered*: the hash store `n`, flat state `d` `a`, sync progress `g` `q` `p` `f`, known nodes `k`, first-seen times `m`,
     and AppState keys that only a sync, an import or a checkpoint writes. The rule holds for them; no test does.
 - **What a release that raises it owes**: it reads every format since 1 and upgrades a database in place. It never asks for a
@@ -2243,7 +2245,7 @@ prior, or it does nothing. `commitInPlace` and `MoveBatch.forward` get this from
 | `writeChunk`, reversing | 15.4 |
 | `commitGenesis`, `commitHandoff`, checkpoint import | no rows; they write where the history begins (15.8), **in their own batch**: for the hand-off that is the batch with the pivot's anchor. They refuse a datadir that has `state.archive`; rows in `y` or `z` without it are left-overs, and are deleted first (15.8) |
 | `repairNodeAt`, `deleteBadNodeAt` | **none**. A repair puts back what the state already names there; a history row would record the damage as a state |
-| SNAP, healing, checkpoint rows, which write `t` and `u` directly (`StorageOrderedApply`, `AccountTrieAssembly`, `HealResponseProcessing`, `TrieNodeHealingCoordinator`, `CheckpointImporter`) | none: there is no anchor while they write. **That is held by an interlock, not by assumption**: on a data source whose archive has an anchor these writes throw (T349a). One that got through would change the live row under the history, and every height since that position's last history row would read it |
+| SNAP, healing, checkpoint rows, which write `t` and `u` directly (`StorageOrderedApply`, `AccountTrieAssembly`, `HealResponseProcessing`, `TrieNodeHealingCoordinator`, `CheckpointImporter`) | none: there is no anchor while they write. **That is held by an interlock, not by assumption**: on a data source whose archive has an anchor these writes throw (T349a). It is asked where a batch is **written** (`PathNodeStorage.commitDirect`), and not only where it is made: the storage coordinator holds updates it made earlier. The hand-off closes it before its own write, so a sync's write is before the anchor or refused. One that got through would change the live row under the history, and every height since that position's last history row would read it |
 | `deleteEveryRowAndRecord`, `destroyStateForNewGenesis` | delete `y` and `z` with `t`, `u` and `v`; `state.archive` goes in the batch that removes the anchor. So a SNAP start on a genesis state clears it, and the hand-off writes it again for the pivot |
 
 `MoveBatch` coalesces a chunk to one value per *state* row. **History rows are not coalesced**: each block of the chunk has its own.
@@ -2376,7 +2378,16 @@ finds no key, or one in `basic` that finds it, throws: a gap is never made silen
 | has it | `archive` | Starts; one INFO line with the first block served |
 | has it | `basic` | **Refused**: *"This data directory is an archive: it holds the state history from block X. With pruning.mode = basic the history would stop and could not be continued. Set pruning.mode = archive; or, to give the history up for good, start once with fukuii.state.archive.drop-history = true."* |
 | has it | `basic`, `drop-history = true` | removes the key (synced), then deletes `y` and `z` by range |
+| has it, and a tool that did not run these rules clears the state | `basic` | the clear is **refused** with the same message, nothing written: a checkpoint import on an archive that has only its genesis would otherwise take the key away |
 | none, and rows in `y` or `z` | either | a `drop-history` was killed: the rows are deleted before anything else |
+
+**What `drop-history` leaves** (forge). An archive deletes no row of a replaced storage trie (15.5), and giving the history up does not find them: that takes a walk of every
+storage trie. They stay in `u`, and no state reaches them. Under `basic` their one effect is that they count when a contract is destroyed: its rows are listed up to
+`state.changeset.max-entries-per-owner-delete`, so dead rows may take it over the bound, and that block's record is then a tombstone, which no head move crosses (3.6). Only a contract that was destroyed and made again
+while the datadir was an archive has any. An operator who wants none syncs again.
+
+**What `basic` pays for the feature**: `state.archive` is read at the start and kept, not read for each block; the start looks whether `y` and `z` are empty (one seek each); and a clear of the state, a genesis and a
+hand-off each touch the two families or the key once. A block writes and reads nothing more.
 
 A gap in the history would never yield a wrong state (15.2), but it would yield holes that look like damage. Hence the refusal.
 
@@ -2521,7 +2532,7 @@ execution never reads the history.
 - **Oracle**: random chains with a full copy of `t` and `u` kept after every block (the rows, dead ones included, and not only what the root reaches). Every position at every height equals the oracle, including heights where nothing changed.
 - **Replaced tries**: destroy; destroy and recreate in one block and in a later one; twice in one block; a trie above today's bounds; then read before, between and after.
   A trie destroyed and made again with CREATE2, in the same block and in a later one, **byte-identical over its dead rows** (B1); one written before it is destroyed (W3); each then reversed, with `u`, `y` and `z` byte-identical to before.
-- **Reorganisations**: reverse and re-apply, and switch forks at equal heights: rows of `t u v y z` byte-identical to a datadir that went straight there. The same block by all three routes: in place, from a layer, from its records.
+- **Reorganisations**: reverse and re-apply, and switch forks at equal heights: rows of `t u y z`, and in `v` the undo record of each block of the chain, byte-identical to a datadir that went straight there (`v` also keeps the undo and redo records of blocks that were reversed, which the straight one never had). The same block by all three routes: in place, from a layer, from its records.
   A reversal and an application at one height in one batch. A reversal below the beginning, in several chunks and combined with an application (W2). A proof-of-work move back through `commitInPlaceAtTheCap`, with the branch
   failing half way and the return to the old head.
 - **Rewards**: a block with uncles, whose reward changes are in the diff like any other.
