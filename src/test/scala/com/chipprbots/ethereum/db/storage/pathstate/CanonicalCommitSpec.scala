@@ -671,8 +671,7 @@ class CanonicalCommitSpec extends AnyFlatSpec with Matchers:
       lazy val chain: Chain = new Chain(
         EphemDataSource(),
         CommitSettings(
-          retention = new RetentionPolicy((_, finalized) => if finalized.contains(BigInt(1)) then 2 else 9
-          ),
+          retention = new RetentionPolicy((_, finalized) => if finalized.contains(BigInt(1)) then 2 else 9),
           finalized = () =>
             heldWhenAsked = Some(chain.state.lock.holder.isDefined)
             Some(FinalizedBlock(BigInt(1), ByteString(Array.fill[Byte](32)(1))))

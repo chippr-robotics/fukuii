@@ -24,13 +24,13 @@ import com.chipprbots.ethereum.utils.Hex
   *   - '''by itself''', when the watch is told that the head is where it should be ([[followed]]): on proof of stake a
   *     fork choice that is answered VALID, on proof of work a head no lighter than the branch that was refused;
   *   - '''by a clear''': `state.archive.allow-clear` names the hold's block, and the next verdict for that chain is
-  *     handed on. The clear removes the hold and records what it was for in one batch, so the same value permits nothing
-  *     more ([[ArchiveHold.wasClearedFor]]), left in the configuration or not.
+  *     handed on. The clear removes the hold and records what it was for in one batch, so the same value permits
+  *     nothing more ([[ArchiveHold.wasClearedFor]]), left in the configuration or not.
   *
   * '''Another branch asks again''' (forge W5). On proof of work a refused branch that does not hold the hold's block is
-  * another one: it takes the hold over where it is the heavier, and the operator's word for the first is none for it. On
-  * proof of stake one chain is refused at a time, the one the consensus client follows, under a new head each slot: a
-  * hold that has not ended is of that chain, whatever block it names by now.
+  * another one: it takes the hold over where it is the heavier, and the operator's word for the first is none for it.
+  * On proof of stake one chain is refused at a time, the one the consensus client follows, under a new head each slot:
+  * a hold that has not ended is of that chain, whatever block it names by now.
   *
   * Whoever asks the node whether it follows its chain is told of a hold by the sync controller's status, from
   * [[reason]].
@@ -43,6 +43,9 @@ import com.chipprbots.ethereum.utils.Hex
   *   the height of a stored header, by its hash
   * @param tellHeld
   *   told whether a hold stands, when that changes: the gauge
+  * @param holdsState
+  *   whether a state is held at all. While a sync from scratch runs none is: there is nothing to keep or to clear, and
+  *   a verdict is of no consequence, as in the other modes
   */
 final class ArchiveHolds(
     appState: AppStateStorage,
@@ -51,7 +54,8 @@ final class ArchiveHolds(
     nowMillis: () => Long,
     error: String => Unit,
     warn: String => Unit,
-    tellHeld: Boolean => Unit = _ => ()
+    tellHeld: Boolean => Unit = _ => (),
+    holdsState: () => Boolean = () => true
 ):
   import ArchiveHolds.*
 
@@ -101,7 +105,9 @@ final class ArchiveHolds(
     current.get.flatMap(_.totalDifficulty).map(ChainWeight.totalDifficultyOnly(_))
 
   /** A verdict to give the state up. True when it is handed on, to be acted on: the operator permitted this one. */
-  def onVerdict(request: EscalationWatch.Request): Boolean =
+  def onVerdict(request: EscalationWatch.Request): Boolean = holdsState() && judged(request)
+
+  private def judged(request: EscalationWatch.Request): Boolean =
     val now = nowMillis()
     // whether the verdict is of what the node waits at, now
     val ofTheHold = current.get match
@@ -132,9 +138,9 @@ final class ArchiveHolds(
       case (Some(ofTheHold), Some(of)) => of > ofTheHold
       case _                           => true
 
-  /** What the sync controller is to do about a verdict that was handed on: what the guard of the escalations says, as in
-    * the other modes, recorded under the block the operator named, by which the permit is known for used. Nothing where
-    * the hold has ended since.
+  /** What the sync controller is to do about a verdict that was handed on: what the guard of the escalations says, as
+    * in the other modes, recorded under the block the operator named, by which the permit is known for used. Nothing
+    * where the hold has ended since.
     */
   def decide(guarded: => EscalationHandler.Outcome): EscalationHandler.Outcome =
     import EscalationHandler.Outcome
@@ -189,7 +195,7 @@ final class ArchiveHolds(
 
   /** Whether the operator permitted the clear for `hold`, or why it is not. */
   private def permitted(hold: ArchiveHold): Either[String, Unit] = allowClear match
-    case None                              => Left("")
+    case None                            => Left("")
     case _ if hold.branch.hash == NoHash => Left(" It names no block yet, and is said again when it does.")
     case Some(hash) if hash != hold.branch.hash =>
       Left(s" $AllowClear names block ${short(hash)}, which is not the one this node waits at: it permits nothing.")

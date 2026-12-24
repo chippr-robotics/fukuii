@@ -1544,8 +1544,7 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
       var finalized = Option.empty[FinalizedBlock]
       // the finalized block and what is above it, six blocks where there is none, and never fewer than two
       val settings = CommitSettings(
-        retention = new RetentionPolicy((number, last) => last.fold(6)(at => (number - at + 1).toInt.max(2))
-        ),
+        retention = new RetentionPolicy((number, last) => last.fold(6)(at => (number - at + 1).toInt.max(2))),
         finalized = () => finalized
       )
       val net = new Net(settings)

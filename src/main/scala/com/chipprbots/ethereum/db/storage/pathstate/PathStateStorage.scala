@@ -499,7 +499,8 @@ final class PathStateStorage(
           // Above the anchor a block is applied from a layer, or from the record of a branch that was the head. The way
           // back up from an attempt is as long as the way down was, which under `archive` is as far as a plan goes
           maxForward =
-            val byRecords = heldFrom.fold(settings.maxReverseHops)(_ => settings.maxReverseHops.max(HeadMovePlan.MaxBlocks))
+            val byRecords =
+              heldFrom.fold(settings.maxReverseHops)(_ => settings.maxReverseHops.max(HeadMovePlan.MaxBlocks))
             (byRecords.toLong + settings.maxForwardLayers).min(Int.MaxValue.toLong).toInt
           ,
           prunedTo = appState.getChangesetPrunedTo(),
@@ -2971,9 +2972,9 @@ final class PathStateStorage(
 
   /** What retention does in the batch of a block of an import that [[recordsOf]] says goes with no record, or draws the
     * records down before one that does: the records below height `end`, which is at or right above `block`, are
-    * deleted, no more than [[RetentionPolicy.CatchUpHeights]] heights of them. The mark moves with them in the batch, past the block itself
-    * when it has none, so that its missing record is one that is no longer kept and never this datadir's corruption,
-    * and no record is left below the mark, where nothing would delete it.
+    * deleted, no more than [[RetentionPolicy.CatchUpHeights]] heights of them. The mark moves with them in the batch,
+    * past the block itself when it has none, so that its missing record is one that is no longer kept and never this
+    * datadir's corruption, and no record is left below the mark, where nothing would delete it.
     *
     * '''It deletes records retention would keep''', so the batch says that the import is under way
     * ([[importUnderWay]]): a node does not start on what a kill leaves in the middle of it.

@@ -84,8 +84,8 @@ final case class HeadMovePlan(
 object HeadMovePlan extends LazyLogger:
 
   /** The most blocks one plan reverses where nothing else bounds it, as under `archive`, and so the most records an
-    * archive keeps (`state.archive.record-blocks`). A plan is held in memory whole, and a walk of this many records' headers takes
-    * seconds: a move deeper than this is not what a plan is for.
+    * archive keeps (`state.archive.record-blocks`). A plan is held in memory whole, and a walk of this many records'
+    * headers takes seconds: a move deeper than this is not what a plan is for.
     */
   val MaxBlocks: Int = 65536
 

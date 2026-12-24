@@ -519,7 +519,8 @@ trait ConsensusBuilder:
           () => System.currentTimeMillis(),
           holdLog.error(_),
           holdLog.warn(_),
-          com.chipprbots.ethereum.db.storage.pathstate.StateMetrics.archiveIsHeld
+          com.chipprbots.ethereum.db.storage.pathstate.StateMetrics.archiveIsHeld,
+          () => pathState.anchor.isDefined
         )
       }
 
@@ -545,7 +546,8 @@ trait ConsensusBuilder:
                  "It is an archive, which gives its state up on its operator's word alone: see [STATE-HOLD]."
                else
                  "Whether its state is given up for a sync from scratch is the sync controller's to say, while it runs " +
-                   "regular sync; a node whose sync controller was not started gives no state up.")
+                   "regular sync; a node whose sync controller was not started gives no state up."
+              )
           ),
         // handed on, never acted on here: it is told on the thread that fed the watch, inside the watch's monitor
         request => if archiveHolds.forall(_.onVerdict(request)) then escalationRequests.get().apply(request),

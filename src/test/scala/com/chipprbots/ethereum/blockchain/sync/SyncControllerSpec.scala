@@ -1297,7 +1297,9 @@ class SyncControllerSpec
     val child = regularSyncChild(testSetup)
     def status(): SyncProtocol.Status =
       val asker = TestProbe()
-      syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.GetStatus(asker.ref.toTyped[SyncProtocol.Status]))
+      syncController ! SyncController.WrappedSyncProtocol(
+        SyncProtocol.GetStatus(asker.ref.toTyped[SyncProtocol.Status])
+      )
       asker.expectMsgType[SyncProtocol.Status]
     def dropped: Double = RegularSyncMetrics.minedBlocksDropped(RegularSyncMetrics.MinedDroppedHeld)
     val mined = SyncController.WrappedSyncProtocol(SyncProtocol.MinedBlock(Fixtures.Blocks.ValidBlock.block))

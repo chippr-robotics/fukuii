@@ -1874,8 +1874,10 @@ object SyncController:
         // B-1149: an archive that waits for its operator goes on importing, so that it sees its chain become the one to
         // follow again; but it is not at the head, and whoever asks is told so with the reason. That answer is what
         // stops the work on its chain: the built-in miner, eth_getWork, the pending block and stratum all wait on it
-        case msg: SyncProtocol.GetStatus if stateEscalation.exists(_.held.isDefined) =>
-          stateEscalation.flatMap(_.held).foreach(why => msg.replyTo ! SyncProtocol.Status.Stopped(why))
+        case msg: SyncProtocol.GetStatus =>
+          stateEscalation.flatMap(_.held) match
+            case Some(why) => msg.replyTo ! SyncProtocol.Status.Stopped(why)
+            case None      => regularSync ! msg
           Behaviors.same
         // what was handed out before it stopped may still come back sealed
         case SyncProtocol.MinedBlock(block) if stateEscalation.exists(_.held.isDefined) =>

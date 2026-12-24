@@ -40,7 +40,7 @@ class ArchiveHoldsSpec extends AnyFlatSpec with Matchers:
     val source: EphemDataSource = EphemDataSource()
     val app = new AppStateStorage(source)
     var now: Long = 1766534400000L
-    final class Start(allowClear: Option[ByteString] = None):
+    final class Start(allowClear: Option[ByteString] = None, holdsState: Boolean = true):
       val errors: mutable.ArrayBuffer[String] = mutable.ArrayBuffer.empty
       val warned: mutable.ArrayBuffer[String] = mutable.ArrayBuffer.empty
       val gauge: mutable.ArrayBuffer[Boolean] = mutable.ArrayBuffer.empty
@@ -51,7 +51,8 @@ class ArchiveHoldsSpec extends AnyFlatSpec with Matchers:
         () => now,
         errors += _,
         warned += _,
-        gauge += _
+        gauge += _,
+        () => holdsState
       )
       def at: Option[GivenUpBranch] = holds.held.map(_.branch)
 
@@ -90,6 +91,13 @@ class ArchiveHoldsSpec extends AnyFlatSpec with Matchers:
     datadir.now += ArchiveHolds.SaidAgainAfterMillis
     node.holds.onVerdict(refused) shouldBe false
     node.errors should have size 2
+  }
+
+  it should "wait for nothing while a sync from scratch runs, which holds no state" taggedAs UnitTest in {
+    val datadir = new Datadir
+    val node = new datadir.Start(Some(hash(1)), holdsState = false)
+    node.holds.onVerdict(branch(500, block(20, 1))) shouldBe false
+    (node.at, datadir.app.getArchiveHold(), node.errors.size) shouldBe ((None, None, 0))
   }
 
   it should "be held from its next start, by the weight the refused branch had grown to" taggedAs UnitTest in {

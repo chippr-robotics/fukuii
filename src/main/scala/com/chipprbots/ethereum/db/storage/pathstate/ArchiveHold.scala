@@ -21,8 +21,8 @@ import com.chipprbots.ethereum.utils.Hex
   *   the chain at, on proof of stake the head the consensus client named as the hold began. '''Its hash is what an
   *   operator permits a clear with''' (`state.archive.allow-clear`)
   * @param totalDifficulty
-  *   on proof of work, the weight of the refused branch as it was last written: the hold ends by itself when the head is
-  *   no lighter. None on proof of stake, where a fork choice that is followed ends it
+  *   on proof of work, the weight of the refused branch as it was last written: the hold ends by itself when the head
+  *   is no lighter. None on proof of stake, where a fork choice that is followed ends it
   */
 final case class ArchiveHold(
     sinceMillis: Long,
@@ -55,7 +55,9 @@ object ArchiveHold:
     def digits(text: String): Boolean = text.nonEmpty && text.forall(_.isDigit)
     value.split(":", 7) match
       case Array(Version, since, kind, number, hash, weight, why)
-          if digits(since) && digits(number) && hash.length == HashHexLength && (weight == NoWeight || digits(weight)) =>
+          if digits(since) && digits(number) && hash.length == HashHexLength && (weight == NoWeight || digits(
+            weight
+          )) =>
         ArchiveHold(
           Try(since.toLong).getOrElse(malformed),
           EscalationKind.values.find(_.text == kind).getOrElse(malformed),

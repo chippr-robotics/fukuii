@@ -187,7 +187,8 @@ class StateConfigSpec extends AnyFlatSpec with Matchers:
 
   it should "take the block an archive may be cleared for as a whole hash or not at all (B-1149)" taggedAs UnitTest in {
     val hex = "0a" * 32
-    def allowed(value: String) = StateConfig(fukuii(s"""fukuii.state.archive.allow-clear = "$value"""")).archiveAllowClear
+    def allowed(value: String) =
+      StateConfig(fukuii(s"""fukuii.state.archive.allow-clear = "$value"""")).archiveAllowClear
     StateConfig(fukuii()).archiveAllowClear shouldBe None
     allowed(" ") shouldBe None
     Seq(hex, s"0x$hex", s" 0X${hex.toUpperCase} ").foreach { value =>

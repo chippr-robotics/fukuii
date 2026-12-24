@@ -18,7 +18,8 @@ sealed class RetentionPolicy(retained: (BigInt, Option[BigInt]) => Int):
     */
   def floor(number: BigInt, finalized: Option[BigInt]): Option[BigInt] = Some(fullReach(number, finalized))
 
-  /** The lowest height whose record is there when the anchor, at `number`, can be moved back as far as this node goes. */
+  /** The lowest height whose record is there when the anchor, at `number`, can be moved back as far as this node goes.
+    */
   def fullReach(number: BigInt, finalized: Option[BigInt]): BigInt =
     (number - retained(number, finalized) + 1).max(0).min(number)
 

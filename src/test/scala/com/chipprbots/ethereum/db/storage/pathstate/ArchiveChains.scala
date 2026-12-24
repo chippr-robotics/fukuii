@@ -254,7 +254,8 @@ trait ArchiveChains:
       val now = held.live
       start.get shouldBe ArchiveStart.at(refAt(start.get.number))
       val refs = first +: pathTo(anchor).map(_.ref)
-      for ref <- (refs.filter(ref => (ref.number - first.number) % step == 0) :+ refs.last).distinct
+      for
+        ref <- (refs.filter(ref => (ref.number - first.number) % step == 0) :+ refs.last).distinct
         if ref.number >= start.get.number
       do
         val height = ref.number

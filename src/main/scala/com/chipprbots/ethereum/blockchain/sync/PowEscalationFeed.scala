@@ -68,8 +68,8 @@ import com.chipprbots.ethereum.domain.ChainWeight
   *   headers not yet validated (forge B1, W1). A node on a chain that declares no terminal total difficulty gives its
   *   consensus's. The default keeps the head on a tie, as this did before
   * @param refusedBefore
-  *   the weight of a branch that stood refused when the node last ran, where that is kept (an archive that waits for its
-  *   operator, [[ArchiveHolds]]): a head lighter than it is still behind
+  *   the weight of a branch that stood refused when the node last ran, where that is kept (an archive that waits for
+  *   its operator, [[ArchiveHolds]]): a head lighter than it is still behind
   */
 final class PowEscalationFeed(
     watch: EscalationWatch,

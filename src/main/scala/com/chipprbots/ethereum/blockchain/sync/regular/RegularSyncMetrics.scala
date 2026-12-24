@@ -103,8 +103,7 @@ object RegularSyncMetrics extends MetricsContainer:
   def setBestKnownNetworkBlock(blockNumber: BigInt): Unit = BestKnownNetworkBlockGauge.set(blockNumber.toDouble)
   def incrementBlocksImported(): Unit = BlocksImportedCounter.increment()
 
-  /** `reason`: [[MinedDroppedImportUnderWay]], [[MinedDroppedPaused]], [[MinedDroppedFenced]] or
-    * [[MinedDroppedHeld]].
+  /** `reason`: [[MinedDroppedImportUnderWay]], [[MinedDroppedPaused]], [[MinedDroppedFenced]] or [[MinedDroppedHeld]].
     */
   def incrementMinedBlocksDropped(reason: String): Unit =
     metrics.registry.counter(MinedBlocksDroppedCounter, "reason", reason).increment()
