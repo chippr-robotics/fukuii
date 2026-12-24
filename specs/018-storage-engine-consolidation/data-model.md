@@ -2337,6 +2337,9 @@ committed in place (`ConsensusImpl.commitInPlaceAtTheCap`; tested on an archive 
 `archive` it is: with no finalized block, `record-blocks`; with one, its distance plus the margin, capped by `record-blocks` and not by `max-blocks`, because the price of
 falling short is the whole archive. The depth of a move stays `HeadMovePlan.MaxBlocks`, 65,536, and a `record-blocks` below it is what limits a reorganisation.
 - *Minimum*: `record-blocks` is refused at start below 512, the retention of `basic`, or below `pruning.history` if that is more; above 65,536 it is refused too, since no plan reaches further.
+- *As built (T357)*: an archive that has more records than it keeps, one that is new to the bound or an import, writes its next blocks **with** their records and prunes 1,024 heights with each; a block is
+  written with no record only once what is left to prune fits its own batch, so there is never a height above `prunedTo` with neither record nor history. The import's mark stands from the first of these batches.
+- *The way back up* (T357): the move from the fork to the old head, after a branch that failed, is longer than a view reaches. While an attempt holds the records its plan may go up `HeadMovePlan.MaxBlocks`; before, the head stayed at the fork.
 - *The batch of `pruningThrough` must be bounded again.* Its bound today is the catch-up step plus the retention, 1,024 + 512 = 1,536 heights. With 65,536 it would be 66,560 heights in
   the batch of one block. T357 cuts it into batches of at most 1,024 heights, spread over the blocks before the first one written with no record.
 - **The history is there before a record is ever pruned** (T357): no release prunes the records of an archive without writing its history, and pruning stops at the beginning of the history
@@ -2353,6 +2356,15 @@ Two conditions on it (W5):
 - *On proof of work a held archive must not work on the lighter chain.* While it is held, sealing and `getWork` stop, and `eth_syncing` and the health endpoint say so. That it stops
   and waits is the user's decision (15.12); T358 does not ship without these reports.
 - *`allow-clear` is one-shot and names what it is for*: its value is the hash of the refused branch's block as the log gives it, not a boolean left on. It permits that clear once; another branch, or a second refusal, asks again.
+
+**As built (T358).** `ArchiveHolds` stands between the escalation's watch and the sync controller. A verdict to clear begins a hold, `state.archive.hold` in AppState, written synced:
+`v1:<millis>:<kind>:<number>:<hash>:<total difficulty or ->:<why>`. *It is there only while the archive waits*; it is removed when the head is followed again, and in the first batch of a permitted clear.
+- **What a hold is of.** On proof of work, the refused branch, named by its first block above the fork and known again by its lineage; a heavier other branch takes the hold over, a lighter one does not. On proof of stake, the
+  chain of the consensus client, named by the head that was refused first: later heads are the same hold.
+- **How it ends**: a fork choice answered VALID (proof of stake); a head no lighter than the refused branch (proof of work, its weight kept in the hold, so a restarted node does not seal before the branch is offered again); a permitted clear.
+- **Used up**: on proof of work the hash is in `state.escalation.given-up`, on proof of stake it is the one in `state.escalation.last`; both are written in the clear's first batch, which removes the hold. The permit goes before the cool-down.
+- **The store asks again** (`clearForResync`): an escalation's clear of an archive with no permit is refused with nothing written, whoever asks. The clear of a genesis state, a branch retry and the resumption of a clear that was begun are not escalations.
+- **What is stopped**: the sync controller answers its status with `Stopped(reason)`, on which the miner, `getWork`, the pending block and stratum wait, and drops sealed blocks. The import goes on, or the hold could not end by itself.
 
 *A deeper reversal is possible in principle*: scan `y` and `z`, and for each position take the first row above the fork. That is an offline tool for later;
 the format allows it.
@@ -2403,6 +2415,8 @@ while the datadir was an archive has any. An operator who wants none syncs again
 **What `basic` pays for the feature**: `state.archive` is read at the start and kept, not read for each block; the start looks whether `y` and `z` are empty (one seek each); and a clear of the state, a genesis and a
 hand-off each touch the two families or the key once. A block writes and reads nothing more.
 
+**`state.archive.hold`** (AppState) is there only while an archive waits for its operator (15.6). A build that does not know it does not read it, and is then not held by it.
+
 A gap in the history would never yield a wrong state (15.2), but it would yield holes that look like damage. Hence the refusal.
 
 **`db.format` stays 1**, and `state.layout` stays `path-live-2`. 4.4 asks for a new stamp when bytes change before the tag, because the number cannot tell the
@@ -2419,8 +2433,8 @@ two builds apart. Here no existing row changes its bytes, and both directions ar
 ```
 fukuii.state {
   archive {
-    record-blocks = 65536      # undo records kept under archive, 512 to 65536 (15.6; PR 3)
-    allow-clear   = ""         # the refused branch an escalation may clear an archive for, once (15.6; PR 3)
+    record-blocks = 65536      # undo records kept under archive, 512 to 65536 (15.6)
+    allow-clear   = ""         # the refused branch an escalation may clear an archive for, once (15.6)
     drop-history  = false      # give the history up when going back to basic
   }
 }

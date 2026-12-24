@@ -191,13 +191,15 @@ An **Archive Node** keeps the history of its state: `eth_call`, `eth_getBalance`
 its history begins at. **The history begins where the node starts:** at the genesis when it executes the chain from
 there, at the block a SNAP sync handed off at, or, on a data directory that was no archive, at its head on the first
 start with `pruning.mode = "archive"`. A state read of an earlier block is refused, with an error that names the block
-the history begins at. An archive also keeps the changeset record of every block, so it follows a reorganisation of any
-depth without syncing its state again.
+the history begins at. An archive also keeps the changeset records of its last 65,536 blocks
+(`fukuii.state.archive.record-blocks`), with which it follows a reorganisation that deep; a `basic` node on a
+proof-of-work chain keeps 512. What it cannot follow it does not clear its state for: it
+[stops and waits](#when-an-archive-stops-and-waits).
 
 ### Characteristics
 
-- **State Storage**: The current state, its history, and the changeset record of every block
-- **Pruning**: Disabled (`archive` mode)
+- **State Storage**: The current state, its history, and the changeset records of the last 65,536 blocks
+- **Pruning**: None of the state history (`archive` mode)
 - **Sync Strategy**: Full sync from genesis for the state of every block; after a SNAP sync the history begins at the block it handed off at
 - **RPC Capabilities**: State queries (e.g., `eth_getBalance`) at any block from the one the history begins at
 - **Disk Requirements**: ~600-800 GB initial, growing ~50-60 GB/year (ETC)
@@ -207,7 +209,7 @@ depth without syncing its state again.
 
 ✅ **Use Archive Node when:**
 - The node must follow a reorganisation deeper than `state.retention.without-finality` (512 blocks on a proof-of-work
-  chain) without syncing its state again
+  chain), up to 65,536 blocks, without syncing its state again
 - Need state queries, traces or proofs at past blocks
 - Auditing and compliance requirements
 - Research and data analysis
@@ -234,7 +236,7 @@ fukuii {
     block-bodies-per-request = 256
   }
   
-  # Archive mode: no pruning
+  # Archive mode: the state history of every block
   pruning {
     mode = "archive"
   }
@@ -302,6 +304,80 @@ The archive node returns the balance at that block. For a block before the histo
 So the first block that can be traced is the one after the first that can be read. The metric
 `app_db_state_history_first` has the same number, and -1 on a node that is no archive.
 
+### An Archive Synced by SNAP
+
+A SNAP sync downloads one state, that of the block it hands off at, and the history begins there. Two things follow:
+
+- **No earlier state is ever held.** For the state of every block, import or sync the chain from its genesis with
+  `pruning.mode = "archive"` and `do-snap-sync = false`. The mode has to be set before the first block: a `basic` data
+  directory that is opened as an archive has a history from its head on.
+- **A trie node the sync did not get can be missing from the history for good.** While the node is still part of the
+  current state it is fetched when it is first needed. Once a later block has replaced it (a storage slot written, a
+  contract destroyed and created again) nothing can fetch it any more: peers serve recent states only. A read of the
+  old state that needs it is then refused with `missing trie node`, at every try. It never returns a wrong value, reads
+  of other accounts, slots and blocks are not affected, and the node follows the chain as before. It is logged at
+  `[STATE-HISTORY]` and counted in `app_db_state_history_faults_total{kind="hole"}`. An archive executed from the
+  genesis has no such holes.
+
+### When an Archive Stops and Waits
+
+A `basic` node that cannot follow the chain with the state it has clears that state and syncs again. An archive would
+lose its history by that, so it **stops and waits for its operator**. It happens when
+
+- a heavier chain (proof of work), or the consensus client's chain, leaves this node's chain below the blocks it has
+  changeset records for (65,536 by default), or
+- the node's own state is at fault, and has refused its chain for some time (64 blocks, or 64 fork choices).
+
+While it waits:
+
+| | |
+|---|---|
+| Head, state, history | Kept, and served over JSON-RPC as before |
+| Mining, `eth_getWork`, stratum | No work: on proof of work the chain this node is on is the lighter one. A block that is sealed all the same is dropped (`app_regularsync_mined_dropped_total{reason="held"}`) |
+| Consensus client | Answered `SYNCING` for heads of the chain it cannot follow |
+| `eth_syncing` | An error, `the sync stopped: ...`, with the reason |
+| `/health`, `/readiness`, `/healthcheck` of the RPC port; `/ready` of the admin API | Not healthy, not ready, with the reason (`syncStopped` in the admin body) |
+| Log | One ERROR line at `[STATE-HOLD]` when it begins, each hour, and at each start |
+| Metric | `app_db_state_archive_held` is 1 |
+
+A restart changes nothing: the hold is stored in the data directory. What you can do:
+
+1. **Nothing on this node, if the refused chain is not the one to follow.** Look at the block the log names in an
+   explorer, and at your peers or your consensus client. The hold ends by itself when the consensus client names a head
+   the node can follow, or, on proof of work, when its own chain is no lighter than the refused one.
+2. **Keep a full history.** Go on from a copy of the data directory that was made below the fork, or import the chain
+   from its genesis into a new directory.
+3. **Give the history up.** Stop the node, copy the data directory if you may want it, and start it once with the hash
+   from the log:
+
+    ```bash
+    ./bin/fukuii -Dfukuii.state.archive.allow-clear=0x<hash from the [STATE-HOLD] line> etc
+    ```
+
+    When the chain is refused again, the state and the history are deleted and the node syncs. The history then begins
+    where that sync ends. The value permits **one** clear, for that chain: another chain, or the same one a second time,
+    makes the node wait again, also if the setting was left in place. (For the same proof-of-work branch a second time,
+    start once with `-Dfukuii.state.recovery.forget-given-up-branches=true` as well.)
+
+### Going Back to Basic
+
+`pruning.mode = "basic"` is refused on a data directory that has a history, since the history would stop and could not
+be continued. To give it up for good, start once with `-Dfukuii.pruning.mode=basic
+-Dfukuii.state.archive.drop-history=true`. The state stays: no sync is needed. Storage rows of contracts that were
+destroyed meanwhile stay on disk.
+
+### Disk and Time, Measured
+
+One import of ETH blocks 0 to 1,000,000 with every changeset record still kept (B-1149, 2026-12-24, one host): 2,742
+seconds and 7.51 GB. This release keeps the records of the last 65,536 blocks only, which was 5.4 kB a block on that
+range, so its database is smaller; that import has not been measured yet. The history itself took about 1.6 kB a block
+on blocks 900,000 to 999,999. Reads at every depth down to block 1 took 14 to 35 ms. There is no measurement for ETC,
+Mordor or later, larger blocks: the figures under Characteristics and below are estimates. An archive of Ethereum
+mainnet is not promised in 1.0.0.
+
+An archive database from a build that kept every record drops the old ones by itself: each new block removes up to 1,024
+of them, until 65,536 are left.
+
 ### Resource Requirements
 
 | Resource | Minimum | Recommended |
@@ -314,7 +390,8 @@ So the first block that can be traced is the one after the first that can be rea
 ### Archive Node Considerations
 
 **Advantages:**
-- ✅ Complete historical state availability
+- ✅ The state of every block from the one its history begins at
+- ✅ Never clears its state on its own
 - ✅ Support all RPC queries without limitations
 - ✅ Ideal for analytics and block explorers
 - ✅ Can serve as authoritative data source
