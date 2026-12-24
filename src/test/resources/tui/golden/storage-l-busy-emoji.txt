@@ -29,7 +29,7 @@
                   │─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                   │ Integrity                                                                                                                                   
                   │ Audit   pass 2 · 412,880,114 nodes · 3 holes · 3 repaired · 0 unresolved · 91,204,118 accounts · for 4h 21m                                 
-                  │ State layout          unified path layout (path-live-1)                                                                                     
+                  │ State layout          unified path layout (path-live-2)                                                                                     
                   │ SNAP sync             done (SNAP, pivot 21883000)                                                                                           
                   │ Heal invariant        marked (SNAP walk: what is present has its subtree)                                                                   
                   │ Checkpoint import     none                                                                                                                  

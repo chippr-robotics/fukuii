@@ -43,6 +43,17 @@ extension (records: ChangesetStorage)
   def putUndo(undo: UndoRecord): Unit =
     write(ChangesetStorage.undoKey(undo.number, undo.blockHash), BlockDiffCodec.encode(undo))
 
+  def dropRedo(number: BigInt, hash: ByteString): Unit =
+    records.dataSource.update(
+      Seq(
+        DataSourceUpdateOptimized(
+          Namespaces.StateChangesetNamespace,
+          Seq(ChangesetStorage.redoKey(number, hash)),
+          Nil
+        )
+      )
+    )
+
   def putRedo(redo: RedoRecord): Unit =
     write(ChangesetStorage.redoKey(redo.number, redo.blockHash), BlockDiffCodec.encode(redo))
 

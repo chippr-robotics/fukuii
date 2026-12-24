@@ -49,10 +49,12 @@ import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.StagedBlockState
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage.TransactionLocation
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
+import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
 import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
 import com.chipprbots.ethereum.db.storage.pathstate.HandedToRecovery
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
+import com.chipprbots.ethereum.db.storage.pathstate.PositionKey
 import com.chipprbots.ethereum.db.storage.pathstate.RefusedForThisHead
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgRefusal
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgTooDeep
@@ -61,6 +63,9 @@ import com.chipprbots.ethereum.db.storage.pathstate.StateBusy
 import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
 import com.chipprbots.ethereum.db.storage.pathstate.StateFault
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
+import com.chipprbots.ethereum.db.storage.pathstate.dropRedo
+import com.chipprbots.ethereum.db.storage.pathstate.putRedo
+import com.chipprbots.ethereum.db.storage.pathstate.redoOf
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.ledger.BlockExecutionError
@@ -624,6 +629,44 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
     toldWhereTheHeadIs(result, oldChain(5))
     adoptedAgain()
   )
+
+  // B-1145: the way back is made of the redo records the way down wrote. A damaged one is refused as it is applied, and
+  // one that is gone is met by the plan; the blocks they are of are the node's own, and are executed where they stand.
+  it should "be moved back from to the old head over blocks whose redo records are damaged or gone, by executing those alone" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // heights on the old chain h1..h12, above the fork h3; a batch of the move back is three blocks
+    for (damaged, gone) <- Seq((Seq(7), Nil), (Nil, Seq(7)), (Seq(4, 9, 12), Seq(5)), ((4 to 12), Nil), (Nil, (4 to 12)))
+    do
+      withClue(s"damaged at $damaged, gone at $gone: ") {
+        val _ = new FaultedReorg:
+          private val records = new ChangesetStorage(datadir)
+          private def rows = PathStateTestKit.allRows(new com.chipprbots.ethereum.db.storage.PathNodeStorage(datadir))
+          private val before = rows
+          private def hashAt(height: Int): ByteString = oldChain(height - 1).hash.value
+          private def damage(): Unit =
+            damaged.foreach { height =>
+              val redo = records.redoOf(hashAt(height)).flatMap(_.toOption).get
+              val root = redo.nexts(PositionKey.AccountRoot).get
+              val other = ByteString(root.toArray.updated(root.length - 1, (root.last ^ 1).toByte))
+              records.putRedo(redo.copy(nexts = redo.nexts.updated(PositionKey.AccountRoot, Some(other))))
+            }
+            gone.foreach(height => records.dropRedo(height, hashAt(height)))
+          // the records are on disk once the head has gone down to the fork: damaged there, before the way back
+          datadir.failAt(branch(3), { damage(); injected("the commit of block 7") })
+          evaluate(branch) match
+            case Right(ConsensusStateFault(fault, imported, queued)) =>
+              fault.getMessage should include("the commit of block 7")
+              imported shouldBe Nil
+              queued.map(_.hash) shouldBe branch.map(_.hash)
+            case other => fail(s"not a fault of this node: $other")
+          settledOn(oldChain.last)
+          rows shouldBe before
+          node.storagesInstance.storages.pathStateStorage.get.hasFailedClosed shouldBe false
+          adoptedAgain()
+      }
+  }
 
   it should "go back to the old head when the move to the fork stops part of the way" taggedAs (
     UnitTest,

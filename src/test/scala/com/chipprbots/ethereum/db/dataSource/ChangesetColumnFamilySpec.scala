@@ -102,3 +102,20 @@ class ChangesetColumnFamilySpec extends AnyFlatSpec with Matchers:
       families.removed("v").values.toSet shouldBe Set((true, false))
     finally deleteRecursively(directory)
   }
+
+  "A database with a column family this build does not know" should "be refused as a later version's, and be left as it was" taggedAs
+    UnitTest in {
+      val directory = Files.createTempDirectory("later-cf-rocksdb").toFile
+      try
+        val key = "a key".getBytes("UTF-8")
+        val later = RocksDbDataSource(config(directory), Namespaces.nsSeq :+ IndexedSeq(0xfe.toByte))
+        try later.update(Seq(DataSourceUpdateOptimized(Namespaces.AppStateNamespace, Nil, Seq(key -> key))))
+        finally later.close()
+        val refused = the[RocksDbDataSource.RocksDbDataSourceException] thrownBy
+          RocksDbDataSource(config(directory), Namespaces.nsSeq)
+        refused.getMessage should include("written by a later version of fukuii")
+        val again = RocksDbDataSource(config(directory), Namespaces.nsSeq :+ IndexedSeq(0xfe.toByte))
+        try again.getOptimized(Namespaces.AppStateNamespace, key).map(ByteString(_)) shouldBe Some(ByteString(key))
+        finally again.close()
+      finally deleteRecursively(directory)
+    }

@@ -158,8 +158,8 @@ final private[pathstate] class MoveBatch(
     * @throws RedoRefused
     *   when the redo record is not that
     */
-  private def nextsOf(block: BlockRef, undo: UndoRecord): Map[PositionKey, Option[ByteString]] =
-    def refused(why: String): Nothing = throw new RedoRefused(block, why)
+  private def nextsOf(block: BlockRef, parent: BlockRef, undo: UndoRecord): Map[PositionKey, Option[ByteString]] =
+    def refused(why: String): Nothing = throw new RedoRefused(block, parent, why)
     redoOf(block) match
       case None                 => refused("it is not there")
       case Some(Left(rejected)) => refused(s"it cannot be read (${rejected.reason}: ${rejected.detail})")
@@ -185,7 +185,7 @@ final private[pathstate] class MoveBatch(
   def forward(step: HeadMovePlan.Forwarded): Unit = step.source match
     case HeadMovePlan.Source.Record =>
       val undo = complete(step.block, step.parent)
-      val nexts = nextsOf(step.block, undo)
+      val nexts = nextsOf(step.block, step.parent, undo)
       undo.entries.foreach { (position, entry) =>
         // Where the record names no prior the row is not looked at, as a layer's is not: a storage trie replaced with
         // too many rows to list leaves them behind, and the block that first writes where one lies names none there.
@@ -273,7 +273,8 @@ private[pathstate] object MoveBatch:
       extends RuntimeException(cause.getMessage, cause, false, false)
 
   /** A redo record a block cannot be applied from: it is dropped, and the block applied from a layer or executed again.
-    * It is a copy of what the execution makes, so nothing is lost with it.
+    * It is a copy of what the execution makes, so nothing is lost with it. `parent` is the block before it: the blocks
+    * up to it were applied, on the virtual disk, from records that hold.
     */
-  final class RedoRefused(val block: BlockRef, val why: String)
+  final class RedoRefused(val block: BlockRef, val parent: BlockRef, val why: String)
       extends RuntimeException(s"the redo record of block ${block.show} is refused: $why", null, false, false)

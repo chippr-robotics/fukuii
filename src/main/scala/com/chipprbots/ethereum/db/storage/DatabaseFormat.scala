@@ -6,7 +6,9 @@ import com.chipprbots.ethereum.db.storage.pathstate.StateLayout
   * every column family and not the state alone.
   *
   * '''The rule.''' Any change to the bytes a released build has written raises [[Current]]: a changeset record or its
-  * key, a row key, the text of `state.anchor`, the key or the value format of any column family. A release that raises
+  * key, a row key, the text of `state.anchor`, the key or the value format of any column family. So does
+  * any change of what stored bytes '''mean''', though none of them changes: a new marker an older build would have to
+  * honour and does not know, a row that may now be absent, an order of writes a start relies on. A release that raises
   * it reads every format since 1 and upgrades a database in place; it asks no one to sync again. It writes the higher
   * number, synced, '''before''' its first write in the new format, so that a build that does not know the format never
   * finds such a write under a number it takes for its own.
@@ -14,6 +16,11 @@ import com.chipprbots.ethereum.db.storage.pathstate.StateLayout
   * The number is written with the genesis, in the write that says who created the database
   * ([[AppStateStorage.markDatadirCreated]]). Every database begins with one: a sync and a checkpoint start from a
   * stored genesis, and the hand-off of a sync refuses a database without the number.
+  *
+  * A later release that adds a column family raises the number too, but an older build does not get to read it: RocksDB
+  * does not open a database with a family it is not given, and `RocksDbDataSource` says why. The stratum event store
+  * (`<datadir>/pool-events`, `EventOutbox`) is a RocksDB of its own, which this number is not of: it has its own
+  * version, `EventOutbox.StoreVersion`, and refuses every other.
   */
 object DatabaseFormat:
 

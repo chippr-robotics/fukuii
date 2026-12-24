@@ -379,6 +379,37 @@ final class PathStateStorage(
       case HeadMovePlan.Outcome.Refused(reason, detail) => Some(new ReorgTooDeep(reason, detail))
       case _                                            => None
 
+  /** The blocks to execute on the way to `target`, where the records lead part of the way and go on after them: a redo
+    * record that was damaged, or never written, on a way that is otherwise recorded. `None` where the move is planned
+    * or refused, and where nothing says how far it could be made. It changes nothing: whoever executes them moves the
+    * head to `heldTo` first, and that move is held to everything a move is.
+    */
+  def gapOnTheWayTo(target: BlockRef, link: ByteString => Option[HeadMovePlan.Link]): Option[PathStateStorage.Gap] =
+    planMove(target, link) match
+      case HeadMovePlan.Outcome.NotHeld(_, Some(heldTo)) =>
+        @annotation.tailrec
+        def above(at: ByteString, found: List[HeadMovePlan.Link]): Option[List[HeadMovePlan.Link]] =
+          if at == heldTo.hash then Some(found)
+          else
+            link(at) match
+              case Some(block) if block.block.number > heldTo.number => above(block.parentHash, block :: found)
+              case _                                                 => None
+        val prunedTo = appState.getChangesetPrunedTo()
+        def recorded(at: HeadMovePlan.Link): Boolean =
+          val block = at.block
+          !HeadMovePlan.isPruned(prunedTo, block.number) &&
+          changesets.undoHeaderAndLength(block.number, block.hash).flatMap(_._1.toOption).exists { undo =>
+            !undo.incomplete && undo.number == block.number && undo.postStateRoot == block.stateRoot &&
+            undo.parentHash == at.parentHash &&
+            changesets.redoHeaderAndLength(block.number, block.hash).flatMap(_._1.toOption).contains(undo)
+          }
+        above(target.hash, Nil).flatMap { blocks =>
+          val marked = blocks.map(block => block.block -> recorded(block))
+          val first = marked.takeWhile((_, isRecorded) => !isRecorded).map(_._1)
+          Option.when(first.nonEmpty)(PathStateStorage.Gap(heldTo, first, marked.count((_, isRecorded) => !isRecorded)))
+        }
+      case _ => None
+
   /** [[planMove]], and what each block whose records it read costs a batch, by block hash: what a move cuts its batches
     * by. A block to apply costs its two records. One to reverse costs its undo record and what its redo record can be
     * at most ([[MaxNodeEntryBytes]] for each entry): how long that is, is known once the rows are read.
@@ -2280,7 +2311,9 @@ final class PathStateStorage(
               "and the block is executed again"
           )
           dataSource.update(changesets.redoRemoval(refused.block.number, refused.block.hash))
-          throw new StateUnavailable(refused.getMessage)
+          // the blocks before it were applied, here or in a batch before, from records that hold: a move gets that far,
+          // and the block is executed there
+          throw new StateUnavailable(refused.getMessage, heldTo = Some(refused.parent))
         case corrupt: ReorgTooDeep =>
           log.error(s"[STATE-MOVE] The move from ${chunk.from.show} to ${chunk.head.show} was not written: $corrupt")
           throw corrupt
@@ -2307,9 +2340,12 @@ final class PathStateStorage(
       val moved = pruned.movedTo.toSeq.flatMap(appState.putChangesetPrunedTo(_).updates)
       (
         pruned.deletes ++ built.records.flatMap(written => changesets.recordUpdates(written.record)) ++
-          built.redos.flatMap(redo =>
-            redo.record.toSeq.flatMap(changesets.redoUpdates(redo.block.number, redo.block.hash, _))
-          ) ++ moved,
+          built.redos.flatMap { redo =>
+            // one too large to record leaves none: not the one an earlier reversal of the block wrote either
+            redo.record.fold(changesets.redoRemoval(redo.block.number, redo.block.hash))(
+              changesets.redoUpdates(redo.block.number, redo.block.hash, _)
+            )
+          } ++ moved,
         pruned.heights,
         pruned.reached
       )
@@ -2572,6 +2608,17 @@ object PathStateStorage:
   val IndexTrimSaidEvery: Int = 100
 
   private val MaxFaultsShown = 3
+
+  /** What a move is held up by, and is not beyond ([[PathStateStorage.gapOnTheWayTo]]).
+    *
+    * @param heldTo
+    *   the highest block of the way a move could be made to
+    * @param blocks
+    *   the blocks right above it that have no records to apply them from, oldest first
+    * @param notRecorded
+    *   how many blocks of the whole way above `heldTo` have none, those among them
+    */
+  final case class Gap(heldTo: BlockRef, blocks: List[BlockRef], notRecorded: Int)
 
   /** The most bytes an entry of a redo record has: a branch of the account trie (16 children of 33 bytes, an empty
     * value, and the list's 3 bytes), the longest key (an owner and a path of 64 nibbles) and the lengths and marks.

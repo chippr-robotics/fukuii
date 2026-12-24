@@ -37,11 +37,15 @@ import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
 import com.chipprbots.ethereum.db.storage.pathstate.HeadMovePlan
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
+import com.chipprbots.ethereum.db.storage.pathstate.PositionKey
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgRefusal
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgTooDeep
 import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
 import com.chipprbots.ethereum.db.storage.pathstate.StateFaultMark
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
+import com.chipprbots.ethereum.db.storage.pathstate.dropRedo
+import com.chipprbots.ethereum.db.storage.pathstate.putRedo
+import com.chipprbots.ethereum.db.storage.pathstate.redoOf
 import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHeader
@@ -2701,6 +2705,195 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     blocks.take(20).foreach(on.imports)
     blocks.slice(20, upTo).foreach(block => on.writer.storeBlockByHashOnly(block).commit())
     on
+
+  // B-1145: what a reversed block left is in its redo record. The way back to a branch by the records, through the fork
+  // choice and the recovery it asks for, to its end.
+  private def damagedRedo(on: Node, block: Block): Unit =
+    val redo = on.records.redoOf(block.header.hash.value).flatMap(_.toOption).get
+    val root = redo.nexts(PositionKey.AccountRoot).get
+    val other = ByteString(root.toArray.updated(root.length - 1, (root.last ^ 1).toByte))
+    on.records.putRedo(redo.copy(nexts = redo.nexts.updated(PositionKey.AccountRoot, Some(other))))
+
+  "A branch the head goes back to, longer than one is adopted over" should "have only the block executed whose redo record is damaged or gone, and be followed by the next fork choice" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val chain = blocks.take(39)
+      val ours = blocks.slice(39, 45) // 40 to 45
+      val gone = (on: Node, block: Block) => on.records.dropRedo(block.header.number.value, block.header.hash.value)
+      val ofAnother = (on: Node, block: Block) =>
+        val redo = on.records.redoOf(block.header.hash.value).flatMap(_.toOption).get
+        on.records.putRedo(redo.copy(parentHash = ByteString(Array.fill[Byte](32)(7))))
+      val damages = Seq[(String, (Node, Block) => Unit)]("damaged" -> damagedRedo, "gone" -> gone, "of another" -> ofAnother)
+      for
+        (what, damage) <- damages
+        at <- Seq(0, 2, 5)
+      do
+        withClue(s"the redo record of block ${40 + at}, $what: ") {
+          val on = new Node
+          (chain ++ ours).foreach(on.imports)
+          val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 2, catchUp = 30)
+          val (newPayload, choose) = recoveringEngine(on, recovery)
+          val theirs = siblingOf(ours.head)
+          newPayload(theirs).status shouldBe PayloadStatus.Valid
+          statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+          on.holds(theirs.header, chain :+ theirs)
+          damage(on, ours(at))
+          statusOf(choose(ours.last)) shouldBe PayloadStatus.Syncing
+          recovery.outcomes shouldBe Seq(StateRecovery.Outcome.Adopted(1))
+          recovery.adoptedBlocks shouldBe Seq(BigInt(40 + at))
+          recovery.executedBlocks shouldBe empty
+          on.holds(ours(at).header, chain ++ ours.take(at + 1))
+          statusOf(choose(ours.last)) shouldBe PayloadStatus.Valid
+          on.holds(ours.last.header, chain ++ ours)
+          recovery.adoptedBlocks should have size 1
+          // and the way to the other branch is still there
+          statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+          on.holds(theirs.header, chain :+ theirs)
+          on.source.offTheLock.toArray.toSeq shouldBe empty
+        }
+    }
+
+  it should "go on from the batches that were written when a damaged redo record is met in a later one" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node(tuned = _.copy(maxBlocksPerMoveBatch = 2))
+      val chain = blocks.take(39)
+      val ours = blocks.slice(39, 45)
+      (chain ++ ours).foreach(on.imports)
+      val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 2, catchUp = 30)
+      val (newPayload, choose) = recoveringEngine(on, recovery)
+      val theirs = siblingOf(ours.head)
+      newPayload(theirs).status shouldBe PayloadStatus.Valid
+      statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+      damagedRedo(on, ours(3)) // block 43
+      statusOf(choose(ours.last)) shouldBe PayloadStatus.Syncing
+      // the head was left on the branch, below 43: what is above it is a straight extension, and is caught up over
+      recovery.outcomes.last shouldBe a[StateRecovery.Outcome.Adopted]
+      recovery.adoptedBlocks should contain(BigInt(43))
+      recovery.adoptedBlocks should contain noneOf (BigInt(40), BigInt(41))
+      statusOf(choose(ours.last)) shouldBe PayloadStatus.Valid
+      on.holds(ours.last.header, chain ++ ours)
+    }
+
+  it should "still be a head that cannot be reached when more of its blocks have no records than a branch is adopted over" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node
+      val chain = blocks.take(39)
+      val ours = blocks.slice(39, 45)
+      (chain ++ ours).foreach(on.imports)
+      val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 2, catchUp = 30)
+      val (newPayload, choose) = recoveringEngine(on, recovery)
+      val theirs = siblingOf(ours.head)
+      newPayload(theirs).status shouldBe PayloadStatus.Valid
+      statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+      Seq(1, 3, 5).foreach(at => on.records.dropRedo(40 + at, ours(at).header.hash.value))
+      val before = on.withoutFinalized
+      statusOf(choose(ours.last)) shouldBe PayloadStatus.Syncing
+      recovery.outcomes.last shouldBe a[StateRecovery.Outcome.TooLong]
+      on.withoutFinalized shouldBe before
+    }
+
+  it should "be gone back to beyond 64 blocks by the records alone, and over a damaged one with one block executed" taggedAs
+    (UnitTest, ConsensusTest) in {
+      given cats.effect.unsafe.IORuntime = cats.effect.unsafe.IORuntime.global
+      val on = new Node
+      // in Osaka: each block writes its parent's hash and the time of its beacon root, so each changes the state
+      val chain = blocks.take(49)
+      chain.foreach(on.imports)
+      // the bounds a node has
+      val recovery = new on.Recovery(maxBlocks = 64, catchUp = 8192)
+      val engine = on.engine(() => on.pathState.anchor.map(_.hash), recovery = Some(recovery))
+      def choose(head: Block, attributes: Option[PayloadAttributes] = None) =
+        engine
+          .forkchoiceUpdated(
+            ForkChoiceState(head.header.hash.value, ForkChoiceManager.ZeroHash, ForkChoiceManager.ZeroHash),
+            attributes
+          )
+          .unsafeRunSync()
+      def built(on: Block): Block =
+        val attributes = PayloadAttributes(
+          on.header.unixTimestamp.toLong + 1,
+          ByteString(new Array[Byte](32)),
+          com.chipprbots.ethereum.domain.Address(0x42),
+          withdrawals = Some(Nil),
+          parentBeaconBlockRoot = Some(ByteString(new Array[Byte](32)))
+        )
+        val answer = choose(on, Some(attributes)).fold(fail(_), identity)
+        val block = engine.getPayload(answer.payloadId.get).unsafeRunSync().fold(fail(_), identity)
+        engine.newPayload(payloadOf(block)).unsafeRunSync().status shouldBe PayloadStatus.Valid
+        block
+      val ours = Iterator.iterate(built(chain.last))(built).take(70).toVector
+      ours.map(_.header.stateRoot).distinct should have size 70
+      statusOf(choose(ours.last)) shouldBe PayloadStatus.Valid
+      val rows = on.disk
+      val theirs = siblingOf(ours.head)
+      engine.newPayload(payloadOf(theirs)).unsafeRunSync().status shouldBe PayloadStatus.Valid
+      def head = on.pathState.anchor.map(_.hash)
+      statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+      head shouldBe Some(theirs.header.hash.value)
+      // A-B-A: nothing executed
+      statusOf(choose(ours.last)) shouldBe PayloadStatus.Valid
+      head shouldBe Some(ours.last.header.hash.value)
+      on.disk shouldBe rows
+      recovery.outcomes shouldBe empty
+      // and with one damaged near the fork, 67 blocks below the head
+      statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+      damagedRedo(on, ours(2))
+      statusOf(choose(ours.last)) shouldBe PayloadStatus.Syncing
+      recovery.outcomes shouldBe Seq(StateRecovery.Outcome.Adopted(1))
+      recovery.adoptedBlocks shouldBe Seq(ours(2).header.number.value)
+      statusOf(choose(ours.last)) shouldBe PayloadStatus.Valid
+      head shouldBe Some(ours.last.header.hash.value)
+      on.disk shouldBe rows
+      on.index shouldBe (chain ++ ours).map(_.header.hash.value).toVector
+    }
+
+  // Spec 018 data-model 4.4: a release that raises the format reads this one. The rows are a node's whole database at
+  // format 1, as `namespace ++ key = value` in hexadecimal, sorted: genesis and eight blocks, the last three reversed
+  // once and applied again, so that it has records of both kinds. FUKUII_WRITE_FORMAT_FIXTURE=<file> writes them: only
+  // for a new format, in a file of its own.
+  "A database of format 1" should "have the bytes it was given to have, and be opened, followed back and gone on with" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val chain = blocks.take(8)
+      def made: Node =
+        val on = new Node
+        chain.foreach(on.imports)
+        on.move(chain(4).header)
+        on.move(chain.last.header)
+        on
+      def hex(bytes: ByteString): String = org.bouncycastle.util.encoders.Hex.toHexString(bytes.toArray)
+      val rows = made.everything.toVector.map((key, value) => s"${hex(key)}=${hex(value)}").sorted
+      sys.env.get("FUKUII_WRITE_FORMAT_FIXTURE").foreach { file =>
+        val out = new java.util.zip.GZIPOutputStream(new java.io.FileOutputStream(file))
+        try out.write(rows.mkString("", "\n", "\n").getBytes("UTF-8"))
+        finally out.close()
+      }
+      val stored =
+        val in = new java.util.zip.GZIPInputStream(getClass.getResourceAsStream("/spec018/database-format-1.rows.gz"))
+        try new String(in.readAllBytes(), "UTF-8").linesIterator.toVector
+        finally in.close()
+      withClue("rows of one and not of the other: ") {
+        rows.diff(stored).take(5) shouldBe empty
+        stored.diff(rows).take(5) shouldBe empty
+      }
+      val source = new Failing
+      source.update(
+        stored
+          .map(_.split("=", -1).map(org.bouncycastle.util.encoders.Hex.decode))
+          .groupMap(_(0).take(1).toIndexedSeq)(row => row(0).drop(1) -> row(1))
+          .toSeq
+          .map((namespace, entries) => DataSourceUpdateOptimized(namespace, Nil, entries))
+      )
+      val opened = new Node(Some(source))
+      com.chipprbots.ethereum.db.storage.DatabaseFormat.refusalOf(opened.storages.appStateStorage) shouldBe None
+      opened.storages.appStateStorage.getDatabaseFormat() shouldBe Some("1")
+      opened.holds(chain.last.header, chain)
+      opened.move(chain.head.header)
+      opened.holds(chain.head.header, chain.take(1))
+      // 6 to 8 by the records of both kinds, which the first way down wrote; 2 to 5 by those this one did
+      opened.move(chain.last.header)
+      opened.holds(chain.last.header, chain)
+      opened.imports(blocks(8))
+      opened.holds(blocks(8).header, blocks.take(9))
+    }
 
   "A straight extension of the head, longer than a branch is adopted over" should "be caught up over in place, a chunk at a time, for a fork choice to its tip" taggedAs
     (UnitTest, ConsensusTest) in {

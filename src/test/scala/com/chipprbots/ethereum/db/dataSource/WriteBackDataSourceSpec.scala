@@ -484,6 +484,57 @@ class WriteBackDataSourceSpec extends AnyFlatSpec with Matchers with BeforeAndAf
     }
   }
 
+  it should "give a range delete RocksDB's own order: a put after it stays, in its batch and in a later one" taggedAs (
+    UnitTest,
+    DatabaseTest
+  ) in {
+    def range(from: String, until: String) = DataSourceRangeDelete(Nodes, bytes(from), bytes(until))
+    val before = put(Nodes, "a" -> "0", "b" -> "0", "c" -> "0", "d" -> "0")
+    for buffering <- Seq(false, true) do
+      withClue(s"buffered: $buffering: ") {
+        val dir = newDir()
+        val store = rocks(dir)
+        val ds = buffer(store)
+        def in(updates: Seq[DataUpdate]*): Unit =
+          if buffering then ds.buffered(updates.foreach(ds.update)) else updates.foreach(ds.update)
+        val after = List("a" -> "0", "c" -> "1", "d" -> "0")
+        ds.update(Seq(before))
+        in(Seq(range("b", "d"), put(Nodes, "c" -> "1")))
+        rowsOf(store, "a", "z") shouldBe after
+        ds.update(Seq(before))
+        in(Seq(put(Nodes, "bb" -> "1"), range("b", "d")), Seq(put(Nodes, "c" -> "1")))
+        rowsOf(store, "a", "z") shouldBe after
+        // and the other way round, the range takes what was put before it
+        in(Seq(put(Nodes, "c" -> "2")), Seq(range("b", "d")))
+        rowsOf(store, "a", "z") shouldBe List("a" -> "0", "d" -> "0")
+        store.close()
+        val reopened = rocks(dir)
+        try rowsOf(reopened, "a", "z") shouldBe List("a" -> "0", "d" -> "0")
+        finally reopened.close()
+      }
+  }
+
+  it should "keep a range delete whose flush failed, and leave the store as it was when it is dropped" taggedAs (
+    UnitTest,
+    DatabaseTest
+  ) in {
+    val below = new Below
+    val ds = buffer(below, maxBytes = 1)
+    val old = List("a" -> "0", "b" -> "0", "c" -> "0")
+    below.update(Seq(put(Nodes, old*)))
+    ds.begin()
+    ds.update(Seq(DataSourceRangeDelete(Nodes, bytes("a"), bytes("c")), put(Nodes, "b" -> "1")))
+    below.onWrite = () => throw new java.io.IOException("disk full")
+    a[java.io.IOException] should be thrownBy ds.flush()
+    a[java.io.IOException] should be thrownBy ds.update(Seq(put(Nodes, "d" -> "1")))
+    // a node that stops here finds the store as it was before the range: none of it was written
+    rowsOf(below, "a", "z") shouldBe old
+    rowsOf(ds, "a", "z") shouldBe List("b" -> "1", "c" -> "0")
+    below.onWrite = () => ()
+    ds.end()
+    rowsOf(below, "a", "z") shouldBe List("b" -> "1", "c" -> "0")
+  }
+
   // ---- crash consistency ----
 
   it should "leave below an exact prefix of the updates, whenever it is dropped, and read as the whole of them" taggedAs (

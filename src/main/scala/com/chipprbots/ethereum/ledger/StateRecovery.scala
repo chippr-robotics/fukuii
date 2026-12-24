@@ -415,7 +415,9 @@ class StateRecovery(
     // a fork choice's walk also ends where the head's chain meets the chain whose state is held, however far behind
     // what a view reaches: the head is moved there by the records (B-316)
     val byRecords = authority == Authority.ForkChoice
-    walk(head, reach, byRecords) match
+    val walked = walk(head, reach, byRecords)
+    val onTheWay = if byRecords then gapOnTheRecords(head, walked) else None
+    onTheWay.fold(walked)(Right(_)) match
       case Left(outcome) =>
         logEnd(head, why, outcome)
         outcome
@@ -468,6 +470,38 @@ class StateRecovery(
               case Done(outcome) =>
                 logEnd(head, why, outcome)
                 outcome
+
+  /** Where the walk found more blocks than may be executed, and the records lead nearly all of the way all the same
+    * (B-1145): the head goes back to a branch it was on, and a redo record or a few of that branch are damaged or were
+    * never written. A walk knows of states that are held and of none the records could make, so it would have the whole
+    * branch executed from the fork, or given up for its length and the state with it.
+    *
+    * Then only the first blocks without records are executed, in place, on the block the records lead to
+    * ([[adopt]]). The head is left on the last of them, on the branch it was asked to go to, and the next fork choice
+    * goes on from there by the records, as it does after a chunk of a catch-up. The blocks without records are held to
+    * the bound a branch is: a branch never executed has none and is as long as it was.
+    */
+  private def gapOnTheRecords(head: ByteString, walked: Either[Outcome, Walked]): Option[Walked] =
+    val tooLong = walked match
+      case Left(Outcome.TooLong(_))      => true
+      case Left(_)                       => false
+      case Right(Walked(held, chain, _)) => chain.size > maxAdoptedBlocks && !extendsTheHead(held)
+    if !tooLong then None
+    else
+      for
+        header <- reader.getBlockHeaderByHash(BlockHash(head))
+        gap <- state.gapOnTheWayTo(refOf(header), reader.headerLink)
+        if gap.notRecorded <= maxAdoptedBlocks
+        held <- reader.getBlockHeaderByHash(BlockHash(gap.heldTo.hash))
+        blocks = gap.blocks.flatMap(block => reader.getBlockHeaderByHash(BlockHash(block.hash)))
+        if blocks.size == gap.blocks.size
+      yield
+        log.warn(
+          s"[STATE-RECOVERY] The records lead to block ${gap.heldTo.show} on the way to head ${hex(head)}, and " +
+            s"${gap.notRecorded} block(s) above it have none: ${blocks.size} are executed there, and the head then " +
+            "goes on by the records"
+        )
+        Walked(held, blocks, viewless = true)
 
   /** The highest block of `head`'s chain whose state is held, and the blocks above it, oldest first: no more than
     * `reach` of them.
@@ -1013,7 +1047,8 @@ class StateRecovery(
       case Outcome.Recovered(n) =>
         log.info(s"[STATE-RECOVERY] Head ${hex(head)} ($why): $n block(s) executed again, their state is held")
       case Outcome.Adopted(n) =>
-        log.info(s"[STATE-RECOVERY] Head ${hex(head)} ($why): $n block(s) committed in place, the head is at it")
+        log.info(s"[STATE-RECOVERY] Head ${hex(head)} ($why): $n block(s) committed in place, the head is at " +
+            s"${state.anchor.fold("no block")(_.show)}")
       case Outcome.AlreadyHeld | Outcome.Closed => ()
       case other => log.warn(s"[STATE-RECOVERY] Head ${hex(head)} ($why) not recovered: $other")
 

@@ -1399,7 +1399,9 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
           net.moved(ours(3))
           net.chain.records.putRedo(damage(redoOf(net, ours(5)).get))
           val others = without(net, BlockDiffCodec.RedoKind)
-          (the[StateUnavailable] thrownBy net.move(ours.last)).getMessage should include("redo record")
+          val refused = the[StateUnavailable] thrownBy net.move(ours.last)
+          refused.getMessage should include("redo record")
+          refused.heldTo shouldBe Some(ours(4))
           net.anchor shouldBe ours(3)
           without(net, BlockDiffCodec.RedoKind) shouldBe others
           redoOf(net, ours(5)) shouldBe None
@@ -1428,6 +1430,26 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
       }
     }
 
+  it should "be refused in a later batch of a move with the batches before it kept, and say how far the records lead" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val net = new Net(CommitSettings(maxBlocksPerMove = 2))
+      val ours = grown(net.chain.first, everyShape)((p, txs) => net.inPlace(p, txs*))
+      net.moved(net.chain.first)
+      val redo = redoOf(net, ours(5)).get
+      val row = redo.nexts.collectFirst { case (p, Some(_)) if p != PositionKey.AccountRoot => p }.get
+      net.chain.records.putRedo(redo.copy(nexts = redo.nexts.updated(row, None)))
+      val refused = the[StateUnavailable] thrownBy net.move(ours.last)
+      // blocks 0 to 3 were two batches; the third applies 4, on the virtual disk only, and meets 5
+      refused.heldTo shouldBe Some(ours(4))
+      net.holds(ours(3))
+      net.chain.state.gapOnTheWayTo(ours.last, net.links.get) shouldBe Some(Gap(ours(4), List(ours(5)), 1))
+      net.moved(ours(4))
+      net.inPlace(ours(4), everyShape(5)*) shouldBe ours(5)
+      net.moved(ours.last).recorded shouldBe 0
+      net.holds(ours.last)
+      net.chain.state.gapOnTheWayTo(ours.last, net.links.get) shouldBe None
+    }
+
   it should "not be recorded above a record's size, and never stop the reversal" taggedAs (UnitTest, ConsensusTest) in {
     // Committed within the bound, a block's two records are within it. A node started again with a lower bound is where
     // a redo record can be above it.
@@ -1441,6 +1463,16 @@ class HeadMoveSpec extends AnyFlatSpec with Matchers with LayerChains with Plann
     val notHeld = the[StateUnavailable] thrownBy low.moveHead(ours.last, net.links.get, net.pointers)
     notHeld.heldTo shouldBe Some(net.chain.first)
     net.chain.disk shouldBe net.chain.rowsOf(net.chain.first.stateRoot)
+
+    // nor is the one an earlier reversal of the block wrote left behind it
+    val again = new Net()
+    val blocks = grown(again.chain.first, everyShape)((p, txs) => again.inPlace(p, txs*))
+    again.moved(again.chain.first)
+    again.moved(blocks.last)
+    again.chain.records.keysOf(BlockDiffCodec.RedoKind) should have size blocks.size.toLong
+    restartedOn(again, CommitSettings(maxRecordBytes = 300))
+      .moveHead(again.chain.first, again.links.get, again.pointers) shouldBe a[MoveOutcome.Moved]
+    again.chain.records.keysOf(BlockDiffCodec.RedoKind) shouldBe empty
   }
 
   "A block to reverse" should "be refused where the account trie's root row is not its state root's node, or a row it left has changed" taggedAs

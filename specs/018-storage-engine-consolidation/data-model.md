@@ -273,9 +273,16 @@ not `BlockDiff`): read as a diff whose next is absent it would delete rows. What
   that is there, and every redo value to the undo record's checksum. A block without a matching redo record is applied from its
   forward layer if one is held, and is otherwise not held: it is executed again. A redo record whose content fails is deleted
   and logged at ERROR; the state is not closed over it, since executing the block makes it again.
+- **What a damaged or missing redo record costs.** The refusal says how far the records lead (`heldTo`, the block before it),
+  and the head goes there. On the Engine API the recovery executes the blocks without records that come next and commits them
+  in place, and the next fork choice goes on by the records above them; on proof of work the way back to the old head does the
+  same in one call. So one bad record costs the execution of one block, however long the branch is. The limit: where **more
+  blocks of the way than `state.recovery.max-blocks` (64) have no records**, a fork choice to that branch is refused as too long,
+  as a branch never executed is, and ends in a new sync of the state. Several damaged records whose headers can be read are
+  found one after the other, one for each attempt. It takes damage to the local disk: no peer can cause it.
 - **A redo record above `state.changeset.max-record-bytes` is not written, and never stops a reversal.** The tombstone bound (3.6) is
   still on prior plus next, so a block with an undo record has a redo record within the bound; only a bound lowered since can
-  make this happen.
+  make this happen. A redo record that an earlier reversal of the block wrote is deleted in the same batch.
 - **Reverse indexes and views** read priors only.
 
 **What the codec rejects** (structure only), in this order: a key of the wrong length or kind; an unknown version, alone (another
@@ -315,6 +322,17 @@ AppState `db.format` is one decimal number for the **whole database**, not for t
 - **What raises it**: any change to the bytes a released build has written. That is the layout or key of a changeset record
   (a new kind and the reserved delta included, since an older build refuses them), a row key of any column family, the text of `state.anchor`, and the key or the
   value format of any column family.
+- **A change of meaning raises it too**, though no byte changes: a new AppState marker an older build would have to honour
+  and does not know, a row that may now be absent, an order of writes a start relies on. The question is whether the build
+  before would read the database wrongly, not whether it could parse it.
+- **What it is not of**: the stratum event store (`<datadir>/pool-events`, `EventOutbox`) is a RocksDB of its own. It carries
+  its own version (`EventOutbox.StoreVersion`, key `v` of its `m` family) and refuses every other.
+- **A new column family** raises it, but an older build never gets to read the number: RocksDB does not open a database with a
+  family it is not given. `RocksDbDataSource` says then that a later version wrote it.
+- **Until the 1.0.0 tag**: every build from B-1145 on stamps `db.format = 1`. A further change of the bytes before the tag
+  cannot be told by the number and needs a new `state.layout` stamp, as `path-live-2` was for this one.
+- **What holds a later release to it**: `src/test/resources/spec018/database-format-1.rows.gz`, every row of a small node's
+  database at format 1. `HeadMoveOnTheChainSpec` holds this build's rows to it, and opens it, moves its head and goes on.
 - **What a release that raises it owes**: it reads every format since 1 and upgrades a database in place. It never asks for a
   new sync. 1.0.0 is the last release that does.
 - **How it is raised**: the higher number is written, synced, **before** the first write in the new format. A build that does not
@@ -476,6 +494,10 @@ if datadirIsEmpty:            stamp "state.layout" with updateSync (with the gen
 else:                         REFUSE
 # datadirIsEmpty = appState.getBestBlockInfo() is empty AND no header is stored at height 0
 ```
+
+**Unnumbered databases.** While `fukuii.state.path-live` is off by default, a datadir of the hash layout from before the number
+opens with no number and no refusal. Refusing every one of them is completed by B-069 and B-070, which make this layout the
+only one, and is a gate of the 1.0.0 release.
 
 That is the whole rule. A datadir written by any earlier build has genesis stored and no marker, so it is refused whatever its
 state: finished SNAP, mid-SNAP, mid-copy, full sync, either chain. There is no adoption, no migration and no legacy reader

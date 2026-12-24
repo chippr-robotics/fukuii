@@ -1201,6 +1201,14 @@ object RocksDbDataSource extends Logger:
       val db =
         try RocksDB.open(options, path, cfDescriptors.asJava, columnFamilyHandleList.asJava)
         catch
+          // before a row can be read, the database's format number (`DatabaseFormat`) among them
+          case error: RocksDBException if Option(error.getMessage).exists(_.contains("Column families not opened")) =>
+            throw RocksDbDataSourceException(
+              s"RocksDB failed to open database at path: $path - it has column families this build does not know: it " +
+                "was written by a later version of fukuii. Start that version, or a later one, on it " +
+                s"(${error.getMessage})",
+              error
+            )
           case error: RocksDBException =>
             throw RocksDbDataSourceException(
               s"RocksDB failed to open database at path: $path - ${error.getMessage}",
