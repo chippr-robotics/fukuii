@@ -2172,7 +2172,7 @@ heights serve "the newest at or below `H`", which is the other row meaning.
 For position `p` in the state of block `H`, with the disk at anchor `A`, `H < A`:
 
 ```
-1. seek the first key >= code(p) ++ BE(H + 1), bounded above by code(p) ++ ff*8
+1. seek the first key >= code(p) ++ BE(H + 1), bounded above by code(p) ++ ff*9, one byte longer than any height, so that no key of p is left out
 2. found:      its value is the answer (empty: no row)
 3. not found:  the live row at p is the answer
 ```
@@ -2195,6 +2195,12 @@ the header's `stateRoot`, a history read can fail, but it cannot return a wrong 
   chain the disk is on: `StateUnavailable`. **This is the canonical check.** It needs neither the canonical index, which 7.0 forbids
   a state plan to trust, nor a window of ancestors. A side block with the same state root as the canonical one is served, correctly:
   one root is one state.
+- When the root is not there, the canonical index is asked one thing: whether it names `B` at `H`. It moves with the anchor, in its batch.
+  If it does, the epoch being the same, this is no reorganisation and the root row is **damaged**: it is logged at ERROR, once for a block,
+  and counted as a fault of kind `damaged`. The index only names the refusal; it never makes a state served.
+- A refusal of a block that is not on the chain is final only if the head stood still. If the head left blocks since the reading scope was
+  opened, the view is stale: the request runs again **from the block's name on**, so a number finds the block that is there now, and a hash is
+  told that the block is not held. While the head is being moved, the answer is -32005, ask again.
 
 **Concurrency.** A commit or a reversal may land between steps 1 and 3. The rule is: the epoch is read before step 1; an answer that
 hashes to what is wanted is returned whatever the epoch did, since content is fixed by its hash. Otherwise, if the epoch moved, the
@@ -2429,18 +2435,23 @@ nothing under `archive`.
 | `eth_getBalance`, `getTransactionCount`, `getCode`, `getStorageAt`, `getProof` | history view of the block | unchanged: the reverse index, to the retention floor |
 | `eth_call`, `estimateGas`, `createAccessList`, `simulateV1` | a throwaway layer over it | unchanged |
 | `debug_trace*`, `trace_*` | the same, on the **parent** of the traced block | unchanged |
-| SNAP serving (128 blocks), checkpoint export | history view | unchanged |
+| SNAP serving (128 blocks) | the reverse index where the records lead; otherwise the history view | unchanged |
+| Checkpoint export | history view | unchanged |
 | Execution on a fork behind the anchor (`stageOf`) | **unchanged: records and reverse index** | unchanged |
 
 They all pass through `BlockchainReader.stateAt`, `scratchStateAt` and `stateForRoot`, so the RPC methods do not change.
 
 **Consensus never reads the history in 1.0.0.** A defect in it can fail an RPC call and cannot change what a block is judged to be.
 
-- **Read permits.** `max-reads-behind-head` bounds the memory of reverse indexes, and a history view holds none. It takes no permit. `ReadScope` stays required,
-  and `StateRead.ReadingPermits` goes on bounding executions.
+- **Read permits.** `max-reads-behind-head` bounds the memory of reverse indexes, and a history view holds none. What it holds is a thread that waits for the disk. So
+  requests are counted and not blocks: `state.archive.max-history-reads` scopes at once (64), and one more is refused with -32005. Those near the head are counted
+  apart, as in `basic`. `ReadScope` stays required, and `StateRead.ReadingPermits` goes on bounding executions. Balance, slot and proof reads of any block but the head run
+  on the blocking pool, and one request asks for at most 1,024 slots.
+- **Peers.** A SNAP request is served on the thread of the network actor and reads thousands of nodes. The reverse index answers from memory plus the live row; the history adds a
+  seek for every node, which no filter can spare. So a peer is served by the records, as before the history, and by the history only where they do not lead. By reading the code, not measured.
 - **The ancestor window** stays, for forward layers and fork executions only, with the reach it has (1,024 under `archive`, 512 under `basic`). It is copied at every commit, in both modes. It becomes a structure
   that adds at one end, drops at the other and finds a block by its height, so a commit costs the same whatever the reach.
-- **Below the beginning** an RPC is answered as a state that is not held (`JsonRpcError.StateNotHeld`), and **the message names the first block served**, from `state.archive`. The refusal is exact: the block the history begins at is answered, the one below it is not.
+- **Below the beginning** an RPC is answered as a state that is not held (`JsonRpcError.StateNotHeld`), and **the message names the first block served**, from `state.archive`. The refusal is exact: the block the history begins at is answered, the one below it is not. A trace runs on the parent's state, so the first block that can be traced is the one after it; the message says that too.
 
 ### 15.10 Cost
 

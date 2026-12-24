@@ -38,7 +38,7 @@ Fukuii supports several operating modes, each optimized for different use cases:
 |------|-----------|-----------|----------|----------------------|
 | **Full Node (SNAP Sync)** | ~400 GB | Hours to days | Standard operation, RPC queries | Recent blocks only (~64 blocks history) |
 | **Full Node (Full Sync)** | ~400 GB | Days/Weeks | From-genesis validation | Recent blocks only (~64 blocks history) |
-| **Archive Node** | ~600-800 GB | Days/Weeks | Deep reorgs, recent historical queries | Every block's changes; state reads 1024 blocks back |
+| **Archive Node** | ~600-800 GB | Days/Weeks | Deep reorgs, recent historical queries | The state of every block from the one its history begins at |
 | **Boot Node** | Minimal | Minutes | Peer discovery only | No blockchain data |
 | **Mining Node** | ~400 GB+ | Hours+ | Block production | Depends on sync mode |
 
@@ -298,7 +298,8 @@ curl -X POST --data '{
 ```
 
 The archive node returns the balance at that block. For a block before the history the error says where it begins:
-`missing trie node: the state of that block is not held; the state history of this node begins at block N`. The metric
+`missing trie node: the state of that block is not held; the state history of this node begins at block N, and traces, which run on the state of the parent block, at block N+1`.
+So the first block that can be traced is the one after the first that can be read. The metric
 `app_db_state_history_first` has the same number, and -1 on a node that is no archive.
 
 ### Resource Requirements
