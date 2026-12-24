@@ -94,8 +94,8 @@ trait DataSource:
 
   /** The first entry of `[fromKey, toKeyExclusive)`, or `None` when the range holds none: one bounded seek, for a point
     * read whose key is known only up to the next one there is (the state history of an archive, B-1149). An empty value
-    * is an entry like any other. The default is [[scanRangeLimit]] with a limit of one; [[RocksDbDataSource]] keeps
-    * the block it read in its block cache, as for a point read, which a scan does not.
+    * is an entry like any other. The default is [[scanRangeLimit]] with a limit of one; [[RocksDbDataSource]] keeps the
+    * block it read in its block cache, as for a point read, which a scan does not.
     */
   def firstInRange(
       namespace: Namespace,
