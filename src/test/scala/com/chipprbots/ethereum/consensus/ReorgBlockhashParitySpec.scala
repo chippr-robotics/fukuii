@@ -464,9 +464,21 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
       app.getArchiveHold() shouldBe None
       third.store.anchor shouldBe None
 
-      // the word is used up: the same branch, refused again on what was synced since, is waited at again
+      // while the node syncs it holds no state, and waits for nothing
       third.holds.onVerdict(request) shouldBe false
-      third.holds.held.map(_.branch.hash) shouldBe Some(side.head.hash.value)
+      third.holds.held shouldBe None
+      // the word is used up: the same branch, refused again on the state a sync ended with, is waited at again
+      val after =
+        new com.chipprbots.ethereum.blockchain.sync.ArchiveHolds(
+          app,
+          Some(side.head.hash.value),
+          _ => None,
+          () => 3L,
+          _ => (),
+          _ => ()
+        )
+      after.onVerdict(request) shouldBe false
+      after.held.map(_.branch.hash) shouldBe Some(side.head.hash.value)
       a[StateClearRefused] should be thrownBy
         third.store.clearForResync(oracle.genesis.hash.value, 3L, Some(record), None)
     )

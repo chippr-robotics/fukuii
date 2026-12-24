@@ -156,8 +156,9 @@ class ChainToolExitSpec extends AnyFlatSpec with Matchers:
       withToolNode("records-off", s"pruning.mode = basic, $TwentyKept, state.import.skip-changeset-records = false") {
         ChainTool.recordsNeededFrom(_, Seq(file)) shouldBe None
       }
+      // an archive by its own number of blocks (T357), which is more than this chain has
       withToolNode("records-archive", s"pruning.mode = archive, $TwentyKept") {
-        ChainTool.recordsNeededFrom(_, Seq(file)) shouldBe None
+        ChainTool.recordsNeededFrom(_, Seq(file)) shouldBe Some(BigInt(0))
       }
     }
 
