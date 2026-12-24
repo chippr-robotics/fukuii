@@ -104,6 +104,9 @@ object JsonRpcError extends JsonMethodsImplicits:
   // Not execution errors: code 3 is what a client reads as a revert. go-ethereum answers a state it does not hold with
   // -32000 "missing trie node ..." and a block it does not know with -32000 "header not found" (B-197).
   val NodeNotFound: JsonRpcError = JsonRpcError(-32000, "missing trie node", None)
+
+  /** execution-apis "Resource not found": eth_simulateFrameTransaction at a block before the fork (PR-894). */
+  def ResourceNotFound(msg: String): JsonRpcError = JsonRpcError(-32001, msg, None)
   val BlockNotFound: JsonRpcError = JsonRpcError(-32000, "header not found", None)
 
   /** A range method (`eth_getLogs`, `eth_getFilterLogs`, `trace_filter`, GraphQL `logs`) reached a block whose body or

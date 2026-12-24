@@ -580,7 +580,7 @@ class PersonalServiceSpec
           )
         )
 
-    val gasEstimator: TxGasEstimator = new TxGasEstimator:
+    val gasEstimator: TxGasEstimator = new TxGasEstimator with NoFrameGas:
       def estimateGas(args: TxArgs, head: BlockHeader): cats.effect.IO[Either[JsonRpcError, BigInt]] =
         cats.effect.IO.pure(Right(stubbedGasEstimate))
 

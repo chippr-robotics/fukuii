@@ -102,7 +102,7 @@ object EthTxJsonMethodsImplicits extends JsonMethodsImplicits:
   /** A frame of an EIP-8141 transaction. `mode` and `flags` are uint64 (read unsigned); `target` is null when the frame
     * runs at the transaction sender.
     */
-  private def encodeFrame(f: com.chipprbots.ethereum.domain.Frame): JValue =
+  private[jsonrpc] def encodeFrame(f: com.chipprbots.ethereum.domain.Frame): JValue =
     JObject(
       "mode" -> encodeAsHex(com.chipprbots.ethereum.domain.Frame.unsigned(f.mode)),
       "flags" -> encodeAsHex(com.chipprbots.ethereum.domain.Frame.unsigned(f.flags)),

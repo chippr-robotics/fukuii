@@ -23,10 +23,14 @@ import com.chipprbots.ethereum.jsonrpc.AkkaTaskOps.*
 import com.chipprbots.ethereum.keystore.KeyStore
 import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.ledger.BlockExecution.HistoryStorageAddress
+import com.chipprbots.ethereum.ledger.FrameGasEstimator
+import com.chipprbots.ethereum.ledger.FrameTxSimulation
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.ledger.StxLedger
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.network.p2p.messages.Capability
+import com.chipprbots.ethereum.transactions.ForkPoint
+import com.chipprbots.ethereum.transactions.TxTypeGate
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.utils.NetworkType
@@ -37,6 +41,12 @@ import com.chipprbots.ethereum.vm.PrecompiledContracts
 object EthInfoService:
   case class ChainIdRequest()
   case class ChainIdResponse(value: BigInt)
+
+  /** @param envelope
+    *   the canonical EIP-8141 envelope, `0x06 || rlp(payload)`
+    */
+  case class SimulateFrameTransactionRequest(envelope: ByteString, block: BlockParam)
+  case class SimulateFrameTransactionResponse(verdict: FrameTxSimulation.Verdict, maxCost: BigInt)
 
   case class ConfigRequest()
 
@@ -538,6 +548,79 @@ class EthInfoService(
       .recover { case _: MissingNodeException =>
         Left(JsonRpcError.NodeNotFound)
       }
+
+  /** eth_simulateFrameTransaction (execution-apis PR-894 @ e76658d; spec 039): the pool's verdict on the transaction's
+    * validation prefix, and what its frames would do, at the requested block. What cannot be decided (a state that is
+    * not held) is an error, never `valid: false`.
+    */
+  def simulateFrameTransaction(
+      req: SimulateFrameTransactionRequest
+  ): ServiceResponse[SimulateFrameTransactionResponse] =
+    given BlockchainConfig = blockchainConfig
+    StateRead
+      .reading {
+        for
+          tx <- decodeFrameTransaction(req.envelope)
+          resolved <- resolveHeader(req.block)
+          header = resolved.header
+          _ <- TxTypeGate
+            .inactiveFork(tx, ForkPoint.admission(header))
+            .map(fork => JsonRpcError.ResourceNotFound(s"frame transactions are not active at this block: $fork"))
+            .toLeft(())
+          evm = EvmConfig.forBlock(header.number.value, header.unixTimestamp, blockchainConfig)
+          _ <- FrameTransaction
+            .staticViolation(tx, evm.eip7906Enabled)
+            .map(why => JsonRpcError.InvalidParams(s"invalid frame transaction: $why"))
+            .toLeft(())
+          verdict <- StateRead.guardingPending(pendingSource, resolved) {
+            def world() = resolved.pendingState.fold(stxLedger.worldAt(header))(PendingScratch.over)
+            Right(stxLedger.simulateFrameTransaction(tx, header, () => world(), gasCap))
+          }
+        yield SimulateFrameTransactionResponse(verdict, tx.maxFee)
+      }
+      .recover { case _: MissingNodeException => Left(JsonRpcError.NodeNotFound) }
+
+  /** The canonical type 0x06 envelope: exactly the bytes the transaction encodes to, no blob sidecar around them. */
+  private def decodeFrameTransaction(envelope: ByteString): Either[JsonRpcError, FrameTransaction] =
+    import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.SignedTransactions.*
+    if !envelope.headOption.contains(FrameTransaction.Type) then
+      Left(JsonRpcError.InvalidParams("expected an EIP-8141 transaction envelope, beginning with 0x06"))
+    else
+      Either
+        .catchNonFatal(envelope.toArray.toSignedTransaction.tx)
+        .left
+        .map(e => JsonRpcError.InvalidParams(s"invalid frame transaction envelope: ${e.getMessage}"))
+        .flatMap {
+          case tx: FrameTransaction if ByteString(FrameTransaction.encode(tx)) == envelope => Right(tx)
+          case _ => Left(JsonRpcError.InvalidParams("not a canonical frame transaction envelope"))
+        }
+
+  /** The omitted gas limits of a frame transaction being filled ([[FrameGasEstimator.estimate]]), at `head`. */
+  def frameGas(request: FrameGasEstimator.Request, head: BlockHeader): ServiceResponse[FrameTransaction] =
+    onFrames(
+      FrameGasEstimator.estimate(
+        request,
+        head,
+        () => stxLedger.worldAt(head),
+        gasCap
+      )(using blockchainConfig)
+    )
+
+  /** Whether a filled frame transaction runs at `head` ([[FrameGasEstimator.check]]). */
+  def frameCheck(tx: FrameTransaction, awaited: Set[Int], head: BlockHeader): ServiceResponse[Unit] =
+    onFrames(FrameGasEstimator.check(tx, awaited, head, stxLedger.worldAt(head))(using blockchainConfig))
+
+  private def onFrames[A](body: => Either[FrameGasEstimator.Failure, A]): ServiceResponse[A] =
+    StateRead
+      .reading(body.left.map {
+        case FrameGasEstimator.Failure.Invalid(why) =>
+          JsonRpcError.InvalidParams(s"invalid frame transaction: $why")
+        case FrameGasEstimator.Failure.Failed(why) => JsonRpcError.LogicError(s"frame transaction fails: $why")
+        case FrameGasEstimator.Failure.Reverted(i, data) =>
+          val error = revertError(data)
+          error.copy(message = s"frame $i: ${error.message}")
+      })
+      .recover { case _: MissingNodeException => Left(JsonRpcError.NodeNotFound) }
 
   /** eth_createAccessList (go-ethereum `internal/ethapi` `AccessList`).
     *

@@ -107,6 +107,9 @@ trait FrameTransactionRules:
   /** Both fee fields fit 128 bits, so no fee product overflows 256 (`validate_frame_transaction`). */
   private val FeeLimit: BigInt = BigInt(2).pow(128)
 
+  /** The largest `max_fee` a valid transaction has. */
+  val MaxFeeValue: BigInt = FeeLimit - 1
+
   // ── Claims (EIP-8141 @ e20631d9 "Proof Frames"; EIPs PR-12931) ──
 
   /** The two bytes `k || m` that lead a claim: the lengths of its `key` and of its `msg`. */

@@ -71,6 +71,15 @@ object TxArgsError:
   def MissingField(field: String, txType: Byte): TxArgsError =
     TxArgsError(s"""missing "$field" for transaction type ${hex(BigInt(txType))}""")
 
+  // fukuii-defined, for the fields execution-apis PR-907 adds (spec 039). All are request-shape errors: -32602.
+  val FramesMissing: TxArgsError =
+    TxArgsError("a frame transaction needs at least one frame in \"frames\"", invalidParams = true)
+  val TooManyFrames: TxArgsError =
+    TxArgsError(s"a frame transaction has at most ${FrameTransaction.MaxFrames} frames", invalidParams = true)
+  val NonceKeysNotEmpty: TxArgsError = TxArgsError("nonceKeys must be empty", invalidParams = true)
+  val FrameTxNotSupported: TxArgsError =
+    TxArgsError("frame transactions (EIP-8141) are not supported for this RPC method", invalidParams = true)
+
   // hexutil.Big's String() form, which geth's fmt %v renders in the fee errors
   private def hex(v: BigInt): String = s"0x${v.toString(16)}"
 
@@ -106,7 +115,11 @@ final case class TxArgs(
     blobs: Option[List[ByteString]] = None,
     commitments: Option[List[ByteString]] = None,
     proofs: Option[List[ByteString]] = None,
-    authorizationList: Option[List[SetCodeAuthorization]] = None
+    authorizationList: Option[List[SetCodeAuthorization]] = None,
+    // EIP-8141 (execution-apis PR-907): a frame transaction's own fields
+    frames: Option[List[FrameRequest]] = None,
+    maxFee: Option[BigInt] = None,
+    nonceKeys: Option[List[BigInt]] = None
 ):
   import TxArgs.*
   import TxArgsError.*
@@ -121,6 +134,36 @@ final case class TxArgs(
 
   /** Whether the arguments carry EIP-4844 fields (geth `IsEIP4844`). */
   def isEip4844: Boolean = blobVersionedHashes.isDefined || maxFeePerBlobGas.isDefined
+
+  /** Whether the arguments describe an EIP-8141 frame transaction, or carry a field only one has. An empty `nonceKeys`
+    * says nothing, and PR-907's schema allows it on any request.
+    */
+  def isFrameTx: Boolean = frames.isDefined || maxFee.isDefined || nonceKeys.exists(_.nonEmpty)
+
+  /** The shape of a frame transaction request (execution-apis PR-907): at least one frame, no nonce key, and no field
+    * of another type. Such a field has no place in the transaction, so it is refused, never dropped.
+    */
+  def validateFrames: Either[TxArgsError, TxArgs] =
+    val foreign = List(
+      "to" -> to.isDefined,
+      "gas" -> gas.isDefined,
+      "gasPrice" -> gasPrice.isDefined,
+      "maxFeePerGas" -> maxFeePerGas.isDefined,
+      "maxFeePerBlobGas" -> maxFeePerBlobGas.isDefined,
+      "value" -> value.isDefined,
+      "data" -> data.isDefined,
+      "input" -> input.isDefined,
+      "accessList" -> accessList.isDefined,
+      "blobs" -> blobs.isDefined,
+      "commitments" -> commitments.isDefined,
+      "proofs" -> proofs.isDefined,
+      "authorizationList" -> authorizationList.isDefined
+    ).collectFirst { case (name, true) => name }
+    if frames.forall(_.isEmpty) then Left(FramesMissing)
+    // before anything is made of them: a missing proof is filled up to its length, thousands of bytes for each frame
+    else if frames.exists(_.sizeIs > FrameTransaction.MaxFrames) then Left(TooManyFrames)
+    else if nonceKeys.exists(_.nonEmpty) then Left(NonceKeysNotEmpty)
+    else foreign.map(FieldNotValidForType(_, FrameTransaction.Type)).toLeft(this)
 
   /** Resolve the transaction type.
     *
@@ -144,6 +187,7 @@ final case class TxArgs(
     */
   def resolveType(defaultType: Byte = LegacyType): Either[TxArgsError, Byte] =
     for
+      _ <- Either.cond(!isFrameTx, (), FrameTxNotSupported)
       _ <- checkFeeFamilies
       t <- txType match
         case Some(explicit) => checkExplicitType(explicit).map(_ => explicit)
@@ -198,7 +242,9 @@ final case class TxArgs(
     * Not covered here (they need chain state or fork config, S2): maximum blob count, London / Cancun activation, fee
     * defaults, chainId default, blob sidecar count/version/KZG checks.
     */
-  def validateForSend: Either[TxArgsError, TxArgs] =
+  def validateForSend: Either[TxArgsError, TxArgs] = if isFrameTx then validateFrames else validateNonFrameForSend
+
+  private def validateNonFrameForSend: Either[TxArgsError, TxArgs] =
     for
       // same order as geth: setFeeDefaults, then the data/input and blob checks of setDefaults, then create checks
       _ <- Either.cond(!maxFeePerBlobGas.contains(BigInt(0)), (), ZeroMaxFeePerBlobGas)
@@ -230,6 +276,7 @@ final case class TxArgs(
     */
   def validateForCall: Either[TxArgsError, TxArgs] =
     for
+      _ <- Either.cond(!isFrameTx, (), FrameTxNotSupported)
       _ <- Either.cond(!(gasPrice.isDefined && hasDynamicFee), (), GasPriceAndDynamicFee)
       _ <- to match
         case None if blobVersionedHashes.isDefined => Left(BlobTxCreate)

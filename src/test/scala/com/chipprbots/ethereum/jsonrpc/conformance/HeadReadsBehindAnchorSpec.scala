@@ -187,7 +187,7 @@ class HeadReadsBehindAnchorSpec extends ScalaTestWithActorTestKit with AnyFlatSp
     def listAccounts: Either[KeyStoreError, List[Address]] = Right(Nil)
     def unlockAccount(address: Address, passphrase: String): Either[KeyStoreError, Wallet] = none
 
-  private object NoEstimates extends TxGasEstimator:
+  private object NoEstimates extends TxGasEstimator with com.chipprbots.ethereum.jsonrpc.NoFrameGas:
     def estimateGas(args: TxArgs, head: BlockHeader): IO[Either[JsonRpcError, BigInt]] =
       IO.raiseError(new IllegalStateException("the gas is given: nothing is estimated"))
 

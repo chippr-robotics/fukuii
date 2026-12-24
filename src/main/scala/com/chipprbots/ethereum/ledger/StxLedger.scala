@@ -364,6 +364,15 @@ class StxLedger(
       )
     }
 
+  /** eth_simulateFrameTransaction ([[FrameTxSimulation]]); `world` hands out a fresh scratch world at each call. */
+  def simulateFrameTransaction(
+      tx: FrameTransaction,
+      blockHeader: BlockHeader,
+      world: () => InMemoryWorldStateProxy,
+      gasCap: BigInt
+  ): FrameTxSimulation.Verdict =
+    FrameTxSimulation.simulate(blockPreparator, tx, blockHeader, world, gasCap)
+
   /** eth_estimateGas on the message-call path (go-ethereum `eth/gasestimator.Estimate`).
     *
     *   1. When the message pays for gas (`feeCap > 0`) the ceiling is lowered to what the sender can afford: `(balance

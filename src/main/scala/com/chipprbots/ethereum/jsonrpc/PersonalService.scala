@@ -76,6 +76,12 @@ object PersonalService:
   val PassPhraseTooShort: Int => JsonRpcError = minLength =>
     LogicError(s"Provided passphrase must have at least $minLength characters")
 
+  /** The keystore makes no proof of a frame transaction's claims (spec 039; B-1129). */
+  val FrameTxNotSigned: JsonRpcError = InvalidParams(
+    "this node does not sign frame transactions (EIP-8141): fill with eth_fillTransaction, prove the claims with a " +
+      "signer, and send with eth_sendRawTransaction"
+  )
+
   val PrivateKeyLength = 32
   val defaultUnlockTime = 300
 
@@ -213,6 +219,7 @@ class PersonalService(
         (),
         LogicError("sender not specified")
       )
+      _ <- EitherT.cond[IO](!args.isFrameTx, (), FrameTxNotSigned)
       _ <- EitherT.fromEither[IO](TxDefaults.checkSignable(args).left.map(_.toJsonRpcError))
       head <- EitherT(chainHead)
       version = if args.blobs.exists(_.nonEmpty) then BlobTxSidecar.versionAt(head) else BlobTxSidecar.Version0
@@ -225,9 +232,20 @@ class PersonalService(
 
   /** eth_fillTransaction: go-ethereum `TransactionAPI.FillTransaction` (internal/ethapi/api.go:1710-1727). Every
     * default a send would fill (blobs allowed, sidecar version by Osaka at the head), returned unsigned with its RLP.
-    * Needs no account, and, as in go-ethereum, meets no RPC fee cap.
+    * Needs no account, and, as in go-ethereum, meets no RPC fee cap. A frame transaction (EIP-8141) goes through
+    * [[FrameTxFill]].
     */
   def fillTransaction(request: FillTransactionRequest): ServiceResponse[FillTransactionResponse] =
+    if request.tx.isFrameTx then fillFrameTransaction(request.tx) else fillNonFrame(request)
+
+  private def fillFrameTransaction(args: TxArgs): ServiceResponse[FillTransactionResponse] =
+    (for
+      head <- EitherT(chainHead)
+      tx <- EitherT(FrameTxFill(args, defaultsEnv(head), gasEstimator))
+    yield FillTransactionResponse(SignTransactionResult(SignedTransaction(tx), sidecar = None))).value
+      .recover { case _: MissingNodeException => Left(JsonRpcError.NodeNotFound) }
+
+  private def fillNonFrame(request: FillTransactionRequest): ServiceResponse[FillTransactionResponse] =
     (for
       head <- EitherT(chainHead)
       sidecarConfig = TxDefaults.SidecarConfig(blobSidecarAllowed = true, BlobTxSidecar.versionAt(head))
@@ -242,7 +260,8 @@ class PersonalService(
     */
   private def send(args: TxArgs, wallet: Wallet): IO[Either[JsonRpcError, ByteString]] =
     val run: IO[Either[JsonRpcError, ByteString]] =
-      if args.isEip4844 then IO.pure(Left(LogicError("signing blob transactions not supported")))
+      if args.isFrameTx then IO.pure(Left(FrameTxNotSigned))
+      else if args.isEip4844 then IO.pure(Left(LogicError("signing blob transactions not supported")))
       else
         (for
           head <- EitherT(chainHead)
