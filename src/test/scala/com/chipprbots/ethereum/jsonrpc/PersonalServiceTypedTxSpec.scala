@@ -339,6 +339,21 @@ class PersonalServiceTypedTxSpec
     personal.signTransaction(SignTransactionRequest(args.copy(from = None), Some(passphrase))).unsafeRunSync() shouldBe
       Left(LogicError("sender not specified"))
 
+  "The signing methods" should "refuse a frame transaction and send nothing" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup(TxDefaultsSpec.eth, TxDefaultsSpec.london):
+    keyStore.unlockAccount.expects(address, passphrase).returning(Right(wallet)).anyNumberOfTimes()
+    val args: TxArgs = TxArgs(from = Some(address), frames = Some(List(FrameRequest(mode = 1, flags = 3))))
+    personal.signTransaction(SignTransactionRequest(args, Some(passphrase))).unsafeRunSync() shouldBe
+      Left(FrameTxNotSigned)
+    personal.sendTransaction(SendTransactionWithPassphraseRequest(args, passphrase)).unsafeRunSync() shouldBe
+      Left(FrameTxNotSigned)
+    personal.unlockAccount(UnlockAccountRequest(address, passphrase, None)).unsafeRunSync().isRight shouldBe true
+    personal.sendTransaction(SendTransactionRequest(args)).unsafeRunSync() shouldBe Left(FrameTxNotSigned)
+    personal.signTransaction(SignTransactionRequest(args, None)).unsafeRunSync() shouldBe Left(FrameTxNotSigned)
+    txPool.expectNoMessage()
+
   // ── eth_fillTransaction ─────────────────────────────────────────────────────
 
   "eth_fillTransaction" should "fill every default and return the transaction unsigned, without an account" taggedAs (
@@ -456,7 +471,7 @@ class PersonalServiceTypedTxSpec
     ):
       override private[jsonrpc] def suggestGasPrice(): BigInt = gasPrice
 
-    val gasEstimator: TxGasEstimator = new TxGasEstimator:
+    val gasEstimator: TxGasEstimator = new TxGasEstimator with NoFrameGas:
       def estimateGas(args: TxArgs, h: BlockHeader): IO[Either[JsonRpcError, BigInt]] =
         // stands in for the typed estimator (#1629 S3), which prices the lists: EIP-2930 2400 per address and 1900 per
         // storage key, EIP-7702 25000 per authorization (pre-Amsterdam)

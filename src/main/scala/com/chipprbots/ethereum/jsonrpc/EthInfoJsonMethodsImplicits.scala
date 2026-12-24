@@ -6,6 +6,7 @@ import org.json4s.JsonAST.*
 import org.json4s.JsonDSL.*
 
 import com.chipprbots.ethereum.domain.Address
+import com.chipprbots.ethereum.domain.FrameTransaction
 import com.chipprbots.ethereum.jsonrpc.EthInfoService.*
 import com.chipprbots.ethereum.jsonrpc.JsonRpcError.InvalidParams
 import com.chipprbots.ethereum.jsonrpc.PersonalService.FillTransactionRequest
@@ -108,7 +109,11 @@ object EthJsonMethodsImplicits extends JsonMethodsImplicits:
       def decodeJson(params: Option[JArray]): Either[JsonRpcError, FillTransactionRequest] =
         txArgsParam(params).map(FillTransactionRequest.apply)
 
-      def encodeJson(t: FillTransactionResponse): JValue = SignTransactionResult.encode(t.result)
+      def encodeJson(t: FillTransactionResponse): JValue = t.result.stx.tx match
+        // execution-apis PR-907: only `tx`. Proofs may still be missing, and the envelope without them is of another
+        // transaction, so there is no `raw`.
+        case tx: FrameTransaction => JObject("tx" -> FrameTxJson.encodeUnsigned(tx))
+        case _                    => SignTransactionResult.encode(t.result)
 
   given eth_call: (JsonMethodDecoder[CallRequest] & JsonEncoder[CallResponse]) =
     new JsonMethodDecoder[CallRequest] with JsonEncoder[CallResponse]:

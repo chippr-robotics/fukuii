@@ -6,7 +6,7 @@
 Lifecycle, vocabulary and closure procedure: [docs/development/spec-lifecycle.md](../docs/development/spec-lifecycle.md). Directories are never moved or renumbered; the Spec Kit
 scripts allocate the next number from the highest `NNN-` prefix present here.
 
-**36 specs**: Draft 5, Planned 3, Active 11, Done 10, Superseded 5, Parked 2.
+**37 specs**: Draft 5, Planned 3, Active 12, Done 10, Superseded 5, Parked 2.
 
 ## Open
 
@@ -33,6 +33,7 @@ Tasks are `done / open` boxes in `tasks.md`; a closed spec keeps its boxes as th
 | [034](./034-etc-frames-activation/spec.md) | ETC Frames Activation and Spec 032's Externally Blocked Work | Draft | 2026-12-06 | — | 1 / 10 | — | Holds the spec 032 work that waits on other teams (the Frames ECIP, core-geth, execution-apis and hive), moved here on 2026-12-06 so that spec 032 can close in 0.14.0; no part starts before its named blocker clears. |
 | [036](./036-fork-activation-banner/spec.md) | Fork Activation Banner | Draft | 2026-12-15 | targets the release before the next live fork fukuii follows (Glamsterdam on its remaining networks, Hegotá, or ETC Fork 1) | — | B-936 (cloud session zen-meitner), spec PR pending | Written after Amsterdam went live on Hoodi; the TUI presentation (User Story 3) is open for exploration before planning. |
 | [037](./037-comprehensive-and-security-testing/spec.md) | Comprehensive, Security and Protocol Testing | Active | 2026-12-17 | v0.16.0 for User Stories 1 and 2 (tag target 2026-12-22); User Stories 3 to 5 in v0.17.0 | 63 / 3 | — | Slices S0 and S2 to S10 landed (Tier 3 gates the nightly's publishing since the first green Tier 3); open: S1 (B-948, waits on the tracker token), T024 (Semgrep required after two weeks), T061 (secret scanning push test, the maintainer's). |
+| [039](./039-frame-tx-build-simulate-rpc/spec.md) | Build and Simulate Frame Transactions over JSON-RPC | Active | 2026-12-24 | — | 7 / 1 | `claude/adoring-hawking-1ub68q` (B-1151, B-1152) | Implemented for `hegota-devnet-1`; both execution-apis proposals are open pull requests, so the wire format can still change. |
 
 ## Closed
 

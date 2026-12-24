@@ -185,14 +185,16 @@ object FramePoolAdmission:
       simulator match
         case None => Left(Rejection.FrameNotYet("a validation prefix that runs code, without a prefix simulator", "P5"))
         case Some(sim) =>
-          sim
-            .simulate(tx, bounds(prefix), head)
-            .left
-            .map {
-              case FramePrefixSimulator.Failure.Trace(rule)     => Rejection.FrameTrace(rule)
-              case FramePrefixSimulator.Failure.Invalid(reason) => Rejection.FramePrefixInvalid(reason)
-            }
-            .map(Some(_))
+          simulated(sim.simulate(tx, bounds(prefix), head)).map(Some(_))
+
+  /** A simulated prefix's outcome in the pool's terms. */
+  def simulated(
+      outcome: Either[FramePrefixSimulator.Failure, FramePrefixSimulator.Dependencies]
+  ): Either[Rejection, FramePrefixSimulator.Dependencies] =
+    outcome.left.map {
+      case FramePrefixSimulator.Failure.Trace(rule)     => Rejection.FrameTrace(rule)
+      case FramePrefixSimulator.Failure.Invalid(reason) => Rejection.FramePrefixInvalid(reason)
+    }
 
   /** What the simulation needs of `prefix`. */
   def bounds(prefix: Prefix): FramePrefixSimulator.PrefixBounds =

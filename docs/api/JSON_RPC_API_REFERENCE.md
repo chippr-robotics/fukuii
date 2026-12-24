@@ -372,6 +372,67 @@ curl -X POST http://localhost:8546 \
 
 ---
 
+#### eth_fillTransaction
+
+Fills in the fields a transaction request leaves out and returns the transaction unsigned. It needs no account.
+
+**Parameters**:
+1. `Object` - The transaction request
+
+**Returns**: `Object` - `raw` and `tx`; for a frame transaction only `tx`
+
+**Frame transactions (EIP-8141, ETH from Bogotá)**: a request with `frames` is a frame transaction. It also takes
+`from` (required), `nonce`, `chainId`, `maxFee`, `maxPriorityFeePerGas` and `blobVersionedHashes`. Each frame has a
+`mode` and optionally `flags`, `target`, `executionGas`, `stateGas`, `value` and `data`. The node finds every gas limit
+that is left out.
+
+A proof frame for a protocol verifier carries its claim alone. A proof frame for a contract verifier carries zero
+bytes in place of its proof, and must give `executionGas`. Prove the claims over the filled transaction, add the
+proofs, and submit it with `eth_sendRawTransaction`. The node does not sign frame transactions. Once a proof is in the
+request, nothing may be left out.
+
+**Example**:
+```bash
+curl -X POST http://localhost:8546 \
+  -H "Content-Type: application/json" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "eth_fillTransaction",
+    "params": [{
+      "from": "0x...",
+      "frames": [
+        {"mode": "0x3", "target": "0x00000000000000000000000000000000000081a1", "data": "0x2020..."},
+        {"mode": "0x1", "flags": "0x3"},
+        {"mode": "0x2", "target": "0x...", "value": "0x1"}
+      ]
+    }]
+  }'
+```
+
+---
+
+#### eth_simulateFrameTransaction
+
+Checks a frame transaction (EIP-8141) against the mempool's rules and runs its frames, without submitting it.
+
+**Parameters**:
+1. `DATA` - The canonical transaction envelope, starting with `0x06`
+2. `QUANTITY|TAG` - Block number or tag (default `latest`)
+
+**Returns**: `Object`
+- `valid`: whether the validation prefix passes
+- `maxCost`: the most the payer can be charged, in wei
+- `prefixShape`: `SelfVerify`, `DeploySelfVerify`, `OnlyVerifyPay` or `DeployOnlyVerifyPay`
+- `payer`: the account that pays
+- `violation`: why the prefix does not pass
+- `gasUsed`, `executionStatus` (`success` or `reverted`), `frames`: what the frames did
+- `executionError`: why the frames could not run although the prefix passes
+
+A field that does not apply is absent. Before Bogotá, and on ETC, the answer is error `-32001`.
+
+---
+
 #### eth_getTransactionByHash
 
 Returns the information about a transaction requested by transaction hash.

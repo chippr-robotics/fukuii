@@ -104,8 +104,11 @@ object EthSimulateJsonMethodsImplicits extends JsonMethodsImplicits:
                 // params[0], so errors read "invalid argument 0: ...", as geth reports them. Only the shape is checked
                 // here: the field rules (CallDefaults, preCheck) run per call during the simulation, in geth's order,
                 // so a request with several faults reports the one geth reports.
-                case c: JObject => TxArgsJson.decode(c, argIndex = 0)
-                case _          => Left(InvalidParams("call must be object"))
+                case c: JObject =>
+                  TxArgsJson
+                    .decode(c, argIndex = 0)
+                    .filterOrElse(!_.isFrameTx, TxArgsError.FrameTxNotSupported.toJsonRpcError)
+                case _ => Left(InvalidParams("call must be object"))
               }
               if parsed.exists(_.isLeft) then break(parsed.collectFirst { case Left(e) => Left(e) }.get)
               Some(parsed.collect { case Right(v) => v })

@@ -418,6 +418,11 @@ case class JsonRpcController(
       handle[CapabilitiesRequest, CapabilitiesResponse](ethBlocksService.capabilities, req)
     case req @ JsonRpcRequest(_, "eth_createAccessList", _, _) =>
       handleRead[CreateAccessListRequest, CreateAccessListResponse](ethInfoService.createAccessList, req)
+    case req @ JsonRpcRequest(_, "eth_simulateFrameTransaction", _, _) =>
+      handleRead[SimulateFrameTransactionRequest, SimulateFrameTransactionResponse](
+        ethInfoService.simulateFrameTransaction,
+        req
+      )(using FrameTxJson.eth_simulateFrameTransaction, FrameTxJson.eth_simulateFrameTransaction)
     case req @ JsonRpcRequest(_, "eth_simulateV1", _, _) =>
       handleRead[EthSimulateRequest, EthSimulateResponse](ethSimulateService.ethSimulate, req)(using
         EthSimulateJsonMethodsImplicits.eth_simulateV1,

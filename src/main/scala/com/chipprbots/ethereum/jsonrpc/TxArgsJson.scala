@@ -91,6 +91,9 @@ object TxArgsJson:
       commitments <- d.opt("commitments")(d.list(_, _)(d.fixed(CommitmentLength, "kzg4844.Commitment")))
       proofs <- d.opt("proofs")(d.list(_, _)(d.fixed(ProofLength, "kzg4844.Proof")))
       authList <- d.opt("authorizationList")(d.authorizationList)
+      frames <- d.opt("frames")(d.frames)
+      frameMaxFee <- d.opt("maxFee")(d.big)
+      nonceKeys <- d.opt("nonceKeys")(d.list(_, _)(d.big))
     yield TxArgs(
       from = from,
       to = to,
@@ -114,7 +117,10 @@ object TxArgsJson:
       blobs = blobs,
       commitments = commitments,
       proofs = proofs,
-      authorizationList = authList
+      authorizationList = authList,
+      frames = frames,
+      maxFee = frameMaxFee,
+      nonceKeys = nonceKeys
     )
 
   /** Encode as a `GenericTransaction` object. Absent fields are omitted; call data is emitted once, as `input`
@@ -163,6 +169,10 @@ object TxArgsJson:
         "s" -> q(a.s)
       )
     })
+
+  /** The keys of a `FrameRequest`, lower-cased as [[foldKeys]] leaves them. */
+  private val FrameRequestKeys: Set[String] =
+    Set("mode", "flags", "target", "executiongas", "stategas", "value", "data")
 
   /** Minimal-digit hex quantity, `0x0` for zero. */
   private def q(v: BigInt): JValue = JString(s"0x${v.toString(16)}")
@@ -302,6 +312,37 @@ object TxArgsJson:
             addr <- e.req("address")((x, _) => address(x, s"$field.address"))
             keys <- e.req("storageKeys")((x, _) => list(x, s"$field.storageKeys")(hash32))
           yield AccessListItem(addr, keys.map(k => StorageKey(BigInt(1, k.toArray[Byte]))))
+        }
+      }
+
+    /** execution-apis PR-907 `FrameRequest`, which has `additionalProperties: false`: an unknown key is refused, so
+      * that a misspelled gas limit is not taken as an omitted one.
+      */
+    val frames: Dec[List[FrameRequest]] = (v, field) =>
+      objects(v, field).flatMap { entries =>
+        traverse(entries) { kv =>
+          val e = new FieldDecoder(kv, argIndex, "FrameRequest")
+          for
+            _ <- kv.keys.toList.sorted
+              .find(k => !FrameRequestKeys(k))
+              .map(k => err(s"unknown field '$k' for FrameRequest"))
+              .toLeft(())
+            mode <- e.req("mode")((x, _) => uint64(x, s"$field.mode"))
+            flags <- e.opt("flags")((x, _) => uint64(x, s"$field.flags"))
+            target <- e.opt("target")((x, _) => address(x, s"$field.target"))
+            executionGas <- e.opt("executionGas")((x, _) => uint64(x, s"$field.executionGas"))
+            stateGas <- e.opt("stateGas")((x, _) => uint64(x, s"$field.stateGas"))
+            value <- e.opt("value")((x, _) => u256(x, s"$field.value"))
+            data <- e.opt("data")((x, _) => bytes(x, s"$field.data"))
+          yield FrameRequest(
+            mode.toLong,
+            flags.fold(0L)(_.toLong),
+            target,
+            executionGas,
+            stateGas,
+            value.getOrElse(0),
+            data.getOrElse(ByteString.empty)
+          )
         }
       }
 

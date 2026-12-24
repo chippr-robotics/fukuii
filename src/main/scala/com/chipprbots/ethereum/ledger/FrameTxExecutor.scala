@@ -8,6 +8,7 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.vm.BlockAccessRecorder
 import com.chipprbots.ethereum.vm.CompletedFrame
 import com.chipprbots.ethereum.vm.EvmConfig
+import com.chipprbots.ethereum.vm.ExecutionTracer
 import com.chipprbots.ethereum.vm.FrameDefaultCode
 import com.chipprbots.ethereum.vm.FrameHalt
 import com.chipprbots.ethereum.vm.FrameJournal
@@ -96,7 +97,7 @@ private[ledger] object FrameTxExecutor:
     val config = EvmConfig.forBlock(header.number.value, header.unixTimestamp, blockchainConfig)
     if !config.eip8141Enabled then Left("frame transaction before Bogotá")
     else
-      runFrames(vm, tx, header, world0, accessRecorder, config, tx.frames.size - 1).flatMap { s =>
+      runFrames(vm, tx, header, world0, accessRecorder, config, tx.frames.size - 1, NeverAssume, None).flatMap { s =>
         s.journal.payer match
           case None => Left("no frame approved payment")
           case Some(payer) =>
@@ -136,11 +137,43 @@ private[ledger] object FrameTxExecutor:
     if !config.eip8141Enabled then Left("frame transaction before Bogotá")
     else if end < 0 || end >= tx.frames.size then Left(s"prefix end $end outside the transaction's frames")
     else
-      runFrames(vm, tx, header, world0, None, config, end)
+      runFrames(vm, tx, header, world0, None, config, end, NeverAssume, None)
         .map(s => PrefixOutcome(s.journal.payer, s.journal.senderApproved, s.world))
 
+  /** No proof frame is taken as proven: what block import, block building and the pool pass to [[runFrames]]. */
+  private val NeverAssume: Int => Boolean = _ => false
+
+  /** What frames `0 to end` did in a [[dryRun]]. `receipts(k)` is frame `k`'s own only while no later frame refilled
+    * its state gas and no atomic batch it belongs to was unrolled: read frame `end`'s, and only if it succeeded.
+    */
+  final case class DryRun(receipts: Vector[FrameReceipt], payer: Option[Address])
+
+  /** The frame loop import runs, over frames `0 to end`, for a transaction that is not signed yet (eth_fillTransaction,
+    * execution-apis PR-907; spec 039): the proof frames `assumeProof` names are taken as proven, so the frames after
+    * them see their claims. For RPC only, on a scratch world: nothing is settled or persisted. A `Left` is the
+    * transaction made invalid by one of these frames.
+    *
+    * `observer` is told how each frame ended, a failed VERIFY frame included. It is not a tracer of the VM, which would
+    * copy the stack at every opcode.
+    */
+  def dryRun(
+      vm: VMImpl,
+      tx: FrameTransaction,
+      header: BlockHeader,
+      world0: InMemoryWorldStateProxy,
+      end: Int,
+      assumeProof: Int => Boolean,
+      observer: ExecutionTracer
+  )(implicit blockchainConfig: BlockchainConfig): Either[String, DryRun] =
+    val config = EvmConfig.forBlock(header.number.value, header.unixTimestamp, blockchainConfig)
+    if !config.eip8141Enabled then Left("frame transaction before Bogotá")
+    else
+      runFrames(vm, tx, header, world0, None, config, end, assumeProof, Some(observer))
+        .map(s => DryRun(s.receipts, s.journal.payer))
+
   /** The frame loop over frames `0 to lastFrame`. Block import runs every frame (`lastFrame` the last); the pool's
-    * prefix simulation stops after the prefix.
+    * prefix simulation stops after the prefix. `assumeProof` has no default, so every caller says which it is
+    * ([[NeverAssume]] everywhere but [[dryRun]]).
     */
   private def runFrames(
       vm: VMImpl,
@@ -149,7 +182,9 @@ private[ledger] object FrameTxExecutor:
       world0: InMemoryWorldStateProxy,
       accessRecorder: Option[BlockAccessRecorder],
       config: EvmConfig,
-      lastFrame: Int
+      lastFrame: Int,
+      assumeProof: Int => Boolean,
+      observer: Option[ExecutionTracer]
   )(implicit blockchainConfig: BlockchainConfig): Either[String, Journaled] =
     val fees = config.feeSchedule
     val sender = tx.sender
@@ -166,7 +201,7 @@ private[ledger] object FrameTxExecutor:
 
     // Tracing (execution-apis PR-909): the hooks below only observe what the loop already decided; with no tracer on
     // `vm` nothing here runs and `obs` is empty, so state, gas and receipts are the same.
-    val tracer = vm.tracer
+    val tracer = observer.orElse(vm.tracer)
     val obs: Option[FrameObservation] = tracer.map(_ => new FrameObservation)
     tracer.foreach(_.onFrameTxStart(sender, coinbase, FrameTransaction.maxGas(tx)))
 
@@ -248,24 +283,26 @@ private[ledger] object FrameTxExecutor:
       val input = FrameTransaction.proofInput(f, sigHash40)
       // A protocol verifier: warm in the proof frame's own access set, evaluated natively (the same function the pool
       // asks before it reads state).
-      val holds = ProtocolVerifiers.proofFrameClaim(f, sender, sigHash40, fees.G_warm_storage_read).getOrElse {
-        if charge > f.executionLimit then false
-        else
-          val gasLeft = f.executionLimit - charge
-          if precompiles.contains(target) then false
+      val holds = assumeProof(i) || ProtocolVerifiers
+        .proofFrameClaim(f, sender, sigHash40, fees.G_warm_storage_read)
+        .getOrElse {
+          if charge > f.executionLimit then false
           else
-            val code = s.world.getCode(target)
-            // Empty code: the default code reverts in a proof frame. A delegation indicator halts, an EIP-7851
-            // `0xef0101` one included (execution-specs `verify_claim`: the widened `is_valid_delegation`).
-            if code.isEmpty || config.isDelegationIndicator(code) then false
+            val gasLeft = f.executionLimit - charge
+            if precompiles.contains(target) then false
             else
-              BlockAccessRecorder.account(accessRecorder, target)
-              val ctx =
-                context(s, i, FrameTransaction.EntryPoint, target, gasLeft, 0, input, 0, true, true, access + target)
-              val result = vm.run(ctx)
-              obs.foreach(_.entered(result.error, result.returnData))
-              result.error.isEmpty
-      }
+              val code = s.world.getCode(target)
+              // Empty code: the default code reverts in a proof frame. A delegation indicator halts, an EIP-7851
+              // `0xef0101` one included (execution-specs `verify_claim`: the widened `is_valid_delegation`).
+              if code.isEmpty || config.isDelegationIndicator(code) then false
+              else
+                BlockAccessRecorder.account(accessRecorder, target)
+                val ctx =
+                  context(s, i, FrameTransaction.EntryPoint, target, gasLeft, 0, input, 0, true, true, access + target)
+                val result = vm.run(ctx)
+                obs.foreach(_.entered(result.error, result.returnData))
+                result.error.isEmpty
+        }
       if holds then Right(FrameReceipt(FrameReceipt.Success, f.executionLimit, 0, Nil))
       else Left(s"proof frame $i: the claim does not hold")
 
@@ -453,8 +490,10 @@ private[ledger] object FrameTxExecutor:
           val snapshot = if batchStart(i) then Some(s) else batchSnapshot
           frameStarted(i, f)
           run(s, i, f) match
-            case Left(why)                                         => Left(why)
-            case Right((_, _, true)) if f.mode == Frame.ModeVerify => Left(s"VERIFY frame $i failed")
+            case Left(why) => Left(why)
+            case Right((_, receipt, true)) if f.mode == Frame.ModeVerify =>
+              if observer.isDefined then frameEnded(i, receipt)
+              Left(s"VERIFY frame $i failed")
             case Right((_, receipt, true)) if inBatch(i) =>
               frameEnded(i, receipt)
               // Unroll the batch: back to its start, executed frames keep status and execution gas with no logs and no
