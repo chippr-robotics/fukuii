@@ -57,6 +57,9 @@ enum UnavailableCause:
     */
   case IndexBytes(reached: Long, limit: Long)
 
+  /** The node is an archive, and the block is below `first`, the lowest block whose state its history serves. */
+  case BeforeHistory(first: BigInt)
+
 /** A write of the head was refused, with nothing written, because another thread's adoption holds the head (spec 018
   * C4e part 4, B-294, B-462): it moves the head to a branch and commits the branch in place, and may move it back. It
   * is no fault of this node's state and no verdict on any block: the writer asks again once the adoption has ended. So

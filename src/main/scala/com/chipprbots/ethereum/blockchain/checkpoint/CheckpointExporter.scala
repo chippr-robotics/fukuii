@@ -227,6 +227,8 @@ final class CheckpointExporter(
       case Some(UnavailableCause.RecordsReach(atMost)) =>
         s"${lead}the changeset records are followed at most $atMost blocks " +
           s"back from it, and no further: $detail"
+      case Some(UnavailableCause.BeforeHistory(first)) =>
+        s"${lead}this archive's state history begins at block $first: $detail"
       case None if where.nonEmpty => s"$where: $detail"
       case None                   => detail
 

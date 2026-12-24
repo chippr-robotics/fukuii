@@ -54,6 +54,10 @@ private[pathstate] object StateHistory:
     val code = positionCode(position)
     ByteBuffer.allocate(code.length + HeightLength).put(code).putLong(height.toLong).array()
 
+  /** Above the key of every row of `position`, and below that of any other position's that is above it. */
+  def endOf(position: PositionKey): Array[Byte] =
+    positionCode(position) ++ Array.fill[Byte](HeightLength + 1)(0xff.toByte)
+
   /** The value of a row: the node whole, or nothing where there was no row. */
   def value(prior: Option[ByteString]): Array[Byte] = prior match
     case None => Array.emptyByteArray
@@ -122,6 +126,14 @@ final private[pathstate] class StateHistory(dataSource: DataSource):
           }
         )
     }
+
+  /** The value of the first row of `position` above `height`: what the position held after the block at `height`.
+    * `None` when no block above it changed the position: the live row is what it held (data-model 15.2). One bounded
+    * seek.
+    */
+  def firstAbove(position: PositionKey, height: BigInt): Option[Array[Byte]] =
+    val namespace = if position.owner.isEmpty then accounts else storage
+    dataSource.firstInRange(namespace, key(position, height + 1), endOf(position)).map(_._2)
 
   /** True when neither family holds a row: one seek each. */
   def isEmpty: Boolean =

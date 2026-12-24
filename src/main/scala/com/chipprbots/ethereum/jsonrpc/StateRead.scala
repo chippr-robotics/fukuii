@@ -12,6 +12,7 @@ import com.chipprbots.ethereum.db.storage.pathstate.StaleStateViewException
 import com.chipprbots.ethereum.db.storage.pathstate.StateBusy
 import com.chipprbots.ethereum.db.storage.pathstate.StateFault
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
+import com.chipprbots.ethereum.db.storage.pathstate.UnavailableCause
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
@@ -182,8 +183,9 @@ object StateRead extends Logger:
     * a method, and must not give it for a state that could not be read.
     */
   def isStateError(error: JsonRpcError): Boolean =
-    error == JsonRpcError.StateNotHeld || error == JsonRpcError.StateBusy || error == JsonRpcError.StateMoved ||
-      error == JsonRpcError.HeadBusy
+    error == JsonRpcError.StateBusy || error == JsonRpcError.StateMoved || error == JsonRpcError.HeadBusy ||
+      // also with where an archive's history begins ([[JsonRpcError.stateBeforeHistory]])
+      (error.code == JsonRpcError.StateNotHeld.code && error.message.startsWith(JsonRpcError.StateNotHeld.message))
 
   /** The refusals said at INFO: one a second for each kind, so that the many that ask again do not hide the few that
     * say a state is not held, nor a prune hide an anchor that moved (B-597).
@@ -204,7 +206,11 @@ object StateRead extends Logger:
       // another thread's adoption is moving the head (B-462): nothing was written, ask again
       case _: StateBusy                                  => JsonRpcError.HeadBusy
       case refused: StateUnavailable if refused.askAgain => JsonRpcError.StateBusy
-      case _                                             => JsonRpcError.StateNotHeld
+      case refused: StateUnavailable =>
+        refused.cause match
+          case Some(UnavailableCause.BeforeHistory(first)) => JsonRpcError.stateBeforeHistory(first)
+          case _                                           => JsonRpcError.StateNotHeld
+      case _ => JsonRpcError.StateNotHeld
 
 /** At most one line a period for each kind of line: the kinds are told by a key, and a key that comes when `maxKinds`
   * are known shares the key `other`, so that what keys are made of cannot grow the table without bound.

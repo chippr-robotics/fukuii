@@ -264,13 +264,17 @@ final class StateMoveLog(
   * reads does not change when a layer is promoted to the disk or dropped: the rows under it stay those of its [[base]]
   * through the log of moves, for as long as the log reaches back. The view of a block '''behind the anchor''', or of a
   * block on a fork that left the anchor's chain there, has a '''reverse index''' behind its layers: what that block's
-  * state held at every position the blocks after it changed, from their records.
+  * state held at every position the blocks after it changed, from their records. '''On an archive''' a reader's view of
+  * a block behind the anchor is its [[PastState]] instead, out of the state history, and reads through nothing else.
   *
   * @param createdAt
   *   the even epoch at which the view was made
   * @param forward
   *   the layers between this view's state and the state they stand on (the disk's, or the one the index gives), newest
   *   first; none for the view of the anchor or of a block behind it
+  * @param past
+  *   the block's state in the history of an archive. Such a view gives verified nodes through it, and no position's
+  *   bytes unverified ([[read]] refuses)
   */
 final class StateView private[pathstate] (
     val block: BlockRef,
@@ -278,7 +282,8 @@ final class StateView private[pathstate] (
     clock: StateClock,
     rows: PathNodeStorage,
     forward: List[ForwardLayer] = Nil,
-    reverse: Option[ReverseIndex] = None
+    reverse: Option[ReverseIndex] = None,
+    past: Option[PastState] = None
 ):
 
   /** The block whose state the disk held when the view was made: what the rows under everything else are the state of.
@@ -286,8 +291,18 @@ final class StateView private[pathstate] (
     */
   val base: BlockRef = reverse.map(_.from).getOrElse(forward.lastOption.fold(block)(_.parent))
 
-  /** Whether this view reads through anything but the rows: forward layers, a reverse index, or both. */
-  def layered: Boolean = forward.nonEmpty || reverse.nonEmpty
+  /** Whether this view reads through anything but the rows: forward layers, a reverse index, or both; or the history.
+    */
+  def layered: Boolean = forward.nonEmpty || reverse.nonEmpty || past.nonEmpty
+
+  /** The state history this view reads through, when it does. */
+  private[pathstate] def ofThePast: Option[PastState] = past
+
+  private def refuseUnverified(): Unit =
+    if past.nonEmpty then
+      throw new IllegalStateException(
+        s"The view of block ${block.show} reads the state history, which gives a node by its hash and no position's bytes"
+      )
 
   /** What position `p` held in this view's state: the stored node's RLP, or `None` for no row.
     *
@@ -311,6 +326,7 @@ final class StateView private[pathstate] (
     * the row as the base held it is the answer ([[fromDisk]]).
     */
   private[pathstate] def aboveDisk(p: PositionKey): Option[(Option[Array[Byte]], StateView.Source)] =
+    refuseUnverified()
     // the anchor's view, which every block of a node that follows the head is executed on, has nothing to look through
     if forward.isEmpty && reverse.isEmpty then None
     else
@@ -319,7 +335,9 @@ final class StateView private[pathstate] (
         case None         => reverse.flatMap(_.lookup(p)).map(held => (held.map(_.toArray), StateView.Source.Index))
 
   /** The row at `p` as this view's base held it: the row now, or what the log of moves says was there before. */
-  private[pathstate] def fromDisk(p: PositionKey): Option[Array[Byte]] = onDiskAsOfBase(p)
+  private[pathstate] def fromDisk(p: PositionKey): Option[Array[Byte]] =
+    refuseUnverified()
+    onDiskAsOfBase(p)
 
   /** Whether nothing has moved since this view was made: its reads of the disk are of the rows as they are now. */
   private[pathstate] def unmoved: Boolean = clock.epoch == createdAt
@@ -351,7 +369,7 @@ final class StateView private[pathstate] (
     * any other view it only means the disk has moved on.
     */
   def isAnchorViewNow: Boolean =
-    forward.isEmpty && reverse.isEmpty && clock.epoch == createdAt && clock.anchor.contains(block)
+    !layered && clock.epoch == createdAt && clock.anchor.contains(block)
 
   /** The forward layers this view reads through, newest first. */
   private[pathstate] def layers: List[ForwardLayer] = forward

@@ -573,7 +573,7 @@ final class PathStateStorage(
       // holds: at the look at the anchor the view itself is made from, so that whoever counts such views counts exactly
       // those that are made
       notTheAnchor: BlockRef => Unit = _ => (),
-      // a reader of the chain the disk is on ([[viewBehind]]): a block that forward layers lead to is refused as soon
+      // a reader of the chain the disk is on ([[viewByTheRecords]]): a block that layers lead to is refused as soon
       // as the layers are found, before an index is built for a fork the reader would never be handed
       layersRefused: Boolean = false
   ): StateView =
@@ -782,11 +782,14 @@ final class PathStateStorage(
   def throwawayInScope(block: BlockRef): MptStorage = PathMptStorage.throwaway(viewInScope(block), nodeCache)
 
   private def viewInScope(block: BlockRef): StateView =
+    val archive = isArchive
     def counted(anchor: BlockRef): Unit = ReadScope.ambient match
       case None =>
         throw new StateUnavailable(
           s"the state of block ${block.show} is not the state the disk holds, and this caller reads no other"
         )
+      // read out of the history, which holds no index: nothing to count (data-model 15.9)
+      case Some(_) if archive => ()
       case Some(scope) =>
         val (pool, cap) =
           if isNearHead(anchor, block) then (nearReads, settings.maxReadsNearHead)
@@ -810,13 +813,103 @@ final class PathStateStorage(
           )
     // Counted when the view finds the block is not the one the disk holds, and before it reads a record for it: one
     // more than may be is refused before it costs a walk.
-    viewBehind(block, Reader.Rpc, counted)
+    if archive then viewOfThePast(block, counted) else viewByTheRecords(block, Reader.Rpc, counted)
+
+  /** Whether this datadir has a state history, which its readers then read behind the anchor ([[ArchiveStart]]). */
+  private def isArchive: Boolean = appState.getArchiveStart().isDefined
+
+  /** The view of the anchor, or of a block behind it on its own chain, for a reader: through the history on an archive,
+    * through the changeset records otherwise.
+    */
+  private def viewBehind(block: BlockRef, reader: Reader): StateView =
+    if isArchive then viewOfThePast(block) else viewByTheRecords(block, reader)
+
+  /** The view of the anchor, or on an archive of any block behind it from the one its history begins at, however far
+    * behind: it is read as it is needed ([[PastState]]), so opening it is one seek for the root.
+    *
+    * '''The root is the check that the block is on the chain the disk is on''' (data-model 15.2): the state read at its
+    * height must be the one its header names. No index of blocks by number is asked, and no window of ancestors.
+    *
+    * @throws StateUnavailable
+    *   for a block above the anchor, one that is not on its chain, and one below the beginning of the history, which is
+    *   named ([[UnavailableCause.BeforeHistory]])
+    */
+  private def viewOfThePast(
+      block: BlockRef,
+      notTheAnchor: BlockRef => Unit = _ => (),
+      triesLeft: Int = ViewTries
+  ): StateView =
+    if lock.isHeldByCurrentThread then
+      throw new IllegalStateException(
+        s"A view of block ${block.show} cannot be made by the holder of the state lock " +
+          s"('${lock.holder.getOrElse("?")}'): it waits for the batch that is being written"
+      )
+    refuseIfFaulted()
+    val (epoch, held) = clock.awaitRest()
+    def refused(why: String, cause: Option[UnavailableCause] = None): Left[StateUnavailable, StateView] =
+      Left(new StateUnavailable(s"the state of block ${block.show} is not held: $why", cause = cause))
+    val made: Either[StateUnavailable, StateView] = held match
+      case None          => refused("there is no state anchor")
+      case Some(`block`) => Right(new StateView(block, epoch, clock, rows))
+      case Some(anchor) =>
+        notTheAnchor(anchor)
+        appState.getArchiveStart() match
+          case None => refused("the state history was given up")
+          case Some(start) if block.number < start.number =>
+            refused(
+              s"this node's state history begins at block ${start.show}",
+              Some(UnavailableCause.BeforeHistory(start.number))
+            )
+          case Some(_) if block.number >= anchor.number =>
+            refused(s"the disk holds ${anchor.show}, and the block is not below it")
+          case Some(_) =>
+            val past = new PastState(block, clock, rows, history, pastWatcher)
+            if past.hasTheRoot then Right(new StateView(block, epoch, clock, rows, past = Some(past)))
+            else refused(s"the disk holds ${anchor.show}, and the block is not of its chain")
+    // what was read is one observation only if no batch began meanwhile, also what refuses
+    if clock.epoch == epoch then made.fold(throw _, identity)
+    else if triesLeft > 0 then
+      told("a view made again")(settings.observer.viewRetried())
+      viewOfThePast(block, notTheAnchor, triesLeft - 1)
+    else
+      told("a view that could not be made")(settings.observer.viewStale())
+      throw new StaleStateViewException(
+        block,
+        epoch,
+        clock.epoch,
+        "the disk moved on each time a view of it was being made"
+      )
+
+  /** What the reads of the history tell: the metrics, and a fault at most once a second in the log, since each repeats
+    * with every request that meets it.
+    */
+  private val pastWatcher: PastState.Watcher = new PastState.Watcher:
+    private val quietUntil = new java.util.concurrent.atomic.AtomicLong(Long.MinValue)
+
+    override def sought(live: Boolean): Unit =
+      told("a read of the state history")(settings.observer.historySought(live))
+
+    override def fault(block: BlockRef, position: PositionKey, fault: PastState.Fault): Unit =
+      // only a state that began with a sync has holes: one executed from its genesis was whole
+      val hole = fault == PastState.Fault.Nothing && appState.getStateOrigin().isDefined
+      told("a fault of the state history")(settings.observer.historyFault(hole))
+      val (now, quiet) = (settings.nowMillis(), quietUntil.get)
+      if now >= quiet && quietUntil.compareAndSet(quiet, now + 1000) then
+        val why = fault match
+          case PastState.Fault.Nothing      => "no node is there, where one is named"
+          case PastState.Fault.Damaged(why) => why
+        val what = s"[STATE-HISTORY] The state of block ${block.show} cannot be read in ${position.show}: $why"
+        if hole then
+          log.warn(
+            s"$what. Most likely the sync this state began with left it out. The read is refused, and repairs nothing"
+          )
+        else log.error(s"$what. The read is refused; the state of the head is not concerned")
 
   /** The view of the anchor, or of a block behind it on its own chain, for a reader. A block that forward layers lead
     * to is refused when they are found, before any index is built for it (B-239): on a fork that index would be built
     * for a view the reader is never handed.
     */
-  private def viewBehind(block: BlockRef, reader: Reader, notTheAnchor: BlockRef => Unit = _ => ()): StateView =
+  private def viewByTheRecords(block: BlockRef, reader: Reader, notTheAnchor: BlockRef => Unit = _ => ()): StateView =
     val view = viewOf(block, Some(reader), notTheAnchor = notTheAnchor, layersRefused = true)
     // refused in viewOf already; checked again so that no view through a layer is ever handed to a reader
     if view.layers.nonEmpty then
@@ -1696,6 +1789,15 @@ final class PathStateStorage(
       "batch. Test mode's new genesis is for the states test mode makes; use another data directory."
 
   /** `tell`, whose failure is the observer's own: it is logged, and changes nothing of the commit it was told of. */
+  /** The history rows a batch wrote, and their bytes with their keys: nothing without a history. */
+  private def toldOfHistory(written: Seq[DataSourceUpdateOptimized]): Unit =
+    val rows = written.iterator.map(_.toUpsert.size.toLong).sum
+    if rows > 0 then
+      told("the history rows written") {
+        val bytes = written.iterator.flatMap(_.toUpsert).map((key, value) => key.length.toLong + value.length).sum
+        settings.observer.historyWritten(rows, bytes)
+      }
+
   private def told(what: String)(tell: => Unit): Unit =
     try tell
     catch case NonFatal(e) => log.warn(s"The observer of the state's commits failed on $what: $e")
@@ -2016,6 +2118,11 @@ final class PathStateStorage(
 
   // the gauge of the open attempt's age reads this store, by its own clock (B-462)
   told("the age of the open attempt")(settings.observer.attemptAgeOf(() => oldestAttemptAgeMillis))
+
+  // and the one of where the history begins reads AppState when it is asked
+  told("where the history begins")(
+    settings.observer.historyBeginsAt(() => appState.getArchiveStart().map(_.number))
+  )
 
   /** Whether an attempt holds the records right now ([[withRecordsHeld]]), read without a lock: for a caller that would
     * undo work of its own before a clear that is then refused (B-465). The clear's own check, under the state lock, is
@@ -2501,8 +2608,9 @@ final class PathStateStorage(
           appState.putArchiveStart(ArchiveStart.at(lowest)).updates
         case _ => Nil
 
+    val historyUpdates = history.updates(built.history)
     val updates: Seq[DataUpdate] =
-      extra.toSeq.flatMap(_.updates) ++ rows.rowUpdates(built.written) ++ history.updates(built.history) ++
+      extra.toSeq.flatMap(_.updates) ++ rows.rowUpdates(built.written) ++ historyUpdates ++
         lowered ++ changesetUpdates ++
         importEnded(chunk.head, prunedTo, finalized) ++
         appState.putStateAnchor(chunk.head).updates
@@ -2517,6 +2625,7 @@ final class PathStateStorage(
     if preBytes > settings.maxMovePreBytes then clock.inFlightBarrier(chunk.head)(dataSource.update(updates))
     else clock.inFlight(StateMove(chunk.head, built.before))(dataSource.update(updates))
     val nanos = System.nanoTime() - started
+    toldOfHistory(historyUpdates)
 
     // A look at some of what was written. It cannot fail unless the store wrote other bytes than it was given, and
     // then nothing more is written to it, and no state is given out: the caller says so once what is kept in memory
@@ -2662,6 +2771,8 @@ final class PathStateStorage(
         settings.maxMovePreBytes
     then clock.inFlightBarrier(block)(dataSource.update(updates))
     else clock.inFlight(StateMove(block, before))(dataSource.update(updates))
+    val nanos = System.nanoTime() - started
+    toldOfHistory(historyUpdates)
 
     CommitOutcome.Applied(
       Commit(
@@ -2674,7 +2785,7 @@ final class PathStateStorage(
         unlistedOwners = finalised.unlisted,
         prunedHeights = prunedHeights,
         prunedTo = prunedTo,
-        nanos = System.nanoTime() - started,
+        nanos = nanos,
         recorded = record.isDefined
       )
     )
@@ -3184,6 +3295,20 @@ object PathStateStorage:
       * once, when the store is made (B-462).
       */
     def attemptAgeOf(ageMillis: () => Option[Long]): Unit = ()
+
+    /** A batch wrote `rows` rows of an archive's state history, `bytes` with their keys. */
+    def historyWritten(rows: Long, bytes: Long): Unit = ()
+
+    /** A node of a state behind the head was looked for in the history; `live` when no block had changed it since, and
+      * the live row was read too.
+      */
+    def historySought(live: Boolean): Unit = ()
+
+    /** A node of a state the history serves is not found: a `hole` of the sync the state began with, or damage. */
+    def historyFault(hole: Boolean): Unit = ()
+
+    /** How to read the lowest block whose state the history serves, none on a node that is no archive: told once. */
+    def historyBeginsAt(first: () => Option[BigInt]): Unit = ()
 
   object CommitObserver:
     val Silent: CommitObserver = new CommitObserver {}
