@@ -1282,3 +1282,38 @@ set again on 2026-11-30 (T293 done, T343 added), and the totals include them.
 | 19 | C9a | 37 | 1 | 36 | 16 | 23 | US9 30 |
 | 20 | C9b | 14 | 0 | 14 | 6 | 7 | US9 11 |
 | | **Total** | **343** | **197** | **146** | **133** | **169** | |
+
+## B-1149: the state history of an archive node (1.0.0, added 2026-12-24)
+
+Design: data-model.md section 15. Three PRs, in this order; none is started. The totals above do not count these tasks.
+Every PR: tests first and failing first, `sbt pp` and `sbt formatCheck`, a changelog fragment, `Backlog: B-1149`. `beacon` and `forge` answer
+15.12 **before** PR 1 is written, because PR 1 fixes the format.
+
+### PR 1: the format and everything that writes it (one-way door; signed by `vault`, `beacon`, `forge`)
+
+Archive reads still go through the records after this PR, and every record is still kept.
+
+- [ ] T344 [P] Amend spec.md NG-6, OQ-3 and the `archive` half of FR-033 to section 15, with a decision-log line (the user, 2026-12-24).
+- [ ] T345 [P] Tests: golden vectors of keys and values from a generator that shares no code with the codec; order, contiguity and prefix-freedom over random positions; reserved value bytes refused.
+- [ ] T346 Tests: the writer against a full-copy oracle over random chains, with replaced tries (15.13), reorganisations by all three routes, chunked moves, kills, and the import's write-back buffer.
+- [ ] T347 `Namespaces` `y` and `z` in `nsSeq`; the history codec; column-family options (15.10); the bounded seek in `DataSource`, `RocksDbDataSource`, `WriteBackDataSource` and `EphemDataSource`.
+- [ ] T348 The write rule (15.3) in `commitInPlace` and `MoveBatch`: priors from the rows, no deletion of a replaced trie, the undo record complete. `basic` byte-identical, held by the existing fixture.
+- [ ] T349 `state.archive`, the start rules and refusals of 15.8, `drop-history`; `y`, `z` and the key in every clear and in the "already holds" checks.
+- [ ] T350 The fixture `database-format-1-archive/` and its spec; data-model 4.4's list of covered families.
+- [ ] T351 **Measure before merge**: archive import of ETH 0 to 1.0M (time, size of `y` and `z`, bytes written) and 5,000 blocks at 2.42M (priors per block, compressed size); block size 16 against 32 KiB; the owner prefix filter on and off. If neighbouring versions do not compress, decide on the delta value **before** merging. Replace the estimates of 15.10 with the figures.
+
+### PR 2: reading and serving (after PR 1)
+
+- [ ] T352 Tests: the read rule against the oracle at every height; the root check; a commit and a reversal between the seek and the live read; faults never placed on the anchor's row.
+- [ ] T353 The history view beside `StateView`; `PathStateStorage.viewBehind` and `viewInScope` use it in archive mode, with no permit; `stageOf` is untouched.
+- [ ] T354 RPC tests at depth for every method group of 15.9, `eth_getProof` verified against the header; the answer below the beginning. **[conduit]**
+- [ ] T355 Metrics: history rows and bytes written per block, seeks and live fallbacks per read, faults, the first block served. Log tag `[STATE-HISTORY]`.
+- [ ] T356 Live: the deep-read gate of 15.13.
+
+### PR 3: fewer records, and guarding the archive (after PR 2)
+
+- [ ] T357 `state.archive.record-blocks`; retention and the offline import's record skipping under `archive`; tests with a reorganisation of 7,000 blocks and one above the bound.
+- [ ] T358 `state.archive.allow-clear`: an escalation does not clear an archive; tests on both chains. **[beacon, forge]**
+- [ ] T359 The ancestor window at constant cost per commit, in both modes; delete `state.archive.view-reach` and refuse a configuration that sets it.
+- [ ] T360 Operator documentation: choosing archive, what a SNAP-synced archive holds, disk figures from T351, going back to `basic`.
+- [ ] T361 Live: import ETH 0 to 1.0M again with PR 3, the deep-read gate again, and database size and import time against T351.

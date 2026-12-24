@@ -76,6 +76,7 @@ would need a journal and re-execution after a crash and would break "a block's s
 | `t` `StateTriePathNamespace` | `HP(path)` | node RLP | Unchanged encoding, now **live state**. Written by SNAP, healing and, after hand-off, by block commits. |
 | `u` `StorageTriePathNamespace` | `owner(32) ++ HP(path)` | node RLP | As `t`. `owner` is `keccak256(address)`. |
 | `v` **new** `StateChangesetNamespace` (byte `v`; taken today: `r h b n c w s k i f l m d a g q p t u j`) | `kind(1) ++ number(8, BE) ++ blockHash(32)` | undo or redo record (section 4) | **New.** Created empty on first start (RocksDB opens with `setCreateMissingColumnFamilies`, as for BlockAccessList in 0.9.0: `Namespaces.scala:53-55`). |
+| `y`, `z` **new** (B-1149) | a position and a height (15.1) | what the row of `t` or `u` held before that block | **Archive only**, empty under `basic`. Section 15. |
 | `s` AppState | `state.anchor`, `state.layout` (section 5) | strings | **New keys**, same string-valued convention as `BestBlockHash` (`AppStateStorage.scala:677-723`). |
 | `n` `NodeNamespace` | node hash | wrapped node, `sn`/`dr`/`bd` rows | **Retired as a state family.** Nothing writes or reads it (genesis goes to `t`/`u`, 5.4). The namespace stays in `Namespaces.nsSeq` as an empty column family, because RocksDB must be opened with every family a datadir has; no datadir created by this layout has rows in it. |
 | `d` `FlatSlotNamespace`, `a` `FlatAccountNamespace` | unchanged | unchanged | Written by SNAP only, frozen at hand-off, never read by execution (research F3). Unchanged by this track. |
@@ -401,6 +402,8 @@ whoever commits it. A node refuses to start while it is there, unless `state.imp
 `admin_importChain`, sync and the Engine API write every record.
 
 ### 4.6 The two pruning modes on the unified layout (both chains)
+
+*(B-1149, 2026-12-24: for `archive`, section 15 replaces what this section says of reach, of views and of keeping every record. Design, not built.)*
 
 `basic` and `archive`. **`pruning.mode = "inmemory"` is retired** (user decision, 2026-11-06, which reverses the earlier "keep all
 three"): it is **rejected at start on both chains** with a message naming the mode and the two that remain, with no deprecation
@@ -1219,7 +1222,7 @@ fukuii.state {
     max-view-age-moves = 8
   }
   move { max-blocks-per-batch = 256 }        # deep moves are chunked, each chunk atomic (4.6, 7.3)
-  archive  { view-reach = 1024 }             # blocks a VIEW reaches under pruning.mode = archive; moves are unbounded
+  archive  { view-reach = 1024 }             # blocks a VIEW reaches under pruning.mode = archive; moves are unbounded. Replaced by 15.8 (B-1149)
   recovery {
     max-blocks = ${pruning.history}          # blocks a local re-execution may cover (Part 2, D)
     max-catch-up = 8192                      # blocks above the head a PoS node catches up over in place after a hand-off; never less than max-blocks (C5a)
@@ -2096,3 +2099,356 @@ The decisions made since, slice by slice, are in plan.md's "Decision log".
     (`state.recovery.escalation-cooldown`, 6 h, counted in a metric), and a loop guard (a branch that caused an escalation and
     is offered again after the re-SNAP, now `ReorgTooDeep(Pivot)`, is dropped at ERROR level and does not escalate again). The
     runbook says so. EG-14 induces one escalation and asserts the unattended recovery.
+
+---
+
+## 15. The state history of an archive node (B-1149)
+
+**Status** (2026-12-24): design, no code. The user decided on 2026-12-24 that an archive node of 1.0.0 answers for the state of
+any block it has executed, at any depth, through a history keyed by trie position and height. This section is that format. It
+ships in 1.0.0 and falls under 4.4 from then on. Author: `vault`; `beacon` and `forge` have not reviewed it (15.12).
+
+It supersedes, for `pruning.mode = "archive"`: the `archive` row of the table in 4.6 and its "Archive reach" paragraph, the key
+`state.archive.view-reach` (10), and in spec.md NG-6, OQ-3 and the `archive` half of FR-033 (amended by T344). `basic` keeps
+everything it does today, byte for byte.
+
+**What was measured** (2026-12-24, `4912847272`, ETH 0 to 1.0M, offline import):
+
+| | `basic` | `archive` |
+| --- | --- | --- |
+| Import | 1,283 s | 2,135 s |
+| Database | 1,148 MB | 6,571 MB |
+| CF `v` | 20 MB | about 5.4 GB; 5.1 GB raw became 4.2 GB on disk by block 0.9M (LZ4 leaves 82%), written once (no compaction rewrite) |
+
+Reading behind the head merges every record between the two blocks (`ReverseIndex`). With the default heap, the
+first reads after a start (depths 100 to 10,000) timed out at 20 s, 100,000 took 9.6 s, and 250,000 and deeper were refused (`maxReverseIndexBytes`, 64 MiB).
+
+### 15.1 Layout
+
+A row says **what a position held before a block changed it**, not what the block left there.
+
+| CF | Key | Value |
+| --- | --- | --- |
+| `y` `AccountTrieHistoryNamespace` | `len(1) ++ HP(path) ++ height(8, BE)` | the row of CF `t` at that position before block `height` |
+| `z` `StorageTrieHistoryNamespace` | `owner(32) ++ len(1) ++ HP(path) ++ height(8, BE)` | the row of CF `u` at that position before block `height` |
+
+`HP(path)` is the live row's key (section 2), 1 to 33 bytes; `len` is its length. The letter `x` is reserved by spec 025.
+
+**Value.** Empty: there was no row. First byte `0xc0` or above: the node's RLP in full, as in the live row (a stored node is always an
+RLP list). First bytes `0x00` to `0xbf` are reserved, for example for a delta against the neighbouring version. A reader refuses
+them, so the first use of one raises `db.format` and is an in-place upgrade. No checksum: a node is checked by the hash its parent
+names, and RocksDB checks its blocks.
+
+**Why the length byte.** `HP(path) ++ height` alone is ambiguous in order: the root's key `00` is a prefix of `00 00`, the key of path
+`[0,0]`, so the rows of one would lie between the versions of the other. With `len` in front, two different positions either differ
+in the first byte or have equal length and differ within it. So no position's code is a prefix of another's; the owner is of
+fixed length and changes nothing. **All versions of a position are contiguous**, in height order.
+
+**Why the superseded version, and not the version a block left.**
+- *A state begins with nothing to write.* A genesis, a SNAP pivot and a checkpoint need no history rows. If a row held what its
+  block left, every position untouched since the start would need a base row: a second copy of the whole state.
+- *The current version is not duplicated.* It is in `t` or `u` only. The live read path and its writes are unchanged.
+- *A write needs what the commit already has*: the prior, which the undo record lists.
+- *A row can be dropped on its own.* The row at height `N` serves blocks below `N` only. A later release that keeps a bounded history
+  can delete it knowing nothing of other rows.
+
+**Why the height is big-endian and not inverted.** The read wants the *earliest change after* `H`, which is a forward seek. Inverted
+heights serve "the newest at or below `H`", which is the other row meaning.
+
+### 15.2 The read
+
+For position `p` in the state of block `H`, with the disk at anchor `A`, `H < A`:
+
+```
+1. seek the first key >= code(p) ++ BE(H + 1), bounded above by code(p) ++ ff*8
+2. found:      its value is the answer (empty: no row)
+3. not found:  the live row at p is the answer
+```
+
+**Proof.** Let `P_N` be the content of the live rows after block `N`'s batch. The writer's rule (15.3) is that block `N` writes a row at
+`(p, N)` exactly when `P_N(p)` differs from `P_(N-1)(p)`, holding `P_(N-1)(p)`. Let `M` be the least height above `H` with a row at `p`.
+Then `p` did not change in `H+1 .. M-1`, so `P_H(p) = P_(M-1)(p)`, which is the row at `M`. If there is no such `M`, `p` did not change
+after `H` and `P_H(p) = P_A(p)`, the live row. So the read gives `P_H` at every position. When `H` was the head, every node its state
+root leads to was in `P_H` at its position: that is the invariant execution relied on. What else `P_H` holds (leftovers of replaced
+tries, stale sync rows) is named by no parent and never reached.
+
+**Each answer is also checked.** The trie knows the hash it wants, and a node that does not hash to it is not returned. Starting from
+the header's `stateRoot`, a history read can fail, but it cannot return a wrong state.
+
+**Opening a view of block `B` at height `H`:**
+- `B` is the anchor: today's view, with no history. This is the at-head fast path.
+- `B` is above the anchor, or held as a forward layer: as today.
+- `H` is below where the history begins (15.8): `StateUnavailable`, naming that block.
+- Otherwise the root row is read at `H` and must hash to `B.stateRoot` (or be absent for `EmptyRootHash`). If not, `B` is not on the
+  chain the disk is on: `StateUnavailable`. **This is the canonical check.** It needs neither the canonical index, which 7.0 forbids
+  a state plan to trust, nor a window of ancestors. A side block with the same state root as the canonical one is served, correctly:
+  one root is one state.
+
+**Concurrency.** A commit or a reversal may land between steps 1 and 3. The rule is: the epoch is read before step 1; an answer that
+hashes to what is wanted is returned whatever the epoch did, since content is fixed by its hash. Otherwise, if the epoch moved, the
+read is made again (at most 8 times), and then the root is checked again at `H`. Root gone: `StaleStateViewException`, and the caller
+asks anew. Root still there and the epoch at rest: the history has a hole or a damaged row.
+A fault of a history view is **never** a `CorruptNodeException` and never a `MissingNodeException` with a position. Those lead to a
+delete or a repair of the *anchor's* row (7.5), and this one is another state's. It is `Unplaced`, as on any layered view, logged at
+ERROR as `[STATE-HISTORY]`. A forward move does not make a history view stale, so a long trace no longer ages out after
+`max-view-age-moves` commits.
+
+**The node cache.** `PathNodeCache` may be asked first, by position and hash: a hit is the wanted node by content. Reads of a history
+view put nothing in it.
+
+### 15.3 What a block writes
+
+In archive mode, in **the same batch** as the state rows, the block, the anchor and the undo record: for each position whose row the
+batch changes, one put in `y` or `z` at the block's height. The value is the prior:
+
+1. The trie named an old node there: that node. It was verified by hash when it was read.
+2. The trie named none (a node is created), or the owner's storage was replaced in this block: **the row that is on disk there**, by a
+   point read, or empty when there is none.
+3. If the row before equals the row after, nothing is written: no state row, no history row, no undo entry.
+
+Rule 2 is new. Today the record's prior is the *logical* one (3, rule 3), "none" for a created node even where a leftover row lies.
+That is harmless for a reversal and fatal for a history: a dead trie whose rows are still there would read as absent. **In archive mode
+the undo record takes the same prior as the history row**, so for a complete record the two list the same positions with the same bytes. The record's layout
+does not change.
+
+**Every writer of `t` and `u`**, and what it does here:
+
+| Writer | History |
+| --- | --- |
+| `commitInPlace` (PoW import, offline import, catch-up) | a put per changed position |
+| `writeChunk`, applying from a layer (every promoted block on ETH) or from records | a put per changed position **of each block**, with the prior from `MoveBatch`'s virtual disk |
+| `writeChunk`, reversing | 15.4 |
+| `commitGenesis`, `commitHandoff`, checkpoint import | no rows; they write where the history begins (15.8), and refuse a datadir with rows in `y` or `z`, as they do for `v` |
+| `repairNodeAt`, `deleteBadNodeAt` | **none**. A repair puts back what the state already names there; a history row would record the damage as a state |
+| SNAP, healing | none: there is no anchor while they write |
+| `deleteEveryRowAndRecord`, `destroyStateForNewGenesis` | delete `y` and `z` with `t`, `u` and `v`; `state.archive` goes in the batch that removes the anchor. So a SNAP start on a genesis state clears it, and the hand-off writes it again for the pivot |
+
+`MoveBatch` coalesces a chunk to one value per *state* row. **History rows are not coalesced**: each block of the chunk has its own.
+
+**The offline import and its write-back buffer** (B-1128) need no change of rule: a block is one `update`, so a flush never parts a state
+row from its history row. But the buffer saves less. It merges a state row that is rewritten in every block into one write, while
+each history row is a key of its own that must reach the disk. It fills and flushes sooner.
+
+### 15.4 Reorganisations
+
+**The history holds the canonical chain only**, so its key needs no block hash. A block executed beside the disk (a forward layer)
+writes nothing.
+
+- **Reversing block `N`** puts back each prior, as today, and deletes the row `(p, N)` for each entry `p` of its undo record. Those are all the
+  rows block `N` wrote, because the two sets are equal (15.3).
+- **Applying a block** writes its rows as in 15.3. A batch that reverses one block at height `N` and applies another settles each key
+  `(p, N)` to its last value before it is written, as it does for state rows.
+- **Path independence.** Reversing restores `P_(N-1)` exactly, leftovers included, since the priors are the rows. So a block gives the
+  same history rows whether it was committed in place, promoted from a layer, or applied again from its records. This is a test.
+- **Crash safety.** Each batch of a move is one RocksDB write batch over all families, recovered from the log as a prefix. After a crash the
+  history is the history of the anchor on disk, also in the middle of a chunked move.
+- **Below the beginning.** On a datadir that became an archive at block `X` (15.8), a reversal may go under `X`, by records from before. The
+  batch then lowers the beginning to the block it ends on: from there up, the history is complete.
+
+### 15.5 Replaced storage tries: nothing is deleted
+
+**What happens today.** The brief for this work took the code at `PathStateStorage.scala:2464-2468` for a range delete. It is not one. When
+a storage trie is replaced whole and has more than `max-entries-per-owner-delete` rows (1,000,000) or 64 MiB of them, its rows are **left in
+`u`**, and the block's undo record is a *tombstone*: a header with no entries. A record above `max-record-bytes` is a tombstone too, but there
+the rows were all written and deleted. The hole is real in both cases: no reverse index crosses such a record. No data was lost in the first.
+
+**The rule in archive mode: the rows of a replaced storage trie are never deleted, whatever their number.** The block writes the rows of the trie
+that takes its place, if any, each with the row it overwrites as its prior. Every other row stays.
+
+- **It closes the hole.** For a block before the replacement, an untouched dead row has no history row above `H`, so step 3 reads it live: the
+  right node. An overwritten one is found by the seek, because its prior was read from the disk and not taken as "none".
+- **There is no unbounded batch**: nothing is scanned, listed or deleted. So there is no chunking, no resumable marker and no range rule, and no
+  crash state of their own.
+- **It costs no disk.** The dead rows are history the archive must keep. Moving them to `z` would write them again to hold the same bytes.
+- **It is one path.** A rule for tries of over a million rows only would run almost never and be wrong when it did.
+- **The undo record is then complete** and no tombstone is written for this cause. A reorganisation across a large self-destruct, refused today,
+  works in archive mode.
+
+After the replacement the rows are unreachable: the account's storage root names none of them. Removing the *account* is an ordinary change
+in the account trie, with ordinary history rows.
+
+**A record above `max-record-bytes`** stays a tombstone for reorganisations. History rows have no such bound, and reads across that block work.
+
+*Consequence for tests*: `u` of an archive holds more rows than `u` of a `basic` node at the same block. Gates that compare the two compare
+what the root reaches, not the families.
+
+### 15.6 Do the changeset records stay? Recommendation: 65,536 blocks
+
+The history replaces `v` for reading. A reorganisation still needs the undo record: it lists the positions of one block, and the history, sorted by
+position, cannot answer "what did block `N` change" without a scan of both families.
+
+| Records kept in archive mode | Disk on ETH 0 to 1.0M (5.4 kB a block) | Deepest reorganisation |
+| --- | --- | --- |
+| all, as today | 5.4 GB, **on top of** a history of the same priors | 65,536 (`HeadMovePlan.MaxBlocks` caps a plan) |
+| **65,536 blocks (recommended)** | 0.36 GB | 65,536: nothing is lost |
+| the retention of `basic` (512) | 3 MB | 512: ETC was reorganised by 3,700 to 7,000 blocks in 2020 |
+
+With a finalized block the floor is the one of 4.5 (finality lag plus margin), but bounded by 65,536 and not by 512, because the price of
+falling short is the whole archive. **At 1 MB a block, 65,536 records are 65 GB**; that is an ETH chain without finality for nine days.
+The offline import then writes no records below its final floor, as under `basic` (B-1145).
+
+**An archive must not be cleared on its own.** A refused reorganisation today ends in an escalation that clears the state for a new sync (Part 2,
+D). For an archive that is years of history. So in archive mode the escalation stops before the clear: it logs at ERROR, keeps the head, answers
+SYNCING, and asks the operator for `state.archive.allow-clear = true`. The clear of a genesis state as SNAP starts is not an escalation and is not held up.
+
+*A deeper reversal is possible in principle*: scan `y` and `z`, and for each position take the first row above the fork. That is an offline tool for later;
+the format allows it.
+
+### 15.7 Flat state and code. Recommendation: the trie history only
+
+- **There is no flat state to version.** `a` and `d` are written by SNAP, frozen at the hand-off and never read by execution. A flat history would first need
+  flat rows written by every block.
+- **It could not serve `eth_getProof`**, nor a re-execution that must arrive at a state root.
+- **It can be made from this history later, in place**: every change of an account or a slot is a change of a leaf, which is here. The reverse needs
+  re-hashing. So the choice that cannot be undone is the safe one.
+
+Code is stored by its hash in `c` and nothing deletes it, so a historical account's `codeHash` finds it.
+
+| Read at depth | Seeks |
+| --- | --- |
+| Account (balance, nonce, code hash) | one per level of the account trie: 5 to 6 at 1.0M blocks, about 8 to 9 on ETH mainnet today |
+| Storage slot | the account's, plus one per level of its storage trie (1 to 8) |
+
+Each seek that finds nothing is followed by one point read of the live row. Expected, not measured: well under 1 ms an account with warm caches,
+1 to 3 ms cold on NVMe, about 100 ms cold on a hard disk. **The cost depends on the depth of the trie and not on the depth of the block.**
+
+### 15.8 Where the history begins, the format number, configuration
+
+**`state.archive`** (AppState): `v1:<number>:<block hash hex>`, the lowest block whose state the history serves. It is written in the batch of the genesis
+commit or the hand-off when the mode is `archive`. On a datadir with an anchor and no such key it is written, synced, at start, before any block: it names
+the anchor.
+
+| Datadir | Configured mode | At start |
+| --- | --- | --- |
+| no `state.archive` | `archive` | Starts. The history begins at the current anchor. WARN `[STATE-HISTORY]`: *"The state history begins at block X. States before it are not held; to have them, import or sync the chain from its genesis with pruning.mode = archive."* |
+| has it | `archive` | Starts; one INFO line with the first block served |
+| has it | `basic` | **Refused**: *"This data directory is an archive: it holds the state history from block X. With pruning.mode = basic the history would stop and could not be continued. Set pruning.mode = archive; or, to give the history up for good, start once with fukuii.state.archive.drop-history = true."* |
+| has it | `basic`, `drop-history = true` | removes the key (synced), then deletes `y` and `z` by range, and again at the next start if killed between |
+
+A gap in the history would never yield a wrong state (15.2), but it would yield holes that look like damage. Hence the refusal.
+
+**`db.format` stays 1**, and `state.layout` stays `path-live-2`. 4.4 asks for a new stamp when bytes change before the tag, because the number cannot tell the
+two builds apart. Here no existing row changes its bytes, and both directions are told apart without it:
+- *An older development build on a new database* is refused by RocksDB, which will not open a database with families it is not given.
+- *This build on an older database* creates `y` and `z` empty. **An archive written without the history is one with no `state.archive`**, the first row of the
+  table. Its records go by retention, 1,024 heights a batch.
+
+**The two families must be in the 1.0.0 build in both modes**, empty under `basic`. Added later, they would raise the format.
+
+**Fixture.** `database-format-1/` is not rewritten: it is a `basic` chain and shows that `basic` writes nothing new. A second fixture,
+`database-format-1-archive/`, holds the same kind of chain in archive mode, with `y`, `z` and `state.archive`, a reversed block and a replaced storage trie.
+
+```
+fukuii.state {
+  archive {
+    record-blocks = 65536      # undo records kept under archive (15.6)
+    allow-clear   = false      # may an escalation clear an archive (15.6)
+    drop-history  = false      # give the history up when going back to basic
+  }
+}
+```
+`state.archive.view-reach` is deleted, and a configuration that sets it is refused with a message naming it. `state.changeset.max-entries-per-owner-delete` does
+nothing under `archive`.
+
+### 15.9 Serving
+
+| Caller | Archive | Basic |
+| --- | --- | --- |
+| `eth_getBalance`, `getTransactionCount`, `getCode`, `getStorageAt`, `getProof` | history view of the block | unchanged: the reverse index, to the retention floor |
+| `eth_call`, `estimateGas`, `createAccessList`, `simulateV1` | a throwaway layer over it | unchanged |
+| `debug_trace*`, `trace_*` | the same, on the **parent** of the traced block | unchanged |
+| SNAP serving (128 blocks), checkpoint export | history view | unchanged |
+| Execution on a fork behind the anchor (`stageOf`) | **unchanged: records and reverse index** | unchanged |
+
+They all pass through `BlockchainReader.stateAt`, `scratchStateAt` and `stateForRoot`, so the RPC methods do not change.
+
+**Consensus never reads the history in 1.0.0.** A defect in it can fail an RPC call and cannot change what a block is judged to be.
+
+- **Read permits.** `max-reads-behind-head` bounds the memory of reverse indexes, and a history view holds none. It takes no permit. `ReadScope` stays required,
+  and `StateRead.ReadingPermits` goes on bounding executions.
+- **The ancestor window** stays, for forward layers only, with the reach of `basic` (512). It is copied at every commit, in both modes. It becomes a structure
+  that adds at one end, drops at the other and finds a block by its height, so a commit costs the same whatever the reach.
+- **Below the beginning** an RPC is answered as a state that is not held (`JsonRpcError.StateNotHeld`), and the log names the first block served.
+
+### 15.10 Cost
+
+**Disk, ETH 0 to 1.0M.** The history holds the priors the records hold: about 6.6 kB raw a block (5.4 kB at LZ4's 82%).
+
+| | GB |
+| --- | --- |
+| Everything but `v` (measured) | 1.15 |
+| History, if it compresses no better than `v` | 5.4 |
+| History, if neighbouring versions compress as hoped | 1.5 to 3 |
+| Records, 65,536 blocks | 0.36 |
+| **Total** (today 6.6) | **3.0 to 6.9** |
+
+The hope has a reason: successive versions of a branch differ in one or two of sixteen hashes, and here they are neighbours in one compressed block, where
+in `v` they lie a record apart. **It is not measured.** PR 1 measures it before the format is merged. If it fails, the reserved value bytes take a delta.
+
+**The attack range** (ETH about 2.3M to 2.7M). `basic` from 0 to 2.7M wrote 17.6 GB of `t` to the memtables, which compaction made 50.2 GB of files, for a
+6.8 GB database. That 17.6 GB is *after* the write-back buffer merged rewrites, so it understates the versions a history keeps. A rough comparison of runs at 2.42M
+suggests up to 1 MB of priors a block. Over 400,000 blocks that is **up to a few hundred GB before compression**: an order of magnitude, from runs that were not
+made to measure it. PR 1 measures 5,000 blocks there.
+
+**ETH mainnet today.** With the unmeasured figure of 4.6 (10,000 nodes of 250 bytes a block): 2.5 MB of priors a block, 18 GB a day, 6 to 7 TB a year, all raw.
+An archive of all of mainnet is not a claim 1.0.0 should make until this is measured.
+
+**Import time.** Records cost the archive import 850 s in 1.0M blocks. The history writes as many bytes, in some tens of small rows a block instead of one, and
+unlike `v` they arrive out of order and are compacted: 3 to 6 times rewritten at this size, more at terabytes, against once. Rule 2 adds a point read per created node.
+Expected: **no faster than today's archive import, up to about 1.4 times its time** (2,100 to 3,000 s). `basic` pays nothing.
+
+**RocksDB settings** (none is part of the format; any release may change them):
+- Leveled compaction, LZ4 above and **ZSTD at the bottommost level**. The rows are kept for ever, so the ratio is worth it.
+- Block size 16 KiB, with 32 KiB measured in PR 1.
+- **No whole-key filter**: every read is a seek, which it does not help.
+- **A prefix filter on the position is not available**: the Java API offers fixed and capped prefixes, and a position varies in length. A capped prefix would take in
+  bytes of the height for a short position and **miss rows**. On `z` a fixed prefix of 32 bytes, the owner, is correct, provided iterators that leave an owner ask for
+  total order. To be confirmed against the RocksDB version in use, in PR 1.
+- The read is a new `DataSource` operation, the first row in a bounded range. It fills the block cache, sets an upper bound and closes its iterator in `finally`.
+  `scanRangeLimit(.., 1)` is its default, which fills no cache. `WriteBackDataSource` merges its overlay.
+
+### 15.11 What a later in-place builder would need
+
+None is needed for 1.0.0: every node syncs again. The format leaves room for one:
+- **Downwards from records**: with undo records from block `X` up to where the history begins, write their rows for each block and lower `state.archive`
+  in the same batch. Existing rows are not touched. Records from a `basic` node have logical priors and may be tombstones, which stop it.
+- **Downwards by execution**: replay an earlier range in a scratch database, copy its `y` and `z` rows, then lower the key. This gives a SNAP-synced archive its past.
+- **Bounded history**: delete rows at or below a height and raise the key.
+
+The key is lowered only after the rows are there, so a builder killed half way leaves rows nobody reads.
+
+### 15.12 Where this departs from the brief, and open questions
+
+**Departures**: a row holds the version before its block, not the newest at or below `H` (15.1). Nothing is deleted for a replaced trie, so nothing is chunked (15.5); the
+range tombstone the brief describes is not in the code. Records are kept for 65,536 blocks and not at the normal retention (15.6). There is no prefix
+filter on the position (15.10). The saving on disk is likely but not certain (15.10).
+
+**For the user**
+1. Is archive mode on ETH mainnet promised in 1.0.0, or named as unmeasured (15.10)?
+2. An archive that would have to give its state up waits for the operator (15.6). For a validator that means missed duties until someone acts.
+3. A SNAP-synced archive has no history before its pivot. "Any depth" needs the chain executed from genesis: on ETH, an offline import of chain files and then a consensus client.
+
+**For `beacon` (ETH)**
+1. Is the root row at `H` enough as the canonical check, for `finalized`, `safe` and by-hash requests, also in the middle of a move?
+2. In archive mode a promoted layer's undo record takes physical priors and no owner tombstone. Does anything in the fork-choice path rely on that tombstone refusing?
+3. Is 65,536 the right bound through a long loss of finality?
+
+**For `forge` (ETC)**
+1. 3.6 makes the refusal across an owner tombstone "required". Its two reasons are the missing entries and the holes under a recreated trie; both rest on logical priors. Do you
+   agree that physical priors remove both, with CREATE2 over a dead trie and two replacements in one block?
+2. Should `basic` take the same rule after 1.0.0? This design leaves it alone.
+3. Is a fork execution limited to 1,024 blocks behind the anchor, as today, enough for an ETC archive?
+
+### 15.13 Tests
+
+- **Key**: golden vectors for both families, written by code that shares none with the codec; for random positions, contiguity and no code a prefix of another, `[]`, `[0,0]` and 64 nibbles included.
+- **Oracle**: random chains with every state kept in full. Every position at every height equals the oracle, including heights where nothing changed.
+- **Replaced tries**: destroy; destroy and recreate in one block and in a later one; twice in one block; a trie above today's bounds; then read before, between and after.
+- **Reorganisations**: reverse and re-apply, and switch forks at equal heights: rows of `t u v y z` byte-identical to a datadir that went straight there. The same block by all three routes.
+- **Crash**: a kill at each batch of a chunked move, and in an import between flushes. **Concurrency**: a commit and a reversal placed between steps 1 and 3.
+- **Faults**: a deleted and a damaged history row give an unplaced fault, and the live row is untouched.
+- **Real RocksDB**, not only `EphemDataSource`: the bounded seek at family ends, through the write-back overlay, and with the owner prefix filter on.
+- **Mode**: each row of the table in 15.8, and the kill in the middle of `drop-history`.
+- **Deep-read gate** (live, ETH 0 to 1.0M, archive): `eth_getBalance` of block 1's miner `0x05a56e2d52c817161883f50c441c3228cfe54d9f` at block 1 is `0x4563918244f40000` (5 ETH), at block 0 is 0.
+  Depths 100, 1,000, 10,000, 100,000, 250,000, 500,000 and head-1 answer on the first try after a start, within 1 s, with the default heap. `eth_getProof` at the same heights verifies against the
+  header's root. 200 random blocks traced by re-execution give their stored receipts.
