@@ -637,7 +637,13 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
     ConsensusTest
   ) in {
     // heights on the old chain h1..h12, above the fork h3; a batch of the move back is three blocks
-    for (damaged, gone) <- Seq((Seq(7), Nil), (Nil, Seq(7)), (Seq(4, 9, 12), Seq(5)), ((4 to 12), Nil), (Nil, (4 to 12)))
+    for (damaged, gone) <- Seq(
+        (Seq(7), Nil),
+        (Nil, Seq(7)),
+        (Seq(4, 9, 12), Seq(5)),
+        ((4 to 12), Nil),
+        (Nil, (4 to 12))
+      )
     do
       withClue(s"damaged at $damaged, gone at $gone: ") {
         val _ = new FaultedReorg:

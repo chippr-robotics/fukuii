@@ -6,12 +6,12 @@ import com.chipprbots.ethereum.db.storage.pathstate.StateLayout
   * every column family and not the state alone.
   *
   * '''The rule.''' Any change to the bytes a released build has written raises [[Current]]: a changeset record or its
-  * key, a row key, the text of `state.anchor`, the key or the value format of any column family. So does
-  * any change of what stored bytes '''mean''', though none of them changes: a new marker an older build would have to
-  * honour and does not know, a row that may now be absent, an order of writes a start relies on. A release that raises
-  * it reads every format since 1 and upgrades a database in place; it asks no one to sync again. It writes the higher
-  * number, synced, '''before''' its first write in the new format, so that a build that does not know the format never
-  * finds such a write under a number it takes for its own.
+  * key, a row key, the text of `state.anchor`, the key or the value format of any column family. So does any change of
+  * what stored bytes '''mean''', though none of them changes: a new marker an older build would have to honour and does
+  * not know, a row that may now be absent, an order of writes a start relies on. A release that raises it reads every
+  * format since 1 and upgrades a database in place; it asks no one to sync again. It writes the higher number, synced,
+  * '''before''' its first write in the new format, so that a build that does not know the format never finds such a
+  * write under a number it takes for its own.
   *
   * The number is written with the genesis, in the write that says who created the database
   * ([[AppStateStorage.markDatadirCreated]]). Every database begins with one: a sync and a checkpoint start from a

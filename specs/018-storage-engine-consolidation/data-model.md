@@ -274,12 +274,19 @@ not `BlockDiff`): read as a diff whose next is absent it would delete rows. What
   forward layer if one is held, and is otherwise not held: it is executed again. A redo record whose content fails is deleted
   and logged at ERROR; the state is not closed over it, since executing the block makes it again.
 - **What a damaged or missing redo record costs.** The refusal says how far the records lead (`heldTo`, the block before it),
-  and the head goes there. On the Engine API the recovery executes the blocks without records that come next and commits them
-  in place, and the next fork choice goes on by the records above them; on proof of work the way back to the old head does the
-  same in one call. So one bad record costs the execution of one block, however long the branch is. The limit: where **more
-  blocks of the way than `state.recovery.max-blocks` (64) have no records**, a fork choice to that branch is refused as too long,
-  as a branch never executed is, and ends in a new sync of the state. Several damaged records whose headers can be read are
-  found one after the other, one for each attempt. It takes damage to the local disk: no peer can cause it.
+  and no state is given up for it alone. On proof of work, the way back to the old head executes that one block in place and goes
+  on by the records, in one call. On the Engine API it depends on what is above the fork:
+  - no more than `state.recovery.max-blocks` (64) blocks: they are all executed again from the fork, as for any head whose
+    state is not held;
+  - more: the head goes to `heldTo`, the blocks without records that come next are executed and committed in place, and the next
+    fork choice goes on by the records above them. The same holds for blocks the branch got since it was left, which have no
+    records either;
+  - the record was refused in a later batch of the move, so the head is on the branch already: what is above it is caught up
+    over in place, block by block, as far as `state.recovery.max-catch-up`.
+
+  The limit: where **more than `state.recovery.max-blocks` blocks of the way have no records**, a fork choice to the branch is
+  refused as too long, as a branch never executed is, and ends in a new sync of the state. Damaged records whose headers can be
+  read are found one at each attempt. Damage of a record is damage of the local disk: no peer can cause it.
 - **A redo record above `state.changeset.max-record-bytes` is not written, and never stops a reversal.** The tombstone bound (3.6) is
   still on prior plus next, so a block with an undo record has a redo record within the bound; only a bound lowered since can
   make this happen. A redo record that an earlier reversal of the block wrote is deleted in the same batch.

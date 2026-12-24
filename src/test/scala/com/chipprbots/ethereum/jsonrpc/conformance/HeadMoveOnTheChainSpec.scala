@@ -2722,7 +2722,8 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       val ofAnother = (on: Node, block: Block) =>
         val redo = on.records.redoOf(block.header.hash.value).flatMap(_.toOption).get
         on.records.putRedo(redo.copy(parentHash = ByteString(Array.fill[Byte](32)(7))))
-      val damages = Seq[(String, (Node, Block) => Unit)]("damaged" -> damagedRedo, "gone" -> gone, "of another" -> ofAnother)
+      val damages =
+        Seq[(String, (Node, Block) => Unit)]("damaged" -> damagedRedo, "gone" -> gone, "of another" -> ofAnother)
       for
         (what, damage) <- damages
         at <- Seq(0, 2, 5)
@@ -2749,6 +2750,39 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
           statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
           on.holds(theirs.header, chain :+ theirs)
           on.source.offTheLock.toArray.toSeq shouldBe empty
+        }
+    }
+
+  // The fork choice that goes back to a branch names, more often than not, a block the branch has got since. The
+  // records lead to the block it stands on, so it alone is executed; an invalid one takes the head back.
+  it should "have the blocks it got since it was left executed on what its records lead to, and the head taken back when one is invalid" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val chain = blocks.take(39)
+      val ours = blocks.slice(39, 44) // 40 to 44, more than a branch is adopted over
+      for valid <- Seq(true, false) do
+        withClue(s"block 45 valid: $valid: ") {
+          val on = new Node
+          (chain ++ ours).foreach(on.imports)
+          val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 2, catchUp = 30)
+          val (newPayload, choose) = recoveringEngine(on, recovery)
+          val theirs = siblingOf(ours.head)
+          newPayload(theirs).status shouldBe PayloadStatus.Valid
+          statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+          val since =
+            if valid then blocks(44)
+            else blocks(44).pipe(b => b.copy(header = b.header.copy(stateRoot = TrieRoot.Empty)))
+          on.writer.storeBlockByHashOnly(since).commit()
+          statusOf(choose(since)) shouldBe PayloadStatus.Syncing
+          if valid then
+            recovery.outcomes.last shouldBe StateRecovery.Outcome.Adopted(1)
+            recovery.adoptedBlocks shouldBe Seq(BigInt(45))
+            statusOf(choose(since)) shouldBe PayloadStatus.Valid
+            on.holds(since.header, chain ++ ours :+ since)
+          else
+            recovery.outcomes.last shouldBe a[StateRecovery.Outcome.Invalid]
+            recovery.adoptedBlocks shouldBe empty
+            on.holds(theirs.header, chain :+ theirs)
+            statusOf(choose(since)) shouldBe PayloadStatus.Invalid
         }
     }
 

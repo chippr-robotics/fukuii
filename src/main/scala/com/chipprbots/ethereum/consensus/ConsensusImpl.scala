@@ -700,7 +700,8 @@ class ConsensusImpl(
       val next = oldCanonical.find((number, _) => number == at.number.value + 1).getOrElse(throw lost("is not known"))
       if !blockchainReader.getBlockHeaderByHash(next._2).exists(_.parentHash == at.hash) then
         throw lost("does not stand on it")
-      val weight = blockchainReader.getChainWeightByHash(at.hash).getOrElse(throw lost("has a parent of no known weight"))
+      val weight =
+        blockchainReader.getChainWeightByHash(at.hash).getOrElse(throw lost("has a parent of no known weight"))
       log.warn("REORG-AT-THE-CAP: block {} of the chain the head left has no records to apply: it is executed", next._1)
       executeInChunks(ToRun(List(next), Nil, at.hash), weight, adoptEachBlock = true, accessLists).ended match
         case ChunkedRun.Ended.Whole            => ()

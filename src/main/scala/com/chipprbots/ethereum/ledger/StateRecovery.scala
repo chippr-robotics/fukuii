@@ -476,10 +476,10 @@ class StateRecovery(
     * never written. A walk knows of states that are held and of none the records could make, so it would have the whole
     * branch executed from the fork, or given up for its length and the state with it.
     *
-    * Then only the first blocks without records are executed, in place, on the block the records lead to
-    * ([[adopt]]). The head is left on the last of them, on the branch it was asked to go to, and the next fork choice
-    * goes on from there by the records, as it does after a chunk of a catch-up. The blocks without records are held to
-    * the bound a branch is: a branch never executed has none and is as long as it was.
+    * Then only the first blocks without records are executed, in place, on the block the records lead to ([[adopt]]).
+    * The head is left on the last of them, on the branch it was asked to go to, and the next fork choice goes on from
+    * there by the records, as it does after a chunk of a catch-up. The blocks without records are held to the bound a
+    * branch is: a branch never executed has none and is as long as it was.
     */
   private def gapOnTheRecords(head: ByteString, walked: Either[Outcome, Walked]): Option[Walked] =
     val tooLong = walked match
@@ -1047,8 +1047,10 @@ class StateRecovery(
       case Outcome.Recovered(n) =>
         log.info(s"[STATE-RECOVERY] Head ${hex(head)} ($why): $n block(s) executed again, their state is held")
       case Outcome.Adopted(n) =>
-        log.info(s"[STATE-RECOVERY] Head ${hex(head)} ($why): $n block(s) committed in place, the head is at " +
-            s"${state.anchor.fold("no block")(_.show)}")
+        log.info(
+          s"[STATE-RECOVERY] Head ${hex(head)} ($why): $n block(s) committed in place, the head is at " +
+            s"${state.anchor.fold("no block")(_.show)}"
+        )
       case Outcome.AlreadyHeld | Outcome.Closed => ()
       case other => log.warn(s"[STATE-RECOVERY] Head ${hex(head)} ($why) not recovered: $other")
 
