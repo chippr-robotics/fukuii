@@ -2137,9 +2137,8 @@ A row says **what a position held before a block changed it**, not what the bloc
 
 `HP(path)` is the live row's key (section 2), 1 to 33 bytes; `len` is its length. The letter `x` is reserved by spec 025.
 
-**The key bytes are provisional until T351.** The alternative is a fixed width: `HP(path)` padded with zeros to 33 bytes, then `len`, then the height (42 bytes in
-`y`, 74 in `z`). It keeps the versions of a position together for the same reason, and every proof below holds for it. It costs some 28 bytes more a row in the log and the memtables
-(less on disk, where neighbouring keys share their prefix), and it allows a filter on the whole position (15.10). It is decided by measurement, before PR 1 merges.
+**A fixed width was measured and not taken** (T351, 15.10): `HP(path)` padded with zeros to 33 bytes, then `len`, then the height. It allows a filter on the whole position, but its files are no smaller, it
+writes 2.6 times the key bytes to the log and the memtables, and its seeks were not faster.
 
 **Value.** Empty: there was no row. First byte `0xc0` or above: the node's RLP in full, as in the live row (a stored node is always an
 RLP list). First bytes `0x00` to `0xbf` are reserved, for example for a delta against the neighbouring version. A reader refuses
@@ -2431,16 +2430,30 @@ They all pass through `BlockchainReader.stateAt`, `scratchStateAt` and `stateFor
 | | GB |
 | --- | --- |
 | Everything but `v` (measured) | 1.15 |
-| History, if it compresses no better than `v` | 5.4 |
-| History, if neighbouring versions compress as hoped | 1.5 to 3 |
+| History, at the 1.6 kB a block measured on the last 100,000 blocks (below) | about 1.6 |
 | Records, 65,536 blocks | 0.36 |
-| **Total** (today 6.6) | **3.0 to 6.9** |
+| **Total** (today 6.6), after PR 3 | **about 3** |
 
 **The table omits the keys.** The records hold a position once for a block, and so do history rows, but each of those is a RocksDB entry with a key of 43 bytes at most in `y` and 74 in `z`
 (11 and 43 at the root), before prefix compression. At some 26 rows of 250 bytes a block that is up to a quarter more raw. **There is no figure for ETC.** ETC 2.2M to 2.7M is to be measured when a chain file of it is at hand; PR 1 does not wait for it.
 
-The hope has a reason: successive versions of a branch differ in one or two of sixteen hashes, and here they are neighbours in one compressed block, where
-in `v` they lie a record apart. **It is not measured.** PR 1 measures it before the format is merged. If it fails, the reserved value bytes take a delta.
+**Measured on real rows** (T351's first part, 2026-12-24, no node): the priors of ETH blocks 900,000 to 999,999, from the undo records of the archive above, written as history rows a block a batch
+with the options below, then compacted. 3.30M rows, 33 a block, 1,027 MB of values.
+
+Each form was run once, and the kept one twice (the second round was stopped after it); the compacted size was the same in both.
+
+| Key | Key bytes | Compacted | Flushed and compacted, written |
+| --- | --- | --- | --- |
+| **15.1, 16 KiB blocks (kept)** | 63 MB | **164 MB** (`y` 123, `z` 40) | 503 to 595 MB |
+| 15.1, 32 KiB blocks | 63 MB | 149 MB | 543 MB |
+| padded, filter on the position | 165 MB | 166 MB | 627 MB |
+| padded, no filter | 165 MB | 165 MB | 640 MB |
+
+So **neighbouring versions compress**: to 15% of the raw bytes, where in `v` 82% is left. The reserved value bytes are not needed for a delta. Seeks, over a 16 MiB cache that does not hold the indexes, took about 0.4 ms (kept key, 16 KiB, both rounds), 0.03 ms (32 KiB, one round) and 0.9 ms
+(padded, with and without the filter); write times varied tenfold between runs on this host's disk and say nothing. What is **not measured** yet: the whole import with the point reads of 15.3 rule 2, the attack range, ETC and Mordor.
+
+The hope had a reason: successive versions of a branch differ in one or two of sixteen hashes, and here they are neighbours in one compressed block, where
+in `v` they lie a record apart.
 
 **The attack range** (ETH about 2.3M to 2.7M). `basic` from 0 to 2.7M wrote 17.6 GB of `t` to the memtables, which compaction made 50.2 GB of files, for a
 6.8 GB database. That 17.6 GB is *after* the write-back buffer merged rewrites, so it understates the versions a history keeps. A rough comparison of runs at 2.42M
@@ -2456,12 +2469,12 @@ Expected: **no faster than today's archive import, up to about 1.4 times its tim
 
 **RocksDB settings** (none is part of the format; any release may change them):
 - Leveled compaction, LZ4 above and **ZSTD at the bottommost level**. The rows are kept for ever, so the ratio is worth it.
-- Block size 16 KiB, with 32 KiB measured in PR 1.
+- Block size 16 KiB, with 32 KiB 9% smaller in the measurement above; decided with T351's import.
 - **No whole-key filter**: every read is a seek, which it does not help.
 - **A prefix filter on the position** needs a key of fixed width. With the key of 15.1 a position varies in length, and the Java API (from memory, to be checked in PR 1) offers
   fixed and capped prefixes only: a capped one would take in bytes of the height for a short position and **miss rows**. What is correct with that key is a fixed prefix of 32
   bytes, the owner, on `z`. With the padded key a fixed prefix of 34 bytes on `y` and 66 on `z` is the whole position, and a seek skips every file that has no version of it.
-  That helps most for deep positions that changed rarely. T351 compares the two. With any prefix filter, an iterator that leaves its prefix must ask for total order.
+  That was to help most for deep positions that changed rarely; measured above, it did not. With any prefix filter, an iterator that leaves its prefix must ask for total order.
 - The read is a new `DataSource` operation, the first row in a bounded range. It fills the block cache, sets an upper bound and closes its iterator in `finally`.
   `scanRangeLimit(.., 1)` is its default, which fills no cache. `WriteBackDataSource` merges its overlay. Two things that merge must keep: **a removal in the overlay hides the row below it**, so the seek goes on
   to the next one (a reversal deletes history rows), and **an empty value is a row**, not an absence (it says "there was no node").
@@ -2481,8 +2494,8 @@ The key is lowered only after the rows are there, so a builder killed half way l
 **The work** is three PRs, format first: tasks.md, "B-1149", T344 to T361.
 
 **Departures**: a row holds the version before its block, not the newest at or below `H` (15.1). Nothing is deleted for a replaced trie, so nothing is chunked (15.5); the
-range tombstone the brief describes is not in the code. Records are kept for 65,536 blocks and not at the normal retention (15.6). The prefix
-filter on the position depends on a padded key (15.1, 15.10). There are two families and not one, as there are two live ones. An archive's escalation waits for the operator (15.6). The saving on disk is likely but not certain (15.10).
+range tombstone the brief describes is not in the code. Records are kept for 65,536 blocks and not at the normal retention (15.6). There is no filter
+on the position: it needs a padded key, which gained nothing (15.1, 15.10). There are two families and not one, as there are two live ones. An archive's escalation waits for the operator (15.6). The saving on disk is measured on real rows, not yet on a whole import (15.10).
 
 **Decided by the user, 2026-12-24** (relayed by the coordinator, in the user's words). None changes the format.
 1. *Scope of archive mode in 1.0.0*: "etc, mordor, testnets with assumption the model scales to eth mainnet". The gates and the cost measurements are of ETC, Mordor and testnets. An archive of ETH
