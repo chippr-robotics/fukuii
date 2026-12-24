@@ -239,8 +239,7 @@ exercising the Amsterdam implementation **before Sepolia activates on 2026-10-06
 **SNAP or regular sync.** The `plataberget` chain entry declares `sync.do-snap-sync = false`, which the node takes
 when its profile sets none (spec 024 DC-5): a fresh node imports
 the chain from genesis over devp2p, toward the head the CL designates with `forkchoiceUpdated`. Set
-`fukuii.sync.do-snap-sync = true` in the profile to SNAP-sync to the head instead (Platåberget uses `storage-scheme = "path"`, which the
-config already sets). A SNAP sync from an empty datadir to the head of Platåberget completed on 2026-10-05; see the
+`fukuii.sync.do-snap-sync = true` in the profile to SNAP-sync to the head instead. A SNAP sync from an empty datadir to the head of Platåberget completed on 2026-10-05; see the
 [0.9.0 release notes](https://github.com/chippr-robotics/fukuii/blob/main/docs/releases/0.9.0.md#known-issues)
 for the known limits.
 

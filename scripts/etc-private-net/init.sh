@@ -58,7 +58,7 @@ Options:
   --base-metrics-port P     First Prometheus port (fukuii only, default 13900); node i uses P+i.
   --era-duration N          ECIP-1017 era length (default 5000000, ETC mainnet's). Checked against the core-geth
                             genesis's ecip1017EraRounds when that key is present.
-  --path-live true|false    fukuii's unified state layout guard (default true: the layout under test).
+  --path-live true          The unified state layout, the only one (the option stays until spec 018 C8b).
   --dag-dir DIR             Base directory for the Ethash DAG; each miner uses DIR/<name> (default NET_DIR/ethash).
   --java PATH               java binary (default: java on PATH).
   --force                   Overwrite an existing configuration. Datadirs are never deleted: a datadir made with a
@@ -127,7 +127,7 @@ is_addr "$TREASURY" || die "--treasury-address must be a 0x-prefixed 20-byte add
 [[ $MINERS == 2 || $MINERS == 3 ]] || die "--miners must be 2 or 3, got '$MINERS'"
 is_uint "$ERA_DURATION" && [ "$ERA_DURATION" -gt 0 ] || die "--era-duration must be a positive integer"
 [[ $MESS == never ]] || is_uint "$MESS" || die "--mess takes never or a block number, got '$MESS'"
-[[ $PATH_LIVE == true || $PATH_LIVE == false ]] || die "--path-live takes true or false"
+[[ $PATH_LIVE == true ]] || die "--path-live takes only true: the hash state layout was removed (spec 018 C8a)"
 for p in "$BASE_P2P" "$BASE_RPC" "$BASE_METRICS"; do is_uint "$p" || die "ports must be integers, got '$p'"; done
 [ -f "$FUKUII_JAR" ] || die "--fukuii-jar: $FUKUII_JAR is not a file"
 [ -x "$GETH_BIN" ] || die "--geth-bin: $GETH_BIN is not an executable file"

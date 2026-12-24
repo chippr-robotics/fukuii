@@ -21,7 +21,6 @@ java -Xmx4g -Dfukuii.datadir=/chipprbots/blockchain/hoodi \
 ```
 
 Without `-Dfukuii.datadir` the datadir is `~/.fukuii/hoodi`. This loads `conf/hoodi.conf`:
-- `storage-scheme = "path"`;
 - eth/70 and eth/71 offered;
 - `network.engine-api.enabled = true`.
 

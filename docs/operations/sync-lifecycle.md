@@ -122,8 +122,8 @@ is fetched on demand from SNAP peers and import continues — occasional
 ## Checkpoint import (archive format version 2)
 
 Instead of SNAP, a fresh node can import a `.checkpoint` archive: `fukuii.sync.checkpoint-sync-file` (a path, `.gz`
-accepted) or `fukuii.sync.checkpoint-sync-url`. It runs only while the best block is 0 and no sync is done. It works on
-both state layouts, including `fukuii.state.path-live = true`. Version 1 archives are refused: export again with this
+accepted) or `fukuii.sync.checkpoint-sync-url`. It runs only while the best block is 0 and no sync is done. It writes
+the unified state layout, the only one since 1.0.0. Version 1 archives are refused: export again with this
 release. **Stop sync before exporting**: an export takes hours and fails with `StateNotHeld` if the state moves.
 
 **Published archives.** Each one is pinned by its block hash in the chain config, so setting the URL is enough:

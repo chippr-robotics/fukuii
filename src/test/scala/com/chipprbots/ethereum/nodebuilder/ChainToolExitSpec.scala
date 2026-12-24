@@ -120,6 +120,17 @@ class ChainToolExitSpec extends AnyFlatSpec with Matchers:
       }
     }
 
+  "The chain tool" should "find the state layout guard's refusal through the exceptions that wrap it (spec 018 C8a)" taggedAs
+    UnitTest in {
+      val refusal = new com.chipprbots.ethereum.db.storage.StateLayoutGuard.Refused("written by an earlier layout")
+      ChainTool.layoutRefusal(refusal) shouldBe Some(refusal)
+      ChainTool.layoutRefusal(
+        new RuntimeException("building the node", new IllegalStateException("init", refusal))
+      ) shouldBe
+        Some(refusal)
+      ChainTool.layoutRefusal(new RuntimeException("something else")) shouldBe None
+    }
+
   // B-1145: which records an import leaves out, and what a node says of a datadir whose import did not finish
 
   private val TwentyKept = "state.path-live = true, pruning.history = 16, state.retention { max-blocks = 20, " +

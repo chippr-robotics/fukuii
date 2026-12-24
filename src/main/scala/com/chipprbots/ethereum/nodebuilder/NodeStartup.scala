@@ -2,6 +2,7 @@ package com.chipprbots.ethereum.nodebuilder
 
 import scala.concurrent.duration.*
 
+import com.chipprbots.ethereum.db.storage.StateLayoutGuard
 import com.chipprbots.ethereum.utils.Logger
 
 /** What a launcher does when a node fails to start (B-274).
@@ -74,12 +75,15 @@ object NodeStartup extends Logger:
     */
   def userMessage(error: Throwable): String = error match
     case refusal: EngineApiStartupRefusal => refusal.getMessage
+    // a datadir of the hash state layout (spec 018 C8a): what to do with it is in the message
+    case refusal: StateLayoutGuard.Refused => refusal.why
     case other => s"Fukuii failed to start: $other. Shutting down; the log file has the stack trace."
 
   private def logError(error: Throwable): Unit = error match
     // A refusal is the operator's to fix and says so: its message, once, with no trace (B-246).
-    case refusal: EngineApiStartupRefusal => log.error(refusal.getMessage)
-    case other                            => log.error(s"Fukuii failed to start: $other", other)
+    case refusal: EngineApiStartupRefusal  => log.error(refusal.getMessage)
+    case refusal: StateLayoutGuard.Refused => log.error(refusal.why)
+    case other                             => log.error(s"Fukuii failed to start: $other", other)
 
   /** Runs `shutdown` on a daemon thread and waits at most `bound` for it: a shutdown that hangs (an actor system that
     * will not terminate) must not keep the process from exiting.

@@ -133,7 +133,7 @@ object ConfigValidator extends Logger:
     val errors = List.newBuilder[String]
     errors ++= chainErrors
     checkPortClash(derived, errors)
-    errors ++= stateGuardErrors(derived)
+    errors ++= removedStateLayoutErrors(derived)
     errors ++= ephemeryErrors(derived)
     errors ++= stratumErrors(derived, networkType)
     errors ++= roleErrors(derived)
@@ -227,46 +227,34 @@ object ConfigValidator extends Logger:
         case e: com.typesafe.config.ConfigException =>
           List(s"fukuii.ephemery.refresh-timeout is not a duration: ${e.getMessage}")
 
-  /** What `config` (a `fukuii` block) asks for that the in-development guard of the unified state layout (spec 018
-    * Track C) cannot do yet. Fatal: the node would start and not do what it was asked.
+  /** Keys of the state layout that are gone, or whose old value is, and that `config` (a `fukuii` block) still sets
+    * (spec 018 C8a). Fatal, with no deprecation window: both chose the hash-keyed state layout, which SNAP no longer
+    * writes, so a node that ignored them would run on another layout than the one it was asked for.
     *
-    * A SNAP sync runs on the guard since C5a part 10: it hands its state off onto the unified layout, and SNAP is
-    * advertised. Mining runs on it since B-293: the miners read the head under its generation, and build again on the
-    * head a move leaves (`SettledHeadBuild`). A checkpoint import runs on it since C5c PR3: it writes the position rows
-    * and ends with the one synced batch that anchors them (`CheckpointImporter`). What is still refused:
-    *
-    * `sync.snap-sync.storage-scheme = hash`, asked for. A SNAP sync on the guard writes the position families, which
-    * the hand-off samples and commits, with the path scheme on every network (ETC's and Mordor's fallback to hash
-    * included); the hash scheme writes the hash-keyed store, which this layout never reads, so every hand-off would
-    * stop.
-    *
-    * The chain file imported at start is taken since C3c, and with parity since B-220: a block built on the head is
-    * committed in place, a block before the merge that is not goes through the node's fork choice (queued, executed on
-    * layers and moved to once its branch outweighs the head), and one after the merge is adopted as the head when it is
-    * valid, as on the hash store and in go-ethereum.
-    *
-    * Test mode is taken since C3c too, and since C4b and B-220 with parity but for a fork deeper than the changeset
-    * records reach: a heavier branch is reorganised to on layers, `test_rewindToBlock` moves the head back to any block
-    * of its chain, and `debug_storageRangeAt` and `debug_accountRange` read a block behind the head from the records.
-    * `test_setChainParams` destroys the state the chain before it left: a node in test mode is the only one whose
-    * position store can do that.
+    *   - `sync.snap-sync.storage-scheme`, whatever its value: deleted. SNAP writes the position rows on every network.
+    *   - `state.path-live = false`: the hash layout asked for. `true`, the shipped value, is taken until C8b deletes
+    *     the key.
+    *   - `pruning.mode = "inmemory"`: the hash layout's node cache, retired. Refused here with the other keys, before
+    *     the node is built, rather than by the pruning reader's exception.
     */
-  def stateGuardErrors(config: TypesafeConfig): List[String] =
-    def on(key: String): Boolean = config.hasPath(key) && config.getBoolean(key)
-    val guard = "fukuii.state.path-live = true (the in-development guard of the unified state layout) cannot run with "
-    if !on("state.path-live") then Nil
-    else
-      List(
-        Option.when(
-          config.hasPath("sync.snap-sync.storage-scheme") &&
-            config.getString("sync.snap-sync.storage-scheme").trim.equalsIgnoreCase("hash")
-        )(
-          guard + "fukuii.sync.snap-sync.storage-scheme = hash: a SNAP sync on this layout writes the position " +
-            "families its hand-off commits, and the hash scheme writes the hash-keyed store, which this layout never " +
-            "reads, so the sync would never hand off. Remove the key: the guard syncs with the path scheme on every " +
-            "network."
-        )
-      ).flatten
+  def removedStateLayoutErrors(config: TypesafeConfig): List[String] =
+    val scheme = Option.when(config.hasPathOrNull("sync.snap-sync.storage-scheme"))(
+      "fukuii.sync.snap-sync.storage-scheme was removed in 1.0.0: SNAP sync writes the unified state layout on every " +
+        "network, and there is no hash scheme to choose. Remove the key. A data directory of the hash layout cannot be " +
+        "used: the node syncs its state again."
+    )
+    val layout = Option.when(config.hasPath("state.path-live") && !config.getBoolean("state.path-live"))(
+      "fukuii.state.path-live = false asks for the hash-keyed state layout, which was removed in 1.0.0: the unified " +
+        "layout is the only one. Remove the key. A data directory of the hash layout cannot be used: the node syncs its " +
+        "state again."
+    )
+    val inMemory = Option.when(
+      config.hasPath("pruning.mode") && config.getString("pruning.mode").trim.equalsIgnoreCase("inmemory")
+    )(
+      "fukuii.pruning.mode = \"inmemory\" was retired in 1.0.0: the unified state layout has no cache that defers " +
+        "state. Set pruning.mode to \"basic\" (the default) or \"archive\"."
+    )
+    scheme.toList ++ layout ++ inMemory
 
   /** One warning for each removed fast-sync key that `config` (a `fukuii` block) still sets, and one for
     * [[LegacyRecoveryScanKey]] set to any value.

@@ -13,6 +13,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.slf4j.LoggerFactory
 
+import com.chipprbots.ethereum.db.storage.StateLayoutGuard
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** A node that fails to start ends the process loudly (B-274): logged at ERROR, terminal restored before the error is
@@ -77,6 +78,17 @@ class NodeStartupSpec extends AnyFlatSpec with Matchers:
     errors.map(_.getFormattedMessage) shouldBe List(refusal.getMessage)
     errors.head.getThrowableProxy shouldBe null
     recorder.list shouldBe List("restore", s"print:${refusal.getMessage}", "shutdown", "exit:1")
+  }
+
+  it should "print and log a data directory of the hash state layout as its own one line (spec 018 C8a)" taggedAs UnitTest in {
+    val recorder = new Recorder()
+    val refusal = new StateLayoutGuard.Refused("this data directory was written by an earlier storage layout")
+    val (_, events) = logged(NodeStartup.startOrExit(() => throw refusal, recorder.onFailure))
+
+    val errors = events.filter(_.getLevel == Level.ERROR)
+    errors.map(_.getFormattedMessage) shouldBe List(refusal.why)
+    errors.head.getThrowableProxy shouldBe null
+    recorder.list shouldBe List("restore", s"print:${refusal.why}", "shutdown", "exit:1")
   }
 
   it should "handle a fatal error from start the same way" taggedAs UnitTest in {

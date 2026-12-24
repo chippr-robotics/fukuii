@@ -105,15 +105,6 @@
         "(--execution-jwt). Use an absolute path to share the secret or keep it when the datadir moves.",
     },
     {
-      key: "fukuii.sync.snap-sync.storage-scheme",
-      file: "sync.conf",
-      type: "string",
-      default: '"hash"',
-      doc:
-        "How SNAP sync lays out the state trie: hash (one node per hash) or path (one node per trie path, which " +
-        "allows inline pruning). The ETH-family presets set path. Changing it on an existing datadir needs a resync.",
-    },
-    {
       key: "fukuii.db.rocksdb.memory-budget",
       file: "db.conf",
       type: "number",
@@ -727,8 +718,7 @@
         "Sync & storage",
         null,
         field("fukuii.sync.do-snap-sync", "SNAP sync", isEth() ? "ETH chains follow the consensus client; the presets turn SNAP off and sync blocks the CL sends." : "On: download recent state from peers, then import blocks (hours). Off: execute every block from genesis (days)."),
-        field("fukuii.sync.snap-sync.storage-scheme", "Trie storage scheme", "hash or path. Changing it on an existing datadir needs a fresh sync.", { kind: "select", options: [["hash", "hash"], ["path", "path"]] }),
-        field("fukuii.pruning.mode", "Pruning", "basic keeps recent state (default); archive keeps every historical state. Changing it needs a fresh database.", { kind: "select", options: [["basic", "basic — reference-counted"], ["archive", "archive — keep all state"], ["inmemory", "inmemory — in-memory reference counting"]] }),
+        field("fukuii.pruning.mode", "Pruning", "basic keeps recent state (default); archive keeps every historical state. Changing it needs a fresh database.", { kind: "select", options: [["basic", "basic — recent state"], ["archive", "archive — keep all state"]] }),
         field("fukuii.history.chain", "History expiry", "Which block bodies and receipts to keep. A prune is one-way.", { kind: "select", options: historyOptions() }),
         budgetRow,
         launcherField("JVM heap", "Passed as -J-Xmx to the launcher. Leave room for RocksDB and the OS page cache.", heap)
@@ -989,7 +979,6 @@
         apply: () => set("fukuii.sync.do-snap-sync", "false"),
       });
     if ("fukuii.pruning.mode" in state.values) info("Changing pruning.mode on an existing datadir needs a fresh database.");
-    if ("fukuii.sync.snap-sync.storage-scheme" in state.values) info("Changing the storage scheme on an existing datadir needs a fresh sync.");
 
     const hist = getText("fukuii.history.chain");
     const GETH_ALIASES = { all: "none", postmerge: "merge", postprague: "prague", postosaka: "osaka" };
@@ -1357,7 +1346,7 @@
     state.network = net;
     state.values = kept;
     if (NETWORKS[net].family !== prevFamily) {
-      for (const k of ["fukuii.mining.mining-enabled", "fukuii.mining.coinbase", "fukuii.network.engine-api.enabled", "fukuii.mining.protocol", "fukuii.sync.do-snap-sync", "fukuii.sync.snap-sync.storage-scheme", "fukuii.history.chain"]) delete state.values[k];
+      for (const k of ["fukuii.mining.mining-enabled", "fukuii.mining.coinbase", "fukuii.network.engine-api.enabled", "fukuii.mining.protocol", "fukuii.sync.do-snap-sync", "fukuii.history.chain"]) delete state.values[k];
     }
     rebuild();
   }

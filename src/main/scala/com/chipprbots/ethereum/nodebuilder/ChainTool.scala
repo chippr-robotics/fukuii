@@ -18,6 +18,7 @@ import com.chipprbots.ethereum.blockchain.data.ChainFile
 import com.chipprbots.ethereum.blockchain.sync.PathLiveSync
 import com.chipprbots.ethereum.db.dataSource.WriteBackDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
+import com.chipprbots.ethereum.db.storage.StateLayoutGuard
 import com.chipprbots.ethereum.network.PeerManagerActor
 import com.chipprbots.ethereum.network.discovery.PeerDiscoveryManager
 import com.chipprbots.ethereum.utils.InstanceConfig
@@ -169,6 +170,10 @@ object ChainTool extends Logger:
       node = Some(new ChainToolNode(instanceConfig))
       f(node.get)
     catch
+      // a data directory of the hash state layout (spec 018 C8a): its message says what to do, so no stack trace
+      case NonFatal(e) if layoutRefusal(e).isDefined =>
+        log.error(layoutRefusal(e).get.why)
+        1
       case NonFatal(e) if causes(e).exists(isLockError) =>
         log.error(
           s"Cannot open the database in $datadir: it is locked. Is a fukuii node running on $datadir? " +
@@ -184,6 +189,11 @@ object ChainTool extends Logger:
     Iterator.iterate(e)(_.getCause).takeWhile(_ != null).take(16)
 
   /** RocksDB's "While lock file: <dir>/LOCK: Resource temporarily unavailable" — another process holds the database. */
+  /** The state layout guard's refusal, if `e` is one or was caused by one (it can come wrapped from the node's build).
+    */
+  private[nodebuilder] def layoutRefusal(e: Throwable): Option[StateLayoutGuard.Refused] =
+    causes(e).collectFirst { case r: StateLayoutGuard.Refused => r }
+
   private[nodebuilder] def isLockError(t: Throwable): Boolean =
     t.isInstanceOf[org.rocksdb.RocksDBException] && Option(t.getMessage).exists(_.contains("lock file"))
 

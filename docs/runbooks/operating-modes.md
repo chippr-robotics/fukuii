@@ -38,7 +38,7 @@ Fukuii supports several operating modes, each optimized for different use cases:
 |------|-----------|-----------|----------|----------------------|
 | **Full Node (SNAP Sync)** | ~400 GB | Hours to days | Standard operation, RPC queries | Recent blocks only (~64 blocks history) |
 | **Full Node (Full Sync)** | ~400 GB | Days/Weeks | From-genesis validation | Recent blocks only (~64 blocks history) |
-| **Archive Node** | ~600-800 GB | Days/Weeks | Historical queries, analytics | All blocks since genesis |
+| **Archive Node** | ~600-800 GB | Days/Weeks | Deep reorgs, recent historical queries | Every block's changes; state reads 1024 blocks back |
 | **Boot Node** | Minimal | Minutes | Peer discovery only | No blockchain data |
 | **Mining Node** | ~400 GB+ | Hours+ | Block production | Depends on sync mode |
 
@@ -75,7 +75,10 @@ A **Full Node** validates all blocks and maintains the current state of the bloc
 - **Default Mode**: No special configuration required
 - **Sync Strategy**: SNAP sync (downloads recent state from snap/1 peers, then imports blocks from there)
 - **State Storage**: Maintains current state with limited history (default: 64 blocks)
-- **Pruning**: Enabled (`basic` mode - reference count based pruning)
+- **Pruning**: Enabled (`basic` mode): the changeset records of the last `state.retention` blocks are kept
+- **Deep reorgs**: on a proof-of-work chain (ETC, Mordor) a reorganisation deeper than
+  `fukuii.state.retention.without-finality` (512 blocks, about two hours of ETC) cannot be followed in place, and the
+  node syncs its state again. Run an archive node to follow one of any depth
 - **RPC Capabilities**: Full current state queries, limited historical queries
 - **Disk Requirements**: ~400 GB (Ethereum Classic as of 2025)
 - **Initial Sync Time**: hours on Mordor, a day or more on ETC mainnet (peer-bound; see [Sync Lifecycle](../operations/sync-lifecycle.md))
@@ -183,23 +186,27 @@ When synced, returns `false`:
 
 ## Archive Node
 
-An **Archive Node** stores the complete historical state of the blockchain at every block, making it suitable for analytics, historical queries, and block explorers.
+An **Archive Node** keeps the changeset record of every block, so it follows a reorganisation of any depth without
+syncing its state again. **Since 1.0.0 (the unified state layout) it does not answer state reads at every block:**
+`eth_call`, `eth_getBalance`, `eth_getStorageAt`, `eth_getCode`, traces and the other state reads reach only
+`fukuii.state.archive.view-reach` blocks behind the head (1024 by default). A read further back is refused. Block,
+transaction, receipt and log queries are not affected.
 
 ### Characteristics
 
-- **State Storage**: Complete historical state for all blocks
+- **State Storage**: The current state, and the changeset record of every block
 - **Pruning**: Disabled (`archive` mode)
 - **Sync Strategy**: Full sync from genesis (SNAP sync not compatible with archive mode)
-- **RPC Capabilities**: Full historical queries (e.g., `eth_getBalance` at any block)
+- **RPC Capabilities**: State queries (e.g., `eth_getBalance`) up to `state.archive.view-reach` blocks (1024) behind the head; not at any block
 - **Disk Requirements**: ~600-800 GB initial, growing ~50-60 GB/year (ETC)
 - **Initial Sync Time**: 7-14 days (full validation from genesis)
 
 ### When to Use
 
 ✅ **Use Archive Node when:**
-- Running a block explorer or chain analytics service
-- Need historical state queries (account balances, contract state at past blocks)
-- Providing public RPC infrastructure with full historical access
+- The node must follow a reorganisation deeper than `state.retention.without-finality` (512 blocks on a proof-of-work
+  chain) without syncing its state again
+- Need state queries at recent past blocks, up to `state.archive.view-reach` (1024) behind the head
 - Auditing and compliance requirements
 - Research and data analysis
 
@@ -276,20 +283,20 @@ docker run -d \
 
 ### Verifying Archive Mode
 
-Query historical state to verify archive capabilities:
+Query state at a block within `state.archive.view-reach` of the head (1024 by default):
 
 ```bash
-# Query account balance at an early block (e.g., block 100,000)
-# This is well before default pruning history of 64 blocks
+# Replace 0x... with a block number less than 1024 blocks behind the head
 curl -X POST --data '{
   "jsonrpc":"2.0",
   "method":"eth_getBalance",
-  "params":["0x0000000000000000000000000000000000000000", "0x186A0"],
+  "params":["0x0000000000000000000000000000000000000000", "0x..."],
   "id":1
 }' http://localhost:8546
 ```
 
-Archive node should return the balance at that historical block; full node will likely return an error for blocks outside its pruning history window (~64 blocks).
+The archive node returns the balance at that block. A block further back than `view-reach` is refused, in archive mode
+too: since 1.0.0 no mode answers state reads at every block.
 
 ### Resource Requirements
 
