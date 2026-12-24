@@ -31,6 +31,11 @@ object Namespaces:
     IndexedSeq[Byte]('j'.toByte) // EIP-7928 block access lists (block hash -> RLP), go-ethereum's `accessListPrefix`
   val StateChangesetNamespace: IndexedSeq[Byte] =
     IndexedSeq[Byte]('v'.toByte) // per-block changeset records of the position-keyed state (spec 018 Track C)
+  // 'x' is reserved by spec 025
+  val AccountTrieHistoryNamespace: IndexedSeq[Byte] =
+    IndexedSeq[Byte]('y'.toByte) // what the rows of `t` held before each block, under archive (spec 018 data-model 15)
+  val StorageTrieHistoryNamespace: IndexedSeq[Byte] =
+    IndexedSeq[Byte]('z'.toByte) // what the rows of `u` held before each block, under archive (spec 018 data-model 15)
 
   val nsSeq: Seq[IndexedSeq[Byte]] = Seq(
     ReceiptsNamespace,
@@ -57,5 +62,9 @@ object Namespaces:
     BlockAccessListNamespace,
     // Added by spec 018 Track C (C3a), in the same way: an existing database gains the empty column family on its next
     // start. Nothing writes it until the unified state layout commits a block (C3b).
-    StateChangesetNamespace
+    StateChangesetNamespace,
+    // The state history of an archive (B-1149), in the format of 1.0.0 in both pruning modes: empty under `basic`. Added
+    // later they would raise the database's format, since an older build does not open a database that has them.
+    AccountTrieHistoryNamespace,
+    StorageTrieHistoryNamespace
   )

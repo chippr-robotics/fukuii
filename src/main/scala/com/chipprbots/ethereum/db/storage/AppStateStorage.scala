@@ -92,6 +92,7 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
         Keys.StateChangesetPrunedTo,
         Keys.StateFinalized,
         Keys.StateFault,
+        Keys.StateArchive,
         Keys.StateImportIncomplete
       ),
       Nil
@@ -322,6 +323,7 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
         Keys.StateChangesetPrunedTo,
         // the offline import that left the state without its undo depth (B-1145): there is no head to undo any more
         Keys.StateImportIncomplete,
+        Keys.StateArchive,
         // the fault found in the state goes with it (B-252)
         Keys.StateFault,
         Keys.FastSyncDone,
@@ -401,6 +403,16 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
   private[storage] def putStateImportIncomplete(mark: pathstate.StateImportIncomplete): DataSourceBatchUpdate =
     put(Keys.StateImportIncomplete, pathstate.StateImportIncomplete.encode(mark))
   private[storage] def removeStateImportIncomplete(): DataSourceBatchUpdate = remove(Keys.StateImportIncomplete)
+
+  /** The lowest block whose state the history of this archive serves ([[pathstate.ArchiveStart]], B-1149), or none on a
+    * datadir that keeps no history.
+    */
+  def getArchiveStart(): Option[pathstate.ArchiveStart] = get(Keys.StateArchive).map(pathstate.ArchiveStart.decode)
+
+  /** The updates that set and remove [[getArchiveStart]], which only the path state storage builds. */
+  private[storage] def putArchiveStart(start: pathstate.ArchiveStart): DataSourceBatchUpdate =
+    put(Keys.StateArchive, pathstate.ArchiveStart.encode(start))
+  private[storage] def removeArchiveStart(): DataSourceBatchUpdate = remove(Keys.StateArchive)
 
   /** Whether fast sync finished on this node. Fast sync was removed and nothing in the node sets this flag any more; a
     * database that fast sync completed earlier still carries it. `SyncController` reads it in two places: to tell a
@@ -1570,6 +1582,7 @@ object AppStateStorage:
     val StateResetPending = com.chipprbots.ethereum.db.storage.pathstate.StateResetPending.Key
     val StateFault = com.chipprbots.ethereum.db.storage.pathstate.StateFaultMark.Key
     val StateImportIncomplete = com.chipprbots.ethereum.db.storage.pathstate.StateImportIncomplete.Key
+    val StateArchive = com.chipprbots.ethereum.db.storage.pathstate.ArchiveStart.Key
     val StateResetTrim = com.chipprbots.ethereum.db.storage.pathstate.StateResetTrim.Key
     val PivotOnBranch = com.chipprbots.ethereum.db.storage.pathstate.PivotOnBranch.Key
     val StateChangesetPrunedTo = "state.changeset.pruned-to"
