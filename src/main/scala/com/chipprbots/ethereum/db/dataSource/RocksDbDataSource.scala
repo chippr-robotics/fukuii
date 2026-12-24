@@ -1252,7 +1252,15 @@ object RocksDbDataSource extends Logger:
 
       log.info(s"Successfully opened RocksDB at path: $path with ${columnFamilyHandleList.size} column family handles")
 
-      OpenedDb(db, columnFamilyHandleList, readOptions, options, Seq(cfOpts, changesetOpts), statistics, memory)
+      OpenedDb(
+        db,
+        columnFamilyHandleList,
+        readOptions,
+        options,
+        Seq(cfOpts, changesetOpts, historyOpts),
+        statistics,
+        memory
+      )
     catch
       case error: RocksDbDataSourceException =>
         closeAllQuietly(acquired, error)

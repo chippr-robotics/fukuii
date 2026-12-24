@@ -130,11 +130,50 @@ class ArchiveWritesSpec extends AnyFlatSpec with Matchers with ArchiveChains:
         val byLayers = new Net(archive.copy(maxBlocksPerMove = perBatch))
         val tip = layeredThenMoved(byLayers, blocks)
         byLayers.held shouldBe inPlace.held
+        byLayers.records shouldBe inPlace.records
         byLayers.move(byLayers.first) shouldBe a[MoveOutcome.Moved]
         byLayers.held.y shouldBe empty
         byLayers.held.z shouldBe empty
         byLayers.move(tip) shouldBe a[MoveOutcome.Moved]
         byLayers.held shouldBe inPlace.held
+        undoRecords(byLayers.source) shouldBe inPlace.records
+      }
+  }
+
+  it should "leave the same bytes when each block's layer is promoted, as a consensus client's head advances" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    // an account made and destroyed in one transaction, over the dead rows of a trie destroyed before
+    val fleeting: Tx = world => delete(bob)(slots(bob, many*)(world))
+    val blocks = replacing.flatMap(_._2) ++ Seq(
+      Seq(slots(bob, manySlots*)),
+      Seq(delete(bob)),
+      Seq(fleeting),
+      Seq(fleeting, slots(bob, manySlots*), account(dave, 4, 4)),
+      Seq(fleeting, slots(carol, 7 -> 7)),
+      Seq(slots(bob, 1 -> 1))
+    )
+    val inPlace = new Net()
+    blocks.foreach(txs => inPlace.commit(txs*))
+    // executed as it comes, one block ahead of the disk; and three blocks ahead
+    for ahead <- Seq(1, 3) do
+      withClue(s"$ahead blocks ahead: ") {
+        val net = new Net()
+        blocks.grouped(ahead).foreach { some =>
+          val layers = some.scanLeft(net.anchor)((parent, txs) => net.layer(parent, txs*)).drop(1)
+          layers.foreach(net.promote)
+        }
+        net.held shouldBe inPlace.held
+        net.records shouldBe inPlace.records
+        net.isTheStraightChains()
+        net.servesEveryState()
+        val (tip, after) = (net.anchor, net.held)
+        net.move(net.first) shouldBe a[MoveOutcome.Moved]
+        net.held.y shouldBe empty
+        net.held.z shouldBe empty
+        net.move(tip) shouldBe a[MoveOutcome.Moved]
+        net.held shouldBe after
       }
   }
 
@@ -149,23 +188,28 @@ class ArchiveWritesSpec extends AnyFlatSpec with Matchers with ArchiveChains:
         case 2 => slots(who, manySlots.take(1 + random.nextInt(40))*)
         case _ => slots(who, Seq.fill(1 + random.nextInt(6))((1 + random.nextInt(45)) -> random.nextInt(3) * 5)*)
     def block(): Seq[Tx] = Seq.fill(1 + random.nextInt(3))(tx())
+    def moves(target: BlockRef): Unit =
+      val there = net.anchor == target
+      val outcome = net.move(target)
+      if there then outcome shouldBe MoveOutcome.AlreadyThere else outcome shouldBe a[MoveOutcome.Moved]
+      net.anchor shouldBe target
     for step <- 1 to steps do
       withClue(s"seed $seed, step $step: ") {
         random.nextInt(5) match
           case 0 | 1 => net.commit(block()*)
           case 2 =>
             val tip = Seq.fill(1 + random.nextInt(3))(block()).foldLeft(net.anchor)((on, txs) => net.layer(on, txs*))
-            net.move(tip) shouldBe a[MoveOutcome.Moved]
+            moves(tip)
           case 3 =>
             val behind = net.first +: net.pathTo(net.anchor).map(_.ref)
             val fork = behind(behind.size - 1 - random.nextInt(behind.size.min(5)))
             val tip = Seq.fill(1 + random.nextInt(4))(block()).foldLeft(fork)((on, txs) => net.layer(on, txs*))
-            net.move(tip)
+            moves(tip)
           case _ =>
             val behind = net.first +: net.pathTo(net.anchor).map(_.ref)
             val tip = net.anchor
-            net.move(behind(behind.size - 1 - random.nextInt(behind.size.min(6))))
-            if random.nextBoolean() then net.move(tip)
+            moves(behind(behind.size - 1 - random.nextInt(behind.size.min(6))))
+            if random.nextBoolean() then moves(tip)
         if step % 4 == 0 then net.isTheStraightChains()
       }
     net.isTheStraightChains()
@@ -346,6 +390,49 @@ class ArchiveWritesSpec extends AnyFlatSpec with Matchers with ArchiveChains:
     net.reopen(CommitSettings())
     net.commit(slots(bob, 1 -> 4))
     (net.held.y ++ net.held.z) shouldBe empty
+  }
+
+  /** Counts the reads of `state.archive`. */
+  final private class MarkerReads extends EphemDataSource(Map.empty):
+    var reads = 0
+    override def get(namespace: IndexedSeq[Byte], key: IndexedSeq[Byte]): Option[IndexedSeq[Byte]] =
+      if new String(key.toArray) == ArchiveStart.Key then reads += 1
+      super.get(namespace, key)
+
+  "Where the history begins" should "be read at the start and not for each block, in either mode" taggedAs (
+    UnitTest,
+    DatabaseTest
+  ) in Seq(archive, CommitSettings()).foreach { settings =>
+    val source = new MarkerReads
+    val net = new Net(settings.copy(maxBlocksPerMove = 1), source)
+    // the first block of a datadir that became an archive at this start reads what the start wrote
+    net.commit(slots(alice, 1 -> 2))
+    source.reads = 0
+    (1 to 5).foreach(n => net.commit(slots(alice, 1 -> n), delete(carol)))
+    val tip = layeredThenMoved(net, Seq(Seq(slots(bob, 1 -> 9)), Seq(slots(bob, 1 -> 8))))
+    net.move(net.first) shouldBe a[MoveOutcome.Moved]
+    net.move(tip) shouldBe a[MoveOutcome.Moved]
+    source.reads shouldBe 0
+  }
+
+  "A clear of an archive under `basic`" should "be refused, with nothing written" taggedAs (UnitTest, DatabaseTest) in {
+    val source = new Recording
+    val net = new Net(source = source)
+    net.commit(slots(alice, 1 -> 2))
+    val before = source.storage
+    // a tool that opened the datadir and did not settle the history
+    val tool = new PathStateStorage(
+      new PathNodeStorage(source),
+      new AppStateStorage(source),
+      8,
+      CommitSettings(allowsStateDestruction = true)
+    )
+    val refused = the[StateLayoutGuard.Refused] thrownBy
+      tool.clearForResync(net.first.hash, atMillis = 1L, escalation = None)
+    refused.why should include("holds the state history from block 1")
+    a[StateLayoutGuard.Refused] should be thrownBy tool.destroyStateForNewGenesis()
+    source.storage shouldBe before
+    tool.anchor shouldBe Some(net.anchor)
   }
 
   "A block" should "not be committed where the mode and the datadir do not agree on a history" taggedAs (

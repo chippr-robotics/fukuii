@@ -76,6 +76,10 @@ final class PathStateStorage(
   private val changesets = new ChangesetStorage(dataSource)
   private val history = new StateHistory(dataSource)
 
+  // `state.archive`, read once: every block asks for it, in either mode. Whoever writes it forgets it here first, so
+  // that it is read again, whether or not the write went through. Under the state lock.
+  private var archiveStartRead: Option[Option[ArchiveStart]] = None
+
   /** The clock of in-place moves, started from the anchor the datadir holds. */
   val clock: StateMoveLog =
     new StateMoveLog(maxViewAgeMoves, appState.getStateAnchor(), settings.maxMoveLogBytes, nodeCache)
@@ -1002,8 +1006,11 @@ final class PathStateStorage(
             // the block this state began at: no move of the head goes below it
             appState.putStateOrigin(pivot).updates ++
             appState.putStateAnchor(pivot).updates
-        clock.inFlightBarrier(pivot)(dataSource.updateSync(updates))
-        directWritesFollowTheAnchor()
+        // The sync's own writers are held off before the write and not after it: rows one of them still buffers, and
+        // writes once the anchor is there, would be under the history. They are let on again if the write fails.
+        DirectRowWrites.of(dataSource).refuse(settings.keepsHistory)
+        try clock.inFlightBarrier(pivot)(dataSource.updateSync(updates))
+        finally directWritesFollowTheAnchor()
         told("the anchor of a hand-off")(settings.observer.anchorAt(Some(pivot)))
         // nothing was kept in memory of a datadir with no state; said again, so that it does not rest on that
         overlay.clear()
@@ -1031,7 +1038,8 @@ final class PathStateStorage(
   @throws[StateLayoutGuard.Refused]("on a datadir that is an archive, under `basic` and with no `drop`")
   def settleHistory(drop: Boolean): Unit =
     lock.locked("the start of the state history") {
-      (settings.keepsHistory, appState.getArchiveStart()) match
+      archiveStartIsWritten()
+      (settings.keepsHistory, archiveStart()) match
         case (true, Some(start)) =>
           log.info(s"[STATE-HISTORY] This archive serves the state of every block from block ${start.show} on")
           if drop then
@@ -1040,12 +1048,9 @@ final class PathStateStorage(
                 "dropped. It is for a start with pruning.mode = basic"
             )
         case (false, Some(start)) if !drop =>
-          throw new StateLayoutGuard.Refused(
-            s"This data directory is an archive: it holds the state history from block ${start.number}. With " +
-              "pruning.mode = basic the history would stop and could not be continued. Set pruning.mode = archive; or, " +
-              "to give the history up for good, start once with fukuii.state.archive.drop-history = true."
-          )
+          throw anArchiveUnderBasic(start)
         case (false, Some(start)) =>
+          archiveStartIsWritten()
           appState.removeArchiveStart().commitSync()
           history.clear()
           log.warn(s"[STATE-HISTORY] The state history from block ${start.show} on is given up, and deleted")
@@ -1053,6 +1058,7 @@ final class PathStateStorage(
           deleteHistoryOfNoArchive()
           if keeps then
             clock.anchor.foreach { held =>
+              archiveStartIsWritten()
               appState.putArchiveStart(ArchiveStart.at(held)).commitSync()
               log.warn(
                 s"[STATE-HISTORY] The state history begins at block ${held.show}. States before it are not held; to " +
@@ -1075,8 +1081,31 @@ final class PathStateStorage(
       log.warn("[STATE-HISTORY] Rows of a state history that was given up are left: they are deleted")
       history.clear()
 
+  private def archiveStart()(using StateLockHeld): Option[ArchiveStart] =
+    archiveStartRead.getOrElse {
+      val start = appState.getArchiveStart()
+      archiveStartRead = Some(start)
+      start
+    }
+
+  private def archiveStartIsWritten()(using StateLockHeld): Unit = archiveStartRead = None
+
+  /** A clear under `basic` of a datadir that is an archive would end its history with no one having asked for it: a
+    * tool that opens the datadir and has not settled the history ([[settleHistory]]) comes here.
+    */
+  private def refuseToEndAHistory()(using StateLockHeld): Unit =
+    if !settings.keepsHistory then archiveStart().foreach(start => throw anArchiveUnderBasic(start))
+
+  private def anArchiveUnderBasic(start: ArchiveStart): StateLayoutGuard.Refused =
+    new StateLayoutGuard.Refused(
+      s"This data directory is an archive: it holds the state history from block ${start.number}. With " +
+        "pruning.mode = basic the history would stop and could not be continued. Set pruning.mode = archive; or, " +
+        "to give the history up for good, start once with fukuii.state.archive.drop-history = true."
+    )
+
   /** The update that begins the history at `block`, in the batch that gives the datadir its anchor. */
-  private def historyBeginsAt(block: BlockRef): Seq[DataUpdate] =
+  private def historyBeginsAt(block: BlockRef)(using StateLockHeld): Seq[DataUpdate] =
+    archiveStartIsWritten()
     if settings.keepsHistory then appState.putArchiveStart(ArchiveStart.at(block)).updates else Nil
 
   /** Where the history begins, for a writer that is about to move the state: none when this datadir keeps none.
@@ -1085,7 +1114,7 @@ final class PathStateStorage(
     * written then would leave a gap in the history, or rows of one that has no beginning.
     */
   private def historyBegun()(using StateLockHeld): Option[ArchiveStart] =
-    (settings.keepsHistory, appState.getArchiveStart()) match
+    (settings.keepsHistory, archiveStart()) match
       case (true, None) =>
         throw new IllegalStateException(
           s"The state is not moved: this node is an archive, and its data directory has no ${ArchiveStart.Key}, which " +
@@ -1341,10 +1370,12 @@ final class PathStateStorage(
       "destruction of the state for a new genesis",
       nanos => told("the wait for the state lock")(settings.observer.lockWaited(nanos))
     ) {
+      refuseToEndAHistory()
       removalOfTheState() match
         case None => throw new IllegalStateException(tooManyKeysToDestroy)
         case Some(deletes) =>
           val updates: Seq[DataUpdate] = deletes ++ appState.removeStateMarks().updates
+          archiveStartIsWritten()
           clock.inFlightToNoState(dataSource.updateSync(updates))
           directWritesFollowTheAnchor()
           told("no anchor")(settings.observer.anchorAt(None))
@@ -1454,6 +1485,7 @@ final class PathStateStorage(
               "follow from where it ends. Ask again once it has ended"
           )
         }
+        refuseToEndAHistory()
         val index = new BlockNumberMappingStorage(dataSource)
         val retry =
           if again then
@@ -1470,6 +1502,7 @@ final class PathStateStorage(
           )
           val begins: Seq[DataUpdate] =
             appState.stateClearBatch(genesisHash, atMillis, escalation, givenUpFor, trim, retry).updates
+          archiveStartIsWritten()
           clock.inFlightToNoState(dataSource.updateSync(begins))
           directWritesFollowTheAnchor()
           told("no anchor")(settings.observer.anchorAt(None))
@@ -1617,6 +1650,7 @@ final class PathStateStorage(
               .and(appState.putStateResetTrim(trim.copy(upper = trim.upper.max(reached))))
               .and(appState.headerCursorsBackTo(trim.commonBlock, index.get(_)))
           }
+          archiveStartIsWritten()
           dataSource.updateSync(again.updates)
           deleteEveryRowAndRecord()
           deleteTheIndexAboveTheCommonBlock()
@@ -2463,6 +2497,7 @@ final class PathStateStorage(
     val lowered: Seq[DataUpdate] =
       begun.zip(chunk.reverse.lastOption.map(_.parent)) match
         case Some((start, lowest)) if lowest.number < start.number =>
+          archiveStartIsWritten()
           appState.putArchiveStart(ArchiveStart.at(lowest)).updates
         case _ => Nil
 

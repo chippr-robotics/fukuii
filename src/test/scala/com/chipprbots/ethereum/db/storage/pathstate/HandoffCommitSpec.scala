@@ -109,6 +109,27 @@ class HandoffCommitSpec extends AnyFlatSpec with Matchers:
     history.isEmpty shouldBe true
   }
 
+  it should "close an archive's rows to the sync that wrote them, to what one still buffers as well (B-1149)" taggedAs UnitTest in {
+    val s = new Synced(settings = PathStateStorage.CommitSettings(keepsHistory = true))
+    val rows = new PathNodeStorage(s.source)
+    val (path, node) = (Array[Byte](1), Array.fill[Byte](40)(0xe7.toByte))
+    // made while there was no anchor, as a coordinator buffers them
+    val buffered = Seq(rows.accountNodeUpsert(path, node), rows.storageNodeUpsert(owner(alice), path, node))
+    val before = allRows(rows)
+
+    // a hand-off that fails leaves the sync its rows
+    s.source.failing = true
+    an[IllegalStateException] should be thrownBy s.state.commitHandoff(s.pivot, s.best)
+    s.source.failing = false
+    noException should be thrownBy rows.commitDirect(Seq(rows.accountNodeRemoval(Array[Byte](9, 9, 9, 9))))
+
+    s.state.commitHandoff(s.pivot, s.best)
+    an[IllegalStateException] should be thrownBy rows.commitDirect(buffered)
+    an[IllegalStateException] should be thrownBy rows.writeAccountNode(path, node)
+    an[IllegalStateException] should be thrownBy rows.storageNodeRemoval(owner(alice), path)
+    allRows(rows) shouldBe before
+  }
+
   it should "leave a state that is read where it lies, and that the next block is committed on in place" taggedAs UnitTest in {
     val s = new Synced
     s.state.commitHandoff(s.pivot, s.best)

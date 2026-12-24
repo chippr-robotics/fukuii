@@ -68,6 +68,10 @@ trait ArchiveChains:
       family(source, Namespaces.StorageTrieHistoryNamespace)
     )
 
+  /** The undo records, of CF `v`. The record of a block reversed stays, with a redo record beside it. */
+  def undoRecords(source: DataSource): Family =
+    family(source, Namespaces.StateChangesetNamespace).filter(_._1.head == BlockDiffCodec.UndoKind)
+
   /** The key of a live row as the head of its history's keys, its path's length in front of the path; and the letter of
     * its family before it all.
     */
@@ -112,6 +116,9 @@ trait ArchiveChains:
     def start: Option[ArchiveStart] = appState.getArchiveStart()
     def held: Families = families(source)
 
+    /** The whole of CF `v`. */
+    def records: Family = family(source, Namespaces.StateChangesetNamespace)
+
     private def pointer(ref: BlockRef): Option[DataSourceBatchUpdate] =
       Some(appState.putBestBlockInfo(BlockInfo(ref.hash, ref.number)))
 
@@ -150,6 +157,10 @@ trait ArchiveChains:
       val block = make(parent, transactions)
       state.commitOverlay(staged(block), block.ref) shouldBe a[OverlayOutcome.Kept]
       block.ref
+
+    /** As a node of a consensus client takes up the next block: its layer is written, and nothing executed. */
+    def promote(block: BlockRef): Unit =
+      state.promote(block, pointer(block)) shouldBe a[CommitOutcome.Applied]
 
     def move(target: BlockRef): MoveOutcome =
       state.moveHead(
@@ -191,11 +202,18 @@ trait ArchiveChains:
 
     /** '''The oracle''': at every height, every position any state or any copy ever had holds what the full copy of
       * that height has. The copies are of a chain that committed the same blocks in place, one after the other, and the
-      * families of this one are byte for byte that one's, however it came here.
+      * families of this one are byte for byte that one's, however it came here: `t`, `u`, `y` and `z` whole, and of `v`
+      * the undo record of each block of the chain. What a move leaves in `v` beside those is of blocks it reversed.
       */
     def isTheStraightChains(): Unit =
-      val copies = straight(pathTo(anchor))
+      val path = pathTo(anchor)
+      val (copies, records) = straight(path)
       val now = held
+      val ofThePath = path.map(block => ByteString(ChangesetStorage.undoKey(block.ref.number, block.ref.hash))).toSet
+      withClue("the records of the chain's blocks: ") {
+        records.keySet shouldBe ofThePath
+        undoRecords(source).filter((key, _) => ofThePath(key)) shouldBe records
+      }
       withClue("the families against a chain that went straight here: ")(now shouldBe copies.last._2)
       val codes = copies.flatMap(_._2.live.keySet).toSet
       copies.foreach { (height, copy) =>
@@ -207,10 +225,13 @@ trait ArchiveChains:
         }
       }
 
-    /** What `path` leaves on a fresh archive, committed in place one block after the other: a copy of each height. */
-    private def straight(path: Vector[Made]): Vector[(BigInt, Families)] =
+    /** What `path` leaves on a fresh archive, committed in place one block after the other: a copy of each height, and
+      * the whole of CF `v` at the end.
+      */
+    private def straight(path: Vector[Made]): (Vector[(BigInt, Families)], Family) =
       val other = new Net(settings.copy(maxBlocksPerMove = 256))
-      (first.number -> other.held) +: path.map { block =>
+      val copies = (first.number -> other.held) +: path.map { block =>
         other.commitMade(block)
         block.ref.number -> other.held
       }
+      (copies, other.records)

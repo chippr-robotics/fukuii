@@ -36,6 +36,8 @@ class StateHistorySpec extends AnyFlatSpec with Matchers:
       (at(None, longPath*), BigInt(24000000), longHex + "00000000016e3600"),
       (at(Some(owner)), BigInt(1), ownerHex + "01000000000000000001"),
       (at(Some(owner), 15, 0), BigInt(256), ownerHex + "0200f00000000000000100"),
+      (at(Some(owner), 7), BigInt(65535), ownerHex + "0117000000000000ffff"),
+      (at(Some(owner), 3, 2, 1), BigInt(2700000), ownerHex + "02132100000000002932e0"),
       (at(Some(owner), longPath*), (BigInt(1) << 64) - 1, ownerHex + longHex + "ffffffffffffffff")
     )
 

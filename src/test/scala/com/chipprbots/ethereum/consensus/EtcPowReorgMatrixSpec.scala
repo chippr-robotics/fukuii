@@ -211,6 +211,14 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
       "tuyz".map(family => rows.filter(_._1.head == family.toByte))
     families(straight.unified.source).foreach(_ should not be empty)
     families(unified.source) shouldBe families(straight.unified.source)
+    // and of `v` the undo record of each block of the chain
+    def undoOfTheChain(source: EphemDataSource): List[Option[ByteString]] =
+      (h.take(8) ++ branch).map { block =>
+        val key = 'v'.toByte +: ChangesetStorage.undoKey(block.number.value, block.hash.value)
+        source.storage.get(java.nio.ByteBuffer.wrap(key)).map(ByteString(_))
+      }
+    undoOfTheChain(straight.unified.source).foreach(_ should not be empty)
+    undoOfTheChain(unified.source) shouldBe undoOfTheChain(straight.unified.source)
 
   // SYNC-FORK: on the hash layout the fork recovery rewinds the index to the common block and the branch is imported on
   // it; on the unified layout nothing is rewound (the writer refuses), and the branch, fetched from the common block, is

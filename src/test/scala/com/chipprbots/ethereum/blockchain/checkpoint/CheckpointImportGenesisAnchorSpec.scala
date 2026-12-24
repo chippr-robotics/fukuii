@@ -10,9 +10,13 @@ import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointUnifiedKit.*
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointV2ImportKit.positionsOf
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointV2ImportKit.trustOf
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.healing.HealRequestFixtures.Op
+import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.AppStateStorage.Keys
 import com.chipprbots.ethereum.db.storage.Namespaces
+import com.chipprbots.ethereum.db.storage.PathNodeStorage
+import com.chipprbots.ethereum.db.storage.StateLayoutGuard
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.StateResetPending
 import com.chipprbots.ethereum.domain.appstate.BlockInfo
 import com.chipprbots.ethereum.testing.Tags.UnitTest
@@ -104,6 +108,23 @@ class CheckpointImportGenesisAnchorSpec extends AnyWordSpec with Matchers with E
       writes should be > 0
       d.target.clearForImport(force = false) shouldBe Right(())
       d.source.writes.size shouldBe writes
+    }
+
+    "refuse, under `basic`, an archive that has only its genesis, and clear nothing (B-1149)" taggedAs UnitTest in {
+      val source = new Faulty
+      val app = new AppStateStorage(source)
+      val archive =
+        new PathStateStorage(new PathNodeStorage(source), app, 8, PathStateStorage.CommitSettings(keepsHistory = true))
+      archive.commitGenesis(archive.genesisLayer(), BlockRef(genesisA.hash.value, 0, genesisA.stateRoot.value), None)
+      val begun = app.getArchiveStart()
+      begun should not be empty
+      // opened as a tool opens it: nothing settled the history
+      val d = new Datadir(source, genesisA)
+      val before = snapshot(source)
+      a[StateLayoutGuard.Refused] should be thrownBy d.target.clearForImport(force = false)
+      a[StateLayoutGuard.Refused] should be thrownBy d.importBytes(bytesA, trustA)
+      snapshot(source) shouldBe before
+      app.getArchiveStart() shouldBe begun
     }
 
     "refuse a datadir that holds the state of a block above the genesis, and clear nothing" taggedAs UnitTest in {

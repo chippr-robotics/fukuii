@@ -667,16 +667,14 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
     ConsensusTest
   ) in {
     def history(rows: Map[String, String]): Map[String, String] =
-      rows.filter((key, _) =>
-        key.startsWith("y:") || key.startsWith("z:") || key.startsWith("t:") || key.startsWith("u:")
-      )
+      rows.filter((key, _) => Seq("t:", "u:", "v:01", "y:", "z:").exists(key.startsWith))
     val plain = newDir()
     val direct = new Node(plain, archive = true)
     direct.imports() shouldBe 60
     direct.appState.getArchiveStart().map(_.number) shouldBe Some(BigInt(0))
     direct.closes()
     val expected = history(dump(plain))
-    expected.keySet.map(_.head) shouldBe Set('t', 'u', 'y', 'z')
+    expected.keySet.map(_.head) shouldBe Set('t', 'u', 'v', 'y', 'z')
 
     for budget <- Seq(1L, 100000L, Long.MaxValue) do
       withClue(s"budget $budget: ") {

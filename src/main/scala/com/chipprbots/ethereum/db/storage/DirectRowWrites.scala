@@ -13,10 +13,16 @@ import com.chipprbots.ethereum.db.dataSource.DataSource
   * paid by every one of them. A process that opens a datadir without its state store is not held to it.
   */
 final private[db] class DirectRowWrites:
+  private val lock = new java.util.concurrent.locks.ReentrantReadWriteLock
   @volatile private var refused = false
 
-  def refuse(refused: Boolean): Unit = this.refused = refused
+  /** Once this returns, no direct write is under way that began before it. */
+  def refuse(refused: Boolean): Unit =
+    lock.writeLock().lock()
+    try this.refused = refused
+    finally lock.writeLock().unlock()
 
+  /** Asked as an update is made, so that a writer that buffers fails where it made it. What holds is [[write]]. */
   @throws[IllegalStateException]("on an archive that holds a state")
   def check(): Unit =
     if refused then
@@ -24,6 +30,15 @@ final private[db] class DirectRowWrites:
         "A row of the state was to be written directly into an archive that holds a state: its history would be wrong " +
           "for every block since that row last changed. Nothing was written"
       )
+
+  /** Runs `body`, which writes rows, whenever they were made: a writer may have held them over a hand-off. */
+  @throws[IllegalStateException]("on an archive that holds a state: `body` was not run")
+  def write(body: => Unit): Unit =
+    lock.readLock().lock()
+    try
+      check()
+      body
+    finally lock.readLock().unlock()
 
 private[db] object DirectRowWrites:
   // by identity: no data source defines an equality of its own

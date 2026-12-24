@@ -123,7 +123,7 @@ object CheckpointUnifiedKit:
       if buf.size >= size then flush()
     def flush(): Unit =
       if buf.nonEmpty then
-        rows.dataSource.update(buf.toSeq)
+        rows.commitDirect(buf.toSeq)
         buf.clear()
 
   /** Every key and value of a source, to show that a refused import wrote nothing. */

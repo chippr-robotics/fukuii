@@ -387,6 +387,15 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
           val rows = of.storagesInstance.dataSource.storage
             .map((key, value) => ByteString(key.array()) -> ByteString(value))
           "tuyz".map(family => rows.filter(_._1.head == family.toByte))
+        // of `v` the undo record of each block of the chain: a move leaves records of the blocks it left as well
+        def undoOfTheChain(of: Node): Map[ByteString, Option[ByteString]] =
+          chain.map { block =>
+            val key = ByteString('v'.toByte) ++
+              ByteString(ChangesetStorage.undoKey(block.number.value, block.hash.value))
+            key -> of.storagesInstance.dataSource.storage.get(java.nio.ByteBuffer.wrap(key.toArray)).map(ByteString(_))
+          }.toMap
+        undoOfTheChain(straight).values.foreach(_ should not be empty)
+        undoOfTheChain(node) shouldBe undoOfTheChain(straight)
         families(straight)(2) should not be empty
         families(node) shouldBe families(straight)
         node.storagesInstance.storages.appStateStorage.getArchiveStart().map(_.number) shouldBe Some(BigInt(0))
