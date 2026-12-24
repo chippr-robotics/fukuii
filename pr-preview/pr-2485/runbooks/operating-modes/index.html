@@ -8018,7 +8018,7 @@
 <td>~600-800 GB</td>
 <td>Days/Weeks</td>
 <td>Deep reorgs, recent historical queries</td>
-<td>Every block's changes; state reads 1024 blocks back</td>
+<td>The state of every block from the one its history begins at</td>
 </tr>
 <tr>
 <td><strong>Boot Node</strong></td>
@@ -8268,7 +8268,8 @@ depth without syncing its state again.</p>
 </span><span id="__span-11-7"><a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a><span class="s1">}'</span><span class="w"> </span>http://localhost:8546
 </span></code></pre></div>
 <p>The archive node returns the balance at that block. For a block before the history the error says where it begins:
-<code>missing trie node: the state of that block is not held; the state history of this node begins at block N</code>. The metric
+<code>missing trie node: the state of that block is not held; the state history of this node begins at block N, and traces, which run on the state of the parent block, at block N+1</code>.
+So the first block that can be traced is the one after the first that can be read. The metric
 <code>app_db_state_history_first</code> has the same number, and -1 on a node that is no archive.</p>
 <h3 id="resource-requirements_1">Resource Requirements<a class="headerlink" href="#resource-requirements_1" title="Permanent link">&para;</a></h3>
 <table>
