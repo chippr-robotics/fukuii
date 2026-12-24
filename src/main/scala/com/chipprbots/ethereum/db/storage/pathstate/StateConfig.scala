@@ -22,7 +22,9 @@ final case class StateConfig(
     archiveViewReach: Int,
     recovery: StateConfig.Recovery,
     reorgMaxDepth: StateConfig.ReorgDepth,
-    chainImport: StateConfig.ChainImport = StateConfig.ChainImport()
+    chainImport: StateConfig.ChainImport = StateConfig.ChainImport(),
+    // gives the state history of an archive up, at a start under `basic` (B-1149)
+    dropHistory: Boolean = false
 ):
 
   /** How many blocks below the anchor keep their changeset record (data-model 4.5), never fewer than the history and
@@ -150,7 +152,9 @@ object StateConfig:
         skipRecords =
           !state.hasPath("import.skip-changeset-records") || state.getBoolean("import.skip-changeset-records"),
         acceptIncomplete = state.hasPath("import.accept-incomplete") && state.getBoolean("import.accept-incomplete")
-      )
+      ),
+      // optional, for the same reason
+      dropHistory = state.hasPath("archive.drop-history") && state.getBoolean("archive.drop-history")
     )
 
   private def pruningMode(mode: String): Mode = mode match

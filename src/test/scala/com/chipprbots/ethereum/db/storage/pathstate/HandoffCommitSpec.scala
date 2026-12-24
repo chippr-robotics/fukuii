@@ -56,14 +56,17 @@ class HandoffCommitSpec extends AnyFlatSpec with Matchers:
   /** A datadir of the unified layout at the end of a sync: the rows of the pivot's state as the sync wrote them, the
     * layout's stamp from the genesis this datadir was created with, and no anchor.
     */
-  private class Synced(stamped: Boolean = true):
+  private class Synced(
+      stamped: Boolean = true,
+      settings: PathStateStorage.CommitSettings = PathStateStorage.CommitSettings()
+  ):
     val source = new Recording
     val hashed = new HashedState
     val appState = new AppStateStorage(source)
     writeState(new PathNodeStorage(source), hashed.positions())
     if stamped then appState.putStateLayout().and(appState.markDatadirCreated(countsExact = false)).commit()
     val pivot: BlockRef = block(5000, hashed.root)
-    val state = new PathStateStorage(new PathNodeStorage(source), appState)
+    val state = new PathStateStorage(new PathNodeStorage(source), appState, 8, settings)
     source.writes = Vector.empty
 
     /** What the sync's finalization writes with the anchor: the best block. */
@@ -89,6 +92,42 @@ class HandoffCommitSpec extends AnyFlatSpec with Matchers:
     s.appState.getBestBlockInfo() shouldBe BlockInfo(s.pivot.hash, s.pivot.number)
     s.appState.getChangesetPrunedTo() shouldBe None
     s.state.stateAvailable(s.pivot) shouldBe true
+  }
+
+  it should "begin an archive's history at the pivot, in the same batch, over rows of one that was given up (B-1149)" taggedAs UnitTest in {
+    val s = new Synced(settings = PathStateStorage.CommitSettings(keepsHistory = true))
+    val history = new StateHistory(s.source)
+    s.source.update(history.updates(Seq((PositionKey.AccountRoot, BigInt(9)) -> StateHistory.Entry.Held(None))))
+    s.source.writes = Vector.empty
+
+    s.state.commitHandoff(s.pivot, s.best)
+
+    s.source.writes shouldBe Vector(
+      "synced[+BestBlockHash,+BestBlockNumber,+SnapSyncDone,+state.anchor,+state.archive,+state.origin]"
+    )
+    s.appState.getArchiveStart() shouldBe Some(ArchiveStart.at(s.pivot))
+    history.isEmpty shouldBe true
+  }
+
+  it should "close an archive's rows to the sync that wrote them, to what one still buffers as well (B-1149)" taggedAs UnitTest in {
+    val s = new Synced(settings = PathStateStorage.CommitSettings(keepsHistory = true))
+    val rows = new PathNodeStorage(s.source)
+    val (path, node) = (Array[Byte](1), Array.fill[Byte](40)(0xe7.toByte))
+    // made while there was no anchor, as a coordinator buffers them
+    val buffered = Seq(rows.accountNodeUpsert(path, node), rows.storageNodeUpsert(owner(alice), path, node))
+    val before = allRows(rows)
+
+    // a hand-off that fails leaves the sync its rows
+    s.source.failing = true
+    an[IllegalStateException] should be thrownBy s.state.commitHandoff(s.pivot, s.best)
+    s.source.failing = false
+    noException should be thrownBy rows.commitDirect(Seq(rows.accountNodeRemoval(Array[Byte](9, 9, 9, 9))))
+
+    s.state.commitHandoff(s.pivot, s.best)
+    an[IllegalStateException] should be thrownBy rows.commitDirect(buffered)
+    an[IllegalStateException] should be thrownBy rows.writeAccountNode(path, node)
+    an[IllegalStateException] should be thrownBy rows.storageNodeRemoval(owner(alice), path)
+    allRows(rows) shouldBe before
   }
 
   it should "leave a state that is read where it lies, and that the next block is committed on in place" taggedAs UnitTest in {

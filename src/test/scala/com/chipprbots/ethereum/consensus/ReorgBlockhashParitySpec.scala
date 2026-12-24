@@ -367,6 +367,52 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
       node.bestHash shouldBe next.hash
     )
 
+  // B-1149. The three ways a branch at the cap can go, on an archive: refused part of the way, with the head moved back
+  // to the fork and then to the old chain again; adopted; and adopted up to the block that is refused.
+  "An archive whose head is moved back by the records, for a branch committed in place" should
+    "hold the state and the history of a node that only ever had the chain it ends on" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in (new Fixture(guard = true, archiveOfShortViews):
+      val oldChain: List[Block] = oracle.extendCanonical(oracle.genesis, 15, difficulty = 1000)
+      val refused: List[Block] = oracle.extendSide(oldChain(4), 7, difficulty = 1000, tag = 0x51)
+      val refusedAt13: Block = oracle.invalidChild(refused.last, difficulty = 5000)
+      val h16: Block = oracle.extendCanonical(oldChain.last, 1, difficulty = 1000, readBlockhashOf = Some(8)).head
+      val side: List[Block] = oracle.extendSide(oldChain(4), 14, difficulty = 1000, tag = 0x53, miner = OtherMiner)
+
+      def holdsWhatStraightHolds(chain: List[Block]): Unit =
+        val straight = new Node(guard = true, archiveOfShortViews)
+        chain.foreach(block => straight.importOne(block) shouldBe a[BlockImportedToTop])
+        def families(of: Node): Seq[Map[ByteString, ByteString]] =
+          val rows = of.storagesInstance.dataSource.storage
+            .map((key, value) => ByteString(key.array()) -> ByteString(value))
+          "tuyz".map(family => rows.filter(_._1.head == family.toByte))
+        // of `v` the undo record of each block of the chain: a move leaves records of the blocks it left as well
+        def undoOfTheChain(of: Node): Map[ByteString, Option[ByteString]] =
+          chain.map { block =>
+            val key = ByteString('v'.toByte) ++
+              ByteString(ChangesetStorage.undoKey(block.number.value, block.hash.value))
+            key -> of.storagesInstance.dataSource.storage.get(java.nio.ByteBuffer.wrap(key.toArray)).map(ByteString(_))
+          }.toMap
+        undoOfTheChain(straight).values.foreach(_ should not be empty)
+        undoOfTheChain(node) shouldBe undoOfTheChain(straight)
+        families(straight)(2) should not be empty
+        families(node) shouldBe families(straight)
+        node.storagesInstance.storages.appStateStorage.getArchiveStart().map(_.number) shouldBe Some(BigInt(0))
+
+      node.importAll(oldChain) shouldBe a[BlockImportedToTop]
+      node.importAll(refused :+ refusedAt13) shouldBe a[BlockImportFailed]
+      node.bestHash shouldBe oldChain.last.hash
+      holdsWhatStraightHolds(oldChain)
+      node.importOne(h16) shouldBe a[BlockImportedToTop]
+      holdsWhatStraightHolds(oldChain :+ h16)
+      // h16 writes a slot: a row of the storage tries' history
+      node.storagesInstance.dataSource.storage.keys.count(_.array().head == 'z'.toByte) shouldBe 1
+      node.importAll(side) shouldBe a[ChainReorganised]
+      node.bestHash shouldBe side.last.hash
+      holdsWhatStraightHolds(oldChain.take(5) ++ side)
+    )
+
   // B-296: what a reorganisation reads and holds of the chain it moves the head off. Counted on the reader the
   // consensus reads through (not on the heap): the blocks of the old chain read whole, and their receipts.
   // On the unified layout the deep one is an archive's, whose records reach the fork (as above).

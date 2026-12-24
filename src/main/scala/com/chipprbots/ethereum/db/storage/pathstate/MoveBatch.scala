@@ -40,6 +40,9 @@ import com.chipprbots.ethereum.crypto.kec256
   * @param maxRecordBytes
   *   a block whose priors and nexts are together above this is written as a tombstone, and no redo record above it is
   *   written
+  * @param keepsHistory
+  *   the datadir is an archive (data-model 15): each block applied leaves its history rows, each block reversed takes
+  *   its own away, and the rows of a replaced storage trie are neither listed nor deleted
   */
 final private[pathstate] class MoveBatch(
     read: PositionKey => Option[ByteString],
@@ -49,7 +52,8 @@ final private[pathstate] class MoveBatch(
     diffOf: (StagedChanges.Final, BlockRef, BlockRef) => BlockDiff,
     maxOwnerRows: Int,
     maxOwnerScanBytes: Long,
-    maxRecordBytes: Long
+    maxRecordBytes: Long,
+    keepsHistory: Boolean = false
 ):
   import MoveBatch.*
 
@@ -64,6 +68,11 @@ final private[pathstate] class MoveBatch(
 
   private val recorded = Vector.newBuilder[Recorded]
   private val redone = Vector.newBuilder[Redo]
+
+  /** What the batch does to the history: '''not''' coalesced over its blocks, since each has rows of its own. A block
+    * reversed and another applied at its height settle to the last word for each position.
+    */
+  private val history = mutable.LinkedHashMap.empty[(PositionKey, BigInt), StateHistory.Entry]
 
   private def before(position: PositionKey): Option[ByteString] = pre.getOrElseUpdate(position, read(position))
 
@@ -145,7 +154,10 @@ final private[pathstate] class MoveBatch(
         )
       position -> row
     }
-    undo.entries.foreach((position, entry) => set(position, entry.prior))
+    undo.entries.foreach { (position, entry) =>
+      set(position, entry.prior)
+      if keepsHistory then history.update((position, step.block.number), StateHistory.Entry.Gone)
+    }
     val redo =
       BlockDiffCodec.encode(
         RedoRecord(undo.blockHash, undo.number, undo.parentHash, undo.preStateRoot, undo.postStateRoot, nexts)
@@ -186,6 +198,14 @@ final private[pathstate] class MoveBatch(
     case HeadMovePlan.Source.Record =>
       val undo = complete(step.block, step.parent)
       val nexts = nextsOf(step.block, step.parent, undo)
+      if keepsHistory then
+        // A record from before this datadir was an archive names no prior where it wrote over a dead row. Applied, it
+        // would stand as the way back over a row the history reads: the block is executed again instead.
+        undo.entries
+          .collectFirst { case (position, entry) if entry.prior.isEmpty && now(position).isDefined => position }
+          .foreach { position =>
+            throw new RedoRefused(step.block, step.parent, s"its undo record knows of no row at ${position.show}")
+          }
       undo.entries.foreach { (position, entry) =>
         // Where the record names no prior the row is not looked at, as a layer's is not: a storage trie replaced with
         // too many rows to list leaves them behind, and the block that first writes where one lies names none there.
@@ -194,6 +214,7 @@ final private[pathstate] class MoveBatch(
             s"the row at ${position.show} is not the one block ${step.block.show} was applied over: the state on " +
               "disk is not the state the changeset records describe"
           )
+        if keepsHistory then history.update((position, step.block.number), StateHistory.Entry.Held(entry.prior))
         set(position, nexts(position))
       }
     case HeadMovePlan.Source.Layer(layer) =>
@@ -207,7 +228,9 @@ final private[pathstate] class MoveBatch(
             )
           )
         case Right(changes) =>
-          val finalised = StagedChanges.settle(changes, layer.resets, rowsNow)
+          val finalised =
+            if keepsHistory then StateHistory.overRows(StagedChanges.settle(changes, layer.resets, _ => None), now)
+            else StagedChanges.settle(changes, layer.resets, rowsNow)
           val diff =
             try diffOf(finalised, step.parent, step.block)
             catch
@@ -219,7 +242,11 @@ final private[pathstate] class MoveBatch(
               Some(PathStateStorage.TombstoneCause.RecordSize)
             else None
           val record = if tombstone.isEmpty then diff else diff.copy(changes = Map.empty, incomplete = true)
-          diff.changes.foreach((position, change) => set(position, change.next))
+          diff.changes.foreach { (position, change) =>
+            // from the diff and not from the record, which is empty when it is too large
+            if keepsHistory then history.update((position, step.block.number), StateHistory.Entry.Held(change.prior))
+            set(position, change.next)
+          }
           finalised.unrecorded.foreach((position, node) => set(position, Some(node)))
           recorded += Recorded(step.block, record, tombstone, finalised.unlisted)
 
@@ -237,7 +264,13 @@ final private[pathstate] class MoveBatch(
           "root would be another"
       )
     val written = virtual.iterator.filter((position, node) => before(position) != node).toMap
-    Built(written, written.map((position, _) => position -> before(position)), recorded.result(), redone.result())
+    Built(
+      written,
+      written.map((position, _) => position -> before(position)),
+      recorded.result(),
+      redone.result(),
+      history
+    )
 
 private[pathstate] object MoveBatch:
 
@@ -260,12 +293,15 @@ private[pathstate] object MoveBatch:
     *   what the batch leaves at each position it changes (`None`: no row)
     * @param before
     *   what the disk held at each of them
+    * @param history
+    *   what it does to the history of an archive, by position and height; empty otherwise
     */
   final case class Built(
       written: Map[PositionKey, Option[ByteString]],
       before: Map[PositionKey, Option[ByteString]],
       records: Vector[Recorded],
-      redos: Vector[Redo]
+      redos: Vector[Redo],
+      history: collection.Map[(PositionKey, BigInt), StateHistory.Entry]
   )
 
   /** A layer that cannot be applied: it is dropped, and its block executed again. Never the fault of a record. */

@@ -24,6 +24,7 @@ import com.chipprbots.ethereum.db.storage.BlockHeadersStorage
 import com.chipprbots.ethereum.db.storage.BlockNumberMappingStorage
 import com.chipprbots.ethereum.db.storage.ChainWeightStorage
 import com.chipprbots.ethereum.db.storage.DecodedNodeCache
+import com.chipprbots.ethereum.db.storage.DirectRowWrites
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
@@ -32,6 +33,7 @@ import com.chipprbots.ethereum.db.storage.RawNodeRead
 import com.chipprbots.ethereum.db.storage.RepairOutcome
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
+import com.chipprbots.ethereum.db.storage.StateLayoutGuard
 import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.utils.LazyLogger
 
@@ -72,6 +74,11 @@ final class PathStateStorage(
   require(appState.dataSource eq dataSource, "the anchor and the rows it describes are written in one batch")
 
   private val changesets = new ChangesetStorage(dataSource)
+  private val history = new StateHistory(dataSource)
+
+  // `state.archive`, read once: every block asks for it, in either mode. Whoever writes it forgets it here first, so
+  // that it is read again, whether or not the write went through. Under the state lock.
+  private var archiveStartRead: Option[Option[ArchiveStart]] = None
 
   /** The clock of in-place moves, started from the anchor the datadir holds. */
   val clock: StateMoveLog =
@@ -79,6 +86,8 @@ final class PathStateStorage(
 
   /** The lock of the in-place writers (data-model 7.0). */
   val lock: StateLock = new StateLock
+
+  directWritesFollowTheAnchor()
 
   // the anchor the datadir opens with is told, so that its gauge does not read 0 until the first commit (B-328)
   told("the anchor at open")(settings.observer.anchorAt(clock.anchor))
@@ -865,12 +874,14 @@ final class PathStateStorage(
         Option.when(!changesets.isEmpty)("changeset records"),
         appState.getChangesetPrunedTo().map(height => s"a count of pruned changesets ($height)"),
         appState.getStateOrigin().map(origin => s"a state that began at block ${origin.show}"),
+        appState.getArchiveStart().map(start => s"a state history that begins at block ${start.show}"),
         appState.getStateLayout().map(stamp => s"the layout stamp '$stamp'")
       ).flatten
       if held.nonEmpty then
         throw new IllegalStateException(
           s"A genesis cannot be committed to a data directory that already holds ${held.mkString(", ")}"
         )
+      deleteHistoryOfNoArchive()
 
       if layer.changes.resetOwners.nonEmpty then
         throw new IllegalStateException(
@@ -905,10 +916,12 @@ final class PathStateStorage(
           appState.putStateLayout().updates ++
           // the block this state began at: no move of the head goes below it
           appState.putStateOrigin(genesis).updates ++
+          historyBeginsAt(genesis) ++
           appState.putStateAnchor(genesis).updates
       clock.inFlight(StateMove(genesis, written.view.mapValues(_ => Option.empty[ByteString]).toMap))(
         dataSource.updateSync(updates)
       )
+      directWritesFollowTheAnchor()
       told("the anchor of the genesis")(settings.observer.anchorAt(Some(genesis)))
     }
 
@@ -954,6 +967,7 @@ final class PathStateStorage(
           Option.when(!changesets.isEmpty)("changeset records"),
           appState.getChangesetPrunedTo().map(height => s"a count of pruned changesets ($height)"),
           appState.getStateOrigin().map(origin => s"a state that began at block ${origin.show}"),
+          appState.getArchiveStart().map(start => s"a state history that begins at block ${start.show}"),
           appState.getStateFinalized().map(block => s"a finalized block (${block.number})"),
           Option.when(appState.isSnapSyncDone())("a sync that says it is done"),
           Option.when(appState.isStateResetPending())(
@@ -984,13 +998,19 @@ final class PathStateStorage(
               "node its state root names (for the root of the empty trie: there are rows)"
           )
 
+        deleteHistoryOfNoArchive()
         val updates: Seq[DataUpdate] =
           extra.toSeq.flatMap(_.updates) ++
+            historyBeginsAt(pivot) ++
             appState.snapSyncDone().updates ++
             // the block this state began at: no move of the head goes below it
             appState.putStateOrigin(pivot).updates ++
             appState.putStateAnchor(pivot).updates
-        clock.inFlightBarrier(pivot)(dataSource.updateSync(updates))
+        // The sync's own writers are held off before the write and not after it: rows one of them still buffers, and
+        // writes once the anchor is there, would be under the history. They are let on again if the write fails.
+        DirectRowWrites.of(dataSource).refuse(settings.keepsHistory)
+        try clock.inFlightBarrier(pivot)(dataSource.updateSync(updates))
+        finally directWritesFollowTheAnchor()
         told("the anchor of a hand-off")(settings.observer.anchorAt(Some(pivot)))
         // nothing was kept in memory of a datadir with no state; said again, so that it does not rest on that
         overlay.clear()
@@ -999,6 +1019,113 @@ final class PathStateStorage(
         named = None
       }
     finally moves.unlock()
+
+  // ---- the state history of an archive (data-model 15, B-1149) ----
+
+  /** At a start, once the datadir has passed the layout's guard and before any block (data-model 15.8): makes the
+    * datadir's history what the configured mode asks for.
+    *
+    *   - An archive with no `state.archive`: its history begins here, at the anchor. With no anchor nothing is written,
+    *     and the genesis commit or the hand-off of a sync writes it in its own batch.
+    *   - `state.archive` under `basic`: refused, since a history that stops cannot be gone on with; or, with `drop`,
+    *     given up for good. The key goes first, synced, and the rows after it.
+    *   - '''Rows with no `state.archive`''' are what a `drop` that was killed left. They are deleted before anything
+    *     else, in either mode: a history begun over them would read them.
+    *
+    * @param drop
+    *   `fukuii.state.archive.drop-history`
+    */
+  @throws[StateLayoutGuard.Refused]("on a datadir that is an archive, under `basic` and with no `drop`")
+  def settleHistory(drop: Boolean): Unit =
+    lock.locked("the start of the state history") {
+      archiveStartIsWritten()
+      (settings.keepsHistory, archiveStart()) match
+        case (true, Some(start)) =>
+          log.info(s"[STATE-HISTORY] This archive serves the state of every block from block ${start.show} on")
+          if drop then
+            log.warn(
+              "[STATE-HISTORY] fukuii.state.archive.drop-history is set and pruning.mode is \"archive\": nothing is " +
+                "dropped. It is for a start with pruning.mode = basic"
+            )
+        case (false, Some(start)) if !drop =>
+          throw anArchiveUnderBasic(start)
+        case (false, Some(start)) =>
+          archiveStartIsWritten()
+          appState.removeArchiveStart().commitSync()
+          history.clear()
+          log.warn(s"[STATE-HISTORY] The state history from block ${start.show} on is given up, and deleted")
+        case (keeps, None) =>
+          deleteHistoryOfNoArchive()
+          if keeps then
+            clock.anchor.foreach { held =>
+              archiveStartIsWritten()
+              appState.putArchiveStart(ArchiveStart.at(held)).commitSync()
+              log.warn(
+                s"[STATE-HISTORY] The state history begins at block ${held.show}. States before it are not held; to " +
+                  "have them, import or sync the chain from its genesis with pruning.mode = archive."
+              )
+            }
+    }
+
+  /** After each step that gives the datadir an anchor or takes it away: an archive that holds a state takes no row but
+    * in this store's batches ([[DirectRowWrites]]).
+    */
+  private def directWritesFollowTheAnchor(): Unit =
+    DirectRowWrites.of(dataSource).refuse(settings.keepsHistory && clock.anchor.isDefined)
+
+  /** The rows of a history no `state.archive` stands for: deleted before one is written. Not synced: the synced write
+    * that follows makes the deletes durable with it, and until then they are asked for again.
+    */
+  private def deleteHistoryOfNoArchive()(using StateLockHeld): Unit =
+    if appState.getArchiveStart().isEmpty && !history.isEmpty then
+      log.warn("[STATE-HISTORY] Rows of a state history that was given up are left: they are deleted")
+      history.clear()
+
+  private def archiveStart()(using StateLockHeld): Option[ArchiveStart] =
+    archiveStartRead.getOrElse {
+      val start = appState.getArchiveStart()
+      archiveStartRead = Some(start)
+      start
+    }
+
+  private def archiveStartIsWritten()(using StateLockHeld): Unit = archiveStartRead = None
+
+  /** A clear under `basic` of a datadir that is an archive would end its history with no one having asked for it: a
+    * tool that opens the datadir and has not settled the history ([[settleHistory]]) comes here.
+    */
+  private def refuseToEndAHistory()(using StateLockHeld): Unit =
+    if !settings.keepsHistory then archiveStart().foreach(start => throw anArchiveUnderBasic(start))
+
+  private def anArchiveUnderBasic(start: ArchiveStart): StateLayoutGuard.Refused =
+    new StateLayoutGuard.Refused(
+      s"This data directory is an archive: it holds the state history from block ${start.number}. With " +
+        "pruning.mode = basic the history would stop and could not be continued. Set pruning.mode = archive; or, " +
+        "to give the history up for good, start once with fukuii.state.archive.drop-history = true."
+    )
+
+  /** The update that begins the history at `block`, in the batch that gives the datadir its anchor. */
+  private def historyBeginsAt(block: BlockRef)(using StateLockHeld): Seq[DataUpdate] =
+    archiveStartIsWritten()
+    if settings.keepsHistory then appState.putArchiveStart(ArchiveStart.at(block)).updates else Nil
+
+  /** Where the history begins, for a writer that is about to move the state: none when this datadir keeps none.
+    *
+    * It throws where the mode and the datadir disagree, which [[settleHistory]] does not let a start reach: a block
+    * written then would leave a gap in the history, or rows of one that has no beginning.
+    */
+  private def historyBegun()(using StateLockHeld): Option[ArchiveStart] =
+    (settings.keepsHistory, archiveStart()) match
+      case (true, None) =>
+        throw new IllegalStateException(
+          s"The state is not moved: this node is an archive, and its data directory has no ${ArchiveStart.Key}, which " +
+            "the start writes"
+        )
+      case (false, Some(start)) =>
+        throw new IllegalStateException(
+          s"The state is not moved: the data directory holds a state history from block ${start.show}, and this node " +
+            "would leave a gap in it"
+        )
+      case (_, start) => start
 
   /** A fresh layer over `parent`'s state for one execution of a block that builds on it.
     *
@@ -1065,8 +1192,12 @@ final class PathStateStorage(
               // The rows of each storage trie the block replaced, as the disk holds them: the parent's (data-model
               // 3.6). Scanned here, under the lock, so that they are the rows this batch is written over; and bounded
               // in rows and in bytes, since they are held in memory and the lock is held meanwhile.
+              // An archive lists and deletes none of them: they are the history of the blocks before (15.5).
               val finalised =
-                executed.changes.finalise(owner => rows.storageRows(owner, maxOwnerRows, settings.maxOwnerScanBytes))
+                if historyBegun().isDefined then
+                  StateHistory.overRows(executed.changes.finalise(_ => None), rows.read(_).map(ByteString(_)))
+                else
+                  executed.changes.finalise(owner => rows.storageRows(owner, maxOwnerRows, settings.maxOwnerScanBytes))
               val applied =
                 commitInPlace(finalised, diffOf(finalised, held, block), block, extra, finalized, recordsFrom)
               movedTo(held, block, applied)
@@ -1239,11 +1370,14 @@ final class PathStateStorage(
       "destruction of the state for a new genesis",
       nanos => told("the wait for the state lock")(settings.observer.lockWaited(nanos))
     ) {
+      refuseToEndAHistory()
       removalOfTheState() match
         case None => throw new IllegalStateException(tooManyKeysToDestroy)
         case Some(deletes) =>
           val updates: Seq[DataUpdate] = deletes ++ appState.removeStateMarks().updates
+          archiveStartIsWritten()
           clock.inFlightToNoState(dataSource.updateSync(updates))
+          directWritesFollowTheAnchor()
           told("no anchor")(settings.observer.anchorAt(None))
           // executed blocks kept beside a state that is gone are of no state, and neither is what was derived from
           // its records
@@ -1351,6 +1485,7 @@ final class PathStateStorage(
               "follow from where it ends. Ask again once it has ended"
           )
         }
+        refuseToEndAHistory()
         val index = new BlockNumberMappingStorage(dataSource)
         val retry =
           if again then
@@ -1367,7 +1502,9 @@ final class PathStateStorage(
           )
           val begins: Seq[DataUpdate] =
             appState.stateClearBatch(genesisHash, atMillis, escalation, givenUpFor, trim, retry).updates
+          archiveStartIsWritten()
           clock.inFlightToNoState(dataSource.updateSync(begins))
+          directWritesFollowTheAnchor()
           told("no anchor")(settings.observer.anchorAt(None))
           // executed blocks kept beside a state that is gone are of no state, and neither is what was derived from its
           // records, the fault that was found in it, or the block that was finalized on it
@@ -1513,6 +1650,7 @@ final class PathStateStorage(
               .and(appState.putStateResetTrim(trim.copy(upper = trim.upper.max(reached))))
               .and(appState.headerCursorsBackTo(trim.commonBlock, index.get(_)))
           }
+          archiveStartIsWritten()
           dataSource.updateSync(again.updates)
           deleteEveryRowAndRecord()
           deleteTheIndexAboveTheCommonBlock()
@@ -1535,6 +1673,8 @@ final class PathStateStorage(
       Namespaces.StateChangesetNamespace,
       Namespaces.StateTriePathNamespace,
       Namespaces.StorageTriePathNamespace,
+      Namespaces.AccountTrieHistoryNamespace,
+      Namespaces.StorageTrieHistoryNamespace,
       Namespaces.SnapSyncProgressNamespace,
       Namespaces.BfsQueueNamespace,
       Namespaces.FlatAccountNamespace,
@@ -1548,7 +1688,8 @@ final class PathStateStorage(
     for
       ofRows <- rows.removalOfEveryRow(settings.maxKeysDestroyed)
       ofRecords <- changesets.removalOfEverything(settings.maxKeysDestroyed)
-    yield ofRows ++ ofRecords
+      ofHistory <- history.removalOfEverything(settings.maxKeysDestroyed)
+    yield ofRows ++ ofRecords ++ ofHistory
 
   private def tooManyKeysToDestroy: String =
     s"The state holds more than ${settings.maxKeysDestroyed} rows or changeset keys: too many to delete in one " +
@@ -2283,6 +2424,7 @@ final class PathStateStorage(
       throw new IllegalStateException(
         s"the move to block ${chunk.head.show} was not written: it came without the rows that move the best block with it"
       )
+    val begun = historyBegun()
     val batch = new MoveBatch(
       position => rows.read(position).map(ByteString(_)),
       (owner, maxRows, maxBytes) => rows.storageRows(owner, maxRows, maxBytes),
@@ -2291,7 +2433,8 @@ final class PathStateStorage(
       diffOf,
       maxOwnerRows,
       settings.maxOwnerScanBytes,
-      settings.maxRecordBytes
+      settings.maxRecordBytes,
+      keepsHistory = begun.isDefined
     )
     val built =
       try
@@ -2349,8 +2492,18 @@ final class PathStateStorage(
         pruned.heights,
         pruned.reached
       )
+    // Moved back below where the history begins, by records from before it did: it begins at the lowest block this
+    // batch reaches, and not at the one it ends on. Every block above that one is applied with its history rows.
+    val lowered: Seq[DataUpdate] =
+      begun.zip(chunk.reverse.lastOption.map(_.parent)) match
+        case Some((start, lowest)) if lowest.number < start.number =>
+          archiveStartIsWritten()
+          appState.putArchiveStart(ArchiveStart.at(lowest)).updates
+        case _ => Nil
+
     val updates: Seq[DataUpdate] =
-      extra.toSeq.flatMap(_.updates) ++ rows.rowUpdates(built.written) ++ changesetUpdates ++
+      extra.toSeq.flatMap(_.updates) ++ rows.rowUpdates(built.written) ++ history.updates(built.history) ++
+        lowered ++ changesetUpdates ++
         importEnded(chunk.head, prunedTo, finalized) ++
         appState.putStateAnchor(chunk.head).updates
 
@@ -2489,8 +2642,16 @@ final class PathStateStorage(
       val moved = pruned.movedTo.toSeq.flatMap(appState.putChangesetPrunedTo(_).updates)
       (pruned.deletes ++ record.toSeq.flatMap(changesets.recordUpdates) ++ moved, pruned.heights, pruned.reached)
 
+    // from the diff and not from the record, which is empty when it is too large
+    val historyUpdates =
+      if settings.keepsHistory then
+        history.updates(diff.changes.view.map { (position, change) =>
+          (position, block.number) -> StateHistory.Entry.Held(change.prior)
+        })
+      else Nil
+
     val updates: Seq[DataUpdate] =
-      extra.toSeq.flatMap(_.updates) ++ rows.rowUpdates(written) ++ changesetUpdates ++
+      extra.toSeq.flatMap(_.updates) ++ rows.rowUpdates(written) ++ historyUpdates ++ changesetUpdates ++
         skipped.fold(importEnded(block, prunedTo, finalized))(importUnderWay) ++
         appState.putStateAnchor(block).updates
 
@@ -2808,7 +2969,10 @@ object PathStateStorage:
       // The wall clock, in milliseconds: what the age of an attempt that holds the records is read by (B-462).
       nowMillis: () => Long = () => System.currentTimeMillis(),
       // How long an attempt may hold the records before a writer it refuses says so at WARN, once (B-462).
-      attemptAgeWarnMillis: Long = AttemptAgeWarnMillis
+      attemptAgeWarnMillis: Long = AttemptAgeWarnMillis,
+      // Whether every block leaves what it replaced in the state history (`pruning.mode = "archive"`, data-model 15),
+      // on a datadir whose history was begun ([[PathStateStorage.settleHistory]]).
+      keepsHistory: Boolean = false
   )
 
   object CommitSettings:
@@ -2876,7 +3040,8 @@ object PathStateStorage:
         maxReadsBehindHead = config.overlay.maxReadsBehindHead,
         maxSharersPerBlockBehindHead = config.overlay.maxSharersPerBlockBehindHead,
         nearHeadBlocks = config.overlay.nearHeadBlocks,
-        maxReadsNearHead = config.overlay.maxReadsNearHead
+        maxReadsNearHead = config.overlay.maxReadsNearHead,
+        keepsHistory = config.pruning.mode == StateConfig.Mode.Archive
       )
 
   /** Why a block's record is a tombstone: it has no entries, and no head move may cross it (data-model 3.6). */

@@ -193,6 +193,33 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
     // the miners of the abandoned blocks are paid as ommers: h9's and h10's
     Seq(h(8), h(9)).foreach(o => paidAlike(s11.last, Address(o.header.beneficiary)))
 
+  it should "leave an archive the state and the history of a node that only ever had that chain (B-1149)" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in new Matrix(tune = c => c.copy(pruning = c.pruning.copy(mode = StateConfig.Mode.Archive))):
+    val h: List[Block] = oracle.extend(oracle.genesis, 10, difficulty = 1000)
+    importAll(h) shouldBe BothImported
+    val s9: List[Block] = oracle.side(h(7), 1, difficulty = 1000, tag = 0x51)
+    val s10: List[Block] = oracle.side(s9.last, 1, difficulty = 1000, tag = 0x52, ommers = Seq(h(8).header))
+    val s11: List[Block] = oracle.side(s10.last, 1, difficulty = 1000, tag = 0x53, ommers = Seq(h(9).header))
+    val branch: List[Block] = s9 ++ s10 ++ s11
+    importAll(branch) shouldBe BothReorganised
+    val straight = new Matrix(tune = c => c.copy(pruning = c.pruning.copy(mode = StateConfig.Mode.Archive)))
+    straight.importAll(h.take(8) ++ branch) shouldBe BothImported
+    def families(source: EphemDataSource): Seq[Map[ByteString, ByteString]] =
+      val rows = source.storage.map((key, value) => ByteString(key.array()) -> ByteString(value))
+      "tuyz".map(family => rows.filter(_._1.head == family.toByte))
+    families(straight.unified.source).foreach(_ should not be empty)
+    families(unified.source) shouldBe families(straight.unified.source)
+    // and of `v` the undo record of each block of the chain
+    def undoOfTheChain(source: EphemDataSource): List[Option[ByteString]] =
+      (h.take(8) ++ branch).map { block =>
+        val key = 'v'.toByte +: ChangesetStorage.undoKey(block.number.value, block.hash.value)
+        source.storage.get(java.nio.ByteBuffer.wrap(key)).map(ByteString(_))
+      }
+    undoOfTheChain(straight.unified.source).foreach(_ should not be empty)
+    undoOfTheChain(unified.source) shouldBe undoOfTheChain(straight.unified.source)
+
   // SYNC-FORK: on the hash layout the fork recovery rewinds the index to the common block and the branch is imported on
   // it; on the unified layout nothing is rewound (the writer refuses), and the branch, fetched from the common block, is
   // weighed and adopted by the reorganisation. Both end on the branch, with its state.
