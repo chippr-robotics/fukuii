@@ -353,7 +353,10 @@ class HistoryReadsSpec extends AnyFlatSpec with Matchers with ArchiveChains:
         }
       finally over.set(true)
       readers.foreach(_.ended.get)
-      right.get should be > 0L
+      // at rest again, every state of the chain is read whole
+      val (before, refusedBefore) = (right.get, refused.get)
+      readAll(0)
+      (right.get - before, refused.get - refusedBefore) shouldBe ((states.size.toLong, 0L))
       (told.holes.get, told.damaged.get) shouldBe ((0L, 0L))
       info(s"$named: ${right.get} states read whole, ${refused.get} refused")
     })
@@ -400,6 +403,7 @@ class HistoryReadsSpec extends AnyFlatSpec with Matchers with ArchiveChains:
         val before = net.held
         net.reading(net.first) { storage =>
           isUnplaced(nodeAt(storage, rootOf(bob), root))
+          isUnplaced(storage.get(root.toArray)) // by its hash alone only the state's root is found
           isUnplaced(worldOver(storage, net.first.stateRoot, net.hashed.codes).getStorage(bob).load(BigInt(2)))
           storage.forOwner(Some(owner(bob))).rawNodesAt(Seq(rootOf(bob).path -> root)) shouldBe Seq(RawNodeRead.Absent)
           // the other tries of the state are read

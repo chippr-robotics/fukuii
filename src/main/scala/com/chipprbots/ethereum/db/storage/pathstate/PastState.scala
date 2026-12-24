@@ -37,10 +37,11 @@ final private[pathstate] class PastState(
 ):
   import PastState.*
 
-  /** The nodes read so far, decoded: every read of a state passes its upper levels again. No more than
-    * [[MaxNodesKept]]; what is read past them is read again when it is needed.
+  /** The nodes read so far, decoded, by place and hash: every read of a state passes its upper levels again. The place
+    * is part of the key, so that a node read in one trie never answers for a hole in another that is the same. No more
+    * than [[MaxNodesKept]]; what is read past them is read again when it is needed.
     */
-  private val known = new ConcurrentHashMap[NodeKey, MptNode]()
+  private val known = new ConcurrentHashMap[(PositionKey, NodeKey), MptNode]()
 
   /** The node at `position` in the state of the block, which is the one `hash` names; asked of `cache` first, where a
     * hit is that node by its content. Nothing is put there: it holds the rows as they are now.
@@ -51,7 +52,7 @@ final private[pathstate] class PastState(
     *   when the history or the live row does not hold the node: unplaced
     */
   def node(position: PositionKey, hash: Array[Byte], cache: Option[PathNodeCache]): MptNode =
-    val before = known.get(new NodeKey(ByteString.fromArrayUnsafe(hash)))
+    val before = known.get((position, new NodeKey(ByteString.fromArrayUnsafe(hash))))
     if before != null then before
     else
       val cached = cache.fold[MptNode | Null](null)(_.get(position, hash))
@@ -64,15 +65,20 @@ final private[pathstate] class PastState(
             case NonFatal(e) =>
               watcher.fault(block, position, Fault.Damaged(s"what is there does not decode: ${e.getMessage}"))
               throw missing(hash)
-      if known.size < MaxNodesKept then known.putIfAbsent(new NodeKey(ByteString(hash)), found): Unit
+      if known.size < MaxNodesKept then known.putIfAbsent((position, new NodeKey(ByteString(hash))), found): Unit
       found
 
   /** The bytes of the node `hash` names at `position`, or `None` where the state holds no such node there. */
   def bytes(position: PositionKey, hash: Array[Byte]): Option[Array[Byte]] = nodeAt(position, hash)
 
-  /** The root node of the account trie by its hash alone; `None` when the state's root is another. */
-  def root(hash: Array[Byte], cache: Option[PathNodeCache]): Option[MptNode] =
-    Option.when(Arrays.equals(hash, block.stateRoot.toArray))(node(PositionKey.AccountRoot, hash, cache))
+  /** The root node of the account trie by its hash alone, which finds no other node.
+    *
+    * @throws MissingNodeException
+    *   for any other hash: unplaced
+    */
+  def root(hash: Array[Byte], cache: Option[PathNodeCache]): MptNode =
+    if Arrays.equals(hash, block.stateRoot.toArray) then node(PositionKey.AccountRoot, hash, cache)
+    else throw missing(hash)
 
   /** Whether the state read here is the block's: its root row hashes to the state root of the header, or is not there
     * where that is the empty trie's. This is what says the block is on the chain the disk is on. An answer is of the

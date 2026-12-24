@@ -100,7 +100,7 @@ final class PathMptStorage private (
       .orElse(view.layerNode(ByteString.fromArrayUnsafe(nodeId)).map(MptStorage.decodeNode(_, nodeId)))
       .getOrElse {
         view.ofThePast match
-          case Some(past) => past.root(nodeId, cache).getOrElse(throw new MissingNodeException(ByteString(nodeId)))
+          case Some(past) => past.root(nodeId, cache)
           case None =>
             view.read(PositionKey.AccountRoot) match
               case Some(encoded) if Arrays.equals(kec256(encoded), nodeId) =>
