@@ -207,8 +207,8 @@ object TxArgsJson:
         case None    => Left(err(s"missing required field '$name' for $structName"))
         case Some(v) => dec(v, name)
 
-    /** An EIP-8141 frame transaction's own fields (execution-apis PR-907) are refused, not ignored as an unknown key is:
-      * without them the request is an ordinary transaction that its sender did not ask for, which would be filled,
+    /** An EIP-8141 frame transaction's own fields (execution-apis PR-907) are refused, not ignored as an unknown key
+      * is: without them the request is an ordinary transaction that its sender did not ask for, which would be filled,
       * signed or sent (B-1150). Null is absent, and an empty `nonceKeys` says nothing: PR-907 allows it on any request.
       */
     def noFrameFields: Either[JsonRpcError, Unit] =
