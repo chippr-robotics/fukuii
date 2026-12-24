@@ -355,7 +355,8 @@ AppState `db.format` is one decimal number for the **whole database**, not for t
   - *Writing*: the same chain is stored by the current build and compared row by row. A difference fails, but for a short list of
     keys that may differ, each with its reason. It is the sign that the number must be raised, not that the fixture is old.
   - *Covered*: headers, bodies, receipts, the index by number, transaction lookups, code, chain weights, AppState, both tries by
-    position, changeset records of both kinds, and one block access list (`h b r i l c w s t u v j`).
+    position, changeset records of both kinds, and one block access list, encoded by hand and not by an
+    execution (`h b r i l c w s t u v j`).
   - *Not covered*: the hash store `n`, flat state `d` `a`, sync progress `g` `q` `p` `f`, known nodes `k`, first-seen times `m`,
     and AppState keys that only a sync, an import or a checkpoint writes. The rule holds for them; no test does.
 - **What a release that raises it owes**: it reads every format since 1 and upgrades a database in place. It never asks for a

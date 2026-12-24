@@ -57,6 +57,9 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * and a ninth; `genesis.json` and `forkenv.json` what the chain is configured by. The chain files are copies, so that
   * a new version of the execution-apis chain does not touch them.
   *
+  * No block of the chain has an access list of its own: that row was encoded by hand, by EIP-7928, and what is compared
+  * of it is its key and the canonical RLP, not a list an execution built.
+  *
   * '''It is never written again.''' A database of format 1 is on users' disks as it was written. When the first test
   * fails, the build cannot read those. When the second does, the build writes something else: raise the number, read
   * both, upgrade in place, and give the new format a directory of its own.
@@ -278,7 +281,7 @@ class DatabaseFormatFixtureSpec extends ScalaTestWithActorTestKit with AnyFlatSp
 
   /** The rows this build may write otherwise than the fixture has them, or in addition, with why that is no change of
     * the format. A row is not to be added here because the test fails: only when a build of format 1 that meets the
-    * other value does the right thing with it.
+    * other value does the right thing with it. None of them differs today.
     */
   private val MayDiffer: Map[(Char, String), String] = Map(
     ('s', "chain.weight.invariant") ->
