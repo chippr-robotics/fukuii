@@ -186,18 +186,20 @@ When synced, returns `false`:
 
 ## Archive Node
 
-An **Archive Node** keeps the changeset record of every block, so it follows a reorganisation of any depth without
-syncing its state again. **Since 1.0.0 (the unified state layout) it does not answer state reads at every block:**
-`eth_call`, `eth_getBalance`, `eth_getStorageAt`, `eth_getCode`, traces and the other state reads reach only
-`fukuii.state.archive.view-reach` blocks behind the head (1024 by default). A read further back is refused. Block,
-transaction, receipt and log queries are not affected.
+An **Archive Node** keeps the history of its state: `eth_call`, `eth_getBalance`, `eth_getStorageAt`, `eth_getCode`,
+`eth_getProof`, traces and the other state reads are answered at any block, however far behind the head, from the block
+its history begins at. **The history begins where the node starts:** at the genesis when it executes the chain from
+there, at the block a SNAP sync handed off at, or, on a data directory that was no archive, at its head on the first
+start with `pruning.mode = "archive"`. A state read of an earlier block is refused, with an error that names the block
+the history begins at. An archive also keeps the changeset record of every block, so it follows a reorganisation of any
+depth without syncing its state again.
 
 ### Characteristics
 
-- **State Storage**: The current state, and the changeset record of every block
+- **State Storage**: The current state, its history, and the changeset record of every block
 - **Pruning**: Disabled (`archive` mode)
 - **Sync Strategy**: Full sync from genesis (SNAP sync not compatible with archive mode)
-- **RPC Capabilities**: State queries (e.g., `eth_getBalance`) up to `state.archive.view-reach` blocks (1024) behind the head; not at any block
+- **RPC Capabilities**: State queries (e.g., `eth_getBalance`) at any block from the one the history begins at
 - **Disk Requirements**: ~600-800 GB initial, growing ~50-60 GB/year (ETC)
 - **Initial Sync Time**: 7-14 days (full validation from genesis)
 
@@ -206,7 +208,7 @@ transaction, receipt and log queries are not affected.
 ✅ **Use Archive Node when:**
 - The node must follow a reorganisation deeper than `state.retention.without-finality` (512 blocks on a proof-of-work
   chain) without syncing its state again
-- Need state queries at recent past blocks, up to `state.archive.view-reach` (1024) behind the head
+- Need state queries, traces or proofs at past blocks
 - Auditing and compliance requirements
 - Research and data analysis
 
@@ -283,10 +285,10 @@ docker run -d \
 
 ### Verifying Archive Mode
 
-Query state at a block within `state.archive.view-reach` of the head (1024 by default):
+Query state at an old block:
 
 ```bash
-# Replace 0x... with a block number less than 1024 blocks behind the head
+# Replace 0x... with any block number from the one the history begins at
 curl -X POST --data '{
   "jsonrpc":"2.0",
   "method":"eth_getBalance",
@@ -295,8 +297,9 @@ curl -X POST --data '{
 }' http://localhost:8546
 ```
 
-The archive node returns the balance at that block. A block further back than `view-reach` is refused, in archive mode
-too: since 1.0.0 no mode answers state reads at every block.
+The archive node returns the balance at that block. For a block before the history the error says where it begins:
+`missing trie node: the state of that block is not held; the state history of this node begins at block N`. The metric
+`app_db_state_history_first` has the same number, and -1 on a node that is no archive.
 
 ### Resource Requirements
 

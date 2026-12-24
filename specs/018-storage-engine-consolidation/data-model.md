@@ -1284,8 +1284,12 @@ them fails at start with a message naming the deleted key. `pruning.history` kee
 | `app.db.state.overlay.pinned.layers`, `.bytes` | gauge | layers pinned by a branch under execution (6.4) |
 | `app.db.state.checkpoint.import.nodes` | counter | nodes written by the position-assigning importer (C5c), by trie (account, storage) |
 | `app.db.state.attempt.age.seconds` | gauge | how long the oldest adoption that holds the records has been open, 0 for none; writers it refuses get `StateBusy` (B-462) |
+| `app.db.state.history.rows`, `.bytes` | counter | rows an archive's state history was given, and their bytes with their keys (15) |
+| `app.db.state.history.seeks`, `.live` | counter | nodes of a state behind the head looked for in the history, and those it had no row for, read from the live row |
+| `app.db.state.history.faults` | counter | nodes the history should have led to and did not, by `kind`: `hole` (left by the sync the state began with) or `damaged` |
+| `app.db.state.history.first` | gauge | the lowest block whose state the history serves, -1 on a node that is no archive |
 
-Log tags: `[STATE-ANCHOR]`, `[STATE-MOVE]`, `[STATE-REORG-TOO-DEEP]`, `[STATE-STALE-VIEW]`, `[STATE-LAYOUT]`, `[STATE-BUSY]`.
+Log tags: `[STATE-ANCHOR]`, `[STATE-MOVE]`, `[STATE-REORG-TOO-DEEP]`, `[STATE-STALE-VIEW]`, `[STATE-LAYOUT]`, `[STATE-BUSY]`, `[STATE-HISTORY]`.
 
 **In code (2026-11-21, `pathstate/StateMetrics.scala` and its neighbours, under the `app` prefix).** Registered by these
 names: the anchor number, `commit.*`, `changeset.records`, `overlay.*` (forward, reverse, pinned, evictions),
@@ -2108,7 +2112,7 @@ The decisions made since, slice by slice, are in plan.md's "Decision log".
 
 ## 15. The state history of an archive node (B-1149)
 
-**Status** (2026-12-24): design reviewed; PR 1 (format and writers) under way. The user decided on 2026-12-24 that an archive node of 1.0.0 answers for the state of
+**Status** (2026-12-24): design reviewed; PR 1 (format and writers) merged, #2483; PR 2 (reads and serving) written. The user decided on 2026-12-24 that an archive node of 1.0.0 answers for the state of
 any block it has executed, at any depth, through a history keyed by trie position and height. This section is that format. It
 ships in 1.0.0 and falls under 4.4 from then on. Author: `vault`. `beacon` and `forge` reviewed it on 2026-12-24: approved with changes, none critical;
 the key and the read rule hold. Their findings (B1 to B4, W1 to W5) are worked in below, each named where it is met.
@@ -2210,6 +2214,10 @@ scans, which judge it themselves. A history view checks each row against the has
 
 **The node cache.** `PathNodeCache` may be asked first, by position and hash: a hit is the wanted node by content. Reads of a history
 view put nothing in it.
+
+**In code** (PR 2): `PastState` is the read, reached through a `StateView` that gives no position's bytes unverified; `PathStateStorage.viewOfThePast` opens it. A state keeps the first
+512 nodes it read, decoded, for as long as it lives, so the root and the upper levels are sought once. A row that says nothing was there, where a node is named, counts as a hole when the state
+began with a sync, also in the history: the block that replaced the trie copied the hole into it (B3). On an archive whose state began at its genesis it is damage.
 
 ### 15.3 What a block writes
 

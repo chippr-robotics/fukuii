@@ -1305,11 +1305,11 @@ Archive reads still go through the records after this PR, and every record is st
 
 ### PR 2: reading and serving (after PR 1)
 
-- [ ] T351a The bounded seek in `DataSource`, `RocksDbDataSource`, `WriteBackDataSource` and `EphemDataSource`: honours removals in the overlay, takes an empty value as a row (15.10).
-- [ ] T352 Tests: the read rule against the oracle at every height; the root check; exclusion proofs at depth and through a node that went from stored to embedded and back; a hand-off hole in a trie replaced before it was read (B3); no unverified bytes from a history view (B4); a commit and a reversal between the seek and the live read; faults never placed on the anchor's row.
-- [ ] T353 The history view beside `StateView`; `PathStateStorage.viewBehind` and `viewInScope` use it in archive mode, with no permit; `stageOf` is untouched.
-- [ ] T354 RPC tests at depth for every method group of 15.9 **and for GraphQL**, `eth_getProof` verified against the header; the answer below the beginning, exact at its edge and naming the first block served. **[conduit]**
-- [ ] T355 Metrics: history rows and bytes written per block, seeks and live fallbacks per read, faults, the first block served. Log tag `[STATE-HISTORY]`.
+- [x] T351a The bounded seek in `DataSource`, `RocksDbDataSource`, `WriteBackDataSource` and `EphemDataSource`: honours removals in the overlay, takes an empty value as a row (15.10).
+- [x] T352 Tests: the read rule against the oracle at every height; the root check; exclusion proofs at depth and through a node that went from stored to embedded and back; a hand-off hole in a trie replaced before it was read (B3); no unverified bytes from a history view (B4); a commit and a reversal between the seek and the live read; faults never placed on the anchor's row.
+- [x] T353 The history view beside `StateView`; `PathStateStorage.viewBehind` and `viewInScope` use it in archive mode, with no permit; `stageOf` is untouched.
+- [x] T354 RPC tests at depth for every method group of 15.9 **and for GraphQL**, `eth_getProof` verified against the header; the answer below the beginning, exact at its edge and naming the first block served. **[conduit]**
+- [x] T355 Metrics: history rows and bytes written per block, seeks and live fallbacks per read, faults, the first block served. Log tag `[STATE-HISTORY]`.
 - [ ] T356 Live: the deep-read gate of 15.13.
 - [ ] T356a Live, proof of stake (B2): a post-Cancun chain followed with a consensus client in archive mode, with reorganisations, withdrawals, system contracts and EIP-6780 self-destructs, so that blocks go layer, promotion, `writeChunk`; every block read back. **[beacon]**
 
