@@ -198,7 +198,7 @@ depth without syncing its state again.
 
 - **State Storage**: The current state, its history, and the changeset record of every block
 - **Pruning**: Disabled (`archive` mode)
-- **Sync Strategy**: Full sync from genesis (SNAP sync not compatible with archive mode)
+- **Sync Strategy**: Full sync from genesis for the state of every block; after a SNAP sync the history begins at the block it handed off at
 - **RPC Capabilities**: State queries (e.g., `eth_getBalance`) at any block from the one the history begins at
 - **Disk Requirements**: ~600-800 GB initial, growing ~50-60 GB/year (ETC)
 - **Initial Sync Time**: 7-14 days (full validation from genesis)
@@ -226,7 +226,7 @@ Create `archive-node.conf`:
 include "base.conf"
 
 fukuii {
-  # Disable SNAP sync - archive requires full sync from genesis
+  # Disable SNAP sync - the history then begins at the genesis, and not at the block SNAP hands off at
   # Also optimize sync performance
   sync {
     do-snap-sync = false
