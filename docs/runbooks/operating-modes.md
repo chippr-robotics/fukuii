@@ -191,14 +191,13 @@ An **Archive Node** keeps the history of its state: `eth_call`, `eth_getBalance`
 its history begins at. **The history begins where the node starts:** at the genesis when it executes the chain from
 there, at the block a SNAP sync handed off at, or, on a data directory that was no archive, at its head on the first
 start with `pruning.mode = "archive"`. A state read of an earlier block is refused, with an error that names the block
-the history begins at. An archive also keeps the changeset records of its last 65,536 blocks
-(`fukuii.state.archive.record-blocks`), with which it follows a reorganisation that deep; a `basic` node on a
-proof-of-work chain keeps 512. What it cannot follow it does not clear its state for: it
-[stops and waits](#when-an-archive-stops-and-waits).
+the history begins at. An archive also keeps changeset records, with which it moves its head back in a reorganisation:
+see [how deep a reorganisation it follows](#how-deep-a-reorganisation-an-archive-follows). What it cannot follow it does
+not clear its state for: it [stops and waits](#when-an-archive-stops-and-waits).
 
 ### Characteristics
 
-- **State Storage**: The current state, its history, and the changeset records of the last 65,536 blocks
+- **State Storage**: The current state, its history, and changeset records (the last 65,536 blocks on proof of work)
 - **Pruning**: None of the state history (`archive` mode)
 - **Sync Strategy**: Full sync from genesis for the state of every block; after a SNAP sync the history begins at the block it handed off at
 - **RPC Capabilities**: State queries (e.g., `eth_getBalance`) at any block from the one the history begins at
@@ -208,8 +207,6 @@ proof-of-work chain keeps 512. What it cannot follow it does not clear its state
 ### When to Use
 
 ✅ **Use Archive Node when:**
-- The node must follow a reorganisation deeper than `state.retention.without-finality` (512 blocks on a proof-of-work
-  chain), up to 65,536 blocks, without syncing its state again
 - Need state queries, traces or proofs at past blocks
 - Auditing and compliance requirements
 - Research and data analysis
@@ -319,13 +316,30 @@ A SNAP sync downloads one state, that of the block it hands off at, and the hist
   `[STATE-HISTORY]` and counted in `app_db_state_history_faults_total{kind="hole"}`. An archive executed from the
   genesis has no such holes.
 
+### How Deep a Reorganisation an Archive Follows
+
+Two bounds apply, and the smaller one decides.
+
+| | Proof of work (ETC, Mordor) | With a consensus client (ETH and its test networks) |
+|---|---|---|
+| Records kept | The last 65,536 blocks (`fukuii.state.archive.record-blocks`) | The distance to the finalized block and 16 more, at least 64: about 80 to 100 blocks while the chain finalizes. With no finalized block, `record-blocks` |
+| What the node takes in | **512 blocks** above the fork, counted on the longer of the branch and this node's own chain (`fukuii.sync.max-ready-blocks-queue-size`). A branch is executed whole or not at all, so all its blocks wait in memory | What the consensus client names, over `fukuii.state.recovery.max-blocks` |
+
+So with the shipped settings a proof-of-work archive follows a reorganisation of up to 512 blocks **by itself**, and
+stops at a longer one. The reorganisations of Ethereum Classic in 2020 were 3,000 to 7,000 blocks long. Such a branch
+is followed, and no history lost, once the setting is raised and the node started again: the `[STATE-HOLD]` line gives
+the value. This way is tested with a branch of 530 blocks, and moves back of up to 7,000 blocks are tested by themselves; a
+reorganisation of thousands of blocks has not been run on a live node. Raise the setting for that only, and mind the
+heap: up to that many blocks are held in memory, whenever the node is behind.
+
 ### When an Archive Stops and Waits
 
 A `basic` node that cannot follow the chain with the state it has clears that state and syncs again. An archive would
 lose its history by that, so it **stops and waits for its operator**. It happens when
 
-- a heavier chain (proof of work), or the consensus client's chain, leaves this node's chain below the blocks it has
-  changeset records for (65,536 by default), or
+- a heavier chain (proof of work) leaves this node's chain further back than sync can fetch in one piece (512 blocks as
+  shipped), or
+- such a chain, or the consensus client's, leaves it below the blocks it has changeset records for, or
 - the node's own state is at fault, and has refused its chain for some time (64 blocks, or 64 fork choices).
 
 While it waits:
@@ -333,21 +347,35 @@ While it waits:
 | | |
 |---|---|
 | Head, state, history | Kept, and served over JSON-RPC as before |
-| Mining, `eth_getWork`, stratum | No work: on proof of work the chain this node is on is the lighter one. A block that is sealed all the same is dropped (`app_regularsync_mined_dropped_total{reason="held"}`) |
-| Consensus client | Answered `SYNCING` for heads of the chain it cannot follow |
-| `eth_syncing` | An error, `the sync stopped: ...`, with the reason |
-| `/health`, `/readiness`, `/healthcheck` of the RPC port; `/ready` of the admin API | Not healthy, not ready, with the reason (`syncStopped` in the admin body) |
+| Mining, `eth_getWork`, stratum | No work: on proof of work the chain this node is on is the lighter one. Stratum jobs are withdrawn, `eth_submitWork` answers `false`, and a block that is sealed all the same is dropped (`app_regularsync_mined_dropped_total{reason="held"}`). Hashrate reports are taken as before |
+| Consensus client | Answered `SYNCING` for heads of the chain it cannot follow. **A validator on this node is not on duty**: see below |
+| `eth_syncing` | On the public port an error, `the sync stopped: ...`, with the reason. On the Engine API port the usual sync object, so that the consensus client goes on sending the fork choices that can end the wait |
+| `/health` of the RPC port | 200, as always: it says that the process runs |
+| `/readiness` (503) and `/healthcheck` (500) of the RPC port; `/ready` of the admin API | Not ready, with the reason (`syncStopped` in the admin body) |
 | Log | One ERROR line at `[STATE-HOLD]` when it begins, each hour, and at each start |
 | Metric | `app_db_state_archive_held` is 1 |
 
-A restart changes nothing: the hold is stored in the data directory. What you can do:
+**Probes.** Use `/health` for liveness, and `/readiness` or `/healthcheck` to take the node out of a load balancer. Do
+not let a failing `/readiness` or `/healthcheck` restart it: a restart ends no hold, and the probe would restart it for
+ever. The images' own health check asks for the client version and is not affected.
+
+**Validators.** While the node answers `SYNCING`, its consensus client is optimistic: it proposes no block and attests
+to nothing. Do not run a validator on an archive as its only execution client. Give the consensus client or the
+validator client a second one to fail over to, a `basic` node for example, which syncs again by itself.
+
+A restart by itself changes nothing: the hold is stored in the data directory. What you can do:
 
 1. **Nothing on this node, if the refused chain is not the one to follow.** Look at the block the log names in an
-   explorer, and at your peers or your consensus client. The hold ends by itself when the consensus client names a head
-   the node can follow, or, on proof of work, when its own chain is no lighter than the refused one.
-2. **Keep a full history.** Go on from a copy of the data directory that was made below the fork, or import the chain
+   explorer, and at your peers or your consensus client. On proof of work the hold ends by itself when this node's chain
+   is heavier than the refused branch; at equal weight only if the node took the branch. With a consensus client it ends
+   when a refused head is on this node's chain, or when the client sets a head above all of them. A fork choice for
+   the head the node has, or for an older block, does not end it, though it is answered `VALID`.
+2. **Follow the branch and keep the history, where it was refused for its length only.** The log then offers it: stop
+   the node, and start it with the value of `-Dfukuii.sync.max-ready-blocks-queue-size` it gives. Set it back once the
+   branch is followed.
+3. **Keep a full history.** Go on from a copy of the data directory that was made below the fork, or import the chain
    from its genesis into a new directory.
-3. **Give the history up.** Stop the node, copy the data directory if you may want it, and start it once with the hash
+4. **Give the history up.** Stop the node, copy the data directory if you may want it, and start it once with the hash
    from the log:
 
     ```bash
@@ -359,6 +387,10 @@ A restart changes nothing: the hold is stored in the data directory. What you ca
     makes the node wait again, also if the setting was left in place. (For the same proof-of-work branch a second time,
     start once with `-Dfukuii.state.recovery.forget-given-up-branches=true` as well.)
 
+If the record of the hold cannot be read, the node is held and says so. The next chain it refuses names what it waits
+for. If none is refused, start it once with `-Dfukuii.state.recovery.forget-given-up-branches=true`: that removes the
+record and clears nothing.
+
 ### Going Back to Basic
 
 `pruning.mode = "basic"` is refused on a data directory that has a history, since the history would stop and could not
@@ -369,14 +401,14 @@ destroyed meanwhile stay on disk.
 ### Disk and Time, Measured
 
 One import of ETH blocks 0 to 1,000,000 with every changeset record still kept (B-1149, 2026-12-24, one host): 2,742
-seconds and 7.51 GB. This release keeps the records of the last 65,536 blocks only, which was 5.4 kB a block on that
+seconds and 7.51 GB. This release keeps the records of the last 65,536 blocks at most, which was 5.4 kB a block on that
 range, so its database is smaller; that import has not been measured yet. The history itself took about 1.6 kB a block
 on blocks 900,000 to 999,999. Reads at every depth down to block 1 took 14 to 35 ms. There is no measurement for ETC,
 Mordor or later, larger blocks: the figures under Characteristics and below are estimates. An archive of Ethereum
 mainnet is not promised in 1.0.0.
 
 An archive database from a build that kept every record drops the old ones by itself: each new block removes up to 1,024
-of them, until 65,536 are left.
+of them, until those named [above](#how-deep-a-reorganisation-an-archive-follows) are left.
 
 ### Resource Requirements
 

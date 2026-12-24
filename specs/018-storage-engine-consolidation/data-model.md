@@ -2358,13 +2358,18 @@ Two conditions on it (W5):
 - *`allow-clear` is one-shot and names what it is for*: its value is the hash of the refused branch's block as the log gives it, not a boolean left on. It permits that clear once; another branch, or a second refusal, asks again.
 
 **As built (T358).** `ArchiveHolds` stands between the escalation's watch and the sync controller. A verdict to clear begins a hold, `state.archive.hold` in AppState, written synced:
-`v1:<millis>:<kind>:<number>:<hash>:<total difficulty or ->:<why>`. *It is there only while the archive waits*; it is removed when the head is followed again, and in the first batch of a permitted clear.
+`v1:<millis>:<kind>:<number>:<hash>:<total difficulty or ->:<cleared or ->:<reach or ->:<why>`: `cleared` where the state was given up for the branch before, by its lineage; `reach`, the branch's length where that alone refused it. *It is there only while the archive waits*; it is removed when the head is followed again, and in the first batch of a permitted clear.
 - **What a hold is of.** On proof of work, the refused branch, named by its first block above the fork and known again by its lineage; a heavier other branch takes the hold over, a lighter one does not. On proof of stake, the
   chain of the consensus client, named by the head that was refused first: later heads are the same hold.
-- **How it ends**: a fork choice answered VALID (proof of stake); a head no lighter than the refused branch (proof of work, its weight kept in the hold, so a restarted node does not seal before the branch is offered again); a permitted clear.
+- **How it ends** (review of PR 3; forge F2, beacon B1). *Proof of stake*: a refused head, of the last 64, is on this node's chain; or a fork choice **set** a head above every one of them, since the consensus client may have left the
+  refused head as an orphan. A VALID for the head or an ancestor of it ends nothing, nor does the end of a recovery. *Proof of work*: the head is heavier than the refused branch, whose weight is in the hold, so that a restarted node does not seal before
+  the branch is offered again; at equal weight only if the branch is on this node's chain, because the import's tie rule may still take it. *Both*: a permitted clear. **A weight or a chain that cannot be read ends nothing**, and the count of refusals goes on
+  while the hold stands. A hold whose record cannot be read is replaced by the next verdict, or removed by a start with `recovery.forget-given-up-branches`.
+- **How deep it follows on proof of work** (forge F1). The records reach 65,536 blocks, but a branch is fetched and weighed whole, and one longer than `sync.max-ready-blocks-queue-size` (512) is refused as `BeyondTheFetch` (the user's decision of
+  2026-11-16). The hold then offers the setting before any clear; tested through the importer. To follow it in pieces is T362.
 - **Used up**: on proof of work the hash is in `state.escalation.given-up`, on proof of stake it is the one in `state.escalation.last`; both are written in the clear's first batch, which removes the hold. The permit goes before the cool-down.
 - **The store asks again** (`clearForResync`): an escalation's clear of an archive with no permit is refused with nothing written, whoever asks. The clear of a genesis state, a branch retry and the resumption of a clear that was begun are not escalations.
-- **What is stopped**: the sync controller answers its status with `Stopped(reason)`, on which the miner, `getWork`, the pending block and stratum wait, and drops sealed blocks. The import goes on, or the hold could not end by itself.
+- **What is stopped**: the sync controller answers its status with `Stopped(reason)`, on which the miner, `getWork`, the pending block and stratum wait, and drops sealed blocks. `eth_submitWork` answers false and stratum's jobs are withdrawn. `eth_syncing` on the engine port answers a sync object, not an error (beacon B2). The import goes on, or the hold could not end by itself.
 
 *A deeper reversal is possible in principle*: scan `y` and `z`, and for each position take the first row above the fork. That is an offline tool for later;
 the format allows it.
