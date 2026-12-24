@@ -1049,7 +1049,7 @@ object RocksDbDataSource extends Logger:
     * cache is full of pinned entries, and that failure reaches the caller as a `MemoryLimit` error on a read (and on
     * the memtable reservation). Memtables are bounded by the WriteBufferManager stall instead.
     */
-  private def memoryResources(config: RocksDbConfig): (MemoryResources, BlockBasedTableConfig) =
+  private def memoryResources(config: RocksDbConfig): (MemoryResources, BlockBasedTableConfig, BlockBasedTableConfig) =
     val budget = RocksDbMemoryBudget.resolve(config)
     // -1 = let RocksDB pick the shard count; 0.5 = up to half the cache is the high-priority pool, where index and
     // filter blocks live (cacheIndexAndFilterBlocksWithHighPriority) so data blocks cannot evict them first.
@@ -1081,7 +1081,19 @@ object RocksDbDataSource extends Logger:
           .setPinTopLevelIndexAndFilter(true)
           .setMetadataBlockSize(config.metadataBlockSize)
           .setOptimizeFiltersForMemory(true)
-      (new MemoryResources(budget, cache, wbm, filter), tableCfg)
+      // for families that are only read by a seek: no filter, and so no partitioned one either
+      val seekOnlyCfg = new BlockBasedTableConfig()
+        .setBlockSize(config.blockSize)
+        .setBlockCache(cache)
+        .setCacheIndexAndFilterBlocks(true)
+        .setCacheIndexAndFilterBlocksWithHighPriority(true)
+        .setPinL0FilterAndIndexBlocksInCache(true)
+      if config.partitionIndexAndFilters then
+        val _ = seekOnlyCfg
+          .setIndexType(IndexType.kTwoLevelIndexSearch)
+          .setPinTopLevelIndexAndFilter(true)
+          .setMetadataBlockSize(config.metadataBlockSize)
+      (new MemoryResources(budget, cache, wbm, filter), tableCfg, seekOnlyCfg)
     catch
       case NonFatal(error) =>
         closeAllQuietly(acquired, error)
@@ -1130,7 +1142,7 @@ object RocksDbDataSource extends Logger:
       val readOptions = new ReadOptions().setVerifyChecksums(rocksDbConfig.verifyChecksums)
       acquired += readOptions
 
-      val (memory, tableCfg) = memoryResources(rocksDbConfig)
+      val (memory, tableCfg, historyTableCfg) = memoryResources(rocksDbConfig)
       acquired += memory
       log.info(
         s"RocksDB memory budget at $path: cache ${memory.budget.cacheCapacity / (1024 * 1024)} MiB shared by all " +
@@ -1188,9 +1200,24 @@ object RocksDbDataSource extends Logger:
           .setTableFormatConfig(tableCfg)
       acquired += changesetOpts
 
+      // The state history of an archive (spec 018 data-model 15.10): kept for ever, so ZSTD at the bottommost level is
+      // worth its time, and read by a seek only, which a filter on whole keys does not help. The same block cache.
+      val historyOpts =
+        new ColumnFamilyOptions()
+          .setCompressionType(CompressionType.LZ4_COMPRESSION)
+          .setBottommostCompressionType(CompressionType.ZSTD_COMPRESSION)
+          .setLevelCompactionDynamicLevelBytes(levelCompaction)
+          .setTableFormatConfig(historyTableCfg)
+      acquired += historyOpts
+
       val cfDescriptors = List(new ColumnFamilyDescriptor(RocksDB.DEFAULT_COLUMN_FAMILY, cfOpts)) ++ namespaces.map {
         namespace =>
-          val opts = if namespace == Namespaces.StateChangesetNamespace then changesetOpts else cfOpts
+          val opts =
+            if namespace == Namespaces.StateChangesetNamespace then changesetOpts
+            else if namespace == Namespaces.AccountTrieHistoryNamespace ||
+              namespace == Namespaces.StorageTrieHistoryNamespace
+            then historyOpts
+            else cfOpts
           new ColumnFamilyDescriptor(namespace.toArray, opts)
       }
 
@@ -1225,7 +1252,15 @@ object RocksDbDataSource extends Logger:
 
       log.info(s"Successfully opened RocksDB at path: $path with ${columnFamilyHandleList.size} column family handles")
 
-      OpenedDb(db, columnFamilyHandleList, readOptions, options, Seq(cfOpts, changesetOpts), statistics, memory)
+      OpenedDb(
+        db,
+        columnFamilyHandleList,
+        readOptions,
+        options,
+        Seq(cfOpts, changesetOpts, historyOpts),
+        statistics,
+        memory
+      )
     catch
       case error: RocksDbDataSourceException =>
         closeAllQuietly(acquired, error)

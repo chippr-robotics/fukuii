@@ -4,6 +4,7 @@ import org.apache.pekko.util.ByteString
 
 import com.chipprbots.ethereum.db.dataSource.DataSource
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
+import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.mpt.HexPrefix
 
 /** Path-keyed trie node storage for PathScheme SNAP sync.
@@ -40,6 +41,15 @@ class PathNodeStorage(val dataSource: DataSource):
   private val acctNs: IndexedSeq[Byte] = Namespaces.StateTriePathNamespace
   private val storageNs: IndexedSeq[Byte] = Namespaces.StorageTriePathNamespace
 
+  // what every direct write of a row goes through, and `rowUpdates`, the state store's own, does not
+  private lazy val directWrites = DirectRowWrites.of(dataSource)
+
+  /** Writes `updates` in one batch: what a direct writer that groups updates commits them with, and not with
+    * `dataSource.update`. An archive that holds a state is asked here, as they are written: they may have been made
+    * before it held one ([[DirectRowWrites]]).
+    */
+  def commitDirect(updates: Seq[DataUpdate]): Unit = directWrites.write(dataSource.update(updates))
+
   // ---- account trie (STATE_TRIE_PATH column family) ----
 
   /** Write an account-trie node at `nibblePath`.
@@ -53,13 +63,14 @@ class PathNodeStorage(val dataSource: DataSource):
     *   RLP-encoded node bytes
     */
   def writeAccountNode(nibblePath: Array[Byte], rlp: Array[Byte]): Unit =
-    dataSource.update(Seq(accountNodeUpsert(nibblePath, rlp)))
+    commitDirect(Seq(accountNodeUpsert(nibblePath, rlp)))
 
   /** The single-node update [[writeAccountNode]] commits, for a caller that groups several updates into one write batch
     * (`dataSource.update` applies the updates of one call in order, in one RocksDB WriteBatch). Same key and value
     * bytes as [[writeAccountNode]]; the account-trie mirror of [[storageNodeUpsert]].
     */
   def accountNodeUpsert(nibblePath: Array[Byte], rlp: Array[Byte]): DataSourceUpdateOptimized =
+    directWrites.check()
     DataSourceUpdateOptimized(namespace = acctNs, toRemove = Nil, toUpsert = Seq(encodePath(nibblePath) -> rlp))
 
   /** Read an account-trie node by nibble path. Returns `None` if no node is stored at that path. */
@@ -69,10 +80,11 @@ class PathNodeStorage(val dataSource: DataSource):
 
   /** Delete the single account-trie node at exactly `nibblePath`. No-op if the path does not exist. */
   def deleteAccountNode(nibblePath: Array[Byte]): Unit =
-    dataSource.update(Seq(accountNodeRemoval(nibblePath)))
+    commitDirect(Seq(accountNodeRemoval(nibblePath)))
 
   /** The single-node update [[deleteAccountNode]] commits; see [[accountNodeUpsert]]. */
   def accountNodeRemoval(nibblePath: Array[Byte]): DataSourceUpdateOptimized =
+    directWrites.check()
     DataSourceUpdateOptimized(namespace = acctNs, toRemove = Seq(encodePath(nibblePath)), toUpsert = Nil)
 
   // ---- storage trie (STORAGE_TRIE_PATH column family) ----
@@ -89,13 +101,14 @@ class PathNodeStorage(val dataSource: DataSource):
     *   RLP-encoded node bytes
     */
   def writeStorageNode(accountHash: ByteString, nibblePath: Array[Byte], rlp: Array[Byte]): Unit =
-    dataSource.update(Seq(storageNodeUpsert(accountHash, nibblePath, rlp)))
+    commitDirect(Seq(storageNodeUpsert(accountHash, nibblePath, rlp)))
 
   /** The single-node update [[writeStorageNode]] commits, for a caller that groups many nodes into one write batch
     * (`dataSource.update` applies the updates of one call in order, in one RocksDB WriteBatch). Same key and value
     * bytes as [[writeStorageNode]].
     */
   def storageNodeUpsert(accountHash: ByteString, nibblePath: Array[Byte], rlp: Array[Byte]): DataSourceUpdateOptimized =
+    directWrites.check()
     DataSourceUpdateOptimized(
       namespace = storageNs,
       toRemove = Nil,
@@ -109,10 +122,11 @@ class PathNodeStorage(val dataSource: DataSource):
 
   /** Delete the single storage-trie node for `accountHash` at exactly `nibblePath`. No-op if absent. */
   def deleteStorageNode(accountHash: ByteString, nibblePath: Array[Byte]): Unit =
-    dataSource.update(Seq(storageNodeRemoval(accountHash, nibblePath)))
+    commitDirect(Seq(storageNodeRemoval(accountHash, nibblePath)))
 
   /** The single-node update [[deleteStorageNode]] commits; see [[storageNodeUpsert]]. */
   def storageNodeRemoval(accountHash: ByteString, nibblePath: Array[Byte]): DataSourceUpdateOptimized =
+    directWrites.check()
     DataSourceUpdateOptimized(
       namespace = storageNs,
       toRemove = Seq(storageKey(accountHash, nibblePath)),
@@ -161,7 +175,7 @@ class PathNodeStorage(val dataSource: DataSource):
     val upserts = nodes.map { case (o, path, rlp) =>
       o.fold(accountNodeUpsert(path, rlp))(storageNodeUpsert(_, path, rlp))
     }
-    if removals.nonEmpty || upserts.nonEmpty then dataSource.update(removals ++ upserts)
+    if removals.nonEmpty || upserts.nonEmpty then commitDirect(removals ++ upserts)
 
   /** True if the StateTriePathNamespace column family has at least one entry. Used by the startup guard. */
   def hasAccountData: Boolean = hasAnyEntry(acctNs)

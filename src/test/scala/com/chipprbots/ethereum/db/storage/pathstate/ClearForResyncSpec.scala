@@ -68,7 +68,7 @@ class ClearForResyncSpec extends AnyFlatSpec with Matchers:
 
   /** The range deletes of a clear, in order, by column family. */
   private val ClearRanges: Vector[String] =
-    Vector("range[v]", "range[t]", "range[u]", "range[p]", "range[q]", "range[a]", "range[d]", "range[s]", "range[s]")
+    "vtuyzpqadss".map(family => s"range[$family]").toVector
 
   /** A chain of four blocks with accounts and a contract's storage, synced and followed: the datadir an escalation
     * finds.
@@ -140,7 +140,8 @@ class ClearForResyncSpec extends AnyFlatSpec with Matchers:
       )
         .foreach(key => withClue(s"$key in $first: ")(first should include(key)))
       (first should not).include("state.layout")
-      // the rows and the records, then what a sync kept that is of them: its ranges, its walk's queue, the flat
+      // the rows and the records, the history of an archive, then what a sync kept that is of them: its ranges, its
+      // walk's queue, the flat
       // copies, the accounts it left out and the storage tries it marked done (two ranges of the application state)
       // and, for an escalation, the entries of the index by number above the block the chains share (B-303)
       source.writes.tail shouldBe ClearRanges :+ "batch[]" :+ "synced[-state.reset-pending,-state.reset-trim-above]"

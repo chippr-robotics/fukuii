@@ -1,53 +1,31 @@
 package com.chipprbots.ethereum.jsonrpc.conformance
 
-import java.io.File
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 
-import org.apache.pekko.actor.ActorSystem
-import org.apache.pekko.actor.testkit.typed.scaladsl.ActorTestKit
 import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
-import org.apache.pekko.actor.typed.scaladsl.adapter.*
 import org.apache.pekko.util.ByteString
 
 import org.bouncycastle.util.encoders.Hex
 import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
-import com.chipprbots.ethereum.TestInstanceConfigProvider
-import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.crypto.kec256
-import com.chipprbots.ethereum.db.components.DataSourceComponent
-import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
-import com.chipprbots.ethereum.db.components.Storages
-import com.chipprbots.ethereum.db.dataSource.DataSource
-import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
-import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
-import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
 import com.chipprbots.ethereum.db.storage.DatabaseFormat
 import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
-import com.chipprbots.ethereum.db.storage.pathstate.HeadMovePlan
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
-import com.chipprbots.ethereum.db.storage.pruning.ArchivePruning
-import com.chipprbots.ethereum.db.storage.pruning.PruningMode
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockAccessList
-import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
-import com.chipprbots.ethereum.domain.BlockchainStorages
 import com.chipprbots.ethereum.domain.BlockchainWriter
-import com.chipprbots.ethereum.domain.ChainWeight
-import com.chipprbots.ethereum.ledger.BlockValidation
-import com.chipprbots.ethereum.ledger.HeaderTrustingBlockExecution
 import com.chipprbots.ethereum.testing.Tags.*
-import com.chipprbots.ethereum.utils.BlockchainConfig
 
 /** Spec 018 data-model 4.4: what holds a later release to the bytes of `db.format = 1`.
   *
@@ -67,127 +45,13 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * Of the column families it has no row of `n` (the hash store), `d` and `a` (flat state), `g`, `q`, `p` and `f`
   * (progress of a sync), `k` (known nodes) and `m` (when a block was first seen).
   */
-class DatabaseFormatFixtureSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike with Matchers:
+class DatabaseFormatFixtureSpec
+    extends ScalaTestWithActorTestKit
+    with AnyFlatSpecLike
+    with Matchers
+    with DatabaseFormatFixtures:
 
-  private given ActorSystem = system.toClassic
-  private given ActorTestKit = testKit
-
-  private val Fixture = "spec018/database-format-1/"
-
-  private lazy val config: BlockchainConfig = RpcCompatNode.chainConfigIn(Fixture)
-  private lazy val chain: Vector[Block] = RpcCompatNode.blocksIn(Fixture).toVector
-  private lazy val inTheDatabase: Vector[Block] = chain.take(8)
-
-  /** Each row by its namespace and key. */
-  private lazy val stored: Map[ByteString, ByteString] =
-    val in = new java.util.zip.GZIPInputStream(getClass.getClassLoader.getResourceAsStream(Fixture + "rows.gz"))
-    val text =
-      try new String(in.readAllBytes(), UTF_8)
-      finally in.close()
-    text.linesIterator.map { line =>
-      val at = line.indexOf('=')
-      ByteString(Hex.decode(line.take(at))) -> ByteString(Hex.decode(line.drop(at + 1)))
-    }.toMap
-
-  private def asUpdates(rows: Map[ByteString, ByteString]): Seq[DataUpdate] =
-    rows.toSeq.groupBy(_._1.head).toSeq.map { (namespace, entries) =>
-      DataSourceUpdateOptimized(
-        IndexedSeq(namespace),
-        Nil,
-        entries.map((key, value) => key.tail.toArray -> value.toArray)
-      )
-    }
-
-  private def hash(hex: String): ByteString = ByteString(Hex.decode(hex))
-
-  private def refOf(header: BlockHeader): BlockRef =
-    BlockRef(header.hash.value, header.number.value, header.stateRoot.value)
-
-  /** A move of the head to `target`, with the rows of the head, as a node makes it. */
-  private def move(
-      state: PathStateStorage,
-      reader: BlockchainReader,
-      writer: BlockchainWriter,
-      target: BlockHeader
-  ): PathStateStorage.MoveOutcome =
-    state.moveHead(
-      refOf(target),
-      at =>
-        reader
-          .getBlockHeaderByHash(BlockHash(at))
-          .map(header => HeadMovePlan.Link(refOf(header), header.parentHash.value)),
-      chunk =>
-        reader
-          .getBlockHeaderByHash(BlockHash(chunk.head.hash))
-          .map(header => writer.canonicalHeadUpdate(header, reader).batch)
-    )
-
-  /** A node on the fixture's chain, on `source`: with its genesis stored, if the source has none. */
-  final private class Node(source: EphemDataSource):
-    private trait Own extends EphemDataSourceComponent:
-      override val dataSource: EphemDataSource = source
-    private val node: RpcCompatNode =
-      new RpcCompatNode:
-        implicit override lazy val blockchainConfig: BlockchainConfig = config
-        override lazy val storagesInstance
-            : EphemDataSourceComponent & LocalPruningConfigBuilder & Storages.DefaultStorages =
-          new Own with LocalPruningConfigBuilder with Storages.DefaultStorages with TestInstanceConfigProvider:
-            override protected def statePathLive: Boolean = true
-    private given BlockchainConfig = config
-    val reader: BlockchainReader = node.blockchainReader
-    val writer: BlockchainWriter = node.blockchainWriter
-    val state: PathStateStorage = node.storagesInstance.storages.pathStateStorage.get
-    GenesisDataLoader.over(reader, writer, node.storagesInstance.storages).loadGenesisData()
-    private val execution = new HeaderTrustingBlockExecution(
-      node.blockchain,
-      reader,
-      writer,
-      node.storagesInstance.storages.evmCodeStorage,
-      node.mining.blockPreparator,
-      new BlockValidation(node.mining, reader, node.blockQueue)
-    )
-
-    def imports(block: Block): Unit =
-      val weight = reader.getChainWeightByHash(block.header.parentHash).getOrElse(ChainWeight.zero)
-      execution.executeAndValidateBlocks(List(block), weight, adoptEachBlock = true) match
-        case (List(_), None) => ()
-        case other           => fail(s"block ${block.header.number.value} was not imported: $other")
-
-    def moves(target: BlockHeader): Unit =
-      move(state, reader, writer, target) shouldBe a[PathStateStorage.MoveOutcome.Moved]
-
-    def rows: Map[ByteString, ByteString] =
-      source.storage.map((key, value) => ByteString(key.array()) -> ByteString(value)).toMap
-
-  private def rocks(directory: File): RocksDbDataSource =
-    RocksDbDataSource(
-      new RocksDbConfig:
-        override val createIfMissing: Boolean = true
-        override val paranoidChecks: Boolean = true
-        override val path: String = directory.getAbsolutePath
-        override val maxThreads: Int = 1
-        override val maxOpenFiles: Int = 32
-        override val verifyChecksums: Boolean = true
-        override val levelCompaction: Boolean = true
-        override val blockSize: Long = 16384
-        override val blockCacheSize: Long = 33554432
-      ,
-      Namespaces.nsSeq
-    )
-
-  private def deleteRecursively(file: File): Unit =
-    Option(file.listFiles()).foreach(_.foreach(deleteRecursively))
-    val _ = file.delete()
-
-  /** The stores of the unified layout over any source: a node's test setup is over the in-memory one only. */
-  private def storagesOver(source: DataSource): BlockchainStorages =
-    trait Own extends DataSourceComponent:
-      override val dataSource: DataSource = source
-    trait Kept extends Storages.PruningModeComponent:
-      override val pruningMode: PruningMode = ArchivePruning
-    val instance = new Own with Kept with Storages.DefaultStorages:
-      override protected def statePathLive: Boolean = true
-    instance.storages
+  protected val Fixture = "spec018/database-format-1/"
 
   // The values are written out, not taken from the build under test.
   private val HeadHash = hash("3dec204d91abe0717b54653f834bff8ef77c0796f185c52d05284feea31010ec")
@@ -283,16 +147,49 @@ class DatabaseFormatFixtureSpec extends ScalaTestWithActorTestKit with AnyFlatSp
     * the format. A row is not to be added here because the test fails: only when a build of format 1 that meets the
     * other value does the right thing with it. None of them differs today.
     */
-  private val MayDiffer: Map[(Char, String), String] = Map(
+  protected val MayDiffer: Map[(Char, String), String] = Map(
     ('s', "chain.weight.invariant") ->
       "versioned by its value: a build that does not know the value checks the chain weights again",
     ('s', "snap.heal.datadirCreated") ->
       "versioned by its value: a build that does not know the value takes the datadir for an older one's"
   )
 
-  private def named(row: ByteString): (Char, String) =
-    val family = row.head.toChar
-    family -> (if family == 's' then row.tail.utf8String else Hex.toHexString(row.tail.toArray))
+  it should "be opened when it has no family for a state history, and be refused by a build that has none (B-1149)" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val directory = Files.createTempDirectory("database-without-history").toFile
+      // the families of the builds before the history: this one's without the two
+      val before = Namespaces.nsSeq.filterNot(
+        Set(Namespaces.AccountTrieHistoryNamespace, Namespaces.StorageTrieHistoryNamespace)
+      )
+      before should have size Namespaces.nsSeq.size - 2L
+      try
+        val written = rocks(directory, before)
+        try written.update(asUpdates(stored))
+        finally written.close()
+
+        val source = rocks(directory)
+        try
+          val storages = storagesOver(source)
+          val state = storages.pathStateStorage.get
+          state.settleHistory(drop = false)
+          state.anchor shouldBe Some(BlockRef(HeadHash, 8, HeadRoot))
+          BlockchainReader(storages).accountAt(inTheDatabase.last.header, Sender).map(_.nonce.toBigInt) shouldBe
+            Some(SenderNonce)
+          val below = inTheDatabase(6).header
+          move(state, BlockchainReader(storages), BlockchainWriter(storages), below) shouldBe
+            a[PathStateStorage.MoveOutcome.Moved]
+          Seq(Namespaces.AccountTrieHistoryNamespace, Namespaces.StorageTrieHistoryNamespace).foreach { namespace =>
+            source.scanRangeLimit(namespace, Array.emptyByteArray, Array.fill[Byte](80)(0xff.toByte), 1) shouldBe empty
+          }
+          storages.appStateStorage.getArchiveStart() shouldBe None
+        finally source.close()
+
+        // An older build's opening of the database this one has opened. What it says of it is this build's code: the
+        // refusal itself is RocksDB's, which opens no database that has a family it is not given.
+        val refused = the[RocksDbDataSource.RocksDbDataSourceException] thrownBy rocks(directory, before)
+        refused.getMessage should include("written by a later version of fukuii")
+      finally deleteRecursively(directory)
+    }
 
   "This build" should "store a chain in the bytes of format 1" taggedAs (UnitTest, ConsensusTest) in {
     val on = new Node(new EphemDataSource(Map.empty))
@@ -314,17 +211,5 @@ class DatabaseFormatFixtureSpec extends ScalaTestWithActorTestKit with AnyFlatSp
       finally out.close()
     }
 
-    val changed =
-      (stored.keySet ++ now.keySet).toVector.map(row => (named(row), stored.get(row), now.get(row))).collect {
-        case ((family, key), Some(_), None) => s"family $family, key $key: not written any more"
-        case (name @ (family, key), None, Some(_)) if !MayDiffer.contains(name) =>
-          s"family $family, key $key: not in the fixture"
-        case (name @ (family, key), Some(was), Some(is)) if was != is && !MayDiffer.contains(name) =>
-          s"family $family, key $key: other bytes, ${was.size} before and ${is.size} now"
-      }
-    if changed.nonEmpty then
-      fail(
-        "stored bytes changed: this needs a higher db.format and an in-place upgrade (data-model 4.4). " +
-          s"${changed.size} row(s):\n${changed.sorted.take(20).mkString("\n")}"
-      )
+    storesTheSame(now)
   }

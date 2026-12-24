@@ -211,8 +211,12 @@ The user named ScyllaDB and ClickHouse as patterns to consider. The evaluation (
   archive, hours; ETH: spec 013 snapshot or SNAP). A chain-data converter is OQ-4.
 - **NG-5 Within-block parallel execution (Block-STM).** The storage side must not preclude it (DC-13) and the
   BAL-driven prefetcher continues to work; the scheduler itself is a later spec.
-- **NG-6 Historical state at arbitrary roots in archive mode at today's speed.** Archive keeps every changeset, so any
-  historical state is reconstructible; fast historical point reads (history indices, or the cold tier) are OQ-3.
+- **NG-6 Archive history on ETH mainnet, and history the node did not follow** (amended 2026-12-24, B-1149). The first
+  text left fast historical reads out: archive kept every changeset, and a deep read rebuilt the state from them. That
+  is withdrawn. Archive now writes a history of its state by position and height, and serves every block from where that
+  history begins (FR-033, data-model 15). What is left out of 1.0.0: an ETH mainnet archive as a supported
+  configuration (its size is not measured; the layout must not rule it out), and history from before the node's own
+  start, which no backfill brings.
 - **NG-7 Binary state tree (EIP-7864).** The trie stays the hexary Keccak MPT; the layout keeps the commitment
   structure swappable, as 017 DC-12 requires.
 - **NG-8 Tuning RocksDB further.** Spec 015 did that. Phase 0 measures today's engine only to set the baseline, and
@@ -706,7 +710,8 @@ Sepolia node needed 1,400 GB to finish EG-4's 24 h follow.
   range, comparing every state root and receipt root.
 - **FR-010** The system MUST provide a changeset store: per block, the previous value of every flat key and trie node
   the block changed; rollback MUST apply changesets in reverse; basic pruning MUST delete changesets older than
-  `pruning.history`; archive MUST keep all (and MAY move them to the cold tier, Track H). Each
+  `pruning.history`; archive kept all until 2026-12-24 and from B-1149 on keeps a bounded number, for reorganisations
+  only, since its history is no longer read from them (FR-033). Each
   record MUST be keyed by **block hash**, not block number, so sibling blocks do not collide. It MUST carry the **prior
   and new** value and a **version byte** and **record kind**, so the exportable part of amendment request #2 can be added
   later without rewriting stored records. The copy-removal track ships the local (trie-node undo) part only.
@@ -766,7 +771,15 @@ Sepolia node needed 1,400 GB to finish EG-4's 24 h follow.
 - **FR-033** On both chains, the unified layout MUST support the `basic` and `archive` pruning
   modes:
   - `basic` keeps `pruning.history` blocks of changesets.
-  - `archive` keeps every changeset and refuses a read deeper than it can serve, with an explicit error.
+  - `archive` MUST keep a history of the state by trie position and height (data-model 15) and serve the state of
+    every block from where that history begins; a read below it is refused with an error that names the block it begins
+    at. Three rules, decided by the user on 2026-12-24 (B-1149):
+    - *Scope.* In 1.0.0 archive is supported on ETC, Mordor and the testnets. The model MUST scale to ETH mainnet:
+      nothing in the format may rule it out.
+    - *An archive that cannot follow its chain stops and waits for its operator.* It MUST NOT clear its state and sync
+      again by itself, as `basic` does (data-model 15.6).
+    - *The history begins where the node starts*: at the genesis for an import or a full sync, at the pivot for SNAP or
+      a checkpoint, and at the head for a data directory that was no archive.
   - `pruning.mode = "inmemory"` MUST be rejected at start with a message naming `basic`. The mode, its cache and its
     configuration are removed (OQ-5).
 
@@ -985,8 +998,9 @@ requirements cite.
   must be beaten, not assumed beaten.
 - **OQ-2** Sub-store granularity: one per namespace (20) as today, or merge the small metadata namespaces? Default:
   one per namespace, so golden-bytes and the typed stores do not change.
-- **OQ-3** Archive mode: keep all changesets only (NG-6), add history indices, or age changesets to the cold tier?
-  Default: changesets only in the hot tier; aging to the cold tier if GT-3 says go.
+- **OQ-3** (closed 2026-12-24, B-1149) Archive mode: keep all changesets only, add history indices, or age changesets
+  to the cold tier? Answer: a history of the state by position and height, in two column families of the hot tier
+  (FR-033, data-model 15), and changesets for reorganisations only.
 - **OQ-4** A converter for chain data (headers, bodies, receipts, tx mapping) into the segment store so a resync
   re-downloads only state? Default: no converter in the first release; measure how long chain-data download takes on
   each chain first (R-8).
@@ -1071,7 +1085,7 @@ row here.*
 | 2 | F2 changeset format (FR-010, `data-model.md`) | The changeset has two parts (alignment review §2). The **exportable part** is the block's semantic write set, accounts, slots and code by hashed key, with **previous and new value**, a **schema version** and `chainKey`; it is byte-identical to the 025 record and is the only part any consumer outside `db/` sees. The **local part**, trie-node undo records for hot-tier rollback, stays engine-specific and is never exported. | 025 GT-1 / DC-9 (must land before F2 freezes) | **Accepted in part, 2026-11-06** (Clarifications): the two-part shape is accepted. The copy-removal track ships the local part only, with the record keyed by block hash and carrying prior and new values, a version byte and a kind (FR-010). The exportable part is added when 025 Phase A freezes its record. The copy removal does not wait for 025. The local part shipped in C3a (#1793). |
 | 3 | Track H slice H3 (FR-025) | **The node does not write ClickHouse.** The `ColdStore` write side publishes to Kafka (025 FR-002); analytics tables are owned downstream; H4's `eth_getLogs` routing reads them through the `ColdStore` read adapter. | 025 DC-7 | Pending |
 | 4 | T-010 close-fence (FR-031) | Schedule early (it is independent of GT-1 and merge-able on RocksDB). | 026 (followers and `sim` read concurrently) | Pending — already the intent of OQ-7 / FR-031; the request is only about ordering. T-010 has not shipped (`dbLock` is still a read/write lock). |
-| 5 | Pruning decisions (OQ-3, OQ-5; FR-010 archive) | Leave a mode that **retains every changeset**, so the `archive` role needs no second storage layout. | 026 GT-2 / FR-005 | Pending *(verify: FR-033's `archive` mode, decided 2026-11-06, keeps every changeset)* |
+| 5 | Pruning decisions (OQ-3, OQ-5; FR-010 archive) | Leave a mode that **retains every changeset**, so the `archive` role needs no second storage layout. | 026 GT-2 / FR-005 | Open again: since 2026-12-24 `archive` keeps a history by position and height and a bounded number of changesets (FR-033, B-1149). 026 has to say whether that history serves the role |
 | 6 | FR-018 runbook list | Drop `multi-instance.conf`: retired by 023 FR-006 (one process, one chain). | 023 T-002 | Pending |
 | 7 | New capability in `db/` (beside `StateIngest`, `StateAccess`) | **`StateReplay`**: applies a semantic diff forward or backward to flat state, updates the commitment trie from the changed keys, returns the root; fully durable; held only by follower roles. v1 on today's layout (trie update over changed keys), v2 on the unified layout (F6 flat reads, F11 parallel root) behind the same contract. The follower write path is neither SNAP nor EVM, so neither existing capability fits. | 026 FR-002 (phase C of the alignment plan) | Pending |
 | 8 | Track H (H3, H4; FR-025) | **Demote.** With 025 DC-7 the node writes only Kafka: H3 (ClickHouse writer) is superseded by downstream consumers. H4 (`eth_getLogs` beyond the hot window through the `ColdStore` read adapter) is a **single-node-profile convenience**: on the fleet, Orbita's gateway routes long-range log queries to the indexer. GT-3 decides whether H4 ships; H2 (era files) stays for `ingest` history expiry. | 025 DC-7; 023 DC-2 | Pending |
@@ -1156,3 +1170,4 @@ item that carries the decision; "Source" is where it was recorded. The design no
 | 2026-11-27 | Open item 8: a `pivot` cutoff is added (history from the sync's pivot on, on every chain); the default stays `none` (geth's `all`) and may be revisited after T313 measures `pivot`. | FR-042, SC-020, T334, T342 | plan "C9", decision 1a; open item 8 |
 | 2026-11-30 | C9a's before-code review (T293) is accepted, signed with changes by forge, vault, beacon, conduit and herald, no REFUSE; every finding is applied. The ETC named points are `spiral` only, on ETC and Mordor (forge's pick within the user's "spiral or other named forks"), with hashes from T329's two-client procedure. C9a is built in beacon's five PRs. | FR-034 to FR-043, SC-019, SC-021, T293, T329, T343 | implementation-log "C9a before-code review (T293), 2026-11-30" |
 | 2026-11-30 | The plan is accepted (T017; research.md 17's cost row follows T016). Open item 4 is closed: EG-14 runs on dev-node and the miners' Ethash DAG is not needed (T011). T003: Mordor genesis to 2,600,000, no ETH mainnet range, and a live Sepolia Amsterdam-era window S..S+5,000 from the EG-9 checkpoint, compared by running the pinned 0.12.1 jar and the current build through it on the gate VM. | B-053 | plan "Decision log" |
+| 2026-12-24 | Archive keeps a history of its state by position and height (B-1149), and with it three rules in the user's words. Scope in 1.0.0: "etc, mordor, testnets with assumption the model scales to eth mainnet". An archive that cannot follow its chain: "yes stop and wait". An archive synced by SNAP: "yes history begins where the node starts". | NG-6, OQ-3, FR-010, FR-033, amendment row 5, T344 to T361 | dm 15.12 |

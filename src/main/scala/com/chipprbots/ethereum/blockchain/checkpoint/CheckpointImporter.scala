@@ -719,7 +719,7 @@ object CheckpointImporter:
       if buf.size >= NodeBatchSize then flush()
     def flush(): Unit =
       if buf.nonEmpty then
-        rows.dataSource.update(buf.toSeq)
+        rows.commitDirect(buf.toSeq)
         buf.clear()
 
   /** What the importer needs of a datadir on the unified layout: the rows, the hand-off that ends the import, and the

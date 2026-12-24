@@ -660,3 +660,43 @@ class WriteBackImportParitySpec extends ScalaTestWithActorTestKit with AnyFlatSp
     node.closes()
     sameAs(dump(plain), dump(dir))
   }
+
+  it should "leave the same state history whatever its import buffers, over moves of the head and a crash (B-1149)" taggedAs (
+    UnitTest,
+    DatabaseTest,
+    ConsensusTest
+  ) in {
+    def history(rows: Map[String, String]): Map[String, String] =
+      rows.filter((key, _) => Seq("t:", "u:", "v:01", "y:", "z:").exists(key.startsWith))
+    val plain = newDir()
+    val direct = new Node(plain, archive = true)
+    direct.imports() shouldBe 60
+    direct.appState.getArchiveStart().map(_.number) shouldBe Some(BigInt(0))
+    direct.closes()
+    val expected = history(dump(plain))
+    expected.keySet.map(_.head) shouldBe Set('t', 'u', 'v', 'y', 'z')
+
+    for budget <- Seq(1L, 100000L, Long.MaxValue) do
+      withClue(s"budget $budget: ") {
+        val dir = newDir()
+        val node = new Node(dir, Some(budget), archive = true)
+        node.imports(50) shouldBe 50
+        node.moveTo(35)
+        node.moveTo(47)
+        node.moveTo(41)
+        node.imports() shouldBe 19
+        node.closes()
+        sameAs(expected, history(dump(dir)))
+
+        val crashed = newDir()
+        val lost = new Node(crashed, Some(budget), archive = true)
+        lost.imports(50) shouldBe 50
+        lost.moveTo(35)
+        lost.crashes()
+        val again = new Node(crashed, Some(budget), archive = true)
+        val at = again.best
+        again.imports() shouldBe 60 - at
+        again.closes()
+        sameAs(expected, history(dump(crashed)))
+      }
+  }
