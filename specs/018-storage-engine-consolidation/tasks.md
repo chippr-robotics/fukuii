@@ -1300,7 +1300,7 @@ Archive reads still go through the records after this PR, and every record is st
 - [ ] T348 The write rule (15.3) in `commitInPlace` and `MoveBatch`: priors from the rows, no deletion of a replaced trie, the undo record complete. `basic` byte-identical, held by the existing fixture.
 - [ ] T349 `state.archive`, the start rules and refusals of 15.8, `drop-history`; `y`, `z` and the key in every clear and in the "already holds" checks.
 - [ ] T350 The fixture `database-format-1-archive/` and its spec; data-model 4.4's list of covered families.
-- [ ] T351 **Measure before merge**: archive import of ETH 0 to 1.0M (time, size of `y` and `z`, bytes written) and 5,000 blocks at 2.42M (priors per block, compressed size); block size 16 against 32 KiB; the owner prefix filter on and off. If neighbouring versions do not compress, decide on the delta value **before** merging. Replace the estimates of 15.10 with the figures.
+- [ ] T351 **Measure before merge**: archive import of ETH 0 to 1.0M (time, size of `y` and `z`, bytes written) and 5,000 blocks at 2.42M (priors per block, compressed size); block size 16 against 32 KiB; **the key of 15.1 against the padded one with a filter on the whole position** (size, import time, cold seeks). If neighbouring versions do not compress, decide on the delta value **before** merging. Replace the estimates of 15.10 with the figures.
 
 ### PR 2: reading and serving (after PR 1)
 
@@ -1312,8 +1312,8 @@ Archive reads still go through the records after this PR, and every record is st
 
 ### PR 3: fewer records, and guarding the archive (after PR 2)
 
-- [ ] T357 `state.archive.record-blocks`; retention and the offline import's record skipping under `archive`; tests with a reorganisation of 7,000 blocks and one above the bound.
+- [ ] T357 `state.archive.record-blocks`; retention and the offline import's record skipping under `archive`; tests with a move back of 7,000 blocks, one above the bound, and T183's branch that forks below `view-reach`, still followed.
 - [ ] T358 `state.archive.allow-clear`: an escalation does not clear an archive; tests on both chains. **[beacon, forge]**
-- [ ] T359 The ancestor window at constant cost per commit, in both modes; delete `state.archive.view-reach` and refuse a configuration that sets it.
+- [ ] T359 The ancestor window at constant cost per commit, in both modes; `state.archive.view-reach` bounds fork executions only, and its comment in `state.conf` says so.
 - [ ] T360 Operator documentation: choosing archive, what a SNAP-synced archive holds, disk figures from T351, going back to `basic`.
 - [ ] T361 Live: import ETH 0 to 1.0M again with PR 3, the deep-read gate again, and database size and import time against T351.

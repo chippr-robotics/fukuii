@@ -348,7 +348,8 @@ AppState `db.format` is one decimal number for the **whole database**, not for t
 - **A column family that is no longer used** is still opened by every later release, and dropped only as part of the upgrade of a
   database. A release that merely stopped naming it could not open an earlier database at all, and would call it a later one's.
 - **Until the 1.0.0 tag**: every build from B-1145 on stamps `db.format = 1`. A further change of the bytes before the tag
-  cannot be told by the number and needs a new `state.layout` stamp, as `path-live-2` was for this one.
+  cannot be told by the number and needs a new `state.layout` stamp, as `path-live-2` was for this one. The two history families of
+  B-1149 are added before the tag, change no existing row and need neither: 15.8 says how they are told.
 - **What holds a later release to it**: `src/test/resources/spec018/database-format-1/`, every row of a small node's database at
   format 1 with the chain it was made of, and `DatabaseFormatFixtureSpec`.
   - *Reading*: the rows are put in a RocksDB and read by the current build: head, state root, an account, every block by hash and
@@ -1222,7 +1223,7 @@ fukuii.state {
     max-view-age-moves = 8
   }
   move { max-blocks-per-batch = 256 }        # deep moves are chunked, each chunk atomic (4.6, 7.3)
-  archive  { view-reach = 1024 }             # blocks a VIEW reaches under pruning.mode = archive; moves are unbounded. Replaced by 15.8 (B-1149)
+  archive  { view-reach = 1024 }             # blocks a VIEW reaches under pruning.mode = archive; moves are unbounded. Bounds fork executions only after B-1149 (15.8)
   recovery {
     max-blocks = ${pruning.history}          # blocks a local re-execution may cover (Part 2, D)
     max-catch-up = 8192                      # blocks above the head a PoS node catches up over in place after a hand-off; never less than max-blocks (C5a)
@@ -2108,8 +2109,8 @@ The decisions made since, slice by slice, are in plan.md's "Decision log".
 any block it has executed, at any depth, through a history keyed by trie position and height. This section is that format. It
 ships in 1.0.0 and falls under 4.4 from then on. Author: `vault`; `beacon` and `forge` have not reviewed it (15.12).
 
-It supersedes, for `pruning.mode = "archive"`: the `archive` row of the table in 4.6 and its "Archive reach" paragraph, the key
-`state.archive.view-reach` (10), and in spec.md NG-6, OQ-3 and the `archive` half of FR-033 (amended by T344). `basic` keeps
+It supersedes, for `pruning.mode = "archive"`: the `archive` row of the table in 4.6 and its "Archive reach" paragraph as far as readers go,
+and in spec.md NG-6, OQ-3 and the `archive` half of FR-033 (amended by T344). `basic` keeps
 everything it does today, byte for byte.
 
 **What was measured** (2026-12-24, `4912847272`, ETH 0 to 1.0M, offline import):
@@ -2133,6 +2134,10 @@ A row says **what a position held before a block changed it**, not what the bloc
 | `z` `StorageTrieHistoryNamespace` | `owner(32) ++ len(1) ++ HP(path) ++ height(8, BE)` | the row of CF `u` at that position before block `height` |
 
 `HP(path)` is the live row's key (section 2), 1 to 33 bytes; `len` is its length. The letter `x` is reserved by spec 025.
+
+**The key bytes are provisional until T351.** The alternative is a fixed width: `HP(path)` padded with zeros to 33 bytes, then `len`, then the height (42 bytes in
+`y`, 74 in `z`). It keeps the versions of a position together for the same reason, and every proof below holds for it. It costs some 28 bytes more a row in the log and the memtables
+(less on disk, where neighbouring keys share their prefix), and it allows a filter on the whole position (15.10). It is decided by measurement, before PR 1 merges.
 
 **Value.** Empty: there was no row. First byte `0xc0` or above: the node's RLP in full, as in the live row (a stored node is always an
 RLP list). First bytes `0x00` to `0xbf` are reserved, for example for a delta against the neighbouring version. A reader refuses
@@ -2190,7 +2195,8 @@ read is made again (at most 8 times), and then the root is checked again at `H`.
 asks anew. Root still there and the epoch at rest: the history has a hole or a damaged row.
 A fault of a history view is **never** a `CorruptNodeException` and never a `MissingNodeException` with a position. Those lead to a
 delete or a repair of the *anchor's* row (7.5), and this one is another state's. It is `Unplaced`, as on any layered view, logged at
-ERROR as `[STATE-HISTORY]`. A forward move does not make a history view stale, so a long trace no longer ages out after
+ERROR as `[STATE-HISTORY]`. One exception: where the live row answered (step 3) and is absent, on a state that began with a sync, it is most likely
+a hole the hand-off left (I), which the audit repairs. That is logged as a hole and not as damage of the history. A forward move does not make a history view stale, so a long trace no longer ages out after
 `max-view-age-moves` commits.
 
 **The node cache.** `PathNodeCache` may be asked first, by position and hash: a hit is the wanted node by content. Reads of a history
@@ -2277,11 +2283,16 @@ what the root reaches, not the families.
 The history replaces `v` for reading. A reorganisation still needs the undo record: it lists the positions of one block, and the history, sorted by
 position, cannot answer "what did block `N` change" without a scan of both families.
 
-| Records kept in archive mode | Disk on ETH 0 to 1.0M (5.4 kB a block) | Deepest reorganisation |
+| Records kept in archive mode | Disk on ETH 0 to 1.0M (5.4 kB a block) | How far back the head can be moved |
 | --- | --- | --- |
 | all, as today | 5.4 GB, **on top of** a history of the same priors | 65,536 (`HeadMovePlan.MaxBlocks` caps a plan) |
 | **65,536 blocks (recommended)** | 0.36 GB | 65,536: nothing is lost |
 | the retention of `basic` (512) | 3 MB | 512: ETC was reorganised by 3,700 to 7,000 blocks in 2020 |
+
+**The records are what bounds a reorganisation on proof of work**, not the view. A heavier branch is first executed on a view of the fork block, which
+reaches `state.archive.view-reach` blocks (1,024) and 64 MiB of changes. Where the fork lies deeper, the head is moved back by the records and the branch is
+committed in place (`ConsensusImpl.commitInPlaceAtTheCap`; tested on an archive below its view reach, T183). This design changes neither path. So records cut to
+512 would refuse a reorganisation that an archive follows today.
 
 With a finalized block the floor is the one of 4.5 (finality lag plus margin), but bounded by 65,536 and not by 512, because the price of
 falling short is the whole archive. **At 1 MB a block, 65,536 records are 65 GB**; that is an ETH chain without finality for nine days.
@@ -2347,7 +2358,7 @@ fukuii.state {
   }
 }
 ```
-`state.archive.view-reach` is deleted, and a configuration that sets it is refused with a message naming it. `state.changeset.max-entries-per-owner-delete` does
+`state.archive.view-reach` (1024) stays, and bounds only the view a fork is executed on (15.6); no reader is bounded by it. `state.changeset.max-entries-per-owner-delete` does
 nothing under `archive`.
 
 ### 15.9 Serving
@@ -2366,7 +2377,7 @@ They all pass through `BlockchainReader.stateAt`, `scratchStateAt` and `stateFor
 
 - **Read permits.** `max-reads-behind-head` bounds the memory of reverse indexes, and a history view holds none. It takes no permit. `ReadScope` stays required,
   and `StateRead.ReadingPermits` goes on bounding executions.
-- **The ancestor window** stays, for forward layers only, with the reach of `basic` (512). It is copied at every commit, in both modes. It becomes a structure
+- **The ancestor window** stays, for forward layers and fork executions only, with the reach it has (1,024 under `archive`, 512 under `basic`). It is copied at every commit, in both modes. It becomes a structure
   that adds at one end, drops at the other and finds a block by its height, so a commit costs the same whatever the reach.
 - **Below the beginning** an RPC is answered as a state that is not held (`JsonRpcError.StateNotHeld`), and the log names the first block served.
 
@@ -2401,9 +2412,10 @@ Expected: **no faster than today's archive import, up to about 1.4 times its tim
 - Leveled compaction, LZ4 above and **ZSTD at the bottommost level**. The rows are kept for ever, so the ratio is worth it.
 - Block size 16 KiB, with 32 KiB measured in PR 1.
 - **No whole-key filter**: every read is a seek, which it does not help.
-- **A prefix filter on the position is not available**: the Java API offers fixed and capped prefixes, and a position varies in length. A capped prefix would take in
-  bytes of the height for a short position and **miss rows**. On `z` a fixed prefix of 32 bytes, the owner, is correct, provided iterators that leave an owner ask for
-  total order. To be confirmed against the RocksDB version in use, in PR 1.
+- **A prefix filter on the position** needs a key of fixed width. With the key of 15.1 a position varies in length, and the Java API (from memory, to be checked in PR 1) offers
+  fixed and capped prefixes only: a capped one would take in bytes of the height for a short position and **miss rows**. What is correct with that key is a fixed prefix of 32
+  bytes, the owner, on `z`. With the padded key a fixed prefix of 34 bytes on `y` and 66 on `z` is the whole position, and a seek skips every file that has no version of it.
+  That helps most for deep positions that changed rarely. T351 compares the two. With any prefix filter, an iterator that leaves its prefix must ask for total order.
 - The read is a new `DataSource` operation, the first row in a bounded range. It fills the block cache, sets an upper bound and closes its iterator in `finally`.
   `scanRangeLimit(.., 1)` is its default, which fills no cache. `WriteBackDataSource` merges its overlay.
 
@@ -2419,9 +2431,11 @@ The key is lowered only after the rows are there, so a builder killed half way l
 
 ### 15.12 Where this departs from the brief, and open questions
 
+**The work** is three PRs, format first: tasks.md, "B-1149", T344 to T361.
+
 **Departures**: a row holds the version before its block, not the newest at or below `H` (15.1). Nothing is deleted for a replaced trie, so nothing is chunked (15.5); the
-range tombstone the brief describes is not in the code. Records are kept for 65,536 blocks and not at the normal retention (15.6). There is no prefix
-filter on the position (15.10). The saving on disk is likely but not certain (15.10).
+range tombstone the brief describes is not in the code. Records are kept for 65,536 blocks and not at the normal retention (15.6). The prefix
+filter on the position depends on a padded key (15.1, 15.10). There are two families and not one, as there are two live ones. An archive's escalation waits for the operator (15.6). The saving on disk is likely but not certain (15.10).
 
 **For the user**
 1. Is archive mode on ETH mainnet promised in 1.0.0, or named as unmeasured (15.10)?
@@ -2432,12 +2446,15 @@ filter on the position (15.10). The saving on disk is likely but not certain (15
 1. Is the root row at `H` enough as the canonical check, for `finalized`, `safe` and by-hash requests, also in the middle of a move?
 2. In archive mode a promoted layer's undo record takes physical priors and no owner tombstone. Does anything in the fork-choice path rely on that tombstone refusing?
 3. Is 65,536 the right bound through a long loss of finality?
+4. Is an absent live row behind a history read rightly told as a hand-off hole (15.2), and should such a read ask the audit to look at the position?
 
 **For `forge` (ETC)**
 1. 3.6 makes the refusal across an owner tombstone "required". Its two reasons are the missing entries and the holes under a recreated trie; both rest on logical priors. Do you
    agree that physical priors remove both, with CREATE2 over a dead trie and two replacements in one block?
 2. Should `basic` take the same rule after 1.0.0? This design leaves it alone.
-3. Is a fork execution limited to 1,024 blocks behind the anchor, as today, enough for an ETC archive?
+3. A branch that forks below the view reach goes on being committed in place after a move back by the records (15.6). Should an ETC archive execute it beside the disk instead, on a
+   history view? That would leave the old head alone until the branch has won, and would put the history on a consensus path. This design says no for 1.0.0.
+4. The held escalation (15.6) leaves a proof-of-work archive on the lighter chain until an operator acts. Is that right, or should it stop instead?
 
 ### 15.13 Tests
 
