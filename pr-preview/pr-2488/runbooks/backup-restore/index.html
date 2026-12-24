@@ -7957,8 +7957,9 @@ finished import leaves the same database as one that wrote them all. Until then:
 <li><strong>Sync again</strong>: delete the database directory and start the node.</li>
 </ul>
 <p>If the last block of the files cannot be read (a truncated file, or files with a gap between them), every record is
-written. <code>fukuii.state.import.skip-changeset-records = false</code> turns the skipping off. <code>admin_importChain</code> and archive
-nodes always write every record.</p>
+written. <code>fukuii.state.import.skip-changeset-records = false</code> turns the skipping off, and <code>admin_importChain</code>
+always writes every record. An archive leaves records out as a <code>basic</code> node does, below the 65,536 blocks it keeps them
+for; its state history is written for every block.</p>
 <p>The startup option <code>-Dfukuii.import-chain-file=&lt;file&gt;</code> reads the same format but is the <strong>hive / test-fixture loader</strong>:
 it continues past invalid blocks (consensus fixtures deliberately contain them) instead of stopping. Use the <code>import</code>
 command or <code>admin_importChain</code> for operator restores.</p>
