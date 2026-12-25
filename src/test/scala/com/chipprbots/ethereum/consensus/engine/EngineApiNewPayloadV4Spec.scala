@@ -5,12 +5,15 @@ import cats.effect.unsafe.IORuntime
 
 import org.json4s.JsonAST.JArray
 import org.json4s.JsonAST.JInt
+import org.json4s.JsonAST.JNull
 import org.json4s.JsonAST.JObject
 import org.json4s.JsonAST.JString
+import org.json4s.JsonAST.JValue
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
+import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
 import com.chipprbots.ethereum.testing.EngineTestChain
 import com.chipprbots.ethereum.testing.Tags.*
 
@@ -79,6 +82,50 @@ class EngineApiNewPayloadV4Spec extends AnyWordSpec with Matchers:
       ),
       Some(JInt(1))
     )
+
+  /** A service that records whether newPayload was reached: a params error must be answered without it. */
+  final private class Recording:
+    val reached = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val service: EngineApiService =
+      new EngineApiService(null, null, null, null, None)(using null, null):
+        override def newPayload(payload: ExecutionPayload): IO[PayloadStatusV1] =
+          reached.set(true)
+          IO.pure(PayloadStatusV1(PayloadStatus.Syncing, latestValidHash = None, validationError = None))
+
+  private val hash32 = JString("0x01" + "00" * 31)
+  private val SlotAndBal: List[(String, JValue)] =
+    List("slotNumber" -> JString("0x1"), "blockAccessList" -> JString("0xc0"))
+
+  /** A call of `method` at `timestamp`: the payload (less `drop`, plus `extra`), then the three parameters. A parameter
+    * given as None is left out, with everything after it.
+    */
+  private def call(
+      method: String,
+      timestamp: Long,
+      config: com.chipprbots.ethereum.utils.BlockchainConfig = EngineTestChain.config,
+      drop: Set[String] = Set.empty,
+      extra: List[(String, JValue)] = Nil,
+      hashes: Option[JValue] = Some(JArray(Nil)),
+      root: Option[JValue] = Some(JString(zeroHash32)),
+      requests: Option[JValue] = Some(JArray(Nil))
+  ): (JsonRpcResponse, Boolean) =
+    val payload = JObject(payloadJson(timestamp).obj.filterNot(f => drop(f._1)) ++ extra)
+    val tail = List(hashes, root, requests).takeWhile(_.isDefined).flatten
+    val recording = new Recording
+    val response = new EngineApiController(recording.service, None, config)
+      .handleRequest(JsonRpcRequest("2.0", method, Some(JArray(payload :: tail)), Some(JInt(1))))
+      .unsafeRunSync()
+    (response, recording.reached.get())
+
+  /** The call is answered -32602 with a message naming `names`, and the service is not reached. */
+  private def refused(answer: (JsonRpcResponse, Boolean), names: String): Unit =
+    val (response, reached) = answer
+    withClue(s"$names, error=${response.error}, result=${response.result}: ") {
+      response.error.map(_.code) shouldBe Some(-32602)
+      response.error.map(_.message).getOrElse("") should include(names)
+      response.result shouldBe None
+      reached shouldBe false
+    }
 
   private def stubService: EngineApiService =
     new EngineApiService(null, null, null, null, None)(using null, null):
@@ -149,5 +196,153 @@ class EngineApiNewPayloadV4Spec extends AnyWordSpec with Matchers:
           }
         }
       }
+    }
+  }
+
+  // B-1188. go-ethereum's NewPayloadV4 (eth/catalyst/api.go, 7d452b5f) refuses, in this order and each with -32602:
+  // nil withdrawals, nil excessBlobGas, nil blobGasUsed, nil versioned hashes, nil beacon root, nil execution requests,
+  // then slotNumber and blockAccessList present; only then the fork window (-38005). execution-apis cancun.md
+  // (engine_newPayloadV3, which V4 and V5 inherit): parameters and fields "MUST strictly match" the structures, -32602
+  // otherwise, and null counts as absent. fukuii checked only slotNumber, blockAccessList and the window.
+  "engine_newPayloadV4's required fields and parameters" should {
+
+    "refuse each of the three payload fields when it is absent or null" taggedAs (UnitTest, ConsensusTest) in {
+      Seq("withdrawals", "excessBlobGas", "blobGasUsed").foreach { field =>
+        refused(call("engine_newPayloadV4", PragueTs, drop = Set(field)), field)
+        refused(call("engine_newPayloadV4", PragueTs, drop = Set(field), extra = List(field -> JNull)), field)
+      }
+    }
+
+    "refuse each of the three parameters when it is absent or null" taggedAs (UnitTest, ConsensusTest) in {
+      refused(call("engine_newPayloadV4", PragueTs, hashes = None), "expectedBlobVersionedHashes")
+      refused(call("engine_newPayloadV4", PragueTs, hashes = Some(JNull)), "expectedBlobVersionedHashes")
+      refused(call("engine_newPayloadV4", PragueTs, root = None), "parentBeaconBlockRoot")
+      refused(call("engine_newPayloadV4", PragueTs, root = Some(JNull)), "parentBeaconBlockRoot")
+      refused(call("engine_newPayloadV4", PragueTs, requests = None), "executionRequests")
+      refused(call("engine_newPayloadV4", PragueTs, requests = Some(JNull)), "executionRequests")
+    }
+
+    "refuse versioned hashes that are not a list of 32-byte values" taggedAs (UnitTest, ConsensusTest) in {
+      Seq[JValue](
+        JArray(List(JNull)),
+        JArray(List(JInt(1))),
+        JArray(List(JString("0x01" + "00" * 30))),
+        JArray(List(hash32, JNull)),
+        JString("0x")
+      ).foreach(bad =>
+        refused(call("engine_newPayloadV4", PragueTs, hashes = Some(bad)), "expectedBlobVersionedHashes")
+      )
+    }
+
+    "refuse a beacon root that is not 32 bytes of DATA" taggedAs (UnitTest, ConsensusTest) in {
+      Seq[JValue](JString("0x" + "00" * 31), JString("0x" + "00" * 33), JInt(0), JString("00" * 32)).foreach { bad =>
+        refused(call("engine_newPayloadV4", PragueTs, root = Some(bad)), "parentBeaconBlockRoot")
+      }
+    }
+
+    "refuse execution requests that are not a list of DATA" taggedAs (UnitTest, ConsensusTest) in {
+      Seq[JValue](
+        JArray(List(JNull)),
+        JArray(List(JString("0x0"))),
+        JArray(List(JString("zz"))),
+        JArray(List(JString("0x0001"), JInt(2))),
+        JString("0x")
+      ).foreach(bad => refused(call("engine_newPayloadV4", PragueTs, requests = Some(bad)), "executionRequests"))
+    }
+
+    "answer a missing parameter before the fork window" taggedAs (UnitTest, ConsensusTest) in {
+      // -32602, not -38005: before Prague, and from Amsterdam on
+      refused(call("engine_newPayloadV4", PrePragueTs, root = Some(JNull)), "parentBeaconBlockRoot")
+      refused(call("engine_newPayloadV4", AmsterdamTs, amsterdamConfig, root = Some(JNull)), "parentBeaconBlockRoot")
+    }
+
+    "name the first missing field in go-ethereum's order" taggedAs (UnitTest, ConsensusTest) in {
+      refused(
+        call("engine_newPayloadV4", PragueTs, drop = Set("withdrawals"), extra = List(SlotAndBal.head)),
+        "withdrawals"
+      )
+      refused(call("engine_newPayloadV4", PragueTs, drop = Set("blobGasUsed"), hashes = Some(JNull)), "blobGasUsed")
+      refused(
+        call("engine_newPayloadV4", PragueTs, hashes = Some(JNull), root = Some(JNull)),
+        "expectedBlobVersionedHashes"
+      )
+      refused(
+        call("engine_newPayloadV4", PragueTs, requests = Some(JNull), extra = List(SlotAndBal.head)),
+        "executionRequests"
+      )
+    }
+
+    "reach the service with a complete call, one carrying versioned hashes and requests included" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val (plain, reachedPlain) = call("engine_newPayloadV4", PragueTs)
+      plain.error shouldBe None
+      reachedPlain shouldBe true
+      val (full, reachedFull) = call(
+        "engine_newPayloadV4",
+        PragueTs,
+        hashes = Some(JArray(List(hash32))),
+        requests = Some(JArray(List(JString("0x0001"), JString("0x0102"))))
+      )
+      full.error shouldBe None
+      reachedFull shouldBe true
+    }
+
+    "still refuse an empty request by the request-list rule" taggedAs (UnitTest, ConsensusTest) in {
+      // "0x" is well-formed DATA: it is the list rule (an entry needs its type byte) that refuses it
+      val (response, reached) = call("engine_newPayloadV4", PragueTs, requests = Some(JArray(List(JString("0x")))))
+      response.error.map(_.code) shouldBe Some(-32602)
+      response.error.map(_.message).getOrElse("") should include("empty request")
+      reached shouldBe false
+    }
+  }
+
+  "engine_newPayloadV3 and V5" should {
+
+    "refuse versioned hashes that are not a list of 32-byte values" taggedAs (UnitTest, ConsensusTest) in {
+      Seq[JValue](JArray(List(JNull)), JArray(List(JString("0x01" + "00" * 30))), JString("0x")).foreach { bad =>
+        refused(
+          call("engine_newPayloadV3", EngineTestChain.CancunTimestamp, hashes = Some(bad), requests = None),
+          "expectedBlobVersionedHashes"
+        )
+        refused(
+          call("engine_newPayloadV5", AmsterdamTs, amsterdamConfig, extra = SlotAndBal, hashes = Some(bad)),
+          "expectedBlobVersionedHashes"
+        )
+      }
+    }
+
+    "refuse a V3 beacon root that is not 32 bytes of DATA" taggedAs (UnitTest, ConsensusTest) in {
+      Seq[JValue](JString("0x" + "00" * 31), JInt(0)).foreach { bad =>
+        refused(
+          call("engine_newPayloadV3", EngineTestChain.CancunTimestamp, root = Some(bad), requests = None),
+          "parentBeaconBlockRoot"
+        )
+      }
+    }
+
+    "refuse V5 execution requests that are not a list of DATA" taggedAs (UnitTest, ConsensusTest) in {
+      Seq[JValue](JArray(List(JNull)), JArray(List(JString("0x0")))).foreach { bad =>
+        refused(
+          call("engine_newPayloadV5", AmsterdamTs, amsterdamConfig, extra = SlotAndBal, requests = Some(bad)),
+          "executionRequests"
+        )
+      }
+    }
+
+    "reach the service with complete V3 and V5 calls" taggedAs (UnitTest, ConsensusTest) in {
+      val (v3, reachedV3) =
+        call(
+          "engine_newPayloadV3",
+          EngineTestChain.CancunTimestamp,
+          hashes = Some(JArray(List(hash32))),
+          requests = None
+        )
+      v3.error shouldBe None
+      reachedV3 shouldBe true
+      val (v5, reachedV5) = call("engine_newPayloadV5", AmsterdamTs, amsterdamConfig, extra = SlotAndBal)
+      v5.error shouldBe None
+      reachedV5 shouldBe true
     }
   }
