@@ -190,8 +190,8 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
     blockchainReader.getBestBlock.map(_.hash) shouldBe Some(side.last.hash)
     stop()
 
-  // On the hash layout: on the unified one the end of an import that is not a batch's leaves the branch the resolver
-  // found being fetched (B-300), so the pick after it is a StrictPickBlocks of that branch.
+  // On the hash layout: on the unified one the importer answers the resolver by resolving the branch from lca + 1 (B-300),
+  // so the pick after it is a StrictPickBlocks of that branch.
   it should "pick again after a fork recovery raised mid-import while a batch was deferred" taggedAs (
     UnitTest,
     SyncTest,
@@ -303,8 +303,8 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
     executedNumbers shouldBe ahead.take(52).map(_.number.value)
     stop()
 
-  // On the hash layout: on the unified one the end of an import that is not a batch's leaves the branch the resolver
-  // found being fetched (B-300), so the pick after it is a StrictPickBlocks of that branch.
+  // On the hash layout: on the unified one the importer answers the resolver by resolving the branch from lca + 1 (B-300),
+  // so the pick after it is a StrictPickBlocks of that branch.
   it should "pick again after a fork recovery raised mid-import — the stale importing flag is cleared here too" taggedAs (
     UnitTest,
     SyncTest,

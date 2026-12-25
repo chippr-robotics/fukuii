@@ -7,6 +7,8 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHash
@@ -21,6 +23,7 @@ import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.TrieRoot
 import com.chipprbots.ethereum.domain.appstate.BlockInfo
+import com.chipprbots.ethereum.ledger.MovedBlocks
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** B-245: a fork choice tells the block topic's publisher of each block it makes canonical, the last as the head, so
@@ -239,3 +242,24 @@ class ForkChoiceManagerNewHeadsSpec extends AnyFlatSpec with Matchers:
     toldHashes.last shouldBe chain.last.hash.value
     toldHashes.head shouldBe chain(chain.size - walk).hash.value
     toldAsHead.count(identity) shouldBe 1
+
+  // The same bound on the unified layout. No fork choice there makes that many blocks canonical at once: it moves over
+  // forward layers, `state.overlay.max-forward-layers` of them at most. So the bound is put to what tells of its moves.
+  it should "tell of the head and the newest blocks under it only, of a move longer than the walk, on the unified layout" taggedAs UnitTest in new Fixture:
+    val walk = com.chipprbots.ethereum.ledger.AdoptedChainWeights.MaxWalk
+    val chain: IndexedSeq[BlockHeader] = (2 to walk + 3).scanLeft(a1)((parent, n) => header(n, Some(parent), 2)).tail
+    chain.foreach(h => blockchainWriter.storeBlockByHashOnly(blockOf(h)).commit())
+    private def refOf(h: BlockHeader) = BlockRef(h.hash.value, h.number.value, h.stateRoot.value)
+    private val move = PathStateStorage.MoveOutcome.Moved(
+      from = refOf(a1),
+      to = refOf(chain.last),
+      fork = refOf(a1),
+      reversed = 0,
+      applied = chain.size,
+      recorded = 0,
+      batches = 1,
+      nanos = 0L
+    )
+    private val (adopted, left) = MovedBlocks.of(move, chain.last, blockchainReader, "Fork choice")
+    adopted shouldBe chain.takeRight(walk).map(_.hash)
+    left shouldBe empty

@@ -1,5 +1,8 @@
 package com.chipprbots.ethereum.consensus.engine
 
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 import org.apache.pekko.actor.typed.scaladsl.Behaviors
@@ -7,6 +10,8 @@ import org.apache.pekko.actor.typed.scaladsl.adapter.*
 import org.apache.pekko.util.ByteString
 
 import cats.effect.unsafe.IORuntime
+
+import scala.jdk.CollectionConverters.*
 
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -98,13 +103,17 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
 
     implicit lazy val typedScheduler: org.apache.pekko.actor.typed.Scheduler = classicSystem.toTyped.scheduler
 
+    /** What executes a stored chain again whose state is not held; none unless a case gives one. */
+    lazy val stateRecovery: Option[StateRecovery] = None
+
     lazy val engineApi = new EngineApiService(
       blockchainReader,
       blockchainWriter,
       blockExec,
       forkChoiceManager,
       Some(pendingTxManager),
-      stateHeldInPlace = stateHeldAt
+      stateHeldInPlace = stateHeldAt,
+      stateRecovery = stateRecovery
     )(using blockchainConfig, typedScheduler)
 
     /** The node the CL gets its other payloads from: it holds the state of every block it built ([[sealer]]). */
@@ -414,8 +423,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
         canonicalAt(2) shouldBe None
       )
 
-    // The hash layout's: on the unified layout block2's state is given up when the head leaves it, so block3's
-    // newPayload answers ACCEPTED, and the chain up to it is executed again (EngineApiService.recoverStateOf)
+    // The hash layout's: on the unified layout block2's state is given up when the head leaves it (the next case)
     "leave the index exactly the ancestry of a head reached back across a shorter side chain" taggedAs (
       UnitTest,
       ConsensusTest
@@ -439,6 +447,74 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
       blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, 1).map(_.hash) shouldBe Some(block1.hash)
       // block1's transaction is back on block1.
       engineApi.getPayloadBodyByNumber(1).map(_._1.size) shouldBe Some(1)
+
+    // The same on the unified layout. The state of block2 was given up when the head left it, so block3 is stored and not
+    // executed (ACCEPTED), a forkchoiceUpdated to it is answered SYNCING while the chain up to it is executed again
+    // (EngineApiService.recoverStateOf), and the one after that makes it the head.
+    "leave the index exactly the ancestry of a head reached back once its chain's state is recovered" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new Setup:
+      // the recovery waits here until the fork choice that comes too early for it has been answered
+      private val answered = new CountDownLatch(1)
+      private val tickets = new ConcurrentLinkedQueue[StateRecovery.Ticket]()
+      private lazy val recovery: StateRecovery =
+        new StateRecovery(
+          blockchainReader,
+          blockchainWriter,
+          blockExec,
+          storagesInstance.storages.pathStateStorage.get,
+          maxBlocks = 16
+        ):
+          override def requestFor(
+              head: ByteString,
+              sink: StateRecovery.Sink,
+              why: String,
+              authority: StateRecovery.Authority
+          ): StateRecovery.Ticket =
+            val ticket = super.requestFor(head, sink, why, authority)
+            tickets.add(ticket)
+            ticket
+          override protected def execute(
+              block: Block,
+              alreadyValidated: Boolean
+          ): Either[BlockExecutionError, BlockImportGate.Executed] =
+            answered.await(30, TimeUnit.SECONDS) shouldBe true
+            super.execute(block, alreadyValidated)
+      override lazy val stateRecovery: Option[StateRecovery] = Some(recovery)
+
+      try
+        block2
+        val side1: Block = payloadOn(Block(genesisHeader, BlockBody(Nil, Nil)), Nil, randao = 0x0a)
+        newPayload(side1).status shouldBe Valid
+        forkchoice(side1)
+
+        val block3: Block = payloadOn(block2, Nil, randao = 0x03)
+        newPayload(block3).status shouldBe Accepted
+        fcu(block3, withAttributes = false).payloadStatus.status shouldBe Syncing
+        withClue("nothing moved on the way: ") {
+          blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(side1.hash)
+          canonicalAt(1) shouldBe Some(side1.hash)
+          canonicalAt(2) shouldBe None
+          canonicalAt(3) shouldBe None
+        }
+
+        answered.countDown()
+        tickets.asScala.toSeq.map(_.outcome.get(60, TimeUnit.SECONDS)) shouldBe
+          Seq(StateRecovery.Outcome.Recovered(3), StateRecovery.Outcome.AlreadyHeld)
+        withClue("a recovery never moves the head: ")(canonicalAt(1) shouldBe Some(side1.hash))
+
+        forkchoice(block3)
+
+        canonicalAt(1) shouldBe Some(block1.hash)
+        canonicalAt(2) shouldBe Some(block2.hash)
+        canonicalAt(3) shouldBe Some(block3.hash)
+        canonicalAt(4) shouldBe None
+        blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, 1).map(_.hash) shouldBe Some(block1.hash)
+        engineApi.getPayloadBodyByNumber(1).map(_._1.size) shouldBe Some(1)
+      finally
+        answered.countDown()
+        recovery.close()
 
     // The hash layout's: on the unified layout the best block moves only in the batch that moves the state
     "not stop its walk at an entry above the best block that another writer left" taggedAs (UnitTest, ConsensusTest) in

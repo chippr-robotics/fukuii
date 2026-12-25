@@ -27,6 +27,7 @@ import com.chipprbots.ethereum.consensus.Consensus.KeptCurrentBestBranch
 import com.chipprbots.ethereum.consensus.Consensus.SelectedNewBestBranch
 import com.chipprbots.ethereum.consensus.Consensus.SelectedNewBestBranchPartially
 import com.chipprbots.ethereum.consensus.engine.DesignatedHead
+import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.BranchPin
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockAccessList
@@ -734,13 +735,21 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   // it: the prefix is not told as imported, no block is named as left, and the whole branch is handed back.
   for (what, errorOf) <- Seq[(String, Block => BlockExecutionError)](
       "a missing node" -> (block => MPTError(new MissingNodeException(block.hash.value))),
-      "a fault of this node's state" -> (_ => stateFault)
+      "a fault of this node's state" -> (_ => stateFault),
+      "a trie error that is not a missing node" -> (_ => localStateFault)
     )
   do
     it should s"adopt nothing of a reorganisation whose heavier prefix is followed by $what, on the unified layout" taggedAs (
       UnitTest,
       ConsensusTest
     ) in new ConsensusSetup:
+      private val state = storagesInstance.storages.pathStateStorage.get
+      private def refOf(block: Block) =
+        BlockRef(block.hash.value, block.header.number.value, block.header.stateRoot.value)
+      // an executed payload on the head: a forward layer that is not the branch's
+      private val onTheHead: Block = BlockHelpers.generateChain(1, initialBestBlock).head
+      commitExecuted(onTheHead, ChainWeight.zero, apart = true)
+
       val reorg: List[Block] = heavierFrom(initialChain(2))
       setFailingBlockWith(reorg(1), errorOf(reorg(1)))
       whenReady(consensus.evaluateBranch(NonEmptyList.fromListUnsafe(reorg)).unsafeToFuture()) {
@@ -750,6 +759,14 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
         case other => fail(s"expected ConsensusStateFault, got $other")
       }
       blockchainReader.getBestBlock shouldBe Some(initialBestBlock)
+      initialChain.foreach { block =>
+        blockchainReader.getCanonicalHashByNumber(block.header.number.value) shouldBe Some(block.hash)
+      }
+      withClue("the state the disk holds, and the layers over it, are as they were, and the branch's pin is gone: ") {
+        state.anchor shouldBe Some(refOf(initialBestBlock))
+        state.holdsLayer(refOf(onTheHead)) shouldBe true
+        state.overlayUsage.pinnedLayers shouldBe 0
+      }
       val answer: BlockImportResult = answered(reorg)
       answer shouldBe a[BlockImportStateFault]
       MovedOff.by(answer) shouldBe Nil
