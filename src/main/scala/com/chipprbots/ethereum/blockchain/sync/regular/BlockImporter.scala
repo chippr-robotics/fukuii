@@ -2841,6 +2841,7 @@ final private class BlockImporterLogic(
                 else None
               }
           catch
+            // "cannot judge" becomes "none missing" here: what protects the block is execution's MissingCodeException
             case ex: Exception =>
               log.warning(
                 "Failed to check contract code for {} in the parent state of block {}: {}",
