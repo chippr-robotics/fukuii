@@ -903,7 +903,43 @@ class EngineApiService(
       payload.blockAccessList.map(BlockAccessList.decode)
     val blockAccessListError: Option[String] = decodedBlockAccessList.flatMap(_.left.toOption)
 
-    if blockAccessListError.isDefined then
+    // EIP-4844 (engine_newPayloadV3 on): the consensus client says which blob versioned hashes it expects, in order;
+    // they are compared with those of the payload's transactions. execution-apis cancun.md: "Return {status: INVALID,
+    // latestValidHash: null, validationError: errorMessage | null} if the expected and the actual arrays don't match.
+    // This validation MUST be instantly run in all cases even during active sync process." (B-1190: the answer was the
+    // parent's hash, or 32 zero bytes for a parent this node does not know.)
+    //
+    // Decided first here, as go-ethereum's ExecutableDataToBlock does (beacon/engine/types.go: after extraData,
+    // before the access list and the block hash), so that two faults in one call are reported as it reports them.
+    // That is also before the "already stored" branch below, which it has to be: hive's "NewPayloadV3 Versioned
+    // Hashes" tests send one payload twice, with its own list (VALID, the block is stored) and with a tampered one
+    // (INVALID), and the second call must not be answered from the store.
+    //
+    // Nothing is recorded and nothing is removed. The fault is in the call's second argument, not in the block: the
+    // same block hash sent later with its own list is VALID (hive "Invalid NewPayload, VersionedHashes,
+    // Syncing=True" does that, then expects forkchoiceUpdated to it to be VALID, not "previously invalidated"), and
+    // the claimed block hash is not checked yet and may name a block this node holds.
+    val versionedHashesError: Option[String] = payload.expectedBlobVersionedHashes.flatMap { expected =>
+      val actual: Seq[ByteString] =
+        block.body.transactionList.flatMap(stx => Transaction.blobVersionedHashes(stx.tx).map(_.value))
+      def hex(hash: ByteString): String = "0x" + com.chipprbots.ethereum.utils.ByteStringUtils.hash2string(hash)
+      // go-ethereum's two messages, with the lengths in place of the lists it prints, behind the EEST name
+      if expected.length != actual.length then
+        Some(
+          s"INVALID_VERSIONED_HASHES: invalid number of versionedHashes: ${expected.length} blobHashes: ${actual.length}"
+        )
+      else
+        expected.zip(actual).zipWithIndex.collectFirst {
+          case ((want, have), index) if want != have =>
+            s"INVALID_VERSIONED_HASHES: invalid versionedHash at $index: ${hex(want)} blobHash: ${hex(have)}"
+        }
+    }
+
+    if versionedHashesError.isDefined then
+      log.warn("[ENGINE-API] newPayload #{}: {}", payload.blockNumber, versionedHashesError.getOrElse(""))
+      EngineApiMetrics.recordNewPayload("INVALID", payload.blockNumber.toLong, payload.timestamp)
+      PayloadStatusV1(Invalid, latestValidHash = None, validationError = versionedHashesError)
+    else if blockAccessListError.isDefined then
       log.warn(
         "[ENGINE-API] newPayload #{}: undecodable block access list ({} bytes): {}",
         payload.blockNumber,
@@ -935,28 +971,6 @@ class EngineApiService(
       // We never stored anything under payload.blockHash in this call, so there is nothing
       // safe and correct to remove.
       PayloadStatusV1(Invalid, latestValidHash = None, validationError = Some("block hash mismatch"))
-    else if
-      // EIP-4844 versioned-hash check must run BEFORE the "already stored" dedup. The hive
-      // "NewPayloadV3 Versioned Hashes, Non-Empty Hashes" tests call newPayloadV3 twice for
-      // the same payload — once with matching hashes (expected VALID, block gets stored),
-      // and again with tampered hashes (expected INVALID). Without this early check the
-      // tampered second call hits the dedup branch and silently returns VALID.
-      payload.expectedBlobVersionedHashes.exists { expected =>
-        val payloadHashes: Seq[ByteString] =
-          block.body.transactionList.flatMap(stx => Transaction.blobVersionedHashes(stx.tx).map(_.value))
-        expected != payloadHashes
-      }
-    then
-      // VersionedHashes mismatch: INVALID per EIP-4844 with latestValidHash=parent.hash.
-      // Do NOT add to invalidBlocks — the mismatch is between the CL-supplied
-      // `expectedBlobVersionedHashes` argument and the payload's actual blob txs, not a
-      // property of the block itself. A later newPayload call with the SAME blockHash but
-      // matching versioned hashes must be accepted as VALID (hive 'Invalid NewPayload,
-      // VersionedHashes, Syncing=True' sends exactly that pattern and then expects FCU to
-      // return VALID, not 'head block was previously invalidated').
-      val lvh =
-        blockchainReader.getBlockHeaderByHash(BlockHash(payload.parentHash)).map(_.hash.value).getOrElse(zeroHash)
-      PayloadStatusV1(Invalid, latestValidHash = Some(lvh), validationError = Some("INVALID_VERSIONED_HASHES"))
     else if blockchainReader.getBlockHeaderByHash(BlockHash(payload.blockHash)).exists { h =>
         // Stored AND executed. The receipts are the was-executed proof; the canonical number->hash mapping is NOT
         // required. A payload executed as a side block (newPayload's `sidechain=true` path: stored by hash only, its
@@ -1138,21 +1152,8 @@ class EngineApiService(
                 else None
           else None
       }
-      // EIP-4844 (newPayloadV3): the CL declares which versioned hashes it expects this
-      // payload to carry. Derive our own ordered list from the payload's blob txs and
-      // compare. Mismatch ⇒ INVALID (same response shape as an INCORRECT_* header error).
-      val versionedHashesInvalid: Option[String] = payload.expectedBlobVersionedHashes.flatMap { expected =>
-        val payloadHashes: Seq[ByteString] =
-          block.body.transactionList.flatMap(stx => Transaction.blobVersionedHashes(stx.tx).map(_.value))
-        if expected == payloadHashes then None
-        else
-          Some(
-            s"INVALID_VERSIONED_HASHES: expected ${expected.length} got ${payloadHashes.length} (first mismatch at index " +
-              expected.zip(payloadHashes).indexWhere { case (e, p) => e != p } + ")"
-          )
-      }
-
-      val preExecError = headerInvalid.orElse(versionedHashesInvalid)
+      // The expected blob versioned hashes were compared at the top of this method: a mismatch never reaches here.
+      val preExecError = headerInvalid
       if preExecError.isDefined then
         val latestValid = parentHeader.map(_.hash.value).getOrElse(zeroHash)
         blockchainWriter.removeBlockByHash(BlockHash(payload.blockHash)).commit()

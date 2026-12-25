@@ -330,34 +330,40 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
     /** newPayload of `block`, its transactions as `transactions` when given (each the bytes the payload carries), their
       * canonical encoding otherwise.
       */
-    def newPayload(block: Block, transactions: Option[Seq[ByteString]] = None): PayloadStatusV1 =
+    def newPayload(
+        block: Block,
+        transactions: Option[Seq[ByteString]] = None,
+        tweak: ExecutionPayload => ExecutionPayload = identity
+    ): PayloadStatusV1 =
       service
         .newPayload(
-          ExecutionPayload(
-            parentHash = block.header.parentHash.value,
-            feeRecipient = Address(block.header.beneficiary),
-            stateRoot = block.header.stateRoot.value,
-            receiptsRoot = block.header.receiptsRoot.value,
-            logsBloom = block.header.logsBloom.value,
-            prevRandao = block.header.mixHash.value,
-            blockNumber = block.header.number.value,
-            gasLimit = block.header.gasLimit.value,
-            gasUsed = block.header.gasUsed.value,
-            timestamp = block.header.unixTimestamp.toLong,
-            extraData = block.header.extraData,
-            baseFeePerGas = block.header.baseFee.getOrElse(BigInt(0)),
-            blockHash = block.header.hash.value,
-            transactions = transactions.getOrElse(
-              block.body.transactionList.map(stx => ByteString(rlpEncode(SignedTransactionEnc(stx).toRLPEncodable)))
-            ),
-            withdrawals = Some(Nil),
-            blobGasUsed = Some(blobGas(block.body.transactionList)),
-            excessBlobGas = Some(BigInt(0)),
-            parentBeaconBlockRoot = Some(zero32),
-            expectedBlobVersionedHashes = Some(hashesOf(block.body.transactionList)),
-            executionRequests = Option.when(config.isPragueTimestamp(block.header.unixTimestamp))(Nil),
-            blockAccessList = Option.when(amsterdam(block))(ByteString(0xc0.toByte)),
-            slotNumber = Option.when(amsterdam(block))(AmsterdamSlot)
+          tweak(
+            ExecutionPayload(
+              parentHash = block.header.parentHash.value,
+              feeRecipient = Address(block.header.beneficiary),
+              stateRoot = block.header.stateRoot.value,
+              receiptsRoot = block.header.receiptsRoot.value,
+              logsBloom = block.header.logsBloom.value,
+              prevRandao = block.header.mixHash.value,
+              blockNumber = block.header.number.value,
+              gasLimit = block.header.gasLimit.value,
+              gasUsed = block.header.gasUsed.value,
+              timestamp = block.header.unixTimestamp.toLong,
+              extraData = block.header.extraData,
+              baseFeePerGas = block.header.baseFee.getOrElse(BigInt(0)),
+              blockHash = block.header.hash.value,
+              transactions = transactions.getOrElse(
+                block.body.transactionList.map(stx => ByteString(rlpEncode(SignedTransactionEnc(stx).toRLPEncodable)))
+              ),
+              withdrawals = Some(Nil),
+              blobGasUsed = Some(blobGas(block.body.transactionList)),
+              excessBlobGas = Some(BigInt(0)),
+              parentBeaconBlockRoot = Some(zero32),
+              expectedBlobVersionedHashes = Some(hashesOf(block.body.transactionList)),
+              executionRequests = Option.when(config.isPragueTimestamp(block.header.unixTimestamp))(Nil),
+              blockAccessList = Option.when(amsterdam(block))(ByteString(0xc0.toByte)),
+              slotNumber = Option.when(amsterdam(block))(AmsterdamSlot)
+            )
           )
         )
         .unsafeRunSync()
@@ -471,6 +477,147 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
     block.header.blobGasUsed shouldBe Some(BlobGasUtils.GAS_PER_BLOB * maxBlobs)
     val status = chain.newPayload(block)
     withClue(s"validationError=${status.validationError}: ")(status.status shouldBe Valid)
+
+  // B-1190. execution-apis cancun.md, engine_newPayloadV3: "Return {status: INVALID, latestValidHash: null,
+  // validationError: errorMessage | null} if the expected and the actual arrays don't match. This validation MUST be
+  // instantly run in all cases even during active sync process." go-ethereum (7d452b5f) compares them in
+  // ExecutableDataToBlock, after extraData and before the access list and the block hash, and answers through
+  // api.invalid(err, nil). fukuii answered the parent's hash, or 32 zero bytes when it did not know the parent, and
+  // compared after the block hash.
+  "engine_newPayload's expected blob versioned hashes" should {
+
+    def hex(hash: ByteString): String = "0x" + Hex.toHexString(hash.toArray)
+    def expecting(hashes: Seq[ByteString]): ExecutionPayload => ExecutionPayload =
+      _.copy(expectedBlobVersionedHashes = Some(hashes))
+    val one: Seq[ByteString] = Seq(versioned(9).value)
+
+    "answer a list of another length INVALID with a null latestValidHash, on a known parent" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val chain = new Chain
+      val block = chain.block1(PragueTs, Nil)
+
+      val status = chain.newPayload(block, tweak = expecting(one))
+
+      status.status shouldBe Invalid
+      status.latestValidHash shouldBe None
+      status.validationError shouldBe
+        Some("INVALID_VERSIONED_HASHES: invalid number of versionedHashes: 1 blobHashes: 0")
+      // a verdict on the call's arguments, not on the block: nothing is kept and nothing is marked
+      chain.isStored(block) shouldBe false
+      chain.invalidBlocks shouldBe empty
+    }
+
+    "answer null, not 32 zero bytes, when the parent is unknown" taggedAs (UnitTest, ConsensusTest) in {
+      val chain = new Chain
+      val template = chain.unexecutedBlock1(PragueTs, Nil)
+      val orphan =
+        Block(template.header.copy(parentHash = BlockHash(ByteString(Array.fill[Byte](32)(0x77)))), template.body)
+
+      val status = chain.newPayload(orphan, tweak = expecting(one))
+
+      status.status shouldBe Invalid
+      status.latestValidHash shouldBe None
+      // the control: with the list its transactions give, the same payload is not judged at all
+      chain.newPayload(orphan).status shouldBe Accepted
+    }
+
+    "name the first index that differs when the lengths agree" taggedAs (UnitTest, ConsensusTest) in {
+      val chain = new Chain
+      val tx = blobTx(List(versioned(0), versioned(1)))
+      val block = chain.executedOrNot(PragueTs, Seq(tx))
+      val swapped: Seq[ByteString] = Seq(versioned(1).value, versioned(0).value)
+      val secondWrong: Seq[ByteString] = Seq(versioned(0).value, versioned(7).value)
+
+      val first = chain.newPayload(block, tweak = expecting(swapped))
+      first.status shouldBe Invalid
+      first.latestValidHash shouldBe None
+      first.validationError shouldBe Some(
+        s"INVALID_VERSIONED_HASHES: invalid versionedHash at 0: ${hex(versioned(1).value)} blobHash: ${hex(versioned(0).value)}"
+      )
+      chain.newPayload(block, tweak = expecting(secondWrong)).validationError shouldBe Some(
+        s"INVALID_VERSIONED_HASHES: invalid versionedHash at 1: ${hex(versioned(7).value)} blobHash: ${hex(versioned(1).value)}"
+      )
+      chain.invalidBlocks shouldBe empty
+    }
+
+    "report the versioned hashes before a block hash that does not match" taggedAs (UnitTest, ConsensusTest) in {
+      val chain = new Chain
+      val block = chain.block1(PragueTs, Nil)
+      val wrongHash: ByteString = ByteString(Array.fill[Byte](32)(0x13))
+
+      val status =
+        chain.newPayload(block, tweak = p => expecting(one)(p).copy(blockHash = wrongHash))
+
+      status.status shouldBe Invalid
+      status.latestValidHash shouldBe None
+      status.validationError.getOrElse("") should include("invalid number of versionedHashes")
+      // the control: with the right list it is the block hash that is reported
+      chain.newPayload(block, tweak = _.copy(blockHash = wrongHash)).validationError shouldBe Some(
+        "block hash mismatch"
+      )
+    }
+
+    "report the versioned hashes before a block access list that does not decode" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val chain = new Chain
+      val block = chain.block1(PragueTs, Nil)
+      // the empty byte string is not the RLP of a list
+      val broken: ExecutionPayload => ExecutionPayload = _.copy(blockAccessList = Some(ByteString.empty))
+
+      val status = chain.newPayload(block, tweak = p => broken(expecting(one)(p)))
+
+      status.status shouldBe Invalid
+      status.validationError.getOrElse("") should include("invalid number of versionedHashes")
+      chain.newPayload(block, tweak = broken).validationError.getOrElse("") should include("INVALID_BLOCK_ACCESS_LIST")
+    }
+
+    "report 33 bytes of extraData before the versioned hashes" taggedAs (UnitTest, ConsensusTest) in {
+      val chain = new Chain
+      val block = chain.block1(PragueTs, Nil)
+
+      val status = chain.newPayload(
+        block,
+        tweak = p => expecting(one)(p).copy(extraData = ByteString(Array.fill[Byte](33)(0x5a)))
+      )
+
+      status.status shouldBe Invalid
+      status.latestValidHash shouldBe None
+      status.validationError.getOrElse("") should include("invalid extradata length: 33")
+    }
+
+    "answer INVALID for a block it holds and has executed, and keep the block" taggedAs (UnitTest, ConsensusTest) in {
+      val chain = new Chain
+      val block = chain.block1(PragueTs, Nil)
+      chain.newPayload(block).status shouldBe Valid
+      chain.isStored(block) shouldBe true
+
+      val status = chain.newPayload(block, tweak = expecting(one))
+
+      status.status shouldBe Invalid
+      status.latestValidHash shouldBe None
+      chain.isStored(block) shouldBe true
+      chain.invalidBlocks shouldBe empty
+      // and the block is still VALID when it is sent with its own list
+      chain.newPayload(block).status shouldBe Valid
+    }
+
+    "accept the block afterwards when it comes with the right list" taggedAs (UnitTest, ConsensusTest) in {
+      val chain = new Chain
+      val block = chain.block1(PragueTs, Nil)
+
+      chain.newPayload(block, tweak = expecting(one)).status shouldBe Invalid
+      chain.invalidBlocks shouldBe empty
+      chain.isStored(block) shouldBe false
+
+      val status = chain.newPayload(block)
+      withClue(s"validationError=${status.validationError}: ")(status.status shouldBe Valid)
+      status.latestValidHash shouldBe Some(block.header.hash.value)
+    }
+  }
 
   "engine_newPayload's per-block blob gas maximum" should {
 
