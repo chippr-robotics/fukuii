@@ -136,13 +136,9 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
     holdState(Block(genesisHeader, BlockBody(Nil, Nil)))
 
     /** Build a fully valid, executed block 1 with the requested gas limit. */
-    def buildBlock1(
-        gasLimit: BigInt,
-        extraData: ByteString = ByteString("fukuii".getBytes),
-        parentHash: BlockHash = genesisHeader.hash
-    ): Block =
+    def buildBlock1(gasLimit: BigInt, extraData: ByteString = ByteString("fukuii".getBytes)): Block =
       val template = BlockHeader(
-        parentHash = parentHash,
+        parentHash = genesisHeader.hash,
         ommersHash = BlockHash(BlockHeader.EmptyOmmers),
         beneficiary = ByteString(new Array[Byte](20)),
         stateRoot = TrieRoot(ByteString.empty),
@@ -376,8 +372,8 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
       refused.status shouldBe Invalid
       refused.latestValidHash shouldBe None
       refused.validationError.getOrElse("") should include(TooLong)
-      // the control: the same payload with 32 bytes is not INVALID
-      onUnknownParent(extra(32)).status should not be Invalid
+      // the control: the same payload with 32 bytes is kept for later, not judged
+      onUnknownParent(extra(32)).status shouldBe Accepted
 
     "report the extraData before a block hash that does not match" taggedAs (UnitTest, ConsensusTest) in new EtcSetup:
       val payload: ExecutionPayload = blockToPayload(buildBlock1(GenesisGasLimit, extra(33)))
@@ -400,6 +396,46 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
       status.validationError.getOrElse("") should include(TooLong)
       blockchainReader.getBlockHeaderByHash(block.header.hash) shouldBe Some(block.header)
       engineApi.invalidBlocksSnapshot shouldBe empty
+
+    "refuse 33 bytes on a parent known to be invalid without the parent's verdict or its side effects" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new EtcSetup:
+      // The invalid-ancestor branch answers the ancestor's latestValidHash, removes the block stored under the claimed
+      // hash and marks it invalid. A payload refused for its envelope gets none of that.
+      val lastValid: ByteString = ByteString(Array.fill(32)(0x31.toByte))
+      engineApi.invalidChainReporter.reportInvalid(genesisHeader.hash.value, lastValid)
+      val recorded: Map[ByteString, ByteString] = engineApi.invalidBlocksSnapshot
+      recorded.keySet shouldBe Set(genesisHeader.hash.value)
+
+      val tooLong: Block = buildBlock1(GenesisGasLimit, extra(33))
+      val status: PayloadStatusV1 = engineApi.newPayload(blockToPayload(tooLong)).unsafeRunSync()
+      status.status shouldBe Invalid
+      status.latestValidHash shouldBe None
+      status.validationError.getOrElse("") should include(TooLong)
+      engineApi.invalidBlocksSnapshot shouldBe recorded
+
+      // the control: 32 bytes on the same parent takes the invalid-ancestor branch
+      val wellFormed: Block = buildBlock1(GenesisGasLimit, extra(32))
+      val inherited: PayloadStatusV1 = engineApi.newPayload(blockToPayload(wellFormed)).unsafeRunSync()
+      inherited.status shouldBe Invalid
+      inherited.latestValidHash shouldBe Some(lastValid)
+      engineApi.invalidBlocksSnapshot.keySet shouldBe Set(genesisHeader.hash.value, wellFormed.header.hash.value)
+
+    "report the extraData before a block access list that does not decode" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new EtcSetup:
+      // the empty byte string is not the RLP of a list (the empty list is 0xc0)
+      def withBrokenAccessList(extraData: ByteString): PayloadStatusV1 =
+        val payload =
+          blockToPayload(buildBlock1(GenesisGasLimit, extraData)).copy(blockAccessList = Some(ByteString.empty))
+        engineApi.newPayload(payload).unsafeRunSync()
+      val status: PayloadStatusV1 = withBrokenAccessList(extra(33))
+      status.status shouldBe Invalid
+      status.validationError.getOrElse("") should include(TooLong)
+      // the control: with 32 bytes the access list is what is reported
+      withBrokenAccessList(extra(32)).validationError.getOrElse("") should include("INVALID_BLOCK_ACCESS_LIST")
 
     "report a transaction that does not decode before the extraData" taggedAs (UnitTest, ConsensusTest) in new EtcSetup:
       val payload: ExecutionPayload = blockToPayload(buildBlock1(GenesisGasLimit, extra(33)))
