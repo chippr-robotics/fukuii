@@ -12,7 +12,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.NormalPatience
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportFailedDueToMissingNode
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportResult
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportStateFault
@@ -788,7 +788,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
     *   the coin of the proof-of-work fork choice's tie rule (B-284), for the cake's consensus and [[consensusWith]]: by
     *   default one that fails the case if a tie is ever left to it
     */
-  class ConsensusSetup(coin: () => Double = PowForkChoiceSpec.NoCoin) extends EphemBlockchainTestSetup:
+  class ConsensusSetup(coin: () => Double = PowForkChoiceSpec.NoCoin) extends EphemOnTheHashLayout:
     override lazy val blockExecution: BlockExecution = stub[BlockExecution]
     override lazy val powForkChoice: PowForkChoice = new PowForkChoice(_ => false, coin)
 

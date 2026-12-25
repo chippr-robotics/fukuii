@@ -8,7 +8,7 @@ import cats.effect.unsafe.IORuntime
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.domain.*
@@ -40,7 +40,7 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
     * at block 0 and a single executed block 1. Olympia (EIP-1559) activates at block 1, so block 1 IS the activation
     * block and its parent (genesis) is the last pre-fork block — the exact crossing the scaling rule governs.
     */
-  private trait Setup extends EphemBlockchainTestSetup:
+  private trait Setup extends EphemOnTheHashLayout:
 
     /** Some(2) = ETH/London regime, None = ETC regime. */
     def elasticity: Option[Int]

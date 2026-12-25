@@ -9,7 +9,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportResult
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportedToTop
 import com.chipprbots.ethereum.consensus.mining.MiningConfig
@@ -89,7 +89,7 @@ class PowBlockImportParitySpec extends AnyFlatSpec with Matchers:
   /** A node on `config` whose best block is a parent saved by [[saveParent]], mining with the real PoW block generator
     * at a fixed clock, and importing with every PoW header rule except the Ethash seal.
     */
-  private class Chain(config: BlockchainConfig) extends EphemBlockchainTestSetup:
+  private class Chain(config: BlockchainConfig) extends EphemOnTheHashLayout:
     implicit override lazy val blockchainConfig: BlockchainConfig = config
     override lazy val validators: ValidatorsExecutor = ValidatorsExecutor(Protocol.MockedPow)
     override lazy val miningConfig: MiningConfig =

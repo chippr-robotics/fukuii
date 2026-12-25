@@ -15,7 +15,7 @@ import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.EngineApiService
@@ -66,7 +66,7 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
       terminalTotalDifficulty: Option[BigInt] = None,
       // an ETH chain (no ECIP-1111 treasury to pay): the proof-of-work block reward is paid only on these
       eth: Boolean = false
-  ) extends EphemBlockchainTestSetup:
+  ) extends EphemOnTheHashLayout:
 
     implicit override def blockchainConfig: BlockchainConfig =
       val config = EngineTestChain

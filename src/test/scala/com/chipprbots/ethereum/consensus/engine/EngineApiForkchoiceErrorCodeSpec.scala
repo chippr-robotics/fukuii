@@ -14,7 +14,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.BlockHelpers
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
@@ -55,7 +55,7 @@ class EngineApiForkchoiceErrorCodeSpec extends AnyWordSpec with Matchers:
 
   private val zero32 = ByteString(new Array[Byte](32))
 
-  private trait Setup extends EphemBlockchainTestSetup:
+  private trait Setup extends EphemOnTheHashLayout:
 
     implicit override def blockchainConfig: com.chipprbots.ethereum.utils.BlockchainConfig =
       EngineTestChain.withEthForks(initBlockchainConfig)

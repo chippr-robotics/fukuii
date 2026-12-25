@@ -7,7 +7,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
@@ -70,7 +70,7 @@ class EthSimulateSystemContractsSpec extends AnyFlatSpec with Matchers with Amst
   private val stubs: Map[Address, StateOverride] = RequestContractStubs.overrides
 
   /** A node whose best block sits at `baseTimestamp`, in the shape its fork gives it. */
-  private class Node(baseTimestamp: Long) extends EphemBlockchainTestSetup:
+  private class Node(baseTimestamp: Long) extends EphemOnTheHashLayout:
     implicit override lazy val blockchainConfig: BlockchainConfig = amsterdamConfig
 
     private val baseExtraFields: HeaderExtraFields =

@@ -23,7 +23,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.mining.MiningConfigs
 import com.chipprbots.ethereum.consensus.mining.TestMining
 import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGenerator
@@ -185,7 +185,7 @@ class GraphQLHttpRouteSpec extends AnyFlatSpec with Matchers with ScalatestRoute
     }
 
   // -------------------------------------------------------------------------
-  abstract class TestSetup(val graphQLEnabled: Boolean = true) extends EphemBlockchainTestSetup:
+  abstract class TestSetup(val graphQLEnabled: Boolean = true) extends EphemOnTheHashLayout:
 
     implicit override lazy val classicSystem: ActorSystem = GraphQLHttpRouteSpec.this.system
 

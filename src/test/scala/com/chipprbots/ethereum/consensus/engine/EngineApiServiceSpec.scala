@@ -17,7 +17,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.Mocks.MockValidatorsAlwaysSucceed
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager.BeaconHead
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.consensus.validators.std.StdValidators
@@ -146,7 +146,7 @@ class EngineApiServiceSpec extends AnyWordSpec with Matchers:
   /** End-to-end test: EngineApiService.newPayload with real block execution */
   "EngineApiService.newPayload" should {
 
-    trait EngineApiTestSetup extends EphemBlockchainTestSetup:
+    trait EngineApiTestSetup extends EphemOnTheHashLayout:
 
       // Use real VM and validators (not mocks) to test actual validation
       override lazy val vm: VMImpl = new VMImpl

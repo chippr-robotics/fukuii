@@ -8,7 +8,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportResult
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportedToTop
 import com.chipprbots.ethereum.consensus.mining.MiningConfig
@@ -69,7 +69,7 @@ class MinerForkPointSpec extends AnyFlatSpec with Matchers:
   final private class FixedClock(var now: Long) extends BlockTimestampProvider:
     override def getEpochSecond: Long = now
 
-  private class Chain(config: BlockchainConfig) extends EphemBlockchainTestSetup:
+  private class Chain(config: BlockchainConfig) extends EphemOnTheHashLayout:
     implicit override lazy val blockchainConfig: BlockchainConfig = config
     override lazy val validators: ValidatorsExecutor = ValidatorsExecutor(Protocol.MockedPow)
     override lazy val miningConfig: MiningConfig =
