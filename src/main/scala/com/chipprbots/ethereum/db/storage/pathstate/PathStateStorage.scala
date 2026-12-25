@@ -2472,7 +2472,7 @@ final class PathStateStorage(
     * @param admit
     *   why the move as planned is not to be made, when it is not: asked of each plan before anything of it is written
     *   or counted, and a refusal ends the move with a [[StateUnavailable]] and nothing written (a fork choice moves the
-    *   head up or across, never down to an ancestor of the head: C4d part 2b)
+    *   head down to an ancestor only from a head that a fork choice set: B-1177)
     * @param forkChoice
     *   a move a consensus client's fork choice asks for, which is made while another thread's attempt is open: the
     *   attempt follows the head the consensus client names, and stops when another is named (`StateRecovery`). Any

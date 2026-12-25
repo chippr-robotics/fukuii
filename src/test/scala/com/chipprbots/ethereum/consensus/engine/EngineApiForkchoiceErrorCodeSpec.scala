@@ -49,6 +49,7 @@ class EngineApiForkchoiceErrorCodeSpec extends AnyWordSpec with Matchers:
   private val InvalidForkchoiceState = -38002
   private val InvalidPayloadAttributes = -38003
   private val UnsupportedFork = -38005
+  private val TooDeepReorg = -38006
 
   private val ShanghaiTs: Long = 9999999994L // Shanghai, not Cancun (src/test/resources/application.conf)
   private val CancunTs: Long = 9999999995L // Cancun, not Prague
@@ -231,6 +232,38 @@ class EngineApiForkchoiceErrorCodeSpec extends AnyWordSpec with Matchers:
       response.error.map(_.code) shouldBe Some(InvalidPayloadAttributes)
       blockchainReader.getBestBlockNumber shouldBe BigInt(1)
       blockchainReader.getBestBlock.map(_.header.hash) shouldBe Some(block1.header.hash)
+  }
+
+  // B-1177: paris.md engine_forkchoiceUpdatedV1 point 6; go-ethereum refuses the same depth (EngineMaxReorgDepth 32)
+  "engine_forkchoiceUpdated to an ancestor more than 32 blocks below the head" should {
+
+    "answer -38006, in every version and whatever the attributes, and move nothing" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new Setup:
+      val chain: Seq[Block] = block1 +: BlockHelpers.generateChain(
+        33,
+        block1,
+        b => b.copy(header = b.header.copy(difficulty = Difficulty.Zero), body = b.body.copy(uncleNodesList = Nil))
+      )
+      chain.tail.foreach { block =>
+        blockchainWriter.storeBlock(block).commit()
+        blockchainWriter.storeReceipts(block.header.hash, Nil).commit()
+      }
+      payloadStatusOf(fcu(3, chain.last.header.hash.value, payloadAttributes = None)) shouldBe Some("VALID")
+      blockchainReader.getBestBlockNumber shouldBe BigInt(34)
+      for
+        version <- 1 to 3
+        attributes <- Seq(None, Option.when(version == 3)(missingBeaconRoot)).distinct
+      do
+        val refused = fcu(version, block1.header.hash.value, payloadAttributes = attributes)
+        refused.error.map(_.code) shouldBe Some(TooDeepReorg)
+        refused.error.map(_.message).getOrElse("") should startWith("Too deep reorg")
+        refused.result shouldBe None
+        blockchainReader.getBestBlockNumber shouldBe BigInt(34)
+      // 32 blocks: followed
+      payloadStatusOf(fcu(3, chain(1).header.hash.value, payloadAttributes = None)) shouldBe Some("VALID")
+      blockchainReader.getBestBlockNumber shouldBe BigInt(2)
   }
 
   "engine_forkchoiceUpdated with attributes that pass the version check" should {
