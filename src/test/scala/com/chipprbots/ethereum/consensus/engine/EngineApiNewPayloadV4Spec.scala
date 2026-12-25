@@ -116,6 +116,20 @@ class EngineApiNewPayloadV4Spec extends AnyWordSpec with Matchers:
       response.result shouldBe None
     }
 
+    // B-1175: the length of extraData is the service's to judge, after the fork gate, as in go-ethereum (the version
+    // checks of eth/catalyst precede ExecutableDataToBlock). A bound in the JSON decoder would answer first.
+    "answer -38005, not a decoding error, for 33 bytes of extraData at an Amsterdam timestamp" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val controller = new EngineApiController(stubService, None, amsterdamConfig)
+      val request = newPayloadV4Request(AmsterdamTs, "extraData" -> JString("0x" + "5a" * 33))
+      val response = controller.handleRequest(request).unsafeRunSync()
+
+      response.error.map(_.code) shouldBe Some(-38005)
+      response.result shouldBe None
+    }
+
     "still serve Prague once Amsterdam is scheduled" taggedAs (UnitTest, ConsensusTest) in {
       val controller = new EngineApiController(stubService, None, amsterdamConfig)
       val response = controller.handleRequest(newPayloadV4Request(PragueTs)).unsafeRunSync()
