@@ -379,46 +379,76 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
           )
     (result, newAddress)
 
+  /** Whether nothing watches this frame's steps: no tracer on the VM or in the frame's environment, the interpreter's
+    * TRACE log off, and no `DebugTrace` for the frame's block (at any depth, which is wider than the depth-0 line it
+    * prints). None of these can change execution, so the two loops of `exec` reach the same state (B-1167;
+    * `ExecPathEquivalenceSpec`). The tracers and the block are fixed for a frame; the log level can be changed while a
+    * node runs (`admin_changeLogLevel`): a frame already in the unwatched loop finishes there, and a watched one asks
+    * again at each step.
+    */
+  private def unwatched(state: ProgramState[W, S]): Boolean =
+    tracer.isEmpty && state.env.tracer.isEmpty && !log.underlying.isTraceEnabled &&
+      !DebugTrace.enabledForBlock(state.env.blockHeader.number.value)
+
+  /** Run a frame's code from `state` until it halts. An unwatched frame (see `unwatched`) runs in a loop that does
+    * nothing per step but fetch, look up and execute; a watched one runs the loop below it, which tells the tracers and
+    * the logs of every step. Both are in this one method, so neither adds a JVM frame to an EVM call
+    * (`EvmStackSizeSpec`).
+    */
   @tailrec
   final private[vm] def exec(state: ProgramState[W, S]): ProgramState[W, S] =
-    val byte = state.program.getByte(state.pc)
-    state.config.opCodeFor(byte) match
-      case Some(opCode) =>
-        tracer.foreach(_.onStepStart(opCode, state))
-        state.env.tracer.foreach(_.onStepStart(opCode, state))
-        // Spec 021 S3 (contracts/word-stack.md §5): every copy of a frame's state shares its live stack, which
-        // `execute` changes in place, so a tracer's `prevState` carries a snapshot of the pre-step stack. Taken once,
-        // before `execute`, only when a tracer is set, and the same `before` goes to both hooks.
-        val traced = tracer.isDefined || state.env.tracer.isDefined
-        val before = if traced then state.withStack(state.stack.snapshot()) else state
-        val newState = opCode.execute(state)
-        // Per-opcode hook. VM-level `tracer` and the tracer carried in state.env.tracer
-        // may both be set (VM ctor vs. per-context wiring); fire both so consumers wired
-        // either way observe the step.
-        tracer.foreach(_.onStep(opCode, before, newState))
-        state.env.tracer.foreach(_.onStep(opCode, before, newState))
-        import newState.*
-        log.trace(
-          "op={} pc={} depth={} gasUsed={} gas={} stack={}",
-          opCode,
-          pc,
-          env.callDepth,
-          state.gas - gas,
-          gas,
-          stack
-        )
-        // Opcode-level tracing for targeted debugging
-        if DebugTrace.enabledForBlock(state.env.blockHeader.number.value) && state.env.callDepth == 0 then
-          log.debug("[EVM] pc={} op={} gas={} gasAfter={} depth={}", state.pc, opCode, state.gas, gas, env.callDepth)
-        if newState.halted then newState
-        else exec(newState)
+    if unwatched(state) then
+      var current = state
+      var halted = false
+      while !halted do
+        val byte = current.program.getByte(current.pc)
+        current.config.opCodeFor(byte) match
+          case Some(opCode) =>
+            current = opCode.execute(current)
+            halted = current.halted
+          case None =>
+            current = current.withError(InvalidOpCode(byte)).halt
+            halted = true
+      current
+    else
+      val byte = state.program.getByte(state.pc)
+      state.config.opCodeFor(byte) match
+        case Some(opCode) =>
+          tracer.foreach(_.onStepStart(opCode, state))
+          state.env.tracer.foreach(_.onStepStart(opCode, state))
+          // Spec 021 S3 (contracts/word-stack.md §5): every copy of a frame's state shares its live stack, which
+          // `execute` changes in place, so a tracer's `prevState` carries a snapshot of the pre-step stack. Taken once,
+          // before `execute`, only when a tracer is set, and the same `before` goes to both hooks.
+          val traced = tracer.isDefined || state.env.tracer.isDefined
+          val before = if traced then state.withStack(state.stack.snapshot()) else state
+          val newState = opCode.execute(state)
+          // Per-opcode hook. VM-level `tracer` and the tracer carried in state.env.tracer
+          // may both be set (VM ctor vs. per-context wiring); fire both so consumers wired
+          // either way observe the step.
+          tracer.foreach(_.onStep(opCode, before, newState))
+          state.env.tracer.foreach(_.onStep(opCode, before, newState))
+          import newState.*
+          log.trace(
+            "op={} pc={} depth={} gasUsed={} gas={} stack={}",
+            opCode,
+            pc,
+            env.callDepth,
+            state.gas - gas,
+            gas,
+            stack
+          )
+          // Opcode-level tracing for targeted debugging
+          if DebugTrace.enabledForBlock(state.env.blockHeader.number.value) && state.env.callDepth == 0 then
+            log.debug("[EVM] pc={} op={} gas={} gasAfter={} depth={}", state.pc, opCode, state.gas, gas, env.callDepth)
+          if newState.halted then newState
+          else exec(newState)
 
-      case None =>
-        // Not an opcode of this fork's table, whatever its name in another: the step is announced before it halts, as
-        // go-ethereum's interpreter announces its `opUndefined` slot (B-690). Tracer-only, so execution is unchanged.
-        tracer.foreach(_.onUndefinedOpcode(byte, state))
-        state.env.tracer.foreach(_.onUndefinedOpcode(byte, state))
-        state.withError(InvalidOpCode(byte)).halt
+        case None =>
+          // Not an opcode of this fork's table, whatever its name in another: the step is announced before it halts, as
+          // go-ethereum's interpreter announces its `opUndefined` slot (B-690). Tracer-only, so execution is unchanged.
+          tracer.foreach(_.onUndefinedOpcode(byte, state))
+          state.env.tracer.foreach(_.onUndefinedOpcode(byte, state))
+          state.withError(InvalidOpCode(byte)).halt
 
   /** The address a sub-call CREATE or CREATE2 creates, for the tracer's `onCallEnter`: go-ethereum's `Create` and
     * `Create2` work it out before `create` checks anything and hand it to `captureBegin` (core/vm/evm.go), so a

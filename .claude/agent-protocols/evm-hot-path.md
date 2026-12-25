@@ -19,6 +19,25 @@ undo it without knowing.
 that breaks either contract is silently skipped, and `OpCodeContractSpec` then fails. `CreateOp` and
 `CallOp` have their own `execute` and still ask `availableInContext` unconditionally.
 
+## Two loops in `VM.exec`: watched and unwatched (B-1167)
+
+`exec` asks once, as a frame starts, whether anything watches its steps (`VM.unwatched`): a tracer on the VM
+or in `state.env.tracer`, the interpreter's TRACE log, or `DebugTrace` for the frame's block. An unwatched
+frame runs a `while` loop that only fetches the byte, looks up the opcode and calls `execute`. A watched
+frame runs the older body, one step per tail call, and asks again at each step.
+
+- Anything new that must happen at every instruction goes inside `OpCode.execute` and inside the two
+  overrides of it, `CreateOp.execute` and `CallOp.execute`, or is an `ExecutionTracer`. A line added to
+  the watched loop alone does not run on block import.
+- A new way of watching (another tracer slot, another debug switch) is added to `unwatched` as well, or
+  the unwatched loop skips it. `ExecPathEquivalenceSpec` runs each program with no tracer, with a VM tracer
+  and with an environment tracer, compares the final states, and counts the tracers' steps.
+- Both loops are in the one method on purpose: a helper method per loop would add a JVM frame to every EVM
+  call (`EvmStackSizeSpec`, `EvmThreadsSpec`).
+- The `log.trace` call was never the cost: scala-logging checks the level before it builds the arguments.
+  What the unwatched loop saves is the four `Option.foreach` hook calls, the level check and the
+  `DebugTrace` lookup at each instruction.
+
 ## One ProgramState copy per stack-only instruction
 
 `ProgramState` is a 26-field case class and is copied at least once per instruction. `StackOnlyOp` (the
@@ -46,6 +65,9 @@ out-of-line constructor bigger still, so keep the flag wherever EVM throughput m
 checked) using hive's JVM flags. It prints wall time and thread CPU time.
 
 - Compare `cpu_seconds`, not `seconds`: on a shared 4-core machine, wall time moved ±30% with load.
+- Check that `cpu_seconds` is of the size of `seconds` before trusting it. In December 2026 it read 0.45 s
+  for a 10 s round (B-1172): the execution was not on the thread it samples. B-1167 then compared the
+  median of six rounds in one JVM (the third argument) and the process's CPU time, A B A B.
 - A/B runs: snapshot `target/scala-3.*/classes` per build and pass `MAIN_CLASSES=<dir>`. Alternate the
   runs (A B A B).
 - `JDK_IMAGE=chipprbots/fukuii:latest` measures on hive's JDK (Temurin 25) via Docker.
