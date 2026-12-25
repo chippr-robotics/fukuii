@@ -26,6 +26,9 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   *
   * Producer/validator asymmetry on this rule is the failure mode that caused the original removal, so the payload
   * builder is covered by the same field (`ForkBlockNumbers.olympiaGasLimitElasticity`).
+  *
+  * The harness also carries the other header rules that `newPayload` has to apply itself: the maximum gas limit
+  * (B-1174) and the length of extraData (B-1175).
   */
 // scalastyle:off magic.number
 class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
@@ -133,9 +136,13 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
     holdState(Block(genesisHeader, BlockBody(Nil, Nil)))
 
     /** Build a fully valid, executed block 1 with the requested gas limit. */
-    def buildBlock1(gasLimit: BigInt): Block =
+    def buildBlock1(
+        gasLimit: BigInt,
+        extraData: ByteString = ByteString("fukuii".getBytes),
+        parentHash: BlockHash = genesisHeader.hash
+    ): Block =
       val template = BlockHeader(
-        parentHash = genesisHeader.hash,
+        parentHash = parentHash,
         ommersHash = BlockHash(BlockHeader.EmptyOmmers),
         beneficiary = ByteString(new Array[Byte](20)),
         stateRoot = TrieRoot(ByteString.empty),
@@ -147,7 +154,7 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
         gasLimit = GasAmount(gasLimit),
         gasUsed = GasAmount(0),
         unixTimestamp = Timestamp(1001),
-        extraData = ByteString("fukuii".getBytes),
+        extraData = extraData,
         mixHash = BlockHash(ByteString(Array.fill(32)(0x42.toByte))),
         nonce = ByteString(new Array[Byte](8)),
         extraFields = HefPostShanghai(
@@ -322,6 +329,86 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
       withClue(s"validationError=${status.validationError}: ") {
         status.status shouldBe Valid
       }
+  }
+
+  // B-1175. BlockHeaderValidatorSkeleton refuses extraData above 32 bytes (HeaderExtraDataError); newPayload runs with
+  // alreadyValidated = true and had no such rule, so a payload with 33 bytes and a matching hash was executed and
+  // answered VALID. go-ethereum refuses it in ExecutableDataToBlock (beacon/engine/types.go, "invalid extradata
+  // length: %v"), after the transactions decode and before the block-hash check, and answers through
+  // api.invalid(err, nil): INVALID, latestValidHash null, nothing recorded (eth/catalyst/api.go, at 7d452b5f).
+  "EngineApiService.newPayload extraData length" should {
+
+    def extra(length: Int): ByteString = ByteString(Array.fill(length)(0x5a.toByte))
+    val TooLong = "invalid extradata length: 33"
+
+    "refuse 33 bytes with INVALID and a null latestValidHash, and record nothing" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new EtcSetup:
+      val block: Block = buildBlock1(GenesisGasLimit, extra(33))
+      val status: PayloadStatusV1 = engineApi.newPayload(blockToPayload(block)).unsafeRunSync()
+      status.status shouldBe Invalid
+      status.latestValidHash shouldBe None
+      status.validationError.getOrElse("") should include(TooLong)
+      status.validationError.getOrElse("") should startWith("EXTRA_DATA_TOO_BIG")
+      // a verdict on the envelope: the claimed hash is not marked invalid, and nothing is stored under it
+      engineApi.invalidBlocksSnapshot shouldBe empty
+      blockchainReader.getBlockHeaderByHash(block.header.hash) shouldBe None
+
+    "accept exactly 32 bytes, and none" taggedAs (UnitTest, ConsensusTest) in new EtcSetup:
+      for length <- Seq(32, 0) do
+        val status: PayloadStatusV1 =
+          engineApi.newPayload(blockToPayload(buildBlock1(GenesisGasLimit, extra(length)))).unsafeRunSync()
+        withClue(s"$length bytes, validationError=${status.validationError}: ")(status.status shouldBe Valid)
+
+    "refuse 33 bytes on an unknown parent too, where a well-formed payload is not judged" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new EtcSetup:
+      val orphanParent: BlockHash = BlockHash(ByteString(Array.fill(32)(0x77.toByte)))
+      def onUnknownParent(extraData: ByteString): PayloadStatusV1 =
+        // not executed here (its parent's state is not held): a template with the claimed hash is all newPayload reads
+        val header: BlockHeader = buildBlock1(GenesisGasLimit, extraData).header.copy(parentHash = orphanParent)
+        engineApi
+          .newPayload(blockToPayload(Block(header, BlockBody(Nil, Nil, withdrawals = Some(Nil)))))
+          .unsafeRunSync()
+      val refused: PayloadStatusV1 = onUnknownParent(extra(33))
+      refused.status shouldBe Invalid
+      refused.latestValidHash shouldBe None
+      refused.validationError.getOrElse("") should include(TooLong)
+      // the control: the same payload with 32 bytes is not INVALID
+      onUnknownParent(extra(32)).status should not be Invalid
+
+    "report the extraData before a block hash that does not match" taggedAs (UnitTest, ConsensusTest) in new EtcSetup:
+      val payload: ExecutionPayload = blockToPayload(buildBlock1(GenesisGasLimit, extra(33)))
+        .copy(blockHash = ByteString(Array.fill(32)(0x13.toByte)))
+      val status: PayloadStatusV1 = engineApi.newPayload(payload).unsafeRunSync()
+      status.status shouldBe Invalid
+      status.latestValidHash shouldBe None
+      status.validationError.getOrElse("") should include(TooLong)
+
+    "refuse 33 bytes for a block already stored with its receipts, and leave that block alone" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new EtcSetup:
+      // however it got here: the short-circuit for a block this node has executed must not answer VALID for it
+      val block: Block = buildBlock1(GenesisGasLimit, extra(33))
+      blockchainWriter.storeBlock(block).and(blockchainWriter.storeReceipts(block.header.hash, Nil)).commit()
+      val status: PayloadStatusV1 = engineApi.newPayload(blockToPayload(block)).unsafeRunSync()
+      status.status shouldBe Invalid
+      status.latestValidHash shouldBe None
+      status.validationError.getOrElse("") should include(TooLong)
+      blockchainReader.getBlockHeaderByHash(block.header.hash) shouldBe Some(block.header)
+      engineApi.invalidBlocksSnapshot shouldBe empty
+
+    "report a transaction that does not decode before the extraData" taggedAs (UnitTest, ConsensusTest) in new EtcSetup:
+      val payload: ExecutionPayload = blockToPayload(buildBlock1(GenesisGasLimit, extra(33)))
+        .copy(transactions = Seq(ByteString(0xff.toByte)))
+      val status: PayloadStatusV1 = engineApi.newPayload(payload).unsafeRunSync()
+      status.status shouldBe Invalid
+      status.latestValidHash shouldBe None
+      status.validationError.getOrElse("") should include("invalid transaction 0")
+      (status.validationError.getOrElse("") should not).include("extradata")
   }
 
   // The producer half. Shipping the validator half alone is the asymmetry that caused the

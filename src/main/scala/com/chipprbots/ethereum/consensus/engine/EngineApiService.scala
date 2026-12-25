@@ -871,6 +871,18 @@ class EngineApiService(
         log.warn("[ENGINE-API] newPayload #{}: {}", payload.blockNumber, error)
         EngineApiMetrics.recordNewPayload("INVALID", payload.blockNumber.toLong, payload.timestamp)
         PayloadStatusV1(Invalid, latestValidHash = None, validationError = Some(error))
+      // extraData is at most 32 bytes (B-1175). This path runs with alreadyValidated = true, so
+      // BlockHeaderValidatorSkeleton's rule (HeaderExtraDataError) never sees a payload. Decided here, as
+      // go-ethereum's ExecutableDataToBlock does (beacon/engine/types.go, "invalid extradata length: %v"): after the
+      // transactions decode and before the access list, the block hash and every lookup, so a payload this node
+      // already holds, one below the history cutoff and one on an unknown parent are refused as well. Like the other
+      // verdicts on the envelope it answers latestValidHash null (api.invalid(err, nil)) and records nothing: the
+      // claimed block hash is not checked yet and may name a real block.
+      case Right(_) if payload.extraData.length > BlockHeaderValidator.MaxExtraDataSize =>
+        val error = s"EXTRA_DATA_TOO_BIG: invalid extradata length: ${payload.extraData.length}"
+        log.warn("[ENGINE-API] newPayload #{}: {}", payload.blockNumber, error)
+        EngineApiMetrics.recordNewPayload("INVALID", payload.blockNumber.toLong, payload.timestamp)
+        PayloadStatusV1(Invalid, latestValidHash = None, validationError = Some(error))
       case Right(signedTxs) => newDecodedPayload(payload, payloadToBlock(payload, signedTxs))
   }
 
