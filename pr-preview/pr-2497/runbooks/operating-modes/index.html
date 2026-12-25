@@ -8423,9 +8423,12 @@ longer one by itself too, with no restart, in this order:</p>
 <li>The headers of the branch are asked of the peer that has it, until they outweigh the head by the difficulty of 64
    blocks, or the peer has no more. They are checked as an import checks them, the seals with them, and imports go on
    meanwhile. No block is asked for before that, so a peer cannot make the node hold the blocks of a branch that no one
-   mined. A peer whose headers are not valid is blacklisted. One that sends fewer than 20 a second, after a grace of
-   three <code>peer-response-timeout</code>s (270 s as shipped), is given up; what it sent is kept, and the next peer asked goes on
-   from there.</li>
+   mined. The seal of the first header, and of one in each answer, is checked as they arrive, and a peer whose headers are
+   not valid is blacklisted. One that sends fewer than 20 a second, after a grace of three <code>peer-response-timeout</code>s (270 s
+   as shipped), is given up; what it sent is kept, and the next peer asked goes on from there. A peer that was too slow,
+   or whose headers do not outweigh the head, is not asked for such headers again for 15 minutes, or for twice as long as
+   it held the fetch where that is more (one minute at least where a request failed); it serves everything else as
+   before, and another peer that is as high as this node is asked first.</li>
 <li>Exactly the blocks of those headers are fetched, from any peer. Meanwhile the head stays and is served, but <strong>the
    node imports no block of its own chain from its peers</strong>; blocks its own miner seals are imported. A try ends when no
    block came for 270 s, or after 270 s and one second for each block of the branch: for 7,000 blocks, two hours at the
@@ -8441,10 +8444,17 @@ longer one by itself too, with no restart, in this order:</p>
 take more than <code>max-deep-branch-bytes</code>, where it takes more than 8,192 headers to outweigh the head, or where no peer
 served the blocks in three tries. A branch refused for one of the last three is not followed until the node starts again.
 To know that a branch is the heavier, an archive reads its headers up to 73,728, also where the fork is below its records:
-it never waits at a branch it has not seen to be the heavier. <strong>A branch that does not outweigh the head by
-then decides nothing</strong>: the node stays on its chain, goes on
-mining, and says so at ERROR (<code>[STATE-REORG-TOO-DEEP] ... decides nothing</code>). Then compare its head with an explorer's. A
-<code>basic</code> node reads 8,192 headers at most and does the same past them, without a clear. The reorganisations of Ethereum Classic in 2020 were 3,000 to 7,000 blocks long.
+it never waits at a branch it has not seen to be the heavier. Past 8,192 it goes on only while the branch, at the
+difficulty it has, will outweigh the head within the 73,728. <strong>A branch that is not shown the heavier by then decides
+nothing</strong>: the node stays on its chain and goes on mining. A <code>basic</code> node reads 8,192 headers at most and does the same
+past them, without a clear.</p>
+<p><strong>Alert on <code>app_regularsync_deepbranch_undecided_total</code></strong>: any increase is such a branch, with the line
+<code>[STATE-REORG-TOO-DEEP] ... decides nothing</code> at ERROR. Nothing stops, so this counter is the only sign besides the log.
+Compare the node's head with an explorer's or another client's. If theirs is the same chain, there is nothing to do: a
+peer offered a long, lighter branch. If theirs is the branch, stop mining on this node, and sync it again.
+<code>app_regularsync_deepbranch_headerfetches_total</code> counts how the header fetches ended: many <code>TooSlow</code>, <code>NoMore</code> or
+<code>OffTrack</code> with no reorganisation known elsewhere are peers that offer branches for nothing.</p>
+<p>The reorganisations of Ethereum Classic in 2020 were 3,000 to 7,000 blocks long.
 In 128 MiB, a branch and the node's own blocks of 7,000 each may be 9.6 kB a block on average.</p>
 <p>A <code>basic</code> node does the same for a fork within its own records, 512 blocks as shipped: a longer branch that leaves its
 chain there no longer costs it its state. With a consensus client none of this applies.</p>
