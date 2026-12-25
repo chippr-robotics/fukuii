@@ -102,6 +102,7 @@ and notes marked *Editor's note (2026-11-21)*. Code comments and other documents
   - [C5a part 10: the refusals lifted, and a hand-off run live (B-325, B-308) (built, #1880, 2026-11-17)](#c5a-part-10-the-refusals-lifted-and-a-hand-off-run-live-b-325-b-308-built-1880-2026-11-17)
 - [Plan text replaced on 2026-11-21](#plan-text-replaced-on-2026-11-21)
 - [C9a before-code review (T293), 2026-11-30](#c9a-before-code-review-t293-2026-11-30)
+- [T362 step 1: a heavier branch longer than the fetcher holds ready is followed (B-1149) (2026-12-25)](#t362-step-1-a-heavier-branch-longer-than-the-fetcher-holds-ready-is-followed-b-1149-2026-12-25)
 
 ---
 
@@ -4540,3 +4541,37 @@ The last change of the stored format before 1.0.0; data-model 4 and 5.2-5.3 are 
   ZSTD, which suits rows that stay; a changeset record is deleted within the retention.
 - **The format number is written where a datadir is created, with the genesis.** SNAP, a checkpoint and an offline import all
   start from a stored genesis, so there is no other place. A hand-off refuses a datadir without it.
+
+## T362 step 1: a heavier branch longer than the fetcher holds ready is followed (B-1149) (2026-12-25)
+
+The user changed the decision of 2026-11-16 for forks within the kept records (relayed by the coordinating session): such
+a branch is followed by itself, under a cap in bytes. Below the records, and over the cap, nothing changes.
+
+- **Headers first.** The fetch of the refused branch's headers (`BranchHeadersFetch`, one at a time, 8,192 at most) was
+  there for the escalation. Its headers are now judged under the import lock by `DeepForkWeight`: the import's fork choice
+  over exact stored weights, strictly heavier (a tie the rule would take is not enough), then the import's header
+  validation, the rules that cost nothing on every header before any seal. Any other verdict goes to the escalation's feed
+  as before; a header that is not valid also blames the peer.
+- **The bound is not raised; the headers are given.** `BlockFetcher.FetchBranch` replaces the queues by exactly the
+  validated headers and asks for no header until they are picked. Raising `max-ready-blocks-queue-size` for the moment, as
+  the task had it, would have let the fetcher ask any peer by number, for headers it does not check: a fake branch could
+  then have filled the cap for nothing. The 512 stays the import's backpressure for everything else.
+- **What the cap counts.** The bytes (RLP) of the branch's blocks as they arrive, one answer of a peer above it at the
+  most, and of this node's own blocks above the fork, since the fork choice holds those too (`compareBranch`).
+- **The default, 128 MiB.** Three runs of 8,192 blocks out of an export of blocks 1 to 2,703,359 (from 2,000,000, 2,300,000 and
+  2,600,000), decoded and held: 11.6 to 15.0 MB of RLP, 1.4 to 1.8 kB a block, took 52 to 70 MB of heap, 4.5 to 5.2 times
+  the bytes. So 128 MiB is up to about 670 MiB of the 3 GiB heap the packages and the image start with, under a quarter.
+  It leaves 9.6 kB a block for a branch and an own chain of 7,000 blocks each, the depth of 2020; not measured on
+  the chain's blocks of today. The execution's own memory is not in it, and is bounded as before.
+- **What ends it.** The strict pick of the whole branch; or the cap; or no block for three `peer-response-timeout`s, or
+  that and a second for each block altogether; or anything else that clears the queues. The importer is told once,
+  and goes on from its head. Over the cap the branch is refused at once and, by its first block, not fetched again until
+  the node starts again; fetched three times and not followed, it is refused too.
+- **The reorganisation is the one there was** (`ConsensusImpl`, `commitInPlaceAtTheCap`): nothing of it, of the records or
+  of a stored format changed. A crash before it leaves the head where it was: what was fetched is in memory only.
+- **Modes.** Any mode on proof of work, by one code path. On a basic node (512 records) it is a fork within them whose
+  branch reaches more than 512 blocks above: it cost the node its state, and no longer does. Under a consensus layer
+  nothing changes: no branch is the heavier there, and the path is refused by name (`followsConsensusLayer`).
+- **Left as they are.** The header cap: a branch that does not outweigh the head within 8,192 headers is not followed. With
+  MESS on (off on ETC and Mordor) the headers stop where they outweigh by weight, which may be before MESS takes them. A
+  node whose weights are estimates cannot show a branch the heavier, and refuses it.

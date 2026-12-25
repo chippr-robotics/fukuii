@@ -341,6 +341,51 @@ object BlockImporter:
       count
     }
 
+  /** How many times a deep branch is fetched whole and not followed before it is refused as one that cannot be (T362).
+    */
+  val DeepBranchFetches: Int = 3
+
+  // How long a deep branch found the heavier waits before it is looked at again, while an import runs (T362).
+  private[regular] val DeepBranchHeldFor: FiniteDuration = 500.millis
+
+  /** A branch longer than the fetcher holds ready, whose headers are valid and outweigh the head (T362).
+    *
+    * @param commonBlock
+    *   the block it leaves this node's chain at
+    * @param reach
+    *   the highest block of the longer of the two chains
+    * @param ownBytes
+    *   the bytes of this node's own blocks above it, which an import of the branch holds in memory with it
+    */
+  final private[regular] case class DeepBranch(
+      commonBlock: BlockHeader,
+      headers: NonEmptyList[BlockHeader],
+      reach: BigInt,
+      ownBytes: Long
+  )
+
+  /** The deep branch last fetched, by its first block, with how often it was and, where it is to be fetched no more,
+    * why (T362). One is remembered: another heavier branch costs its miners more work than it costs this node to fetch.
+    */
+  final private[regular] class DeepBranchTries:
+    private var last: Option[(BlockHash, Int, Option[String])] = None
+
+    /** Why the branch from `first` is not fetched, or None, and it is counted as fetched once more. */
+    def begin(first: BlockHash): Option[String] =
+      val (times, refused) = last.collect { case (`first`, times, refused) => (times, refused) }.getOrElse((0, None))
+      val why = refused.orElse(
+        Option.when(times >= DeepBranchFetches)(
+          s"and its blocks were asked for $times times, but it could not be followed"
+        )
+      )
+      if why.isEmpty then last = Some((first, times + 1, None))
+      why
+
+    def refuse(first: BlockHash, why: String): Unit =
+      last = Some((first, last.collect { case (`first`, times, _) => times }.getOrElse(0), Some(why)))
+
+    def usedUp(first: BlockHash): Boolean = last.exists((hash, times, _) => hash == first && times >= DeepBranchFetches)
+
   // Above this many batches deferred behind one running import (post-merge only), BlockImporter warns: see the
   // deferral arm in `running`.
   private[regular] val DeferredBatchesWarnThreshold: Int = 5
@@ -502,6 +547,7 @@ object BlockImporter:
     */
   final case class BranchBeyondTheFetch(commonBlock: BigInt, tip: BigInt)
   final private[regular] case class FetcherResponse(r: BlockFetcher.FetchResponse) extends Command
+  final private[regular] case class FollowDeepBranch(branch: DeepBranch) extends Command
   final private[regular] case class BranchResolverMsg(r: FastSyncBranchResolverActor.BranchResolverResponse)
       extends Command
   final private[regular] case class BranchResolverStopped(resolver: TypedActorRef[FastSyncBranchResolverActor.Command])
@@ -726,6 +772,11 @@ final private class BlockImporterLogic(
   private val floorGapRewinds = new FloorGapRewinds
   // How many times in a row a branch not taken was refused beyond the fetch at the same block (forge, B-300 g).
   private val beyondTheFetchRefusals = new BeyondTheFetchRefusals
+  // The deep branch the fetcher fetches whole for this importer (T362), how that fetch ended where it ended without the
+  // branch, and what is remembered of its tries. Read and written on the actor's thread only.
+  private var deepBranch: Option[DeepBranch] = None
+  private var deepBranchEnded: Option[BlockFetcher.BranchFetchEnded.Why] = None
+  private val deepBranchTries = new DeepBranchTries
   private val BadBlockEvictionThreshold = 3
   private val ForkDetectThreshold = 5
 
@@ -763,7 +814,15 @@ final private class BlockImporterLogic(
           )
         running(state.deferBatch(blocks))
 
+      // Picked before the fetch of a deep branch began (T362): blocks of this node's chain, fetched again after it.
+      // Imported now, their import would end the resolution, and the branch would be picked in pieces and refused.
+      case FetcherResponse(BlockFetcher.PickedBlocks(blocks: NonEmptyList[Block @unchecked]))
+          if deepBranch.exists(_.headers.last.hash != blocks.last.hash) =>
+        log.debug("Batch {}-{} dropped: a deep branch is being fetched", blocks.head.number, blocks.last.number)
+        Behaviors.same
+
       case FetcherResponse(BlockFetcher.PickedBlocks(blocks: NonEmptyList[Block @unchecked])) =>
+        deepBranch = None
         // B-1049: the batch's seals (and its ommers') are checked on the verification pool while the import runs; the
         // import thread takes each result where it checks that seal, or checks it itself. Inert where no Ethash cache
         // is held (proof of stake, a mocked chain).
@@ -905,6 +964,14 @@ final private class BlockImporterLogic(
         }
         Behaviors.same
 
+      case FetcherResponse(ended: BlockFetcher.BranchFetchEnded) =>
+        deepBranchFetchEnded(ended)
+        Behaviors.same
+
+      case FollowDeepBranch(branch) => followDeepBranch(branch, state)
+
+      case PickBlocks if !state.importing && deepBranchEnded.isDefined => afterDeepBranch(state)
+
       case PickBlocks if !state.importing =>
         pickBlocks(state)
         Behaviors.same
@@ -935,6 +1002,9 @@ final private class BlockImporterLogic(
       case FetcherResponse(BlockFetcher.FetchedStateNode(nodes)) if nodes.nonEmpty =>
         saveLateNode(nodes)
         Behaviors.same
+
+      // a recovery is under way: it would drop the deep branch being fetched to look for the same fork again (T362)
+      case _: StartForkRecovery if deepBranch.isDefined => Behaviors.same
 
       case StartForkRecovery(failedBlockNumber, beyondTheFetch) =>
         handleForkRecovery(failedBlockNumber, beyondTheFetch, state)
@@ -1081,6 +1151,10 @@ final private class BlockImporterLogic(
         // third, and a hole no peer served for about 150 s cost a re-SNAP, days on Sepolia (forge, beacon, #1694; the
         // user's decision of 2026-11-02).
         importBlocks(blocksToRetry, blockImportType)(state)
+
+      case FetcherResponse(response) if endsTheDeepBranch(response) => Behaviors.same
+
+      case held: FollowDeepBranch => holdDeepBranch(held)
 
       // A fetch of ancestor bodies asked for before this wait is answered here too, or it would be in flight for good.
       // The bodies are stored; what that means for the block that wanted them is left for `running`.
@@ -3019,6 +3093,10 @@ final private class BlockImporterLogic(
           case Some(answer) => actOn(answer, ended)
           case None => resolvingFork(failedBlockNumber, beyondTheFetch, capturedBest, snapPivot, ended, resolver)
 
+      case FetcherResponse(response) if endsTheDeepBranch(response) => Behaviors.same
+
+      case held: FollowDeepBranch => holdDeepBranch(held)
+
       // A fetch of ancestor bodies is answered here too, or its slot would stay taken for good (forge, B-301). The
       // bodies are stored; what that means for the block that wanted them is left for `running`.
       case wanted: AncestorBodiesWanted =>
@@ -3075,18 +3153,21 @@ final private class BlockImporterLogic(
         )
         running(state.withoutDeferredBatches())
       case Some(lcaHeader) =>
-        val refused: Option[ReorgTooDeep] = blockchainWriter
-          .refusalOfMoveBackTo(lcaHeader, blockchainReader)
-          .orElse(Option.when(reach - lca > syncConfig.maxReadyBlocksQueueSize) {
-            new ReorgTooDeep(
-              ReorgRefusal.BeyondTheFetch,
-              s"the branch reaches ${reach - lca} block(s) above block $lca, more than the " +
-                s"${syncConfig.maxReadyBlocksQueueSize} the fetcher holds ready (sync.max-ready-blocks-queue-size), " +
-                "and is never fetched whole",
-              Some(reach - lca)
-            )
-          })
+        val outOfTheRecords: Option[ReorgTooDeep] = blockchainWriter.refusalOfMoveBackTo(lcaHeader, blockchainReader)
+        val beyond = reach - lca > syncConfig.maxReadyBlocksQueueSize
+        val refused = outOfTheRecords.orElse(Option.when(beyond)(beyondTheFetchAt(lca, reach, notFetched)))
         refused match
+          // T362: its fork is within the records, and only its length is in the way. Its headers are asked for, and if
+          // they are valid and outweigh the head, its blocks are fetched whole, within a bound in bytes
+          case Some(fault) if outOfTheRecords.isEmpty && followsDeepBranches =>
+            log.warning(
+              s"[SYNC-FORK] The peer's chain leaves this node's at block $lca, and the longer of the two reaches " +
+                s"${reach - lca} block(s) above it, more than the ${syncConfig.maxReadyBlocksQueueSize} the fetcher " +
+                s"holds ready. Its headers are asked of peer ${masterPeer.id}; its blocks are fetched if they are " +
+                s"valid and outweigh the head $capturedBest, which stays"
+            )
+            escalateOutOfReach(lcaHeader, reach, masterPeer, fault, followIfHeavier(lcaHeader, reach, masterPeer))
+            running(state.withoutDeferredBatches())
           case Some(fault) =>
             log.error(
               "[STATE-REORG-TOO-DEEP] SYNC-FORK: the peer's chain leaves this node's at block {}, below the head {}, " +
@@ -3097,7 +3178,7 @@ final private class BlockImporterLogic(
               fault.getMessage,
               masterPeer.id
             )
-            escalateOutOfReach(lcaHeader, reach, masterPeer, fault)
+            escalateOutOfReach(lcaHeader, reach, masterPeer, fault, tellTheEscalation(_, fault))
             running(state.withoutDeferredBatches())
           case None =>
             log.warning(
@@ -3112,6 +3193,8 @@ final private class BlockImporterLogic(
               "SYNC-FORK: fetch from the common block",
               shouldBlacklist = false
             )
+            deepBranch = None
+            deepBranchEnded = None
             // the next pick is from the common block up to the block that failed, or to the head where that is lower:
             // what was seen of the peer's branch, which may be the shorter of the two (B-300 W4). What the peer has
             // above it is fetched after, and weighed with it (the branches this node did not take are remembered).
@@ -3126,12 +3209,19 @@ final private class BlockImporterLogic(
     * it outweighs the head with valid headers. A request that fails, times out, or is answered with headers that are
     * not the branch's tells it nothing. One fetch at a time: a refusal while one runs starts none.
     */
-  private def escalateOutOfReach(lcaHeader: BlockHeader, reach: BigInt, peer: Peer, fault: ReorgTooDeep): Unit =
+  private def escalateOutOfReach(
+      lcaHeader: BlockHeader,
+      reach: BigInt,
+      peer: Peer,
+      fault: ReorgTooDeep,
+      tell: List[BlockHeader] => IO[Unit]
+  ): Unit =
     if ctx.child(BranchHeadersFetchName).isDefined then
       log.warning(
         "[STATE-ESCALATION] The headers of a branch out of reach are already being fetched: none are asked for the " +
-          "branch that leaves this chain at block {}",
-        lcaHeader.number
+          "branch that leaves this chain at block {} ({})",
+        lcaHeader.number,
+        fault.getMessage
       )
     else
       val wanted =
@@ -3146,10 +3236,189 @@ final private class BlockImporterLogic(
           networkPeerManager,
           peerEventBus,
           consensus.branchOutweighsTheHead,
-          headers => importLock.guardAs(BranchOutOfReachHolder)(IO.delay(consensus.branchOutOfReach(headers, fault)))
+          tell
         ),
         BranchHeadersFetchName
       ): Unit
+
+  // the escalation's feed is told of a branch refused, under the import lock
+  private def tellTheEscalation(headers: List[BlockHeader], fault: ReorgTooDeep): IO[Unit] =
+    importLock.guardAs(BranchOutOfReachHolder)(IO.delay(consensus.branchOutOfReach(headers, fault)))
+
+  /** Whether a branch longer than the fetcher holds ready is fetched whole once its headers are found valid and the
+    * heavier (T362): on a chain that chooses by work only. Nothing outweighs anything under a consensus layer, which
+    * names the head itself. Any mode: an archive and a basic node differ in how far back their records reach.
+    */
+  private def followsDeepBranches: Boolean =
+    syncConfig.maxDeepBranchBytes > 0 && !branchResolution.followsConsensusLayer
+
+  private val notFetched = "and is never fetched whole"
+
+  private def beyondTheFetchAt(lca: BigInt, reach: BigInt, why: String): ReorgTooDeep =
+    new ReorgTooDeep(
+      ReorgRefusal.BeyondTheFetch,
+      s"the branch reaches ${reach - lca} block(s) above block $lca, more than the " +
+        s"${syncConfig.maxReadyBlocksQueueSize} the fetcher holds ready (sync.max-ready-blocks-queue-size), $why",
+      Some(reach - lca)
+    )
+
+  private def overTheBytes(ownBytes: Long): String =
+    s"and its blocks, with the $ownBytes bytes of this node's own above that block, take more than the " +
+      s"${syncConfig.maxDeepBranchBytes} bytes such a branch may (sync.max-deep-branch-bytes)"
+
+  /** The headers of a branch beyond the fetch, judged under the import lock before anything else of it is asked for
+    * (T362): valid as an import checks them, the seals with them, and strictly heavier than the head by exact weights.
+    * Its blocks are then fetched ([[followDeepBranch]]); any other branch is told to the escalation's feed, as before.
+    * What a peer can cost this node without the work of a heavier branch is so [[MaxBranchHeadersFetched]] headers and
+    * the check of their cheap rules, once for each recovery, and it is blacklisted for headers that are not valid.
+    */
+  private def followIfHeavier(lcaHeader: BlockHeader, reach: BigInt, peer: Peer)(headers: List[BlockHeader]): IO[Unit] =
+    def refused(why: String): Unit =
+      consensus.branchOutOfReach(headers, beyondTheFetchAt(lcaHeader.number.value, reach, why))
+    importLock.guardAs(BranchOutOfReachHolder)(IO.delay {
+      val branch = NonEmptyList.fromListUnsafe(headers)
+      val verdict =
+        try deepForkWeight.verdictOfStrictlyHeavier(branch)
+        catch
+          case NonFatal(failed) =>
+            log.error(failed, "[SYNC-FORK] The weight of a deep branch could not be read: it is not fetched")
+            FastSyncBranchResolverActor.BeyondReachVerdict.NotHeavier
+      verdict match
+        case FastSyncBranchResolverActor.BeyondReachVerdict.Heavier =>
+          selfRef ! FollowDeepBranch(DeepBranch(lcaHeader, branch, reach, ownBytesAbove(lcaHeader.number.value)))
+        case FastSyncBranchResolverActor.BeyondReachVerdict.Invalid(why) =>
+          fetcher ! BlockFetcher.BlamePeer(peer.id, BlacklistReason.BlockHeaderValidationFailed)
+          refused(s"and is not fetched: $why")
+        case FastSyncBranchResolverActor.BeyondReachVerdict.NotHeavier =>
+          refused(
+            s"and is not fetched: its ${headers.size} header(s) are not shown to outweigh the head by exact weights"
+          )
+    })
+
+  // The bytes of this node's blocks above block `lca`, counted no further than past the bound: an import that replaces
+  // them holds them all (`BranchResolution.compareBranch`)
+  private def ownBytesAbove(lca: BigInt): Long =
+    val best = bestKnownBlockNumber
+    def bytesOf(number: BigInt): Long =
+      (for
+        header <- blockchainReader.getBlockHeaderByNumber(number)
+        body <- blockchainReader.getBlockBodyByHash(header.hash)
+      yield Block.size(Block(header, body))).getOrElse(0L)
+    @tailrec
+    def count(number: BigInt, bytes: Long): Long =
+      if number > best || bytes > syncConfig.maxDeepBranchBytes then bytes
+      else count(number + 1, bytes + bytesOf(number))
+    count(lca + 1, 0L)
+
+  // Looked at again in a while: an import runs, or this importer waits for something else, another recovery that met the
+  // same branch while its headers were judged most likely. Dropped, the branch would be judged from its first header
+  // again, and could be dropped each time.
+  private def holdDeepBranch(held: FollowDeepBranch): Behavior[Command] =
+    ctx.scheduleOnce(DeepBranchHeldFor, selfRef, held): Unit
+    Behaviors.same
+
+  /** Fetches the blocks of a branch [[followIfHeavier]] found valid and the heavier, for one strict pick of them all
+    * (T362). The head stays: what is picked is resolved and executed as any branch is, in one reorganisation. Until
+    * then this node takes in no other block, as in any fork recovery on this layout.
+    */
+  private def followDeepBranch(branch: DeepBranch, state: ImporterState): Behavior[Command] =
+    val lca = branch.commonBlock.number.value
+    val first = branch.headers.head
+    // its end would clear the resolution this begins
+    if state.importing then holdDeepBranch(FollowDeepBranch(branch))
+    // judged twice, for two recoveries that met it, and followed for the first
+    else if blockchainReader.getCanonicalHashByNumber(first.number.value).contains(first.hash) then Behaviors.same
+    else if state.isResolvingBranch || deepBranch.isDefined then
+      log.info("[SYNC-FORK] The deep branch from block {} is not fetched now: another branch is", lca + 1)
+      Behaviors.same
+    else
+      // the head may have moved since the headers were judged
+      blockchainWriter.refusalOfMoveBackTo(branch.commonBlock, blockchainReader) match
+        case Some(fault) =>
+          refuseDeepBranch(branch, fault)
+          Behaviors.same
+        case None =>
+          val left = syncConfig.maxDeepBranchBytes - branch.ownBytes
+          val refused =
+            if left <= 0 then Some(overTheBytes(branch.ownBytes))
+            else deepBranchTries.begin(first.hash)
+          refused match
+            case Some(why) =>
+              refuseDeepBranch(branch, beyondTheFetchAt(lca, branch.reach, why))
+              Behaviors.same
+            case None =>
+              log.warning(
+                "[SYNC-FORK] The branch that leaves this chain at block {} is valid by its {} header(s) and outweighs " +
+                  "the head {}: its blocks are fetched, at most {} bytes. The head stays until they are executed",
+                lca,
+                branch.headers.size,
+                bestKnownBlockNumber,
+                left
+              )
+              deepBranch = Some(branch)
+              deepBranchEnded = None
+              fetcher ! BlockFetcher.FetchBranch(branch.headers, left, fetcherResponseAdapter)
+              selfRef ! PickBlocks
+              running(
+                state
+                  .withoutDeferredBatches()
+                  .resolvingBranch(lca + 1, upTo = Some(branch.headers.last.number.value))
+              )
+
+  private def refuseDeepBranch(branch: DeepBranch, fault: ReorgTooDeep): Unit =
+    log.error(
+      "[STATE-REORG-TOO-DEEP] SYNC-FORK: the heavier branch that leaves this chain at block {} is refused: {}. " +
+        "Nothing moved; the escalation is told",
+      branch.commonBlock.number,
+      fault.getMessage
+    )
+    tellTheEscalation(branch.headers.toList, fault).unsafeRunAsync {
+      case Left(error) => log.error(error, "[STATE-ESCALATION] A deep branch could not be told to the escalation")
+      case Right(())   => ()
+    }
+
+  /** The fetcher gave the deep branch up. Kept for the next pick, which every behaviour comes back to: only `running`
+    * can end the resolution, and a node that did not would pick a branch no one fetches for good.
+    */
+  private def deepBranchFetchEnded(ended: BlockFetcher.BranchFetchEnded): Unit =
+    if deepBranch.exists(_.headers.last.hash == ended.tip) then
+      deepBranchEnded = Some(ended.why)
+      selfRef ! PickBlocks
+
+  /** For the behaviours that take in no batch: whether `response` ends the fetch of the deep branch, which `running`
+    * then acts on at its next pick. The branch itself is dropped there as any batch is, and is fetched again.
+    */
+  private def endsTheDeepBranch(response: BlockFetcher.FetchResponse): Boolean = response match
+    case ended: BlockFetcher.BranchFetchEnded =>
+      deepBranchFetchEnded(ended)
+      true
+    case BlockFetcher.PickedBlocks(blocks) if deepBranch.exists(_.headers.last.hash == blocks.last.hash) =>
+      deepBranchEnded = Some(BlockFetcher.BranchFetchEnded.Why.Dropped)
+      true
+    case _ => false
+
+  // the resolution of a deep branch that was not fetched ends: refused where that is final, else left for a recovery
+  private def afterDeepBranch(state: ImporterState): Behavior[Command] =
+    val ended = deepBranchEnded
+    val branchGiven = deepBranch
+    deepBranchEnded = None
+    deepBranch = None
+    for
+      why <- ended
+      branch <- branchGiven
+    do
+      val first = branch.headers.head.hash
+      val lca = branch.commonBlock.number.value
+      why match
+        case BlockFetcher.BranchFetchEnded.Why.OverTheCap =>
+          deepBranchTries.refuse(first, overTheBytes(branch.ownBytes))
+          refuseDeepBranch(branch, beyondTheFetchAt(lca, branch.reach, overTheBytes(branch.ownBytes)))
+        case _ if deepBranchTries.usedUp(first) =>
+          val detail = s"and its blocks did not all arrive in $DeepBranchFetches tries"
+          deepBranchTries.refuse(first, detail)
+          refuseDeepBranch(branch, beyondTheFetchAt(lca, branch.reach, detail))
+        case _ => ()
+    goOnFromTheHead(s"the fetch of a deep branch ended (${ended.fold("-")(_.toString)})", state.branchResolved())
 
   /** Whether a SYNC-FORK on this importer takes this node's blocks off the chain only for a branch weighed the heavier
     * (B-347): the hash layout of a chain that chooses by work, where the resolver weighs the branch (B-298) or refuses
@@ -3286,6 +3555,10 @@ final private class BlockImporterLogic(
         nodesDuringImport.foreach(saveLateNode)
         nodesDuringImport = Vector.empty
         rewinding(state.notImportingBlocks().branchResolved().withoutDeferredBatches())
+
+      case FetcherResponse(response) if endsTheDeepBranch(response) => Behaviors.same
+
+      case held: FollowDeepBranch => holdDeepBranch(held)
 
       case wanted: AncestorBodiesWanted =>
         fetchAncestorBodies(wanted)

@@ -42,6 +42,10 @@ object Config extends InstanceConfig(ConfigFactory.load().getConfig("fukuii")):
       // Import backpressure threshold (readyBlocks queue). Decoupled from maxFetcherQueueSize
       // so the two signals (header pre-fetch depth vs. importer falling behind) tune independently.
       maxReadyBlocksQueueSize: Int = 512,
+      // - `maxDeepBranchBytes`: a heavier proof-of-work branch longer than `maxReadyBlocksQueueSize`, whose headers were
+      //   validated, is fetched whole up to this many bytes of blocks, this node's own above the fork counted with it
+      //   (T362). 0: no such branch is fetched.
+      maxDeepBranchBytes: Long = SyncConfig.DefaultMaxDeepBranchBytes,
       // Concurrent slice-fetcher workers for body fan-out. 1 = single-peer path (no fan-out).
       bodiesFetchConcurrency: Int = 1,
       checkForNewBlockInterval: FiniteDuration,
@@ -95,6 +99,9 @@ object Config extends InstanceConfig(ConfigFactory.load().getConfig("fukuii")):
 
   object SyncConfig:
 
+    /** 128 MiB, as `sync.max-deep-branch-bytes` ships. */
+    val DefaultMaxDeepBranchBytes: Long = 134217728L
+
     def apply(etcClientConfig: TypesafeConfig): SyncConfig =
       val syncConfig = etcClientConfig.getConfig("sync")
       SyncConfig(
@@ -113,6 +120,9 @@ object Config extends InstanceConfig(ConfigFactory.load().getConfig("fukuii")):
         maxReadyBlocksQueueSize =
           if syncConfig.hasPath("max-ready-blocks-queue-size") then syncConfig.getInt("max-ready-blocks-queue-size")
           else 512,
+        maxDeepBranchBytes =
+          if syncConfig.hasPath("max-deep-branch-bytes") then syncConfig.getLong("max-deep-branch-bytes")
+          else DefaultMaxDeepBranchBytes,
         bodiesFetchConcurrency =
           if syncConfig.hasPath("bodies-fetch-concurrency") then syncConfig.getInt("bodies-fetch-concurrency")
           else 1,

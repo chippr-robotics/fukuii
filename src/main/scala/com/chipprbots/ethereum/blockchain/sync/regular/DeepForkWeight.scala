@@ -47,6 +47,16 @@ final class DeepForkWeight(
     forkChoice: PowForkChoice = PowForkChoice.HeavierOnly
 ):
 
+  /** [[verdict]], and heavier than this node's chain by its total difficulty: a tie the fork choice's rule would take
+    * is not. For what is spent on a branch before it is executed (T362).
+    */
+  def verdictOfStrictlyHeavier(headers: NonEmptyList[BlockHeader]): BeyondReachVerdict =
+    val strictly = for
+      commonWeight <- weightOf(headers.head.parentHash)
+      (_, headWeight) <- head()
+    yield headers.toList.foldLeft(commonWeight)(_.increase(_)).totalDifficulty.value > headWeight.totalDifficulty.value
+    if strictly.contains(true) then verdict(headers) else BeyondReachVerdict.NotHeavier
+
   /** The verdict for the branch of `headers`, from the child of the common block up. */
   def verdict(headers: NonEmptyList[BlockHeader]): BeyondReachVerdict =
     val weighed = for
