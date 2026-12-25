@@ -11,7 +11,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.TestInstanceConfigProvider
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
@@ -41,7 +41,7 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * to Amsterdam with its block access lists. It is imported three times, each through
   * `BlockExecution.executeAndValidateBlocks`, the path a synced block and a chain file take:
   *
-  *   - on the hash store, by the harness's own loop, which keeps every block's state: the reference;
+  *   - on [[EveryStateReadable]], which keeps every block's state by its root: the reference;
   *   - on the hash store, through the import path: what the guard being off must leave as it is;
   *   - on a datadir whose position store holds the genesis state, with the guard on.
   *
@@ -99,13 +99,13 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     val weight = node.blockchainReader.getChainWeightByHash(block.header.parentHash).getOrElse(ChainWeight.zero)
     execution.executeAndValidateBlocks(List(block), weight, adoptEachBlock = adopt)
 
-  // ─── The reference: the chain on the hash store, every block's state kept ─────────────────────────────────────────
-  private lazy val reference = new RpcCompatNode with EphemOnTheHashLayout
+  // ─── The reference: the chain with every block's state kept, by hash ───────────────────────────────────────────────
+  private lazy val reference = new RpcCompatNode with EveryStateReadable
   private lazy val referenceHead = reference.importChain()
 
   /** The rows a block's state is, by a walk of its raw nodes in the reference's store. */
   private def stateOf(header: BlockHeader): Disk =
-    val nodes = reference.storagesInstance.storages.nodeStorage
+    val nodes = reference.scratchNodes
     val positions = RawTrieWalk.statePositions(
       header.stateRoot.value.toArray,
       hash => nodes.get(ByteString(hash)).getOrElse(throw new IllegalStateException("the reference lacks a node"))

@@ -15,7 +15,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.TestInstanceConfigProvider
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
@@ -61,15 +61,15 @@ class RpcReadersOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSp
   private trait Shared(source: EphemDataSource) extends EphemDataSourceComponent:
     override val dataSource: EphemDataSource = source
 
-  /** The node of the hash store: the chain imported, every block executed and validated. */
-  private lazy val onHashes = new RpcCompatNode with EphemOnTheHashLayout
+  /** The reference, with every block's state by hash: the chain imported, every block executed and validated. */
+  private lazy val onHashes = new RpcCompatNode with EveryStateReadable
   private lazy val head = onHashes.importChain()
 
   /** The same datadir read as the unified layout: the head's state as rows of CF `t` and CF `u`, anchored at the head.
     */
   private lazy val onPositions: RpcCompatNode =
     val source = onHashes.storagesInstance.dataSource
-    val nodes = onHashes.storagesInstance.storages.nodeStorage
+    val nodes = onHashes.scratchNodes
     val positions = RawTrieWalk.statePositions(
       head.header.stateRoot.value.toArray,
       hash => nodes.get(ByteString(hash)).getOrElse(throw new IllegalStateException("the head's state is not whole"))
@@ -195,18 +195,18 @@ class RpcReadersOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSp
     }.lastOption
 
   /** The chain on a hash store, and the same datadir read as the unified layout anchored at `traced`'s parent. */
-  private def anchoredAtParentOf(traced: Block): (RpcCompatNode, RpcCompatNode) =
+  private def anchoredAtParentOf(traced: Block): (RpcCompatNode & EveryStateReadable, RpcCompatNode) =
     anchoredAt(_.blockchainReader.getBlockHeaderByHash(traced.header.parentHash).get)
 
   /** A fresh pair: the chain on a hash store, and the same datadir read as the unified layout anchored at the block
     * `anchor` picks from it.
     */
-  private def anchoredAt(anchor: RpcCompatNode => BlockHeader): (RpcCompatNode, RpcCompatNode) =
-    val hashes = new RpcCompatNode with EphemOnTheHashLayout
+  private def anchoredAt(anchor: RpcCompatNode => BlockHeader): (RpcCompatNode & EveryStateReadable, RpcCompatNode) =
+    val hashes = new RpcCompatNode with EveryStateReadable
     hashes.importChain()
     val parent = anchor(hashes)
     val source = hashes.storagesInstance.dataSource
-    val nodes = hashes.storagesInstance.storages.nodeStorage
+    val nodes = hashes.scratchNodes
     PathStateTestKit.seedPositions(
       source,
       RawTrieWalk.statePositions(

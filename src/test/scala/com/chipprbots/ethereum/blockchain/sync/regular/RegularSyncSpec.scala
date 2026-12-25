@@ -48,7 +48,6 @@ import com.chipprbots.ethereum.consensus.ConsensusAdapter
 import com.chipprbots.ethereum.consensus.engine.DesignatedHead
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.storage.RepairOutcome
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgRefusal
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgTooDeep
 import com.chipprbots.ethereum.db.storage.pathstate.StateFault
@@ -56,10 +55,7 @@ import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeaderImplicits.*
 import com.chipprbots.ethereum.jsonrpc.NewBlockImported
 import com.chipprbots.ethereum.ledger.*
-import com.chipprbots.ethereum.mpt.BranchNode
-import com.chipprbots.ethereum.mpt.HashNode
 import com.chipprbots.ethereum.mpt.HexPrefix
-import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MPTException
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingAccountNodeException
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingCodeException
@@ -2249,29 +2245,14 @@ class RegularSyncSpec
           } shouldBe empty
       )
 
-      // #1694: a storage hole met writing carries no position. It is found from the parent's root, not guessed as the
-      // storage root, which drew an honest reply of the wrong node and a blacklisting.
-      abstract class LocationlessStorageHoleFixture extends Fixture:
+      // #1694: a storage hole is asked for at its own position. One with no position is asked of nobody: guessed as the
+      // storage root, it drew an honest reply of the wrong node and a blacklisting.
+      abstract class StorageHoleFixture extends Fixture:
         val failingBlock: Block = testBlocksChunked.head.head
         val holder: Address = Address(ByteString(Array.fill[Byte](20)(0x2b)))
-        private val store = storagesInstance.storages.stateStorage.getBackingStorage(0)
-        // 64 slots: a storage root whose children are all referenced by hash.
-        val storageRoot: ByteString =
-          import MerklePatriciaTrie.defaultByteArraySerializable
-          val trie = (0 until 64).foldLeft(MerklePatriciaTrie[Array[Byte], Array[Byte]](store)) { (t, i) =>
-            t.put(kec256(BigInt(i).toByteArray), Array.fill[Byte](32)(i.toByte))
-          }
-          store.persist()
-          ByteString(trie.getRootHash)
-        val (holeSlot, hole) = store.get(storageRoot.toArray) match
-          case branch: BranchNode =>
-            branch.children.zipWithIndex.collectFirst { case (HashNode(h), i) => (i, ByteString(h)) }.get
-          case other => fail(s"the storage root is no branch: $other")
-        val stateRoot: ByteString =
-          val accounts =
-            MerklePatriciaTrie[Address, Account](store).put(holder, Account(storageRoot = TrieRoot(storageRoot)))
-          store.persist()
-          ByteString(accounts.getRootHash)
+        val hole: ByteString = kec256(ByteString("a storage node that is not stored"))
+        val position: ByteString = ByteString(HexPrefix.encode(Array[Byte](5), isLeaf = false))
+        val stateRoot: ByteString = kec256(ByteString("the state the failing block is executed on"))
         private val parent = failingBlock.header.copy(stateRoot = TrieRoot(stateRoot))
 
         override lazy val blockchainReader: BlockchainReader = new BlockchainReader(
@@ -2292,8 +2273,6 @@ class RegularSyncSpec
             if hash == failingBlock.header.parentHash then Some(parent) else super.getBlockHeaderByHash(hash)
 
         override lazy val blockchain: BlockchainImpl = BlockchainImpl(storagesInstance.storages, blockchainReader)
-        // The importer walks the storage trie through this; the fixture's own is a stub that reads nothing.
-        override lazy val stateStorage: StateStorage = storagesInstance.storages.stateStorage
         // These tests are about a storage hole, not about branch resolution. The reader above answers the genesis hash
         // with the parent header below, which no real chain does, so real resolution reads the first batch as an unknown
         // branch; what imported it was the pivot floor's direct import, which now takes only a batch that continues the
@@ -2301,23 +2280,24 @@ class RegularSyncSpec
         override lazy val branchResolution: BranchResolution = stub[BranchResolution]
         branchResolution.resolveBranch.when(*).returns(NewBetterBranch(Nil))
 
-        def holeAt(hash: ByteString): Unit =
+        /** The failing block meets a storage hole, `at` its position or at none anybody can say. */
+        def holeAt(at: Option[ByteString]): Unit =
           setImportResult(
             failingBlock,
-            IO.pure(BlockImportFailedDueToMissingNode(new MissingStorageNodeException(hash, holder.bytes, None)))
+            IO.pure(BlockImportFailedDueToMissingNode(new MissingStorageNodeException(hole, holder.bytes, at)))
           )
 
-      "ask for a storage hole with no position at the position found under the parent's root" taggedAs (
+      "ask for a storage hole at its position, under the parent's root" taggedAs (
         UnitTest,
         SyncTest
-      ) in sync(new LocationlessStorageHoleFixture:
-        holeAt(hole)
+      ) in sync(new StorageHoleFixture:
+        holeAt(Some(position))
         peersClient.setAutoPilot(new PeersClientAutoPilot)
 
         regularSync ! SyncProtocol.Start
 
         val expected: Seq[Seq[ByteString]] =
-          Seq(Seq(kec256(holder.bytes), ByteString(HexPrefix.encode(Array(holeSlot.toByte), isLeaf = false))))
+          Seq(Seq(kec256(holder.bytes), position))
         peersClient.fishForSpecificMessage(max = 10.seconds) {
           case PeersClient.Request(GetTrieNodes(_, root, paths, _), _, _, _)
               if root == stateRoot && paths == expected =>
@@ -2331,8 +2311,8 @@ class RegularSyncSpec
       "ask no peer for a storage hole that cannot be located, and back off as after an exhausted fetch" taggedAs (
         UnitTest,
         SyncTest
-      ) in sync(new LocationlessStorageHoleFixture:
-        holeAt(kec256(ByteString("referred to by nothing present")))
+      ) in sync(new StorageHoleFixture:
+        holeAt(None)
         peersClient.setAutoPilot(
           new PeersClientAutoPilot:
             // Left unanswered so a request, if one is sent, stays on the probe: the default answer looks the hash up as
@@ -2354,10 +2334,10 @@ class RegularSyncSpec
       // forge, beacon: a retry tick counted as an exhaust made the first real exhaust the third, so a hole no peer served
       // for about 150 s cost a re-SNAP. The user's decision of 2026-11-02: only exhausts count.
       "not count its retries towards the re-SNAP, only exhausted fetches" taggedAs (UnitTest, SyncTest) in sync(
-        new LocationlessStorageHoleFixture:
+        new StorageHoleFixture:
           BlockImporter.resolvingRetryInterval = 100.millis
           try
-            holeAt(hole)
+            holeAt(Some(position))
             peersClient.setAutoPilot(
               new PeersClientAutoPilot:
                 override def overrides(sender: ActorRef): PartialFunction[Any, Option[AutoPilot]] = {
@@ -2378,13 +2358,13 @@ class RegularSyncSpec
       // forge, #1694: an exhaust landing while a retry of the blocked import ran was dropped, and the re-import started
       // the fetch again from its first try. With only exhausts counting, that could hold the re-SNAP off.
       "count an exhausted fetch that lands while a retry of the import runs" taggedAs (UnitTest, SyncTest) in sync(
-        new LocationlessStorageHoleFixture:
+        new StorageHoleFixture:
           // Slow, so the exhaust below lands inside the retry's import rather than between imports.
           setImportResult(
             failingBlock,
             IO.sleep(2.seconds) *>
               IO.pure(
-                BlockImportFailedDueToMissingNode(new MissingStorageNodeException(hole, holder.bytes, None))
+                BlockImportFailedDueToMissingNode(new MissingStorageNodeException(hole, holder.bytes, Some(position)))
               )
           )
           BlockImporter.resolvingRetryInterval = 100.millis
@@ -2417,10 +2397,10 @@ class RegularSyncSpec
         UnitTest,
         SyncTest
       ) in sync(
-        new LocationlessStorageHoleFixture:
+        new StorageHoleFixture:
           BlockImporter.exhaustBackoff = 200.millis
           try
-            holeAt(kec256(ByteString("referred to by nothing present"))) // exhausts at once, each try
+            holeAt(None) // exhausts at once, each try
             peersClient.setAutoPilot(new PeersClientAutoPilot)
 
             regularSync ! SyncProtocol.Start
@@ -2434,10 +2414,10 @@ class RegularSyncSpec
 
       // forge, #1694: the counter outlived a block imported, so holes the audit filled days apart added up to a re-SNAP.
       "clear its exhausts once a block is imported" taggedAs (UnitTest, SyncTest) in sync(
-        new LocationlessStorageHoleFixture:
+        new StorageHoleFixture:
           BlockImporter.exhaustBackoff = 1.second
           try
-            holeAt(kec256(ByteString("referred to by nothing present")))
+            holeAt(None)
             peersClient.setAutoPilot(new PeersClientAutoPilot)
 
             regularSync ! SyncProtocol.Start

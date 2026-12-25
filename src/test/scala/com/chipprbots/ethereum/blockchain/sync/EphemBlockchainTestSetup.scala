@@ -21,8 +21,12 @@ import com.chipprbots.ethereum.db.storage.pruning.PruningMode
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
+import com.chipprbots.ethereum.domain.BlockchainImpl
+import com.chipprbots.ethereum.domain.BlockchainReader
+import com.chipprbots.ethereum.domain.ChainOfStates
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.Receipt
+import com.chipprbots.ethereum.domain.StatesByHash
 import com.chipprbots.ethereum.domain.appstate.BlockInfo
 import com.chipprbots.ethereum.ledger.BlockData
 import com.chipprbots.ethereum.ledger.BlockExecution
@@ -202,3 +206,35 @@ trait EphemBlockchainTestSetup extends ScenarioSetup:
   */
 trait EphemOnTheHashLayout extends EphemBlockchainTestSetup:
   override protected def fixtureOnPositions: Boolean = false
+
+/** A chain of which the state of every block stays readable, by its root: the reference a suite holds the node's state
+  * layout to, which keeps one block's state and what leads back from it. No node runs so.
+  *
+  * The states are in [[scratchNodes]]; the records of the blocks are in the storages, as a node has them. A block is
+  * executed by the production code, over a storage that writes through. The genesis is loaded by the loader on the
+  * node's layout, on a fixture of its own, and brought here ([[startFrom]]).
+  */
+trait EveryStateReadable extends EphemBlockchainTestSetup:
+  override protected def fixtureOnPositions: Boolean = false
+
+  private lazy val states: StatesByHash = new StatesByHash(scratchNodes)
+
+  /** All the states, for one reader or one execution. */
+  def everyState: MptStorage = states.storage
+
+  override lazy val blockchainReader: BlockchainReader = ChainOfStates.reader(storagesInstance.storages, states)
+  override lazy val blockchain: BlockchainImpl =
+    new ChainOfStates(storagesInstance.storages, blockchainReader, states)
+
+  /** Takes what `loaded` holds, a fixture on the node's layout with its genesis loaded: its rows and its state. Before
+    * anything is read here.
+    */
+  def startFrom(loaded: EphemBlockchainTestSetup): Unit =
+    loaded.scratchTheHeldState()
+    loaded.scratchNodes.dataSource match
+      case nodes: EphemDataSource =>
+        nodes.getAll(loaded.scratchNodes.namespace).foreach { case (hash, node) =>
+          scratchNodes.put(ByteString(hash.toArray), node.toArray)
+        }
+      case other => throw new IllegalStateException(s"the scratch nodes are in $other")
+    storagesInstance.dataSource.storage = loaded.storagesInstance.dataSource.storage

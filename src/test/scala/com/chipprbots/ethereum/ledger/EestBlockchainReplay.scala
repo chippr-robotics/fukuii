@@ -16,11 +16,8 @@ import com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor
 import com.chipprbots.ethereum.consensus.validators.Validators
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
-import com.chipprbots.ethereum.db.storage.NodeStorage.NodeEncoded
-import com.chipprbots.ethereum.db.storage.NodeStorage.NodeHash
 import com.chipprbots.ethereum.db.storage.SerializingMptStorage
 import com.chipprbots.ethereum.db.storage.StagedBlockState
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.diffOver
 import com.chipprbots.ethereum.db.storage.pathstate.undoOf
 import com.chipprbots.ethereum.domain.*
@@ -258,18 +255,6 @@ object EestBlockchainReplay:
 
   private[ethereum] object Unobserved extends StorageObserver
 
-  /** `delegate`, with the storage the genesis load builds into seen by `observer`. */
-  final private class ObservedGenesisStorage(delegate: StateStorage, observer: StorageObserver) extends StateStorage:
-    override def getBackingStorage(bn: BigInt): MptStorage = delegate.getBackingStorage(bn)
-    override def getReadOnlyStorage: MptStorage = observer.wrap(delegate.getReadOnlyStorage)
-    override def onBlockSave(bn: BigInt, currentBestSavedBlock: BigInt)(updateBestBlocksData: () => Unit): Unit =
-      delegate.onBlockSave(bn, currentBestSavedBlock)(updateBestBlocksData)
-    override def onBlockRollback(bn: BigInt, currentBestSavedBlock: BigInt)(updateBestBlocksData: () => Unit): Unit =
-      delegate.onBlockRollback(bn, currentBestSavedBlock)(updateBestBlocksData)
-    override def saveNode(nodeHash: NodeHash, nodeEncoded: NodeEncoded, bn: BigInt): Unit =
-      delegate.saveNode(nodeHash, nodeEncoded, bn)
-    override def forcePersist(reason: StateStorage.FlushSituation): Boolean = delegate.forcePersist(reason)
-
   /** The genesis a fixture starts from: its `pre` accounts under the header fields of its genesis block. */
   private def genesisData(t: JValue, gh: BlockHeader): GenesisData =
     val JObject(pre) = t \ "pre": @unchecked
@@ -346,6 +331,15 @@ object EestBlockchainReplay:
         case Some(stored) => Left(s"genesis state root ${stored.header.stateRoot} != ${gh.stateRoot}")
         case None         => Left("no genesis block was stored")
     }
+
+  /** [[loadFixtureGenesis]] for a reference with every state readable: loaded on a node's layout, and brought to it. */
+  private[ethereum] def startFromFixtureGenesis(
+      env: com.chipprbots.ethereum.blockchain.sync.EveryStateReadable,
+      t: JValue,
+      genesis: Block
+  )(using BlockchainConfig): Either[String, Unit] =
+    val loaded = new Env
+    loadFixtureGenesis(loaded, t, genesis).map(_ => env.startFrom(loaded))
 
   /** What says a datadir is NOT one the unified state layout wrote alone and left whole: nodes in the hash store, no
     * layout stamp or another's, no state anchor, or an anchor that is not the head. Empty for a datadir a replay on
@@ -621,8 +615,8 @@ object EestBlockchainReplay:
     */
   def replay(t: JValue, observer: StorageObserver, afterBlock: (Block, Seq[Receipt]) => Seq[String]): Seq[String] =
     val observed = observer ne Unobserved
-    // the hash-keyed side of the comparison with [[replayOnPositions]]
-    val env = new Env with com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+    // the side of the comparison with [[replayOnPositions]] on which every state is read by its root
+    val env = new Env with com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
     import env.{blockQueue, blockchain, blockchainReader, blockchainWriter, mining, storagesInstance}
     val chainId = (t \ "config" \ "chainid").toOption.map(v => bi(str(v))).getOrElse(BigInt(1))
     configFor(env.blockchainConfig, str(t \ "network"), chainId).flatMap(withFixtureBlobSchedule(_, t)) match
@@ -632,23 +626,17 @@ object EestBlockchainReplay:
 
         val genesis = hx(str(t \ "genesisRLP")).toBlock
         val gh = genesis.header
-        val stateStorage = storagesInstance.storages.stateStorage
-        def loadNode(hash: Array[Byte]): Array[Byte] = stateStorage.getReadOnlyStorage.get(hash).encode
+        def loadNode(hash: Array[Byte]): Array[Byte] = env.everyState.get(hash).encode
         observer.genesisStarting()
-        new GenesisDataLoader(
-          blockchainReader,
-          blockchainWriter,
-          storagesInstance.storages.evmCodeStorage,
-          if observed then new ObservedGenesisStorage(stateStorage, observer) else stateStorage
-        ).loadGenesisData(genesisData(t, gh)).get
-        val loadedRoot = blockchainReader.getBlockHeaderByNumber(0).map(_.stateRoot)
-        observer.ended(loadedRoot.filter(_ == gh.stateRoot).map(_.value), loadNode)
-        if !loadedRoot.contains(gh.stateRoot) then Seq(s"genesis state root $loadedRoot != ${gh.stateRoot}")
+        val genesisLoaded = startFromFixtureGenesis(env, t, genesis)
+        if genesisLoaded.isRight && observed then
+          // the loader ran before the observer could see it: the same state, built again under its eyes
+          val seen = observer.wrap(env.everyState)
+          com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
+            .buildAgain(gh.stateRoot.value.toArray, loadNode, seen.forOwner)
+        observer.ended(genesisLoaded.toOption.map(_ => gh.stateRoot.value), loadNode)
+        if genesisLoaded.isLeft then genesisLoaded.left.toSeq
         else
-          // The loader's header omits fields the fixture's genesis carries (e.g. parentBeaconBlockRoot); the STATE is
-          // what is under test, so the fixture's own genesis header becomes the chain's parent.
-          blockchainWriter.save(genesis, Nil, ChainWeight.zero.increase(gh), saveAsBestBlock = true)
-
           val blockValidation = new BlockValidation(mining, blockchainReader, blockQueue)
           val blockExecution =
             if !observed then

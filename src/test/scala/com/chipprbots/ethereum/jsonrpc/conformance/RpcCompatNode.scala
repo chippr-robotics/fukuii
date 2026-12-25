@@ -19,6 +19,7 @@ import org.json4s.native.JsonMethods.render
 
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceState
 import com.chipprbots.ethereum.consensus.mining.Protocol
@@ -31,7 +32,6 @@ import com.chipprbots.ethereum.jsonrpc.server.controllers.JsonRpcBaseController.
 import com.chipprbots.ethereum.keystore.KeyStore
 import com.chipprbots.ethereum.keystore.KeyStore.KeyStoreError
 import com.chipprbots.ethereum.keystore.Wallet
-import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.ledger.BlockValidation
 import com.chipprbots.ethereum.ledger.HeaderTrustingBlockExecution
 import com.chipprbots.ethereum.ledger.VMImpl
@@ -66,8 +66,8 @@ class RpcCompatNode(using system: ActorSystem, testKit: ActorTestKit) extends Ep
 
   /** Loads the genesis and imports every block of chain.rlp; returns the imported head. */
   def importChain(): Block =
-    GenesisDataLoader.over(blockchainReader, blockchainWriter, storagesInstance.storages).loadGenesisData()
-    if fixtureOnPositions then importInPlace() else importOnHashes()
+    loadGenesis()
+    importBlocks()
     // hive's rpc-compat sends tests/headfcu.json (engine_forkchoiceUpdatedV4) once the chain is in; it names the
     // head, safe and finalized blocks the "safe"/"finalized" vectors read.
     val forkchoice = (parse(RpcCompatNode.resource("headfcu.json")) \ "params")(0)
@@ -77,8 +77,19 @@ class RpcCompatNode(using system: ActorSystem, testKit: ActorTestKit) extends Ep
       .fold(e => throw new IllegalStateException(s"headfcu.json: $e"), identity)
     blockchainReader.getBestBlock.get
 
+  /** The genesis, by the node's loader. The reference with every state readable ([[EveryStateReadable]]) takes it from
+    * a node of its own that loaded it.
+    */
+  def loadGenesis(): Unit = this match
+    case reference: EveryStateReadable =>
+      val loaded = new RpcCompatNode
+      loaded.loadGenesis()
+      reference.startFrom(loaded)
+    case _ =>
+      GenesisDataLoader.over(blockchainReader, blockchainWriter, storagesInstance.storages).loadGenesisData()
+
   /** Each block as the node imports a block: executed on the head, checked, and committed with its state. */
-  private def importInPlace(): Unit =
+  private def importBlocks(): Unit =
     val execution = new HeaderTrustingBlockExecution(
       blockchain,
       blockchainReader,
@@ -92,34 +103,6 @@ class RpcCompatNode(using system: ActorSystem, testKit: ActorTestKit) extends Ep
       execution.executeAndValidateBlocks(List(block), parentWeight, adoptEachBlock = true) match
         case (_, Some(error)) => throw new IllegalStateException(s"block ${block.header.number} not imported: $error")
         case _                => ()
-
-  /** The chain on the hash-keyed layout ([[com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout]]), where the
-    * state of every block stays readable: the reference the suites that compare the two layouts hold the other one to.
-    */
-  private def importOnHashes(): Unit =
-    val blockValidation = new BlockValidation(mining, blockchainReader, blockQueue)
-    val blockExecution = new BlockExecution(
-      blockchain,
-      blockchainReader,
-      blockchainWriter,
-      storagesInstance.storages.evmCodeStorage,
-      mining.blockPreparator,
-      blockValidation
-    )
-    for block <- RpcCompatNode.blocks do
-      val imported = for
-        executed <- blockExecution.executeBlockNoValidationWithRequests(block).left.map(_.describe)
-        (receipts, gasUsed, stateRoot, requests, accessList) = executed
-        _ <- blockValidation.validateBlockAfterExecution(block, stateRoot, receipts, gasUsed).left.map(_.toString)
-        _ <- blockExecution.validateRequestsHash(block, requests).left.map(_.describe)
-        _ <- blockExecution.validateBlockAccessList(block, accessList).left.map(_.describe)
-      yield (receipts, accessList)
-      imported match
-        case Left(error) => throw new IllegalStateException(s"block ${block.header.number} not imported: $error")
-        case Right((receipts, accessList)) =>
-          val parentWeight = blockchainReader.getChainWeightByHash(block.header.parentHash).getOrElse(ChainWeight.zero)
-          blockchainWriter.save(block, receipts, parentWeight.increase(block.header), saveAsBestBlock = true)
-          accessList.foreach(bal => blockchainWriter.storeBlockAccessList(block.header.hash, bal).commit())
 
   lazy val forkChoiceManager: ForkChoiceManager = new ForkChoiceManager(blockchainReader, blockchainWriter)
 
@@ -143,7 +126,7 @@ class RpcCompatNode(using system: ActorSystem, testKit: ActorTestKit) extends Ep
         testKit
           .spawn(Topic[NewPendingTransaction]("pending-tx-topic"), s"rpc-compat-topic-${java.util.UUID.randomUUID()}"),
         blockchainReader = blockchainReader,
-        stateStorage = storagesInstance.storages.stateStorage,
+        readsState = true,
         chainConfig = blockchainConfig
       ),
       s"rpc-compat-ptm-${java.util.UUID.randomUUID()}"
