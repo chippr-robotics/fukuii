@@ -505,7 +505,7 @@ object BlockImporter:
     * For these fetches, and to find the common block of a fork: the peers go on serving everything else. A peer that
     * comes back under a new key is a new one.
     */
-  final private[regular] class DeepBranchPeers(
+  final class DeepBranchPeers(
       capacity: Int = 256,
       now: () => FiniteDuration = () => System.nanoTime().nanos
   ):
@@ -637,7 +637,8 @@ object BlockImporter:
       txPoolHead: TxPoolHead = new TxPoolHead,
       // Spec 023 S5b-2: the node's fence; while it is up a sealed block is refused, loudly, and never kept
       fence: FenceState = FenceState.Never,
-      headerLimits: BranchHeaderLimits = BranchHeaderLimits()
+      headerLimits: BranchHeaderLimits = BranchHeaderLimits(),
+      deepBranchPeers: DeepBranchPeers = new DeepBranchPeers
   ): Behavior[Command] =
     Behaviors.setup { ctx =>
       Behaviors.withTimers { timers =>
@@ -668,7 +669,8 @@ object BlockImporter:
           importLock,
           txPoolHead,
           fence,
-          headerLimits
+          headerLimits,
+          deepBranchPeers
         )
         // Started as it is spawned: a separate start message was what a re-spawned importer never got (#1705).
         logic.starting()
@@ -693,9 +695,14 @@ object BlockImporter:
   /** @param beyondTheFetch
     *   the branch not taken that started the recovery, which has become the heavier and reaches further above the block
     *   it leaves this chain at than the fetcher holds (B-300 g). None: a block that failed, as ever.
+    * @param failedBlock
+    *   the hash of the block whose strikes started it
     */
-  case class StartForkRecovery(failedBlockNumber: BigInt, beyondTheFetch: Option[BranchBeyondTheFetch] = None)
-      extends Command
+  case class StartForkRecovery(
+      failedBlockNumber: BigInt,
+      beyondTheFetch: Option[BranchBeyondTheFetch] = None,
+      failedBlock: Option[ByteString] = None
+  ) extends Command
 
   /** A branch that was not taken, and has become the heavier, whose tip is more blocks above the block it leaves this
     * chain at than the fetcher holds ready (B-300 g). It cannot be fetched whole, and no peer is known for it: the fork
@@ -830,7 +837,8 @@ final private class BlockImporterLogic(
     importLock: ImportLock,
     txPoolHead: TxPoolHead,
     fence: FenceState,
-    headerLimits: BlockImporter.BranchHeaderLimits
+    headerLimits: BlockImporter.BranchHeaderLimits,
+    deepBranchPeers: BlockImporter.DeepBranchPeers
 ):
   import BlockImporter.*
   import configBuilder.*
@@ -867,11 +875,20 @@ final private class BlockImporterLogic(
   private var nodesDuringImport: Vector[Seq[ByteString]] = Vector.empty
   private var unknownParentStrikes: Map[ByteString, Int] = Map.empty
 
-  // The blocks a fork recovery was already started for, on the unified state layout (spec 018 C4e part 6). Nothing is
+  // The blocks a fork recovery was already made for, on the unified state layout (spec 018 C4e part 6). Nothing is
   // rewound there, so a block that fails for another reason than a fork (it is invalid, or a chain weight is missing)
   // fails again after the recovery: it is recovered for once, and said as what it is after that. Cleared with the
   // strikes when the block is imported.
+  //
+  // Made, not asked for (herald, #2500): recorded only where the common block was found and the branch is fetched from
+  // it, to be weighed as it arrives. A recovery that ends in any other way has not judged the block's branch, or not
+  // for good, and is made again when the block has failed as often again: one with no peer to make it with, one that
+  // found no common block or was dropped while another ran, and every branch beyond the fetch or below the records,
+  // whose headers may not have come and which is judged again after a while. What peers can cost this node by that is
+  // bounded there ([[DeepBranchPeers]], [[DeepBranchTries]]).
   private var forkRecoveredFor: Set[ByteString] = Set.empty
+  // The block the recovery that runs was started for, by its strikes
+  private var recoveringFor: Option[ByteString] = None
 
   /** The block the import last stopped at on a fault of this node's own state, and how often in a row (spec 018 Track
     * C, C4b): cleared by any block that is imported.
@@ -935,7 +952,6 @@ final private class BlockImporterLogic(
   private var deepBranchEnded: Option[BlockFetcher.BranchFetchEnded.Why] = None
   private val deepBranchTries = new DeepBranchTries
   private val branchHeadersKept = new BranchHeadersKept(headerLimits.followed)
-  private val deepBranchPeers = new DeepBranchPeers
   private val BadBlockEvictionThreshold = 3
   private val ForkDetectThreshold = 5
 
@@ -1172,7 +1188,8 @@ final private class BlockImporterLogic(
       // a recovery is under way: it would drop the deep branch being fetched to look for the same fork again (T362)
       case _: StartForkRecovery if deepBranch.isDefined => Behaviors.same
 
-      case StartForkRecovery(failedBlockNumber, beyondTheFetch) =>
+      case StartForkRecovery(failedBlockNumber, beyondTheFetch, failedBlock) =>
+        recoveringFor = failedBlock
         handleForkRecovery(failedBlockNumber, beyondTheFetch, state)
 
       case _ => Behaviors.same
@@ -2125,7 +2142,7 @@ final private class BlockImporterLogic(
 
   /** A block of a batch failed, or hangs from a block this node lacks: a strike against it, by its hash. At
     * [[BadBlockEvictionThreshold]] the peer that serves it is evicted; at [[ForkDetectThreshold]] a fork recovery is
-    * started, once per block on the unified layout.
+    * started, on the unified layout until one was made for the block ([[forkRecoveredFor]]).
     */
   private def struck(failedBlock: Block, err: Any): Unit =
     // An orphan batch is a gap of ours, to be fetched: a warning, not an error (B-007).
@@ -2172,7 +2189,6 @@ final private class BlockImporterLogic(
       // strikes start again at every recovery (forge)
       unknownParentStrikes -= failedBlock.hash.value
     else if strikes >= ForkDetectThreshold then
-      if blockchainWriter.holdsStateInPlace then forkRecoveredFor += failedBlock.hash.value
       val ourHashAtHeight = blockchainReader
         .getBlockHeaderByNumber(failedBlock.number.value)
         .map(h => ByteStringUtils.hash2string(h.hash.value))
@@ -2184,7 +2200,7 @@ final private class BlockImporterLogic(
           s"Received parent hash: ${ByteStringUtils.hash2string(failedBlock.header.parentHash.value)}. " +
           "Triggering chain rollback and header re-sync."
       )
-      selfRef ! StartForkRecovery(failedBlock.number.value)
+      selfRef ! StartForkRecovery(failedBlock.number.value, failedBlock = Some(failedBlock.hash.value))
 
   /** A batch moved the head (`move`): told as core-geth tells what its downloader inserts ([[tellBatchImported]]), the
     * blocks moved onto cleared of their strikes, and the new head reported as progress. Returns `importedBlocks` with
@@ -3385,6 +3401,7 @@ final private class BlockImporterLogic(
               capturedBest,
               snapPivot
             )
+            forkRecoveredFor ++= recoveringFor
             fetcher ! BlockFetcher.InvalidateBlocksFrom(
               lca + 1,
               "SYNC-FORK: fetch from the common block",

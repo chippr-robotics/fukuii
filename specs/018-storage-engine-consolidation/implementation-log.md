@@ -4628,6 +4628,12 @@ a branch is followed by itself, under a cap in bytes. Below the records, and ove
   lower than this node (asked for this node's, it was blacklisted for a short answer), and with no other it answers
   `PeersPassedOver`. The importer then goes on from its head: it takes in no block while a resolver runs, so one that
   waited for the skip to end would have stopped it, and its miner's blocks, for up to 30 minutes.
+- **A branch that was not judged is looked at again** (herald, #2500). The block that failed was remembered as recovered
+  for when its recovery was asked for, and a remembered block gets no other. After `PeersPassedOver` the same fork was so
+  never resolved again, not even once the skip had ended. It is remembered now only where the common block was found and
+  the branch is fetched from it to be weighed (`forkRecoveredFor`). Every other end leaves it out: no peer or no common
+  block, a resolver that stopped, headers or blocks that did not come, a branch undecided or refused for a while. The
+  next recovery takes five more failures of the block, and the skips and `DeepBranchTries` bound what it can cost.
 - **The long allowance is for a branch on its way** (`DeepForkWeight.onTrackWithin`): past 8,192 headers the fetch goes on
   only while what is missing is less than the headers left would add, at the branch's last or mean difficulty. The headers
   that hold the fetch on are so mined, at a difficulty that would do.
