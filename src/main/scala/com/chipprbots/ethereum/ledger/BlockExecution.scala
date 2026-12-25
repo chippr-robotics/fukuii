@@ -439,8 +439,8 @@ class BlockExecution(
     // `persist()` flushes to the wrapped storage and `persistState` ends up calling it. That part
     // was wrong: `persistState` goes through `InMemorySimpleMapProxy.persist` and the trie's
     // `updateNodesInStorage`, which only fills the buffer. `MptStorage.persist()` is called by
-    // genesis loading, never by block execution, so
-    // a read-only buffer stays in memory (`executeForPending` and the PoW generator rely on that).
+    // genesis loading, never by block execution, so a read-only buffer stays in memory
+    // (`executeForPending` and the PoW generator rely on that).
     // On the hash store this path still uses the writable backing in both modes; we get
     // idempotence because the MPT hash is deterministic given the same inputs.
     //

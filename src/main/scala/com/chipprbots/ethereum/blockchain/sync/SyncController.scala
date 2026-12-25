@@ -1005,9 +1005,9 @@ object SyncController:
     // sync and its importers, the bootstraps, the recoveries, the backfill, the audit) and the passes beside them (the
     // history prune first, then the chain-weight pass), and answers once
     //   - every stopped child has terminated (its death-watch),
-    //   - the writes they ran off their threads have returned (`offActorWrites.drained`: the healed-node flush, the
-    //     frontier walk, the account trie, the storage batches, the excluded-set sweeps, the done
-    //     markers' compaction, the audit's repairs),
+    //   - the writes they ran off their threads have returned (`offActorWrites.drained`: the frontier walk, the
+    //     account trie, the storage batches, the excluded-set sweeps, the done markers' compaction, the audit's
+    //     repairs),
     //   - the holder of the import lock has ended (`ImportLock.barrier`: the mutex is FIFO), and
     //   - the chain-weight pass and the prune have ended (their cancels complete when their step under way has).
     // The wait is bounded (`pauseQuiesceTimeout`): at the bound it is given up, said at ERROR, and no `Paused` is

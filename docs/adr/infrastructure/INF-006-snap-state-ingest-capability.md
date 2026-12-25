@@ -150,7 +150,7 @@ execution store on either scheme (FR-045).
 
 ### 4. The exporter is the durability boundary (FR-044): the property, and what the code does today
 
-> **Superseded by spec 018 C8a (0.17.0).** `PathToHashExporter`, its publish and the Hash scheme are deleted: execution
+> **Superseded by spec 018 C8a (1.0.0).** `PathToHashExporter`, its publish and the Hash scheme are deleted: execution
 > reads the position rows SNAP writes. The boundary is now the hand-off's one synced batch (`SyncHandoff.commit`, which
 > writes the anchor and `snapSyncDone` together, after every row). The text below is the record of 0.9.0 to 0.16.x.
 
