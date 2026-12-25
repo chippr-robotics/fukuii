@@ -110,7 +110,15 @@ class BlockFetcher(
   private def branchGivenUp(state: BlockFetcherState, why: BranchFetchEnded.Why): BlockFetcherState =
     followedFor.foreach((tip, replyTo) => replyTo ! BranchFetchEnded(tip, why))
     followedFor = None
-    log.warn("[SYNC-FORK] The fetch of a deep branch is given up ({}): its blocks are dropped", why)
+    log.warn(
+      "[SYNC-FORK] The fetch of a deep branch is given up ({}): {}. Its blocks are dropped",
+      why,
+      state.following.fold("-") { branch =>
+        s"${branch.arrived} of its ${branch.blocks} blocks arrived, ${branch.bytes} of at most ${branch.maxBytes} " +
+          s"bytes, and peer ${branch.lastPeer.fold("-")(_.value)} answered last"
+      }
+    )
+    RegularSyncMetrics.incrementDeepBranchFetches(why.toString)
     invalidating(state)(s => s.invalidateBlocksFrom(s.lowestBlock, None)._2)
 
   override def onMessage(message: FetchCommand): Behavior[FetchCommand] =
@@ -396,7 +404,9 @@ class BlockFetcher(
           state.nextDispatchBlock,
           state.knownTop
         )
-        val stalled = state.waitingHeaders.nonEmpty &&
+        // whether or not all its blocks are here: the importer picks them within a moment, unless it has forgotten the
+        // branch, and would then wait for this fetch to end while it is waited for (herald, #2497)
+        val stalled =
           state.following.exists(_.stalled(monotonicNow(), syncConfig.peerResponseTimeout))
         fetchBlocks(if stalled then branchGivenUp(state, BranchFetchEnded.Why.Stalled) else state)
 
@@ -439,7 +449,11 @@ class BlockFetcher(
           if state.following.isEmpty then fetchBlocks(newState)
           else
             val counted =
-              newState.countedForTheBranch(newState.readyBlocks.drop(state.readyBlocks.size), monotonicNow())
+              newState.countedForTheBranch(
+                newState.readyBlocks.drop(state.readyBlocks.size),
+                monotonicNow(),
+                Some(peer.id)
+              )
             fetchBlocks(
               if counted.following.exists(_.overTheCap) then branchGivenUp(counted, BranchFetchEnded.Why.OverTheCap)
               else counted
@@ -695,7 +709,9 @@ class BlockFetcher(
     pickResult
       .tap { case (blocks, _) =>
         replyTo ! PickedBlocks(blocks)
-        if followedFor.exists((tip, _) => blocks.last.hash == tip) then followedFor = None
+        if followedFor.exists((tip, _) => blocks.last.hash == tip) then
+          followedFor = None
+          RegularSyncMetrics.incrementDeepBranchFetches("Picked")
       }
       .fold(state)(_._2)
 
@@ -713,8 +729,15 @@ class BlockFetcher(
   private def fetchBlocks(state: BlockFetcherState): Behavior[FetchCommand] =
     // whatever cleared the queues ended the fetch of a deep branch with them, and the importer waits for it (T362)
     if state.following.isEmpty then
-      followedFor.foreach((tip, replyTo) => replyTo ! BranchFetchEnded(tip, BranchFetchEnded.Why.Dropped))
+      followedFor.foreach { (tip, replyTo) =>
+        replyTo ! BranchFetchEnded(tip, BranchFetchEnded.Why.Dropped)
+        RegularSyncMetrics.incrementDeepBranchFetches(BranchFetchEnded.Why.Dropped.toString)
+      }
       followedFor = None
+    RegularSyncMetrics.setDeepBranch(
+      state.following.fold(0L)(_.bytes),
+      state.following.fold(0)(branch => branch.blocks - branch.arrived)
+    )
     log.debug(
       "[RegularSync] state=ready:{} waiting:{} inFlight:{} toIgnore:{} fetchingBodies:{} nextDispatch:{}",
       state.readyBlocks.size,

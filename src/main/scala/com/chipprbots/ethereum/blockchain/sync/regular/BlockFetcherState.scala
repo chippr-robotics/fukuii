@@ -111,13 +111,16 @@ case class BlockFetcherState(
       )
       .withPossibleNewTopAt(tip.number.value)
 
-  /** `blocks` of the branch being fetched arrived at `now`: their bytes are counted against its bound. */
-  def countedForTheBranch(blocks: Seq[Block], now: FiniteDuration): BlockFetcherState =
-    if blocks.isEmpty then this
-    else
-      copy(following =
-        following.map(f => f.copy(bytes = f.bytes + blocks.iterator.map(Block.size).sum, progressAt = now))
+  /** `blocks` of the branch being fetched arrived at `now`, from `peer`: their bytes are counted against its bound. */
+  def countedForTheBranch(blocks: Seq[Block], now: FiniteDuration, peer: Option[PeerId] = None): BlockFetcherState =
+    copy(following = following.map { f =>
+      f.copy(
+        bytes = f.bytes + blocks.iterator.map(Block.size).sum,
+        arrived = f.arrived + blocks.size,
+        progressAt = if blocks.isEmpty then f.progressAt else now,
+        lastPeer = peer.orElse(f.lastPeer)
       )
+    })
 
   /** An announced block is handed to the importer: it is the last block, until the importer says otherwise. */
   def handedOver(nr: BigInt): BlockFetcherState =
@@ -502,6 +505,10 @@ object BlockFetcherState:
     *   the bytes of those that arrived
     * @param startedAt
     *   when it was begun, and `progressAt` when a block of it last arrived: a monotonic clock's readings
+    * @param arrived
+    *   how many of its blocks arrived
+    * @param lastPeer
+    *   who answered last, with blocks of it or with none
     */
   final case class FollowedBranch(
       tip: com.chipprbots.ethereum.domain.BlockHash,
@@ -509,7 +516,9 @@ object BlockFetcherState:
       maxBytes: Long,
       bytes: Long,
       startedAt: FiniteDuration,
-      progressAt: FiniteDuration
+      progressAt: FiniteDuration,
+      arrived: Int = 0,
+      lastPeer: Option[PeerId] = None
   ):
     def overTheCap: Boolean = bytes > maxBytes
 

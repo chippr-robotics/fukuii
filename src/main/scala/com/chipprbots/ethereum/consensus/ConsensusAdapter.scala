@@ -38,6 +38,7 @@ import com.chipprbots.ethereum.consensus.Consensus.KeptCurrentBestBranch
 import com.chipprbots.ethereum.consensus.Consensus.SelectedNewBestBranch
 import com.chipprbots.ethereum.consensus.Consensus.SelectedNewBestBranchPartially
 import com.chipprbots.ethereum.consensus.engine.InvalidChainReporter
+import com.chipprbots.ethereum.consensus.pow.EthashSealPrewarm
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.HeaderParentNotFoundError
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource.RocksDbDataSourceClosedException
 import com.chipprbots.ethereum.db.storage.pathstate.HeldStateIncomplete
@@ -426,6 +427,34 @@ class ConsensusAdapter(
     toldTheFeed("a branch out of reach")(
       _.notJudgedHeaders(headers, fault, blockValidation.firstInvalidHeaderOfNotJudged)
     )
+
+  /** [[branchOutOfReach]], of headers already found valid ([[firstInvalidHeaderAbove]]): they are weighed, and not
+    * validated again under the import lock (T362; forge).
+    */
+  def validBranchOutOfReach(headers: List[BlockHeader], fault: StateFault): Unit =
+    toldTheFeed("a branch out of reach")(_.notJudgedHeaders(headers, fault, _ => None))
+
+  /** The first of `headers`, on `parent`, that is not valid, with why: as [[firstInvalidHeaderOf]], the seals checked
+    * in parallel where the prewarm applies (B-1049). Reads only, and needs no lock.
+    */
+  def firstInvalidHeaderAbove(parent: BlockHeader, headers: List[BlockHeader])(implicit
+      blockchainConfig: BlockchainConfig
+  ): Option[(BlockHeader, String)] =
+    blockValidation.firstInvalidHeaderAbove(
+      parent,
+      headers,
+      new BlockValidation.SealsAhead:
+        def begin(of: Seq[BlockHeader]): Unit = EthashSealPrewarm.shared.prewarm(of): Unit
+        def end(of: Seq[BlockHeader]): Unit = EthashSealPrewarm.shared.release(of)
+    )
+
+  /** The first of `headers`, on `parent`, that is not valid by the rules that need no seal, with why
+    * ([[BlockValidation.firstHeaderAgainstTheRules]]).
+    */
+  def firstHeaderAgainstTheRules(parent: BlockHeader, headers: List[BlockHeader])(implicit
+      blockchainConfig: BlockchainConfig
+  ): Option[(BlockHeader, String)] =
+    blockValidation.firstHeaderAgainstTheRules(parent, headers)
 
   /** A proof-of-work branch, known by its `headers` from the block above the one it stands on, whose fork choice could
     * not be made: the chain weight of that block is not stored (`BranchResolution.withoutForkWeight`, B-385). No

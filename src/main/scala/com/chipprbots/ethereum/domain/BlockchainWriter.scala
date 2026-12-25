@@ -40,6 +40,11 @@ class BlockchainWriter(
   /** Whether this node holds its state on the unified layout, where the head moves with the state or not at all. */
   def holdsStateInPlace: Boolean = pathState.isDefined
 
+  /** Whether this node is an archive: it keeps the history of its state, and waits for its operator where it cannot
+    * follow its chain.
+    */
+  def keepsHistory: Boolean = pathState.exists(_.keepsHistory)
+
   /** The position store's repairs, where this node holds its state on the unified layout: what the importer's on-demand
     * fetch writes through (spec 018 C5b, data-model 7.5).
     */

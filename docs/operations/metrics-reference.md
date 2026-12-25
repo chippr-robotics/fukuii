@@ -261,7 +261,7 @@ defined in code but only appear on `/metrics` after their emitting subsystem fir
 
 | Family | Emitting subsystem | Examples | Surfaced in |
 |--------|--------------------|----------|-------------|
-| `app_regularsync_*` | Regular (full) sync block import | `block_current_number_gauge`, `block_bestKnown_number_gauge`, `blocks_imported_total`, `reorg_total`, `reorg_last_depth_gauge`, `blocks_propagation_timer{blocktype=}` | Node Health: Current Block, Blocks Behind, Block height, Import rate |
+| `app_regularsync_*` | Regular (full) sync block import | `block_current_number_gauge`, `block_bestKnown_number_gauge`, `blocks_imported_total`, `reorg_total`, `reorg_last_depth_gauge`, `blocks_propagation_timer{blocktype=}`; while a proof-of-work branch of more than 512 blocks is followed: `deepbranch_headers_gauge`, `deepbranch_bytes_gauge`, `deepbranch_blocks_missing_gauge`, `deepbranch_fetches_total{ended=}` (`Picked`, `OverTheCap`, `Stalled`, `Dropped`) | Node Health: Current Block, Blocks Behind, Block height, Import rate |
 | `app_sync_block_*` | Per-imported-block stats | `number`, `gasUsed`/`gasLimit`, `transactions`, `uncles`, `difficulty`, `timeBetweenParent_seconds` | Node Health: Block time, Transactions/Gas per block |
 | `app_chain_mess_*` | ECBP-1100 (MESS) reorg arbitration | `rejected_total`, `accepted_total`, `gravity_gauge` | — |
 | `app_mining_*` | Internal Ethash miner | `minedblocks_evaluation_timer` | — |

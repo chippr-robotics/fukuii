@@ -92,8 +92,10 @@ class DeepForkWeightSpec extends AnyWordSpec with Matchers:
       // but not strictly the heavier: no block of it is fetched for that (T362)
       val byTheRule = weigher(forkChoice = new PowForkChoice(_ => false, PowForkChoiceSpec.NoCoin))
       byTheRule.strictlyHeavier(lower) shouldBe Some(false)
-      byTheRule.verdictOfStrictlyHeavier(lower) shouldBe BeyondReachVerdict.NotHeavier
-      byTheRule.verdictOfStrictlyHeavier(theirs) shouldBe BeyondReachVerdict.Heavier
+      byTheRule.strictlyOutweighs(lower) shouldBe false
+      byTheRule.strictlyOutweighs(theirs) shouldBe true
+      byTheRule.heavierByBlocks(lower) shouldBe Some(BigInt(0))
+      byTheRule.heavierByBlocks(theirs) shouldBe Some(BigInt(1))
       // as before B-284
       weigher().verdict(lower) shouldBe BeyondReachVerdict.NotHeavier
       // Five blocks: the head's weight and height, a tie only a coin decides. Never the heavier, whatever the coin

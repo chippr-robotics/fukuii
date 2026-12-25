@@ -50,6 +50,17 @@ object RegularSyncMetrics extends MetricsContainer:
   final private val PivotFloorGapRepeatsCounter =
     metrics.registry.counter("regularsync.pivot.floor.gap.repeats.total")
 
+  // T362: the branch longer than the fetcher holds ready that is being followed. The headers fetched of it, kept for the
+  // next try too; the bytes of its blocks that arrived, and how many blocks are missing, 0 while none is fetched; and
+  // how the fetches of its blocks ended (Picked, OverTheCap, Stalled, Dropped)
+  final private val DeepBranchHeaders = new AtomicDouble(0d)
+  metrics.registry.gauge("regularsync.deepbranch.headers.gauge", DeepBranchHeaders)
+  final private val DeepBranchBytes = new AtomicDouble(0d)
+  metrics.registry.gauge("regularsync.deepbranch.bytes.gauge", DeepBranchBytes)
+  final private val DeepBranchBlocksMissing = new AtomicDouble(0d)
+  metrics.registry.gauge("regularsync.deepbranch.blocks.missing.gauge", DeepBranchBlocksMissing)
+  final private val DeepBranchFetchesCounter = "regularsync.deepbranch.fetches.total"
+
   // #1705 (beacon): how long a starting importer has waited for the import lock so far; 0 while none waits.
   final private val ImportLockWaitSeconds = new AtomicDouble(0d)
   metrics.registry.gauge("regularsync.import.lock.wait.seconds.gauge", ImportLockWaitSeconds)
@@ -133,6 +144,13 @@ object RegularSyncMetrics extends MetricsContainer:
 
   def incrementPivotFloorGapRepeats(): Unit = PivotFloorGapRepeatsCounter.increment()
   private[regular] def pivotFloorGapRepeatsTotal: Double = PivotFloorGapRepeatsCounter.count()
+
+  def setDeepBranchHeaders(count: Int): Unit = DeepBranchHeaders.set(count.toDouble)
+  def setDeepBranch(bytes: Long, blocksMissing: Int): Unit =
+    DeepBranchBytes.set(bytes.toDouble)
+    DeepBranchBlocksMissing.set(blocksMissing.toDouble)
+  def incrementDeepBranchFetches(ended: String): Unit =
+    metrics.registry.counter(DeepBranchFetchesCounter, "ended", ended).increment()
 
   def setImportLockWaitSeconds(seconds: Double): Unit = ImportLockWaitSeconds.set(seconds)
 

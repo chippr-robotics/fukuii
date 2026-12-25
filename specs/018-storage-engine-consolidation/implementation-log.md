@@ -4568,12 +4568,44 @@ a branch is followed by itself, under a cap in bytes. Below the records, and ove
   and goes on from its head. Over the cap the branch is refused at once and, by its first block, not fetched again until
   the node starts again; fetched three times and not followed, it is refused too.
 - **The reorganisation is the one there was** (`ConsensusImpl`, `commitInPlaceAtTheCap`): nothing of it, of the records or
-  of a stored format changed. A crash before it leaves the head where it was: what was fetched is in memory only.
+  of a stored format changed. A crash before it leaves the head where it was: what was fetched is in memory only. A crash
+  during it leaves what the last synced write left, since each write moves the anchor, the best block and the index
+  together: a valid head anywhere from the old head down to the fork and up to the branch's tip. It is not one atomic
+  step, and was wrongly called so. `ReorgBlockhashParitySpec` ("whose adoption is killed after any of its writes")
+  kills it after every write on the three ways it is made (on layers, at the cap, an archive below its view reach), starts
+  the node again and offers both chains: 9 blocks down and 10 up. Not tested: a kill during a branch of thousands of
+  blocks, and a loss of power. Both are for the live gate.
 - **Modes.** Any mode on proof of work, by one code path. On a basic node (512 records) it is a fork within them whose
   branch reaches more than 512 blocks above: it cost the node its state, and no longer does. Under a consensus layer
   nothing changes: no branch is the heavier there, and the path is refused by name (`followsConsensusLayer`).
 - **A tie is no end of the headers.** The escalation's fetch stops at a tie the fork choice's rule takes (a lower tip); it
   now goes on, since the next header may make the branch the heavier. One that ends in a tie is refused, as before.
-- **Left as they are.** The header cap: a branch that does not outweigh the head within 8,192 headers is not followed. With
+- **Left as they are.** With
   MESS on (off on ETC and Mordor) the headers stop where they outweigh by weight, which may be before MESS takes them. A
   node whose weights are estimates cannot show a branch the heavier, and refuses it.
+
+**Review of #2497 (herald, forge).** What changed:
+
+- **The headers' fetch cannot be held** (H2). An answer is cut to what was asked for; the peer has to give 20 headers a
+  second after a grace of three response timeouts, which bounds the fetch of 8,192 to 679 s; and what it gave is kept (one
+  branch, 8,192 headers), so that the next fetch goes on from it, with any peer that has the last of them. How many of
+  them had valid seals is kept too. The rules that need no seal are checked on each answer.
+- **Judged outside the import lock** (F3). The seals are checked in parallel by the prewarm of B-1049, 1,024 at a time,
+  since it holds 4,096 and drops the oldest. The lock is taken to compare and hand over, or to tell the feed, which does
+  not validate those headers a second time (`validBranchOutOfReach`).
+- **A margin of 64 blocks** (F2), not the peer's tip: more blocks than needed count against the bytes. A branch that is
+  outweighed when it is there because this node's miner was faster costs no try, and what was picked is resolved by the
+  import's own fork choice, against the head as it is.
+- **More headers than are followed** (F1). A hold ends as soon as the head outweighs the refused branch, so one at 8,192
+  headers that do not outweigh the head would end at the next block. An archive therefore goes on to 73,728 headers (the
+  most records, and 8,192) and holds once the branch is the heavier, with the header limit in the reason. Short of that
+  nothing is decided, and it is said at ERROR. A basic node stops at 8,192, as before, with that line.
+- **Refused branches** (H3, H4): the 16 met last, each with its own tries. The first answer of headers tells which branch it
+  is: one the escalation was told of less than 15 minutes ago is not fetched, validated or told again.
+- **The resolution of a deep branch ends with its fetch** (H1), whatever is imported meanwhile, and the fetcher gives a
+  branch up also when all its blocks are there and none asks for them.
+- **A fork below the records** (F6) is known before any header is asked for: the common block is found first. The headers
+  are fetched all the same, within the same bounds, because the wait (or the clear) is for a branch that is the heavier,
+  and only they show it. No block of it is ever asked for.
+- **Real headers** (F4): Mordor's blocks 5 on, with their difficulties and seals, are followed off a lighter chain by the
+  rules of a Mordor node, and refused with one seal or one difficulty altered.

@@ -11,6 +11,7 @@ import org.apache.pekko.actor.typed.scaladsl.adapter.*
 import org.apache.pekko.testkit.TestActor
 import org.apache.pekko.testkit.TestActor.AutoPilot
 import org.apache.pekko.testkit.TestProbe
+import org.apache.pekko.util.ByteString
 
 import cats.data.NonEmptyList
 import cats.effect.IO
@@ -23,15 +24,19 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Mocks.MockValidatorsAlwaysSucceed
+import com.chipprbots.ethereum.blockchain.data.GenesisData
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
 import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
 import com.chipprbots.ethereum.blockchain.sync.PeersClient
 import com.chipprbots.ethereum.blockchain.sync.fast.FastSyncBranchResolverActor
 import com.chipprbots.ethereum.blockchain.sync.regular.RegularSync.ProgressProtocol.StartingFrom
+import com.chipprbots.ethereum.blockchain.sync.snap.PowHeaderFixtures
 import com.chipprbots.ethereum.consensus.ReorgBlockhashParitySpec
 import com.chipprbots.ethereum.consensus.engine.DesignatedHead
 import com.chipprbots.ethereum.consensus.mining.GetBlockHeaderByHash
+import com.chipprbots.ethereum.consensus.mining.Protocol
 import com.chipprbots.ethereum.consensus.mining.TestMining
+import com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.HeaderPoWError
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderValid
@@ -40,8 +45,10 @@ import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
 import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
 import com.chipprbots.ethereum.domain.Block
+import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
+import com.chipprbots.ethereum.domain.Difficulty
 import com.chipprbots.ethereum.jsonrpc.NewBlockImported
 import com.chipprbots.ethereum.ledger.BranchResolution
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
@@ -93,16 +100,31 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
       invalid: Option[BlockHash] = None,
       followsConsensusLayer: Boolean = false,
       withoutBodies: Boolean = false,
-      onlyBodies: Boolean = false
+      onlyBodies: Boolean = false,
+      // how many bodies are served before the peers have none to give, until it is raised
+      bodiesAtFirst: Int = Int.MaxValue,
+      headerLimits: BlockImporter.BranchHeaderLimits = BlockImporter.BranchHeaderLimits(),
+      // on Mordor's genesis, with its configuration
+      onMordor: Boolean = false,
+      // the headers are checked by the rules of a proof-of-work node: difficulty, seal and all
+      realRules: Boolean = false,
+      answerWithin: FiniteDuration = 20.seconds
   ):
+    val bodiesServed: AtomicInteger = new AtomicInteger(bodiesAtFirst)
     val node: kit.Node =
       new kit.Node(guard = true, state, Some(source), restart):
-        override lazy val mining: TestMining = buildTestMining().withValidators(new HeaderRejected(invalid)).withVM(vm)
+        override lazy val mining: TestMining = buildTestMining()
+          .withValidators(if realRules then ValidatorsExecutor(Protocol.PoW) else new HeaderRejected(invalid))
+          .withVM(vm)
+        implicit override lazy val blockchainConfig: BlockchainConfig =
+          if onMordor then PowHeaderFixtures.mordorConfig else super.blockchainConfig
+        override protected def genesisData: GenesisData =
+          if onMordor then ArchiveDeepReorgSpec.MordorGenesis else super.genesisData
         override lazy val syncConfig: SyncConfig =
           SyncConfig(com.chipprbots.ethereum.utils.Config.config).copy(
             maxReadyBlocksQueueSize = readyBlocks,
             maxDeepBranchBytes = deepBytes,
-            peerResponseTimeout = if withoutBodies then 100.millis else 20.seconds
+            peerResponseTimeout = if withoutBodies then 100.millis else answerWithin
           )
     given system: ActorSystem = node.classicSystem
     val fetcher: TestProbe = TestProbe()
@@ -119,11 +141,13 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
     val bodiesAsked: AtomicInteger = new AtomicInteger
     val blamed: AtomicReference[Vector[PeerId]] = new AtomicReference(Vector.empty)
     private val lock = ImportLock()
-    private lazy val fetcherRef: TypedActorRef[BlockFetcher.FetchCommand] = served match
+    lazy val fetcherRef: TypedActorRef[BlockFetcher.FetchCommand] = served match
       case None => fetcher.ref.toTyped
       case Some(blocks) =>
         val peersClient = TestProbe()
-        peersClient.setAutoPilot(new Serving(blocks, peer, bodiesAsked, blamed, withoutBodies, onlyBodies))
+        peersClient.setAutoPilot(
+          new Serving(blocks, peer, bodiesAsked, blamed, withoutBodies, onlyBodies, bodiesServed)
+        )
         system.spawn(
           BlockFetcher(
             peersClient.ref.toTyped,
@@ -159,7 +183,8 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
         node,
         reorgState = node.blockchain,
         exhausts = new BlockImporter.ExhaustCount,
-        importLock = lock
+        importLock = lock,
+        headerLimits = headerLimits
       ),
       "importer"
     )
@@ -188,15 +213,15 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
       answersHeadersUntil(branch)(node.archiveHolds.get.held.nonEmpty)
 
     /** Answers them until `done`: how many headers were served. */
-    def answersHeadersUntil(branch: Vector[BlockHeader])(done: => Boolean): Int =
-      answersHeaders(branch)(_ => done)
+    def answersHeadersUntil(branch: Vector[BlockHeader], above: Int = Fork)(done: => Boolean): Int =
+      answersHeaders(branch, above)(_ => done)
 
     /** Answers them until none is asked for, and what was fetched is judged: how many headers were served. */
-    def answersHeadersWhileAsked(branch: Vector[BlockHeader]): Int =
-      answersHeaders(branch)(quiet => quiet >= 8 && lock.guardAs("the test")(IO.unit).as(true).unsafeRunSync())
+    def answersHeadersWhileAsked(branch: Vector[BlockHeader], above: Int = Fork): Int =
+      answersHeaders(branch, above)(quiet => quiet >= 8 && lock.guardAs("the test")(IO.unit).as(true).unsafeRunSync())
 
     // `done` is told how many times in a row nothing was asked
-    private def answersHeaders(branch: Vector[BlockHeader])(done: Int => Boolean): Int =
+    private def answersHeaders(branch: Vector[BlockHeader], above: Int)(done: Int => Boolean): Int =
       var served = 0
       var quiet = 0
       val deadline = System.nanoTime() + 120.seconds.toNanos
@@ -214,7 +239,7 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
             case SubscribeCmd(MessageClassifier(codes, _), subscriber) if codes.contains(Codes.BlockHeadersCode) =>
               subscriber
           }
-          val from = (request.block.left.toOption.get - Fork - 1).toInt
+          val from = (request.block.left.toOption.get - above - 1).toInt
           val headers = branch.slice(from, from + request.maxHeaders.toInt)
           served += headers.size
           answerTo ! MessageFromPeer(BlockHeaders(request.requestId, headers), to)
@@ -239,6 +264,8 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
       }
 
     def head: BigInt = node.blockchainReader.getBestBlockNumber
+    def weightOfTheHead: BigInt =
+      node.blockchainReader.getChainWeightByHash(node.bestHash).get.totalDifficulty.value
     def historyFrom: Option[BigInt] = storages.appStateStorage.getArchiveStart().map(_.number)
     def stop(): Unit =
       val _ = Await.result(system.terminate(), 30.seconds)
@@ -250,7 +277,8 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
       bodiesAsked: AtomicInteger,
       blamed: AtomicReference[Vector[PeerId]],
       withoutBodies: Boolean,
-      onlyBodies: Boolean
+      onlyBodies: Boolean,
+      toServe: AtomicInteger
   ) extends AutoPilot:
     private val byHash = blocks.map(block => block.hash.value -> block.body).toMap
     def run(sender: ActorRef, message: Any): AutoPilot =
@@ -260,10 +288,9 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
           replyTo ! PeersClient.Response(peer, BlockHeaders(id, if onlyBodies then Nil else headers))
         case PeersClient.Request(GetBlockBodies(id, hashes), _, _, replyTo) =>
           bodiesAsked.addAndGet(hashes.size)
-          replyTo ! PeersClient.Response(
-            peer,
-            BlockBodies(id, if withoutBodies then Nil else hashes.flatMap(byHash.get))
-          )
+          val bodies = if withoutBodies then Nil else hashes.flatMap(byHash.get).take(toServe.get)
+          if toServe.get != Int.MaxValue then toServe.addAndGet(-bodies.size): Unit
+          replyTo ! PeersClient.Response(peer, BlockBodies(id, bodies))
         case PeersClient.BlacklistPeer(of, _) => blamed.updateAndGet(_ :+ of): Unit
         case _                                => ()
       TestActor.KeepRunning
@@ -329,6 +356,9 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
   /** An archive (or another node) on its own chain, and the branch that leaves it: nothing refused yet. */
   private class Chains(branchFrom: Int = Fork, branchBlocks: Int = BranchBlocks, own: Int = OwnBlocks):
     private val oracle = new kit.Oracle
+
+    /** The next block of its own chain, as its miner seals one. */
+    def mined(on: Block): Block = oracle.extendCanonical(on, 1, difficulty = Weight).head
     val chain: List[Block] = oracle.extendCanonical(oracle.genesis, own, difficulty = Weight)
     val branch: List[Block] = oracle.extendSide(chain(branchFrom - 1), branchBlocks, difficulty = Weight, tag = 0x61)
     val headers: Vector[BlockHeader] = branch.map(_.header).toVector
@@ -338,6 +368,48 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
       chain.grouped(100).foreach(started.node.importAll)
       started.head shouldBe BigInt(own)
       started
+
+  /** Mordor's first blocks, real ones with their seals ([[PowHeaderFixtures]]), and a node on another chain above the
+    * first [[Shared]] of them, a lighter one that its own miner made and no rule was asked about.
+    */
+  private class OnMordor:
+    val Shared = 4
+    private val mordorBlocks: Vector[Block] = PowHeaderFixtures.fromGenesis.tail
+      .takeWhile(h => h.transactionsRoot.value == BlockHeader.EmptyMpt && h.ommersHash.value == BlockHeader.EmptyOmmers)
+      .map(Block(_, BlockBody(Nil, Nil)))
+      .toVector
+    val real: Vector[Block] = mordorBlocks.drop(Shared)
+    private val oracle = new kit.Oracle:
+      implicit override lazy val blockchainConfig: BlockchainConfig = PowHeaderFixtures.mordorConfig
+      override protected def genesisData: GenesisData = ArchiveDeepReorgSpec.MordorGenesis
+    oracle.genesis.hash shouldBe PowHeaderFixtures.fromGenesis.head.hash
+    private val shared = mordorBlocks.take(Shared).toList
+    shared.foreach { block =>
+      oracle.blockExecution
+        .executeBlockNoValidation(block)(using oracle.blockchainConfig)
+        .map(_._3) shouldBe Right(block.header.stateRoot.value)
+      oracle.blockchainWriter.storeBlock(block).commit()
+    }
+    val own: List[Block] = shared ++ oracle.extendCanonical(shared.last, 12, difficulty = 131072)
+    private val source: EphemDataSource = EphemDataSource()
+
+    /** Started again on that chain, with the rules of a proof-of-work node, fetching at most 8 blocks as it meets them.
+      */
+    def started(served: Vector[Block]): Started =
+      val before = new Started(source, readyBlocks = 8, restart = false, onMordor = true)
+      try
+        before.node.importAll(own): Unit
+        before.head shouldBe own.last.number.value
+      finally before.stop()
+      new Started(
+        source,
+        8,
+        restart = true,
+        served = Some(served),
+        onlyBodies = true,
+        onMordor = true,
+        realRules = true
+      )
 
   private def onABlockOf(started: Started, branch: List[Block]): Boolean =
     branch.exists(_.hash == started.node.bestHash)
@@ -358,6 +430,34 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
         node.givenUp.get shouldBe empty
       finally node.stop()
     }
+
+  it should "follow it where a block is mined on its own chain while the blocks of the branch arrive" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in {
+    val chains = new Chains
+    import chains.*
+    val node = on(
+      new Started(
+        source,
+        Shipped,
+        restart = false,
+        served = Some(branch.toVector),
+        onlyBodies = true,
+        bodiesAtFirst = 200
+      )
+    )
+    try
+      node.meetsTheFork()
+      node.answersHeadersUntil(headers)(node.bodiesServed.get <= 0): Unit
+      node.importer ! BlockImporter.MinedBlock(mined(chain.last))
+      node.answersHeadersUntil(headers)(node.head == BigInt(OwnBlocks + 1)): Unit
+      node.bodiesServed.set(Int.MaxValue)
+      node.answersHeadersUntil(headers)(onABlockOf(node, branch)): Unit
+      node.followed(chain, branch)
+      node.givenUp.get shouldBe empty
+    finally node.stop()
+  }
 
   it should "wait where the branch takes more than the bytes allowed, not fetch it again, and follow it once they are raised" taggedAs (
     UnitTest,
@@ -519,6 +619,141 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
     finally node.stop()
   }
 
+  // forge F1 (#2497): more headers than are followed are weighed, so that a wait is for a chain known to be the heavier
+  it should "wait at a heavier branch that takes more headers than it follows, name that limit, and stay held" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in {
+    val chains = new Chains
+    import chains.*
+    val node = on(
+      new Started(
+        source,
+        Shipped,
+        restart = false,
+        served = Some(branch.toVector),
+        onlyBodies = true,
+        headerLimits = BlockImporter.BranchHeaderLimits(followed = 400, weighed = 2000)
+      )
+    )
+    try
+      node.meetsTheFork()
+      node.answersHeadersUntilHeld(headers)
+      val held = node.node.archiveHolds.get.held.get
+      held.why should include("more than the 400 headers of a branch this node follows")
+      held.totalDifficulty.get should be > node.weightOfTheHead
+      node.bodiesAsked.get shouldBe 0
+      node.head shouldBe BigInt(OwnBlocks)
+      // met again at once: one answer says which branch it is, and no more is asked for
+      node.meetsTheFork()
+      node.answersHeadersWhileAsked(headers) should be <= node.node.syncConfig.blockHeadersPerRequest
+      node.node.archiveHolds.get.held should not be empty
+    finally node.stop()
+  }
+
+  it should "decide nothing by as many headers as it weighs that do not outweigh its head" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in {
+    val chains = new Chains
+    import chains.*
+    val node = on(
+      new Started(
+        source,
+        Shipped,
+        restart = false,
+        served = Some(branch.toVector),
+        onlyBodies = true,
+        headerLimits = BlockImporter.BranchHeaderLimits(followed = 300, weighed = 400)
+      )
+    )
+    try
+      node.meetsTheFork()
+      node.answersHeadersWhileAsked(headers) shouldBe 400
+      node.bodiesAsked.get shouldBe 0
+      node.node.archiveHolds.get.held shouldBe None
+      node.head shouldBe BigInt(OwnBlocks)
+    finally node.stop()
+  }
+
+  // forge F4 (#2497): real headers under the rules a proof-of-work node checks them by
+  "An archive on Mordor's genesis" should
+    "follow Mordor's own blocks off a lighter chain, their difficulties and seals checked" taggedAs (
+      UnitTest,
+      SyncTest
+    ) in {
+      val mordor = new OnMordor
+      import mordor.*
+      val node = started(real)
+      try
+        node.meetsTheFork(at = Shared)
+        node.answersHeadersUntil(real.map(_.header), above = Shared)(onABlockOf(node, real.toList))
+        node.blamed.get shouldBe empty
+        node.node.archiveHolds.get.held shouldBe None
+        node.givenUp.get shouldBe empty
+      finally node.stop()
+    }
+
+  for (what, spoil) <- Seq[(String, BlockHeader => BlockHeader)](
+      // what follows it stands on it, and has the difficulty the rules give it: only its seal is wrong
+      "a seal no one mined" -> (header => header.copy(nonce = ByteString(Array.fill[Byte](8)(1)))),
+      "a difficulty the rules do not give it" -> (header =>
+        header.copy(difficulty = Difficulty(header.difficulty.value * 1000))
+      )
+    )
+  do
+    it should s"ask for no block of a branch with $what, and blame the peer" taggedAs (UnitTest, SyncTest) in {
+      val mordor = new OnMordor
+      import mordor.*
+      val spoiled = real.map(_.header).take(100).foldLeft(Vector.empty[BlockHeader]) { (made, header) =>
+        val on = made.lastOption.fold(header)(parent => header.copy(parentHash = parent.hash))
+        made :+ (if made.size == 40 then spoil(on) else on)
+      }
+      val node = started(real)
+      try
+        node.meetsTheFork(at = Shared)
+        node.answersHeadersUntil(spoiled, above = Shared)(node.blamed.get.nonEmpty): Unit
+        node.answersHeadersWhileAsked(spoiled, above = Shared) shouldBe 0
+        node.bodiesAsked.get shouldBe 0
+        node.head shouldBe mordor.own.last.number.value
+        node.node.archiveHolds.get.held shouldBe None
+      finally node.stop()
+    }
+
+  // herald H1 (#2497): the fetch of a branch no one picks ends, all its blocks there or not
+  "The fetch of a deep branch" should "end where all its blocks are here and none asks for them" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in {
+    val chains = new Chains(own = 30, branchBlocks = 40)
+    import chains.*
+    val node = on(
+      new Started(
+        source,
+        Shipped,
+        restart = false,
+        served = Some(branch.toVector),
+        onlyBodies = true,
+        answerWithin = 200.millis
+      )
+    )
+    try
+      given ActorSystem = node.system
+      val asks = TestProbe()
+      node.importer
+      node.fetcherRef ! BlockFetcher.FetchBranch(
+        NonEmptyList.fromListUnsafe(headers.toList),
+        SyncConfig.DefaultMaxDeepBranchBytes,
+        asks.ref.toTyped
+      )
+      asks.expectMsg(
+        20.seconds,
+        BlockFetcher.BranchFetchEnded(headers.last.hash, BlockFetcher.BranchFetchEnded.Why.Stalled)
+      )
+      node.bodiesAsked.get should be >= branch.size
+    finally node.stop()
+  }
+
   // the same change applies to the other modes: the fork is within their records, and only the length was in the way
   "A basic node" should "follow such a branch that leaves its chain within its records, and clear nothing" taggedAs (
     UnitTest,
@@ -563,6 +798,32 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
     finally node.stop()
   }
 
+  it should "stay on its chain, as before, where the branch does not outweigh it by the headers it follows" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in {
+    val chains = new Chains(own = 500, branchBlocks = 520)
+    import chains.*
+    val node = on(
+      new Started(
+        source,
+        Shipped,
+        restart = false,
+        served = Some(branch.toVector),
+        onlyBodies = true,
+        state = identity,
+        headerLimits = BlockImporter.BranchHeaderLimits(followed = 400, weighed = 2000)
+      )
+    )
+    try
+      node.meetsTheFork(tip = Some(branch.last.number.value))
+      node.answersHeadersWhileAsked(headers) shouldBe 400
+      node.bodiesAsked.get shouldBe 0
+      node.givenUp.get shouldBe empty
+      node.head shouldBe BigInt(500)
+    finally node.stop()
+  }
+
   "A node that follows a consensus layer" should "ask for no block of such a branch, as before" taggedAs (
     UnitTest,
     SyncTest
@@ -601,3 +862,16 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
 
   private def fishFor[A](probe: TestProbe)(what: PartialFunction[Any, A]): A =
     probe.fishForSpecificMessage(30.seconds)(what)
+
+object ArchiveDeepReorgSpec:
+  /** `mordor-genesis.json`. */
+  private val MordorGenesis: GenesisData = GenesisData(
+    nonce = ByteString(new Array[Byte](8)),
+    mixHash = Some(ByteString(new Array[Byte](32))),
+    difficulty = "0x20000",
+    extraData = ByteString("phoenix chicken absurd banana"),
+    gasLimit = "0x2fefd8",
+    coinbase = ByteString(new Array[Byte](20)),
+    timestamp = "0x5d9676db",
+    alloc = Map.empty
+  )

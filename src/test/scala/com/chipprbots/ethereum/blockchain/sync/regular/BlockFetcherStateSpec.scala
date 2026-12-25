@@ -296,6 +296,10 @@ class BlockFetcherStateSpec extends ScalaTestWithActorTestKit with AnyWordSpecLi
       "be over its bound by the bytes of its blocks, and stalled by time" taggedAs (UnitTest, SyncTest) in {
         val counted = following.countedForTheBranch(blocks.take(1), 20.seconds).following.get
         counted.bytes shouldBe Block.size(blocks.head)
+        (counted.arrived, counted.lastPeer) shouldBe ((1, None))
+        // an answer with none of its blocks is no progress, and says who gave it
+        val none = following.countedForTheBranch(Nil, 30.seconds, Some(PeerId("empty"))).following.get
+        (none.progressAt, none.lastPeer) shouldBe ((10.seconds, Some(PeerId("empty"))))
         counted.copy(bytes = 1000).overTheCap shouldBe false
         counted.copy(bytes = 1001).overTheCap shouldBe true
         // three waits of 10 s since its last block
