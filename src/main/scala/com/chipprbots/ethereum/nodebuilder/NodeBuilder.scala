@@ -531,7 +531,8 @@ trait ConsensusBuilder:
           com.chipprbots.ethereum.db.storage.pathstate
             .StateConfig(instanceConfig.config)
             .recovery
-            .forgetGivenUpBranches
+            .forgetGivenUpBranches,
+          syncConfig.maxDeepBranchBytes
         )
       }
 

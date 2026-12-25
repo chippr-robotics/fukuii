@@ -89,8 +89,38 @@ case class BlockFetcherState(
     // forward to without fetching the blocks below, then the one below each block it went back for.
     jumpedTo: Option[BigInt] = None,
     // when fetching last went back for a branch the node has not executed (B-1106); none once a head is executed
-    wentBackAt: Option[FiniteDuration] = None
+    wentBackAt: Option[FiniteDuration] = None,
+    // The deep branch being fetched for the importer (T362): the one time more blocks than the importer's backpressure
+    // allows are held ready. Ended with the queues, whatever clears them.
+    following: Option[BlockFetcherState.FollowedBranch] = None
 ):
+
+  /** The queues are replaced by `headers`, validated by the importer: exactly their bodies are fetched next, from any
+    * peer, and no header is asked for until they are picked or given up (T362). `now` is a monotonic clock's reading.
+    */
+  def followingBranch(headers: NonEmptyList[BlockHeader], maxBytes: Long, now: FiniteDuration): BlockFetcherState =
+    val below = headers.head.number.value - 1
+    val tip = headers.last
+    clearQueues()
+      .copy(
+        waitingHeaders = headers.toList.toVector,
+        lastBlock = below,
+        nextDispatchBlock = tip.number.value + 1,
+        unconfirmedHandover = None,
+        following = Some(BlockFetcherState.FollowedBranch(tip.hash, headers.size, maxBytes, 0L, now, now))
+      )
+      .withPossibleNewTopAt(tip.number.value)
+
+  /** `blocks` of the branch being fetched arrived at `now`, from `peer`: their bytes are counted against its bound. */
+  def countedForTheBranch(blocks: Seq[Block], now: FiniteDuration, peer: Option[PeerId] = None): BlockFetcherState =
+    copy(following = following.map { f =>
+      f.copy(
+        bytes = f.bytes + blocks.iterator.map(Block.size).sum,
+        arrived = f.arrived + blocks.size,
+        progressAt = if blocks.isEmpty then f.progressAt else now,
+        lastPeer = peer.orElse(f.lastPeer)
+      )
+    })
 
   /** An announced block is handed to the importer: it is the last block, until the importer says otherwise. */
   def handedOver(nr: BigInt): BlockFetcherState =
@@ -307,9 +337,10 @@ case class BlockFetcherState(
     */
   def handleRequestedBlocks(blocks: Seq[Block], fromPeer: PeerId): BlockFetcherState =
     if blocks.isEmpty then
-      copy(
-        waitingHeaders = Vector.empty
-      )
+      // the headers of a branch the importer validated are not those of a rejected fork: a peer that lacks the bodies
+      // says nothing of them, and another is asked (T362)
+      if following.isDefined then this
+      else copy(waitingHeaders = Vector.empty)
     else
       blocks.foldLeft(this) { case (state, block) =>
         state.enqueueRequestedBlock(block, fromPeer)
@@ -361,7 +392,12 @@ case class BlockFetcherState(
       .map(blocks =>
         (
           NonEmptyList(blocks.head, blocks.tail.toList),
-          copy(readyBlocks = Vector.empty, lastBlock = blocks.last.number.value, unconfirmedHandover = None)
+          copy(
+            readyBlocks = Vector.empty,
+            lastBlock = blocks.last.number.value,
+            unconfirmedHandover = None,
+            following = None
+          )
         )
       )
 
@@ -381,7 +417,8 @@ case class BlockFetcherState(
       // Reset the dispatch window to after lastBlock so when dispatching resumes
       // it starts from the right position.
       nextDispatchBlock = lastBlock + 1,
-      fetchingBodiesState = newFetchingBodiesState
+      fetchingBodiesState = newFetchingBodiesState,
+      following = None
     )
 
   def invalidateBlocksFrom(nr: BigInt): (Option[PeerId], BlockFetcherState) = invalidateBlocksFrom(nr, Some(nr))
@@ -455,6 +492,42 @@ case class BlockFetcherState(
   )
 
 object BlockFetcherState:
+
+  /** A branch being fetched whole for the importer, which validated its headers and found them the heavier (T362).
+    *
+    * @param tip
+    *   its last block, which names it
+    * @param blocks
+    *   how many blocks it has
+    * @param maxBytes
+    *   the most bytes of its blocks that may wait in memory
+    * @param bytes
+    *   the bytes of those that arrived
+    * @param startedAt
+    *   when it was begun, and `progressAt` when a block of it last arrived: a monotonic clock's readings
+    * @param arrived
+    *   how many of its blocks arrived
+    * @param lastPeer
+    *   who answered last, with blocks of it or with none
+    */
+  final case class FollowedBranch(
+      tip: com.chipprbots.ethereum.domain.BlockHash,
+      blocks: Int,
+      maxBytes: Long,
+      bytes: Long,
+      startedAt: FiniteDuration,
+      progressAt: FiniteDuration,
+      arrived: Int = 0,
+      lastPeer: Option[PeerId] = None
+  ):
+    def overTheCap: Boolean = bytes > maxBytes
+
+    /** Whether it is given up at `now`: no block of it for three of the longest waits for a peer, or, however it
+      * trickles in, that and a second for each of its blocks.
+      */
+    def stalled(now: FiniteDuration, longestWait: FiniteDuration): Boolean =
+      now - progressAt >= longestWait * 3 || now - startedAt >= longestWait * 3 + blocks.seconds
+
   /** How long fetching waits before it goes back again for a branch that peers did not serve the last time (B-1106). */
   val GoBackAgainAfter: FiniteDuration = 1.minute
 

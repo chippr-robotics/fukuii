@@ -149,6 +149,16 @@ final class PowEscalationFeed(
       headAt <- headWeight()
     yield takesTheHead(headers.last, of, headAt)).contains(true)
 
+  /** Whether [[notJudgedHeaders]] would go on to validate `headers`: they take the head by the weights it counts by,
+    * the derived weight of the block they stand on among them (B-385). For a caller that validates them first, outside
+    * the import lock (T362). It reads and says only.
+    */
+  def wouldValidate(headers: List[BlockHeader]): Boolean =
+    headers.nonEmpty && (for
+      of <- weighed(headers, forkWeightOf)
+      headAt <- headWeight()
+    yield takesTheHead(headers.last, of, headAt)).contains(true)
+
   // Whether a branch whose last header is `tip`, of weight `of`, takes the head, of weight `headAt`, by the import's
   // fork choice's rule (B-284): heavier, or a tie the rule itself gives it (the lower block). Never a coin's: a tie a
   // coin would decide is not taken, and nothing is tossed (forge B1, W1). Strictly heavier where the head's header is

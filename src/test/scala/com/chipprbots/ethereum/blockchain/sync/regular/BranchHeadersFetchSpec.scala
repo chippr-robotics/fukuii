@@ -55,7 +55,13 @@ class BranchHeadersFetchSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       )
     }
 
-  private class Rig(wanted: Int, perRequest: Int, headWeight: Option[BigInt] = None):
+  private class Rig(
+      wanted: Int,
+      perRequest: Int,
+      headWeight: Option[BigInt] = None,
+      progress: BranchHeadersFetch.Progress = BranchHeadersFetch.Progress(),
+      pace: Option[BranchHeadersFetch.Pace] = None
+  ):
     val peer: Peer = Peer(
       PeerId("branch-peer"),
       new InetSocketAddress("127.0.0.1", 0),
@@ -81,7 +87,9 @@ class BranchHeadersFetchSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
         networkPeerManager.ref,
         peerEventBus.ref,
         outweighs,
-        headers => IO(told.success(headers)).void
+        headers => IO(told.success(headers)).void,
+        progress,
+        pace
       )
     )
 
@@ -182,6 +190,264 @@ class BranchHeadersFetchSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     rig.answer(Seq(first, skipping))
     rig.stopped()
     rig.told.isCompleted shouldBe false
+  }
+
+  // herald H2 (#2497): what a peer can make of the one fetch there is
+  it should "take no more of an answer than was asked for" taggedAs UnitTest in {
+    val rig = new Rig(wanted = 5, perRequest = 3)
+    val headers = branch(50)
+    rig.answer(headers.take(40))
+    rig.answer(headers.slice(3, 50)).block shouldBe Left(BigInt(14))
+    rig.toldHeaders() shouldBe headers.take(5).toList
+    rig.stopped()
+  }
+
+  it should "give up a peer that falls behind the least pace, tell nothing, and keep what it gave" taggedAs UnitTest in {
+    val kept = new java.util.concurrent.atomic.AtomicReference(Vector.empty[BlockHeader])
+    val rig = new Rig(
+      wanted = 100,
+      perRequest = 10,
+      progress = BranchHeadersFetch.Progress(keep = kept.set(_)),
+      pace = Some(BranchHeadersFetch.Pace(500.millis, perSecond = 20))
+    )
+    val headers = branch(10)
+    // one header buys 50 ms; the next request is not answered, and its own time to answer is 5 s
+    rig.answer(headers.take(1))
+    val from = System.nanoTime()
+    rig.stopped()
+    (System.nanoTime() - from).nanos should be < 4.seconds
+    rig.told.isCompleted shouldBe false
+    kept.get shouldBe headers.take(1)
+  }
+
+  it should "allow the grace and the time its headers take at the least pace" taggedAs UnitTest in {
+    val pace = BranchHeadersFetch.Pace(270.seconds, BranchHeadersFetch.HeadersPerSecond)
+    pace.allows(0) shouldBe 270.seconds
+    // the whole of a branch that is followed: under 12 minutes
+    pace.allows(BlockImporter.MaxBranchHeadersFetched).toSeconds shouldBe 679
+  }
+
+  it should "go on from the headers kept, with a peer that has the last of them" taggedAs UnitTest in {
+    val headers = branch(8)
+    val rig = new Rig(wanted = 100, perRequest = 3, progress = BranchHeadersFetch.Progress(from = headers.take(5)))
+    // block 15, the last one kept, is asked for with what follows it
+    rig.answer(headers.slice(4, 7)).block shouldBe Left(BigInt(15))
+    rig.answer(headers.slice(7, 8)).block shouldBe Left(BigInt(18))
+    rig.answer(Nil)
+    rig.toldHeaders() shouldBe headers.toList
+    rig.stopped()
+  }
+
+  it should "start from the common block with a peer that is on another branch than the headers kept" taggedAs UnitTest in {
+    val headers = branch(4)
+    val another = branch(5).map(header => header.copy(extraData = ByteString("another")))
+    val rig = new Rig(wanted = 100, perRequest = 10, progress = BranchHeadersFetch.Progress(from = another))
+    rig.answer(headers.slice(4, 5)).block shouldBe Left(BigInt(15))
+    rig.answer(headers).block shouldBe Left(BigInt(11))
+    rig.answer(Nil)
+    rig.toldHeaders() shouldBe headers.toList
+    rig.stopped()
+  }
+
+  it should "ask for no more of a branch that is not judged again now, nor of one with a header against the rules" taggedAs UnitTest in {
+    val headers = branch(6)
+    val refused = new Rig(
+      wanted = 100,
+      perRequest = 2,
+      progress = BranchHeadersFetch.Progress(notJudgedAgain =
+        first => Option.when(first.hash == headers.head.hash)("refused a moment ago")
+      )
+    )
+    refused.answer(headers.take(2))
+    refused.stopped()
+    refused.told.isCompleted shouldBe false
+
+    val invalid = new java.util.concurrent.atomic.AtomicReference(Vector.empty[String])
+    val against = new Rig(
+      wanted = 100,
+      perRequest = 2,
+      progress = BranchHeadersFetch.Progress(
+        againstTheRules = (below, next) => Option.when(below.hash == headers(1).hash)(s"${next.size} on block 12"),
+        invalid = why => invalid.updateAndGet(_ :+ why): Unit
+      )
+    )
+    against.answer(headers.take(2))
+    against.answer(headers.slice(2, 4))
+    against.stopped()
+    against.told.isCompleted shouldBe false
+    invalid.get shouldBe Vector("2 on block 12")
+  }
+
+  // forge, herald (#2497): headers no one mined are not to hold the fetch
+  it should "check the seal of the first header, and of one of each answer, and end at one that is not valid" taggedAs UnitTest in {
+    val headers = branch(12)
+    val checked = new java.util.concurrent.atomic.AtomicReference(Vector.empty[BlockHeader])
+    val invalid = new java.util.concurrent.atomic.AtomicReference(Vector.empty[String])
+    val kept = new java.util.concurrent.atomic.AtomicReference(Vector.empty[BlockHeader])
+    val ends = new java.util.concurrent.atomic.AtomicReference(Vector.empty[BranchHeadersFetch.End])
+    def progress(unsealed: BlockHeader): BranchHeadersFetch.Progress = BranchHeadersFetch.Progress(
+      keep = kept.set(_),
+      invalid = why => invalid.updateAndGet(_ :+ why): Unit,
+      unsealed = header =>
+        checked.updateAndGet(_ :+ header): Unit
+        Option.when(header == unsealed)(s"no seal at ${header.number.value}")
+      ,
+      ended = (end, _, _) => ends.updateAndGet(_ :+ end): Unit,
+      pick = _ - 1
+    )
+    // made up from the first: one seal, and nothing more is asked for
+    val madeUp = new Rig(wanted = 100, perRequest = 4, progress = progress(headers.head))
+    madeUp.answer(headers.take(4))
+    madeUp.stopped()
+    madeUp.told.isCompleted shouldBe false
+    checked.get shouldBe headers.take(1)
+    invalid.get shouldBe Vector("no seal at 11")
+    kept.get shouldBe empty
+    // made up from the third answer on
+    checked.set(Vector.empty)
+    val later = new Rig(wanted = 100, perRequest = 4, progress = progress(headers(11)))
+    later.answer(headers.take(4))
+    later.answer(headers.slice(4, 8))
+    later.answer(headers.slice(8, 12))
+    later.stopped()
+    later.told.isCompleted shouldBe false
+    checked.get shouldBe Vector(headers.head, headers(3), headers(7), headers(11))
+    kept.get shouldBe headers.take(8)
+    ends.get shouldBe Vector(BranchHeadersFetch.End.Invalid, BranchHeadersFetch.End.Invalid)
+  }
+
+  it should "not count the time a seal takes against the peer" taggedAs UnitTest in {
+    val headers = branch(2)
+    val slow = new java.util.concurrent.CountDownLatch(1)
+    val rig = new Rig(
+      wanted = 100,
+      perRequest = 2,
+      progress = BranchHeadersFetch.Progress(unsealed = _ =>
+        slow.await(); None
+      ),
+      pace = Some(BranchHeadersFetch.Pace(1500.millis, perSecond = 20))
+    )
+    rig.answer(headers)
+    // longer than the peer has
+    testKit.createTestProbe[Any]().expectNoMessage(2.seconds)
+    slow.countDown()
+    rig.answer(Nil).block shouldBe Left(BigInt(13))
+    rig.toldHeaders() shouldBe headers.toList
+    rig.stopped()
+  }
+
+  it should "end where the headers are not on their way to outweigh the head, and say how it ended and what it held" taggedAs UnitTest in {
+    val headers = branch(10)
+    val ends = new java.util.concurrent.atomic.AtomicReference(Vector.empty[(BranchHeadersFetch.End, Int)])
+    def progress(most: Int): BranchHeadersFetch.Progress = BranchHeadersFetch.Progress(
+      onTrack = _.size < most,
+      ended = (end, all, held) =>
+        held should be > Duration.Zero
+        ends.updateAndGet(_ :+ (end -> all.size)): Unit
+    )
+    val off = new Rig(wanted = 100, perRequest = 2, progress = progress(4))
+    off.answer(headers.take(2))
+    off.answer(headers.slice(2, 4))
+    off.toldHeaders() shouldBe headers.take(4).toList
+    off.networkPeerManager.expectNoMessage(300.millis)
+    off.stopped()
+    val most = new Rig(wanted = 2, perRequest = 2, progress = progress(100))
+    most.answer(headers.take(2))
+    most.stopped()
+    val none = new Rig(wanted = 100, perRequest = 2, progress = progress(100))
+    none.answer(headers.take(2))
+    none.answer(Nil)
+    none.stopped()
+    val enough = new Rig(wanted = 100, perRequest = 2, headWeight = Some(1100), progress = progress(100))
+    enough.answer(headers.take(2))
+    enough.stopped()
+    import BranchHeadersFetch.End
+    ends.get shouldBe Vector(End.OffTrack -> 4, End.AtTheMost -> 2, End.NoMore -> 2, End.Enough -> 2)
+  }
+
+  "The peers passed over for a deep branch" should "be asked again after a while, longer for one that held the fetch longer" taggedAs UnitTest in {
+    var now = 0.seconds
+    val peers = new BlockImporter.DeepBranchPeers(capacity = 2, () => now)
+    def peer(name: String, key: Option[ByteString] = None): Peer = Peer(
+      PeerId(name),
+      new InetSocketAddress("127.0.0.1", 0),
+      testKit.createTestProbe[PeerActor.Command]().ref,
+      incomingConnection = false,
+      nodeId = key
+    )
+    val (a, b) = (peer("a"), peer("b", Some(ByteString("node b"))))
+    peers.passedOver(a) shouldBe None
+    peers.passOver(a, held = 1.second, least = 15.minutes)
+    peers.passedOver(a) shouldBe Some(15.minutes)
+    peers.passOver(b, held = 40.minutes, least = 15.minutes)
+    now = 15.minutes
+    peers.passedOver(a) shouldBe None
+    peers.passedOver(b) shouldBe Some(65.minutes)
+    // the same node on another connection
+    peers.passedOver(peer("b again", b.nodeId)) shouldBe Some(65.minutes)
+    // a few are remembered, the one passed over longest ago dropped first
+    peers.passOver(a, 1.second, 15.minutes)
+    peers.passOver(peer("c"), 1.second, 15.minutes)
+    peers.passedOver(b) shouldBe None
+    peers.passedOver(a) should not be empty
+  }
+
+  "The tries of deep branches" should "be counted for each, whichever is met in between, and be given back" taggedAs UnitTest in {
+    val Seq(a, b) = branch(2).map(_.hash): @unchecked
+    val tries = new BlockImporter.DeepBranchTries
+    // met in turn: neither makes the other forgotten (herald H4)
+    (1 to BlockImporter.DeepBranchFetches).foreach { _ =>
+      tries.begin(a) shouldBe None
+      tries.begin(b) shouldBe None
+    }
+    tries.usedUp(a) shouldBe true
+    tries.begin(a).get should include("asked for 3 times")
+    // the head had moved: that try was none (forge F2)
+    tries.forgive(b)
+    tries.begin(b) shouldBe None
+    tries.refuse(b, "too long")
+    tries.begin(b) shouldBe Some("too long")
+  }
+
+  it should "be remembered for a few branches, and hold off another look at one for a while" taggedAs UnitTest in {
+    val hashes = branch(5).map(_.hash)
+    var now = 0.seconds
+    val tries = new BlockImporter.DeepBranchTries(capacity = 4, () => now)
+    hashes.take(4).foreach(tries.refuse(_, "too long"))
+    // the one met longest ago is dropped
+    tries.begin(hashes(0)) shouldBe Some("too long")
+    tries.refuse(hashes(4), "too long")
+    tries.begin(hashes(0)) shouldBe Some("too long")
+    tries.begin(hashes(1)) shouldBe None
+
+    tries.notJudgedAgain(hashes(0)) shouldBe None
+    tries.told(hashes(0))
+    tries.notJudgedAgain(hashes(0)).get should include("too long")
+    // the head outweighs what the escalation was told of: a wait at it is over, and it may have grown
+    tries.told(hashes(0), Some(BigInt(1000)))
+    tries.notJudgedAgain(hashes(0), Some(BigInt(999))) should not be empty
+    tries.notJudgedAgain(hashes(0), Some(BigInt(1000))) shouldBe None
+    now = BlockImporter.ToldAgainAfter
+    tries.notJudgedAgain(hashes(0)) shouldBe None
+  }
+
+  "The headers kept of a branch" should "be those above one common block, with how many of them were found valid" taggedAs UnitTest in {
+    val headers = branch(6)
+    val another = headers.map(header => header.copy(extraData = ByteString("another")))
+    val kept = new BlockImporter.BranchHeadersKept(limit = 5)
+    kept.keep(commonBlock.hash, headers.take(3))
+    kept.foundValid(headers.take(3).toList)
+    kept.from(headers.head.hash) shouldBe Vector.empty
+    kept.keep(commonBlock.hash, headers)
+    kept.from(commonBlock.hash) shouldBe headers.take(5)
+    kept.validOf(headers.toList) shouldBe 3
+    kept.validOf(another.toList) shouldBe 0
+    // another branch in their place: nothing of it was found valid
+    kept.keep(commonBlock.hash, another)
+    kept.validOf(headers.toList) shouldBe 0
+    kept.validOf(another.toList) shouldBe 0
+    kept.forget()
+    kept.from(commonBlock.hash) shouldBe Vector.empty
   }
 
   "The refusals of a branch not taken beyond the fetch" should "be counted in a row at the same block, and again at another" taggedAs UnitTest in {

@@ -279,7 +279,10 @@ object FastSyncBranchResolverActor:
       // Given: this node's own blocks above the common block are removed once it is found, and only within the guard's
       // depth and for a heavier branch (the hash layout, B-298). None on the unified state layout, where a block is not
       // taken off the chain apart from its state: the caller only learns the block (spec 018 C4e part 6).
-      discardGuard: Option[DiscardGuard]
+      discardGuard: Option[DiscardGuard],
+      // peers not to resolve against while another will do (T362): those that held the fetch of a branch's headers for
+      // nothing a while ago. The unified layout only
+      passOver: Peer => Boolean = _ => false
   ): Behavior[Command] =
     Behaviors.setup { context =>
       Behaviors.withTimers { timers =>
@@ -314,7 +317,8 @@ object FastSyncBranchResolverActor:
           new RecentBlocksSearch(blockchainReader),
           syncConfig.blockHeadersPerRequest,
           handshakedPeersAdapter,
-          discardGuard
+          discardGuard,
+          passOver
         )
 
         // Immediate poll, then periodic poll for handshaked peers (replaces PeerListSupportNg's scheduleWithFixedDelay).
@@ -356,7 +360,8 @@ object FastSyncBranchResolverActor:
       recentBlocksSearch: RecentBlocksSearch,
       recentHeadersSize: Int,
       handshakedPeersAdapter: TypedActorRef[NetworkPeerManagerActor.HandshakedPeers],
-      discardGuard: Option[DiscardGuard]
+      discardGuard: Option[DiscardGuard],
+      passOver: Peer => Boolean
   ):
     import BinarySearchSupport.*
 
@@ -403,7 +408,7 @@ object FastSyncBranchResolverActor:
               // layout keeps the highest block, as it was
               val master =
                 if discardGuard.isDefined then peerListHelper.getPeerWithHighestWeight
-                else peerListHelper.getPeerWithHighestBlock
+                else peerListHelper.getPeerWithHighestBlockBut(passOver, atLeast = blockchainReader.getBestBlockNumber)
               master match
                 case Some(peerWithInfo @ PeerWithInfo(peer, _)) =>
                   log.debug(

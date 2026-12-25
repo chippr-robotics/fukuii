@@ -50,7 +50,9 @@ import com.chipprbots.ethereum.utils.Hex
   * @param chain
   *   where this node's chain is: what a hold is ended by
   * @param readyBlocks
-  *   `sync.max-ready-blocks-queue-size`: the longest branch regular sync fetches
+  *   `sync.max-ready-blocks-queue-size`: the longest branch regular sync fetches as it meets it
+  * @param deepBranchBytes
+  *   `sync.max-deep-branch-bytes`: the most bytes a longer one may take for regular sync to follow it (T362)
   * @param forgetUnreadable
   *   the operator's switch that forgets the branches given up for ([[EscalationHandler.ForgetSwitch]]): a hold whose
   *   record cannot be read is ended by it, at a start, and by nothing else but a verdict that names what it is of
@@ -69,7 +71,8 @@ final class ArchiveHolds(
     holdsState: () => Boolean = () => true,
     chain: ArchiveHolds.Chain = ArchiveHolds.Chain.Unknown,
     readyBlocks: Int = Int.MaxValue,
-    forgetUnreadable: Boolean = false
+    forgetUnreadable: Boolean = false,
+    deepBranchBytes: Long = 0L
 ):
   import ArchiveHolds.*
 
@@ -362,7 +365,10 @@ final class ArchiveHolds(
         "and followed when a peer serves it again. The history stays"
     else
       s"follow the branch, and keep the history: its fork is within the records, and it is longer ($reach blocks) than " +
-        s"the $readyBlocks that $ReadyBlocks lets this node fetch at once. Stop the node and start it with " +
+        s"the $readyBlocks that $ReadyBlocks lets this node fetch at once. One that long is followed by itself where " +
+        "its headers are valid and outweigh the head, and its blocks, with this node's own above the fork, take no " +
+        s"more than $DeepBranchBytes, which is $deepBranchBytes now: if the reason above names that setting, stop the " +
+        "node and start it with a higher one. Or, whatever its size, stop the node and start it with " +
         s"-D$ReadyBlocks=${reach * 2} (at the least the length of the branch, which grows; the blocks wait in memory, " +
         "so mind the heap), and set it back once the branch is followed"
 
@@ -392,6 +398,9 @@ object ArchiveHolds:
 
   /** The key that bounds the branch regular sync can fetch whole. */
   val ReadyBlocks: String = "fukuii.sync.max-ready-blocks-queue-size"
+
+  /** The key that bounds the bytes of a longer branch, fetched once its headers were validated (T362). */
+  val DeepBranchBytes: String = "fukuii.sync.max-deep-branch-bytes"
 
   /** How many of the heads refused on proof of stake are remembered: two epochs of them. */
   private val HeadsRemembered: Int = 64

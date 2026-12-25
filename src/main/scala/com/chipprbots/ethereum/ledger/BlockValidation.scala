@@ -74,6 +74,30 @@ class BlockValidation(
   )(implicit blockchainConfig: BlockchainConfig): Option[(BlockHeader, String)] =
     firstInvalid(headers, overOwnHole = true)
 
+  /** [[firstInvalidHeaderOf]], of `headers` on `parent`, with the seals of [[BlockValidation.SealWindow]] headers at a
+    * time handed to `seals`, to be checked in parallel (T362): the same rules, in the same order, and the same answer.
+    */
+  def firstInvalidHeaderAbove(
+      parent: BlockHeader,
+      headers: List[BlockHeader],
+      seals: BlockValidation.SealsAhead
+  )(implicit blockchainConfig: BlockchainConfig): Option[(BlockHeader, String)] =
+    firstInvalid(headers, overOwnHole = false, Some(parent), Some(seals))
+
+  /** The first of `headers`, on `parent`, that is not valid by the rules that need no seal, with why: what costs
+    * nothing, for headers as they arrive (T362). None where the validator does not tell the rules apart.
+    */
+  def firstHeaderAgainstTheRules(parent: BlockHeader, headers: List[BlockHeader])(implicit
+      blockchainConfig: BlockchainConfig
+  ): Option[(BlockHeader, String)] =
+    mining.validators.blockHeaderValidator match
+      case rules: BlockHeaderValidatorSkeleton =>
+        headers.iterator
+          .zip(Iterator(parent) ++ headers.iterator)
+          .map((header, below) => header -> rules.validateParentRules(header, below))
+          .collectFirst { case (header, Left(error)) => header -> error.toString }
+      case _ => None
+
   /** Why `header` is invalid by what it says of itself, with no parent to check it against, or None if it is not
     * (B-140): the rules [[com.chipprbots.ethereum.consensus.validators.BlockHeaderValidator.validateHeaderOnly]]
     * checks, the Ethash seal among them. Each is one every import checks too, so a header that fails one is invalid on
@@ -95,9 +119,11 @@ class BlockValidation(
 
   private def firstInvalid(
       headers: List[BlockHeader],
-      overOwnHole: Boolean
+      overOwnHole: Boolean,
+      parent: Option[BlockHeader] = None,
+      seals: Option[BlockValidation.SealsAhead] = None
   )(implicit blockchainConfig: BlockchainConfig): Option[(BlockHeader, String)] =
-    val inBranch = headers.iterator.map(header => header.hash.value -> header).toMap
+    val inBranch = (parent.iterator ++ headers.iterator).map(header => header.hash.value -> header).toMap
     def parentOf(hash: ByteString): Option[BlockHeader] =
       inBranch.get(hash).orElse(getBlockHeaderFromChainOrQueue(hash))
     def failedBy(of: List[BlockHeader])(
@@ -127,7 +153,25 @@ class BlockValidation(
       case _ => None
     cheapRules
       .orElse(failedBy(sealOnly)(validator.validateHeaderOnly))
-      .orElse(failedBy(byParent)(header => validator.validate(header, parentOf)))
+      .orElse {
+        def validated(of: List[BlockHeader]) = failedBy(of)(header => validator.validate(header, parentOf))
+        seals match
+          case None => validated(byParent)
+          case Some(ahead) =>
+            byParent
+              .grouped(BlockValidation.SealWindow)
+              .map { window =>
+                // the first by itself: where the light cache of its epoch is not held, this builds it, and only the
+                // seals of an epoch that is held are checked ahead
+                validated(window.take(1)).orElse {
+                  val rest = window.drop(1)
+                  ahead.begin(rest)
+                  try validated(rest)
+                  finally ahead.end(rest)
+                }
+              }
+              .collectFirst { case Some(failed) => failed }
+      }
 
   private def getBlockHeaderFromChainOrQueue(hash: ByteString): Option[BlockHeader] =
     blockchainReader
@@ -174,3 +218,15 @@ class BlockValidation(
       receipts = receipts,
       gasUsed = gasUsed
     )
+
+object BlockValidation:
+
+  /** How many headers' seals are checked ahead at a time: fewer than the prewarm holds, imports' own among them. */
+  val SealWindow: Int = 1024
+
+  /** Checks seals ahead of the validation that asks for them (`EthashSealPrewarm`, B-1049). */
+  trait SealsAhead:
+    def begin(headers: Seq[BlockHeader]): Unit
+
+    /** What of `headers` was not asked for is dropped. */
+    def end(headers: Seq[BlockHeader]): Unit

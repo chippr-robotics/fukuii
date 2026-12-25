@@ -1642,7 +1642,7 @@ slice sections and data-model.md, not here.
 
 **2026-11-16**
 - The pivot of the sync after an escalation is held to the refused branch; after a bounded number of attempts the requirement is dropped with an ERROR (IL, "C5a, a gate on part 10: the pivot ...", B-307 c1).
-- A fork deeper than the fetcher holds is refused (`ReorgRefusal.BeyondTheFetch`) and left to the escalation (IL, "C5a part 9c").
+- A fork deeper than the fetcher holds is refused (`ReorgRefusal.BeyondTheFetch`) and left to the escalation (IL, "C5a part 9c"). Changed on 2026-12-25 for a fork within the kept records, below.
 - v0.12.0 is cut after C5a part 10 (B-312).
 
 **2026-11-17**
@@ -1694,3 +1694,6 @@ slice sections and data-model.md, not here.
 - The plan is accepted (T017). The research.md 17 Option Y cost row is set from T016's re-sized slices.
 - Open item 4 is closed: EG-14 runs on dev-node; the miners' Ethash DAG is not needed (T011).
 - T003: Mordor genesis to 2,600,000; no ETH mainnet range; Sepolia is a live Amsterdam-era window S..S+5,000 from the EG-9 checkpoint (the pinned 0.12.1 jar cannot import a v2 archive, so it SNAP-syncs on its own datadir with no backfill and both jars follow the head through the window). Beacon's Prague and Amsterdam historical windows are a possible later addition (they need an archive source).
+
+**2026-12-25**
+- T362 step 1 is approved for 1.0.0 (relayed by the coordinating session): a heavier proof-of-work branch deeper than the fetcher holds ready is followed by itself where its fork is within the kept records, under a cap in bytes. It changes the decision of 2026-11-16 ("refuse it and let the escalation clear") for that case only: below the records, or over the cap, a branch is refused as before. Step 2, following in pieces, stays out (T362a) (IL, "T362 step 1").

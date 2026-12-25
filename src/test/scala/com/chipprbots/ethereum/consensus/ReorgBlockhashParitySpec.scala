@@ -3854,27 +3854,29 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
         )
       )
 
+    /** The genesis of this host. Read as it is built. */
+    protected def genesisData: GenesisData =
+      GenesisData(
+        nonce = ByteString(new Array[Byte](8)),
+        mixHash = None,
+        difficulty = "0x3e8",
+        extraData = ByteString.empty,
+        gasLimit = "0xf4240",
+        coinbase = ByteString(new Array[Byte](20)),
+        timestamp = "0xf4240",
+        alloc = Map(
+          Hex.toHexString(SenderAddress.bytes.toArray) ->
+            GenesisAccount(None, UInt256(BigInt(10).pow(20)), None, None, None),
+          Hex.toHexString(BlockhashRecorder.bytes.toArray) ->
+            GenesisAccount(None, UInt256.Zero, Some(BlockhashRecorderCode), None, None)
+        )
+      )
+
     // one genesis for every host, loaded as the node loads one: as rows on the unified layout
     val genesis: Block =
       GenesisDataLoader
         .over(blockchainReader, blockchainWriter, storagesInstance.storages)
-        .loadGenesisData(
-          GenesisData(
-            nonce = ByteString(new Array[Byte](8)),
-            mixHash = None,
-            difficulty = "0x3e8",
-            extraData = ByteString.empty,
-            gasLimit = "0xf4240",
-            coinbase = ByteString(new Array[Byte](20)),
-            timestamp = "0xf4240",
-            alloc = Map(
-              Hex.toHexString(SenderAddress.bytes.toArray) ->
-                GenesisAccount(None, UInt256(BigInt(10).pow(20)), None, None, None),
-              Hex.toHexString(BlockhashRecorder.bytes.toArray) ->
-                GenesisAccount(None, UInt256.Zero, Some(BlockhashRecorderCode), None, None)
-            )
-          )
-        )
+        .loadGenesisData(genesisData)
         .get
       blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, 0).get
 

@@ -49,8 +49,9 @@ final case class StateConfig(
     * '''Under `archive`''' both the number without a finalized block and the bound are `archive.record-blocks`, and
     * `retention.max-blocks` is not asked. A chain that finalizes still keeps the distance to its finalized block and
     * the margin only, never less than the history. The number is no promise that a branch as long is followed: on proof
-    * of work regular sync fetches none longer than `sync.max-ready-blocks-queue-size`. An archive that falls short of a
-    * reorganisation stops, and what it would take to go on is its history (data-model 15.6).
+    * of work regular sync follows one longer than `sync.max-ready-blocks-queue-size` only up to
+    * `sync.max-deep-branch-bytes`. An archive that falls short of a reorganisation stops, and what it would take to go
+    * on is its history (data-model 15.6).
     */
   def retained(anchorNumber: BigInt, finalized: Option[BigInt]): Int =
     val (withoutFinality, most) = pruning.mode match

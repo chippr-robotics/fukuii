@@ -323,14 +323,57 @@ Two bounds apply, and the smaller one decides.
 | | Proof of work (ETC, Mordor) | With a consensus client (ETH and its test networks) |
 |---|---|---|
 | Records kept | The last 65,536 blocks (`fukuii.state.archive.record-blocks`) | The distance to the finalized block and 16 more, at least 64: about 80 to 100 blocks while the chain finalizes. With no finalized block, `record-blocks` |
-| What the node takes in | **512 blocks** above the fork, counted on the longer of the branch and this node's own chain (`fukuii.sync.max-ready-blocks-queue-size`). A branch is executed whole or not at all, so all its blocks wait in memory | Of a branch that leaves this node's chain, up to 64 blocks it has not executed yet (`fukuii.state.recovery.max-blocks`, which is `pruning.history` unless set). Of a straight extension of its chain, up to 8,192 (`fukuii.state.recovery.max-catch-up`) |
+| What the node takes in | **512 blocks** above the fork as it meets them, counted on the longer of the branch and this node's own chain (`fukuii.sync.max-ready-blocks-queue-size`). **A longer branch** once its headers, 8,192 at most, are found valid and heavier than the head, and up to **128 MiB** of blocks, this node's own above the fork counted with them (`fukuii.sync.max-deep-branch-bytes`). A branch is weighed and handed to the import whole, so all its blocks wait in memory | Of a branch that leaves this node's chain, up to 64 blocks it has not executed yet (`fukuii.state.recovery.max-blocks`, which is `pruning.history` unless set). Of a straight extension of its chain, up to 8,192 (`fukuii.state.recovery.max-catch-up`) |
 
-So with the shipped settings a proof-of-work archive follows a reorganisation of up to 512 blocks **by itself**, and
-stops at a longer one. The reorganisations of Ethereum Classic in 2020 were 3,000 to 7,000 blocks long. Such a branch
-is followed, and no history lost, once the setting is raised and the node started again: the `[STATE-HOLD]` line gives
-the value. An automated test drives this with a branch of 530 blocks, through the node's own fetcher, importer and store; its peer
-is simulated and is told to have the fork, and the blocks are nearly empty. Moves of the head back over 7,000 blocks are
-tested by themselves. **Not measured:** how long the execution of a branch of 7,000 blocks takes, and the heap it needs.
+So with the shipped settings a proof-of-work archive follows a reorganisation of up to 512 blocks as it meets it, and a
+longer one by itself too, with no restart, in this order:
+
+1. The headers of the branch are asked of the peer that has it, until they outweigh the head by the difficulty of 64
+   blocks, or the peer has no more. They are checked as an import checks them, the seals with them, and imports go on
+   meanwhile. No block is asked for before that, so a peer cannot make the node hold the blocks of a branch that no one
+   mined. The seal of the first header, and of one in each answer, is checked as they arrive, and a peer whose headers are
+   not valid is blacklisted. One that sends fewer than 20 a second, after a grace of three `peer-response-timeout`s (270 s
+   as shipped), is given up; what it sent is kept, and the next peer asked goes on from there. A peer that was too slow,
+   or whose headers do not outweigh the head, is not asked for such headers again for 15 minutes, or for twice as long as
+   it held the fetch where that is more (one minute at least where a request failed); it serves everything else as
+   before, and another peer that is as high as this node is asked first.
+2. Exactly the blocks of those headers are fetched, from any peer. Meanwhile the head stays and is served, but **the
+   node imports no block of its own chain from its peers**; blocks its own miner seals are imported. A try ends when no
+   block came for 270 s, or after 270 s and one second for each block of the branch: for 7,000 blocks, two hours at the
+   very most. `app_regularsync_deepbranch_blocks_missing_gauge` and `app_regularsync_deepbranch_bytes_gauge` show how far
+   it is, and the log names the peer that answered last when a try is given up.
+3. The branch is executed in one reorganisation. If a block of it fails, the head goes back to the old
+   one, unless the blocks before it already outweigh that: they then stay. **The reorganisation is many writes, not
+   one.** A node that is killed during it starts again on a valid head with that head's state: the old head, a block of
+   the old chain on the way down, the fork, or a block of the branch. It goes on from there and follows the heavier chain
+   as its peers offer it. This is tested with a kill after every single write, on a branch of ten blocks.
+
+It stops, with the reason in the `[STATE-HOLD]` line, where the heavier branch forks below its records, where the blocks
+take more than `max-deep-branch-bytes`, where it takes more than 8,192 headers to outweigh the head, or where no peer
+served the blocks in three tries. A branch refused for one of the last three is not followed until the node starts again.
+To know that a branch is the heavier, an archive reads its headers up to 73,728, also where the fork is below its records:
+it never waits at a branch it has not seen to be the heavier. Past 8,192 it goes on only while the branch, at the
+difficulty it has, will outweigh the head within the 73,728. **A branch that is not shown the heavier by then decides
+nothing**: the node stays on its chain and goes on mining. A `basic` node reads 8,192 headers at most and does the same
+past them, without a clear.
+
+**Alert on `app_regularsync_deepbranch_undecided_total`**: any increase is such a branch, with the line
+`[STATE-REORG-TOO-DEEP] ... decides nothing` at ERROR. Nothing stops, so this counter is the only sign besides the log.
+Compare the node's head with an explorer's or another client's. If theirs is the same chain, there is nothing to do: a
+peer offered a long, lighter branch. If theirs is the branch, stop mining on this node, and sync it again.
+`app_regularsync_deepbranch_headerfetches_total` counts how the header fetches ended: many `TooSlow`, `NoMore` or
+`OffTrack` with no reorganisation known elsewhere are peers that offer branches for nothing.
+
+The reorganisations of Ethereum Classic in 2020 were 3,000 to 7,000 blocks long.
+In 128 MiB, a branch and the node's own blocks of 7,000 each may be 9.6 kB a block on average.
+
+A `basic` node does the same for a fork within its own records, 512 blocks as shipped: a longer branch that leaves its
+chain there no longer costs it its state. With a consensus client none of this applies.
+
+Automated tests drive this with a branch of 530 blocks, through the node's own fetcher, importer and store; the peer is
+simulated and is told to have the fork, and the blocks are nearly empty. Moves of the head back over 7,000 blocks are
+tested by themselves. **Not measured:** how long the execution of a branch of 7,000 blocks takes, and the heap it needs
+beyond its blocks.
 None has been run on a live node. Up to as many blocks as the setting says are held in memory whenever the node is
 behind, so raise it for this only, and restart the node without it afterwards.
 
@@ -339,8 +382,8 @@ behind, so raise it for this only, and restart the node without it afterwards.
 A `basic` node that cannot follow the chain with the state it has clears that state and syncs again. An archive would
 lose its history by that, so it **stops and waits for its operator**. It happens when
 
-- a heavier chain (proof of work) leaves this node's chain further back than sync can fetch in one piece (512 blocks as
-  shipped), or
+- a heavier chain (proof of work) of more than 512 blocks takes more memory than one may (128 MiB of blocks as shipped,
+  `fukuii.sync.max-deep-branch-bytes`), or no peer serves its blocks, or
 - such a chain leaves it below the blocks it has changeset records for, or
 - the consensus client names a head on a chain the node cannot reach by the bounds above: at once where the chain is too
   long, and after 64 refused fork choices where the head could not be moved to it, or
@@ -375,9 +418,11 @@ A restart by itself changes nothing: the hold is stored in the data directory. W
    when a refused head is on this node's chain, or when the client sets a head above all of them. The head
    the node has already counts too, if it is higher than every refused one: the client is back on this chain. A fork
    choice for an older block, or for a head no higher than a refused one, does not end it, though it is answered `VALID`.
-2. **Follow the branch and keep the history, where it was refused for its length only.** The log then offers it:
-   stop the node, and start it with the value of `-Dfukuii.sync.max-ready-blocks-queue-size` it gives, about twice the
-   length of the branch. A connected peer must serve the branch. Once it is followed, restart the node without the
+2. **Follow the branch and keep the history, where it was refused for its length or its size only.** The log then offers
+   it. If the reason names `sync.max-deep-branch-bytes`, stop the node and start it with a higher value, with the heap
+   for it: that setting can stay. Or, whatever the size, start it with the value of
+   `-Dfukuii.sync.max-ready-blocks-queue-size` the log gives, about twice the length of the branch. Both need a
+   connected peer that serves the branch. With the second one, once it is followed, restart the node without the
    setting: the default stays 512, since it also holds the fetch back while the import is behind.
 3. **Keep a full history.** Go on from a copy of the data directory that was made below the fork, or import the chain
    from its genesis into a new directory.

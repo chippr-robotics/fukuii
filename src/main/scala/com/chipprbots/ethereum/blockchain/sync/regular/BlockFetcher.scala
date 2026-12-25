@@ -101,6 +101,26 @@ class BlockFetcher(
     context.watchWith(fetcher, ChildStopped("state-node-fetcher"))
     fetcher
 
+  // Who is told how the fetch of a deep branch ends, with its tip (T362). Set while the state follows one.
+  private var followedFor: Option[(BlockHash, ActorRef[FetchResponse])] = None
+
+  private def monotonicNow(): FiniteDuration = System.nanoTime().nanos
+
+  /** The fetch of a deep branch is given up: its blocks are dropped, and who asked for it is told why, once. */
+  private def branchGivenUp(state: BlockFetcherState, why: BranchFetchEnded.Why): BlockFetcherState =
+    followedFor.foreach((tip, replyTo) => replyTo ! BranchFetchEnded(tip, why))
+    followedFor = None
+    log.warn(
+      "[SYNC-FORK] The fetch of a deep branch is given up ({}): {}. Its blocks are dropped",
+      why,
+      state.following.fold("-") { branch =>
+        s"${branch.arrived} of its ${branch.blocks} blocks arrived, ${branch.bytes} of at most ${branch.maxBytes} " +
+          s"bytes, and peer ${branch.lastPeer.fold("-")(_.value)} answered last"
+      }
+    )
+    RegularSyncMetrics.incrementDeepBranchFetches(why.toString)
+    invalidating(state)(s => s.invalidateBlocksFrom(s.lowestBlock, None)._2)
+
   override def onMessage(message: FetchCommand): Behavior[FetchCommand] =
     message match
       case Start(importer, fromBlock) =>
@@ -164,6 +184,21 @@ class BlockFetcher(
           log.debug("BlockFetcher: isOnTop at knownTop={}, probing for next block", state.knownTop)
           fetchBlocks(updatedState.withPossibleNewTopAt(state.knownTop + 1))
         else fetchBlocks(updatedState)
+
+      case FetchBranch(headers, maxBytes, replyTo) =>
+        log.info(
+          "[SYNC-FORK] Fetching the bodies of the {} blocks {} to {}, at most {} bytes of them",
+          headers.size,
+          headers.head.number,
+          headers.last.number,
+          maxBytes
+        )
+        followedFor.foreach((tip, asked) => asked ! BranchFetchEnded(tip, BranchFetchEnded.Why.Dropped))
+        followedFor = Some((headers.last.hash, replyTo))
+        fetchBlocks(invalidating(state)(_.followingBranch(headers, maxBytes, monotonicNow())))
+
+      // the blocks of a deep branch are weighed whole: none is handed over on its own (T362)
+      case PickBlocks(_, _) if state.following.isDefined => Behaviors.same
 
       case PickBlocks(amount, replyTo) =>
         log.debug("PickBlocks request for {} blocks (ready blocks: {})", amount, state.readyBlocks.size)
@@ -369,7 +404,11 @@ class BlockFetcher(
           state.nextDispatchBlock,
           state.knownTop
         )
-        fetchBlocks(state)
+        // whether or not all its blocks are here: the importer picks them within a moment, unless it has forgotten the
+        // branch, and would then wait for this fetch to end while it is waited for (herald, #2497)
+        val stalled =
+          state.following.exists(_.stalled(monotonicNow(), syncConfig.peerResponseTimeout))
+        fetchBlocks(if stalled then branchGivenUp(state, BranchFetchEnded.Why.Stalled) else state)
 
       case ReceivedBodies(peer, bodies) if state.isFetchingBodies =>
         log.debug("Received {} block bodies from peer {}", bodies.size, peer.id)
@@ -407,7 +446,18 @@ class BlockFetcher(
             waitingHeadersDequeued,
             newState.waitingHeaders.size
           )
-          fetchBlocks(newState)
+          if state.following.isEmpty then fetchBlocks(newState)
+          else
+            val counted =
+              newState.countedForTheBranch(
+                newState.readyBlocks.drop(state.readyBlocks.size),
+                monotonicNow(),
+                Some(peer.id)
+              )
+            fetchBlocks(
+              if counted.following.exists(_.overTheCap) then branchGivenUp(counted, BranchFetchEnded.Why.OverTheCap)
+              else counted
+            )
 
       case ReceivedBodies(peer, bodies) if !state.isFetchingBodies =>
         log.warn(
@@ -659,6 +709,9 @@ class BlockFetcher(
     pickResult
       .tap { case (blocks, _) =>
         replyTo ! PickedBlocks(blocks)
+        if followedFor.exists((tip, _) => blocks.last.hash == tip) then
+          followedFor = None
+          RegularSyncMetrics.incrementDeepBranchFetches("Picked")
       }
       .fold(state)(_._2)
 
@@ -674,6 +727,17 @@ class BlockFetcher(
     after
 
   private def fetchBlocks(state: BlockFetcherState): Behavior[FetchCommand] =
+    // whatever cleared the queues ended the fetch of a deep branch with them, and the importer waits for it (T362)
+    if state.following.isEmpty then
+      followedFor.foreach { (tip, replyTo) =>
+        replyTo ! BranchFetchEnded(tip, BranchFetchEnded.Why.Dropped)
+        RegularSyncMetrics.incrementDeepBranchFetches(BranchFetchEnded.Why.Dropped.toString)
+      }
+      followedFor = None
+    RegularSyncMetrics.setDeepBranch(
+      state.following.fold(0L)(_.bytes),
+      state.following.fold(0)(branch => branch.blocks - branch.arrived)
+    )
     log.debug(
       "[RegularSync] state=ready:{} waiting:{} inFlight:{} toIgnore:{} fetchingBodies:{} nextDispatch:{}",
       state.readyBlocks.size,
@@ -696,6 +760,8 @@ class BlockFetcher(
 
   private def tryFetchHeaders(fetcherState: BlockFetcherState): BlockFetcherState =
     Some(fetcherState)
+      // what is fetched of a deep branch is what the importer validated, and nothing above it (T362)
+      .filter(_.following.isEmpty)
       .filter { state =>
         val canDispatch = state.canDispatchHeaders
         if !canDispatch then
@@ -853,6 +919,13 @@ object BlockFetcher:
   final case class PickBlocks(amount: Int, replyTo: ActorRef[FetchResponse]) extends FetchCommand
   final case class StrictPickBlocks(from: BigInt, atLEastWith: BigInt, replyTo: ActorRef[FetchResponse])
       extends FetchCommand
+
+  /** Fetch the bodies of exactly these headers, consecutive and validated by the asker, for a [[StrictPickBlocks]] of
+    * them all: a branch longer than is otherwise held ready (T362). At most `maxBytes` of its blocks, and one answer of
+    * a peer more, wait in memory. Where it ends without that pick, `replyTo` is told, once.
+    */
+  final case class FetchBranch(headers: NonEmptyList[BlockHeader], maxBytes: Long, replyTo: ActorRef[FetchResponse])
+      extends FetchCommand
   case object PrintStatus extends FetchCommand
   final case class InvalidateBlocksFrom(fromBlock: BigInt, reason: String, toBlacklist: Option[BigInt])
       extends FetchCommand
@@ -912,6 +985,19 @@ object BlockFetcher:
   sealed trait FetchResponse
   final case class PickedBlocks(blocks: NonEmptyList[Block]) extends FetchResponse
   final case class FetchedStateNode(nodes: Seq[ByteString]) extends FetchResponse
+
+  /** A [[FetchBranch]] of the branch with this tip ended without its blocks being picked. */
+  final case class BranchFetchEnded(tip: BlockHash, why: BranchFetchEnded.Why) extends FetchResponse
+  object BranchFetchEnded:
+    enum Why:
+      /** Its blocks take more than the bytes allowed. */
+      case OverTheCap
+
+      /** No peer served its bodies in time. */
+      case Stalled
+
+      /** The queues were cleared for something else. */
+      case Dropped
 
   /** The answer to a [[FetchAncestorBodies]]: the headers it asked for, and the bodies found that match their headers,
     * each with its header. Empty when no peer served any.

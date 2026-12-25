@@ -2,6 +2,8 @@ package com.chipprbots.ethereum.blockchain.sync.regular
 
 import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 
+import cats.data.NonEmptyList
+
 import scala.concurrent.duration.*
 
 import org.scalatest.matchers.should.Matchers
@@ -11,6 +13,7 @@ import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.Mocks.MockValidatorsAlwaysSucceed
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockFetcherState.HeadersNotMatchingReadyBlocks
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImporter
+import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.network.PeerId
 import com.chipprbots.ethereum.testing.Tags.*
@@ -257,6 +260,54 @@ class BlockFetcherStateSpec extends ScalaTestWithActorTestKit with AnyWordSpecLi
           .recordHeaderRejection()
           .recordHeaderRejection()
           .shouldRewindOnRejections(3) shouldBe true
+      }
+    }
+
+    "fetching a deep branch (T362)" should {
+      val following = BlockFetcherState
+        .initial(importer, validators.blockValidator, 0)
+        .followingBranch(NonEmptyList.fromListUnsafe(blocks.map(_.header)), maxBytes = 1000, now = 10.seconds)
+
+      "fetch the bodies of exactly its headers, and hand it over whole" taggedAs (UnitTest, SyncTest) in {
+        following.waitingHeaders shouldBe blocks.map(_.header).toVector
+        following.lowestBlock shouldBe blocks.head.number.value
+        following.nextDispatchBlock shouldBe blocks.last.number.value + 1
+        val ready = following.handleRequestedBlocks(blocks, PeerId("peer"))
+        val Some((picked, after)) =
+          ready.strictPickBlocks(blocks.head.number.value, blocks.last.number.value): @unchecked
+        picked.toList shouldBe blocks
+        after.following shouldBe None
+        after.lastBlock shouldBe blocks.last.number.value
+        // headers are asked for again, from above it, and held back by the usual bound
+        after.nextDispatchBlock shouldBe blocks.last.number.value + 1
+        after.hasImporterBackpressure(1) shouldBe false
+      }
+
+      "keep its headers when a peer has none of the bodies" taggedAs (UnitTest, SyncTest) in {
+        following.handleRequestedBlocks(Nil, PeerId("peer")).waitingHeaders shouldBe following.waitingHeaders
+        following.copy(following = None).handleRequestedBlocks(Nil, PeerId("peer")).waitingHeaders shouldBe empty
+      }
+
+      "end with the queues" taggedAs (UnitTest, SyncTest) in {
+        following.clearQueues().following shouldBe None
+        following.invalidateBlocksFrom(3)._2.following shouldBe None
+      }
+
+      "be over its bound by the bytes of its blocks, and stalled by time" taggedAs (UnitTest, SyncTest) in {
+        val counted = following.countedForTheBranch(blocks.take(1), 20.seconds).following.get
+        counted.bytes shouldBe Block.size(blocks.head)
+        (counted.arrived, counted.lastPeer) shouldBe ((1, None))
+        // an answer with none of its blocks is no progress, and says who gave it
+        val none = following.countedForTheBranch(Nil, 30.seconds, Some(PeerId("empty"))).following.get
+        (none.progressAt, none.lastPeer) shouldBe ((10.seconds, Some(PeerId("empty"))))
+        counted.copy(bytes = 1000).overTheCap shouldBe false
+        counted.copy(bytes = 1001).overTheCap shouldBe true
+        // three waits of 10 s since its last block
+        counted.stalled(40.seconds, 10.seconds) shouldBe false
+        counted.stalled(50.seconds, 10.seconds) shouldBe true
+        // and, however it trickles in, that and a second for each block since it was begun
+        counted.copy(progressAt = 45.seconds).stalled(44.seconds, 10.seconds) shouldBe false
+        counted.copy(progressAt = 45.seconds).stalled(45.seconds, 10.seconds) shouldBe true
       }
     }
   }
