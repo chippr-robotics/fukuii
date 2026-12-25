@@ -330,6 +330,37 @@ class NonCanonicalTransactionEncodingSpec extends AnyFlatSpec with Matchers:
         }
     }
 
+  "an empty transaction input" should "be refused with an RLPException by toSignedTransaction (B-1155)" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in (refused("empty", Array.emptyByteArray, "data is too short"))
+
+  it should "be refused with an RLPException by toSignedTransactionWithSidecar (B-1155)" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    val error = the[RLPException] thrownBy Array.emptyByteArray.toSignedTransactionWithSidecar
+    error.getMessage should include("data is too short")
+  }
+
+  "a one-byte transaction input" should "be refused by both decoders without indexing past its end (B-1155)" taggedAs (
+    UnitTest,
+    NetworkTest
+  ) in {
+    for byte <- List(0x01, 0x02, 0x03, 0x04, 0x06, 0x7f, 0x80, 0xc0) do
+      val input = Array(byte.toByte)
+      // a refusal of either decoder, and not an IndexOutOfBoundsException (itself a RuntimeException)
+      for (name, decoded) <- List(
+          "plain" -> (() => input.toSignedTransaction),
+          "with sidecar" -> (() => input.toSignedTransactionWithSidecar)
+        )
+      do
+        withClue(f"0x$byte%02x $name: ") {
+          val error = the[RuntimeException] thrownBy decoded()
+          error should not be an[IndexOutOfBoundsException]
+        }
+  }
+
   "the canonical encodings" should "be byte-for-byte what the encoder wrote before (golden)" taggedAs (
     UnitTest,
     NetworkTest
