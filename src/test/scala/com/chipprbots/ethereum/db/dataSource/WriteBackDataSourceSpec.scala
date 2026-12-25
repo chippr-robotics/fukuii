@@ -309,6 +309,9 @@ class WriteBackDataSourceSpec extends AnyFlatSpec with Matchers with BeforeAndAf
   ) in {
     val below = new Below
     val ds = buffer(below)
+    var marks = 0
+    ds.durableMark = () =>
+      marks += 1; ""
     below.onWrite = () => throw new java.io.IOException("disk full")
     a[java.io.IOException] should be thrownBy ds.buffered(ds.update(Seq(put(Nodes, "a" -> "1"))))
     ds.read(Nodes, "a") shouldBe Some("1")
@@ -317,6 +320,7 @@ class WriteBackDataSourceSpec extends AnyFlatSpec with Matchers with BeforeAndAf
     ds.update(Seq(put(Nodes, "b" -> "1")))
     below.batches should have size 1
     Seq("a", "b").map(below.read(Nodes, _)) shouldBe Seq(Some("1"), Some("1"))
+    marks shouldBe 0 // that write was not fsynced, so no block is said to be durable (B-1143)
   }
 
   it should "write a tombstone after a flush that was reported failed and had landed" taggedAs (
