@@ -19,7 +19,6 @@ import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.domain.*
@@ -70,7 +69,7 @@ class FrameEvaluationSimulationSpec extends AnyFlatSpec with Matchers with Befor
     * throw instead.
     */
   private class Chain(walletCode: String, scratch: () => Unit = () => ()):
-    private val stateStorage = StateStorage.createTestStateStorage(EphemDataSource())._1
+    private val states = new StatesByHash
     private val codeStorage = new EvmCodeStorage(EphemDataSource())
     val holder: AsymmetricCipherKeyPair = keyOf("fukuii B-858 key holder")
     val walletAccount: Account =
@@ -79,7 +78,7 @@ class FrameEvaluationSimulationSpec extends AnyFlatSpec with Matchers with Befor
     private val accounts = Map(Wallet -> walletAccount, Address(holder) -> Account(balance = UInt256(Rich)))
     private val root = accounts
       .foldLeft(
-        MerklePatriciaTrie[Array[Byte], Account](stateStorage.getBackingStorage(0))(using
+        MerklePatriciaTrie[Array[Byte], Account](states.storage)(using
           defaultByteArraySerializable,
           Account.accountSerializer
         )
@@ -92,7 +91,7 @@ class FrameEvaluationSimulationSpec extends AnyFlatSpec with Matchers with Befor
       stateRoot = TrieRoot(ByteString(root)),
       extraFields = HefPostOlympia(Gwei)
     )
-    val reader: BlockchainReader = new BlockchainReader(null, null, null, stateStorage, null, null, null, null):
+    val reader: BlockchainReader = new ReaderOfStates(states):
       override def getBestBlockHeader: Option[BlockHeader] = Some(head)
       override def scratchStateAt(header: BlockHeader): MptStorage =
         scratch()

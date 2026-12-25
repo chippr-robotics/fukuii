@@ -121,5 +121,5 @@ class InMemorySimpleMapProxySpec extends AnyFlatSpec with Matchers:
 
       override def fromBytes(bytes: Array[Byte]): Int = ByteBuffer.wrap(bytes).getInt()
 
-    val stateStorage: StateStorage = StateStorage.createTestStateStorage(EphemDataSource())._1
-    val mpt: MerklePatriciaTrie[Int, Int] = MerklePatriciaTrie[Int, Int](stateStorage.getReadOnlyStorage)
+    val mpt: MerklePatriciaTrie[Int, Int] =
+      MerklePatriciaTrie[Int, Int](StateStorage.getReadOnlyStorage(EphemDataSource()))

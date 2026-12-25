@@ -11,13 +11,6 @@ import org.bouncycastle.util.encoders.Hex
 
 import com.chipprbots.ethereum.blockchain.sync.codec.MptNodeCodecs.*
 import com.chipprbots.ethereum.blockchain.sync.codec.ReceiptCodecs.*
-import com.chipprbots.ethereum.db.cache.AppCaches
-import com.chipprbots.ethereum.db.cache.LruCache
-import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
-import com.chipprbots.ethereum.db.storage.*
-import com.chipprbots.ethereum.db.storage.NodeStorage.NodeHash
-import com.chipprbots.ethereum.db.storage.pruning.ArchivePruning
-import com.chipprbots.ethereum.db.storage.pruning.PruningMode
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.Account.*
 import com.chipprbots.ethereum.domain.BlockBody.*
@@ -28,7 +21,6 @@ import com.chipprbots.ethereum.mpt.HashNode
 import com.chipprbots.ethereum.mpt.LeafNode
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.MptNode
-import com.chipprbots.ethereum.utils.Config
 
 object FixtureProvider:
 
@@ -44,30 +36,9 @@ object FixtureProvider:
   )
 
   // scalastyle:off
-  def prepareStorages(blockNumber: BigInt, fixtures: Fixture): BlockchainStorages =
+  def prepareStorages(blockNumber: BigInt, fixtures: Fixture): StoragesOfStates =
 
-    val storages: BlockchainStorages = new BlockchainStorages with AppCaches with EphemDataSourceComponent:
-
-      override val receiptStorage: ReceiptStorage = new ReceiptStorage(dataSource)
-      override val blockAccessListStorage: BlockAccessListStorage = new BlockAccessListStorage(dataSource)
-      override val evmCodeStorage: EvmCodeStorage = new EvmCodeStorage(dataSource)
-      override val blockHeadersStorage: BlockHeadersStorage = new BlockHeadersStorage(dataSource)
-      override val blockNumberMappingStorage: BlockNumberMappingStorage = new BlockNumberMappingStorage(dataSource)
-      override val blockBodiesStorage: BlockBodiesStorage = new BlockBodiesStorage(dataSource)
-      override val chainWeightStorage: ChainWeightStorage = new ChainWeightStorage(dataSource)
-      override val transactionMappingStorage: TransactionMappingStorage = new TransactionMappingStorage(dataSource)
-      override val appStateStorage: AppStateStorage = new AppStateStorage(dataSource)
-      val nodeStorage: NodeStorage = new NodeStorage(dataSource)
-      val pruningMode: PruningMode = ArchivePruning
-      override val stateStorage: StateStorage =
-        StateStorage(
-          pruningMode,
-          nodeStorage,
-          new LruCache[NodeHash, HeapEntry](
-            Config.inMemoryPruningNodeCacheConfig,
-            Some(CachedReferenceCountedStorage.saveOnlyNotificationHandler(nodeStorage))
-          )
-        )
+    val storages = new StoragesOfStates
 
     // Pre-load ALL EVM code from fixtures into storage
     // This is necessary because some fixtures have account codeHash values that don't match
@@ -96,17 +67,17 @@ object FixtureProvider:
           def traverse(nodeHash: ByteString): Unit =
             fixtures.stateMpt.get(nodeHash).orElse(fixtures.contractMpts.get(nodeHash)) match
               case Some(m: BranchNode) =>
-                storages.stateStorage.saveNode(ByteString(m.hash), m.toBytes, header.number.value)
+                storages.states.nodes.put(ByteString(m.hash), m.toBytes)
                 m.children.collect { case HashNode(hash) => traverse(ByteString(hash)) }
 
               case Some(m: ExtensionNode) =>
-                storages.stateStorage.saveNode(ByteString(m.hash), m.toBytes, header.number.value)
+                storages.states.nodes.put(ByteString(m.hash), m.toBytes)
                 m.next match
                   case HashNode(hash) if hash.nonEmpty => traverse(ByteString(hash))
                   case _                               =>
 
               case Some(m: LeafNode) =>
-                storages.stateStorage.saveNode(ByteString(m.hash), m.toBytes, header.number.value)
+                storages.states.nodes.put(ByteString(m.hash), m.toBytes)
                 Try(m.value.toArray[Byte].toAccount).toOption.foreach { account =>
                   // Note: We've already saved all EVM code above, so this check is now redundant
                   // but kept for backwards compatibility with fixtures that have correct codeHash

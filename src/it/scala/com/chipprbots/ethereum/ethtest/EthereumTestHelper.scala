@@ -2,13 +2,7 @@ package com.chipprbots.ethereum.ethtest
 
 import org.apache.pekko.util.ByteString
 
-import com.chipprbots.ethereum.db.cache.AppCaches
-import com.chipprbots.ethereum.db.cache.LruCache
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
-import com.chipprbots.ethereum.db.storage.*
-import com.chipprbots.ethereum.db.storage.NodeStorage.NodeHash
-import com.chipprbots.ethereum.db.storage.pruning.ArchivePruning
-import com.chipprbots.ethereum.db.storage.pruning.PruningMode
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.ledger.BlockQueue
@@ -50,32 +44,7 @@ class EthereumTestHelper(using bc: BlockchainConfig) extends ScenarioSetup:
   def mirrorFigures: Option[(Int, Long)] = positionMirror.map(m => (m.unitsKept, m.readsChecked))
 
   // Create storages with initial state
-  override protected val testBlockchainStorages: BlockchainStorages =
-    createEmptyStorages()
-
-  private def createEmptyStorages(): BlockchainStorages =
-    new BlockchainStorages with AppCaches with EphemDataSourceComponent:
-      override val receiptStorage: ReceiptStorage = new ReceiptStorage(this.dataSource)
-      override val blockAccessListStorage: BlockAccessListStorage = new BlockAccessListStorage(this.dataSource)
-      override val evmCodeStorage: EvmCodeStorage = new EvmCodeStorage(this.dataSource)
-      override val blockHeadersStorage: BlockHeadersStorage = new BlockHeadersStorage(this.dataSource)
-      override val blockNumberMappingStorage: BlockNumberMappingStorage = new BlockNumberMappingStorage(this.dataSource)
-      override val blockBodiesStorage: BlockBodiesStorage = new BlockBodiesStorage(this.dataSource)
-      override val chainWeightStorage: ChainWeightStorage = new ChainWeightStorage(this.dataSource)
-      override val transactionMappingStorage: TransactionMappingStorage = new TransactionMappingStorage(this.dataSource)
-      override val appStateStorage: AppStateStorage = new AppStateStorage(this.dataSource)
-
-      val nodeStorage: NodeStorage = new NodeStorage(this.dataSource)
-      val pruningMode: PruningMode = ArchivePruning
-      override val stateStorage: StateStorage =
-        StateStorage(
-          pruningMode,
-          nodeStorage,
-          new LruCache[NodeHash, HeapEntry](
-            Config.inMemoryPruningNodeCacheConfig,
-            Some(CachedReferenceCountedStorage.saveOnlyNotificationHandler(nodeStorage))
-          )
-        )
+  override protected val testBlockchainStorages: StoragesOfStates = new StoragesOfStates
 
   /** Setup initial state and execute blocks using the same storage instance
     *
@@ -90,7 +59,7 @@ class EthereumTestHelper(using bc: BlockchainConfig) extends ScenarioSetup:
     if unified then
       mirror = None
       onTheUnifiedLayout(preState, blocks, genesisBlockHeader)
-    else onTheHashLayout(preState, blocks, genesisBlockHeader)
+    else onStatesByHash(preState, blocks, genesisBlockHeader)
 
   /** Whether the fixture runs on the unified state layout, the guard on (spec 018 T117, B-220), and not on this
     * helper's hash store: `FUKUII_ETHTEST_LAYOUT=unified`, or a subclass that says so.
@@ -210,7 +179,7 @@ class EthereumTestHelper(using bc: BlockchainConfig) extends ScenarioSetup:
       case e: Exception =>
         Left(s"Failed to setup and execute test: ${e.getMessage}\n${e.getStackTrace.take(10).mkString("\n")}")
 
-  private def onTheHashLayout(
+  private def onStatesByHash(
       preState: Map[String, AccountState],
       blocks: Seq[TestBlock],
       genesisBlockHeader: Option[TestBlockHeader]
@@ -220,7 +189,7 @@ class EthereumTestHelper(using bc: BlockchainConfig) extends ScenarioSetup:
         Right(
           InMemoryWorldStateProxy(
             evmCodeStorage = testBlockchainStorages.evmCodeStorage,
-            mptStorage = testBlockchainStorages.stateStorage.getReadOnlyStorage,
+            mptStorage = testBlockchainStorages.states.storage,
             getBlockHashByNumber = (_: BigInt) => None,
             accountStartNonce = blockchainConfig.accountStartNonce,
             stateRootHash = Account.EmptyStorageRootHash.value,
@@ -407,7 +376,7 @@ class EthereumTestHelper(using bc: BlockchainConfig) extends ScenarioSetup:
 
   /** A trie node of the test's store by hash, for the mirror's walk of the state. */
   private def loadNode(hash: Array[Byte]): Array[Byte] =
-    testBlockchainStorages.stateStorage.getReadOnlyStorage.get(hash).encode
+    testBlockchainStorages.states.storage.get(hash).encode
 
   private def createParentBlockHeader(
       blockNumber: BigInt,

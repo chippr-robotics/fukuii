@@ -4,12 +4,10 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.dsl.ResultOfATypeInvocation
 import org.scalatest.matchers.should.Matchers
 
-import com.chipprbots.ethereum.domain.BlockchainImpl
-import com.chipprbots.ethereum.domain.BlockchainReader
-import com.chipprbots.ethereum.domain.BlockchainStorages
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.domain.ChainId
 import com.chipprbots.ethereum.domain.Receipt
+import com.chipprbots.ethereum.domain.StoragesOfStates
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.ledger.BlockQueue
@@ -62,13 +60,13 @@ class ECIP1017Test extends AnyFlatSpec with Matchers:
     val startBlock = 1
     val endBlock = 602
 
-    protected val testBlockchainStorages: BlockchainStorages = FixtureProvider.prepareStorages(endBlock, fixtures)
+    protected val testBlockchainStorages: StoragesOfStates = FixtureProvider.prepareStorages(endBlock, fixtures)
 
     (startBlock to endBlock).foreach { blockToExecute =>
       val storages = FixtureProvider.prepareStorages(blockToExecute - 1, fixtures)
-      val blockchainReader = BlockchainReader(storages)
+      val blockchainReader = storages.reader
       val blockchainWriter = BlockchainWriter(storages)
-      val blockchain = BlockchainImpl(storages, blockchainReader)
+      val blockchain = storages.chain
       val blockValidation =
         new BlockValidation(mining, blockchainReader, BlockQueue(blockchainReader, syncConfig))
       val blockExecution =
