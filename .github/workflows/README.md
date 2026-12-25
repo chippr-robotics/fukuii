@@ -114,7 +114,8 @@ assembly JAR and distribution ZIP, and keeps them as a 30-day workflow artifact.
 - Pull request number (e.g., `pr-123`)
 - Semantic version (e.g., `1.0.0`, `1.0`) - from tags
 - Git SHA (e.g., `sha-abc123`)
-- `latest` (default branch only)
+- `latest` (default branch only; `-dev`, `-base`, `-mainnet`, `-mordor` and `-bootnode` images only. The main
+  image's `latest` is the signed release image, moved by `release.yml`)
 
 **Note:** Development images built by this workflow are **not signed** and do **not include provenance attestations**. For production deployments, use release images from `ghcr.io/chippr-robotics/fukuii` which are built by `release.yml` with full security features.
 
