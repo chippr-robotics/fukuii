@@ -1,9 +1,14 @@
 package com.chipprbots.ethereum.nodebuilder
 
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.PrintStream
+import java.io.RandomAccessFile
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
+import java.time.Clock
 
 import org.apache.pekko.util.ByteString
 
@@ -14,6 +19,8 @@ import com.typesafe.config.ConfigValueFactory
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.cli.StateFaultInjectCli
+import com.chipprbots.ethereum.cli.StateFaultInjection
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
 import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
@@ -22,6 +29,7 @@ import com.chipprbots.ethereum.db.storage.BlockNumberMappingStorage
 import com.chipprbots.ethereum.db.storage.DatabaseFormat
 import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.StateLayoutGuard
+import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.StateLayout
 import com.chipprbots.ethereum.domain.appstate.BlockInfo
 import com.chipprbots.ethereum.testing.Tags.*
@@ -209,6 +217,99 @@ class OldDatadirRefusedSpec extends AnyFlatSpec with Matchers:
       NodeStartup.userMessage(thrown) should (include("earlier storage layout").and(include("rocksdb directory")))
       (NodeStartup.userMessage(thrown) should not).include("stack trace")
       ChainTool.layoutRefusal(thrown) shouldBe defined
+    }
+
+  /** `db` as a killed process leaves it: copied while it is open, its writes in the log only, and the last record of
+    * that log torn.
+    */
+  private def killed(families: Seq[IndexedSeq[Byte]])(write: Old => Unit)(check: Path => Unit): Unit =
+    val root = Files.createTempDirectory("killed-datadir")
+    try
+      val (live, db) = (root.resolve("live"), root.resolve("rocksdb"))
+      val source = open(live, families)
+      try
+        val old = new Old(source)
+        write(old)
+        // the record that is torn
+        old.appState.put("torn", "x" * 100).commit()
+        Files.createDirectories(db)
+        val listed = Files.list(live)
+        try listed.iterator.asScala.foreach(file => Files.copy(file, db.resolve(file.getFileName)))
+        finally listed.close()
+      finally source.close()
+      val logs = db.toFile.listFiles.filter(f => f.getName.endsWith(".log") && f.length > 0)
+      logs should not be empty
+      val log = new RandomAccessFile(logs.maxBy(_.getName), "rw")
+      try log.setLength(log.length - 20)
+      finally log.close()
+      check(db)
+    finally deleteTree(root)
+
+  "A database left by a killed process" should "be refused and left as it was, its log not replayed" taggedAs
+    (UnitTest, DatabaseTest) in killed(OldFamilies) { old =>
+      old.genesis()
+      old.head(1000)
+    } { db =>
+      refused(db)("earlier storage layout")
+      open(db, OldFamilies).close()
+    }
+
+  it should "be opened when it is this version's" taggedAs (UnitTest, DatabaseTest) in killed(Namespaces.nsSeq) { old =>
+    old.genesis()
+    old.head(1000)
+    old.marker(StateLayout.PathLive2)
+    old.format("1")
+  } { db =>
+    val storages = builder(db, "").storagesInstance
+    try storages.storages.appStateStorage.getBestBlockInfo().number shouldBe BigInt(1000)
+    finally storages.dataSource.close()
+  }
+
+  "A database that cannot be read" should "be refused, with what to do, and left as it was" taggedAs
+    (UnitTest, DatabaseTest) in datadir()(_.genesis()) { db =>
+      // names a manifest that is not there
+      Files.write(db.resolve("CURRENT"), "MANIFEST-999999\n".getBytes(StandardCharsets.UTF_8))
+      val before = files(db)
+      val why = intercept[StateLayoutGuard.Refused](builder(db, "").storagesInstance).why
+      files(db) shouldBe before
+      why should (include("cannot be checked").and(include(db.toString)).and(include("restore the directory")))
+    }
+
+  "The fault injector" should "refuse an old datadir, to inject or to verify, and change nothing" taggedAs
+    (UnitTest, DatabaseTest) in datadir() { old =>
+      old.genesis()
+      old.head(1000)
+    } { db =>
+      val manifest = db.resolveSibling("manifest.json")
+      val written = StateFaultInjection.Manifest(
+        "applied",
+        "mordor",
+        1L,
+        "2026-12-25T00:00:00Z",
+        BlockRef(hash(3), 1000, hash(4)),
+        StateFaultInjection.Counts(1, 0, 0),
+        8,
+        0.5,
+        false,
+        Nil
+      )
+      Files.write(manifest, StateFaultInjection.toJson(written).getBytes(StandardCharsets.UTF_8))
+      val before = files(db)
+      def run(args: String*): (Int, String) =
+        val err = new ByteArrayOutputStream()
+        val code = StateFaultInjectCli.main(
+          Seq("--datadir", db.getParent.toString) ++ args,
+          Clock.systemUTC(),
+          new PrintStream(new ByteArrayOutputStream()),
+          new PrintStream(err)
+        )
+        (code, err.toString("UTF-8"))
+      val inject = Seq("--network", "mordor", "--seed", "1", "--delete", "1", "--i-understand-this-destroys-data")
+      for args <- Seq(inject, Seq("--verify", manifest.toString)) do
+        val (code, err) = run(args*)
+        code shouldBe StateFaultInjectCli.ExitRefused
+        err should include("on the hash layout")
+        files(db) shouldBe before
     }
 
   // why the guard is asked on a read-only open: the open for writing is one the older version does not survive
