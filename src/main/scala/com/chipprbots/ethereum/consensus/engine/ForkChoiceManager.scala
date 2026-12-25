@@ -72,6 +72,9 @@ class ForkChoiceManager(
     */
   def getHeadBlockHash: Option[ByteString] = currentState.get().map(_.headBlockHash)
 
+  /** Whether block `hash` is the head the last fork choice followed set (B-1177). */
+  def isTheHeadFollowed(hash: ByteString): Boolean = getHeadBlockHash.contains(hash)
+
   /** The `headBlockHash` the consensus layer most recently asked for, whether or not we have executed it — the input to
     * PoS fork choice on the p2p import path ([[DesignatedHead]]).
     *
@@ -194,18 +197,18 @@ class ForkChoiceManager(
     * nothing, written under the state lock against the anchor it was planned from: a commit that landed first makes it
     * a move back, which is refused, and the best block stays on the block just committed (beacon, plan.md "C4b part 3"
     * T145). Since C4d part 2b a fork choice moves the head up a chain of executed blocks, or across a fork along the
-    * changeset records and the other branch's executed blocks ([[BlockchainWriter.moveHeadInPlace]]), and never down to
-    * an ancestor of the head, which go-ethereum skips too. The reference counts of the hash store are not touched: the
-    * changeset records are what the unified layout keeps of a block it leaves.
+    * changeset records and the other branch's executed blocks ([[BlockchainWriter.moveHeadInPlace]]); and since B-1177
+    * down to an ancestor too, from a head the consensus layer set (`admit` below). The reference counts of the hash
+    * store are not touched: the changeset records are what the unified layout keeps of a block it leaves.
     *
     * `currentState` is set only when the head was confirmed: it is read as the head that was executed and applied.
     *
     * @return
     *   `Left(Refusal.Syncing)` when the head was not followed, and nothing was written (its state is not held: a block
-    *   whose executed state was not kept, or a fork beyond the records; or an ancestor of the head); when the plan
-    *   found the records corrupt, the state has failed closed too, and the refusal is a
-    *   [[ForkChoiceManager.Refusal.LocalFault]]. `Left(Refusal.FinalizedReversed)` when the move would reverse the
-    *   finalized block
+    *   whose executed state was not kept, or a fork beyond the records; or an ancestor of a head that a commit in place
+    *   made, not the consensus layer); when the plan found the records corrupt, the state has failed closed too, and
+    *   the refusal is a [[ForkChoiceManager.Refusal.LocalFault]]. `Left(Refusal.FinalizedReversed)` when the move would
+    *   reverse the finalized block
     */
   private def confirmHeldHead(newState: ForkChoiceState, header: BlockHeader): Either[ForkChoiceManager.Refusal, Unit] =
     import ForkChoiceManager.Refusal
@@ -253,12 +256,15 @@ class ForkChoiceManager(
           // stops when another is (B-294)
           forkChoice = true,
           // up a chain of executed blocks, or across a fork along the records and the executed blocks of the other
-          // branch; never down to an ancestor of the head, which go-ethereum skips too ("Ignoring beacon update to old
-          // head"): the Engine API answers that one VALID, and moves nothing (C4d part 2b)
+          // branch; and down to an ancestor of the head, which is how a consensus client takes a late block off to
+          // propose on its parent (B-1177), when the head is the one the last fork choice followed set. A head that a
+          // commit in place has taken past it (the p2p import's, T145) is not one the consensus layer asks to leave:
+          // the Engine API answers that one VALID, and moves nothing. Asked under the plan's anchor, so a commit that
+          // lands after the Engine API's own look is met here
           admit = planned.admitting(plan =>
-            Option.when(plan.forward.isEmpty && plan.reverse.nonEmpty)(
-              s"block ${header.number.value} is an ancestor of the head (${plan.anchor.show}): the head is not moved down " +
-                "to follow a fork choice"
+            Option.when(plan.forward.isEmpty && plan.reverse.nonEmpty && !isTheHeadFollowed(plan.anchor.hash))(
+              s"block ${header.number.value} is an ancestor of the head (${plan.anchor.show}), which no fork choice " +
+                "set: the head is not moved down"
             )
           )
         )
@@ -282,7 +288,7 @@ class ForkChoiceManager(
         notMoved(unavailable.reason)
         Left(Refusal.NotHeld(unavailable.reason))
       // The head was not moved to, and no block of its chain is said to be held. That is many things: a move the fork
-      // choice does not make (down to an ancestor of the head), a node with no state yet, a state that has failed
+      // choice does not make (down from a head no fork choice set), a node with no state yet, a state that has failed
       // closed. Only the last is said for what it is, this node's fault: every fork choice refused while the state is
       // closed counts towards giving it up (spec 018 C5a part 6). The others say nothing of whether the chain can be
       // followed.
@@ -319,8 +325,8 @@ class ForkChoiceManager(
     * choice, which has been committed.
     *
     * B-1068: a move that took blocks off the chain and made none canonical (the head moved back to `newHead`, an
-    * ancestor: the hash layout's move only, which the Engine API skips but for a race with an import) tells `newHead`
-    * with them, as canonical already (`madeCanonical = false`): `logs` subscribers are sent the removed logs.
+    * ancestor, B-1177) tells `newHead` with them, as canonical already (`madeCanonical = false`): `newHeads`
+    * subscribers are sent it, as go-ethereum's SetCanonical sends it, and `logs` subscribers the removed logs.
     */
   private def publishCanonical(adopting: Seq[BlockHash], dropped: Seq[Block], newHead: BlockHeader): Unit =
     def tell(event: NewBlockImported): Unit =
@@ -356,8 +362,7 @@ class ForkChoiceManager(
     *
     * B-1060, B-1067: and the blocks the move took off the chain, oldest first: the `reversed` blocks below the old
     * anchor (`from`), walked down by parent hash and never read from the index, which a concurrent commit may have
-    * moved. Their bodies stay stored by hash. A unified fork choice never moves down (`admit` refuses), so they always
-    * go with an adopted block.
+    * moved. Their bodies stay stored by hash. A move down to an ancestor (B-1177) has them and no adopted block.
     */
   private def madeCanonicalBy(
       moved: PathStateStorage.MoveOutcome,
@@ -474,7 +479,7 @@ object ForkChoiceManager:
     */
   enum Refusal:
     /** The head is not known, or is not followed for a reason that says nothing of whether the chain can be followed (a
-      * move down to an ancestor of the head, a node with no state yet).
+      * move down from a head that no fork choice set, a node with no state yet).
       */
     case Syncing
 

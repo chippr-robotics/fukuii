@@ -1480,6 +1480,9 @@ class EngineApiService(
         blockExistsByHash && !blockFullyStored && !isGenesis &&
           blockchainReader.getReceiptsByHash(BlockHash(forkChoiceState.headBlockHash)).isEmpty
       val bestBlockNumber = blockchainReader.getBestBlockNumber
+      // The head names a VALID ancestor of the canonical head: canonical at its height and below the best block (up to
+      // the best block the index is the best block's ancestry, of executed or imported blocks).
+      val headBehind = headHeader.filter(h => blockFullyStored && h.number.value < bestBlockNumber).map(behindTheHead)
 
       if !blockExistsByHash && !isGenesis then
         // Head unknown — client is still syncing to this head. Notify ForkChoiceManager
@@ -1531,23 +1534,16 @@ class EngineApiService(
           )
         EngineApiMetrics.recordForkchoiceUpdated("SYNCING")
         IO.pure(Right(ForkchoiceUpdatedResponse(payloadStatus = PayloadStatusV1(Syncing))))
-      else if blockFullyStored && headHeader.exists(_.number.value < bestBlockNumber) then
-        // The head names a VALID ancestor of the canonical head: canonical at its height and below the best block (up
-        // to the best block the index is the best block's ancestry, of executed or imported blocks). execution-apis
-        // paris.md engine_forkchoiceUpdatedV1 point 2, carried into V2/V3: the client "MAY skip an update of the
-        // forkchoice state and MUST NOT begin a payload build process ... MUST return {payloadStatus: {status: VALID,
-        // latestValidHash: forkchoiceState.headBlockHash, validationError: null}, payloadId: null}". go-ethereum v1.16,
-        // the version hive's engine simulator is built on, skips: "Ignoring beacon update to old head", answered
-        // before the head, safe/finalized or a payload build are touched. So do we.
-        //
-        // This used to go through: the head rewound to the ancestor, deleting the index and the transaction lookups
-        // above it, and with payload attributes a payload was built on it and its id returned. Moving the head back
-        // on the CL's word is also how a CL resyncing from an older checkpoint could pull a synced node's head down.
+      else if headBehind.exists(_.skipped.isDefined) then
+        // The head names a VALID ancestor of the canonical head that the head is not moved back to: VALID, no payload,
+        // and nothing touched (paris.md point 2: "MUST return {payloadStatus: {status: VALID, latestValidHash:
+        // forkchoiceState.headBlockHash, validationError: null}, payloadId: null}").
         log.info(
-          "[ENGINE-API] forkchoiceUpdated names #{} {}, an ancestor of the canonical head #{}: head kept, no payload built",
+          "[ENGINE-API] forkchoiceUpdated names #{} {}, an ancestor of the canonical head #{}, {}: head kept, no payload built",
           headHeader.map(_.number.value).getOrElse(BigInt(-1)),
           hexOf(forkChoiceState.headBlockHash),
-          bestBlockNumber
+          bestBlockNumber,
+          headBehind.flatMap(_.skipped).getOrElse("")
         )
         escalationWatch.foreach(_.headMoved())
         EngineApiMetrics.recordForkchoiceUpdated("VALID")
@@ -1558,6 +1554,12 @@ class EngineApiService(
               payloadId = None
             )
           )
+        )
+      else if headBehind.exists(_.depth > EngineApiService.MaxHeadRewind) then
+        // paris.md point 6: "MUST return -38006: Too deep reorg"; go-ethereum's bound on the same move (B-1177)
+        tooDeepReorg(
+          forkChoiceState.headBlockHash,
+          s"reorg depth ${headBehind.fold(BigInt(0))(_.depth)} exceeds limit ${EngineApiService.MaxHeadRewind}"
         )
       else if safeUnknown || finalizedUnknown then
         val msg = if safeUnknown then "unknown safe block hash" else "unknown finalized block hash"
@@ -1646,17 +1648,23 @@ class EngineApiService(
                 )
               )
             )
-          case Left(_) if stateHeldInPlace.isDefined && isNowAnAncestorOfTheHead(headHeader) =>
-            // The head was the block whose state is held when it was looked at, and the next block was committed in
-            // place before the fork choice was written: the head it names is now a VALID ancestor of the canonical
-            // head, which is answered as the branch above answers one (execution-apis paris.md engine_forkchoiceUpdatedV1
-            // point 2; go-ethereum "Ignoring beacon update to old head"). Nothing was written, and no payload is built.
+          case Left(ForkChoiceManager.Refusal.Unreachable(reason))
+              if stateHeldInPlace.isDefined && isNowAnAncestorOfTheHead(headHeader) =>
+            // An ancestor of the head that the records kept do not lead back to (B-1177). The node is on the chain it
+            // names, so this says nothing against the state: not told to the escalation watch. Nothing was moved.
+            forkChoiceManager.forgetRefused(forkChoiceState.headBlockHash)
+            tooDeepReorg(forkChoiceState.headBlockHash, reason)
+          case Left(refused) if stateHeldInPlace.isDefined && isNowAnAncestorOfTheHead(headHeader) =>
+            // The head it names is a VALID ancestor of the canonical head, and the head was not moved back to it: the
+            // next block was committed in place since it was looked at (T145), the finalized block is above it, or the
+            // state takes no move. Answered as the branch above answers one that is skipped. No payload is built.
             log.info(
-              "[ENGINE-API] forkchoiceUpdated names #{} {}, which a block committed in place since made an ancestor of " +
-                "the head #{}: head kept, no payload built",
+              "[ENGINE-API] forkchoiceUpdated names #{} {}, an ancestor of the head #{}, not moved back to ({}): head " +
+                "kept, no payload built",
               headHeader.map(_.number.value).getOrElse(BigInt(-1)),
               hexOf(forkChoiceState.headBlockHash),
-              blockchainReader.getBestBlockNumber
+              blockchainReader.getBestBlockNumber,
+              refused.describe
             )
             escalationWatch.foreach(_.headMoved())
             EngineApiMetrics.recordForkchoiceUpdated("VALID")
@@ -1887,6 +1895,57 @@ class EngineApiService(
       catch
         case scala.util.control.NonFatal(e) =>
           log.error(s"[ENGINE-API] the head was not taken back from invalid head ${hexOf(head)}", e)
+
+  /** A VALID ancestor of the canonical head that a fork choice names (B-1177): how many blocks the head would come off,
+    * and why the head is not moved back to it, when it is not.
+    */
+  final private case class BehindTheHead(depth: BigInt, skipped: Option[String])
+
+  /** What a fork choice to `ancestor`, a VALID ancestor of the canonical head, does.
+    *
+    * The head is moved back to it, and a payload is built on it when attributes are given: a consensus client that
+    * takes a late block off the chain proposes on its parent this way. execution-apis paris.md
+    * engine_forkchoiceUpdatedV1 point 2, which V2 to V4 inherit, lets a client skip the update only "if there is a
+    * known finalizedBlockHash and forkchoiceState.headBlockHash references a VALID ancestor of the latest known
+    * finalized block". The point once said "of the head of canonical chain", go-ethereum v1.16 skipped every such
+    * update ("Ignoring beacon update to old head"), and so did this method until B-1177.
+    *
+    * It is skipped:
+    *   - below the finalized block this node knows, as go-ethereum skips it ("Skipping beacon update to finalized
+    *     ancestor"): strictly below, the finalized block itself is moved back to;
+    *   - when the canonical head is not the one the last fork choice followed set. The p2p import, or an import before
+    *     this start, took it there, and a consensus client that is behind (resyncing from an older checkpoint, say)
+    *     must not pull it down block by block while the import takes it up. go-ethereum has no such import; its check
+    *     in this place is `!Synced()` ("Ignoring beacon update to old head while syncing"), which a fork choice that
+    *     sets the head also ends.
+    */
+  private def behindTheHead(ancestor: BlockHeader): BehindTheHead =
+    val number = ancestor.number.value
+    val head = blockchainReader.getBestBlockHeader
+    val finalized = blockchainWriter.finalizedOfTheState
+      .map(_.number)
+      .orElse(
+        forkChoiceManager.getFinalizedBlockHash.flatMap(hash =>
+          blockchainReader.getBlockHeaderByHash(BlockHash(hash)).map(_.number.value)
+        )
+      )
+    BehindTheHead(
+      depth = head.fold(BigInt(0))(_.number.value - number),
+      skipped = finalized
+        .filter(number < _)
+        .map(at => s"below the finalized block #$at")
+        .orElse(
+          Option.when(!head.exists(h => forkChoiceManager.isTheHeadFollowed(h.hash.value)))(
+            "which is not a head that a fork choice set"
+          )
+        )
+    )
+
+  /** -38006 (execution-apis paris.md engine_forkchoiceUpdatedV1 point 6): the head was not moved. */
+  private def tooDeepReorg(head: ByteString, why: String): IO[Either[String, ForkchoiceUpdatedResponse]] =
+    log.warn("[ENGINE-API] forkchoiceUpdated names {}, an ancestor of the head: too deep reorg, {}", hexOf(head), why)
+    EngineApiMetrics.recordForkchoiceUpdated("INVALID")
+    IO.pure(Left(EngineApiService.TooDeepReorgPrefix + why))
 
   /** Whether `head` is canonical at its height and below the best block: a VALID ancestor of the canonical head. */
   private def isNowAnAncestorOfTheHead(head: Option[BlockHeader]): Boolean =
@@ -3945,6 +4004,15 @@ object BlobGasUtils:
     BlobParams.fakeExponential(factor, numerator, denominator)
 
 object EngineApiService:
+
+  /** How many blocks a fork choice may take the head back to an ancestor of it: go-ethereum's default
+    * (`ethconfig.Defaults.EngineMaxReorgDepth`). Deeper is answered -38006 (B-1177). A move across a fork is bounded by
+    * the records kept (`state.reorg.max-depth`) and the finalized block, not by this.
+    */
+  private[engine] val MaxHeadRewind: Int = 32
+
+  /** Marks an error `forkchoiceUpdated` returns as -38006, "Too deep reorg", as "ATTR:" marks one as -38003. */
+  val TooDeepReorgPrefix: String = "TOO-DEEP-REORG:"
 
   /** `e` and its causes, outermost first; a cause seen before ends the chain. */
   private[engine] def causeChain(e: Throwable): List[Throwable] =
