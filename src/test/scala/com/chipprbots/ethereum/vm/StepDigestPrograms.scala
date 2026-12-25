@@ -12,7 +12,8 @@ import com.chipprbots.ethereum.vm.ExecPathCorpus.*
 import com.chipprbots.ethereum.vm.MockWorldState.*
 
 /** The programs [[StepDigestGoldenSpec]] runs beside [[ExecPathCorpus]]'s (spec 039 FR-002): every instruction that S1
-  * updates in place, on each of its paths, and the costs and gas requests past 2^63 - 1 that S2 must not wrap.
+  * updates in place, on each of its paths, and the costs and gas requests past 2^63 - 1 that S2 must not wrap, and the
+  * order of the stack and gas checks that S3 must keep.
   */
 // scalastyle:off magic.number
 private[vm] object StepDigestPrograms:
@@ -473,6 +474,29 @@ private[vm] object StepDigestPrograms:
 
   private def eip150Chain(c: Chain): Boolean = c.config.subGasCapDivisor.isDefined
 
+  // ── The stack checks come before the gas check (spec 039 S3) ─────────────────────────────────────────────────────
+
+  /** The last gas of each cost tier is in `gasEdges`: JUMPDEST (1), POP and PC (2), ADD and PUSH1 (3), MUL (5) and
+    * ADDMOD (8), each with exactly its gas and one short.
+    */
+  private val checkOrder: Seq[Case] = Seq(
+    Case("a stack underflow on ADD with no gas", asm(ops(ADD)), gas = 0) { s =>
+      underflows(0, 2)(s)
+      s.gas shouldBe BigInt(0)
+    },
+    // the 1,024 PCs that fill the stack take all the gas
+    Case("a stack overflow on PC with no gas left", asm(times(1025, PC)), gas = 2 * 1024) { s =>
+      s.error shouldBe Some(StackOverflow(1024, 1023))
+      s.gas shouldBe BigInt(0)
+    },
+    // -1 is a gas no instruction can pay from, not 2^64 - 1
+    Case("JUMPDEST in a frame that starts at -1 gas", asm(ops(JUMPDEST)), gas = -1) { s =>
+      runsOut(s)
+      s.pc shouldBe 0
+      s.gas shouldBe BigInt(0)
+    }
+  )
+
   val groups: Seq[(String, Seq[Case])] = Seq(
     "in-place instructions that complete" -> completing,
     "GAS, PC and PUSHn" -> reading,
@@ -484,5 +508,6 @@ private[vm] object StepDigestPrograms:
     "huge operands that cost nothing" -> hugeButFree,
     "EXP and creations" -> computed,
     "MODEXP" -> modExps,
-    "gas requests past 2^63 - 1" -> requests
+    "gas requests past 2^63 - 1" -> requests,
+    "stack checks before the gas check" -> checkOrder
   )
