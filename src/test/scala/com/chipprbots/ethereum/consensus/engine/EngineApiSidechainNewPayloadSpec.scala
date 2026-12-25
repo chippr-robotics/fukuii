@@ -12,7 +12,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.BlockHelpers
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.domain.*
@@ -35,7 +35,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
 
   implicit val ioRuntime: IORuntime = IORuntime.global
 
-  private trait Setup extends EphemBlockchainTestSetup:
+  private trait Setup extends EphemOnTheHashLayout:
 
     implicit override def blockchainConfig: BlockchainConfig =
       initBlockchainConfig

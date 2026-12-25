@@ -531,7 +531,8 @@ trait ConsensusBuilder:
           com.chipprbots.ethereum.db.storage.pathstate
             .StateConfig(instanceConfig.config)
             .recovery
-            .forgetGivenUpBranches
+            .forgetGivenUpBranches,
+          syncConfig.maxDeepBranchBytes
         )
       }
 
@@ -2673,9 +2674,7 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
           historySettings = historySettings,
           // spec 023 S5b-2: the import sink refuses a sealed block while the node is fenced
           fence = fenceSignal,
-          unpausable = unpausableWork,
-          // B-860: the Path publish, run through the sync's counted writes, marks itself in the same work
-          offActorWrites = new com.chipprbots.ethereum.blockchain.sync.OffActorWrites(unpausableWork)
+          unpausable = unpausableWork
         ),
         "sync-controller"
       )

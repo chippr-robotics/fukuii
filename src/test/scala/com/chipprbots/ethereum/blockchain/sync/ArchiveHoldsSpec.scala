@@ -75,7 +75,8 @@ class ArchiveHoldsSpec extends AnyFlatSpec with Matchers:
           def headWeight(): Option[BigInt] = weight
         ,
         readyBlocks,
-        forgetUnreadable
+        forgetUnreadable,
+        deepBranchBytes = 1000L
       )
       def at: Option[GivenUpBranch] = holds.held.map(_.branch)
 
@@ -403,6 +404,7 @@ class ArchiveHoldsSpec extends AnyFlatSpec with Matchers:
     val said = node.errors.last
     said should include("-Dfukuii.sync.max-ready-blocks-queue-size=6000")
     said should include("keep the history")
+    said should include("fukuii.sync.max-deep-branch-bytes, which is 1000 now")
     said.indexOf("max-ready-blocks-queue-size=6000") should be < said.indexOf("allow-clear")
     // started so
     val raised = new datadir.Start(readyBlocks = 6000)

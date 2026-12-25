@@ -8,7 +8,7 @@ import org.apache.pekko.util.ByteString
 import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.ReorgStateHandler
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager.BeaconHead
 import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
@@ -34,7 +34,7 @@ class ForkChoiceManagerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
 
   implicit private val classicActorSystem: org.apache.pekko.actor.ActorSystem = system.toClassic
 
-  trait Fixture extends EphemBlockchainTestSetup:
+  trait Fixture extends EphemOnTheHashLayout:
     val fcm = new ForkChoiceManager(blockchainReader, blockchainWriter)
 
     val storedHeader: BlockHeader = BlockHeader(
@@ -303,7 +303,7 @@ class ForkChoiceManagerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
   /** Genesis and `a1` canonical; `s1` on genesis and `s2` on `s1` stored by their hashes only, as side payloads, each
     * with the weight derived from genesis's weight BEFORE a repair. Then genesis's weight is repaired.
     */
-  trait WeightFixture extends EphemBlockchainTestSetup:
+  trait WeightFixture extends EphemOnTheHashLayout:
     val writtenWeights = new java.util.concurrent.CountDownLatch(1)
 
     override lazy val blockchainWriter: BlockchainWriter =

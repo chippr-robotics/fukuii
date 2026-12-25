@@ -25,7 +25,7 @@ import org.scalatest.time.Span
 
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.StoredBodyCheckSpec
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
@@ -52,7 +52,7 @@ class SNAPPivotBodyFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFlat
   implicit override val patienceConfig: PatienceConfig =
     PatienceConfig(timeout = scaled(Span(10, Seconds)), interval = scaled(Span(50, Millis)))
 
-  class Fixture extends EphemBlockchainTestSetup with TestSyncConfig:
+  class Fixture extends EphemOnTheHashLayout with TestSyncConfig:
     implicit override lazy val classicSystem: ActorSystem = SNAPPivotBodyFinalizeSpec.this.system.classicSystem
 
     val appStateStorage = storagesInstance.storages.appStateStorage
@@ -71,7 +71,7 @@ class SNAPPivotBodyFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFlat
     val parent: TypedTestProbe[SyncProtocol.SyncControllerReply] =
       testKit.createTestProbe[SyncProtocol.SyncControllerReply]()
 
-    val root: ByteString = ByteString(Array.fill(32)(0x11.toByte))
+    val root: ByteString = PlacedRoots.root(0x11)
 
     /** Ephemery 137,594's shape: no transactions, 16 withdrawals. */
     val pivotHeader: BlockHeader = StoredBodyCheckSpec.withdrawalsPivot.copy(stateRoot = TrieRoot(root))
@@ -96,6 +96,7 @@ class SNAPPivotBodyFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFlat
         .and(appStateStorage.putSnapSyncPivotBlock(pivot))
         .and(appStateStorage.putSnapSyncStateRoot(root))
         .commit()
+      PlacedRoots.place(storagesInstance.storages.flatSlotStorage.dataSource, root)
       given ExecutionContext = system.executionContext
       val snap = testKit.spawn(
         SNAPSyncController(

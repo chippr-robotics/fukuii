@@ -28,8 +28,8 @@ import com.chipprbots.ethereum.utils.Hex
   *   escalations (any block of the branch, not its name alone), as of the last time it was refused
   * @param reach
   *   how many blocks the branch reaches above the block it leaves the chain at, where that, and nothing else, is what
-  *   it was refused for: more than `sync.max-ready-blocks-queue-size`, with a fork the records reach. A node that may
-  *   hold as many ready follows it
+  *   it was refused for: more than `sync.max-ready-blocks-queue-size`, with a fork the records reach, and not followed
+  *   as a deep branch (T362). A node that may hold as many ready follows it
   * @param highestRefused
   *   on proof of stake, the height of the highest head refused while the hold stands, where that is above `branch`: a
   *   head set below it does not end the hold, after a restart either. It is written where `reach` is, which only proof

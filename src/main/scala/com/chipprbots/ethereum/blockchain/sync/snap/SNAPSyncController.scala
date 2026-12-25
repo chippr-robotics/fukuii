@@ -51,13 +51,11 @@ import com.chipprbots.ethereum.blockchain.sync.snap.controller.SyncLifecycleStat
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.SyncingApi
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant
 import com.chipprbots.ethereum.db.storage.AppStateStorage
-import com.chipprbots.ethereum.db.storage.CachedReferenceCountedStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathHandoffSample
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
-import com.chipprbots.ethereum.db.storage.RefCountTrust
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
@@ -237,12 +235,11 @@ private class SNAPSyncControllerImpl(
   // correct block number for proper reference counting in pruning modes.
   var mptStorage: Option[MptStorage] = None
 
-  // PathScheme: create PathNodeStorage backed by the same RocksDB data source as flat storage.
-  // None for HashScheme (default/ETC). Shared across coordinator restarts (data source is long-lived).
-  // The Path store `stateIngest.pathNodes` hands to the modules (spec 016 T055); a strict val, built at construction.
+  // The position store, backed by the same RocksDB data source as flat storage. Always `Some` since the hash scheme went
+  // (spec 018 C8a). Shared across coordinator restarts (data source is long-lived).
+  // The store `stateIngest.pathNodes` hands to the modules (spec 016 T055); a strict val, built at construction.
   val pathNodeStorageOpt: Option[PathNodeStorage] =
-    if snapSyncConfig.storageScheme == StorageScheme.Path then Some(new PathNodeStorage(flatSlotStorage.dataSource))
-    else None
+    Some(new PathNodeStorage(flatSlotStorage.dataSource))
 
   // Implements `SnapControllerEnv.stateIngest` (spec 016 T055): the modules' only way to the stores. A strict val built
   // at construction from the constructor's stores and `pathNodeStorageOpt` above (so it must follow it); building it
@@ -268,24 +265,6 @@ private class SNAPSyncControllerImpl(
   // Scoped to one SNAP cycle — cleared when the account phase starts without carried task files and when the storage
   // phase completes. See SnapStorageDoneStorage for exactly what a marker guarantees in each mode.
   val storageDoneStorage: SnapStorageDoneStorage = new SnapStorageDoneStorage(flatSlotStorage.dataSource)
-
-  // Whether trie nodes written through the state storage reach its in-memory node cache rather than RocksDB (cached,
-  // "inmemory" pruning): they reach disk one by one as the cache evicts them, or all at once at a forced persist. Read by
-  // the storage-task markers below and by the healing spawn (spec 022 review vault V3).
-  val trieNodesCachedInMemory: Boolean = stateStorage.isInstanceOf[CachedReferenceCountedStateStorage]
-
-  // Markers are recorded only where a marker's claim holds once written (HealInvariant.doneMarkersHold).
-  val recordStorageDone: Boolean =
-    HealInvariant.doneMarkersHold(
-      snapSyncConfig.storageScheme,
-      snapSyncConfig.deferredMerkleization,
-      trieNodesCachedInMemory
-    )
-  if !recordStorageDone then
-    ctx.log.info(
-      "Storage-task completion markers off (Hash scheme + in-memory pruning buffers storage trie nodes): " +
-        "a SNAP resume re-downloads every carried storage task"
-    )
 
   // Actor-based coordinators (OQ-6 Option A: Typed refs, spawned via ctx.spawn) and the ChainDownloader live in
   // `CoordinatorHandles` (spec 016 P1): `accountRangeCoordinator`, `bytecodeCoordinator`, `storageRangeCoordinator`,
@@ -333,8 +312,8 @@ private class SNAPSyncControllerImpl(
 
   var currentPhase: SyncPhase = Idle
 
-  // Path scheme: set while the async path->hash publish runs (pivot, pivot state root). See startPathPublish.
-  var pathPublish: Option[(BigInt, ByteString)] = None
+  // Set while the hand-off's sample runs (pivot, pivot state root). See SnapFinalization.startHandoffSample.
+  var handoffSample: Option[(BigInt, ByteString)] = None
   var pivotBlock: Option[BigInt] = None
   var stateRoot: Option[TrieRoot] = None
 
@@ -541,33 +520,19 @@ private class SNAPSyncControllerImpl(
     * initial `idle` behavior. Called from `apply()`.
     */
   def start(): Behavior[Command] =
-    // #1692, before anything of this run is written: on the Hash scheme SNAP's writers skip a node that is already
-    // there, so a node one position still uses can end with a count too low, and pruning must stop deleting by count.
-    // The stamp goes in a synced write, so a node on disk from this run implies the stamp is gone.
     val startAppState = stateIngest.appState
-    if RefCountTrust.withdrawAtSnapStart(startAppState, snapSyncConfig.storageScheme == StorageScheme.Hash) then
-      ctx.log.info(
-        "[PRUNING] SNAP starts on the Hash scheme: pruning keeps every trie node from here, as reference counts " +
-          "are not exact after it (#1692). Death rows and snapshot rows are still pruned."
-      )
-    checkStorageSchemeMismatch()
     logHealInvariant(
       HealInvariant.atSnapStart(
         startAppState,
         stateIngest.pathNodes,
-        HealInvariant.canHold(
-          snapSyncConfig.storageScheme,
-          snapSyncConfig.deferredMerkleization,
-          trieNodesCachedInMemory
-        )
+        HealInvariant.canHold(snapSyncConfig.deferredMerkleization)
       )
     )
     ctx.log.info("SNAP Sync Controller initialized")
     ctx.log.info(
       s"SNAPSyncConfig: accountConcurrency=${snapSyncConfig.accountConcurrency}, " +
         s"storageBatchSize=${snapSyncConfig.storageBatchSize}, " +
-        s"pivotBlockOffset=${snapSyncConfig.pivotBlockOffset}, " +
-        s"storageScheme=${snapSyncConfig.storageScheme}"
+        s"pivotBlockOffset=${snapSyncConfig.pivotBlockOffset}"
     )
     progressMonitor.startPeriodicLogging()
     // OQ-3: poll NPMA for the handshaked-peer set (replaces PeerListSupportNg's HandshakedPeers broadcast).
@@ -589,8 +554,7 @@ private class SNAPSyncControllerImpl(
         )
       case HealInvariant.AtSnapStart.CannotHold(clearedOne) =>
         ctx.log.warn(
-          "[HEAL-INVARIANT] No marker can hold here (pruning.mode = inmemory on the Hash scheme, or " +
-            "deferred-merkleization = true), and the verification walk stays at every start and completion" +
+          "[HEAL-INVARIANT] No marker can hold here (deferred-merkleization = true), and the verification walk stays at every start and completion" +
             (if clearedOne then " (a marker found here was removed)" else "")
         )
 
@@ -632,8 +596,8 @@ private class SNAPSyncControllerImpl(
   /** Spec 016 P3 (FR-013): the peer-event arms shared by `idle`, `syncing`, `bootstrapping` and `dormantRetry`. Each of
     * those four behaviours carried an identical copy of these six arms. `bootstrapping` keeps its own
     * `WrappedHandshakedPeers` arm (bootstrap reactivity) and its own `GetProgress` arm (bootstrap progress) ahead of
-    * this function. `syncing` consults it only after its path-publish and header-hold guards, exactly where the copies
-    * stood. `completed` and `completedWithBackfill` do not use it.
+    * this function. `syncing` consults it only after its hand-off sample and header-hold guards, exactly where the
+    * copies stood. `completed` and `completedWithBackfill` do not use it.
     */
   lazy val peerEventArms: PartialFunction[Command, Behavior[Command]] = {
     case WrappedHandshakedPeers(peers) =>
@@ -930,10 +894,8 @@ private class SNAPSyncControllerImpl(
     * `StateHealingComplete`, the healing coordinator's completion signal. `commonSyncingArms` delegates to it at the
     * arm's original position, so the arm order is unchanged.
     *
-    * spec 022 T052: the same exit on both schemes, and no controller walk. The Hash controller's walk stops at present
-    * hash nodes, so it never proved what the coordinator's gate has decided by now; Path's would read a store Path
-    * never populates. Under `pruning.mode = inmemory` the gate has walked, since the marker cannot hold there. The
-    * controller's walk itself is gone (spec 022 slice 6).
+    * spec 022 T052: the only exit, with no controller walk (gone with spec 022 slice 6): the coordinator's gate has
+    * decided by now.
     *
     * The coordinator says which root it decided on before the signal, and a re-peg can pass between that and this. So a
     * signal for any other root says nothing about this one: it is ignored, and the coordinator, which has the re-peg by
@@ -953,7 +915,7 @@ private class SNAPSyncControllerImpl(
       Behaviors.same
   }
 
-  /** Dispatch order (spec 016 P4, research.md R4b): `syncingGuardArms` (the path-publish and header-hold arms with
+  /** Dispatch order (spec 016 P4, research.md R4b): `syncingGuardArms` (the hand-off sample and header-hold arms with
     * their two guarded wildcards, then the `peerEventArms` delegation), then `phaseArms(currentPhase)`, then
     * `commonSyncingArms`, then the "Unhandled message in syncing state" catch-all. `currentPhase` is read per message.
     */
@@ -968,24 +930,13 @@ private class SNAPSyncControllerImpl(
         onHistoryHandOffDecided(decided)
       case HistoryHandOffWalkFailed(cause) =>
         onHistoryHandOffWalkFailed(cause)
-      // Path publish in flight: only its own messages and status/progress queries are served; stale SNAP responses,
-      // tickers and peer churn are dropped (the publish is terminal — nothing here can change the anchored state).
-      case PathPublishProgress(a, st) =>
-        ctx.log.info(s"[PATH-PUBLISH] account=$a storage=$st")
-        Behaviors.same
-      case PathPublishDone(result, millis) =>
-        onPathPublishDone(result, millis)
-      case PathPublishFailed(cause) =>
-        ctx.log.error("[PATH-PUBLISH] failed: escalating to SyncController for SNAP restart", cause)
-        pathPublish = None
-        syncController ! SyncProtocol.HealingImpossible
-        Behaviors.same
-      // The hand-off's sample on the unified layout: in flight as the publish is (`pathPublish` marks either).
+      // The hand-off's sample in flight (`handoffSample`): only its own messages and status/progress queries are served;
+      // stale SNAP responses, tickers and peer churn are dropped (nothing here may change the state it reads).
       case HandoffSampleDone(result) =>
         onHandoffSampleDone(result)
       case HandoffSampleFailed(cause) =>
         onHandoffSampleFailed(cause)
-      case msg if pathPublish.isDefined && !msg.isInstanceOf[GetStatus] && !msg.isInstanceOf[GetProgress] =>
+      case msg if handoffSample.isDefined && !msg.isInstanceOf[GetStatus] && !msg.isInstanceOf[GetProgress] =>
         Behaviors.same
       // Deferred-backfill hold (see enterHeaderHold): only the tick, status/progress and the downloader's reports run.
       case HeaderHoldTick =>
@@ -1422,8 +1373,8 @@ object SNAPSyncController:
     */
   final private[snap] case class CoordinatorGone(ref: org.apache.pekko.actor.typed.ActorRef[Nothing]) extends Command
 
-  /** Coordinator gave up (HealingForceComplete) WITHOUT a verification walk. Never a clean-walk signal: under Path the
-    * controller routes it to the lazy-heal handoff instead of declaring the trie validated.
+  /** Coordinator gave up (HealingForceComplete) WITHOUT a verification walk. Never a clean-walk signal: the controller
+    * routes it to the lazy-heal handoff instead of declaring the trie validated.
     */
   case object StateHealingAbandoned extends Command
 
@@ -1449,12 +1400,7 @@ object SNAPSyncController:
   final case class GetStatus(replyTo: org.apache.pekko.actor.typed.ActorRef[SyncProtocol.Status]) extends Command
   final case class GetProgress(replyTo: org.apache.pekko.actor.typed.ActorRef[SyncProgress]) extends Command
 
-  // Path scheme: asynchronous publish of the path-keyed trie to hash-keyed storage (see PathToHashExporter).
-  final case class PathPublishProgress(accountNodes: Long, storageNodes: Long) extends Command
-  final case class PathPublishDone(result: PathToHashExporter.Result, millis: Long) extends Command
-  final case class PathPublishFailed(cause: Throwable) extends Command
-
-  // The unified state layout (spec 018 C5a part 5): nothing is published; the rows are sampled from the pivot's root
+  // The unified state layout (spec 018 C5a part 5): the rows the sync wrote are sampled from the pivot's root
   // off the actor's thread (see PathHandoffSample), and these bring the outcome back.
   final case class HandoffSampleDone(result: PathHandoffSample.Result) extends Command
   final case class HandoffSampleFailed(cause: Throwable) extends Command
@@ -1790,20 +1736,13 @@ case class SNAPSyncConfig(
     // disconnect after storage phase but are needed for trie node healing.
     // Format: enode://PUBKEY@HOST:PORT
     snapServerPeers: List[java.net.URI] = Nil,
-    /** Cap on per-account streaming storage tries held in memory at once. Each `SnapHashTrie` wrapper bounds its own
-      * working set to ~8 MiB (`SnapHashTrie.DefaultBatchSizeBytes`), so the worst-case storage-processing footprint is
+    /** Cap on per-account streaming storage tries held in memory at once. Each `SnapPathTrie` holds only its open
+      * right-hand spine; finished nodes go to a shared batch written after each response. The old bound was
       * `maxConcurrentStorageAccounts × 8 MiB`. Default 256 → ~2 GiB ceiling, independent of chain size. Storage
       * dispatch defers new-account requests when at the cap; continuations for in-flight accounts still proceed. Raise
       * via `sync.snap-sync.max-concurrent-storage-accounts` for larger peer pools.
       */
     maxConcurrentStorageAccounts: Int = 256,
-    /** Trie node storage scheme. `Hash` (default) for ETC — nodes keyed by keccak256, no pruning needed. `Path` for ETH
-      * full nodes — nodes keyed by nibble path, enabling inline pruning.
-      *
-      * Override via `sync.snap-sync.storage-scheme = "path"` in the HOCON config. Do NOT add an explicit `= "hash"` to
-      * ETC configs; the default is Hash and the DB is scheme-locked on first write (startup guard enforces this).
-      */
-    storageScheme: StorageScheme = StorageScheme.Hash,
     /** Directory for the persisted storage-task file (`<datadir>/snap`). `None` falls back to java.io.tmpdir, which a
       * reboot wipes, so production wiring (SyncController) always sets it. See [[StorageTaskFile]].
       */
@@ -2000,9 +1939,6 @@ object SNAPSyncConfig:
         if snapConfig.hasPath("max-concurrent-storage-accounts") then
           snapConfig.getInt("max-concurrent-storage-accounts")
         else 256,
-      storageScheme =
-        if snapConfig.hasPath("storage-scheme") then StorageScheme.fromString(snapConfig.getString("storage-scheme"))
-        else StorageScheme.Hash,
       maxPendingStorageTasks =
         if snapConfig.hasPath("max-pending-storage-tasks") then snapConfig.getLong("max-pending-storage-tasks")
         else 200000L,

@@ -18,7 +18,7 @@ import org.json4s.native.JsonMethods.parse
 import org.json4s.native.JsonMethods.render
 
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceState
 import com.chipprbots.ethereum.consensus.mining.Protocol
@@ -56,7 +56,7 @@ import com.chipprbots.ethereum.utils.TxPoolConfig
   * EthTxService (with S0 pool admission), EthInfoService (eth_call, estimate, access list on the real VM),
   * TxPoolService and a real PendingTransactionsManager.
   */
-class RpcCompatNode(using system: ActorSystem, testKit: ActorTestKit) extends EphemBlockchainTestSetup with ApisBuilder:
+class RpcCompatNode(using system: ActorSystem, testKit: ActorTestKit) extends EphemOnTheHashLayout with ApisBuilder:
   import RpcCompatNode.str
 
   implicit override lazy val blockchainConfig: BlockchainConfig = RpcCompatNode.chainConfig

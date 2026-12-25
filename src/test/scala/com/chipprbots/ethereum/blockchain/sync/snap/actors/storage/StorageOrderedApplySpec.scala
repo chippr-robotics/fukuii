@@ -16,18 +16,18 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
-import com.chipprbots.ethereum.blockchain.sync.snap.SnapHashTrie
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapTrie
 import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
+import com.chipprbots.ethereum.blockchain.sync.snap.TestTries
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator.ByteStringOrdering
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator.ReadyStorageChunk
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator.TrieNodeWrite
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.ExcludedRecorder
+import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
@@ -48,8 +48,6 @@ import com.chipprbots.ethereum.network.Peer
 import com.chipprbots.ethereum.network.PeerActor
 import com.chipprbots.ethereum.network.PeerId
 import com.chipprbots.ethereum.testing.Tags.UnitTest
-import com.chipprbots.ethereum.testing.TestMptStorage
-import com.chipprbots.ethereum.testing.TrieStoreSpy
 
 /** Everything `StorageOrderedApply` needs, as a stub (spec 016 FR-016 (b), C-S2): its `StorageOrderedApplyState`, the
   * coordinator's `StorageRangeEnv` (with a `StateIngest` whose only live member is `pathNodes`), the
@@ -59,10 +57,8 @@ import com.chipprbots.ethereum.testing.TrieStoreSpy
   */
 private[actors] class StubStorageOrderedApplyState(
     val snapSyncController: ActorRef[SNAPSyncController.Command],
-    val storageScheme: StorageScheme,
     val deferredMerkleization: Boolean,
-    pathNodeStore: Option[PathNodeStorage],
-    val mptStorage: TestMptStorage = new TestMptStorage()
+    pathNodeStore: Option[PathNodeStorage]
 ) extends StorageOrderedApplyState
     with StorageRangeEnv
     with StorageApplyCoreApi
@@ -84,7 +80,7 @@ private[actors] class StubStorageOrderedApplyState(
   val trieNodeWrites: mutable.ArrayBuffer[TrieNodeWrite] = mutable.ArrayBuffer.empty
   var trieWriteNanos: Long = 0L
 
-  // StorageRangeEnv (snapSyncController, storageScheme and deferredMerkleization are constructor vals)
+  // StorageRangeEnv (snapSyncController and deferredMerkleization are constructor vals)
   val log: org.slf4j.Logger = org.slf4j.LoggerFactory.getLogger(classOf[StubStorageOrderedApplyState])
   def context: ActorContext[StorageRangeCoordinator.Command] = notReached("context")
   def self: ActorRef[StorageRangeCoordinator.Command] = notReached("self")
@@ -161,7 +157,7 @@ private[actors] class StubStorageOrderedApplyState(
 
 /** Spec 016 C-S2 stub test (FR-016 (b), T067): `StorageOrderedApply` mixed into a stub of its state interface, the
   * coordinator environment and the two Api traits. The cases call the module's ordering gate, chunk apply, trie
-  * lifecycle and batched node writes on both schemes, which read and write `StorageOrderedApplyState`.
+  * lifecycle and batched node writes, which read and write `StorageOrderedApplyState`.
   */
 class StorageOrderedApplySpec extends AnyFlatSpec with Matchers:
 
@@ -178,17 +174,10 @@ class StorageOrderedApplySpec extends AnyFlatSpec with Matchers:
 
   private def module(
       controller: TestInbox[SNAPSyncController.Command],
-      scheme: StorageScheme = StorageScheme.Hash,
       deferredMerkleization: Boolean = true,
       pathNodes: Option[PathNodeStorage] = None
   ): StubStorageOrderedApplyState & StorageOrderedApply =
-    new StubStorageOrderedApplyState(controller.ref, scheme, deferredMerkleization, pathNodes) with StorageOrderedApply
-
-  /** The root a fresh Hash-scheme trie computes for `kvs` (what the module's trie must commit to). */
-  private def hashRoot(kvs: Seq[(ByteString, ByteString)]): ByteString =
-    val trie = new SnapHashTrie(_ => ())
-    kvs.foreach { case (k, v) => trie.update(k.toArray, v.toArray) }
-    trie.commit()
+    new StubStorageOrderedApplyState(controller.ref, deferredMerkleization, pathNodes) with StorageOrderedApply
 
   "StorageOrderedApply" should "apply a whole in-order chunk: flat slots, counters, marker" taggedAs UnitTest in {
     val controller = TestInbox[SNAPSyncController.Command]()
@@ -261,7 +250,7 @@ class StorageOrderedApplySpec extends AnyFlatSpec with Matchers:
   it should "reset an account's trie together with its ordering state" taggedAs UnitTest in {
     val controller = TestInbox[SNAPSyncController.Command]()
     val m = module(controller)
-    m.pendingAccountTries(Account) = new SnapHashTrie(_ => ())
+    m.pendingAccountTries(Account) = TestTries.rootOnly()
     m.storageTrieCursor(Account) = key(0x10)
 
     m.resetAccountTrie(Account)
@@ -293,23 +282,24 @@ class StorageOrderedApplySpec extends AnyFlatSpec with Matchers:
     m.stagedMarkers.toSeq shouldBe Seq(other -> claimsNone)
   }
 
-  it should "stream a Hash-scheme chunk into a trie whose nodes reach mptStorage on commit" taggedAs UnitTest in {
+  it should "stream a chunk into a trie whose nodes reach the position store on the flush, and mark its root" taggedAs UnitTest in {
     val controller = TestInbox[SNAPSyncController.Command]()
-    val m = module(controller, deferredMerkleization = false)
+    val store = new PathNodeStorage(EphemDataSource())
+    val m = module(controller, deferredMerkleization = false, pathNodes = Some(store))
     val served = slots(0x10, 0x20, 0x30)
-    val root = hashRoot(served)
+    val root = TestTries.rootOf(served)
     m.applyOrderedStorageChunk(peer("p1"), StorageTask(Account, root, m.zeroSlotHash, key(0x7f)), served, Seq.empty)
 
     m.pendingAccountTries shouldBe empty
-    m.trieNodeWrites shouldBe empty
-    noException should be thrownBy m.mptStorage.get(root.toArray)
+    m.flushTrieNodeWrites()
+    store.readStorageNode(Account, Array.emptyByteArray).map(rlp => kec256(ByteString(rlp))) shouldBe Some(root)
     m.stagedMarkers.toSeq shouldBe Seq(Account -> root)
   }
 
-  it should "buffer Path-scheme node writes and commit them in one flush" taggedAs UnitTest in {
+  it should "buffer node writes and commit them in one flush" taggedAs UnitTest in {
     val controller = TestInbox[SNAPSyncController.Command]()
     val store = new PathNodeStorage(EphemDataSource())
-    val m = module(controller, StorageScheme.Path, deferredMerkleization = false, pathNodes = Some(store))
+    val m = module(controller, deferredMerkleization = false, pathNodes = Some(store))
     val served = slots(0x10, 0x20, 0x30)
     m.applyOrderedStorageChunk(peer("p1"), StorageTask(Account, Root, m.zeroSlotHash, key(0x7f)), served, Seq.empty)
 
@@ -332,7 +322,6 @@ class StorageOrderedApplySpec extends AnyFlatSpec with Matchers:
     val m =
       module(
         TestInbox[SNAPSyncController.Command](),
-        StorageScheme.Path,
         deferredMerkleization = false,
         pathNodes = Some(store)
       )
@@ -351,38 +340,7 @@ class StorageOrderedApplySpec extends AnyFlatSpec with Matchers:
     stored shouldBe 0
   }
 
-  // spec 022 T050a (beacon): the marker holds on Path under pruning.mode = inmemory only because a Path write never goes
-  // through the trie store, which is the node cache there. Only a heal was pinned.
-  private def appliedThroughSpy(scheme: StorageScheme): (TrieStoreSpy, PathNodeStorage) =
-    val controller = TestInbox[SNAPSyncController.Command]()
-    val store = new PathNodeStorage(EphemDataSource())
-    val spy = new TrieStoreSpy
-    val pathNodes = Option.when(scheme == StorageScheme.Path)(store)
-    val m = new StubStorageOrderedApplyState(controller.ref, scheme, false, pathNodes, spy) with StorageOrderedApply
-    val served = slots(0x10, 0x20, 0x30)
-    m.applyOrderedStorageChunk(
-      peer("p1"),
-      StorageTask(Account, hashRoot(served), m.zeroSlotHash, key(0x7f)),
-      served,
-      Seq.empty
-    )
-    m.flushTrieNodeWrites()
-    (spy, store)
-
-  it should "write nothing through the trie store on Path" taggedAs UnitTest in {
-    val (spy, store) = appliedThroughSpy(StorageScheme.Path)
-    var stored = 0
-    store.foreachStorageNodeChunk(1000)(chunk => stored += chunk.size)
-    withClue("it did write: ")(stored should be > 0)
-    spy.writes shouldBe 0
-  }
-
-  it should "write through the trie store on Hash, so the spy's zero on Path means something" taggedAs UnitTest in {
-    val (spy, _) = appliedThroughSpy(StorageScheme.Hash)
-    spy.writes should be > 0
-  }
-
-  it should "not reach the Path node store when it flushes an empty buffer" taggedAs UnitTest in {
+  it should "not reach the node store when it flushes an empty buffer" taggedAs UnitTest in {
     val controller = TestInbox[SNAPSyncController.Command]()
     val m = module(controller)
     noException should be thrownBy m.flushTrieNodeWrites()

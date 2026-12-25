@@ -23,8 +23,6 @@ import fs2.Stream
 
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
-import com.chipprbots.ethereum.db.cache.LruCache
 import com.chipprbots.ethereum.db.dataSource.DataSource
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdate
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
@@ -33,28 +31,16 @@ import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource.IterationError
 import com.chipprbots.ethereum.db.storage.AppStateStorage
-import com.chipprbots.ethereum.db.storage.CachedReferenceCountedStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.ExcludedAccount
 import com.chipprbots.ethereum.db.storage.ExcludedReason
 import com.chipprbots.ethereum.db.storage.HealingFrontierStorage
-import com.chipprbots.ethereum.db.storage.HeapEntry
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.Namespaces
-import com.chipprbots.ethereum.db.storage.NodeStorage
-import com.chipprbots.ethereum.db.storage.NodeStorage.NodeHash
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
-import com.chipprbots.ethereum.db.storage.RawNodeRead
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
-import com.chipprbots.ethereum.db.storage.pruning.BasicPruning
-import com.chipprbots.ethereum.db.storage.pruning.InMemoryPruning
-import com.chipprbots.ethereum.db.storage.pruning.PruningMode
-import com.chipprbots.ethereum.mpt.MptNode
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.p2p.messages.SNAP
 import com.chipprbots.ethereum.testing.PeerTestHelpers
-import com.chipprbots.ethereum.utils.NodeCacheConfig
 
 /** The child JVM of the spec 022 kill-point harness (T021, `HealCrashSafetyItSpec`).
   *
@@ -66,20 +52,17 @@ import com.chipprbots.ethereum.utils.NodeCacheConfig
   * The parent then sends SIGKILL, reopens the database and audits it. Nothing here waits on time: every pause is a
   * latch or a blocking read that only the kill ends.
   *
-  * Arguments: `dbPath`, `path|hash`, `basic|inmemory`, `account|storage`, and the kill point:
+  * Arguments: `dbPath`, the fixture (`account|storage|twin|contract`), and the kill point:
   *   - `held`: the root has arrived and is held (its children are requested; nothing below it has arrived);
   *   - `chain-before` / `chain-after`: inside the first commit write that carries two or more nodes (a node with the
   *     ancestors it completes), before or after the write is applied, i.e. before the coordinator releases the held
   *     entries;
   *   - `repeg-partial`: the pivot moves while the upper nodes are held (one subtree committed), and the kill lands in
-  *     the first commit write after the re-peg that writes a node the old trie does not have. Under Hash the old
-  *     subtree's asynchronous flush goes out just before the re-request that arms the gate, so it can land after
-  *     arming; it is not what this point is about, and under in-memory pruning its one node evicts nothing from a
-  *     two-entry cache;
+  *     the first commit write after the re-peg that writes a node the old trie does not have.
   *   - `repeg-full`: the old trie is healed completely, the pivot moves to the new build of the fixture, and the kill
   *     lands in the first commit write after the re-peg that writes a node;
-  *   - `repeg-delete` (Path only): as `repeg-full`, but the kill lands in the first write after the re-peg that only
-  *     deletes (the stale positions of the old root, found before anything new is written there);
+  *   - `repeg-delete`: as `repeg-full`, but the kill lands in the first write after the re-peg that only deletes (the
+  *     stale positions of the old root, found before anything new is written there);
   *   - `excluded-write` / `excluded-written`: the trie is healed, and the kill lands inside the fsynced write of an
   *     excluded-account entry, before or after it is applied;
   *   - `excluded-resolved` / `excluded-removed`: an account on disk with its storage abandoned and an entry that says
@@ -88,17 +71,15 @@ import com.chipprbots.ethereum.utils.NodeCacheConfig
   *   - `code-recorded` / `code-committed` (the `contract` fixture): only bytecode blocks, 30 idle minutes are ticked
   *     by, and the kill lands right after the awaited hashes are recorded, or right after the chains waiting on them
   *     are written;
-  *   - `excluded-delete` (Path only): as `excluded-written`, then a coordinator starts over the entry, and the kill
-  *     lands right after it has deleted every account-trie position on the entry's key (T034);
+  *   - `excluded-delete`: as `excluded-written`, then a coordinator starts over the entry, and the kill lands right
+  *     after it has deleted every account-trie position on the entry's key (T034);
   *   - `resume` (no kill point: `KP:none`, once healing has completed): the restart after a kill, over what it left
   *     (spec 022 SC-006, vault V4 (h));
   *   - `invariant-cleared`, `invariant-import`, `invariant-stamped` (spec 022 T039, T040): no healing. The kill lands
   *     between the one-time clear of CF `g` and its key; after a marker was stamped and a checkpoint import began on
   *     it; after that import's datadir was stamped by a clean walk.
   *
-  * Commit writes are counted where healing makes them: Path, a write batch to the path-trie column families; Hash, a
-  * `storeRawNodes` call (under in-memory pruning it reaches the node cache, which here holds two entries, so most of a
-  * write is evicted to disk at once, one node at a time, as production's cache does when it is full). The fixtures also
+  * Commit writes are counted where healing makes them: a write batch to the path-trie column families. The fixtures
   * include `twin`, two accounts with one storage trie (`HealRequestFixtures.twinStorageTrie`), so a chain commit and a
   * re-peg delete run over aliased positions (vault V4, slice 3).
   */
@@ -114,9 +95,7 @@ object HealCrashChild:
         System.exit(2)
 
   private def run(args: Array[String]): Unit =
-    val Array(dbPath, schemeArg, pruningArg, fixture, point) = args: @unchecked
-    val scheme = if schemeArg == "path" then StorageScheme.Path else StorageScheme.Hash
-    val pruning: PruningMode = if pruningArg == "basic" then BasicPruning(1000) else InMemoryPruning(1000)
+    val Array(dbPath, fixture, point) = args: @unchecked
     val gate = new KillGate(point)
     val (oldTrie, newTrie) = HealCrashChild.fixture(fixture)
 
@@ -127,13 +106,7 @@ object HealCrashChild:
       System.in.read()
     else
       val dataSource = new HookedDataSource(rocks, gate)
-      val nodeStorage = new NodeStorage(dataSource)
-      val stateStorage = StateStorage(pruning, nodeStorage, nodeCache(nodeStorage), () => true)
-      val mpt: MptStorage =
-        val backing = stateStorage.getBackingStorage(1)
-        if scheme == StorageScheme.Hash then new HookedMptStorage(backing, gate, oldTrie.nodes.map(_.hash).toSet)
-        else backing
-      val pathNodes = Option.when(scheme == StorageScheme.Path)(new PathNodeStorage(dataSource))
+      val pathNodes = Some(new PathNodeStorage(dataSource))
 
       val progress = new SnapSyncProgressStorage(dataSource)
       // `excluded-resolved`: an account was committed, its storage was abandoned and the entry says so: the resolver seeds
@@ -141,12 +114,7 @@ object HealCrashChild:
       val resolving = point == "excluded-resolved" || point == "excluded-removed"
       if resolving then
         val onDisk = oldTrie.nodes.filterNot(n => Set("sRoot", "sLeaf1")(n.label))
-        pathNodes match
-          case Some(_) => PathHealPresenceFixtures.seedPath(new PathNodeStorage(rocks), onDisk)
-          case None =>
-            val backing = stateStorage.getBackingStorage(1)
-            backing.storeRawNodes(onDisk.map(n => (n.hash, n.encoded.toArray)))
-            backing.persist()
+        PathHealPresenceFixtures.seedPath(new PathNodeStorage(rocks), onDisk)
         progress.recordExcluded(
           Seq(ExcludedAccount(HealCrashChild.excludedSubject(fixture, oldTrie), ExcludedReason.StorageAbandoned))
         )
@@ -186,11 +154,9 @@ object HealCrashChild:
         stateRoot = oldTrie.root.hash,
         networkPeerManager = peerManager,
         requestTracker = new SNAPRequestTracker()(using testKit.system.classicSystem.scheduler),
-        mptStorage = mpt,
         batchSize = 16,
         snapSyncController = controller.ref,
         healingWriterEcOverride = Some(ExecutionContext.fromExecutorService(pool)),
-        storageScheme = scheme,
         pathNodeStorageOpt = pathNodes,
         movingRootDeltaHeal = true,
         evmCodeStorage = Option.when(codeHandOff)(new EvmCodeStorage(dataSource)),
@@ -232,11 +198,9 @@ object HealCrashChild:
           stateRoot = oldTrie.root.hash,
           networkPeerManager = peerManager,
           requestTracker = new SNAPRequestTracker()(using testKit.system.classicSystem.scheduler),
-          mptStorage = mpt,
           batchSize = 16,
           snapSyncController = controller.ref,
           healingWriterEcOverride = Some(ExecutionContext.fromExecutorService(pool)),
-          storageScheme = scheme,
           pathNodeStorageOpt = pathNodes,
           movingRootDeltaHeal = true,
           excludedStore = Some(progress)
@@ -295,19 +259,6 @@ object HealCrashChild:
       override val levelCompaction: Boolean = true
       override val blockSize: Long = 16384
       override val blockCacheSize: Long = 33554432
-
-  /** The in-memory pruning node cache as production wires it (evicted entries are written one by one), but holding only
-    * two entries, so the harness's small tries are evicted to disk as production's cache is when full (vault V4). Below
-    * 20 entries Guava keeps one segment, so the eviction order is plain least-recently-used and deterministic.
-    */
-  def nodeCache(nodeStorage: NodeStorage): LruCache[NodeHash, HeapEntry] =
-    new LruCache[NodeHash, HeapEntry](
-      new NodeCacheConfig:
-        override val maxSize: Long = 2
-        override val maxHoldTime: FiniteDuration = 60.minutes
-      ,
-      Some(CachedReferenceCountedStorage.saveOnlyNotificationHandler(nodeStorage))
-    )
 
   /** The old and new builds of the fixture named `name`. */
   def fixture(name: String): (PathHealPresenceFixtures.Trie, PathHealPresenceFixtures.Trie) =
@@ -396,11 +347,10 @@ final class KillGate(point: String):
         park()
       case _ => apply()
 
-  /** A commit write of `nodes` trie nodes; `apply` performs it. `onlyOldTrie`: every node in it is the old trie's,
-    * which says nothing of a re-peg even when it lands after one (see `repeg-partial`). Only the Hash store can tell,
-    * and only it needs to: a Path commit is written before the re-request that arms the gate.
+  /** A commit write of `nodes` trie nodes; `apply` performs it. A commit is written before the re-request that arms the
+    * gate, so what lands after it is the new root's.
     */
-  def onCommitWrite(nodes: Int, onlyOldTrie: Boolean = false)(apply: () => Unit): Unit =
+  def onCommitWrite(nodes: Int)(apply: () => Unit): Unit =
     point match
       case "chain-before" if nodes >= 2 && !signalled.get() =>
         signal(point)
@@ -410,7 +360,7 @@ final class KillGate(point: String):
         signal(point)
         park()
       // vault V4 (e): the re-peg points count only writes that put a node; a write that only deletes is its own point.
-      case "repeg-partial" | "repeg-full" if repegArmed.get() && nodes >= 1 && !onlyOldTrie && !signalled.get() =>
+      case "repeg-partial" | "repeg-full" if repegArmed.get() && nodes >= 1 && !signalled.get() =>
         apply()
         signal(point)
         park()
@@ -431,21 +381,8 @@ final class KillGate(point: String):
 
   private def park(): Unit = new CountDownLatch(1).await()
 
-/** The Hash-scheme commit write: `storeRawNodes`, counted and gated. */
-final class HookedMptStorage(underlying: MptStorage, gate: KillGate, oldTrie: Set[ByteString]) extends MptStorage:
-  def get(nodeId: Array[Byte]): MptNode = underlying.get(nodeId)
-  def updateNodesInStorage(newRoot: Option[MptNode], toRemove: Seq[MptNode]): Option[MptNode] =
-    underlying.updateNodesInStorage(newRoot, toRemove)
-  def persist(): Unit = underlying.persist()
-  override def multiGetNodes(hashes: Seq[Array[Byte]]): Seq[Option[MptNode]] = underlying.multiGetNodes(hashes)
-  override def rawNodes(hashes: Seq[ByteString]): Seq[RawNodeRead] = underlying.rawNodes(hashes)
-  override def storeRawNodes(nodes: Seq[(ByteString, Array[Byte])]): Unit =
-    gate.onCommitWrite(nodes.size, onlyOldTrie = nodes.forall(node => oldTrie(node._1)))(() =>
-      underlying.storeRawNodes(nodes)
-    )
-
-/** A data source that passes everything through, gating the Path-scheme commit writes (batches that touch the path-trie
-  * column families).
+/** A data source that passes everything through, gating the commit writes (batches that touch the path-trie column
+  * families).
   */
 final class HookedDataSource(underlying: DataSource, gate: KillGate) extends DataSource:
   import DataSource.*

@@ -13,7 +13,7 @@ import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.crypto
@@ -55,7 +55,7 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       genesisTimestamp: Long,
       genesisExtraFields: HeaderExtraFields,
       genesisContracts: Seq[(Address, ByteString)] = Nil
-  ) extends EphemBlockchainTestSetup:
+  ) extends EphemOnTheHashLayout:
 
     implicit override def blockchainConfig: BlockchainConfig =
       EngineTestChain

@@ -23,11 +23,10 @@ import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.AccountTask
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
-import com.chipprbots.ethereum.blockchain.sync.snap.SnapHashTrie
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
+import com.chipprbots.ethereum.blockchain.sync.snap.SnapPathTrie
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapTrie
 import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator.AccountGetProgress
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator.StoreAccountChunk
@@ -53,20 +52,8 @@ import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.Peer
 import com.chipprbots.ethereum.testing.Tags.UnitTest
-import com.chipprbots.ethereum.testing.TrieStoreSpy
 
-/** An in-memory trie store that records every raw-node batch the Hash-scheme StackTrie flushes to it. */
-private class RecordingMptStorage extends TrieStoreSpy:
-  val flushed: mutable.ArrayBuffer[ByteString] = mutable.ArrayBuffer.empty
-
-  /** When set, a flush fails as a RocksDB write would (B-190). */
-  var failWrites: Boolean = false
-  override def storeRawNodes(rawNodes: Seq[(ByteString, Array[Byte])]): Unit =
-    if failWrites then throw new java.io.IOException("injected node write failure")
-    flushed ++= rawNodes.map(_._1)
-    super.storeRawNodes(rawNodes)
-
-/** A path-keyed node store that records the account-node paths the Path-scheme StackTrie writes. */
+/** A path-keyed node store that records the account-node paths the trie writes. */
 private class RecordingPathNodeStorage extends PathNodeStorage(EphemDataSource()):
   val written: mutable.ArrayBuffer[Seq[Byte]] = mutable.ArrayBuffer.empty
 
@@ -89,8 +76,6 @@ private[actors] class StubAccountTrieAssemblyState(
     val networkPeerManager: ActorRef[NetworkPeerManagerActor.Command],
     val requestTracker: SNAPRequestTracker,
     val snapSyncController: ActorRef[SNAPSyncController.Command],
-    val storageScheme: StorageScheme,
-    val mptStorage: MptStorage,
     pathNodeStore: Option[PathNodeStorage]
 ) extends AccountTrieAssemblyState
     with AccountRangeEnv
@@ -123,7 +108,7 @@ private[actors] class StubAccountTrieAssemblyState(
   val uniqueCodeHashesOut: BufferedOutputStream = new BufferedOutputStream(new ByteArrayOutputStream())
   var uniqueCodeHashesCount: Long = 0L
 
-  // AccountRangeEnv (ctx, timers, networkPeerManager, requestTracker, snapSyncController, storageScheme and mptStorage
+  // AccountRangeEnv (ctx, timers, networkPeerManager, requestTracker, snapSyncController
   // are constructor vals)
   val log: org.slf4j.Logger = org.slf4j.LoggerFactory.getLogger(classOf[StubAccountTrieAssemblyState])
   val futureLog: org.slf4j.Logger = log
@@ -178,7 +163,7 @@ private[actors] class StubAccountTrieAssemblyState(
 /** Spec 016 C-A3 stub test (FR-016 (b), T064): `AccountTrieAssembly` mixed into a stub of its state interface, the
   * coordinator environment and the Apis it calls, inside a `BehaviorTestKit` so that the context is real. The cases
   * call the module's chunked store, per-range StackTrie, finalisation and `finalizing` bodies, which read and write
-  * `AccountTrieAssemblyState` and write trie nodes to the env's `mptStorage` (Hash) or `stateIngest.pathNodes` (Path).
+  * `AccountTrieAssemblyState` and write trie nodes to `stateIngest.pathNodes`.
   */
 class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike with Matchers:
 
@@ -186,12 +171,11 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     * module's `finalizing` behaviour instead of a driver that calls `action`.
     */
   final private class Harness(
-      scheme: StorageScheme = StorageScheme.Hash,
-      pathNodes: Option[PathNodeStorage] = None,
+      noPositionStore: Boolean = false,
       finalizingBehavior: Boolean = false
   ):
     val controller: TestInbox[SNAPSyncController.Command] = TestInbox[SNAPSyncController.Command]()
-    val mpt: RecordingMptStorage = new RecordingMptStorage
+    val pns: RecordingPathNodeStorage = new RecordingPathNodeStorage
     private val peerManager = TestInbox[NetworkPeerManagerActor.Command]()
     private val tracker = new SNAPRequestTracker()(using system.classicSystem.scheduler)
     private var action: () => Unit = () => ()
@@ -205,9 +189,7 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
             peerManager.ref,
             tracker,
             controller.ref,
-            scheme,
-            mpt,
-            pathNodes
+            Option.unless(noPositionStore)(pns)
           ) with AccountTrieAssembly
           if finalizingBehavior then captured.finalizing()
           else
@@ -236,7 +218,7 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
   private def storedTask(m: StubAccountTrieAssemblyState, n: Int): AccountTask =
     AccountTask.createInitialTasks(m.stateRoot, 1).head.copy(next = hash(n + 1))
 
-  "AccountTrieAssembly" should "store a partial response into the range's Hash-scheme StackTrie and re-queue the task" taggedAs UnitTest in {
+  "AccountTrieAssembly" should "store a partial response into the range's trie and re-queue the task" taggedAs UnitTest in {
     val h = new Harness
     val m = h.module
     val t = storedTask(m, 3)
@@ -251,12 +233,12 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     m.pendingTasks.dequeue() shouldBe t.copy(rootHash = m.stateRoot)
     m.redispatchCalls shouldBe 1
     m.snapshots.toSeq shouldBe Seq(false)
-    m.taskStackTries.get(t.last).map(_.getClass) shouldBe Some(classOf[SnapHashTrie])
+    m.taskStackTries.get(t.last).map(_.getClass) shouldBe Some(classOf[SnapPathTrie])
     m.completedTasks shouldBe empty
     h.selfMessages() shouldBe Seq(AccountRangeCoordinator.CheckCompletion)
   }
 
-  it should "commit a completed range's StackTrie to the env's trie store and checkpoint durably" taggedAs UnitTest in {
+  it should "commit a completed range's trie to `stateIngest.pathNodes` and checkpoint durably" taggedAs UnitTest in {
     val h = new Harness
     val m = h.module
     val t = storedTask(m, 4)
@@ -266,8 +248,7 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
 
     m.completedTasks.toSeq shouldBe Seq(t.copy(done = true))
     m.taskStackTries shouldBe empty
-    h.mpt.flushed should not be empty
-    withClue("the spy sees a Hash range's writes, so its zero under Path means something: ")(h.mpt.writes should be > 0)
+    h.pns.written should not be empty
     m.snapshots.toSeq shouldBe Seq(true)
     m.pendingTasks shouldBe empty
     m.storingTasks shouldBe empty
@@ -290,38 +271,6 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     h.selfMessages() shouldBe Seq(StoreAccountChunk(t, all.drop(2000), 2001, 2000, isTaskRangeComplete = true))
   }
 
-  it should "write a completed Path-scheme range through stateIngest.pathNodes" taggedAs UnitTest in {
-    val pns = new RecordingPathNodeStorage
-    val h = new Harness(scheme = StorageScheme.Path, pathNodes = Some(pns))
-    val m = h.module
-    val t = storedTask(m, 4)
-    m.storingTasks(t.last) = t
-
-    h.call(_.handleStoreAccountChunk(t, accounts(4), 4, storedSoFar = 0, isTaskRangeComplete = true))
-
-    pns.written should not be empty
-    h.mpt.flushed shouldBe empty
-    withClue("spec 022 T050a (beacon): no write of any kind through the trie store: ")(h.mpt.writes shouldBe 0)
-    m.completedTasks.toSeq shouldBe Seq(t.copy(done = true))
-    m.taskStackTries shouldBe empty
-  }
-
-  // spec 022 T050a (beacon): the marker holds on Path under pruning.mode = inmemory only because a Path write never goes
-  // through the trie store, which is the node cache there. A partial range and finalisation are the rest of the phase's writes.
-  it should "write nothing through the trie store on Path across a partial range and finalisation" taggedAs UnitTest in {
-    val pns = new RecordingPathNodeStorage
-    val h = new Harness(scheme = StorageScheme.Path, pathNodes = Some(pns))
-    val m = h.module
-    val t = storedTask(m, 3)
-    m.storingTasks(t.last) = t
-
-    h.call(_.handleStoreAccountChunk(t, accounts(3), 3, storedSoFar = 0, isTaskRangeComplete = false))
-    m.finalizeTrie() shouldBe a[Right[?, ?]]
-
-    pns.written should not be empty
-    h.mpt.writes shouldBe 0
-  }
-
   // B-190: a failed store is a local fault. The task's cursor is already past the response, so a re-queue would skip the
   // unstored accounts for good; the run stops instead and the controller restarts SNAP.
   private def assertStoppedOnStoreFault(h: Harness, t: AccountTask, firstUnstored: ByteString): Unit =
@@ -337,8 +286,8 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     failures.map(_.error) should have size 1
     failures.head.where should startWith("account range")
 
-  it should "stop the account phase, not re-queue, when the Path scheme has no node store (B-190)" taggedAs UnitTest in {
-    val h = new Harness(scheme = StorageScheme.Path, pathNodes = None)
+  it should "stop the account phase, not re-queue, when there is no position store (B-190)" taggedAs UnitTest in {
+    val h = new Harness(noPositionStore = true)
     val m = h.module
     val t = storedTask(m, 2)
     m.storingTasks(t.last) = t
@@ -349,23 +298,9 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     assertStoppedOnStoreFault(h, t, hash(1))
   }
 
-  it should "stop the account phase, not re-queue, when a Hash-scheme node write fails (B-190)" taggedAs UnitTest in {
+  it should "stop the account phase, not re-queue, when a node write fails (B-190)" taggedAs UnitTest in {
     val h = new Harness
-    val m = h.module
-    h.mpt.failWrites = true
-    val t = storedTask(m, 4)
-    m.storingTasks(t.last) = t
-
-    // The range completes in this chunk, so its commit flushes through the failing store.
-    h.call(_.handleStoreAccountChunk(t, accounts(4), 4, storedSoFar = 0, isTaskRangeComplete = true))
-
-    assertStoppedOnStoreFault(h, t, hash(1))
-  }
-
-  it should "stop the account phase, not re-queue, when a Path-scheme node write fails (B-190)" taggedAs UnitTest in {
-    val pns = new RecordingPathNodeStorage
-    pns.failWrites = true
-    val h = new Harness(scheme = StorageScheme.Path, pathNodes = Some(pns))
+    h.pns.failWrites = true
     val m = h.module
     val t = storedTask(m, 4)
     m.storingTasks(t.last) = t
@@ -383,7 +318,7 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     h.call(_.handleStoreAccountChunk(t, accounts(3), 3, storedSoFar = 0, isTaskRangeComplete = false))
     // The next response is empty with a proof: the range is complete, but no store follows, so no commit does either.
     m.taskStackTries.keySet shouldBe Set(t.last)
-    h.mpt.flushed shouldBe empty
+    withClue("its root is not written: ")(h.pns.written should not contain Seq.empty[Byte])
   }
 
   it should "commit and drop the open trie of a range completed by an empty response (B-525)" taggedAs UnitTest in {
@@ -392,12 +327,12 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     val t = storedTask(m, 3)
     m.storingTasks(t.last) = t
     h.call(_.handleStoreAccountChunk(t, accounts(3), 3, storedSoFar = 0, isTaskRangeComplete = false))
-    h.mpt.flushed shouldBe empty
+    h.pns.written should not contain Seq.empty[Byte]
 
     m.commitCompletedTaskTrie(t) shouldBe true
 
     m.taskStackTries shouldBe empty
-    h.mpt.flushed should not be empty
+    h.pns.written should not be empty
     // Finalisation then finds nothing to commit late.
     m.finalizeTrie() shouldBe Right(m.stateRoot)
   }
@@ -406,7 +341,8 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     val h = new Harness
     val m = h.module
     val t = storedTask(m, 3)
-    val other = new SnapHashTrie(batch => h.mpt.storeRawNodes(batch))
+    val other =
+      new SnapPathTrie(ByteString.empty, false, (path, _, blob) => h.pns.writeAccountNode(path, blob), _ => ())
     m.taskStackTries(hash(99)) = other
 
     m.commitCompletedTaskTrie(t) shouldBe true
@@ -421,7 +357,7 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
     m.storingTasks(t.last) = t
     h.call(_.handleStoreAccountChunk(t, accounts(3), 3, storedSoFar = 0, isTaskRangeComplete = false))
     h.controller.receiveAll()
-    h.mpt.failWrites = true
+    h.pns.failWrites = true
 
     m.commitCompletedTaskTrie(t) shouldBe false
 
@@ -435,13 +371,14 @@ class AccountTrieAssemblySpec extends ScalaTestWithActorTestKit with AnyFlatSpec
   it should "commit straggler StackTries on finalisation and report the pivot's root" taggedAs UnitTest in {
     val h = new Harness
     val m = h.module
-    val straggler = new SnapHashTrie(batch => h.mpt.storeRawNodes(batch))
+    val straggler =
+      new SnapPathTrie(ByteString.empty, false, (path, _, blob) => h.pns.writeAccountNode(path, blob), _ => ())
     accounts(2).foreach { case (k, a) => straggler.update(k.toArray, Account.accountSerializer.toBytes(a)) }
     m.taskStackTries(hash(99)) = straggler
 
     m.finalizeTrie() shouldBe Right(m.stateRoot)
     m.taskStackTries shouldBe empty
-    h.mpt.flushed should not be empty
+    h.pns.written should not be empty
   }
 
   it should "drop a stale finalisation result, answer queries, and report the current generation's result" taggedAs UnitTest in {

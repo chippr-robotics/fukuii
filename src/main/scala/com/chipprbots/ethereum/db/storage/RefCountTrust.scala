@@ -37,8 +37,8 @@ object RefCountTrust extends Logger:
 
   /** Run at every SNAP start, before anything of the run is written. On the Hash scheme SNAP's writers skip a node that
     * is already there, so the stamp goes in a synced write, and a node on disk from this run implies it is gone. True
-    * when it was taken away. The Path scheme keeps it: SNAP writes the path-keyed store, and the hash store is written
-    * by the publish, which decides ([[withdrawAtPathPublish]]).
+    * when it was taken away. Nothing calls it, or [[withdrawAtPathPublish]], since spec 018 C8a took SNAP off the hash
+    * store; C8b deletes this object with the store.
     */
   def withdrawAtSnapStart(appState: AppStateStorage, hashScheme: Boolean): Boolean =
     if hashScheme && appState.hasRefCountsExact() then

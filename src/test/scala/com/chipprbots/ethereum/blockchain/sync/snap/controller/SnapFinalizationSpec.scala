@@ -25,7 +25,6 @@ import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.ChainDownloader
 import com.chipprbots.ethereum.blockchain.sync.snap.HeaderChainCheck
-import com.chipprbots.ethereum.blockchain.sync.snap.PathToHashExporter
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
@@ -120,7 +119,6 @@ private[snap] class StubSnapFinalizationState(
     with SnapControllerEnv
     with CoordinatorHandles
     with PhaseFlags
-    with ResumeApi
     with TaskFileSweepApi
     with HealedCodeApi
     with PeerPoolApi
@@ -135,7 +133,7 @@ private[snap] class StubSnapFinalizationState(
     historyAnswers.ref
   var chainDownloadComplete: Boolean = false
   var headerHold: Option[ByteString] = None
-  var pathPublish: Option[(BigInt, ByteString)] = None
+  var handoffSample: Option[(BigInt, ByteString)] = None
   var coordinatorGeneration: Long = 0
   val healedCodeHashes: mutable.LinkedHashSet[ByteString] = mutable.LinkedHashSet.empty
   def terminalTotalDifficulty: Option[BigInt] = None
@@ -163,7 +161,9 @@ private[snap] class StubSnapFinalizationState(
   def blockchainWriter: BlockchainWriter = chain.blockchainWriter
   def pathNodeStorageOpt: Option[PathNodeStorage] = None
 
-  /** The unified state layout's hand-off (spec 018 C5a part 5): none, on the hash layout these stubs run. */
+  /** The unified state layout's hand-off (spec 018 C5a part 5): none, for the stubs that end on the hash layout (until
+    * spec 018 C8b); a test of the hand-off gives one.
+    */
   def handoff: Option[SyncHandoff] = None
 
   // StateIngest (spec 016 T055): forwards to the stores above, read on each call.
@@ -189,11 +189,6 @@ private[snap] class StubSnapFinalizationState(
   protected def stopChild(child: ActorRef[Nothing]): Unit = stoppedChildren += child
 
   // Callee Api traits
-  val mptStorageRequests: mutable.ArrayBuffer[BigInt] = mutable.ArrayBuffer.empty
-  // The pivot root is unreadable: what `getOrCreateMptStorage(...).get(root)` does when the publish lost the root.
-  def getOrCreateMptStorage(pivotBlockNumber: BigInt): MptStorage =
-    mptStorageRequests += pivotBlockNumber
-    throw new IllegalStateException(s"no state for pivot $pivotBlockNumber")
   def accountsCompleteTaskFilePaths: Set[String] = notUsed("accountsCompleteTaskFilePaths")
   def sweepSupersededTaskFiles(keep: Set[String], reason: String): Unit = notUsed("sweepSupersededTaskFiles")
   var heldResumeReleases: Int = 0
@@ -217,8 +212,7 @@ private[snap] class StubSnapFinalizationState(
   * timers are recorded as effects). Each module call runs while the kit processes a message, as it would in the
   * controller; the backfill case runs `completedWithBackfill()` as the kit's own behaviour. The ChainDownloader launch
   * reads `pivotBlock` and the reply adapter and writes `coordinatorGeneration` and `chainDownloadComplete`; the
-  * path-publish case reads and clears `pathPublish`; the backfill case writes `chainDownloadComplete`; the healed-code
-  * hold reads `healedCodeHashes`.
+  * backfill case writes `chainDownloadComplete`; the healed-code hold reads `healedCodeHashes`.
   */
 class SnapFinalizationSpec extends AnyFlatSpec with Matchers:
 
@@ -327,94 +321,6 @@ class SnapFinalizationSpec extends AnyFlatSpec with Matchers:
     h.spawned() shouldBe empty
     h.module.coordinatorGeneration shouldBe 1L
     h.factories.calls should have size 1
-  }
-
-  it should "ignore a path-publish result when no publish is in flight" taggedAs UnitTest in {
-    val h = new Harness()
-
-    h.call(_.onPathPublishDone(PathToHashExporter.Result(accountNodes = 1L, storageNodes = 2L), 10L))
-
-    h.module.pathPublish shouldBe None
-    h.module.mptStorageRequests shouldBe empty
-    h.parent.hasMessages shouldBe false
-  }
-
-  it should "clear the publish in flight and escalate when the published pivot root is unreadable" taggedAs UnitTest in {
-    val h = new Harness()
-    val root = ByteString(Array.fill[Byte](32)(7))
-    h.module.pathPublish = Some((pivot, root))
-
-    h.call(_.onPathPublishDone(PathToHashExporter.Result(accountNodes = 1L, storageNodes = 2L), 10L))
-
-    h.module.pathPublish shouldBe None
-    h.module.mptStorageRequests.toSeq shouldBe Seq(pivot)
-    h.parent.receiveAll() shouldBe Seq(SyncProtocol.HealingImpossible)
-  }
-
-  /** A stamped datadir whose hand-off is at `root`, with the invariant marker standing or not. */
-  private def stampedHandOff(h: Harness, root: ByteString, markerStands: Boolean): Unit =
-    h.module.stateRoot = Some(TrieRoot(root))
-    h.module.appStateStorage.markDatadirCreated(countsExact = true).commitSync()
-    if markerStands then h.module.appStateStorage.stampSnapHealInvariant().commitSync()
-
-  it should "take the reference-count stamp away before a Path publish of a lazy hand-off writes (#1692)" taggedAs UnitTest in {
-    val h = new Harness()
-    val root = ByteString(Array.fill[Byte](32)(3))
-    stampedHandOff(h, root, markerStands = true)
-    // The marker stands, but no walk and no decision vouches for this root: the path store may have holes.
-    h.module.healingCleanWalkRoot.get() shouldBe null
-    h.module.healingDecidedRoot.get() shouldBe null
-
-    h.call(_.withdrawRefCountStampForPublish())
-
-    h.module.appStateStorage.hasRefCountsExact() shouldBe false
-  }
-
-  it should "take the stamp away when the root was decided but the invariant marker is gone (#1692)" taggedAs UnitTest in {
-    val h = new Harness()
-    val root = ByteString(Array.fill[Byte](32)(4))
-    stampedHandOff(h, root, markerStands = false)
-    h.module.healingDecidedRoot.set(root)
-
-    h.call(_.withdrawRefCountStampForPublish())
-
-    h.module.appStateStorage.hasRefCountsExact() shouldBe false
-  }
-
-  it should "keep the stamp for a Path publish of a clean hand-off: a decision on this root and the marker standing (#1692)" taggedAs UnitTest in {
-    val h = new Harness()
-    val root = ByteString(Array.fill[Byte](32)(5))
-    stampedHandOff(h, root, markerStands = true)
-    h.module.healingDecidedRoot.set(root)
-
-    h.call(_.withdrawRefCountStampForPublish())
-
-    h.module.appStateStorage.hasRefCountsExact() shouldBe true
-  }
-
-  it should "keep it for a clean walk of this root too, and take it for a clean walk of another (#1692)" taggedAs UnitTest in {
-    val walked = new Harness()
-    val root = ByteString(Array.fill[Byte](32)(6))
-    stampedHandOff(walked, root, markerStands = true)
-    walked.module.healingCleanWalkRoot.set(root)
-    walked.call(_.withdrawRefCountStampForPublish())
-    walked.module.appStateStorage.hasRefCountsExact() shouldBe true
-
-    val other = new Harness()
-    stampedHandOff(other, root, markerStands = true)
-    other.module.healingCleanWalkRoot.set(ByteString(Array.fill[Byte](32)(7)))
-    other.call(_.withdrawRefCountStampForPublish())
-    other.module.appStateStorage.hasRefCountsExact() shouldBe false
-  }
-
-  it should "leave a datadir with no stamp as it is: an old Path datadir keeps every node and writes nothing (#1692)" taggedAs UnitTest in {
-    val h = new Harness()
-    h.module.stateRoot = Some(TrieRoot(ByteString(Array.fill[Byte](32)(8))))
-
-    h.call(_.withdrawRefCountStampForPublish())
-
-    h.module.appStateStorage.hasRefCountsExact() shouldBe false
-    h.module.appStateStorage.isDatadirCreatedUnderInvariant() shouldBe false
   }
 
   it should "record the end of the background backfill, stop the downloader and answer Done" taggedAs UnitTest in {

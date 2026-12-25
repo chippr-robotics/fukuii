@@ -45,7 +45,6 @@ private[snap] trait HealingOrchestratorState:
     */
   def headerChainCheck: HeaderChainCheck
   def ec: ExecutionContext
-  def trieNodesCachedInMemory: Boolean
 
 private[snap] trait HealingApi:
   def triggerHealingForMissingNodes(missingNodes: Seq[ByteString]): Unit
@@ -152,16 +151,16 @@ private[snap] trait HealingOrchestrator
     // exhausted (refreshPivotInPlace's MaxHealRepegNoRootAttempts, batch-4 H-S7) — that branch calls completeSnapSync()
     // directly (the same handoff below). This handler stays for the flag-OFF path (where the coordinator still emits
     // HealingRootUnservable) and as a defensive catch; either way it is fail-SAFE (anchor-guard gated), never fail-open.
-    // spec 022 review beacon N4: under the Path scheme with the root absent, a hand-off could not publish it (#1555), and
+    // spec 022 review beacon N4: with the root absent, a hand-off could not pass its sample (#1555), and
     // the excluded set's deletes or a held root make that the usual case. Re-peg instead and keep healing: a new root
-    // gets a new look, and no completion is claimed. Hash scheme (ETC): unchanged.
+    // gets a new look, and no completion is claimed.
     case StateHealingAbandoned if lazyHandoffBlockedByAbsentPathRoot() =>
       ctx.log.warn(
-        "[HEAL-ABANDONED] Healing gave up, but the heal root is absent from local storage (Path scheme): the lazy " +
-          "hand-off could not publish it. NOT handing off: re-pegging to a newer root and continuing to heal."
+        "[HEAL-ABANDONED] Healing gave up, but the heal root is absent from local storage: the lazy " +
+          "hand-off could not pass its sample. NOT handing off: re-pegging to a newer root and continuing to heal."
       )
       healingDecidedRoot.set(null) // spec 022 5d: giving up on this root takes back any decision on it
-      refreshPivotInPlace("healing abandoned with the root absent (Path scheme)", countsTowardHealBudget = false)
+      refreshPivotInPlace("healing abandoned with the root absent", countsTowardHealBudget = false)
       Behaviors.same
 
     case StateHealingAbandoned =>
@@ -174,16 +173,15 @@ private[snap] trait HealingOrchestrator
       completeSnapSync()
       Behaviors.same
 
-    // #1555: under the Path scheme this hand-off can never finish: the root is, by this message, absent locally, so the
-    // Path-to-hash publish fails its verification after a whole-state scan and SyncController restarts SNAP. Re-peg
-    // instead (the root is known unservable) and keep healing; HealingPivotRefreshed seeds an absent new root. Hash
-    // scheme (ETC): unchanged.
+    // #1555: this hand-off can never finish: the root is, by this message, absent locally, so the hand-off's sample
+    // stops it and SyncController restarts SNAP. Re-peg instead (the root is known unservable) and keep healing;
+    // HealingPivotRefreshed seeds an absent new root.
     case HealingRootUnservable(root) if lazyHandoffBlockedByAbsentPathRoot() =>
       ctx.log.warn(
-        s"[HEAL-ROOT-UNSERVABLE] Heal walk root ${root.toHex.take(16)} is absent from local storage (Path scheme): the " +
-          "lazy hand-off could not publish it. NOT handing off: re-pegging to a newer root and continuing to heal."
+        s"[HEAL-ROOT-UNSERVABLE] Heal walk root ${root.toHex.take(16)} is absent from local storage: the " +
+          "lazy hand-off could not pass its sample. NOT handing off: re-pegging to a newer root and continuing to heal."
       )
-      refreshPivotInPlace("heal root absent locally (Path scheme, lazy hand-off blocked)", pivotUnservable = true)
+      refreshPivotInPlace("heal root absent locally (lazy hand-off blocked)", pivotUnservable = true)
       Behaviors.same
 
     case HealingRootUnservable(root) =>
@@ -290,16 +288,12 @@ private[snap] trait HealingOrchestrator
     * settings.
     */
   private def markerCanHold: Boolean =
-    HealInvariant.canHold(
-      snapSyncConfig.storageScheme,
-      snapSyncConfig.deferredMerkleization,
-      trieNodesCachedInMemory
-    )
+    HealInvariant.canHold(snapSyncConfig.deferredMerkleization)
 
-  /** The exit from state healing, on both schemes (spec 022 T052): commit the pivot anchor, record the clean signal,
-    * stop the heal scheduler and enter validation, which short-circuits on `healingValidatedRoot`. It is driven by the
-    * coordinator's `StateHealingComplete`. It stamps only on the coordinator's clean full walk of this root: a
-    * completion with no walk leaves the marker as it finds it, so a `lostTrack` after that decision stays.
+  /** The exit from state healing (spec 022 T052): commit the pivot anchor, record the clean signal, stop the heal
+    * scheduler and enter validation, which short-circuits on `healingValidatedRoot`. It is driven by the coordinator's
+    * `StateHealingComplete`. It stamps only on the coordinator's clean full walk of this root: a completion with no
+    * walk leaves the marker as it finds it, so a `lostTrack` after that decision stays.
     */
   private[snap] def completeHealingWalkClean(): Unit =
     ctx.log.info("Coordinator decided this root is complete: healing complete (no controller walk).")
@@ -313,13 +307,11 @@ private[snap] trait HealingOrchestrator
     validateState()
 
   /** Persist the pivot block and state root healing completed against, in ONE write, synced (spec 022 T027, research
-    * R-3): this is the record that healing is complete for that root. Under archive and basic pruning every healed node
-    * went to RocksDB before it, and the WAL is prefix-consistent, so a synced flag implies those nodes survive a power
-    * loss too; an unsynced flag could be lost while the node acts on it. Under in-memory pruning the healed nodes may
-    * still be in the node cache (spec 022 review vault V3, V9): the finalization barrier persists the cache before the
-    * done flags (#1581), not before this anchor. The anchor (pivot, then root) goes in one batch after the
-    * coordinator's completion; the lazy-handoff anchor (`anchorPivotBeforeLazyHandoff`) stays unsynced by design: it
-    * claims no completion (eye F12).
+    * R-3): this is the record that healing is complete for that root. Every healed node went to RocksDB before it, and
+    * the WAL is prefix-consistent, so a synced flag implies those nodes survive a power loss too; an unsynced flag
+    * could be lost while the node acts on it. The anchor (pivot, then root) goes in one batch after the coordinator's
+    * completion; the lazy-handoff anchor (`anchorPivotBeforeLazyHandoff`) stays unsynced by design: it claims no
+    * completion (eye F12).
     */
   private def persistHealedAnchorSync(): Unit =
     val anchors = pivotBlock.map(stateIngest.appState.putSnapSyncPivotBlock).toSeq ++
@@ -335,35 +327,25 @@ private[snap] trait HealingOrchestrator
     Some(new RocksDbBfsQueueStorage(stateIngest.flatSlots.dataSource, Namespaces.BfsQueueNamespace))
 
   /** spec 016 M6a: the healing-coordinator spawn, for `startStateHealing` (the second route, the Hash controller's
-    * walk, is gone: spec 022 slice 6). It opens the pivot's trie store, spawns the supervised coordinator with the
-    * forwarded healing settings, sends it `StartTrieNodeHealing`, the healing in-flight budget and the current snap
-    * peers, and (re)starts the 1 s peer-availability timer.
+    * walk, is gone: spec 022 slice 6). It spawns the supervised coordinator with the forwarded healing settings, sends
+    * it `StartTrieNodeHealing`, the healing in-flight budget and the current snap peers, and (re)starts the 1 s
+    * peer-availability timer.
     *
-    * Under in-memory pruning on the Hash scheme (spec 022 review vault V3, R1) healed nodes reach the node cache, not
-    * disk: the cache writes them as it evicts them, one by one, least recently used first (parents before children
-    * after a top-down walk), and its persist is a no-op. "Present implies complete" and "flushed means durable"
-    * therefore do not hold on disk, so the invariant marker cannot hold (`HealInvariant.canHold`): none is stamped or
-    * trusted there. Every coordinator completion then follows a clean full walk of the current root in that coordinator
-    * incarnation (a verification walk, or the clean rebuild walk), and every restart rebuilds the frontier with a full
-    * walk; both read the store and so find whatever a crash lost with the cache. That walk is the completion guarantee
-    * for this mode, and `markerMayStand` is what keeps it there (spec 022 T051). So it is under `deferred-merkleization
-    * \= true`, where no trie was built, and on any datadir whose marker does not stand. Where one stands, a present
-    * root is a complete one and the coordinator's gate completes with no walk.
+    * Under `deferred-merkleization = true` no trie was built, so the invariant marker cannot hold
+    * (`HealInvariant.canHold`): none is stamped or trusted there. Every coordinator completion then follows a clean
+    * full walk of the current root in that coordinator incarnation (a verification walk, or the clean rebuild walk),
+    * and every restart rebuilds the frontier with a full walk. That walk is the completion guarantee for this mode, and
+    * `markerMayStand` is what keeps it there (spec 022 T051). So it is on any datadir whose marker does not stand.
+    * Where one stands, a present root is a complete one and the coordinator's gate completes with no walk.
     */
   private def spawnHealingCoordinator(root: TrieRoot): Unit =
-    val storage = getOrCreateMptStorage(pivotBlock.getOrElse(BigInt(0)))
     healingCurrentRoot.set(root.value)
     healingCleanWalkRoot.set(null) // spec 022 T043: this coordinator has walked nothing yet
     healingDecidedRoot.set(null) // and has decided nothing
     if !markerCanHold then
       ctx.log.warn(
-        (if snapSyncConfig.deferredMerkleization then
-           "[HEAL] deferred-merkleization = true: no trie was built during the download, so a done marker vouches for " +
-             "flat slots alone."
-         else
-           "[HEAL] pruning.mode = inmemory: healed nodes reach disk only as the node cache evicts them, so a crash can " +
-             "leave a present node over an absent child."
-        ) + " The full verification walk decides completion."
+        "[HEAL] deferred-merkleization = true: no trie was built during the download, so a done marker vouches for " +
+          "flat slots alone. The full verification walk decides completion."
       )
 
     trieNodeHealingCoordinator = Some(
@@ -374,7 +356,6 @@ private[snap] trait HealingOrchestrator
               stateRoot = root.value,
               networkPeerManager = networkPeerManager,
               requestTracker = requestTracker,
-              mptStorage = storage,
               batchSize = snapSyncConfig.healingBatchSize,
               snapSyncController = ctx.self,
               concurrency = snapSyncConfig.healingConcurrency,
@@ -383,7 +364,6 @@ private[snap] trait HealingOrchestrator
               traversalParallelism = snapSyncConfig.healingTraversalParallelism,
               healingMinParallelism = snapSyncConfig.healingMinParallelism,
               healingReservedCores = snapSyncConfig.healingReservedCores,
-              storageScheme = snapSyncConfig.storageScheme,
               frontierHighWater = snapSyncConfig.healingFrontierHighWater,
               frontierLowWater = snapSyncConfig.healingFrontierLowWater,
               decoupledHealServeRoot = snapSyncConfig.decoupledHealServeRoot,
@@ -564,8 +544,8 @@ private[snap] trait HealingOrchestrator
     * `GetTrieNodes`, and what that finds goes to the coordinator (`ValidationMissingNodes`), which forgets any earlier
     * clean pass and walks again before it decides. Not reachable today, since every route into `validateState` sets
     * `healingValidatedRoot` first (research.md, "Reopening healing"); kept so a later wiring cannot leave a decision
-    * standing over a state validation turned down. On Path the walk reads the hash store, which Path does not fill
-    * before the publish, so a finding there means only that: the coordinator's own walk is what decides.
+    * standing over a state validation turned down. The walk reads the hash store, which SNAP does not write (spec 018
+    * C8b, T281, takes it away), so a finding there means only that: the coordinator's own walk is what decides.
     */
   def triggerHealingForMissingNodes(missingNodes: Seq[ByteString]): Unit =
     ctx.log.info(s"Validation found ${missingNodes.size} missing nodes — re-running trie walk with paths for healing")
@@ -593,14 +573,13 @@ private[snap] trait HealingOrchestrator
         }(using ec)
     }
 
-  /** True when a lazy-heal hand-off is certain to fail (#1555): Path scheme, and the current pivot root's node is
-    * stored neither at the empty path nor by hash (see `FinalizationPolicy.pathPivotRootAbsent`). Always false under
-    * the Hash scheme (ETC), which publishes nothing at finalization.
+  /** True when a lazy-heal hand-off is certain to fail (#1555): the current pivot root's node is not at its position
+    * (see `FinalizationPolicy.pathPivotRootAbsent`).
     */
   def lazyHandoffBlockedByAbsentPathRoot(): Boolean =
     stateIngest.pathNodes.exists { pathNodes =>
       (pivotBlock, stateRoot) match
-        case (Some(p), Some(r)) => FinalizationPolicy.pathPivotRootAbsent(pathNodes, r.value, getOrCreateMptStorage(p))
+        case (Some(_), Some(r)) => FinalizationPolicy.pathPivotRootAbsent(pathNodes, r.value)
         case _                  => false
     }
 

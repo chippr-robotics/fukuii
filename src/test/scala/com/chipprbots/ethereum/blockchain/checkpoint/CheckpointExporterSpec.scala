@@ -17,7 +17,7 @@ import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointExporter.ExportError
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointExporter.ExportResult
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter.ImportResult
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit.ChosenState
@@ -445,7 +445,7 @@ class CheckpointExporterSpec
   private val FrozenChosenArchive: (Long, String) =
     (47L, "84258000eb5f6076fa1df4cc24413fd453aafea430d205f41dd0165b07453293")
 
-  private trait Setup extends EphemBlockchainTestSetup:
+  private trait Setup extends EphemOnTheHashLayout:
     val sourceStorages = getNewStorages
     val targetStorages = getNewStorages
     val sourceWriter: BlockchainWriter = BlockchainWriter(sourceStorages.storages)
@@ -532,7 +532,7 @@ class CheckpointExporterSpec
   /** Source uses BasicPruning so trie nodes go through ReferenceCountNodeStorage's ref-count wrapping — the path that
     * exposed Bug 33. Target stays ArchivePruning (matches the default `Setup`).
     */
-  private trait BasicPruningSetup extends EphemBlockchainTestSetup:
+  private trait BasicPruningSetup extends EphemOnTheHashLayout:
     import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
     import com.chipprbots.ethereum.db.components.Storages
     import com.chipprbots.ethereum.db.storage.pruning.BasicPruning

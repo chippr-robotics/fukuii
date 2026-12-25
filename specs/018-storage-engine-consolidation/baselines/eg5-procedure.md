@@ -88,7 +88,8 @@ For Mordor, a fresh datadir: `run-eg12.sh --network mordor` style start, or the 
 (`-Dfukuii.datadir=D -Dfukuii.state.path-live=true`, SNAP on). Let it SNAP sync, hand off, and follow the head for at
 least an hour, so the audit's first (fault-free) pass has run clean. Record from the log:
 
-- `grep -c '\[PATH-PUBLISH\]' node.log` is 0 (no copy at the hand-off);
+- `grep -c '\[HANDOFF\] sample done' node.log` is 1 or more (the hand-off sampled the state in place; the copy, and its
+  `[PATH-PUBLISH]` line, went with C8a);
 - the `[HANDOFF]` line's time;
 - `Pass 1 ended clean` and its elapsed time: the fault-free baseline of the audit's first pass.
 

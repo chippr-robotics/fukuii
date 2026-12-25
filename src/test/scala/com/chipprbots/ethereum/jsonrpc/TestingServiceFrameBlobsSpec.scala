@@ -16,7 +16,7 @@ import org.scalatest.wordspec.AnyWordSpec
 import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.consensus.engine.BlobsBundleData
 import com.chipprbots.ethereum.consensus.engine.BlobsBundleFault
@@ -79,7 +79,7 @@ class TestingServiceFrameBlobsSpec extends AnyWordSpec with Matchers with Before
   private def hx(s: String): Array[Byte] = Hex.decode(s.stripPrefix("0x"))
   private def bi(s: String): BigInt = if s.stripPrefix("0x").isEmpty then 0 else BigInt(s.stripPrefix("0x"), 16)
 
-  private class Env extends EphemBlockchainTestSetup:
+  private class Env extends EphemOnTheHashLayout:
     override lazy val validators: Validators = ValidatorsExecutor(Protocol.EngineApi)
     override lazy val vm: VMImpl = new VMImpl
 

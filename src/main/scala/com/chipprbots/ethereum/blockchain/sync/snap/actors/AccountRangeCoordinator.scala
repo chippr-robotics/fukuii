@@ -31,7 +31,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.*
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.account.*
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.Peer
@@ -40,8 +39,8 @@ import com.chipprbots.ethereum.network.p2p.messages.SNAP.AccountRange
 import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 
 // The call-site map for the snap-split verify adoption mode (spec 016 T064, C-A3): the dropped parameter and the
-// StateIngest member that replaces it. `mptStorage` (the core's per-pivot trie store) and `storageDone` stay explicit
-// parameters: session values, not capabilities (the named FR-042 exception, user decision 2026-10-13).
+// StateIngest member that replaces it. `storageDone` stays an explicit
+// parameter: a session value, not a capability (the named FR-042 exception, user decision 2026-10-13).
 // adopt-map: pathNodeStorage -> pathNodes
 
 /** AccountRangeCoordinator manages account range download workers.
@@ -65,8 +64,6 @@ import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
   *   Actor for sending network messages
   * @param requestTracker
   *   Tracker for requests/responses
-  * @param mptStorage
-  *   Storage for persisting accounts
   * @param concurrency
   *   Number of worker actors to spawn
   * @param snapSyncController
@@ -78,7 +75,6 @@ private[actors] class AccountRangeCoordinatorImpl(
     initialStateRoot: ByteString,
     val networkPeerManager: org.apache.pekko.actor.typed.ActorRef[NetworkPeerManagerActor.Command],
     val requestTracker: SNAPRequestTracker,
-    val mptStorage: MptStorage,
     val concurrency: Int,
     val snapSyncController: org.apache.pekko.actor.typed.ActorRef[SNAPSyncController.Command],
     val resumeProgress: Map[ByteString, ByteString] = Map.empty,
@@ -86,7 +82,6 @@ private[actors] class AccountRangeCoordinatorImpl(
     val initialResponseBytesConfig: Int = 524288,
     val minResponseBytesConfig: Int = 102400,
     accountTrieEcOverride: Option[ExecutionContext] = None,
-    val storageScheme: StorageScheme = StorageScheme.Hash,
     val stateIngest: StateIngest,
     taskFileDir: Option[Path] = None,
     // Contract task files of the previous coordinator, consistent with `resumeProgress` (see AccountResumeCheckpoint).
@@ -193,12 +188,11 @@ private[actors] class AccountRangeCoordinatorImpl(
           //     is a complete subtree (StackTrie emits bottom-up) and was flushed before the cursor was checkpointed
           //     (`flushEmitted` / `suspend`). What was lost is only the open right spine (in memory).
           //   - The fresh StackTrie for [savedNext, last) emits complete subtrees right of the cursor plus LEFT-boundary
-          //     nodes that lack their left siblings. Hash scheme: those get a hash no correct parent references —
-          //     unreferenced garbage, harmless. Path scheme: SnapPathTrie(skipLeftBoundary = true) drops them and
-          //     deletes stale ancestor stubs (geth pathTrie).
+          //     nodes that lack their left siblings. SnapPathTrie(skipLeftBoundary = true) drops them and deletes stale
+          //     ancestor stubs (geth pathTrie).
           //   - The nodes that straddle the cursor (the lost spine + the skipped boundary, all ancestors of the seam)
           //     are therefore missing or wrong on disk. The state healing walk from the pivot root fetches exactly
-          //     those (missing by hash; Path scheme also verifies keccak at the path) and stops at every subtree that
+          //     those (it verifies keccak at each position) and stops at every subtree that
           //     is present — so nothing is trusted that healing has not checked against the final root.
           //   - `resumeProgress.nonEmpty` latches `resumedStaleCursors` in the controller, which forces healing even under
           //     deferred merkleization, where it walks. Where the invariant marker stands that discovery from the root is
@@ -1139,7 +1133,6 @@ object AccountRangeCoordinator:
       stateRoot: ByteString,
       networkPeerManager: org.apache.pekko.actor.typed.ActorRef[NetworkPeerManagerActor.Command],
       requestTracker: SNAPRequestTracker,
-      mptStorage: MptStorage,
       concurrency: Int,
       snapSyncController: org.apache.pekko.actor.typed.ActorRef[SNAPSyncController.Command],
       resumeProgress: Map[ByteString, ByteString] = Map.empty,
@@ -1147,7 +1140,6 @@ object AccountRangeCoordinator:
       initialResponseBytes: Int = 524288,
       minResponseBytes: Int = 102400,
       accountTrieEcOverride: Option[ExecutionContext] = None,
-      storageScheme: StorageScheme = StorageScheme.Hash,
       stateIngest: StateIngest,
       taskFileDir: Option[Path] = None,
       carriedTaskFiles: Option[ContractTaskFiles] = None,
@@ -1167,7 +1159,6 @@ object AccountRangeCoordinator:
           HealInvariant.withdrawForPathAccountPhase(
             stateIngest.appState,
             stateIngest.pathNodes,
-            storageScheme,
             resumesRanges = carriedTaskFiles.isDefined
           )
         then
@@ -1181,7 +1172,6 @@ object AccountRangeCoordinator:
           initialStateRoot = stateRoot,
           networkPeerManager = networkPeerManager,
           requestTracker = requestTracker,
-          mptStorage = mptStorage,
           concurrency = concurrency,
           snapSyncController = snapSyncController,
           resumeProgress = resumeProgress,
@@ -1189,7 +1179,6 @@ object AccountRangeCoordinator:
           initialResponseBytesConfig = initialResponseBytes,
           minResponseBytesConfig = minResponseBytes,
           accountTrieEcOverride = accountTrieEcOverride,
-          storageScheme = storageScheme,
           stateIngest = stateIngest,
           taskFileDir = taskFileDir,
           carriedTaskFiles = carriedTaskFiles,

@@ -17,7 +17,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.BlockHelpers
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockAccessList.AccountChanges
@@ -128,7 +128,7 @@ class EngineApiPayloadBodiesV2Spec extends AnyWordSpec with Matchers:
       )
     )
 
-  private trait Setup extends EphemBlockchainTestSetup:
+  private trait Setup extends EphemOnTheHashLayout:
     val preAmsterdam: Block = block(1, AmsterdamTs - 1, pragueFields)
     val withList: Block = block(2, AmsterdamTs, amsterdamFields(live.bytes))
     val withoutList: Block = block(3, AmsterdamTs + 12, amsterdamFields(unstoredList))

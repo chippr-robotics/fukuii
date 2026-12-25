@@ -102,6 +102,7 @@ and notes marked *Editor's note (2026-11-21)*. Code comments and other documents
   - [C5a part 10: the refusals lifted, and a hand-off run live (B-325, B-308) (built, #1880, 2026-11-17)](#c5a-part-10-the-refusals-lifted-and-a-hand-off-run-live-b-325-b-308-built-1880-2026-11-17)
 - [Plan text replaced on 2026-11-21](#plan-text-replaced-on-2026-11-21)
 - [C9a before-code review (T293), 2026-11-30](#c9a-before-code-review-t293-2026-11-30)
+- [T362 step 1: a heavier branch longer than the fetcher holds ready is followed (B-1149) (2026-12-25)](#t362-step-1-a-heavier-branch-longer-than-the-fetcher-holds-ready-is-followed-b-1149-2026-12-25)
 
 ---
 
@@ -4540,3 +4541,111 @@ The last change of the stored format before 1.0.0; data-model 4 and 5.2-5.3 are 
   ZSTD, which suits rows that stay; a changeset record is deleted within the retention.
 - **The format number is written where a datadir is created, with the genesis.** SNAP, a checkpoint and an offline import all
   start from a stored genesis, so there is no other place. A hand-off refuses a datadir without it.
+
+## T362 step 1: a heavier branch longer than the fetcher holds ready is followed (B-1149) (2026-12-25)
+
+The user changed the decision of 2026-11-16 for forks within the kept records (relayed by the coordinating session): such
+a branch is followed by itself, under a cap in bytes. Below the records, and over the cap, nothing changes.
+
+- **Headers first.** The fetch of the refused branch's headers (`BranchHeadersFetch`, one at a time, 8,192 at most) was
+  there for the escalation. Its headers are now judged under the import lock by `DeepForkWeight`: the import's fork choice
+  over exact stored weights, strictly heavier (a tie the rule would take is not enough), then the import's header
+  validation, the rules that cost nothing on every header before any seal. Any other verdict goes to the escalation's feed
+  as before; a header that is not valid also blames the peer.
+- **The bound is not raised; the headers are given.** `BlockFetcher.FetchBranch` replaces the queues by exactly the
+  validated headers and asks for no header until they are picked. Raising `max-ready-blocks-queue-size` for the moment, as
+  the task had it, would have let the fetcher ask any peer by number, for headers it does not check: a fake branch could
+  then have filled the cap for nothing. The 512 stays the import's backpressure for everything else.
+- **What the cap counts.** The bytes (RLP) of the branch's blocks as they arrive, one answer of a peer above it at the
+  most, and of this node's own blocks above the fork, since the fork choice holds those too (`compareBranch`).
+- **The default, 128 MiB.** Three runs of 8,192 blocks out of an export of blocks 1 to 2,703,359 (from 2,000,000, 2,300,000 and
+  2,600,000), decoded and held: 11.6 to 15.0 MB of RLP, 1.4 to 1.8 kB a block, took 52 to 70 MB of heap, 4.5 to 5.2 times
+  the bytes. So 128 MiB is up to about 670 MiB of the 3 GiB heap the packages and the image start with, under a quarter.
+  It leaves 9.6 kB a block for a branch and an own chain of 7,000 blocks each, the depth of 2020; not measured on
+  the chain's blocks of today. The execution's own memory is not in it, and is bounded as before.
+- **What ends it.** The strict pick of the whole branch; or the cap; or no block for three `peer-response-timeout`s, or
+  that and a second for each block altogether; or anything else that clears the queues. The importer is told once,
+  and goes on from its head. Over the cap the branch is refused at once and, by its first block, not fetched again until
+  the node starts again; fetched three times and not followed, it is refused too.
+- **The reorganisation is the one there was** (`ConsensusImpl`, `commitInPlaceAtTheCap`): nothing of it, of the records or
+  of a stored format changed. A crash before it leaves the head where it was: what was fetched is in memory only. A crash
+  during it leaves what the last synced write left, since each write moves the anchor, the best block and the index
+  together: a valid head anywhere from the old head down to the fork and up to the branch's tip. It is not one atomic
+  step, and was wrongly called so. `ReorgBlockhashParitySpec` ("whose adoption is killed after any of its writes")
+  kills it after every write on the three ways it is made (on layers, at the cap, an archive below its view reach), starts
+  the node again and offers both chains: 9 blocks down and 10 up. Not tested: a kill during a branch of thousands of
+  blocks, and a loss of power. Both are for the live gate.
+- **Modes.** Any mode on proof of work, by one code path. On a basic node (512 records) it is a fork within them whose
+  branch reaches more than 512 blocks above: it cost the node its state, and no longer does. Under a consensus layer
+  nothing changes: no branch is the heavier there, and the path is refused by name (`followsConsensusLayer`).
+- **A tie is no end of the headers.** The escalation's fetch stops at a tie the fork choice's rule takes (a lower tip); it
+  now goes on, since the next header may make the branch the heavier. One that ends in a tie is refused, as before.
+- **Left as they are.** With
+  MESS on (off on ETC and Mordor) the headers stop where they outweigh by weight, which may be before MESS takes them. A
+  node whose weights are estimates cannot show a branch the heavier, and refuses it.
+
+**Review of #2497 (herald, forge).** What changed:
+
+- **The headers' fetch cannot be held** (H2). An answer is cut to what was asked for; the peer has to give 20 headers a
+  second after a grace of three response timeouts, which bounds the fetch of 8,192 to 679 s; and what it gave is kept (one
+  branch, 8,192 headers), so that the next fetch goes on from it, with any peer that has the last of them. How many of
+  them had valid seals is kept too. The rules that need no seal are checked on each answer.
+- **Judged outside the import lock** (F3). The seals are checked in parallel by the prewarm of B-1049, 1,024 at a time,
+  since it holds 4,096 and drops the oldest. The lock is taken to compare and hand over, or to tell the feed, which does
+  not validate those headers a second time (`validBranchOutOfReach`).
+- **A margin of 64 blocks** (F2), not the peer's tip: more blocks than needed count against the bytes. A branch that is
+  outweighed when it is there because this node's miner was faster costs no try, and what was picked is resolved by the
+  import's own fork choice, against the head as it is.
+- **More headers than are followed** (F1). A hold ends as soon as the head outweighs the refused branch, so one at 8,192
+  headers that do not outweigh the head would end at the next block. An archive therefore goes on to 73,728 headers (the
+  most records, and 8,192) and holds once the branch is the heavier, with the header limit in the reason. Short of that
+  nothing is decided, and it is said at ERROR. A basic node stops at 8,192, as before, with that line.
+- **Refused branches** (H3, H4): the 16 met last, each with its own tries. The first answer of headers tells which branch it
+  is: one the escalation was told of less than 15 minutes ago is not fetched, validated or told again, unless the head
+  outweighs by now what it was told of: a hold ends by that, and the branch may have grown.
+- **The resolution of a deep branch ends with its fetch** (H1), whatever is imported meanwhile, and the fetcher gives a
+  branch up also when all its blocks are there and none asks for them.
+- **A fork below the records** (F6) is known before any header is asked for: the common block is found first. The headers
+  are fetched all the same, within the same bounds (on an archive 73,728 headers, just over an hour at the least pace), because the wait (or the clear) is for a branch that is the heavier,
+  and only they show it. No block of it is ever asked for.
+- **Real headers** (F4): Mordor's blocks 5 on, with their difficulties and seals, are followed off a lighter chain by the
+  rules of a Mordor node, and refused with one seal or one difficulty altered.
+
+**Second review of #2497 (herald, forge).** A peer could still hold the one fetch for nothing, with headers no one mined:
+11 minutes on a `basic` node and 66 on an archive, again and again. Now:
+
+- **Seals as the headers arrive.** The first header's, and that of one header of each answer, taken at random. A chain made
+  up from its first header costs this node one seal and the peer its place (blacklisted, as for any header that is not
+  valid); one made up further on, one answer, or a few where only some of an answer is made up. What a check takes, the
+  build of an epoch's cache with it, is not counted against the peer's pace. All seals are still checked before a branch
+  is followed or waited at.
+- **Peers passed over.** One whose fetch was too slow, or gave no branch that outweighs the head, is not asked for such
+  headers for 15 minutes, or twice the time it held the fetch if that is more; after a failed request for one minute at
+  least. By node key, for these fetches only. The resolver takes another peer that has this node's height, where there
+  is one, and the passed over one where there is none: an ordinary fork is still resolved with it.
+- **The long allowance is for a branch on its way** (`DeepForkWeight.onTrackWithin`): past 8,192 headers the fetch goes on
+  only while what is missing is less than the headers left would add, at the branch's last or mean difficulty. The headers
+  that hold the fetch on are so mined, at a difficulty that would do.
+- **What is left.** A peer that comes back under a new node key is a new one, and a chain once mined can be offered again
+  under each: a hold is then the 8,192 headers' 11 minutes, or more by the work in the chain. The branch itself is not
+  remembered as one not to look at: a peer could give the first headers of the right chain, stop, and have it shut out.
+- **A fork below the records** has all of this too: its headers were taken unchecked, and no peer was blamed for them.
+- **Undecided is counted**: `regularsync.deepbranch.undecided.total`, with the ERROR line and what to do in the runbook.
+- **The headers kept are of one branch**, the last fetched: another branch from the same block overwrites them. Left so:
+  it costs 8,192 headers fetched twice.
+- **The wedge of H1** (a block mined while the branch's blocks arrive ended its resolution) needed
+  `state.path-live=false`: only there does an own block's import end a resolution. No node could meet it: 1.0.0 refuses
+  that value at its start, and a deep branch is followed on the unified layout only. It is closed all the same: no import
+  ends the resolution of a deep branch (`BlockImporter`, `keepsTheBranch`). What was real is that the fetcher held for
+  good a branch whose blocks were all there and that no one picked; it gives it up now.
+
+## C8a part (b): what its gates are, and when they run (2026-12-24)
+
+- **T276's live subset has not run.** The Mordor and Hoodi ranges and the short head-follow run with the final gates: the
+  user's instruction, relayed by the coordinating session, is to hold node runs until the builds are complete. T276 and
+  T277 stay open until then.
+- **`run-eg12.sh`'s "no copy at the hand-off" check could no longer fail**: it counted `[PATH-PUBLISH]` lines, and no code
+  writes one after this part. It now requires the `[HANDOFF] sample done` line. The recorded runs of C7 were made with the
+  old check, on builds that could still write the line.
+- **The storage trie's memory bound is tested again.** `StorageRangeCoordinatorSpec` checked it on `SnapHashTrie`, which
+  this part deletes; the case now checks `SnapPathTrie`, by the number of nodes only the commit writes.

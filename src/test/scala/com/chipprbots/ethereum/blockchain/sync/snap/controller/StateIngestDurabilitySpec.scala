@@ -18,7 +18,6 @@ import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.ChainDownloader
-import com.chipprbots.ethereum.blockchain.sync.snap.PathToHashExporter
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.*
@@ -26,10 +25,13 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SyncProgressMonitor
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
+import com.chipprbots.ethereum.db.dataSource.DataSourceUpdate
+import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
 import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
+import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.PathHandoffSample
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
@@ -108,7 +110,6 @@ private class DurabilityStub(
     adapter: ActorRef[ChainDownloader.Done.type],
     chain: EphemBlockchainTestSetup & TestSyncConfig,
     pathStore: Option[PathNodeStorage],
-    target: MptStorage,
     terminalTotalDifficultyOf: Option[BigInt] = None
 ) extends StubSnapFinalizationState(
       ctx,
@@ -130,46 +131,23 @@ private class DurabilityStub(
   var unifiedHandoff: Option[SyncHandoff] = None
   override def handoff: Option[SyncHandoff] = unifiedHandoff
   override def stateStorage: StateStorage = chain.storagesInstance.storages.stateStorage
-  override def getOrCreateMptStorage(pivotBlockNumber: BigInt): MptStorage =
-    mptStorageRequests += pivotBlockNumber
-    target
   override def accountsCompleteTaskFilePaths: Set[String] = Set.empty
   override def sweepSupersededTaskFiles(keep: Set[String], reason: String): Unit = ()
   override def stopSnapOnlySchedules(): Unit = ()
   override def stopStateSyncChildren(): Unit = ()
 
-  /** The work a fence cannot pause (B-860), recording each mark in order. */
-  val marks = new java.util.concurrent.ConcurrentLinkedQueue[String]
-  val unpausable: com.chipprbots.ethereum.utils.UnpausableWork =
-    new com.chipprbots.ethereum.utils.UnpausableWork:
-      override def started(name: String): Unit =
-        marks.add(s"+$name")
-        super.started(name)
-      override def ended(name: String): Unit =
-        marks.add(s"-$name")
-        super.ended(name)
-  private lazy val markedWrites = new com.chipprbots.ethereum.blockchain.sync.OffActorWrites(unpausable)
-  override def stubWrites: com.chipprbots.ethereum.blockchain.sync.OffActorWrites = markedWrites
-  def recordedMarks: List[String] = scala.jdk.CollectionConverters.IteratorHasAsScala(marks.iterator).asScala.toList
-
-/** Spec 016 T055, FR-044: the order in which SNAP finalization makes state durable, on both schemes, as the code does
-  * it today (ADR INF-006).
+/** Spec 016 T055, FR-044: the order in which SNAP finalization makes state durable, as the code does it (ADR INF-006).
   *
-  * The property: the state execution will read (the Path-to-hash publish's output on the Path scheme, the ingest writes
-  * on the Hash scheme) is durable before `snapSyncDone` is. Today that comes from one place: the completion flags are
-  * written in one synced commit (`commitSync`), the only synced write on the path, after every ingest and publish
-  * write. A synced RocksDB write syncs the WAL up to and including itself, so a crash leaves a prefix of the writes: if
-  * the flag survived, everything before it did. These cases pin that ordering with a store that records each write, and
-  * check the prefix property directly by replaying every prefix of the recorded writes.
+  * The property: the rows the sync wrote, which are the state execution reads, are durable before `snapSyncDone` is. It
+  * comes from one place: the hand-off is one synced batch with the state's anchor and the flag, after every row. A
+  * synced RocksDB write syncs the WAL up to and including itself, so a crash leaves a prefix of the writes: if the flag
+  * survived, everything before it did. These cases pin that ordering with a store that records each write, and check
+  * the prefix property directly by replaying every prefix of the recorded writes. The first cases pin the same of the
+  * hash layout's anchor (`finishOnTheHashLayout`), which only fixtures reach since spec 018 C8a, and which goes in C8b.
   *
   * Scope of this test (vault review): the prefix replay models the RocksDB sync guarantee, it does not exercise it, so
-  * `flagImpliesRoot` pins call order, not durability. The ingest write and the publish are driven by the test, not by
-  * production SNAP. The stores run on archive pruning (an ephemeral data source), so the test cannot see the `inmemory`
-  * pruning gap, where trie nodes stay in a cache and never reach the WAL before the flags.
-  *
-  * There is no separate flush/sync barrier before `completeSnapSync` today on either scheme, so these cases do not
-  * expect one. The barrier is added by T056, as a hard precondition of any relaxed WAL policy (user decision
-  * 2026-10-11), and T056 extends these cases to expect it before the flags.
+  * it pins call order, not durability: `HandoffCrashItSpec` kills a process over a real store. A relaxed WAL policy
+  * (T056) needs a barrier before the hand-off, and extends these cases to expect it.
   */
 class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
 
@@ -199,7 +177,6 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
           TestInbox[ChainDownloader.Done.type]().ref,
           chain,
           pathStore,
-          target,
           terminalTotalDifficulty
         ) with SnapFinalization
         Behaviors.receiveMessage { _ =>
@@ -313,13 +290,23 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
       )
       state
 
+    /** The writes made after the first `n` that touch the hash-keyed node store (CF `n`; spec 018 C8a, T272). */
+    def hashStoreWritesSince(n: Int): Int =
+      recording.writes
+        .drop(n)
+        .count(_._2.exists {
+          case u: DataSourceUpdate          => u.namespace == Namespaces.NodeNamespace
+          case u: DataSourceUpdateOptimized => u.namespace == Namespaces.NodeNamespace
+          case _                            => false
+        })
+
     /** The places, among all the writes, of the synced ones made after the first `n`. */
     def syncedSince(n: Int): Seq[Int] = recording.writes.indices.filter(i => i >= n && recording.writes(i)._1)
 
     /** The sample has passed for the pivot's root, and finalisation goes on from it: as `syncing` does on its result.
       */
     def handOffFromAPassedSample(): Unit =
-      module.pathPublish = Some((pivot, root))
+      module.handoffSample = Some((pivot, root))
       call(_.onHandoffSampleDone(PathHandoffSample.Result(sampledAccountLeaves = 1)))
 
     def anchorAfter(n: Int): Option[BlockRef] = new AppStateStorage(recording.prefix(n)).getStateAnchor()
@@ -335,7 +322,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
       if h.flagSetAfter(n) then withClue(s"after the first $n writes: ")(h.rootNodeDurableAfter(n) shouldBe true)
     }
 
-  "SNAP finalization" should "sync the completion flags after the Hash-scheme ingest (FR-044)" taggedAs UnitTest in {
+  "SNAP finalization" should "sync the completion flags after the hash layout's ingest (FR-044)" taggedAs UnitTest in {
     val h = new Harness(pathScheme = false)
     h.storeChain()
     // The ingest write SNAP made before finalization: the pivot's state trie, written straight into the store
@@ -351,74 +338,6 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
     val flags = synced.head
     flags should be >= ingestWrites
     h.recording.writes.take(ingestWrites).forall(!_._1) shouldBe true
-    h.flagSetAfter(flags) shouldBe false
-    h.flagSetAfter(flags + 1) shouldBe true
-    h.rootNodeDurableAfter(flags) shouldBe true
-    flagImpliesRoot(h)
-  }
-
-  it should "sync the completion flags after the Path-scheme publish (FR-044)" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = true)
-    h.storeChain()
-    // SNAP wrote the state path-keyed; the publish copies it into the hash-keyed store execution reads.
-    h.pathStore.get.writeAccountNode(Array.emptyByteArray, h.rootNode)
-    val beforePublish = h.recording.writes.size
-    val result = PathToHashExporter.publish(h.pathStore.get, h.target)
-    val afterPublish = h.recording.writes.size
-    result.accountNodes shouldBe 1L
-    afterPublish should be > beforePublish
-    h.module.pathPublish = Some((pivot, h.root))
-
-    h.call(_.onPathPublishDone(result, 0L))
-
-    h.module.pathPublish shouldBe None
-    h.module.currentPhase shouldBe SyncPhase.Completed
-    val synced = h.recording.writes.indices.filter(i => h.recording.writes(i)._1)
-    synced should have size 1
-    val flags = synced.head
-    flags should be >= afterPublish
-    h.recording.writes.slice(beforePublish, afterPublish).forall(!_._1) shouldBe true
-    h.flagSetAfter(flags) shouldBe false
-    h.flagSetAfter(flags + 1) shouldBe true
-    h.rootNodeDurableAfter(flags) shouldBe true
-    flagImpliesRoot(h)
-  }
-
-  it should "mark the Path publish running from its start until its write ends, for the fence's busy (B-860)" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = true)
-    h.storeChain()
-    h.pathStore.get.writeAccountNode(Array.emptyByteArray, h.rootNode)
-    val PathPublish = com.chipprbots.ethereum.utils.UnpausableWork.PathPublish
-
-    h.call(_.finalizeSnapSync(pivot))
-
-    // the publish runs off the actor's thread: marked before it began, and ended once its write returned
-    h.module.pathPublish shouldBe Some((pivot, h.root))
-    h.module.recordedMarks.headOption shouldBe Some(s"+$PathPublish")
-    org.scalatest.concurrent.Eventually.eventually(
-      org.scalatest.concurrent.Eventually.timeout(org.scalatest.time.Span(10, org.scalatest.time.Seconds))
-    ) {
-      h.module.recordedMarks shouldBe List(s"+$PathPublish", s"-$PathPublish")
-    }
-    h.module.unpausable.running shouldBe Nil
-  }
-
-  it should "sync the completion flags after the Path-scheme publish under inmemory pruning (#1581)" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = true, mode = InMemoryPruning(10))
-    h.storeChain()
-    // SNAP wrote the state path-keyed; the publish copies it into the hash-keyed store execution reads.
-    h.pathStore.get.writeAccountNode(Array.emptyByteArray, h.rootNode)
-    val result = PathToHashExporter.publish(h.pathStore.get, h.target)
-    result.accountNodes shouldBe 1L
-    h.module.pathPublish = Some((pivot, h.root))
-
-    h.call(_.onPathPublishDone(result, 0L))
-
-    h.module.pathPublish shouldBe None
-    h.module.currentPhase shouldBe SyncPhase.Completed
-    val synced = h.recording.writes.indices.filter(i => h.recording.writes(i)._1)
-    synced should have size 1
-    val flags = synced.head
     h.flagSetAfter(flags) shouldBe false
     h.flagSetAfter(flags + 1) shouldBe true
     h.rootNodeDurableAfter(flags) shouldBe true
@@ -483,7 +402,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
       appState.isBytecodeRecoveryDone() shouldBe true
       h.chain.blockchainReader.getBlockHeaderByNumber(pivot).map(_.hash) shouldBe Some(pivotHeader.hash)
       h.chain.blockchainReader.getChainWeightByHash(pivotHeader.hash) shouldBe defined
-      withClue("nothing was published to the hash store: ")(h.module.mptStorageRequests shouldBe empty)
+      withClue("nothing was written to the hash store: ")(h.hashStoreWritesSince(before) shouldBe 0)
       h.parent.receiveAll() should contain(SnapSyncFinalized(pivot))
     }
   }
@@ -566,7 +485,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
     h.call(_.finalizeSnapSync(pivot))
 
     h.parent.receiveAll() shouldBe Seq(SyncProtocol.HandoffHeldForExcluded(pivot, readFailed = false))
-    h.module.pathPublish shouldBe None
+    h.module.handoffSample shouldBe None
     h.module.currentPhase should not be SyncPhase.Completed
     h.chain.storagesInstance.storages.appStateStorage.isSnapSyncDone() shouldBe false
     withClue("nothing of the hand-off was written: ")(h.recording.writes.size shouldBe before)
@@ -633,14 +552,14 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
     passed.unifiedLayoutAtTheEndOfASync()
     passed.handOffFromAPassedSample()
 
-    passed.module.pathPublish shouldBe None
+    passed.module.handoffSample shouldBe None
     passed.module.currentPhase shouldBe SyncPhase.Completed
     passed.flagSetAfter(passed.recording.writes.size) shouldBe true
 
     val stopped = new Harness(pathScheme = true)
     stopped.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 6)
     stopped.unifiedLayoutAtTheEndOfASync()
-    stopped.module.pathPublish = Some((pivot, stopped.root))
+    stopped.module.handoffSample = Some((pivot, stopped.root))
     val before = stopped.recording.writes.size
 
     val counts = PathHandoffSample.Result(sampledAccountLeaves = 4096, sampledStorageRoots = 256, sampledMissing = 2)
@@ -650,7 +569,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
       )
     )
 
-    stopped.module.pathPublish shouldBe None
+    stopped.module.handoffSample shouldBe None
     stopped.recording.writes.size shouldBe before
     stopped.flagSetAfter(before) shouldBe false
     // B-304: its own message, with what stopped it, what was counted and the pivot sampled, so that the parent counts
@@ -664,12 +583,12 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
     val h = new Harness(pathScheme = true)
     h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 6)
     h.unifiedLayoutAtTheEndOfASync()
-    h.module.pathPublish = Some((pivot, h.root))
+    h.module.handoffSample = Some((pivot, h.root))
 
     val thrown = the[java.io.IOException] thrownBy h.call(_.onHandoffSampleFailed(new java.io.IOException("the disk")))
 
     thrown.getMessage shouldBe "the disk"
-    h.module.pathPublish shouldBe None
+    h.module.handoffSample shouldBe None
     h.parent.hasMessages shouldBe false
     h.flagSetAfter(h.recording.writes.size) shouldBe false
   }
@@ -822,7 +741,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
     h.unifiedLayoutAtTheEndOfASync()
     val before = h.recording.writes.size
     // a sample passed for this pivot's number, over the root of another block at that height
-    h.module.pathPublish = Some((pivot, ByteString(Array.fill[Byte](32)(5))))
+    h.module.handoffSample = Some((pivot, ByteString(Array.fill[Byte](32)(5))))
 
     scala.util.Try(h.call(_.onHandoffSampleDone(PathHandoffSample.Result(sampledAccountLeaves = 1))))
 

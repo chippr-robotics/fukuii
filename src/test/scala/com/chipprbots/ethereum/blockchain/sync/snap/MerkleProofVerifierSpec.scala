@@ -33,9 +33,9 @@ class MerkleProofVerifierSpec extends AnyFlatSpec with Matchers:
       .distinctBy(node => ByteString(node.hash))
       .map(node => ByteString(MptTraversals.encodeNode(node)))
 
-  /** Compute the storage root from a set of ordered (k, v) pairs using SnapHashTrie. */
+  /** Compute the storage root from a set of ordered (k, v) pairs using StackTrie. */
   private def computeStorageRoot(slots: Seq[(ByteString, ByteString)]): ByteString =
-    val t = new SnapHashTrie(_ => ())
+    val t = TestTries.rootOnly()
     slots.foreach { case (k, v) => t.update(k.toArray, v.toArray) }
     t.commit()
 
@@ -197,7 +197,7 @@ class MerkleProofVerifierSpec extends AnyFlatSpec with Matchers:
   //
   // verifyCompleteRange (the nil-proof path, used whenever a single response covers an account's
   // or a batched request's ENTIRE remaining range) used to have no up-front ordering/value check
-  // of its own: a non-ascending or empty-value response would reach SnapHashTrie.update ->
+  // of its own: a non-ascending or empty-value response would reach StackTrie.update ->
   // StackTrie.update, trip that method's `require`, and rely on the IllegalArgumentException being
   // caught by verifyStorageRange/verifyAccountRange's surrounding try/catch. That already kept the
   // throw from escaping to the caller, but the rejection was a side effect of an internal-invariant
@@ -525,7 +525,7 @@ class MerkleProofVerifierSpec extends AnyFlatSpec with Matchers:
 
   it should "reject nil-proof storage range with empty (zeroed) slot value" taggedAs UnitTest in {
     // Storage slots with empty values are deletions — the nil-proof hash check will fail
-    // because the SnapHashTrie either panics or computes a different hash
+    // because the StackTrie either panics or computes a different hash
     val slotHash = ByteString(Array.fill(32)(0x33.toByte))
     val storageRoot = kec256(ByteString("storage-root"))
     val result = MerkleProofVerifier(storageRoot).verifyStorageRange(
@@ -534,6 +534,6 @@ class MerkleProofVerifierSpec extends AnyFlatSpec with Matchers:
       startHash = ZeroKey,
       endHash = MaxKey
     )
-    // Should fail — either due to hash mismatch or SnapHashTrie rejecting empty value
+    // Should fail — either due to hash mismatch or StackTrie rejecting empty value
     result shouldBe a[Left[?, ?]]
   }

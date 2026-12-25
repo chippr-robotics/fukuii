@@ -9,7 +9,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
 import com.chipprbots.ethereum.ledger.AmsterdamFixtureVectors
@@ -45,7 +45,7 @@ class EthSimulateMaxUsedGasSpec extends AnyFlatSpec with Matchers with Amsterdam
   private val One = "0x" + "00" * 31 + "01"
 
   /** The base block is `baseTimestamp`; the simulated block follows it by 12 seconds. */
-  private class Node(baseTimestamp: Long) extends EphemBlockchainTestSetup:
+  private class Node(baseTimestamp: Long) extends EphemOnTheHashLayout:
     implicit override lazy val blockchainConfig: BlockchainConfig = amsterdamConfig
 
     blockchainWriter.save(

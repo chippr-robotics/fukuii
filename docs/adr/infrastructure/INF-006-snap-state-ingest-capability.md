@@ -150,6 +150,10 @@ execution store on either scheme (FR-045).
 
 ### 4. The exporter is the durability boundary (FR-044): the property, and what the code does today
 
+> **Superseded by spec 018 C8a (1.0.0).** `PathToHashExporter`, its publish and the Hash scheme are deleted: execution
+> reads the position rows SNAP writes. The boundary is now the hand-off's one synced batch (`SyncHandoff.commit`, which
+> writes the anchor and `snapSyncDone` together, after every row). The text below is the record of 0.9.0 to 0.16.x.
+
 **The property.** `PathToHashExporter`'s publish is `StateIngest`'s commit to the access store. Its output must be
 durable (flushed and synced) before SNAP finalization marks SNAP complete (`snapSyncDone`), and before execution reads
 it, whatever policy the ingest writes used. On the Hash scheme there is no export step, so the property needs a

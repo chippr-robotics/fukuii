@@ -9,7 +9,7 @@ import org.json4s.JsonAST.*
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.blocks.GasLimitCalculator
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.BuiltBlock
@@ -534,7 +534,7 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
         with com.chipprbots.ethereum.TestInstanceConfigProvider
     def recorder: RecordingDataSource = storagesInstance.dataSource.asInstanceOf[RecordingDataSource]
 
-  private trait Setup extends EphemBlockchainTestSetup:
+  private trait Setup extends EphemOnTheHashLayout:
 
     implicit override def blockchainConfig: BlockchainConfig =
       initBlockchainConfig

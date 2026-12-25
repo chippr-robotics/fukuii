@@ -75,8 +75,8 @@ private[actors] trait StorageDoneMarkers extends StorageCompletedTaskApi:
       ride.map { case (account, root, _) => (account, root) }.toList
 
   /** Append a per-response chunk of verified slots to the flat-slot accumulator. The streaming storage-trie path
-    * commits the trie incrementally inside `SnapHashTrie`; flat-slot writes remain batched (sorted within each chunk)
-    * and are flushed to RocksDB off-actor once the accumulator hits `flatBatchEntryThreshold` or the actor stops.
+    * commits the trie's nodes after each response; flat-slot writes remain batched (sorted within each chunk) and are
+    * flushed to RocksDB off-actor once the accumulator hits `flatBatchEntryThreshold` or the actor stops.
     */
   def stageFlatSlotChunk(
       accountHash: ByteString,

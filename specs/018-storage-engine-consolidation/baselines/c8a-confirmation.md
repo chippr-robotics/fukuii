@@ -21,7 +21,7 @@ PR, before either C8a PR merges. This file records the relayed text; it is not t
 **C8a lands as two PRs:**
 1. `feat/b069-c8a-unified-default`: the node starts on the unified layout only. `state.path-live` defaults to true;
    `false` and `sync.snap-sync.storage-scheme` are refused at start.
-2. `fix/b069-c8a-retire-publish`, on top of the first: the deletions.
+2. `fix/b069-c8a-retire-publish-2` (ported onto B-1145 and B-1149), on top of the first: the deletions.
 
 **Gate notes for the PRs:**
 - **Reported by the coordinating session, not re-run here.** The unified layout's fork-choice fix (#2475, B-1139,

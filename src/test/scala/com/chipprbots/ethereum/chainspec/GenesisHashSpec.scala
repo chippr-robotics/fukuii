@@ -41,6 +41,60 @@ class GenesisHashSpec extends AnyFlatSpec with Matchers:
     Published.foreach((key, hash) => withClue(s"$key: ")(hashOf(key) shouldBe hash))
   }
 
+  // B-567: taken from the loader as it was before header quantities were read by go-ethereum's rule, so that rule is
+  // shown to leave every bundled genesis as it was. The bundled Ephemery release is held by `BundledEphemerySpec`.
+  it should "be unchanged for every other bundled chain entry and genesis file" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val etcAndEth = Published("etc")
+    Map("hive" -> etcAndEth, "test" -> etcAndEth, "gorgoroth" -> Published("mordor")).foreach { (key, hash) =>
+      withClue(s"$key: ")(hashOf(key) shouldBe hash)
+    }
+    Seq(
+      ("gorgoroth", "conf/base/chains/gorgoroth-genesis.json") ->
+        "0x039853933811aac8bd0fe9ed298ec7c6ea8fa412190d5b1148b6084ab22bab29",
+      ("eth", "scripts/probe/conf/chains/eth/ethprobe-genesis.json") ->
+        "0x39f9e031e9c23f4fc5709fe0b871e43fd92795fbf7e53a4135f66c30f39aeabf"
+    ).foreach { case ((key, file), hash) =>
+      withClue(s"$file: ")(
+        hashOf(key, _.copy(customGenesisJsonOpt = None, customGenesisFileOpt = Some(file))) shouldBe hash
+      )
+    }
+  }
+
+  // B-1165: every other genesis file in the tree that a node is started with, taken from the loader as it was before
+  // alloc values were read by go-ethereum's rule.
+  it should "be unchanged for the genesis files of the probe, devnet, rpc-test, hive and ops networks" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    Seq(
+      ("test", "scripts/probe/conf/chains/etc/etcprobe-genesis.json") ->
+        "0xeeb15d361a35d4000d1a88a7ee1d5f2299a14bd90250f806b9772aba507ab9f3",
+      ("test", "specs/031-mining-pool-service/phase0/p0dev-genesis.json") ->
+        "0x72eb858dee85e0881623a684af90813da92fe6c3cd46f1ec9172ee723425821e",
+      ("test", "specs/031-mining-pool-service/phase0/p0mine-genesis.json") ->
+        "0x763ddebccb78343090d3858c9cba1cb2bc86207b73b9d75ce2dbd1183c63bc9b",
+      ("test", "src/rpcTest/resources/privateNetConfig/conf/rpc-test-private-genesis.json") ->
+        "0x0e32acdf46adbf6379aca877025ae201ef6aef21579e2a891237b9c2d603f276",
+      ("hive", "hive/fukuii/aot-train-genesis.json") ->
+        "0x2ea8854b48bc36abae4b40c72d0b906eeb699c06e7d19d30605eadfaeeb3e8c1",
+      ("gorgoroth", "ops/gorgoroth/conf/geth/genesis.json") ->
+        "0x039853933811aac8bd0fe9ed298ec7c6ea8fa412190d5b1148b6084ab22bab29",
+      ("gorgoroth", "ops/gorgoroth/conf/besu/genesis.json") ->
+        "0x039853933811aac8bd0fe9ed298ec7c6ea8fa412190d5b1148b6084ab22bab29",
+      ("gorgoroth", "ops/gorgoroth/conf/mordor-genesis.json") ->
+        "0xa68ebde7932eccb177d38d55dcc6461a019dd795a681e59b5a3e4f3a7259a3f1",
+      ("mordor", "ops/barad-dur/fukuii-conf-1/chains/mordor-genesis.json") ->
+        "0xa68ebde7932eccb177d38d55dcc6461a019dd795a681e59b5a3e4f3a7259a3f1"
+    ).foreach { case ((key, file), hash) =>
+      withClue(s"$file: ")(
+        hashOf(key, _.copy(customGenesisJsonOpt = None, customGenesisFileOpt = Some(file))) shouldBe hash
+      )
+    }
+  }
+
   it should "agree with the genesis-hash an entry already declares (Hoodi)" taggedAs UnitTest in {
     entry("hoodi").getString("genesis-hash") shouldBe Published("hoodi")
   }

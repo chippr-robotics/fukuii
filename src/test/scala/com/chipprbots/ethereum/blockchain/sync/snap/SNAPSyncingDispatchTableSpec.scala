@@ -133,9 +133,6 @@ class SNAPSyncingDispatchTableSpec
     "StateValidationComplete" -> StateValidationComplete,
     "GetStatus" -> GetStatus(statusProbe.ref),
     "GetProgress" -> GetProgress(progressProbe.ref),
-    "PathPublishProgress" -> PathPublishProgress(1L, 1L),
-    "PathPublishDone" -> PathPublishDone(PathToHashExporter.Result(1L, 1L), 1L),
-    "PathPublishFailed" -> PathPublishFailed(new RuntimeException("s0d table")),
     "HandoffSampleDone" -> HandoffSampleDone(PathHandoffSample.Result()),
     // the sample's own verdict: anything else it fails with is thrown, as a store that failed
     "HandoffSampleFailed" -> HandoffSampleFailed(

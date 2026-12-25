@@ -9,7 +9,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields
@@ -65,7 +65,7 @@ class EthSimulateTypedCallsSpec extends AnyFlatSpec with Matchers with Amsterdam
     )
   )
 
-  private class Node(config: BlockchainConfig, baseTimestamp: Long) extends EphemBlockchainTestSetup:
+  private class Node(config: BlockchainConfig, baseTimestamp: Long) extends EphemOnTheHashLayout:
     implicit override lazy val blockchainConfig: BlockchainConfig = config
 
     private val baseExtraFields: HeaderExtraFields =

@@ -11,7 +11,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
@@ -102,7 +102,7 @@ class CheckpointSharedNodePruneSpec extends AnyWordSpec with Matchers with Eithe
     chain.foreach(h => writer.storeBlockHeader(h).commit())
     chain
 
-  private trait Setup extends EphemBlockchainTestSetup:
+  private trait Setup extends EphemOnTheHashLayout:
     import MerklePatriciaTrie.defaultByteArraySerializable
 
     /** A pruning target. It deletes by count only while its stamp stands, on either scheme; a fixture that skips the

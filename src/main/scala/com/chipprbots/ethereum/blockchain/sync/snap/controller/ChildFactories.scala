@@ -22,14 +22,12 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapHeapWatchdog
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.ByteCodeCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.ByteCodeCoordinator.ByteCodePeerCooldownConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator
 import com.chipprbots.ethereum.db.storage.AppStateStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
 import com.chipprbots.ethereum.domain.BlockchainReader
@@ -54,7 +52,6 @@ trait ChildFactories:
       stateRoot: ByteString,
       networkPeerManager: TypedActorRef[NetworkPeerManagerActor.Command],
       requestTracker: SNAPRequestTracker,
-      mptStorage: MptStorage,
       concurrency: Int,
       snapSyncController: TypedActorRef[SNAPSyncController.Command],
       resumeProgress: Map[ByteString, ByteString] = Map.empty,
@@ -62,7 +59,6 @@ trait ChildFactories:
       initialResponseBytes: Int = 524288,
       minResponseBytes: Int = 102400,
       accountTrieEcOverride: Option[ExecutionContext] = None,
-      storageScheme: StorageScheme = StorageScheme.Hash,
       stateIngest: StateIngest,
       taskFileDir: Option[Path] = None,
       carriedTaskFiles: Option[ContractTaskFiles] = None,
@@ -74,7 +70,6 @@ trait ChildFactories:
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager,
       requestTracker = requestTracker,
-      mptStorage = mptStorage,
       concurrency = concurrency,
       snapSyncController = snapSyncController,
       resumeProgress = resumeProgress,
@@ -82,7 +77,6 @@ trait ChildFactories:
       initialResponseBytes = initialResponseBytes,
       minResponseBytes = minResponseBytes,
       accountTrieEcOverride = accountTrieEcOverride,
-      storageScheme = storageScheme,
       stateIngest = stateIngest,
       taskFileDir = taskFileDir,
       carriedTaskFiles = carriedTaskFiles,
@@ -95,7 +89,6 @@ trait ChildFactories:
       stateRoot: ByteString,
       networkPeerManager: TypedActorRef[NetworkPeerManagerActor.Command],
       requestTracker: SNAPRequestTracker,
-      mptStorage: MptStorage,
       maxAccountsPerBatch: Int,
       maxInFlightRequests: Int,
       requestTimeout: FiniteDuration,
@@ -110,7 +103,6 @@ trait ChildFactories:
       backpressureLowWatermark: Int = 50000,
       maxConcurrentStorageAccounts: Int = 256,
       snapProgressStorage: Option[SnapSyncProgressStorage] = None,
-      storageScheme: StorageScheme = StorageScheme.Hash,
       stateIngest: StateIngest,
       recordStorageDone: Boolean = false,
       intakeBudget: Option[SnapIntakeBudget] = None,
@@ -120,7 +112,6 @@ trait ChildFactories:
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager,
       requestTracker = requestTracker,
-      mptStorage = mptStorage,
       maxAccountsPerBatch = maxAccountsPerBatch,
       maxInFlightRequests = maxInFlightRequests,
       requestTimeout = requestTimeout,
@@ -135,7 +126,6 @@ trait ChildFactories:
       backpressureLowWatermark = backpressureLowWatermark,
       maxConcurrentStorageAccounts = maxConcurrentStorageAccounts,
       snapProgressStorage = snapProgressStorage,
-      storageScheme = storageScheme,
       stateIngest = stateIngest,
       recordStorageDone = recordStorageDone,
       intakeBudget = intakeBudget,
@@ -147,7 +137,6 @@ trait ChildFactories:
       stateRoot: ByteString,
       networkPeerManager: TypedActorRef[NetworkPeerManagerActor.Command],
       requestTracker: SNAPRequestTracker,
-      mptStorage: MptStorage,
       batchSize: Int,
       snapSyncController: TypedActorRef[SNAPSyncController.Command],
       concurrency: Int = 16,
@@ -158,7 +147,6 @@ trait ChildFactories:
       traversalParallelism: Int = TrieNodeHealingCoordinator.DefaultBfsParallelism,
       healingMinParallelism: Int = TrieNodeHealingCoordinator.DefaultMinParallelism,
       healingReservedCores: Int = TrieNodeHealingCoordinator.DefaultReservedCores,
-      storageScheme: StorageScheme = StorageScheme.Hash,
       frontierHighWater: Int = TrieNodeHealingCoordinator.DefaultFrontierHighWater,
       frontierLowWater: Int = TrieNodeHealingCoordinator.DefaultFrontierLowWater,
       frontierBackpressureMaxWaitMs: Long = TrieNodeHealingCoordinator.FrontierBackpressureMaxWaitMs,
@@ -178,7 +166,6 @@ trait ChildFactories:
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager,
       requestTracker = requestTracker,
-      mptStorage = mptStorage,
       batchSize = batchSize,
       snapSyncController = snapSyncController,
       concurrency = concurrency,
@@ -189,7 +176,6 @@ trait ChildFactories:
       traversalParallelism = traversalParallelism,
       healingMinParallelism = healingMinParallelism,
       healingReservedCores = healingReservedCores,
-      storageScheme = storageScheme,
       frontierHighWater = frontierHighWater,
       frontierLowWater = frontierLowWater,
       frontierBackpressureMaxWaitMs = frontierBackpressureMaxWaitMs,

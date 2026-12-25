@@ -112,7 +112,7 @@ class SNAPHealedCodeFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFla
     private val progressProbe = testKit.createTestProbe[SyncProgress]()
 
     val pivot: BigInt = BigInt(10_000)
-    val root: ByteString = ByteString(Array.fill(32)(0x11.toByte))
+    val root: ByteString = PlacedRoots.root(0x11)
 
     /** `marked`: a run with a standing marker, which owes no code scan. Without it the run is a repair run, and does.
       */
@@ -134,6 +134,7 @@ class SNAPHealedCodeFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFla
         .and(appStateStorage.putSnapSyncPivotBlock(pivot))
         .and(appStateStorage.putSnapSyncStateRoot(root))
         .commit()
+      PlacedRoots.place(storagesInstance.storages.flatSlotStorage.dataSource, root)
       given ExecutionContext = system.executionContext
       val snap = testKit.spawn(
         SNAPSyncController(
@@ -149,7 +150,9 @@ class SNAPHealedCodeFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFla
           SNAPSyncConfig(deferredMerkleization = false, movingRootDeltaHeal = true),
           system.classicSystem.scheduler,
           CacheBasedBlacklist.empty(100),
-          parent.ref
+          parent.ref,
+          // no real healer: over a present root and a standing marker it would call the heal complete before the test does
+          childFactories = new RecordingChildFactories(testKit.createTestProbe[ChildSpawn]().ref)
         )
       )
       eventually(pollsAnswered.get() should be >= 1)

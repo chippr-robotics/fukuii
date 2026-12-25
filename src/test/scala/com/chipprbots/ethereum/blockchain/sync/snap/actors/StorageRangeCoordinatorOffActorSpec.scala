@@ -35,7 +35,6 @@ import com.chipprbots.ethereum.network.Peer
 import com.chipprbots.ethereum.network.p2p.messages.SNAP.StorageRanges
 import com.chipprbots.ethereum.testing.PeerTestHelpers
 import com.chipprbots.ethereum.testing.Tags.*
-import com.chipprbots.ethereum.testing.TestMptStorage
 import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 
 /** #1533: StorageRanges responses are verified (and whole-account tries built) on a worker pool, and applied on the
@@ -54,13 +53,6 @@ class StorageRangeCoordinatorOffActorSpec extends ScalaTestWithActorTestKit() wi
     def run(index: Int): Unit = queued.remove(index).run()
     def runAll(): Unit = while queued.nonEmpty do run(0)
 
-  /** Records every raw node the Hash-scheme coordinator stores. */
-  final private class RecordingMptStorage extends TestMptStorage:
-    val stored: mutable.Map[String, String] = mutable.Map.empty
-    override def storeRawNodes(rawNodes: Seq[(ByteString, Array[Byte])]): Unit =
-      rawNodes.foreach { case (hash, blob) => stored(hash.toHex) = ByteString(blob).toHex }
-      super.storeRawNodes(rawNodes)
-
   private val offActor = StorageRangeCoordinator.ProcessingSettings(
     offActor = true,
     threads = 2,
@@ -73,20 +65,17 @@ class StorageRangeCoordinatorOffActorSpec extends ScalaTestWithActorTestKit() wi
       kit: BehaviorTestKit[StorageRangeCoordinator.Command],
       ec: ManualEc,
       tracker: SNAPRequestTracker,
-      pathNodes: PathNodeStorage,
-      mpt: RecordingMptStorage
+      pathNodes: PathNodeStorage
   )
 
   private def fixture(
       processing: StorageRangeCoordinator.ProcessingSettings = offActor,
-      scheme: StorageScheme = StorageScheme.Path,
       maxInFlightRequests: Int = 8,
       useOwnedPool: Boolean = false
   ): Fixture =
     val ec = new ManualEc
     val tracker = new SNAPRequestTracker()(using classicSystem.scheduler)
     val pathNodes = new PathNodeStorage(EphemDataSource())
-    val mpt = new RecordingMptStorage
     var captured: StorageRangeCoordinatorImpl = null
     val behavior = Behaviors.setup[StorageRangeCoordinator.Command] { ctx =>
       Behaviors.withTimers { timers =>
@@ -96,14 +85,12 @@ class StorageRangeCoordinatorOffActorSpec extends ScalaTestWithActorTestKit() wi
           initialStateRoot = kec256(ByteString("off-actor-state-root")),
           networkPeerManager = testKit.createTestProbe[NetworkPeerManagerActor.Command]().ref,
           requestTracker = tracker,
-          mptStorage = mpt,
           maxAccountsPerBatch = 1, // one request per account, so responses can be reordered
           maxInFlightRequests = maxInFlightRequests,
           requestTimeout = 30.seconds,
           snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]().ref,
           deferredMerkleization = false, // production default: the storage trie is built and written
           flatBatchEcOverride = Some(ExecutionContext.parasitic),
-          storageScheme = scheme,
           stateIngest = pathNodesIngest(pathNodes, new FlatSlotStorage(EphemDataSource())),
           processing = processing,
           processingEcOverride = if useOwnedPool then None else Some(ec)
@@ -112,10 +99,10 @@ class StorageRangeCoordinatorOffActorSpec extends ScalaTestWithActorTestKit() wi
       }
     }
     val kit = BehaviorTestKit(behavior)
-    Fixture(captured, kit, ec, tracker, pathNodes, mpt)
+    Fixture(captured, kit, ec, tracker, pathNodes)
 
-  // The coordinator's StateIngest (spec 016 C-S2, C-S3): the coordinator reads only `pathNodes` (the fixture's Path
-  // node store) and `flatSlots` (the fixture's flat-slot store) from it; every other member throws.
+  // The coordinator's StateIngest (spec 016 C-S2, C-S3): the coordinator reads only `pathNodes` (the fixture's node
+  // store) and `flatSlots` (the fixture's flat-slot store) from it; every other member throws.
   private def pathNodesIngest(store: PathNodeStorage, flatSlotStore: FlatSlotStorage): StateIngest =
     new StateIngest:
       def appState: AppStateStorage = notReached("appState")
@@ -146,7 +133,7 @@ class StorageRangeCoordinatorOffActorSpec extends ScalaTestWithActorTestKit() wi
       .sortWith((a, b) => java.util.Arrays.compareUnsigned(a._1.toArray, b._1.toArray) < 0)
 
   private def rootOf(slots: Seq[(ByteString, ByteString)]): ByteString =
-    val trie = new SnapHashTrie(_ => ())
+    val trie = TestTries.rootOnly()
     slots.foreach { case (k, v) => trie.update(k.toArray, v.toArray) }
     trie.commit()
 
@@ -281,7 +268,7 @@ class StorageRangeCoordinatorOffActorSpec extends ScalaTestWithActorTestKit() wi
     f.impl.activeTasks.size shouldBe 2 // the freed slot was used again
   }
 
-  it should "write byte-identical Path-scheme storage nodes whether processed inline or off the actor" taggedAs UnitTest in {
+  it should "write byte-identical storage nodes whether processed inline or off the actor" taggedAs UnitTest in {
     val accounts = Seq(
       kec256(ByteString("ident-1")) -> slotsFor("ident-1", 1),
       kec256(ByteString("ident-2")) -> slotsFor("ident-2", 7),
@@ -302,25 +289,6 @@ class StorageRangeCoordinatorOffActorSpec extends ScalaTestWithActorTestKit() wi
     nodes shouldBe storedPathNodes(inline.pathNodes)
   }
 
-  it should "store byte-identical Hash-scheme storage nodes whether processed inline or off the actor" taggedAs UnitTest in {
-    val accounts = Seq(
-      kec256(ByteString("hash-1")) -> slotsFor("hash-1", 3),
-      kec256(ByteString("hash-2")) -> slotsFor("hash-2", 200)
-    )
-    def run(processing: StorageRangeCoordinator.ProcessingSettings): Fixture =
-      val f = fixture(processing = processing, scheme = StorageScheme.Hash)
-      val ids = dispatch(f, accounts)
-      accounts.foreach { case (a, slots) => respond(f, ids(a), slots) }
-      f.ec.runAll()
-      drainSelf(f.kit)
-      f.impl.completedAccountCount shouldBe accounts.size.toLong
-      f
-    val inline = run(StorageRangeCoordinator.ProcessingSettings.Inline)
-    val worker = run(offActor)
-    worker.mpt.stored should not be empty
-    worker.mpt.stored.toMap shouldBe inline.mpt.stored.toMap
-  }
-
   "verifyServedSlots" should "verify every served account and pre-build only whole accounts" taggedAs UnitTest in {
     val good = slotsFor("good", 12)
     val bad = slotsFor("bad", 4)
@@ -333,7 +301,7 @@ class StorageRangeCoordinatorOffActorSpec extends ScalaTestWithActorTestKit() wi
       Seq(goodTask, badTask, skipped),
       response,
       skipAccounts = Set(skipped.accountHash),
-      prebuildScheme = Some(StorageScheme.Path)
+      prebuild = true
     )
     result.verifications.size shouldBe 3
     result.verifications(0) shouldBe Some(Right(()))

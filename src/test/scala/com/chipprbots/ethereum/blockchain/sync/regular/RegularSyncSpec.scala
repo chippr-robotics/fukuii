@@ -239,6 +239,14 @@ class RegularSyncSpec
 
     /** An adapter that records the branches told to it as out of reach, and imports nothing. */
     def recordingOutOfReach(): ConsensusAdapter = new ConsensusAdapter(null, null, null, null, null):
+      // it has no validators: nothing is found against a header
+      override def firstHeaderAgainstTheRules(parent: BlockHeader, headers: List[BlockHeader])(implicit
+          blockchainConfig: BlockchainConfig
+      ): Option[(BlockHeader, String)] = None
+      override def announcedHeaderError(header: BlockHeader)(implicit
+          blockchainConfig: BlockchainConfig
+      ): Option[String] = None
+
       override def branchOutOfReach(
           headers: List[BlockHeader],
           fault: StateFault
@@ -836,6 +844,12 @@ class RegularSyncSpec
           blockchainConfig: BlockchainConfig
       ): IO[BlockImportResult] =
         IO { imports.incrementAndGet(); BlockImportedToTop(Nil) }
+      override def firstHeaderAgainstTheRules(parent: BlockHeader, headers: List[BlockHeader])(implicit
+          blockchainConfig: BlockchainConfig
+      ): Option[(BlockHeader, String)] = None
+      override def announcedHeaderError(header: BlockHeader)(implicit
+          blockchainConfig: BlockchainConfig
+      ): Option[String] = None
       override def branchOutOfReach(
           headers: List[BlockHeader],
           fault: StateFault
@@ -2267,6 +2281,15 @@ class RegularSyncSpec
         SyncTest
       ) in sync(
         new ForkRecoveryOnTheUnifiedLayout("beyond-wanted", readyBlocks = Some(9)):
+          // no branch of that length is followed (T362): its headers are for the escalation alone
+          override lazy val syncConfig: SyncConfig = defaultSyncConfig.copy(
+            blockHeadersPerRequest = 2,
+            blockBodiesPerRequest = 2,
+            blockFetcherTickInterval = 60.seconds,
+            peerResponseTimeout = 1.second,
+            maxReadyBlocksQueueSize = 9,
+            maxDeepBranchBytes = 0
+          )
           override lazy val consensusAdapter: ConsensusAdapter = recordingOutOfReach()
           // the peer has more than is asked for
           val branch: Vector[BlockHeader] = sideBranch(lcaHeader, 40)

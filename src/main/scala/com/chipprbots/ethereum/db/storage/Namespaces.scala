@@ -24,9 +24,9 @@ object Namespaces:
   val SnapSyncProgressNamespace: IndexedSeq[Byte] =
     IndexedSeq[Byte]('p'.toByte) // SNAP download progress (stateRoot -> JSON cursors, account + storage)
   val StateTriePathNamespace: IndexedSeq[Byte] =
-    IndexedSeq[Byte]('t'.toByte) // state trie nodes, path-keyed (PathScheme only)
+    IndexedSeq[Byte]('t'.toByte) // state trie nodes, path-keyed
   val StorageTriePathNamespace: IndexedSeq[Byte] =
-    IndexedSeq[Byte]('u'.toByte) // storage trie nodes, path-keyed, scoped by accountHash (PathScheme only)
+    IndexedSeq[Byte]('u'.toByte) // storage trie nodes, path-keyed, scoped by accountHash
   val BlockAccessListNamespace: IndexedSeq[Byte] =
     IndexedSeq[Byte]('j'.toByte) // EIP-7928 block access lists (block hash -> RLP), go-ethereum's `accessListPrefix`
   val StateChangesetNamespace: IndexedSeq[Byte] =

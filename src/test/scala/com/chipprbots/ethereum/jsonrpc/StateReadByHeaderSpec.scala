@@ -15,7 +15,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.*
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.consensus.mining.MiningConfigs
 import com.chipprbots.ethereum.consensus.mining.TestMining
@@ -272,7 +272,7 @@ class StateReadByHeaderSpec
     blockchainWriter.storeBlockBody(header.hash, body).commit()
     resolver.resolveBlock(BlockParam.WithNumber(header.number.value)).map(_.block.header) shouldEqual Right(header)
 
-  class TestSetup(implicit system: ActorSystem) extends EphemBlockchainTestSetup:
+  class TestSetup(implicit system: ActorSystem) extends EphemOnTheHashLayout:
     val blockGenerator: PoWBlockGenerator = mock[PoWBlockGenerator]
     val keyStore: KeyStore = mock[KeyStore]
     override lazy val stxLedger: StxLedger = mock[StxLedger]

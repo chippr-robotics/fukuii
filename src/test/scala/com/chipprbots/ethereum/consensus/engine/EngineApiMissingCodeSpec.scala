@@ -12,7 +12,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.BlockHelpers
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.crypto.kec256
@@ -45,7 +45,7 @@ class EngineApiMissingCodeSpec extends AnyWordSpec with Matchers:
   private val codeHash = CodeHash(kec256(code))
   private val contract = Address(ByteString(Array.fill[Byte](20)(0x16)))
 
-  private trait Setup extends EphemBlockchainTestSetup:
+  private trait Setup extends EphemOnTheHashLayout:
 
     implicit override def blockchainConfig: BlockchainConfig =
       initBlockchainConfig
