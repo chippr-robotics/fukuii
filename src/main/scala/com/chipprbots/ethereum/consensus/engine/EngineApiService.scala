@@ -10,6 +10,7 @@ import scala.util.control.NonFatal
 
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
+import com.chipprbots.ethereum.consensus.validators.BlockHeaderValidator
 import com.chipprbots.ethereum.consensus.validators.std.MptListValidator
 import com.chipprbots.ethereum.consensus.validators.std.StdBlockValidator
 import com.chipprbots.ethereum.consensus.validators.std.StdSignedTransactionValidator
@@ -1021,6 +1022,12 @@ class EngineApiService(
           Some(s"invalid timestamp: ${block.header.unixTimestamp} <= parent ${parent.unixTimestamp}")
         else if block.header.gasLimit < GasAmount(5000) then
           Some(s"gas limit below minimum: ${block.header.gasLimit} < 5000")
+        // 2^63 - 1 is the protocol's maximum gas limit, and BlockHeaderValidatorSkeleton.validateGasLimit refuses more
+        // before any other gas-limit rule. go-ethereum's beacon engine does too (consensus/beacon verifyHeader,
+        // params.MaxGasLimit); its text is kept. Without it a parent already at the maximum lets 2^63 through the
+        // window below (B-1174).
+        else if block.header.gasLimit.value > BlockHeaderValidator.MaxGasLimit then
+          Some(s"invalid gasLimit: have ${block.header.gasLimit.value}, max ${BlockHeaderValidator.MaxGasLimit}")
         else
           // EIP-1559 gas limit bounds: |gasLimit - effectiveParent| < effectiveParent / 1024.
           //

@@ -35,6 +35,7 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
   private val GenesisGasLimit: BigInt = 3_000_000
   private val DoubledGasLimit: BigInt = GenesisGasLimit * 2
   private val GasLimitErrorFragment = "invalid gas limit change"
+  private val MaxGasLimit: BigInt = BigInt(Long.MaxValue)
 
   /** Harness modelled on EngineApiServiceSpec.EngineApiTestSetup: real VM, real validators, ephemeral storage, genesis
     * at block 0 and a single executed block 1. Olympia (EIP-1559) activates at block 1, so block 1 IS the activation
@@ -44,6 +45,9 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
 
     /** Some(2) = ETH/London regime, None = ETC regime. */
     def elasticity: Option[Int]
+
+    /** The parent's gas limit. */
+    def genesisGasLimit: BigInt = GenesisGasLimit
 
     implicit override def blockchainConfig: BlockchainConfig =
       initBlockchainConfig
@@ -116,7 +120,7 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
       logsBloom = BloomFilter.Empty,
       difficulty = Difficulty.Zero,
       number = BlockNumber(0),
-      gasLimit = GasAmount(GenesisGasLimit),
+      gasLimit = GasAmount(genesisGasLimit),
       gasUsed = GasAmount(0),
       unixTimestamp = Timestamp(1000),
       extraData = ByteString.empty,
@@ -220,6 +224,13 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
   private trait EtcSetup extends Setup:
     override def elasticity: Option[Int] = None
 
+  /** A parent at the protocol's maximum gas limit, 2^63 - 1, with no one-shot scaling: one more is inside the 1/1024
+    * window, so only the maximum can refuse it.
+    */
+  private trait MaxGasLimitSetup extends Setup:
+    override def elasticity: Option[Int] = None
+    override def genesisGasLimit: BigInt = MaxGasLimit
+
   "EngineApiService.newPayload pre-execution gas limit check" should {
 
     "accept a doubled gas limit at the EIP-1559 activation block when elasticity is Some(2)" taggedAs (
@@ -285,6 +296,32 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
         (status.validationError.getOrElse("") should not).include(GasLimitErrorFragment)
       }
       status.status shouldBe Valid
+  }
+
+  // B-1174. BlockHeaderValidatorSkeleton.validateGasLimit refuses a gas limit above 2^63 - 1 before its other gas-limit
+  // rules; go-ethereum's beacon engine also refuses it before its gas-limit window (consensus/beacon, verifyHeader:
+  // "invalid gasLimit: have %v, max %v", params.MaxGasLimit = 0x7fffffffffffffff). The inline check had a minimum and
+  // the window, and no maximum.
+  "EngineApiService.newPayload maximum gas limit" should {
+
+    "reject a gas limit of 2^63, one above the maximum and inside the window" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new MaxGasLimitSetup:
+      val status: PayloadStatusV1 = newPayloadStatus(MaxGasLimit + 1)
+      status.status shouldBe Invalid
+      status.latestValidHash shouldBe Some(genesisHeader.hash.value)
+      status.validationError.getOrElse("") should include("invalid gasLimit")
+      status.validationError.getOrElse("") should include(s"max $MaxGasLimit")
+
+    "accept a gas limit of exactly 2^63 - 1" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new MaxGasLimitSetup:
+      val status: PayloadStatusV1 = newPayloadStatus(MaxGasLimit)
+      withClue(s"validationError=${status.validationError}: ") {
+        status.status shouldBe Valid
+      }
   }
 
   // The producer half. Shipping the validator half alone is the asymmetry that caused the
