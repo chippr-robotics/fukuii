@@ -4,8 +4,8 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.dsl.ResultOfATypeInvocation
 import org.scalatest.matchers.should.Matchers
 
-import com.chipprbots.ethereum.domain.BlockchainStorages
 import com.chipprbots.ethereum.domain.Receipt
+import com.chipprbots.ethereum.domain.StoragesOfStates
 import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.ledger.BlockQueue
 import com.chipprbots.ethereum.ledger.BlockValidation
@@ -32,7 +32,7 @@ class ContractTest extends AnyFlatSpec with Matchers:
   // tests are passing before addressing this legacy fixture issue.
   ignore should "execute and validate" taggedAs (IntegrationTest, VMTest, SlowTest) in new ScenarioSetup:
     val fixtures: FixtureProvider.Fixture = FixtureProvider.loadFixtures("/txExecTest/purchaseContract")
-    override val testBlockchainStorages: BlockchainStorages = FixtureProvider.prepareStorages(2, fixtures)
+    override val testBlockchainStorages: StoragesOfStates = FixtureProvider.prepareStorages(2, fixtures)
 
     // block only with ether transfers
     override lazy val blockValidation =

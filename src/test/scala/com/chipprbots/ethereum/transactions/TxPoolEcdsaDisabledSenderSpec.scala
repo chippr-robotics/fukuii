@@ -16,8 +16,6 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.Timeouts
 import com.chipprbots.ethereum.crypto
-import com.chipprbots.ethereum.db.dataSource.EphemDataSource
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
 import com.chipprbots.ethereum.jsonrpc.NewPendingTransaction
@@ -131,11 +129,11 @@ class TxPoolEcdsaDisabledSenderSpec
     * block's, as an import does before the head reset that follows it.
     */
   class Pool(val cfg: BlockchainConfig, val head: BlockHeader, state: Map[Address, Account]):
-    private val stateStorage = StateStorage.createTestStateStorage(EphemDataSource())._1
+    private val states = new StatesByHash
     private def blockOver(s: Map[Address, Account], number: BigInt): Block =
       val root = s
         .foldLeft(
-          MerklePatriciaTrie[Array[Byte], Account](stateStorage.getBackingStorage(0))(using
+          MerklePatriciaTrie[Array[Byte], Account](states.storage)(using
             defaultByteArraySerializable,
             Account.accountSerializer
           )
@@ -144,7 +142,7 @@ class TxPoolEcdsaDisabledSenderSpec
       Block(head.copy(number = BlockNumber(number), stateRoot = TrieRoot(ByteString(root))), BlockBody.empty)
 
     @volatile private var best: Block = blockOver(state, head.number.value)
-    private val reader: BlockchainReader = new BlockchainReader(null, null, null, stateStorage, null, null, null, null):
+    private val reader: BlockchainReader = new ReaderOfStates(states):
       override def getBestBlockHeader: Option[BlockHeader] = Some(best.header)
       override def getBestBlock: Option[Block] = Some(best)
 
@@ -156,7 +154,7 @@ class TxPoolEcdsaDisabledSenderSpec
         createTestProbe[PeerEventBusActor.Command]().ref,
         spawn(Topic[NewPendingTransaction](s"pending-${java.util.UUID.randomUUID()}")),
         blockchainReader = reader,
-        stateStorage = stateStorage,
+        readsState = true,
         chainConfig = cfg,
         metrics = new TxPoolMetrics,
         codeByHash = codeByHash

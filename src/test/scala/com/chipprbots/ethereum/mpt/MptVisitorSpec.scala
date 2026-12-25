@@ -28,8 +28,7 @@ class MptVisitorSpec extends AnyFunSuite with ScalaCheckPropertyChecks:
 
   // Each test gets its own isolated storage to prevent cross-test interference.
   private def freshStorage(): MptStorage =
-    val (stateStorage, _, _) = StateStorage.createTestStateStorage(EphemDataSource())
-    stateStorage.getBackingStorage(0)
+    StateStorage.getReadOnlyStorage(EphemDataSource())
 
   private def freshTrie(storage: MptStorage): MerklePatriciaTrie[Array[Byte], Array[Byte]] =
     MerklePatriciaTrie[Array[Byte], Array[Byte]](storage)
@@ -228,8 +227,8 @@ class MptVisitorSpec extends AnyFunSuite with ScalaCheckPropertyChecks:
 
   // spec 022 T050a: the default is what StorageRecoveryActor's walk relies on, and the callback is the combined scan's.
   private def spreadWithHole(): (Array[Byte], MptStorage, ByteString) =
-    val (stateStorage, nodes, _) = StateStorage.createTestStateStorage(EphemDataSource())
-    val storage = stateStorage.getBackingStorage(0)
+    val nodes = new NodeStorage(EphemDataSource())
+    val storage = StateStorage.mptStorageFromNodeStorage(nodes)
     val trie = (0 until 16).foldLeft(freshTrie(storage)) { (t, i) =>
       t.put(Array[Byte]((i << 4).toByte), Array.fill[Byte](40)(i.toByte))
     }
