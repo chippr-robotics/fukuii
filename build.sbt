@@ -742,6 +742,7 @@ addCommandAlias(
 // SlowTest: legitimately too slow for the daily commit gate (runs in testStandard).
 // IntegrationTest: network-dependent or actor-choreography tests that belong in Tier 2+.
 // SyncTest: complex actor choreography (ADR-017) that times out under CI load.
+//   CI runs them in their own job, `Sync Tests (testSync)` in ci.yml (B-1169), and the nightly in testComprehensive.
 // DisabledTest: tests explicitly turned off (timing-flaky / WIP) — the tag exists to keep
 //   them out of the gate; see the silenced-test inventory before un-silencing.
 // DifferentialTest: spec 021's full GT-2 suites (>= 10^7 cases per operation, minutes of CPU). Their fast siblings
