@@ -376,8 +376,9 @@ class EngineApiController(
 
   /** The JSON-RPC answer for what `EngineApiService.forkchoiceUpdated` returned. Both paths of
     * [[handleForkchoiceUpdated]] answer through here, so an error keeps its code whichever path raised it: the service
-    * marks an attributes error with the "ATTR:" prefix (-38003); any other `Left` is an inconsistent forkchoice state
-    * (-38002: an unknown safe or finalized block, or one that is not an ancestor of the head).
+    * marks an attributes error with the "ATTR:" prefix (-38003) and a rewind of the head deeper than this client makes
+    * with [[EngineApiService.TooDeepReorgPrefix]] (-38006, "Too deep reorg"); any other `Left` is an inconsistent
+    * forkchoice state (-38002: an unknown safe or finalized block, or one that is not an ancestor of the head).
     */
   private def forkchoiceUpdatedResponse(
       outcome: Either[String, ForkchoiceUpdatedResponse],
@@ -391,6 +392,21 @@ class EngineApiController(
           "2.0",
           None,
           Some(JsonRpcError(EngineApiController.InvalidPayloadAttributesCode, errorMsg.stripPrefix("ATTR:"), None)),
+          reqId(request)
+        )
+      case Left(errorMsg) if errorMsg.startsWith(EngineApiService.TooDeepReorgPrefix) =>
+        val why = errorMsg.stripPrefix(EngineApiService.TooDeepReorgPrefix)
+        JsonRpcResponse(
+          "2.0",
+          None,
+          // go-ethereum's `engine.TooDeepReorg.With(err)`: the reason is the data's `err`
+          Some(
+            JsonRpcError(
+              EngineApiController.TooDeepReorgCode,
+              "Too deep reorg",
+              Some(JObject("err" -> JString(why)))
+            )
+          ),
           reqId(request)
         )
       case Left(errorMsg) =>
@@ -885,6 +901,7 @@ object EngineApiController:
   private val InvalidForkchoiceStateCode = -38002
   private val InvalidPayloadAttributesCode = -38003
   private val UnsupportedForkCode = -38005
+  private val TooDeepReorgCode = -38006
 
   private val MaxUint64: BigInt = (BigInt(1) << 64) - 1
 

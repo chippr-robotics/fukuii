@@ -258,7 +258,7 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
 
   // Until the overlay the head can only be the block whose state the disk holds: a move to any other block needs that
   // block's state.
-  "forkchoiceUpdated on the unified layout" should "answer an ancestor of the head VALID and a head it does not have SYNCING, and move nothing" taggedAs
+  "forkchoiceUpdated on the unified layout" should "answer an ancestor of a head an import made VALID and a head it does not have SYNCING, and move nothing" taggedAs
     UnitTest in {
       import cats.effect.unsafe.implicits.global
       import com.chipprbots.ethereum.consensus.engine.EngineApiService
@@ -277,8 +277,8 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
       val zero = ByteString(new Array[Byte](32))
       val head = blocks.last.header
       val before = disk
-      // a block this node has, below the head: an ancestor of the head, which is not moved down to (go-ethereum skips
-      // such a fork choice too): VALID, no payload, nothing moved (C4d part 2b)
+      // a block this node has, below the head: an ancestor of the head. The import made that head, and no fork choice
+      // set it, so it is not moved down from: VALID, no payload, nothing moved (C4d part 2b, B-1177)
       val earlier = blocks(blocks.size - 3).header
       val moved = engine.forkchoiceUpdated(ForkChoiceState(earlier.hash.value, zero, zero), None).unsafeRunSync()
       moved.map(_.payloadStatus.status) shouldBe Right(PayloadStatus.Valid)

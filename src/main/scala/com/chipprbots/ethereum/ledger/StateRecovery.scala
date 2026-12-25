@@ -582,8 +582,8 @@ class StateRecovery(
     def down(at: BlockHeader, above: List[BlockHeader]): Either[Outcome, Walked] =
       if state.stateAvailable(refOf(at)) then Right(Walked(at, above, viewless = false))
       // Only where the head's chain leaves the index: the block above it is not of the index. Never the head itself,
-      // nor a block of a head that is an ancestor of the head, which a fork choice does not move the head down to (the
-      // walk goes on down, and finds no state). And behind the anchor, where the index is the anchor's ancestry: it
+      // nor a block of a head that is an ancestor of the head: a fork choice moves the head down to that one by the
+      // records alone, with nothing to execute (B-1177; the walk goes on down, and finds no state). And behind the anchor, where the index is the anchor's ancestry: it
       // may run ahead of the anchor (after a sync's hand-off), and a block there is reached by no record (B-480)
       else if byRecords && above.headOption.exists(child => !ofTheIndex(child)) && behindTheAnchor(at) then
         Right(Walked(at, above, viewless = true))

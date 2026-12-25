@@ -505,6 +505,10 @@ the datadir (`AppStateStorage.markDatadirCreated`): the genesis commit's own bat
 way into a datadir begins there: SNAP, a checkpoint import and an offline import all start from a stored genesis, and the
 hand-off of a sync (7.4) refuses a datadir without the number. Clearing the state for a new sync leaves it.
 
+`state.followed-head` (B-1177) is the hash of the block the last fork choice's move left the head on, written in each batch of such a
+move. It is an addition within format 1: a build that does not know it reads nothing differently, and a stale or missing one only
+keeps the head from being moved back to an ancestor until a fork choice to the head is followed. A clear of the state removes it.
+
 Two more AppState keys exist for the escalation route only (Part 2, D): `state.escalation.last` (time and causing head hash, for the
 cool-down and the loop guard) and `state.reset-pending` (present between the synced escalation batch and the end of its `deleteRange`
 calls; a start that finds it repeats them). Neither is a layout marker, and neither exists on a datadir that never escalated.

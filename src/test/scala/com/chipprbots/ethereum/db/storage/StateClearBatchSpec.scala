@@ -60,6 +60,7 @@ class StateClearBatchSpec extends AnyFlatSpec with Matchers:
       .and(appState.putStateAnchor(head))
       .and(appState.putStateOrigin(BlockRef(hash(5), 4000, hash(6))))
       .and(appState.putStateFinalized(FinalizedBlock(4900, hash(4))))
+      .and(appState.putStateFollowedHead(head.hash))
       .and(appState.putChangesetPrunedTo(4400))
       .and(appState.putStateImportIncomplete(StateImportIncomplete(4600)))
       .and(appState.putBestBlockInfo(BlockInfo(head.hash, head.number)))
@@ -86,6 +87,7 @@ class StateClearBatchSpec extends AnyFlatSpec with Matchers:
       appState.getStateAnchor() shouldBe None
       appState.getStateOrigin() shouldBe None
       appState.getStateFinalized() shouldBe None
+      appState.getStateFollowedHead() shouldBe None
       appState.getChangesetPrunedTo() shouldBe None
       appState.getStateImportIncomplete() shouldBe None
       appState.isSnapSyncDone() shouldBe false
