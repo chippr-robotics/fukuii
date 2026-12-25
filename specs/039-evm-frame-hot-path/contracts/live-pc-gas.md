@@ -39,8 +39,9 @@ still the pre-instruction values.
 ## 4. Readers
 
 - Code that needs the pre-instruction `pc` or `gas` after `execute` reads them first. `VM.exec`'s watched loop does.
-- A tracer's `prevState` is a copy taken before the instruction (it already carries the stack snapshot). `nextState`
-  may be the live state: a tracer reads what it needs inside the hook and never stores a state.
+- A tracer's `prevState` is a copy taken before the instruction (it already carries the stack snapshot). The state
+  given to `onStepStart`, and `nextState`, may be the live state: a tracer reads what it needs inside the hook and
+  never stores a state, in a field of its own or of a class nested in it.
 - A test that executes on a state and then compares with it copies the state first.
 
 ## 5. What an in-place instruction may not have
@@ -48,7 +49,10 @@ still the pre-instruction values.
 - A state-gas delta (EIP-8037) in any fork: `OpCode.execute` rebuilds from the pre-instruction state on that arm.
 - An effect on memory, world, return data, logs, refund, access lists or the block access recorder.
 
-`InPlaceInstructionSpec` checks both for every instruction of every fork's table.
+`InPlaceInstructionSpec` runs every in-place instruction of fifteen chains (the eleven ETC eras through Stinger;
+Cancun, Osaka, Amsterdam, Bogotá): it asserts a zero state-gas delta, and that the frame's memory and block-access
+recorder are unchanged after the step. The other members are immutable values of the same object, which the step
+returns.
 
 ## 6. Frames
 

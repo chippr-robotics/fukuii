@@ -38,9 +38,11 @@ class Push0Spec extends AnyFunSuite with OpCodeTesting with Matchers with ScalaC
     forAll(Generators.getProgramStateGen()) { stateIn =>
       // Only test when we have enough gas
       if stateIn.gas >= 2 && stateIn.stack.size < stateIn.stack.maxSize then
+        // read first: PUSH0 advances the gas of the state it runs on (spec 039 S1)
+        val gasBefore = stateIn.gas
         val stateOut = PUSH0.execute(stateIn)
         stateOut.error shouldBe None
-        stateOut.gas shouldEqual (stateIn.gas - 2)
+        stateOut.gas shouldEqual (gasBefore - 2)
     }
   }
 
@@ -109,11 +111,12 @@ class Push0Spec extends AnyFunSuite with OpCodeTesting with Matchers with ScalaC
       .copy(gas = 1000)
 
     // PUSH0 uses G_base (2 gas)
-    val push0State = PUSH0.execute(initialState)
+    // each on its own copy: a PUSH advances the pc and gas of the state it runs on (spec 039 S1)
+    val push0State = PUSH0.execute(initialState.copy())
     val push0GasUsed = initialState.gas - push0State.gas
 
     // PUSH1 uses G_verylow (3 gas)
-    val push1State = PUSH1.execute(initialState)
+    val push1State = PUSH1.execute(initialState.copy())
     val push1GasUsed = initialState.gas - push1State.gas
 
     push0GasUsed shouldBe 2

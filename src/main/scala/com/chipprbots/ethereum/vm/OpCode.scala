@@ -448,8 +448,9 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
 
   /** Runs the instruction and charges its execution gas: `exec(state).spendGas(gas)`.
     *
-    * [[StackOnlyOp]] and JUMP/JUMPI override this to build the very same state in one `copy`. The composed form copies
-    * the 26-field `ProgramState` once per step — `withStack`, then `step`/`goto`, then `spendGas` — and on the stack
+    * [[StackOnlyOp]], JUMP, JUMPI and the EIP-8024 instructions override this to reach the very same `pc` and gas with
+    * no new state: they advance both on `state` and return it (spec 039 S1, `ProgramState.advanceInPlace`). The
+    * composed form copies the 28-field `ProgramState` twice per step, `step`/`goto` then `spendGas`, and on the stack
     * and arithmetic instructions those copies were the largest single cost of interpretation.
     */
   protected def execAndSpendGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
@@ -509,8 +510,14 @@ sealed trait ConstGas:
   *
   * Both transitions are derived from `stackEffect` and `pcIncrement`, so they cannot disagree: `exec` is
   * `stackEffect(state)` then `step(pcIncrement)`, and `execAndSpendGas` is that followed by `spendGas(gas)` — the
-  * default composition — built as a single copy. `stackEffect` sees the state from before the instruction, gas
-  * included, exactly as `exec` did (GAS pushes the pre-charge gas minus its own cost).
+  * default composition — with no new state: since spec 039 S1 it advances `pc` and `gas` on the state it was given and
+  * returns that state (`ProgramState.advanceInPlace`). `stackEffect` runs first and sees the state from before the
+  * instruction, gas included, exactly as `exec` did (GAS pushes the pre-charge gas minus its own cost; PC and PUSHn
+  * read the pre-instruction `pc`).
+  *
+  * A `StackOnlyOp` therefore has no state-gas delta in any fork (`OpCode.execute` rebuilds from the pre-instruction
+  * state on that arm) and touches nothing but the stack, `pc` and gas: `InPlaceInstructionSpec`,
+  * specs/039-evm-frame-hot-path/contracts/live-pc-gas.md §5.
   */
 sealed trait StackOnlyOp:
   self: OpCode =>
@@ -530,7 +537,7 @@ sealed trait StackOnlyOp:
       gas: BigInt
   ): ProgramState[W, S] =
     stackEffect(state)
-    state.stepAndSpendGas(pcIncrement, gas)
+    state.advanceInPlace(pcIncrement, gas)
 
 case object STOP extends OpCode(0x00, 0, 0, _.G_zero) with ConstGas:
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
@@ -1168,7 +1175,7 @@ case object JUMP extends OpCode(0x56, 1, 0, _.G_mid) with ConstGas:
     if OpCode.isJumpDestinationAt(state.program, stack, 0) then
       val dest = stack.int31At(0)
       stack.drop(1)
-      state.jumpAndSpendGas(dest, gas)
+      state.jumpInPlace(dest, gas)
     else state.withError(InvalidJump(stack.peek(0))).spendGas(gas)
 
 case object JUMPI extends OpCode(0x57, 2, 0, _.G_high) with ConstGas:
@@ -1184,11 +1191,11 @@ case object JUMPI extends OpCode(0x57, 2, 0, _.G_high) with ConstGas:
     val stack = state.stack
     if stack.isZeroAt(1) then
       stack.drop(2)
-      state.stepAndSpendGas(1, gas)
+      state.advanceInPlace(1, gas)
     else if OpCode.isJumpDestinationAt(state.program, stack, 0) then
       val dest = stack.int31At(0)
       stack.drop(2)
-      state.jumpAndSpendGas(dest, gas)
+      state.jumpInPlace(dest, gas)
     else state.withError(InvalidJump(stack.peek(0))).spendGas(gas)
 
 case object PC extends ConstOp(0x58)(_.pc)
@@ -1328,7 +1335,7 @@ sealed abstract class ImmediateStackOp(code: Int, alpha: Int) extends OpCode(cod
       gas: BigInt
   ): ProgramState[W, S] =
     applyImmediate(state.program.getByte(state.pc + 1) & 0xff, state.stack) match
-      case None        => state.stepAndSpendGas(2, gas)
+      case None        => state.advanceInPlace(2, gas)
       case Some(error) => state.withError(error).spendGas(gas)
 
 /** EIP-8024: duplicate the n-th stack item (1-based), 17 <= n <= 235, onto the top. */

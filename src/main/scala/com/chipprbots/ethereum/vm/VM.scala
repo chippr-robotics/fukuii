@@ -421,6 +421,11 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
           // before `execute`, only when a tracer is set, and the same `before` goes to both hooks.
           val traced = tracer.isDefined || state.env.tracer.isDefined
           val before = if traced then state.withStack(state.stack.snapshot()) else state
+          // Spec 039 S1 (contracts/live-pc-gas.md §4): an instruction that only changes the stack advances `pc` and
+          // `gas` on `state` itself and returns it, so the two log lines below take both from here. `before`, when
+          // traced, is a copy and keeps its own.
+          val pcBefore = state.pc
+          val gasBefore = state.gas
           val newState = opCode.execute(state)
           // Per-opcode hook. VM-level `tracer` and the tracer carried in state.env.tracer
           // may both be set (VM ctor vs. per-context wiring); fire both so consumers wired
@@ -433,13 +438,13 @@ class VM[W <: WorldStateProxy[W, S], S <: Storage[S]](
             opCode,
             pc,
             env.callDepth,
-            state.gas - gas,
+            gasBefore - gas,
             gas,
             stack
           )
           // Opcode-level tracing for targeted debugging
           if DebugTrace.enabledForBlock(state.env.blockHeader.number.value) && state.env.callDepth == 0 then
-            log.debug("[EVM] pc={} op={} gas={} gasAfter={} depth={}", state.pc, opCode, state.gas, gas, env.callDepth)
+            log.debug("[EVM] pc={} op={} gas={} gasAfter={} depth={}", pcBefore, opCode, gasBefore, gas, env.callDepth)
           if newState.halted then newState
           else exec(newState)
 

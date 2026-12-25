@@ -12,10 +12,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.slf4j.helpers.NOPLogger
 
-import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.testing.Tags.*
-import com.chipprbots.ethereum.utils.EtcForkSchedule
-import com.chipprbots.ethereum.utils.ForkActivation
 import com.chipprbots.ethereum.vm.ExecPathCorpus.*
 import com.chipprbots.ethereum.vm.MockWorldState.*
 
@@ -37,34 +34,6 @@ class StepDigestGoldenSpec extends AnyFlatSpec with Matchers:
   private val RegenSwitch: String = "FUKUII_STEP_DIGEST_REGEN"
 
   // ── The rows ─────────────────────────────────────────────────────────────────────────────────────────────────────
-
-  /** ETC with Wasp where the matrix has it and Stinger a million blocks later. A shipped conf cannot schedule Stinger
-    * (B-925); the schedule itself can. `EvmConfig.StingerOverlay` is the identity until EIP-8141's ETC profile lands,
-    * so today these rows are Wasp's under another block number.
-    */
-  private val stinger: Chain =
-    val block = EtcForkMatrix.BastionZeroTestBlock + 1_000_000
-    val config = EtcForkMatrix.shipped.copy(etcForkSchedule =
-      EtcForkSchedule(
-        wasp = Some(ForkActivation.AtBlock(EtcForkMatrix.BastionZeroTestBlock)),
-        stinger = Some(ForkActivation.AtBlock(block))
-      )
-    )
-    val header = EtcForkMatrix.BastionZero.header.copy(number = BlockNumber(block))
-    config.etcForkSchedule.isStingerActive(block, header.unixTimestamp) shouldBe true
-    Chain("ETC Stinger", EvmConfig.forBlock(block, header.unixTimestamp, config), header)
-
-  /** Sepolia with Bogota a million seconds after Amsterdam: no shipped conf schedules it. It has the instructions of
-    * EIP-8141 and EIP-7851, and is the only chain a frame transaction runs on.
-    */
-  private val bogota: Chain =
-    val sepolia = PinHarness.sepolia
-    val timestamp = sepolia.forkTimestamps.amsterdamTimestamp.get + 1_000_000
-    val config = sepolia.copy(forkTimestamps = sepolia.forkTimestamps.copy(bogotaTimestamp = Some(timestamp)))
-    val header = PinHarness.header(PinHarness.sepoliaAmsterdam._2.number.value, timestamp)
-    val evmConfig = EvmConfig.forBlock(header.number.value, header.unixTimestamp, config)
-    evmConfig.eip8141Enabled shouldBe true
-    Chain("ETH Bogota", evmConfig, header)
 
   /** The chains under the table's own names, which do not follow a renamed era. */
   private val named: Seq[(String, Chain)] =

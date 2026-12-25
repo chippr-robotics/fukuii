@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-25
 
-**Status**: Planned (2026-12-25). Spec, plan and tasks written after beacon's and forge's impact analyses; no code has landed. Slice S0 (the step-digest oracle, 5,959 rows) is in its PR; S1 is next.
+**Status**: Active (2026-12-25). Slice S0 (the step-digest oracle, 5,959 rows) merged in #2506; S1 (live `pc` and gas) is in #2508. Open: the go/no-go measurement for 64-bit gas (S2, S3).
 
 **In flight**: claude/ecstatic-keller-o69ron (B-1164)
 
@@ -39,8 +39,9 @@ transitions (`stepAndSpendGas`, `jumpAndSpendGas`) assigning them instead of cop
 | `loopMul_d2g0v0_Cancun` (arithmetic loop) | 8.24, 8.42, 7.85 | 5.02, 4.60, 4.09 | 56.7, 58.5, 54.5 | 37.5, 35.8, 31.1 |
 | `Call50000_d0g1v0_Berlin` (50,000 calls) | 0.385, 0.370, 0.365 | 0.355, 0.370, 0.360 | 15.4, 14.6, 15.3 | 14.8, 15.1, 14.6 |
 
-Both fixtures' post-state checks passed on B. The spike under `testVM` failed six tests in two specs
-(`StackOnlyTransitionSpec` 4, `Push0Spec` 2), all of which reuse the input state after executing on it. The numbers
+Both fixtures' post-state checks passed on B. Under `testVM` the change fails seven tests in three specs (`StackOnlyTransitionSpec` 4, `Push0Spec` 2,
+`AmsterdamOpCodesSpec` 1), all of which reuse the input state after executing on it. (The spike's own run was cut
+short and showed six; the seventh came from the full run on S1.) The numbers
 say what the first slice is worth on an arithmetic loop (roughly 65 Mgas/s to 110–130 Mgas/s on this box) and that
 it does nothing for a call-heavy block. They are from one machine; real-block import is measured by the
 `dev-node-testing` session, not here.

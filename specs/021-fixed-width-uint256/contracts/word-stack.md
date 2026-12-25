@@ -81,6 +81,10 @@ Every mutator returns `Unit`, so a persistent-style use (`val (a, s1) = stack.po
   first.
 - `withStack(s)` remains for installing a snapshot (the VM's tracer path) and for tests. `stepWithStack` and
   `jumpWithStack` drop their stack parameter and are renamed to say what they do: one `copy` for pc and gas.
+- Since spec 039 S1 that copy is gone too. `pc` and `gas` are live: `advanceInPlace` and `jumpInPlace` assign them
+  on the state an instruction runs on and return it. A `copy` snapshots both. Code that needs the pre-instruction
+  `pc` or `gas` after `execute` reads them, or copies the state, first
+  (`specs/039-evm-frame-hot-path/contracts/live-pc-gas.md`).
 
 ## 5. `VM.exec` and the tracers
 
@@ -89,7 +93,8 @@ tracer.foreach(_.onStepStart(opCode, state))          // live pre-step stack, as
 state.env.tracer.foreach(_.onStepStart(opCode, state))
 val traced  = tracer.isDefined || state.env.tracer.isDefined
 val before  = if traced then state.withStack(state.stack.snapshot()) else state   // once, before execute
-val after   = opCode.execute(state)
+val pcBefore = state.pc; val gasBefore = state.gas        // spec 039 S1: for the TRACE and DebugTrace lines
+val after   = opCode.execute(state)                       // may be `state` itself, advanced
 tracer.foreach(_.onStep(opCode, before, after))         // the same `before` for both hooks
 state.env.tracer.foreach(_.onStep(opCode, before, after))
 ```
@@ -103,6 +108,9 @@ The hooks' signatures do not change. The `ExecutionTracer` contract gains these 
 - In `onStepStart`, `state.stack` is the live pre-step stack. It is valid during the call only, and it is read-only.
 - `prevState.stack` in `onStep` is a snapshot the tracer may keep.
 - `nextState.stack` is the live stack. It is valid only during `onStep` and must not be retained.
+- Since spec 039 S1, `nextState` may be the frame's live state, whose `pc` and `gas` the next instruction advances:
+  a tracer reads what it needs inside the hook and never stores a state. `prevState` is a copy and keeps the
+  pre-instruction `pc` and `gas`. `LivePcGasRatchetSpec` fails on a tracer field that holds a `ProgramState`.
 - A tracer never calls a `Stack` mutator. A grep check in `scripts/spec021/` enforces this for `vm/*Tracer.scala`, or
   a read-only view type does, and it lands with the swap (T070). The mutators are `private[vm]`, and the tracers live
   in package `vm`, so the compiler does not prevent it.

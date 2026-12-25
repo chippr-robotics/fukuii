@@ -17,19 +17,19 @@
 - [x] T004 [US2] `StepDigestGoldenSpec` and its table: the `ExecPathEquivalenceSpec` corpus on every chain, a Stinger era, halting rows for every in-place instruction, overflow rows (FR-001, FR-002) — `forge`
 - [x] T005 [US2] ETH rows: Amsterdam state-gas shortfall and refill, block-access recording at an out-of-gas, 7702-delegated targets, the Amsterdam opcodes — `beacon`
 - [x] T006 [US2] Mutation evidence: at least three deliberate defects each fail named rows; `src/main` restored
-- [ ] T007 [US2] `formatCheck`, changelog fragment, spec index regenerated, PR into `staging`, merge on green CI
+- [x] T007 [US2] `formatCheck`, changelog fragment, spec index regenerated, PR into `staging`, merge on green CI
 
 ## Phase 3: Slice S1 — live `pc` and gas (User Story 1)
 
-- [ ] T008 [US1] `ProgramState`: `var pc`, `var gas`, `advanceInPlace`, `jumpInPlace`; remove `stepAndSpendGas`, `jumpAndSpendGas` in src/main/scala/com/chipprbots/ethereum/vm/ProgramState.scala
-- [ ] T009 [US1] Call sites in `StackOnlyOp`, JUMP, JUMPI, `ImmediateStackOp` in src/main/scala/com/chipprbots/ethereum/vm/OpCode.scala
-- [ ] T010 [US1] Watched loop reads `pc` and gas before `execute` in src/main/scala/com/chipprbots/ethereum/vm/VM.scala
-- [ ] T011 [P] [US1] `LivePcGasRatchetSpec`: setters referenced only by `ProgramState`'s two mutators; no tracer field holds a state (FR-005, FR-007)
-- [ ] T012 [P] [US1] `InPlaceInstructionSpec` (FR-004, FR-006, FR-008, SC-004)
-- [ ] T013 [US1] `StackOnlyTransitionSpec`, `Push0Spec`, `WordStackAllocationSpec`: copy before comparing
-- [ ] T014 [P] [US1] Amend spec 021 `data-model.md` §7 and `contracts/word-stack.md` §4–§5, and `.claude/agent-protocols/evm-hot-path.md` (FR-010)
-- [ ] T015 [US1] Gates of plan.md on the exact commit; A/B benchmark (SC-001, SC-002)
-- [ ] T016 [US1] Review by `beacon` and `forge`; changes they require
+- [x] T008 [US1] `ProgramState`: `var pc`, `var gas`, `advanceInPlace`, `jumpInPlace`; remove `stepAndSpendGas`, `jumpAndSpendGas` in src/main/scala/com/chipprbots/ethereum/vm/ProgramState.scala
+- [x] T009 [US1] Call sites in `StackOnlyOp`, JUMP, JUMPI, `ImmediateStackOp` in src/main/scala/com/chipprbots/ethereum/vm/OpCode.scala
+- [x] T010 [US1] Watched loop reads `pc` and gas before `execute` in src/main/scala/com/chipprbots/ethereum/vm/VM.scala
+- [x] T011 [P] [US1] `LivePcGasRatchetSpec`: setters referenced only by `ProgramState`'s two mutators; no tracer field holds a state (FR-005, FR-007)
+- [x] T012 [P] [US1] `InPlaceInstructionSpec` (FR-004, FR-006, FR-008, SC-004)
+- [x] T013 [US1] `StackOnlyTransitionSpec`, `Push0Spec`, `WordStackAllocationSpec`: copy before comparing
+- [x] T014 [P] [US1] Amend spec 021 `data-model.md` §7 and `contracts/word-stack.md` §4–§5, and `.claude/agent-protocols/evm-hot-path.md` (FR-010)
+- [x] T015 [US1] Gates of plan.md on the exact commit; A/B benchmark (SC-001, SC-002)
+- [x] T016 [US1] Review by `beacon` and `forge`; changes they require
 - [ ] T017 [US1] Changelog fragment, PR into `staging`, merge on green CI
 - [ ] T018 [US1] Ask the node-testing session for a real-block import comparison; record it on B-1164 (SC-006)
 

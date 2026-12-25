@@ -14,7 +14,8 @@ JFR of `loopMul_d2g0v0_Cancun` on staging after B-1167's guard change: `ProgramS
 Four lines in `ProgramState.scala`: `pc` and `gas` declared `var`, and `stepAndSpendGas` / `jumpAndSpendGas` assigning
 instead of copying. Not committed. Results are the table in spec.md, Context. Under `testVM` it failed six tests in
 two specs, `StackOnlyTransitionSpec` (4) and `Push0Spec` (2); each reuses its input state after executing on it.
-Nothing else in the tier failed.
+That run was cut short. The full run on S1 found a seventh, in `AmsterdamOpCodesSpec`, of the same kind, and both
+reviewers pointed out that `testVM` runs tagged tests only, so the untagged opcode specs were run by name.
 
 **Decision**: S1 is worth doing on its own. **Rejected**: starting with 64-bit gas (smaller share, wider change).
 

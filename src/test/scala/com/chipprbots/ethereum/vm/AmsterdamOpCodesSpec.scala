@@ -204,9 +204,11 @@ class AmsterdamOpCodesSpec extends AnyFlatSpec with Matchers:
     for (op, imm) <- Seq((DUPN, 0x80), (SWAPN, 0x80), (EXCHANGE, 0x8f)) do
       withClue(s"$op: ") {
         val in = stateFor(amsterdam, ByteString(op.code, imm.toByte)).withStack(full)
+        // read first: these advance the pc and gas of the state they run on (spec 039 S1)
+        val gasBefore = in.gas
         val out = op.execute(in)
         out.error shouldBe None
-        in.gas - out.gas shouldBe BigInt(3)
+        gasBefore - out.gas shouldBe BigInt(3)
         out.pc shouldBe 2
       }
   }
