@@ -35,7 +35,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.StorageTaskFile
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant
 import com.chipprbots.ethereum.consensus.ConsensusAdapter
-import com.chipprbots.ethereum.consensus.ReorgStateHandler
 import com.chipprbots.ethereum.consensus.engine.DesignatedHead
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.consensus.mess.MESSConfig
@@ -455,7 +454,6 @@ object SyncController:
       messConfig: Option[MESSConfig] = None,
       forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
       externalSchedulerOpt: Option[Scheduler] = None,
-      reorgState: ReorgStateHandler = ReorgStateHandler.NoOp,
       txGossipGate: com.chipprbots.ethereum.transactions.TxGossipGate =
         com.chipprbots.ethereum.transactions.TxGossipGate.alwaysOpen,
       backgroundAuditEnabled: Boolean = BackgroundAudit.enabledInNodeConfig,
@@ -531,7 +529,6 @@ object SyncController:
           messConfig,
           forkChoiceManagerOpt,
           externalSchedulerOpt,
-          reorgState,
           txGossipGate,
           backgroundAuditEnabled,
           nodeConfig,
@@ -586,7 +583,6 @@ object SyncController:
       messConfig: Option[MESSConfig],
       forkChoiceManagerOpt: Option[ForkChoiceManager],
       externalSchedulerOpt: Option[Scheduler],
-      reorgState: ReorgStateHandler,
       // Closed while SNAP or state recovery runs (no complete state to validate a peer tx against), opened when
       // regular sync takes over; regular sync marks the node synced once it reaches the network's best block.
       txGossipGate: com.chipprbots.ethereum.transactions.TxGossipGate,
@@ -3488,7 +3484,6 @@ object SyncController:
             ctx.self,
             importLock,
             historyRange = () => appStateStorage.historyRange.current,
-            reorgState = reorgState,
             onCaughtUp = () => txGossipGate.markSynced("regular sync reached the best block peers announced"),
             txPoolHead = txPoolHead,
             fence = fence

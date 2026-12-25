@@ -8,7 +8,6 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.fast.FastSyncBranchResolver
-import com.chipprbots.ethereum.consensus.ReorgStateHandler
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.testing.Tags.*
 
@@ -84,53 +83,6 @@ class BlockImporterHeadLockSpec extends AnyFlatSpec with Matchers:
       (best.number.value + 1 to 16).foreach(n =>
         withClue(s"height $n: ")(blockchainReader.getCanonicalHashByNumber(n) shouldBe None)
       )
-
-  "The import's rewind of a fork (the hash layout)" should
-    "wait for a fork choice, and rewind nothing when the head is on another chain then" taggedAs (
-      UnitTest,
-      ConsensusTest
-    ) in (new Fixture:
-      @volatile var rewound: Option[Boolean] = None
-      raced(side.last) {
-        rewound = Some(
-          BlockImporter.rewindCanonicalChain(
-            blockchainReader,
-            blockchainWriter,
-            ReorgStateHandler.NoOp,
-            target = 7,
-            targetHash = main(6).hash,
-            currentBest = 10
-          )
-        )
-      } shouldBe true
-      // it says it rewound nothing, so that the importer fetches from above the head as it is (B-511)
-      rewound shouldBe Some(false)
-      blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(side.last.hash)
-      oneChain()
-    )
-
-  it should "delete what a fork choice wrote above the head it read, when the head is still on its chain" taggedAs (
-    UnitTest,
-    ConsensusTest
-  ) in (new Fixture:
-    // the fork choice moves the head up to block 12 after the importer read block 10 as the best
-    @volatile var rewound: Option[Boolean] = None
-    raced(main.last) {
-      rewound = Some(
-        BlockImporter.rewindCanonicalChain(
-          blockchainReader,
-          blockchainWriter,
-          ReorgStateHandler.NoOp,
-          target = 7,
-          targetHash = main(6).hash,
-          currentBest = 10
-        )
-      )
-    } shouldBe true
-    rewound shouldBe Some(true)
-    blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(main(6).hash)
-    oneChain()
-  )
 
   // Each removal takes the lock itself; the discard holds it over all of them, so a fork choice is not between two:
   // the next removal would read the index of the chain the fork choice moved to, and remove a block of it.

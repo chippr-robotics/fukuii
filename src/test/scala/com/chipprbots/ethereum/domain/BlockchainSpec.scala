@@ -11,8 +11,6 @@ import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.ObjectGenerators.*
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
-import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.Account.accountSerializer
 import com.chipprbots.ethereum.mpt.LeafNode
@@ -85,18 +83,16 @@ class BlockchainSpec
       .getBlockByNumber(blockchainReader.getBestBranch, Fixtures.Blocks.ValidBlock.header.number.value) shouldBe None
     blockchainReader.getBlockByHash(Fixtures.Blocks.ValidBlock.header.hash) shouldBe None
 
-  // `getAccount` reads the hash-keyed store, whatever the layout: it goes with its callers (spec 018 C8b)
-  it should "return an account given an address and a block number" taggedAs (
+  it should "return an account given an address and a block" taggedAs (
     UnitTest,
     StateTest,
     MPTTest
-  ) in new EphemOnTheHashLayout:
+  ) in new EphemBlockchainTestSetup:
     val address: Address = Address(42)
     val account: Account = Account.empty(UInt256(7))
 
     val validHeader = Fixtures.Blocks.ValidBlock.header
 
-    StateStorage.createTestStateStorage(EphemDataSource())._1
     val emptyMpt: MerklePatriciaTrie[Address, Account] = MerklePatriciaTrie[Address, Account](
       scratchState
     )
@@ -106,7 +102,7 @@ class BlockchainSpec
     holdStateOfHeader(headerWithAcc)
 
     val retrievedAccount: Option[Account] =
-      blockchainReader.getAccount(blockchainReader.getBestBranch, address, headerWithAcc.number.value)
+      blockchainReader.accountAt(headerWithAcc, address)
     retrievedAccount shouldEqual Some(account)
 
   it should "return correct account proof" taggedAs (UnitTest, StateTest, MPTTest) in new EphemBlockchainTestSetup:

@@ -1001,14 +1001,17 @@ publish reached it: the healed-node flush buffer and its tickets, the corrupt-en
    "EphemOnTheHashLayout|HashLayoutStorages|statePathLive: Boolean = false" src/test src/it` is the list: sync
    suites whose code still reads the hash store, comparisons of the two layouts, and cases of the hash layout's own. In
    `ledger/`: `ImportBatchAtomicitySpec`, `EngineReorgRefCountSpec`, `PowPrefixReimportRefCountSpec`,
-   `SyncForkRewindRefCountSpec`, `DesignatedPrefixPruningSpec` and `BlockImportGateSpec` build a reference-counted store by hand and stay until T280. Before they go, each outcome that is not a count (a batch
+   `DesignatedPrefixPruningSpec` and `BlockImportGateSpec` build a reference-counted store by hand and stay until T280. Before they go, each outcome that is not a count (a batch
    that stops leaves no part of a block; a stored block has its state) needs a case on the unified layout.
 2. **No caller in a node**, only in specs on the pinned layout: `RefCountTrust.withdrawAtSnapStart` and
    `withdrawAtPathPublish`; `SnapFinalization.finishOnTheHashLayout` (the `handoff = None` side); `StorageRecoveryActor`'s
    hash-layout body; `StateIngest.trieStore` and `getOrCreateMptStorage`.
+   **Done (2026-12-25)**, but for `StorageRecoveryActor`: B-376's rewrite by position would use its download, and the
+   wiring it runs under is open (B-396), so it is deferred whole.
 3. **Unreachable**: the state validation walk (`spawnAccountValidation`) and `triggerHealingForMissingNodes`. Every route
    into `validateState()` sets `healingValidatedRoot` first. `ValidationRewalkReachabilitySpec` pins it, so deleting
-   them changes no behaviour.
+   them changes no behaviour. **Done (2026-12-25)**; `StateValidator` itself stays until T281 for
+   `RecoveryScannersPositionSpec`, whose comparisons of the position scans are made on its hash store.
 4. **Hive, needs an upstream change** in chippr-robotics/hive (the owner, 2026-12-22: nothing goes to hive without a
    new ask; `hive/` must stay byte-identical to it). `hive/fukuii/fukuii.sh` still accepts `FUKUII_PATH_LIVE=0/false`,
    which the node then refuses at start, and its comment and `hive/README.md` still call the layout a guard that is off
@@ -1017,6 +1020,12 @@ publish reached it: the healed-node flush buffer and its tickets, the corrupt-en
    `handoff = None`, which only fixtures reach; `SyncController.logSnapStateRootDiagnostic`, which probes the hash store;
    `BlockImporter`'s location of a storage hole, which reads it; and `StorageRecoveryActor`, which refuses to run on the
    unified layout (B-376).
+   **Done (2026-12-25)** for the first two, and `BlockImporter`'s fork rewind, discard guard, re-SNAP escape, bulk code
+   recovery and repairs by hash went with them. **Left**: the location of a storage hole, which on a node finds nothing
+   in the hash store (it needs a decision before T281); `SyncController`'s arms for `RegularSyncStuck` and
+   `MissingCodeNeedsBulkRecovery`, which nothing sends now, with its recovery phase (B-396);
+   `FastSyncBranchResolverActor`'s `DiscardGuard` and `BeyondReach`, which nothing passes;
+   `BlockchainWriter.setCanonicalChainHead`; and healing's `QueueMissingNodes`, which only specs send.
 
 ---
 

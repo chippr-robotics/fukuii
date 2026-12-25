@@ -21,7 +21,6 @@ import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportFailed
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportResult
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportStateFault
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportedToTop
-import com.chipprbots.ethereum.blockchain.sync.regular.BlockImporterRewindAccess
 import com.chipprbots.ethereum.blockchain.sync.regular.ChainReorganised
 import com.chipprbots.ethereum.consensus.blocks.BlockTimestampProvider
 import com.chipprbots.ethereum.consensus.blocks.TestBlockGenerator
@@ -220,9 +219,8 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
     undoOfTheChain(straight.unified.source).foreach(_ should not be empty)
     undoOfTheChain(unified.source) shouldBe undoOfTheChain(straight.unified.source)
 
-  // SYNC-FORK: on the hash layout the fork recovery rewinds the index to the common block and the branch is imported on
-  // it; on the unified layout nothing is rewound (the writer refuses), and the branch, fetched from the common block, is
-  // weighed and adopted by the reorganisation. Both end on the branch, with its state.
+  // SYNC-FORK: a fork recovery rewinds nothing (the writer refuses it on the unified layout), and the branch, fetched
+  // from the common block, is weighed and adopted by the reorganisation.
   "The SYNC-FORK rewind" should "be refused on the unified layout, where the fetched branch is adopted by the reorganisation, to the hash layout's state" taggedAs (
     UnitTest,
     ConsensusTest
@@ -230,30 +228,13 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
     val h: List[Block] = oracle.extend(oracle.genesis, 6, difficulty = 1000)
     importAll(h) shouldBe BothImported
     val lca: Block = h(2)
-    BlockImporterRewindAccess.rewind(
-      hashes.blockchainReader,
-      hashes.blockchainWriter,
-      hashes.blockchain,
-      lca.number.value,
-      lca.hash,
-      h.last.number.value
-    )
-    hashes.blockchainReader.getBestBlockNumber shouldBe lca.number.value
-    an[IllegalStateException] should be thrownBy BlockImporterRewindAccess.rewind(
-      unified.blockchainReader,
-      unified.blockchainWriter,
-      unified.blockchain,
-      lca.number.value,
-      lca.hash,
-      h.last.number.value
-    )
+    an[IllegalStateException] should be thrownBy
+      unified.blockchainWriter.setCanonicalChainHead(lca.number.value, lca.hash, h.last.number.value)
     unified.bestHash shouldBe h.last.hash
     unifiedHolds(h.last)
 
     val branch: List[Block] = oracle.side(lca, 4, difficulty = 1000, tag = 0x61)
-    val (onHashes, onPositions) = both(_.importAll(branch))
-    onHashes shouldBe a[BlockImportedToTop]
-    onPositions shouldBe a[ChainReorganised]
+    importAll(branch) shouldBe BothReorganised
     headIs(branch.last, canonical = h.take(3) ++ branch)
 
   "An import batch of many blocks" should "adopt each in turn, with a record of each and no tombstone" taggedAs (
