@@ -137,6 +137,36 @@ no saturating arithmetic; that belongs to S3, which gets its own measurement.
   neither can overflow on a reachable state; the tracer's is widened anyway. A future `state.gas * 63 / 64` would
   compile and overflow, so a source check forbids `Long` multiplication and division on frame gas in `vm/`.
 
+## R-9 S2 as built (2026-12-25)
+
+**Measured**, S1 classes against S2 classes, alternating, three runs each, medians of the rounds, 4 vCPU:
+
+| Fixture | S1 | S2 |
+|---|---|---|
+| `loopMul_d2g0v0_Cancun` (6 rounds) | 4.23, 4.40, 4.22 s | 3.25, 3.18, 3.26 s |
+| `Call50000_d0g1v0_Berlin` (12 rounds) | 0.35, 0.35, 0.36 s | 0.35, 0.34, 0.34 s |
+| `sstore_combinations_initial21_2`, 453 Berlin cases (60 rounds, four runs) | 0.080, 0.090, 0.075, 0.090 s | 0.080, 0.080, 0.080, 0.080 s |
+
+Four in-place steps allocate 0 bytes (`WordStackAllocationSpec`; 120 after S1, 576 before it). The storage fixture
+is 453 small blocks in under a tenth of a second, so it shows no regression rather than a gain: it is mostly block
+import around short transactions. A storage-heavy single transaction that the harness runs is still missing.
+
+**Mutations.** Each mistake the impact analyses named was made, the suites run, and the change reverted:
+
+| Mistake | Caught by |
+|---|---|
+| `Math.subtractExact` in `spendGas` | 422 digest rows; `FrameGasSpec`'s credit-then-charge test; F04 on Frontier and Homestead |
+| bare `gas.toLong > state.gas` in `execute` | `StepDigestGoldenSpec` aborts (a memory instruction with the sentinel cost runs and `Memory.grow` refuses 2^31 bytes); `FrameGasSpec` (cost outside 64 bits; the source check); F05; `OpCodeContractSpec` W04 |
+| pre-EIP-150 request truncated to 64 bits | 40 digest rows; F04 on Frontier and Homestead |
+| 63/64 computed in `Long` | 933 digest rows |
+
+**Reviews of the diff** (`beacon`, `forge`, `watchword`; by reading, none ran the build): no consensus defect. They
+corrected one statement that S2's own documents made: a call's net gas is NOT bounded by the gas before the
+instruction on Amsterdam, where a merged child refill returns state gas the caller paid earlier; the bound that
+holds is `gas + stateGasFromGasLeft` at most its value at frame entry. `watchword` confirmed that the frame pool
+applies the 2^24 execution-gas bound before a peer's transaction is simulated, so `frameGas` cannot be made to throw
+from the network. Follow-ups: B-1179 (end APPROVE's halt and the CREATE shortfall at 0), B-1180 (more Bogotá rows).
+
 ## R-7 Prior decisions
 
 Spec 021 R-17 put the per-step copy and `BigInt` gas out of its scope and named a later spec. Its Rule P (operands
