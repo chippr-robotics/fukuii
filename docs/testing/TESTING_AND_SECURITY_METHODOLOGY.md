@@ -26,9 +26,9 @@ themselves, step by step, are in [CI/CD](../development/ci-cd.md); the design an
 
 | When | What runs | Blocks |
 |------|-----------|--------|
-| Every PR into `staging` that changes code | Build and `formatCheck` (scalafmt, scalafix); Tier 1 in four shards; the differentials whose subjects the PR touches; Semgrep (new findings only), the CBOM drift check and the probe self-test when their paths change; dependency review | The merge, for the checks `gates.yml` marks required |
+| Every PR into `staging` that changes code | Build and `formatCheck` (scalafmt, scalafix); Tier 1 in four shards; the sync suites (`testSync`, B-1169); the differentials whose subjects the PR touches; Semgrep (new findings only), the CBOM drift check and the probe self-test when their paths change; dependency review | The merge, for the checks `gates.yml` marks required |
 | Every push to `staging` | Tier 1 again; the full Semgrep scan into code scanning (when Scala or the rules changed); coverage (informational); dependency graph submission | Nothing; a red push is shown in the next nightly verdict |
-| PRs into `main` (promotion) and `develop` | Tier 2 (`testStandard`) and coverage as well; on `main`, the Hive subsets, EEST for the ETH forks and SNAP SyncTest (off staging PRs since B-1053, to keep runners free) | The promotion |
+| PRs into `main` (promotion) and `develop` | Tier 2 (`testStandard`) and coverage as well; `testSync`; on `main`, the Hive subsets, EEST for the ETH forks and SNAP SyncTest (the allow-list job, off staging PRs since B-1053) | The promotion |
 | Nightly, 03:30 UTC, when `staging` has moved | Tier 3; the ethereum/tests corpora and full differentials; scapegoat; the SBOM and CBOM; image builds with a Trivy scan; then the verdict. The hostile-input probes no longer run nightly (B-1053); run them locally | Publication of the nightly (see below) |
 | Weekly | Dependency check (Monday) | Nothing directly |
 | By hand, before a release | The full Hive pass (`hive-full.yml`, about 150 runner-hours) | Nothing directly |
@@ -42,6 +42,7 @@ never left pending.
 | Tier | Command | Where it runs | What it is |
 |------|---------|---------------|------------|
 | 1, essential | `sbt testEssential` (one shard: `sbt testEssentialShard-<node\|consensus\|rpc\|network>`) | Every code PR and staging push | Every root suite except those tagged slow, integration, sync, differential, benchmark or disabled, plus the rlp, bytes and crypto modules. About 24 minutes in one process; the shards (`project/tier1-shards.txt`) run in parallel in CI |
+| sync | `sbt testSync` | PRs into `staging` and `main` (`Sync Tests (testSync)`) | The `src/test` suites tagged `SyncTest`, which tiers 1 and 2 exclude |
 | 2, standard | `sbt testStandard` | PRs into `main` and `develop` | Tier 1 plus the slow suites. A subset of Tier 3, so the nightly does not run it separately |
 | 3, comprehensive | `sbt testComprehensive` | Nightly, on the selected `staging` commit | Every suite with no tag excluded, IntegrationTest and SyncTest included; under 3 hours |
 
