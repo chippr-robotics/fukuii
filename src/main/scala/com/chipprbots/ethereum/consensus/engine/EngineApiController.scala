@@ -726,8 +726,10 @@ class EngineApiController(
 
   // --- JSON encoding/decoding helpers ---
 
+  // Either prefix, as go-ethereum's hexutil reads DATA and as `isData` accepts: with `0X` left on, the decoder threw on
+  // a value the parameter checks had called well-formed (B-1188).
   private def hexToByteString(hex: String): ByteString =
-    val clean = hex.stripPrefix("0x")
+    val clean = if hex.startsWith("0X") then hex.drop(2) else hex.stripPrefix("0x")
     if clean.isEmpty then ByteString.empty
     else ByteString(org.bouncycastle.util.encoders.Hex.decode(clean))
 
@@ -980,7 +982,8 @@ object EngineApiController:
     * blockAccessList, -32602 when present (EEST `bal_invalid_engine_payload_field_before_fork` and
     * `invalid_pre_fork_block_with_slot_number` send each to V4 before Amsterdam); THEN the fork window, -38005: V4
     * serves Prague, Osaka and the BPOs before Amsterdam (`checkFork(Prague, Osaka, BPO1, BPO2)`; amsterdam.md "Update
-    * the methods of previous forks"). The request-list rules come after this.
+    * the methods of previous forks"; a chain on BPO3 or later without Amsterdam stays in this window, see
+    * [[getPayloadForkError]]). The request-list rules come after this.
     *
     * The checks are not a formality. Without them a V4 call with `withdrawals` omitted reached the service, which
     * hashed a header with the empty withdrawals root over a body with no withdrawals list; a null beacon root became 32

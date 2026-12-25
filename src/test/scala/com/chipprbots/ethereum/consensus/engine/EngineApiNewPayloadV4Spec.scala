@@ -83,13 +83,14 @@ class EngineApiNewPayloadV4Spec extends AnyWordSpec with Matchers:
       Some(JInt(1))
     )
 
-  /** A service that records whether newPayload was reached: a params error must be answered without it. */
+  /** A service that records the payload newPayload was reached with: a params error must be answered without it. */
   final private class Recording:
-    val reached = new java.util.concurrent.atomic.AtomicBoolean(false)
+    val received = new java.util.concurrent.atomic.AtomicReference[Option[ExecutionPayload]](None)
+    def reached: Boolean = received.get().isDefined
     val service: EngineApiService =
       new EngineApiService(null, null, null, null, None)(using null, null):
         override def newPayload(payload: ExecutionPayload): IO[PayloadStatusV1] =
-          reached.set(true)
+          received.set(Some(payload))
           IO.pure(PayloadStatusV1(PayloadStatus.Syncing, latestValidHash = None, validationError = None))
 
   private val hash32 = JString("0x01" + "00" * 31)
@@ -109,13 +110,27 @@ class EngineApiNewPayloadV4Spec extends AnyWordSpec with Matchers:
       root: Option[JValue] = Some(JString(zeroHash32)),
       requests: Option[JValue] = Some(JArray(Nil))
   ): (JsonRpcResponse, Boolean) =
+    val (response, received) = callReceiving(method, timestamp, config, drop, extra, hashes, root, requests)
+    (response, received.isDefined)
+
+  /** As [[call]], with the payload the service received, if it was reached. */
+  private def callReceiving(
+      method: String,
+      timestamp: Long,
+      config: com.chipprbots.ethereum.utils.BlockchainConfig = EngineTestChain.config,
+      drop: Set[String] = Set.empty,
+      extra: List[(String, JValue)] = Nil,
+      hashes: Option[JValue],
+      root: Option[JValue],
+      requests: Option[JValue]
+  ): (JsonRpcResponse, Option[ExecutionPayload]) =
     val payload = JObject(payloadJson(timestamp).obj.filterNot(f => drop(f._1)) ++ extra)
     val tail = List(hashes, root, requests).takeWhile(_.isDefined).flatten
     val recording = new Recording
     val response = new EngineApiController(recording.service, None, config)
       .handleRequest(JsonRpcRequest("2.0", method, Some(JArray(payload :: tail)), Some(JInt(1))))
       .unsafeRunSync()
-    (response, recording.reached.get())
+    (response, recording.received.get())
 
   /** The call is answered -32602 with a message naming `names`, and the service is not reached. */
   private def refused(answer: (JsonRpcResponse, Boolean), names: String): Unit =
@@ -270,6 +285,46 @@ class EngineApiNewPayloadV4Spec extends AnyWordSpec with Matchers:
         call("engine_newPayloadV4", PragueTs, requests = Some(JNull), extra = List(SlotAndBal.head)),
         "executionRequests"
       )
+    }
+
+    "name excessBlobGas before blobGasUsed, and slotNumber before blockAccessList" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      refused(call("engine_newPayloadV4", PragueTs, drop = Set("excessBlobGas", "blobGasUsed")), "excessBlobGas")
+      refused(call("engine_newPayloadV4", PragueTs, extra = SlotAndBal), "slotNumber")
+    }
+
+    "refuse slotNumber at an Amsterdam timestamp with -32602, not -38005" taggedAs (UnitTest, ConsensusTest) in {
+      refused(call("engine_newPayloadV4", AmsterdamTs, amsterdamConfig, extra = List(SlotAndBal.head)), "slotNumber")
+    }
+
+    "hand the service the versioned hashes, the beacon root and the requests it was sent, a 0X prefix included" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val h1 = "01" + "ab" * 31
+      val h2 = "01" + "CD" * 31
+      val rootHex = "11" * 32
+      def bytes(hex: String) = org.apache.pekko.util.ByteString(org.bouncycastle.util.encoders.Hex.decode(hex))
+      Seq("engine_newPayloadV3" -> EngineTestChain.CancunTimestamp, "engine_newPayloadV4" -> PragueTs).foreach {
+        case (method, ts) =>
+          val v4 = method.endsWith("V4")
+          val (response, received) = callReceiving(
+            method,
+            ts,
+            hashes = Some(JArray(List(JString("0x" + h1), JString("0X" + h2)))),
+            root = Some(JString("0X" + rootHex)),
+            requests = Option.when(v4)(JArray(List(JString("0X0001"), JString("0x0102"))))
+          )
+          withClue(s"$method, error=${response.error}: ") {
+            response.error shouldBe None
+            val payload = received.getOrElse(fail("the service was not reached"))
+            payload.expectedBlobVersionedHashes shouldBe Some(Seq(bytes(h1), bytes(h2)))
+            payload.parentBeaconBlockRoot shouldBe Some(bytes(rootHex))
+            if v4 then payload.executionRequests shouldBe Some(Seq(bytes("0001"), bytes("0102")))
+          }
+      }
     }
 
     "reach the service with a complete call, one carrying versioned hashes and requests included" taggedAs (
