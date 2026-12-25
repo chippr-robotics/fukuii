@@ -2587,6 +2587,9 @@ the head (C4b's `moveHead`, through `BlockchainWriter.moveHeadInPlace`).
   head"), and the Engine API's branch for an ancestor answers it VALID with no payload before the fork choice is asked.
   Behind that branch, a move whose plan only reverses blocks is refused before anything of it is written or counted
   (`PathStateStorage.moveHead`'s new `admit`, asked of each plan): the race of part 3b is answered VALID as before.
+  *Superseded by B-1177 (2026-12-25)*: the Engine API specification now lets a client skip only an ancestor of the
+  finalized block, and go-ethereum follows it, so a fork choice moves the head down to an ancestor from a head that a
+  fork choice set. The race of part 3b is still answered VALID with nothing moved.
 - **The gate for a head other than the held block is gone.** The checks that move nothing run first, as on the hash
   layout: an invalid head, an unknown head, a head stored by its hash with no receipts (SYNCING), an ancestor (VALID),
   the safe and finalized blocks' ancestry (-38002). Then the move, under `IO.blocking`, and on its success alone

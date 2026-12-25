@@ -139,9 +139,7 @@ class ForkChoiceManagerNewHeadsSpec extends AnyFlatSpec with Matchers:
   // B-1068: a move down to an ancestor drops blocks and makes none canonical. It is told with the head it leaves, which
   // is canonical already (its logs are not sent again), as the new head: go-ethereum's SetCanonical sends the removed
   // logs of its reorg and a ChainEvent for the head.
-  // The hash layout's move only: on the unified layout a fork choice never moves the head down.
-  it should "tell the blocks a move down to an ancestor drops, with the head it leaves, as canonical already (B-1068)" taggedAs UnitTest in new Fixture
-    with EphemOnTheHashLayout:
+  it should "tell the blocks a move down to an ancestor drops, with the head it leaves, as canonical already (B-1068)" taggedAs UnitTest in new Fixture:
     choose(a3) shouldBe Right(())
     told = Vector.empty
     toldRemoved = Vector.empty

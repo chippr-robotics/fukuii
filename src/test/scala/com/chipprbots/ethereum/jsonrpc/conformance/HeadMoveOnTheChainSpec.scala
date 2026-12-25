@@ -285,10 +285,10 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     def dropAppState(key: String): Unit =
       source.update(Seq(DataSourceUpdate(Namespaces.AppStateNamespace, Seq(key.getBytes.toIndexedSeq), Nil)))
 
-    /** The datadir but for the finalized block a fork choice names (C4d part 1). */
+    /** The datadir but for the finalized block a fork choice names (C4d part 1), and the head it set (B-1177). */
     def withoutFinalized: Map[ByteString, ByteString] =
-      val key = ByteString(Namespaces.AppStateNamespace.toArray ++ AppStateStorage.Keys.StateFinalized.getBytes)
-      everything - key
+      everything -- Seq(AppStateStorage.Keys.StateFinalized, AppStateStorage.Keys.StateFollowedHead)
+        .map(key => ByteString(Namespaces.AppStateNamespace.toArray ++ key.getBytes))
 
     /** The datadir but for what the reconciliation may write: the index, the transaction lookups, the best block. */
     def outsideTheHead: Map[ByteString, ByteString] =
@@ -747,8 +747,11 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
   /** A writer over `on`'s stores that runs `first` before the first move of the head asked of it, once: what another
     * writer does between a fork choice's read of the index and its move.
     */
-  private def racingWriter(on: Node)(first: => Unit): BlockchainWriter =
-    val ran = new java.util.concurrent.atomic.AtomicBoolean(false)
+  private def racingWriter(on: Node)(first: => Unit): BlockchainWriter = racingAt(on, 1)(first)
+
+  /** The same, before the `nth` move asked of it. */
+  private def racingAt(on: Node, nth: Int)(first: => Unit): BlockchainWriter =
+    val asked = new java.util.concurrent.atomic.AtomicInteger(0)
     val s = on.storages
     new BlockchainWriter(
       s.blockHeadersStorage,
@@ -769,7 +772,7 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
           admit: HeadMovePlan => Option[String],
           forkChoice: Boolean
       ): PathStateStorage.MoveOutcome =
-        if !ran.getAndSet(true) then first
+        if asked.incrementAndGet() == nth then first
         super.moveHeadInPlace(target, reader, refuse, finalized, admit, forkChoice)
 
   // B-1066: the fork choice re-derives the weights of the blocks it makes canonical from a read of the index made before
@@ -893,8 +896,9 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       pool.expectNoMessage(200.millis)
     }
 
-  // C4d part 2b: the fork choice moves the head up, or across, as one move; never down to an ancestor of the head.
-  "The fork choice on the unified layout" should "move the head up the chain it left, and never down to an ancestor of the head" taggedAs
+  // C4d part 2b: the fork choice moves the head up, or across, as one move; and not down from a head that no fork choice
+  // set. (Down from one that a fork choice set: B-1177, "A fork choice to an ancestor of the head".)
+  "The fork choice on the unified layout" should "move the head up the chain it left, and never down from a head no fork choice set" taggedAs
     (UnitTest, ConsensusTest) in {
       val on = new Node
       val chain = blocks.take(4)
@@ -974,12 +978,17 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     val before = on.pathState.movesStarted
     on.node.forkChoiceManager.applyForkChoiceState(choiceOf(chain.last, chain)) shouldBe Right(())
     on.pathState.movesStarted shouldBe before
-    // nor one that is refused before anything is written
-    on.node.forkChoiceManager.applyForkChoiceState(choiceOf(chain(1), chain)) shouldBe Left(
-      ForkChoiceManager.Refusal.Syncing
-    )
+    // nor one that is refused before anything is written: the block below the finalized one it named
+    val finalized =
+      ForkChoiceState(chain.last.header.hash.value, chain(2).header.hash.value, chain(2).header.hash.value)
+    on.node.forkChoiceManager.applyForkChoiceState(finalized) shouldBe Right(())
+    on.node.forkChoiceManager
+      .applyForkChoiceState(choiceOf(chain(1), chain))
+      .left
+      .toOption
+      .exists(_.isInstanceOf[ForkChoiceManager.Refusal.FinalizedReversed]) shouldBe true
     on.pathState.movesStarted shouldBe before
-    on.move(chain(1).header)
+    on.node.forkChoiceManager.applyForkChoiceState(choiceOf(chain(2), chain)) shouldBe Right(())
     on.pathState.movesStarted shouldBe before + 1
   }
 
@@ -1512,7 +1521,7 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       statusOf(choose(blocks(38))) shouldBe PayloadStatus.Valid
       statusOf(choose(fortyOne)) shouldBe PayloadStatus.Syncing
       withClue("after a head that was followed: ")(told.isEmpty shouldBe true)
-      // and so does one that names an ancestor of the head, which is answered VALID and moves nothing
+      // and so does one that names an ancestor of the head, which the head is moved back to (B-1177)
       statusOf(choose(blocks(37))) shouldBe PayloadStatus.Valid
       statusOf(choose(fortyOne)) shouldBe PayloadStatus.Syncing
       withClue("after an ancestor of the head was named: ")(told.isEmpty shouldBe true)
@@ -1578,7 +1587,8 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
         holds.held.map(_.branch.hash) shouldBe Some(fortyOne.header.hash.value)
       }
       handedOn.get shouldBe 0
-      // beacon B1: VALID, and no move toward the head that is refused: the head itself, and an ancestor of it
+      // beacon B1: VALID, and no move toward the head that is refused: the head itself, and an ancestor of it (which
+      // the head is moved back to, B-1177)
       Seq(38, 36).foreach { at =>
         statusOf(choose(blocks(at))) shouldBe PayloadStatus.Valid
         holds.held.map(_.branch.hash) shouldBe Some(fortyOne.header.hash.value)
@@ -1614,12 +1624,16 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       choose(blocks(at), attributes = false).payloadStatus.status shouldBe PayloadStatus.Valid
       holds.held should not be empty
     }
-    choose(blocks(36), attributes = true).payloadId shouldBe None
+    // a head like any other to build on (B-1177)
+    val answer = choose(blocks(36), attributes = true)
+    answer.payloadStatus.status shouldBe PayloadStatus.Valid
+    answer.payloadId should not be empty
     holds.held should not be empty
     handedOn.isEmpty shouldBe true
-    on.reader.getBestBlockNumber shouldBe BigInt(39)
+    // moved back to that ancestor, which is where the consensus client has the head (B-1177)
+    on.reader.getBestBlockNumber shouldBe BigInt(37)
     // what the consensus client is told of the sync meanwhile
-    holds.syncing.map(status => (status.currentBlock, status.highestBlock)) shouldBe Some((BigInt(39), BigInt(41)))
+    holds.syncing.map(status => (status.currentBlock, status.highestBlock)) shouldBe Some((BigInt(37), BigInt(41)))
   }
 
   // the consensus client is back on the chain this node is on, which goes higher than the one it could not reach
@@ -1633,7 +1647,7 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     heldAt shouldBe Some(
       (com.chipprbots.ethereum.db.storage.pathstate.EscalationKind.Unreachable, head.header.hash.value)
     )
-    // an ancestor of its head, though it is above the refused one, sets nothing
+    // an ancestor of its head, though it is above the refused one, sets nothing: no fork choice set the head yet
     choose(blocks(36), attributes = false).payloadStatus.status shouldBe PayloadStatus.Valid
     holds.held should not be empty
     choose(blocks(38), attributes = false).payloadStatus.status shouldBe PayloadStatus.Valid
@@ -4095,6 +4109,527 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       newPayload(blocks(40)).status shouldBe PayloadStatus.Valid
       statusOf(choose(blocks(40))) shouldBe PayloadStatus.Valid
       on.holds(blocks(40).header, blocks.take(41))
+    }
+
+  // ─── B-1177: a fork choice to an ancestor of the head ──────────────────────────────────────────────────────────────
+  //
+  // execution-apis paris.md engine_forkchoiceUpdatedV1 point 2 lets a client skip an update to a VALID ancestor of the
+  // latest known FINALIZED block, and go-ethereum skips no other. A consensus client that takes a late block off the
+  // chain names its parent, with the attributes of the payload it proposes there: skipped, the proposal is missed.
+
+  /** A node at block 39 driven as a consensus client drives it, whose pool holds what a fork choice puts back in it; or
+    * started again on `opened`, another's datadir. `writing` is the writer its fork choices are made with.
+    */
+  private class Proposing(
+      tuning: StateConfig => StateConfig = identity,
+      opened: Option[Failing] = None,
+      writing: Node => BlockchainWriter = _.writer,
+      escalation: Option[com.chipprbots.ethereum.blockchain.sync.EscalationWatch] = None
+  ):
+    import com.chipprbots.ethereum.jsonrpc.NewBlockImported
+    import com.chipprbots.ethereum.transactions.PendingTransactionsManager
+    val on = new Node(opened, tuned = tuning)
+    private given BlockchainConfig = on.node.blockchainConfig
+    val base: Vector[Block] = blocks.take(39)
+    if opened.isEmpty then base.foreach(on.imports)
+    else on.reconcile() shouldBe a[StateReconciliation.Outcome.Consistent]
+    val told = new java.util.concurrent.ConcurrentLinkedQueue[NewBlockImported]()
+    val choices = new ForkChoiceManager(on.reader, writing(on), onNewCanonical = event => told.add(event): Unit)
+    val pooled =
+      new java.util.concurrent.atomic.AtomicReference[Seq[com.chipprbots.ethereum.domain.SignedTransaction]](Nil)
+    private val pool = testKit.spawn(
+      org.apache.pekko.actor.typed.scaladsl.Behaviors.receiveMessage[PendingTransactionsManager.Command] {
+        case PendingTransactionsManager.HeadReset(_, reinject) =>
+          pooled.set(reinject)
+          org.apache.pekko.actor.typed.scaladsl.Behaviors.same
+        case PendingTransactionsManager.GetPendingTransactionsReq(replyTo) =>
+          replyTo ! PendingTransactionsManager.PendingTransactionsResponse(
+            com.chipprbots.ethereum.domain.SignedTransactionWithSender
+              .getSignedTransactions(pooled.get(), com.chipprbots.ethereum.domain.Timestamp.Zero)
+              .map(PendingTransactionsManager.PendingTransaction(_, 0L))
+          )
+          org.apache.pekko.actor.typed.scaladsl.Behaviors.same
+        case _ => org.apache.pekko.actor.typed.scaladsl.Behaviors.same
+      }
+    )
+    val recovery = new on.Recovery(maxBlocks = 8)
+    val engine: EngineApiService =
+      on.engine(
+        () => on.pathState.anchor.map(_.hash),
+        choices,
+        recovery = Some(recovery),
+        escalation = escalation,
+        pool = Some(pool)
+      )
+    given cats.effect.unsafe.IORuntime = cats.effect.unsafe.IORuntime.global
+    def newPayload(block: Block): PayloadStatusV1 = engine.newPayload(payloadOf(block)).unsafeRunSync()
+    def choose(
+        head: Block,
+        finalized: ByteString = ForkChoiceManager.ZeroHash,
+        attributes: Option[PayloadAttributes] = None
+    ): Either[String, ForkchoiceUpdatedResponse] =
+      engine
+        .forkchoiceUpdated(ForkChoiceState(head.header.hash.value, finalized, finalized), attributes)
+        .unsafeRunSync()
+    def followed(head: Block, finalized: ByteString = ForkChoiceManager.ZeroHash): Unit =
+      choose(head, finalized) shouldBe Right(
+        ForkchoiceUpdatedResponse(PayloadStatusV1(PayloadStatus.Valid, Some(head.header.hash.value)), None)
+      )
+    def toldNow(): Seq[NewBlockImported] =
+      val all = told.toArray(Array.empty[NewBlockImported]).toSeq
+      told.clear()
+      all
+
+    def builtFor(id: ByteString): Block = engine.getPayload(id).unsafeRunSync().fold(fail(_), identity)
+
+    /** Another block in the place of `block`: its attributes, with another randao. */
+    def insteadOf(block: Block): PayloadAttributes =
+      PayloadAttributes(
+        block.header.unixTimestamp.toLong,
+        ByteString(Array.fill[Byte](32)(0x11)),
+        com.chipprbots.ethereum.domain.Address(0x42),
+        withdrawals = block.body.withdrawals,
+        parentBeaconBlockRoot = block.header.parentBeaconBlockRoot.map(_.value),
+        slotNumber = block.header.slotNumber
+      )
+
+  /** The index of the first block a consensus client sends that carries a transaction the pool takes back (one with no
+    * blobs), two blocks or more above the merge chain's end: the late block.
+    */
+  private lazy val lateIndex: Int = blocks.indexWhere(
+    _.body.transactionList.exists(stx =>
+      com.chipprbots.ethereum.domain.Transaction.blobVersionedHashes(stx.tx).isEmpty
+    ),
+    40
+  )
+
+  "A fork choice to an ancestor of the head" should "take a late block off the chain and build a payload on its parent, which is followed, and the late block again after" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val proposing = new Proposing
+      import proposing.*
+      lateIndex should be > 39
+      val chain = blocks.take(lateIndex)
+      val late = blocks(lateIndex)
+      (chain.drop(39) :+ late).foreach { block =>
+        newPayload(block).status shouldBe PayloadStatus.Valid
+        followed(block)
+      }
+      on.holds(late.header, chain :+ late)
+      toldNow()
+      val answer = choose(chain.last, attributes = Some(insteadOf(late)))
+      answer.map(_.payloadStatus) shouldBe
+        Right(PayloadStatusV1(PayloadStatus.Valid, Some(chain.last.header.hash.value)))
+      // the head, the state, the best block, the index and the lookups are the parent's
+      on.holds(chain.last.header, chain)
+      choices.getHeadBlockHash shouldBe Some(chain.last.header.hash.value)
+      on.reader.getBlockHeaderByNumber(late.header.number.value) shouldBe None
+      on.txsOf(late).foreach(on.lookup(_) shouldBe None)
+      // the subscribers: the new head, once, and the late block's logs as removed
+      toldNow().map(e => (e.block.header.hash, e.head, e.removed.map(_.header.hash), e.madeCanonical)) shouldBe
+        Seq((chain.last.header.hash, true, Seq(late.header.hash), false))
+      // the late block's transactions are in the pool again, and in the payload
+      pooled.get() should not be empty
+      val id = answer.toOption.flatMap(_.payloadId)
+      id should not be empty
+      val built = builtFor(id.get)
+      built.header.parentHash shouldBe chain.last.header.hash
+      built.header.number shouldBe late.header.number
+      built.header.hash should not be late.header.hash
+      built.body.transactionList.map(_.hash.value).toSet.intersect(on.txsOf(late).toSet) should not be empty
+      newPayload(built).status shouldBe PayloadStatus.Valid
+      followed(built)
+      on.reader.getBestBlockHeader.map(_.hash) shouldBe Some(built.header.hash)
+      // and the consensus client may go back to the late block all the same
+      followed(late)
+      on.holds(late.header, chain :+ late)
+      on.source.offTheLock.toArray.toSeq shouldBe empty
+      on.pathState.hasFailedClosed shouldBe false
+    }
+
+  it should "move the head down with no attributes, and up again to the block it left, by its records after a restart" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val proposing = new Proposing
+      import proposing.*
+      val above = blocks.slice(39, 42)
+      above.foreach { block =>
+        newPayload(block).status shouldBe PayloadStatus.Valid
+        followed(block)
+      }
+      toldNow()
+      // two blocks down, one move
+      val started = on.pathState.movesStarted
+      followed(above.head)
+      on.pathState.movesStarted shouldBe started + 1
+      on.holds(above.head.header, base :+ above.head)
+      toldNow().map(e => (e.block.header.hash, e.head, e.removed.map(_.header.hash), e.madeCanonical)) shouldBe
+        Seq((above.head.header.hash, true, above.tail.map(_.header.hash), false))
+      // the same head named again moves nothing, and tells nothing
+      followed(above.head)
+      on.pathState.movesStarted shouldBe started + 1
+      toldNow() shouldBe empty
+      // up again in the same process
+      followed(above.last)
+      on.holds(above.last.header, blocks.take(42))
+      followed(above.head)
+      // started again on the datadir a move down left: whole, and nothing to mend
+      val again = new Node(opened = Some(on.source))
+      again.reconcile() shouldBe a[StateReconciliation.Outcome.Consistent]
+      again.holds(above.head.header, base :+ above.head)
+      val second = new again.Recovery(maxBlocks = 8)
+      val (_, chooseAgain) = recoveringEngine(again, second)
+      // up to the block it had left, by the records: nothing is executed for it
+      statusOf(chooseAgain(above.last)) shouldBe PayloadStatus.Valid
+      second.executedBlocks shouldBe empty
+      again.holds(above.last.header, blocks.take(42))
+      statusOf(chooseAgain(above.head)) shouldBe PayloadStatus.Valid
+      again.holds(above.head.header, base :+ above.head)
+    }
+
+  // go-ethereum: `block.NumberU64() < finalized.Number.Uint64()` is skipped, and the finalized block itself is not
+  it should "be skipped below the finalized block, VALID with no payload, and move the head back to the finalized block itself" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val proposing = new Proposing
+      import proposing.*
+      val above = blocks.slice(39, 42)
+      above.foreach(newPayload(_).status shouldBe PayloadStatus.Valid)
+      val finalized = above.head
+      followed(above.last, finalized.header.hash.value)
+      toldNow()
+      val before = on.everything
+      Seq(None, Some(insteadOf(finalized))).foreach { attributes =>
+        choose(base.last, finalized = base.head.header.hash.value, attributes) shouldBe Right(
+          ForkchoiceUpdatedResponse(PayloadStatusV1(PayloadStatus.Valid, Some(base.last.header.hash.value)), None)
+        )
+      }
+      on.everything shouldBe before
+      toldNow() shouldBe empty
+      choices.getHeadBlockHash shouldBe Some(above.last.header.hash.value)
+      choices.getRequestedHeadBlockHash shouldBe Some(above.last.header.hash.value)
+      // a safe or finalized block above the head it names is still inconsistent, and moves nothing (point 5)
+      choose(finalized, finalized = above.last.header.hash.value).left.toOption.getOrElse("") should
+        startWith("invalid forkchoice state")
+      on.everything shouldBe before
+      val answer = choose(finalized, finalized.header.hash.value, Some(insteadOf(above(1))))
+      answer.map(_.payloadStatus.status) shouldBe Right(PayloadStatus.Valid)
+      answer.toOption.flatMap(_.payloadId) should not be empty
+      on.holds(finalized.header, base :+ finalized)
+    }
+
+  it should "be answered too deep a reorg beyond 32 blocks, moving nothing, and be followed at 32" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val proposing = new Proposing
+      import proposing.*
+      followed(base.last)
+      val before = on.everything
+      // whether or not it asks for a payload; and as go-ethereum answers it: the message, and the reason in the data
+      Seq(None, Some(insteadOf(base(6)))).foreach { attributes =>
+        choose(base(5), attributes = attributes) shouldBe
+          Left(EngineApiService.TooDeepReorgPrefix + "reorg depth 33 exceeds limit 32")
+      }
+      import org.json4s.*
+      val zero = JString("0x" + "00" * 32)
+      val refused = new com.chipprbots.ethereum.consensus.engine.EngineApiController(
+        engine,
+        None,
+        on.node.blockchainConfig
+      ).handleRequest(
+        com.chipprbots.ethereum.jsonrpc.JsonRpcRequest(
+          "2.0",
+          "engine_forkchoiceUpdatedV1",
+          Some(
+            JArray(
+              List(
+                JObject(
+                  "headBlockHash" -> JString("0x" + base(5).header.hash.value.toArray.map("%02x".format(_)).mkString),
+                  "safeBlockHash" -> zero,
+                  "finalizedBlockHash" -> zero
+                )
+              )
+            )
+          ),
+          Some(JInt(1))
+        )
+      ).unsafeRunSync()(using cats.effect.unsafe.IORuntime.global)
+      refused.error shouldBe Some(
+        com.chipprbots.ethereum.jsonrpc.JsonRpcError(
+          -38006,
+          "Too deep reorg",
+          Some(JObject("err" -> JString("reorg depth 33 exceeds limit 32")))
+        )
+      )
+      refused.result shouldBe None
+      on.everything shouldBe before
+      choices.getRequestedHeadBlockHash shouldBe Some(base.last.header.hash.value)
+      followed(base(6))
+      on.holds(base(6).header, base.take(7))
+    }
+
+  it should "be answered too deep a reorg where no record leads back to it, and count nothing against the state" taggedAs
+    (UnitTest, ConsensusTest) in {
+      import com.chipprbots.ethereum.blockchain.sync.EscalationTrigger
+      import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
+      val on = new Node(tuned = config => config.copy(pruning = config.pruning.copy(mode = StateConfig.Mode.Basic)))
+      val chain = blocks.take(39)
+      chain.foreach(on.importsWithNoRecord(_, recordsFrom = 38))
+      val told = new java.util.concurrent.atomic.AtomicInteger(0)
+      val watch = new EscalationWatch(
+        new EscalationTrigger(refusals = 1),
+        () => System.currentTimeMillis(),
+        _ => told.incrementAndGet(): Unit,
+        (_, _) => ()
+      )
+      val (_, choose) = recoveringEngine(on, new on.Recovery(maxBlocks = 8), Some(watch))
+      statusOf(choose(chain.last)) shouldBe PayloadStatus.Valid
+      val before = on.everything
+      choose(chain(30)).left.toOption.getOrElse("") should startWith(EngineApiService.TooDeepReorgPrefix)
+      on.everything shouldBe before
+      told.get shouldBe 0
+      on.pathState.hasFailedClosed shouldBe false
+      on.node.forkChoiceManager.getRequestedHeadBlockHash shouldBe Some(chain.last.header.hash.value)
+      // as far as the records go, it is followed
+      statusOf(choose(chain(36))) shouldBe PayloadStatus.Valid
+      on.holds(chain(36).header, chain.take(37))
+    }
+
+  // The p2p import commits blocks past the head a consensus client that is behind has named: it is not pulled down
+  it should "be skipped while the head is one an import has taken past the last fork choice" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val proposing = new Proposing
+      import proposing.*
+      followed(base.last)
+      on.imports(blocks(39))
+      val before = on.everything
+      Seq(base(37), base.last).foreach { head =>
+        choose(head, attributes = Some(insteadOf(blocks(39)))) shouldBe Right(
+          ForkchoiceUpdatedResponse(PayloadStatusV1(PayloadStatus.Valid, Some(head.header.hash.value)), None)
+        )
+        on.everything shouldBe before
+      }
+      // named by the consensus client, it is a head like any other
+      followed(blocks(39))
+      followed(base(37))
+      on.holds(base(37).header, base.take(38))
+    }
+
+  // The first fork choice of a process may be the one that takes the late block off: the proposal is not missed for it
+  it should "take a late block off and build on its parent when it is the first fork choice after a restart" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val before = new Proposing
+      val late = blocks(40)
+      Seq(blocks(39), late).foreach { block =>
+        before.newPayload(block).status shouldBe PayloadStatus.Valid
+        before.followed(block)
+      }
+      val proposing = new Proposing(opened = Some(before.on.source))
+      import proposing.*
+      val answer = choose(blocks(39), attributes = Some(insteadOf(late)))
+      answer.map(_.payloadStatus.status) shouldBe Right(PayloadStatus.Valid)
+      on.holds(blocks(39).header, blocks.take(40))
+      val id = answer.toOption.flatMap(_.payloadId)
+      id should not be empty
+      val built = builtFor(id.get)
+      built.header.parentHash shouldBe blocks(39).header.hash
+      newPayload(built).status shouldBe PayloadStatus.Valid
+      followed(built)
+    }
+
+  // A head an import made is not the consensus client's after a restart either
+  it should "be skipped after a restart on a head that an import made" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val before = new Proposing
+      before.followed(before.base.last)
+      before.on.imports(blocks(39))
+      val proposing = new Proposing(opened = Some(before.on.source))
+      import proposing.*
+      choose(base.last, attributes = Some(insteadOf(blocks(39)))).map(_.payloadId) shouldBe Right(None)
+      on.holds(blocks(39).header, blocks.take(40))
+    }
+
+  // One block a batch, killed after each of its writes: whole wherever it stopped, and made again by the retry
+  it should "be whole after a kill at any write of it, and be followed when it is made again" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val tuning = (config: StateConfig) => config.copy(maxBlocksPerMoveBatch = 1)
+      val first = new Proposing(tuning)
+      first.followed(first.base.last)
+      val source = first.on.source
+      val target = blocks(35)
+      val stoppedAt = scala.collection.mutable.Set.empty[BigInt]
+      def killedAfter(writes: Int, running: Proposing): Unit =
+        source.writesLeft.set(writes)
+        val answer = scala.util.Try(running.choose(target)).toOption.flatMap(_.toOption)
+        val whole = source.writesLeft.get() >= 0
+        source.writesLeft.set(Int.MaxValue)
+        withClue(s"killed after $writes writes: ") {
+          val again = new Proposing(tuning, opened = Some(source))
+          val at = again.on.reader.getBestBlockNumber
+          stoppedAt += at
+          again.on.holds(blocks(at.toInt - 1).header, blocks.take(at.toInt))
+          val made = again.choose(target, attributes = Some(again.insteadOf(blocks(36))))
+          made.map(_.payloadStatus.status) shouldBe Right(PayloadStatus.Valid)
+          made.toOption.flatMap(_.payloadId) should not be empty
+          again.on.holds(target.header, blocks.take(36))
+          if whole then answer.map(_.payloadStatus.status) shouldBe Some(PayloadStatus.Valid)
+          else
+            again.followed(again.base.last)
+            killedAfter(writes + 1, again)
+        }
+      killedAfter(0, first)
+      // before the move, between any two of its batches, and after it
+      stoppedAt.toSet shouldBe Set(39, 38, 37, 36).map(BigInt(_))
+    }
+
+  it should "be refused as this node's fault when a record it needs is lost, and counted as one" taggedAs
+    (UnitTest, ConsensusTest) in {
+      import com.chipprbots.ethereum.blockchain.sync.EscalationTrigger
+      import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
+      val asked =
+        new java.util.concurrent.ConcurrentLinkedQueue[com.chipprbots.ethereum.db.storage.pathstate.EscalationKind]()
+      val watch = new EscalationWatch(
+        new EscalationTrigger(refusals = 2),
+        () => System.currentTimeMillis(),
+        kind => asked.add(kind): Unit,
+        (_, _) => ()
+      )
+      val proposing = new Proposing(escalation = Some(watch))
+      import proposing.*
+      followed(base.last)
+      on.source.update(
+        Seq(
+          DataSourceUpdateOptimized(
+            Namespaces.StateChangesetNamespace,
+            Seq(ChangesetStorage.undoKey(base.last.header.number.value, base.last.header.hash.value)),
+            Nil
+          )
+        )
+      )
+      // the first finds the record gone, and closes the state; the second finds it closed
+      (1 to 2).foreach { _ =>
+        choose(base(36)).map(_.payloadStatus.status) shouldBe Right(PayloadStatus.Syncing)
+        on.pathState.hasFailedClosed shouldBe true
+        on.reader.getBestBlockNumber shouldBe BigInt(39)
+      }
+      asked.toArray.toSeq shouldBe Seq(com.chipprbots.ethereum.db.storage.pathstate.EscalationKind.LocalFault)
+    }
+
+  // A node that synced with SNAP has no state below its pivot
+  it should "be answered too deep a reorg below the block a SNAP sync began the state at, and be followed down to it" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val proposing = new Proposing
+      import proposing.*
+      followed(base.last)
+      on.putAppState(
+        AppStateStorage.Keys.StateOrigin,
+        com.chipprbots.ethereum.db.storage.pathstate.StateAnchor.encode(refOf(base(30).header))
+      )
+      val before = on.everything
+      choose(base(29)).left.toOption.getOrElse("") should startWith(EngineApiService.TooDeepReorgPrefix)
+      on.everything shouldBe before
+      on.pathState.hasFailedClosed shouldBe false
+      followed(base(30))
+      on.holds(base(30).header, base.take(31))
+    }
+
+  // Between the Engine API's look and the move, which it does under the locks of the state
+  it should "leave the head on a block an import commits just before the move" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val proposing = new Proposing(writing = on => racingAt(on, 2)(on.imports(blocks(39))))
+      import proposing.*
+      followed(base.last)
+      choose(base(36), attributes = Some(insteadOf(base(37)))) shouldBe Right(
+        ForkchoiceUpdatedResponse(PayloadStatusV1(PayloadStatus.Valid, Some(base(36).header.hash.value)), None)
+      )
+      on.holds(blocks(39).header, blocks.take(40))
+      on.pathState.hasFailedClosed shouldBe false
+    }
+
+  it should "go back while the next payload is executed, which is followed after" taggedAs
+    (UnitTest, ConsensusTest) in {
+      lazy val proposing: Proposing =
+        new Proposing(writing =
+          on => racingAt(on, 2)(proposing.newPayload(blocks(39)).status shouldBe PayloadStatus.Valid)
+        )
+      import proposing.*
+      followed(base.last)
+      followed(base(36))
+      on.holds(base(36).header, base.take(37))
+      // its layer stood on the head that was left, and went with it: it is executed again when it is named (C4d part 3;
+      // the node waits for a recovery this short before it answers, B-1139)
+      choose(blocks(39)).map(_.payloadStatus.status) shouldBe Right(PayloadStatus.Syncing)
+      recovery.outcomes should have size 1
+      followed(blocks(39))
+      on.holds(blocks(39).header, blocks.take(40))
+    }
+
+  it should "be held to 32 blocks of the move itself, when the head goes up just before it" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val proposing = new Proposing(writing =
+        on =>
+          racingAt(on, 2) {
+            val up = blocks(38).header.hash.value
+            new ForkChoiceManager(on.reader, on.writer)
+              .applyForkChoiceState(
+                ForkChoiceState(up, ForkChoiceManager.ZeroHash, ForkChoiceManager.ZeroHash)
+              ) shouldBe
+              Right(())
+          }
+      )
+      import proposing.*
+      followed(base(33))
+      choose(base(5)) shouldBe Left(EngineApiService.TooDeepReorgPrefix + "reorg depth 33 exceeds limit 32")
+      on.holds(base.last.header, base)
+    }
+
+  // go-ethereum's forkchoiceLock: one made while another moves the head is made after it, not skipped
+  it should "be made after the fork choice under way, and both be followed" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val second = new java.util.concurrent.atomic.AtomicReference[java.util.concurrent.Future[Any]]()
+      val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+      lazy val proposing: Proposing =
+        new Proposing(writing =
+          on =>
+            racingAt(on, 2) {
+              second.set(pool.submit(() => proposing.choose(blocks(35)): Any))
+              // it has begun, and waits for this one
+              while !proposing.choices.hasWaiting do Thread.onSpinWait()
+            }
+        )
+      import proposing.*
+      try
+        followed(base.last)
+        followed(base(37))
+        second.get().get(60, java.util.concurrent.TimeUnit.SECONDS) shouldBe Right(
+          ForkchoiceUpdatedResponse(PayloadStatusV1(PayloadStatus.Valid, Some(blocks(35).header.hash.value)), None)
+        )
+        on.holds(blocks(35).header, blocks.take(36))
+        choices.getHeadBlockHash shouldBe Some(blocks(35).header.hash.value)
+      finally pool.shutdownNow(): Unit
+    }
+
+  it should "neither begin nor end a wait of an archive for its operator" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val archive = new ArchiveAndASideChain(sideBlocks = 1)
+      import archive.*
+      Seq(38, 34).foreach(at =>
+        choose(blocks(at), attributes = false).payloadStatus.status shouldBe PayloadStatus.Valid
+      )
+      on.holds(blocks(34).header, blocks.take(35))
+      holds.held shouldBe None
+      handedOn.isEmpty shouldBe true
+    }
+
+  it should "move the head down, and up again, on an archive" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val proposing = new Proposing(config =>
+        config.copy(pruning = config.pruning.copy(mode = StateConfig.Mode.Archive), archiveViewReach = 4)
+      )
+      import proposing.*
+      val above = blocks.slice(39, 41)
+      above.foreach(newPayload(_).status shouldBe PayloadStatus.Valid)
+      followed(above.last)
+      followed(base(35))
+      on.holds(base(35).header, base.take(36))
+      followed(above.last)
+      on.holds(above.last.header, blocks.take(41))
     }
 
   "A fork choice to a head never executed" should "be -38002 when its chain names another block below the finalized one, and not when its chain is not known there" taggedAs
