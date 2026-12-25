@@ -18,7 +18,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapTrie
-import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
 import com.chipprbots.ethereum.blockchain.sync.snap.TestTries
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator
@@ -33,7 +32,6 @@ import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
@@ -104,9 +102,7 @@ private[actors] class StubStorageOrderedApplyState(
     def bytecode: EvmCodeStorage = notReached("StateIngest.bytecode")
     def chainReader: BlockchainReader = notReached("StateIngest.chainReader")
     def chainWriter: BlockchainWriter = notReached("StateIngest.chainWriter")
-    def validatorFactory: MptStorage => StateValidator = notReached("StateIngest.validatorFactory")
     def durability: StateIngest.Durability = StateIngest.Durability.Default
-    def trieStore(pivot: BigInt): MptStorage = notReached("StateIngest.trieStore")
     // spec 022 T033: where a root mismatch is recorded.
     lazy val snapProgress: SnapSyncProgressStorage =
       new SnapSyncProgressStorage(com.chipprbots.ethereum.db.dataSource.EphemDataSource())

@@ -33,7 +33,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.*
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
-import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
 import com.chipprbots.ethereum.blockchain.sync.snap.SyncProgressMonitor
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator
@@ -45,7 +44,6 @@ import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
@@ -149,7 +147,6 @@ private[snap] class StubDownloadSupervisorState(
   val stateStorage: StateStorage = StateStorage.createTestStateStorage(dataSource)._1
   val evmCodeStorage: EvmCodeStorage = new EvmCodeStorage(dataSource)
   val flatSlotStorage: FlatSlotStorage = new FlatSlotStorage(dataSource)
-  def validatorFactory: MptStorage => StateValidator = notUsed("validatorFactory")
   def snapValidationEc: ExecutionContext = notUsed("snapValidationEc")
   def blockchainReader: BlockchainReader = notUsed("blockchainReader")
   def blockchainWriter: BlockchainWriter = notUsed("blockchainWriter")
@@ -165,8 +162,7 @@ private[snap] class StubDownloadSupervisorState(
     pathNodeStorageOpt,
     evmCodeStorage,
     blockchainReader,
-    blockchainWriter,
-    validatorFactory
+    blockchainWriter
   )
 
   // CoordinatorHandles
@@ -190,10 +186,8 @@ private[snap] class StubDownloadSupervisorState(
   def completeSnapSync(): Behavior[Command] =
     completions += 1
     Behaviors.same
-  def triggerHealingForMissingNodes(missingNodes: Seq[ByteString]): Unit = notUsed("triggerHealingForMissingNodes")
   var healingStarts: Int = 0
   def startStateHealing(): Unit = healingStarts += 1
-  def reopenHealing(): Unit = ()
   val launches: mutable.ArrayBuffer[(TrieRoot, Int)] = mutable.ArrayBuffer.empty
   def recordCriticalFailure(reason: String): Boolean = notUsed("recordCriticalFailure")
   val dormantReasons: mutable.ArrayBuffer[String] = mutable.ArrayBuffer.empty

@@ -25,6 +25,9 @@ import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
   * it always did, in the same order. Nor is a fault of the state a hole (a view the disk moved away from, a state that
   * is not held): like a corrupt node it ends the walk, and the entry point returns `Left` for it. Queued for healing,
   * it would have a node that is there fetched again.
+  *
+  * No node code builds one since spec 018 C8b deleted SNAP's validation walk. It goes with the hash-keyed store it is
+  * compared on (`RecoveryScannersPositionSpec`, T281).
   */
 class StateValidator(mptStorage: MptStorage):
 

@@ -8,7 +8,6 @@ import org.apache.pekko.actor.PoisonPill
 import org.apache.pekko.actor.typed.ActorRef as TypedActorRef
 import org.apache.pekko.actor.typed.scaladsl.adapter.*
 import org.apache.pekko.testkit.TestProbe
-import org.apache.pekko.util.ByteString
 
 import cats.data.NonEmptyList
 import cats.effect.Deferred
@@ -222,10 +221,9 @@ class RegularSyncPipelineSpec extends WordSpecBase with Matchers with AsyncMockF
 
   "The importer" should {
     // CHASE B: the resolver was not watched, and `resolvingFork` has no timeout, so one that stopped without an answer
-    // left the importer there for good. B-347: on the hash layout of a proof-of-work chain it goes on from the head and
-    // rewinds nothing, as core-geth sets no head back when its search for the common block fails: a stop weighed no
-    // branch. It used to fall back to the blind rewind, 128 blocks down for a branch no one weighed.
-    "go on from the head and rewind nothing when its branch resolver stops without an answer, on proof of work" taggedAs (
+    // left the importer there for good. It does what a failed resolution does: the fetcher goes back below the
+    // head, and nothing is moved (spec 018 C4e part 6).
+    "send the fetcher back below the head and move nothing when its branch resolver stops without an answer, on proof of work" taggedAs (
       UnitTest,
       SyncTest
     ) in sync(
@@ -254,15 +252,14 @@ class RegularSyncPipelineSpec extends WordSpecBase with Matchers with AsyncMockF
 
         val invalidate: BlockFetcher.InvalidateBlocksFrom =
           importerFetcher.fishForSpecificMessage(10.seconds) { case m: BlockFetcher.InvalidateBlocksFrom => m }
-        invalidate.fromBlock shouldBe 21
+        invalidate.fromBlock shouldBe 1
         invalidate.toBlacklist shouldBe None
         (blockchainWriter.setCanonicalChainHead(_: BigInt, _: BlockHash, _: BigInt)).verify(*, *, *).never()
         testKit.stop(importer)
     )
 
-    // The same stop where the chain follows a consensus layer, whose branches the resolver does not weigh: the blind
-    // rewind stays there, as before (beacon's; B-347 left it).
-    "fall back to the blind rewind when its branch resolver stops without an answer, on a chain that follows a consensus layer" taggedAs (
+    // The same stop where the chain follows a consensus layer.
+    "send the fetcher back below the head and move nothing when its branch resolver stops, on a chain that follows a consensus layer" taggedAs (
       UnitTest,
       SyncTest
     ) in sync(
@@ -272,8 +269,6 @@ class RegularSyncPipelineSpec extends WordSpecBase with Matchers with AsyncMockF
         (() => blockchainReader.getBestBlockNumber).when().returns(BigInt(20))
         (() => blockchainReader.getSnapSyncPivotBlock).when().returns(None)
         (blockchainReader.getBlockHeaderByNumber(_: BigInt)).when(BigInt(0)).returns(Some(BlockHelpers.genesis.header))
-        // the index names the genesis at the floor, as the rewind reads it under the head's lock (B-511): a rewind that
-        // finds another block there moves nothing, and fetches from above the head instead
         (blockchainReader
           .getCanonicalHashByNumber(_: BigInt))
           .when(*)
@@ -295,45 +290,6 @@ class RegularSyncPipelineSpec extends WordSpecBase with Matchers with AsyncMockF
         importerFetcher
           .fishForSpecificMessage(10.seconds) { case m: BlockFetcher.InvalidateBlocksFrom => m }
           .fromBlock shouldBe 1
-        testKit.stop(importer)
-    )
-
-    // B-511: the rewind reads the index under the head's lock. When a fork choice moved the head to another chain since
-    // the importer read it, the index no longer names the block it was to rewind to: nothing is rewound, and the
-    // fetcher goes on from above the head as it is, not from above that block, which is no longer this node's chain.
-    // On a chain that follows a consensus layer: the one where a stop still falls back to the blind rewind (B-347).
-    "fetch from above the head when the blind rewind finds the index on another chain" taggedAs (
-      UnitTest,
-      SyncTest
-    ) in sync(
-      new PipelineFixture:
-        override lazy val branchResolution: BranchResolution = new FollowingAConsensusLayer(blockchainReader)
-        override lazy val blockchainReader: BlockchainReader = stub[BlockchainReader]
-        (() => blockchainReader.getBestBlockNumber).when().returns(BigInt(20))
-        (() => blockchainReader.getSnapSyncPivotBlock).when().returns(None)
-        (blockchainReader.getBlockHeaderByNumber(_: BigInt)).when(BigInt(0)).returns(Some(BlockHelpers.genesis.header))
-        // a fork choice moved the head: the index names another block at the floor
-        (blockchainReader
-          .getCanonicalHashByNumber(_: BigInt))
-          .when(*)
-          .onCall((n: BigInt) => Option.when(n == 0)(BlockHash(ByteString(Array.fill(32)(0x5a.toByte)))))
-        override lazy val blockchainWriter: BlockchainWriter = stub[BlockchainWriter]
-
-        val importerFetcher: TestProbe = TestProbe("noOpRewindImporterFetcher")
-        val importer: TypedActorRef[BlockImporter.Command] = spawnImporter(importerFetcher, "no-op-rewind-importer")
-        importerFetcher.expectMsgClass(10.seconds, classOf[BlockFetcher.Start])
-
-        importer ! BlockImporter.StartForkRecovery(BigInt(15))
-        networkPeerManager.fishForMessage(10.seconds) {
-          case _: GetHandshakedPeersCmd => true
-          case _                        => false
-        }
-        system.actorSelection(s"${importer.path}/*") ! PoisonPill
-
-        importerFetcher
-          .fishForSpecificMessage(10.seconds) { case m: BlockFetcher.InvalidateBlocksFrom => m }
-          .fromBlock shouldBe 21
-        // nothing was rewound
         (blockchainWriter.setCanonicalChainHead(_: BigInt, _: BlockHash, _: BigInt)).verify(*, *, *).never()
         testKit.stop(importer)
     )

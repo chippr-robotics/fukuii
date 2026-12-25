@@ -852,9 +852,9 @@ class SNAPLazyHealAnchorSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
       * `blockchainReader.getBlockHeaderByNumber` resolves it — same pattern `finalizeSnapSync` itself relies on.
       */
     def storeHeaderAt(number: BigInt, root: ByteString): Unit =
-      val header = Fixtures.Blocks.Genesis.header.copy(
-        number = BlockNumber(number),
-        stateRoot = TrieRoot(root)
+      val header = UnifiedHandOff.windowBelow(
+        this,
+        Fixtures.Blocks.Genesis.header.copy(number = BlockNumber(number), stateRoot = TrieRoot(root))
       )
       blockchainWriter.storeBlock(Block(header, BlockBody.empty)).commit()
 
@@ -892,7 +892,8 @@ class SNAPLazyHealAnchorSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
           system.classicSystem.scheduler,
           CacheBasedBlacklist.empty(100),
           parent.ref,
-          isPoSChainOverride = Option.when(isPoS)(true)
+          isPoSChainOverride = Option.when(isPoS)(true),
+          handoff = Some(UnifiedHandOff.over(this))
         )
       )
 

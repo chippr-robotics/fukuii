@@ -28,8 +28,6 @@ import com.chipprbots.ethereum.blockchain.sync.Blacklist.BlacklistReason
 import com.chipprbots.ethereum.blockchain.sync.HeadChainWeight
 import com.chipprbots.ethereum.blockchain.sync.PeersClient
 import com.chipprbots.ethereum.blockchain.sync.StoredBodyCheck
-import com.chipprbots.ethereum.blockchain.sync.SyncController
-import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.fast.FastSyncBranchResolverActor
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockBroadcast.BlockToBroadcast
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockBroadcasterActor.BroadcastBlocks
@@ -38,7 +36,6 @@ import com.chipprbots.ethereum.blockchain.sync.regular.RegularSync.ProgressProto
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.StorageHolePosition
 import com.chipprbots.ethereum.consensus.Consensus
 import com.chipprbots.ethereum.consensus.ConsensusAdapter
-import com.chipprbots.ethereum.consensus.ReorgStateHandler
 import com.chipprbots.ethereum.consensus.engine.InvalidChainReporter
 import com.chipprbots.ethereum.consensus.mess.ArtificialFinality
 import com.chipprbots.ethereum.consensus.pow.EthashSealPrewarm
@@ -49,7 +46,6 @@ import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.RepairOutcome
 import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.AncestorNotStored
-import com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranch
 import com.chipprbots.ethereum.db.storage.pathstate.HandedToRecovery
 import com.chipprbots.ethereum.db.storage.pathstate.PositionKey
 import com.chipprbots.ethereum.db.storage.pathstate.RefusedForThisHead
@@ -85,8 +81,6 @@ object BlockImporter:
 
   /** The importer's logger name, the one logback.xml configures. */
   val LoggerName: String = "com.chipprbots.ethereum.blockchain.sync.regular.BlockImporter"
-
-  private val rewindLog = org.slf4j.LoggerFactory.getLogger(LoggerName)
 
   /** How many fetched nodes in a row the position store may decline before the fetch is taken as exhausted. A decline
     * is the anchor moving under the fetch, or another node sitting at the position (spec 018 data-model 7.5); the
@@ -142,11 +136,8 @@ object BlockImporter:
   private[regular] case object LockWaitTick extends Command
   private[regular] val LockWaitKey = "BlockImporterLockWait"
 
-  // How far back to rewind the canonical chain index during fork recovery (SYNC-FORK path).
-  // 128 blocks provides enough depth to cover common shallow forks without resyncing the
-  // entire chain; deeper forks fall back to SNAP re-sync via RegularSyncStuck.
-  // On the unified state layout nothing is rewound (spec 018 C4e part 6): it is how far back the fetcher is sent when
-  // no common block was found.
+  // How far below the head the fetcher is sent back when a fork recovery found no common block. Nothing is rewound (spec
+  // 018 C4e part 6): the state moves only with the import of a heavier branch.
   val MaxForkAncestryDepth: Int = 128
 
   /** Consecutive exhausted state-node fetches, towards [[StuckEscapeThreshold]]. One per regular-sync session:
@@ -217,91 +208,6 @@ object BlockImporter:
     def reset(): Unit = synchronized {
       last = None
       count = 0
-    }
-
-  // Distinct missing codes in a process before one bulk bytecode recovery is asked for. A miss is fetched alone first, at a
-  // round trip and a re-execution of the block, because the bulk scan stops regular sync for as long as it takes to read the
-  // whole state: one missing contract on Sepolia, where that is estimated at hours, would hold the head for all of it, where
-  // a fetch took 100 ms (#1694, the user's decision of 2026-11-01). Several show there are many to find, as on a datadir from
-  // before healing waited on code, and fetching those one by one is what costs more.
-  val BulkCodeRecoveryAfterMisses: Int = 8
-
-  // Requested at most once per process: if the scan cannot find the code (an account outside the SNAP trie, or peers that
-  // cannot serve it), the next MissingCodeException falls back to fetching that hash alone instead of looping through
-  // recovery forever. NOT zeroed in apply(): the importer is re-created when regular sync restarts after the recovery, and
-  // zeroing there would be that loop. The same goes for the count of misses, or a restart would start it over.
-  private val bulkCodeRecoveryClaimed = new java.util.concurrent.atomic.AtomicBoolean(false)
-  private val missingCodes = java.util.concurrent.ConcurrentHashMap.newKeySet[ByteString]()
-
-  /** Counts `codeHash`, and is true for the caller whose miss takes the count to the threshold, once a process. A hash
-    * met again counts once. Bounded: past the threshold nothing more is kept.
-    */
-  private[regular] def claimBulkCodeRecovery(codeHash: ByteString): Boolean =
-    if missingCodes.size < BulkCodeRecoveryAfterMisses then missingCodes.add(codeHash): Unit
-    missingCodes.size >= BulkCodeRecoveryAfterMisses && bulkCodeRecoveryClaimed.compareAndSet(false, true)
-
-  private[regular] def resetBulkCodeRecoveryForTests(): Unit =
-    bulkCodeRecoveryClaimed.set(false)
-    missingCodes.clear()
-
-  private[regular] def distinctMissingCodesForTests: Int = missingCodes.size
-
-  /** SYNC-FORK rewind of the canonical index to `target`, plus the reference-count undo of the blocks it
-    * un-canonicalises. '''The hash layout only''': on the unified state layout the head moves with the state and a fork
-    * is judged by weight, so fork recovery moves nothing there (spec 018 C4e part 6). The head's lock is taken on
-    * either layout; on the unified one nothing else takes it.
-    *
-    * `setCanonicalChainHead` deletes the index entries target+1..currentBest and moves best, but never touches state
-    * bookkeeping: those blocks keep their applied `bd` records while no longer canonical, so under basic pruning the
-    * replacement branch's execution can prune nodes it still uses (MissingNode). Same undo `ConsensusImpl.settleHead`
-    * performs for a reorg (#1471). The hashes must be read BEFORE the rewind removes the index. A block with no record
-    * (SNAP-synced) is a no-op; a block later re-executed rewrites its record as applied, so the undo is safe.
-    *
-    * Under [[CanonicalHeadLock]], the reads and the write alike (B-511): a fork choice is never between them. One that
-    * came after the caller read `currentBest` is seen here. When the index no longer names `targetHash` at `target`,
-    * the head is on another chain now and nothing is rewound. Otherwise every entry above `target` goes, up to the
-    * highest of `currentBest`, the best block now and the last entry of the index above them, so that nothing a fork
-    * choice wrote above `currentBest` is left above the new head.
-    *
-    * @return
-    *   whether it rewound: false when the index no longer names `targetHash` at `target`, and nothing moved. The caller
-    *   then fetches from above the head as it is, not from above `target`, a block of a chain the head has left
-    */
-  private[regular] def rewindCanonicalChain(
-      reader: BlockchainReader,
-      writer: BlockchainWriter,
-      reorgState: ReorgStateHandler,
-      target: BigInt,
-      targetHash: BlockHash,
-      currentBest: BigInt,
-      // what the branch resolver removed above the common block before this ran (B-248): their entries of the index are
-      // gone, so they are not found by number here
-      discarded: Seq[(BigInt, ByteString)] = Nil
-  ): Boolean =
-    CanonicalHeadLock.held(s"the rewind of the canonical chain to block $target") {
-      if !reader.getCanonicalHashByNumber(target).contains(targetHash) then
-        rewindLog.warn(
-          s"[SYNC-FORK] Not rewinding to block $target (${targetHash.toHexString}): the index names " +
-            s"${reader.getCanonicalHashByNumber(target).fold("no block")(_.toHexString)} there now, a fork choice " +
-            s"moved the head (best block ${reader.getBestBlockNumber})"
-        )
-        false
-      else
-        val below = currentBest.max(reader.getBestBlockNumber)
-        // the last entry of the index above them, up to the first height that has none
-        val top = LazyList
-          .iterate(below + 1)(_ + 1)
-          .takeWhile(reader.getCanonicalHashByNumber(_).isDefined)
-          .lastOption
-          .getOrElse(below)
-        val indexed: Seq[(BigInt, ByteString)] =
-          if top > target then
-            ((target + 1) to top).flatMap(n => reader.getCanonicalHashByNumber(n).map(h => (n, h.value)))
-          else Nil
-        val abandoned = (indexed ++ discarded.filter(_._1 > target)).distinctBy(_._1).sortBy(_._1)
-        writer.setCanonicalChainHead(target, targetHash, top)
-        if abandoned.nonEmpty then reorgState.abandonBlockStates(abandoned)
-        true
     }
 
   private[regular] case object SyncRetryTick extends Command
@@ -630,7 +536,6 @@ object BlockImporter:
       blacklist: Blacklist,
       configBuilder: BlockchainConfigBuilder,
       peersClient: Option[TypedActorRef[PeersClient.Command]] = None,
-      reorgState: ReorgStateHandler = ReorgStateHandler.NoOp,
       exhausts: ExhaustCount,
       importLock: ImportLock,
       // the head the pool was last reset to, the node's one, shared with the fork choice's resets (B-515)
@@ -664,7 +569,6 @@ object BlockImporter:
           blacklist,
           configBuilder,
           peersClient.map(pc => new BlockAccessListFetcher(pc)(using ctx.system.scheduler)),
-          reorgState,
           exhausts,
           importLock,
           txPoolHead,
@@ -716,11 +620,6 @@ object BlockImporter:
   final private[regular] case class BranchResolverStopped(resolver: TypedActorRef[FastSyncBranchResolverActor.Command])
       extends Command
 
-  /** A SYNC-FORK rewind of the hash layout, made under the import lock (B-012): the block the fetcher goes on from, and
-    * why; or the failure of the rewind.
-    */
-  final private[regular] case class Rewound(from: BigInt, reason: String) extends Command
-  final private[regular] case class RewindFailed(error: Throwable) extends Command
   // The best block, read under the import lock as the importer starts; or the failure to read it.
   final private[regular] case class StartFrom(bestBlock: BigInt) extends Command
   final private[regular] case class StartFailed(error: Throwable) extends Command
@@ -832,7 +731,6 @@ final private class BlockImporterLogic(
     blacklist: Blacklist,
     configBuilder: BlockchainConfigBuilder,
     balFetcher: Option[BlockAccessListFetcher],
-    reorgState: ReorgStateHandler,
     exhausts: BlockImporter.ExhaustCount,
     importLock: ImportLock,
     txPoolHead: TxPoolHead,
@@ -1039,7 +937,7 @@ final private class BlockImporterLogic(
       // resolution as its import ended, and one whose parent this node lacks sent the fetcher off to the announced
       // tip: a fork longer than a block time was never fetched whole (B-300; forge). The block is not lost: it is of
       // the branch being fetched, or of this node's chain, which the peers serve again.
-      case ImportNewBlock(block, _) if blockchainWriter.holdsStateInPlace && state.isResolvingBranch =>
+      case ImportNewBlock(block, _) if state.isResolvingBranch =>
         log.debug(
           "Announced block {} is not imported while the branch from block {} is fetched",
           block.number,
@@ -1089,7 +987,7 @@ final private class BlockImporterLogic(
         // (mined here) says nothing of the branch that is being fetched (B-300).
         // Nor does any import end that of a deep branch: the fetch of its blocks ends it, or their import
         val keepsTheBranch =
-          (blockchainWriter.holdsStateInPlace && importType != DefaultBlockImport) || deepBranch.isDefined
+          importType != DefaultBlockImport || deepBranch.isDefined
         val ended = state.notImportingBlocks().withoutDeferredBatches()
         val newState = if keepsTheBranch then ended else ended.branchResolved()
         newBehavior match
@@ -1204,47 +1102,26 @@ final private class BlockImporterLogic(
     // on every connected peer).
     val blockNum = blocksToRetry.head.number.value
     val consecutiveExhausts = exhausts.increment()
-    val missingHashStr = pendingStateNodeHash.map(ByteStringUtils.hash2string).getOrElse("<unknown>")
 
-    if consecutiveExhausts >= BlockImporter.StuckEscapeThreshold && !blockchainWriter.holdsStateInPlace then
-      // Multiple consecutive exhausts mean peers genuinely don't have our parent state and
-      // never will (we're far behind their snap-serve window). The only recovery is to re-pivot
-      // via SNAP (SyncController does so even with do-snap-sync off). Reset our local counter so
-      // we don't re-fire if SyncController bounces us back to regular sync. Nothing caps how often
-      // this cycle repeats (the SNAP↔fast escape hatch that used to was removed with fast sync);
-      // each SNAP re-sync starts from a pivot above the block we were stuck on.
-      log.error(
-        "Regular sync stuck on block {} after {} consecutive state-node exhausts (missing {}); requesting SNAP re-sync",
-        blockNum,
-        consecutiveExhausts,
-        missingHashStr
-      )
-      exhausts.reset()
-      pendingStateNodeHash = None
-      pendingFetchPosition = None
-      supervisor ! SyncProtocol.RegularSyncStuck(blockNum, missingHashStr)
-      // Don't transition further — SyncController will PoisonPill regular sync.
-      Behaviors.same
-    else
-      // On the unified layout RegularSyncStuck is ignored by the controller (the escalation gives the state up, and
-      // only when it is told): at the threshold the hole is told to its feed, once for each tip, and the import
-      // is tried again at the back-off's pace as after any exhaust, not in the resolving loop (forge, B-291).
-      if consecutiveExhausts >= BlockImporter.StuckEscapeThreshold then escalateUnrepairedHole(blocksToRetry)
-      log.error(
-        "State node recovery failed after max retries for block {} (consecutive exhausts: {}/{}) — backing off {}s before retry",
-        blockNum,
-        consecutiveExhausts,
-        BlockImporter.StuckEscapeThreshold,
-        BlockImporter.exhaustBackoff.toSeconds
-      )
-      fetcher ! BlockFetcher.InvalidateBlocksFrom(
-        blockNum,
-        "state node unrecoverable after max retries",
-        shouldBlacklist = false
-      )
-      // Don't self ! PickBlocks — that would immediately retry the same block.
-      timers.startTimerWithFixedDelay(RetryKey, SyncRetryTick, BlockImporter.exhaustBackoff)
-      running(state)
+    // At the threshold the hole is told to the escalation's feed, once for each tip (the escalation gives the state up,
+    // and only when it is told), and the import is tried again at the back-off's pace as after any exhaust, not in the
+    // resolving loop (forge, B-291).
+    if consecutiveExhausts >= BlockImporter.StuckEscapeThreshold then escalateUnrepairedHole(blocksToRetry)
+    log.error(
+      "State node recovery failed after max retries for block {} (consecutive exhausts: {}/{}) — backing off {}s before retry",
+      blockNum,
+      consecutiveExhausts,
+      BlockImporter.StuckEscapeThreshold,
+      BlockImporter.exhaustBackoff.toSeconds
+    )
+    fetcher ! BlockFetcher.InvalidateBlocksFrom(
+      blockNum,
+      "state node unrecoverable after max retries",
+      shouldBlacklist = false
+    )
+    // Don't self ! PickBlocks — that would immediately retry the same block.
+    timers.startTimerWithFixedDelay(RetryKey, SyncRetryTick, BlockImporter.exhaustBackoff)
+    running(state)
 
   /** Tells the escalation's feed of a hole the importer could not fill (see [[ConsensusAdapter.holeNotRepaired]]).
     * Under the import lock, off the actor: the feed reads the head's weight and is told one import at a time.
@@ -1294,7 +1171,7 @@ final private class BlockImporterLogic(
           blocksToRetry.head.number
         )
         // repairFetched, not a blind upsert (#1692): see the late-arriving case above.
-        val outcome = repairFetched(hash, node, blocksToRetry.head.number.value)
+        val outcome = repairFetched(hash, node)
         outcome.foreach(o => log.debug("Missing state node {}: {}", ByteStringUtils.hash2string(hash), o))
         if outcome.exists(BlockImporter.declined) then repairDeclines += 1 else repairDeclines = 0
         // Also save as contract code — if this was a code fetch, the hash is the codeHash
@@ -1750,28 +1627,6 @@ final private class BlockImporterLogic(
                   NonEmptyList(notImportedBlocks.head, notImportedBlocks.tail),
                   alreadyExhausted = paths.isEmpty
                 )
-              // not on the unified layout (spec 018 C5a part 10, forge): the controller ignores a bulk recovery there,
-              // and the import would wait with no fetch in flight; code is fetched one hash at a time below
-              case e: MissingCodeException
-                  if !blockchainWriter.holdsStateInPlace && SyncController.bulkCodeRecoveryAllowed(
-                    blockchainReader.isSnapSyncDone,
-                    blockchainReader.bulkBytecodeRecoveryFailures
-                  ) && BlockImporter.claimBulkCodeRecovery(e.hash) =>
-                // Enough distinct missing codes in this process (see BulkCodeRecoveryAfterMisses) to show they are not
-                // alone. Hand off to SyncController, which stops regular sync, runs the bytecode recovery scan and fetches
-                // every gap in batches, then restarts regular sync. This importer waits to be stopped.
-                val failedBlock = notImportedBlocks.head
-                log.error(
-                  "Missing contract code {} for account {} during import of block {}, with {} distinct misses so far: " +
-                    "requesting bulk bytecode recovery (scan of the SNAP state trie, batched GetByteCodes) instead of " +
-                    "fetching one hash at a time",
-                  ByteStringUtils.hash2string(e.hash),
-                  ByteStringUtils.hash2string(e.accountAddress),
-                  failedBlock.number,
-                  BlockImporter.BulkCodeRecoveryAfterMisses
-                )
-                supervisor ! SyncProtocol.MissingCodeNeedsBulkRecovery(failedBlock.number.value, e.hash)
-                ResolvingMissingNode(NonEmptyList(failedBlock, notImportedBlocks.tail))
               case e: MissingCodeException =>
                 // An account in the block's state has a codeHash whose bytecode this node never stored. Missing data,
                 // not an invalid block: fetch it over SNAP GetByteCodes (served by every snap-capable peer, ETH68+)
@@ -2178,15 +2033,14 @@ final private class BlockImporterLogic(
           .BlockImportError(s"import failure x$strikes on block ${failedBlock.header.hashAsHexString}")
       )
     if strikes >= ForkDetectThreshold && forkRecoveredFor.contains(failedBlock.hash.value) then
-      // only on the unified state layout: nothing was rewound, so this is the same failure again
+      // nothing was rewound, so this is the same failure again
       log.error(
         "[SYNC-FORK] Block {} (hash={}) still fails after a fork recovery was made for it: no other is made " +
           "for it. Its strikes start again",
         failedBlock.number,
         failedBlock.header.hashAsHexString
       )
-      // so that the peer that serves it is dropped again at the third, as on the hash layout, where the
-      // strikes start again at every recovery (forge)
+      // so that the peer that serves it is dropped again at the third (forge)
       unknownParentStrikes -= failedBlock.hash.value
     else if strikes >= ForkDetectThreshold then
       val ourHashAtHeight = blockchainReader
@@ -2228,23 +2082,14 @@ final private class BlockImporterLogic(
     *
     * A stored entry that does not decode, or fails its hash, reads as a missing node (`CorruptNodeException`), but that
     * type is gone by the time it gets here: the trie and the world state rewrap it with a position and an account. So
-    * this runs for every missing node, and it is safe to: `deleteBadNode` reads the entry again itself (under the
-    * commit lock, where the store has one) and removes only bytes that fail keccak, and an absent entry is
-    * `NoLongerBad`. It runs before any escalation, so a re-SNAP after exhausted fetches never upserts over the junk,
-    * which basic pruning's upsert would keep. A store that cannot delete, or a read that fails, leaves the fetch to go
-    * ahead as before.
-    *
-    * On the unified layout it is `deleteBadNodeAt`, by the position the exception named (spec 018 C5b): judged under
-    * the state lock against the anchor's root, and a node that decodes is never deleted. With no position it deletes
-    * nothing there: the hash-keyed store is not the one that layout reads.
+    * this runs for every missing node, and it is safe to: it is `deleteBadNodeAt`, by the position the exception named
+    * (spec 018 C5b), which reads the entry again itself, judged under the state lock against the anchor's root, and a
+    * node that decodes is never deleted. With no position it deletes nothing. A read that fails leaves the fetch to go
+    * ahead.
     */
   private def deleteIfCorrupt(hash: ByteString, blockNumber: BigInt, position: Option[PositionKey]): Unit =
     val deletion: Option[BadEntryDelete] =
-      try
-        if blockchainWriter.holdsStateInPlace then
-          for repairs <- blockchainWriter.positionRepairs; at <- position yield repairs.deleteBadNodeAt(at, hash)
-        else if stateStorage.canRepairNodes then Some(stateStorage.deleteBadNode(hash, () => true))
-        else None
+      try for repairs <- blockchainWriter.positionRepairs; at <- position yield repairs.deleteBadNodeAt(at, hash)
       catch
         case NonFatal(e) =>
           log.error(
@@ -2263,39 +2108,35 @@ final private class BlockImporterLogic(
         )
       case _ => ()
 
-  /** Writes a state node the fetcher brought, and says what the store made of it. None where nothing is written to the
-    * trie store: a code fetch, which is stored by the caller under its hash, or (on the unified layout) a node fetched
-    * for no position.
-    *
-    * On the unified layout it is `repairNodeAt` at the position the missing-node exception named (spec 018 C5b,
-    * data-model 7.5): under the state lock, with the anchor compare-and-set, one point write. It runs on the actor's
-    * thread, holds the lock for the walk from the root to the position (about two dozen point reads on mainnet) and one
-    * write, and waits for a move of the head under way. Elsewhere it is `repairNode`, as before: a node already there
-    * and valid is left as it is.
-    */
   /** Saves a state node no wait is taken by, so the next import finds it in storage. */
   private def saveLateNode(nodes: Seq[ByteString]): Unit =
     val node = nodes.head
     val hash = kec256(node)
     log.info("Saving late-arriving fetched state node {}", ByteStringUtils.hash2string(hash))
     // repairFetched, not a blind upsert (#1692): a node already there and valid is left as it is.
-    repairFetched(hash, node, blockchainReader.getBestBlockNumber).foreach { outcome =>
+    repairFetched(hash, node).foreach { outcome =>
       log.debug("Late-arriving state node {}: {}", ByteStringUtils.hash2string(hash), outcome)
     }
     // Also save as contract code in case this was a bytecode fetch
     try evmCodeStorage.put(hash, node).commit()
     catch case _: Exception => ()
 
-  private def repairFetched(hash: ByteString, node: ByteString, blockNumber: BigInt): Option[RepairOutcome] =
-    if !blockchainWriter.holdsStateInPlace then Some(stateStorage.repairNode(hash, node.toArray, blockNumber))
-    else
-      for
-        repairs <- blockchainWriter.positionRepairs
-        position <- pendingFetchPosition
-        expected <- pendingStateNodeHash
-      yield
-      // Bytes that are not the node asked for are no repair of that position
-      if expected != hash then RepairOutcome.Rejected else repairs.repairNodeAt(position, expected, node.toArray)
+  /** Writes a state node the fetcher brought, and says what the store made of it. None where nothing is written: a code
+    * fetch, which is stored by the caller under its hash, or a node fetched for no position.
+    *
+    * It is `repairNodeAt` at the position the missing-node exception named (spec 018 C5b, data-model 7.5): under the
+    * state lock, with the anchor compare-and-set, one point write. It runs on the actor's thread, holds the lock for
+    * the walk from the root to the position (about two dozen point reads on mainnet) and one write, and waits for a
+    * move of the head under way.
+    */
+  private def repairFetched(hash: ByteString, node: ByteString): Option[RepairOutcome] =
+    for
+      repairs <- blockchainWriter.positionRepairs
+      position <- pendingFetchPosition
+      expected <- pendingStateNodeHash
+    yield
+    // Bytes that are not the node asked for are no repair of that position
+    if expected != hash then RepairOutcome.Rejected else repairs.repairNodeAt(position, expected, node.toArray)
 
   /** Accounting for the validated prefix of a batch whose later block hit a missing node: those blocks are adopted, so
     * they are imported like any other (strikes cleared, the pool and new-head subscribers told, progress reported) and
@@ -2811,10 +2652,9 @@ final private class BlockImporterLogic(
         // with them, and core-geth offers only side blocks as uncles. A batch that is this node's chain whole offers
         // nothing.
         blocks.toList.drop(canonicalPrefixLength(blocks)).headOption.foreach(b => ommersPool ! AddOmmers(b.header))
-        // On the unified layout the blocks of a branch that is not taken are not stored, so the batch that follows
-        // hangs from a block this node does not know: remembered here, it is weighed with what follows (B-300 f). The
-        // one guard of the memo: elsewhere nothing is remembered, so nothing is found.
-        if blockchainWriter.holdsStateInPlace && !branchResolution.followsConsensusLayer then
+        // The blocks of a branch that is not taken are not stored, so the batch that follows hangs from a block this
+        // node does not know: remembered here, it is weighed with what follows (B-300 f).
+        if !branchResolution.followsConsensusLayer then
           val headers = blocks.map(_.header)
           branchResolution.notTaken(headers).foreach(branchesNotTaken.remember)
           // No fork choice was made where a block of this node's chain above the SNAP pivot is not stored (B-395, B-407),
@@ -2976,19 +2816,17 @@ final private class BlockImporterLogic(
     }.size
 
   /** Check if a block's transactions touch any contract whose code is missing from local storage. Returns the codeHash
-    * of the first missing contract found.
+    * of the first missing contract found. The accounts are read from the state the block is executed on, its parent's,
+    * by the parent's header: a block that failed is not stored, and its number may name a block of another branch.
     */
   private def findMissingContractCode(block: Block): Option[ByteString] =
-    // Use the parent block number — execution starts from the parent's state root.
-    // The failing block hasn't been imported yet, so its state root doesn't exist locally.
-    val parentBlockNumber = block.header.number - 1
+    lazy val parent = blockchainReader.getBlockHeaderByHash(block.header.parentHash)
     block.body.transactionList.iterator
       .flatMap { stx =>
         stx.tx.receivingAddress.flatMap { address =>
           try
-            // Look up the account directly via blockchainReader
-            blockchainReader
-              .getAccount(blockchainReader.getBestBranch, address, parentBlockNumber.value)
+            parent
+              .flatMap(blockchainReader.accountAt(_, address))
               .flatMap { account =>
                 if account.codeHash != Account.EmptyCodeHash then
                   evmCodeStorage.get(account.codeHash.value) match
@@ -3003,11 +2841,12 @@ final private class BlockImporterLogic(
                 else None
               }
           catch
+            // "cannot judge" becomes "none missing" here: what protects the block is execution's MissingCodeException
             case ex: Exception =>
               log.warning(
-                "Failed to check contract code for {} at block {}: {}",
+                "Failed to check contract code for {} in the parent state of block {}: {}",
                 address,
-                parentBlockNumber,
+                block.header.number,
                 ex.getMessage
               )
               None
@@ -3037,9 +2876,8 @@ final private class BlockImporterLogic(
         blockchainReader = blockchainReader,
         blacklist = blacklist,
         syncConfig = syncConfig,
-        // on the unified state layout no block is taken off the chain here: the resolver only finds the common block
-        discardGuard =
-          Option.unless(blockchainWriter.holdsStateInPlace)(hashLayoutDiscardGuard(capturedBest, snapPivot)),
+        // no block is taken off the chain here: the resolver only finds the common block
+        discardGuard = None,
         passOver = deepBranchPeers.passedOver(_).isDefined
       )
     )
@@ -3048,38 +2886,6 @@ final private class BlockImporterLogic(
     ctx.watchWith(resolverRef, BranchResolverStopped(resolverRef))
     resolverRef ! FastSyncBranchResolverActor.StartBranchResolver
     resolvingFork(failedBlockNumber, beyondTheFetch, capturedBest, snapPivot, state, resolverRef)
-
-  /** What the resolver checks on the hash layout before it takes this node's blocks off the chain (B-298):
-    *   - the common block lies no deeper than the floor the blind rewind goes to, `MaxForkAncestryDepth` below the head
-    *     and never below the SNAP pivot, where this node has no state to execute a branch on. One bound for both ways a
-    *     fork recovery rewinds on this layout; core-geth refuses an ancestor below its own floor in the same way;
-    *   - the peer's branch is the one the import would take by the fork choice's rule:
-    *     `BranchResolution.resolveBranchByTheRule`, weight and MESS. A tie only a coin would decide discards nothing
-    *     (forge B1): a coin is worth a head move, not this node's blocks. Not on a chain that follows a consensus
-    *     layer, whose branches all weigh the same: there the branch is not weighed here, as before.
-    */
-  private def hashLayoutDiscardGuard(
-      capturedBest: BigInt,
-      snapPivot: BigInt
-  ): FastSyncBranchResolverActor.DiscardGuard =
-    val weighsByWork = !branchResolution.followsConsensusLayer
-    FastSyncBranchResolverActor.DiscardGuard(
-      deepestCommonBlock = (capturedBest - MaxForkAncestryDepth).max(snapPivot),
-      // by the rule alone: a tie a coin would decide takes none of this node's blocks off the chain, and no coin is
-      // tossed for headers the resolver has not validated (forge B1, W1)
-      heavier = Option.when(weighsByWork)(branchResolution.discardsFor),
-      // the discard is made under the import lock, as the rewind that follows it is (B-012)
-      importLock = importLock,
-      // below the floor (B-346; the user's decision of 2026-11-18): weighed from the common block, and escalated to a
-      // SNAP re-sync if it is the heavier. Proof of work only, as the weighing above
-      beyondReach = Option.when(weighsByWork)(
-        FastSyncBranchResolverActor.BeyondReach(
-          maxHeaders = MaxBranchHeadersFetched,
-          verdict = deepForkWeight.verdict,
-          escalatedAt = escalatedBeyondReachAt
-        )
-      )
-    )
 
   /** The weighing of a branch below the floor (B-346): the fork choice's rules over stored weights, MESS where the
     * chain has it, and the header validation of an import.
@@ -3104,46 +2910,6 @@ final private class BlockImporterLogic(
       forkChoice = consensus.powForkChoice
     )
 
-  /** The common block a heavier branch below the floor was escalated for (B-346), by hash: the escalation is asked for
-    * once per fork, and the sync controller owns it after that (it re-SNAPs, or schedules one under its back-off). Read
-    * and written on the actor's thread only.
-    */
-  private var escalatedBeyondReachAt: Option[ByteString] = None
-
-  /** A heavier branch leaves this chain below the floor (B-346): nothing is rewound, and this node's state is given up
-    * for a SNAP re-sync through the hash layout's escape, `RegularSyncStuck` (the route a fork recovery with no header
-    * at its floor takes). Once per fork; the fetcher goes on from the head until the controller stops regular sync.
-    */
-  private def escalateHeavierBeyondReach(heavier: FastSyncBranchResolverActor.BranchHeavierBeyondReach): Unit =
-    val best = bestKnownBlockNumber
-    unknownParentStrikes = Map.empty
-    if escalatedBeyondReachAt.contains(heavier.commonHash) then
-      log.warning(
-        "[SYNC-FORK] The heavier chain that leaves this node's at block {} was handed to the sync controller for a " +
-          "SNAP re-sync already: not asked again. Nothing is rewound; the fetcher goes on from the head {}",
-        heavier.commonBlock,
-        best
-      )
-    else
-      escalatedBeyondReachAt = Some(heavier.commonHash)
-      log.error(
-        s"[SYNC-FORK] Peer ${heavier.masterPeer.id}'s chain leaves this node's at block ${heavier.commonBlock} " +
-          s"(${ByteStringUtils.hash2string(heavier.commonHash)}), ${best - heavier.commonBlock} block(s) below the " +
-          s"head $best, deeper than a fork recovery rewinds ($MaxForkAncestryDepth), and it is the heavier " +
-          s"(${heavier.weighed} header(s) weighed). Nothing is rewound: this node's state is given up for a SNAP re-sync"
-      )
-      supervisor ! SyncProtocol.RegularSyncStuck(
-        heavier.commonBlock,
-        s"a heavier chain leaves this one at block ${heavier.commonBlock}, below the fork recovery floor",
-        // the re-SNAP is held to the branch, and the index above the common block is taken from it (B-351)
-        branch = heavier.firstOfBranch.map(first => GivenUpBranch(first.number.value, first.hash.value))
-      )
-    fetcher ! BlockFetcher.InvalidateBlocksFrom(
-      best + 1,
-      "SYNC-FORK: a heavier chain below the floor is escalated",
-      shouldBlacklist = false
-    )
-
   private def resolvingFork(
       failedBlockNumber: BigInt,
       beyondTheFetch: Option[BranchBeyondTheFetch],
@@ -3151,27 +2917,25 @@ final private class BlockImporterLogic(
       snapPivot: BigInt,
       state: ImporterState,
       resolver: TypedActorRef[FastSyncBranchResolverActor.Command],
-      // On the unified state layout only: the resolver's answer, held while the import that started the recovery is
-      // still running. The common block when it found one, none when it did not. That import sends the fetcher back
-      // to the block that failed as it ends, and its end clears the branch being resolved: acted on before it, the
-      // answer would be undone by both, and the block that failed would be fetched again and recovered for no more
-      // (forge). The hash layout has already rewound by then, and acts at once as it always has. The common block comes
-      // with the peer it was found against (B-300 g).
+      // The resolver's answer, held while the import that started the recovery is still running: the common block when it
+      // found one, none when it did not. That import sends the fetcher back to the block that failed as it ends, and its
+      // end clears the branch being resolved: acted on before it, the answer would be undone by both, and the block that
+      // failed would be fetched again and recovered for no more (forge). The common block comes with the peer it was
+      // found against (B-300 g).
       held: Option[Option[(BigInt, Peer)]] = None
   ): Behavior[Command] =
-    def holds: Boolean = blockchainWriter.holdsStateInPlace
     // the answer, acted on: with the common block, or with none
     def actOn(answer: Option[(BigInt, Peer)], state: ImporterState): Behavior[Command] = answer match
       case Some((lca, masterPeer)) =>
         fetchFromTheCommonBlock(lca, masterPeer, failedBlockNumber, beyondTheFetch, capturedBest, snapPivot, state)
       case None =>
-        blindRewind(capturedBest, snapPivot, state.withoutDeferredBatches())
+        fetchFromBelowTheHead(capturedBest, snapPivot, state.withoutDeferredBatches())
     Behaviors.receiveMessage {
       // an answer is held already: the resolver's stop after it says nothing more
       case BranchResolverStopped(stopped) if stopped == resolver && held.isDefined => Behaviors.same
 
       // the peer the common block was found against is kept: the branch's headers are that peer's (B-300 g)
-      case BranchResolverMsg(FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, masterPeer)) if holds =>
+      case BranchResolverMsg(FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, masterPeer)) =>
         if state.importing then
           resolvingFork(
             failedBlockNumber,
@@ -3184,45 +2948,11 @@ final private class BlockImporterLogic(
           )
         else actOn(Some((lca, masterPeer)), state)
 
-      case BranchResolverMsg(FastSyncBranchResolverActor.BranchResolutionFailed(_)) if holds && state.importing =>
+      case BranchResolverMsg(FastSyncBranchResolverActor.BranchResolutionFailed(_)) if state.importing =>
         resolvingFork(failedBlockNumber, beyondTheFetch, capturedBest, snapPivot, state, resolver, Some(None))
 
-      case BranchResolverStopped(stopped) if stopped == resolver && holds && state.importing =>
+      case BranchResolverStopped(stopped) if stopped == resolver && state.importing =>
         resolvingFork(failedBlockNumber, beyondTheFetch, capturedBest, snapPivot, state, resolver, Some(None))
-
-      case BranchResolverMsg(resolved @ FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, _)) =>
-        blockchainReader.getBlockHeaderByNumber(lca) match
-          case Some(lcaHeader) =>
-            log.info(
-              "SYNC-FORK: branch resolver found LCA at {} — rewinding canonical chain from {}",
-              lca,
-              capturedBest
-            )
-            // Every exit rewinds the fetcher (or escalates to SNAP), so a batch deferred before recovery is stale.
-            rewindUnderTheImportLock(
-              lca,
-              lcaHeader.hash,
-              capturedBest,
-              resolved.discarded,
-              "SYNC-FORK branch-resolver rollback",
-              state.withoutDeferredBatches()
-            )
-          // the resolver took this node's blocks above the common block off the chain for a branch it weighed: the
-          // head is there already, and nothing below it is taken for a branch no one weighed (B-347)
-          case None if rewindsOnlyWeighed =>
-            goOnFromTheHead(
-              s"the common block $lca the resolver discarded down to has no header here: nothing is rewound",
-              state.withoutDeferredBatches()
-            )
-          case None =>
-            log.warning("SYNC-FORK: no header at resolver LCA {} — falling back to blind rewind", lca)
-            blindRewind(capturedBest, snapPivot, state.withoutDeferredBatches())
-
-      // the hash layout (B-346): a heavier chain leaves this one below the floor. Nothing was taken off this chain and
-      // nothing is rewound: the state is given up for a SNAP re-sync, once per fork
-      case BranchResolverMsg(heavier: FastSyncBranchResolverActor.BranchHeavierBeyondReach) =>
-        escalateHeavierBeyondReach(heavier)
-        running(state.withoutDeferredBatches())
 
       // T362 (#2497): only peers passed over for a while are there to resolve with. Nothing is rewound, and the resolver
       // does not wait for them, since no block is taken in meanwhile, its miner's own among them: the fork is met again
@@ -3236,38 +2966,14 @@ final private class BlockImporterLogic(
           state.withoutDeferredBatches()
         )
 
-      // the hash layout's refusals (B-298): the master peer's chain leaves this one too deep, or its branch is not the
-      // heavier. Nothing was taken off this chain and nothing is rewound now: the fetcher goes on from the head, and
-      // the peer, blacklisted by the resolver, is not asked again for the same branch
-      case BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolutionFailed(
-              notFollowed: FastSyncBranchResolverActor.BranchResolutionFailed.BranchNotFollowed
-            )
-          ) if !holds =>
-        goOnFromTheHead(s"the master peer's chain is not followed ($notFollowed)", state.withoutDeferredBatches())
-
-      // B-347: on the hash layout of a chain that chooses by work, a resolution that ends with no branch weighed takes
-      // nothing off this chain, as core-geth's downloader sets no head back when its search for the common block
-      // fails (`findAncestor` is read-only). The resolver itself refuses, and blames the peer, where it does
-      case BranchResolverMsg(FastSyncBranchResolverActor.BranchResolutionFailed(failure)) if rewindsOnlyWeighed =>
-        goOnFromTheHead(s"the branch resolver failed ($failure): nothing is rewound", state.withoutDeferredBatches())
-
       case BranchResolverMsg(FastSyncBranchResolverActor.BranchResolutionFailed(_)) =>
-        log.warning("SYNC-FORK: branch resolver failed — falling back to 128-block blind rewind")
-        blindRewind(capturedBest, snapPivot, state.withoutDeferredBatches())
-
-      // a resolver that stopped without an answer (a failure inside it, its discard's among them) weighed nothing this
-      // importer can act on: as a failed resolution, B-347 included
-      case BranchResolverStopped(stopped) if stopped == resolver && rewindsOnlyWeighed =>
-        goOnFromTheHead(
-          "the branch resolver stopped without an answer: nothing is rewound",
-          state.withoutDeferredBatches()
-        )
+        log.warning("SYNC-FORK: branch resolver failed: the fetcher goes back from the head")
+        fetchFromBelowTheHead(capturedBest, snapPivot, state.withoutDeferredBatches())
 
       case BranchResolverStopped(stopped) if stopped == resolver =>
         // Stopped without an answer (a failure inside it): what a failed resolution does.
-        log.warning("SYNC-FORK: branch resolver stopped without an answer — falling back to 128-block blind rewind")
-        blindRewind(capturedBest, snapPivot, state.withoutDeferredBatches())
+        log.warning("SYNC-FORK: branch resolver stopped without an answer: the fetcher goes back from the head")
+        fetchFromBelowTheHead(capturedBest, snapPivot, state.withoutDeferredBatches())
 
       case ImportDone(_, _) =>
         // The import that raised StartForkRecovery sent it from inside its own IO (tryImportBlocks, FORK-DETECT), so
@@ -3827,18 +3533,6 @@ final private class BlockImporterLogic(
         case _ => ()
     goOnFromTheHead(s"the fetch of a deep branch ended (${ended.fold("-")(_.toString)})", state.branchResolved())
 
-  /** Whether a SYNC-FORK on this importer takes this node's blocks off the chain only for a branch weighed the heavier
-    * (B-347): the hash layout of a chain that chooses by work, where the resolver weighs the branch (B-298) or refuses
-    * it. A resolution that ends with nothing weighed rewinds nothing there, as core-geth's downloader sets no head back
-    * when `findAncestor` fails: `findAncestor` is read-only, `syncWithPeer` returns its error with no rollback, and
-    * `LegacySync` drops the peer for it (`errInvalidAncestor`, `errBadPeer`, `errTimeout` among others).
-    *
-    * Not on the unified layout, whose fork recovery moves no state (spec 018 C4e part 6), nor on a chain that follows a
-    * consensus layer, whose branches the resolver does not weigh: the blind rewind stays there, as before (beacon's).
-    */
-  private def rewindsOnlyWeighed: Boolean =
-    !blockchainWriter.holdsStateInPlace && !branchResolution.followsConsensusLayer
-
   /** A fork recovery that moves nothing: the fetcher goes on from the head, no peer is blamed here (the resolver blames
     * the one its refusal is for), and the strikes start over, so that the next recovery comes only from blocks fetched
     * after this one.
@@ -3850,159 +3544,32 @@ final private class BlockImporterLogic(
     fetcher ! BlockFetcher.InvalidateBlocksFrom(best + 1, s"SYNC-FORK: $why", shouldBlacklist = false)
     running(state)
 
-  /** The fork recovery's rewind when no common block was found, then `state`: in `running`, or in [[rewinding]] until
-    * the hash layout's rewind, made under the import lock, has landed.
+  /** No common block was found: the fetcher goes back [[BlockImporter.MaxForkAncestryDepth]] below the head, never
+    * below the SNAP pivot, and nothing is written (spec 018 C4e part 6). A fork deeper than that is refused by the
+    * reorganisation when its blocks arrive.
     */
-  private def blindRewind(capturedBest: BigInt, snapPivot: BigInt, state: ImporterState): Behavior[Command] =
+  private def fetchFromBelowTheHead(capturedBest: BigInt, snapPivot: BigInt, state: ImporterState): Behavior[Command] =
     val floor = (capturedBest - MaxForkAncestryDepth).max(snapPivot)
-    if blockchainWriter.holdsStateInPlace then
-      // No common block was found: the fetcher goes back as far as the rewind would have, and nothing is written
-      // (spec 018 C4e part 6). A fork deeper than that is refused by the reorganisation when its blocks arrive.
-      unknownParentStrikes = Map.empty
-      if blockchainReader.getBlockHeaderByNumber(floor).isDefined then
-        log.warning(
-          "[SYNC-FORK] No common block was found: the fetcher goes back to block {}. The head stays at block {} " +
-            "(snapPivot={})",
-          floor,
-          capturedBest,
-          snapPivot
-        )
-        fetcher ! BlockFetcher.InvalidateBlocksFrom(
-          floor + 1,
-          "SYNC-FORK: fetch from below the head",
-          shouldBlacklist = false
-        )
-      else
-        log.error(
-          "[SYNC-FORK] No common block was found and this node has no header at height {}: nothing is fetched again " +
-            "and nothing moved",
-          floor
-        )
-      running(state)
-    else blindRewindOnTheHashLayout(capturedBest, snapPivot, floor, state)
-
-  private def blindRewindOnTheHashLayout(
-      capturedBest: BigInt,
-      snapPivot: BigInt,
-      floor: BigInt,
-      state: ImporterState
-  ): Behavior[Command] =
-    blockchainReader.getBlockHeaderByNumber(floor) match
-      case Some(floorHeader) =>
-        log.warning(
-          "SYNC-FORK: blind rewind from {} to {} (snapPivot={})",
-          capturedBest,
-          floor,
-          snapPivot
-        )
-        rewindUnderTheImportLock(floor, floorHeader.hash, capturedBest, Nil, "SYNC-FORK rollback", state)
-      case None =>
-        log.warning(
-          "SYNC-FORK: no header at fork recovery floor bno={} — escalating to SNAP re-sync",
-          floor
-        )
-        supervisor ! SyncProtocol.RegularSyncStuck(floor, s"no header at fork recovery floor $floor")
-        running(state)
-
-  /** The hash layout's SYNC-FORK rewind to `target`, made under the import lock (B-012), then `state` once it has
-    * landed ([[rewinding]]).
-    *
-    * The rewind moves the best block and the index down. Under [[CanonicalHeadLock]] alone (B-511) it was serialised
-    * with the fork choice and with each commit of an import, but not with the import as a whole: an import weighs its
-    * batch against the head under the import lock and commits after, so a rewind between the two took the head from
-    * under a batch weighed against it. Every import holds the import lock, and so does the branch resolver's discard
-    * that comes before this rewind; so does this. It is taken off the actor's thread, as an import takes it: the import
-    * that started the recovery may still hold it, and its end is told to this actor.
-    *
-    * Lock order: the import lock, then the head's lock (in [[BlockImporter.rewindCanonicalChain]]), as every import
-    * takes them. Nothing that holds the head's lock asks for the import lock: the Engine API never takes it.
-    *
-    * The fetcher is sent back once the rewind has landed, from where the rewind left the head; until then no import
-    * starts and no batch is picked, so nothing the fetcher served before the rewind is imported over it.
-    */
-  private def rewindUnderTheImportLock(
-      target: BigInt,
-      targetHash: BlockHash,
-      currentBest: BigInt,
-      discarded: Seq[(BigInt, ByteString)],
-      reason: String,
-      state: ImporterState
-  ): Behavior[Command] =
-    ctx.pipeToSelf(
-      importLock
-        .guardAs(s"the SYNC-FORK rewind to block $target")(
-          IO.blocking(fetchFromAfterTheRewind(rewindCanonicalChain(target, targetHash, currentBest, discarded), target))
-        )
-        .unsafeToFuture()
-    ) {
-      case Success(from)  => Rewound(from, reason)
-      case Failure(error) => RewindFailed(error)
-    }
-    rewinding(state)
-
-  /** Waiting for a SYNC-FORK rewind made under the import lock (B-012). Acts as [[resolvingFork]] does on everything
-    * but the rewind's end: no import starts, and no batch is picked.
-    */
-  private def rewinding(state: ImporterState): Behavior[Command] =
-    Behaviors.receiveMessage {
-      case Rewound(from, reason) =>
-        unknownParentStrikes = Map.empty
-        fetcher ! BlockFetcher.InvalidateBlocksFrom(from, reason, shouldBlacklist = false)
-        running(state)
-
-      case RewindFailed(error) =>
-        // Fail loudly, as a rewind that failed on this actor's thread did: RegularSync replaces the pipeline.
-        log.error(error, "SYNC-FORK: the rewind failed: {}", error.getMessage)
-        throw error
-
-      case ImportDone(_, _) =>
-        // The import that started the recovery ended before the rewind took the lock: as in `resolvingFork`, its
-        // NewBehavior is moot (the fetcher is rewound once the rewind lands), and only its state change is made.
-        exhaustedDuringImport = false
-        nodesDuringImport.foreach(saveLateNode)
-        nodesDuringImport = Vector.empty
-        rewinding(state.notImportingBlocks().branchResolved().withoutDeferredBatches())
-
-      case FetcherResponse(response) if endsTheDeepBranch(response) => Behaviors.same
-
-      case held: FollowDeepBranch => holdDeepBranch(held)
-
-      case wanted: AncestorBodiesWanted =>
-        fetchAncestorBodies(wanted)
-        Behaviors.same
-
-      case FetcherResponse(BlockFetcher.FetchedAncestorBodies(requested, bodies)) =>
-        ancestorBodiesFetched(requested, bodies)
-        Behaviors.same
-
-      case stored: AncestorBodiesStored =>
-        ancestorBodiesWritten(stored).foreach(blockHash => ancestorBodiesStoredFor = Some(blockHash))
-        Behaviors.same
-
-      case _ => Behaviors.same
-    }
-
-  /** Where the fetcher goes on from after a rewind to `target`: above it when the index was rewound there, and above
-    * the head as it is when it was not (B-511): a fork choice moved the head to another chain meanwhile, and the blocks
-    * above `target` are no longer the ones this node stands on.
-    */
-  private def fetchFromAfterTheRewind(rewound: Boolean, target: BigInt): BigInt =
-    if rewound then target + 1 else bestKnownBlockNumber + 1
-
-  private def rewindCanonicalChain(
-      target: BigInt,
-      targetHash: BlockHash,
-      currentBest: BigInt,
-      discarded: Seq[(BigInt, ByteString)]
-  ): Boolean =
-    BlockImporter.rewindCanonicalChain(
-      blockchainReader,
-      blockchainWriter,
-      reorgState,
-      target,
-      targetHash,
-      currentBest,
-      discarded
-    )
+    unknownParentStrikes = Map.empty
+    if blockchainReader.getBlockHeaderByNumber(floor).isDefined then
+      log.warning(
+        "[SYNC-FORK] No common block was found: the fetcher goes back to block {}. The head stays at block {} " +
+          "(snapPivot={})",
+        floor,
+        capturedBest,
+        snapPivot
+      )
+      fetcher ! BlockFetcher.InvalidateBlocksFrom(
+        floor + 1,
+        "SYNC-FORK: fetch from below the head",
+        shouldBlacklist = false
+      )
+    else
+      log.error(
+        "[SYNC-FORK] No common block was found and this node has no header at height {}: nothing is fetched again " +
+          "and nothing moved",
+        floor
+      )
+    running(state)
 
   private def bestKnownBlockNumber: BigInt = blockchainReader.getBestBlockNumber

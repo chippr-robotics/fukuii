@@ -586,40 +586,6 @@ class InvariantMarkerSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
     h.module.appStateStorage.hasSnapHealInvariant() shouldBe false
   }
 
-  it should "not stamp after a later look at the trie found something missing, though an earlier walk was clean" taggedAs UnitTest in {
-    val h = new Harness()
-    h.ready()
-    h.module.healingCleanWalkRoot.set(root)
-    h.call(_.stateHealingArms(ValidationMissingNodes(Seq(Seq(root) -> root))))
-    h.call(_.completeHealingWalkClean())
-    h.module.appStateStorage.hasSnapHealInvariant() shouldBe false
-  }
-
-  it should "not stamp after validation found something missing, even when its re-walk then finds nothing" taggedAs UnitTest in {
-    val h = new Harness()
-    h.ready()
-    h.module.healingCleanWalkRoot.set(root)
-    h.call(_.triggerHealingForMissingNodes(Seq(root)))
-    h.module.healingCleanWalkRoot.get() shouldBe null
-    h.call(_.stateHealingArms(ValidationMissingNodes(Seq.empty)))
-    h.call(_.completeHealingWalkClean())
-    h.module.appStateStorage.hasSnapHealInvariant() shouldBe false
-  }
-
-  // spec 022 review vault F2: validation walks every node, so it can contradict a stamp, from a stamped start too.
-  Seq(AppStateStorage.SnapHealInvariantVersion, "3").foreach { version =>
-    it should s"take a stamped marker (version $version), synced, when validation finds something missing" taggedAs UnitTest in {
-      val h = new Harness()
-      h.ready()
-      h.module.appStateStorage.put(Keys.SnapHealInvariant, version).commit()
-      h.module.healingCleanWalkRoot.set(root)
-      h.module.syncedRemovals.clear()
-      h.call(_.triggerHealingForMissingNodes(Seq(root)))
-      h.module.appStateStorage.get(Keys.SnapHealInvariant) shouldBe None
-      h.module.syncedRemovals.toSeq should contain(key(Keys.SnapHealInvariant))
-    }
-  }
-
   it should "forget an earlier coordinator's clean walk when it spawns a new one" taggedAs UnitTest in {
     val h = new Harness()
     h.ready()
@@ -659,20 +625,6 @@ class InvariantMarkerSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
     h.ready()
     h.module.healingDecidedRoot.set(root)
     h.call(_.startStateHealing())
-    h.module.healingDecidedRoot.get() shouldBe null
-  }
-
-  it should "forget the decision when a later look at the trie finds something missing" taggedAs UnitTest in {
-    val h = new Harness()
-    h.ready()
-    h.module.healingDecidedRoot.set(root)
-    h.call(_.stateHealingArms(ValidationMissingNodes(Seq(Seq(root) -> root))))
-    h.module.healingDecidedRoot.get() shouldBe null
-    h.module.healingDecidedRoot.set(root)
-    h.call(_.stateHealingArms(ValidationRewalkFailed("walk failed")))
-    h.module.healingDecidedRoot.get() shouldBe null
-    h.module.healingDecidedRoot.set(root)
-    h.call(_.triggerHealingForMissingNodes(Seq(root)))
     h.module.healingDecidedRoot.get() shouldBe null
   }
 
@@ -1181,7 +1133,8 @@ class InvariantMarkerControllerSpec
         ChainWeight.totalDifficultyOnly(genesis.difficulty.value),
         saveAsBestBlock = true
       )
-      val header = genesis.copy(number = BlockNumber(pivot), stateRoot = TrieRoot(root))
+      val header =
+        UnifiedHandOff.windowBelow(this, genesis.copy(number = BlockNumber(pivot), stateRoot = TrieRoot(root)))
       writer.storeBlock(Block(header, BlockBody.empty)).commit()
       appState
         .putSnapSyncAccountsComplete(true)
@@ -1211,7 +1164,8 @@ class InvariantMarkerControllerSpec
           system.classicSystem.scheduler,
           CacheBasedBlacklist.empty(100),
           parent.ref,
-          childFactories = childFactories
+          childFactories = childFactories,
+          handoff = Some(UnifiedHandOff.over(this))
         )
       )
       eventually(polled.get() should be >= 1)

@@ -2652,7 +2652,6 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
           this,
           messConfigOpt,
           forkChoiceManagerForSync,
-          reorgState = blockchain,
           txGossipGate = txGossipGate,
           peerScoringManager = Some(peerScoringManager),
           stateEscalation = stateEscalationPort,

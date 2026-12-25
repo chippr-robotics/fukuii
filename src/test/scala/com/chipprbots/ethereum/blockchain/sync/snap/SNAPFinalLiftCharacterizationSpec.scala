@@ -379,6 +379,7 @@ class SNAPFinalLiftCharacterizationSpec
       val snap = f.enterStorageResume(SNAPSyncConfig(deferredMerkleization = true))
       f.factories.chainSpawns.get() shouldBe 1
       // Deferred merkleization + storage force-completed: lazy-healing handoff, finalizeSnapSync.
+      f.placeRoot()
       snap ! SNAPSyncController.StorageRangeSyncForceCompleted
       f.parent.fishForMessage(10.seconds) {
         case SNAPSyncController.SnapSyncFinalized(Pivot) => FishingOutcomes.complete

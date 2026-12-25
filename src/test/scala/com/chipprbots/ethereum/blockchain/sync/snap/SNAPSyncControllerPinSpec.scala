@@ -8,7 +8,6 @@ import org.apache.pekko.actor.testkit.typed.scaladsl.ManualTime
 import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 import org.apache.pekko.actor.testkit.typed.scaladsl.TestProbe
 import org.apache.pekko.actor.typed.ActorRef
-import org.apache.pekko.util.ByteString
 
 import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.*
@@ -51,7 +50,7 @@ class SNAPSyncControllerPinSpec
   private val manualTime: ManualTime = ManualTime()(using system)
 
   private val Pivot = BigInt(10_000)
-  private val Root = ByteString(Array.fill(32)(0x11.toByte))
+  private val Root = PlacedRoots.root(0x11)
 
   /** A healing config whose forwarded values all differ from `TrieNodeHealingCoordinator.apply`'s defaults, so a spawn
     * site that dropped a forward (and fell back to the coordinator default) is caught field by field.
@@ -124,6 +123,7 @@ class SNAPSyncControllerPinSpec
   "SNAPSyncController download completion" should
     "#1371: skip healing (no healing coordinator) with deferred merkleization, a fresh cursor and storage force-completed" taggedAs UnitTest in (new Fixture:
       val snap: ActorRef[Command] = enterStorageRecovery(SNAPSyncConfig(deferredMerkleization = true))
+      PlacedRoots.place(storagesInstance.storages.flatSlotStorage.dataSource, Root)
       snap ! SNAPSyncController.StorageRangeSyncForceCompleted
       awaitProcessed(snap)
       factories.healingSpawns.get() shouldBe 0
@@ -174,7 +174,8 @@ class SNAPSyncControllerPinSpec
           system.classicSystem.scheduler,
           CacheBasedBlacklist.empty(100),
           parent.ref,
-          childFactories = factories
+          childFactories = factories,
+          handoff = Some(UnifiedHandOff.over(this))
         )
       )
 
@@ -201,7 +202,8 @@ class SNAPSyncControllerPinSpec
         ChainWeight.totalDifficultyOnly(genesis.difficulty.value),
         saveAsBestBlock = true
       )
-      val header = genesis.copy(number = BlockNumber(Pivot), stateRoot = TrieRoot(Root))
+      val header =
+        UnifiedHandOff.windowBelow(this, genesis.copy(number = BlockNumber(Pivot), stateRoot = TrieRoot(Root)))
       blockchainWriter.storeBlock(Block(header, BlockBody.empty)).commit()
 
     /** Route 1: a prior run finished accounts, bytecode and storage. `Start` takes the accounts-complete recovery

@@ -43,7 +43,7 @@ for work that has merged; a task done in part stays open and names what remains.
 | C6 | Merged; live gates in B-393 (T248 done; EG-6's Mordor half passed 2026-11-22) | #1936, #1937, #1938, #1940, #1942 | B-067; B-381, B-382, B-393 |
 | C7 | In progress: T248 rehearsal passed; EG-6's Mordor half passed (2026-11-22), its private net skipped; EG-12 ran 2026-11-25 to 26 with every node-side criterion passed, one harness-scored row awaiting the user's verdict (#2146); EG-4's 24 h follow passed (2026-11-28); EG-5's tool merged (#2180), its run pending on dev-node; EG-9's Sepolia half waits for a rerun after B-596 (#2176); EG-16's last run failed (B-597, B-598 fixed in #2177; B-608 in #2189), rerun pending; no soak build cut (T250) | #1969, #1972, #1974, #1975; #2146 (EG-12 harness), #2180 (EG-5 tool) | B-068, B-393; B-600, B-608 |
 | C8a | Two PRs. (a) The node starts on the unified layout only: merged (#2478). (b) T271 to T275, the deletions: `fix/b069-c8a-retire-publish-2`, ported onto the archive history index (B-1149) and record version 2 (B-1145), not merged. The owner's confirmation is relayed in `baselines/c8a-confirmation.md`; T270 is closed in the PR description. T276's EG-1 subset and T277 are open. Ephemery or Hoodi stands in for Sepolia (the owner, 2026-12-22) | #2478 | B-069 |
-| C8b | Not started; waits for C8a | — | B-070 |
+| C8b | In progress. Merged: T284's moves of the shared fixture, ledger, consensus and JSON-RPC suites to the unified layout (#2499, #2509). Written: `fix/b070-c8b-3-sync-leftovers-2`, the sync code a node cannot reach. T278 is answered; the deletions follow | #2499, #2509 | B-070 |
 | C9a | In progress: T293 and T329 done (2026-11-30); PR1 #2185, PR2 #2182 and PR3 #2192 merged (2026-11-30); PR4 #2195 (code) and #2196 (config) and PR5 #2198 merged (2026-12-01): **C9a's code is complete**; left: the live runs T313, T339, T340 and the DC-14 record T314; waits for nothing in C7 or C8 | #2156, #2181 (docs); #2185, #2182, #2192 | B-552 (also B-608, #2189) |
 | C9b | Not started; waits for C9a | — | B-552 |
 
@@ -1001,14 +1001,17 @@ publish reached it: the healed-node flush buffer and its tickets, the corrupt-en
    "EphemOnTheHashLayout|HashLayoutStorages|statePathLive: Boolean = false" src/test src/it` is the list: sync
    suites whose code still reads the hash store, comparisons of the two layouts, and cases of the hash layout's own. In
    `ledger/`: `ImportBatchAtomicitySpec`, `EngineReorgRefCountSpec`, `PowPrefixReimportRefCountSpec`,
-   `SyncForkRewindRefCountSpec`, `DesignatedPrefixPruningSpec` and `BlockImportGateSpec` build a reference-counted store by hand and stay until T280. Before they go, each outcome that is not a count (a batch
+   `DesignatedPrefixPruningSpec` and `BlockImportGateSpec` build a reference-counted store by hand and stay until T280. Before they go, each outcome that is not a count (a batch
    that stops leaves no part of a block; a stored block has its state) needs a case on the unified layout.
 2. **No caller in a node**, only in specs on the pinned layout: `RefCountTrust.withdrawAtSnapStart` and
    `withdrawAtPathPublish`; `SnapFinalization.finishOnTheHashLayout` (the `handoff = None` side); `StorageRecoveryActor`'s
    hash-layout body; `StateIngest.trieStore` and `getOrCreateMptStorage`.
+   **Done (2026-12-25)**, but for `StorageRecoveryActor`: B-376's rewrite by position would use its download, and the
+   wiring it runs under is open (B-396), so it is deferred whole.
 3. **Unreachable**: the state validation walk (`spawnAccountValidation`) and `triggerHealingForMissingNodes`. Every route
    into `validateState()` sets `healingValidatedRoot` first. `ValidationRewalkReachabilitySpec` pins it, so deleting
-   them changes no behaviour.
+   them changes no behaviour. **Done (2026-12-25)**; `StateValidator` itself stays until T281 for
+   `RecoveryScannersPositionSpec`, whose comparisons of the position scans are made on its hash store.
 4. **Hive, needs an upstream change** in chippr-robotics/hive (the owner, 2026-12-22: nothing goes to hive without a
    new ask; `hive/` must stay byte-identical to it). `hive/fukuii/fukuii.sh` still accepts `FUKUII_PATH_LIVE=0/false`,
    which the node then refuses at start, and its comment and `hive/README.md` still call the layout a guard that is off
@@ -1017,6 +1020,27 @@ publish reached it: the healed-node flush buffer and its tickets, the corrupt-en
    `handoff = None`, which only fixtures reach; `SyncController.logSnapStateRootDiagnostic`, which probes the hash store;
    `BlockImporter`'s location of a storage hole, which reads it; and `StorageRecoveryActor`, which refuses to run on the
    unified layout (B-376).
+   **Done (2026-12-25)** for the first two, and `BlockImporter`'s fork rewind, discard guard, re-SNAP escape, bulk code
+   recovery and repairs by hash went with them. **Left**, none of it needed before 1.0.0 (forge, 2026-12-25):
+   - **`BlockImporter`'s location of a storage hole** (`StorageHolePosition.locate`, the `stateStorage` parameter of
+     `BlockImporter` and `RegularSync`). It needs no decision and does not hold up T281: on a node its hash reads never
+     run. A hole with no position is a state fault before it reaches the importer (`ConsensusAdapter`,
+     `HeldStateIncomplete`), and one with a position is not looked for. It goes with T280 and T281, not before: it
+     deletes a main file, and the `RegularSyncSpec` cases on it count exhausted fetches, so they move
+     to located holes first.
+   - **`StorageRecoveryActor`**: it refuses to run on the unified layout; B-376's rewrite by position would use its
+     download, and B-396 decides its wiring.
+   - **`SyncController`'s recovery phase**, with its arms for `RegularSyncStuck` and `MissingCodeNeedsBulkRecovery`,
+     which nothing sends now, and its other `!onTheGuard` arms: B-396 decides the phase, and the arms go with T283.
+   - **`StateValidator`**: until T281, for `RecoveryScannersPositionSpec`, which compares the position scans with it.
+   - **`FastSyncBranchResolverActor`'s `DiscardGuard` and `BeyondReach`**: nothing passes them; no effect on a node.
+   - **`BlockchainWriter.setCanonicalChainHead`**: only specs call it; they move first (T284).
+   - **Healing's `QueueMissingNodes`**: only specs send it; they move first (T284).
+   - **The metrics `snapsync.validation.failures.total` and `snapsync.validation.missing.nodes.gauge`**: nothing
+     raises them now, so they read 0. Dashboards may name them, so they go with a changelog line.
+   - **`handoff` as an `Option`**: a node always has one; it is made plain when the flag goes (T283).
+   - **The comment in `conf/base/pekko.conf`** that still names the deleted validation walks: a `fix/*` branch may not
+     change `src/main/resources` (`scripts/snap-split/verify.sh`), so it goes with T282.
 
 ---
 
@@ -1052,7 +1076,7 @@ Alternative considered: keep the Hash scheme for ETC until a later gate (the ear
 Recommend: DELETE in C8b, the last slice, after the C7 gate; KEEP-AND-GUARD (the in-development flag) until then.
 ```
 
-- [ ] T278 **[user]** Confirm in writing, in the C8b PR description, that C8a has merged, EG-12 and the C7 report stand, and the deletion block above is approved. **No file is deleted before this confirmation.** Record it in `spec/baselines/c8b-confirmation.md`.
+- [x] T278 **[user]** Confirm in writing, in the C8b PR description, that C8a has merged, EG-12 and the C7 report stand, and the deletion block above is approved. **No file is deleted before this confirmation.** Record it in `spec/baselines/c8b-confirmation.md`. *(The owner's answer of 2026-12-25, relayed, is recorded there. The C7 report is not confirmed as standing: its open gates run on the final build.)*
 - [ ] T279 Apply the dead-code-review protocol to each target and record the verdict in the commit message: `ReferenceCountNodeStorage`, `CachedReferenceCountedStorage`, `FastSyncNodeStorage`, the three Hash classes of `StateStorage.scala`, the pruning caches, `getBackingStorage` and `getReadOnlyStorage` as state accessors. **[vault]**
 - [ ] T280 Delete `main/db/storage/ReferenceCountNodeStorage.scala` (520 lines), `main/db/storage/CachedReferenceCountedStorage.scala` (292), `main/db/storage/FastSyncNodeStorage.scala` (30; C5b removes only the importer's `saveNode` calls, which #1692 already moved to `repairNode`. `ReferenceCountedStateStorage.getReadOnlyStorage` and `.getNode` and the genesis load (`GenesisDataLoader.loadGenesisData`, through `ReadOnlyNodeStorage`) still write or read through it, so it goes with T281 and C3c's genesis commit, not before), and the Archive, ReferenceCounted and CachedReferenceCounted classes of `main/db/storage/StateStorage.scala` (about 350 lines). Also delete `main/db/storage/RefCountTrust.scala` and `PruningMetrics.scala` (#1692), and their AppState keys from `AppStateStorage.scala` (`state.refcounts.exact`, `snap.heal.auditForcedOnce`; dead keys in an old AppState are harmless, and the layout guard refuses an unmarked datadir anyway). **Retain** `SerializingMptStorage` over `ArchiveNodeStorage` over `EphemDataSource` for list tries and tests. **[vault] [forge]**
 - [ ] T281 Remove `getBackingStorage` and `getReadOnlyStorage` as state accessors from `main/db/components/Storages.scala` and every caller (the ratchet of `scripts/check-state-accessors.sh` must show no allow-list entry for them); delete the pruning caches in `main/db/storage/pruning/package.scala` and `main/db/storage/DecodedNodeCache.scala` paths that only served the Hash scheme.

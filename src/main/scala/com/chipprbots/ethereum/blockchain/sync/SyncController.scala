@@ -31,12 +31,10 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.StartPivo
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.StartRegularSyncBootstrap
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.StartRegularSyncBootstrapByHash
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapTaskFileCleanup
-import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTaskFile
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant
 import com.chipprbots.ethereum.consensus.ConsensusAdapter
-import com.chipprbots.ethereum.consensus.ReorgStateHandler
 import com.chipprbots.ethereum.consensus.engine.DesignatedHead
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.consensus.mess.MESSConfig
@@ -49,7 +47,6 @@ import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.FastSyncStateStorage
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
 import com.chipprbots.ethereum.db.storage.HealingFrontierStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
@@ -457,7 +454,6 @@ object SyncController:
       messConfig: Option[MESSConfig] = None,
       forkChoiceManagerOpt: Option[ForkChoiceManager] = None,
       externalSchedulerOpt: Option[Scheduler] = None,
-      reorgState: ReorgStateHandler = ReorgStateHandler.NoOp,
       txGossipGate: com.chipprbots.ethereum.transactions.TxGossipGate =
         com.chipprbots.ethereum.transactions.TxGossipGate.alwaysOpen,
       backgroundAuditEnabled: Boolean = BackgroundAudit.enabledInNodeConfig,
@@ -533,7 +529,6 @@ object SyncController:
           messConfig,
           forkChoiceManagerOpt,
           externalSchedulerOpt,
-          reorgState,
           txGossipGate,
           backgroundAuditEnabled,
           nodeConfig,
@@ -588,7 +583,6 @@ object SyncController:
       messConfig: Option[MESSConfig],
       forkChoiceManagerOpt: Option[ForkChoiceManager],
       externalSchedulerOpt: Option[Scheduler],
-      reorgState: ReorgStateHandler,
       // Closed while SNAP or state recovery runs (no complete state to validate a peer tx against), opened when
       // regular sync takes over; regular sync marks the node synced once it reaches the network's best block.
       txGossipGate: com.chipprbots.ethereum.transactions.TxGossipGate,
@@ -2739,44 +2733,6 @@ object SyncController:
       handoffSampleFailures.handedOff() // B-304: the samples are counted since the last hand-off
       handoffsHeldForExcluded.handedOff()
 
-    /** Log-only: compare the stored SNAP state root with the SNAP pivot header and report whether the trie is there. */
-    private def logSnapStateRootDiagnostic(): Unit =
-      def short(b: ByteString): String = b.take(8).toArray.map("%02x".format(_)).mkString
-      val snapStateRoot = appStateStorage.getSnapSyncStateRoot()
-      val bestBlockNum = appStateStorage.getBestBlockNumber()
-      val mptStorage = stateStorage.getReadOnlyStorage
-      def rootExists(root: ByteString): Boolean = mptStorage.holdsNode(root)
-      blockchainReader.getSnapSyncPivotBlock.flatMap(blockchainReader.getBlockHeaderByNumber) match
-        case None =>
-          log.info(
-            "SNAP state root diagnostic: stored snapStateRoot={}, no SNAP pivot header stored, bestBlock={}",
-            snapStateRoot.map(short).getOrElse("none"),
-            bestBlockNum
-          )
-        case Some(pivot) =>
-          val rootsMatch = snapStateRoot.contains(pivot.stateRoot.value)
-          log.info(
-            "SNAP state root diagnostic: stored snapStateRoot={}, pivotBlock={} pivotStateRoot={}, bestBlock={}, match={}",
-            snapStateRoot.map(short).getOrElse("none"),
-            pivot.number.value,
-            short(pivot.stateRoot.value),
-            bestBlockNum,
-            rootsMatch
-          )
-          // A difference is only worth reporting while the best block IS the pivot: above it, the best block's own
-          // root is not expected to equal snapStateRoot, and the pivot header is never the one executed against.
-          if !rootsMatch && bestBlockNum == pivot.number.value then
-            val finalized = appStateStorage.getSnapSyncFinalizedRoot()
-            log.warn(
-              "snapStateRoot({}) differs from the pivot header's stateRoot({}); header left untouched. " +
-                "pivotRoot={}, snapRoot={}, finalizedRoot={}. Regular sync fetches any missing state on demand.",
-              snapStateRoot.map(short).getOrElse("none"),
-              short(pivot.stateRoot.value),
-              if rootExists(pivot.stateRoot.value) then "EXISTS" else "MISSING",
-              snapStateRoot.map(r => if rootExists(r) then "EXISTS" else "MISSING").getOrElse("none"),
-              finalized.map(r => short(r) + (if rootExists(r) then ":EXISTS" else ":MISSING")).getOrElse("none")
-            )
-
     def start(): Behavior[Command] =
       everStarted = true
       // spec 023 S5b-1: a pause closed it; nothing of this start's sync is spawned before it is open again
@@ -3036,12 +2992,9 @@ object SyncController:
           startRegularSync()._2
         case (true, SyncMode.Snap) =>
           log.warn("do-snap-sync is true but SNAP sync already completed")
-          // Diagnostic only. Nothing here may write a block header: a header's hash covers its stateRoot, so rewriting
-          // it forges a block (new hash, no body) and, because storeBlockHeader also writes number->hash, repoints the
-          // canonical index at it. An earlier version did that to the BEST block and broke every node that had
-          // imported past its pivot. The comparison is against the SNAP pivot header, not the best block: once regular
-          // sync has imported blocks above the pivot, the best block's root legitimately differs from snapStateRoot.
-          logSnapStateRootDiagnostic()
+          // Nothing here may write a block header: a header's hash covers its stateRoot, so rewriting it forges a block
+          // (new hash, no body) and, because storeBlockHeader also writes number->hash, repoints the canonical index at
+          // it. An earlier version did that to the BEST block and broke every node that had imported past its pivot.
           val needBytecode = !appStateStorage.isBytecodeRecoveryDone()
           val needStorage = !appStateStorage.isStorageRecoveryDone()
           if !(needBytecode || needStorage) then startRegularSync()._2
@@ -3531,7 +3484,6 @@ object SyncController:
             ctx.self,
             importLock,
             historyRange = () => appStateStorage.historyRange.current,
-            reorgState = reorgState,
             onCaughtUp = () => txGossipGate.markSynced("regular sync reached the best block peers announced"),
             txPoolHead = txPoolHead,
             fence = fence
@@ -3974,10 +3926,9 @@ object SyncController:
 
           // D-T060-2 (spec 016 T060c): the recovery actors reach the stores through one `StateIngest`, built here
           // as SNAPSyncController builds its own: the same constructor stores, `pathNodeStorageOpt` derived as it
-          // derives it, `validatorFactory` as its `apply` default. Building it only stores the references, and wraps
-          // the flat-slot data source in a new `PathNodeStorage`, which holds no state of its own.
+          // derives it. Building it only stores the references, and wraps the flat-slot data source in a new
+          // `PathNodeStorage`, which holds no state of its own.
           val pathNodeStorageOpt: Option[PathNodeStorage] = Some(new PathNodeStorage(flatSlotStorage.dataSource))
-          val validatorFactory: MptStorage => StateValidator = new StateValidator(_)
           val snapProgressStorage = new SnapSyncProgressStorage(appStateStorage.dataSource)
           val storageDoneStorage: SnapStorageDoneStorage = new SnapStorageDoneStorage(flatSlotStorage.dataSource)
           // The healing store (spec 016 C-H1): recovery never spawns the healing coordinator, so its capability hands
@@ -3991,7 +3942,6 @@ object SyncController:
             evmCodeStorage,
             blockchainReader,
             blockchainWriter,
-            validatorFactory,
             StateIngest.Durability.Default,
             snapProgressStorage,
             storageDoneStorage,

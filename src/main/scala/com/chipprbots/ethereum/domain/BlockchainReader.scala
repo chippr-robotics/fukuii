@@ -432,31 +432,12 @@ class BlockchainReader(
       yield header.hash == hashFromBestChain).getOrElse(false)
     case EmptyBranch => false
 
-  /** Get an account for an address and a block number
-    *
-    * @param branch
-    *   branch for which we want to get the account
-    * @param address
-    *   address of the account
-    * @param blockNumber
-    *   the block that determines the state of the account
-    *
-    * Spec 018 Track C: the readers behind RPC moved to [[accountAt]] and [[accountIn]], by header (C2b). What is left
-    * on this form is the importer's read of a parent's account, on the execution side, which moves with the importer
-    * (C5b).
-    */
-  def getAccount(branch: Branch, address: Address, blockNumber: BigInt): Option[Account] = branch match
-    case BestBranch(_, tipBlockNumber) =>
-      if blockNumber <= tipBlockNumber then getAccountMpt(blockNumber).flatMap(_.get(address))
-      else None
-    case EmptyBranch => None
-
   /** The account at `address` in the state committed to by `stateRoot` — read-only, keyed by the ROOT, not by a block
     * number.
     *
-    * Why not [[getAccount]]: that resolves a block NUMBER through the canonical number→hash index, which names the
-    * wrong block whenever the caller holds a specific header that is not (or not yet, or no longer) the one the index
-    * points at. A proposer building on an explicit parent must read that parent's state and nothing else.
+    * Why not a block NUMBER: that is resolved through the canonical number→hash index, which names the wrong block
+    * whenever the caller holds a specific header that is not (or not yet, or no longer) the one the index points at. A
+    * proposer building on an explicit parent must read that parent's state and nothing else.
     *
     * `None` means the account does not exist in that state. A trie node missing from storage throws `MPTException`;
     * callers decide what "cannot judge" means for them.
@@ -580,15 +561,6 @@ class BlockchainReader(
     */
   private def getHashByBlockNumber(number: BigInt): Option[ByteString] =
     blockNumberMappingStorage.get(number)
-
-  private def getAccountMpt(blockNumber: BigInt): Option[MerklePatriciaTrie[Address, Account]] =
-    getBlockHeaderByNumber(blockNumber).map { bh =>
-      val storage = stateStorage.getBackingStorage(blockNumber)
-      MerklePatriciaTrie[Address, Account](
-        rootHash = bh.stateRoot.toArray,
-        source = storage
-      )
-    }
 
 /** The backfill's cursors, as [[BlockchainReader.getBackfillCursors]] reads them: every block from 1 to `header` has
   * its header stored by the backfill, and to `body` and `receipt` its body and its receipts. 0 where none is stored.

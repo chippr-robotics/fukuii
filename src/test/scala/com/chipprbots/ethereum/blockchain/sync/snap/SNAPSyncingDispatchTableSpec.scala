@@ -1,6 +1,5 @@
 package com.chipprbots.ethereum.blockchain.sync.snap
 
-import org.apache.pekko.actor.testkit.typed.scaladsl.FishingOutcomes
 import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 import org.apache.pekko.actor.typed.ActorRef
 import org.apache.pekko.util.ByteString
@@ -35,14 +34,14 @@ import com.chipprbots.ethereum.testing.Tags.*
   *   - `StateHealing`: accounts-complete recovery with every phase done;
   *   - `StateValidation`: from `StateHealing`, the coordinator's decision (`StateHealingComplete`) whose finalisation
   *     stops at the A5 root guard (the pivot's stored header names another root, `parkInStateValidation`), so the
-  *     controller stays in `StateValidation`, in `syncing`'s ordinary arms;
-  *   - `Completed`: storage force-completed under deferred merkleization (#1371 handoff): `finalizeSnapSync` runs, but
-  *     `checkAllDownloadsComplete` discards the behaviour it returns, so the controller stays in `syncing` with
-  *     `currentPhase = Completed`.
+  *     controller stays in `StateValidation`, in `syncing`'s ordinary arms.
   *
   * There is no `Dormant` column: since #1515 every dormant-mode entry returns the `dormantRetry` behaviour, so the
   * controller no longer sits in `syncing` with `currentPhase = Dormant` (see `SNAPResetCharacterizationSpec` for the
   * dormant entry and wake-up).
+  *
+  * There is no `Completed` column either: the hand-off goes on from the sample of the rows (`HandoffSampleDone`), whose
+  * arm returns the behaviour of a sync that is done, so the controller has left `syncing` with it.
   *
   * Not in the table: `ChainDownloadCompletion` (no code assigns it) and `Idle` (`restartSnapSync`/`wakeFromDormant` set
   * it, then return what `startSnapSync` returns; a grep of their call sites found none that discards that result, and
@@ -60,7 +59,7 @@ class SNAPSyncingDispatchTableSpec
   import Dispatch.*
 
   private val Phases =
-    Seq("AccountRangeSync", "ByteCodeAndStorageSync", "StateHealing", "StateValidation", "Completed")
+    Seq("AccountRangeSync", "ByteCodeAndStorageSync", "StateHealing", "StateValidation")
 
   private val statusProbe = testKit.createTestProbe[SyncProtocol.Status]()
   private val progressProbe = testKit.createTestProbe[SyncProgress]()
@@ -68,7 +67,7 @@ class SNAPSyncingDispatchTableSpec
   private val hash = ByteString(Array.fill(32)(0x5a.toByte))
   private val root = SnapControllerFixture.Root
 
-  /** One sample per Command; the generation-guarded validation commands get a current and a stale one. */
+  /** One sample per Command. */
   private val samples: Seq[(String, Command)] = Seq(
     "AccountRangeResponse" -> AccountRangeResponse(SNAP.AccountRange(BigInt(9101), Seq.empty, Seq.empty)),
     "ByteCodesResponse" -> ByteCodesResponse(SNAP.ByteCodes(BigInt(9102), Seq.empty)),
@@ -108,14 +107,6 @@ class SNAPSyncingDispatchTableSpec
     "RequestStorageRanges" -> RequestStorageRanges,
     "RequestTrieNodeHealing" -> RequestTrieNodeHealing,
     "EnsureSnapServerPeersConnected" -> EnsureSnapServerPeersConnected,
-    "ValidationMissingNodes" -> ValidationMissingNodes(Seq.empty),
-    "ValidationRewalkFailed" -> ValidationRewalkFailed("s0d table"),
-    "ValidateAccountTrieResult(current gen)" -> ValidateAccountTrieResult(0L, Right(Seq.empty), 0L),
-    "ValidateAccountTrieResult(stale gen)" -> ValidateAccountTrieResult(99L, Right(Seq.empty), 0L),
-    "ValidateStorageTriesResult(current gen)" -> ValidateStorageTriesResult(0L, Right(Seq.empty), 0L),
-    "ValidateStorageTriesResult(stale gen)" -> ValidateStorageTriesResult(99L, Right(Seq.empty), 0L),
-    "ValidationRetry(current gen)" -> ValidationRetry(0L),
-    "ValidationRetry(stale gen)" -> ValidationRetry(99L),
     "PollHandshakedPeers" -> PollHandshakedPeers,
     "AccountRangeSyncComplete" -> AccountRangeSyncComplete,
     "StorageFileInfoReply" -> StorageFileInfoReply(scala.util.Failure(new RuntimeException("s0d table"))),
@@ -182,13 +173,6 @@ class SNAPSyncingDispatchTableSpec
       "HealingStagnated" -> handledOnlyIn("StateHealing"),
       "StateHealingAbandoned" -> handledOnlyIn("StateHealing"),
       "HealingRootUnservable" -> handledOnlyIn("StateHealing"),
-      "ValidationMissingNodes" -> handledOnlyIn("StateHealing"),
-      "ValidationRewalkFailed" -> handledOnlyIn("StateHealing"),
-      // Current-generation validation results are guarded on currentPhase == StateValidation (stale ones are dropped
-      // by an unguarded arm first, in every phase). Generation 0 is current in every phase.
-      "ValidateAccountTrieResult(current gen)" -> handledOnlyIn("StateValidation"),
-      "ValidateStorageTriesResult(current gen)" -> handledOnlyIn("StateValidation"),
-      "ValidationRetry(current gen)" -> handledOnlyIn("StateValidation"),
       // Progress replies are guarded on the phase that asked.
       "AccountCoordinatorProgress" -> handledOnlyIn("AccountRangeSync"),
       "StorageCoordinatorProgress" -> handledOnlyIn("ByteCodeAndStorageSync"),
@@ -204,15 +188,6 @@ class SNAPSyncingDispatchTableSpec
     case "StateValidation" =>
       val snap = f.enterStateHealing()
       f.parkInStateValidation(snap)
-      snap
-    case "Completed" =>
-      val snap = f.enterStorageResume(SNAPSyncConfig(deferredMerkleization = true))
-      snap ! StorageRangeSyncForceCompleted
-      f.parent.fishForMessage(10.seconds) {
-        case SnapSyncFinalized(_) => FishingOutcomes.complete
-        case _                    => FishingOutcomes.continueAndIgnore
-      }
-      f.awaitProcessed(snap)
       snap
     case other => fail(s"unknown phase $other")
 

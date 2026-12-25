@@ -35,7 +35,6 @@ export LC_ALL=C
 #   get-by-hash                 a store's `get`, on the names a store usually has
 #   multi-get, raw-nodes        the batch reads, which a wrapper in front of execution does not see
 #   raw-store                   a write, a repair or a delete of a node by its hash
-#   snap-store                  SNAP's own two names for the store of a pivot
 #   store-handed                a method that hands out a store: where the next door would appear, under a new name
 #   storage-mpt                 a storage trie from its root alone
 #   visit-hash                  a visitor that is handed a hash node, and no position
@@ -46,7 +45,7 @@ export LC_ALL=C
 # it; and since a map is often called `storage` too, it looks only in files that name a store or a trie
 # (scope_of). The proof that nothing reads by hash alone is the track's last slice, which deletes the read;
 # until then this is a tripwire on the shapes the code uses today.
-NAMES="backing-mpt readonly-mpt backing readonly stage-block prefetch-reader node-by-hash get-by-hash multi-get raw-nodes raw-store snap-store store-handed storage-mpt visit-hash trie-of store-built"
+NAMES="backing-mpt readonly-mpt backing readonly stage-block prefetch-reader node-by-hash get-by-hash multi-get raw-nodes raw-store store-handed storage-mpt visit-hash trie-of store-built"
 
 # What a type argument is made of, brackets aside. `trie-of` takes type arguments nested two deep, and a `(` straight
 # after them: `MerklePatriciaTrie[Address, Account](root, store)` is a trie being built, and
@@ -66,7 +65,6 @@ regex_of() {
     multi-get)       echo '\bmultiGetNodes\b' ;;
     raw-nodes)       echo '\brawNodes(At)?\(' ;;
     raw-store)       echo '\b(storeRawNodes|saveNode|repairNode|deleteBadNode)\(' ;;
-    snap-store)      echo '\b(trieStore|getOrCreateMptStorage)\(' ;;
     store-handed)    echo '\bdef [A-Za-z0-9_]+(\[[^]]*\])?(\([^()]*\))*: MptStorage([[:space:]]*=([^>]|$)|[[:space:]]*$)' ;;
     storage-mpt)     echo '\bstorageMpt\(' ;;
     visit-hash)      echo '\bdef visitHash\(' ;;

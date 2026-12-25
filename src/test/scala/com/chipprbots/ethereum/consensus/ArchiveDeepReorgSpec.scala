@@ -188,7 +188,6 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
         node.blockchain,
         CacheBasedBlacklist.empty(10),
         node,
-        reorgState = node.blockchain,
         exhausts = new BlockImporter.ExhaustCount,
         importLock = lock,
         headerLimits = headerLimits
