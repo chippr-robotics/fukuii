@@ -641,6 +641,7 @@ class EngineApiService(
       // the last one followed (C4d part 4)
       override def requestedHead: Option[ByteString] = forkChoiceManager.getRequestedHeadBlockHash
       override def followedHead: Option[ByteString] = forkChoiceManager.getHeadBlockHash
+      override def forkChoiceApplying: Boolean = forkChoiceManager.isApplying
 
       def rejected(
           block: Block,
@@ -1425,17 +1426,18 @@ class EngineApiService(
     if invalidBlocks.containsKey(forkChoiceState.headBlockHash) then
       val latestValid = Option(invalidBlocks.get(forkChoiceState.headBlockHash))
       EngineApiMetrics.recordForkchoiceUpdated("INVALID")
-      IO.pure(
-        Right(
-          ForkchoiceUpdatedResponse(
-            payloadStatus = PayloadStatusV1(
-              Invalid,
-              latestValidHash = latestValid,
-              validationError = Some("head block was previously invalidated")
+      IO.blocking(latestValid.foreach(backFromInvalid(forkChoiceState.headBlockHash, _)))
+        .as(
+          Right(
+            ForkchoiceUpdatedResponse(
+              payloadStatus = PayloadStatusV1(
+                Invalid,
+                latestValidHash = latestValid,
+                validationError = Some("head block was previously invalidated")
+              )
             )
           )
         )
-      )
     else
       // Check if the head block is fully stored (number→hash mapping exists).
       // Blocks stored via storeBlockByHashOnly (ACCEPTED) don't have this mapping.
@@ -1865,6 +1867,19 @@ class EngineApiService(
       // end else (blockFullyStored check)
     // end else (invalidBlocks check)
   }
+
+  /** B-1147: a fork choice answered INVALID leaves the head where the last one followed put it (execution-apis paris.md
+    * engine_forkchoiceUpdatedV1 point 4, kept by shanghai.md's V2: "MUST NOT update the forkchoice state"), also when a
+    * step before left it on the valid part of the invalid head's chain. go-ethereum's `checkInvalidAncestor` answers
+    * and touches nothing: its fork choice sets the head at the end only, so it has nothing to take back. The answer
+    * does not depend on the move.
+    */
+  private def backFromInvalid(head: ByteString, latestValid: ByteString): Unit =
+    if stateHeldInPlace.exists(_().isDefined) then
+      try stateRecovery.foreach(_.backFromInvalid(head, latestValid, recoverySink))
+      catch
+        case scala.util.control.NonFatal(e) =>
+          log.error(s"[ENGINE-API] the head was not taken back from invalid head ${hexOf(head)}", e)
 
   /** Whether `head` is canonical at its height and below the best block: a VALID ancestor of the canonical head. */
   private def isNowAnAncestorOfTheHead(head: Option[BlockHeader]): Boolean =
