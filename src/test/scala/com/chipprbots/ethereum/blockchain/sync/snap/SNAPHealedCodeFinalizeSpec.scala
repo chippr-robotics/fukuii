@@ -73,10 +73,16 @@ class SNAPHealedCodeFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFla
     // The synced batches, each as the keys it writes or removes.
     val syncedBatches: scala.collection.mutable.ArrayBuffer[Set[String]] = scala.collection.mutable.ArrayBuffer.empty
 
+    // Runs at each read of a block's weight, which the hand-off makes after its sample and before it reads what is owed.
+    @volatile var atWeightRead: () => Unit = () => ()
+
     /** The node's one database, recording its synced writes. */
     private trait RecordedSource extends EphemDataSourceComponent:
       override val dataSource: EphemDataSource =
         new EphemDataSource(Map.empty):
+          override def get(namespace: DataSource.Namespace, key: DataSource.Key): Option[DataSource.Value] =
+            if namespace == Namespaces.ChainWeightNamespace then atWeightRead()
+            super.get(namespace, key)
           override def scanRangeLimit(
               namespace: DataSource.Namespace,
               fromKey: Array[Byte],
@@ -335,6 +341,23 @@ class SNAPHealedCodeFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFla
     snap ! SNAPSyncController.HealingRootUnservable(root)
     awaitFinalized()
 
+    appStateStorage.isStorageRecoveryDone() shouldBe false
+
+  // lostTrack runs on other actors' threads, and the hand-off's batch clears the key: one that lands after the sample,
+  // just before the batch is made, has to be seen.
+  it should "see a lostTrack that lands late, after the sample of the hand-off" taggedAs UnitTest in new Fixture:
+    val snap: TypedActorRef[Command] = start()
+    awaitProcessed(snap)
+    val fired = new java.util.concurrent.atomic.AtomicBoolean(false)
+    atWeightRead = () =>
+      if fired.compareAndSet(false, true) then
+        com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant
+          .lostTrack(appStateStorage, "a sweep hung, late", nopLog) shouldBe true
+    snap ! SNAPSyncController.HealingRootUnservable(root)
+    awaitFinalized()
+
+    fired.get() shouldBe true
+    appStateStorage.isBytecodeRecoveryDone() shouldBe false
     appStateStorage.isStorageRecoveryDone() shouldBe false
 
   it should "overwrite a bytecodeRecoveryDone an earlier cycle left set: leaving it out would not withhold it" taggedAs UnitTest in new Fixture:
