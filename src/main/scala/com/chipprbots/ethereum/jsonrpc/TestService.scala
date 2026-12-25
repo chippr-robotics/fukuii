@@ -254,7 +254,7 @@ class TestService(
       extraData = request.chainParams.genesis.extraData,
       gasLimit = "0x" + request.chainParams.genesis.gasLimit.toString(16),
       coinbase = request.chainParams.genesis.author,
-      timestamp = Hex.toHexString(request.chainParams.genesis.timestamp.toArray[Byte]),
+      timestamp = "0x" + Hex.toHexString(request.chainParams.genesis.timestamp.toArray[Byte]),
       alloc = request.chainParams.accounts.map { case (addr, acc) =>
         Hex.toHexString(addr.toArray[Byte]) -> acc
       }

@@ -14,6 +14,10 @@ import org.json4s.CustomSerializer
 import org.json4s.DefaultFormats
 import org.json4s.Extraction
 import org.json4s.Formats
+import org.json4s.JInt
+import org.json4s.JLong
+import org.json4s.JNothing
+import org.json4s.JNull
 import org.json4s.JObject
 import org.json4s.JString
 import org.json4s.JValue
@@ -278,7 +282,92 @@ object GenesisDataLoader:
     import JsonSerializers.GenesisAccountSerializer
     given formats: Formats =
       DefaultFormats + ByteStringJsonSerializer + UInt256JsonSerializer + GenesisAccountSerializer
-    Try(Extraction.extract[GenesisData](parse(genesisJson)))
+    Try {
+      val data = Extraction.extract[GenesisData](canonicalQuantities(parse(genesisJson)))
+      // refused here, before a load has written anything
+      headerQuantities(data)
+      data
+    }
+
+  private val MaxUInt64: BigInt = (BigInt(1) << 64) - 1
+  private val MaxUInt256: BigInt = (BigInt(1) << 256) - 1
+
+  /** The header quantities of a genesis file and the largest value of each: go-ethereum's and core-geth's widths
+    * (uint64, or 256 bits), except `timestamp`, which fukuii holds in a signed 64-bit `Long`.
+    */
+  private val QuantityFields: Map[String, BigInt] = Map(
+    "nonce" -> MaxUInt64,
+    "timestamp" -> BigInt(Long.MaxValue),
+    "gasLimit" -> MaxUInt64,
+    "difficulty" -> MaxUInt256,
+    "baseFeePerGas" -> MaxUInt256,
+    "blobGasUsed" -> MaxUInt64,
+    "excessBlobGas" -> MaxUInt64,
+    "slotNumber" -> MaxUInt64
+  )
+
+  private val HexText = "0[xX]([0-9a-fA-F]+)".r
+  private val DecimalText = "([0-9]+)".r
+
+  /** One header quantity, read as go-ethereum and core-geth read a genesis file (`math.HexOrDecimal64` and
+    * `HexOrDecimal256`): hex with a `0x`/`0X` prefix, else decimal. Never guessed: anything else is refused, and so are
+    * the empty string (which they read as 0) and a sign. B-567: a decimal value was read as hex, so a different genesis
+    * block was built with no error.
+    */
+  private def quantity(field: String, text: String): BigInt =
+    def refuse(why: String) = throw new IllegalArgumentException(s"genesis.$field $why: '$text'")
+    val value = text match
+      case HexText(digits)     => BigInt(digits, 16)
+      case DecimalText(digits) => BigInt(digits)
+      case _                   => refuse("is neither 0x-prefixed hex nor decimal digits")
+    if value > QuantityFields(field) then refuse(s"is above ${QuantityFields(field)}")
+    value
+
+  /** The genesis JSON with every header quantity rewritten as `0x`-hex. It is done on the JSON so that a number and a
+    * string are told apart from any other value, and because `nonce` is a byte field of [[GenesisData]], decoded as
+    * hex.
+    */
+  private def canonicalQuantities(json: JValue): JValue =
+    def canonical(field: String, value: JValue): JValue =
+      val text = value match
+        case JString(s)       => s
+        case JInt(n)          => n.toString
+        case JLong(n)         => n.toString
+        case JNull | JNothing => null
+        case other =>
+          throw new IllegalArgumentException(s"genesis.$field is not a string or an integer: $other")
+      if text == null then value else JString("0x" + quantity(field, text).toString(16))
+    json match
+      case JObject(fields) =>
+        JObject(
+          fields.map((name, value) => name -> (if QuantityFields.contains(name) then canonical(name, value) else value))
+        )
+      case other => other
+
+  /** The header quantities of `data`, each read by [[quantity]]; a [[GenesisData]] need not come from a file. Every
+    * field present is read, whether or not the fork at genesis uses it.
+    */
+  private def headerQuantities(data: GenesisData): HeaderQuantities =
+    def optional(field: String, text: Option[String]) = text.map(quantity(field, _))
+    HeaderQuantities(
+      timestamp = quantity("timestamp", data.timestamp).toLong,
+      gasLimit = quantity("gasLimit", data.gasLimit),
+      difficulty = quantity("difficulty", data.difficulty),
+      baseFeePerGas = optional("baseFeePerGas", data.baseFeePerGas),
+      blobGasUsed = optional("blobGasUsed", data.blobGasUsed).getOrElse(0),
+      excessBlobGas = optional("excessBlobGas", data.excessBlobGas).getOrElse(0),
+      slotNumber = optional("slotNumber", data.slotNumber).getOrElse(0)
+    )
+
+  private case class HeaderQuantities(
+      timestamp: Long,
+      gasLimit: BigInt,
+      difficulty: BigInt,
+      baseFeePerGas: Option[BigInt],
+      blobGasUsed: BigInt,
+      excessBlobGas: BigInt,
+      slotNumber: BigInt
+  )
 
   /** The header of block 0 for `genesisData`, computed without a node: the state root over a throwaway in-memory trie
     * ([[pureStateRoot]]), then the header logic of [[headerOver]]. It is the function a release check hashes with (spec
@@ -340,8 +429,9 @@ object GenesisDataLoader:
       blockchainConfig: BlockchainConfig
   ): BlockHeader =
     // Determine the fork era for the genesis block based on the genesis timestamp (0)
-    val genesisTimestamp = Timestamp(BigInt(genesisData.timestamp.replace("0x", ""), 16).toLong)
-    val declaredBaseFee = genesisData.baseFeePerGas.map(s => BigInt(s.replace("0x", ""), 16))
+    val quantities = headerQuantities(genesisData)
+    val genesisTimestamp = Timestamp(quantities.timestamp)
+    val declaredBaseFee = quantities.baseFeePerGas
     // Wasp active at genesis (the zero base fee holds at every block from the fork block on, which is block 0
     // here): the genesis base fee is the pinned 0, and a genesis file that declares another value describes a chain
     // this config cannot follow, so the node refuses it rather than hash a genesis no other client has.
@@ -380,19 +470,19 @@ object GenesisDataLoader:
         BlockHeader.HeaderExtraFields.HefPostAmsterdam(
           baseFee,
           emptyWithdrawalsRoot,
-          parseOptQuantity(genesisData.blobGasUsed),
-          parseOptQuantity(genesisData.excessBlobGas),
+          quantities.blobGasUsed,
+          quantities.excessBlobGas,
           zeros(hashLength),
           emptyRequestsHash,
           BlockAccessList.EmptyHash,
-          parseOptQuantity(genesisData.slotNumber)
+          quantities.slotNumber
         )
       else if blockchainConfig.isPragueTimestamp(genesisTimestamp) then
         BlockHeader.HeaderExtraFields.HefPostPrague(
           baseFee,
           emptyWithdrawalsRoot,
-          parseOptQuantity(genesisData.blobGasUsed),
-          parseOptQuantity(genesisData.excessBlobGas),
+          quantities.blobGasUsed,
+          quantities.excessBlobGas,
           zeros(hashLength),
           emptyRequestsHash
         )
@@ -400,8 +490,8 @@ object GenesisDataLoader:
         BlockHeader.HeaderExtraFields.HefPostCancun(
           baseFee,
           emptyWithdrawalsRoot,
-          parseOptQuantity(genesisData.blobGasUsed),
-          parseOptQuantity(genesisData.excessBlobGas),
+          quantities.blobGasUsed,
+          quantities.excessBlobGas,
           zeros(hashLength)
         )
       else if blockchainConfig.isShanghaiTimestamp(genesisTimestamp) then
@@ -418,11 +508,11 @@ object GenesisDataLoader:
       transactionsRoot = TrieRoot(emptyTrieRootHash),
       receiptsRoot = TrieRoot(emptyTrieRootHash),
       logsBloom = BloomFilter(zeros(bloomLength)),
-      difficulty = Difficulty(BigInt(genesisData.difficulty.replace("0x", ""), 16)),
+      difficulty = Difficulty(quantities.difficulty),
       number = BlockNumber.Zero,
-      gasLimit = GasAmount(BigInt(genesisData.gasLimit.replace("0x", ""), 16)),
+      gasLimit = GasAmount(quantities.gasLimit),
       gasUsed = GasAmount.Zero,
-      unixTimestamp = Timestamp(BigInt(genesisData.timestamp.replace("0x", ""), 16).toLong),
+      unixTimestamp = genesisTimestamp,
       extraData = genesisData.extraData,
       mixHash = BlockHash(genesisData.mixHash.getOrElse(zeros(hashLength))),
       nonce = padToEightBytes(genesisData.nonce),
@@ -433,13 +523,6 @@ object GenesisDataLoader:
   private def padToEightBytes(bs: ByteString): ByteString =
     if bs.length >= 8 then bs
     else ByteString(new Array[Byte](8 - bs.length) ++ bs.toArray)
-
-  /** Parse an optional hex-prefixed quantity (per eth_getBlockByNumber spec). */
-  private def parseOptQuantity(v: Option[String]): BigInt = v match
-    case Some(s) =>
-      val stripped = s.replace("0x", "")
-      if stripped.isEmpty then BigInt(0) else BigInt(stripped, 16)
-    case None => BigInt(0)
 
   private def zeros(length: Int) =
     ByteString(Hex.decode(List.fill(length)("0").mkString))

@@ -41,6 +41,28 @@ class GenesisHashSpec extends AnyFlatSpec with Matchers:
     Published.foreach((key, hash) => withClue(s"$key: ")(hashOf(key) shouldBe hash))
   }
 
+  // B-567: taken from the loader as it was before header quantities were read by go-ethereum's rule, so that rule is
+  // shown to leave every bundled genesis as it was. The bundled Ephemery release is held by `BundledEphemerySpec`.
+  it should "be unchanged for every other bundled chain entry and genesis file" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val etcAndEth = Published("etc")
+    Map("hive" -> etcAndEth, "test" -> etcAndEth, "gorgoroth" -> Published("mordor")).foreach { (key, hash) =>
+      withClue(s"$key: ")(hashOf(key) shouldBe hash)
+    }
+    Seq(
+      ("gorgoroth", "conf/base/chains/gorgoroth-genesis.json") ->
+        "0x039853933811aac8bd0fe9ed298ec7c6ea8fa412190d5b1148b6084ab22bab29",
+      ("eth", "scripts/probe/conf/chains/eth/ethprobe-genesis.json") ->
+        "0x39f9e031e9c23f4fc5709fe0b871e43fd92795fbf7e53a4135f66c30f39aeabf"
+    ).foreach { case ((key, file), hash) =>
+      withClue(s"$file: ")(
+        hashOf(key, _.copy(customGenesisJsonOpt = None, customGenesisFileOpt = Some(file))) shouldBe hash
+      )
+    }
+  }
+
   it should "agree with the genesis-hash an entry already declares (Hoodi)" taggedAs UnitTest in {
     entry("hoodi").getString("genesis-hash") shouldBe Published("hoodi")
   }
