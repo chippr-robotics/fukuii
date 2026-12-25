@@ -106,14 +106,14 @@ object GenesisJsonEncoder:
   def hex(n: BigInt): String = "0x" + n.toString(16)
 
   /** A uint256 as the loader reads one (hex with `0x`, or decimal), and strictly: digits only, below 2^256. */
-  private val PrefixedHex = Pattern.compile("0[xX][0-9a-fA-F]+")
+  private val PrefixedHex = Pattern.compile("0x([0-9a-fA-F]{2}){1,32}")
 
-  /** A storage key or value: go-ethereum reads both as hex, so one without the `0x` prefix is refused rather than read
-    * as decimal (the loader would, and the genesis hash would come out wrong).
+  /** A storage key or value: go-ethereum reads both as hex, whole bytes, at most 32. One without the `0x` prefix is
+    * refused here.
     */
   private def storageWord(what: String, value: Js): Either[ReleaseRefusal, BigInt] = value match
     case JStr(s) if PrefixedHex.matcher(s).matches() => uint256(what, value)
-    case other => cannot("an alloc value", s"$what must be 0x-prefixed hex, as go-ethereum reads it: '${show(other)}'")
+    case other => cannot("an alloc value", s"$what must be 0x-prefixed hex of 1 to 32 whole bytes: '${show(other)}'")
 
   private def uint256(what: String, value: Js): Either[ReleaseRefusal, BigInt] = value match
     case JStr(s) if UInt256Hex.matcher(s).matches() => bounded(what, s, BigInt(s.substring(2), 16))

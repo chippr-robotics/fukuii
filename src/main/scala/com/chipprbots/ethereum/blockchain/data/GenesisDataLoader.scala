@@ -4,6 +4,7 @@ import java.io.FileNotFoundException
 
 import org.apache.pekko.util.ByteString
 
+import scala.annotation.tailrec
 import scala.io.Source
 import scala.util.Failure
 import scala.util.Success
@@ -21,6 +22,7 @@ import org.json4s.JNull
 import org.json4s.JObject
 import org.json4s.JString
 import org.json4s.JValue
+import org.json4s.MappingException
 
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader.JsonSerializers.ByteStringJsonSerializer
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader.JsonSerializers.UInt256JsonSerializer
@@ -287,7 +289,16 @@ object GenesisDataLoader:
       // refused here, before a load has written anything
       headerQuantities(data)
       data
-    }
+    }.recoverWith { case e: MappingException => Failure(refusalBehind(e).getOrElse(e)) }
+
+  /** json4s reports what a custom serializer threw as "unknown error": the refusal, which names the value, is its
+    * cause.
+    */
+  @tailrec
+  private def refusalBehind(e: Throwable): Option[IllegalArgumentException] = e match
+    case refusal: IllegalArgumentException => Some(refusal)
+    case null                              => None
+    case other                             => refusalBehind(other.getCause)
 
   private val MaxUInt64: BigInt = (BigInt(1) << 64) - 1
   private val MaxUInt256: BigInt = (BigInt(1) << 256) - 1
@@ -315,12 +326,15 @@ object GenesisDataLoader:
     * block was built with no error.
     */
   private def quantity(field: String, text: String): BigInt =
-    def refuse(why: String) = throw new IllegalArgumentException(s"genesis.$field $why: '$text'")
+    hexOrDecimal(s"genesis.$field", text, QuantityFields(field))
+
+  private def hexOrDecimal(what: String, text: String, max: BigInt): BigInt =
+    def refuse(why: String) = throw new IllegalArgumentException(s"$what $why: '$text'")
     val value = text match
       case HexText(digits)     => BigInt(digits, 16)
       case DecimalText(digits) => BigInt(digits)
       case _                   => refuse("is neither 0x-prefixed hex nor decimal digits")
-    if value > QuantityFields(field) then refuse(s"is above ${QuantityFields(field)}")
+    if value > max then refuse(s"is above $max")
     value
 
   /** The genesis JSON with every header quantity rewritten as `0x`-hex. It is done on the JSON so that a number and a
@@ -644,15 +658,31 @@ object GenesisDataLoader:
           )
         )
 
-    def deserializeUint256String(jv: JValue): UInt256 = jv match
-      case JString(s) =>
-        val parsed =
-          if s.startsWith("0x") || s.startsWith("0X") then Try(UInt256(BigInt(s.substring(2), 16)))
-          else Try(UInt256(BigInt(s)))
-        parsed match
-          case Failure(_)     => throw new RuntimeException("Cannot parse numeric string: " + s)
-          case Success(value) => value
-      case other => throw new RuntimeException("Expected hex string, but got: " + other)
+    /** An alloc quantity, a string or a JSON integer, as go-ethereum reads it. Out of range is refused here: `UInt256`
+      * itself reduces modulo 2^256, so `-1` would load as its largest value.
+      */
+    private def allocQuantity(field: String, jv: JValue, max: BigInt): UInt256 =
+      val text = jv match
+        case JString(s) => s
+        case JInt(n)    => n.toString
+        case JLong(n)   => n.toString
+        case other =>
+          throw new IllegalArgumentException(s"genesis alloc $field is not a string or an integer: $other")
+      UInt256(hexOrDecimal(s"genesis alloc $field", text, max))
+
+    def deserializeUint256String(jv: JValue): UInt256 = allocQuantity("balance", jv, MaxUInt256)
+
+    /** go-ethereum's and core-geth's `storageJSON`: hex whether or not it carries `0x` (lowercase only), whole bytes,
+      * at most 32 of them, padded on the left. B-1165: an unprefixed word was read as decimal.
+      */
+    private val StorageWordText = "(?:0x)?((?:[0-9a-fA-F]{2}){0,32})".r
+
+    private def storageWord(what: String, jv: JValue): UInt256 = jv match
+      case JString(StorageWordText(digits)) => if digits.isEmpty then UInt256.Zero else UInt256(BigInt(digits, 16))
+      case other =>
+        throw new IllegalArgumentException(
+          s"genesis alloc storage $what is not hex of at most 32 whole bytes: $other"
+        )
 
     object UInt256JsonSerializer
         extends CustomSerializer[UInt256](_ => ({ case jv => deserializeUint256String(jv) }, PartialFunction.empty))
@@ -660,9 +690,10 @@ object GenesisDataLoader:
     private def parseStorageMap(jv: JValue): Option[Map[UInt256, UInt256]] = jv match
       case JObject(fields) if fields.nonEmpty =>
         Some(fields.map { case (key, value) =>
-          deserializeUint256String(JString(key)) -> deserializeUint256String(value)
+          storageWord("key", JString(key)) -> storageWord("value", value)
         }.toMap)
-      case _ => None
+      case JObject(_) | JNull | JNothing => None
+      case other => throw new IllegalArgumentException(s"genesis alloc storage is not an object: $other")
 
     object GenesisAccountSerializer
         extends CustomSerializer[GenesisAccount](_ =>
@@ -673,7 +704,7 @@ object GenesisDataLoader:
                 precompiled = None,
                 balance = map.get("balance").map(deserializeUint256String).getOrElse(UInt256.Zero),
                 code = map.get("code").map(deserializeByteString),
-                nonce = map.get("nonce").map(deserializeUint256String),
+                nonce = map.get("nonce").map(allocQuantity("nonce", _, MaxUInt64)),
                 storage = map.get("storage").flatMap(parseStorageMap)
               )
             },
