@@ -298,6 +298,7 @@ jobs:
           #
           #   ethtest:    SimpleEthereumTest, BlockchainTestsSpec, VMTestsSpec  (EVM compliance)
           #   txExecTest: ForksTest, ContractTest, ECIP1017Test                 (block exec vs fixtures)
+          #   sync:       OnDemandFetchByPositionSpec                           (no sockets; B-1169)
           #
           # SlowTest is NOT excluded here: ForksTest/VMTestsSpec are tagged SlowTest but each runs in
           # well under a minute, and excluding it would skip exactly the specs this gate exists to guard.
@@ -307,7 +308,8 @@ jobs:
             com.chipprbots.ethereum.ethtest.VMTestsSpec \
             com.chipprbots.ethereum.txExecTest.ForksTest \
             com.chipprbots.ethereum.txExecTest.ContractTest \
-            com.chipprbots.ethereum.txExecTest.ECIP1017Test"
+            com.chipprbots.ethereum.txExecTest.ECIP1017Test \
+            com.chipprbots.ethereum.blockchain.sync.regular.OnDemandFetchByPositionSpec"
 
           echo ""
           echo "=== Gating Integration Results ==="
@@ -510,7 +512,9 @@ jobs:
   # B-1169: the SyncTest-tagged suites, which Tiers 1 and 2 exclude (`-l SyncTest`: ADR-017's actor choreography, with
   # timeouts under CI load, also in instrumented runs). Without this job a sync regression merges green and shows only in the
   # nightly's Tier 3. It is deliberately not in the `test` aggregator's `needs`: it is a check of its own, which the
-  # repository owner makes required or not. The `src/it` SyncTest suites bind real ports and stay in the nightly.
+  # repository owner makes required or not. Of the `src/it` SyncTest suites, E2EStateTestSpec, E2ESyncSpec and
+  # RegularSyncItSpec connect fake peers over real ports and stay in the nightly; OnDemandFetchByPositionSpec opens none
+  # and is in the `build` job's gating integration subset.
   sync-tests:
     name: Sync Tests (testSync)
     needs: changes
