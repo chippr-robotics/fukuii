@@ -38,8 +38,8 @@ import com.chipprbots.ethereum.utils.NetworkType
   *     a big-endian uint64, which reproduces the live value
   *
   * The genesis hash is the assertion that matters: upstream genesis.json writes `timestamp` as the DECIMAL string
-  * "1790276400" and `GenesisDataLoader.prepareHeader` parses it as hex, so a generator that skipped the re-encoding
-  * would yield a wrong hash with no error.
+  * "1790276400". `GenesisDataLoader` reads that as decimal, as go-ethereum does (B-567); the generator writes it as
+  * hex.
   */
 class EphemeryGenesisSpec extends AnyFlatSpec with Matchers:
 
