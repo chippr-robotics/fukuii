@@ -51,13 +51,18 @@ object DatabaseFormat:
               s"This data directory is of database format $digits, and this build knows formats up to $Current: it " +
                 "was written by a later version of fukuii. Start that version, or a later one, on it."
             )
-          case _ => Some(s"This data directory's database format cannot be read ($Key = '$text').")
+          case _ => Some(s"This data directory's database format cannot be read ($Key = '$text'). $Damaged")
       case None if layout.contains(StateLayout.PathLive2) =>
         Some(
           s"This data directory holds its state in the layout '${StateLayout.PathLive2}' and has no database format " +
-            s"($Key), which is written with it: it is damaged."
+            s"($Key), which is written with it: it is damaged. $Damaged"
         )
       case None => None
+
+  /** What to do with a damaged one. */
+  private val Damaged =
+    "Restore the data directory from a backup; or stop the node, move or delete the rocksdb directory under the data " +
+      "directory, and start again: the node syncs from the beginning."
 
   /** [[refusal]] for a database as it is on disk. Reads only. */
   def refusalOf(appState: AppStateStorage): Option[String] =
