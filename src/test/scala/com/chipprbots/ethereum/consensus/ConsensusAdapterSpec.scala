@@ -17,6 +17,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Mocks
 import com.chipprbots.ethereum.Mocks.MockValidatorsAlwaysSucceed
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockEnqueued
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportFailed
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportedToTop
@@ -105,10 +106,6 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
     blockchain.stageBlockState
       .expects(*)
       .returning(StagedBlockState.direct(storagesInstance.storages.stateStorage.getBackingStorage(6)))
-    // ... and the stubbed execution builds its empty world from the backing storage, as it always did
-    blockchain.getBackingMptStorage
-      .expects(*)
-      .returning(storagesInstance.storages.stateStorage.getBackingStorage(6))
     blockchain.saveBlockState.expects(*).anyNumberOfTimes().returning(())
 
     whenReady(blockImportNotFailingAfterExecValidation.evaluateBranchBlock(block).unsafeToFuture()) {
@@ -202,7 +199,7 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
   it should "reorganise chain when a newly enqueued block forms a better branch" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new EphemBlockchain:
+  ) in new EphemBlockchain with EphemOnTheHashLayout:
     val block1: Block = getBlock(bestNum - 2)
     val newBlock2: Block = getBlock(bestNum - 1, difficulty = 101, parent = block1.header.hash.value)
     val newBlock3: Block = getBlock(bestNum, difficulty = 105, parent = newBlock2.header.hash.value)
@@ -251,7 +248,8 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
     blockQueue.isQueued(oldBlock2.header.hash) shouldBe true
     blockQueue.isQueued(oldBlock3.header.hash) shouldBe true
 
-  it should "handle error when trying to reorganise chain" taggedAs (UnitTest, ConsensusTest) in new EphemBlockchain:
+  it should "handle error when trying to reorganise chain" taggedAs (UnitTest, ConsensusTest) in new EphemBlockchain
+    with EphemOnTheHashLayout:
     val block1: Block = getBlock(bestNum - 2)
     val newBlock2: Block = getBlock(bestNum - 1, difficulty = 101, parent = block1.header.hash.value)
     val newBlock3: Block = getBlock(bestNum, difficulty = 105, parent = newBlock2.header.hash.value)
@@ -327,7 +325,7 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
   it should "report a branch whose parent has no stored weight as an orphan, not as a failed import" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new EphemBlockchain:
+  ) in new EphemBlockchain with EphemOnTheHashLayout:
     // What ConsensusImpl answers when the branch does not extend the best block and its parent is not in the database:
     // right after SNAP hand-off, a batch that starts above the best block (#1683).
     val best: Block = getBlock(bestNum)
@@ -393,7 +391,8 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
 
     whenReady(failConsensus.evaluateBranchBlock(genesisBlock).unsafeToFuture())(_ shouldEqual DuplicateBlock)
 
-  it should "correctly import block with ommers and ancestor taggedAs (UnitTest, ConsensusTest) in block queue " in new OmmersTestSetup:
+  it should "correctly import block with ommers and ancestor taggedAs (UnitTest, ConsensusTest) in block queue " in new OmmersTestSetup
+    with EphemOnTheHashLayout:
     val ancestorForValidation: Block = getBlock(0, difficulty = 1)
     val ancestorForValidation1: Block = getBlock(difficulty = 2, parent = ancestorForValidation.header.hash.value)
     val ancestorForValidation2: Block = getBlock(2, difficulty = 3, parent = ancestorForValidation1.header.hash.value)
@@ -450,7 +449,7 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
   it should "dequeue blocks where there is an execution error" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new EphemBlockchain:
+  ) in new EphemBlockchain with EphemOnTheHashLayout:
     val mockExecution: BlockExecution = mock[BlockExecution]
 
     val currentBestBlock: Block = getBlock(bestNum - 2)
@@ -483,7 +482,7 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
   it should "dequeue blocks that are children of a failing block when all blocks are failing" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new EphemBlockchain:
+  ) in new EphemBlockchain with EphemOnTheHashLayout:
     val mockExecution: BlockExecution = mock[BlockExecution]
 
     val currentBestBlock: Block = getBlock(bestNum)
@@ -519,7 +518,8 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
       blockQueue.isQueued(newBlock2bis.hash) shouldBe false
     }
 
-  it should "dequeue blocks that are children of a failing block taggedAs (UnitTest, ConsensusTest) in case of partial execution" in new EphemBlockchain:
+  it should "dequeue blocks that are children of a failing block taggedAs (UnitTest, ConsensusTest) in case of partial execution" in new EphemBlockchain
+    with EphemOnTheHashLayout:
     val mockExecution: BlockExecution = mock[BlockExecution]
 
     val currentBestBlock: Block = getBlock(bestNum)
@@ -568,7 +568,8 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
       blockQueue.isQueued(newBlock3bis.hash) shouldBe false
     }
 
-  it should "dequeue blocks that are children of a failing block taggedAs (UnitTest, ConsensusTest) in case of partial execution during a reorganisation" in new EphemBlockchain:
+  it should "dequeue blocks that are children of a failing block taggedAs (UnitTest, ConsensusTest) in case of partial execution during a reorganisation" in new EphemBlockchain
+    with EphemOnTheHashLayout:
     val mockExecution: BlockExecution = mock[BlockExecution]
 
     val currentBestBlock: Block = getBlock(bestNum)
@@ -604,7 +605,7 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
       blockQueue.isQueued(newBlock3bis.hash) shouldBe false
     }
 
-  class ImportBlockTestSetupImpl extends TestSetupWithVmAndValidators with MockBlockchain:
+  class ImportBlockTestSetupImpl extends TestSetupWithVmAndValidators with EphemOnTheHashLayout with MockBlockchain:
     // Provide mock implementations - these are created in the test class context which has MockFactory
     override lazy val mockBlockchainReader: BlockchainReader = mock[BlockchainReader]
     override lazy val mockBlockchainWriter: BlockchainWriter = mock[BlockchainWriter]

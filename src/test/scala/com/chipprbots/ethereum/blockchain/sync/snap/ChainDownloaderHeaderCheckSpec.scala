@@ -23,6 +23,7 @@ import com.chipprbots.ethereum.blockchain.sync.Blacklist.BlacklistId
 import com.chipprbots.ethereum.blockchain.sync.Blacklist.BlacklistReason
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.consensus.pow.validators.PoWBlockHeaderValidator
 import com.chipprbots.ethereum.db.storage.AppStateStorage
@@ -97,7 +98,7 @@ class ChainDownloaderHeaderCheckSpec
       prepare: Rig => Unit,
       genesisHeader: BlockHeader = genesis,
       // A restarted download shares the stores of the one before it.
-      val storage: EphemBlockchainTestSetup = new EphemBlockchainTestSetup {},
+      val storage: EphemBlockchainTestSetup = new EphemOnTheHashLayout {},
       nowMs: () => Long = () => System.currentTimeMillis()
   ):
     val appState: AppStateStorage = storage.storagesInstance.storages.appStateStorage
@@ -591,7 +592,7 @@ class ChainDownloaderHeaderCheckSpec
 
   private val ephemery: IndexedSeq[BlockHeader] = PosHeaderFixtures.ephemery165 // 0 (genesis, difficulty 1) .. 3
 
-  private def ephemeryRig(storage: EphemBlockchainTestSetup = new EphemBlockchainTestSetup {}): Rig =
+  private def ephemeryRig(storage: EphemBlockchainTestSetup = new EphemOnTheHashLayout {}): Rig =
     new Rig(
       new HeaderChainCheck.ProofOfStake(PosHeaderFixtures.ephemery165Config, BigInt(0)),
       target = BigInt(3),

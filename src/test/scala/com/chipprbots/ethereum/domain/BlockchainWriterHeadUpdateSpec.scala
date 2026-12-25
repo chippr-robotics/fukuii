@@ -6,7 +6,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage.TransactionLocation
 import com.chipprbots.ethereum.testing.Tags.*
 
@@ -18,7 +18,7 @@ import com.chipprbots.ethereum.testing.Tags.*
 class BlockchainWriterHeadUpdateSpec extends AnyFlatSpec with Matchers:
 
   /** A chain of six blocks, and a branch of three from its second, in one store. */
-  final private class Chains(of: Option[Chains] = None) extends EphemBlockchainTestSetup:
+  final private class Chains(of: Option[Chains] = None) extends EphemOnTheHashLayout:
     val main: List[Block] = of.fold(BlockHelpers.generateChain(6, BlockHelpers.genesis))(_.main)
     val branch: List[Block] = of.fold(BlockHelpers.generateChain(3, main(1)))(_.branch)
     // a block above the head, stored and not on the chain

@@ -13,7 +13,7 @@ import org.scalatest.wordspec.AnyWordSpec
 import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.consensus.mining.Protocol
@@ -96,7 +96,7 @@ class EngineApiSetCodeEmptyAuthorizationListSpec extends AnyWordSpec with Matche
     }
     ByteString(trie.getRootHash)
 
-  private class Env extends EphemBlockchainTestSetup:
+  private class Env extends EphemOnTheHashLayout:
     override lazy val validators: Validators = ValidatorsExecutor(Protocol.EngineApi)
     override lazy val vm: VMImpl = new VMImpl
 

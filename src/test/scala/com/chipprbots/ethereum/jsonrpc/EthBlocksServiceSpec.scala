@@ -14,7 +14,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.NormalPatience
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.blocks.PendingBlock
 import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
@@ -1014,7 +1014,7 @@ class EthBlocksServiceSpec
     // "pending" with no pending block is not an error: the history ends at the head, one block fewer (B-645)
     endingAt(BlockParam.Pending, count = 2).map(_.oldestBlock) shouldEqual Right(head)
 
-  class TestSetup() extends EphemBlockchainTestSetup:
+  class TestSetup() extends EphemOnTheHashLayout:
     val blockGenerator: PoWBlockGenerator = mock[PoWBlockGenerator]
     val appStateStorage: AppStateStorage = mock[AppStateStorage]
 

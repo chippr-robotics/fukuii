@@ -11,7 +11,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
@@ -50,7 +50,7 @@ class EthSimulateLimitsSpec extends AnyFlatSpec with Matchers with AmsterdamFixt
   private val To = "0xc100000000000000000000000000000000000000"
   private val Funded = s""""$From":{"balance":"0x3635c9adc5dea00000"}"""
 
-  private class Node extends EphemBlockchainTestSetup:
+  private class Node extends EphemOnTheHashLayout:
     implicit override lazy val blockchainConfig: BlockchainConfig = amsterdamConfig
 
     // The base state holds the four request contracts, as a real chain's does: past timestamp 360 the simulated blocks

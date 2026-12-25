@@ -15,7 +15,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.NormalPatience
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportFailed
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportFailedAt
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportResult
@@ -673,7 +673,7 @@ class InvalidChainReportingSpec
   /** Mirrors `ConsensusImplSpec.ConsensusSetup`, but lets each test choose the BlockExecutionError as well as the
     * failing block — classification is the whole point here.
     */
-  class ConsensusSetup extends EphemBlockchainTestSetup:
+  class ConsensusSetup extends EphemOnTheHashLayout:
     val reported: mutable.ListBuffer[(ByteString, ByteString)] = mutable.ListBuffer.empty
 
     lazy val reporterOpt: Option[InvalidChainReporter] = Some { (hash, lvh) =>
@@ -736,7 +736,7 @@ class InvalidChainReportingSpec
     * ConsensusImpl (reorganise + reportIfProvenInvalid), ConsensusAdapter, and BlockImporter's report rule. Only block
     * execution is stubbed, so the failing block and its error are exact.
     */
-  class HiveGasUsedReorgSetup extends EphemBlockchainTestSetup:
+  class HiveGasUsedReorgSetup extends EphemOnTheHashLayout:
     implicit val runtime: IORuntime = IORuntime.global
     implicit lazy val typedScheduler: org.apache.pekko.actor.typed.Scheduler = classicSystem.toTyped.scheduler
 
@@ -841,7 +841,7 @@ class InvalidChainReportingSpec
       }
 
   /** Minimal live EngineApiService. Only the invalid-block registry is exercised, but it is the real one. */
-  class EngineSetup extends EphemBlockchainTestSetup:
+  class EngineSetup extends EphemOnTheHashLayout:
     implicit val runtime: IORuntime = IORuntime.global
 
     private val genesis = BlockHelpers.genesis

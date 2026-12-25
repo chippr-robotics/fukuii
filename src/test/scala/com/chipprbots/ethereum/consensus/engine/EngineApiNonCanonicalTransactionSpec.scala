@@ -8,7 +8,7 @@ import cats.effect.unsafe.IORuntime
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.domain.*
@@ -67,7 +67,7 @@ class EngineApiNonCanonicalTransactionSpec extends AnyWordSpec with Matchers:
     ("legacy with a byte after it", ByteString(legacy :+ 0.toByte), "more than one value")
   )
 
-  private trait Setup extends EphemBlockchainTestSetup:
+  private trait Setup extends EphemOnTheHashLayout:
     override lazy val blockQueue: BlockQueue = BlockQueue(blockchainReader, syncConfig)
     override lazy val blockValidation = new BlockValidation(mining, blockchainReader, blockQueue)
     lazy val blockExec = new BlockExecution(
