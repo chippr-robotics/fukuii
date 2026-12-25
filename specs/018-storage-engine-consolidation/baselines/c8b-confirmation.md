@@ -33,6 +33,6 @@ records the relayed text; it is not that confirmation. **T278 stays open until t
 **What it does not cover.** The hive configuration's `path-live` switch, which is the owner's separate decision.
 
 **Deletions before the confirmation.** T278 says that no file is deleted before it. No file under `src/main` has been
-deleted in C8b so far. The branch that carries this record (`fix/b070-c8b-3-sync-leftovers`) removes sync code that a node on
+deleted in C8b so far. The branch that carries this record (`fix/b070-c8b-3-sync-leftovers-2`) removes sync code that a node on
 the unified layout cannot reach, and deletes three test files with it: `BlockImporterRewindAccess.scala`,
 `SyncForkRewindRefCountSpec.scala` and `ValidationRewalkReachabilitySpec.scala`. It therefore waits for the confirmation too.
