@@ -486,7 +486,8 @@ case class EvmConfig(
     *
     * Built from this config's own resolved opcode table (`opCodeFor`, not the list, where a duplicate byte could
     * resolve differently) and its own fee schedule, so the values are the ones `calcGas` gives. A cost that is negative
-    * or does not fit 64 bits has no entry: on the `BigInt` path it is out of gas, and stays so.
+    * or does not fit 64 bits has no entry, so it keeps what the `BigInt` path does with it: out of gas above 2^63 - 1,
+    * and for a negative one whatever that path did (no shipped schedule has one).
     *
     * A plain `lazy val`: filled completely in a local array before any thread can read it, and never written again (a
     * reader that saw a zero would run an instruction for nothing). Lazy, because configs are built and copied far more

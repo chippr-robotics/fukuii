@@ -204,8 +204,8 @@ about call-heavy code (call set-up) is outside this spec.
   The spike's per-opcode cache is a data race whose failure is a zero cost; a config is built several times per
   transaction with a new fee schedule each time, so an identity cache would also thrash.
 - Filled from `opCodeFor(byte)`, the resolved mapping, not the opcode list (last wins on a clash). A cost that is
-  negative or does not fit 64 bits is absent, not an error: today it is out of gas (`beacon`; `forge` had asked for
-  the throwing conversion).
+  negative or does not fit 64 bits is absent, not an error, and keeps today's outcome (`beacon`; `forge` had asked
+  for the throwing conversion, and accepted this at review).
 - The five tiers read by eligible instructions (`G_base`, `G_verylow`, `G_low`, `G_mid`, `G_jumpdest`) are set in
   the Frontier schedule and never overridden, on either chain family. So no digest row and no block corpus can see
   a table built from the wrong schedule: only a synthetic schedule can, and the tests need one.
@@ -256,6 +256,17 @@ run-to-run spread (process CPU: 17.2 against 16.6 s, and 123.8 against 122.9 s o
 | "absent" is 0, not negative | 91 | 4,830 | every other instruction throws |
 
 Four of these change no digest row and pass every block corpus: they are why `ConstCostTableSpec` exists.
+
+Not run, by reasoning (`beacon`, `forge`): the fast path before the static-context check is equivalent today, since
+no eligible instruction overrides `availableInContext`. A table published unsafely (a `var` assigned before it is
+filled, `@threadUnsafe`) has no deterministic test: the plain `lazy val` is the protection, and a review rule.
+
+**Review of the built form** (`forge`, `beacon`: approve with changes, all applied). `ConstGas.varGas` and `calcGas`
+and `StackOnlyOp`'s two transitions are now final: an override of one of them was the one wrong implementation the
+tests could not see (`calcGas` is compared on four states only). A negative cost is not out of gas on the
+arbitrary-precision path, as this section first said: with a cost of −1 and gas 10 the instruction runs and leaves
+11. Leaving it out of the table keeps that, and no shipped schedule has one. The frame that starts at −1 gas is
+fukuii's own rule: the reference clients' gas is unsigned.
 
 ## R-7 Prior decisions
 

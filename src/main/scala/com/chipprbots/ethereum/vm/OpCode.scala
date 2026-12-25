@@ -331,8 +331,9 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
   def this(code: Int, pop: Int, push: Int, constGasFn: FeeSchedule => BigInt) = this(code.toByte, pop, push, constGasFn)
 
   /** Whether this instruction may have an entry in `EvmConfig`'s constant-cost table (spec 039 S3): its whole effect is
-    * on the stack and its cost is `baseGasFn(feeSchedule)`, with no variable part. `ConstCostTableSpec` checks, for
-    * every instruction of every table, that such an instruction overrides none of the gas methods.
+    * on the stack and its cost is `baseGasFn(feeSchedule)`, with no variable part. That holds because `ConstGas` makes
+    * `varGas` and `calcGas` final and `StackOnlyOp` its two transitions, and because `ConstCostTableSpec` finds, in
+    * every table, no such instruction that declares a `baseGas` or a `stateGasDelta` of its own.
     */
   final private[vm] val constCostEligible: Boolean = this.isInstanceOf[StackOnlyOp] && this.isInstanceOf[ConstGas]
 
@@ -533,11 +534,16 @@ trait StorageAccessGas:
 
 sealed trait ConstGas:
   self: OpCode =>
-  protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt = OpCode.NoGas
+  // Final, both: a constant-gas instruction's cost is `baseGas` alone. The constant-cost table (spec 039 S3) holds
+  // `baseGasFn(feeSchedule)` for the stack-only ones and never calls either.
+  final protected def varGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
+    OpCode.NoGas
 
   // `baseGas(state) + varGas(state)` with the variable part known to be zero: the same value, without the call, the
   // BigInt addition and its small-value cache lookup on every constant-gas instruction.
-  override protected[vm] def calcGas[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): BigInt =
+  final override protected[vm] def calcGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
+      state: ProgramState[W, S]
+  ): BigInt =
     baseGas(state)
 
 /** An instruction whose whole effect is a change to the stack and a program-counter advance. It writes no memory,
@@ -567,7 +573,9 @@ sealed trait StackOnlyOp:
     stackEffect(state)
     state.step(pcIncrement)
 
-  override protected def execAndSpendGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
+  // Final, with `execConstGas`: the two are one transition, and `execute` picks between them by cost alone. An
+  // override of one would run only for the instructions and the gas values that take its path.
+  final override protected def execAndSpendGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S],
       gas: BigInt
   ): ProgramState[W, S] =
@@ -576,7 +584,7 @@ sealed trait StackOnlyOp:
 
   // The same transition with the cost as a 64-bit value from the config's table (spec 039 S3): the stack effect
   // first, on the state from before the instruction, then `pc` and gas.
-  override protected def execConstGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
+  final override protected def execConstGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
       state: ProgramState[W, S],
       cost: Long
   ): ProgramState[W, S] =

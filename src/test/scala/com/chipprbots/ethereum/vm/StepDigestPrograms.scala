@@ -489,7 +489,8 @@ private[vm] object StepDigestPrograms:
       s.error shouldBe Some(StackOverflow(1024, 1023))
       s.gas shouldBe BigInt(0)
     },
-    // -1 is a gas no instruction can pay from, not 2^64 - 1
+    // -1 is a gas no instruction can pay from, not 2^64 - 1. fukuii's own rule: go-ethereum's and core-geth's gas is
+    // unsigned, so they have no such frame
     Case("JUMPDEST in a frame that starts at -1 gas", asm(ops(JUMPDEST)), gas = -1) { s =>
       runsOut(s)
       s.pc shouldBe 0

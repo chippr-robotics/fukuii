@@ -22,7 +22,8 @@ import com.chipprbots.ethereum.vm.PinHarness.*
   *     schedule from a right one;
   *   - every instruction in the table, on every chain, at the edges of what it can pay;
   *   - an instruction that would be in the table run under a config whose table lacks it;
-  *   - no instruction in the table has a `baseGas` or a state-gas delta of its own.
+  *   - no instruction in the table has a `baseGas` or a state-gas delta of its own (`varGas`, `calcGas` and the two
+  *     transitions are final in `ConstGas` and `StackOnlyOp`).
   */
 // scalastyle:off magic.number
 class ConstCostTableSpec extends AnyFunSuite with Matchers:
@@ -195,7 +196,7 @@ class ConstCostTableSpec extends AnyFunSuite with Matchers:
       }
   }
 
-  test("a cost that does not fit 64 bits, or is negative, has no entry and is out of gas as before", UnitTest, VMTest) {
+  test("a cost that does not fit 64 bits, or is negative, has no entry and takes the BigInt path", UnitTest, VMTest) {
     val Low = Seq(0x02, 0x04, 0x05, 0x06, 0x07, 0x0b, 0x1e)
     for
       chain <- chains
@@ -228,6 +229,11 @@ class ConstCostTableSpec extends AnyFunSuite with Matchers:
     for low <- Seq(BigInt(-1), BigInt(-7), BigInt(Long.MinValue), -BigInt(2).pow(100)) do
       val negative = chains.head.config.copy(feeSchedule = unusual(chains.head.config.feeSchedule, low))
       withClue(s"G_low $low: ")(Low.map(b => negative.constGas(b.toByte)).toSet shouldBe Set(OpCode.NoConstCost))
+    // and the BigInt path is what runs it. What that path does with a negative cost (it credits it: no shipped
+    // schedule has one) is not this slice's to change; an entry would have been refused by `cost >= 0` all the same.
+    val credited = chains.head.config.copy(feeSchedule = unusual(chains.head.config.feeSchedule, BigInt(-1)))
+    val creditedOut = MUL.execute(frame(chains.head, MUL, 10, Some(credited)))
+    (creditedOut.error, creditedOut.gas) shouldBe ((None, 11L))
   }
 
   // ── The edges of what an instruction can pay ─────────────────────────────────────────────────────────────────────

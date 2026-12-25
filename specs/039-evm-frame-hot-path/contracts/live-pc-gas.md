@@ -92,11 +92,13 @@ outcomes at 2^63−1 gas, and below zero, are rows of `StepDigestGoldenSpec`.
   built once per configuration instance, completely, before anything can read it, from that instance's own
   `opCodeFor` and `feeSchedule`; a `copy` of the configuration builds its own. Nothing outside `vm/` reads it.
 - **Who is in it.** An instruction that is both `StackOnlyOp` and `ConstGas`, whose cost is `baseGasFn(feeSchedule)`
-  and nothing else. Its entry is that cost when it is within 0..2^63−1. Every other byte, and a cost outside that
-  range, is absent (a negative entry).
+  and nothing else. `ConstGas` makes `varGas` and `calcGas` final, and `StackOnlyOp` its two transitions, so that
+  stays true. Its entry is that cost when it is within 0..2^63−1. Every other byte, and a cost outside that range,
+  is absent (a negative entry) and keeps the arbitrary-precision path's behaviour.
 - **The fast path** in `OpCode.execute` comes after the static-context, pure-context, underflow and overflow checks,
   in that order, and is taken only when the entry is present and affordable: `cost >= 0 && cost <= gas`. It runs the
-  stack effect, then advances `pc` and subtracts the cost (§3's order). It reads no fee value and builds nothing.
+  stack effect, then advances `pc` and subtracts the cost (§3's order). Computing the charge reads no fee value and
+  builds no state (the stack effect itself may: GAS reads `G_base`, a constant instruction builds its word).
 - **Everything else is unchanged.** An absent entry, an unaffordable cost and every instruction that is not eligible
   take the arbitrary-precision path of §7, which decides out of gas, sets the halted state's cost and records what
   EIP-7928 asks. The fast path never halts.

@@ -133,6 +133,12 @@ class LivePcGasRatchetSpec extends AnyFunSuite with Matchers:
     // FR-004. A new caller is a new in-place instruction: it needs the rules of contracts/live-pc-gas.md §3 and §5,
     // rows in InPlaceInstructionSpec, and a review by beacon and forge.
     callers shouldBe Set("ProgramState", "StackOnlyOp", "JUMP$", "JUMPI$", "ImmediateStackOp")
+    // and the 64-bit one is StackOnlyOp's alone: JUMP, JUMPI and the immediate instructions pay through the BigInt path
+    val constCallers = classFiles
+      .filter(file => hasUtf8Constant(Files.readAllBytes(file), "advanceInPlaceConst"))
+      .map(_.getFileName.toString.stripSuffix(".class"))
+      .toSet
+    constCallers shouldBe Set("ProgramState", "StackOnlyOp")
   }
 
   test("no tracer has a field that holds a ProgramState", UnitTest, VMTest) {
