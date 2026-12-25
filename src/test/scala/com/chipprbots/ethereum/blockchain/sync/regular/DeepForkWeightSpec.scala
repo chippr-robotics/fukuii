@@ -61,6 +61,33 @@ class DeepForkWeightSpec extends AnyWordSpec with Matchers:
       forkChoice = forkChoice
     )
 
+  // forge (#2497): how far the headers of a branch that is not yet the heavier are read
+  "DeepForkWeight.onTrackWithin" should {
+    "hold while the headers to come, at the branch's difficulty, make it the heavier within the most" taggedAs (
+      UnitTest,
+      SyncTest
+    ) in {
+      val perBlock = common.last.header.difficulty.value
+      def of(count: Int, difficulty: BigInt): NonEmptyList[BlockHeader] = NonEmptyList.fromListUnsafe(
+        BlockHelpers
+          .generateChain(
+            count,
+            common.last,
+            b => BlockHelpers.updateHeader(b, _.copy(difficulty = Difficulty(difficulty)))
+          )
+          .map(_.header)
+      )
+      // this node has five blocks above the common one: two and four more are the heavier, two and three are not
+      weigher().onTrackWithin(6, of(2, perBlock)) shouldBe true
+      weigher().onTrackWithin(5, of(2, perBlock)) shouldBe false
+      // half the difficulty takes eleven
+      weigher().onTrackWithin(11, of(2, perBlock / 2)) shouldBe true
+      weigher().onTrackWithin(10, of(2, perBlock / 2)) shouldBe false
+      // a weight not known: no number of headers shows it
+      weigher(headExact = false).onTrackWithin(1000, of(2, perBlock)) shouldBe false
+    }
+  }
+
   "DeepForkWeight.verdict" should {
 
     "say Heavier for a heavier branch with valid headers" taggedAs (UnitTest, SyncTest) in {

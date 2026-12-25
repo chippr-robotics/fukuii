@@ -74,6 +74,17 @@ final class DeepForkWeight(
   /** The head's total difficulty; None where it is not known exactly. */
   def totalDifficultyOfTheHead: Option[BigInt] = head().map(_._2.totalDifficulty.value)
 
+  /** Whether the branch of `headers`, not yet the heavier, will be within `most` headers of it, if those to come have
+    * the difficulty of its last one, or of its mean where that is more. False where a weight is not known: no number of
+    * headers then shows it the heavier.
+    */
+  def onTrackWithin(most: Int, headers: NonEmptyList[BlockHeader]): Boolean =
+    heavierBy(headers).exists { more =>
+      val of = headers.toList.map(_.difficulty.value)
+      val each = headers.last.difficulty.value.max(of.sum / of.size)
+      more + each * (most - of.size).max(0) > 0
+    }
+
   private def heavierBy(headers: NonEmptyList[BlockHeader]): Option[BigInt] =
     for
       commonWeight <- weightOf(headers.head.parentHash)

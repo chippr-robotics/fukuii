@@ -4611,6 +4611,34 @@ a branch is followed by itself, under a cap in bytes. Below the records, and ove
 - **Real headers** (F4): Mordor's blocks 5 on, with their difficulties and seals, are followed off a lighter chain by the
   rules of a Mordor node, and refused with one seal or one difficulty altered.
 
+**Second review of #2497 (herald, forge).** A peer could still hold the one fetch for nothing, with headers no one mined:
+11 minutes on a `basic` node and 66 on an archive, again and again. Now:
+
+- **Seals as the headers arrive.** The first header's, and that of one header of each answer, taken at random. A chain made
+  up from its first header costs this node one seal and the peer its place (blacklisted, as for any header that is not
+  valid); one made up further on, one answer, or a few where only some of an answer is made up. What a check takes, the
+  build of an epoch's cache with it, is not counted against the peer's pace. All seals are still checked before a branch
+  is followed or waited at.
+- **Peers passed over.** One whose fetch was too slow, or gave no branch that outweighs the head, is not asked for such
+  headers for 15 minutes, or twice the time it held the fetch if that is more; after a failed request for one minute at
+  least. By node key, for these fetches only. The resolver takes another peer that has this node's height, where there
+  is one, and the passed over one where there is none: an ordinary fork is still resolved with it.
+- **The long allowance is for a branch on its way** (`DeepForkWeight.onTrackWithin`): past 8,192 headers the fetch goes on
+  only while what is missing is less than the headers left would add, at the branch's last or mean difficulty. The headers
+  that hold the fetch on are so mined, at a difficulty that would do.
+- **What is left.** A peer that comes back under a new node key is a new one, and a chain once mined can be offered again
+  under each: a hold is then the 8,192 headers' 11 minutes, or more by the work in the chain. The branch itself is not
+  remembered as one not to look at: a peer could give the first headers of the right chain, stop, and have it shut out.
+- **A fork below the records** has all of this too: its headers were taken unchecked, and no peer was blamed for them.
+- **Undecided is counted**: `regularsync.deepbranch.undecided.total`, with the ERROR line and what to do in the runbook.
+- **The headers kept are of one branch**, the last fetched: another branch from the same block overwrites them. Left so:
+  it costs 8,192 headers fetched twice.
+- **The wedge of H1** (a block mined while the branch's blocks arrive ended its resolution) needed
+  `state.path-live=false`: only there does an own block's import end a resolution. No node could meet it: 1.0.0 refuses
+  that value at its start, and a deep branch is followed on the unified layout only. It is closed all the same: no import
+  ends the resolution of a deep branch (`BlockImporter`, `keepsTheBranch`). What was real is that the fetcher held for
+  good a branch whose blocks were all there and that no one picked; it gives it up now.
+
 ## C8a part (b): what its gates are, and when they run (2026-12-24)
 
 - **T276's live subset has not run.** The Mordor and Hoodi ranges and the short head-follow run with the final gates: the

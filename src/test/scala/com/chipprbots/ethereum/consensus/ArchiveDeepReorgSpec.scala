@@ -30,6 +30,7 @@ import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
 import com.chipprbots.ethereum.blockchain.sync.PeersClient
 import com.chipprbots.ethereum.blockchain.sync.fast.FastSyncBranchResolverActor
 import com.chipprbots.ethereum.blockchain.sync.regular.RegularSync.ProgressProtocol.StartingFrom
+import com.chipprbots.ethereum.blockchain.sync.regular.RegularSyncMetrics
 import com.chipprbots.ethereum.blockchain.sync.snap.PowHeaderFixtures
 import com.chipprbots.ethereum.consensus.ReorgBlockhashParitySpec
 import com.chipprbots.ethereum.consensus.engine.DesignatedHead
@@ -194,8 +195,9 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
       ),
       "importer"
     )
-    private lazy val peer =
-      Peer(PeerId("master"), new java.net.InetSocketAddress("127.0.0.1", 9), TestProbe().ref.toTyped, false)
+    private lazy val peer = named("master")
+    private def named(name: String): Peer =
+      Peer(PeerId(name), new java.net.InetSocketAddress("127.0.0.1", 9), TestProbe().ref.toTyped, false)
 
     // what the importer is told before it has started is not acted on
     private lazy val started: Unit =
@@ -203,15 +205,17 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
       if served.isEmpty then fetcher.expectMsgClass(20.seconds, classOf[BlockFetcher.Start])
       else others.fishForSpecificMessage(20.seconds) { case StartingFrom(_) => () }
 
+    def awaitStart(): Unit = started
+
     /** The importer finds that a peer's chain leaves this one at the fork, as a fork recovery does. */
-    def meetsTheFork(at: BigInt = Fork, tip: Option[BigInt] = None): Unit =
+    def meetsTheFork(at: BigInt = Fork, tip: Option[BigInt] = None, of: String = "master"): Unit =
       started
       importer ! BlockImporter.StartForkRecovery(
         BigInt(OwnBlocks),
         tip.map(BlockImporter.BranchBeyondTheFetch(at, _))
       )
       importer ! BlockImporter.BranchResolverMsg(
-        FastSyncBranchResolverActor.BranchResolvedSuccessful(at, peer)()
+        FastSyncBranchResolverActor.BranchResolvedSuccessful(at, named(of))()
       )
 
     /** Answers the requests for the branch's headers until the archive is held. */
@@ -405,7 +409,10 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
 
     /** Started again on that chain, with the rules of a proof-of-work node, fetching at most 8 blocks as it meets them.
       */
-    def started(served: Vector[Block]): Started =
+    def started(
+        served: Vector[Block],
+        state: StateConfig => StateConfig = ReorgBlockhashParitySpec.archiveOfShortViews
+    ): Started =
       val before = new Started(source, readyBlocks = 8, restart = false, onMordor = true)
       try
         before.node.importAll(own): Unit
@@ -417,6 +424,7 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
         restart = true,
         served = Some(served),
         onlyBodies = true,
+        state = state,
         onMordor = true,
         realRules = true
       )
@@ -714,7 +722,8 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
       checkedUnder.set(Vector.empty)
       node.meetsTheFork()
       node.answersHeadersUntilHeld(lower.map(_.header).toVector)
-      checkedUnder.get.size shouldBe lower.size
+      // each once, and a few of them as they arrived
+      checkedUnder.get.size should ((be > lower.size).and(be < 2 * lower.size))
       checkedUnder.get.flatten shouldBe empty
       node.bodiesAsked.get shouldBe 0
     finally node.stop()
@@ -736,12 +745,34 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
         headerLimits = BlockImporter.BranchHeaderLimits(followed = 300, weighed = 400)
       )
     )
+    val undecided = RegularSyncMetrics.deepBranchUndecided
     try
       node.meetsTheFork()
-      node.answersHeadersWhileAsked(headers) shouldBe 400
+      // 520 of its own: 400 of the same difficulty will not outweigh them, and none past the 300 is asked for once
+      // that is seen
+      node.answersHeadersWhileAsked(headers) should ((be >= 300).and(be < 400))
+      RegularSyncMetrics.deepBranchUndecided shouldBe undecided + 1
       node.bodiesAsked.get shouldBe 0
       node.node.archiveHolds.get.held shouldBe None
       node.head shouldBe BigInt(OwnBlocks)
+    finally node.stop()
+  }
+
+  // forge, herald (#2497): a peer that holds the fetch for nothing does not get it again at once
+  it should "not ask a peer again that gave no heavier branch, and ask another" taggedAs (UnitTest, SyncTest) in {
+    val chains = new Chains
+    import chains.*
+    val node = on(new Started(source, Shipped, restart = false, served = Some(branch.toVector), onlyBodies = true))
+    try
+      node.meetsTheFork()
+      // it has no more than these
+      node.answersHeadersWhileAsked(headers.take(100)) shouldBe 100
+      node.blamed.get shouldBe empty
+      node.meetsTheFork()
+      node.answersHeadersWhileAsked(headers) shouldBe 0
+      node.meetsTheFork(of = "another")
+      node.answersHeadersUntil(headers)(onABlockOf(node, branch))
+      node.blamed.get shouldBe empty
     finally node.stop()
   }
 
@@ -789,6 +820,44 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
       finally node.stop()
     }
 
+  // forge, herald (#2497): as anywhere else, where the fork is below the records and nothing of it is followed
+  it should "blame the peer for headers no one mined, at the first of them, also where the fork is below its records" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in {
+    for (what, spoil) <- Seq[(String, BlockHeader => BlockHeader)](
+        "a seal no one mined" -> (header => header.copy(nonce = ByteString(Array.fill[Byte](8)(1)))),
+        "a difficulty the rules do not give it" -> (header =>
+          header.copy(difficulty = Difficulty(header.difficulty.value * 1000))
+        )
+      )
+    do
+      withClue(s"$what: ") {
+        val mordor = new OnMordor
+        import mordor.*
+        // every one of them, so the first is enough
+        val madeUp = real.map(_.header).take(100).foldLeft(Vector.empty[BlockHeader]) { (made, header) =>
+          made :+ spoil(made.lastOption.fold(header)(parent => header.copy(parentHash = parent.hash)))
+        }
+        // the head may be moved back 2 blocks, and the fork is 12 below it
+        val node = started(
+          real,
+          state = config =>
+            ReorgBlockhashParitySpec.archiveOfShortViews(config).copy(reorgMaxDepth = StateConfig.ReorgDepth.Fixed(2))
+        )
+        try
+          node.node.blockchainWriter
+            .refusalOfMoveBackTo(mordor.own(Shared - 1).header, node.node.blockchainReader) should not be empty
+          node.meetsTheFork(at = Shared)
+          node.answersHeadersUntil(madeUp, above = Shared)(node.blamed.get.nonEmpty): Unit
+          node.answersHeadersWhileAsked(madeUp, above = Shared) shouldBe 0
+          node.blamed.get shouldBe Vector(PeerId("master"))
+          node.bodiesAsked.get shouldBe 0
+          node.node.archiveHolds.get.held shouldBe None
+        finally node.stop()
+      }
+  }
+
   // herald H1 (#2497): the fetch of a branch no one picks ends, all its blocks there or not
   "The fetch of a deep branch" should "end where all its blocks are here and none asks for them" taggedAs (
     UnitTest,
@@ -809,7 +878,8 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
     try
       given ActorSystem = node.system
       val asks = TestProbe()
-      node.importer
+      // what the fetcher is told before its start is dropped
+      node.awaitStart()
       node.fetcherRef ! BlockFetcher.FetchBranch(
         NonEmptyList.fromListUnsafe(headers.toList),
         SyncConfig.DefaultMaxDeepBranchBytes,

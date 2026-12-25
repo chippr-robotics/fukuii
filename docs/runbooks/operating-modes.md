@@ -331,9 +331,12 @@ longer one by itself too, with no restart, in this order:
 1. The headers of the branch are asked of the peer that has it, until they outweigh the head by the difficulty of 64
    blocks, or the peer has no more. They are checked as an import checks them, the seals with them, and imports go on
    meanwhile. No block is asked for before that, so a peer cannot make the node hold the blocks of a branch that no one
-   mined. A peer whose headers are not valid is blacklisted. One that sends fewer than 20 a second, after a grace of
-   three `peer-response-timeout`s (270 s as shipped), is given up; what it sent is kept, and the next peer asked goes on
-   from there.
+   mined. The seal of the first header, and of one in each answer, is checked as they arrive, and a peer whose headers are
+   not valid is blacklisted. One that sends fewer than 20 a second, after a grace of three `peer-response-timeout`s (270 s
+   as shipped), is given up; what it sent is kept, and the next peer asked goes on from there. A peer that was too slow,
+   or whose headers do not outweigh the head, is not asked for such headers again for 15 minutes, or for twice as long as
+   it held the fetch where that is more (one minute at least where a request failed); it serves everything else as
+   before, and another peer that is as high as this node is asked first.
 2. Exactly the blocks of those headers are fetched, from any peer. Meanwhile the head stays and is served, but **the
    node imports no block of its own chain from its peers**; blocks its own miner seals are imported. A try ends when no
    block came for 270 s, or after 270 s and one second for each block of the branch: for 7,000 blocks, two hours at the
@@ -349,10 +352,19 @@ It stops, with the reason in the `[STATE-HOLD]` line, where the heavier branch f
 take more than `max-deep-branch-bytes`, where it takes more than 8,192 headers to outweigh the head, or where no peer
 served the blocks in three tries. A branch refused for one of the last three is not followed until the node starts again.
 To know that a branch is the heavier, an archive reads its headers up to 73,728, also where the fork is below its records:
-it never waits at a branch it has not seen to be the heavier. **A branch that does not outweigh the head by
-then decides nothing**: the node stays on its chain, goes on
-mining, and says so at ERROR (`[STATE-REORG-TOO-DEEP] ... decides nothing`). Then compare its head with an explorer's. A
-`basic` node reads 8,192 headers at most and does the same past them, without a clear. The reorganisations of Ethereum Classic in 2020 were 3,000 to 7,000 blocks long.
+it never waits at a branch it has not seen to be the heavier. Past 8,192 it goes on only while the branch, at the
+difficulty it has, will outweigh the head within the 73,728. **A branch that is not shown the heavier by then decides
+nothing**: the node stays on its chain and goes on mining. A `basic` node reads 8,192 headers at most and does the same
+past them, without a clear.
+
+**Alert on `app_regularsync_deepbranch_undecided_total`**: any increase is such a branch, with the line
+`[STATE-REORG-TOO-DEEP] ... decides nothing` at ERROR. Nothing stops, so this counter is the only sign besides the log.
+Compare the node's head with an explorer's or another client's. If theirs is the same chain, there is nothing to do: a
+peer offered a long, lighter branch. If theirs is the branch, stop mining on this node, and sync it again.
+`app_regularsync_deepbranch_headerfetches_total` counts how the header fetches ended: many `TooSlow`, `NoMore` or
+`OffTrack` with no reorganisation known elsewhere are peers that offer branches for nothing.
+
+The reorganisations of Ethereum Classic in 2020 were 3,000 to 7,000 blocks long.
 In 128 MiB, a branch and the node's own blocks of 7,000 each may be 9.6 kB a block on average.
 
 A `basic` node does the same for a fork within its own records, 512 blocks as shipped: a longer branch that leaves its

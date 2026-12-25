@@ -11,6 +11,7 @@ import cats.effect.unsafe.IORuntime
 
 import scala.concurrent.duration.*
 import scala.util.Failure
+import scala.util.Random
 import scala.util.Success
 import scala.util.Try
 
@@ -42,6 +43,11 @@ import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.GetBlockHeaders
   * ends without telling anything when it falls behind. An answer is cut to what was asked for. What was fetched is
   * handed to `keep` after each answer, and the next fetch from the same common block starts `from` it, whichever peer
   * it asks: that peer is asked for the last header kept first, and one on another branch starts from the common block.
+  *
+  * '''Headers no one mined''' (forge, herald, #2497): the seal of the first header, and of one taken at random out of
+  * each answer, is checked as they arrive, so headers made up cost this node a seal or two and the peer its place, and
+  * holding the fetch takes the work the headers claim. What the checks take is not counted against the peer's pace.
+  * Each end is told to `ended`, with how long the fetch was held: whom to ask no more for a while is not decided here.
   */
 object BranchHeadersFetch:
 
@@ -56,6 +62,39 @@ object BranchHeadersFetch:
   final private case class RequestGone(handler: TypedActorRef[PeerRequestHandler.Command]) extends Command
   final private case class Told(result: Try[Unit]) extends Command
   private case object TooSlow extends Command
+  final private case class SealsChecked(found: Try[Option[String]]) extends Command
+
+  /** How a fetch ended. */
+  enum End:
+    /** The headers are [[apply]]'s `enough`. */
+    case Enough
+
+    /** The peer has no more. */
+    case NoMore
+
+    /** As many as were wanted. */
+    case AtTheMost
+
+    /** They will not outweigh the head within what is wanted, at the difficulty they have ([[Progress.onTrack]]). */
+    case OffTrack
+
+    /** The peer fell behind [[Pace]]. */
+    case TooSlow
+
+    /** A request failed, or stopped without an answer. */
+    case Failed
+
+    /** The answer was not the branch's next headers. */
+    case NotTheBranch
+
+    /** A header is not valid, its seal or another rule. */
+    case Invalid
+
+    /** The branch is not looked at again now ([[Progress.notJudgedAgain]]). */
+    case NotJudgedAgain
+
+    /** This node could not check a seal: no fault of the peer. */
+    case NotChecked
 
   /** How fast the headers have to come: after `grace`, at least `perSecond` for each second since the start. It bounds
     * the whole fetch too, by `grace` and the time the most headers wanted take at that rate.
@@ -77,14 +116,27 @@ object BranchHeadersFetch:
     * @param againstTheRules
     *   why one of the next headers, on the one given, is not valid by the rules that cost nothing
     * @param invalid
-    *   told that, once: nothing else is told then
+    *   told that, or what `unsealed` found, once: nothing else is told then
+    * @param unsealed
+    *   why the seal of a header is not valid. Run off this actor's thread, since a seal can need its epoch's cache
+    *   built
+    * @param onTrack
+    *   whether to go on, given all the headers there are, which are not enough
+    * @param ended
+    *   told how the fetch ended, with the headers there are and how long it was held, before anything else is
+    * @param pick
+    *   an index below the one given, which the peer cannot foresee: the header of an answer whose seal is checked
     */
   final private[regular] case class Progress(
       from: Vector[BlockHeader] = Vector.empty,
       keep: Vector[BlockHeader] => Unit = _ => (),
       notJudgedAgain: BlockHeader => Option[String] = _ => None,
       againstTheRules: (BlockHeader, List[BlockHeader]) => Option[String] = (_, _) => None,
-      invalid: String => Unit = _ => ()
+      invalid: String => Unit = _ => (),
+      unsealed: BlockHeader => Option[String] = _ => None,
+      onTrack: Vector[BlockHeader] => Boolean = _ => true,
+      ended: (End, Vector[BlockHeader], FiniteDuration) => Unit = (_, _, _) => (),
+      pick: Int => Int = Random.nextInt(_)
   )
 
   /** @param commonBlock
@@ -168,11 +220,19 @@ final private class BranchHeadersFetch(
   // how many headers the peer gave in this fetch, and whether it was asked what branch it is on
   private var arrived: Int = 0
   private var known: Boolean = false
+  // how long the checks of seals took: no time of the peer's
+  private var checking: Long = 0L
 
   private def log = ctx.log
 
   private def name(fetched: Vector[BlockHeader]): String =
     s"[${commonBlock.number.value + 1}-${fetched.lastOption.fold(commonBlock.number.value)(_.number.value)}]"
+
+  private def held: FiniteDuration = (System.nanoTime() - startedAt).nanos
+
+  private def stop(end: End, headers: Vector[BlockHeader]): Behavior[Command] =
+    progress.ended(end, headers, held)
+    Behaviors.stopped
 
   def start(): Behavior[Command] =
     if progress.from.isEmpty then request(Vector.empty)
@@ -189,7 +249,7 @@ final private class BranchHeadersFetch(
   private def request(fetched: Vector[BlockHeader], last: Option[BlockHeader] = None): Behavior[Command] =
     val from = fetched.lastOption.getOrElse(commonBlock).number.value + 1
     val asked = (wanted - fetched.size).min(BigInt(perRequest))
-    val inTime = pace.allows(arrived) - (System.nanoTime() - startedAt).nanos
+    val inTime = pace.allows(arrived) + checking.nanos - held
     timers.startSingleTimer(TooSlow, TooSlow, inTime.max(1.milli))
     val handler = ctx.spawnAnonymous(
       PeerRequestHandler.behavior[GetBlockHeaders, BlockHeaders](
@@ -228,7 +288,7 @@ final private class BranchHeadersFetch(
           peer.id,
           reason
         )
-        Behaviors.stopped
+        stop(End.Failed, fetched)
       case RequestStopped(stopped) =>
         ctx.self ! RequestGone(stopped)
         Behaviors.same
@@ -239,7 +299,7 @@ final private class BranchHeadersFetch(
           name(fetched),
           peer.id
         )
-        Behaviors.stopped
+        stop(End.Failed, fetched)
       case TooSlow =>
         log.warn(
           "[STATE-ESCALATION] Peer {} gave {} header(s) of the branch {} in {} s, fewer than {} a second: it is asked " +
@@ -247,10 +307,10 @@ final private class BranchHeadersFetch(
           peer.id,
           arrived,
           name(fetched),
-          (System.nanoTime() - startedAt).nanos.toSeconds,
+          held.toSeconds,
           pace.perSecond
         )
-        Behaviors.stopped
+        stop(End.TooSlow, fetched)
       case _ => Behaviors.same
     }
 
@@ -265,35 +325,61 @@ final private class BranchHeadersFetch(
         peer.id,
         commonBlock.number.value
       )
-      Behaviors.stopped
+      stop(End.NotTheBranch, fetched)
     else if notAgain.isDefined then
       log.info(
         "[SYNC-FORK] The branch above block {} is not judged again now: {}",
         commonBlock.number.value,
         notAgain.getOrElse("")
       )
-      Behaviors.stopped
+      stop(End.NotJudgedAgain, fetched)
     else
       progress.againstTheRules(below, headers.toList) match
-        case Some(why) =>
-          log.warn(
-            "[STATE-ESCALATION] Peer {} answered for the branch above block {} with a header that is not valid ({}): " +
-              "nothing is escalated",
-            peer.id,
-            commonBlock.number.value,
-            why
-          )
-          progress.invalid(why)
-          Behaviors.stopped
-        case None =>
-          val all = fetched ++ headers
-          arrived += headers.size
-          progress.keep(all)
-          // only an answer with none ends the branch: one with fewer than were asked for is a peer's limit (forge)
-          if headers.isEmpty || all.size >= wanted || enough(all.toList) then told(all)
-          else request(all)
+        case Some(why)               => notValid(fetched, why)
+        case None if headers.isEmpty => told(End.NoMore, fetched)
+        case None                    => checkSeals(fetched, headers.toVector)
 
-  private def told(headers: Vector[BlockHeader]): Behavior[Command] =
+  private def notValid(fetched: Vector[BlockHeader], why: String): Behavior[Command] =
+    log.warn(
+      "[STATE-ESCALATION] Peer {} answered for the branch above block {} with a header that is not valid ({}): " +
+        "nothing is escalated",
+      peer.id,
+      commonBlock.number.value,
+      why
+    )
+    progress.invalid(why)
+    stop(End.Invalid, fetched)
+
+  // the branch's first header, and one of each answer
+  private def checkSeals(fetched: Vector[BlockHeader], headers: Vector[BlockHeader]): Behavior[Command] =
+    timers.cancel(TooSlow)
+    val since = System.nanoTime()
+    val one = headers(progress.pick(headers.size))
+    val checked = if fetched.isEmpty then Vector(headers.head, one).distinct else Vector(one)
+    val found = IO.blocking(checked.iterator.flatMap(progress.unsealed(_)).nextOption())
+    ctx.pipeToSelf(found.unsafeToFuture())(SealsChecked(_))
+    Behaviors.receiveMessage {
+      case SealsChecked(Success(Some(why))) => notValid(fetched, why)
+      case SealsChecked(Success(None)) =>
+        checking += System.nanoTime() - since
+        arrivedValid(fetched ++ headers, headers.size)
+      case SealsChecked(Failure(error)) =>
+        log.error(s"[STATE-ESCALATION] A seal of the branch ${name(fetched ++ headers)} could not be checked", error)
+        stop(End.NotChecked, fetched)
+      case _ => Behaviors.same
+    }
+
+  private def arrivedValid(all: Vector[BlockHeader], more: Int): Behavior[Command] =
+    arrived += more
+    progress.keep(all)
+    // only an answer with none ends the branch: one with fewer than were asked for is a peer's limit (forge)
+    if enough(all.toList) then told(End.Enough, all)
+    else if all.size >= wanted then told(End.AtTheMost, all)
+    else if !progress.onTrack(all) then told(End.OffTrack, all)
+    else request(all)
+
+  private def told(end: End, headers: Vector[BlockHeader]): Behavior[Command] =
+    progress.ended(end, headers, held)
     if headers.isEmpty then
       log.warn(
         "[STATE-ESCALATION] Peer {} has no block above block {}: nothing is escalated",

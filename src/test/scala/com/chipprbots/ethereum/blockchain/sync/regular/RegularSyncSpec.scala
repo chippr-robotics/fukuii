@@ -243,6 +243,9 @@ class RegularSyncSpec
       override def firstHeaderAgainstTheRules(parent: BlockHeader, headers: List[BlockHeader])(implicit
           blockchainConfig: BlockchainConfig
       ): Option[(BlockHeader, String)] = None
+      override def announcedHeaderError(header: BlockHeader)(implicit
+          blockchainConfig: BlockchainConfig
+      ): Option[String] = None
 
       override def branchOutOfReach(
           headers: List[BlockHeader],
@@ -844,6 +847,9 @@ class RegularSyncSpec
       override def firstHeaderAgainstTheRules(parent: BlockHeader, headers: List[BlockHeader])(implicit
           blockchainConfig: BlockchainConfig
       ): Option[(BlockHeader, String)] = None
+      override def announcedHeaderError(header: BlockHeader)(implicit
+          blockchainConfig: BlockchainConfig
+      ): Option[String] = None
       override def branchOutOfReach(
           headers: List[BlockHeader],
           fault: StateFault

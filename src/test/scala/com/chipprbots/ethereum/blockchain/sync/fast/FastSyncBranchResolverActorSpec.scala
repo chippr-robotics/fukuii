@@ -692,6 +692,28 @@ class FastSyncBranchResolverActorSpec
         }
         stopController(resolver)
         response.masterPeer shouldBe tallPeer
+
+      // T362 (#2497): one that held the fetch of a branch's headers for nothing is not asked while another will do
+      "the unified layout passes over a peer it is told to, where another has this node's height" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in new HashLayoutSetup:
+        val ours: List[Block] = BlockHelpers.generateChain(6, BlockHelpers.genesis)
+        val theirs: List[Block] = ours :++ BlockHelpers.generateChain(2, ours.last)
+        saveBlocks(ours)
+        def masterOf(peers: Peer*): Peer =
+          val resolver: TypedActorRef[FastSyncBranchResolverActor.Command] =
+            start(peers.map(_ -> theirs).toMap, discardGuard = None, passOver = _ == tallPeer)
+          val response: BranchResolvedSuccessful = sender.expectMsgPF(branchResolutionTimeout) {
+            case r: BranchResolvedSuccessful => r
+          }
+          stopController(resolver)
+          response.masterPeer
+
+        masterOf(onePeer, tallPeer) shouldBe onePeer
+        // the other says it is at block 5, below this node's 6; and the only peer there is has to do
+        masterOf(heavyPeer, tallPeer) shouldBe tallPeer
+        masterOf(tallPeer) shouldBe tallPeer
     }
   }
 
@@ -770,7 +792,8 @@ class FastSyncBranchResolverActorSpec
 
     def start(
         chains: Map[Peer, List[Block]],
-        discardGuard: Option[FastSyncBranchResolverActor.DiscardGuard]
+        discardGuard: Option[FastSyncBranchResolverActor.DiscardGuard],
+        passOver: Peer => Boolean = _ => false
     ): TypedActorRef[FastSyncBranchResolverActor.Command] =
       val networkPeerManager = TestProbe("network_peer_manager")
       networkPeerManager.setAutoPilot(
@@ -780,7 +803,7 @@ class FastSyncBranchResolverActorSpec
           peerEventBus
         )
       )
-      val resolver = creatFastSyncBranchResolver(sender.ref, networkPeerManager.ref, blacklist, discardGuard)
+      val resolver = creatFastSyncBranchResolver(sender.ref, networkPeerManager.ref, blacklist, discardGuard, passOver)
       resolver ! StartBranchResolver
       resolver
 
@@ -836,7 +859,8 @@ class FastSyncBranchResolverActorSpec
         // the hash layout's guard, with no floor and no weighing: the search as it always was
         discardGuard: Option[FastSyncBranchResolverActor.DiscardGuard] = Some(
           FastSyncBranchResolverActor.DiscardGuard(deepestCommonBlock = 0, heavier = None, importLock = ImportLock())
-        )
+        ),
+        passOver: Peer => Boolean = _ => false
     ): TypedActorRef[FastSyncBranchResolverActor.Command] =
       self.testKit.spawn(
         FastSyncBranchResolverActor(
@@ -847,7 +871,8 @@ class FastSyncBranchResolverActorSpec
           blockchainReader = blockchainReader,
           blacklist = blacklist,
           syncConfig = syncConfig,
-          discardGuard = discardGuard
+          discardGuard = discardGuard,
+          passOver = passOver
         ),
         s"fast-sync-branch-resolver-${java.util.UUID.randomUUID()}"
       )
