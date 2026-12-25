@@ -50,7 +50,7 @@ class BlockAccessRecordingSpec extends AnyFunSuite with Matchers:
     val s = base
       .withStack(stack)
       .withWorld(world)
-      .copy(gas = gas, env = base.env.copy(accessRecorder = Some(recorder)))
+      .copy(gas = ProgramState.frameGas(gas), env = base.env.copy(accessRecorder = Some(recorder)))
     (s, recorder)
 
   private def addressStack = Stack.of(target.toUInt256)

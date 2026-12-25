@@ -95,9 +95,9 @@ One PR per slice, each into `staging`, each merged before the next starts.
 |-------|---------|------|--------|
 | S0 | Spec 039's documents; `StepDigestGoldenSpec` and its table, green on the unchanged interpreter; mutation evidence | none (tests and docs) | `forge` writes, `beacon` extends the ETH rows |
 | S1 | Live `pc` and `gas` (FR-004 to FR-010) | consensus path, narrow | `beacon`, `forge` |
-| — | Go/no-go for S2: spike 64-bit frame gas on top of S1, A/B on three fixtures (FR-014) | | maintainer sees the numbers |
-| S2 | Signed 64-bit frame gas, saturating costs, RPC clamp (FR-011, FR-012) | consensus path, wide | `beacon`, `forge`, `conduit` |
-| S3 | 64-bit fee constants and precompile gas | consensus path, mechanical | `beacon`, `forge` |
+| — | Go/no-go for S2: spike 64-bit frame gas on top of S1 (FR-014). **Go**, 2026-12-25: research.md R-8 | | recorded on B-1164 |
+| S2 | Signed 64-bit frame gas only; costs stay `BigInt`; one checked operand conversion; RPC clamp on the message (FR-011, FR-012). Prerequisite: B-1174 | consensus path, narrow in `src/main` (about ten lines of `ProgramState`, the comparison in `OpCode.execute`, `CallTxBuilder`), wider in tests (generators) | `beacon`, `forge`, `conduit`; `watchword` for the APPROVE row |
+| S3 | 64-bit costs: fee constants, cost sums with saturation, precompile gas. Its own go/no-go after S2, on a profile | consensus path, wide | `beacon`, `forge` |
 
 ### S1 design
 

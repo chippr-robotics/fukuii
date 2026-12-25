@@ -78,8 +78,9 @@ class VmTracer extends ExecutionTracer:
 
       if frame.code.isEmpty then frame.code = prevState.env.program.code
 
-      val cost = prevState.gas - nextState.gas
-      val exUsed = nextState.gas
+      // In BigInt: the frame's gas is 64-bit (spec 039 S2) and may be negative after a halt.
+      val cost = BigInt(prevState.gas) - BigInt(nextState.gas)
+      val exUsed = BigInt(nextState.gas)
 
       val exPush: Seq[UInt256] =
         // the top alpha words, or as many as there are (an error step's stack can be shorter), each an owned word

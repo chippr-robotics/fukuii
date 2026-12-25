@@ -47,7 +47,21 @@ object CallTxBuilder:
   val GasCapPath: String = "network.rpc.gas-cap"
 
   private val TxGas: BigInt = BigInt(21000)
-  private val MaxUint64: BigInt = (BigInt(1) << 64) - 1
+
+  /** The most gas a message built here carries: 2^63−1, what a frame's signed 64-bit gas can hold (spec 039 FR-012,
+    * contracts/live-pc-gas.md §7). Block gas is bounded by the header; an RPC request's is bounded here
+    * (`eth_simulateV1` does not come through here and has its own budget of 50,000,000 a call). The clamp is on the
+    * message's `tx.gas`, not on the frame, because used gas is `tx.gas - gasRemaining` (`StxLedger`): a clamp at the
+    * frame would report what it took off as gas used.
+    *
+    * go-ethereum and core-geth (their master branches, not a pinned revision) give a call that names no gas, with the
+    * cap disabled, `math.MaxUint64 / 2`, which is this value; a larger explicit one they pass through. fukuii diverges
+    * from them for one input only: `gas-cap = 0` AND an explicit `gas`, or for eth_estimateGas an overridden block gas
+    * limit, above 2^63−1. It runs with 2^63−1, so these differ: what the GAS opcode returns, the root trace's `gas`,
+    * the `gas * price` balance check, and the gas figures in error texts (also the hash of a refused message that
+    * eth_createAccessList names, which covers the gas).
+    */
+  val MaxMessageGas: BigInt = BigInt(Long.MaxValue)
 
   /** The message to execute: the synthetic transaction with its sender, the block header it runs in (block overrides
     * applied, base fee lowered to 0 for a zero-price message), and what the ledger needs that the header cannot carry.
@@ -96,17 +110,21 @@ object CallTxBuilder:
   def gasCapFrom(fukuiiConfig: com.typesafe.config.Config): BigInt =
     if fukuiiConfig.hasPath(GasCapPath) then BigInt(fukuiiConfig.getLong(GasCapPath)) else DefaultGasCap
 
-  /** Gas of a call (geth `CallDefaults`): the cap when absent, a requested gas above the cap is lowered to it. */
+  /** Gas of a call (geth `CallDefaults`): the cap when absent, a requested gas above the cap is lowered to it; never
+    * above [[MaxMessageGas]], which says where that differs from geth.
+    */
   def callGas(args: TxArgs, gasCap: BigInt): BigInt =
-    args.gas.map(_.value) match
+    val gas = args.gas.map(_.value) match
       case Some(gas) if gasCap > 0 && gas > gasCap => gasCap
       case Some(gas)                               => gas
-      case None                                    => if gasCap > 0 then gasCap else MaxUint64 / 2
+      case None                                    => if gasCap > 0 then gasCap else MaxMessageGas
+    gas.min(MaxMessageGas)
 
   /** The highest gas eth_estimateGas tries (go-ethereum `gasestimator.Estimate`): the requested gas if it is at least
     * 21,000, else the block's gas limit; clamped to EIP-7825's per-transaction cap where that cap bounds `tx.gas` (geth
     * gasestimator.go: `hi > params.MaxTxGas && isOsaka && !isAmsterdam`; never on ETC since spec 032 T060, as S0's pool
-    * rule and the validator apply it); then the RPC gas cap.
+    * rule and the validator apply it); then the RPC gas cap; never above [[MaxMessageGas]], which says where that
+    * differs from geth.
     */
   def estimateGasCeiling(args: TxArgs, header: BlockHeader, gasCap: BigInt)(using
       blockchainConfig: BlockchainConfig
@@ -115,7 +133,7 @@ object CallTxBuilder:
     // The call's own block (its number and timestamp, spec 032 FR-005), by the pool's predicate.
     val txGasCapped = TxAdmission.txGasLimitCapped(ForkPoint.of(header))
     val hi = if txGasCapped then requested.min(StdSignedTransactionValidator.TxGasLimitCap) else requested
-    if gasCap > 0 && hi > gasCap then gasCap else hi
+    (if gasCap > 0 && hi > gasCap then gasCap else hi).min(MaxMessageGas)
 
   /** Build the message.
     *

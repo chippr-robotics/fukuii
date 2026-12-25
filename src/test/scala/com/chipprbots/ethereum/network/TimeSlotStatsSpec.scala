@@ -203,7 +203,13 @@ class TimeSlotStatsSpec extends AnyFlatSpec with Matchers with ScalaCheckDrivenP
 
 object TimeSlotStatsSpec:
 
-  implicit val clock: MockClock = new MockClock()
+  /** Where the shared clock starts: a fixed instant on a slot boundary (a multiple of every whole number of seconds up
+    * to five minutes). It used to start at the wall clock, so a suite that began within 10 ms of the end of a minute
+    * put "bar" of the merge test in the next slot (seen in CI at 17:46:59.99 UTC).
+    */
+  val StartMs: Long = 1_800_000_000_000L
+
+  implicit val clock: MockClock = new MockClock(StartMs)
 
   type TestState[K, V, A] = State[(TimeSlotStats[K, V], MockClock), A]
 

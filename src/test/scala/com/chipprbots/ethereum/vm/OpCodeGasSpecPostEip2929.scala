@@ -103,7 +103,7 @@ trait OpCodeGasSpecPostEip2929 extends AnyFunSuite with OpCodeTesting with Match
         getUInt256Gen(max = 1000).map(Address(_)).retryUntil(!initState.accessedAddresses.contains(_)).sample.get
       val stackIn = Stack.of(Seq(size, Zero, Zero, addr.toUInt256)*)
       val memIn = Memory.empty.stored(addr.toUInt256, Array.fill[Byte](size.toInt)(-1))
-      val stateIn = initState.withStack(stackIn).withMemory(memIn).copy(gas = expectedGas)
+      val stateIn = initState.withStack(stackIn).withMemory(memIn).copy(gas = ProgramState.frameGas(expectedGas))
 
       val stateOut =
         if accessed then
@@ -251,7 +251,7 @@ trait OpCodeGasSpecPostEip2929 extends AnyFunSuite with OpCodeTesting with Match
       val stateIn = getProgramStateGen(
         blockNumberGen = getUInt256Gen(forkBlockHeight),
         evmConfig = config
-      ).sample.get.withStack(stackIn).withStorage(storage).copy(gas = startGas)
+      ).sample.get.withStack(stackIn).withStorage(storage).copy(gas = ProgramState.frameGas(startGas))
 
       val stateOut =
         if alreadyAccessed then
@@ -271,7 +271,7 @@ trait OpCodeGasSpecPostEip2929 extends AnyFunSuite with OpCodeTesting with Match
         blockNumberGen = getUInt256Gen(forkBlockHeight),
         evmConfig = config,
         storageGen = Gen.const(storage)
-      ).sample.get.withStack(stackIn).copy(gas = expectedGasConsumption)
+      ).sample.get.withStack(stackIn).copy(gas = ProgramState.frameGas(expectedGasConsumption))
 
       val stateOut =
         if alreadyAccessed then op.execute(stateIn.addAccessedStorageKey(stateIn.ownAddress, StorageKey(offset)))

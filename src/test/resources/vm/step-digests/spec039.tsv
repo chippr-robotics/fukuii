@@ -4115,6 +4115,16 @@ eth-cancun	FRAMEDATALOAD outside a frame transaction	5	6c423acfc52bb4c968e366fa5
 eth-cancun	FRAMEDATACOPY outside a frame transaction	5	0d9f7cc0a56b58e30d0f8fc67c3b2aff6f7eed003c20f5ca5262ac5113c477ec	b3c6816b1f96742c4e1360a4afd788cc208bc2609ea3e8a4baec85277fed6e7b
 eth-cancun	FRAMEPARAM outside a frame transaction	5	c758dc2746ec4633e28a2197964cfec72d057a1b463245bd492bd602cca45748	7d2b80c457d711a46da8e76bf07553715bdd99c3d3184ec697e1612c7d2ebf04
 eth-cancun	HASCLAIM outside a frame transaction	5	5cdcb51b76d2166cd8d5f3d75f0bc454f3dbf4b6bc4f1c8b2c894884832e7359	8bf151c63c5200e3e060cb9629083fcd665879bed1368d9db55e9d1ad8cad537
+eth-cancun	CALLCODE into a callee that reverts asking for 2^62 of 2^63 - 1 gas	20	028f85b95832218abf013d314b51abacfa600f8365cf60a0daf991ba7ba6e5bb	99c1d8ae7ade0d2631a22e39d852c0e827706c3895d27b62466f029c1323d684
+eth-cancun	CALLCODE into a callee that halts asking for 2^62 of 2^63 - 1 gas	15	2c65cf4955fedd2c83f28fadb8d14c8b7d4663f062b00df0a4251abce8cf48d1	7a3cfe5764cc4cbf1209fa372075dfaad369b7f5b55f08dc25d3cb7fbbdb7496
+eth-cancun	DELEGATECALL into a callee that reverts asking for 2^62 of 2^63 - 1 gas	19	c32984a974137c9a56214aad02578398f62bb8461a11d0217d91c3c8e0f94883	0bfe651324cabcc38b389dd8c44fb5664b8751142871be6626cf0195faa0f0b8
+eth-cancun	DELEGATECALL into a callee that halts asking for 2^62 of 2^63 - 1 gas	14	73db8cc9ff334f64846884295568793fdcd6ba2af0f7966cd66bfab4e85c9acd	689448e4cd7ce8aada13a6239b5d2e97f286152dfecb5f6bdd08f3d32c8a207b
+eth-cancun	STATICCALL into a callee that reverts asking for 2^62 of 2^63 - 1 gas	16	12be056be9e41539c129cc6bff31df5220448b9555dcc9d94b6df8e7f56a4142	420512143141591cfbc5c0713ea1fb59b40bb11ece019d9209d1cd3a523f266e
+eth-cancun	STATICCALL into a callee that halts asking for 2^62 of 2^63 - 1 gas	11	b1d2447283a8695e1e6d1ded71e0153ae9b4fa0934ddefd0d7dd047edcba25e8	bc2de7b510d777d4d6c9787ff298b3153bd9bd8a3245fe9af1442fb78baac553
+eth-cancun	CREATE whose init code reverts, 2^63 - 1 of frame gas	14	e103a3fdc682aa66276ee3f76411139405e3e39941b1489ae34d5fa03d566d04	05e76ad83f8372e711b8f87677730296f091f90404596f734531031b8bfe856d
+eth-cancun	CREATE whose init code halts, 2^63 - 1 of frame gas	12	7f5a33438707f7233ac7e0307315c5cf4805ebd0b38ba6ebdb739558eb909609	779d65f301e0dc7639a9ff8eb9e987e5e9267864a7db6db0e5c062c91754c856
+eth-cancun	CREATE2 whose init code reverts, 2^63 - 1 of frame gas	15	7b8e93cc8d26b761df429df25243c8c80f9260542d49215ec0b82299ae59d253	68df9b964668b697f6bd34e759123d63e5081bea5ab2d3ad6ad20d7bb1fe0407
+eth-cancun	CREATE2 whose init code halts, 2^63 - 1 of frame gas	13	f884dabed47f3979457869630be9adb0663309e81e201f6d0bc2c57d09f1fbcd	8891c07563f25cfa4ba9c429abd05568665106686d4db1107988851bc5b1bdac
 eth-osaka	an arithmetic loop	1103	2edff6827b0e0a3ff82a1edc644e0e12ca6deba62a0ef82fa423d6a34be2006b	0d693c824771950e9b5d132082329a073c8c93d74b805a865673722d3e989f32
 eth-osaka	SSTORE with a refund	7	ecb5e175cdecfb5838c9910a04f1c55fe0f28936d8b6976980ec5abbe94784f6	d195163a03b2ce6d3b5c4e80c600d4b3da4adef41081ec5693c2b6538279c4de
 eth-osaka	TSTORE and TLOAD	6	9766118ea72ea38acabce699a1c71aac7d1c05eaed1f1695028a5a8e66d66ced	3ebf6c5542043a72c18b8218e91a7dfed574bc9bd633cc644a39fa6e9407c0b7
@@ -4634,6 +4644,16 @@ eth-osaka	FRAMEDATALOAD outside a frame transaction	5	6c423acfc52bb4c968e366fa56
 eth-osaka	FRAMEDATACOPY outside a frame transaction	5	0d9f7cc0a56b58e30d0f8fc67c3b2aff6f7eed003c20f5ca5262ac5113c477ec	2f0a2190aad2d352a61f03cd433a97703a15ce54d74f38ac4ca4364993dc7180
 eth-osaka	FRAMEPARAM outside a frame transaction	5	c758dc2746ec4633e28a2197964cfec72d057a1b463245bd492bd602cca45748	d39c21744d8bb76be24027f6c486c8168f6827ced0aae84230aafef5e71f6081
 eth-osaka	HASCLAIM outside a frame transaction	5	5cdcb51b76d2166cd8d5f3d75f0bc454f3dbf4b6bc4f1c8b2c894884832e7359	005977e6e1a2aa59f7caafd74fb2df18f6c7654c6c9c8860c590b330f7b3bdfa
+eth-osaka	CALLCODE into a callee that reverts asking for 2^62 of 2^63 - 1 gas	20	028f85b95832218abf013d314b51abacfa600f8365cf60a0daf991ba7ba6e5bb	9f800723d88c398c9aef9950bfc59b76571a12fcafab568c3d2e6aa9669c6849
+eth-osaka	CALLCODE into a callee that halts asking for 2^62 of 2^63 - 1 gas	15	2c65cf4955fedd2c83f28fadb8d14c8b7d4663f062b00df0a4251abce8cf48d1	3b89c52e1356a33f6063f884f1a0d17088ff33aa0d51f7a781d0d4e45ade99db
+eth-osaka	DELEGATECALL into a callee that reverts asking for 2^62 of 2^63 - 1 gas	19	c32984a974137c9a56214aad02578398f62bb8461a11d0217d91c3c8e0f94883	15466fa0e74a73b05d0cf14a9d1725c990be55651cf984ba0c4f4c8fa0da8452
+eth-osaka	DELEGATECALL into a callee that halts asking for 2^62 of 2^63 - 1 gas	14	73db8cc9ff334f64846884295568793fdcd6ba2af0f7966cd66bfab4e85c9acd	0a04ef9a75ad6a7b441edd5fc8bba7b4794e21c32aa9955559088dd746860bbe
+eth-osaka	STATICCALL into a callee that reverts asking for 2^62 of 2^63 - 1 gas	16	12be056be9e41539c129cc6bff31df5220448b9555dcc9d94b6df8e7f56a4142	e8a6140f4b503b68c4694a57067a81d9be3bbf720d0437d7c708744020ee94f5
+eth-osaka	STATICCALL into a callee that halts asking for 2^62 of 2^63 - 1 gas	11	b1d2447283a8695e1e6d1ded71e0153ae9b4fa0934ddefd0d7dd047edcba25e8	02b29be1db7d1bcc4914f3b3e7cb222410f8e096d86859ac5a39579c753af47d
+eth-osaka	CREATE whose init code reverts, 2^63 - 1 of frame gas	14	e103a3fdc682aa66276ee3f76411139405e3e39941b1489ae34d5fa03d566d04	98d81d5adcf40bc970fb5a8ce1826f6415bd2f85935ace58f4508db043c07d03
+eth-osaka	CREATE whose init code halts, 2^63 - 1 of frame gas	12	7f5a33438707f7233ac7e0307315c5cf4805ebd0b38ba6ebdb739558eb909609	416a34d7bdca1135cc74421cfb40032295300566e16dd777fabd86a34bed2841
+eth-osaka	CREATE2 whose init code reverts, 2^63 - 1 of frame gas	15	7b8e93cc8d26b761df429df25243c8c80f9260542d49215ec0b82299ae59d253	871af583dc8b059e8cf0f7f957a5c25ecf1ae46b45d0249fcccfdc49caec5506
+eth-osaka	CREATE2 whose init code halts, 2^63 - 1 of frame gas	13	f884dabed47f3979457869630be9adb0663309e81e201f6d0bc2c57d09f1fbcd	3b749cac628cec46f380a6dc5c58ce01afe456b052d0c7f8c1bdc8ec03afda9b
 eth-amsterdam	an arithmetic loop	1103	2edff6827b0e0a3ff82a1edc644e0e12ca6deba62a0ef82fa423d6a34be2006b	acb44f58768d905ebda11afe5a64200db1acc78c876fe58da13b722e7fafff5c
 eth-amsterdam	SSTORE with a refund	7	b9b7f15553bcffda9d656104c85a5e39a5824ada8ecf5b21ed82ecb0f74fc5be	d6a8f972aea507413c4ba0c03c60ca2e5d839394267b4f82e235a5d600bc2803
 eth-amsterdam	TSTORE and TLOAD	6	9766118ea72ea38acabce699a1c71aac7d1c05eaed1f1695028a5a8e66d66ced	637a3922891e665e25b62d3369c28f8a37d8b9b51d7b8280d58520ed7c7cc3db
@@ -5280,6 +5300,21 @@ eth-amsterdam	FRAMEDATALOAD outside a frame transaction	5	6c423acfc52bb4c968e366
 eth-amsterdam	FRAMEDATACOPY outside a frame transaction	5	0d9f7cc0a56b58e30d0f8fc67c3b2aff6f7eed003c20f5ca5262ac5113c477ec	0b9edd8aff916906b46ca631a3fe091b8c762a8edff381eee0c7f57cbf6df124
 eth-amsterdam	FRAMEPARAM outside a frame transaction	5	c758dc2746ec4633e28a2197964cfec72d057a1b463245bd492bd602cca45748	e340d30ee5aa56f55bb37bc22a99c32761143b6c9fd9f3572644aba417c7c650
 eth-amsterdam	HASCLAIM outside a frame transaction	5	5cdcb51b76d2166cd8d5f3d75f0bc454f3dbf4b6bc4f1c8b2c894884832e7359	d7ed500d9be3dd7791a0e11f81341c24d19d5e42dc5eb2b9fc840256c1603cb6
+eth-amsterdam	CALL of a callee that sets a slot, no reservoir, asking for 2^62 of 2^63 - 1 gas	24	a7d2dae3caa7a04e3f5e171723f14d836e5eac77532f51a094ca035f670fae97	64619cdd54f03f1ff560c168e4c5aeceebdd1ecfb8e4655501746e79d8718852
+eth-amsterdam	CALL of a callee that sets a slot and reverts, no reservoir, asking for 2^62 of 2^63 - 1 gas	20	9fd120469024286b45cf283ad07256dbb386c80571a47c26112de787459a8a20	c2bc99857acebc70987a6168056c6c891854081a7699cc4e804a1bd7f5e499b5
+eth-amsterdam	DELEGATECALL of a callee that sets a slot and clears two of its caller's, no reservoir, asking for 2^62 of 2^63 - 1 gas	26	22644fff63d8f019ba9232138d4af0f3d0366c755d71a04e91c7fa9aac2dddbe	a641ba686d8ac6e07a8efffb059e543eb805544f0b9213e68e8589a8dcaf4464
+eth-amsterdam	CALL of itself that sets a slot and clears two of its caller's, no reservoir, asking for 2^62 of 2^63 - 1 gas	32	4398f2950e9c693be2669068b0bc6cf7283c13a27a31fe97ec4c5087b7ddf03b	77619da2928c80d345f50e06fc838934bd08410c998d88f5b8880e0502e52137
+eth-amsterdam	CALL with value to an absent account that the balance cannot fund, no reservoir, asking for 2^62 of 2^63 - 1 gas	11	a9c9c34dbd8756b38d0d014046a5331d58a1b089554a6c4eadac2d07dda1e74b	5fe6373d6b83b7277e57c74a4bb373f69221023be65cd038a70f3f38247941d7
+eth-amsterdam	CALLCODE into a callee that reverts asking for 2^62 of 2^63 - 1 gas	20	7fdcdba8dca7388eaa4bda111872039c5c60b5e7375338e3e1efdba9ac432a01	fed3ba5815659376c04732e1636a15053d2f52b81c5eadb596130d4f9f3b7d93
+eth-amsterdam	CALLCODE into a callee that halts asking for 2^62 of 2^63 - 1 gas	15	63785d2beec76f8ca74392263c27dfe7d27d7a5f9fc37a6ee04c17a045dccaca	138a19cdc60c6693ce2313bb40efaabc7fe2f66d279ec2d8ba3fc9755382e4ea
+eth-amsterdam	DELEGATECALL into a callee that reverts asking for 2^62 of 2^63 - 1 gas	19	7f7d9e73c9122b99cb8978e6dddb70474b4c4ffd229f9f4b3f34d7b0b50a6b15	51f139c050d74759322f53cebebd0288d6e7faa33f43150f5c93050c7ea4db31
+eth-amsterdam	DELEGATECALL into a callee that halts asking for 2^62 of 2^63 - 1 gas	14	e1c5762487956c4f29876ddb48976aabeec6b50fc845ee4252d1e0fec6bf7651	01d6450d654a2b2d879637fadd27bc231d87b4a48d604542cf44718c452ee3b6
+eth-amsterdam	STATICCALL into a callee that reverts asking for 2^62 of 2^63 - 1 gas	16	a92195da443af9cb39a990ab9c49c3fc35a637e7d847fc32c7bc8c1ab8b1864d	418865b3b62137d88f3bb14a758184e3efc1c5134068d65438a94487140150bf
+eth-amsterdam	STATICCALL into a callee that halts asking for 2^62 of 2^63 - 1 gas	11	798910ca44910e5c80db52fbfcd634e25a499859e088c1f5bc1e00d218712b23	aa3e90d47c1c1b8f3fd3adb757c4d2e349100e35f5bc26d8e13042a7a3b4e95b
+eth-amsterdam	CREATE whose init code reverts, 2^63 - 1 of frame gas	14	0df3486c543d3122d0a05220ca6cdb4db5f00e4f4f4bbec9e38cb4c5a068bcb1	c82df6f221b7d356b0456c88571a02c32bfad4f830acdb5b47680035ba040b46
+eth-amsterdam	CREATE whose init code halts, 2^63 - 1 of frame gas	12	fc8be1db610a5c61ef9832f5cbe0ecf9e5c1f3a6d5cda07df80a9975224d4d7e	1783bcc287a454421d218c7bf458c83e958f616805ad893ea3c7f27e18fd36f1
+eth-amsterdam	CREATE2 whose init code reverts, 2^63 - 1 of frame gas	15	8e2216eaee73e823ecfe55fb968dbe76e0f169b7077162cf3be57b68cc735a42	a354bdaf2dd09d444e5695b53bf71b936bb31d13355e90d41148f79a6f6dc20f
+eth-amsterdam	CREATE2 whose init code halts, 2^63 - 1 of frame gas	13	b889be7e9dee97034c88d29a63078342757895441bed19cc637b47f2a517dfcf	e8244277dabac6affd2be6c138f5a73fc045f03f2a57b9a3b210e7d35b95f753
 eth-bogota	an arithmetic loop	1103	2edff6827b0e0a3ff82a1edc644e0e12ca6deba62a0ef82fa423d6a34be2006b	acb44f58768d905ebda11afe5a64200db1acc78c876fe58da13b722e7fafff5c
 eth-bogota	SSTORE with a refund	7	b9b7f15553bcffda9d656104c85a5e39a5824ada8ecf5b21ed82ecb0f74fc5be	d6a8f972aea507413c4ba0c03c60ca2e5d839394267b4f82e235a5d600bc2803
 eth-bogota	TSTORE and TLOAD	6	9766118ea72ea38acabce699a1c71aac7d1c05eaed1f1695028a5a8e66d66ced	637a3922891e665e25b62d3369c28f8a37d8b9b51d7b8280d58520ed7c7cc3db
@@ -5957,3 +5992,21 @@ eth-bogota	SETSELFDELEGATE by a delegated account	13	f0d17d980de1c7f019dd09249cc
 eth-bogota	SETSELFDELEGATE twice to the same delegate	25	7a66f732de36287afd0322b78ce1ca41fd074599123d978c138000fcfb4f1915	0effd3f6eacf0cdca012d7b00ed43f214a48b61f785ef68b3773fce818a1cbc8
 eth-bogota	SETSELFDELEGATE to the zero address	13	67be3383be6781327d1b1f1468887eb5027b9774218014ed4e82ae3aac6e539f	4615d73e811a204ba03c2050e3c3fc32592aabb6bf420834611fbe193b68eebe
 eth-bogota	SETSELFDELEGATE by an account that is not delegated	2	031367be3bf3f29ada4ddf915883f805e9c5154d0379ec20d3563ecff040b87b	e35cecb9fa77d8b55f9e339fb85253f0b642e87788d27ffe56dfa8846d22f59f
+eth-bogota	CALL of a callee that sets a slot, no reservoir, asking for 2^62 of 2^63 - 1 gas	24	a7d2dae3caa7a04e3f5e171723f14d836e5eac77532f51a094ca035f670fae97	64619cdd54f03f1ff560c168e4c5aeceebdd1ecfb8e4655501746e79d8718852
+eth-bogota	CALL of a callee that sets a slot and reverts, no reservoir, asking for 2^62 of 2^63 - 1 gas	20	9fd120469024286b45cf283ad07256dbb386c80571a47c26112de787459a8a20	c2bc99857acebc70987a6168056c6c891854081a7699cc4e804a1bd7f5e499b5
+eth-bogota	DELEGATECALL of a callee that sets a slot and clears two of its caller's, no reservoir, asking for 2^62 of 2^63 - 1 gas	26	22644fff63d8f019ba9232138d4af0f3d0366c755d71a04e91c7fa9aac2dddbe	a641ba686d8ac6e07a8efffb059e543eb805544f0b9213e68e8589a8dcaf4464
+eth-bogota	CALL of itself that sets a slot and clears two of its caller's, no reservoir, asking for 2^62 of 2^63 - 1 gas	32	4398f2950e9c693be2669068b0bc6cf7283c13a27a31fe97ec4c5087b7ddf03b	77619da2928c80d345f50e06fc838934bd08410c998d88f5b8880e0502e52137
+eth-bogota	CALL with value to an absent account that the balance cannot fund, no reservoir, asking for 2^62 of 2^63 - 1 gas	11	a9c9c34dbd8756b38d0d014046a5331d58a1b089554a6c4eadac2d07dda1e74b	5fe6373d6b83b7277e57c74a4bb373f69221023be65cd038a70f3f38247941d7
+eth-bogota	CALLCODE into a callee that reverts asking for 2^62 of 2^63 - 1 gas	20	7fdcdba8dca7388eaa4bda111872039c5c60b5e7375338e3e1efdba9ac432a01	fed3ba5815659376c04732e1636a15053d2f52b81c5eadb596130d4f9f3b7d93
+eth-bogota	CALLCODE into a callee that halts asking for 2^62 of 2^63 - 1 gas	15	63785d2beec76f8ca74392263c27dfe7d27d7a5f9fc37a6ee04c17a045dccaca	138a19cdc60c6693ce2313bb40efaabc7fe2f66d279ec2d8ba3fc9755382e4ea
+eth-bogota	DELEGATECALL into a callee that reverts asking for 2^62 of 2^63 - 1 gas	19	7f7d9e73c9122b99cb8978e6dddb70474b4c4ffd229f9f4b3f34d7b0b50a6b15	51f139c050d74759322f53cebebd0288d6e7faa33f43150f5c93050c7ea4db31
+eth-bogota	DELEGATECALL into a callee that halts asking for 2^62 of 2^63 - 1 gas	14	e1c5762487956c4f29876ddb48976aabeec6b50fc845ee4252d1e0fec6bf7651	01d6450d654a2b2d879637fadd27bc231d87b4a48d604542cf44718c452ee3b6
+eth-bogota	STATICCALL into a callee that reverts asking for 2^62 of 2^63 - 1 gas	16	a92195da443af9cb39a990ab9c49c3fc35a637e7d847fc32c7bc8c1ab8b1864d	418865b3b62137d88f3bb14a758184e3efc1c5134068d65438a94487140150bf
+eth-bogota	STATICCALL into a callee that halts asking for 2^62 of 2^63 - 1 gas	11	798910ca44910e5c80db52fbfcd634e25a499859e088c1f5bc1e00d218712b23	aa3e90d47c1c1b8f3fd3adb757c4d2e349100e35f5bc26d8e13042a7a3b4e95b
+eth-bogota	CREATE whose init code reverts, 2^63 - 1 of frame gas	14	0df3486c543d3122d0a05220ca6cdb4db5f00e4f4f4bbec9e38cb4c5a068bcb1	c82df6f221b7d356b0456c88571a02c32bfad4f830acdb5b47680035ba040b46
+eth-bogota	CREATE whose init code halts, 2^63 - 1 of frame gas	12	fc8be1db610a5c61ef9832f5cbe0ecf9e5c1f3a6d5cda07df80a9975224d4d7e	1783bcc287a454421d218c7bf458c83e958f616805ad893ea3c7f27e18fd36f1
+eth-bogota	CREATE2 whose init code reverts, 2^63 - 1 of frame gas	15	8e2216eaee73e823ecfe55fb968dbe76e0f169b7077162cf3be57b68cc735a42	a354bdaf2dd09d444e5695b53bf71b936bb31d13355e90d41148f79a6f6dc20f
+eth-bogota	CREATE2 whose init code halts, 2^63 - 1 of frame gas	13	b889be7e9dee97034c88d29a63078342757895441bed19cc637b47f2a517dfcf	e8244277dabac6affd2be6c138f5a73fc045f03f2a57b9a3b210e7d35b95f753
+eth-bogota	APPROVE that halts for its state gas and expands the memory by 32 bytes	4	43e5a71f8f68a6821953ab1d5b92223da5e82edfac5ccb88bdeb4482f1a8b1c2	64c2f3a07602ab850b2d5fe318e03cbe6a986f5943954fb825e2314fec8cbd1b
+eth-bogota	APPROVE that halts for its state gas and expands the memory by 64 bytes	4	0fc169393e06c0b8b4e59404a0716bfc8b90fcaaa4b4d67cc95585f466ab4775	3c8000eb7b7530d0bdb8e10e66b3cd6a86f70ff412ea600ab3e9a4d34c4441b3
+eth-bogota	APPROVE that halts for its state gas and expands the memory by 4096 bytes	4	7c1b572095c192c3d7f9f8ddef818883a90c83759e22d8445052cdf2244b5dfe	8ef105b7607c2f2117cdf4eb4c0db6161ceda1f6abdbe0af3b5b291629d5a120

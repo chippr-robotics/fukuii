@@ -181,6 +181,9 @@ class WordStackAllocationSpec extends AnyFunSuite:
     val inPlace = bytesPerCall(pass, Ops)
     info(f"four steps: $inPlace%.1f bytes in place, $copied%.1f bytes on a copy each")
     assert(copied - inPlace >= 64.0 * ops.length, f"in place $inPlace%.1f, on copies $copied%.1f")
+    // Spec 039 SC-005: with the frame's gas a 64-bit field (S2), the four steps allocate nothing at all; before S2
+    // each built a BigInt for the gas left, 120 bytes for the four.
+    assert(inPlace <= NoAllocation, f"the four in-place steps allocate $inPlace%.1f bytes")
   }
 
   test("the harness sees a word allocated per call", VMTest) {

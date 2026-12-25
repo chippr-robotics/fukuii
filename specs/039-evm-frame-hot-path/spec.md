@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-25
 
-**Status**: Active (2026-12-25). Slice S0 (the step-digest oracle, 5,959 rows) merged in #2506; S1 (live `pc` and gas) is in #2508. Open: the go/no-go measurement for 64-bit gas (S2, S3).
+**Status**: Active (2026-12-25). Slice S0 (the step-digest oracle) merged in #2506 and S1 (live `pc` and gas) in #2508. The go/no-go for 64-bit gas was go (research.md R-8); S2 (the frame's gas as a signed 64-bit integer, costs unchanged) is in its PR, after its prerequisite B-1174 (#2510). Open: S3's own go/no-go, on a profile taken after S2.
 
 **In flight**: claude/ecstatic-keller-o69ron (B-1164)
 
@@ -125,7 +125,8 @@ three fixtures.
 
 1. **Given** frame gas of at most 2^63−1, **When** any instruction's cost exceeds that, **Then** the outcome is the
    one recorded before S2: out of gas with the frame's gas consumed, or, for a CALL-family gas request from EIP-150
-   on, the 63/64 cap.
+   on, the 63/64 cap. **And given** a frame holding more than 2^62 gas that calls, **Then** its gas after the call
+   is the recorded value although the running value passed 2^63−1 between the credit and the charge.
 2. **Given** an `eth_call` or `eth_estimateGas` whose gas argument exceeds 2^63−1 with the gas cap disabled,
    **When** it runs, **Then** it runs with 2^63−1 (FR-012) and the change is in the changelog.
 3. **Given** CREATE's deposit shortfall on Amsterdam, **When** it leaves the frame with negative gas, **Then** the
@@ -192,15 +193,29 @@ three fixtures.
 
 **64-bit gas (S2, S3)**
 
-- **FR-011**: Frame gas MUST be a signed 64-bit integer. Cost arithmetic MUST saturate and never wrap; a saturated
-  cost is out of gas. A CALL-family gas request MUST clamp by era (the 63/64 cap from EIP-150; out of gas before
-  it). No checked-overflow addition may be applied to frame gas where a child's leftover is credited before the
-  charge. Refunds MUST stay signed. Intrinsic gas and the calldata floors (EIP-7623, EIP-7976) stay as they are.
-- **FR-012**: Gas entering the interpreter MUST be at most 2^63−1. Block import and block building are already
-  bounded by the header's gas limit. For RPC calls with the gas cap disabled, a larger request MUST be clamped to
-  2^63−1 (go-ethereum's default for an absent gas argument is believed to be the same value; to be confirmed against
-  its source when S2 is planned). This is the one outwardly visible change of
-  the spec and needs a changelog entry; `conduit` reviews it.
+- **FR-011**: Frame gas MUST be a signed 64-bit integer (S2). In S2 every cost, fee value, `startGas`,
+  `gasRemaining`, the EIP-8037 counters and refunds stay arbitrary-precision, and no cost sum is computed in 64-bit
+  (amended 2026-12-25 after the spike and both impact analyses, research.md R-8; the first text required saturating
+  cost arithmetic, which is S3's and only if S3 is built). The rules, in `contracts/live-pc-gas.md` §7:
+  - affordability is decided in exact arithmetic before a charge is applied;
+  - an arbitrary-precision operand reaches frame gas through one checked conversion that throws when the value does
+    not fit in 64 bits, never through a bare truncation;
+  - additions to and subtractions from frame gas are plain 64-bit operations. A CALL-family instruction credits the
+    child's leftover before it charges its own cost, so the running value may wrap in between; the result is exact.
+    Nothing may compare, widen or render frame gas in that window, and neither the result nor its sign is checked;
+  - frame gas may be negative after CREATE or CREATE2's account-charge shortfall on Amsterdam and after APPROVE's
+    halt when the instruction also expanded memory, and a frame may start below zero when a gas estimate tries a
+    limit under the intrinsic cost.
+  A CALL-family gas request keeps today's arithmetic (the 63/64 cap from EIP-150; out of gas before it). Refunds
+  stay signed. Intrinsic gas and the calldata floors (EIP-7623, EIP-7976) stay as they are.
+- **FR-012**: Gas entering the interpreter MUST be at most 2^63−1. Block import through the header validator and
+  block building are bounded by the header's gas limit; `engine_newPayload`'s inline header checks have no such
+  maximum today and MUST get one before S2 (B-1174, its own consensus commit). For RPC calls with the gas cap
+  disabled, a larger explicit request MUST be clamped to 2^63−1, on the message's gas limit (where used gas is
+  computed as limit minus remainder), not at the frame. go-ethereum and core-geth give 2^63−1 for an absent gas
+  argument with the cap disabled, as fukuii does, and pass an explicit larger value through (both read from their
+  `master` branches by the reviewers, not from a pinned release), so the clamp is a divergence for that one input.
+  It is the one outwardly visible change of the spec and needs a changelog entry; `conduit` reviews it.
 - **FR-013**: Fee values, opcode tables, refund settlement, `saveNewContract`, error precedence, error text, the
   order of EIP-7928 recording and every tracer and RPC output MUST NOT change in any slice. Precompile pricing and
   `FeeSchedule` field types change only in S3, in their own PR.
@@ -236,7 +251,8 @@ three fixtures.
   each slice.
 - **SC-004**: After S1, an unwatched frame allocates no `ProgramState` for an in-place instruction, shown by an
   allocation test in the style of `WordStackAllocationSpec`.
-- **SC-005**: After S2, no `BigInt` is allocated for gas on the path of an in-place instruction.
+- **SC-005**: After S2, an in-place instruction with a constant cost allocates nothing for gas, shown by the
+  allocation test of SC-004 measuring zero bytes. (GAS still builds the word it pushes.)
 - **SC-006**: A real-block import comparison (before and after S1) is recorded on B-1164 by the node-testing
   session; it is reported, not a gate.
 

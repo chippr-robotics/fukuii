@@ -182,7 +182,8 @@ class OpCodeContractSpec extends AnyFunSuite with Matchers with ScalaCheckProper
       }
 
   private val w04Gas: Gen[BigInt] =
-    Gen.oneOf(Gen.const(UInt256.MaxValue.toBigInt), Gen.choose(0, 30_000).map(BigInt(_)))
+    // 2^63 - 1 is the most a frame holds (spec 039 S2); it was 2^256 - 1.
+    Gen.oneOf(Gen.const(BigInt(Long.MaxValue)), Gen.choose(0, 30_000).map(BigInt(_)))
 
   private val w04Stacks: Gen[Stack] = Gen.oneOf(
     getStackGen(minElems = 7, maxElems = 10, valueGen = getUInt256Gen(max = UInt256(64))),
