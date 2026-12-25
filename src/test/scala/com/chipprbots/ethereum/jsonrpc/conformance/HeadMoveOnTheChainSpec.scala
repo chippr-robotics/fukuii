@@ -1590,7 +1590,8 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       handedOn.get shouldBe 0
     }
 
-  // B-1149 (beacon): refused at once, with no recovery asked for, and with the attributes of a payload
+  // B-1149 (beacon): the recovery the fork choice asks for ends TooLong, which is a verdict at once; it covers one block
+  // here. Asked with and without the attributes of a payload
   it should "hold an archive at a head it cannot reach, and build no payload on it" taggedAs (
     UnitTest,
     ConsensusTest

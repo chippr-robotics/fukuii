@@ -323,7 +323,7 @@ Two bounds apply, and the smaller one decides.
 | | Proof of work (ETC, Mordor) | With a consensus client (ETH and its test networks) |
 |---|---|---|
 | Records kept | The last 65,536 blocks (`fukuii.state.archive.record-blocks`) | The distance to the finalized block and 16 more, at least 64: about 80 to 100 blocks while the chain finalizes. With no finalized block, `record-blocks` |
-| What the node takes in | **512 blocks** above the fork, counted on the longer of the branch and this node's own chain (`fukuii.sync.max-ready-blocks-queue-size`). A branch is executed whole or not at all, so all its blocks wait in memory | What the consensus client names, over `fukuii.state.recovery.max-blocks` |
+| What the node takes in | **512 blocks** above the fork, counted on the longer of the branch and this node's own chain (`fukuii.sync.max-ready-blocks-queue-size`). A branch is executed whole or not at all, so all its blocks wait in memory | Of a branch that leaves this node's chain, up to 64 blocks it has not executed yet (`fukuii.state.recovery.max-blocks`, which is `pruning.history` unless set). Of a straight extension of its chain, up to 8,192 (`fukuii.state.recovery.max-catch-up`) |
 
 So with the shipped settings a proof-of-work archive follows a reorganisation of up to 512 blocks **by itself**, and
 stops at a longer one. The reorganisations of Ethereum Classic in 2020 were 3,000 to 7,000 blocks long. Such a branch
@@ -339,7 +339,9 @@ lose its history by that, so it **stops and waits for its operator**. It happens
 
 - a heavier chain (proof of work) leaves this node's chain further back than sync can fetch in one piece (512 blocks as
   shipped), or
-- such a chain, or the consensus client's, leaves it below the blocks it has changeset records for, or
+- such a chain leaves it below the blocks it has changeset records for, or
+- the consensus client names a head on a chain the node cannot reach by the bounds above: at once where the chain is too
+  long, and after 64 refused fork choices where the head could not be moved to it, or
 - the node's own state is at fault, and has refused its chain for some time (64 blocks, or 64 fork choices).
 
 While it waits:
