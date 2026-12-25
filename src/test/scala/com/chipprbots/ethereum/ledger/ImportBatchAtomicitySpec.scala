@@ -17,6 +17,7 @@ import com.chipprbots.ethereum.consensus.ConsensusImpl
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.components.DataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
+import com.chipprbots.ethereum.db.components.Storages.DefaultStorages
 import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.MptStorage
@@ -32,7 +33,6 @@ import com.chipprbots.ethereum.mpt.*
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
-import com.chipprbots.ethereum.db.components.Storages.DefaultStorages
 
 /** The extends-best import path against the real state storage and the real `BlockExecution` / `ConsensusImpl`
   * plumbing; only the EVM is replaced by a deterministic writer that persists the trie once per "transaction", exactly
