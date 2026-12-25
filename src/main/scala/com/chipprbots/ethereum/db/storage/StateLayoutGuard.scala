@@ -12,8 +12,10 @@ import com.chipprbots.ethereum.db.storage.pathstate.StateLayout
   *
   * '''The guard writes no row.''' It does not stamp an empty directory: the stamp belongs to the genesis commit's own
   * batch, which refuses a directory that already has one, so a guard that stamped first would leave a node killed
-  * between the two unable to start (vault). Opening the directory to ask it is not free of effect: RocksDB creates the
-  * column families this build has and the directory lacks, which is a record in its manifest and no row.
+  * between the two unable to start (vault). Opening the directory for writing is not free of effect: RocksDB replays
+  * the log into new files and creates the column families this build has and the directory lacks, after which an older
+  * version no longer opens it. So the data source asks this guard on a read-only open first
+  * (`RocksDbDataSourceComponent`, B-1156), and it is asked again here on what was opened.
   *
   * It is asked wherever the data directory is opened ([[checkOrClose]]): where a node's storages are built, before the
   * state is reconciled, before a repair of the best block or the index, before the genesis is loaded, and in test mode
@@ -49,16 +51,18 @@ object StateLayoutGuard:
       case (true, Some(StateLayout.PathLive1)) =>
         Some(
           s"This data directory was written in the state layout '${StateLayout.PathLive1}' of a version before 1.0.0, " +
-            "which this version cannot read or convert: 1.0.0 needs one sync from the beginning. Stop the node, move " +
-            "or delete the rocksdb directory under the data directory, and start again."
+            "which this version cannot read or convert (it needs database format (db.format) " +
+            s"${DatabaseFormat.Current} and layout '${StateLayout.PathLive2}'): 1.0.0 needs one sync from the " +
+            "beginning. Stop the node, move or delete the rocksdb directory under the data directory, and start again."
         )
       case (true, Some(other)) =>
         Some(s"This data directory was written by a state layout this build does not know (state.layout = '$other').")
       case (true, None) if !empty =>
         Some(
           "This data directory was written by an earlier storage layout (the hash-keyed state of a version before " +
-            "1.0.0), which this version cannot read or convert. Stop the node, move or delete the rocksdb directory " +
-            "under the data directory, and start again: the node syncs from the beginning."
+            "1.0.0, with no database format, db.format), which this version cannot read or convert (it needs " +
+            s"${DatabaseFormat.Current}). Stop the node, move or delete the rocksdb directory under the data " +
+            "directory, and start again: the node syncs from the beginning."
         )
       // with the guard on, an empty directory: the genesis commit that follows stamps it. With the guard off, a
       // directory with no marker: the hash layout's, as it always was
