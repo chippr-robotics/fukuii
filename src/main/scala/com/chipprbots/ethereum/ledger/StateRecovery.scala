@@ -188,16 +188,27 @@ class StateRecovery(
     * which may block; only from `latestValid`, the last valid block of `head`'s chain, or a block below it on that
     * chain. The head may stand elsewhere for a reason of its own (a branch the import path follows): it is left there.
     *
-    * Nothing is done while a fork choice's recovery is under way, which ends with the head where it is to be, nor under
-    * the fence, a reset or a stop: the requests' read lock is held, so none of those begins before the move ends.
+    * The head named before is not looked at: this fork choice is the later word, and `head` is never recorded as named.
+    * Nothing is done while another fork choice is being applied, or a fork choice's recovery is under way, which ends
+    * with the head where it is to be: the next fork choice to `head` does it.
+    *
+    * Nor under the fence or a reset: the requests' read lock is held, so neither begins before the move ends. A stop
+    * ([[close]]) does not wait for it. The Engine API's own stop comes before and waits for its calls, up to its
+    * deadline; a move that outlasts it fails at its next batch once the data source is closed. Each batch written moved
+    * the state, the index and the best block as one, so the head is then on a block of the way back, as after a crash.
     */
   def backFromInvalid(head: ByteString, latestValid: ByteString, sink: Sink): Unit =
     taking.readLock().lock()
     try
       val underWay = running.keySet.stream.anyMatch((_, authority) => authority == Authority.ForkChoice)
-      if !refusesRequests && !underWay then
-        backToTheFollowedHead(head, sink, onlyFrom = leadsUpTo(_, latestValid, maxCatchUp))
+      if !refusesRequests && !underWay then backToTheFollowedHead(head, sink, knownInvalidAbove = Some(latestValid))
     finally taking.readLock().unlock()
+
+  // the known invalid heads a return was refused for, from which block, and whether for good (B-1147): each is said
+  // once, and one the records refuse is not planned again from the same block
+  private val refusedReturns = new java.util.LinkedHashMap[ByteString, (ByteString, Boolean)](16, 0.75f, true):
+    override def removeEldestEntry(eldest: java.util.Map.Entry[ByteString, (ByteString, Boolean)]): Boolean =
+      size() > RememberedFailures
 
   /** Whether `at` is the block `tip` names or one below it on its chain, no more than `reach` blocks. */
   @tailrec
@@ -753,7 +764,7 @@ class StateRecovery(
                         case refused: StateFault     =>
                           // a move of more than one batch may have written some of them: the head goes back, unless
                           // the consensus client has named another head, whose fork choice moves it
-                          if asked() && state.anchor != from then moveBack(sink, from)
+                          if asked() && state.anchor != from then moveBack(sink, from): Unit
                           Some(if asked() then Outcome.NotAdopted(refused.getMessage) else Outcome.Superseded)
                     movedTo.getOrElse {
                       // the block this adoption's own writes leave the head on: `held`, then each block it commits
@@ -770,7 +781,7 @@ class StateRecovery(
                         case refused @ (Outcome.Invalid(_, _) | Outcome.LocalFault(_)) =>
                           // only from there (B-464): a fork choice to another head may have moved the head meanwhile,
                           // and not yet recorded it as the head it followed
-                          moveBack(sink, from, leftOn = Some(leftOn))
+                          moveBack(sink, from, leftOn = Some(leftOn)): Unit
                           refused
                         case other => other
                     }
@@ -1051,30 +1062,47 @@ class StateRecovery(
     * choice moves it: looked at after the head is read, so that a move that began since finds the head elsewhere, and
     * [[moveBack]] is refused.
     *
-    * @param onlyFrom
-    *   the blocks the head goes back from
+    * @param knownInvalidAbove
+    *   for a fork choice to a head known to be invalid ([[backFromInvalid]]), the last valid block of its chain: the
+    *   head goes back from that chain only. No other fork choice may be being applied then, looked at after the head is
+    *   read and before the head followed is: one that ended before is the head followed, and one that moves the head
+    *   later has it found elsewhere
     */
   private def backToTheFollowedHead(
       head: ByteString,
       sink: Sink,
-      onlyFrom: BlockRef => Boolean = _ => true
+      knownInvalidAbove: Option[ByteString] = None
   ): Unit =
     val leftOn = state.anchor
-    val noOtherIsNamed = stillAsked(head, sink) || sink.requestedHead.forall { requested =>
-      sink.followedHead.contains(requested) || reader.getBlockHeaderByHash(BlockHash(requested)).isEmpty
-    }
+    val noOtherIsNamed =
+      if knownInvalidAbove.isDefined then !sink.forkChoiceApplying
+      else
+        stillAsked(head, sink) || sink.requestedHead.forall { requested =>
+          sink.followedHead.contains(requested) || reader.getBlockHeaderByHash(BlockHash(requested)).isEmpty
+        }
     val leftIt = leftOn.exists { at =>
       sink.followedHead.flatMap(hash => reader.getBlockHeaderByHash(BlockHash(hash))).exists { followed =>
         followed.number.value > at.number ||
         !reader.getCanonicalHashByNumber(followed.number.value).contains(followed.hash)
       }
     }
-    if !closed && noOtherIsNamed && leftIt && leftOn.exists(onlyFrom) then
-      log.info(
-        s"[STATE-RECOVERY] Head ${hex(head)} is invalid, and the head was left on its chain at " +
-          s"${leftOn.fold("no block")(_.show)}: it goes back to the head followed last"
-      )
-      moveBack(sink, from = None, leftOn = leftOn.map(_.hash))
+    val onItsChain = knownInvalidAbove.forall(valid => leftOn.exists(leadsUpTo(_, valid, maxCatchUp)))
+    val refusedBefore =
+      if knownInvalidAbove.isEmpty then None else refusedReturns.synchronized(Option(refusedReturns.get(head)))
+    val refusedForGood = refusedBefore.exists((at, forGood) => forGood && leftOn.exists(_.hash == at))
+    if !closed && noOtherIsNamed && leftIt && onItsChain && !refusedForGood then
+      if refusedBefore.isEmpty then
+        log.info(
+          s"[STATE-RECOVERY] Head ${hex(head)} is invalid, and the head was left on its chain at " +
+            s"${leftOn.fold("no block")(_.show)}: it goes back to the head followed last"
+        )
+      val refused = moveBack(sink, from = None, leftOn = leftOn.map(_.hash), saidBefore = refusedBefore.isDefined)
+      if knownInvalidAbove.isDefined then
+        refusedReturns.synchronized {
+          refused.zip(leftOn) match
+            case Some((why, at)) => refusedReturns.put(head, (at.hash, why.isInstanceOf[ReorgTooDeep])): Unit
+            case None            => refusedReturns.remove(head): Unit
+        }
 
   /** The head moved back after a branch failed: to the head of the last fork choice followed, or to where the adoption
     * found it. A way back that cannot be taken (its records unreadable) leaves the head on the last block committed,
@@ -1088,8 +1116,19 @@ class StateRecovery(
     * head right after it is read. So the move back is refused when its plan finds the head elsewhere: the plan is made
     * under the lock that keeps other moves out, and no fork choice moves the head between that look and the move's
     * write. The head is then left where the fork choice put it.
+    *
+    * @param saidBefore
+    *   a refusal is said at DEBUG: it was said already
+    * @return
+    *   what refused it, when the head could not be moved back
     */
-  private def moveBack(sink: Sink, from: Option[BlockRef], leftOn: Option[ByteString] = None): Unit =
+  private def moveBack(
+      sink: Sink,
+      from: Option[BlockRef],
+      leftOn: Option[ByteString] = None,
+      saidBefore: Boolean = false
+  ): Option[Throwable] =
+    var refusal: Option[Throwable] = None
     val targets = (sink.followedHead.toList ++ from.map(_.hash).toList).distinct
     // the block the head was found on, when it was not `leftOn`
     val movedTo = new java.util.concurrent.atomic.AtomicReference[Option[BlockRef]](None)
@@ -1106,19 +1145,24 @@ class StateRecovery(
         catch
           case NonFatal(refused) =>
             if movedTo.get.isEmpty then
-              log.warn(s"[STATE-RECOVERY] The head was not moved back to ${refOf(header).show}: ${refused.getMessage}")
+              refusal = Some(refused)
+              val said = s"[STATE-RECOVERY] The head was not moved back to ${refOf(header).show}: ${refused.getMessage}"
+              if saidBefore then log.debug(said) else log.warn(said)
             false
       ))
     }
     (back, movedTo.get) match
-      case (Some(header), _) => log.info(s"[STATE-RECOVERY] The head is back at ${refOf(header).show}")
+      case (Some(header), _) =>
+        log.info(s"[STATE-RECOVERY] The head is back at ${refOf(header).show}")
+        None
       case (None, Some(at)) =>
         log.info(s"[STATE-RECOVERY] The head is not moved back: a fork choice moved it to ${at.show} meanwhile")
+        None
       case (None, None) =>
-        log.error(
-          s"[STATE-RECOVERY] The head could not be moved back after the branch failed: it is left at " +
-            s"${state.anchor.map(_.show).getOrElse("no block")}, whose blocks are valid"
-        )
+        val said = s"[STATE-RECOVERY] The head could not be moved back after the branch failed: it is left at " +
+          s"${state.anchor.map(_.show).getOrElse("no block")}, whose blocks are valid"
+        if saidBefore then log.debug(said) else log.error(said)
+        refusal
 
   /** The highest block of `held`'s chain that the index of blocks by number names: where it leaves the chain whose
     * state is held (the index is that chain, I6).
@@ -1207,6 +1251,9 @@ object StateRecovery:
 
     /** The head of the last fork choice the node followed: where a branch found invalid takes the head back. */
     def followedHead: Option[ByteString] = None
+
+    /** Whether a fork choice is being applied: it may have moved the head before [[followedHead]] says so. */
+    def forkChoiceApplying: Boolean = false
 
     /** `block`, never executed before, fails a rule of consensus: it and what stands on it are invalid, `above` among
       * them (the blocks of the head's chain above it, up to the head, oldest first), with its parent the latest valid

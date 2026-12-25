@@ -641,6 +641,7 @@ class EngineApiService(
       // the last one followed (C4d part 4)
       override def requestedHead: Option[ByteString] = forkChoiceManager.getRequestedHeadBlockHash
       override def followedHead: Option[ByteString] = forkChoiceManager.getHeadBlockHash
+      override def forkChoiceApplying: Boolean = forkChoiceManager.isApplying
 
       def rejected(
           block: Block,

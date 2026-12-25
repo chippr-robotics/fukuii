@@ -115,6 +115,19 @@ class ForkChoiceManager(
     *   Right(()) when the head was followed; Left with a [[ForkChoiceManager.Refusal]] saying why it was not
     */
   def applyForkChoiceState(newState: ForkChoiceState): Either[ForkChoiceManager.Refusal, Unit] =
+    applying.incrementAndGet()
+    try applyNow(newState)
+    finally applying.decrementAndGet(): Unit
+
+  // the fork choices being applied now (B-1147)
+  private val applying = new java.util.concurrent.atomic.AtomicInteger(0)
+
+  /** Whether a fork choice is being applied: it may have moved the head and not recorded it as followed yet. Once this
+    * is false, the head of every one applied before is [[getHeadBlockHash]]'s (B-1147).
+    */
+  def isApplying: Boolean = applying.get() > 0
+
+  private def applyNow(newState: ForkChoiceState): Either[ForkChoiceManager.Refusal, Unit] =
     requestedHead.set(Some(newState.headBlockHash))
     val maybeHeader = blockchainReader.getBlockHeaderByHash(BlockHash(newState.headBlockHash))
 

@@ -108,8 +108,11 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     @volatile var watching: Option[PathStateStorage] = None
     val offTheLock = new java.util.concurrent.ConcurrentLinkedQueue[String]()
     val writes = new java.util.concurrent.atomic.AtomicInteger(0)
+    // how many more writes are made before the source fails, as one closed under a writer (B-1147)
+    val writesLeft = new java.util.concurrent.atomic.AtomicInteger(Int.MaxValue)
     override def update(dataSourceUpdates: Seq[DataUpdate]): Unit =
       if fails then throw new java.io.IOException("the disk is full")
+      if writesLeft.getAndDecrement() <= 0 then throw new java.io.IOException("the source is closed")
       writes.incrementAndGet()
       watching.filter(state => state.anchor.isDefined && !state.lock.isHeldByCurrentThread).foreach { _ =>
         dataSourceUpdates.flatMap(headWritten).foreach(offTheLock.add)
@@ -3042,45 +3045,225 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     }
 
   // B-1147: the invalid block found by engine_newPayload, not by the recovery: no recovery is asked for a head that is
-  // known to be invalid, and the fork choice itself takes the head back.
+  // known to be invalid, and the fork choice itself takes the head back. Whether the consensus client named the block
+  // before it sent it, or had named its parent last: the head named last is never the invalid one then.
   it should "be left for the head followed last by a fork choice to a head engine_newPayload found invalid" taggedAs
     (UnitTest, ConsensusTest) in {
-      val on = new Node
       val chain = blocks.take(37)
       val ours = blocks.slice(37, 43) // 38 to 43
-      (chain ++ ours).foreach(on.imports)
-      val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 2, catchUp = 30)
-      val (newPayload, choose) = recoveringEngine(on, recovery)
-      val theirs = siblingOf(ours.head)
-      newPayload(theirs).status shouldBe PayloadStatus.Valid
-      statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
-      on.records.dropRedo(43, ours.last.header.hash.value)
-      val bad = blocks(43).pipe(b => b.copy(header = b.header.copy(stateRoot = TrieRoot.Empty)))
-      // the step that executes 43, whose record is gone, leaves the head on it
-      statusOf(choose(ours.last)) shouldBe PayloadStatus.Syncing
-      recovery.outcomes shouldBe Seq(StateRecovery.Outcome.Adopted(1))
-      on.holds(ours.last.header, chain ++ ours)
-      // the consensus client goes on to the block above it, which it names before it sends it
-      statusOf(choose(bad)) shouldBe PayloadStatus.Syncing
-      val status = newPayload(bad)
-      status.status shouldBe PayloadStatus.Invalid
-      status.latestValidHash shouldBe Some(ours.last.header.hash.value)
-      // a payload moves no head
-      on.holds(ours.last.header, chain ++ ours)
-      // nor does a fenced node
-      recovery.refuseNew()
-      answeredInvalid(choose(bad), lastValid = ours.last)
-      on.holds(ours.last.header, chain ++ ours)
-      recovery.reopen()
-      for _ <- 1 to 2 do
-        answeredInvalid(choose(bad), lastValid = ours.last)
-        on.holds(theirs.header, chain :+ theirs)
-      on.node.forkChoiceManager.getHeadBlockHash shouldBe Some(theirs.header.hash.value)
-      recovery.tickets should have size 1
-      on.source.offTheLock.toArray.toSeq shouldBe empty
-      // the last valid block can still be followed
-      statusOf(choose(ours.last)) shouldBe PayloadStatus.Valid
-      on.holds(ours.last.header, chain ++ ours)
+      for namedBefore <- Seq(true, false) do
+        withClue(s"named before it was sent: $namedBefore: ") {
+          val on = new Node
+          (chain ++ ours).foreach(on.imports)
+          val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 2, catchUp = 30)
+          val (newPayload, choose) = recoveringEngine(on, recovery)
+          val theirs = siblingOf(ours.head)
+          newPayload(theirs).status shouldBe PayloadStatus.Valid
+          statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+          on.records.dropRedo(43, ours.last.header.hash.value)
+          val bad = blocks(43).pipe(b => b.copy(header = b.header.copy(stateRoot = TrieRoot.Empty)))
+          // the step that executes 43, whose record is gone, leaves the head on it
+          statusOf(choose(ours.last)) shouldBe PayloadStatus.Syncing
+          recovery.outcomes shouldBe Seq(StateRecovery.Outcome.Adopted(1))
+          on.holds(ours.last.header, chain ++ ours)
+          if namedBefore then statusOf(choose(bad)) shouldBe PayloadStatus.Syncing
+          val status = newPayload(bad)
+          status.status shouldBe PayloadStatus.Invalid
+          status.latestValidHash shouldBe Some(ours.last.header.hash.value)
+          // a payload moves no head
+          on.holds(ours.last.header, chain ++ ours)
+          // nor does a fenced node
+          recovery.refuseNew()
+          answeredInvalid(choose(bad), lastValid = ours.last)
+          on.holds(ours.last.header, chain ++ ours)
+          recovery.reopen()
+          for _ <- 1 to 2 do
+            answeredInvalid(choose(bad), lastValid = ours.last)
+            on.holds(theirs.header, chain :+ theirs)
+          on.node.forkChoiceManager.getHeadBlockHash shouldBe Some(theirs.header.hash.value)
+          recovery.tickets should have size 1
+          on.source.offTheLock.toArray.toSeq shouldBe empty
+          // the last valid block can still be followed
+          statusOf(choose(ours.last)) shouldBe PayloadStatus.Valid
+          on.holds(ours.last.header, chain ++ ours)
+        }
+    }
+
+  /** A node whose fork choice followed `theirs` last, with the head parked on the other branch, at its tip `ours.last`,
+    * and `bad`, on that tip, found invalid by engine_newPayload (B-1147).
+    */
+  final private class Parked(
+      tuned: StateConfig => StateConfig = identity,
+      escalation: Option[com.chipprbots.ethereum.blockchain.sync.EscalationWatch] = None,
+      finalized: Option[Block] = None
+  ):
+    val on = new Node(tuned = tuned)
+    val chain: Vector[Block] = blocks.take(37)
+    val ours: Vector[Block] = blocks.slice(37, 43) // 38 to 43
+    val theirs: Block = siblingOf(ours.head)
+    val bad: Block = blocks(43).pipe(b => b.copy(header = b.header.copy(stateRoot = TrieRoot.Empty)))
+    (chain ++ ours).foreach(on.imports)
+    val onLayer = new java.util.concurrent.atomic.AtomicReference[() => Unit](() => ())
+    val recovery = new on.Recovery(maxBlocks = 8, catchUp = 30, after = (_, _) => onLayer.get().apply())
+    val (newPayload, choose) = recoveringEngine(on, recovery, escalation)
+    newPayload(theirs).status shouldBe PayloadStatus.Valid
+    statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+    on.writer.moveHeadInPlace(
+      ours.last.header,
+      on.reader,
+      finalized = finalized.map(b => FinalizedBlock(b.header.number.value, b.header.hash.value))
+    )
+    newPayload(bad).status shouldBe PayloadStatus.Invalid
+    def isParked(): Unit = on.holds(ours.last.header, chain ++ ours)
+    def isBack(): Unit = on.holds(theirs.header, chain :+ theirs)
+    def chooseBad(): Unit = answeredInvalid(choose(bad), lastValid = ours.last)
+
+  /** What is logged of a refused return at ERROR while `body` runs. */
+  private def refusalsSaid(body: => Unit): Seq[String] =
+    import scala.jdk.CollectionConverters.*
+    val root = org.slf4j.LoggerFactory
+      .getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME)
+      .asInstanceOf[ch.qos.logback.classic.Logger]
+    val appender = new ch.qos.logback.core.read.ListAppender[ch.qos.logback.classic.spi.ILoggingEvent]()
+    appender.start()
+    root.addAppender(appender)
+    try body
+    finally root.detachAppender(appender): Unit
+    appender.list.asScala.toSeq
+      .filter(_.getLevel == ch.qos.logback.classic.Level.ERROR)
+      .map(_.getFormattedMessage)
+      .filter(_.contains("moved back"))
+
+  it should "not be taken back by a known invalid head while another fork choice is applied or recovered for" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val parked = new Parked
+      import parked.*
+      // executed as a layer on the parked head, which holds no records: only the guard keeps the head there
+      val next = blocks(43)
+      on.writer.storeBlockByHashOnly(next).commit()
+      val seen = new java.util.concurrent.atomic.AtomicReference[Option[BlockRef]](None)
+      onLayer.set { () =>
+        chooseBad()
+        seen.set(on.pathState.anchor)
+      }
+      statusOf(choose(next)) shouldBe PayloadStatus.Syncing
+      recovery.outcomes.last shouldBe StateRecovery.Outcome.Recovered(1)
+      seen.get() shouldBe Some(refOf(ours.last.header))
+      onLayer.set(() => ())
+      // a fork choice that is being applied: it may have moved the head and not said so yet
+      val applying = new StateRecovery.Sink:
+        def executed(
+            block: Block,
+            receipts: Seq[com.chipprbots.ethereum.domain.Receipt],
+            accessList: Option[com.chipprbots.ethereum.domain.BlockAccessList]
+        ): Unit = ()
+        def rejected(block: Block, error: BlockExecutionError, above: List[Block]): Unit = fail("rejected")
+        override def followedHead: Option[ByteString] = Some(theirs.header.hash.value)
+        override def forkChoiceApplying: Boolean = true
+      recovery.backFromInvalid(bad.header.hash.value, ours.last.header.hash.value, applying)
+      isParked()
+      on.node.forkChoiceManager.isApplying shouldBe false
+      chooseBad()
+      isBack()
+    }
+
+  it should "say it is being applied while the fork choice moves the head, and not after" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node
+      blocks.take(39).foreach(on.imports)
+      val seen = new java.util.concurrent.ConcurrentLinkedQueue[Boolean]()
+      lazy val choices: ForkChoiceManager =
+        new ForkChoiceManager(on.reader, on.writer, onNewCanonical = _ => seen.add(choices.isApplying): Unit)
+      val (newPayload, choose) =
+        recoveringEngine(on, new on.Recovery(maxBlocks = 8), choices = Some(choices))
+      newPayload(blocks(39)).status shouldBe PayloadStatus.Valid
+      statusOf(choose(blocks(39))) shouldBe PayloadStatus.Valid
+      seen.toArray.toSeq shouldBe Seq(true)
+      choices.isApplying shouldBe false
+    }
+
+  it should "never be taken back below the finalized block, and say so once for a head" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val parked = new Parked(finalized = Some(blocks(38)))
+      import parked.*
+      val named = Some(FinalizedBlock(39, blocks(38).header.hash.value))
+      on.pathState.finalizedBlock shouldBe named
+      refusalsSaid((1 to 3).foreach(_ => chooseBad())) should have size 1
+      isParked()
+      on.pathState.finalizedBlock shouldBe named
+    }
+
+  it should "be taken back once what refused it is over, which is said once" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val parked = new Parked
+      import parked.*
+      val end = anotherAttempt(on)
+      try refusalsSaid((1 to 3).foreach(_ => chooseBad())) should have size 1
+      finally end()
+      isParked()
+      chooseBad()
+      isBack()
+    }
+
+  // The Engine API's stop waits for its calls up to a deadline, and the data source then closes under a move that is
+  // still made.
+  it should "be on a block of the way back, whole, when the node stops in the middle of it" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val parked = new Parked(tuned = _.copy(maxBlocksPerMoveBatch = 1))
+      import parked.*
+      on.source.writesLeft.set(3)
+      chooseBad()
+      recovery.close()
+      on.source.writesLeft.set(Int.MaxValue)
+      val again = new Node(opened = Some(on.source))
+      again.reconcile() shouldBe a[StateReconciliation.Outcome.Consistent]
+      again.holds(ours(2).header, chain ++ ours.take(3))
+    }
+
+  it should "begin and end no wait of an archive for its operator when it is taken back" taggedAs
+    (UnitTest, ConsensusTest) in {
+      import com.chipprbots.ethereum.blockchain.sync.{ArchiveHolds, EscalationTrigger, EscalationWatch}
+      for waiting <- Seq(false, true) do
+        withClue(s"waiting: $waiting: ") {
+          val reader = new java.util.concurrent.atomic.AtomicReference[Option[Node]](None)
+          val holds = new ArchiveHolds(
+            new AppStateStorage(EphemDataSource()),
+            None,
+            hash => blocks.find(_.header.hash.value == hash).map(_.header.number.value),
+            () => System.currentTimeMillis(),
+            _ => (),
+            _ => (),
+            chain = new ArchiveHolds.Chain:
+              def headNumber(): BigInt = reader.get().get.reader.getBestBlockNumber
+              def hashAt(number: BigInt): Option[ByteString] =
+                reader.get().get.reader.getCanonicalHashByNumber(number).map(_.value)
+              def headWeight(): Option[BigInt] = None
+          )
+          val asked = new java.util.concurrent.atomic.AtomicInteger(0)
+          val watch = new EscalationWatch(
+            new EscalationTrigger(refusals = 1),
+            () => System.currentTimeMillis(),
+            _ => (),
+            (_, _) => (),
+            request =>
+              asked.incrementAndGet()
+              holds.onVerdict(request): Unit
+            ,
+            holds.over
+          )
+          val parked = new Parked(escalation = Some(watch))
+          import parked.*
+          reader.set(Some(on))
+          val refused = blocks(45).header.hash.value
+          if waiting then watch.refusedUnreachable("a test", "a test", Some(refused))
+          val before = holds.held
+          before.map(_.branch.hash) shouldBe Option.when(waiting)(refused)
+          val askedBefore = asked.get()
+          chooseBad()
+          isBack()
+          holds.held shouldBe before
+          asked.get() shouldBe askedBefore
+        }
     }
 
   it should "be left where it is by a fork choice to a known invalid head of another chain" taggedAs
