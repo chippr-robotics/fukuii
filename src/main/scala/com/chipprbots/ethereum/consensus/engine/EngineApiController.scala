@@ -399,7 +399,14 @@ class EngineApiController(
         JsonRpcResponse(
           "2.0",
           None,
-          Some(JsonRpcError(EngineApiController.TooDeepReorgCode, s"Too deep reorg: $why", None)),
+          // go-ethereum's `engine.TooDeepReorg.With(err)`: the reason is the data's `err`
+          Some(
+            JsonRpcError(
+              EngineApiController.TooDeepReorgCode,
+              "Too deep reorg",
+              Some(JObject("err" -> JString(why)))
+            )
+          ),
           reqId(request)
         )
       case Left(errorMsg) =>

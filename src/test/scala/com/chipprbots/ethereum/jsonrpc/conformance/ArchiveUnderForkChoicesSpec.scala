@@ -223,6 +223,47 @@ class ArchiveUnderForkChoicesSpec extends ScalaTestWithActorTestKit with AnyFlat
       info(s"$branches branches, $reversed blocks reversed, SELFDESTRUCT in $destroying blocks")
     }
 
+  // B-1177: down the head's own chain, with nothing in the place of the blocks it leaves
+  it should "drop the history of the blocks the head is taken back from, read every state below, and hold them again when it goes up" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val following = new Following
+      import following.*
+      val families = Seq(
+        Namespaces.StateTriePathNamespace,
+        Namespaces.StorageTriePathNamespace,
+        Namespaces.AccountTrieHistoryNamespace,
+        Namespaces.StorageTrieHistoryNamespace
+      )
+      def held = families.map(family => rows(source, family).toMap)
+      val genesis = reader.getBlockHeaderByNumber(0).get
+      val (mined, sent) = RpcCompatNode.blocks.splitAt(ofTheClient)
+      mined.foreach(imported(_, adopt = true))
+      choose(mined.last)
+      val above = sent.take(8)
+      // what the archive holds with the head at each block, as the chain goes up
+      val heldAt = above.map { block =>
+        kept(block)
+        choose(block)
+        held
+      }
+      Seq(5, 1).foreach { at =>
+        withClue(s"back to block ${above(at).header.number.value}: ") {
+          choose(above(at))
+          held shouldBe heldAt(at)
+          readsBack(node, source, (genesis +: (mined ++ above.take(at + 1)).map(_.header)).toSeq)
+          // the heights it left name no block, and are answered as any height above the head
+          val dropped = hex(above(at + 1).header.number.value)
+          val beyond = hex(above.last.header.number.value + 100)
+          val of = org.json4s.JString(accounts.head)
+          ask(node, "eth_getBalance", of, dropped) shouldBe ask(node, "eth_getBalance", of, beyond)
+          reader.getBlockHeaderByNumber(above(at + 1).header.number.value) shouldBe None
+        }
+      }
+      choose(above.last)
+      held shouldBe heldAt.last
+      readsBack(node, source, above.map(_.header))
+    }
+
   "A read by a block's number" should "be answered with the block that took its place, when a reorganisation comes between" taggedAs
     (UnitTest, ConsensusTest, RPCTest) in {
       import org.json4s.*
