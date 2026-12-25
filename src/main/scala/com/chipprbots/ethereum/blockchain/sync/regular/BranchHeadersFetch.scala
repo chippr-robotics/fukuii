@@ -1,5 +1,7 @@
 package com.chipprbots.ethereum.blockchain.sync.regular
 
+import java.security.SecureRandom
+
 import org.apache.pekko.actor.typed.ActorRef as TypedActorRef
 import org.apache.pekko.actor.typed.Behavior
 import org.apache.pekko.actor.typed.scaladsl.ActorContext
@@ -11,7 +13,6 @@ import cats.effect.unsafe.IORuntime
 
 import scala.concurrent.duration.*
 import scala.util.Failure
-import scala.util.Random
 import scala.util.Success
 import scala.util.Try
 
@@ -105,6 +106,10 @@ object BranchHeadersFetch:
 
   private[regular] val HeadersPerSecond: Int = 20
 
+  // Not `scala.util.Random`: its state can be worked out from what it gave, and other uses of it send that to peers. A
+  // peer that knows which header is checked needs a seal for that one only (herald, #2497)
+  private val sample: SecureRandom = new SecureRandom()
+
   /** What is done with a branch's headers as they arrive.
     *
     * @param from
@@ -136,7 +141,7 @@ object BranchHeadersFetch:
       unsealed: BlockHeader => Option[String] = _ => None,
       onTrack: Vector[BlockHeader] => Boolean = _ => true,
       ended: (End, Vector[BlockHeader], FiniteDuration) => Unit = (_, _, _) => (),
-      pick: Int => Int = Random.nextInt(_)
+      pick: Int => Int = sample.nextInt(_)
   )
 
   /** @param commonBlock

@@ -334,9 +334,11 @@ longer one by itself too, with no restart, in this order:
    mined. The seal of the first header, and of one in each answer, is checked as they arrive, and a peer whose headers are
    not valid is blacklisted. One that sends fewer than 20 a second, after a grace of three `peer-response-timeout`s (270 s
    as shipped), is given up; what it sent is kept, and the next peer asked goes on from there. A peer that was too slow,
-   or whose headers do not outweigh the head, is not asked for such headers again for 15 minutes, or for twice as long as
-   it held the fetch where that is more (one minute at least where a request failed); it serves everything else as
-   before, and another peer that is as high as this node is asked first.
+   or whose headers do not outweigh the head, or that offers a branch refused a while ago, is not asked for such headers
+   again for 15 minutes, or for twice as long as it held the fetch where that is more, 30 minutes at most (one minute at
+   least where a request failed). It serves blocks as before, but no fork is resolved with it meanwhile, a short one
+   neither: another peer is asked, and with no other the node goes on with its own chain and looks at the fork again
+   when it next meets it.
 2. Exactly the blocks of those headers are fetched, from any peer. Meanwhile the head stays and is served, but **the
    node imports no block of its own chain from its peers**; blocks its own miner seals are imported. A try ends when no
    block came for 270 s, or after 270 s and one second for each block of the branch: for 7,000 blocks, two hours at the

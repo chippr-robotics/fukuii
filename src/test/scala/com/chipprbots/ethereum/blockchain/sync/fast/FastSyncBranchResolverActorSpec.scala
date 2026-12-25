@@ -694,26 +694,43 @@ class FastSyncBranchResolverActorSpec
         response.masterPeer shouldBe tallPeer
 
       // T362 (#2497): one that held the fetch of a branch's headers for nothing is not asked while another will do
-      "the unified layout passes over a peer it is told to, where another has this node's height" taggedAs (
+      "the unified layout passes over a peer it is told to, for a lower one too, and blames neither" taggedAs (
         UnitTest,
         SyncTest
       ) in new HashLayoutSetup:
-        val ours: List[Block] = BlockHelpers.generateChain(6, BlockHelpers.genesis)
-        val theirs: List[Block] = ours :++ BlockHelpers.generateChain(2, ours.last)
+        val window: Int = syncConfig.blockHeadersPerRequest
+        // this node is at window + 10; the lower peer, at window + 5, left its chain two blocks below that
+        val ours: List[Block] = BlockHelpers.generateChain(window + 10, BlockHelpers.genesis)
+        val common: List[Block] = ours.take(window + 3)
+        val lower: List[Block] = common :++ BlockHelpers.generateChain(2, common.last)
+        val taller: List[Block] = ours :++ BlockHelpers.generateChain(2, ours.last)
         saveBlocks(ours)
-        def masterOf(peers: Peer*): Peer =
+        override protected def heights: Map[Peer, BigInt] =
+          Map(onePeer -> BigInt(window + 5), heavyPeer -> BigInt(window - 1), tallPeer -> BigInt(window + 12))
+        def answerWith(
+            peers: Map[Peer, List[Block]],
+            passed: Peer => Boolean = _ == tallPeer
+        ): FastSyncBranchResolverActor.BranchResolverResponse =
           val resolver: TypedActorRef[FastSyncBranchResolverActor.Command] =
-            start(peers.map(_ -> theirs).toMap, discardGuard = None, passOver = _ == tallPeer)
-          val response: BranchResolvedSuccessful = sender.expectMsgPF(branchResolutionTimeout) {
-            case r: BranchResolvedSuccessful => r
-          }
+            start(peers, discardGuard = None, passOver = passed)
+          val response =
+            sender.expectMsgType[FastSyncBranchResolverActor.BranchResolverResponse](branchResolutionTimeout)
           stopController(resolver)
-          response.masterPeer
+          response
 
-        masterOf(onePeer, tallPeer) shouldBe onePeer
-        // the other says it is at block 5, below this node's 6; and the only peer there is has to do
-        masterOf(heavyPeer, tallPeer) shouldBe tallPeer
-        masterOf(tallPeer) shouldBe tallPeer
+        answerWith(Map(onePeer -> lower, tallPeer -> taller)) shouldBe
+          BranchResolvedSuccessful(BigInt(window + 3), onePeer)()
+        // one that is behind on this node's own chain: nothing above its tip is asked for
+        answerWith(Map(onePeer -> ours.take(window + 5), tallPeer -> taller)) shouldBe
+          BranchResolvedSuccessful(BigInt(window + 4), onePeer)()
+        // too low to be asked at all; and none but the one passed over: neither falls back to it
+        answerWith(Map(heavyPeer -> common.take(window - 1), tallPeer -> taller)) shouldBe
+          BranchResolutionFailed(BranchResolutionFailed.PeersPassedOver)
+        answerWith(Map(tallPeer -> taller)) shouldBe BranchResolutionFailed(BranchResolutionFailed.PeersPassedOver)
+        Seq(onePeer, heavyPeer, tallPeer).foreach(peer => blacklist.isBlacklisted(peer.id) shouldBe false)
+        // once it is over
+        answerWith(Map(tallPeer -> taller), passed = _ => false) shouldBe
+          BranchResolvedSuccessful(BigInt(window + 10), tallPeer)()
     }
   }
 
@@ -731,11 +748,12 @@ class FastSyncBranchResolverActorSpec
     val onePeer: Peer = getPeer(peerId(1))
     val heavyPeer: Peer = getPeer(peerId(2))
     val tallPeer: Peer = getPeer(peerId(3))
-    private val infos: Map[Peer, PeerInfo] = Map(
-      onePeer -> peerInfo(onePeer, weight = 10, maxBlock = 10),
-      heavyPeer -> peerInfo(heavyPeer, weight = 20, maxBlock = 5),
-      tallPeer -> peerInfo(tallPeer, weight = 10, maxBlock = 9)
-    )
+
+    /** The highest block each peer says it has. */
+    protected def heights: Map[Peer, BigInt] = Map(onePeer -> BigInt(10), heavyPeer -> BigInt(5), tallPeer -> BigInt(9))
+    private lazy val infos: Map[Peer, PeerInfo] = Map(onePeer -> 10, heavyPeer -> 20, tallPeer -> 10).map {
+      case (peer, weight) => peer -> peerInfo(peer, weight = weight, maxBlock = heights(peer))
+    }
 
     /** The hash layout's guard as the importer builds it: `BranchResolution.discardsFor`.
       *

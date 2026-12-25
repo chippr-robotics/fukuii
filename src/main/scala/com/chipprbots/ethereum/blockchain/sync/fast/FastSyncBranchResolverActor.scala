@@ -135,6 +135,11 @@ object FastSyncBranchResolverActor:
     case object NoCommonBlockFound extends BranchResolutionFailure
     final case class BlockHeaderNotFound(blockHeaderNum: BigInt) extends BranchResolutionFailure
 
+    /** Every peer there is to resolve against is one to be passed over for a while (`passOver`): none was asked. Not
+      * waited for here: the caller takes in no block while a resolution runs.
+      */
+    case object PeersPassedOver extends BranchResolutionFailure
+
     /** The hash layout's refusals (B-298): the master peer's chain is one this node does not follow, and nothing was
       * taken off this node's chain. The caller does not rewind; the peer is blacklisted.
       */
@@ -280,8 +285,8 @@ object FastSyncBranchResolverActor:
       // depth and for a heavier branch (the hash layout, B-298). None on the unified state layout, where a block is not
       // taken off the chain apart from its state: the caller only learns the block (spec 018 C4e part 6).
       discardGuard: Option[DiscardGuard],
-      // peers not to resolve against while another will do (T362): those that held the fetch of a branch's headers for
-      // nothing a while ago. The unified layout only
+      // peers not to resolve against (T362): those that held the fetch of a branch's headers for nothing a while ago.
+      // With no other, the answer is PeersPassedOver. The unified layout only
       passOver: Peer => Boolean = _ => false
   ): Behavior[Command] =
     Behaviors.setup { context =>
@@ -406,10 +411,20 @@ object FastSyncBranchResolverActor:
             case StartBranchResolver =>
               // the hash layout resolves against the heaviest chain, as fork choice is by weight (B-298); the unified
               // layout keeps the highest block, as it was
-              val master =
+              val highest =
                 if discardGuard.isDefined then peerListHelper.getPeerWithHighestWeight
-                else peerListHelper.getPeerWithHighestBlockBut(passOver, atLeast = blockchainReader.getBestBlockNumber)
-              master match
+                else peerListHelper.getPeerWithHighestBlock
+              val best = blockchainReader.getBestBlockNumber
+              highest match
+                case Some(PeerWithInfo(peer, _)) if discardGuard.isEmpty && passOver(peer) =>
+                  peerListHelper.getPeerWithHighestBlockBut(passOver) match
+                    // One no higher than this node is asked from below its own tip: the search asks for the child of
+                    // the block it starts from, and an honest peer that has none of it is blacklisted for its answer.
+                    // The same for one with fewer blocks than the first request asks for, which is not asked
+                    case Some(PeerWithInfo(other, info)) if info.maxBlockNumber >= recentHeadersSize =>
+                      log.info("Peer {} is passed over: the branch is resolved with peer {}", peer.id, other.id)
+                      requestRecentBlockHeaders(other, best.min(info.maxBlockNumber - 1))
+                    case _ => stopWithFailure(BranchResolutionFailed(PeersPassedOver))
                 case Some(peerWithInfo @ PeerWithInfo(peer, _)) =>
                   log.debug(
                     "Starting branch resolution now with peer {} and block number {}",

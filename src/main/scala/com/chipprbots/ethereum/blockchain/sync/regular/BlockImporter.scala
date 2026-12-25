@@ -502,8 +502,8 @@ object BlockImporter:
 
   /** The peers not to be asked for a deep branch's headers for a while (forge, herald, #2497), by their node's key
     * where it is known, else by their id: each held the one fetch there is and gave no branch that outweighs the head.
-    * For these fetches only: the peers go on serving everything else. A peer that comes back under a new key is a new
-    * one.
+    * For these fetches, and to find the common block of a fork: the peers go on serving everything else. A peer that
+    * comes back under a new key is a new one.
     */
   final private[regular] class DeepBranchPeers(
       capacity: Int = 256,
@@ -516,10 +516,12 @@ object BlockImporter:
 
     private def key(peer: Peer): ByteString | PeerId = peer.nodeId.getOrElse(peer.id)
 
-    /** `peer` held a fetch for `held`: it is asked again after twice that, and not before `least`. */
+    /** `peer` held a fetch for `held`: it is asked again after twice that, not before `least`, and after
+      * [[PeerPassedOverAtMost]] at the latest.
+      */
     def passOver(peer: Peer, held: FiniteDuration, least: FiniteDuration): Unit = synchronized {
       until.remove(key(peer)): Unit
-      until.put(key(peer), now() + least.max(held * 2)): Unit
+      until.put(key(peer), now() + least.max(held * 2).min(PeerPassedOverAtMost)): Unit
     }
 
     /** How long `peer` is still not to be asked. */
@@ -534,6 +536,9 @@ object BlockImporter:
 
   /** The same where a request failed: it may be this node's network, and the peer the only one on the branch. */
   val PeerPassedOverAfterFailure: FiniteDuration = 1.minute
+
+  /** The longest a peer is passed over, however long it held the fetch: an honest one can fail after a long fetch. */
+  val PeerPassedOverAtMost: FiniteDuration = 30.minutes
 
   // Above this many batches deferred behind one running import (post-merge only), BlockImporter warns: see the
   // deferral arm in `running`.
@@ -3203,6 +3208,18 @@ final private class BlockImporterLogic(
         escalateHeavierBeyondReach(heavier)
         running(state.withoutDeferredBatches())
 
+      // T362 (#2497): only peers passed over for a while are there to resolve with. Nothing is rewound, and the resolver
+      // does not wait for them, since no block is taken in meanwhile, its miner's own among them: the fork is met again
+      case BranchResolverMsg(
+            FastSyncBranchResolverActor.BranchResolutionFailed(
+              FastSyncBranchResolverActor.BranchResolutionFailed.PeersPassedOver
+            )
+          ) =>
+        goOnFromTheHead(
+          "every peer there is to find the common block with is passed over for a while",
+          state.withoutDeferredBatches()
+        )
+
       // the hash layout's refusals (B-298): the master peer's chain leaves this one too deep, or its branch is not the
       // heavier. Nothing was taken off this chain and nothing is rewound now: the fetcher goes on from the head, and
       // the peer, blacklisted by the resolver, is not asked again for the same branch
@@ -3469,9 +3486,10 @@ final private class BlockImporterLogic(
     import BranchHeadersFetch.End
     RegularSyncMetrics.incrementDeepBranchHeaderFetches(end.toString)
     val least = end match
-      case End.NotJudgedAgain | End.NotChecked          => None
-      case End.Failed                                   => Some(PeerPassedOverAfterFailure)
-      case End.TooSlow | End.NotTheBranch | End.Invalid => Some(PeerPassedOverFor)
+      case End.NotChecked => None
+      case End.Failed     => Some(PeerPassedOverAfterFailure)
+      // a branch that was refused a while ago can be offered again and again, each time as slowly as a request allows
+      case End.TooSlow | End.NotTheBranch | End.Invalid | End.NotJudgedAgain => Some(PeerPassedOverFor)
       case End.Enough | End.NoMore | End.AtTheMost | End.OffTrack =>
         Option.unless(outweighsForAnyRule(headers.toList))(PeerPassedOverFor)
     if byWork then least.foreach(deepBranchPeers.passOver(peer, held, _))

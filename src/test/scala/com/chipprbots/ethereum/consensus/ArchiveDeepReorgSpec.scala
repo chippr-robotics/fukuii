@@ -218,6 +218,16 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
         FastSyncBranchResolverActor.BranchResolvedSuccessful(at, named(of))()
       )
 
+    /** The same, where the resolver finds only peers that are passed over. */
+    def meetsNoPeerForTheFork(): Unit =
+      started
+      importer ! BlockImporter.StartForkRecovery(BigInt(OwnBlocks))
+      importer ! BlockImporter.BranchResolverMsg(
+        FastSyncBranchResolverActor.BranchResolutionFailed(
+          FastSyncBranchResolverActor.BranchResolutionFailed.PeersPassedOver
+        )
+      )
+
     /** Answers the requests for the branch's headers until the archive is held. */
     def answersHeadersUntilHeld(branch: Vector[BlockHeader]): Unit =
       answersHeadersUntil(branch)(node.archiveHolds.get.held.nonEmpty)
@@ -664,7 +674,12 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
       node.head shouldBe BigInt(OwnBlocks)
       // met again at once: one answer says which branch it is, and no more is asked for
       node.meetsTheFork()
-      node.answersHeadersWhileAsked(headers) should be <= node.node.syncConfig.blockHeadersPerRequest
+      node.answersHeadersWhileAsked(headers) should ((be > 0).and(be <= node.node.syncConfig.blockHeadersPerRequest))
+      // the peer that offered it again is not asked a third time, and another is
+      node.meetsTheFork()
+      node.answersHeadersWhileAsked(headers) shouldBe 0
+      node.meetsTheFork(of = "another")
+      node.answersHeadersWhileAsked(headers) should be > 0
       node.node.archiveHolds.get.held should not be empty
     finally node.stop()
   }
@@ -773,6 +788,25 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
       node.meetsTheFork(of = "another")
       node.answersHeadersUntil(headers)(onABlockOf(node, branch))
       node.blamed.get shouldBe empty
+    finally node.stop()
+  }
+
+  // herald (#2497): the resolver does not wait for peers that are passed over, and the importer does not wait for it
+  it should "go on with its own chain where every peer to find the common block with is passed over" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in {
+    val chains = new Chains
+    import chains.*
+    val node = on(new Started(source, Shipped, restart = false))
+    try
+      node.meetsNoPeerForTheFork()
+      fishFor(node.fetcher) { case BlockFetcher.InvalidateBlocksFrom(from, _, None) => from } shouldBe
+        BigInt(OwnBlocks + 1)
+      node.importer ! BlockImporter.MinedBlock(mined(chain.last))
+      val deadline = System.nanoTime() + 20.seconds.toNanos
+      while node.head != BigInt(OwnBlocks + 1) && System.nanoTime() < deadline do Thread.onSpinWait()
+      node.head shouldBe BigInt(OwnBlocks + 1)
     finally node.stop()
   }
 

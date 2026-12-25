@@ -4621,8 +4621,13 @@ a branch is followed by itself, under a cap in bytes. Below the records, and ove
   is followed or waited at.
 - **Peers passed over.** One whose fetch was too slow, or gave no branch that outweighs the head, is not asked for such
   headers for 15 minutes, or twice the time it held the fetch if that is more; after a failed request for one minute at
-  least. By node key, for these fetches only. The resolver takes another peer that has this node's height, where there
-  is one, and the passed over one where there is none: an ordinary fork is still resolved with it.
+  least. By node key, for these fetches and for finding the common block of a fork.
+- **Follow-ups (herald).** The header sampled is taken from a `SecureRandom`: what the shared generator gives goes out in
+  handshakes. A peer that offers a branch refused a while ago is passed over too. No skip is longer than 30 minutes. The
+  resolver never takes a peer that is passed over: it takes the highest other, from below that peer's own tip where it is
+  lower than this node (asked for this node's, it was blacklisted for a short answer), and with no other it answers
+  `PeersPassedOver`. The importer then goes on from its head: it takes in no block while a resolver runs, so one that
+  waited for the skip to end would have stopped it, and its miner's blocks, for up to 30 minutes.
 - **The long allowance is for a branch on its way** (`DeepForkWeight.onTrackWithin`): past 8,192 headers the fetch goes on
   only while what is missing is less than the headers left would add, at the branch's last or mean difficulty. The headers
   that hold the fetch on are so mined, at a difficulty that would do.
