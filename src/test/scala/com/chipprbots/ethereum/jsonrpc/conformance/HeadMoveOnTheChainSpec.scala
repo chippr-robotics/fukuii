@@ -3041,6 +3041,103 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
         }
     }
 
+  // B-1147: the invalid block found by engine_newPayload, not by the recovery: no recovery is asked for a head that is
+  // known to be invalid, and the fork choice itself takes the head back.
+  it should "be left for the head followed last by a fork choice to a head engine_newPayload found invalid" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node
+      val chain = blocks.take(39)
+      val ours = blocks.slice(39, 41) // 40 and 41
+      (chain ++ ours).foreach(on.imports)
+      val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 2, catchUp = 30)
+      val (newPayload, choose) = recoveringEngine(on, recovery)
+      val theirs = siblingOf(ours.head)
+      newPayload(theirs).status shouldBe PayloadStatus.Valid
+      statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+      on.records.dropRedo(41, ours.last.header.hash.value)
+      val bad = blocks(41).pipe(b => b.copy(header = b.header.copy(stateRoot = TrieRoot.Empty)))
+      on.writer.storeBlockByHashOnly(bad).commit()
+      // the step that executes 41, whose record is gone, leaves the head on it, the invalid block's parent
+      statusOf(choose(bad)) shouldBe PayloadStatus.Syncing
+      recovery.outcomes shouldBe Seq(StateRecovery.Outcome.Adopted(1))
+      on.holds(ours.last.header, chain ++ ours)
+      val status = newPayload(bad)
+      status.status shouldBe PayloadStatus.Invalid
+      status.latestValidHash shouldBe Some(ours.last.header.hash.value)
+      // a payload moves no head
+      on.holds(ours.last.header, chain ++ ours)
+      // nor does a fenced node
+      recovery.refuseNew()
+      answeredInvalid(choose(bad), lastValid = ours.last)
+      on.holds(ours.last.header, chain ++ ours)
+      recovery.reopen()
+      for _ <- 1 to 2 do
+        answeredInvalid(choose(bad), lastValid = ours.last)
+        on.holds(theirs.header, chain :+ theirs)
+      on.node.forkChoiceManager.getHeadBlockHash shouldBe Some(theirs.header.hash.value)
+      recovery.tickets should have size 1
+      on.source.offTheLock.toArray.toSeq shouldBe empty
+      // the last valid block can still be followed
+      statusOf(choose(ours.last)) shouldBe PayloadStatus.Valid
+      on.holds(ours.last.header, chain ++ ours)
+    }
+
+  it should "be left where it is by a fork choice to a known invalid head of another chain" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node
+      val chain = blocks.take(39)
+      val ours = blocks.slice(39, 41)
+      (chain ++ ours).foreach(on.imports)
+      val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 2, catchUp = 30)
+      val (newPayload, choose) = recoveringEngine(on, recovery)
+      val theirs = siblingOf(ours.head)
+      newPayload(theirs).status shouldBe PayloadStatus.Valid
+      statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+      // invalid on the head followed last
+      val bad = siblingOf(ours.last).pipe(b =>
+        b.copy(header = b.header.copy(parentHash = theirs.header.hash, stateRoot = TrieRoot.Empty))
+      )
+      newPayload(bad).status shouldBe PayloadStatus.Invalid
+      // the head on the way to a block of the other branch, as the import path leaves it
+      on.move(ours.last.header) shouldBe a[PathStateStorage.MoveOutcome.Moved]
+      answeredInvalid(choose(bad), lastValid = theirs)
+      on.holds(ours.last.header, chain ++ ours)
+    }
+
+  // B-1147: this node's fault says nothing of the chain, and the answer stays SYNCING. The head stays too, on the last
+  // block committed: taken back, more blocks than a branch is adopted over would be left with no record, on what is no
+  // extension of the head any more, and the branch could not be reached once the fault is gone.
+  it should "be stayed on when a catch-up ends in this node's own fault, and gone on with once the fault is gone" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val on = new Node
+      val chain = blocks.take(39)
+      val ours = blocks.slice(39, 41)
+      val above = blocks.slice(41, 46) // 42 to 46, never executed
+      (chain ++ ours).foreach(on.imports)
+      val failing = new on.Recovery(
+        maxBlocks = 1,
+        maxAdopted = 3,
+        catchUp = 30,
+        fails = block => Option.when(block.header.hash == above(1).header.hash)(BlockExecutionError.MissingParentError)
+      )
+      val (newPayload, choose) = recoveringEngine(on, failing)
+      val theirs = siblingOf(ours.head)
+      newPayload(theirs).status shouldBe PayloadStatus.Valid
+      statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
+      on.move(ours.last.header) shouldBe a[PathStateStorage.MoveOutcome.Moved]
+      above.foreach(block => on.writer.storeBlockByHashOnly(block).commit())
+      statusOf(choose(above.last)) shouldBe PayloadStatus.Syncing
+      failing.outcomes.last shouldBe a[StateRecovery.Outcome.LocalFault]
+      on.holds(above.head.header, chain ++ ours :+ above.head)
+      // a recovery that has no failure to remember: the cool-down is over
+      val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 3, catchUp = 30)
+      val (_, chooseAgain) = recoveringEngine(on, recovery)
+      statusOf(chooseAgain(above.last)) shouldBe PayloadStatus.Syncing
+      recovery.outcomes shouldBe Seq(StateRecovery.Outcome.Adopted(4))
+      statusOf(chooseAgain(above.last)) shouldBe PayloadStatus.Valid
+      on.holds(above.last.header, chain ++ ours ++ above)
+    }
+
   it should "be left for another head named between two steps, and gone back to" taggedAs
     (UnitTest, ConsensusTest) in {
       val chain = blocks.take(39)
