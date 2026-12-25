@@ -2656,12 +2656,12 @@ final private class BlockImporterLogic(
         if taken && longer.tip.number.value - branch.commonBlock > syncConfig.maxReadyBlocksQueueSize then
           // Heavier, and further above the block it leaves this chain at than the fetcher holds ready: a pick of it
           // whole is never answered (B-300 g). Nothing of it is fetched. No peer is known for it, so a fork recovery
-          // finds one: one that serves this branch leaves this chain at the same block, and the recovery refuses the
-          // branch and escalates it with that peer's headers.
+          // finds one: one that serves this branch leaves this chain at the same block, and the recovery judges the
+          // branch by that peer's headers: it is followed within a bound in bytes (T362), or refused and escalated.
           log.error(
             "[STATE-REORG-TOO-DEEP] SYNC-FORK: the branch that leaves this chain at block {} has become the heavier at " +
-              "block {}, {} block(s) above it, more than the {} the fetcher holds ready: it is not fetched, and a fork " +
-              "recovery is started to find a peer that serves it",
+              "block {}, {} block(s) above it, more than the {} the fetcher holds ready: it is not fetched as it is, " +
+              "and a fork recovery is started to find a peer that serves it and judge its headers",
             branch.commonBlock,
             longer.tip.number,
             longer.tip.number.value - branch.commonBlock,
@@ -3122,11 +3122,13 @@ final private class BlockImporterLogic(
     * stuck on the block that failed, and no peer is blamed.
     *
     * A branch is refused, and the fetcher left where it is, when the head could not be moved back to the common block
-    * (below what the changeset records reach, or below the finalized block), and when the branch reaches further above
-    * the common block than the fetcher holds ready: the strict pick that weighs it whole is never answered (B-300 g;
-    * the user's decision of 2026-11-16). This node goes on with its own chain, and the refused branch's headers are
-    * fetched from `masterPeer`, the peer the common block was found against, for the escalation, which clears the state
-    * and syncs it again ([[escalateOutOfReach]]).
+    * (below what the changeset records reach, or below the finalized block). One that reaches further above the common
+    * block than the fetcher holds ready is not picked as it is met, since that pick is never answered (B-300 g): its
+    * headers are judged first, and it is followed if they are valid and outweigh the head, within a bound in bytes
+    * ([[followIfHeavier]], T362; the user's decision of 2026-12-25, which changed that of 2026-11-16), else refused.
+    * Where a branch is refused, this node goes on with its own chain, and the refused branch's headers are fetched from
+    * `masterPeer`, the peer the common block was found against, for the escalation, which clears the state and syncs it
+    * again ([[escalateOutOfReach]]).
     */
   private def fetchFromTheCommonBlock(
       lca: BigInt,
@@ -3235,11 +3237,17 @@ final private class BlockImporterLogic(
           syncConfig.peerResponseTimeout,
           networkPeerManager,
           peerEventBus,
-          consensus.branchOutweighsTheHead,
+          headers => consensus.branchOutweighsTheHead(headers) && !onlyTiesTheHead(headers),
           tell
         ),
         BranchHeadersFetchName
       ): Unit
+
+  // A tie the fork choice's rule would take is no end of the fetch: the branch's next header may make it the heavier
+  // (T362). False where the weights cannot be read.
+  private def onlyTiesTheHead(headers: List[BlockHeader]): Boolean =
+    try NonEmptyList.fromList(headers).flatMap(deepForkWeight.strictlyHeavier).contains(false)
+    catch case NonFatal(_) => false
 
   // the escalation's feed is told of a branch refused, under the import lock
   private def tellTheEscalation(headers: List[BlockHeader], fault: ReorgTooDeep): IO[Unit] =

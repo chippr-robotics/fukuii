@@ -4572,6 +4572,8 @@ a branch is followed by itself, under a cap in bytes. Below the records, and ove
 - **Modes.** Any mode on proof of work, by one code path. On a basic node (512 records) it is a fork within them whose
   branch reaches more than 512 blocks above: it cost the node its state, and no longer does. Under a consensus layer
   nothing changes: no branch is the heavier there, and the path is refused by name (`followsConsensusLayer`).
+- **A tie is no end of the headers.** The escalation's fetch stops at a tie the fork choice's rule takes (a lower tip); it
+  now goes on, since the next header may make the branch the heavier. One that ends in a tie is refused, as before.
 - **Left as they are.** The header cap: a branch that does not outweigh the head within 8,192 headers is not followed. With
   MESS on (off on ETC and Mordor) the headers stop where they outweigh by weight, which may be before MESS takes them. A
   node whose weights are estimates cannot show a branch the heavier, and refuses it.

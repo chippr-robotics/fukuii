@@ -333,7 +333,8 @@ longer one by itself too, with no restart, in this order:
    blocks of a branch that no one mined. A peer whose headers are not valid is blacklisted.
 2. Exactly the blocks of those headers are fetched, from any peer. Meanwhile the head stays and is served, and the node
    takes in no other block.
-3. The branch is executed in one reorganisation. If a block of it fails, the head goes back to the old one.
+3. The branch is executed in one reorganisation. If a block of it fails, the head goes back to the old
+   one, unless the blocks before it already outweigh that: they then stay.
 
 It stops, with the reason in the `[STATE-HOLD]` line, where the branch forks below its records, where the blocks take
 more than `max-deep-branch-bytes`, where 8,192 headers do not outweigh the head by weights it holds exactly, or where no

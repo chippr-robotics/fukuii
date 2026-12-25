@@ -51,11 +51,16 @@ final class DeepForkWeight(
     * is not. For what is spent on a branch before it is executed (T362).
     */
   def verdictOfStrictlyHeavier(headers: NonEmptyList[BlockHeader]): BeyondReachVerdict =
-    val strictly = for
+    if strictlyHeavier(headers).contains(true) then verdict(headers) else BeyondReachVerdict.NotHeavier
+
+  /** Whether the branch of `headers` has more total difficulty than this node's chain; None where a weight is not
+    * known.
+    */
+  def strictlyHeavier(headers: NonEmptyList[BlockHeader]): Option[Boolean] =
+    for
       commonWeight <- weightOf(headers.head.parentHash)
       (_, headWeight) <- head()
     yield headers.toList.foldLeft(commonWeight)(_.increase(_)).totalDifficulty.value > headWeight.totalDifficulty.value
-    if strictly.contains(true) then verdict(headers) else BeyondReachVerdict.NotHeavier
 
   /** The verdict for the branch of `headers`, from the child of the common block up. */
   def verdict(headers: NonEmptyList[BlockHeader]): BeyondReachVerdict =

@@ -278,6 +278,9 @@ class BlockFetcherStateSpec extends ScalaTestWithActorTestKit with AnyWordSpecLi
         picked.toList shouldBe blocks
         after.following shouldBe None
         after.lastBlock shouldBe blocks.last.number.value
+        // headers are asked for again, from above it, and held back by the usual bound
+        after.nextDispatchBlock shouldBe blocks.last.number.value + 1
+        after.hasImporterBackpressure(1) shouldBe false
       }
 
       "keep its headers when a peer has none of the bodies" taggedAs (UnitTest, SyncTest) in {

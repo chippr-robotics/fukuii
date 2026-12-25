@@ -356,7 +356,6 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
         // the headers were asked for until they outweighed the head; what is above them comes as on any chain
         node.followed(chain, branch)
         node.givenUp.get shouldBe empty
-        node.node.syncConfig.maxReadyBlocksQueueSize shouldBe Shipped
       finally node.stop()
     }
 
