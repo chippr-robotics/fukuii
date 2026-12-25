@@ -25,14 +25,13 @@ import org.scalatest.time.Span
 
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.StoredBodyCheckSpec
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHeader
-import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.TrieRoot
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
@@ -52,7 +51,7 @@ class SNAPPivotBodyFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFlat
   implicit override val patienceConfig: PatienceConfig =
     PatienceConfig(timeout = scaled(Span(10, Seconds)), interval = scaled(Span(50, Millis)))
 
-  class Fixture extends EphemOnTheHashLayout with TestSyncConfig:
+  class Fixture extends EphemBlockchainTestSetup with TestSyncConfig:
     implicit override lazy val classicSystem: ActorSystem = SNAPPivotBodyFinalizeSpec.this.system.classicSystem
 
     val appStateStorage = storagesInstance.storages.appStateStorage
@@ -74,7 +73,8 @@ class SNAPPivotBodyFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFlat
     val root: ByteString = PlacedRoots.root(0x11)
 
     /** Ephemery 137,594's shape: no transactions, 16 withdrawals. */
-    val pivotHeader: BlockHeader = StoredBodyCheckSpec.withdrawalsPivot.copy(stateRoot = TrieRoot(root))
+    val pivotHeader: BlockHeader =
+      UnifiedHandOff.windowBelow(this, StoredBodyCheckSpec.withdrawalsPivot.copy(stateRoot = TrieRoot(root)))
     val pivot: BigInt = pivotHeader.number.value
     val pivotBody: BlockBody = StoredBodyCheckSpec.withdrawalsBody
 
@@ -112,7 +112,8 @@ class SNAPPivotBodyFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFlat
           SNAPSyncConfig(deferredMerkleization = false, movingRootDeltaHeal = true),
           system.classicSystem.scheduler,
           CacheBasedBlacklist.empty(100),
-          parent.ref
+          parent.ref,
+          handoff = Some(UnifiedHandOff.over(this))
         )
       )
       eventually(pollsAnswered.get() should be >= 1)
@@ -139,14 +140,3 @@ class SNAPPivotBodyFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFlat
   it should "remove a placeholder body an earlier run left under the pivot" taggedAs UnitTest in new Fixture:
     finalizeWith(Some(BlockBody.empty))
     blockchainReader.getBlockBodyByHash(pivotHeader.hash) shouldBe None
-
-  // B-351: the hash layout's hand-off deletes the entries of the index above the pivot. After a re-SNAP for a heavier
-  // chain below the fork recovery's floor (B-346), the chain this node left answered there up to its old head, which no
-  // record names by then; an earlier, higher pivot's bootstrap leaves one too. They were kept.
-  it should "delete the index above the pivot at the hand-off, on a chain whose pivot no consensus layer pins (B-351)" taggedAs UnitTest in new Fixture:
-    val left: Seq[BlockHeader] =
-      (1 to 3).map(i => pivotHeader.copy(number = BlockNumber(pivot + i), extraData = ByteString(s"the chain left $i")))
-    left.foreach(header => blockchainWriter.storeBlockHeader(header).commit())
-    finalizeWith(Some(pivotBody))
-    left.foreach(header => blockchainReader.getCanonicalHashByNumber(header.number.value) shouldBe None)
-    blockchainReader.getBlockHeaderByHash(left.last.hash).map(_.number.value) shouldBe Some(pivot + 3) // only the index

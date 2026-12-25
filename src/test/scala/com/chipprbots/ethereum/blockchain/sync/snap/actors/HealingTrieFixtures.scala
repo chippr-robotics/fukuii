@@ -79,9 +79,7 @@ object HealingTrieFixtures:
       def bytecode: EvmCodeStorage = codeStore.getOrElse(notReached("bytecode"))
       def chainReader: BlockchainReader = notReached("chainReader")
       def chainWriter: BlockchainWriter = notReached("chainWriter")
-      def validatorFactory: MptStorage => StateValidator = notReached("validatorFactory")
       def durability: StateIngest.Durability = StateIngest.Durability.Default
-      def trieStore(pivot: BigInt): MptStorage = notReached("trieStore")
       def snapProgress: SnapSyncProgressStorage = progressStore.getOrElse(notReached("snapProgress"))
       def storageDone: SnapStorageDoneStorage = notReached("storageDone")
       def bfsQueue: Option[BfsQueueStorage] = bfsQueueStore

@@ -186,8 +186,6 @@ class StateAccessorRatchetSpec extends AnyFlatSpec with Matchers:
     ("raw-store", "stateStorage.saveNode(hash, bytes, number)", "stateStorage.saveNodes(batch)"),
     ("raw-store", "stateStorage.repairNode(hash, bytes, number)", "pathState.repairNodeAt(position, hash, bytes)"),
     ("raw-store", "stateStorage.deleteBadNode(hash, () => true)", "pathState.deleteBadNodeAt(position, hash)"),
-    ("snap-store", "stateIngest.trieStore(pivot)", "val trieStore = store"),
-    ("snap-store", "getOrCreateMptStorage(pivot)", "getOrCreateStorage(pivot)"),
     (
       "store-handed",
       "def storeOf(pivot: BigInt): MptStorage = stores(pivot)",

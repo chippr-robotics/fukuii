@@ -44,6 +44,7 @@ import com.chipprbots.ethereum.blockchain.sync.snap.PosHeaderFixtures
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.Command
+import com.chipprbots.ethereum.blockchain.sync.snap.UnifiedHandOff
 import com.chipprbots.ethereum.consensus.pow.blocks.OmmersSeqEnc
 import com.chipprbots.ethereum.consensus.pow.validators.OmmersValidator
 import com.chipprbots.ethereum.consensus.pow.validators.StdOmmersValidator
@@ -86,8 +87,8 @@ import com.chipprbots.ethereum.utils.Config
   *     that forks below it is followed and the hand-off re-anchors it.
   *   - `none` records nothing and raises nothing.
   *
-  * On both state layouts ([[EphemOnLayout]]). The hand-off itself, through a SNAP controller on the hash layout, is in
-  * [[PivotCutoffHandOffSpec]] below; on the unified layout, `SyncHandoffSpec`.
+  * On both state layouts ([[EphemOnLayout]]). The hand-off itself, through a SNAP controller, is in
+  * [[PivotCutoffHandOffSpec]] and [[PivotCutoffUnifiedHandOffSpec]] below.
   */
 class PivotCutoffSpec extends AnyFlatSpec with Matchers:
   import PivotCutoff.AtHandOff
@@ -603,11 +604,11 @@ class PivotCutoffSpec extends AnyFlatSpec with Matchers:
       an[Exception] should be thrownBy validator.validate(oc(P).hash.value, P + 1, Seq(fresh), reader)
     }
 
-/** Spec 018 T334, the hand-off itself on the hash layout: a SNAP controller ends a sync with `pivot` in force and
-  * writes the cutoff in the final synced write with the done flag; a re-SNAP that must raise sends the intent through
-  * its parent (SyncController routes it back to the sync's chain downloader), waits for it, and hands off after; an
-  * intent the parent never routes goes to the sync's live chain downloader directly (with none alive the sync writes it
-  * itself, bounded: `SnapFinalizationSpec`).
+/** Spec 018 T334, the hand-off itself: a SNAP controller ends a sync with `pivot` in force and writes the cutoff in the
+  * final synced write with the done flag; a re-SNAP that must raise sends the intent through its parent (SyncController
+  * routes it back to the sync's chain downloader), waits for it, and hands off after; an intent the parent never routes
+  * goes to the sync's live chain downloader directly (with none alive the sync writes it itself, bounded:
+  * `SnapFinalizationSpec`).
   */
 class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike with Matchers with Eventually:
 
@@ -662,7 +663,7 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
       .generateChain(
         PivotCutoff.InlineWalkBlocks + 50,
         BlockHelpers.genesis,
-        b => b.copy(header = b.header.copy(stateRoot = TrieRoot(root)))
+        b => b.copy(header = b.header.copy(stateRoot = TrieRoot(root), ommersHash = BlockHash(BlockHeader.EmptyOmmers)))
       )
       .toVector
 
@@ -738,7 +739,8 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
           system.classicSystem.scheduler,
           CacheBasedBlacklist.empty(100),
           parent.ref,
-          headerChainCheck = headerChainCheck
+          headerChainCheck = headerChainCheck,
+          handoff = Some(UnifiedHandOff.over(this))
         )
       )
       snap ! SNAPSyncController.Start
@@ -755,7 +757,7 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
 
   private def anchoredOn(n: Int): HistoryCutoff = HistoryCutoff(n + 1, chain(n).hash.value, anchored = true)
 
-  "A SNAP hand-off with pivot" should "write (P + 1, anchored on P) with the cursors at P in the synced write that marks SNAP done [hash layout]" taggedAs UnitTest in new Fixture:
+  "A SNAP hand-off with pivot" should "write (P + 1, anchored on P) with the cursors at P in the synced write that marks SNAP done" taggedAs UnitTest in new Fixture:
     headersFromGenesis(12)
     appStateStorage.setHistoryPolicy(HistoryPolicy.Pivot)
     startSnap(12)
@@ -772,7 +774,7 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
     (0 to 12).foreach(n => blockchainReader.getBlockHeaderByNumber(n).map(_.hash) shouldBe Some(chain(n).hash))
     blockchainReader.getChainWeightByHash(chain(12).hash).map(_.totalDifficulty.value) shouldBe Some(exactWeight(12))
 
-  it should "write (P + 1, anchored on P) at a proof-of-stake pivot the consensus layer pinned [hash layout]" taggedAs UnitTest in new Fixture:
+  it should "write (P + 1, anchored on P) at a proof-of-stake pivot the consensus layer pinned" taggedAs UnitTest in new Fixture:
     headersFromGenesis(12)
     PivotCutoffPoS.pin(appStateStorage, chain(12).header)
     appStateStorage.setHistoryPolicy(HistoryPolicy.Pivot)
@@ -785,14 +787,14 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
     appStateStorage.getSnapSyncPivotHash() shouldBe Some(chain(12).hash.value)
     recording.synced.asScala.find(_.contains(Keys.HistoryCutoff)).exists(_.contains(Keys.SnapSyncDone)) shouldBe true
 
-  it should "write nothing of history with none [hash layout]" taggedAs UnitTest in new Fixture:
+  it should "write nothing of history with none" taggedAs UnitTest in new Fixture:
     headersFromGenesis(12)
     startSnap(12)
     awaitFinalized(12)
     appStateStorage.getHistoryCutoff() shouldBe None
     recording.synced.asScala.exists(_.contains(Keys.HistoryCutoff)) shouldBe false
 
-  it should "send the raise of a re-SNAP to its parent, wait for it, and hand off once the downloader wrote it [hash layout]" taggedAs UnitTest in new Fixture:
+  it should "send the raise of a re-SNAP to its parent, wait for it, and hand off once the downloader wrote it" taggedAs UnitTest in new Fixture:
     headersFromGenesis(22)
     appStateStorage.recordHistoryCutoff(anchoredOn(10)).commit()
     appStateStorage.setHistoryPolicy(HistoryPolicy.Pivot)
@@ -822,7 +824,7 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
     val doneAt: Int = writes.indexWhere(_.contains(Keys.SnapSyncDone))
     withClue(s"synced writes: $writes")(intentAt should ((be >= 0).and(be < doneAt)))
 
-  it should "end an intent the parent never routes by asking its live chain downloader directly, and hand off [hash layout]" taggedAs UnitTest in new Fixture:
+  it should "end an intent the parent never routes by asking its live chain downloader directly, and hand off" taggedAs UnitTest in new Fixture:
     headersFromGenesis(22)
     appStateStorage.recordHistoryCutoff(anchoredOn(10)).commit()
     appStateStorage.setHistoryPolicy(HistoryPolicy.Pivot)
@@ -847,7 +849,7 @@ class PivotCutoffHandOffSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
       logger.detachAppender(appender)
       logger.setLevel(before)
 
-  it should "walk a long held range off its own thread, serving status meanwhile, and hand off on its decision [hash layout]" taggedAs UnitTest in new Fixture:
+  it should "walk a long held range off its own thread, serving status meanwhile, and hand off on its decision" taggedAs UnitTest in new Fixture:
     // beacon W3: a re-SNAP whose pivot is far above the cutoff walks every block between, which is not done on the
     // SNAP actor's thread
     val far: Int = PivotCutoff.InlineWalkBlocks + 40

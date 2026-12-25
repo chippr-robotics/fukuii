@@ -80,61 +80,6 @@ class RefCountTrustSpec extends AnyFlatSpec with Matchers:
     RefCountTrust.nodesMayBeDeleted(failing) shouldBe false
   }
 
-  "A Hash-scheme SNAP start" should "take the stamp away, in a synced write" taggedAs UnitTest in {
-    val d = new Datadir().stamped()
-
-    RefCountTrust.withdrawAtSnapStart(d.app, hashScheme = true) shouldBe true
-    d.app.hasRefCountsExact() shouldBe false
-    d.source.synced.size shouldBe 1
-    d.source.plain shouldBe empty
-    RefCountTrust.nodesMayBeDeleted(d.app) shouldBe false
-
-    withClue("a later SNAP start has nothing to take, and writes nothing: ") {
-      RefCountTrust.withdrawAtSnapStart(d.app, hashScheme = true) shouldBe false
-      d.source.synced.size shouldBe 1
-    }
-  }
-
-  "A Path-scheme SNAP start" should "leave the stamp: SNAP writes the path-keyed store, and the publish decides" taggedAs UnitTest in {
-    val d = new Datadir().stamped()
-    RefCountTrust.withdrawAtSnapStart(d.app, hashScheme = false) shouldBe false
-    d.app.hasRefCountsExact() shouldBe true
-    d.source.synced shouldBe empty
-    RefCountTrust.nodesMayBeDeleted(d.app) shouldBe true
-  }
-
-  "The publish of a Path hand-off that is not clean" should "take the stamp away, in a synced write, once" taggedAs UnitTest in {
-    val d = new Datadir().stamped()
-
-    RefCountTrust.withdrawAtPathPublish(d.app, handOffClean = false) shouldBe true
-    d.app.hasRefCountsExact() shouldBe false
-    d.source.synced.size shouldBe 1
-    d.source.plain shouldBe empty
-    RefCountTrust.nodesMayBeDeleted(d.app) shouldBe false
-
-    withClue("a second publish has nothing to take, and writes nothing: ") {
-      RefCountTrust.withdrawAtPathPublish(d.app, handOffClean = false) shouldBe false
-      d.source.synced.size shouldBe 1
-    }
-  }
-
-  "The publish of a Path hand-off that is clean" should "leave the stamp, and write nothing" taggedAs UnitTest in {
-    val d = new Datadir().stamped()
-    RefCountTrust.withdrawAtPathPublish(d.app, handOffClean = true) shouldBe false
-    d.app.hasRefCountsExact() shouldBe true
-    d.source.synced shouldBe empty
-    d.source.plain shouldBe empty
-    RefCountTrust.nodesMayBeDeleted(d.app) shouldBe true
-  }
-
-  "The publish on an old Path datadir with no stamp" should "write nothing, and the datadir keeps every node" taggedAs UnitTest in {
-    val d = new Datadir
-    RefCountTrust.withdrawAtPathPublish(d.app, handOffClean = false) shouldBe false
-    RefCountTrust.withdrawAtPathPublish(d.app, handOffClean = true) shouldBe false
-    d.source.synced shouldBe empty
-    RefCountTrust.nodesMayBeDeleted(d.app) shouldBe false
-  }
-
   "beginCheckpointImport" should "take the stamp away in the one synced write of its own key, on either scheme" taggedAs UnitTest in {
     val d = new Datadir().stamped()
 
@@ -187,7 +132,7 @@ class RefCountTrustSpec extends AnyFlatSpec with Matchers:
   "A datadir that lost the stamp" should "not get it back from any other write to the app state" taggedAs UnitTest in {
     otherWrites.foreach { case (name, act) =>
       val d = new Datadir().stamped()
-      RefCountTrust.withdrawAtSnapStart(d.app, hashScheme = true) shouldBe true
+      d.app.clearRefCountsExact().commitSync()
       act(d.app)
       withClue(s"$name: ")(d.app.hasRefCountsExact() shouldBe false)
     }

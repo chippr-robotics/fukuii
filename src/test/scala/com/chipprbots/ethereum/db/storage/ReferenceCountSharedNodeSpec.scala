@@ -165,46 +165,16 @@ class ReferenceCountSharedNodeSpec extends AnyFlatSpec with Matchers:
     saveBlocks(1, 1 + history + 1)
     noException should be thrownBy readAll(root)
 
-  it should "stop deleting at the next prune once a Hash SNAP starts in the same process" taggedAs (
+  it should "stop deleting at the next prune once the stamp is taken away in the same process" taggedAs (
     UnitTest,
     DatabaseTest
   ) in new Setup(stamped):
     app.markDatadirCreated(countsExact = true).commit()
     val root: ByteString = writeTrie(0)
     rewrite(1, root, 3, "b")
-    RefCountTrust.withdrawAtSnapStart(app, hashScheme = true) shouldBe true
+    app.clearRefCountsExact().commitSync()
     saveBlocks(1, 1 + history + 1)
     noException should be thrownBy readAll(root)
-
-  it should "keep deleting after a Path SNAP starts: its publish decides" taggedAs (
-    UnitTest,
-    DatabaseTest
-  ) in new Setup(stamped):
-    app.markDatadirCreated(countsExact = true).commit()
-    val root: ByteString = writeTrie(0)
-    rewrite(1, root, 3, "b")
-    RefCountTrust.withdrawAtSnapStart(app, hashScheme = false) shouldBe false
-    saveBlocks(1, 1 + history + 1)
-    an[MPTException] should be thrownBy readAll(root)
-
-  it should "stop deleting at the next prune once a Path hand-off that is not clean publishes" taggedAs (
-    UnitTest,
-    DatabaseTest
-  ) in new Setup(stamped):
-    app.markDatadirCreated(countsExact = true).commit()
-    val root: ByteString = writeTrie(0)
-    rewrite(1, root, 3, "b")
-    RefCountTrust.withdrawAtPathPublish(app, handOffClean = false) shouldBe true
-    saveBlocks(1, 1 + history + 1)
-    noException should be thrownBy readAll(root)
-
-  it should "keep deleting after a Path hand-off that is clean" taggedAs (UnitTest, DatabaseTest) in new Setup(stamped):
-    app.markDatadirCreated(countsExact = true).commit()
-    val root: ByteString = writeTrie(0)
-    rewrite(1, root, 3, "b")
-    RefCountTrust.withdrawAtPathPublish(app, handOffClean = true) shouldBe false
-    saveBlocks(1, 1 + history + 1)
-    an[MPTException] should be thrownBy readAll(root)
 
   it should "stop deleting once a checkpoint import has begun, on either scheme" taggedAs (
     UnitTest,

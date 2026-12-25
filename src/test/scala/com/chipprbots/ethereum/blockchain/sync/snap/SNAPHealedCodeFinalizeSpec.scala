@@ -31,11 +31,14 @@ import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.Command
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
+import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.DataSource
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.ExcludedAccount
 import com.chipprbots.ethereum.db.storage.ExcludedReason
+import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
@@ -70,11 +73,9 @@ class SNAPHealedCodeFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFla
     // The synced batches, each as the keys it writes or removes.
     val syncedBatches: scala.collection.mutable.ArrayBuffer[Set[String]] = scala.collection.mutable.ArrayBuffer.empty
 
-    // Runs after each synced batch lands, on the thread that wrote it.
-    @volatile var afterSyncedBatch: Set[String] => Unit = _ => ()
-
-    val appStateStorage: AppStateStorage =
-      new AppStateStorage(
+    /** The node's one database, recording its synced writes. */
+    private trait RecordedSource extends EphemDataSourceComponent:
+      override val dataSource: EphemDataSource =
         new EphemDataSource(Map.empty):
           override def scanRangeLimit(
               namespace: DataSource.Namespace,
@@ -82,7 +83,8 @@ class SNAPHealedCodeFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFla
               toKeyExclusive: Array[Byte],
               limit: Int
           ): Iterator[(Array[Byte], Array[Byte])] =
-            if failExcludedRead then throw new RuntimeException("excluded set unreadable")
+            if failExcludedRead && namespace == Namespaces.AppStateNamespace then
+              throw new RuntimeException("excluded set unreadable")
             else super.scanRangeLimit(namespace, fromKey, toKeyExclusive, limit)
           override def updateSync(updates: Seq[com.chipprbots.ethereum.db.dataSource.DataUpdate]): Unit =
             val keys = updates.flatMap {
@@ -92,8 +94,16 @@ class SNAPHealedCodeFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFla
             }.toSet
             syncedBatches.synchronized(syncedBatches += keys)
             super.updateSync(updates)
-            afterSyncedBatch(keys)
-      )
+
+    override lazy val storagesInstance
+        : EphemDataSourceComponent & LocalPruningConfigBuilder & Storages.DefaultStorages =
+      new EphemDataSourceComponent
+        with RecordedSource
+        with LocalPruningConfigBuilder
+        with Storages.DefaultStorages
+        with com.chipprbots.ethereum.TestInstanceConfigProvider
+
+    val appStateStorage: AppStateStorage = storagesInstance.storages.appStateStorage
     val evmCodeStorage = storagesInstance.storages.evmCodeStorage
     private val pollsAnswered = new AtomicInteger(0)
     private val networkPeerManager: TestProbe = TestProbe()
@@ -125,7 +135,8 @@ class SNAPHealedCodeFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFla
         ChainWeight.totalDifficultyOnly(genesis.difficulty.value),
         saveAsBestBlock = true
       )
-      val header = genesis.copy(number = BlockNumber(pivot), stateRoot = TrieRoot(root))
+      val header =
+        UnifiedHandOff.windowBelow(this, genesis.copy(number = BlockNumber(pivot), stateRoot = TrieRoot(root)))
       blockchainWriter.storeBlock(Block(header, BlockBody.empty)).commit()
       appStateStorage
         .putSnapSyncAccountsComplete(true)
@@ -152,7 +163,8 @@ class SNAPHealedCodeFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFla
           CacheBasedBlacklist.empty(100),
           parent.ref,
           // no real healer: over a present root and a standing marker it would call the heal complete before the test does
-          childFactories = new RecordingChildFactories(testKit.createTestProbe[ChildSpawn]().ref)
+          childFactories = new RecordingChildFactories(testKit.createTestProbe[ChildSpawn]().ref),
+          handoff = Some(UnifiedHandOff.over(this))
         )
       )
       eventually(pollsAnswered.get() should be >= 1)
@@ -166,6 +178,17 @@ class SNAPHealedCodeFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFla
         case _                                                     => FishingOutcomes.continueAndIgnore
       }
       ()
+
+    /** The hand-off is held for what the excluded set says, and tells the parent: nothing here fetches it later. */
+    def awaitHeldForExcluded(readFailed: Boolean): Unit =
+      parent.fishForMessage(10.seconds) {
+        case SyncProtocol.HandoffHeldForExcluded(p, failed) if p == pivot && failed == readFailed =>
+          FishingOutcomes.complete
+        case SNAPSyncController.SnapSyncFinalized(_) => FishingOutcomes.fail("handed off with accounts left out")
+        case _                                       => FishingOutcomes.continueAndIgnore
+      }
+      appStateStorage.isSnapSyncDone() shouldBe false
+      appStateStorage.isStorageRecoveryDone() shouldBe false
 
     def awaitProcessed(snap: TypedActorRef[SNAPSyncController.Command]): Unit =
       snap ! SNAPSyncController.GetProgress(progressProbe.ref)
@@ -230,28 +253,24 @@ class SNAPHealedCodeFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFla
     appStateStorage.isStorageRecoveryDone() shouldBe true
     progress.excludedPage(None, 10) shouldBe Seq(entry)
 
-  it should "leave storageRecoveryDone UNSET for an account entry, set bytecodeRecoveryDone, and keep the entry (spec 022 D5)" taggedAs UnitTest in new Fixture:
+  // Left out: storage no block could fetch after the hand-off, so the hand-off waits for it instead of withholding a flag.
+  it should "hold the hand-off for an account entry, set no recovery flag, and keep the entry (spec 022 D5)" taggedAs UnitTest in new Fixture:
     val progress = new SnapSyncProgressStorage(appStateStorage.dataSource)
     val entry: ExcludedAccount = excluded(codeHash, ExcludedReason.StorageAbandoned)
     progress.recordExcluded(Seq(entry))
     val snap: TypedActorRef[Command] = start()
     snap ! SNAPSyncController.HealingRootUnservable(root)
-    awaitFinalized()
+    awaitHeldForExcluded(readFailed = false)
 
-    appStateStorage.isSnapSyncDone() shouldBe true
-    appStateStorage.isStorageRecoveryDone() shouldBe false
-    appStateStorage.isBytecodeRecoveryDone() shouldBe true
+    appStateStorage.isBytecodeRecoveryDone() shouldBe false
     progress.excludedPage(None, 10) shouldBe Seq(entry)
 
-  it should "count a dormant entry for storageRecoveryDone: nothing has shown that account complete" taggedAs UnitTest in new Fixture:
+  it should "hold it for a dormant entry too: nothing has shown that account complete" taggedAs UnitTest in new Fixture:
     val progress = new SnapSyncProgressStorage(appStateStorage.dataSource)
     progress.recordExcluded(Seq(excluded(codeHash, ExcludedReason.StorageSkipped, dormant = true)))
     val snap: TypedActorRef[Command] = start()
     snap ! SNAPSyncController.HealingRootUnservable(root)
-    awaitFinalized()
-
-    appStateStorage.isStorageRecoveryDone() shouldBe false
-    appStateStorage.isBytecodeRecoveryDone() shouldBe true
+    awaitHeldForExcluded(readFailed = false)
 
   // The user's decision, 2026-10-30: the code-only hand-off's end, as the controller sees it.
   it should "finalise on an abandonment with only code entries left: bytecodeRecoveryDone UNSET, the entries kept" taggedAs UnitTest in new Fixture:
@@ -275,15 +294,13 @@ class SNAPHealedCodeFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFla
     appStateStorage.isStorageRecoveryDone() shouldBe true
     appStateStorage.isBytecodeRecoveryDone() shouldBe true
 
-  it should "set neither recovery flag when the excluded set cannot be read (forge N3)" taggedAs UnitTest in new Fixture(
+  it should "hold the hand-off, with neither recovery flag set, when the excluded set cannot be read (forge N3)" taggedAs UnitTest in new Fixture(
     failExcludedRead = true
   ):
     val snap: TypedActorRef[Command] = start()
     snap ! SNAPSyncController.HealingRootUnservable(root)
-    awaitFinalized()
+    awaitHeldForExcluded(readFailed = true)
 
-    appStateStorage.isSnapSyncDone() shouldBe true
-    appStateStorage.isStorageRecoveryDone() shouldBe false
     appStateStorage.isBytecodeRecoveryDone() shouldBe false
 
   // spec 022 T050a, the user's decision of 2026-10-31: what no walk can vouch for is owed to the recovery scan.
@@ -318,33 +335,6 @@ class SNAPHealedCodeFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFla
     snap ! SNAPSyncController.HealingRootUnservable(root)
     awaitFinalized()
 
-    appStateStorage.isStorageRecoveryDone() shouldBe false
-
-  it should "overwrite a storageRecoveryDone an earlier cycle left set, for an account entry" taggedAs UnitTest in new Fixture:
-    appStateStorage.storageRecoveryDone().commit()
-    new SnapSyncProgressStorage(appStateStorage.dataSource)
-      .recordExcluded(Seq(excluded(codeHash, ExcludedReason.StorageAbandoned)))
-    val snap: TypedActorRef[Command] = start()
-    snap ! SNAPSyncController.HealingRootUnservable(root)
-    awaitFinalized()
-
-    appStateStorage.isStorageRecoveryDone() shouldBe false
-    appStateStorage.isBytecodeRecoveryDone() shouldBe true
-
-  // Hunter 4: lostTrack runs on other actors' threads, and the batch below clears the key. The marker's removal is the last
-  // write before that batch's read, so one landing there has to be seen.
-  it should "see a lostTrack that lands after the durability barrier and the marker's removal" taggedAs UnitTest in new Fixture:
-    val snap: TypedActorRef[Command] = start()
-    val fired = new java.util.concurrent.atomic.AtomicBoolean(false)
-    afterSyncedBatch = keys =>
-      if keys.contains(AppStateStorage.Keys.SnapHealInvariant) && fired.compareAndSet(false, true) then
-        com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant
-          .lostTrack(appStateStorage, "a sweep hung, late", nopLog) shouldBe true
-    snap ! SNAPSyncController.HealingRootUnservable(root)
-    awaitFinalized()
-
-    fired.get() shouldBe true
-    appStateStorage.isBytecodeRecoveryDone() shouldBe false
     appStateStorage.isStorageRecoveryDone() shouldBe false
 
   it should "overwrite a bytecodeRecoveryDone an earlier cycle left set: leaving it out would not withhold it" taggedAs UnitTest in new Fixture:

@@ -53,7 +53,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathHandoffSample
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
@@ -86,10 +85,6 @@ private class SNAPSyncControllerImpl(
     val scheduler: Scheduler,
     blacklist: Blacklist,
     val syncController: TypedActorRef[SyncProtocol.SyncControllerReply],
-    // Factory for `StateValidator` so unit tests can inject a fake. Production
-    // default is a thin `new StateValidator(_)` wrapper; tests can supply a
-    // `FakeStateValidator` that returns canned results, delays, or throws.
-    val validatorFactory: MptStorage => StateValidator,
     // Test seam: None (production) reads the process-global chain config exactly as before. The "test" network
     // config has no terminal-total-difficulty, so without this no actor in this module's suite could ever
     // exercise the PoS/CL-anchored paths live.
@@ -174,8 +169,8 @@ private class SNAPSyncControllerImpl(
   private val PollHandshakedPeersKey = "poll-handshaked-peers"
   // Probe timeouts are keyed by the probe's BigInt requestId (C4) — see startPivotProbe.
 
-  // Dedicated dispatcher for the long-running synchronous trie walks inside
-  // `validateState()`. See `pekko.conf` for the rationale. Implements `SnapControllerEnv.snapValidationEc`.
+  // Dedicated dispatcher for long blocking work off the actor (the completion markers' compaction).
+  // See `pekko.conf`. Implements `SnapControllerEnv.snapValidationEc`.
   val snapValidationEc: ExecutionContext =
     ctx.system.classicSystem.dispatchers.lookup("snap-validation-dispatcher")
 
@@ -230,11 +225,6 @@ private class SNAPSyncControllerImpl(
   ctx.log.info("SNAPSyncController started with shared blacklist (cross-mode penalty propagation enabled)")
   ctx.log.info("SNAP header download check: {}", headerChainCheck.description)
 
-  // Writable MptStorage, lazily created when pivot block number is known.
-  // Uses getBackingStorage(pivotBlockNumber) to ensure nodes are tagged with the
-  // correct block number for proper reference counting in pruning modes.
-  var mptStorage: Option[MptStorage] = None
-
   // The position store, backed by the same RocksDB data source as flat storage. Always `Some` since the hash scheme went
   // (spec 018 C8a). Shared across coordinator restarts (data source is long-lived).
   // The store `stateIngest.pathNodes` hands to the modules (spec 016 T055); a strict val, built at construction.
@@ -252,7 +242,6 @@ private class SNAPSyncControllerImpl(
     evmCodeStorage,
     blockchainReader,
     blockchainWriter,
-    validatorFactory,
     StateIngest.Durability.Default,
     snapProgressStorage,
     storageDoneStorage,
@@ -362,24 +351,10 @@ private class SNAPSyncControllerImpl(
   // for peers to re-index their snapshots with exponential backoff (3min–20min).
   var dormantRetryCount: Int = 0
 
-  // Async validation state. `validationInProgress` is the re-entrance guard
-  // for the trie-walk Future. `validationGeneration` is bumped at every
-  // (a) fresh validation spawn, (b) `restartSnapSync`, and (c) post-pivot
-  // mutation in `completePivotRefreshWithStateRoot`, so a long-running Future's
-  // result that arrives after such a transition is dropped on the floor rather
-  // than being applied against the wrong root. Both result-message handlers
-  // and the scheduled `ValidationRetry` carry the generation they were
-  // spawned/scheduled at and only honour matching values.
-  var validationInProgress: Boolean = false
-  var validationGeneration: Long = 0L
-
   // #1188: when healing completes on a root (the coordinator's decision, spec 022
-  // T052), capture that root so `validateState()` can short-circuit the redundant
-  // `validateAccountTrie + validateAllStorageTries` passes (which together can
-  // exceed the time of the SNAP download itself on populated states).
-  // Belt-and-suspenders: only honoured when the captured root *equals* the
-  // current `stateRoot`, so any pivot refresh / restart naturally invalidates
-  // the signal and full validation runs.
+  // T052), capture that root: `validateState()` reports completion for it alone. Only
+  // honoured when the captured root *equals* the current `stateRoot`, so any pivot
+  // refresh / restart invalidates the signal.
   var healingValidatedRoot: Option[TrieRoot] = None
 
   // Running total of unique codeHashes streamed in via `IncrementalContractData`. Used to set
@@ -710,20 +685,10 @@ private class SNAPSyncControllerImpl(
         case RequestTrieNodeHealing         => Behaviors.same
         case EnsureSnapServerPeersConnected => Behaviors.same
 
-        // ── Stale results of validation's re-walk ────────────────────────────────────
-        case _: ValidationMissingNodes =>
-          ctx.log.debug("Dropping stale ValidationMissingNodes in idle"); Behaviors.same
-        case _: ValidationRewalkFailed =>
-          ctx.log.debug("Dropping stale ValidationRewalkFailed in idle"); Behaviors.same
         // The TNHC seed-guard (#1371) can emit HealingRootUnservable; if it lands after the controller has left
         // StateHealing it must be dropped, not MatchError-crash the idle behavior (the StateHealing handler is guarded).
         case _: HealingRootUnservable => ctx.log.debug("Dropping stale HealingRootUnservable in idle"); Behaviors.same
         case StateHealingAbandoned    => ctx.log.debug("Dropping stale StateHealingAbandoned in idle"); Behaviors.same
-        case _: ValidateAccountTrieResult =>
-          ctx.log.debug("Dropping stale ValidateAccountTrieResult in idle"); Behaviors.same
-        case _: ValidateStorageTriesResult =>
-          ctx.log.debug("Dropping stale ValidateStorageTriesResult in idle"); Behaviors.same
-        case _: ValidationRetry => ctx.log.debug("Dropping stale ValidationRetry in idle"); Behaviors.same
 
         // ── Unexpected sync-completion signals ────────────────────────────────────────
         case AccountRangeSyncComplete =>
@@ -795,16 +760,16 @@ private class SNAPSyncControllerImpl(
 
   /** Spec 016 P4 (FR-014, plan.md D3): the arms `syncing` runs only in one `SyncPhase`, one partial function per phase.
     * `syncing` consults the current phase's function after its guard arms and before its common arms. P4a moved the
-    * `AccountRangeSync` arms, P4b the `ByteCodeAndStorageSync` arms, P4c the `StateHealing` arms and P4d the
-    * `StateValidation` arms; P4e added the (empty) `ChainDownloadCompletion` function. No `syncing` arm carries a
-    * `currentPhase` guard any more; the arms that test the phase inside their body stay in `commonSyncingArms`
-    * (research.md R4b note 2, decided per arm in P4e). The arm order is recorded in research.md R4b.
+    * `AccountRangeSync` arms, P4b the `ByteCodeAndStorageSync` arms, and P4c the `StateHealing` arms; P4e added the
+    * (empty) `ChainDownloadCompletion` function. `StateValidation` has none: its arms were the results of the hash
+    * store's walk, which spec 018 C8b deleted. No `syncing` arm carries a `currentPhase` guard any more; the arms that
+    * test the phase inside their body stay in `commonSyncingArms` (research.md R4b note 2, decided per arm in P4e). The
+    * arm order is recorded in research.md R4b.
     */
   private def phaseArms(phase: SyncPhase): PartialFunction[Command, Behavior[Command]] = phase match
     case AccountRangeSync        => accountRangeArms
     case ByteCodeAndStorageSync  => byteCodeAndStorageArms
     case StateHealing            => stateHealingArms
-    case StateValidation         => stateValidationArms
     case ChainDownloadCompletion => chainDownloadCompletionArms
     case _                       => PartialFunction.empty
 
@@ -822,10 +787,8 @@ private class SNAPSyncControllerImpl(
   private[snap] lazy val requestTrieNodeHealingArms: PartialFunction[Command, Behavior[Command]] = {
     case RequestTrieNodeHealing =>
       // The 1-s scheduler keeps emitting these even after we transition out of
-      // healing. Once validation is async, these can fire concurrently with
-      // the validation Future and would feed a coordinator that's supposed to
-      // be quiescent. The phase gate is defensive; we also cancel the
-      // scheduler explicitly in `validateState()` callers.
+      // healing, and would feed a coordinator that's supposed to be quiescent.
+      // The phase gate is defensive; healing's clean exit cancels the scheduler.
       if currentPhase == StateHealing then
         requestTrieNodeHealing()
         // spec 004 T011/U1: piggyback the serve-root staleness check on the existing 1-s healing tick (the only
@@ -1073,21 +1036,12 @@ private class SNAPSyncControllerImpl(
       case msg if coordinatorGoneArms.isDefinedAt(msg) =>
         coordinatorGoneArms(msg)
 
-      // StateHealingAbandoned, HealingRootUnservable, ValidationMissingNodes, ValidationRewalkFailed (StateHealing
-      // only): stateHealingArms (P4c).
+      // StateHealingAbandoned, HealingRootUnservable (StateHealing only): stateHealingArms (P4c).
 
       case StateValidationComplete =>
         ctx.log.info("State validation complete. SNAP sync finished!")
         completeSnapSync()
         Behaviors.same
-
-      // Stale-generation drops (#60-#62): staleValidationDropArms (P4d), consulted here for every phase and first in
-      // stateValidationArms for StateValidation.
-      case msg if staleValidationDropArms.isDefinedAt(msg) =>
-        staleValidationDropArms(msg)
-
-      // ValidateAccountTrieResult, ValidateStorageTriesResult, ValidationRetry (StateValidation only, current
-      // generation): stateValidationArms (P4d).
 
       // checkDownloadStagnationArms (spec 016 restructure): delegated here, at its original position.
       case msg if checkDownloadStagnationArms.isDefinedAt(msg) =>
@@ -1321,22 +1275,6 @@ object SNAPSyncController:
   private[snap] case object RequestStorageRanges extends Command
   private[snap] case object RequestTrieNodeHealing extends Command
   private[snap] case object EnsureSnapServerPeersConnected extends Command
-  // Validation's re-walk with paths (`HealingOrchestrator.triggerHealingForMissingNodes`)
-  final private[snap] case class ValidationMissingNodes(missingNodes: Seq[(Seq[ByteString], ByteString)])
-      extends Command
-  final private[snap] case class ValidationRewalkFailed(error: String) extends Command
-  // Async validation results (generation-stamped — stale results dropped on arrival)
-  final private[snap] case class ValidateAccountTrieResult(
-      generation: Long,
-      result: Either[String, Seq[ByteString]],
-      elapsedMs: Long
-  ) extends Command
-  final private[snap] case class ValidateStorageTriesResult(
-      generation: Long,
-      result: Either[String, Seq[ByteString]],
-      elapsedMs: Long
-  ) extends Command
-  final private[snap] case class ValidationRetry(generation: Long) extends Command
   // OQ-3: drives the periodic GetHandshakedPeers poll (replaces NPMA's HandshakedPeers broadcast).
   private[snap] case object PollHandshakedPeers extends Command
   case object AccountRangeSyncComplete extends Command
@@ -1559,7 +1497,6 @@ object SNAPSyncController:
       scheduler: Scheduler,
       blacklist: Blacklist,
       syncController: TypedActorRef[SyncProtocol.SyncControllerReply],
-      validatorFactory: MptStorage => StateValidator = new StateValidator(_),
       isPoSChainOverride: Option[Boolean] = None,
       // Test seams (spec 016 T012); the defaults are today's construction.
       childFactories: ChildFactories = ChildFactories.production,
@@ -1595,7 +1532,6 @@ object SNAPSyncController:
           scheduler,
           blacklist,
           syncController,
-          validatorFactory,
           isPoSChainOverride,
           childFactories,
           heapWatchdogStart,

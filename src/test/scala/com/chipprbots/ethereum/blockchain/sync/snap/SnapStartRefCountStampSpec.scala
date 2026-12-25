@@ -11,16 +11,14 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporterSpec
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
-import com.chipprbots.ethereum.db.components.HashLayoutStorages
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.testing.Tags.*
 
-/** #1692, the SNAP start. `SNAPSyncController.start()` takes the "reference counts are exact" stamp away on the Hash
-  * scheme, in a synced write, before it does anything else: a node on disk from a SNAP writer, which skips what is
-  * already there, then implies the stamp is gone. On the Path scheme, whose publish counts every position, it stays.
+/** #1692, the SNAP start: it leaves the "reference counts are exact" stamp a genesis wrote, since it writes no node to
+  * the store the counts are of.
   *
   * The controller is the real one, over the `ChildFactories` seam (no child runs). Its store journals every write with
   * whether it was synced and whether the stamp stood after it.
@@ -47,7 +45,7 @@ class SnapStartRefCountStampSpec
       new EphemDataSourceComponent
         with CheckpointImporterSpec.FixedDataSource(journal)
         with LocalPruningConfigBuilder
-        with HashLayoutStorages
+        with Storages.DefaultStorages
         with com.chipprbots.ethereum.TestInstanceConfigProvider
 
     def childSpawns: Int =

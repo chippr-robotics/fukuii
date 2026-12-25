@@ -450,7 +450,7 @@ private[snap] trait DownloadSupervisor extends AccountRangeStartApi with ByteCod
       // Forward to the trie node healing coordinator (it owns the workers).
       // Don't forward during validation — the healing coordinator has already
       // signalled complete and any responses still arriving from peers are
-      // late chatter that must not race with the validation walk.
+      // late chatter that must not race with finalisation.
       if currentPhase != StateValidation then forwardResponse(msg)
       Behaviors.same
   }
@@ -521,7 +521,7 @@ private[snap] trait DownloadSupervisor extends AccountRangeStartApi with ByteCod
     case SnapStoreFaulted(where, error) =>
       // B-488: a write of downloaded state failed here, not at a peer. Restarting on a fresh pivot clears a transient
       // fault; a lasting one (a full or read-only disk) would restart without end, so it counts as a critical failure
-      // and the threshold sends SNAP dormant, as the validation retries do (StateValidationModule).
+      // and the threshold sends SNAP dormant.
       ctx.log.error(s"SNAP store fault in $where: $error")
       progressMonitor.setFinalizingTrie(false)
       if recordCriticalFailure(s"store fault in $where: $error") then

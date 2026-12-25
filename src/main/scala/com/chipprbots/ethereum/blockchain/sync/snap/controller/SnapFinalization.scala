@@ -22,7 +22,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncMetrics
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapTaskFileCleanup
 import com.chipprbots.ethereum.db.storage.AncestorWindow
 import com.chipprbots.ethereum.db.storage.PathHandoffSample
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.history.HistoryCutoff
 import com.chipprbots.ethereum.db.storage.history.HistoryIntent
 import com.chipprbots.ethereum.db.storage.history.PivotCutoff
@@ -54,8 +53,7 @@ private[snap] trait SnapFinalizationState:
   def sharedBlacklist: Blacklist
 
   /** How this sync ends on the unified state layout (spec 018 Track C, C5a part 5), where nothing is copied: the rows
-    * it wrote are the state. `None` only in unit fixtures that end on [[SnapFinalization.finishOnTheHashLayout]]: no
-    * node runs without it since spec 018 C8a, and C8b removes both.
+    * it wrote are the state. `None` only in unit fixtures that never reach the hand-off, which throws without it.
     */
   def handoff: Option[SyncHandoff]
 
@@ -330,7 +328,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
           // so they are sampled from the pivot's root where they lie, off this thread; the controller serves status and
           // progress meanwhile, and `HandoffSampleDone` re-enters here. Whether it has passed is asked of this pivot's
           // root.
-          if handoff.isDefined && !sampledFor.contains((pivot, pivotHeader.stateRoot.value)) then
+          if !sampledFor.contains((pivot, pivotHeader.stateRoot.value)) then
             startHandoffSample(pivot, pivotHeader.stateRoot.value)
             break(Behaviors.same)
 
@@ -354,15 +352,12 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
           // to P2 + 1 through the intent first, and hands off only once it is on disk
           if !historySettled(pivotHeader) then break(Behaviors.same)
 
-          // The unified state layout: the window below the pivot, and then one write. Nothing after this line is the
-          // hash layout's on that route.
-          if handoff.isDefined then
-            if !handOffOnPositions(pivot, pivotHeader) then break(Behaviors.same)
-          else finishOnTheHashLayout(pivot, pivotHeader)
+          // The unified state layout: the window below the pivot, and then one write.
+          if !handOffOnPositions(pivot, pivotHeader) then break(Behaviors.same)
 
-        case None if handoff.isDefined =>
+        case None =>
           // The unified state layout has no hand-off without the pivot's header: the state's anchor names the block,
-          // and a best block with no anchor is a node with no state that says it is synced. Not the fallback below.
+          // and a best block with no anchor is a node with no state that says it is synced.
           ctx.log.error(
             s"[HANDOFF] the header of pivot $pivot is not stored: the sync cannot hand off. Escalating to " +
               "SyncController for a SNAP restart."
@@ -371,144 +366,8 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
           syncController ! SyncProtocol.HealingImpossible
           break(Behaviors.same)
 
-        case None =>
-          // Fallback: shouldn't happen since PivotHeaderBootstrap stored the header
-          ctx.log.warn(s"Pivot header for block $pivot not found in storage — setting best block number only")
-          stateIngest.appState.putBestBlockNumber(pivot).commit()
-
       finishedHandOff(pivot)
     }
-
-  /** The anchor and the flags of a sync that ends on the hash layout: the pivot's header, weight and best block, each
-    * its own write, and then the flags in one synced commit.
-    */
-  private def finishOnTheHashLayout(pivot: BigInt, pivotHeader: BlockHeader): Unit =
-    val pivotHash = pivotHeader.hash
-
-    // Write the pivot header with its number→hash mapping (PivotHeaderBootstrap stored the header, but a pivot
-    // refresh can have stored it by another path). The BODY is never invented here (CQ-020-07): this used to
-    // write `BlockBody.empty`, which overwrote the body a newPayload had already stored for a CL-chosen pivot
-    // (Ephemery 137,594 lost its 16 withdrawals) and, because ChainDownloader fetches only ABSENT bodies, was
-    // never replaced. Keep a stored body that validates; derive it only when the header commits to an empty one;
-    // otherwise leave it absent (the backfill target includes the pivot, so it is fetched and validated there).
-    // A body-less best block is a state the readers already handle (getBestBlockHeader, #1201).
-    stateIngest.chainWriter.storeBlockHeader(pivotHeader).commit()
-    applyPivotBodyCheck(pivotHeader)
-
-    // B-351: nothing of the index above the pivot is of the chain this node is on from here (on proof of work, where
-    // the index below it is the validated download's). After a re-SNAP for a heavier chain below the fork recovery's
-    // floor, the chain it left would otherwise still answer for those heights.
-    if !headerChainCheck.trustsPinnedPivot then
-      val cleared = PivotAnchor.clearIndexAbove(stateIngest, pivot)
-      if cleared > pivot then
-        ctx.log.warn(
-          s"SNAP finalize: the index of blocks by number above pivot $pivot named blocks up to $cleared that are of no " +
-            "chain this node is on; deleted"
-        )
-
-    // Store a ChainWeight so fork choice can weigh new blocks; every block above the pivot inherits it (#1654).
-    // REAL_DB_TD only when the stored weight is exact (HeadChainWeight.classify): the parent's weight clears the
-    // plausibility floor and the pivot's is the parent's plus its difficulty. The hold above guarantees that: the
-    // downloader stores every header from genesis with its parent's weight plus its difficulty, in the same batch
-    // as the cursor. Without the hold:
-    //   - Derivable (the parent's weight is plausible, the pivot's is absent or not parent + difficulty): write the
-    //     exact value. What was stored is PivotSelector's selection-time estimate.
-    //   - NoExact (the parent has no plausible weight): an ESTIMATE, in this order: the selection-time estimate if
-    //     it exceeds 1000x the genesis TD (which rejects a genesis or block-number proxy), a peer interpolation now,
-    //     the block-number proxy. Before #1654 the first of these was logged as REAL_DB_TD.
-    //   - NoExact on a chain that was PoS from genesis (Platåberget), even with the hold: the floor rejects every
-    //     weight there, and at genesis difficulty 0 the 1000x check is `> 0`, so the cascade above replaced the
-    //     header download's exact 0 with the pivot number. The genesis weight is exact at every height: it goes
-    //     first (#1654).
-    val (finalTD, tdSource) = pivotWeight(pivot, pivotHeader)
-    ctx.log.info("SNAP finalize pivot TD: block={} td={} source={}", pivot, finalTD, tdSource)
-    stateIngest.chainWriter
-      .storeChainWeight(
-        pivotHash,
-        ChainWeight.totalDifficultyOnly(finalTD)
-      )
-      .commit()
-
-    // Set best block info with BOTH hash and number (putBestBlockNumber only
-    // sets the number, leaving getBestBlockInfo().hash empty). Under the head's lock (B-511): a consensus client's fork
-    // choice may come as SNAP finishes; one write, so the hold is short.
-    com.chipprbots.ethereum.domain.CanonicalHeadLock.held(s"SNAP's best block at its finalised pivot $pivot") {
-      stateIngest.appState
-        .putBestBlockInfo(
-          com.chipprbots.ethereum.domain.appstate.BlockInfo(pivotHash.value, pivot)
-        )
-        .commit()
-    }
-
-    // D4: snapSyncDone written AFTER pivot header and best-block info are stored.
-    // Pivot data is written first so a crash between writes leaves the node in a
-    // recoverable state (D3 startup gate detects SnapSyncDone=true with unreachable
-    // root and restarts SNAP). Mirrors Besu SnapSyncStatePersistenceManager ordering.
-    //
-    // All three completion flags (snapSyncDone + bytecodeRecoveryDone + storageRecoveryDone)
-    // are written atomically in a single fsync-backed commit. A crash before this call
-    // leaves all flags absent → startup retries SNAP. A crash after → all flags present
-    // → startup proceeds directly to regular sync. There is no inconsistent half-written
-    // state. commitSync() flushes the OS write buffer to disk before returning, eliminating
-    // the ~5-30s dirty-writeback window that previously caused spurious SNAP-RECOVERY.
-    //
-    // `bytecodeRecoveryDone` is the claim "no account's bytecode is missing". Healing delivered accounts whose
-    // bytecode may still be absent (a peer would not serve it within the wait): leave the flag unset so the
-    // next start's recovery scan finds them. Previously it was set unconditionally, which is how a node came to
-    // hold accounts with a codeHash and no code, forever.
-    dropHealedCodeNowPresent()
-    // spec 022 D5: what the excluded set still says at a lazy hand-off. Each flag claims only its own kind of entry,
-    // and a set that cannot be read claims nothing.
-    val appState = stateIngest.appState
-    val (accountsExcluded, codeExcluded) = excludedAtHandOff()
-    // Durability barrier (#1581). Under pruning.mode=inmemory the ingested trie nodes live only
-    // in the node cache, not in the WAL; flush them to the data source BEFORE the flags, so the flags' synced
-    // commit (which syncs the WAL up to and including itself) cannot be recovered without the state it claims.
-    // A no-op under archive and basic pruning, which write through. The WAL is on, so no memtable flush is needed.
-    stateIngest.stateTries.forcePersist(StateStorage.SnapSyncFinalization)
-    // spec 022 T043: a hand-off with no clean full walk of this root behind it, whichever route brought it here, takes
-    // a marker stamped earlier. From here regular sync fetches what is missing on demand, one node at a time, each
-    // present over children that may be absent. Before the flags: a crash in between only resumes SNAP unmarked.
-    // spec 022 5d: a coordinator's clean decision on this root keeps it too, walk or no walk. It sets that record on
-    // the clean route alone, so every hand-off still takes the marker here.
-    if !stateRoot.exists(r => r.value == healingCleanWalkRoot.get() || r.value == healingDecidedRoot.get()) &&
-      appState.isSnapHealInvariantPresent()
-    then
-      ctx.log.warn("[HEAL-INVARIANT] Handing off with no clean decision on this root: marker removed")
-      appState.clearSnapHealInvariant().commitSync()
-    // spec 022 T050a: a repair run, or a run that lost track, owes the recovery scan what no walk can vouch for, and
-    // the flags say nothing of what it lost, so it withholds both: a failed task-file sweep is exactly the case where
-    // unfinished accounts were never recorded, so an empty excluded set does not show them complete (forge W1). It
-    // costs no second scan: the one pass looks at both.
-    //
-    // Read here, just before the batch that clears it, because `lostTrack` runs on other actors' threads and one
-    // landing between this read and that batch is cleared unseen. That leaves a few instructions. It does not close
-    // it: the key has no compare-and-clear. A key that cannot be read counts as owed.
-    val completion = recoveryFlags(accountsExcluded, codeExcluded)
-    // The set stays: it is the only record of those accounts, and only a cycle that starts from nothing wipes it.
-    // Withheld is written, not left out: a datadir SNAP has been through before can hold `true` from that cycle.
-    // The scan's debt moves to these flags here, in one write, so nothing charges a later cycle for it.
-    val storageFlag =
-      if completion.storageComplete then appState.storageRecoveryDone() else appState.clearStorageRecoveryDone()
-    val codeFlag =
-      if completion.bytecodeComplete then appState.bytecodeRecoveryDone() else appState.clearBytecodeRecoveryDone()
-    // spec 018 C9 d1a: `pivot`'s history cutoff (P + 1, anchored on P), or a re-SNAP's new anchor, in this write
-    val history = historyAtHandOff(pivot, pivotHeader)
-    appState
-      .snapSyncDone()
-      .and(storageFlag)
-      .and(codeFlag)
-      .and(appState.clearSnapCodeScanOwed())
-      // the sync took its pivot where it was held to (B-307, B-351): the next sync is bound by nothing, as at the
-      // unified layout's hand-off
-      .and(appState.removePivotOnBranch())
-      .and(history)
-      .commitSync()
-    historyHandOff.written(history)
-
-    warnOfWhatIsWithheld(completion)
-
-    ctx.log.info(s"SNAP sync completed successfully at block $pivot (hash=${pivotHash.value.take(8).toHex})")
 
   // ---- the hand-off on the unified state layout (spec 018 C5a part 5) ----
 
@@ -517,7 +376,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     * arrive should change it under the sample.
     */
   private def startHandoffSample(pivot: BigInt, pivotRoot: ByteString): Unit =
-    val ending = handoff.getOrElse(throw new IllegalStateException("startHandoffSample on the hash layout"))
+    val ending = handoff.getOrElse(throw new IllegalStateException("SNAP was built with no hand-off"))
     // a set that cannot be read is told as that, not only as accounts left out (beacon)
     val (accountsLeftOut, readFailed) = excludedRead() match
       case Right((accounts, _)) => (accounts, false)
@@ -596,7 +455,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     * `BLOCKHASH` and the check of ommers read them, and a node that lacks them refuses a valid block.
     */
   private def handOffOnPositions(pivot: BigInt, pivotHeader: BlockHeader): Boolean =
-    val ending = handoff.getOrElse(throw new IllegalStateException("handOffOnPositions on the hash layout"))
+    val ending = handoff.getOrElse(throw new IllegalStateException("SNAP was built with no hand-off"))
     val pivotHash = pivotHeader.hash
     // Blocks above the pivot may have ommers where the chain has no terminal total difficulty, and where it has one
     // that the pivot is still below (a difficulty that is not zero): their ommers are checked against bodies.

@@ -37,7 +37,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.*
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
-import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
 import com.chipprbots.ethereum.blockchain.sync.snap.SyncProgressMonitor
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.ByteCodeCoordinator
@@ -48,7 +47,6 @@ import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.ExcludedAccount
 import com.chipprbots.ethereum.db.storage.ExcludedReason
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
@@ -95,7 +93,6 @@ private[snap] class StubSnapResumePlannerState(
   private val dataSource = EphemDataSource()
 
   // SnapResumePlannerState (scheduler is a constructor val)
-  var mptStorage: Option[MptStorage] = None
   val storageDoneStorage: SnapStorageDoneStorage = new SnapStorageDoneStorage(dataSource)
   var minPivotHint: BigInt = BigInt(0)
   var isPoSChain: Boolean = false
@@ -125,7 +122,6 @@ private[snap] class StubSnapResumePlannerState(
   val stateStorage: StateStorage = StateStorage.createTestStateStorage(dataSource)._1
   val evmCodeStorage: EvmCodeStorage = new EvmCodeStorage(dataSource)
   val flatSlotStorage: FlatSlotStorage = new FlatSlotStorage(dataSource)
-  def validatorFactory: MptStorage => StateValidator = notUsed("validatorFactory")
   def snapValidationEc: ExecutionContext = ExecutionContext.parasitic
   def networkPeerManager: ActorRef[NetworkPeerManagerActor.Command] = notUsed("networkPeerManager")
   // The chain stores, for the tests that read headers (the PoS heal pivot walks back from the CL head).
@@ -147,8 +143,7 @@ private[snap] class StubSnapResumePlannerState(
     pathNodeStorageOpt,
     evmCodeStorage,
     blockchainReader,
-    blockchainWriter,
-    validatorFactory
+    blockchainWriter
   )
 
   // CoordinatorHandles (no coordinator is spawned: the recovery spawns are the stub's DownloadRecoveryApi)
@@ -195,9 +190,8 @@ private[snap] class StubSnapResumePlannerState(
 
 /** Spec 016 M5 stub test (FR-016 (b), T046): `SnapResumePlanner` mixed into a stub of its state interface and the
   * environment. Calls that log through `ctx` run while a `BehaviorTestKit` processes a message, as they would in the
-  * controller. `getOrCreateMptStorage` reads and writes `mptStorage`; `clearStorageDoneMarkers` reads
-  * `storageDoneStorage`; the gated recovery replay reads `scheduler` (ManualTime) to re-check a closed gate after
-  * `RecoveryReplayPausedRetry`.
+  * controller. `clearStorageDoneMarkers` reads `storageDoneStorage`; the gated recovery replay reads `scheduler`
+  * (ManualTime) to re-check a closed gate after `RecoveryReplayPausedRetry`.
   */
 class SnapResumePlannerSpec extends ScalaTestWithActorTestKit(ManualTime.config) with AnyFlatSpecLike with Matchers:
 
@@ -258,37 +252,7 @@ class SnapResumePlannerSpec extends ScalaTestWithActorTestKit(ManualTime.config)
 
   private val savedRoot: ByteString = ByteString(Array.fill[Byte](32)(7))
 
-  "SnapResumePlanner" should "create the pivot's writable trie store once and keep it in its state" taggedAs UnitTest in {
-    val h = new Harness()
-    h.module.mptStorage shouldBe None
-
-    var first: MptStorage = null
-    h.call(m => first = m.getOrCreateMptStorage(BigInt(1_000)))
-
-    first should not be null
-    h.module.mptStorage shouldBe Some(first)
-
-    // A later pivot reuses the store already held (content-addressed nodes need no re-tagging).
-    var second: MptStorage = null
-    h.call(m => second = m.getOrCreateMptStorage(BigInt(2_000)))
-
-    (second should be).theSameInstanceAs(first)
-    (h.module.mptStorage.get should be).theSameInstanceAs(first)
-  }
-
-  it should "return the trie store already in its state" taggedAs UnitTest in {
-    val h = new Harness()
-    val preset = h.module.stateStorage.getBackingStorage(BigInt(7))
-    h.module.mptStorage = Some(preset)
-
-    var got: MptStorage = null
-    h.call(m => got = m.getOrCreateMptStorage(BigInt(1_000)))
-
-    (got should be).theSameInstanceAs(preset)
-    (h.module.mptStorage.get should be).theSameInstanceAs(preset)
-  }
-
-  it should "drop every storage-task completion marker" taggedAs UnitTest in {
+  "SnapResumePlanner" should "drop every storage-task completion marker" taggedAs UnitTest in {
     val h = new Harness()
     val account = ByteString(Array.fill[Byte](32)(1))
     val root = ByteString(Array.fill[Byte](32)(2))
