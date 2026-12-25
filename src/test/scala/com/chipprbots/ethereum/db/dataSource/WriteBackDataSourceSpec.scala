@@ -223,6 +223,7 @@ class WriteBackDataSourceSpec extends AnyFlatSpec with Matchers with BeforeAndAf
       below.batches shouldBe empty
       bySize.update(Seq(put(Nodes, "c" -> "1")))
       below.lastRecords._2.keySet shouldBe Set("a", "b")
+      below.batches.last._2 shouldBe true // fsynced: a power loss keeps it (B-1143)
     }
     var now = 0L
     val old = new Below
@@ -236,6 +237,10 @@ class WriteBackDataSourceSpec extends AnyFlatSpec with Matchers with BeforeAndAf
       now += 1.second.toNanos
       byAge.update(Seq(put(Nodes, "c" -> "1")))
       old.lastRecords._2.keySet shouldBe Set("a", "b")
+      old.batches.last._2 shouldBe true
+      byAge.flush()
+      old.batches should have size 2
+      old.batches.last._2 shouldBe true
     }
   }
 

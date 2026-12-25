@@ -43,7 +43,9 @@ import com.chipprbots.ethereum.utils.Logger
   * its prune. Under basic pruning on the hash layout the prune is a later call of its own, and a flush can fall between
   * the two, as a crash can without this class.
   *
-  * '''What a crash costs.''' The blocks since the last flush, which the node imports again; never consistency.
+  * '''What a crash costs.''' The blocks since the last flush, which the node imports again; never consistency. Every
+  * flush of the buffer is fsynced, so this holds for a power loss too, not only for a killed process (B-1143). The
+  * fsync is made under the database's write lock: one per flush, so one per byte budget or age.
   *
   * '''Threads.''' `writer` serialises everything that changes `below` or replaces the overlay. The overlay's own lock
   * is held for a merge and for a lookup, never while `below` is called, so that a reader that already holds the
@@ -116,9 +118,9 @@ final class WriteBackDataSource(
     if scopes == 0 && !closed then flushWith(Nil, sync = true)
   }
 
-  /** Writes everything buffered below, in one batch. A no-op when nothing is. */
+  /** Writes everything buffered below, in one fsynced batch. A no-op when nothing is. */
   def flush(): Unit = writing {
-    if overlay.exists(_.hasWrites) then flushWith(Nil, sync = false)
+    if overlay.exists(_.hasWrites) then flushWith(Nil, sync = true)
   }
 
   /** The overlay's writes and then `extra`, in one atomic batch. Called under `writer`. */
@@ -145,8 +147,9 @@ final class WriteBackDataSource(
         if held.hasWrites then
           val nanos = System.nanoTime() - started
           WriteBackMetrics.recordFlush(held.writes, nanos)
+          // not after an unsynced write: a failed final flush leaves entries that the next pass-through update writes
           val durable =
-            try durableMark()
+            try if sync then durableMark() else ""
             catch case NonFatal(e) => s"(what is durable could not be read: $e)"
           log.info(
             s"Write-back buffer flushed: ${held.writes} entries, ${mib(held.bytes)} MiB, ${nanos / 1000000} ms; " +
@@ -164,7 +167,7 @@ final class WriteBackDataSource(
   override def update(dataSourceUpdates: Seq[DataUpdate]): Unit = writing {
     if scopes == 0 || closed then flushWith(dataSourceUpdates, sync = false)
     else
-      if overlay.exists(_.isDue(maxAge)) then flushWith(Nil, sync = false)
+      if overlay.exists(_.isDue(maxAge)) then flushWith(Nil, sync = true)
       overlay.foreach { held =>
         held.merge(dataSourceUpdates)
         WriteBackMetrics.holds(held.bytes + held.absentBytes, held.writes)
