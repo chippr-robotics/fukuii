@@ -219,6 +219,10 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
     def bestNumber: BigInt = blockchainReader.getBestBlockNumber
     def invalidBlocks: Map[ByteString, ByteString] = service.invalidBlocksSnapshot
 
+    /** Records `hash` as invalid, `latestValid` the last valid block before it, as the import path reports one. */
+    def reportInvalid(hash: ByteString, latestValid: ByteString): Unit =
+      service.invalidChainReporter.reportInvalid(hash, latestValid)
+
     private def template(timestamp: Long, txs: Seq[SignedTransaction]): BlockHeader =
       BlockHeader(
         parentHash = genesis.hash,
@@ -603,6 +607,41 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
       chain.invalidBlocks shouldBe empty
       // and the block is still VALID when it is sent with its own list
       chain.newPayload(block).status shouldBe Valid
+    }
+
+    "answer an empty list INVALID when the payload carries a blob transaction" taggedAs (UnitTest, ConsensusTest) in {
+      val chain = new Chain
+      val block = chain.executedOrNot(PragueTs, Seq(blobTx(List(versioned(0)))))
+
+      val status = chain.newPayload(block, tweak = expecting(Nil))
+
+      status.status shouldBe Invalid
+      status.latestValidHash shouldBe None
+      status.validationError shouldBe
+        Some("INVALID_VERSIONED_HASHES: invalid number of versionedHashes: 0 blobHashes: 1")
+      chain.invalidBlocks shouldBe empty
+    }
+
+    "answer null on a parent known to be invalid, not the hash recorded for that parent" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val chain = new Chain
+      val block = chain.block1(PragueTs, Nil)
+      val lastValid: ByteString = ByteString(Array.fill[Byte](32)(0x44))
+      chain.reportInvalid(chain.genesis.hash.value, lastValid)
+      val before = chain.invalidBlocks
+
+      val status = chain.newPayload(block, tweak = expecting(one))
+
+      status.status shouldBe Invalid
+      status.latestValidHash shouldBe None
+      status.validationError.getOrElse("") should include("invalid number of versionedHashes")
+      chain.invalidBlocks shouldBe before
+      // the control: with its own list the payload inherits its parent's verdict
+      val inherited = chain.newPayload(block)
+      inherited.status shouldBe Invalid
+      inherited.latestValidHash shouldBe Some(lastValid)
     }
 
     "accept the block afterwards when it comes with the right list" taggedAs (UnitTest, ConsensusTest) in {

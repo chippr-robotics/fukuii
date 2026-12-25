@@ -852,11 +852,16 @@ class EngineApiService(
 
   /** engine_newPayloadV1/V2/V3/V4 — Validate and execute a new payload from the CL.
     *
-    * Import strategy:
-    *   1. If block hash doesn't match → INVALID_BLOCK_HASH 2. If already known → VALID (deduplicate) 3. If parent is
-    *      known and we have state → full execution + validation 4. If parent is unknown → optimistic import (store
-    *      block, skip execution, return VALID) This enables checkpoint sync where we follow the CL tip without full
-    *      history.
+    * Decided in this order, which is go-ethereum's (`ExecutableDataToBlock`, then `newPayload`):
+    *   1. A fault in the payload or in the call's arguments: a transaction that does not decode, `extraData` above 32
+    *      bytes, expected blob versioned hashes that differ from the transactions', a block access list that does not
+    *      decode, a block hash that is not the header's. Each is INVALID with `latestValidHash` null, and nothing is
+    *      recorded or removed: the block hash the payload claims is not established.
+    *   1. A block already stored and executed → VALID.
+    *   1. A parent known to be invalid → INVALID, with the latest valid hash recorded for it.
+    *   1. A parent that is known and validated → execution and validation.
+    *   1. Otherwise the block is stored unexecuted (ACCEPTED or SYNCING), which lets the node follow the consensus
+    *      client's head without the history behind it.
     *
     * On a thread that may block (B-511): on the hash layout the look at the index and the write of the payload's entry
     * wait for the head's lock, which a branch the p2p import executes and settles holds; on the unified layout the
