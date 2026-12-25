@@ -106,9 +106,6 @@ class BlockExecutionPreValidationSpec
         // A chain that executes cleanly end to end under MockValidatorsAlwaysSucceed —
         // the same recipe BlockExecutionSpec uses for its long-branch case. Without a
         // pre-execution header check every one of these blocks is accepted.
-        val chain: List[Block] = BlockHelpers.generateChain(3, validBlockParentBlock)
-        val invalidAt: Block = chain(1)
-
         val mockVm = new MockVM(c =>
           createResult(
             context = c,
@@ -119,6 +116,12 @@ class BlockExecutionPreValidationSpec
             addressesToDelete = defaultAddressesToDelete
           )
         )
+        val chain: List[Block] = BlockHelpers.generateChain(
+          3,
+          validBlockParentBlock,
+          withItsStateRoot(_, mining.withVM(mockVm).blockPreparator)
+        )
+        val invalidAt: Block = chain(1)
         val newMining: TestMining =
           mining.withVM(mockVm).withValidators(new FailHeaderAt(invalidAt.number.value))
         override lazy val blockValidation =
@@ -147,9 +150,6 @@ class BlockExecutionPreValidationSpec
 
     "reject a block whose ommers the configured validator rejects, without executing it" taggedAs
       (UnitTest, ConsensusTest) in new BlockchainSetup:
-        val chain: List[Block] = BlockHelpers.generateChain(3, validBlockParentBlock)
-        val invalidAt: Block = chain(1)
-
         val mockVm = new MockVM(c =>
           createResult(
             context = c,
@@ -160,6 +160,12 @@ class BlockExecutionPreValidationSpec
             addressesToDelete = defaultAddressesToDelete
           )
         )
+        val chain: List[Block] = BlockHelpers.generateChain(
+          3,
+          validBlockParentBlock,
+          withItsStateRoot(_, mining.withVM(mockVm).blockPreparator)
+        )
+        val invalidAt: Block = chain(1)
         val newMining: TestMining =
           mining.withVM(mockVm).withValidators(new FailOmmersAt(invalidAt.number.value))
         override lazy val blockValidation =
