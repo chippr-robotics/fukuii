@@ -93,11 +93,19 @@ class LivePcGasRatchetSpec extends AnyFunSuite with Matchers:
       val beforeArgs = header.takeWhile(_ != '(')
       beforeArgs.substring(beforeArgs.lastIndexOf(' ') + 1)
     val names = writers.map(named).toSet
-    val allowed = Set("com.chipprbots.ethereum.vm.ProgramState", "gas_$eq", "pc_$eq", "advanceInPlace", "jumpInPlace")
+    val allowed = Set(
+      "com.chipprbots.ethereum.vm.ProgramState",
+      "gas_$eq",
+      "pc_$eq",
+      "advanceInPlace",
+      "jumpInPlace",
+      "advanceInPlaceConst"
+    )
     withClue(s"methods that write pc or gas: ${writers.mkString("; ")}: ")((names -- allowed) shouldBe empty)
     // The detector found the writes it is there to find.
     names should contain("advanceInPlace")
     names should contain("jumpInPlace")
+    names should contain("advanceInPlaceConst")
   }
 
   test(
@@ -105,7 +113,9 @@ class LivePcGasRatchetSpec extends AnyFunSuite with Matchers:
     UnitTest,
     VMTest
   ) {
-    val mutators = Seq("advanceInPlace", "jumpInPlace")
+    // Spec 039 S3 added `advanceInPlaceConst`; its only caller is `StackOnlyOp.execConstGas`. `OpCode.execute`
+    // calls that, never a mutator, so `OpCode` is not in the set below.
+    val mutators = Seq("advanceInPlace", "jumpInPlace", "advanceInPlaceConst")
     val callers = (for
       file <- classFiles
       bytes = Files.readAllBytes(file)

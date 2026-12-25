@@ -35,6 +35,20 @@ class StackOnlyTransitionSpec extends AnyFunSuite with Matchers with ScalaCheckP
     }
   }
 
+  // Spec 039 S3: the same transition with the cost already a 64-bit value. `execute` only calls it with
+  // 0 <= cost <= gas; the generator's gas is in that range and the cost is drawn below it.
+  test("advanceInPlaceConst is step, then spendGas, on the same state", UnitTest, VMTest) {
+    forAll(getProgramStateGen(), Gen.choose(0, 33), Gen.choose(0L, 1_000_000L)) { (state0, pcIncrement, cost) =>
+      val state = state0.copy(gas = math.max(state0.gas, cost))
+      val snapshot = state.copy()
+      val expected = state.step(pcIncrement).spendGas(BigInt(cost))
+      val out = state.advanceInPlaceConst(pcIncrement, cost)
+      (out eq state) shouldBe true
+      out shouldEqual expected
+      (snapshot.pc, snapshot.gas) shouldEqual ((expected.pc - pcIncrement, expected.gas + cost))
+    }
+  }
+
   test("jumpInPlace is goto, then spendGas, on the same state", UnitTest, VMTest) {
     forAll(getProgramStateGen(), Gen.choose(0, 1 << 20), gasGen) { (state, dest, gas) =>
       val snapshot = state.copy()

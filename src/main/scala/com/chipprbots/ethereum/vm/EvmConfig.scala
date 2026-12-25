@@ -481,6 +481,32 @@ case class EvmConfig(
 
   private def hasOpCode(op: OpCode): Boolean = opCodeList.opCodeFor(op.code).contains(op)
 
+  /** Spec 039 S3 (contracts/live-pc-gas.md §8): the cost of each constant-cost stack-only instruction of THIS config,
+    * as a 64-bit value indexed by the opcode byte, or `OpCode.NoConstCost` (negative) for every other byte.
+    *
+    * Built from this config's own resolved opcode table (`opCodeFor`, not the list, where a duplicate byte could
+    * resolve differently) and its own fee schedule, so the values are the ones `calcGas` gives. A cost that is negative
+    * or does not fit 64 bits has no entry: on the `BigInt` path it is out of gas, and stays so.
+    *
+    * A plain `lazy val`: filled completely in a local array before any thread can read it, and never written again (a
+    * reader that saw a zero would run an instruction for nothing). Lazy, because configs are built and copied far more
+    * often than they execute code; a body member, so `copy` builds a fresh one and case-class equality ignores it.
+    */
+  private lazy val constGasTable: Array[Long] =
+    val table = Array.fill(256)(OpCode.NoConstCost)
+    var byte = 0
+    while byte < 256 do
+      opCodeList.opCodeFor(byte.toByte) match
+        case Some(op) if op.constCostEligible =>
+          val cost = op.baseGasFn(feeSchedule)
+          if cost.signum >= 0 && cost.isValidLong then table(byte) = ProgramState.frameGas(cost)
+        case _ => ()
+      byte += 1
+    table
+
+  /** The constant cost of the instruction at `code`, or a negative value when it has none: see `constGasTable`. */
+  private[vm] def constGas(code: Byte): Long = constGasTable(code & 0xff)
+
   /** The delegate an account's code names, if the code is a delegation indicator this fork recognises: `0xef0100 ||
     * address` (EIP-7702), and from EIP-7851 (`eip7851Enabled`) also `0xef0101 || address`. Whether EIP-7702 is active
     * at all stays with each caller, as it was. One Boolean test on top of the EIP-7702 parse, so a CALL on any other

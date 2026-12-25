@@ -349,6 +349,15 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     * `pc` and `gas` from before the instruction (contracts/live-pc-gas.md §2, §3). An error path returns
     * `withError(...)`, a copy, and leaves this state's `pc` and `gas` as they were.
     */
+  /** `advanceInPlace` for a cost that is already a 64-bit value from `EvmConfig`'s constant-cost table (spec 039 S3,
+    * contracts/live-pc-gas.md §8). The caller, `OpCode.execute`, has checked `0 <= cost <= gas`, so the subtraction
+    * cannot wrap and no conversion is needed. Called only by `StackOnlyOp.execConstGas`.
+    */
+  private[vm] def advanceInPlaceConst(pcIncrement: Int, cost: Long): ProgramState[W, S] =
+    pc = pc + pcIncrement
+    gas = gas - cost
+    this
+
   private[vm] def advanceInPlace(pcIncrement: Int, gasSpent: BigInt): ProgramState[W, S] =
     pc = pc + pcIncrement
     gas = gas - ProgramState.frameGas(gasSpent)

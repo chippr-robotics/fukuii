@@ -208,6 +208,9 @@ object OpCode:
     */
   private[vm] val NoGas: BigInt = BigInt(0)
 
+  /** "No entry" in `EvmConfig`'s constant-cost table (spec 039 S3). Negative, and tested as such. */
+  final private[vm] val NoConstCost = -1L
+
   /** A word's size in bytes, 32, as a word: MLOAD's and MSTORE's memory operand, allocated once. */
   private[vm] val WordBytes: UInt256 = UInt256(UInt256.Size)
 
@@ -327,6 +330,12 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
     with Serializable:
   def this(code: Int, pop: Int, push: Int, constGasFn: FeeSchedule => BigInt) = this(code.toByte, pop, push, constGasFn)
 
+  /** Whether this instruction may have an entry in `EvmConfig`'s constant-cost table (spec 039 S3): its whole effect is
+    * on the stack and its cost is `baseGasFn(feeSchedule)`, with no variable part. `ConstCostTableSpec` checks, for
+    * every instruction of every table, that such an instruction overrides none of the gas methods.
+    */
+  final private[vm] val constCostEligible: Boolean = this.isInstanceOf[StackOnlyOp] && this.isInstanceOf[ConstGas]
+
   def execute[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     // `availableInContext` is only consulted inside a static frame: outside one it is true for every instruction (see
     // its contract below), and asking costs a virtual call and a function application per instruction.
@@ -338,51 +347,75 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
     else if state.stack.size < delta then state.withError(stackUnderflow(state.stack))
     else if state.stack.size - delta + alpha > state.stack.maxSize then state.withError(stackOverflow(state.stack))
     else
-      val gas: BigInt = calcGas(state)
-      // The frame's gas is 64-bit and the cost is not (spec 039 S2): a cost that does not fit is more than any frame
-      // holds. Exact, and without building a BigInt from the gas on every instruction.
-      if !gas.isValidLong || gas.toLong > state.gas then
-        // EIP-7928: an instruction whose full charge includes a state-dependent part may already have read its target
-        // under execution-specs' ordering before that part ran out. Asked only while an Amsterdam block executes.
-        if state.env.accessRecorder.isDefined then recordReadsBeforeOutOfGas(state)
-        // The cost goes on the halted state for a tracer's gasCost (go-ethereum logs the op's cost, not the gas left;
-        // B-026). opcodeGasCost is otherwise read only by CreateOp.exec, which a halted state never reaches.
+      // Spec 039 S3 (contracts/live-pc-gas.md §8): a stack-only instruction with a constant cost reads that cost as a
+      // 64-bit value from the config's table and, when it can pay, runs here. A negative entry is "not in the table":
+      // `constCost >= 0` is part of the test, or an absent entry would pass `<= gas` and be credited one gas.
+      // Everything else, and every out-of-gas outcome, takes `executeMetered`, the path all instructions took.
+      val constCost: Long = if constCostEligible then state.config.constGas(code) else OpCode.NoConstCost
+      if constCost >= 0 && constCost <= state.gas then execConstGas(state, constCost)
+      else executeMetered(state)
+
+  /** The instruction with its cost computed in `BigInt`: every instruction that has no constant-cost entry, and the
+    * out-of-gas outcome of those that have one. `execute` has made the static-context, pure-context and stack checks.
+    */
+  private def executeMetered[S <: Storage[S], W <: WorldStateProxy[W, S]](
+      state: ProgramState[W, S]
+  ): ProgramState[W, S] =
+    val gas: BigInt = calcGas(state)
+    // The frame's gas is 64-bit and the cost is not (spec 039 S2): a cost that does not fit is more than any frame
+    // holds. Exact, and without building a BigInt from the gas on every instruction.
+    if !gas.isValidLong || gas.toLong > state.gas then
+      // EIP-7928: an instruction whose full charge includes a state-dependent part may already have read its target
+      // under execution-specs' ordering before that part ran out. Asked only while an Amsterdam block executes.
+      if state.env.accessRecorder.isDefined then recordReadsBeforeOutOfGas(state)
+      // The cost goes on the halted state for a tracer's gasCost (go-ethereum logs the op's cost, not the gas left;
+      // B-026). opcodeGasCost is otherwise read only by CreateOp.exec, which a halted state never reaches.
+      state.copy(gas = 0, opcodeGasCost = gas).withError(OutOfGas)
+    else
+      // EIP-8037: state gas is metered at the END of a state-mutating opcode. The DECISION, though, is
+      // made from the pre-execution state — the SSTORE table keys on the slot's original, current and
+      // new values, all of which are only available before `exec` runs.
+      // Only asked from Amsterdam on: before it, every instruction's delta is zero (see its contract below).
+      val stateGas: BigInt = if state.config.eip8037Enabled then stateGasDelta(state) else OpCode.NoGas
+      // Spec 021 S3 (contracts/word-stack.md §6): `exec` consumes the operands in place, and the shortfall below
+      // must return the stack from before it. So when there is a state charge, the operands are saved first and
+      // restored on that arm only. Armed only here and only when the delta is positive: SSTORE and SELFDESTRUCT
+      // from Amsterdam; never on ETC, whose delta is zero in every era (F07).
+      if stateGas.signum > 0 then state.stack.checkpoint(delta)
+      // EIP-8141: the slot a state charge or refill is attributed to is read from the operands BEFORE `exec`
+      // consumes them in place (spec 021 S3, Rule P). Asked only when there is a delta and a frame transaction
+      // runs, so the non-frame path pays nothing.
+      val frameSlot: Option[(Address, BigInt)] =
+        if stateGas.signum != 0 && state.env.frameTx.isDefined then stateGasSlot(state) else None
+      val executed = execAndSpendGas(state, gas)
+      // signum, not `== 0` / `< 0`: comparing a BigInt with an Int literal boxes the literal and goes through
+      // BoxesRunTime's numeric equality on every instruction. Same outcomes.
+      if stateGas.signum == 0 then executed
+      else if stateGas.signum < 0 then
+        if executed.env.frameTx.isEmpty then executed.refillStateGas(-stateGas)
+        else executed.refillFrameStateGas(-stateGas, frameSlot)
+      else if executed.cannotFundStateGas(stateGas, executed.gas) then
+        // A state charge that cannot be met is an EXCEPTIONAL HALT, not a partial charge. This is the
+        // measured `tx-emit-*` case: the execution component is affordable, GAS_STORAGE_SET is not, and
+        // the transaction consumes its whole limit having written nothing.
+        state.stack.rollback()
         state.copy(gas = 0, opcodeGasCost = gas).withError(OutOfGas)
       else
-        // EIP-8037: state gas is metered at the END of a state-mutating opcode. The DECISION, though, is
-        // made from the pre-execution state — the SSTORE table keys on the slot's original, current and
-        // new values, all of which are only available before `exec` runs.
-        // Only asked from Amsterdam on: before it, every instruction's delta is zero (see its contract below).
-        val stateGas: BigInt = if state.config.eip8037Enabled then stateGasDelta(state) else OpCode.NoGas
-        // Spec 021 S3 (contracts/word-stack.md §6): `exec` consumes the operands in place, and the shortfall below
-        // must return the stack from before it. So when there is a state charge, the operands are saved first and
-        // restored on that arm only. Armed only here and only when the delta is positive: SSTORE and SELFDESTRUCT
-        // from Amsterdam; never on ETC, whose delta is zero in every era (F07).
-        if stateGas.signum > 0 then state.stack.checkpoint(delta)
-        // EIP-8141: the slot a state charge or refill is attributed to is read from the operands BEFORE `exec`
-        // consumes them in place (spec 021 S3, Rule P). Asked only when there is a delta and a frame transaction
-        // runs, so the non-frame path pays nothing.
-        val frameSlot: Option[(Address, BigInt)] =
-          if stateGas.signum != 0 && state.env.frameTx.isDefined then stateGasSlot(state) else None
-        val executed = execAndSpendGas(state, gas)
-        // signum, not `== 0` / `< 0`: comparing a BigInt with an Int literal boxes the literal and goes through
-        // BoxesRunTime's numeric equality on every instruction. Same outcomes.
-        if stateGas.signum == 0 then executed
-        else if stateGas.signum < 0 then
-          if executed.env.frameTx.isEmpty then executed.refillStateGas(-stateGas)
-          else executed.refillFrameStateGas(-stateGas, frameSlot)
-        else if executed.cannotFundStateGas(stateGas, executed.gas) then
-          // A state charge that cannot be met is an EXCEPTIONAL HALT, not a partial charge. This is the
-          // measured `tx-emit-*` case: the execution component is affordable, GAS_STORAGE_SET is not, and
-          // the transaction consumes its whole limit having written nothing.
-          state.stack.rollback()
-          state.copy(gas = 0, opcodeGasCost = gas).withError(OutOfGas)
-        else
-          // The charge is met: the checkpoint this step armed is not needed (beacon B3). Disarmed here so that no
-          // later rollback can restore it.
-          state.stack.clearCheckpoint()
-          if executed.env.frameTx.isEmpty then executed.chargeStateGas(stateGas)
-          else executed.chargeFrameStateGas(stateGas, frameSlot)
+        // The charge is met: the checkpoint this step armed is not needed (beacon B3). Disarmed here so that no
+        // later rollback can restore it.
+        state.stack.clearCheckpoint()
+        if executed.env.frameTx.isEmpty then executed.chargeStateGas(stateGas)
+        else executed.chargeFrameStateGas(stateGas, frameSlot)
+
+  /** The instruction with a constant cost already known to be affordable (spec 039 S3). Only a `StackOnlyOp` has this
+    * transition; reaching it on anything else means the table holds an entry it must not, and that must not be papered
+    * over by charging through the `BigInt` path.
+    */
+  protected def execConstGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
+      state: ProgramState[W, S],
+      cost: Long
+  ): ProgramState[W, S] =
+    throw new IllegalStateException(s"$this has no constant-cost transition (cost $cost)")
 
   /** The stack is shallower than the `delta` items this instruction pops: go-ethereum's `ErrStackUnderflow{stackLen,
     * required: minStack}` (core/vm/interpreter.go:204-205), `minStack` being the pops.
@@ -540,6 +573,15 @@ sealed trait StackOnlyOp:
   ): ProgramState[W, S] =
     stackEffect(state)
     state.advanceInPlace(pcIncrement, gas)
+
+  // The same transition with the cost as a 64-bit value from the config's table (spec 039 S3): the stack effect
+  // first, on the state from before the instruction, then `pc` and gas.
+  override protected def execConstGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
+      state: ProgramState[W, S],
+      cost: Long
+  ): ProgramState[W, S] =
+    stackEffect(state)
+    state.advanceInPlaceConst(pcIncrement, cost)
 
 case object STOP extends OpCode(0x00, 0, 0, _.G_zero) with ConstGas:
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
