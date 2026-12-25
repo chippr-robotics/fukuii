@@ -80,6 +80,9 @@ class TypedCallPathSpec
   // ADDRESS -> 32 bytes (the delegation target)
   private val AddressEcho = Address(0xfee5)
   private val AddressEchoCode = code("3060005260206000f3")
+  // GAS -> 32 bytes
+  private val GasEchoCode = code("5a60005260206000f3")
+  private val GasEcho = Address(0xfee9)
   // SLOAD(0), SLOAD(5), BALANCE(Probe), CALL(identity precompile 0x04), stop
   private val Probe = Address(0xbbbb)
   private val Collector = Address(0xfee6)
@@ -197,6 +200,21 @@ class TypedCallPathSpec
       Capability.ETH68,
       Timeout(5.seconds),
       null
+    )
+
+    /** [[service]] with the RPC gas cap disabled (`gas-cap = 0`). */
+    lazy val uncappedService = new EthInfoService(
+      blockchain,
+      blockchainReader,
+      config,
+      mining,
+      ledger,
+      null,
+      null,
+      Capability.ETH68,
+      Timeout(5.seconds),
+      null,
+      gasCap = BigInt(0)
     )
 
   private def word(v: BigInt): ByteString = ByteString(Hex.decode(f"$v%064x"))
@@ -910,6 +928,90 @@ class TypedCallPathSpec
       None
     )
   )
+
+  // ── Message gas above 2^63 - 1 (spec 039 FR-012) ──────────────────────────────────────────────────────────────
+
+  private val maxGas: BigInt = BigInt(2).pow(63) - 1
+  private val overMaxGas: List[BigInt] = List(BigInt(2).pow(63), BigInt(2).pow(64) - 1)
+
+  private def gasArgs(gas: Option[BigInt]): TxArgs = args(GasEcho, _.copy(gas = gas.map(GasAmount(_))))
+
+  "callGas" should "never give a message more than 2^63 - 1, with the cap disabled or not" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    CallTxBuilder.callGas(gasArgs(None), 0) shouldBe maxGas
+    CallTxBuilder.callGas(gasArgs(Some(maxGas)), 0) shouldBe maxGas
+    for gas <- overMaxGas do CallTxBuilder.callGas(gasArgs(Some(gas)), 0) shouldBe maxGas
+    CallTxBuilder.callGas(gasArgs(Some(100_000)), 0) shouldBe BigInt(100_000)
+    CallTxBuilder.callGas(gasArgs(None), 50_000_000) shouldBe BigInt(50_000_000)
+    CallTxBuilder.callGas(gasArgs(Some(overMaxGas.last)), 50_000_000) shouldBe BigInt(50_000_000)
+    CallTxBuilder.callGas(gasArgs(Some(100_000)), 50_000_000) shouldBe BigInt(100_000)
+    // a cap the config cannot hold (it is read as a long), passed to the service directly
+    CallTxBuilder.callGas(gasArgs(None), overMaxGas.last) shouldBe maxGas
+  }
+
+  "estimateGasCeiling" should "never exceed 2^63 - 1, from the requested gas or the block's gas limit" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    // ETC: no EIP-7825 cap on tx.gas, so only this bound and the RPC's apply
+    given BlockchainConfig = etcConfig
+    val huge = etcHeader.copy(gasLimit = GasAmount(overMaxGas.last))
+    CallTxBuilder.estimateGasCeiling(gasArgs(None), huge, 0) shouldBe maxGas
+    CallTxBuilder.estimateGasCeiling(gasArgs(None), huge, 50_000_000) shouldBe BigInt(50_000_000)
+    CallTxBuilder.estimateGasCeiling(gasArgs(Some(maxGas)), etcHeader, 0) shouldBe maxGas
+    for gas <- overMaxGas do
+      CallTxBuilder.estimateGasCeiling(gasArgs(Some(gas)), etcHeader, 0) shouldBe maxGas
+      CallTxBuilder.estimateGasCeiling(gasArgs(Some(gas)), etcHeader, 50_000_000) shouldBe BigInt(50_000_000)
+    CallTxBuilder.estimateGasCeiling(gasArgs(Some(100_000)), etcHeader, 50_000_000) shouldBe BigInt(100_000)
+  }
+
+  private def gasRequest(gas: Option[BigInt], overrides: Option[BlockOverrides] = None): CallRequest =
+    CallRequest(
+      gasArgs(gas),
+      BlockParam.Latest,
+      stateOverrides = Some(Map(GasEcho -> StateOverride(code = Some(GasEchoCode)))),
+      blockOverrides = overrides
+    )
+
+  "eth_call with gas-cap 0" should "run a gas above 2^63 - 1 as 2^63 - 1" taggedAs (UnitTest, RPCTest) in
+    (new Node:
+      // GAS reads what is left after the 21,000 intrinsic cost and its own 2
+      val expected: CallResponse = CallResponse(word(maxGas - 21000 - 2))
+      uncappedService.call(gasRequest(Some(maxGas))).unsafeRunSync().value shouldBe expected
+      for gas <- overMaxGas do uncappedService.call(gasRequest(Some(gas))).unsafeRunSync().value shouldBe expected
+      uncappedService.call(gasRequest(None)).unsafeRunSync().value shouldBe expected
+    )
+
+  it should "report the same gas used for a gas above 2^63 - 1 as for 2^63 - 1" taggedAs (UnitTest, RPCTest) in
+    (new Node:
+      def used(gas: BigInt): BigInt =
+        uncappedService.callOutcome(gasRequest(Some(gas))).unsafeRunSync().value.txResult.gasUsed
+      val atMax: BigInt = used(maxGas)
+      atMax should be < BigInt(30000)
+      for gas <- overMaxGas do used(gas) shouldBe atMax
+    )
+
+  private def estimated(node: Node, gas: Option[BigInt], overrides: Option[BlockOverrides] = None): BigInt =
+    node.uncappedService.estimateGas(gasRequest(gas, overrides)).unsafeRunSync().value.gas
+
+  // ETC: the estimator's ceiling is not already bounded by EIP-7825
+  "eth_estimateGas with gas-cap 0" should "answer for a gas above 2^63 - 1 as for 2^63 - 1" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new Node(etcConfig, etcHeader):
+    val atMax: BigInt = estimated(this, Some(maxGas))
+    atMax should be < BigInt(30000)
+    for gas <- overMaxGas do estimated(this, Some(gas)) shouldBe atMax
+  )
+
+  it should "answer when a block override sets a gas limit above 2^63 - 1" taggedAs (UnitTest, RPCTest) in
+    (new Node(etcConfig, etcHeader):
+      // no gas requested: the ceiling is the block's gas limit
+      estimated(this, None, Some(BlockOverrides(gasLimit = Some(overMaxGas.last)))) shouldBe
+        estimated(this, Some(maxGas))
+    )
 
   // ── JSON: params and overrides ─────────────────────────────────────────────────────────────────────────────────
 
