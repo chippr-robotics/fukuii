@@ -6301,8 +6301,10 @@
   block. One that syncs by SNAP has it from the block the sync hands off at, and never of an earlier one. Set the mode
   before the first sync, with <code>do-snap-sync = false</code> for a full history.</li>
 <li><strong>How deep a reorganisation it follows.</strong> On proof of work a branch of up to 512 blocks is followed by itself, as on
-  any node (<code>sync.max-ready-blocks-queue-size</code>). At a longer one the archive stops; with that setting raised it follows
-  the branch and keeps its history, as far back as its records go (65,536 blocks, <code>state.archive.record-blocks</code>). On
+  any node. A longer one is followed by itself too, once its headers are found valid and heavier than the head, while its
+  blocks and the node's own above the fork take no more than 128 MiB (<code>sync.max-deep-branch-bytes</code>), and as far back as
+  the records go (65,536 blocks, <code>state.archive.record-blocks</code>). While those blocks are fetched, which may take minutes,
+  the node imports nothing else from its peers. At a larger one the archive stops; with that setting raised it follows the branch and keeps its history. On
   a chain with a consensus client the records go back to the finalized block and 16 further, at least 64 blocks.</li>
 <li><strong>An archive never clears itself.</strong> Where another node would clear its state and sync again, an archive stops, keeps
   everything, seals nothing, and waits for its operator. Watch for <code>[STATE-HOLD]</code> in the log or for the metric
