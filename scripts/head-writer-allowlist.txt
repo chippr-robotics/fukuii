@@ -42,7 +42,6 @@ head-writer 6 src/main/scala/com/chipprbots/ethereum/consensus/ConsensusImpl.sca
 block-store 1 src/main/scala/com/chipprbots/ethereum/jsonrpc/TestingService.scala HASH storeBlock on the hash layout's arm; the unified layout commits in place (importInPlace is given exactly when holdsStateInPlace, NodeBuilder, and its arm imports the block through BlockExecution's commit)
 
 # Sync: not started on the unified layout (StdNode), SNAP refused (ConfigValidator).
-head-writer 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/regular/BlockImporter.scala HASH setCanonicalChainHead (SYNC-FORK rewind): the hash layout only; on the unified layout fork recovery moves nothing and the branch is judged by weight (fetchFromTheCommonBlock, C4e part 6)
 head-writer 2 src/main/scala/com/chipprbots/ethereum/blockchain/sync/fast/FastSyncBranchResolver.scala REFUSED discardBlocksAfter: removeBlock refuses on the unified layout
 head-writer 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/fast/FastSyncBranchResolverActor.scala HASH discardBlocksAfter, only when the caller asks for it: the importer does not on the unified layout (discardDiverged, C4e part 6)
 best-pointer 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/PivotAnchor.scala REFUSED reanchor refuses once there is a state anchor (PRE before it)
@@ -50,9 +49,7 @@ head-writer 3 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/PivotA
 block-store 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/PivotAnchor.scala REFUSED reanchor's storeBlockHeader, as above
 best-pointer 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/controller/PivotSelector.scala PRE the pivot's best block, before the state has an anchor
 block-store 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/controller/PivotSelector.scala PRE the pivot's header, before the state has an anchor
-best-pointer 2 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/controller/SnapFinalization.scala PRE the finalization of SNAP, which gives the datadir its anchor in C5a
 head-writer 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/controller/SnapFinalization.scala REFUSED reanchor: refused once there is a state anchor
-block-store 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/controller/SnapFinalization.scala PRE the pivot's header at finalization (C5a)
 block-store 3 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/ChainDownloader.scala PRE the headers SNAP downloads below the pivot, before the anchor; after it heights at or below state.origin, which no move reaches (C5a)
 block-store 2 src/main/scala/com/chipprbots/ethereum/blockchain/sync/PivotHeaderBootstrap.scala PRE the pivot's header, before the state has an anchor
 best-pointer 1 src/main/scala/com/chipprbots/ethereum/blockchain/checkpoint/CheckpointImporter.scala PRE the checkpoint's best block, in the batch that gives the datadir its anchor (C5c)
