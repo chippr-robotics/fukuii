@@ -25,7 +25,6 @@ import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.fast.FastSyncBranchResolverActor
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockFetcher.PickBlocks
@@ -194,13 +193,12 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
     blockchainReader.getBestBlock.map(_.hash) shouldBe Some(side.last.hash)
     stop()
 
-  // On the hash layout: on the unified one the importer answers the resolver by resolving the branch from lca + 1 (B-300),
-  // so the pick after it is a StrictPickBlocks of that branch.
+  // The importer answers the resolver by resolving the branch from lca + 1 (B-300), so the pick is of that branch.
   it should "pick again after a fork recovery raised mid-import while a batch was deferred" taggedAs (
     UnitTest,
     SyncTest,
     ConsensusTest
-  ) in new ImporterFixture() with EphemOnTheHashLayout:
+  ) in new ImporterFixture():
     start()
     requestPick()
     requestPick()
@@ -226,7 +224,7 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
     requestPick()
     // Unfixed: resolvingFork dropped that ImportDone, `importing` stayed true, and this pick — like every later one —
     // was ignored: regular sync wedged for good, with the deferred batch pinned.
-    fetcher.expectMessageType[BlockFetcher.PickBlocks](importTimeout)
+    fetcher.expectMessageType[BlockFetcher.StrictPickBlocks](importTimeout).from shouldBe lca + 1
     stop()
 
   it should "drop, not replay, batches deferred behind an import that failed and already rewound the fetcher" taggedAs (
@@ -307,13 +305,12 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
     executedNumbers shouldBe ahead.take(52).map(_.number.value)
     stop()
 
-  // On the hash layout: on the unified one the importer answers the resolver by resolving the branch from lca + 1 (B-300),
-  // so the pick after it is a StrictPickBlocks of that branch.
+  // The importer answers the resolver by resolving the branch from lca + 1 (B-300), so the pick is of that branch.
   it should "pick again after a fork recovery raised mid-import — the stale importing flag is cleared here too" taggedAs (
     UnitTest,
     SyncTest,
     ConsensusTest
-  ) in new ImporterFixture(postMerge = false) with EphemOnTheHashLayout:
+  ) in new ImporterFixture(postMerge = false):
     // A liveness fix on ETC as well (forge review): resolvingFork used to drop the ImportDone of the import that
     // raised StartForkRecovery, on every chain. The only ETC change is that flag — no consensus rule moves.
     start()
@@ -331,23 +328,13 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
 
     requestPick()
     // Unfixed: ignored, `importing` still true — wedged.
-    fetcher.expectMessageType[BlockFetcher.PickBlocks](importTimeout)
+    fetcher.expectMessageType[BlockFetcher.StrictPickBlocks](importTimeout).from shouldBe lca + 1
     stop()
 
   // ---------------------------------------------------------------------------------------------------------------
   // Fixture
   // ---------------------------------------------------------------------------------------------------------------
 
-  /** Canonical 1..100 executed with weights, head N = 100, and the next 60 blocks ready to be served.
-    *
-    * @param postMerge
-    *   `true`: the production wiring on a terminal-total-difficulty chain with the Engine API on — difficulty-0 blocks,
-    *   and BranchResolution and ConsensusImpl both reading the CL's designated head. That head starts where the live
-    *   node's was: far above N, three headers stored by hash only (as engine_newPayload stores them) over a parent the
-    *   node does not hold, so no ancestry walk can reach N. `false`: the ETC/Mordor/Gorgoroth wiring — PoW difficulty,
-    *   no designated head for BranchResolution (SyncController builds none without TTD) and an UNBOUND LateBound for
-    *   ConsensusImpl (NodeBuilder always passes one; only the Engine API on a TTD chain binds it).
-    */
   // The code of a contract the failing block calls is looked for in the state the block was executed on, its parent's
   // (B-070): read from the hash store, which holds nothing of the chain's state, no code was ever found missing.
   it should "fetch the code its parent's state names and this node does not hold, for a block that fails on its gas" taggedAs (
@@ -411,6 +398,16 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
         case other                     => fail(s"not a legacy transaction: $other")
       ahead.head.copy(body = ahead.head.body.copy(transactionList = List(toTheContract)))
 
+  /** Canonical 1..100 executed with weights, head N = 100, and the next 60 blocks ready to be served.
+    *
+    * @param postMerge
+    *   `true`: the production wiring on a terminal-total-difficulty chain with the Engine API on — difficulty-0 blocks,
+    *   and BranchResolution and ConsensusImpl both reading the CL's designated head. That head starts where the live
+    *   node's was: far above N, three headers stored by hash only (as engine_newPayload stores them) over a parent the
+    *   node does not hold, so no ancestry walk can reach N. `false`: the ETC/Mordor/Gorgoroth wiring — PoW difficulty,
+    *   no designated head for BranchResolution (SyncController builds none without TTD) and an UNBOUND LateBound for
+    *   ConsensusImpl (NodeBuilder always passes one; only the Engine API on a TTD chain binds it).
+    */
   class ImporterFixture(postMerge: Boolean = true) extends EphemBlockchainTestSetup with TestSyncConfig:
     // The cake's own classic system, should anything in it ask: the test kit's, so no stray ActorSystem is started.
     override lazy val classicSystem: org.apache.pekko.actor.ActorSystem = testKit.system.classicSystem
@@ -428,7 +425,8 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
 
     private val adjust: Block => Block = if postMerge then amsterdamBlock else powBlock
 
-    /** The block the chain starts at, with its state in [[scratchState]]; every block of the chain leaves it as it is. */
+    /** The block the chain starts at, with its state in [[scratchState]]; every block of the chain leaves it as it is.
+      */
     protected def genesisBlock: Block = BlockHelpers.genesis
 
     /** Where the importer looks for the code of a contract. */
