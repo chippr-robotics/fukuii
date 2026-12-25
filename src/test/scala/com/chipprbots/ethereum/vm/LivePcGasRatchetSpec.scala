@@ -22,7 +22,7 @@ import com.chipprbots.ethereum.testing.Tags.*
   * language stops any code from assigning them. This spec does:
   *   - no class other than `ProgramState` refers to either setter (`gas_=`, `pc_=`): a class file that calls one has
   *     its name in its constant pool;
-  *   - inside `ProgramState`, only the constructor, the two setters and the two in-place mutators write either field;
+  *   - inside `ProgramState`, only the constructor, the two setters and the three in-place mutators write either field;
   *   - only the instructions FR-004 lists call a mutator;
   *   - no tracer, and no class nested in one, has a field that holds a `ProgramState`: `nextState` may be the live
   *     state, valid during the hook only.
@@ -61,12 +61,16 @@ class LivePcGasRatchetSpec extends AnyFunSuite with Matchers:
       if hasUtf8Constant(bytes, setter)
     yield s"${mainClasses.relativize(file)} refers to $setter"
     withClue(
-      "pc and gas are assigned only by ProgramState.advanceInPlace and jumpInPlace (spec 039 contracts/live-pc-gas.md §2); " +
+      "pc and gas are assigned only by ProgramState.advanceInPlace, advanceInPlaceConst and jumpInPlace (spec 039 contracts/live-pc-gas.md §2); " +
         "a class with a `var gas` or `var pc` of its own also lands here and needs another name: "
     )(offenders shouldBe empty)
   }
 
-  test("inside ProgramState only the constructor, the setters and the two mutators write pc or gas", UnitTest, VMTest) {
+  test(
+    "inside ProgramState only the constructor, the setters and the three mutators write pc or gas",
+    UnitTest,
+    VMTest
+  ) {
     val javap = ToolProvider.findFirst("javap")
     if javap.isEmpty && sys.env.contains("CI") then fail("CI's JVM has no javap: this check needs a JDK")
     assume(javap.isPresent, "javap is not available in this JVM (a JRE): the check runs on a JDK, as CI's is")

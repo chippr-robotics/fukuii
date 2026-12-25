@@ -217,6 +217,46 @@ about call-heavy code (call set-up) is outside this spec.
 - JUMP and JUMPI stay on the arbitrary-precision path: they have an error arm that charges.
 - No digest row ran an eligible instruction in EIP-8141's pure context: rows first.
 
+**The built form** (2026-12-25, merged S2 `34105a09` against the S3 commit, alternating, same machine):
+
+| Fixture | S2, median per run | S3, median per run |
+|---|---|---|
+| `loopMul_d2g0v0_Cancun`, 4 runs of 6 rounds | 3.43, 3.17, 3.25, 3.16 s | 2.65, 2.66, 2.58, 2.56 s |
+| `Call50000_d0g1v0_Berlin`, 3 runs of 12 rounds | 0.385, 0.445, 0.450 s | 0.415, 0.395, 0.355 s |
+| `sstore_combinations_initial21_2` (453 blocks), 3 runs of 60 rounds | 0.100, 0.085, 0.080 s | 0.095, 0.080, 0.080 s |
+
+`loopMul`: 18 to 23% by run, 19% on the mean of medians, so above the 10% floor. The other two are inside the
+run-to-run spread (process CPU: 17.2 against 16.6 s, and 123.8 against 122.9 s on average): not slower.
+
+**Mutations of the built form**, each applied alone and run against `ConstCostTableSpec`, the step digests,
+`ExecPathEquivalenceSpec`, `InPlaceInstructionSpec`, the three ratchets, `EtcOpCodeEdgeRowsSpec` and
+`OpCodeContractSpec` (132 tests, 6,070 rows):
+
+| Mutation | Tests failing | Digest rows | What sees it |
+|---|---|---|---|
+| table from a fixed (Frontier) schedule | 2 | 0 | the synthetic schedule only |
+| table shared by configs with the same opcode list (survives `copy`) | 2 | 0 | the synthetic schedule after `copy` only |
+| `cost >= 0` dropped from the guard | 2 | 0 | CLZ, PUSH0, SHL under a config without them; a cost of 2^63 or more |
+| `<` for `<=` | 0 | 0 | equivalent: at gas = cost the `BigInt` path makes the same step |
+| no affordability check | 22 | 328 | |
+| eligible = `StackOnlyOp` (EXP joins) | 41 | 60 | |
+| eligible = `ConstGas` (BALANCE, SLOAD join) | 87 | 2,887 | the base class's transition throws |
+| fast path before the underflow check | 22 | 145 | |
+| fast path before the overflow check | 18 | 127 | |
+| fast path before the pure-context check | 2 | 11 | only the rows added for S3 (T026a) |
+| `pc` and gas changed before the stack effect | 13 | 5,694 | |
+| gas alone changed before it | 5 | 740 | GAS |
+| `pc` alone changed before it | 13 | 5,679 | PC, PUSH1 to PUSH32 |
+| `pc` advanced by one for every instruction | 31 | 5,123 | |
+| a `baseGas` override on an eligible family | 38 | 120 | also the reflection check |
+| a state-gas delta on an eligible family | 22 | 8 | also the reflection check |
+| a cost outside 64 bits throws instead of having no entry | 1 | 0 | |
+| a negative cost keeps an entry | 1 | 0 | |
+| the mutator charges one less | 29 | 5,831 | |
+| "absent" is 0, not negative | 91 | 4,830 | every other instruction throws |
+
+Four of these change no digest row and pass every block corpus: they are why `ConstCostTableSpec` exists.
+
 ## R-7 Prior decisions
 
 Spec 021 R-17 put the per-step copy and `BigInt` gas out of its scope and named a later spec. Its Rule P (operands

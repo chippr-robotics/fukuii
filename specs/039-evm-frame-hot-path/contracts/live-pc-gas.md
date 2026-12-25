@@ -23,7 +23,7 @@ Only these, and only on a path that does not halt:
 They do it through `advanceInPlace(pcIncrement, gasSpent)` and `jumpInPlace(dest, gasSpent)`, both `private[vm]`,
 and from S3 a `StackOnlyOp` with a constant cost through `advanceInPlaceConst(pcIncrement, cost)` (§8).
 Nothing else assigns `pc` or `gas`: `LivePcGasRatchetSpec` (Tier 1) reads the compiled classes and fails if any class
-other than `ProgramState` refers to either setter, or if any `ProgramState` method besides the two mutators and the
+other than `ProgramState` refers to either setter, or if any `ProgramState` method besides the three mutators and the
 constructor writes either field. `step`, `goto`,
 `spendGas`, `withError` and every other method keep returning a copy.
 
@@ -87,8 +87,6 @@ outcomes at 2^63−1 gas, and below zero, are rows of `StepDigestGoldenSpec`.
   estimate, access-list and trace methods; `eth_simulateV1` has its own budget of 50,000,000 a call).
 
 ## 8. Constant costs as 64-bit (S3)
-
-In force from slice S3; until then this section describes nothing in the tree.
 
 - **The table.** `EvmConfig` holds a lazily built array of 256 signed 64-bit entries, indexed by opcode byte. It is
   built once per configuration instance, completely, before anything can read it, from that instance's own
