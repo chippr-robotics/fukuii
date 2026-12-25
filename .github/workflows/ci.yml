@@ -507,8 +507,8 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-  # B-1169: the SyncTest-tagged suites, which Tiers 1 and 2 exclude (`-l SyncTest`: ADR-017's actor choreography, which
-  # timed out under load, mostly instrumented). Without this job a sync regression merges green and shows only in the
+  # B-1169: the SyncTest-tagged suites, which Tiers 1 and 2 exclude (`-l SyncTest`: ADR-017's actor choreography, with
+  # timeouts under CI load, also in instrumented runs). Without this job a sync regression merges green and shows only in the
   # nightly's Tier 3. It is deliberately not in the `test` aggregator's `needs`: it is a check of its own, which the
   # repository owner makes required or not. The `src/it` SyncTest suites bind real ports and stay in the nightly.
   sync-tests:

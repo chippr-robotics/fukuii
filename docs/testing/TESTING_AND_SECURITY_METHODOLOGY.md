@@ -28,7 +28,7 @@ themselves, step by step, are in [CI/CD](../development/ci-cd.md); the design an
 |------|-----------|--------|
 | Every PR into `staging` that changes code | Build and `formatCheck` (scalafmt, scalafix); Tier 1 in four shards; the sync suites (`testSync`, B-1169); the differentials whose subjects the PR touches; Semgrep (new findings only), the CBOM drift check and the probe self-test when their paths change; dependency review | The merge, for the checks `gates.yml` marks required |
 | Every push to `staging` | Tier 1 again; the full Semgrep scan into code scanning (when Scala or the rules changed); coverage (informational); dependency graph submission | Nothing; a red push is shown in the next nightly verdict |
-| PRs into `main` (promotion) and `develop` | Tier 2 (`testStandard`) and coverage as well; `testSync`; on `main`, the Hive subsets, EEST for the ETH forks and SNAP SyncTest (the allow-list job, off staging PRs since B-1053) | The promotion |
+| PRs into `main` (promotion) and `develop` | Tier 2 (`testStandard`) and coverage as well; on `main`, `testSync`, the Hive subsets, EEST for the ETH forks and SNAP SyncTest (the allow-list job, off staging PRs since B-1053) | The promotion |
 | Nightly, 03:30 UTC, when `staging` has moved | Tier 3; the ethereum/tests corpora and full differentials; scapegoat; the SBOM and CBOM; image builds with a Trivy scan; then the verdict. The hostile-input probes no longer run nightly (B-1053); run them locally | Publication of the nightly (see below) |
 | Weekly | Dependency check (Monday) | Nothing directly |
 | By hand, before a release | The full Hive pass (`hive-full.yml`, about 150 runner-hours) | Nothing directly |
