@@ -63,10 +63,11 @@ object ProgramState:
   *   program constants
   * @param gas
   *   current gas for the execution. LIVE since spec 039 S1, as `pc` is: an instruction that only changes the stack
-  *   advances both in place (`advanceInPlace`, `jumpInPlace`) and returns this same state, so no state is built for
-  *   it. A `copy` reads both when it is made, so it is a snapshot of them: code that needs the pre-instruction `pc` or
-  *   `gas` after `execute` reads them, or copies the state, first (specs/039-evm-frame-hot-path/contracts/live-pc-gas.md).
-  *   Nothing but those two methods assigns either (`LivePcGasRatchetSpec`).
+  *   advances both in place (`advanceInPlace`, `jumpInPlace`) and returns this same state, so no state is built for it.
+  *   A `copy` reads both when it is made, so it is a snapshot of them: code that needs the pre-instruction `pc` or
+  *   `gas` after `execute` reads them, or copies the state, first
+  *   (specs/039-evm-frame-hot-path/contracts/live-pc-gas.md). Nothing but those two methods assigns either
+  *   (`LivePcGasRatchetSpec`).
   * @param world
   *   world state
   * @param addressesToDelete
@@ -317,8 +318,8 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     * changes the stack (in place) and moves the program counter (see `StackOnlyOp` in OpCode.scala). It assigns `pc`
     * and `gas` and returns THIS state (spec 039 S1).
     *
-    * Only for a path that does not halt, and last on it: after the stack effect and every check, both of which read
-    * the `pc` and `gas` from before the instruction (contracts/live-pc-gas.md §2, §3). An error path returns
+    * Only for a path that does not halt, and last on it: after the stack effect and every check, both of which read the
+    * `pc` and `gas` from before the instruction (contracts/live-pc-gas.md §2, §3). An error path returns
     * `withError(...)`, a copy, and leaves this state's `pc` and `gas` as they were.
     */
   private[vm] def advanceInPlace(pcIncrement: Int, gasSpent: BigInt): ProgramState[W, S] =

@@ -16,8 +16,8 @@ import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.vm.MockWorldState.*
 
-/** Spec 039 S1 (FR-004, FR-006, FR-007, FR-008; contracts/live-pc-gas.md §2 to §5): the instructions that advance
-  * `pc` and `gas` on the state they run on, on the fifteen chains of the step-digest corpus.
+/** Spec 039 S1 (FR-004, FR-006, FR-007, FR-008; contracts/live-pc-gas.md §2 to §5): the instructions that advance `pc`
+  * and `gas` on the state they run on, on the fifteen chains of the step-digest corpus.
   *
   * For each of them, where it completes: it returns the state it was given, with the `pc` and gas the copying
   * transition gave, a copy taken before kept its own, and the frame's memory and block-access recorder are as they
@@ -42,7 +42,8 @@ class InPlaceInstructionSpec extends AnyFunSuite with Matchers:
   private def code(op: OpCode, immediate: Int): ByteString =
     ByteString(op.code, immediate.toByte) ++ ByteString(Array.fill[Byte](Dest - 2)(0)) ++ ByteString(JUMPDEST.code)
 
-  private val chains: Seq[ExecPathCorpus.Chain] = ExecPathCorpus.chains ++ Seq(ExecPathCorpus.stinger, ExecPathCorpus.bogota)
+  private val chains: Seq[ExecPathCorpus.Chain] =
+    ExecPathCorpus.chains ++ Seq(ExecPathCorpus.stinger, ExecPathCorpus.bogota)
 
   /** Sixteen bytes that no instruction here may change. */
   private val Marker: ByteString = ByteString((1 to 16).map(_.toByte).toArray)
@@ -107,7 +108,11 @@ class InPlaceInstructionSpec extends AnyFunSuite with Matchers:
       (st.pc, out.error) shouldBe ((1, None))
     }
 
-    test(s"$chain: an in-place instruction that halts returns another state and leaves its own alone", UnitTest, VMTest) {
+    test(
+      s"$chain: an in-place instruction that halts returns another state and leaves its own alone",
+      UnitTest,
+      VMTest
+    ) {
       def halts(op: OpCode, what: String, st: PS, error: ProgramError => Boolean): Unit =
         withClue(s"$op, $what: ") {
           val (pc, gas) = (st.pc, st.gas)
@@ -137,7 +142,12 @@ class InPlaceInstructionSpec extends AnyFunSuite with Matchers:
       for op <- ops.collect { case i: ImmediateStackOp => i } do
         // 0x5b is in the range EIP-8024 forbids, so that no immediate reads as a JUMPDEST
         halts(op, "forbidden immediate", frame(chain, op, 0x5b, deep), _ == InvalidOpCode(op.code))
-        halts(op, "stack too shallow for its immediate", frame(chain, op, validImmediate(chain, op), Stack.of(UInt256.One)), _ => true)
+        halts(
+          op,
+          "stack too shallow for its immediate",
+          frame(chain, op, validImmediate(chain, op), Stack.of(UInt256.One)),
+          _ => true
+        )
       count should be >= 200
     }
 
@@ -181,8 +191,9 @@ class InPlaceInstructionSpec extends AnyFunSuite with Matchers:
       override protected val log: scalalogging.Logger = logger
     val (config, header) = ethOsaka
     // PUSH1 6, JUMP, 3 skipped bytes, JUMPDEST, PUSH1 1, PUSH1 2, ADD, GAS, STOP
-    val program = ByteString(PUSH1.code, 6, JUMP.code, 0, 0, 0, JUMPDEST.code, PUSH1.code, 1, PUSH1.code, 2, ADD.code) ++
-      ByteString(GAS.code, STOP.code)
+    val program =
+      ByteString(PUSH1.code, 6, JUMP.code, 0, 0, 0, JUMPDEST.code, PUSH1.code, 1, PUSH1.code, 2, ADD.code) ++
+        ByteString(GAS.code, STOP.code)
     val out = vm.exec(state(config, header, gas = 100, code = program))
     out.error shouldBe None
     // "op={} pc={} depth={} gasUsed={} gas={} stack={}": the op, the pc after it, the depth, its gas, the gas left

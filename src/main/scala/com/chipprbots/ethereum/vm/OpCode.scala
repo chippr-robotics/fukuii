@@ -448,8 +448,8 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
 
   /** Runs the instruction and charges its execution gas: `exec(state).spendGas(gas)`.
     *
-    * [[StackOnlyOp]], JUMP, JUMPI and the EIP-8024 instructions override this to reach the very same `pc` and gas
-    * with no new state: they advance both on `state` and return it (spec 039 S1, `ProgramState.advanceInPlace`). The
+    * [[StackOnlyOp]], JUMP, JUMPI and the EIP-8024 instructions override this to reach the very same `pc` and gas with
+    * no new state: they advance both on `state` and return it (spec 039 S1, `ProgramState.advanceInPlace`). The
     * composed form copies the 28-field `ProgramState` twice per step, `step`/`goto` then `spendGas`, and on the stack
     * and arithmetic instructions those copies were the largest single cost of interpretation.
     */
@@ -512,8 +512,8 @@ sealed trait ConstGas:
   * `stackEffect(state)` then `step(pcIncrement)`, and `execAndSpendGas` is that followed by `spendGas(gas)` — the
   * default composition — with no new state: since spec 039 S1 it advances `pc` and `gas` on the state it was given and
   * returns that state (`ProgramState.advanceInPlace`). `stackEffect` runs first and sees the state from before the
-  * instruction, gas included, exactly as `exec` did (GAS pushes the pre-charge gas minus its own cost; PC and PUSHn read
-  * the pre-instruction `pc`).
+  * instruction, gas included, exactly as `exec` did (GAS pushes the pre-charge gas minus its own cost; PC and PUSHn
+  * read the pre-instruction `pc`).
   *
   * A `StackOnlyOp` therefore has no state-gas delta in any fork (`OpCode.execute` rebuilds from the pre-instruction
   * state on that arm) and touches nothing but the stack, `pc` and gas: `InPlaceInstructionSpec`,

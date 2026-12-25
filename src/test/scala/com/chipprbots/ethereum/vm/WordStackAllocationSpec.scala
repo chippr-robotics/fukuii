@@ -170,7 +170,10 @@ class WordStackAllocationSpec extends AnyFunSuite:
     for k <- 0 until 3 do
       val out = pass(k).asInstanceOf[PS]
       assert(out eq st, "each step returns the state it ran on")
-      assert(out.error.isEmpty && out.pc == 5 && st.stack.size == 1, s"pc ${out.pc}, ${out.error}, ${st.stack.size} words")
+      assert(
+        out.error.isEmpty && out.pc == 5 && st.stack.size == 1,
+        s"pc ${out.pc}, ${out.error}, ${st.stack.size} words"
+      )
     // back to pc 0 for the copies, which all start where `st` is
     st.jumpInPlace(0, BigInt(0))
     val copied = bytesPerCall(copying(st, ops), Ops)

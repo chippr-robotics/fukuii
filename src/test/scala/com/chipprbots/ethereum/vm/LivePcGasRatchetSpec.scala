@@ -30,7 +30,8 @@ import com.chipprbots.ethereum.testing.Tags.*
 class LivePcGasRatchetSpec extends AnyFunSuite with Matchers:
 
   private val setters = Seq("gas_$eq", "pc_$eq")
-  private val mainClasses: Path = Paths.get(classOf[ProgramState[?, ?]].getProtectionDomain.getCodeSource.getLocation.toURI)
+  private val mainClasses: Path =
+    Paths.get(classOf[ProgramState[?, ?]].getProtectionDomain.getCodeSource.getLocation.toURI)
   private val programStateClass = "com/chipprbots/ethereum/vm/ProgramState.class"
 
   private def classFiles: Seq[Path] =
@@ -71,7 +72,13 @@ class LivePcGasRatchetSpec extends AnyFunSuite with Matchers:
     assume(javap.isPresent, "javap is not available in this JVM (a JRE): the check runs on a JDK, as CI's is")
     val out = new StringWriter
     val err = new StringWriter
-    val rc = javap.get.run(new PrintWriter(out), new PrintWriter(err), "-c", "-p", mainClasses.resolve(programStateClass).toString)
+    val rc = javap.get.run(
+      new PrintWriter(out),
+      new PrintWriter(err),
+      "-c",
+      "-p",
+      mainClasses.resolve(programStateClass).toString
+    )
     withClue(err.toString)(rc shouldBe 0)
 
     val write = """(putfield\s.*//\s*Field (gas|pc):)|(invoke\w+\s.*//\s*Method (gas|pc)_\$eq:)""".r
@@ -93,13 +100,22 @@ class LivePcGasRatchetSpec extends AnyFunSuite with Matchers:
     names should contain("jumpInPlace")
   }
 
-  test("only the stack-only instructions, JUMP, JUMPI and the immediate stack instructions advance in place", UnitTest, VMTest) {
+  test(
+    "only the stack-only instructions, JUMP, JUMPI and the immediate stack instructions advance in place",
+    UnitTest,
+    VMTest
+  ) {
     val mutators = Seq("advanceInPlace", "jumpInPlace")
     val callers = (for
       file <- classFiles
       bytes = Files.readAllBytes(file)
       if mutators.exists(hasUtf8Constant(bytes, _))
-    yield mainClasses.relativize(file).toString.replace('\\', '/').stripPrefix("com/chipprbots/ethereum/vm/").stripSuffix(".class")).toSet
+    yield mainClasses
+      .relativize(file)
+      .toString
+      .replace('\\', '/')
+      .stripPrefix("com/chipprbots/ethereum/vm/")
+      .stripSuffix(".class")).toSet
     // FR-004. A new caller is a new in-place instruction: it needs the rules of contracts/live-pc-gas.md §3 and §5,
     // rows in InPlaceInstructionSpec, and a review by beacon and forge.
     callers shouldBe Set("ProgramState", "StackOnlyOp", "JUMP$", "JUMPI$", "ImmediateStackOp")
@@ -116,7 +132,7 @@ class LivePcGasRatchetSpec extends AnyFunSuite with Matchers:
       cls = Class.forName(name, false, loader)
       if tracerType.isAssignableFrom(cls) && cls != tracerType
     yield cls
-    tracers.map(_.getSimpleName) should contain allOf ("StructLogTracer", "CallTracer", "VmTracer", "PrestateTracer")
+    (tracers.map(_.getSimpleName) should contain).allOf("StructLogTracer", "CallTracer", "VmTracer", "PrestateTracer")
     // A tracer's own nested classes and companion as well (`VmTracer$VmOp`): a state kept in a record a tracer keeps
     // is a state kept. A state captured by a closure is not a field and is not seen here.
     val nested = for
@@ -130,5 +146,7 @@ class LivePcGasRatchetSpec extends AnyFunSuite with Matchers:
       field <- cls.getDeclaredFields.toSeq
       if field.getGenericType.getTypeName.contains("ProgramState")
     yield s"${cls.getName}.${field.getName}: ${field.getGenericType.getTypeName}"
-    withClue("a tracer reads what it needs inside the hook (spec 039 contracts/live-pc-gas.md §4): ")(holders shouldBe empty)
+    withClue("a tracer reads what it needs inside the hook (spec 039 contracts/live-pc-gas.md §4): ")(
+      holders shouldBe empty
+    )
   }

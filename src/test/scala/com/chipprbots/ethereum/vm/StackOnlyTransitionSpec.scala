@@ -14,8 +14,8 @@ import Fixtures.blockchainConfig
 /** The in-place transitions that the stack-only instructions and JUMP/JUMPI use, against the two-step composition they
   * replace (`step`/`goto`, then `spendGas`). Since spec 021 S3 the stack changes in place, so the transitions do not
   * carry it; since spec 039 S1 they build no state either: they advance `pc` and `gas` on the state they are given and
-  * return it (specs/039-evm-frame-hot-path/contracts/live-pc-gas.md). So each test works out what it expects, and
-  * takes its copy, BEFORE the transition, and then checks three things: the result is the same object, it equals the
+  * return it (specs/039-evm-frame-hot-path/contracts/live-pc-gas.md). So each test works out what it expects, and takes
+  * its copy, BEFORE the transition, and then checks three things: the result is the same object, it equals the
   * composition, and a copy taken before kept its own `pc` and `gas`.
   *
   * The per-instruction results themselves are pinned by OpCodeFunSpec (every field but gas) and OpCodeGasSpec (gas),
@@ -48,7 +48,11 @@ class StackOnlyTransitionSpec extends AnyFunSuite with Matchers with ScalaCheckP
     }
   }
 
-  test("step, goto and spendGas still return a new state and leave the one they were called on alone", UnitTest, VMTest) {
+  test(
+    "step, goto and spendGas still return a new state and leave the one they were called on alone",
+    UnitTest,
+    VMTest
+  ) {
     forAll(getProgramStateGen(), Gen.choose(0, 33), gasGen) { (state, n, gas) =>
       val (pc, left) = (state.pc, state.gas)
       for out <- Seq(state.step(n), state.goto(n), state.spendGas(gas)) do (out eq state) shouldBe false
