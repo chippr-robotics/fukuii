@@ -236,18 +236,16 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
         .status shouldBe Valid
 
     /** engine_forkchoiceUpdated(head), with payload attributes for a child of `head` when asked; the answer. */
-    def fcu(head: Block, withAttributes: Boolean): ForkchoiceUpdatedResponse =
+    def fcu(head: Block, withAttributes: Boolean, finalized: ByteString = zero32): ForkchoiceUpdatedResponse =
       engineApi
         .forkchoiceUpdated(
-          ForkChoiceState(head.hash.value, zero32, zero32),
+          ForkChoiceState(head.hash.value, finalized, finalized),
           Option.when(withAttributes)(attrs(head.header, randao = 0x0d))
         )
         .unsafeRunSync()
         .getOrElse(fail("forkchoiceUpdated answered an error"))
 
-    /** The canonical-head write itself — what forkchoiceUpdated calls once it adopts a head — for heads the engine API
-      * does not move to (an ancestor of the canonical head).
-      */
+    /** The canonical-head write itself: what forkchoiceUpdated calls once it adopts a head. */
     def makeHead(head: Block): Unit =
       forkChoiceManager.applyForkChoiceState(ForkChoiceState(head.hash.value, zero32, zero32)) shouldBe Right(())
 
@@ -395,12 +393,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
     */
   "engine_forkchoiceUpdated to a lower head" should {
 
-    // The hash layout's: on the unified layout no fork choice moves the head down to an ancestor, by any write
-    "delete the index entries above an ancestor made the head" taggedAs (UnitTest, ConsensusTest) in new Setup
-      with EphemOnTheHashLayout:
-      // The canonical-head write itself. engine_forkchoiceUpdated no longer moves the head to an ancestor (see
-      // "engine_forkchoiceUpdated to an ancestor of the canonical head"), but the write it calls must still leave the
-      // index exactly the head's ancestry when the head it is given lies below the old one.
+    "delete the index entries above an ancestor made the head" taggedAs (UnitTest, ConsensusTest) in new Setup:
       block2 // canonical genesis <- block1 <- block2, head block2
       makeHead(block1)
 
@@ -550,12 +543,11 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
     "stop reporting a transaction as included once the only block carrying it leaves the chain" taggedAs (
       UnitTest,
       ConsensusTest
-    ) in new Setup with EphemOnTheHashLayout: // a move down to an ancestor, which the unified layout does not make
+    ) in new Setup:
       val head = block2 // builds the chain first: the lookup below must see block2 already imported
       reportedBlockOf(tx1) shouldBe Some(head.hash.value)
 
-      // Rewind: block2, the only block carrying tx1, is dropped. Through the canonical-head write itself, as
-      // engine_forkchoiceUpdated no longer rewinds to an ancestor; a reorganisation to a sibling drops it the same way
+      // Rewind: block2, the only block carrying tx1, is dropped. A reorganisation to a sibling drops it the same way
       // (next case).
       makeHead(block1)
 
@@ -589,21 +581,15 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
       )
   }
 
-  /** execution-apis paris.md engine_forkchoiceUpdatedV1 point 2, carried into V2/V3: "Client software MAY skip an
-    * update of the forkchoice state and MUST NOT begin a payload build process if forkchoiceState.headBlockHash
-    * references a VALID ancestor of the head of canonical chain … In the case of such an event, client software MUST
-    * return {payloadStatus: {status: VALID, latestValidHash: forkchoiceState.headBlockHash, validationError: null},
-    * payloadId: null}."
-    *
-    * go-ethereum v1.16 — the version hive's engine simulator is built on — takes the skip ("Ignoring beacon update to
-    * old head"): it answers before the head, safe/finalized or payload building are touched.
-    *
-    * The defect: we rewound the head to the ancestor, deleting the index and the transaction lookups above it, and,
-    * given payload attributes, built a payload on it and returned its id.
+  /** execution-apis paris.md engine_forkchoiceUpdatedV1 point 2 lets a client skip an update, and begin no payload
+    * build, only for a VALID ancestor of the latest known FINALIZED block; go-ethereum skips no other. A consensus
+    * client that takes a late block off the chain names its parent, with the attributes of the payload it proposes
+    * there (B-1177). The rest of the rule (the 32-block bound, a head no fork choice set, a restart) is in
+    * `HeadMoveOnTheChainSpec`.
     */
   "engine_forkchoiceUpdated to an ancestor of the canonical head" should {
 
-    "answer VALID for it with no payloadId, and leave the head, the index and the lookups alone" taggedAs (
+    "make it the head, and leave the index and the lookups exactly its ancestry's" taggedAs (
       UnitTest,
       ConsensusTest
     ) in new Setup:
@@ -612,27 +598,49 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
 
       response.payloadStatus shouldBe PayloadStatusV1(Valid, latestValidHash = Some(block1.hash.value))
       response.payloadId shouldBe None
-      blockchainReader.getBestBlockNumber shouldBe BigInt(2)
-      canonicalAt(2) shouldBe Some(block2.hash)
-      lookupOf(tx1) shouldBe Some(block2.hash.value)
+      blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(block1.hash)
+      canonicalAt(1) shouldBe Some(block1.hash)
+      canonicalAt(2) shouldBe None
+      lookupOf(tx0) shouldBe Some(block1.hash.value)
+      lookupOf(tx1) shouldBe None
 
-    "not begin a payload build for it, even with payload attributes" taggedAs (UnitTest, ConsensusTest) in new Setup:
+    "build a payload on it with payload attributes" taggedAs (UnitTest, ConsensusTest) in new Setup:
       block2
-      val poolReadsBefore = poolQueries.get
       val response: ForkchoiceUpdatedResponse = fcu(block1, withAttributes = true)
 
       response.payloadStatus shouldBe PayloadStatusV1(Valid, latestValidHash = Some(block1.hash.value))
-      response.payloadId shouldBe None
-      withClue("a payload build begins by reading the pool: ")(poolQueries.get shouldBe poolReadsBefore)
-      blockchainReader.getBestBlockNumber shouldBe BigInt(2)
+      response.payloadId should not be empty
+      val built: Block = engineApi.getPayload(response.payloadId.get).unsafeRunSync().fold(fail(_), identity)
+      built.header.parentHash shouldBe block1.hash
+      built.header.number shouldBe block2.header.number
+      blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(block1.hash)
 
+    // With no block finalized genesis is an ancestor like any other, as in go-ethereum, within the 32-block bound
     "treat genesis as such an ancestor too" taggedAs (UnitTest, ConsensusTest) in new Setup:
       block2
       val response: ForkchoiceUpdatedResponse = fcu(Block(genesisHeader, BlockBody(Nil, Nil)), withAttributes = true)
 
       response.payloadStatus shouldBe PayloadStatusV1(Valid, latestValidHash = Some(genesisHeader.hash.value))
+      response.payloadId should not be empty
+      blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(genesisHeader.hash)
+      canonicalAt(1) shouldBe None
+      canonicalAt(2) shouldBe None
+
+    "answer VALID below the finalized block with no payloadId, begin no build, and leave the head, the index and the lookups alone" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new Setup:
+      fcu(block2, withAttributes = false, finalized = block1.hash.value).payloadStatus.status shouldBe Valid
+      val poolReadsBefore = poolQueries.get
+      val response: ForkchoiceUpdatedResponse = fcu(Block(genesisHeader, BlockBody(Nil, Nil)), withAttributes = true)
+
+      response.payloadStatus shouldBe PayloadStatusV1(Valid, latestValidHash = Some(genesisHeader.hash.value))
       response.payloadId shouldBe None
-      blockchainReader.getBestBlockNumber shouldBe BigInt(2)
+      withClue("a payload build begins by reading the pool: ")(poolQueries.get shouldBe poolReadsBefore)
+      blockchainReader.getBestBlockHeader.map(_.hash) shouldBe Some(block2.hash)
+      canonicalAt(1) shouldBe Some(block1.hash)
+      canonicalAt(2) shouldBe Some(block2.hash)
+      lookupOf(tx1) shouldBe Some(block2.hash.value)
 
     "still build on the canonical head itself" taggedAs (UnitTest, ConsensusTest) in new Setup:
       block2
