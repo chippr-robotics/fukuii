@@ -17,6 +17,7 @@ import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporterSpec.Fixe
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
+import com.chipprbots.ethereum.db.components.HashLayoutStorages
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.components.Storages.DefaultStorages
 import com.chipprbots.ethereum.db.dataSource.DataUpdate
@@ -85,7 +86,7 @@ class CheckpointImporterSpec extends AnyWordSpec with Matchers with EitherValues
           with CheckpointImporterSpec.FixedDataSource(ds)
           with LocalPruningConfigBuilder
           with CheckpointImporterSpec.FixedPruningMode(InMemoryPruning(10))
-          with Storages.DefaultStorages
+          with HashLayoutStorages
           with com.chipprbots.ethereum.TestInstanceConfigProvider
 
       importer(inMemory, trust).importFromStream(new ByteArrayInputStream(bytes)).value

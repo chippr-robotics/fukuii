@@ -14,6 +14,7 @@ import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
+import com.chipprbots.ethereum.db.components.HashLayoutStorages
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.storage.RefCountTrust
 import com.chipprbots.ethereum.db.storage.pruning.BasicPruning
@@ -115,7 +116,7 @@ class CheckpointSharedNodePruneSpec extends AnyWordSpec with Matchers with Eithe
     val targetStorages: EphemDataSourceComponent & TargetPruning & Storages.DefaultStorages =
       new EphemDataSourceComponent
         with TargetPruning
-        with Storages.DefaultStorages
+        with HashLayoutStorages
         with com.chipprbots.ethereum.TestInstanceConfigProvider
 
     val sourceWriter: BlockchainWriter = BlockchainWriter(sourceStorages.storages)

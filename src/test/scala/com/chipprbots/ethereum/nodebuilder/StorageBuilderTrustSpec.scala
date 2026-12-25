@@ -45,6 +45,8 @@ class StorageBuilderTrustSpec extends AnyFlatSpec with Matchers:
       .getConfig("fukuii")
       .withValue("blockchains.network", ConfigValueFactory.fromAnyRef(network))
       .withValue("db.rocksdb.path", ConfigValueFactory.fromAnyRef(dir.toString))
+      // the hash-keyed store, whose prune this is about
+      .withValue("state.path-live", ConfigValueFactory.fromAnyRef(false))
       .withValue("pruning.mode", ConfigValueFactory.fromAnyRef("basic"))
       .withValue("pruning.history", ConfigValueFactory.fromAnyRef(history))
     val builder = new StorageBuilder with InstanceConfigProvider:

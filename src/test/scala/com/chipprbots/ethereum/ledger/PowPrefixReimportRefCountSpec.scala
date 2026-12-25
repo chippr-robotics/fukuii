@@ -16,6 +16,7 @@ import com.chipprbots.ethereum.consensus.Consensus.*
 import com.chipprbots.ethereum.consensus.ConsensusImpl
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.components.DataSourceComponent
+import com.chipprbots.ethereum.db.components.HashLayoutStorages
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
@@ -88,7 +89,7 @@ class PowPrefixReimportRefCountSpec extends AnyFlatSpec with Matchers with Befor
     val comp: RocksDataSourceComponent & BasicPruningBuilder & Storages.DefaultStorages =
       new RocksDataSourceComponent
         with BasicPruningBuilder
-        with Storages.DefaultStorages
+        with HashLayoutStorages
         with com.chipprbots.ethereum.TestInstanceConfigProvider
     val bs = comp.storages
     bs.appStateStorage.markRefCountsExact().commit() // #1692: a fresh datadir, as the genesis load stamps it

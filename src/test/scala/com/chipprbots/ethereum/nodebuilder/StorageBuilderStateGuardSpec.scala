@@ -125,10 +125,8 @@ class StorageBuilderStateGuardSpec extends AnyFlatSpec with Matchers:
       finally deleteTree(dir)
     }
 
-  "An instance with the guard on, in a process whose own configuration has it off" should
+  "An instance with the guard on" should
     "hold the position store and advertise SNAP" taggedAs (UnitTest, DatabaseTest) in {
-      // the process-wide configuration, which the storages read before
-      StateLayoutConfig.pathLive shouldBe false
       instance(guard = true) { node =>
         node.storagesInstance.storages.pathStateStorage shouldBe defined
         // since C5a part 10 (the user's decision of 2026-11-17): it follows the head from its hand-off, and the
@@ -137,15 +135,15 @@ class StorageBuilderStateGuardSpec extends AnyFlatSpec with Matchers:
       }
     }
 
-  "An instance with the guard off" should "hold no position store and advertise SNAP" taggedAs (
-    UnitTest,
-    DatabaseTest
-  ) in {
-    instance(guard = false) { node =>
-      node.storagesInstance.storages.pathStateStorage shouldBe None
-      node.instanceConfig.supportedCapabilities should contain(Capability.SNAP1)
+  "An instance with the guard off, in a process whose own configuration has it on" should
+    "hold no position store and advertise SNAP" taggedAs (UnitTest, DatabaseTest) in {
+      // the process-wide configuration, which the storages read before
+      StateLayoutConfig.pathLive shouldBe true
+      instance(guard = false) { node =>
+        node.storagesInstance.storages.pathStateStorage shouldBe None
+        node.instanceConfig.supportedCapabilities should contain(Capability.SNAP1)
+      }
     }
-  }
 
   // Spec 018 Track C, C3c: `test_setChainParams` sets a chain on a datadir that held another, and the state of that
   // one is destroyed first. Only the position store of a node in test mode does that.

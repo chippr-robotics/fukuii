@@ -37,7 +37,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
 import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.blockchain.sync.snap.SyncProgressMonitor
 import com.chipprbots.ethereum.consensus.pow.validators.PoWBlockHeaderValidator
-import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
@@ -45,6 +44,8 @@ import com.chipprbots.ethereum.db.storage.FlatSlotStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.domain.Account
+import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHeader
@@ -53,8 +54,8 @@ import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.Difficulty
 import com.chipprbots.ethereum.domain.TrieRoot
-import com.chipprbots.ethereum.mpt.LeafNode
-import com.chipprbots.ethereum.mpt.MptTraversals
+import com.chipprbots.ethereum.domain.UInt256
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.RemoteStatus
@@ -286,22 +287,20 @@ class PivotSelectorSpec extends AnyFlatSpec with Matchers:
         (t.key, t.msg.asInstanceOf[Command], t.delay)
       }
 
-    /** Stores a block 0 as the best block (B-656): its weight, and, with `withState`, a state root node the store
-      * holds, so that regular sync could build on it.
+    /** Stores a block 0 as the best block (B-656): its weight, and, with `withState`, its state (one account) as the
+      * state the node holds, so that regular sync could build on it.
       */
     def storeHead(withState: Boolean = true): Block =
-      val node = MptTraversals.encodeNode(
-        LeafNode(ByteString(Array.fill[Byte](4)(1.toByte)), ByteString(Array.fill[Byte](40)(2.toByte)))
+      val root = ByteString(
+        MerklePatriciaTrie[Address, Account](chain.scratchState)(using
+          Address.hashedAddressEncoder,
+          Account.accountSerializer
+        ).put(Address(1), Account(UInt256(0), UInt256(2))).getRootHash
       )
-      val root = ByteString(kec256(node))
-      if withState then chain.storagesInstance.storages.stateStorage.saveNode(root, node, 0)
       val head = Block(Fixtures.Blocks.Genesis.header.copy(stateRoot = TrieRoot(root)), BlockBody.empty)
-      chain.blockchainWriter.save(
-        head,
-        Nil,
-        ChainWeight.totalDifficultyOnly(head.header.difficulty.value),
-        saveAsBestBlock = true
-      )
+      val weight = ChainWeight.totalDifficultyOnly(head.header.difficulty.value)
+      if withState then chain.holdState(head, weight)
+      else chain.blockchainWriter.save(head, Nil, weight, saveAsBestBlock = true)
       head
 
   private def peer(id: String, best: BigInt, snap: Boolean = true): (PeerId, PeerListSupportNg.PeerWithInfo) =

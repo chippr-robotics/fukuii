@@ -32,6 +32,7 @@ import com.chipprbots.ethereum.blockchain.sync.regular.BlockBroadcast
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockBroadcast.BlockToBroadcast
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockBroadcasterActor
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockBroadcasterActor.BroadcastBlock
+import com.chipprbots.ethereum.db.components.HashLayoutStorages
 import com.chipprbots.ethereum.db.components.RocksDbDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
@@ -138,7 +139,7 @@ abstract class CommonFakePeer(
   lazy val storagesInstance: RocksDbDataSourceComponent & LocalPruningConfigBuilder & Storages.DefaultStorages =
     new RocksDbDataSourceComponent
       with LocalPruningConfigBuilder
-      with Storages.DefaultStorages
+      with HashLayoutStorages
       with com.chipprbots.ethereum.TestInstanceConfigProvider:
       override lazy val dataSource: RocksDbDataSource =
         RocksDbDataSource(getRockDbTestConfig(tempDir.toAbsolutePath.toString), Namespaces.nsSeq)

@@ -13,6 +13,7 @@ import org.bouncycastle.util.encoders.Hex
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
+import com.chipprbots.ethereum.db.components.HashLayoutStorages
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
 import com.chipprbots.ethereum.db.storage.pruning.ArchivePruning
@@ -68,7 +69,7 @@ object CheckpointV2Fixtures:
     val storages: EphemDataSourceComponent & ArchivePruningConfig & Storages.DefaultStorages =
       new EphemDataSourceComponent
         with ArchivePruningConfig
-        with Storages.DefaultStorages
+        with HashLayoutStorages
         with com.chipprbots.ethereum.TestInstanceConfigProvider
     val writer: BlockchainWriter = BlockchainWriter(storages.storages)
     val reader: BlockchainReader = BlockchainReader(storages.storages)

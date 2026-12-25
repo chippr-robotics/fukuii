@@ -16,6 +16,7 @@ import com.chipprbots.ethereum.consensus.Consensus.*
 import com.chipprbots.ethereum.consensus.ConsensusImpl
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.components.DataSourceComponent
+import com.chipprbots.ethereum.db.components.HashLayoutStorages
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
@@ -86,7 +87,7 @@ class ImportBatchAtomicitySpec extends AnyFlatSpec with Matchers with MockFactor
     val comp: KillableDataSourceComponent & BasicPruningBuilder & Storages.DefaultStorages =
       new KillableDataSourceComponent
         with BasicPruningBuilder
-        with Storages.DefaultStorages
+        with HashLayoutStorages
         with com.chipprbots.ethereum.TestInstanceConfigProvider
     val ds: KillableDataSource = comp.dataSource
     val bs = comp.storages

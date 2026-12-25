@@ -10,6 +10,7 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.components.DataSourceComponent
+import com.chipprbots.ethereum.db.components.HashLayoutStorages
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.DataSource
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
@@ -53,7 +54,7 @@ class EthProofOfDestroyedAccountSpec extends AnyFlatSpec with Matchers with Arch
       )
       chain.foreach(txs => net.commit(txs*))
 
-      val stores = new Over(EphemDataSource()) with Storages.DefaultStorages
+      val stores = new Over(EphemDataSource()) with HashLayoutStorages
       val storages = stores.storages
       val reader = new BlockchainReader(
         storages.blockHeadersStorage,

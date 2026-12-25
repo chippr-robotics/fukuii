@@ -24,7 +24,7 @@ class StateConfigSpec extends AnyFlatSpec with Matchers:
 
   "The state configuration" should "load every key with the default the node ships" taggedAs UnitTest in {
     val config = StateConfig(fukuii())
-    config.pathLive shouldBe false
+    config.pathLive shouldBe true
     config.pruning shouldBe StateConfig.Pruning(Mode.Basic, 64)
     config.changeset shouldBe StateConfig.Changeset(maxEntriesPerOwnerDelete = 1000000L, maxRecordBytes = 268435456L)
     config.retention shouldBe StateConfig.Retention(finalityMargin = 16, maxBlocks = 512, withoutFinality = 512)

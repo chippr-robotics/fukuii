@@ -24,6 +24,7 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.*
 import com.chipprbots.ethereum.blockchain.sync.snap.SyncProgressMonitor
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
+import com.chipprbots.ethereum.db.components.HashLayoutStorages
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdate
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
@@ -94,7 +95,7 @@ private class RecordingChain(mode: PruningMode = ArchivePruning) extends EphemBl
       with RecordingStore
       with LocalPruningConfigBuilder
       with FixedPruningMode(mode)
-      with Storages.DefaultStorages
+      with HashLayoutStorages
       with com.chipprbots.ethereum.TestInstanceConfigProvider
 
   def recording: RecordingDataSource = storagesInstance.dataSource.asInstanceOf[RecordingDataSource]

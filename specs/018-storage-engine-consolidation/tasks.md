@@ -996,13 +996,13 @@ publish reached it: the healed-node flush buffer and its tickets, the corrupt-en
    hash store. A CI probe that only flipped the default failed 956 tests in 147 suites
    (`inspect-plflip/*-failed-suites.txt` on dev-node); that list is the worklist. Migrate them, then drop the pins, then
    the key.
-   **Done so far (2026-12-24):** the shared fixture, `EphemBlockchainTestSetup`, and the ledger suites run on the unified
-   layout. What is left mixes in `EphemOnTheHashLayout`, so `grep -rl EphemOnTheHashLayout src/test` is the list now; the
-   pins still stand for suites that build storages of their own. In `ledger/`: `ImportBatchAtomicitySpec`,
-   `EngineReorgRefCountSpec`, `PowPrefixReimportRefCountSpec`, `SyncForkRewindRefCountSpec`, `DesignatedPrefixPruningSpec`
-   and `BlockImportGateSpec` build a reference-counted store by hand and stay until T280. Before they go, each outcome
-   that is not a count (a batch that stops leaves no part of a block; a stored block has its state) needs a case on the
-   unified layout.
+   **Done (2026-12-25):** the shared fixture, `EphemBlockchainTestSetup`, and the suites on it run on the unified layout,
+   and neither `application.conf` pins the key. What still runs on the hash store says so itself: `grep -rlE
+   "EphemOnTheHashLayout|HashLayoutStorages|statePathLive: Boolean = false" src/test src/it` is the list: sync
+   suites whose code still reads the hash store, comparisons of the two layouts, and cases of the hash layout's own. In
+   `ledger/`: `ImportBatchAtomicitySpec`, `EngineReorgRefCountSpec`, `PowPrefixReimportRefCountSpec`,
+   `SyncForkRewindRefCountSpec`, `DesignatedPrefixPruningSpec` and `BlockImportGateSpec` build a reference-counted store by hand and stay until T280. Before they go, each outcome that is not a count (a batch
+   that stops leaves no part of a block; a stored block has its state) needs a case on the unified layout.
 2. **No caller in a node**, only in specs on the pinned layout: `RefCountTrust.withdrawAtSnapStart` and
    `withdrawAtPathPublish`; `SnapFinalization.finishOnTheHashLayout` (the `handoff = None` side); `StorageRecoveryActor`'s
    hash-layout body; `StateIngest.trieStore` and `getOrCreateMptStorage`.

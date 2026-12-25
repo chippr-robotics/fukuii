@@ -160,7 +160,8 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
           with LocalPruningConfigBuilder
           with BasicPruningConfig
           with Storages.DefaultStorages
-          with TestInstanceConfigProvider
+          with TestInstanceConfigProvider:
+          override protected def statePathLive: Boolean = guard
       else
         new ArmedDataSourceComponent
           with LocalPruningConfigBuilder

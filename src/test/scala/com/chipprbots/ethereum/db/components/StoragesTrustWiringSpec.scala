@@ -37,7 +37,7 @@ class StoragesTrustWiringSpec extends AnyFlatSpec with Matchers:
 
   /** A fresh datadir: nobody has stamped it. */
   private def fresh: Component =
-    new EphemDataSourceComponent with Basic with Storages.DefaultStorages with TestInstanceConfigProvider
+    new EphemDataSourceComponent with Basic with HashLayoutStorages with TestInstanceConfigProvider
 
   /** A trie written at block 0, one slot rewritten at block 1, blocks saved past the history: can the root the rewrite
     * replaced still be read? It is dead under exact counts, so it survives only if pruning deleted nothing.
