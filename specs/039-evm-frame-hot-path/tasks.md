@@ -28,7 +28,7 @@
 - [x] T012 [P] [US1] `InPlaceInstructionSpec` (FR-004, FR-006, FR-008, SC-004)
 - [x] T013 [US1] `StackOnlyTransitionSpec`, `Push0Spec`, `WordStackAllocationSpec`: copy before comparing
 - [x] T014 [P] [US1] Amend spec 021 `data-model.md` §7 and `contracts/word-stack.md` §4–§5, and `.claude/agent-protocols/evm-hot-path.md` (FR-010)
-- [ ] T015 [US1] Gates of plan.md on the exact commit; A/B benchmark (SC-001, SC-002)
+- [x] T015 [US1] Gates of plan.md on the exact commit; A/B benchmark (SC-001, SC-002)
 - [x] T016 [US1] Review by `beacon` and `forge`; changes they require
 - [ ] T017 [US1] Changelog fragment, PR into `staging`, merge on green CI
 - [ ] T018 [US1] Ask the node-testing session for a real-block import comparison; record it on B-1164 (SC-006)
