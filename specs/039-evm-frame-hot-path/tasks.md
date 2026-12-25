@@ -41,10 +41,10 @@
 ## Phase 5: Slice S2 — 64-bit frame gas (User Story 3)
 
 - [x] T021 [US3] S2 planned after T019 and both impact analyses: frame gas only, costs stay `BigInt` (FR-011 as amended, contracts/live-pc-gas.md §7)
-- [ ] T022 [US3] B-1174 first: `engine_newPayload` rejects a gas limit above 2^63−1 (own PR, `beacon`)
-- [ ] T022a [US3] New digest rows before the change, recorded on the unchanged interpreter: Amsterdam at top gas with an empty reservoir (child state gas merged; refilled); Bogotá APPROVE halting with memory expansion
-- [ ] T023 [US3] `ProgramState.gas` as `Long`; the checked conversion and its boundary tests; allocation-free comparison in `OpCode.execute`; `VmTracer`'s cost widened; test generators from 2^256−1 to 2^63−1; ratchet: no bare `.toLong` on gas in `ProgramState`, no `Long` `*` or `/` on `state.gas` in `vm/`
-- [ ] T024 [US3] RPC gas clamp in `CallTxBuilder.callGas` and `estimateGasCeiling` (FR-012), with tests at 2^63−1, 2^63 and 2^64−1 asserting used gas — with `conduit`
+- [x] T022 [US3] B-1174 first (#2510): `engine_newPayload` rejects a gas limit above 2^63−1 (own PR, `beacon`)
+- [x] T022a [US3] New digest rows before the change (53 rows, table at 6,012), recorded on the unchanged interpreter: Amsterdam at top gas with an empty reservoir (child state gas merged; refilled); Bogotá APPROVE halting with memory expansion
+- [x] T023 [US3] `ProgramState.gas` as `Long`; the checked conversion and its boundary tests; allocation-free comparison in `OpCode.execute`; `VmTracer`'s cost widened; test generators from 2^256−1 to 2^63−1; ratchet: no bare `.toLong` on gas in `ProgramState`, no `Long` `*` or `/` on `state.gas` in `vm/`
+- [x] T024 [US3] RPC gas clamp in `CallTxBuilder.callGas` and `estimateGasCeiling` (FR-012), with tests at 2^63−1, 2^63 and 2^64−1 asserting used gas — with `conduit`
 - [ ] T025 [US3] Mutation evidence (checked add in `spendGas`; bare `.toLong` in the comparison; pre-EIP-150 request truncated; 63/64 in `Long`: each fails a named row); gates incl. `EvmStackSizeSpec` and a storage-heavy A/B; reviews (`beacon`, `forge`, `conduit`, `watchword`); changelog; PR; merge
 
 ## Phase 6: Slice S3 — 64-bit fee constants and precompile gas

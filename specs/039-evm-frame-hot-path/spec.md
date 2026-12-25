@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-25
 
-**Status**: Active (2026-12-25). Slice S0 (the step-digest oracle, 5,959 rows) merged in #2506; S1 (live `pc` and gas) is in #2508. Open: the go/no-go measurement for 64-bit gas (S2, S3).
+**Status**: Active (2026-12-25). Slice S0 (the step-digest oracle) merged in #2506 and S1 (live `pc` and gas) in #2508. The go/no-go for 64-bit gas was go (research.md R-8); S2 (the frame's gas as a signed 64-bit integer, costs unchanged) is in its PR, after its prerequisite B-1174 (#2510). Open: S3's own go/no-go, on a profile taken after S2.
 
 **In flight**: claude/ecstatic-keller-o69ron (B-1164)
 

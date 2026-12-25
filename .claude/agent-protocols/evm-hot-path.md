@@ -61,9 +61,34 @@ there, with rows in `InPlaceInstructionSpec`, after a review by beacon and forge
 state-gas charge (EIP-8037) can never be one: `execute` rebuilds from the pre-instruction state on that arm.
 
 `StepDigestGoldenSpec` holds every instruction to what it did before spec 039: per-step and final-state
-digests of 677 programs on fifteen chains. It is the check to run after any change to `execute` or an
+digests of 695 programs on fifteen chains (6,012 rows; 677 and 5,959 before S2's rows). It is the check to run after any change to `execute` or an
 instruction; `ExecPathEquivalenceSpec` shares `execute` between the two loops it compares and cannot see
 such a defect. The table is never regenerated to make a change pass.
+
+## A frame's gas is a signed 64-bit integer; costs are not (spec 039 S2)
+
+`ProgramState.gas` is a `Long`. Every cost, fee value, `startGas`, `gasRemaining`, the EIP-8037 reservoir and
+counters and every tracer record are still `BigInt`. The rules are
+`specs/039-evm-frame-hot-path/contracts/live-pc-gas.md` §7; the ones that bite:
+
+- **Compare before you charge, exactly.** `OpCode.execute` uses `!cost.isValidLong || cost.toLong > state.gas`. A
+  cost that does not fit in 64 bits is more than any frame holds. Elsewhere `cost > state.gas` is fine: the gas
+  widens to `BigInt`.
+- **One conversion.** A `BigInt` amount reaches a frame's gas through `ProgramState.frameGas`, which throws on a
+  value outside 64 bits. No bare `.toLong` on a gas amount.
+- **Never a checked add or subtract on `gas`.** A CALL-family `exec` credits the child's leftover before
+  `execAndSpendGas` charges the instruction's cost, so above about 2^62 the running value passes 2^63 − 1, wraps, and
+  the charge unwraps it. `Math.addExact` throws on valid blocks (the legacy corpus has 308 such transactions).
+- **Never `Long` multiplication or division on `gas`.** `val x: BigInt = state.gas * 63 / 64` compiles and
+  overflows. The 63/64 rule is `EvmConfig.gasCap`, on `BigInt`.
+- **Negative gas is legal** after a halt (Amsterdam's CREATE account-charge shortfall, APPROVE's halt with memory
+  expansion) and at the start of a frame given less than its intrinsic cost. `toResult` reports 0 for those halts.
+- **Entry.** Blocks are bounded by the header's gas limit (the validator, and `engine_newPayload` since B-1174); an
+  RPC message's gas is clamped in `CallTxBuilder` (`MaxMessageGas`), on the message, because used gas is the limit
+  minus the remainder.
+
+`FrameGasSpec` checks the conversion, the wrap and the two source rules. In tests, a frame's gas is at most
+`Long.MaxValue`: the generators' default was 2^256 − 1 before S2.
 
 ## JIT: ProgramState's constructor must be inlined
 
