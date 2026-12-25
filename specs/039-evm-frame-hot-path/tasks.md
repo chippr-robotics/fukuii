@@ -1,5 +1,7 @@
 # Tasks: EVM Interpreter Hot Path — Live Program Counter and Gas, Then 64-bit Gas
 
+> Closed 2026-12-25 as Done; boxes below are as they were at closure. T018 (SC-006, reported, not a gate) is open and carried by B-1187.
+
 **Input**: `specs/039-evm-frame-hot-path/` (spec.md, plan.md, research.md, contracts/live-pc-gas.md)
 
 **Backlog**: B-1164
@@ -30,8 +32,8 @@
 - [x] T014 [P] [US1] Amend spec 021 `data-model.md` §7 and `contracts/word-stack.md` §4–§5, and `.claude/agent-protocols/evm-hot-path.md` (FR-010)
 - [x] T015 [US1] Gates of plan.md on the exact commit; A/B benchmark (SC-001, SC-002)
 - [x] T016 [US1] Review by `beacon` and `forge`; changes they require
-- [ ] T017 [US1] Changelog fragment, PR into `staging`, merge on green CI
-- [ ] T018 [US1] Ask the node-testing session for a real-block import comparison; record it on B-1164 (SC-006)
+- [x] T017 [US1] Changelog fragment, PR into `staging`, merge on green CI
+- [ ] T018 [US1] Ask the node-testing session for a real-block import comparison; record it on B-1164 (SC-006) — asked; nothing reported by closure, carried by B-1187
 
 ## Phase 4: Go/no-go for 64-bit gas
 
@@ -54,11 +56,11 @@
 - [x] T026b [US3] The table (`EvmConfig`, lazy, from `opCodeFor` and the config's fee schedule; a cost outside 0..2^63−1 is absent), the guarded fast path in `OpCode.execute`, a separately named `Long` mutator called only by `StackOnlyOp`; ratchets extended (`LivePcGasRatchetSpec`, `FrameGasSpec`, `StackOnlyTransitionSpec`)
 - [x] T026c [US3] A/B on the built form first: drop the slice if the `loopMul` median gains under 10%; `Call50000` and the small-block storage fixture within 5% (SC-002)
 - [x] T026d [US3] Tests: literal cost per byte and the eligible set by name on all fifteen chains; a synthetic fee schedule, also after `copy`, with one cost above 2^63−1; boundary rows (cost − 1, cost, cost + 1, 0, −1, Long.MinValue, Long.MaxValue) for every eligible instruction; an eligible instruction under a config whose table lacks it; `baseGas` declared by `OpCode` for each (reflection)
-- [ ] T027 [US3] Mutation evidence (table from a fixed schedule; table kept across `copy`; `cost >= 0` removed; no affordability check; EXP or SLOAD in the table; fast path before the stack checks, before the pure-context check; gas charged or `pc` advanced before the stack effect); gates of FR-014; reviews (`beacon`, `forge`); changelog; PR; merge
+- [x] T027 [US3] Mutation evidence (table from a fixed schedule; table kept across `copy`; `cost >= 0` removed; no affordability check; EXP or SLOAD in the table; fast path before the stack checks, before the pure-context check; gas charged or `pc` advanced before the stack effect); gates of FR-014; reviews (`beacon`, `forge`); changelog; PR; merge
 
 ## Phase 7: Close
 
-- [ ] T028 Spec header to `Done` or `Parked` with evidence; index regenerated; B-1164 done; follow-ups for D3 and D4 only if a profile asks for them
+- [x] T028 Spec header to `Done` or `Parked` with evidence; index regenerated; B-1164 done; follow-ups for D3 and D4 only if a profile asks for them
 
 ## Dependencies & Execution Order
 

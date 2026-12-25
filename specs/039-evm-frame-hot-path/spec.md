@@ -4,13 +4,17 @@
 
 **Created**: 2026-12-25
 
-**Status**: Active (2026-12-25). Slice S0 (the step-digest oracle) merged in #2506 and S1 (live `pc` and gas) in #2508. The go/no-go for 64-bit gas was go (research.md R-8); S2 (the frame's gas as a signed 64-bit integer, costs unchanged) merged in #2511, after its prerequisite B-1174 (#2510). S3's go/no-go (research.md R-10): no-go for 64-bit cost arithmetic; go, with a 10% floor on the built form, for a narrow S3, the constant cost of a stack-only instruction read as 64-bit from a per-config table. Open: that narrow S3.
-
-**In flight**: claude/ecstatic-keller-o69ron (B-1164)
+**Status**: Done (2026-12-25). S0, the step-digest oracle (#2506); S1, live `pc` and gas (#2508); S2, the frame's gas as a signed 64-bit integer (#2511, after its prerequisite B-1174 in #2510); S3, narrowed to the constant cost of stack-only instructions from a per-config table (#2513). 64-bit cost arithmetic (the S3 first planned) was not built: research.md R-10.
 
 **Input**: Backlog item B-1164: "EVM interpreter: one mutable frame instead of ProgramState.copy per instruction,
 Long gas, per-basic-block gas and stack checks (needs a spec)", opened by the ethrex v35.0.0 comparison (B-1159) and
 started on the maintainer's instruction, 2026-12-25: "start B-1164, route through beacon and forge".
+
+**Closed** (2026-12-25):
+- Reason: shipped. An instruction that only changes the stack advances `pc` and gas in place (`ProgramState.advanceInPlace`, `jumpInPlace`, `advanceInPlaceConst`; `StackOnlyOp` in `vm/OpCode.scala`); a frame's gas is a `Long` behind `ProgramState.frameGas`; constant costs come from `EvmConfig.constGas`. The contract is `contracts/live-pc-gas.md`, the working rules `.claude/agent-protocols/evm-hot-path.md`.
+- Verification, per slice and on the exact commit: the recorded step and final-state digests (6,070 rows, fifteen chains, none changed by S1 to S3), `testVM`, the EEST Amsterdam corpus (26,503), the Hegotá devnet corpus (4,822), legacytests (6,817 and 54,436 of 54,497, 61 pinned), mutation evidence (research.md R-9, R-10), reviews by `forge` and `beacon` (and `watchword`, `conduit` on S2). `loopMul_d2g0v0_Cancun`, median per run on one 4-core machine, each slice against the one before (measured on different days, so the pairs do not chain exactly): S1 about 7 s to 4.5 s, S2 4.2 to 3.2 s, S3 3.3 to 2.6 s. The call-heavy fixture is unchanged (SC-002).
+- Not done: SC-006, the real-block import comparison (reported, not a gate), was asked of the node-testing session and has not come back: B-1187. No-go, with evidence: 64-bit `FeeSchedule` fields, cost sums and precompile gas (R-10).
+- Follow-ups outside this spec: B-1186 (call set-up is about 38% of a call-heavy transaction; D3's mutable frame is one answer, and needs its own spec), B-1175, B-1176, B-1179, B-1180, B-1181, B-1183. D4 (per-block gas and stack checks) has no item: no profile asks for it.
 
 ## Context
 
