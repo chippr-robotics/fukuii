@@ -11,7 +11,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.mining.MiningConfigs
 import com.chipprbots.ethereum.consensus.mining.TestMining
 import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGenerator
@@ -152,7 +152,7 @@ class TestEthBlockServiceWrapperSpec
     (json \ "hash") shouldBe encodeAsHex(block.header.hash.value)
   )
 
-  class TestSetup extends EphemOnTheHashLayout:
+  class TestSetup extends EphemBlockchainTestSetup:
     override lazy val mining: TestMining = buildTestMining().withBlockGenerator(mock[PoWBlockGenerator])
     override lazy val miningConfig = MiningConfigs.miningConfig
 
@@ -166,7 +166,7 @@ class TestEthBlockServiceWrapperSpec
       .storeBlock(block)
       .and(blockchainWriter.storeChainWeight(BlockHash(block.header.hash.value), weight))
       .commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, blockNumber)
+    bestBlockIs(block.hash, blockNumber)
 
     lazy val testModeService =
       new TestEthBlockServiceWrapper(blockchain, blockchainReader, mining, blockQueue, ethConfig)

@@ -21,7 +21,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.*
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage
@@ -200,7 +200,7 @@ class EthTxServiceSpec
     blockchainWriter
       .storeBlock(block)
       .commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
 
     val response: ServiceResponse[GetGasPriceResponse] = ethTxService.getGetGasPrice(GetGasPriceRequest())
     response.unsafeRunSync() shouldEqual Right(GetGasPriceResponse(BigInt("20000000000")))
@@ -210,7 +210,7 @@ class EthTxServiceSpec
     RPCTest
   ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val txIndex: Int = 1
     val request: GetTransactionByBlockNumberAndIndexRequest =
@@ -258,7 +258,7 @@ class EthTxServiceSpec
     RPCTest
   ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val txIndex: Int = 1
     val request: GetTransactionByBlockNumberAndIndexRequest =
@@ -404,7 +404,7 @@ class EthTxServiceSpec
   ) in new TestSetup:
     storeCanonicalWithLookup(this, blockToRequest)
     blockchainWriter.storeReceipts(blockToRequest.header.hash, Seq(fakeReceipt, fakeReceipt)).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
     // sanity: while canonical the receipt is served, so the None below is the canonical check's doing
     ethTxService
       .getTransactionReceipt(GetTransactionReceiptRequest(txToRequestHash))
@@ -460,7 +460,7 @@ class EthTxServiceSpec
         .commit()
     }
     blockchainWriter.storeReceipts(block.header.hash, cases.map(_._2)).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
     cases.foreach { case (tx, _, expected) =>
       val resp = ethTxService
         .getTransactionReceipt(GetTransactionReceiptRequest(tx.hash.value))
@@ -492,7 +492,7 @@ class EthTxServiceSpec
     // eth_getTransactionReceipt now requires the block to be on the canonical chain
     // (block.number <= bestBlockNumber). Promote the fixture block to best so the
     // receipt surfaces — mirrors what ChainImporter/BlockImporter do on real imports.
-    blockchainWriter.saveBestKnownBlocks(blockWithTx.header.hash, blockWithTx.header.number.value)
+    bestBlockIs(blockWithTx.header.hash, blockWithTx.header.number.value)
 
     val request: GetTransactionReceiptRequest = GetTransactionReceiptRequest(contractCreatingTransaction.hash.value)
     val response: ServiceResponse[GetTransactionReceiptResponse] = ethTxService.getTransactionReceipt(request)
@@ -773,7 +773,7 @@ class EthTxServiceSpec
     )(using vectorChain)
 
   // NOTE TestSetup uses Ethash consensus; check `consensusConfig`.
-  class TestSetup(implicit system: ActorSystem) extends EphemOnTheHashLayout:
+  class TestSetup(implicit system: ActorSystem) extends EphemBlockchainTestSetup:
     val appStateStorage: AppStateStorage = mock[AppStateStorage]
     val pendingTransactionsManager: TestProbe = TestProbe()
     val getTransactionFromPoolTimeout: FiniteDuration = 5.seconds

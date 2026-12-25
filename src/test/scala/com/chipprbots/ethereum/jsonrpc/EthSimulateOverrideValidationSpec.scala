@@ -8,7 +8,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.EthSimulateService.*
 import com.chipprbots.ethereum.testing.Tags.*
@@ -20,18 +20,19 @@ import com.chipprbots.ethereum.testing.Tags.*
   */
 class EthSimulateOverrideValidationSpec extends AnyWordSpec with Matchers:
 
-  private class PostMergeNode extends EphemOnTheHashLayout:
+  private class PostMergeNode extends EphemBlockchainTestSetup:
     val base: Block = Block(
       Fixtures.Blocks.ValidBlock.header.copy(
         number = BlockNumber(60),
         difficulty = Difficulty(0),
         gasLimit = GasAmount(30_000_000),
         gasUsed = GasAmount.Zero,
+        stateRoot = TrieRoot(BlockHeader.EmptyMpt),
         extraFields = BlockHeader.HeaderExtraFields.HefPostShanghai(7, EmptyWithdrawalsRoot)
       ),
       BlockBody.empty
     )
-    blockchainWriter.save(base, Nil, ChainWeight.zero, saveAsBestBlock = true)
+    holdState(base)
     lazy val service = new EthSimulateService(
       blockchain,
       blockchainReader,

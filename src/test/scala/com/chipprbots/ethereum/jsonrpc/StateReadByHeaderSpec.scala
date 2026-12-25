@@ -15,7 +15,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.*
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.consensus.mining.MiningConfigs
 import com.chipprbots.ethereum.consensus.mining.TestMining
@@ -86,7 +86,7 @@ class StateReadByHeaderSpec
     val pendingWorld: InMemoryWorldStateProxy = InMemoryWorldStateProxy.persistState(
       InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(-1),
+        scratchState,
         (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
         UInt256.Zero,
         header.stateRoot.value,
@@ -146,7 +146,7 @@ class StateReadByHeaderSpec
   it should "run eth_call and eth_estimateGas" taggedAs (UnitTest, RPCTest) in new TestSetup:
     val worldStateProxy: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       ByteString.empty,
@@ -241,7 +241,7 @@ class StateReadByHeaderSpec
     val child: BlockHeader = header.copy(number = header.number + 1, parentHash = midHeader.hash)
     for h <- Seq(parent, midHeader, child) do blockchainWriter.storeBlockHeader(h).commit()
     for h <- Seq(parent, child) do blockchainWriter.storeBlockBody(h.hash, body).commit()
-    blockchainWriter.saveBestKnownBlocks(child.hash, child.number.value)
+    bestBlockIs(child.hash, child.number.value)
     blockchainReader.getBlockHeaderByNumber(midHeader.number.value) shouldEqual Some(midHeader)
 
     val request: FeeHistoryRequest = FeeHistoryRequest(3, BlockParam.Latest, Some(Seq(50.0)))
@@ -272,7 +272,7 @@ class StateReadByHeaderSpec
     blockchainWriter.storeBlockBody(header.hash, body).commit()
     resolver.resolveBlock(BlockParam.WithNumber(header.number.value)).map(_.block.header) shouldEqual Right(header)
 
-  class TestSetup(implicit system: ActorSystem) extends EphemOnTheHashLayout:
+  class TestSetup(implicit system: ActorSystem) extends EphemBlockchainTestSetup:
     val blockGenerator: PoWBlockGenerator = mock[PoWBlockGenerator]
     val keyStore: KeyStore = mock[KeyStore]
     override lazy val stxLedger: StxLedger = mock[StxLedger]
@@ -291,12 +291,12 @@ class StateReadByHeaderSpec
       EthereumUInt256Mpt
         .storageMpt(
           ByteString(MerklePatriciaTrie.EmptyRootHash),
-          storagesInstance.storages.stateStorage.getBackingStorage(0)
+          scratchState
         )
         .put(UInt256(333), UInt256(123))
 
     val stateMpt: MerklePatriciaTrie[Array[Byte], Account] =
-      MerklePatriciaTrie[Array[Byte], Account](storagesInstance.storages.stateStorage.getBackingStorage(0))
+      MerklePatriciaTrie[Array[Byte], Account](scratchState)
         .put(
           crypto.kec256(address.bytes.toArray[Byte]),
           Account(7, UInt256(123), TrieRoot(ByteString(storageMpt.getRootHash)), CodeHash(codeHash))
@@ -307,8 +307,7 @@ class StateReadByHeaderSpec
     val body: BlockBody = fullBlock.body
 
     // the header and the number index and the best block, and no body
-    blockchainWriter.storeBlockHeader(header).commit()
-    blockchainWriter.saveBestKnownBlocks(header.hash, header.number.value)
+    holdStateOfHeader(header)
     blockchainReader.getBlockBodyByHash(header.hash) shouldBe None
 
     // the pending block of the node, where a test sets one (B-624); none otherwise

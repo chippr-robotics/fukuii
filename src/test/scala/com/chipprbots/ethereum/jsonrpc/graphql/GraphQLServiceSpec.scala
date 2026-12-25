@@ -28,7 +28,7 @@ import org.scalatest.time.Seconds
 import org.scalatest.time.Span
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.blocks.PendingBlock
 import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
 import com.chipprbots.ethereum.consensus.mining.MiningConfigs
@@ -102,7 +102,7 @@ class GraphQLServiceSpec
 
   it should "answer { block { number hash } } for the latest block" in new GraphQLTestSetup:
     blockchainWriter.storeBlock(block).and(blockchainWriter.storeChainWeight(block.header.hash, weight)).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
 
     val (status, body) = service.execute("{ block { number hash } }", None, None).unsafeRunSync()
     status shouldBe 200
@@ -130,7 +130,7 @@ class GraphQLServiceSpec
       .storeBlock(amsterdam)
       .and(blockchainWriter.storeChainWeight(amsterdam.header.hash, weight))
       .commit()
-    blockchainWriter.saveBestKnownBlocks(amsterdam.hash, amsterdam.number.value)
+    bestBlockIs(amsterdam.hash, amsterdam.number.value)
 
     val (status, body) =
       service.execute("{ block { blockAccessListHash slotNumber } }", None, None).unsafeRunSync()
@@ -143,7 +143,7 @@ class GraphQLServiceSpec
 
   it should "serve null blockAccessListHash and slotNumber for a pre-Amsterdam block (#1629)" in new GraphQLTestSetup:
     blockchainWriter.storeBlock(block).and(blockchainWriter.storeChainWeight(block.header.hash, weight)).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
     val (status, body) =
       service.execute("{ block { blockAccessListHash slotNumber } }", None, None).unsafeRunSync()
     status shouldBe 200
@@ -153,10 +153,10 @@ class GraphQLServiceSpec
 
   it should "report a failed frame as geth does: status 0 with its output and gas, a revert reason included" in new GraphQLTestSetup:
     blockchainWriter.storeBlock(block).and(blockchainWriter.storeChainWeight(block.header.hash, weight)).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
     val world: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       ByteString.empty,
@@ -223,10 +223,10 @@ class GraphQLServiceSpec
 
   it should "answer the frame's own gas for a successful call whose estimate cannot be made (B-670)" in new GraphQLTestSetup:
     blockchainWriter.storeBlock(block).and(blockchainWriter.storeChainWeight(block.header.hash, weight)).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
     val world: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       ByteString.empty,
@@ -339,11 +339,7 @@ class GraphQLServiceSpec
     val emptyStateBlock: Block = block.copy(header =
       block.header.copy(stateRoot = TrieRoot(ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash)))
     )
-    blockchainWriter
-      .storeBlock(emptyStateBlock)
-      .and(blockchainWriter.storeChainWeight(emptyStateBlock.header.hash, weight))
-      .commit()
-    blockchainWriter.saveBestKnownBlocks(emptyStateBlock.hash, emptyStateBlock.number.value)
+    holdState(emptyStateBlock, weight)
     val key: AsymmetricCipherKeyPair = com.chipprbots.ethereum.crypto.keyPairFromPrvKey(BigInt(0xa11ce))
     val stx: SignedTransaction = SignedTransaction.sign(
       LegacyTransaction(0, GasPrice(10), GasAmount(21_000), Some(Address(1)), 0, ByteString.empty),
@@ -393,7 +389,7 @@ class GraphQLServiceSpec
     def blockAt(n: Int): Block = Block(block.header.copy(number = BlockNumber(n)), BlockBody.empty)
     // heights 1, 2 and 4 are held, 3 is not, and the head is 4
     for n <- Seq(1, 2, 4) do blockchainWriter.storeBlock(blockAt(n)).commit()
-    blockchainWriter.saveBestKnownBlocks(blockAt(4).hash, 4)
+    bestBlockIs(blockAt(4).hash, 4)
 
     for (query, expected) <- List(
         "{ blocks(from: 1) { number } }" -> List("0x1", "0x2"),
@@ -410,7 +406,7 @@ class GraphQLServiceSpec
 
   it should "answer an error for blocks without from, and for from above to (B-673)" in new GraphQLTestSetup:
     blockchainWriter.storeBlock(block).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
 
     val (noFromStatus, noFromBody) = service.execute("{ blocks { number } }", None, None).unsafeRunSync()
     withClue(noFromBody.toString) {
@@ -431,7 +427,7 @@ class GraphQLServiceSpec
     def blockAt(n: Int): Block = Block(block.header.copy(number = BlockNumber(n)), BlockBody.empty)
     for n <- Seq(1, 3) do blockchainWriter.storeBlock(blockAt(n)).commit()
     blockchainWriter.storeBlockHeader(blockAt(2).header).commit()
-    blockchainWriter.saveBestKnownBlocks(blockAt(3).hash, 3)
+    bestBlockIs(blockAt(3).hash, 3)
 
     val (status, body) = service.execute("{ blocks(from: 1) { number } }", None, None).unsafeRunSync()
     withClue(body.toString) {
@@ -449,7 +445,7 @@ class GraphQLServiceSpec
     def blockAt(n: Int): Block = Block(block.header.copy(number = BlockNumber(n)), BlockBody.empty)
     val last: Int = GraphQLSchema.MaxBlocksPerRange + 6
     (1 to last).map(n => blockchainWriter.storeBlock(blockAt(n))).reduce(_.and(_)).commit()
-    blockchainWriter.saveBestKnownBlocks(blockAt(last).hash, last)
+    bestBlockIs(blockAt(last).hash, last)
 
     val atTheLimit: String = s"{ blocks(from: 1, to: ${GraphQLSchema.MaxBlocksPerRange}) { number } }"
     val (okStatus, okBody) = service.execute(atTheLimit, None, None).unsafeRunSync()
@@ -474,7 +470,7 @@ class GraphQLServiceSpec
   it should "answer an error for the receipt fields of a mined transaction whose receipts are not held (B-674)" in new GraphQLTestSetup:
     // the block and its transactions are held; its receipts are not
     blockchainWriter.storeBlock(block).and(blockchainWriter.storeChainWeight(block.header.hash, weight)).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
     block.body.transactionList should not be empty
 
     for selection <- List(
@@ -501,7 +497,7 @@ class GraphQLServiceSpec
 
   it should "answer the receipt fields of a mined transaction whose receipts are held (B-674)" in new GraphQLTestSetup:
     blockchainWriter.storeBlock(block).and(blockchainWriter.storeChainWeight(block.header.hash, weight)).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
     // each transaction used 21000 gas
     val receipts: Seq[Receipt] = block.body.transactionList.indices.map { i =>
       LegacyReceipt(SuccessOutcome, BigInt(21000 * (i + 1)), BloomFilter.Empty, Nil)
@@ -558,7 +554,7 @@ class GraphQLServiceSpec
       .storeBlock(frameBlock)
       .and(blockchainWriter.storeChainWeight(frameBlock.header.hash, weight))
       .commit()
-    blockchainWriter.saveBestKnownBlocks(frameBlock.hash, frameBlock.number.value)
+    bestBlockIs(frameBlock.hash, frameBlock.number.value)
     blockchainWriter.storeReceipts(frameBlock.header.hash, cases.map(_._2)).commit()
 
     val (status, body) = service.execute("{ block { transactions { status } } }", None, None).unsafeRunSync()
@@ -577,11 +573,7 @@ class GraphQLServiceSpec
     val emptyStateBlock: Block = block.copy(header =
       block.header.copy(stateRoot = TrieRoot(ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash)))
     )
-    blockchainWriter
-      .storeBlock(emptyStateBlock)
-      .and(blockchainWriter.storeChainWeight(emptyStateBlock.header.hash, weight))
-      .commit()
-    blockchainWriter.saveBestKnownBlocks(emptyStateBlock.hash, emptyStateBlock.number.value)
+    holdState(emptyStateBlock, weight)
     val key: AsymmetricCipherKeyPair = com.chipprbots.ethereum.crypto.keyPairFromPrvKey(BigInt(0xa11ce))
     val stx: SignedTransaction = SignedTransaction.sign(
       LegacyTransaction(0, GasPrice(10), GasAmount(21_000), Some(Address(1)), 0, ByteString.empty),
@@ -621,7 +613,7 @@ class GraphQLServiceSpec
 
   it should "reject queries exceeding the configured depth" in new GraphQLTestSetup(maxDepth = 3):
     blockchainWriter.storeBlock(block).and(blockchainWriter.storeChainWeight(block.header.hash, weight)).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
 
     val deep =
       "{ block { parent { parent { parent { parent { number } } } } } }"
@@ -636,11 +628,7 @@ class GraphQLServiceSpec
     val emptyStateBlock: Block = block.copy(header =
       block.header.copy(stateRoot = TrieRoot(ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash)))
     )
-    blockchainWriter
-      .storeBlock(emptyStateBlock)
-      .and(blockchainWriter.storeChainWeight(emptyStateBlock.header.hash, weight))
-      .commit()
-    blockchainWriter.saveBestKnownBlocks(emptyStateBlock.hash, emptyStateBlock.number.value)
+    holdState(emptyStateBlock, weight)
     val key: AsymmetricCipherKeyPair = com.chipprbots.ethereum.crypto.keyPairFromPrvKey(BigInt(0xa11ce))
     def pooled(nonce: Int): PendingTransaction =
       val stx = SignedTransaction.sign(
@@ -676,11 +664,7 @@ class GraphQLServiceSpec
     val emptyStateBlock: Block = block.copy(header =
       block.header.copy(stateRoot = TrieRoot(ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash)))
     )
-    blockchainWriter
-      .storeBlock(emptyStateBlock)
-      .and(blockchainWriter.storeChainWeight(emptyStateBlock.header.hash, weight))
-      .commit()
-    blockchainWriter.saveBestKnownBlocks(emptyStateBlock.hash, emptyStateBlock.number.value)
+    holdState(emptyStateBlock, weight)
 
     // the pending block's own state, in which the account holds a balance and code
     val holder: Address = Address("0x" + "11" * 20)
@@ -688,7 +672,7 @@ class GraphQLServiceSpec
     val pendingWorld: InMemoryWorldStateProxy = InMemoryWorldStateProxy.persistState(
       InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(-1),
+        scratchState,
         (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
         UInt256.Zero,
         ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash),
@@ -725,7 +709,7 @@ class GraphQLServiceSpec
   // would be asked for again on the same stale world; and the source is told to let the block go.
   it should "answer an error, and let the pending block go, for { pending { account } } when its state went stale (B-659)" in new GraphQLTestSetup:
     blockchainWriter.storeBlock(block).and(blockchainWriter.storeChainWeight(block.header.hash, weight)).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
     val staleWorld: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
       new StaleStorage,
@@ -759,7 +743,7 @@ class GraphQLServiceSpec
 
   it should "answer an error, not the head's state, for { pending { account } } when there is no pending block (B-646)" in new GraphQLTestSetup:
     blockchainWriter.storeBlock(block).and(blockchainWriter.storeChainWeight(block.header.hash, weight)).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
 
     for field <- List("balance", "code", s"""storage(slot: "0x${"00" * 32}")""") do
       val query = s"""{ pending { account(address: "0x${"11" * 20}") { $field } } }"""
@@ -777,7 +761,7 @@ class GraphQLServiceSpec
 
   it should "answer an error for { pending { call } } when there is no pending block, and still estimateGas on the latest (B-646)" in new GraphQLTestSetup:
     blockchainWriter.storeBlock(block).and(blockchainWriter.storeChainWeight(block.header.hash, weight)).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
     stxLedger.callWorld.expects(*, *).returning(null).anyNumberOfTimes()
     stxLedger.estimateCallGas.expects(*, *, *, *).returning(Right(BigInt(21000))).anyNumberOfTimes()
     val data: String =
@@ -865,7 +849,7 @@ class GraphQLServiceSpec
     val headWorld: InMemoryWorldStateProxy = InMemoryWorldStateProxy.persistState(
       InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(-1),
+        scratchState,
         (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
         UInt256.Zero,
         ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash),
@@ -875,11 +859,7 @@ class GraphQLServiceSpec
     )
     val headBlock: Block =
       block.copy(header = block.header.copy(stateRoot = TrieRoot(headWorld.stateRootHash)))
-    blockchainWriter
-      .storeBlock(headBlock)
-      .and(blockchainWriter.storeChainWeight(headBlock.header.hash, weight))
-      .commit()
-    blockchainWriter.saveBestKnownBlocks(headBlock.hash, headBlock.number.value)
+    holdState(headBlock, weight)
     val (nonceStatus, nonceBody) = service
       .execute(s"""{ block { account(address: "${sender.toString}") { transactionCount } } }""", None, None)
       .unsafeRunSync()
@@ -963,7 +943,7 @@ class GraphQLServiceSpec
   // B-668, go-ethereum `DoEstimateGas` returns its error, and a field answers it as one: it was a gas of 0
   it should "answer an error, not 0, for estimateGas of a message that is refused (B-668)" in new GraphQLTestSetup:
     blockchainWriter.storeBlock(block).and(blockchainWriter.storeChainWeight(block.header.hash, weight)).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
     stxLedger.callWorld.expects(*, *).returning(null).anyNumberOfTimes()
     stxLedger.estimateCallGas
       .expects(*, *, *, *)
@@ -1013,11 +993,7 @@ class GraphQLServiceSpec
     val emptyState: Block = block.copy(header =
       block.header.copy(stateRoot = TrieRoot(ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash)))
     )
-    blockchainWriter
-      .storeBlock(emptyState)
-      .and(blockchainWriter.storeChainWeight(emptyState.header.hash, weight))
-      .commit()
-    blockchainWriter.saveBestKnownBlocks(emptyState.hash, emptyState.number.value)
+    holdState(emptyState, weight)
 
     val (_, body) = service.execute(AccountFields, None, None).unsafeRunSync()
     body.hcursor.downField("errors").focus shouldBe None
@@ -1030,7 +1006,7 @@ class GraphQLServiceSpec
   it should "answer an error, and no zero values, when the state of the block has a missing trie node (B-228)" in new GraphQLTestSetup:
     // the fixture's state root is not in the store
     blockchainWriter.storeBlock(block).and(blockchainWriter.storeChainWeight(block.header.hash, weight)).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
 
     for field <- List("balance", "transactionCount", "code", s"""storage(slot: "0x${"00" * 32}")""") do
       val query = s"""{ block { account(address: "0x${"11" * 20}") { $field } } }"""
@@ -1053,7 +1029,7 @@ class GraphQLServiceSpec
     import com.chipprbots.ethereum.network.p2p.messages.ETHPackets.SignedTransactions.SignedTransactionEnc
     // the fixture's state root is not in the store
     blockchainWriter.storeBlock(block).and(blockchainWriter.storeChainWeight(block.header.hash, weight)).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
     val key: AsymmetricCipherKeyPair = com.chipprbots.ethereum.crypto.keyPairFromPrvKey(BigInt(0xa11ce))
     // nonce 0: read as the start nonce, the nonce check would let it through to the pool
     val stx: SignedTransaction = SignedTransaction.sign(
@@ -1090,7 +1066,7 @@ class GraphQLServiceSpec
     override def persist(): Unit = ()
 
   // -------------------------------------------------------------------------
-  abstract class GraphQLTestSetup(val maxDepth: Int = GraphQLSchema.MaxQueryDepth) extends EphemOnTheHashLayout:
+  abstract class GraphQLTestSetup(val maxDepth: Int = GraphQLSchema.MaxQueryDepth) extends EphemBlockchainTestSetup:
 
     // Mining — needed by resolveBlock(Pending) path. The tests here don't exercise the
     // Pending branch, so the mock's default return is sufficient.

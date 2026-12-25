@@ -12,6 +12,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.NormalPatience
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportFailedDueToMissingNode
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportResult
@@ -26,9 +27,9 @@ import com.chipprbots.ethereum.consensus.Consensus.KeptCurrentBestBranch
 import com.chipprbots.ethereum.consensus.Consensus.SelectedNewBestBranch
 import com.chipprbots.ethereum.consensus.Consensus.SelectedNewBestBranchPartially
 import com.chipprbots.ethereum.consensus.engine.DesignatedHead
+import com.chipprbots.ethereum.db.storage.pathstate.BranchPin
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockAccessList
-import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.Difficulty
 import com.chipprbots.ethereum.ledger.BlockData
@@ -494,7 +495,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   it should "write a trie error that is not a missing node as a local state fault when extending the head" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new ConsensusSetup:
+  ) in new ConsensusSetup with EphemOnTheHashLayout:
     val extension: List[Block] = BlockHelpers.generateChain(2, initialBestBlock)
     setFailingBlockWith(extension.head, localStateFault)
     whenReady(consensus.evaluateBranch(NonEmptyList.fromListUnsafe(extension)).unsafeToFuture()) {
@@ -516,7 +517,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   it should "hand back the blocks a local state fault stopped an extension at, after a prefix became the head" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new ConsensusSetup:
+  ) in new ConsensusSetup with EphemOnTheHashLayout:
     var reported: List[ByteString] = Nil
     val reporter: com.chipprbots.ethereum.consensus.engine.InvalidChainReporter =
       (blockHash: ByteString, _: ByteString) => reported ::= blockHash
@@ -570,20 +571,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
     var reported: List[ByteString] = Nil
     val reporter: com.chipprbots.ethereum.consensus.engine.InvalidChainReporter =
       (blockHash: ByteString, _: ByteString) => reported ::= blockHash
-    val stores = storagesInstance.storages
-    // the node's stores, read as the unified layout reads them: only the layout is asked of the reader here
-    val unified: BlockchainReader = new BlockchainReader(
-      stores.blockHeadersStorage,
-      stores.blockBodiesStorage,
-      stores.blockNumberMappingStorage,
-      stores.stateStorage,
-      stores.receiptStorage,
-      stores.appStateStorage,
-      stores.chainWeightStorage,
-      stores.blockAccessListStorage
-    ):
-      override def holdsStateInPlace: Boolean = true
-    val onPositions = new ConsensusImpl(unified, blockchainWriter, blockExecution, Some(reporter), None)
+    val onPositions = new ConsensusImpl(blockchainReader, blockchainWriter, blockExecution, Some(reporter), None)
 
     val partly: List[Block] = BlockHelpers.generateChain(4, initialBestBlock)
     setFailingBlockWith(partly(1), localStateFault)
@@ -595,11 +583,10 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
         toEnqueue shouldBe partly.drop(1)
       case other => fail(s"expected ConsensusStateFault, got $other")
     }
-    // (the head is not read here: on the unified layout each block's commit moves it, and this rig's execution is a
-    // stub that moves nothing, so every branch below extends the same head; what is answered is what changed)
+    blockchainReader.getBestBlock shouldBe Some(partly.head)
 
     withClue("a fault at the first block hands the whole branch back: ") {
-      val first: List[Block] = BlockHelpers.generateChain(2, initialBestBlock)
+      val first: List[Block] = BlockHelpers.generateChain(2, partly.head)
       setFailingBlockWith(first.head, localStateFault)
       whenReady(onPositions.evaluateBranch(NonEmptyList.fromListUnsafe(first)).unsafeToFuture()) {
         case ConsensusStateFault(
@@ -614,7 +601,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
     }
 
     withClue("a missing node is still fetched or escalated as the adapter decides (C5a part 10, C5b): ") {
-      val missing: List[Block] = BlockHelpers.generateChain(2, initialBestBlock)
+      val missing: List[Block] = BlockHelpers.generateChain(2, partly.head)
       setFailingBlockWith(missing.head, MPTError(new MissingNodeException(missing.head.hash.value)))
       whenReady(onPositions.evaluateBranch(NonEmptyList.fromListUnsafe(missing)).unsafeToFuture()) {
         case _: ConsensusErrorDueToMissingNode => ()
@@ -625,7 +612,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
     withClue("no block of this node's faults is reported invalid: ")(reported shouldBe Nil)
 
     withClue("a block's own error is still the block's: ") {
-      val invalid: List[Block] = BlockHelpers.generateChain(3, initialBestBlock)
+      val invalid: List[Block] = BlockHelpers.generateChain(3, partly.head)
       setFailingBlockWith(invalid(1), ValidationAfterExecError("Block has invalid state root"))
       whenReady(onPositions.evaluateBranch(NonEmptyList.fromListUnsafe(invalid)).unsafeToFuture()) {
         case ExtendedCurrentBestBranchPartially(_, BranchExecutionFailure(Nil, failing, error)) =>
@@ -638,7 +625,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   it should "write a trie error that is not a missing node as a local state fault when reorganising, and nothing else" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new ConsensusSetup:
+  ) in new ConsensusSetup with EphemOnTheHashLayout:
     def heavier(from: Block): List[Block] =
       BlockHelpers.generateChain(3, from, b => b.copy(header = b.header.copy(difficulty = Difficulty(10000000))))
 
@@ -671,7 +658,8 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
     }
 
     withClue("a block that fails validation is still the block's fault: ") {
-      val invalid = heavier(initialChain(1))
+      val invalid = BlockHelpers
+        .generateChain(3, initialChain(1), b => b.copy(header = b.header.copy(difficulty = Difficulty(30000000))))
       setFailingBlockWith(invalid(1), ValidationAfterExecError("Block has invalid state root"))
       whenReady(consensus.evaluateBranch(NonEmptyList.fromListUnsafe(invalid)).unsafeToFuture()) {
         case SelectedNewBestBranchPartially(_, _, _, BranchExecutionFailure(_, _, error)) =>
@@ -690,7 +678,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   it should "tell the prefix a reorganisation adopted before a missing node as imported, with the old branch to queue" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new ConsensusSetup:
+  ) in new ConsensusSetup with EphemOnTheHashLayout:
     val reorg: List[Block] = heavierFrom(initialChain(2))
     setMissingNodeAt(reorg(1))
     whenReady(consensus.evaluateBranch(NonEmptyList.fromListUnsafe(reorg)).unsafeToFuture()) {
@@ -705,7 +693,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   it should "hand back a prefix that did not outweigh the head before a missing node, and move nothing, as before" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new ConsensusSetup:
+  ) in new ConsensusSetup with EphemOnTheHashLayout:
     // two blocks above block 2 at difficulty 1: lighter than the head's two
     val lighter: List[Block] =
       BlockHelpers.generateChain(3, initialChain(2), b => b.copy(header = b.header.copy(difficulty = Difficulty(1))))
@@ -728,7 +716,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   it should "tell the prefix a reorganisation adopted before a fault of this node's state as imported, on the hash layout" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new ConsensusSetup:
+  ) in new ConsensusSetup with EphemOnTheHashLayout:
     val reorg: List[Block] = heavierFrom(initialChain(2))
     val fault: BlockExecutionError.StateFaulted = stateFault
     setFailingBlockWith(reorg(1), fault)
@@ -742,6 +730,31 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
     }
     blockchainReader.getBestBlock shouldBe Some(reorg.head)
 
+  // The unified layout answers both as this node's fault and moves nothing, whatever of the branch was executed before
+  // it: the prefix is not told as imported, no block is named as left, and the whole branch is handed back.
+  for (what, errorOf) <- Seq[(String, Block => BlockExecutionError)](
+      "a missing node" -> (block => MPTError(new MissingNodeException(block.hash.value))),
+      "a fault of this node's state" -> (_ => stateFault)
+    )
+  do
+    it should s"adopt nothing of a reorganisation whose heavier prefix is followed by $what, on the unified layout" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new ConsensusSetup:
+      val reorg: List[Block] = heavierFrom(initialChain(2))
+      setFailingBlockWith(reorg(1), errorOf(reorg(1)))
+      whenReady(consensus.evaluateBranch(NonEmptyList.fromListUnsafe(reorg)).unsafeToFuture()) {
+        case ConsensusStateFault(_, imported, toEnqueue) =>
+          imported shouldBe Nil
+          toEnqueue shouldBe reorg
+        case other => fail(s"expected ConsensusStateFault, got $other")
+      }
+      blockchainReader.getBestBlock shouldBe Some(initialBestBlock)
+      val answer: BlockImportResult = answered(reorg)
+      answer shouldBe a[BlockImportStateFault]
+      MovedOff.by(answer) shouldBe Nil
+      MovedOff.onto(answer) shouldBe Nil
+
   // B-460 N3 (beacon): the adapter names the blocks the head left (`leftBy`) as the blocks a fault's result queues
   // again that are not of the branch. That holds only while ConsensusImpl queues the old chain's blocks there once the
   // head has left them, and no other block not of the branch: pinned here against the real producers, through the
@@ -749,7 +762,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   "The blocks a fault after a reorganisation's prefix names as left" should "be the old chain the head left, after a missing node" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new ConsensusSetup:
+  ) in new ConsensusSetup with EphemOnTheHashLayout:
     val reorg: List[Block] = heavierFrom(initialChain(2))
     setMissingNodeAt(reorg(1))
     val answer: BlockImportResult = answered(reorg)
@@ -760,7 +773,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   it should "be the old chain the head left, after a fault of this node's state" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new ConsensusSetup:
+  ) in new ConsensusSetup with EphemOnTheHashLayout:
     val reorg: List[Block] = heavierFrom(initialChain(2))
     setFailingBlockWith(reorg(1), stateFault)
     val answer: BlockImportResult = answered(reorg)
@@ -771,7 +784,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   it should "be none when the prefix did not outweigh the head and the head did not move" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new ConsensusSetup:
+  ) in new ConsensusSetup with EphemOnTheHashLayout:
     val lighter: List[Block] =
       BlockHelpers.generateChain(3, initialChain(2), b => b.copy(header = b.header.copy(difficulty = Difficulty(1))))
     val reorg: List[Block] = lighter.take(2) :+ BlockHelpers
@@ -788,32 +801,44 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
     *   the coin of the proof-of-work fork choice's tie rule (B-284), for the cake's consensus and [[consensusWith]]: by
     *   default one that fails the case if a tie is ever left to it
     */
-  class ConsensusSetup(coin: () => Double = PowForkChoiceSpec.NoCoin) extends EphemOnTheHashLayout:
+  class ConsensusSetup(coin: () => Double = PowForkChoiceSpec.NoCoin) extends EphemBlockchainTestSetup:
     override lazy val blockExecution: BlockExecution = stub[BlockExecution]
     override lazy val powForkChoice: PowForkChoice = new PowForkChoice(_ => false, coin)
 
-    // Set up stub behavior
+    // Set up stub behavior: what execution leaves of the blocks before the failing one
+    private def executed(
+        blocks: List[Block],
+        weight: ChainWeight,
+        apart: Boolean,
+        pin: Option[BranchPin] = None
+    ): (List[BlockData], Option[BlockExecutionError]) =
+      val done = commitAllExecuted(blocks.takeWhile(b => !failingBlockHash.contains(b.hash)), weight, apart, pin)
+      val failure = blocks
+        .find(b => failingBlockHash.contains(b.hash))
+        .map(b =>
+          failureOverride.getOrElse(
+            if missingNodeFailure then MPTError(new MissingNodeException(b.hash.value))
+            else ValidationAfterExecError("test error")
+          )
+        )
+      (done, failure)
+
     (blockExecution
       .executeAndValidateBlocks(_: List[Block], _: ChainWeight, _: Boolean)(using _: BlockchainConfig))
       .when(*, *, *, *)
       .anyNumberOfTimes()
-      .onCall { (blocks, _, _, _) =>
-        val executedBlocks = blocks
-          .takeWhile(b => !failingBlockHash.contains(b.hash))
-          .map(b => BlockData(b, Nil, ChainWeight.zero))
-        executedBlocks.foreach(b => blockchainWriter.save(b.block, b.receipts, b.weight, false))
-        (
-          executedBlocks,
-          blocks
-            .find(b => failingBlockHash.contains(b.hash))
-            .map(b =>
-              failureOverride.getOrElse(
-                if missingNodeFailure then MPTError(new MissingNodeException(b.hash.value))
-                else ValidationAfterExecError("test error")
-              )
-            )
-        )
-      }
+      .onCall((blocks, weight, adoptEachBlock, _) => executed(blocks, weight, apart = !adoptEachBlock))
+
+    (blockExecution
+      .executeAndValidateBranch(
+        _: List[Block],
+        _: ChainWeight,
+        _: Map[ByteString, BlockAccessList],
+        _: Option[BranchPin]
+      )(using _: BlockchainConfig))
+      .when(*, *, *, *, *)
+      .anyNumberOfTimes()
+      .onCall((blocks, weight, _, pin, _) => executed(blocks, weight, apart = true, pin))
 
     // The same behaviour for a branch that arrives with peer-supplied EIP-7928 lists; records what it was handed.
     var suppliedLists: Option[Map[ByteString, BlockAccessList]] = None
@@ -828,19 +853,15 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
       ))
       .when(*, *, *, *, *)
       .anyNumberOfTimes()
-      .onCall { (blocks, _, _, lists, _) =>
+      .onCall { (blocks, weight, adoptEachBlock, lists, _) =>
         suppliedLists = Some(lists)
-        val executedBlocks = blocks.map(b => BlockData(b, Nil, ChainWeight.zero))
-        executedBlocks.foreach(b => blockchainWriter.save(b.block, b.receipts, b.weight, false))
-        (executedBlocks, None)
+        executed(blocks, weight, apart = !adoptEachBlock)
       }
 
     // Initialize chain
-    initialChain.foldLeft(ChainWeight.zero) { (previousWeight, block) =>
-      val weight = previousWeight.increase(block.header)
-      blockchainWriter.save(block, Nil, weight, saveAsBestBlock = true)
-      weight
-    }
+    private val genesisWeight: ChainWeight = ChainWeight.zero.increase(initialChain.head.header)
+    holdState(initialChain.head, genesisWeight)
+    commitAllExecuted(initialChain.tail, genesisWeight, apart = false)
 
     private var failingBlockHash: Option[ByteString] = None
     private var missingNodeFailure: Boolean = false

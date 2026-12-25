@@ -16,7 +16,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.*
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceState
 import com.chipprbots.ethereum.domain.*
@@ -175,15 +175,15 @@ class EthProofServiceSpec
     UnitTest,
     RPCTest
   ) in new TestSetup:
-    // a block stored by hash whose state root names no node: a hash-store block whose state was pruned or never synced
+    // a block stored by hash whose state root names no node: a block whose state is no longer held or never was
     val missingRoot: TrieRoot = TrieRoot(ByteString(crypto.kec256("no such state".getBytes)))
     val orphan: Block =
       newblock.copy(header = newblock.header.copy(stateRoot = missingRoot))
     blockchainWriter.storeBlock(orphan).commit()
     val byHash: WithHash = BlockParam.WithHash(orphan.hash.value)
-    fetchProof(address, storageKeys, byHash).unsafeRunSync() shouldBe Left(JsonRpcError.NodeNotFound)
+    fetchProof(address, storageKeys, byHash).unsafeRunSync() shouldBe Left(JsonRpcError.StateNotHeld)
     ethUserService.getBalance(GetBalanceRequest(address, byHash)).unsafeRunSync() shouldBe Left(
-      JsonRpcError.NodeNotFound
+      JsonRpcError.StateNotHeld
     )
 
   "EthProofService" should "name \"safe\" and \"finalized\" by the consensus client's fork choice, as the other state reads do" taggedAs (
@@ -354,7 +354,7 @@ class EthProofServiceSpec
         accountProof.storageProof.size shouldBe 0
     )
 
-  class TestSetup() extends EphemOnTheHashLayout with ApisBuilder:
+  class TestSetup() extends EphemBlockchainTestSetup with ApisBuilder:
     val address: Address = Address(ByteString(Hex.decode("abbb6bebfa05aa13e908eaa492bd7a8343760477")))
     val balance: UInt256 = UInt256(0)
     val nonce = 0
@@ -369,7 +369,7 @@ class EthProofServiceSpec
     val storageMpt: MerklePatriciaTrie[BigInt, BigInt] = EthereumUInt256Mpt
       .storageMpt(
         ByteString(MerklePatriciaTrie.EmptyRootHash),
-        storagesInstance.storages.stateStorage.getBackingStorage(0)
+        scratchState
       )
       .put(UInt256(key), UInt256(value))
       .put(UInt256(key1), UInt256(value1))
@@ -382,7 +382,7 @@ class EthProofServiceSpec
     )
 
     val mpt: MerklePatriciaTrie[Array[Byte], Account] =
-      MerklePatriciaTrie[Array[Byte], Account](storagesInstance.storages.stateStorage.getBackingStorage(0))
+      MerklePatriciaTrie[Array[Byte], Account](scratchState)
         .put(
           crypto.kec256(address.bytes.toArray[Byte]),
           account
@@ -391,8 +391,7 @@ class EthProofServiceSpec
     val blockToRequest: Block = Block(Fixtures.Blocks.Block3125369.header, Fixtures.Blocks.Block3125369.body)
     val newBlockHeader: BlockHeader = blockToRequest.header.copy(stateRoot = TrieRoot(ByteString(mpt.getRootHash)))
     val newblock: Block = blockToRequest.copy(header = newBlockHeader)
-    blockchainWriter.storeBlock(newblock).commit()
-    blockchainWriter.saveBestKnownBlocks(newblock.hash, newblock.number.value)
+    holdState(newblock)
 
     val ethGetProof =
       new EthProofService(

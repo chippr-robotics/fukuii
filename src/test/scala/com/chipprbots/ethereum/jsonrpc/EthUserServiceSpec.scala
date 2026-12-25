@@ -13,10 +13,14 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.*
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceState
+import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
 import com.chipprbots.ethereum.domain.*
+import com.chipprbots.ethereum.domain.appstate.BlockInfo
 import com.chipprbots.ethereum.jsonrpc.EthUserService.*
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.testing.Tags.*
@@ -45,16 +49,15 @@ class EthUserServiceSpec
     import MerklePatriciaTrie.defaultByteArraySerializable
 
     val mpt: MerklePatriciaTrie[Array[Byte], Account] =
-      MerklePatriciaTrie[Array[Byte], Account](storagesInstance.storages.stateStorage.getBackingStorage(0))
+      MerklePatriciaTrie[Array[Byte], Account](scratchState)
         .put(
           crypto.kec256(address.bytes.toArray[Byte]),
-          Account(0, UInt256(0), TrieRoot(ByteString("")), CodeHash(codeHash))
+          Account(0, UInt256(0), Account.EmptyStorageRootHash, CodeHash(codeHash))
         )
 
     val newBlockHeader: BlockHeader = blockToRequest.header.copy(stateRoot = TrieRoot(ByteString(mpt.getRootHash)))
     val newblock: Block = blockToRequest.copy(header = newBlockHeader)
-    blockchainWriter.storeBlock(newblock).commit()
-    blockchainWriter.saveBestKnownBlocks(newblock.hash, newblock.number.value)
+    holdState(newblock)
 
     val response: ServiceResponse[GetCodeResponse] = ethUserService.getCode(GetCodeRequest(address, BlockParam.Latest))
 
@@ -66,16 +69,15 @@ class EthUserServiceSpec
     import MerklePatriciaTrie.defaultByteArraySerializable
 
     val mpt: MerklePatriciaTrie[Array[Byte], Account] =
-      MerklePatriciaTrie[Array[Byte], Account](storagesInstance.storages.stateStorage.getBackingStorage(0))
+      MerklePatriciaTrie[Array[Byte], Account](scratchState)
         .put(
           crypto.kec256(address.bytes.toArray[Byte]),
-          Account(0, UInt256(123), TrieRoot(ByteString("")), CodeHash(ByteString("code hash")))
+          Account(0, UInt256(123), Account.EmptyStorageRootHash, CodeHash(ByteString("code hash")))
         )
 
     val newBlockHeader: BlockHeader = blockToRequest.header.copy(stateRoot = TrieRoot(ByteString(mpt.getRootHash)))
     val newblock: Block = blockToRequest.copy(header = newBlockHeader)
-    blockchainWriter.storeBlock(newblock).commit()
-    blockchainWriter.saveBestKnownBlocks(newblock.hash, newblock.number.value)
+    holdState(newblock)
 
     val response: ServiceResponse[GetBalanceResponse] =
       ethUserService.getBalance(GetBalanceRequest(address, BlockParam.Latest))
@@ -94,10 +96,10 @@ class EthUserServiceSpec
 
     def stateWithBalance(balance: Int): TrieRoot = TrieRoot(
       ByteString(
-        MerklePatriciaTrie[Array[Byte], Account](storagesInstance.storages.stateStorage.getBackingStorage(0))
+        MerklePatriciaTrie[Array[Byte], Account](scratchState)
           .put(
             crypto.kec256(address.bytes.toArray[Byte]),
-            Account(0, UInt256(balance), TrieRoot(ByteString("")), CodeHash(ByteString("code hash")))
+            Account(0, UInt256(balance), Account.EmptyStorageRootHash, CodeHash(ByteString("code hash")))
           )
           .getRootHash
       )
@@ -110,10 +112,29 @@ class EthUserServiceSpec
     side.number shouldBe canonical.number
     side.hash should not be canonical.hash
 
-    // the side block first, so that the index of block numbers ends on the canonical one
-    blockchainWriter.storeBlock(side).commit()
-    blockchainWriter.storeBlock(canonical).commit()
-    blockchainWriter.saveBestKnownBlocks(canonical.hash, canonical.number.value)
+    // both executed on their parent, whose state (an empty one) the disk holds, and each kept beside it, as payloads
+    // are before a fork choice; the index of block numbers and the best block name the canonical one
+    val parent: Block = blockToRequest.copy(header =
+      blockToRequest.header.copy(
+        number = blockToRequest.header.number - 1,
+        stateRoot = TrieRoot(ByteString(MerklePatriciaTrie.EmptyRootHash))
+      )
+    )
+    holdState(parent)
+    val pathState: PathStateStorage = storagesInstance.storages.pathStateStorage.value
+    def refOf(block: Block): BlockRef =
+      BlockRef(block.hash.value, block.number.value, block.header.stateRoot.value)
+    Seq(side, canonical).foreach { block =>
+      val staged = pathState.stage(refOf(parent))
+      PathStateTestKit.buildAgain(
+        block.header.stateRoot.value.toArray,
+        hash => scratchState.get(hash).encode,
+        staged.storage.forOwner
+      )
+      pathState.commitOverlay(staged, refOf(block)) shouldBe a[PathStateStorage.OverlayOutcome.Kept]
+      blockchainWriter.storeBlock(block).commit()
+    }
+    bestBlockIs(canonical.hash, canonical.number.value)
     blockchainReader.getBlockHeaderByNumber(canonical.number.value).map(_.hash) shouldBe Some(canonical.hash)
 
     def balanceAt(block: BlockParam): Either[JsonRpcError, GetBalanceResponse] =
@@ -132,6 +153,14 @@ class EthUserServiceSpec
     balanceAt(BlockParam.WithHash(canonical.hash.value, requireCanonical = true)) shouldEqual
       Right(GetBalanceResponse(123))
 
+    // the canonical block's state on the disk, as a fork choice puts it there: the side block's is on a fork then, is
+    // said not to be held, and is not answered from the canonical block's
+    bestBlockIs(parent.hash, parent.number.value)
+    val best: BlockInfo = BlockInfo(canonical.hash.value, canonical.number.value)
+    pathState.promote(refOf(canonical), Some(storagesInstance.storages.appStateStorage.putBestBlockInfo(best)))
+    balanceAt(BlockParam.WithHash(canonical.hash.value)) shouldEqual Right(GetBalanceResponse(123))
+    balanceAt(BlockParam.WithHash(side.hash.value)) shouldEqual Left(JsonRpcError.StateNotHeld)
+
   // B-485: geth's answer to a hash that names no block, as for a number (`-32000 header not found`, B-210)
   it should "answer a hash that names no block with geth's -32000 header for hash not found" taggedAs (
     UnitTest,
@@ -139,7 +168,7 @@ class EthUserServiceSpec
   ) in new TestSetup:
     val address: Address = Address(ByteString(Hex.decode("abbb6bebfa05aa13e908eaa492bd7a8343760477")))
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
     val unknown: ByteString = ByteString(Array.fill(32)(0x11.toByte))
     val notFound: Left[JsonRpcError, Nothing] = Left(JsonRpcError(-32000, "header for hash not found", None))
     for param <- Seq(BlockParam.WithHash(unknown), BlockParam.WithHash(unknown, requireCanonical = true)) do
@@ -156,15 +185,14 @@ class EthUserServiceSpec
     import MerklePatriciaTrie.defaultByteArraySerializable
 
     val mpt: MerklePatriciaTrie[Array[Byte], Account] =
-      MerklePatriciaTrie[Array[Byte], Account](storagesInstance.storages.stateStorage.getBackingStorage(0))
+      MerklePatriciaTrie[Array[Byte], Account](scratchState)
         .put(
           crypto.kec256(address.bytes.toArray[Byte]),
-          Account(0, UInt256(123), TrieRoot(ByteString("")), CodeHash(ByteString("code hash")))
+          Account(0, UInt256(123), Account.EmptyStorageRootHash, CodeHash(ByteString("code hash")))
         )
     val newblock: Block =
       blockToRequest.copy(header = blockToRequest.header.copy(stateRoot = TrieRoot(ByteString(mpt.getRootHash))))
-    blockchainWriter.storeBlock(newblock).commit()
-    blockchainWriter.saveBestKnownBlocks(newblock.hash, newblock.number.value)
+    holdState(newblock)
 
     def balanceAt(service: EthUserService, tag: BlockParam): Either[JsonRpcError, GetBalanceResponse] =
       service.getBalance(GetBalanceRequest(address, tag)).unsafeRunSync()
@@ -194,12 +222,12 @@ class EthUserServiceSpec
     val newBlockHeader = blockToRequest.header
     val newblock: Block = blockToRequest.copy(header = newBlockHeader)
     blockchainWriter.storeBlock(newblock).commit()
-    blockchainWriter.saveBestKnownBlocks(newblock.hash, newblock.header.number.value)
+    bestBlockIs(newblock.hash, newblock.header.number.value)
 
     val response: ServiceResponse[GetBalanceResponse] =
       ethUserService.getBalance(GetBalanceRequest(address, BlockParam.Latest))
 
-    response.unsafeRunSync() shouldEqual Left(JsonRpcError.NodeNotFound)
+    response.unsafeRunSync() shouldEqual Left(JsonRpcError.StateNotHeld)
   it should "handle getStorageAt request" taggedAs (UnitTest, RPCTest) in new TestSetup:
 
     val address: Address = Address(ByteString(Hex.decode("abbb6bebfa05aa13e908eaa492bd7a8343760477")))
@@ -210,12 +238,12 @@ class EthUserServiceSpec
       com.chipprbots.ethereum.domain.EthereumUInt256Mpt
         .storageMpt(
           ByteString(MerklePatriciaTrie.EmptyRootHash),
-          storagesInstance.storages.stateStorage.getBackingStorage(0)
+          scratchState
         )
         .put(UInt256(333), UInt256(123))
 
     val mpt: MerklePatriciaTrie[Array[Byte], Account] =
-      MerklePatriciaTrie[Array[Byte], Account](storagesInstance.storages.stateStorage.getBackingStorage(0))
+      MerklePatriciaTrie[Array[Byte], Account](scratchState)
         .put(
           crypto.kec256(address.bytes.toArray[Byte]),
           Account(0, UInt256(0), TrieRoot(ByteString(storageMpt.getRootHash)), CodeHash(ByteString("")))
@@ -223,8 +251,7 @@ class EthUserServiceSpec
 
     val newBlockHeader: BlockHeader = blockToRequest.header.copy(stateRoot = TrieRoot(ByteString(mpt.getRootHash)))
     val newblock: Block = blockToRequest.copy(header = newBlockHeader)
-    blockchainWriter.storeBlock(newblock).commit()
-    blockchainWriter.saveBestKnownBlocks(newblock.hash, newblock.number.value)
+    holdState(newblock)
 
     val response: ServiceResponse[GetStorageAtResponse] =
       ethUserService.getStorageAt(GetStorageAtRequest(address, 333, BlockParam.Latest))
@@ -236,16 +263,15 @@ class EthUserServiceSpec
     import MerklePatriciaTrie.defaultByteArraySerializable
 
     val mpt: MerklePatriciaTrie[Array[Byte], Account] =
-      MerklePatriciaTrie[Array[Byte], Account](storagesInstance.storages.stateStorage.getBackingStorage(0))
+      MerklePatriciaTrie[Array[Byte], Account](scratchState)
         .put(
           crypto.kec256(address.bytes.toArray[Byte]),
-          Account(999, UInt256(0), TrieRoot(ByteString("")), CodeHash(ByteString("")))
+          Account(999, UInt256(0), Account.EmptyStorageRootHash, CodeHash(ByteString("")))
         )
 
     val newBlockHeader: BlockHeader = blockToRequest.header.copy(stateRoot = TrieRoot(ByteString(mpt.getRootHash)))
     val newblock: Block = blockToRequest.copy(header = newBlockHeader)
-    blockchainWriter.storeBlock(newblock).commit()
-    blockchainWriter.saveBestKnownBlocks(newblock.hash, newblock.number.value)
+    holdState(newblock)
 
     val response: ServiceResponse[GetTransactionCountResponse] =
       ethUserService.getTransactionCount(GetTransactionCountRequest(address, BlockParam.Latest))
@@ -265,12 +291,12 @@ class EthUserServiceSpec
       com.chipprbots.ethereum.domain.EthereumUInt256Mpt
         .storageMpt(
           ByteString(MerklePatriciaTrie.EmptyRootHash),
-          storagesInstance.storages.stateStorage.getBackingStorage(0)
+          scratchState
         )
         .put(UInt256(333), UInt256(123))
 
     val mpt: MerklePatriciaTrie[Array[Byte], Account] =
-      MerklePatriciaTrie[Array[Byte], Account](storagesInstance.storages.stateStorage.getBackingStorage(0))
+      MerklePatriciaTrie[Array[Byte], Account](scratchState)
         .put(
           crypto.kec256(knownAddress.bytes.toArray[Byte]),
           Account(0, UInt256(0), TrieRoot(ByteString(storageMpt.getRootHash)), CodeHash(ByteString("")))
@@ -278,8 +304,7 @@ class EthUserServiceSpec
 
     val newBlockHeader: BlockHeader = blockToRequest.header.copy(stateRoot = TrieRoot(ByteString(mpt.getRootHash)))
     val newblock: Block = blockToRequest.copy(header = newBlockHeader)
-    blockchainWriter.storeBlock(newblock).commit()
-    blockchainWriter.saveBestKnownBlocks(newblock.hash, newblock.number.value)
+    holdState(newblock)
 
     val request: GetStorageValuesRequest = GetStorageValuesRequest(
       Seq(
@@ -309,12 +334,11 @@ class EthUserServiceSpec
     // unrelated mainnet stateRoot, which points at nodes this ephemeral test store never populated and
     // would surface as MissingNodeException instead of exercising the "no account" fallback path).
     val emptyMpt: MerklePatriciaTrie[Array[Byte], Account] =
-      MerklePatriciaTrie[Array[Byte], Account](storagesInstance.storages.stateStorage.getBackingStorage(0))
+      MerklePatriciaTrie[Array[Byte], Account](scratchState)
 
     val newBlockHeader: BlockHeader = blockToRequest.header.copy(stateRoot = TrieRoot(ByteString(emptyMpt.getRootHash)))
     val newblock: Block = blockToRequest.copy(header = newBlockHeader)
-    blockchainWriter.storeBlock(newblock).commit()
-    blockchainWriter.saveBestKnownBlocks(newblock.hash, newblock.number.value)
+    holdState(newblock)
 
     val request: GetStorageValuesRequest = GetStorageValuesRequest(
       Seq(StorageValuesEntry(unknownAddress.toString, unknownAddress, Seq(BigInt(1)))),
@@ -327,7 +351,7 @@ class EthUserServiceSpec
     result.isRight shouldBe true
     UInt256(result.toOption.value.values(unknownAddress.toString).head) shouldEqual UInt256(0)
 
-  class TestSetup() extends EphemOnTheHashLayout:
+  class TestSetup() extends EphemBlockchainTestSetup:
     lazy val ethUserService = new EthUserService(
       blockchain,
       blockchainReader,

@@ -12,6 +12,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.BlockHelpers
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
@@ -35,7 +36,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
 
   implicit val ioRuntime: IORuntime = IORuntime.global
 
-  private trait Setup extends EphemOnTheHashLayout:
+  private trait Setup extends EphemBlockchainTestSetup:
 
     implicit override def blockchainConfig: BlockchainConfig =
       initBlockchainConfig
@@ -102,7 +103,18 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
       blockchainWriter,
       blockExec,
       forkChoiceManager,
-      Some(pendingTxManager)
+      Some(pendingTxManager),
+      stateHeldInPlace = stateHeldAt
+    )(using blockchainConfig, typedScheduler)
+
+    /** The node the CL gets its other payloads from: it holds the state of every block it built ([[sealer]]). */
+    private lazy val otherNode = new EngineApiService(
+      blockchainReader,
+      blockchainWriter,
+      sealer,
+      new ForkChoiceManager(blockchainReader, blockchainWriter),
+      None,
+      stateHeldInPlace = stateHeldAt
     )(using blockchainConfig, typedScheduler)
 
     private def transfer(nonce: BigInt): SignedTransaction =
@@ -126,7 +138,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
     private val genesisStateRoot =
       val world = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(0),
+        scratchState,
         (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
         UInt256.Zero,
         ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash),
@@ -156,10 +168,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
       extraFields = HefPostOlympia(BaseFeeCalculator.InitialBaseFee)
     )
 
-    blockchainWriter.storeBlock(Block(genesisHeader, BlockBody(Nil, Nil))).commit()
-    blockchainWriter.storeReceipts(genesisHeader.hash, Nil).commit()
-    blockchainWriter.storeChainWeight(genesisHeader.hash, ChainWeight.zero).commit()
-    storagesInstance.storages.appStateStorage.putBestBlockNumber(0).commit()
+    holdState(Block(genesisHeader, BlockBody(Nil, Nil)))
 
     private val zero32 = ByteString(new Array[Byte](32))
 
@@ -172,7 +181,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
 
     /** A payload on `parent` from exactly `txs`, built without touching the head (what a CL gets from another node). */
     def payloadOn(parent: Block, txs: Seq[SignedTransaction], randao: Byte): Block =
-      engineApi
+      otherNode
         .buildBlockOnParent(
           parent,
           attrs(parent.header, randao),
@@ -357,8 +366,10 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
       forkchoice(grandchild)
       canonicalAt(4) shouldBe Some(grandchild.hash)
 
+    // The hash layout's: on the unified layout a payload is stored by its hash only, and the index names it when a fork
+    // choice makes it the head
     "still write the canonical entry of a payload that extends the head" taggedAs (UnitTest, ConsensusTest) in
-      (new Setup:
+      (new Setup with EphemOnTheHashLayout:
         val block3: Block = payloadOn(block2, Nil, randao = 0x03)
         newPayload(block3).status shouldBe Valid
         canonicalAt(3) shouldBe Some(block3.hash)
@@ -375,7 +386,9 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
     */
   "engine_forkchoiceUpdated to a lower head" should {
 
-    "delete the index entries above an ancestor made the head" taggedAs (UnitTest, ConsensusTest) in new Setup:
+    // The hash layout's: on the unified layout no fork choice moves the head down to an ancestor, by any write
+    "delete the index entries above an ancestor made the head" taggedAs (UnitTest, ConsensusTest) in new Setup
+      with EphemOnTheHashLayout:
       // The canonical-head write itself. engine_forkchoiceUpdated no longer moves the head to an ancestor (see
       // "engine_forkchoiceUpdated to an ancestor of the canonical head"), but the write it calls must still leave the
       // index exactly the head's ancestry when the head it is given lies below the old one.
@@ -401,10 +414,12 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
         canonicalAt(2) shouldBe None
       )
 
+    // The hash layout's: on the unified layout block2's state is given up when the head leaves it, so block3's
+    // newPayload answers ACCEPTED, and the chain up to it is executed again (EngineApiService.recoverStateOf)
     "leave the index exactly the ancestry of a head reached back across a shorter side chain" taggedAs (
       UnitTest,
       ConsensusTest
-    ) in new Setup:
+    ) in new Setup with EphemOnTheHashLayout:
       // hive `Re-org to Previously Validated Sidechain Payload`: forkchoiceUpdated to a side block below the head, then
       // the CL carries on from the old chain. The leftover entry at height 2 made block3's newPayload write height 3,
       // and the forkchoiceUpdated to block3 then stopped its walk at height 3 — height 1 still named side1.
@@ -425,8 +440,9 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
       // block1's transaction is back on block1.
       engineApi.getPayloadBodyByNumber(1).map(_._1.size) shouldBe Some(1)
 
+    // The hash layout's: on the unified layout the best block moves only in the batch that moves the state
     "not stop its walk at an entry above the best block that another writer left" taggedAs (UnitTest, ConsensusTest) in
-      (new Setup:
+      (new Setup with EphemOnTheHashLayout:
         // The p2p import path's designated-head arm (ConsensusImpl.settleHead, `!selectedByWeight`) moves the best
         // block exactly like this: BlockExecution saves the executed block with its number->hash entry, then the best
         // block moves to the branch tip. Nothing clears what lies above the tip, so height 2 keeps block2.
@@ -434,7 +450,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
         val side1: Block = payloadOn(Block(genesisHeader, BlockBody(Nil, Nil)), Nil, randao = 0x0a)
         newPayload(side1).status shouldBe Valid
         blockchainWriter.save(side1, Nil, ChainWeight.zero, saveAsBestBlock = false)
-        blockchainWriter.saveBestKnownBlocks(side1.hash, side1.header.number.value)
+        bestBlockIs(side1.hash, side1.header.number.value)
         canonicalAt(2) shouldBe Some(block2.hash)
 
         forkchoice(block2)
@@ -458,7 +474,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
     "stop reporting a transaction as included once the only block carrying it leaves the chain" taggedAs (
       UnitTest,
       ConsensusTest
-    ) in new Setup:
+    ) in new Setup with EphemOnTheHashLayout: // a move down to an ancestor, which the unified layout does not make
       val head = block2 // builds the chain first: the lookup below must see block2 already imported
       reportedBlockOf(tx1) shouldBe Some(head.hash.value)
 

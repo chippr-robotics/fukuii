@@ -13,12 +13,13 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.mining.MiningConfig
 import com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor
 import com.chipprbots.ethereum.consensus.validators.*
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.crypto.*
+import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.ChainId
 import com.chipprbots.ethereum.domain.SignedTransaction.FirstByteOfAddress
@@ -26,7 +27,6 @@ import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.ledger.BlockQueue
 import com.chipprbots.ethereum.ledger.BlockValidation
 import com.chipprbots.ethereum.ledger.TxResult
-import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MPTException
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.*
 
@@ -125,7 +125,7 @@ class BlockGeneratorSpec extends AnyFlatSpec with Matchers with Logger:
     )
 
     // Try to simulate transaction, on world with updated stateRootHash, but not updated storages
-    assertThrows[MPTException] {
+    assertThrows[StateUnavailable] {
       val header = pendBlockAndState.pendingBlock.block.header
       stxLedger.simulateTransaction(signedTransactionWithAddress, header, stxLedger.worldAt(header))
     }
@@ -556,7 +556,7 @@ class BlockGeneratorSpec extends AnyFlatSpec with Matchers with Logger:
     fullBlock.body.transactionList shouldBe Seq(signedTransaction)
     fullBlock.header.extraData shouldBe headerExtraData
 
-  trait TestSetup extends EphemOnTheHashLayout:
+  trait TestSetup extends EphemBlockchainTestSetup:
 
     val testAddress = 42
     val privateKey: BigInt = BigInt(1, Hex.decode("f3202185c84325302d43887e90a2e23e7bc058d0450bb58ef2f7585765d7d48b"))
@@ -623,13 +623,8 @@ class BlockGeneratorSpec extends AnyFlatSpec with Matchers with Logger:
     )
     implicit override lazy val blockchainConfig: BlockchainConfig = baseBlockchainConfig
 
-    val genesisDataLoader =
-      new GenesisDataLoader(
-        blockchainReader,
-        blockchainWriter,
-        storagesInstance.storages.evmCodeStorage,
-        storagesInstance.storages.stateStorage
-      )
+    val genesisDataLoader: GenesisDataLoader =
+      GenesisDataLoader.over(blockchainReader, blockchainWriter, storagesInstance.storages)
     genesisDataLoader.loadGenesisData()
 
     val bestBlock: Option[Block] = blockchainReader.getBestBlock

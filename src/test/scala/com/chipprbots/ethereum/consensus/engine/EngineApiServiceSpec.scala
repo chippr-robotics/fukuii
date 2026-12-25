@@ -17,7 +17,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.Mocks.MockValidatorsAlwaysSucceed
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager.BeaconHead
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.consensus.validators.std.StdValidators
@@ -146,7 +146,7 @@ class EngineApiServiceSpec extends AnyWordSpec with Matchers:
   /** End-to-end test: EngineApiService.newPayload with real block execution */
   "EngineApiService.newPayload" should {
 
-    trait EngineApiTestSetup extends EphemOnTheHashLayout:
+    trait EngineApiTestSetup extends EphemBlockchainTestSetup:
 
       // Use real VM and validators (not mocks) to test actual validation
       override lazy val vm: VMImpl = new VMImpl
@@ -177,14 +177,15 @@ class EngineApiServiceSpec extends AnyWordSpec with Matchers:
         blockchainWriter,
         blockExec,
         forkChoiceManager,
-        Some(pendingTxManager)
+        Some(pendingTxManager),
+        stateHeldInPlace = stateHeldAt
       )(using blockchainConfig, typedScheduler)
 
       // Build a post-merge genesis block with accounts
       private val genesisStateRoot =
         val world = InMemoryWorldStateProxy(
           storagesInstance.storages.evmCodeStorage,
-          blockchain.getBackingMptStorage(0),
+          scratchState,
           (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
           UInt256.Zero,
           ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash),
@@ -218,8 +219,7 @@ class EngineApiServiceSpec extends AnyWordSpec with Matchers:
       )
 
       // Store genesis block
-      blockchainWriter.storeBlock(Block(genesisHeader, BlockBody(Nil, Nil))).commit()
-      storagesInstance.storages.appStateStorage.putBestBlockNumber(0).commit()
+      holdState(Block(genesisHeader, BlockBody(Nil, Nil)))
 
       /** Build a valid block 1 on top of genesis, execute it to get correct fields */
       def buildValidBlock1(): (Block, Seq[Receipt]) =
@@ -249,7 +249,7 @@ class EngineApiServiceSpec extends AnyWordSpec with Matchers:
         val block = Block(headerTemplate, BlockBody(Nil, Nil, withdrawals = Some(Nil)))
 
         // Execute to compute the correct stateRoot, receiptsRoot, gasUsed
-        blockExec.executeBlockNoValidation(block)(using blockchainConfig) match
+        sealer.executeBlockNoValidation(block)(using blockchainConfig) match
           case Right((receipts, gasUsed, computedStateRoot)) =>
             // Build the correct header with computed values
             val correctHeader = headerTemplate.copy(
@@ -339,10 +339,11 @@ class EngineApiServiceSpec extends AnyWordSpec with Matchers:
       * `watched` is written.
       */
     trait LockedWeightSetup extends EngineApiTestSetup:
-      val receiptsStored = new CountDownLatch(1)
-      val proceed = new CountDownLatch(1)
-      val childWeightWritten = new CountDownLatch(1)
-      val watched = new AtomicReference[BlockHash](BlockHash(ByteString.empty))
+      // lazy: the genesis is written before this trait's body runs
+      lazy val receiptsStored = new CountDownLatch(1)
+      lazy val proceed = new CountDownLatch(1)
+      lazy val childWeightWritten = new CountDownLatch(1)
+      lazy val watched = new AtomicReference[BlockHash](BlockHash(ByteString.empty))
 
       override lazy val blockchainWriter: BlockchainWriter =
         val s = storagesInstance.storages
@@ -375,7 +376,7 @@ class EngineApiServiceSpec extends AnyWordSpec with Matchers:
         //   ERROR [BranchResolution] ChainWeight for 6: c05c5658… not found when resolving branch
         // Measured on hive `engine` 6c8bc97 in 32 of 486 client logs, covering all 24
         // `Missing Ancestor Syncing … CanonicalReOrg=True` failures and all 4 `Withdrawals … Re-Org Sync` timeouts.
-        // GenesisDataLoader writes a weight for genesis in production; the fixture stores genesis raw, so do it here.
+        // GenesisDataLoader writes a weight for genesis in production.
         blockchainWriter
           .storeChainWeight(genesisHeader.hash, ChainWeight.totalDifficultyOnly(genesisHeader.difficulty.value))
           .commit()
@@ -391,8 +392,9 @@ class EngineApiServiceSpec extends AnyWordSpec with Matchers:
       )
 
     "not invent a ChainWeight when the parent has none" taggedAs UnitTest in new EngineApiTestSetup:
-      // The fixture deliberately leaves genesis without a weight. A fabricated value would be a worse answer than an
+      // Genesis is left without a weight. A fabricated value would be a worse answer than an
       // absent one on a chain where the number still means something, and execution must be unaffected either way.
+      storagesInstance.storages.chainWeightStorage.remove(genesisHeader.hash.value).commit()
       blockchainReader.getChainWeightByHash(genesisHeader.hash) shouldBe None
 
       val (validBlock, _) = buildValidBlock1()

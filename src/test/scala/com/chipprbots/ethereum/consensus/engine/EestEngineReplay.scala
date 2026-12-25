@@ -11,7 +11,7 @@ import org.json4s.*
 import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.mining.Protocol
 import com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor
 import com.chipprbots.ethereum.consensus.validators.Validators
@@ -46,7 +46,7 @@ object EestEngineReplay:
   private def str(v: JValue): String = v.values.toString
   private def optStr(v: JValue): Option[String] = v.toOption.collect { case JString(s) => s }
 
-  private class Env extends EphemOnTheHashLayout:
+  private class Env extends EphemBlockchainTestSetup:
     override lazy val validators: Validators = ValidatorsExecutor(Protocol.EngineApi)
     override lazy val vm: VMImpl = new VMImpl
 
@@ -102,27 +102,25 @@ object EestEngineReplay:
           )
         }.toMap
         // The production genesis path, fed the fixture's genesis fields as a genesis file gives them (hex quantities).
-        new GenesisDataLoader(
-          blockchainReader,
-          blockchainWriter,
-          storagesInstance.storages.evmCodeStorage,
-          storagesInstance.storages.stateStorage
-        ).loadGenesisData(
-          GenesisData(
-            nonce = ByteString(hx(str(gh \ "nonce"))),
-            mixHash = Some(ByteString(hx(str(gh \ "mixHash")))),
-            difficulty = str(gh \ "difficulty"),
-            extraData = ByteString(hx(str(gh \ "extraData"))),
-            gasLimit = str(gh \ "gasLimit"),
-            coinbase = ByteString(hx(str(gh \ "coinbase"))),
-            timestamp = str(gh \ "timestamp"),
-            alloc = alloc,
-            baseFeePerGas = optStr(gh \ "baseFeePerGas"),
-            excessBlobGas = optStr(gh \ "excessBlobGas"),
-            blobGasUsed = optStr(gh \ "blobGasUsed"),
-            slotNumber = optStr(gh \ "slotNumber")
+        GenesisDataLoader
+          .over(blockchainReader, blockchainWriter, storagesInstance.storages)
+          .loadGenesisData(
+            GenesisData(
+              nonce = ByteString(hx(str(gh \ "nonce"))),
+              mixHash = Some(ByteString(hx(str(gh \ "mixHash")))),
+              difficulty = str(gh \ "difficulty"),
+              extraData = ByteString(hx(str(gh \ "extraData"))),
+              gasLimit = str(gh \ "gasLimit"),
+              coinbase = ByteString(hx(str(gh \ "coinbase"))),
+              timestamp = str(gh \ "timestamp"),
+              alloc = alloc,
+              baseFeePerGas = optStr(gh \ "baseFeePerGas"),
+              excessBlobGas = optStr(gh \ "excessBlobGas"),
+              blobGasUsed = optStr(gh \ "blobGasUsed"),
+              slotNumber = optStr(gh \ "slotNumber")
+            )
           )
-        ).get
+          .get
         val genesisHash =
           blockchainReader.getBlockHeaderByNumber(0).map(h => "0x" + Hex.toHexString(h.hash.value.toArray))
         val expectedGenesis = str(gh \ "hash")
@@ -143,7 +141,9 @@ object EestEngineReplay:
             blockchainWriter,
             blockExecution,
             new ForkChoiceManager(blockchainReader, blockchainWriter),
-            None
+            None,
+            // as NodeBuilder does: the Engine API is told the block whose state is held
+            stateHeldInPlace = storagesInstance.storages.pathStateStorage.map(state => () => state.anchor.map(_.hash))
           )(using config, null) // no pool, so no scheduler: nothing is asked of an actor
           val controller = new EngineApiController(service, None, config)
           var requestId = 0

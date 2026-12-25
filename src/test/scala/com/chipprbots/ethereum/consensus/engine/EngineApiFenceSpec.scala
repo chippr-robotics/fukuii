@@ -9,7 +9,7 @@ import org.json4s.*
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
@@ -33,7 +33,7 @@ class EngineApiFenceSpec extends AnyWordSpec with Matchers:
 
   implicit val ioRuntime: IORuntime = IORuntime.global
 
-  private trait Setup extends EphemOnTheHashLayout:
+  private trait Setup extends EphemBlockchainTestSetup:
 
     implicit override def blockchainConfig: BlockchainConfig =
       initBlockchainConfig
@@ -61,8 +61,14 @@ class EngineApiFenceSpec extends AnyWordSpec with Matchers:
 
     implicit lazy val typedScheduler: org.apache.pekko.actor.typed.Scheduler = classicSystem.toTyped.scheduler
 
-    lazy val engineApi = new EngineApiService(blockchainReader, blockchainWriter, blockExec, forkChoiceManager, None)(
-      using
+    lazy val engineApi = new EngineApiService(
+      blockchainReader,
+      blockchainWriter,
+      blockExec,
+      forkChoiceManager,
+      None,
+      stateHeldInPlace = stateHeldAt
+    )(using
       blockchainConfig,
       typedScheduler
     )
@@ -91,10 +97,7 @@ class EngineApiFenceSpec extends AnyWordSpec with Matchers:
       extraFields = HefPostOlympia(BaseFeeCalculator.InitialBaseFee)
     )
 
-    blockchainWriter.storeBlock(Block(genesisHeader, BlockBody(Nil, Nil))).commit()
-    blockchainWriter.storeReceipts(genesisHeader.hash, Nil).commit()
-    blockchainWriter.storeChainWeight(genesisHeader.hash, ChainWeight.zero).commit()
-    storagesInstance.storages.appStateStorage.putBestBlockNumber(0).commit()
+    holdState(Block(genesisHeader, BlockBody(Nil, Nil)))
 
     private val zero32 = "0x" + "00" * 32
     private def hex(bytes: ByteString): String = "0x" + com.chipprbots.ethereum.utils.Hex.toHexString(bytes.toArray)

@@ -15,7 +15,7 @@ import org.scalatest.time.Span
 
 import com.chipprbots.ethereum.Mocks.MockValidatorsAlwaysSucceed
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.difficulty.DifficultyCalculator
 import com.chipprbots.ethereum.consensus.mining.MiningConfig
 import com.chipprbots.ethereum.consensus.mining.MiningConfigs
@@ -54,7 +54,7 @@ class PoWBlockGeneratorWorksSpec extends AnyFlatSpec with Matchers with Eventual
     * and the stale window of `staleWindow` blocks.
     */
   final private class Node(restricted: Boolean, cacheBlocks: Int = 2, staleWindow: Int = 7)
-      extends EphemOnTheHashLayout:
+      extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig = BlockchainConfig(
       forkBlockNumbers = ForkBlockNumbers.Empty.copy(
         homesteadBlockNumber = 1150000,
@@ -105,13 +105,21 @@ class PoWBlockGeneratorWorksSpec extends AnyFlatSpec with Matchers with Eventual
           clock
         )
 
+    /** The head: the genesis, until [[parentOfNumber]] is asked for more. */
     def genesisBlock: Block = blockchainReader.getBestBlock.get
 
-    /** A block of the number given, made like the genesis (so that its state is held): the parent of a block of the
-      * next number.
+    /** A block of the number given, made like the genesis: the parent of a block of the next number. It becomes the
+      * head, on the block of the number before it, so that its state is held.
       */
-    def parentOfNumber(number: Int): Block =
-      genesisBlock.copy(header = genesisBlock.header.copy(number = BlockNumber(number)))
+    def parentOfNumber(number: Int, at: Timestamp = genesisBlock.header.unixTimestamp): Block =
+      val head = genesisBlock
+      if head.number.value == number then head
+      else
+        head.number.value shouldBe BigInt(number - 1)
+        val next =
+          head.copy(header = head.header.copy(number = BlockNumber(number), parentHash = head.hash, unixTimestamp = at))
+        commitExecuted(next, ChainWeight.zero)
+        next
 
     /** The block built on `parent` with the clock at `now`: a template, or a recommit that takes the clock. */
     def build(parent: Block, now: Long): PendingBlockAndState =
@@ -318,7 +326,7 @@ class PoWBlockGeneratorWorksSpec extends AnyFlatSpec with Matchers with Eventual
       val node = new Node(restricted)
       // the test genesis has timestamp 0: a parent made like it, at a time a clock can be behind
       val parentTime = 1_700_000_000L
-      val head = node.genesisBlock.copy(header = node.genesisBlock.header.copy(unixTimestamp = Timestamp(parentTime)))
+      val head = node.parentOfNumber(1, Timestamp(parentTime))
 
       def timestampAt(now: Long): Timestamp = node.build(head, now).pendingBlock.block.header.unixTimestamp
 
@@ -336,7 +344,7 @@ class PoWBlockGeneratorWorksSpec extends AnyFlatSpec with Matchers with Eventual
       // the difficulty is the one of the timestamp the block carries, as import computes it
       val raised = node.build(head, parentTime - 30).pendingBlock.block.header
       raised.difficulty shouldBe
-        DifficultyCalculator.calculateDifficulty(BigInt(1), raised.unixTimestamp, head.header)(using
+        DifficultyCalculator.calculateDifficulty(BigInt(2), raised.unixTimestamp, head.header)(using
           node.blockchainConfig
         )
     }

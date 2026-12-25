@@ -18,9 +18,9 @@ import com.chipprbots.ethereum.testing.Tags.*
 class EngineApiInvalidBlockRemovalSpec extends AnyFlatSpec with Matchers:
 
   class Fixture extends EphemOnTheHashLayout:
-    blockchainWriter.save(BlockHelpers.genesis, Nil, ChainWeight.zero, saveAsBestBlock = true)
+    holdState(BlockHelpers.genesis)
     val chain: List[Block] = BlockHelpers.generateChain(3, BlockHelpers.genesis)
-    chain.take(2).foreach(block => blockchainWriter.save(block, Nil, ChainWeight.zero, saveAsBestBlock = true))
+    chain.take(2).foreach(block => commitExecuted(block, ChainWeight.zero))
     blockchainWriter.storeBlock(chain(2)).commit()
     // a block at height 3 of another chain, known by its hash only
     val side: Block = BlockHelpers.generateBlock(chain(1))
@@ -33,7 +33,8 @@ class EngineApiInvalidBlockRemovalSpec extends AnyFlatSpec with Matchers:
       blockchainWriter,
       null,
       new ForkChoiceManager(blockchainReader, blockchainWriter),
-      None
+      None,
+      stateHeldInPlace = stateHeldAt
     )(using blockchainConfig, null)
 
   "The removal of an invalid block (the hash layout)" should

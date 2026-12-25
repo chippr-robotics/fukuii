@@ -6,7 +6,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage.TransactionLocation
 import com.chipprbots.ethereum.testing.Tags.*
 
@@ -18,7 +18,8 @@ import com.chipprbots.ethereum.testing.Tags.*
 class BlockchainWriterHeadUpdateSpec extends AnyFlatSpec with Matchers:
 
   /** A chain of six blocks, and a branch of three from its second, in one store. */
-  final private class Chains(of: Option[Chains] = None) extends EphemOnTheHashLayout:
+  final private class Chains(of: Option[Chains] = None, onPositions: Boolean = true) extends EphemBlockchainTestSetup:
+    override protected def fixtureOnPositions: Boolean = onPositions
     val main: List[Block] = of.fold(BlockHelpers.generateChain(6, BlockHelpers.genesis))(_.main)
     val branch: List[Block] = of.fold(BlockHelpers.generateChain(3, main(1)))(_.branch)
     // a block above the head, stored and not on the chain
@@ -41,9 +42,9 @@ class BlockchainWriterHeadUpdateSpec extends AnyFlatSpec with Matchers:
       storagesInstance.dataSource.storage.map((key, value) => ByteString(key.array()) -> ByteString(value))
 
   /** Two stores of the same chains, the main chain's head the best block, with their blocks' hashes the same. */
-  private def twins(): (Chains, Chains) =
-    val one = new Chains
-    val two = new Chains(Some(one))
+  private def twins(onPositions: Boolean = true): (Chains, Chains) =
+    val one = new Chains(None, onPositions)
+    val two = new Chains(Some(one), onPositions)
     one.store()
     two.store()
     one.everything shouldBe two.everything
@@ -64,7 +65,8 @@ class BlockchainWriterHeadUpdateSpec extends AnyFlatSpec with Matchers:
         leftOver <- Seq(false, true)
       do
         withClue(s"$named${if leftOver then ", with entries left above the head" else ""}: ") {
-          val (promoted, built) = twins()
+          // `promoteToCanonicalHead` is the hash layout's: the unified layout refuses it, and moves the state with the head
+          val (promoted, built) = twins(onPositions = false)
           if leftOver then
             Seq(promoted, built).foreach { chains =>
               chains.leftovers.foreach(b =>
@@ -125,7 +127,8 @@ class BlockchainWriterHeadUpdateSpec extends AnyFlatSpec with Matchers:
   // which names that block; only the lookups that name a block taken off the index go (go-ethereum's deletedTxs never
   // reach below the common block).
   it should "delete only the lookups that name a block it takes off the index" taggedAs (UnitTest, StateTest) in {
-    val (chains, _) = twins()
+    // `rewriteCanonicalIndex` is the hash layout's: the unified layout refuses it
+    val (chains, _) = twins(onPositions = false)
     import chains.*
     val lookups = storagesInstance.storages.transactionMappingStorage
     val shared = main(2).body.transactionList.head

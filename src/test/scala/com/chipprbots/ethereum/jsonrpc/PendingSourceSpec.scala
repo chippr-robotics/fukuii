@@ -19,7 +19,7 @@ import org.scalatest.time.Seconds
 import org.scalatest.time.Span
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.blocks.PendingBlock
 import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
 import com.chipprbots.ethereum.domain.*
@@ -50,7 +50,7 @@ class PendingSourceSpec extends AnyFlatSpec with Matchers with Eventually:
       snapshotWait: FiniteDuration = 5.seconds,
       failureBackoff: FiniteDuration = HeadBoundPendingSource.FailureBackoff,
       dropsOnRefusal: Boolean = false
-  ) extends EphemOnTheHashLayout:
+  ) extends EphemBlockchainTestSetup:
     val weight: ChainWeight = ChainWeight.totalDifficultyOnly(1)
     val head: Block = Block(Fixtures.Blocks.Block3125369.header, Fixtures.Blocks.Block3125369.body)
     blockchainWriter.save(head, Nil, weight, true)
@@ -70,7 +70,7 @@ class PendingSourceSpec extends AnyFlatSpec with Matchers with Eventually:
     // a world for each block built, so that a block is told from the others by its world too (B-659)
     def newWorld(): InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       ByteString.empty,

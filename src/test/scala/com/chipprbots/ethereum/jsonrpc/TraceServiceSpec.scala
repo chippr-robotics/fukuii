@@ -12,7 +12,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.NormalPatience
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage.TransactionLocation
 import com.chipprbots.ethereum.domain.Block
@@ -167,7 +167,7 @@ class TraceServiceSpec
       storagesInstance.storages.blockHeadersStorage
         .put(emptyBlock.header.parentHash.value, emptyBlock.header.copy(number = emptyBlock.header.number - 1))
         .commit()
-      blockchainWriter.saveBestKnownBlocks(emptyBlock.header.hash, emptyBlock.header.number.value)
+      bestBlockIs(emptyBlock.header.hash, emptyBlock.header.number.value)
 
       val result: Either[JsonRpcError, TraceReplayBlockTransactionsResponse] = service
         .replayBlockTransactions(
@@ -255,7 +255,7 @@ class TraceServiceSpec
 
   // ── TestSetup ────────────────────────────────────────────────────────────────
 
-  class TestSetup() extends EphemOnTheHashLayout:
+  class TestSetup() extends EphemBlockchainTestSetup:
 
     val block: Block = Block(Fixtures.Blocks.Block3125369.header, Fixtures.Blocks.Block3125369.body)
 

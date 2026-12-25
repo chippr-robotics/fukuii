@@ -23,7 +23,6 @@ import com.chipprbots.ethereum.blockchain.sync.Blacklist.BlacklistId
 import com.chipprbots.ethereum.blockchain.sync.Blacklist.BlacklistReason
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.consensus.pow.validators.PoWBlockHeaderValidator
 import com.chipprbots.ethereum.db.storage.AppStateStorage
@@ -98,7 +97,7 @@ class ChainDownloaderHeaderCheckSpec
       prepare: Rig => Unit,
       genesisHeader: BlockHeader = genesis,
       // A restarted download shares the stores of the one before it.
-      val storage: EphemBlockchainTestSetup = new EphemOnTheHashLayout {},
+      val storage: EphemBlockchainTestSetup = new EphemBlockchainTestSetup {},
       nowMs: () => Long = () => System.currentTimeMillis()
   ):
     val appState: AppStateStorage = storage.storagesInstance.storages.appStateStorage
@@ -524,7 +523,8 @@ class ChainDownloaderHeaderCheckSpec
       deferred = true,
       r =>
         downloaded(r, 100, Some(fromGenesis(100).hash.value))
-        r.storage.blockchainWriter.setCanonicalChainHead(99, fromGenesis(99).hash, currentBest = 100) // drops 100
+        r.storage.storagesInstance.storages.blockNumberMappingStorage.remove(100).commit()
+        r.storage.bestBlockIs(fromGenesis(99).hash, 99)
         r.storage.blockchainReader.getBlockHeaderByNumber(100) shouldBe None
     )
     rig.nextRequest().from shouldBe BigInt(101)
@@ -592,7 +592,7 @@ class ChainDownloaderHeaderCheckSpec
 
   private val ephemery: IndexedSeq[BlockHeader] = PosHeaderFixtures.ephemery165 // 0 (genesis, difficulty 1) .. 3
 
-  private def ephemeryRig(storage: EphemBlockchainTestSetup = new EphemOnTheHashLayout {}): Rig =
+  private def ephemeryRig(storage: EphemBlockchainTestSetup = new EphemBlockchainTestSetup {}): Rig =
     new Rig(
       new HeaderChainCheck.ProofOfStake(PosHeaderFixtures.ephemery165Config, BigInt(0)),
       target = BigInt(3),

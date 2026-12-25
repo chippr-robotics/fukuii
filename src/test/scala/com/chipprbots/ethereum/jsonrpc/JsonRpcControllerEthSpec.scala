@@ -81,7 +81,7 @@ class JsonRpcControllerEthSpec
 
   it should "handle eth_blockNumber request" taggedAs (UnitTest, RPCTest) in new JsonRpcControllerFixture:
     val bestBlockNumber = 10
-    blockchainWriter.saveBestKnownBlocks(BlockHash(ByteString.empty), bestBlockNumber)
+    bestBlockIs(BlockHash(ByteString.empty), bestBlockNumber)
 
     val rpcRequest: JsonRpcRequest = newJsonRpcRequest("eth_blockNumber")
     val response: JsonRpcResponse = jsonRpcController.handleRequest(rpcRequest).unsafeRunSync()
@@ -156,7 +156,7 @@ class JsonRpcControllerEthSpec
       .storeBlock(blockToRequest)
       .and(blockchainWriter.storeChainWeight(blockToRequest.header.hash, blockWeight))
       .commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val request: JsonRpcRequest = newJsonRpcRequest(
       "eth_getBlockByNumber",
@@ -180,7 +180,7 @@ class JsonRpcControllerEthSpec
       .storeBlock(blockToRequest)
       .and(blockchainWriter.storeChainWeight(blockToRequest.header.hash, blockWeight))
       .commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val request: JsonRpcRequest = newJsonRpcRequest(
       "eth_getBlockByNumber",
@@ -228,7 +228,7 @@ class JsonRpcControllerEthSpec
     val blockToRequest: Block = Block(Fixtures.Blocks.Block3125369.header, BlockBody(Nil, Seq(uncle)))
 
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val request: JsonRpcRequest = newJsonRpcRequest(
       "eth_getUncleByBlockNumberAndIndex",
@@ -361,7 +361,7 @@ class JsonRpcControllerEthSpec
     private val block: Block =
       Block(Fixtures.Blocks.Block3125369.header.copy(number = BlockNumber(42)), Fixtures.Blocks.Block3125369.body)
     blockchainWriter.storeBlock(block).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
 
     val request: JsonRpcRequest = newJsonRpcRequest("eth_gasPrice")
 

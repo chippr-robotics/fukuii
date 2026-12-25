@@ -16,7 +16,7 @@ import org.scalatest.wordspec.AnyWordSpec
 import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.mining.Protocol
 import com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor
@@ -93,7 +93,7 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
   private def hx(s: String): Array[Byte] = Hex.decode(s.stripPrefix("0x"))
   private def bi(s: String): BigInt = if s.stripPrefix("0x").isEmpty then 0 else BigInt(s.stripPrefix("0x"), 16)
 
-  private class Env extends EphemOnTheHashLayout:
+  private class Env extends EphemBlockchainTestSetup:
     override lazy val validators: Validators = ValidatorsExecutor(Protocol.EngineApi)
     override lazy val vm: VMImpl = new VMImpl
 
@@ -102,7 +102,7 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
     val poolProbe: TestProbe[PendingTransactionsManager.Command] =
       testKit.createTestProbe[PendingTransactionsManager.Command]()
     private val env = new Env
-    import env.{blockQueue, blockchain, blockchainReader, blockchainWriter, mining, storagesInstance}
+    import env.{blockQueue, blockchain, blockchainReader, blockchainWriter, stateHeldAt, mining, storagesInstance}
 
     given config: BlockchainConfig = EestBlockchainReplay
       .configFor(env.blockchainConfig, str(fixture \ "network"), bi(str(fixture \ "config" \ "chainid")))
@@ -129,26 +129,24 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
         Hex.toHexString(Address(key).bytes.toArray) ->
           GenesisAccount(None, UInt256(Funded), None, Some(UInt256.Zero), None)
       )
-      new GenesisDataLoader(
-        blockchainReader,
-        blockchainWriter,
-        storagesInstance.storages.evmCodeStorage,
-        storagesInstance.storages.stateStorage
-      ).loadGenesisData(
-        GenesisData(
-          nonce = gh.nonce,
-          mixHash = Some(gh.mixHash.value),
-          difficulty = gh.difficulty.value.toString,
-          extraData = gh.extraData,
-          gasLimit = gh.gasLimit.value.toString,
-          coinbase = gh.beneficiary,
-          timestamp = gh.unixTimestamp.toString,
-          alloc = alloc,
-          baseFeePerGas = gh.baseFee.map(_.toString),
-          excessBlobGas = gh.excessBlobGas.map(_.toString),
-          blobGasUsed = gh.blobGasUsed.map(_.toString)
+      GenesisDataLoader
+        .over(blockchainReader, blockchainWriter, storagesInstance.storages)
+        .loadGenesisData(
+          GenesisData(
+            nonce = gh.nonce,
+            mixHash = Some(gh.mixHash.value),
+            difficulty = gh.difficulty.value.toString,
+            extraData = gh.extraData,
+            gasLimit = gh.gasLimit.value.toString,
+            coinbase = gh.beneficiary,
+            timestamp = gh.unixTimestamp.toString,
+            alloc = alloc,
+            baseFeePerGas = gh.baseFee.map(_.toString),
+            excessBlobGas = gh.excessBlobGas.map(_.toString),
+            blobGasUsed = gh.blobGasUsed.map(_.toString)
+          )
         )
-      ).get
+        .get
       // The fixture's Bogotá genesis header over the state with the three senders added.
       val header = gh.copy(stateRoot = blockchainReader.getBlockHeaderByNumber(0).get.stateRoot)
       val block = fixtureGenesis.copy(header = header)
@@ -169,7 +167,8 @@ class EngineApiFrameLenientBuildSpec extends AnyWordSpec with Matchers with Befo
       blockchainWriter,
       blockExecution,
       new ForkChoiceManager(blockchainReader, blockchainWriter),
-      Some(poolProbe.ref)
+      Some(poolProbe.ref),
+      stateHeldInPlace = stateHeldAt
     )(using config, null)
 
     /** The pool's local admission at the genesis, as eth_sendRawTransaction runs it (tip floor 0, as for fixtures). */

@@ -14,6 +14,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.TestInstanceConfigProvider
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportStateFault
 import com.chipprbots.ethereum.consensus.Consensus.ConsensusStateFault
 import com.chipprbots.ethereum.consensus.ConsensusAdapter
@@ -68,7 +69,7 @@ class StateFaultInABatchSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
 
   // The chain on the hash store: it says what each block's state is.
   private lazy val reference: RpcCompatNode =
-    val node = new RpcCompatNode
+    val node = new RpcCompatNode with EphemOnTheHashLayout
     node.importChain()
     node
 

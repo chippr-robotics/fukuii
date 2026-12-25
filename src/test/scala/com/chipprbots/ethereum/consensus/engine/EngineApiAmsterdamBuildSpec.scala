@@ -23,7 +23,7 @@ import org.json4s.native.JsonMethods.parse
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.mining.Protocol
 import com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor
 import com.chipprbots.ethereum.consensus.validators.SignedTransactionError.TransactionStateGasExceedsBlockCapacity
@@ -31,6 +31,8 @@ import com.chipprbots.ethereum.consensus.validators.Validators
 import com.chipprbots.ethereum.consensus.validators.std.StdSignedTransactionValidator
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.storage.MptStorage
+import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostAmsterdam
@@ -156,7 +158,7 @@ class EngineApiAmsterdamBuildSpec extends AnyWordSpec with Matchers:
       withPool: Boolean,
       gasCeil: BigInt = EngineApiService.DefaultBuilderGasCeil,
       omit: Set[Address] = Set.empty
-  ) extends EphemOnTheHashLayout:
+  ) extends EphemBlockchainTestSetup:
 
     val config: BlockchainConfig = EestBlockchainReplay
       .configFor(blockchainConfig, network, ChainIdValue)
@@ -196,7 +198,8 @@ class EngineApiAmsterdamBuildSpec extends AnyWordSpec with Matchers:
           blockExecution,
           new ForkChoiceManager(blockchainReader, blockchainWriter),
           Some(pendingTxManager),
-          builderGasCeil = gasCeil
+          builderGasCeil = gasCeil,
+          stateHeldInPlace = stateHeldAt
         )(using config, classicSystem.toTyped.scheduler)
       else
         new EngineApiService(
@@ -204,7 +207,8 @@ class EngineApiAmsterdamBuildSpec extends AnyWordSpec with Matchers:
           blockchainWriter,
           blockExecution,
           new ForkChoiceManager(blockchainReader, blockchainWriter),
-          None
+          None,
+          stateHeldInPlace = stateHeldAt
         )(using config, null)
 
     def call(method: String, params: List[JValue]): JsonRpcResponse =
@@ -212,11 +216,19 @@ class EngineApiAmsterdamBuildSpec extends AnyWordSpec with Matchers:
         .handleRequest(JsonRpcRequest("2.0", method, Some(JArray(params)), Some(JInt(1))))
         .unsafeRunSync()
 
-    /** The world at `stateRoot`, read from this node's own storage. */
-    def worldAt(stateRoot: ByteString): InMemoryWorldStateProxy =
+    /** The world after `block`, which this node executed, read from this node's own storage. */
+    def worldAfter(block: Block): InMemoryWorldStateProxy =
+      val header = block.header
+      val state = storagesInstance.storages.pathStateStorage.getOrElse(fail("no state of positions"))
+      worldAt(
+        header.stateRoot.value,
+        state.readOnly(BlockRef(header.hash.value, header.number.value, header.stateRoot.value))
+      )
+
+    private def worldAt(stateRoot: ByteString, nodes: MptStorage): InMemoryWorldStateProxy =
       InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(0),
+        nodes,
         (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
         UInt256.Zero,
         stateRoot,
@@ -225,7 +237,7 @@ class EngineApiAmsterdamBuildSpec extends AnyWordSpec with Matchers:
       )
 
     val genesis: Block =
-      val empty = worldAt(ByteString(MerklePatriciaTrie.EmptyRootHash))
+      val empty = worldAt(ByteString(MerklePatriciaTrie.EmptyRootHash), scratchState)
       val contracts =
         systemContracts.filterNot(c => omit(c._1)) :+ ((SlotProbe, UInt256(1), UInt256.Zero, SlotProbeCode))
       val deployed = contracts.foldLeft(empty) { case (w, (address, nonce, balance, code)) =>
@@ -254,10 +266,7 @@ class EngineApiAmsterdamBuildSpec extends AnyWordSpec with Matchers:
         extraFields = genesisFields
       )
       Block(header, BlockBody(Nil, Nil, withdrawals = Some(Nil)))
-    blockchainWriter.storeBlock(genesis).commit()
-    blockchainWriter.storeReceipts(genesis.header.hash, Nil).commit()
-    blockchainWriter.storeChainWeight(genesis.header.hash, ChainWeight.zero).commit()
-    storagesInstance.storages.appStateStorage.putBestBlockNumber(0).commit()
+    holdState(genesis)
 
   private def builderNode(
       network: String = "Amsterdam",
@@ -439,7 +448,7 @@ class EngineApiAmsterdamBuildSpec extends AnyWordSpec with Matchers:
       expectValid(validator, 5, envelope)
       block.body.transactionList shouldBe Seq(probe)
       block.header.slotNumber shouldBe Some(slot)
-      validator.worldAt(block.header.stateRoot.value).getStorage(SlotProbe).load(BigInt(0)) shouldBe slot
+      validator.worldAfter(block).getStorage(SlotProbe).load(BigInt(0)) shouldBe slot
     }
 
     "fill the block by EIP-8037's per-dimension rule: include what the receipt sum refuses, skip a state overflow" taggedAs (
@@ -476,7 +485,7 @@ class EngineApiAmsterdamBuildSpec extends AnyWordSpec with Matchers:
         BigInt(codeSize) * AmsterdamGas.Cpsb should be > AmsterdamGas.TxMaxGasLimit
         stateHeavy.tx.gasLimit.value should be > AmsterdamGas.TxMaxGasLimit
       }
-      val world = validator.worldAt(block.header.stateRoot.value)
+      val world = validator.worldAfter(block)
       world.getCode(world.createAddress(Address(bob))).size shouldBe codeSize
 
       // The header takes the larger dimension — here the state one, all of it the deployment's — while receipts sum
@@ -617,7 +626,7 @@ class EngineApiAmsterdamBuildSpec extends AnyWordSpec with Matchers:
       builder.genesis.header.extraFields shouldBe a[HefPostPrague]
       block.header.extraFields shouldBe a[HefPostAmsterdam]
       block.header.slotNumber shouldBe Some(BigInt(1250))
-      validator.worldAt(block.header.stateRoot.value).getStorage(SlotProbe).load(BigInt(0)) shouldBe BigInt(1250)
+      validator.worldAfter(block).getStorage(SlotProbe).load(BigInt(0)) shouldBe BigInt(1250)
     }
 
     "build a pre-Amsterdam payload on the same schedule: Prague-shaped, V5 only" taggedAs (

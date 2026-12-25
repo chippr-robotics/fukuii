@@ -18,7 +18,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.crypto.generateKeyPair
 import com.chipprbots.ethereum.crypto.kec256
@@ -106,7 +106,7 @@ class TypedCallPathSpec
       header: BlockHeader = osakaHeader,
       // more accounts in the block's state, not as overrides: what a plain eth_call runs against
       extraState: InMemoryWorldStateProxy => InMemoryWorldStateProxy = identity
-  ) extends EphemOnTheHashLayout:
+  ) extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig = config
 
     lazy val ledger: StxLedger =
@@ -129,7 +129,7 @@ class TypedCallPathSpec
     val world: InMemoryWorldStateProxy =
       val empty = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(-1),
+        scratchState,
         (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
         UInt256.Zero,
         ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -151,7 +151,7 @@ class TypedCallPathSpec
       )
 
     val head: BlockHeader = header.copy(stateRoot = TrieRoot(world.stateRootHash))
-    blockchainWriter.save(Block(head, BlockBody(Nil, Nil, Some(Nil))), Nil, ChainWeight.zero, saveAsBestBlock = true)
+    holdState(Block(head, BlockBody(Nil, Nil, Some(Nil))))
 
     def message(
         args: TxArgs,

@@ -14,7 +14,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.NormalPatience
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.blocks.PendingBlock
 import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
@@ -68,7 +68,7 @@ class EthBlocksServiceSpec
     RPCTest
   ) in new TestSetup:
     val bestBlockNumber = 10
-    blockchainWriter.saveBestKnownBlocks(BlockHash(ByteString.empty), bestBlockNumber)
+    bestBlockIs(BlockHash(ByteString.empty), bestBlockNumber)
 
     val response: BestBlockNumberResponse =
       ethBlocksService.bestBlockNumber(BestBlockNumberRequest()).unsafeRunSync().toOption.get
@@ -209,7 +209,7 @@ class EthBlocksServiceSpec
     val block: Block = Block(blockToRequest.header, BlockBody(cases.map(_._1), Nil))
     blockchainWriter.storeBlock(block).commit()
     blockchainWriter.storeReceipts(block.header.hash, cases.map(_._2)).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
 
     val receipts: Seq[TransactionReceiptResponse] = ethBlocksService
       .getBlockReceipts(GetBlockReceiptsRequest(BlockParam.Latest))
@@ -233,7 +233,7 @@ class EthBlocksServiceSpec
       .storeBlock(blockToRequest)
       .and(blockchainWriter.storeChainWeight(BlockHash(blockToRequestHash), blockWeight))
       .commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.header.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.header.number.value)
 
     val request: BlockByNumberRequest = BlockByNumberRequest(BlockParam.Pending, fullTxs = true)
     ethBlocksService.getBlockByNumber(request).unsafeRunSync() shouldEqual Right(BlockByNumberResponse(None))
@@ -253,7 +253,7 @@ class EthBlocksServiceSpec
     RPCTest
   ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.header.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.header.number.value)
 
     ethBlocksService
       .getHeaderByNumber(HeaderByNumberRequest(BlockParam.Pending))
@@ -311,7 +311,7 @@ class EthBlocksServiceSpec
       .storeBlock(blockToRequest)
       .and(blockchainWriter.storeChainWeight(BlockHash(blockToRequestHash), blockWeight))
       .commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val request: BlockByNumberRequest =
       BlockByNumberRequest(BlockParam.WithNumber(blockToRequestNumber), fullTxs = true)
@@ -330,7 +330,7 @@ class EthBlocksServiceSpec
 
   it should "answer eth_getBlockByNumber with the block response correctly when it's chain weight is not taggedAs (UnitTest, RPCTest) in blockchain" in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val request: BlockByNumberRequest =
       BlockByNumberRequest(BlockParam.WithNumber(blockToRequestNumber), fullTxs = true)
@@ -353,7 +353,7 @@ class EthBlocksServiceSpec
       .storeBlock(blockToRequest)
       .and(blockchainWriter.storeChainWeight(BlockHash(blockToRequestHash), blockWeight))
       .commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val request: BlockByNumberRequest =
       BlockByNumberRequest(BlockParam.WithNumber(blockToRequestNumber), fullTxs = true)
@@ -368,7 +368,7 @@ class EthBlocksServiceSpec
 
   it should "get transaction count by block number" taggedAs (UnitTest, RPCTest) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val response: ServiceResponse[GetBlockTransactionCountByNumberResponse] =
       ethBlocksService.getBlockTransactionCountByNumber(
@@ -381,7 +381,7 @@ class EthBlocksServiceSpec
 
   it should "get transaction count by latest block number" taggedAs (UnitTest, RPCTest) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.header.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.header.number.value)
 
     val response: ServiceResponse[GetBlockTransactionCountByNumberResponse] =
       ethBlocksService.getBlockTransactionCountByNumber(GetBlockTransactionCountByNumberRequest(BlockParam.Latest))
@@ -403,7 +403,7 @@ class EthBlocksServiceSpec
     RPCTest
   ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val uncleIndexToRequest = 0
     val request: UncleByBlockHashAndIndexRequest =
@@ -415,7 +415,7 @@ class EthBlocksServiceSpec
 
   it should "answer eth_getUncleByBlockHashAndIndex with None when there's no uncle taggedAs (UnitTest, RPCTest) in the requested index" in new TestSetup:
     blockchainWriter.storeBlock(blockToRequestWithUncles).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequestWithUncles.hash, blockToRequestWithUncles.number.value)
+    bestBlockIs(blockToRequestWithUncles.hash, blockToRequestWithUncles.number.value)
 
     val uncleIndexToRequest = 0
     val request: UncleByBlockHashAndIndexRequest =
@@ -524,7 +524,7 @@ class EthBlocksServiceSpec
     RPCTest
   ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequestWithUncles).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequestWithUncles.hash, blockToRequestWithUncles.number.value)
+    bestBlockIs(blockToRequestWithUncles.hash, blockToRequestWithUncles.number.value)
 
     val uncleIndexToRequest = 0
     val request: UncleByBlockNumberAndIndexRequest =
@@ -545,7 +545,7 @@ class EthBlocksServiceSpec
       .storeBlock(blockToRequestWithUncles)
       .and(blockchainWriter.storeChainWeight(uncle.hash, uncleWeight))
       .commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequestWithUncles.hash, blockToRequestWithUncles.number.value)
+    bestBlockIs(blockToRequestWithUncles.hash, blockToRequestWithUncles.number.value)
 
     val uncleIndexToRequest = 0
     val request: UncleByBlockNumberAndIndexRequest =
@@ -560,7 +560,7 @@ class EthBlocksServiceSpec
 
   it should "get uncle count by block number" taggedAs (UnitTest, RPCTest) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val response: ServiceResponse[GetUncleCountByBlockNumberResponse] =
       ethBlocksService.getUncleCountByBlockNumber(GetUncleCountByBlockNumberRequest(BlockParam.Latest))
@@ -586,7 +586,7 @@ class EthBlocksServiceSpec
     // The "test" network config used in this build schedules no Olympia Zero — EIP-1559 base fees haven't activated, so the honest answer is 0, not the
     // fabricated 1-gwei InitialBaseFee floor that BaseFeeCalculator.calcBaseFee alone would return.
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val response: ServiceResponse[BaseFeeResponse] = ethBlocksService.baseFee(BaseFeeRequest())
     response.unsafeRunSync() shouldEqual Right(BaseFeeResponse(BigInt(0)))
@@ -596,7 +596,7 @@ class EthBlocksServiceSpec
     RPCTest
   ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val londonConfig: BlockchainConfig =
       Config.blockchains.blockchainConfig
@@ -616,7 +616,7 @@ class EthBlocksServiceSpec
     RPCTest
   ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val response: ServiceResponse[CapabilitiesResponse] = ethBlocksService.capabilities(CapabilitiesRequest())
     val result: CapabilitiesResponse = response.unsafeRunSync().toOption.value
@@ -638,7 +638,7 @@ class EthBlocksServiceSpec
   ) in new TestSetup:
     val history = 5
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val prunedEthBlocksService: EthBlocksService =
       new EthBlocksService(blockchain, blockchainReader, mining, blockQueue, pruningMode = BasicPruning(history))
@@ -690,7 +690,7 @@ class EthBlocksServiceSpec
     RPCTest
   ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val london: BlockchainConfig =
       Config.blockchains.blockchainConfig
@@ -765,7 +765,7 @@ class EthBlocksServiceSpec
     override def pendingSource: PendingSource =
       FixedPendingSource(PendingBlockAndState(PendingBlock(blockToRequest, Nil), fakeWorld))
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     // as for no pending block at all: the head, with one block fewer
     val response: FeeHistoryResponse =
@@ -799,7 +799,7 @@ class EthBlocksServiceSpec
       )
     )
     blockchainWriter.storeBlock(Block(head, BlockBody.empty)).commit()
-    blockchainWriter.saveBestKnownBlocks(head.hash, head.number.value)
+    bestBlockIs(head.hash, head.number.value)
     val service: EthBlocksService =
       new EthBlocksService(blockchain, blockchainReader, mining, blockQueue, blockchainConfig = london)
 
@@ -823,7 +823,7 @@ class EthBlocksServiceSpec
   ) in new TestSetup:
     // the default config of the tests has no Olympia block, and the fixture head has neither a base fee nor blob fields
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val response: FeeHistoryResponse =
       ethBlocksService.feeHistory(FeeHistoryRequest(1, BlockParam.Latest, None)).unsafeRunSync().toOption.value
@@ -857,7 +857,7 @@ class EthBlocksServiceSpec
     RPCTest
   ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     def onTheWire(request: FeeHistoryRequest): String =
       val response: FeeHistoryResponse = ethBlocksService.feeHistory(request).unsafeRunSync().toOption.value
@@ -883,7 +883,7 @@ class EthBlocksServiceSpec
     RPCTest
   ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     def feeHistoryFor(percentiles: Option[Seq[Double]]): FeeHistoryResponse =
       ethBlocksService
@@ -918,7 +918,7 @@ class EthBlocksServiceSpec
     RPCTest
   ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     def feeHistoryOf(
         percentiles: Seq[Double],
@@ -985,7 +985,7 @@ class EthBlocksServiceSpec
     RPCTest
   ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
     val head: BigInt = blockToRequestNumber
 
     def endingAt(newest: BlockParam, count: BigInt = 1): Either[JsonRpcError, FeeHistoryResponse] =
@@ -1014,7 +1014,7 @@ class EthBlocksServiceSpec
     // "pending" with no pending block is not an error: the history ends at the head, one block fewer (B-645)
     endingAt(BlockParam.Pending, count = 2).map(_.oldestBlock) shouldEqual Right(head)
 
-  class TestSetup() extends EphemOnTheHashLayout:
+  class TestSetup() extends EphemBlockchainTestSetup:
     val blockGenerator: PoWBlockGenerator = mock[PoWBlockGenerator]
     val appStateStorage: AppStateStorage = mock[AppStateStorage]
 
@@ -1043,7 +1043,7 @@ class EthBlocksServiceSpec
 
     val fakeWorld: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       ByteString.empty,

@@ -11,8 +11,11 @@ import org.json4s.native.JsonMethods.parse
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeaderImplicits.*
 import com.chipprbots.ethereum.ledger.AmsterdamFixtureVectors
@@ -61,19 +64,28 @@ class EthSimulateRpcCompatAmsterdamSpec extends AnyFlatSpec with Matchers with A
   )
 
   /** A node whose best block is the rpc-compat head, with the state the vectors touch. */
-  private class Node extends EphemOnTheHashLayout:
+  private class Node extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig = rpcCompatConfig
 
     private val fixture: JValue = parse(resource("head-0x3c.json"))
 
-    for case JString(node) <- (fixture \ "nodes").children do
-      val bytes = hex(node)
-      storagesInstance.storages.stateStorage.saveNode(ByteString(kec256(bytes)), bytes, 0)
+    val head: BlockHeader = hex((fixture \ "header").asInstanceOf[JString].s).toBlockHeader
+
+    // the state is not whole (the paths the vectors touch), so its rows are put in the database as they are
+    override protected def seedDatabase(dataSource: EphemDataSource): Unit =
+      val nodes = (fixture \ "nodes").children.collect { case JString(node) =>
+        val bytes = hex(node)
+        ByteString(kec256(bytes)) -> bytes
+      }.toMap
+      PathStateTestKit.seedPositions(
+        dataSource,
+        PathStateTestKit.positionsOfPart(head.stateRoot.value, nodes.get),
+        BlockRef(head.hash.value, head.number.value, head.stateRoot.value)
+      )
     for case (_, JString(code)) <- (fixture \ "codes").asInstanceOf[JObject].obj do
       val bytes = ByteString(hex(code))
       storagesInstance.storages.evmCodeStorage.put(ByteString(kec256(bytes.toArray)), bytes).commit()
 
-    val head: BlockHeader = hex((fixture \ "header").asInstanceOf[JString].s).toBlockHeader
     blockchainWriter.save(Block(head, BlockBody(Nil, Nil, Some(Nil))), Nil, ChainWeight.zero, saveAsBestBlock = true)
 
     lazy val service = new EthSimulateService(

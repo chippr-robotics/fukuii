@@ -9,9 +9,10 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHeader
+import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.testing.Tags.UnitTest
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
@@ -29,7 +30,7 @@ import com.chipprbots.ethereum.transactions.TxPoolReset
 // scalastyle:off magic.number
 class EngineApiPoolResetSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike with Matchers:
 
-  private trait Setup extends EphemOnTheHashLayout:
+  private trait Setup extends EphemBlockchainTestSetup:
     val pool: TestProbe[Command] = createTestProbe[PendingTransactionsManager.Command]()
     lazy val forkChoiceManager = new ForkChoiceManager(blockchainReader, blockchainWriter)
     // a reset that throws, when set: the fork choice is answered all the same
@@ -42,14 +43,14 @@ class EngineApiPoolResetSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       mkBlockExecution(validators), // never executes here: every block is stored with its receipts
       forkChoiceManager,
       Some(pool.ref),
-      txPoolHead = txPoolHead
+      txPoolHead = txPoolHead,
+      stateHeldInPlace = stateHeldAt
     )(using blockchainConfig, testKit.scheduler):
       override protected def poolReset(from: Option[BlockHeader], to: BlockHeader): TxPoolReset.Reset =
         if resetFails then throw new RuntimeException("a body read failed") else super.poolReset(from, to)
 
     val genesis: Block = BlockHelpers.genesis
-    blockchainWriter.storeBlock(genesis).commit()
-    storagesInstance.storages.appStateStorage.putBestBlockNumber(0).commit()
+    holdState(genesis)
 
     // the old chain, three blocks; the new chain, two, whose first includes a tx of the old chain's second
     val old: List[Block] = BlockHelpers.generateChain(3, genesis)
@@ -58,10 +59,9 @@ class EngineApiPoolResetSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       val first = BlockHelpers.generateBlock(genesis)
       val withShared = BlockHelpers.withTransactions(first, shared :: first.body.transactionList.toList)
       withShared :: BlockHelpers.generateChain(1, withShared)
-    // executed blocks, stored by hash: the fork choice makes them canonical
+    // executed blocks, their states kept beside the disk's: the fork choice makes them canonical
     (old ++ newChain).foreach { block =>
-      blockchainWriter.storeBlockByHashOnly(block).commit()
-      blockchainWriter.storeReceipts(block.hash, Nil).commit()
+      commitExecuted(block, ChainWeight.zero, apart = true)
     }
 
     def headTo(block: Block): Unit =
@@ -94,12 +94,17 @@ class EngineApiPoolResetSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
 
   it should "take nothing back when the heads are more than 64 blocks apart (go-ethereum's deep reorg)" taggedAs UnitTest in new Setup:
     val longer: List[Block] = BlockHelpers.generateChain(TxPoolReset.MaxReorgDepth + 4, newChain.last)
-    longer.foreach { block =>
-      blockchainWriter.storeBlockByHashOnly(block).commit()
-      blockchainWriter.storeReceipts(block.hash, Nil).commit()
-    }
     headTo(old.last)
     removed(old.last)
+    // the head is moved up the longer chain a few blocks at a time, as far as executed states are kept beside the
+    // disk's; the pool is told of none of these moves
+    (newChain ++ longer).init.grouped(16).foreach { blocks =>
+      blocks.filter(longer.contains).foreach(commitExecuted(_, ChainWeight.zero, apart = true))
+      forkChoiceManager.applyForkChoiceState(
+        ForkChoiceState(blocks.last.hash.value, ForkChoiceManager.ZeroHash, ForkChoiceManager.ZeroHash)
+      ) shouldBe Right(())
+    }
+    commitExecuted(longer.last, ChainWeight.zero, apart = true)
     headTo(longer.last)
     removed((newChain ++ longer).takeRight(TxPoolReset.MaxReorgDepth)*)
     pool.expectNoMessage(200.millis)

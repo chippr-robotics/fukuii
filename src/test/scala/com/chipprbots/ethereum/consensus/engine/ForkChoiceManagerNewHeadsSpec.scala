@@ -5,6 +5,7 @@ import org.apache.pekko.util.ByteString
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
@@ -14,6 +15,7 @@ import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
 import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.domain.BloomFilter
 import com.chipprbots.ethereum.domain.CanonicalHeadLock
+import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.Difficulty
 import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.Timestamp
@@ -29,7 +31,7 @@ import com.chipprbots.ethereum.testing.Tags.*
   */
 class ForkChoiceManagerNewHeadsSpec extends AnyFlatSpec with Matchers:
 
-  trait Fixture extends EphemOnTheHashLayout:
+  trait Fixture extends EphemBlockchainTestSetup:
     @volatile var told: Vector[Block] = Vector.empty
     @volatile var toldAsHead: Vector[Boolean] = Vector.empty
     @volatile var toldUnderTheLock: Vector[Boolean] = Vector.empty
@@ -52,7 +54,7 @@ class ForkChoiceManagerNewHeadsSpec extends AnyFlatSpec with Matchers:
         parentHash = BlockHash(parent.map(_.hash.value).getOrElse(ByteString(new Array[Byte](32)))),
         ommersHash = BlockHash(BlockHeader.EmptyOmmers),
         beneficiary = ByteString(new Array[Byte](20)),
-        stateRoot = TrieRoot(ByteString(Array.fill(32)(0x44.toByte))),
+        stateRoot = TrieRoot(BlockHeader.EmptyMpt),
         transactionsRoot = TrieRoot(BlockHeader.EmptyMpt),
         receiptsRoot = TrieRoot(BlockHeader.EmptyMpt),
         logsBloom = BloomFilter.Empty,
@@ -78,9 +80,14 @@ class ForkChoiceManagerNewHeadsSpec extends AnyFlatSpec with Matchers:
     val s1: BlockHeader = header(1, Some(genesis), 1)
     val s2: BlockHeader = header(2, Some(s1), 1)
 
-    Seq(genesis, a1).foreach(h => blockchainWriter.storeBlock(blockOf(h)).commit())
-    Seq(a2, a3, a4, s1, s2).foreach(h => blockchainWriter.storeBlockByHashOnly(blockOf(h)).commit())
-    storagesInstance.storages.appStateStorage.putBestBlockInfo(BlockInfo(a1.hash.value, 1)).commit()
+    if fixtureOnPositions then
+      holdState(blockOf(genesis))
+      commitExecuted(blockOf(a1), ChainWeight.zero)
+      Seq(a2, a3, a4, s1, s2).foreach(h => commitExecuted(blockOf(h), ChainWeight.zero, apart = true))
+    else
+      Seq(genesis, a1).foreach(h => blockchainWriter.storeBlock(blockOf(h)).commit())
+      Seq(a2, a3, a4, s1, s2).foreach(h => blockchainWriter.storeBlockByHashOnly(blockOf(h)).commit())
+      storagesInstance.storages.appStateStorage.putBestBlockInfo(BlockInfo(a1.hash.value, 1)).commit()
 
     def choose(head: BlockHeader): Either[ForkChoiceManager.Refusal, Unit] =
       fcm.applyForkChoiceState(ForkChoiceState(head.hash.value, ByteString.empty, ByteString.empty))
@@ -112,7 +119,8 @@ class ForkChoiceManagerNewHeadsSpec extends AnyFlatSpec with Matchers:
     toldHashes shouldBe Seq(s1, s2).map(_.hash.value)
     toldRemoved.map(_.map(_.header.hash.value)) shouldBe Vector(Seq(a1, a2).map(_.hash.value), Seq.empty)
 
-  it should "not tell as dropped a block newPayload indexed above the old best that was never the head (B-1060)" taggedAs UnitTest in new Fixture:
+  it should "not tell as dropped a block newPayload indexed above the old best that was never the head (B-1060)" taggedAs UnitTest in new Fixture
+    with EphemOnTheHashLayout:
     // a2 is indexed (as newPayload's storeBlock leaves it) but the best block is a1
     blockchainWriter.storeBlock(blockOf(a2)).commit()
     blockchainReader.getCanonicalHashByNumber(2) shouldBe Some(a2.hash)
@@ -128,7 +136,9 @@ class ForkChoiceManagerNewHeadsSpec extends AnyFlatSpec with Matchers:
   // B-1068: a move down to an ancestor drops blocks and makes none canonical. It is told with the head it leaves, which
   // is canonical already (its logs are not sent again), as the new head: go-ethereum's SetCanonical sends the removed
   // logs of its reorg and a ChainEvent for the head.
-  it should "tell the blocks a move down to an ancestor drops, with the head it leaves, as canonical already (B-1068)" taggedAs UnitTest in new Fixture:
+  // The hash layout's move only: on the unified layout a fork choice never moves the head down.
+  it should "tell the blocks a move down to an ancestor drops, with the head it leaves, as canonical already (B-1068)" taggedAs UnitTest in new Fixture
+    with EphemOnTheHashLayout:
     choose(a3) shouldBe Right(())
     told = Vector.empty
     toldRemoved = Vector.empty
@@ -187,20 +197,23 @@ class ForkChoiceManagerNewHeadsSpec extends AnyFlatSpec with Matchers:
   private def indexed(f: Fixture, hs: BlockHeader*): Unit =
     hs.foreach(h => f.blockchainWriter.storeBlock(f.blockOf(h)).commit())
 
-  it should "tell of a head the index already names, as newPayload leaves it, exactly once" taggedAs UnitTest in new Fixture:
+  it should "tell of a head the index already names, as newPayload leaves it, exactly once" taggedAs UnitTest in new Fixture
+    with EphemOnTheHashLayout:
     indexed(this, a2)
     blockchainReader.getCanonicalHashByNumber(2) shouldBe Some(a2.hash)
     choose(a2) shouldBe Right(())
     toldHashes shouldBe Seq(a2.hash.value)
     toldAsHead shouldBe Vector(true)
 
-  it should "tell of every indexed block a jump makes canonical, lowest first, only the last as the head" taggedAs UnitTest in new Fixture:
+  it should "tell of every indexed block a jump makes canonical, lowest first, only the last as the head" taggedAs UnitTest in new Fixture
+    with EphemOnTheHashLayout:
     indexed(this, a2, a3)
     choose(a3) shouldBe Right(())
     toldHashes shouldBe Seq(a2, a3).map(_.hash.value)
     toldAsHead shouldBe Vector(false, true)
 
-  it should "not tell again of an indexed block an earlier fork choice made canonical" taggedAs UnitTest in new Fixture:
+  it should "not tell again of an indexed block an earlier fork choice made canonical" taggedAs UnitTest in new Fixture
+    with EphemOnTheHashLayout:
     indexed(this, a2, a3)
     choose(a2) shouldBe Right(())
     choose(a3) shouldBe Right(())
@@ -208,14 +221,16 @@ class ForkChoiceManagerNewHeadsSpec extends AnyFlatSpec with Matchers:
     toldHashes shouldBe Seq(a2, a3).map(_.hash.value)
     toldAsHead shouldBe Vector(true, true)
 
-  it should "tell of the new branch only on a reorg away from an indexed block that was never the head" taggedAs UnitTest in new Fixture:
+  it should "tell of the new branch only on a reorg away from an indexed block that was never the head" taggedAs UnitTest in new Fixture
+    with EphemOnTheHashLayout:
     indexed(this, a2)
     choose(s2) shouldBe Right(())
     toldHashes shouldBe Seq(s1, s2).map(_.hash.value)
     toldAsHead shouldBe Vector(false, true)
     blockchainReader.getCanonicalHashByNumber(2) shouldBe Some(s2.hash)
 
-  it should "tell of the head and the newest blocks under it only, on a jump longer than the walk" taggedAs UnitTest in new Fixture:
+  it should "tell of the head and the newest blocks under it only, on a jump longer than the walk" taggedAs UnitTest in new Fixture
+    with EphemOnTheHashLayout:
     val walk = com.chipprbots.ethereum.ledger.AdoptedChainWeights.MaxWalk
     val chain: IndexedSeq[BlockHeader] = (2 to walk + 3).scanLeft(a1)((parent, n) => header(n, Some(parent), 2)).tail
     indexed(this, chain*)

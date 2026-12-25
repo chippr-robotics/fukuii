@@ -14,6 +14,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.TestInstanceConfigProvider
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
@@ -55,7 +56,7 @@ private[conformance] trait RpcReadersCompared extends Matchers:
     override val dataSource: EphemDataSource = source
 
   protected lazy val onHashes: RpcCompatNode =
-    val node = new RpcCompatNode
+    val node = new RpcCompatNode with EphemOnTheHashLayout
     node.importChain()
     node
   protected lazy val head: Block = onHashes.blockchainReader.getBestBlock.get

@@ -16,7 +16,7 @@ import org.scalatest.wordspec.AnyWordSpec
 import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.consensus.engine.BlobsBundleData
 import com.chipprbots.ethereum.consensus.engine.BlobsBundleFault
@@ -79,14 +79,14 @@ class TestingServiceFrameBlobsSpec extends AnyWordSpec with Matchers with Before
   private def hx(s: String): Array[Byte] = Hex.decode(s.stripPrefix("0x"))
   private def bi(s: String): BigInt = if s.stripPrefix("0x").isEmpty then 0 else BigInt(s.stripPrefix("0x"), 16)
 
-  private class Env extends EphemOnTheHashLayout:
+  private class Env extends EphemBlockchainTestSetup:
     override lazy val validators: Validators = ValidatorsExecutor(Protocol.EngineApi)
     override lazy val vm: VMImpl = new VMImpl
 
   /** A node on the fixture's Bogotá genesis with `key` funded. `bundleFault` makes every testing_* bundle fail. */
   private class Node(bundleFault: Boolean = false):
     private val env = new Env
-    import env.{blockQueue, blockchain, blockchainReader, blockchainWriter, mining, storagesInstance}
+    import env.{blockQueue, blockchain, blockchainReader, blockchainWriter, stateHeldAt, mining, storagesInstance}
 
     given config: BlockchainConfig = EestBlockchainReplay
       .configFor(env.blockchainConfig, str(fixture \ "network"), bi(str(fixture \ "config" \ "chainid")))
@@ -111,26 +111,24 @@ class TestingServiceFrameBlobsSpec extends AnyWordSpec with Matchers with Before
         )
       }.toMap + (Hex.toHexString(Address(sender).bytes.toArray) ->
         GenesisAccount(None, UInt256(BigInt(10).pow(21)), None, Some(UInt256.Zero), None))
-      new GenesisDataLoader(
-        blockchainReader,
-        blockchainWriter,
-        storagesInstance.storages.evmCodeStorage,
-        storagesInstance.storages.stateStorage
-      ).loadGenesisData(
-        GenesisData(
-          nonce = gh.nonce,
-          mixHash = Some(gh.mixHash.value),
-          difficulty = gh.difficulty.value.toString,
-          extraData = gh.extraData,
-          gasLimit = gh.gasLimit.value.toString,
-          coinbase = gh.beneficiary,
-          timestamp = gh.unixTimestamp.toString,
-          alloc = alloc,
-          baseFeePerGas = gh.baseFee.map(_.toString),
-          excessBlobGas = gh.excessBlobGas.map(_.toString),
-          blobGasUsed = gh.blobGasUsed.map(_.toString)
+      GenesisDataLoader
+        .over(blockchainReader, blockchainWriter, storagesInstance.storages)
+        .loadGenesisData(
+          GenesisData(
+            nonce = gh.nonce,
+            mixHash = Some(gh.mixHash.value),
+            difficulty = gh.difficulty.value.toString,
+            extraData = gh.extraData,
+            gasLimit = gh.gasLimit.value.toString,
+            coinbase = gh.beneficiary,
+            timestamp = gh.unixTimestamp.toString,
+            alloc = alloc,
+            baseFeePerGas = gh.baseFee.map(_.toString),
+            excessBlobGas = gh.excessBlobGas.map(_.toString),
+            blobGasUsed = gh.blobGasUsed.map(_.toString)
+          )
         )
-      ).get
+        .get
       val header = gh.copy(stateRoot = blockchainReader.getBlockHeaderByNumber(0).get.stateRoot)
       val block = fixtureGenesis.copy(header = header)
       blockchainWriter.save(block, Nil, ChainWeight.zero.increase(header), saveAsBestBlock = true)
@@ -149,13 +147,27 @@ class TestingServiceFrameBlobsSpec extends AnyWordSpec with Matchers with Before
 
     val engine: EngineApiService =
       if bundleFault then
-        new EngineApiService(blockchainReader, blockchainWriter, blockExecution, forkChoice, None)(using config, null):
+        new EngineApiService(
+          blockchainReader,
+          blockchainWriter,
+          blockExecution,
+          forkChoice,
+          None,
+          stateHeldInPlace = stateHeldAt
+        )(using config, null):
           override def blobsBundleFor(
               txs: Seq[SignedTransaction],
               blobTxRawBytes: Map[ByteString, ByteString]
           ): BlobsBundleData = throw BlobsBundleFault("blob tx 0xab: injected", null)
       else
-        new EngineApiService(blockchainReader, blockchainWriter, blockExecution, forkChoice, None)(using config, null)
+        new EngineApiService(
+          blockchainReader,
+          blockchainWriter,
+          blockExecution,
+          forkChoice,
+          None,
+          stateHeldInPlace = stateHeldAt
+        )(using config, null)
 
     val testing =
       new TestingService(engine, blockchainReader, blockchainWriter, forkChoice, None, genesis.header.gasLimit.value)

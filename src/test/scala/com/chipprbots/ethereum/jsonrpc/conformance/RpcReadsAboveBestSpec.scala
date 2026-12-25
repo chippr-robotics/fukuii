@@ -15,6 +15,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.TestInstanceConfigProvider
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
@@ -65,7 +66,7 @@ class RpcReadsAboveBestSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
   private def number: BigInt = above.header.number.value
 
   private lazy val reference: RpcCompatNode =
-    val node = new RpcCompatNode
+    val node = new RpcCompatNode with EphemOnTheHashLayout
     node.importChain()
     node
 
@@ -74,7 +75,7 @@ class RpcReadsAboveBestSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     */
   private def importedUpTo(guard: Boolean): RpcCompatNode =
     val node =
-      if !guard then new RpcCompatNode
+      if !guard then new RpcCompatNode with EphemOnTheHashLayout
       else
         new RpcCompatNode:
           override lazy val storagesInstance

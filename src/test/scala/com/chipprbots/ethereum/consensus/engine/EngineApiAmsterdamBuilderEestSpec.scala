@@ -65,7 +65,7 @@ class EngineApiAmsterdamBuilderEestSpec extends AnyFlatSpec with Matchers:
 
     fixtures should have size 8
     val rebuilt = fixtures.map { case (name, t) =>
-      val outcome = EestBuilderReplay.rebuild(t)
+      val outcome = EestBuilderReplay.rebuild(t, onPositions = false)
       withClue(s"$name: ")(outcome.divergences shouldBe empty)
       outcome.blocksRebuilt
     }

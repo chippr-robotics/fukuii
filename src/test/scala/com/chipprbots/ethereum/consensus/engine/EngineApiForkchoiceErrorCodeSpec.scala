@@ -14,7 +14,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.BlockHelpers
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.JsonRpcRequest
 import com.chipprbots.ethereum.jsonrpc.JsonRpcResponse
@@ -55,7 +55,7 @@ class EngineApiForkchoiceErrorCodeSpec extends AnyWordSpec with Matchers:
 
   private val zero32 = ByteString(new Array[Byte](32))
 
-  private trait Setup extends EphemOnTheHashLayout:
+  private trait Setup extends EphemBlockchainTestSetup:
 
     implicit override def blockchainConfig: com.chipprbots.ethereum.utils.BlockchainConfig =
       EngineTestChain.withEthForks(initBlockchainConfig)
@@ -74,8 +74,14 @@ class EngineApiForkchoiceErrorCodeSpec extends AnyWordSpec with Matchers:
     lazy val forkChoiceManager = new ForkChoiceManager(blockchainReader, blockchainWriter)
     implicit lazy val typedScheduler: org.apache.pekko.actor.typed.Scheduler = classicSystem.toTyped.scheduler
 
-    lazy val engineApi = new EngineApiService(blockchainReader, blockchainWriter, blockExec, forkChoiceManager, None)(
-      using
+    lazy val engineApi = new EngineApiService(
+      blockchainReader,
+      blockchainWriter,
+      blockExec,
+      forkChoiceManager,
+      None,
+      stateHeldInPlace = stateHeldAt
+    )(using
       blockchainConfig,
       typedScheduler
     )
@@ -84,20 +90,16 @@ class EngineApiForkchoiceErrorCodeSpec extends AnyWordSpec with Matchers:
     private def posBlock(block: Block): Block =
       block.copy(header = block.header.copy(difficulty = Difficulty.Zero), body = block.body.copy(uncleNodesList = Nil))
 
-    // genesis <- block1 (canonical, stored and indexed the way engine_newPayload stores a head-extending payload),
-    // genesis <- side1 (executed side block: stored by hash only, with receipts).
+    // genesis <- block1 and genesis <- side1, both executed payloads: stored by hash with their receipts, their states
+    // kept beside the genesis', the way engine_newPayload leaves them.
     val genesis: Block = posBlock(BlockHelpers.genesis)
-    blockchainWriter.storeBlock(genesis).commit()
-    blockchainWriter.storeReceipts(genesis.header.hash, Nil).commit()
-    blockchainWriter.saveBestKnownBlocks(genesis.header.hash, 0)
+    holdState(genesis)
 
     val block1: Block = BlockHelpers.generateChain(1, genesis, posBlock).head
-    blockchainWriter.storeBlock(block1).commit()
-    blockchainWriter.storeReceipts(block1.header.hash, Nil).commit()
+    commitExecuted(block1, ChainWeight.zero, apart = true)
 
     val side1: Block = BlockHelpers.generateChain(1, genesis, posBlock).head
-    blockchainWriter.storeBlockByHashOnly(side1).commit()
-    blockchainWriter.storeReceipts(side1.header.hash, Nil).commit()
+    commitExecuted(side1, ChainWeight.zero, apart = true)
 
     def hex(bs: ByteString): String = "0x" + bs.toArray.map("%02x".format(_)).mkString
 

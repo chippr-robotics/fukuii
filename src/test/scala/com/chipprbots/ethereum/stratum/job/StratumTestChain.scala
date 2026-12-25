@@ -9,7 +9,7 @@ import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 import org.bouncycastle.util.encoders.Hex
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportResult
 import com.chipprbots.ethereum.consensus.blocks.BlockTimestampProvider
 import com.chipprbots.ethereum.consensus.mining.MiningConfig
@@ -30,7 +30,7 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * rule but the Ethash seal (`Protocol.MockedPow`): no test can find a real seal for a fresh header.
   */
 // scalastyle:off magic.number
-class StratumTestChain extends EphemOnTheHashLayout:
+class StratumTestChain extends EphemBlockchainTestSetup:
   import StratumTestChain.*
 
   implicit override lazy val blockchainConfig: BlockchainConfig = StratumTestChain.mordor
@@ -58,7 +58,7 @@ class StratumTestChain extends EphemOnTheHashLayout:
   def saveParent(number: BigInt = ParentNumber): Block =
     val world = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
       blockchainConfig.accountStartNonce,
       ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -76,7 +76,7 @@ class StratumTestChain extends EphemOnTheHashLayout:
       extraFields = BlockHeader.HeaderExtraFields.HefEmpty
     )
     val block = Block(header, BlockBody.empty)
-    blockchainWriter.save(block, Nil, ChainWeight.totalDifficultyOnly(ParentDifficulty), saveAsBestBlock = true)
+    holdState(block, ChainWeight.totalDifficultyOnly(ParentDifficulty))
     block
 
   /** A value transfer from the funded sender. */

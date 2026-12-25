@@ -13,7 +13,7 @@ import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.crypto
@@ -55,12 +55,16 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       genesisTimestamp: Long,
       genesisExtraFields: HeaderExtraFields,
       genesisContracts: Seq[(Address, ByteString)] = Nil
-  ) extends EphemOnTheHashLayout:
+  ) extends EphemBlockchainTestSetup:
 
     implicit override def blockchainConfig: BlockchainConfig =
       EngineTestChain
         .withEthForks(initBlockchainConfig)
-        .copy(networkType = com.chipprbots.ethereum.utils.NetworkType.ETH)
+        // a chain past its merge: without a terminal total difficulty import refuses a header of difficulty 0
+        .copy(
+          networkType = com.chipprbots.ethereum.utils.NetworkType.ETH,
+          terminalTotalDifficulty = Some(BigInt(0))
+        )
         .withUpdatedForkBlocks(
           _.copy(
             londonBlockNumber = BigInt(1),
@@ -72,7 +76,10 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
     // The REAL transaction validator (fee caps, balance, nonce, blob fee), not ScenarioSetup's always-succeed mock:
     // the point is that what the selection keeps is what execution accepts, and that what execution rejects is left
     // out of the payload.
-    override lazy val validators: com.chipprbots.ethereum.consensus.validators.Validators = powValidators
+    override lazy val validators: com.chipprbots.ethereum.consensus.validators.Validators =
+      com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor(
+        com.chipprbots.ethereum.consensus.mining.Protocol.EngineApi
+      )
     override lazy val blockQueue: BlockQueue = BlockQueue(blockchainReader, syncConfig)
     override lazy val blockValidation = new BlockValidation(mining, blockchainReader, blockQueue)
 
@@ -131,7 +138,8 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       blockchainWriter,
       blockExec,
       forkChoiceManager,
-      Some(pendingTxManager)
+      Some(pendingTxManager),
+      stateHeldInPlace = stateHeldAt
     )(using blockchainConfig, typedScheduler)
 
     private val random = new SecureRandom()
@@ -220,7 +228,7 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
     private val genesisStateRoot =
       val world = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(0),
+        scratchState,
         (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
         UInt256.Zero,
         ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash),
@@ -255,10 +263,7 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       extraFields = genesisExtraFields
     )
 
-    blockchainWriter.storeBlock(Block(genesisHeader, BlockBody(Nil, Nil))).commit()
-    blockchainWriter.storeReceipts(genesisHeader.hash, Nil).commit()
-    blockchainWriter.storeChainWeight(genesisHeader.hash, ChainWeight.zero).commit()
-    storagesInstance.storages.appStateStorage.putBestBlockNumber(0).commit()
+    holdState(Block(genesisHeader, BlockBody(Nil, Nil)))
 
     private val zero32 = ByteString(new Array[Byte](32))
 
@@ -327,7 +332,12 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       blockchainWriter,
       forkChoiceManager,
       blockTopic = None,
-      gasLimitTarget = genesisHeader.gasLimit.value
+      gasLimitTarget = genesisHeader.gasLimit.value,
+      importInPlace = Some(
+        com.chipprbots.ethereum.jsonrpc.TestingService.importInPlace(blockchainReader, blockExec)(using
+          blockchainConfig
+        )
+      )
     )(using blockchainConfig)
 
     /** testing_buildBlockV1 on `parent` from the mempool (`transactions: null`). */
@@ -649,8 +659,14 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
     /** An Osaka setup whose every blob-carrying transaction's bundle share faults for no transaction's sake. */
     class CKzgDownSetup extends OsakaSetup:
       override lazy val engineApi: EngineApiService =
-        new EngineApiService(blockchainReader, blockchainWriter, blockExec, forkChoiceManager, Some(pendingTxManager))(
-          using
+        new EngineApiService(
+          blockchainReader,
+          blockchainWriter,
+          blockExec,
+          forkChoiceManager,
+          Some(pendingTxManager),
+          stateHeldInPlace = stateHeldAt
+        )(using
           blockchainConfig,
           typedScheduler
         ):
@@ -719,8 +735,14 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       ConsensusTest
     ) in (new OsakaSetup:
       override lazy val engineApi: EngineApiService =
-        new EngineApiService(blockchainReader, blockchainWriter, blockExec, forkChoiceManager, Some(pendingTxManager))(
-          using
+        new EngineApiService(
+          blockchainReader,
+          blockchainWriter,
+          blockExec,
+          forkChoiceManager,
+          Some(pendingTxManager),
+          stateHeldInPlace = stateHeldAt
+        )(using
           blockchainConfig,
           typedScheduler
         ):
@@ -768,8 +790,14 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
         engineApi.forkchoiceUpdated(ForkChoiceState(genesisHeader.hash.value, zero, zero), Some(attrs))
 
       override lazy val engineApi: EngineApiService =
-        new EngineApiService(blockchainReader, blockchainWriter, blockExec, forkChoiceManager, Some(pendingTxManager))(
-          using
+        new EngineApiService(
+          blockchainReader,
+          blockchainWriter,
+          blockExec,
+          forkChoiceManager,
+          Some(pendingTxManager),
+          stateHeldInPlace = stateHeldAt
+        )(using
           blockchainConfig,
           typedScheduler
         ):
@@ -832,8 +860,14 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
         new java.util.concurrent.ConcurrentLinkedQueue()
 
       override lazy val engineApi: EngineApiService =
-        new EngineApiService(blockchainReader, blockchainWriter, blockExec, forkChoiceManager, Some(pendingTxManager))(
-          using
+        new EngineApiService(
+          blockchainReader,
+          blockchainWriter,
+          blockExec,
+          forkChoiceManager,
+          Some(pendingTxManager),
+          stateHeldInPlace = stateHeldAt
+        )(using
           blockchainConfig,
           typedScheduler
         ):
@@ -950,7 +984,6 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
       CryptoTest
     ) in new UnbundleableSetup:
       // testing_commitBlockV1 builds on the head: the genesis, by hash
-      blockchainWriter.saveBestKnownBlocks(genesisHeader.hash, 0)
       poolAll()
       val committed: ByteString = testingService
         .commitBlock(
@@ -1000,8 +1033,14 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
     /** Past the selection's decode (B-754), which refuses an undecodable sidecar first from the pool. */
     class DecodeSetup extends OsakaSetup:
       override lazy val engineApi: EngineApiService =
-        new EngineApiService(blockchainReader, blockchainWriter, blockExec, forkChoiceManager, Some(pendingTxManager))(
-          using
+        new EngineApiService(
+          blockchainReader,
+          blockchainWriter,
+          blockExec,
+          forkChoiceManager,
+          Some(pendingTxManager),
+          stateHeldInPlace = stateHeldAt
+        )(using
           blockchainConfig,
           typedScheduler
         ):
@@ -1070,8 +1109,14 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
     class NoKzgSetup extends OsakaSetup:
       val computed = new java.util.concurrent.atomic.AtomicInteger(0)
       override lazy val engineApi: EngineApiService =
-        new EngineApiService(blockchainReader, blockchainWriter, blockExec, forkChoiceManager, Some(pendingTxManager))(
-          using
+        new EngineApiService(
+          blockchainReader,
+          blockchainWriter,
+          blockExec,
+          forkChoiceManager,
+          Some(pendingTxManager),
+          stateHeldInPlace = stateHeldAt
+        )(using
           blockchainConfig,
           typedScheduler
         ):
@@ -1127,8 +1172,14 @@ class EngineApiProposerBuildSpec extends AnyWordSpec with Matchers:
     ) in (new OsakaSetup:
       // past the selection's shape check (B-754), which refuses that count first from the pool: the build's own check
       override lazy val engineApi: EngineApiService =
-        new EngineApiService(blockchainReader, blockchainWriter, blockExec, forkChoiceManager, Some(pendingTxManager))(
-          using
+        new EngineApiService(
+          blockchainReader,
+          blockchainWriter,
+          blockExec,
+          forkChoiceManager,
+          Some(pendingTxManager),
+          stateHeldInPlace = stateHeldAt
+        )(using
           blockchainConfig,
           typedScheduler
         ):
