@@ -142,6 +142,17 @@ gates:
       (develop + PRs into main), the spec 021 / B-870 full differentials (PRs touching their subjects),
       ethereum/tests integration subset, assembly build. A docs-only PR passes without building.
 
+  - id: ci-sync-tests
+    workflow: ci.yml
+    context: Sync Tests (testSync)
+    tier: informational
+    owner: realcodywburns
+    issue: B-1169
+    promote_by: 2027-03-31
+    covers: >-
+      `sbt testSync`, the src/test suites tagged SyncTest, which testEssential and testStandard exclude. PRs into
+      staging and main that change code; not a `needs` of the ci-test-build aggregator, and not run on pushes.
+
   - id: docker-build
     workflow: docker.yml
     # One check run per image; all six are in required_contexts.
