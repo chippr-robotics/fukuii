@@ -13,7 +13,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.TestInstanceConfigProvider
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.consensus.engine.EngineApiService
 import com.chipprbots.ethereum.consensus.engine.ExecutionPayload
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
@@ -79,14 +79,14 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
   private def refOf(header: BlockHeader): BlockRef =
     BlockRef(header.hash.value, header.number.value, header.stateRoot.value)
 
-  // The chain on the hash store: it says what each block's state is.
-  private lazy val reference: RpcCompatNode =
-    val node = new RpcCompatNode with EphemOnTheHashLayout
+  // The chain with every state readable: it says what each block's state is.
+  private lazy val reference: RpcCompatNode & EveryStateReadable =
+    val node = new RpcCompatNode with EveryStateReadable
     node.importChain()
     node
 
   private def stateOf(header: BlockHeader): Disk =
-    val nodes = reference.storagesInstance.storages.nodeStorage
+    val nodes = reference.scratchNodes
     val positions = RawTrieWalk.statePositions(
       header.stateRoot.value.toArray,
       hash => nodes.get(ByteString(hash)).getOrElse(throw new IllegalStateException("the reference lacks a node"))

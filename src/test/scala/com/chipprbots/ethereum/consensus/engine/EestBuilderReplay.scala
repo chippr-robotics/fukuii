@@ -1,27 +1,17 @@
 package com.chipprbots.ethereum.consensus.engine
 
-import org.apache.pekko.util.ByteString
-
 import scala.util.Try
 
 import org.bouncycastle.util.encoders.Hex
 import org.json4s.*
 
-import com.chipprbots.ethereum.blockchain.data.GenesisAccount
-import com.chipprbots.ethereum.blockchain.data.GenesisData
-import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
-import com.chipprbots.ethereum.consensus.mining.Protocol
-import com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor
-import com.chipprbots.ethereum.consensus.validators.Validators
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.Block.toBlock
 import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.ledger.BlockValidation
 import com.chipprbots.ethereum.ledger.EestBlockchainReplay
 import com.chipprbots.ethereum.ledger.FramePrefixSimulator
-import com.chipprbots.ethereum.ledger.VMImpl
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager.*
 import com.chipprbots.ethereum.transactions.TxAdmission
 import com.chipprbots.ethereum.utils.BlockchainConfig
@@ -51,10 +41,6 @@ object EestBuilderReplay:
   private def bi(s: String): BigInt = if s.stripPrefix("0x").isEmpty then 0 else BigInt(s.stripPrefix("0x"), 16)
   private def str(v: JValue): String = v.values.toString
 
-  private class Env extends EphemBlockchainTestSetup:
-    override lazy val validators: Validators = ValidatorsExecutor(Protocol.EngineApi)
-    override lazy val vm: VMImpl = new VMImpl
-
   /** The header fields `built` and `fixture` disagree on, for a hash mismatch's message. */
   private def differingFields(built: BlockHeader, fixture: BlockHeader): String =
     built.productElementNames
@@ -72,11 +58,9 @@ object EestBuilderReplay:
   )
 
   /** The fixture's genesis loaded on a fresh node, or why it could not be. */
-  private def setUp(t: JValue, onPositions: Boolean): Either[Seq[String], Chain] =
+  private def setUp(t: JValue): Either[Seq[String], Chain] =
     val env: EphemBlockchainTestSetup =
-      if onPositions then
-        new EestBlockchainReplay.EnvOver(com.chipprbots.ethereum.db.dataSource.EphemDataSource(), guard = true)
-      else new Env with EphemOnTheHashLayout
+      new EestBlockchainReplay.EnvOver(com.chipprbots.ethereum.db.dataSource.EphemDataSource(), guard = true)
     import env.{blockQueue, blockchain, blockchainReader, blockchainWriter, mining, storagesInstance}
     val chainId = (t \ "config" \ "chainid").toOption.map(v => bi(str(v))).getOrElse(BigInt(1))
     EestBlockchainReplay
@@ -87,52 +71,10 @@ object EestBuilderReplay:
         given BlockchainConfig = config
 
         val genesis = hx(str(t \ "genesisRLP")).toBlock
-        val JObject(pre) = t \ "pre": @unchecked
-        val alloc = pre.map { case (address, acc) =>
-          val code = ByteString(hx(str(acc \ "code")))
-          val JObject(storage) = acc \ "storage": @unchecked
-          address.stripPrefix("0x") -> GenesisAccount(
-            precompiled = None,
-            balance = UInt256(bi(str(acc \ "balance"))),
-            code = Option.when(code.nonEmpty)(code),
-            nonce = Some(UInt256(bi(str(acc \ "nonce")))),
-            storage = Option.when(storage.nonEmpty)(storage.map { case (k, v) =>
-              UInt256(bi(k)) -> UInt256(bi(str(v)))
-            }.toMap)
-          )
-        }.toMap
-        val gh = genesis.header
-        val genesisLoaded: Either[String, Unit] =
-          if onPositions then EestBlockchainReplay.loadFixtureGenesis(env, t, genesis)
-          else
-            new GenesisDataLoader(
-              blockchainReader,
-              blockchainWriter,
-              storagesInstance.storages.evmCodeStorage,
-              storagesInstance.storages.stateStorage
-            ).loadGenesisData(
-              GenesisData(
-                nonce = gh.nonce,
-                mixHash = Some(gh.mixHash.value),
-                difficulty = gh.difficulty.value.toString,
-                extraData = gh.extraData,
-                gasLimit = gh.gasLimit.value.toString,
-                coinbase = gh.beneficiary,
-                timestamp = gh.unixTimestamp.toString,
-                alloc = alloc,
-                baseFeePerGas = gh.baseFee.map(_.toString),
-                excessBlobGas = gh.excessBlobGas.map(_.toString),
-                blobGasUsed = gh.blobGasUsed.map(_.toString)
-              )
-            ).get
-            val loadedRoot = blockchainReader.getBlockHeaderByNumber(0).map(_.stateRoot)
-            if !loadedRoot.contains(gh.stateRoot) then Left(s"genesis state root $loadedRoot != ${gh.stateRoot}")
-            else
-              blockchainWriter.save(genesis, Nil, ChainWeight.zero.increase(gh), saveAsBestBlock = true)
-              Right(())
+        val genesisLoaded: Either[String, Unit] = EestBlockchainReplay.loadFixtureGenesis(env, t, genesis)
         if genesisLoaded.isLeft then Left(genesisLoaded.left.toSeq)
-        // on the unified layout the genesis is the block whose state is held, before anything is built on it
-        else if onPositions && EestBlockchainReplay.notOnPositions(env).nonEmpty then
+        // the genesis is the block whose state is held, before anything is built on it
+        else if EestBlockchainReplay.notOnPositions(env).nonEmpty then
           Left(EestBlockchainReplay.notOnPositions(env).map(fault => s"genesis: $fault"))
         else
           val blockExecution = new BlockExecution(
@@ -150,37 +92,25 @@ object EestBuilderReplay:
             blockExecution,
             new ForkChoiceManager(blockchainReader, blockchainWriter),
             None,
-            // on the unified layout the node tells the Engine API the block whose state is held, as NodeBuilder does
+            // the node tells the Engine API the block whose state is held, as NodeBuilder does
             stateHeldInPlace = storagesInstance.storages.pathStateStorage.map(state => () => state.anchor.map(_.hash))
           )(using config, null)
 
-          // What makes a block that was built the head. On the hash store the build wrote its trie nodes, and the block
-          // is saved over them with the build's code. On the unified layout a build writes nothing: the block is
-          // imported.
+          // What makes a block that was built the head: a build writes nothing, so the block is imported.
           val commit: BuiltBlock => Either[String, Unit] = built =>
             val header = built.block.header
             val weight = blockchainReader.getChainWeightByHash(header.parentHash).getOrElse(ChainWeight.zero)
-            if onPositions then
-              blockExecution.executeAndValidateBlocks(List(built.block), weight, adoptEachBlock = true) match
-                case (List(_), None)  => Right(())
-                case (_, Some(error)) => Left(s"import refused the block that was built: ${error.describe}")
-                case (other, None)    => Left(s"import took ${other.size} blocks of one")
-            else
-              // as testing_commitBlockV1 on the hash store: the build wrote its trie nodes and no code (B-230), so the
-              // code it deployed is written before the block that refers to it, or a later block cannot run it
-              service.writeBuiltCode(built)
-              blockchainWriter.save(built.block, built.receipts, weight.increase(header), saveAsBestBlock = true)
-              Right(())
+            blockExecution.executeAndValidateBlocks(List(built.block), weight, adoptEachBlock = true) match
+              case (List(_), None)  => Right(())
+              case (_, Some(error)) => Left(s"import refused the block that was built: ${error.describe}")
+              case (other, None)    => Left(s"import took ${other.size} blocks of one")
           Right(Chain(env, config, blockExecution, service, commit))
 
-  /** @param onPositions
-    *   on the unified state layout (spec 018 Track C, C3c): the genesis is committed there by the node's loader, each
-    *   block is built on a view of its parent's state, and a block that comes out with the fixture's hash is then
-    *   IMPORTED, which executes it again and commits it with its state. On the hash store the block is saved as it was
-    *   built, the build having written its state.
+  /** The genesis is committed by the node's loader, each block is built on a view of its parent's state, and a block
+    * that comes out with the fixture's hash is then IMPORTED, which executes it again and commits it with its state.
     */
-  def rebuild(t: JValue, onPositions: Boolean = true, throughPool: Boolean = false): Outcome =
-    setUp(t, onPositions) match
+  def rebuild(t: JValue, throughPool: Boolean = false): Outcome =
+    setUp(t) match
       case Left(why) => Outcome(0, why)
       case Right(Chain(env, config, _, service, commit)) =>
         given BlockchainConfig = config
@@ -204,7 +134,7 @@ object EestBuilderReplay:
             divergence
           } ++
             (if head.contains(expectedHead) then Nil else Seq(s"head $head != $expectedHead")) ++
-            (if onPositions then EestBlockchainReplay.notOnPositions(env) else Nil)
+            EestBlockchainReplay.notOnPositions(env)
         )
 
   /** Builds block `i` on its parent from the fixture block's inputs; on a match the built block becomes the head. */
@@ -323,7 +253,7 @@ object EestBuilderReplay:
     */
   def throughPoolAndLenientBuild(t: JValue): InvalidTxOutcome =
     import InvalidTxOutcome.*
-    setUp(t, onPositions = true) match
+    setUp(t) match
       case Left(why) => Wrong(s"set-up: ${why.mkString("; ")}")
       case Right(Chain(env, config, blockExecution, service, _)) =>
         given BlockchainConfig = config

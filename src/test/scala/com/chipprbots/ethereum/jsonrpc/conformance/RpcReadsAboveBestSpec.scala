@@ -14,8 +14,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.TestInstanceConfigProvider
-import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
@@ -66,7 +65,7 @@ class RpcReadsAboveBestSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
   private def number: BigInt = above.header.number.value
 
   private lazy val reference: RpcCompatNode =
-    val node = new RpcCompatNode with EphemOnTheHashLayout
+    val node = new RpcCompatNode with EveryStateReadable
     node.importChain()
     node
 
@@ -75,7 +74,7 @@ class RpcReadsAboveBestSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     */
   private def importedUpTo(guard: Boolean): RpcCompatNode =
     val node =
-      if !guard then new RpcCompatNode with EphemOnTheHashLayout
+      if !guard then new RpcCompatNode with EveryStateReadable
       else
         new RpcCompatNode:
           override lazy val storagesInstance
@@ -83,9 +82,7 @@ class RpcReadsAboveBestSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
             new Fresh with LocalPruningConfigBuilder with Storages.DefaultStorages with TestInstanceConfigProvider:
               override protected def statePathLive: Boolean = true
     given BlockchainConfig = node.blockchainConfig
-    GenesisDataLoader
-      .over(node.blockchainReader, node.blockchainWriter, node.storagesInstance.storages)
-      .loadGenesisData()
+    node.loadGenesis()
     val execution = new HeaderTrustingBlockExecution(
       node.blockchain,
       node.blockchainReader,
@@ -106,7 +103,7 @@ class RpcReadsAboveBestSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
   private lazy val onHashes: RpcCompatNode = importedUpTo(guard = false)
   private lazy val onPositions: RpcCompatNode = importedUpTo(guard = true)
   private lazy val layouts: Seq[(String, RpcCompatNode)] =
-    Seq("hash store" -> onHashes, "unified layout" -> onPositions)
+    Seq("every state readable" -> onHashes, "unified layout" -> onPositions)
 
   private def ask(node: RpcCompatNode, method: String, params: JValue*): JValue =
     val request = JsonRpcRequest("2.0", method, Some(JArray(params.toList)), Some(JInt(1)))

@@ -15,7 +15,7 @@ import cats.effect.unsafe.IORuntime
 import fs2.Stream
 
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.blockchain.sync.ScenarioSetup
 import com.chipprbots.ethereum.consensus.mining.Protocol
 import com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor
@@ -244,10 +244,10 @@ object CrashBetweenNewPayloadAndFcuChild:
         .toVector
       say(s"F:index=${if index == blocks.take(i + 1).map(_.header.hash.value) then "ok" else s"bad(${index.size})"}")
       say(s"F:fault=${appState.getStateFault().getOrElse("none")}")
-      // the reference: the same chain on the hash store, which says what the state of each block is
-      val reference = new RpcCompatNode with EphemOnTheHashLayout
+      // the reference: the same chain with every state readable, which says what the state of each block is
+      val reference = new RpcCompatNode with EveryStateReadable
       reference.importChain()
-      val nodes = reference.storagesInstance.storages.nodeStorage
+      val nodes = reference.scratchNodes
       val positions = RawTrieWalk.statePositions(
         header.stateRoot.value.toArray,
         hash => nodes.get(ByteString(hash)).getOrElse(throw new IllegalStateException("the reference lacks a node"))
