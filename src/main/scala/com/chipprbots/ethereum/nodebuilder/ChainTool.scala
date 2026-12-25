@@ -108,8 +108,7 @@ object ChainTool extends Logger:
 
   /** The height from which the import of `files` writes changeset records (B-1145): a block that will be below the
     * retention floor when the import ends is out of every reorganisation's reach. `None` writes them all: on the hash
-    * layout, which has none; under `archive`, which keeps them all; when it is switched off; and when the files do not
-    * say where they end.
+    * layout, which has none; when it is switched off; and when the files do not say where they end.
     */
   private[nodebuilder] def recordsNeededFrom(node: ChainToolNode, files: Seq[String]): Option[BigInt] =
     node.storagesInstance.storages.pathStateStorage.flatMap { state =>
@@ -118,7 +117,7 @@ object ChainTool extends Logger:
         None
       if !com.chipprbots.ethereum.db.storage.pathstate.StateConfig(node.instanceConfig.config).chainImport.skipRecords
       then every("fukuii.state.import.skip-changeset-records = false")
-      else if state.importRecordsFrom(0).isEmpty then every("pruning.mode = \"archive\" keeps them all")
+      else if state.importRecordsFrom(0).isEmpty then every("this state keeps them all")
       else
         log.info("Chain import: reading the files through for their last block")
         ChainFile.lastBlockNumber(files) match

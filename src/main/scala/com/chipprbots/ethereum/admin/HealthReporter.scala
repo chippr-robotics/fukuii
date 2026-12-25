@@ -111,7 +111,9 @@ final case class HealthSnapshot(
     fault: Option[String],
     seedBlock: Option[BlockRef],
     version: String,
-    timestamp: Long
+    timestamp: Long,
+    // `ingest`: why the sync has stopped, when it has (B-1149)
+    syncStopped: Option[String] = None
 )
 
 object HealthReporter:
@@ -189,7 +191,8 @@ object HealthReporter:
         fault = fault.flatMap(f => known(f.fault).flatten),
         seedBlock = fault.flatMap(f => known(f.seedBlock).flatten),
         version = sources.version,
-        timestamp = sources.now()
+        timestamp = sources.now(),
+        syncStopped = status.collect { case Status.Stopped(why) => why }
       )
   }
 
@@ -243,7 +246,8 @@ object HealthReporter:
           "exportQueueDepth" -> opt(s.exportQueueDepth)(JLong(_)),
           "exportBufferBytes" -> opt(s.exportBufferBytes)(JLong(_)),
           "exportLastError" -> opt(s.exportLastError)(JString(_)),
-          "exportState" -> opt(s.exportState)(i => JInt(i))
+          "exportState" -> opt(s.exportState)(i => JInt(i)),
+          "syncStopped" -> opt(s.syncStopped)(JString(_))
         )
       else Nil
     val follower: List[JField] =

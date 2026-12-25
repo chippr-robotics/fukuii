@@ -155,7 +155,7 @@ class ReverseIndexSpec extends AnyFlatSpec with Matchers with LayerChains:
   "A state behind the anchor" should "not be held where a record is pruned, is a tombstone, cannot be read, or is too far or too much" taggedAs
     UnitTest in {
       // pruned: the records of three blocks are kept
-      val pruning = new Chain(CommitSettings(retention = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 3)))
+      val pruning = new Chain(CommitSettings(retention = new RetentionPolicy((_, _) => 3)))
       val pruned = grown(pruning, 7)
       reads(pruning, pruning.state.viewOf(pruned(pruned.size - 4)), pruned(pruned.size - 4))
       pruning.records.undoOf(pruned(pruned.size - 4).hash) shouldBe None
@@ -318,6 +318,21 @@ class ReverseIndexSpec extends AnyFlatSpec with Matchers with LayerChains:
         refs(4),
         Vector.empty
       )
+
+      // however the floor and the reach move, it holds what a look at each ancestor would leave
+      val random = new scala.util.Random(1149)
+      def named(number: Int): BlockRef = BlockRef(ByteString(s"b$number"), number, ByteString("root"))
+      (1 to 2000).foldLeft(AncestorWindow(named(0), Vector.empty)) { (held, number) =>
+        val floor = BigInt((number - 1 - random.nextInt(60)).max(0))
+        val hops = 1 + random.nextInt(50)
+        val next = held.advancedTo(named(number), tombstone = random.nextInt(100) == 0, floor, hops)
+        if next.ancestors.nonEmpty then
+          next.ancestors shouldBe (held.anchor +: held.ancestors).takeWhile(_.number >= floor).take(hops)
+        for at <- (number - 70).max(0) to number + 1 do
+          next.contains(named(at)) shouldBe next.ancestors.contains(named(at))
+        next.contains(named(number - 1).copy(hash = ByteString("other"))) shouldBe false
+        next
+      }
 
       // a tombstone, as the records have it: the walk stops on the block it is of
       val bounded = new Chain(CommitSettings(maxEntriesPerOwnerDelete = 5))

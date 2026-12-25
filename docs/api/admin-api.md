@@ -71,7 +71,7 @@ curl -s localhost:8560/health
   "finalized": { "number": 9123392, "hash": "0x2c..9a" },
   "sourceLag": 0, "ready": true, "fenced": false, "lifecycle": "running",
   "exportLag": null, "exportQueueDepth": null, "exportBufferBytes": null, "exportLastError": null,
-  "exportState": null,
+  "exportState": null, "syncStopped": null,
   "version": "fukuii/v0.12.0/linux-amd64/openjdk-25", "timestamp": 1793490000000
 }
 ```
@@ -90,6 +90,7 @@ curl -s localhost:8560/health
 | `exportLag`, `exportQueueDepth`, `exportBufferBytes` | integer or `null` | `ingest` only | The record exporter's figures; `null` until an exporter is installed. |
 | `exportLastError` | string or `null` | `ingest` only | The exporter's last error. |
 | `exportState` | `0` running, `1` halted, `2` fenced, or `null` | `ingest` only | The exporter's state. |
+| `syncStopped` | string or `null` | `ingest` only | Why the sync has stopped; `null` while it has not. `ready` is false with it. One case is an archive that [waits for its operator](../runbooks/operating-modes.md#when-an-archive-stops-and-waits). |
 | `retentionWindow` | `{ "fromBlock", "toBlock" }` or `null` | `replica`, `archive` only | The blocks a follower serves; `null` until the follower reports one. |
 | `fault` | string or `null` | `replica`, `archive` only | The fault that halted the follower; `null` when healthy. |
 | `seedBlock` | `{ "number", "hash" }` | `replica`, `archive` only | The block the follower was seeded from. |

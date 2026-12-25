@@ -274,10 +274,12 @@ class PoWMiningCoordinator private (
               syncedOnce = true
             mineOnBestBlock()
           // nothing to catch up to: a lone miner, or peers no higher than this node (go-ethereum mines then too)
-          case Success(SyncProtocol.Status.NotSyncing) => mineOnBestBlock()
-          case Success(_: SyncProtocol.Status.Syncing) => waitForTurn("the node is syncing")
+          case Success(SyncProtocol.Status.NotSyncing)   => mineOnBestBlock()
+          case Success(_: SyncProtocol.Status.Syncing)   => waitForTurn("the node is syncing")
           case Success(SyncProtocol.Status.Stopped(why)) =>
-            waitForTurn(s"the sync has stopped ($why); restart the node")
+            // why says what ends it: a restart does for a sync that stopped for good, not for an archive that waits for
+            // its operator (B-1149)
+            waitForTurn(s"the sync has stopped: $why")
           case Failure(_) =>
             waitForTurn("the sync controller did not say whether it is syncing (starting, or importing a checkpoint)")
         Behaviors.same

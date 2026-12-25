@@ -503,6 +503,38 @@ trait ConsensusBuilder:
   protected def chainImportFence: com.chipprbots.ethereum.utils.FenceState =
     com.chipprbots.ethereum.utils.FenceState.Never
 
+  /** What stands between a verdict to give the state up and the clear, on an archive (T358, B-1149): it stops and waits
+    * for its operator. None in the other modes, whose verdicts go straight to the sync controller.
+    */
+  lazy val archiveHolds: Option[com.chipprbots.ethereum.blockchain.sync.ArchiveHolds] =
+    storagesInstance.storages.pathStateStorage
+      .filter(_.keepsHistory)
+      .map { pathState =>
+        val holdLog = org.slf4j.LoggerFactory.getLogger(classOf[com.chipprbots.ethereum.blockchain.sync.ArchiveHolds])
+        new com.chipprbots.ethereum.blockchain.sync.ArchiveHolds(
+          storagesInstance.storages.appStateStorage,
+          pathState.allowClear,
+          hash =>
+            blockchainReader.getBlockHeaderByHash(com.chipprbots.ethereum.domain.BlockHash(hash)).map(_.number.value),
+          () => System.currentTimeMillis(),
+          holdLog.error(_),
+          holdLog.warn(_),
+          com.chipprbots.ethereum.db.storage.pathstate.StateMetrics.archiveIsHeld,
+          () => pathState.anchor.isDefined,
+          new com.chipprbots.ethereum.blockchain.sync.ArchiveHolds.Chain:
+            def headNumber(): BigInt = blockchainReader.getBestBlockNumber
+            def hashAt(number: BigInt): Option[org.apache.pekko.util.ByteString] =
+              blockchainReader.getCanonicalHashByNumber(number).map(_.value)
+            def headWeight(): Option[BigInt] = exactHeadWeight().map(_.totalDifficulty.value)
+          ,
+          syncConfig.maxReadyBlocksQueueSize,
+          com.chipprbots.ethereum.db.storage.pathstate
+            .StateConfig(instanceConfig.config)
+            .recovery
+            .forgetGivenUpBranches
+        )
+      }
+
   /** The count of what the node could not follow, on the unified layout (spec 018 C5a part 6): 64 refused fork choices
     * in a row for a fault of this node, and no less than 64 slots; at once for a chain that cannot be reached. '''It
     * says only''': an ERROR line and a count. The handler that gives the state up is part 7.
@@ -521,11 +553,16 @@ trait ConsensusBuilder:
         (kind, why) =>
           escalationLog.error(
             s"[STATE-ESCALATION] This node cannot follow the chain with the state it has (${kind.text}): $why. " +
-              "Whether its state is given up for a sync from scratch is the sync controller's to say, while it runs " +
-              "regular sync; a node whose sync controller was not started gives no state up."
+              (if archiveHolds.isDefined then
+                 "It is an archive, which gives its state up on its operator's word alone: see [STATE-HOLD]."
+               else
+                 "Whether its state is given up for a sync from scratch is the sync controller's to say, while it runs " +
+                   "regular sync; a node whose sync controller was not started gives no state up."
+              )
           ),
         // handed on, never acted on here: it is told on the thread that fed the watch, inside the watch's monitor
-        request => escalationRequests.get().apply(request)
+        request => if archiveHolds.forall(_.onVerdict(request)) then escalationRequests.get().apply(request),
+        end => archiveHolds.forall(_.over(end))
       )
     }
 
@@ -544,17 +581,19 @@ trait ConsensusBuilder:
   private lazy val escalationLog =
     org.slf4j.LoggerFactory.getLogger("com.chipprbots.ethereum.blockchain.sync.EscalationWatch")
 
+  // exact only: a head weighed from an estimate is outweighed by any block below it (forge)
+  private def exactHeadWeight(): Option[com.chipprbots.ethereum.domain.ChainWeight] =
+    blockchainReader.getBestBlockHeader
+      .map(com.chipprbots.ethereum.blockchain.sync.HeadChainWeight.classify(blockchainReader, _))
+      .collect { case com.chipprbots.ethereum.blockchain.sync.HeadChainWeight.Status.Exact(weight) => weight }
+
   /** What the import of proof-of-work blocks tells the watch (spec 018 C5a part 6b). */
   lazy val powEscalationFeed: Option[com.chipprbots.ethereum.blockchain.sync.PowEscalationFeed] =
     escalationWatch.map { watch =>
       new com.chipprbots.ethereum.blockchain.sync.PowEscalationFeed(
         watch,
         blockchainReader.getChainWeightByHash,
-        // exact only: a head weighed from an estimate is outweighed by any block below it (forge)
-        () =>
-          blockchainReader.getBestBlockHeader
-            .map(com.chipprbots.ethereum.blockchain.sync.HeadChainWeight.classify(blockchainReader, _))
-            .collect { case com.chipprbots.ethereum.blockchain.sync.HeadChainWeight.Status.Exact(weight) => weight },
+        () => exactHeadWeight(),
         hash => blockchainReader.getBlockHeaderByHash(com.chipprbots.ethereum.domain.BlockHash(hash)),
         header => blockchainReader.getCanonicalHashByNumber(header.number.value).contains(header.hash),
         // where the chain has MESS: a branch it would refuse is no chain to follow (forge, B-306)
@@ -571,7 +610,9 @@ trait ConsensusBuilder:
         // the head `headWeight` weighs: a block whose weight is not stored is weighed from it (B-385)
         () => blockchainReader.getBestBlockHeader,
         // a branch is counted by the rule the import takes branches by, its ties included (B-284)
-        powForkChoice
+        powForkChoice,
+        // an archive that waited for its operator when it stopped is as far behind as it was
+        archiveHolds.flatMap(_.refusedWeight)
       )
     }
 
@@ -975,7 +1016,7 @@ trait StratumJobsBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & MiningConfigBuilder & OmmersPoolBuilder &
     PendingTransactionsManagerBuilder & TxPoolConfigBuilder & ActorSystemBuilder & EventTopicsBuilder &
     SyncControllerRefBuilder & InstanceConfigProvider & SecureRandomBuilder & RpcIdentityBuilder & StratumAbuseBuilder &
-    NodeKeyBuilder =>
+    NodeKeyBuilder & ConsensusBuilder =>
 
   /** `fukuii.mining.stratum` (spec 031 S3); Left where a key is out of range. */
   lazy val stratumConfig: Either[String, com.chipprbots.ethereum.stratum.StratumConfig] =
@@ -1437,7 +1478,8 @@ trait StratumJobsBuilder:
           // pending source passes the same
           IORuntime.global,
           // S7: pool_status' current job
-          onIssued = job => stratumPool.foreach(_.jobIssued(job))
+          onIssued = job => stratumPool.foreach(_.jobIssued(job)),
+          held = () => archiveHolds.exists(_.held.isDefined)
         ),
         "stratum-job-manager"
       )
@@ -1528,7 +1570,8 @@ trait EthSimulateServiceBuilder:
 
 trait EthMiningServiceBuilder:
   self: BlockchainBuilder & BlockchainConfigBuilder & MiningBuilder & JSONRpcConfigBuilder & SyncControllerBuilder &
-    ActorSystemBuilder & SecureRandomBuilder & InstanceConfigProvider & PendingSourceBuilder & FenceSignalBuilder =>
+    ActorSystemBuilder & SecureRandomBuilder & InstanceConfigProvider & PendingSourceBuilder & FenceSignalBuilder &
+    ConsensusBuilder =>
 
   lazy val ethMiningService = new EthMiningService(
     blockchainReader,
@@ -1543,7 +1586,8 @@ trait EthMiningServiceBuilder:
     // no work while the node is syncing (B-649)
     syncingProbe,
     // spec 023 S5b-2: no work, no solution taken and no miner_start while the node is fenced
-    fence = fenceSignal
+    fence = fenceSignal,
+    held = () => archiveHolds.exists(_.held.isDefined)
   )
 
 /** The node's one gas price oracle (go-ethereum `eth/gasprice`), shared by eth_gasPrice, eth_maxPriorityFeePerGas,
@@ -2037,7 +2081,8 @@ trait EngineApiBuilder extends Logger:
       engineApiService,
       Some(jsonRpcController.onTransport(com.chipprbots.ethereum.jsonrpc.RpcCallStats.Engine)),
       blockchainConfig,
-      fenceSignal
+      fenceSignal,
+      () => archiveHolds.flatMap(_.syncing)
     )
 
   /** Bind the p2p import path's invalid-chain channel to this node's Engine API registry. Called once, from
@@ -2444,7 +2489,8 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
       val escalationLog = org.slf4j.LoggerFactory.getLogger(classOf[EscalationHandler])
       val handler = new EscalationHandler(
         new EscalationGuard(
-          escalationCooldownMillis,
+          // an archive is cleared on its operator's word, each time: there is no cool-down to hold that up
+          if archiveHolds.isDefined then 0L else escalationCooldownMillis,
           () => appState.getStateEscalationLast(),
           () => appState.getStateEscalationGivenUp()
         ),
@@ -2457,7 +2503,8 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
       )
       new SyncController.StateEscalationPort:
         def decide(request: EscalationWatch.Request, nowMillis: Long): EscalationHandler.Outcome =
-          handler.onRequest(request, nowMillis)
+          archiveHolds.fold(handler.onRequest(request, nowMillis))(_.decide(handler.onRequest(request, nowMillis)))
+        override def held: Option[String] = archiveHolds.flatMap(_.reason)
         def clear(record: StateEscalation, givenUpFor: Option[GivenUpBranch]): Boolean =
           // With no recovery running and none taken (beacon, B-307): one between two blocks it commits in place would
           // move the head back over a state that is gone, and one that then fails the state closed would keep the

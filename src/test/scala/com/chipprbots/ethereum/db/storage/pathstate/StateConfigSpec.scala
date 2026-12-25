@@ -72,8 +72,8 @@ class StateConfigSpec extends AnyFlatSpec with Matchers:
       (shipped.maxForwardLayers, shipped.maxForwardBytes, shipped.maxLayerBytes, shipped.pinnedMaxBytes) shouldBe
         (32, 134217728L, 67108864L, 268435456L)
       (shipped.maxReversePoolBytes, shipped.maxReverseIndexBytes) shouldBe (134217728L, 67108864L)
-      // a view reaches as far behind the anchor as the records that are kept; in the archive mode, where all of them
-      // are, as far as the archive's own key says
+      // a view reaches as far behind the anchor as the records that are kept; in the archive mode, which keeps far more
+      // of them than a block is executed over, as far as the archive's own key says
       def reach(overrides: String): Int =
         PathStateStorage.CommitSettings
           .of(StateConfig(fukuii(overrides)), () => None, PathStateStorage.CommitObserver.Silent)
@@ -154,6 +154,8 @@ class StateConfigSpec extends AnyFlatSpec with Matchers:
       "overlay.max-sharers-per-block-behind-head",
       "move.max-blocks-per-batch",
       "archive.view-reach",
+      "archive.record-blocks",
+      "archive.allow-clear",
       "archive.max-history-reads",
       "archive.drop-history",
       "recovery.max-blocks",
@@ -165,6 +167,36 @@ class StateConfigSpec extends AnyFlatSpec with Matchers:
       "import.accept-incomplete",
       "reorg.max-depth"
     )
+  }
+
+  it should "read how many records an archive keeps, and refuse a number no reorganisation is served by (B-1149)" taggedAs
+    UnitTest in {
+      def kept(text: String): Int = StateConfig(fukuii(text)).archiveRecordBlocks
+      kept("") shouldBe 65536
+      kept("fukuii.state.archive.record-blocks = 512") shouldBe 512
+      Seq(511, 0, -1, 65537).foreach { bad =>
+        (the[IllegalArgumentException] thrownBy kept(s"fukuii.state.archive.record-blocks = $bad")).getMessage should
+          include(s"state.archive.record-blocks ($bad)")
+      }
+      def history(mode: String): String =
+        s"""fukuii { pruning { mode = "$mode", history = 600 }
+           |  state { archive.record-blocks = 512, retention.max-blocks = 700 } }""".stripMargin
+      (the[IllegalArgumentException] thrownBy kept(history("archive"))).getMessage should include("pruning.history")
+      kept(history("basic")) shouldBe 512
+    }
+
+  it should "take the block an archive may be cleared for as a whole hash or not at all (B-1149)" taggedAs UnitTest in {
+    val hex = "0a" * 32
+    def allowed(value: String) =
+      StateConfig(fukuii(s"""fukuii.state.archive.allow-clear = "$value"""")).archiveAllowClear
+    StateConfig(fukuii()).archiveAllowClear shouldBe None
+    allowed(" ") shouldBe None
+    Seq(hex, s"0x$hex", s" 0X${hex.toUpperCase} ").foreach { value =>
+      allowed(value) shouldBe Some(org.apache.pekko.util.ByteString(Array.fill[Byte](32)(10)))
+    }
+    Seq("true", "0x", hex.drop(1), hex + "0a", "zz" * 32).foreach { bad =>
+      (the[IllegalArgumentException] thrownBy allowed(bad)).getMessage should include("state.archive.allow-clear")
+    }
   }
 
   it should "keep a history under archive alone, and give it up only when told to (B-1149)" taggedAs UnitTest in {

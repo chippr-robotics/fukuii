@@ -420,7 +420,7 @@ class ForwardLayerSpec extends AnyFlatSpec with Matchers with LayerChains:
     UnitTest in {
       // the records of two blocks are kept
       val chain = new Chain(
-        CommitSettings(retention = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 2))
+        CommitSettings(retention = new RetentionPolicy((_, _) => 2))
       )
       val b = chain.on(chain.first)(fourBlocks(0)*)
       b.layered()

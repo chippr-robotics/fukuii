@@ -298,6 +298,19 @@ final class Session(
             retargeted ++ freshSent
           case None => retargeted ++ pushes ++ freshSent
 
+  /** The JobManager withdrew its jobs (B-1149): no work is given until the next one, so `eth_getWork` answers that none
+    * is ready, a quiet login is sent nothing, and a job that waited for a submit's answer is not sent. No dialect has a
+    * message that takes a job back: a miner goes on with the one it has, and its shares are answered stale. The login
+    * stands.
+    */
+  def onWithdrawn(): Unit =
+    latest = None
+    freshAsked = false
+    freshPending = false
+    if held.nonEmpty then
+      held.clear()
+      es1Difficulty = None // it may have been among what was held: said again with the next job
+
   /** The JobManager refused the login's coinbase: the cap of solo coinbases on this head is reached (research R-03). */
   def onRefused(reason: String): Vector[Effect] =
     login match

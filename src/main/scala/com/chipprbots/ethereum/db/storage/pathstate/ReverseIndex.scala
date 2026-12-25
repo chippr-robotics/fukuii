@@ -128,17 +128,26 @@ private[pathstate] object ReverseIndex extends LazyLogger:
   * been made, or keeps a layer no view can be made of: the view itself is made from the records.
   */
 final private[pathstate] case class AncestorWindow(anchor: BlockRef, ancestors: Vector[BlockRef]):
-  private lazy val known: Set[BlockRef] = ancestors.toSet
 
-  def contains(block: BlockRef): Boolean = known.contains(block)
+  /** Asked of the one place the block can be at: the ancestors' heights go down by one from the anchor's parent. */
+  def contains(block: BlockRef): Boolean =
+    val back = anchor.number - 1 - block.number
+    back >= 0 && back < ancestors.size && ancestors(back.toInt) == block
 
   /** The window after `block`, whose parent is this window's anchor, was committed with a record: its parent is now the
     * nearest ancestor. A tombstone leads nowhere: no view can be made across it. Ancestors below `floor` are those
     * whose records are gone, and beyond `maxHops` back no view is made: the window holds neither.
+    *
+    * It costs a commit the same however far the window reaches: one block goes on at the near end, and what is no
+    * longer led back to, one block as a rule, goes off at the far end.
     */
   def advancedTo(block: BlockRef, tombstone: Boolean, floor: BigInt, maxHops: Int): AncestorWindow =
     if tombstone then AncestorWindow(block, Vector.empty)
-    else AncestorWindow(block, (anchor +: ancestors).iterator.takeWhile(_.number >= floor).take(maxHops).toVector)
+    else
+      val led = anchor +: ancestors
+      // their heights go down by one, so the last one above the floor is counted, and not looked for
+      val aboveTheFloor = (anchor.number - floor + 1).max(0).min(led.size).toInt
+      AncestorWindow(block, led.take(aboveTheFloor.min(maxHops)))
 
 private[pathstate] object AncestorWindow:
 

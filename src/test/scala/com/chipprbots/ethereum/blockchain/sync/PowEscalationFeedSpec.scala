@@ -65,12 +65,15 @@ class PowEscalationFeedSpec extends AnyFlatSpec with Matchers:
     var forkWeight: Option[ChainWeight] = Some(ChainWeight.totalDifficultyOnly(1000))
     var invalid: Option[BigInt] = None
     var validated = 0
+    // what the watch is told of a run that something says is over (an archive's hold, B-1149)
+    var over = true
     val feed = new PowEscalationFeed(
       new EscalationWatch(
         new EscalationTrigger(refusals, refusals * 12000L),
         () => 0L,
         escalated += _,
-        (kind, why) => said += ((kind, why))
+        (kind, why) => said += ((kind, why)),
+        over = _ => over
       ),
       hash => if hash == forkHash then forkWeight else None,
       () => head,
@@ -91,6 +94,22 @@ class PowEscalationFeedSpec extends AnyFlatSpec with Matchers:
       }
     def refusedHeaders(headers: List[BlockHeader], fault: StateFault): Unit =
       feed.notJudgedHeaders(headers, fault, headersValidation)
+
+  // forge F2
+  "A branch that is refused" should "stay so where the watch says that its run is not over" taggedAs UnitTest in {
+    val rig = new Rig()
+    rig.refused(branch(5, 3), new ReorgTooDeep(ReorgRefusal.Deep, "below the records"))
+    val refused = rig.feed.refusedWeight
+    refused should not be empty
+    // the weight of the head cannot be read: not known to be lighter
+    rig.head = None
+    rig.over = false
+    rig.feed.headMoved(branch(9, 1).head)
+    rig.feed.refusedWeight shouldBe refused
+    rig.over = true
+    rig.feed.headMoved(branch(9, 1).head)
+    rig.feed.refusedWeight shouldBe None
+  }
 
   "The classification of a refused branch" should "be at once only for a fork the state does not reach" taggedAs UnitTest in {
     // Finalized too, which proof of work never meets

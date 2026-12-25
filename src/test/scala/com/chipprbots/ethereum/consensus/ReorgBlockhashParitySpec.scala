@@ -50,6 +50,7 @@ import com.chipprbots.ethereum.db.storage.StagedBlockState
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage.TransactionLocation
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
+import com.chipprbots.ethereum.db.storage.pathstate.EscalationKind
 import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
 import com.chipprbots.ethereum.db.storage.pathstate.HandedToRecovery
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
@@ -60,7 +61,9 @@ import com.chipprbots.ethereum.db.storage.pathstate.ReorgRefusal
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgTooDeep
 import com.chipprbots.ethereum.db.storage.pathstate.StateAnchor
 import com.chipprbots.ethereum.db.storage.pathstate.StateBusy
+import com.chipprbots.ethereum.db.storage.pathstate.StateClearRefused
 import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
+import com.chipprbots.ethereum.db.storage.pathstate.StateEscalation
 import com.chipprbots.ethereum.db.storage.pathstate.StateFault
 import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.db.storage.pathstate.dropRedo
@@ -366,6 +369,134 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
       node.importOne(next) shouldBe a[BlockImportedToTop]
       node.bestHash shouldBe next.hash
     )
+
+  // T357: the way back up is as long as the way down, and longer than any view.
+  it should "leave the head where it was when a block of it fails, 1,500 blocks up from the fork" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in (new Fixture(guard = true, archiveOfShortViews):
+    val oldChain: List[Block] = oracle.extendCanonical(oracle.genesis, 1520, difficulty = 1000)
+    val side: List[Block] = oracle.extendSide(oldChain(19), 5, difficulty = 1000, tag = 0x73)
+    val invalid: Block = oracle.invalidChild(side.last, difficulty = 2000000)
+    node.importAll(oldChain) shouldBe a[BlockImportedToTop]
+    node.importAll(side :+ invalid) shouldBe a[BlockImportFailed]
+    node.bestHash shouldBe oldChain.last.hash
+    node.storagesInstance.storages.pathStateStorage.get.anchor.map(_.number) shouldBe Some(BigInt(1520))
+  )
+
+  // T358 (forge, W5): the whole way of a reorganisation deeper than the kept records, on a node that is built as a node
+  // is. The branch leaves the chain at block 4; the head is at 20, with the records of 8 blocks.
+  // Difficulties a real chain could have: a weight below that is no exact one, and is not counted.
+  "A heavier branch that leaves the chain below the records an archive keeps" should
+    "leave the archive waiting for its operator, with nothing cleared, through its next start, until it is permitted, once" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in (new Fixture(guard = true):
+      import com.chipprbots.ethereum.blockchain.sync.EscalationGuard
+      import com.chipprbots.ethereum.blockchain.sync.EscalationHandler
+      import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
+      def few(allowed: Option[Block])(config: StateConfig): StateConfig =
+        val archive = archiveOfShortViews(config)
+        archive.copy(
+          pruning = archive.pruning.copy(history = 8),
+          archiveRecordBlocks = 8,
+          archiveAllowClear = allowed.map(_.hash.value)
+        )
+      val oldChain: List[Block] = oracle.extendCanonical(oracle.genesis, 20, difficulty = 200000)
+      val side: List[Block] = oracle.extendSide(oldChain(3), 18, difficulty = 200000, tag = 0x78)
+      val source: EphemDataSource = EphemDataSource()
+
+      /** A start of the node on the datadir, and the verdicts its sync controller would be handed. */
+      final class Started(allowed: Option[Block] = None, restart: Boolean = true):
+        val on = new Node(guard = true, few(allowed), Some(source), restart)
+        val handed: ArrayBuffer[EscalationWatch.Request] = ArrayBuffer.empty
+        on.escalationRequests.set(request => handed += request: Unit)
+        def store: PathStateStorage = on.storagesInstance.storages.pathStateStorage.get
+        def holds: com.chipprbots.ethereum.blockchain.sync.ArchiveHolds = on.archiveHolds.get
+        def waitsAtTheFork(): Unit =
+          holds.held.map(hold => (hold.branch.number, hold.branch.hash)) shouldBe
+            Some((BigInt(5), side.head.hash.value))
+          on.bestHash shouldBe oldChain.last.hash
+          store.anchor.map(_.hash) shouldBe Some(oldChain.last.hash.value)
+          on.storagesInstance.storages.appStateStorage.getArchiveStart().map(_.number) shouldBe Some(BigInt(0))
+
+      val first = new Started(restart = false)
+      first.on.importAll(oldChain) shouldBe a[BlockImportedToTop]
+      first.on.storagesInstance.storages.appStateStorage.getChangesetPrunedTo() shouldBe Some(BigInt(13))
+      first.on.importAll(side) shouldBe a[BlockImportStateFault]
+      first.waitsAtTheFork()
+      first.handed shouldBe empty
+      // its own chain grows, and is still the lighter: it waits on
+      first.on.powEscalationFeed.get.headMoved(oldChain.last)
+      first.waitsAtTheFork()
+
+      // started again, before any peer has offered the branch: held, and by the weight of the branch
+      val second = new Started()
+      second.waitsAtTheFork()
+      second.on.powEscalationFeed.get.headMoved(oldChain.last)
+      second.waitsAtTheFork()
+      // no way to the clear goes by without the operator's word
+      val record: StateEscalation = StateEscalation(1L, EscalationKind.Unreachable, side.head.hash.value, 5)
+      val before = source.storage
+      a[StateClearRefused] should be thrownBy
+        second.store.clearForResync(oracle.genesis.hash.value, 1L, Some(record), None)
+      source.storage shouldBe before
+
+      // permitted: handed on when the branch is refused again, and cleared
+      val third = new Started(Some(side.head))
+      third.waitsAtTheFork()
+      third.on.importAll(side)
+      val request = third.handed.last
+      val app = third.on.storagesInstance.storages.appStateStorage
+      val handler = new EscalationHandler(
+        new EscalationGuard(0L, () => app.getStateEscalationLast(), () => app.getStateEscalationGivenUp()),
+        _ => None,
+        () => (),
+        _ => (),
+        _ => ()
+      )
+      third.holds.decide(handler.onRequest(request, 2L)) match
+        case EscalationHandler.Outcome.Escalate(why, givenUpFor, _) =>
+          third.store.clearForResync(oracle.genesis.hash.value, 2L, Some(why), givenUpFor)
+        case other => fail(s"not acted on: $other")
+      third.on.escalationWatch.get.stateCleared()
+      third.holds.held shouldBe None
+      app.getArchiveHold() shouldBe None
+      third.store.anchor shouldBe None
+
+      // while the node syncs it holds no state, and waits for nothing
+      third.holds.onVerdict(request) shouldBe false
+      third.holds.held shouldBe None
+      // the word is used up: the same branch, refused again on the state a sync ended with, is waited at again
+      val after =
+        new com.chipprbots.ethereum.blockchain.sync.ArchiveHolds(
+          app,
+          Some(side.head.hash.value),
+          _ => None,
+          () => 3L,
+          _ => (),
+          _ => ()
+        )
+      after.onVerdict(request) shouldBe false
+      after.held.map(_.branch.hash) shouldBe Some(side.head.hash.value)
+      a[StateClearRefused] should be thrownBy
+        third.store.clearForResync(oracle.genesis.hash.value, 3L, Some(record), None)
+    )
+
+  it should "be handed on at once by a node that is no archive" taggedAs (UnitTest, ConsensusTest) in (new Fixture(
+    guard = true,
+    config => config.copy(reorgMaxDepth = StateConfig.ReorgDepth.Fixed(8))
+  ):
+    import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
+    val handed: ArrayBuffer[EscalationWatch.Request] = ArrayBuffer.empty
+    node.escalationRequests.set(request => handed += request: Unit)
+    val oldChain: List[Block] = oracle.extendCanonical(oracle.genesis, 20, difficulty = 200000)
+    val side: List[Block] = oracle.extendSide(oldChain(3), 18, difficulty = 200000, tag = 0x79)
+    node.importAll(oldChain) shouldBe a[BlockImportedToTop]
+    node.importAll(side)
+    node.archiveHolds shouldBe None
+    handed should not be empty
+  )
 
   // B-1149. The three ways a branch at the cap can go, on an archive: refused part of the way, with the head moved back
   // to the fork and then to the old chain again; adopted; and adopted up to the block that is refused.

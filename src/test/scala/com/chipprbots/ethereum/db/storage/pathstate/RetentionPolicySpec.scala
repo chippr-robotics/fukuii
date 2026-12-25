@@ -17,7 +17,7 @@ class RetentionPolicySpec extends AnyFlatSpec with Matchers:
     )
 
   "Basic retention" should "keep the records of the last blocks, the anchor's own among them" taggedAs UnitTest in {
-    val keepThree = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 3)
+    val keepThree = new RetentionPolicy((_, _) => 3)
     // with block 10 the anchor: 8, 9 and 10 keep their records, so 8 is the floor
     keepThree.floor(10, None) shouldBe Some(BigInt(8))
     keepThree.floor(3, None) shouldBe Some(BigInt(1))
@@ -27,9 +27,9 @@ class RetentionPolicySpec extends AnyFlatSpec with Matchers:
   }
 
   it should "never reach the block being committed, whatever it is told to keep" taggedAs UnitTest in {
-    val keepNone = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 0)
+    val keepNone = new RetentionPolicy((_, _) => 0)
     keepNone.floor(10, None) shouldBe Some(BigInt(10))
-    val keepOne = new RetentionPolicy(StateConfig.Mode.Basic, (_, _) => 1)
+    val keepOne = new RetentionPolicy((_, _) => 1)
     keepOne.floor(10, None) shouldBe Some(BigInt(10))
   }
 
@@ -45,9 +45,15 @@ class RetentionPolicySpec extends AnyFlatSpec with Matchers:
       policy.floor(10000, Some(9999)) shouldBe Some(BigInt(10000 - basic.pruning.history + 1))
     }
 
-  "Archive retention" should "keep every record" taggedAs UnitTest in {
-    RetentionPolicy(config("archive")).floor(10000, None) shouldBe None
-    RetentionPolicy(config("archive")).floor(10000, Some(9000)) shouldBe None
+  "Archive retention" should "be its own number of blocks, without finality and as the bound with it" taggedAs UnitTest in {
+    val archive = RetentionPolicy(config("archive"))
+    // no finalized block: state.archive.record-blocks, whatever state.retention says
+    archive.floor(100000, None) shouldBe Some(BigInt(100000 - 65536 + 1))
+    archive.floor(10000, None) shouldBe Some(BigInt(0))
+    // a finalized block: the distance and the margin, beyond state.retention.max-blocks too
+    archive.floor(100000, Some(99930)) shouldBe Some(BigInt(100000 - 86 + 1))
+    archive.floor(100000, Some(98000)) shouldBe Some(BigInt(100000 - 2016 + 1))
+    archive.floor(100000, Some(1000)) shouldBe Some(BigInt(100000 - 65536 + 1))
     RetentionPolicy.KeepAll.floor(10000, None) shouldBe None
   }
 

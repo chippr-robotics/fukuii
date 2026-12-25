@@ -3081,7 +3081,9 @@ final private class BlockImporterLogic(
             new ReorgTooDeep(
               ReorgRefusal.BeyondTheFetch,
               s"the branch reaches ${reach - lca} block(s) above block $lca, more than the " +
-                s"${syncConfig.maxReadyBlocksQueueSize} the fetcher holds ready, and is never fetched whole"
+                s"${syncConfig.maxReadyBlocksQueueSize} the fetcher holds ready (sync.max-ready-blocks-queue-size), " +
+                "and is never fetched whole",
+              Some(reach - lca)
             )
           })
         refused match

@@ -192,12 +192,21 @@ trait ArchiveChains:
 
     /** Executed on the head and committed in place. */
     def commit(transactions: Tx*): BlockRef = commitMade(make(anchor, transactions))
-    def commitMade(block: Made): BlockRef =
+
+    /** @param recordsFrom
+      *   as the offline import commits it: the height it needs changeset records from
+      */
+    def commitMade(block: Made, recordsFrom: Option[BigInt] = None): BlockRef =
       made(block.ref.hash) = block
       // the hash store has to have the state too
       make(block.parent, block.transactions).ref shouldBe block.ref
-      state.commitCanonical(Some(staged(block)), block.ref, pointer(block.ref)) shouldBe a[CommitOutcome.Applied]
+      state.commitCanonical(Some(staged(block)), block.ref, pointer(block.ref), recordsFrom) shouldBe
+        a[CommitOutcome.Applied]
       block.ref
+
+    /** Executed on the head and committed as the offline import commits it. */
+    def imported(recordsFrom: BigInt, transactions: Tx*): BlockRef =
+      commitMade(make(anchor, transactions), Some(recordsFrom))
 
     /** Executed on any block that is held, and kept as a layer. */
     def layer(parent: BlockRef, transactions: Tx*): BlockRef =
@@ -237,12 +246,19 @@ trait ArchiveChains:
 
     /** The history serves the state of every block from its beginning to the head: '''each node of each state''', at
       * its position, as a hash store has it.
+      *
+      * @param step
+      *   on a chain of thousands: every so many blocks, and the head
       */
-    def servesEveryState(): Unit =
+    def servesEveryState(step: Int = 1): Unit =
       val now = held.live
       start.get shouldBe ArchiveStart.at(refAt(start.get.number))
-      for height <- start.get.number to anchor.number do
-        val ref = refAt(height)
+      val refs = first +: pathTo(anchor).map(_.ref)
+      for
+        ref <- (refs.filter(ref => (ref.number - first.number) % step == 0) :+ refs.last).distinct
+        if ref.number >= start.get.number
+      do
+        val height = ref.number
         RawTrieWalk.statePositions(ref.stateRoot.toArray, hashed.nodes.load).foreach { (trie, rows) =>
           rows.foreach { (hp, node) =>
             val position = PositionKey(trie, hp)

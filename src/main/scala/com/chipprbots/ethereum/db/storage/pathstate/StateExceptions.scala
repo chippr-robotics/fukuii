@@ -183,8 +183,13 @@ enum ReorgRefusal:
     */
   case BeyondTheFetch
 
-/** A move of the head that was refused before anything was changed. */
-final class ReorgTooDeep(val reason: ReorgRefusal, detail: String)
+/** A move of the head that was refused before anything was changed.
+  *
+  * @param reach
+  *   with [[ReorgRefusal.BeyondTheFetch]], how many blocks the branch reaches above the block it leaves the chain at:
+  *   what `sync.max-ready-blocks-queue-size` is to be, at the least, for the branch to be followed
+  */
+final class ReorgTooDeep(val reason: ReorgRefusal, detail: String, val reach: Option[BigInt] = None)
     extends StateFault(s"Head move refused ($reason): $detail")
 
 /** The consensus layer's branch was refused for a reason no attempt changes while the head is where it is (spec 018
