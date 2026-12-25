@@ -192,7 +192,7 @@ private[vm] object StepDigestEthPrograms:
       } ++
       Seq(CREATE, CREATE2).flatMap { op =>
         // the halted state's gas is below zero: exec empties it and execute still takes the charge
-        stateEdge(s"$op of a contract", creating(op, deploys), NewAccount, createCost(op))(_.gas should be < BigInt(0))
+        stateEdge(s"$op of a contract", creating(op, deploys), NewAccount, createCost(op))(_.gas should be < 0L)
       }
 
   // ── Storage writes ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -773,10 +773,10 @@ private[vm] object StepDigestEthPrograms:
   private val AtTheTop = "asking for 2^62 of 2^63 - 1 gas"
 
   /** More than half of what the call asked for came back, so the credit did pass 2^63 - 1. */
-  private def cameBack(s: PS): Assertion = s.gas should be > Half + two(61)
+  private def cameBack(s: PS): Assertion = BigInt(s.gas) should be > Half + two(61)
 
   /** Nothing of what the call asked for came back. */
-  private def allSpent(s: PS): Assertion = s.gas should be < Half
+  private def allSpent(s: PS): Assertion = BigInt(s.gas) should be < Half
 
   /** The callee sets a slot and clears two that its caller set and paid for: the first clearing gives back the gas the
     * callee paid, the second fills the reservoir, which the merge then moves to the caller's gas.
@@ -889,7 +889,7 @@ private[vm] object StepDigestEthPrograms:
         Case(s"$op whose init code halts, 2^63 - 1 of frame gas", creating(op, halts), eth, gas = TopGas) { s =>
           ends(s, 0)
           // a 64th was kept, and on Amsterdam what the gas paid for the account came back
-          s.gas should be < two(58)
+          BigInt(s.gas) should be < two(58)
         }
       )
     }

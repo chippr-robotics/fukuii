@@ -5,7 +5,6 @@ import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 
-import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.vm.Generators.*
 
@@ -23,7 +22,7 @@ import Fixtures.blockchainConfig
   */
 class StackOnlyTransitionSpec extends AnyFunSuite with Matchers with ScalaCheckPropertyChecks:
 
-  private val gasGen: Gen[BigInt] = getBigIntGen(0, UInt256.MaxValue.toBigInt)
+  private val gasGen: Gen[BigInt] = getBigIntGen(0, BigInt(Long.MaxValue))
 
   test("advanceInPlace is step, then spendGas, on the same state", UnitTest, VMTest) {
     forAll(getProgramStateGen(), Gen.choose(0, 33), gasGen) { (state, pcIncrement, gas) =>

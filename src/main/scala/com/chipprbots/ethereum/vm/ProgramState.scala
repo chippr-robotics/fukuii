@@ -8,6 +8,21 @@ import com.chipprbots.ethereum.domain.TxLogEntry
 import com.chipprbots.ethereum.domain.UInt256
 
 object ProgramState:
+
+  /** A gas amount as a 64-bit operand for a frame's gas (spec 039 S2, contracts/live-pc-gas.md §7).
+    *
+    * Every amount that reaches a frame's gas is one the frame was shown able to pay, or a credit of gas an ancestor
+    * paid, or a start gas bounded by the block's or the call's gas limit: all at most 2^63 - 1 in size. A value outside
+    * 64 bits here is therefore a defect upstream, and truncating it would turn that defect into wrong gas. It throws.
+    *
+    * It checks the operand's range only. Not its sign: a credit is a negative charge. And never a sum: a call credits
+    * the child's leftover before the caller's charge, so a frame's gas may pass 2^63 - 1 in between and wrap (see
+    * `spendGas`).
+    */
+  private[vm] def frameGas(amount: BigInt): Long =
+    if amount.isValidLong then amount.toLong
+    else throw new ArithmeticException(s"gas amount outside 64 bits reached a frame: $amount")
+
   def apply[W <: WorldStateProxy[W, S], S <: Storage[S]](
       vm: VM[W, S],
       context: ProgramContext[W, S],
@@ -16,7 +31,7 @@ object ProgramState:
     ProgramState(
       vm = vm,
       env = env,
-      gas = env.startGas,
+      gas = frameGas(env.startGas),
       world = context.world,
       staticCtx = context.staticCtx,
       addressesToDelete = context.initialAddressesToDelete,
@@ -62,7 +77,9 @@ object ProgramState:
   * @param env
   *   program constants
   * @param gas
-  *   current gas for the execution. LIVE since spec 039 S1, as `pc` is: an instruction that only changes the stack
+  *   current gas for the execution: a signed 64-bit integer since spec 039 S2, while every cost stays a `BigInt`
+  *   (contracts/live-pc-gas.md §7). It may be negative after a halt, and it may wrap between a call's credit and its
+  *   charge (`spendGas`). Never multiply or divide it as a `Long`. LIVE since spec 039 S1, as `pc` is: an instruction that only changes the stack
   *   advances both in place (`advanceInPlace`, `jumpInPlace`) and returns this same state, so no state is built for it.
   *   A `copy` reads both when it is made, so it is a snapshot of them: code that needs the pre-instruction `pc` or
   *   `gas` after `execute` reads them, or copies the state, first
@@ -108,7 +125,7 @@ object ProgramState:
 case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     vm: VM[W, S],
     env: ExecEnv,
-    var gas: BigInt,
+    var gas: Long,
     world: W,
     addressesToDelete: Set[Address],
     stack: Stack = Stack.empty(),
@@ -171,8 +188,16 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
 
   def inputData: ByteString = env.inputData
 
+  /** Charges `amount`, or credits it when negative.
+    *
+    * The subtraction is plain 64-bit arithmetic, and must stay so (spec 039 S2): a CALL-family instruction credits the
+    * child's leftover here BEFORE the instruction's own cost is charged, so with more than about 2^62 gas the running
+    * value passes 2^63 - 1 and wraps, and the charge that follows unwraps it to the exact result, which is at most the
+    * gas before the instruction. `Math.subtractExact` would throw on valid blocks. Nothing compares, widens or renders
+    * `gas` between that credit and that charge.
+    */
   def spendGas(amount: BigInt): ProgramState[W, S] =
-    copy(gas = gas - amount)
+    copy(gas = gas - ProgramState.frameGas(amount))
 
   // ── EIP-8037 state-gas channel ──────────────────────────────────────────────
 
@@ -203,7 +228,7 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
       val fromGasLeft = amount - fromReservoir
       copy(
         stateGasReservoir = stateGasReservoir - fromReservoir,
-        gas = gas - fromGasLeft,
+        gas = gas - ProgramState.frameGas(fromGasLeft),
         stateGasFromGasLeft = stateGasFromGasLeft + fromGasLeft,
         evmStateGasUsed = evmStateGasUsed + amount
       )
@@ -219,7 +244,7 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     else
       val toGasLeft = amount.min(stateGasFromGasLeft)
       copy(
-        gas = gas + toGasLeft,
+        gas = gas + ProgramState.frameGas(toGasLeft),
         stateGasFromGasLeft = stateGasFromGasLeft - toGasLeft,
         stateGasReservoir = stateGasReservoir + (amount - toGasLeft),
         evmStateGasUsed = evmStateGasUsed - amount
@@ -268,7 +293,7 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     val netStateGas = stateGasBaseline - stateGasReservoir + stateGasFromGasLeft
     copy(
       evmStateGasUsed = evmStateGasUsed - netStateGas,
-      gas = gas + stateGasFromGasLeft,
+      gas = gas + ProgramState.frameGas(stateGasFromGasLeft),
       stateGasFromGasLeft = 0,
       stateGasReservoir = stateGasBaseline
     )
@@ -293,7 +318,7 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     )
     val d = merged.stateGasReservoir.min(merged.stateGasFromGasLeft)
     merged.copy(
-      gas = merged.gas + d,
+      gas = merged.gas + ProgramState.frameGas(d),
       stateGasReservoir = merged.stateGasReservoir - d,
       stateGasFromGasLeft = merged.stateGasFromGasLeft - d
     )
@@ -324,7 +349,7 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     */
   private[vm] def advanceInPlace(pcIncrement: Int, gasSpent: BigInt): ProgramState[W, S] =
     pc = pc + pcIncrement
-    gas = gas - gasSpent
+    gas = gas - ProgramState.frameGas(gasSpent)
     this
 
   /** `goto(dest).spendGas(gasSpent)` without a new state: a JUMP or JUMPI that is taken. Same rules as
@@ -332,7 +357,7 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     */
   private[vm] def jumpInPlace(dest: Int, gasSpent: BigInt): ProgramState[W, S] =
     pc = dest
-    gas = gas - gasSpent
+    gas = gas - ProgramState.frameGas(gasSpent)
     this
 
   /** This state with `stack` installed in place of the frame's live stack: the VM's tracer snapshot, and tests. */

@@ -51,7 +51,7 @@ class AmsterdamOpCodesSpec extends AnyFlatSpec with Matchers:
       .sample
       .get
       .withStack(Stack.empty())
-      .copy(gas = StartGas)
+      .copy(gas = ProgramState.frameGas(StartGas))
 
   /** Runs `hex` from pc 0 until it halts or runs off its end, as a frame does. */
   private def run(hex: String, config: EvmConfig = amsterdam): PS =

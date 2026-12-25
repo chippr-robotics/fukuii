@@ -339,7 +339,9 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
     else if state.stack.size - delta + alpha > state.stack.maxSize then state.withError(stackOverflow(state.stack))
     else
       val gas: BigInt = calcGas(state)
-      if gas > state.gas then
+      // The frame's gas is 64-bit and the cost is not (spec 039 S2): a cost that does not fit is more than any frame
+      // holds. Exact, and without building a BigInt from the gas on every instruction.
+      if !gas.isValidLong || gas.toLong > state.gas then
         // EIP-7928: an instruction whose full charge includes a state-dependent part may already have read its target
         // under execution-specs' ordering before that part ran out. Asked only while an Amsterdam block executes.
         if state.env.accessRecorder.isDefined then recordReadsBeforeOutOfGas(state)
