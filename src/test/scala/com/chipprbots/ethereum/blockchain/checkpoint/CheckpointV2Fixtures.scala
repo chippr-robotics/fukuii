@@ -13,9 +13,10 @@ import org.bouncycastle.util.encoders.Hex
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
-import com.chipprbots.ethereum.db.components.HashLayoutStorages
 import com.chipprbots.ethereum.db.components.Storages
+import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
 import com.chipprbots.ethereum.db.storage.pruning.ArchivePruning
 import com.chipprbots.ethereum.db.storage.pruning.PruningMode
 import com.chipprbots.ethereum.domain.Account
@@ -30,6 +31,7 @@ import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.CodeHash
 import com.chipprbots.ethereum.domain.Difficulty
+import com.chipprbots.ethereum.domain.StatesByHash
 import com.chipprbots.ethereum.domain.TrieRoot
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.mpt.HexPrefix
@@ -69,11 +71,32 @@ object CheckpointV2Fixtures:
     val storages: EphemDataSourceComponent & ArchivePruningConfig & Storages.DefaultStorages =
       new EphemDataSourceComponent
         with ArchivePruningConfig
-        with HashLayoutStorages
+        with Storages.DefaultStorages
         with com.chipprbots.ethereum.TestInstanceConfigProvider
+    // the stamp of the datadir's layout, which a node has from its genesis
+    PathStateTestKit.stampLayout(storages.storages.appStateStorage)
     val writer: BlockchainWriter = BlockchainWriter(storages.storages)
-    val reader: BlockchainReader = BlockchainReader(storages.storages)
-    private def state = storages.storages.stateStorage.getBackingStorage(0)
+
+    /** The states made here to be exported, by hash. */
+    val states = new StatesByHash
+
+    /** Reads the state of the block the store holds (what an import left) in the store, and any other in [[states]]. */
+    val reader: BlockchainReader =
+      val s = storages.storages
+      new BlockchainReader(
+        s.blockHeadersStorage,
+        s.blockBodiesStorage,
+        s.blockNumberMappingStorage,
+        s.stateStorage,
+        s.receiptStorage,
+        s.appStateStorage,
+        s.chainWeightStorage,
+        s.blockAccessListStorage,
+        s.pathStateStorage
+      ):
+        override def stateAt(header: BlockHeader): MptStorage =
+          if isHeldInPlace(header.hash.value) then super.stateAt(header) else states.storage
+    private def state: MptStorage = states.storage
 
     def exporter(
         chainId: BigInt,

@@ -110,6 +110,31 @@ class CheckpointImportGenesisAnchorSpec extends AnyWordSpec with Matchers with E
       d.source.writes.size shouldBe writes
     }
 
+    "take the heal marker away in the write that sets the key, however the import ends (spec 022 T041)" taggedAs UnitTest in {
+      // the archive cut off among its nodes, and whole
+      Seq(bytesA.take(bytesA.length - 40), bytesA).foreach { bytes =>
+        val d = fresh()
+        d.appState.stampSnapHealInvariant().commit()
+        d.source.writes.clear()
+        val _ = d.importBytes(bytes, trustA)
+        val key = d.source.writes.find(writing(put(Keys.CheckpointImportInProgress))).map(_._2).getOrElse(Nil)
+        withClue(s"the key's write: $key: ") {
+          key should contain(del(Keys.SnapAuditCleanAnchor))
+          // #1654: the archive's weight is trusted, not derived from the genesis
+          key should contain(del(Keys.ChainWeightInvariant))
+        }
+        d.appState.hasSnapHealInvariant() shouldBe false
+      }
+      withClue("kept when nothing was going to be written: ") {
+        val d = fresh()
+        d.appState.stampSnapHealInvariant().commit()
+        d.importBytes(Array[Byte](1, 2, 3), trustA).isLeft shouldBe true
+        d.importBytes(bytesA, trustA.copy(chainId = 62)).isLeft shouldBe true
+        d.appState.hasSnapHealInvariant() shouldBe true
+        d.appState.getCheckpointImportInProgress() shouldBe None
+      }
+    }
+
     "refuse, under `basic`, an archive that has only its genesis, and clear nothing (B-1149)" taggedAs UnitTest in {
       val source = new Faulty
       val app = new AppStateStorage(source)

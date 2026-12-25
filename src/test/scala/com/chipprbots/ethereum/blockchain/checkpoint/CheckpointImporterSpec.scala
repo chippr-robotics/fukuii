@@ -12,19 +12,14 @@ import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter.ImportError
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter.ImportResult
-import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporterSpec.FixedDataSource
-import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporterSpec.FixedPruningMode
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
-import com.chipprbots.ethereum.db.components.HashLayoutStorages
 import com.chipprbots.ethereum.db.components.Storages
-import com.chipprbots.ethereum.db.components.Storages.DefaultStorages
-import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
-import com.chipprbots.ethereum.db.storage.NodeStorage
-import com.chipprbots.ethereum.db.storage.pruning.InMemoryPruning
-import com.chipprbots.ethereum.db.storage.pruning.PruningMode
+import com.chipprbots.ethereum.db.storage.PathNodeStorage
+import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
@@ -65,33 +60,18 @@ class CheckpointImporterSpec extends AnyWordSpec with Matchers with EitherValues
       // Header retrievable
       blockReader.getBlockHeaderByNumber(checkpoint.number.value).value shouldBe checkpoint
 
-      // Each node under keccak of its bytes, on the hash layout.
-      nodes.foreach { rlp =>
-        freshStorage.storages.nodeStorage.get(ByteString(crypto.kec256(rlp))).map(_.toSeq) shouldBe Some(rlp.toSeq)
-      }
+      // Each node a row of the account trie, and nothing else.
+      CheckpointUnifiedKit
+        .storedIn(new PathNodeStorage(freshStorage.dataSource))
+        .view
+        .mapValues(_.values.toSet)
+        .toMap shouldBe Map(None -> nodes.map(ByteString(_)).toSet)
 
       // Bytecodes retrievable
       bytecodes.foreach { code =>
         freshStorage.storages.evmCodeStorage.get(ByteString(crypto.kec256(code))).map(_.toArray.toSeq) shouldBe
           Some(code.toSeq)
       }
-
-    "write the imported nodes to the data source before the completion flags under inmemory pruning (#1581)" taggedAs UnitTest in new Setup:
-      val (bytes, trust) = crafted(root, nodes, CheckpointV2TestKit.sortedCodes(bytecodes), checkpointChainId)
-
-      // Records, at the synced (flags) write, whether the node had already reached the data source.
-      val ds = new FlagsProbeDataSource(root)
-      val inMemory: FixedDataSource & LocalPruningConfigBuilder & (FixedPruningMode & DefaultStorages) =
-        new EphemDataSourceComponent
-          with CheckpointImporterSpec.FixedDataSource(ds)
-          with LocalPruningConfigBuilder
-          with CheckpointImporterSpec.FixedPruningMode(InMemoryPruning(10))
-          with HashLayoutStorages
-          with com.chipprbots.ethereum.TestInstanceConfigProvider
-
-      importer(inMemory, trust).importFromStream(new ByteArrayInputStream(bytes)).value
-      inMemory.storages.appStateStorage.isSnapSyncDone() shouldBe true
-      ds.nodeDurableAtFlags shouldBe Some(true)
 
     // spec 018 T334 (C9a PR4, d1a): with pivot, the import's own synced write records (C + 1, anchored on C's hash), the
     // cursors raised to C; with none it records nothing
@@ -164,6 +144,8 @@ class CheckpointImporterSpec extends AnyWordSpec with Matchers with EitherValues
   private trait Setup extends EphemBlockchainTestSetup:
     val checkpointChainId: Long = 61L
     val freshStorage = getNewStorages
+    // the stamp of the datadir's layout, which a node has from its genesis
+    PathStateTestKit.stampLayout(freshStorage.storages.appStateStorage)
     val blockReader: BlockchainReader =
       com.chipprbots.ethereum.domain.BlockchainReader(freshStorage.storages)
 
@@ -175,27 +157,22 @@ class CheckpointImporterSpec extends AnyWordSpec with Matchers with EitherValues
       "c" -> Nodes.account(code = Some(bytecodes(1)))
     )
 
-    def importer(s: Storages.DefaultStorages, trust: CheckpointImporter.Trust): CheckpointImporter =
+    def importer(
+        s: EphemDataSourceComponent & Storages.DefaultStorages,
+        trust: CheckpointImporter.Trust
+    ): CheckpointImporter =
       new CheckpointImporter(
         BlockchainWriter(s.storages),
         s.storages.stateStorage,
         s.storages.evmCodeStorage,
         s.storages.appStateStorage,
-        trust
+        trust,
+        unified = Some(
+          CheckpointUnifiedKit.targetOver(s, BlockRef(trust.genesisHash, 0, CheckpointV2Fixtures.EmptyTrieRoot))
+        )
       )
 
 object CheckpointImporterSpec:
   /** Puts `ds` under every store; must come before `Storages.DefaultStorages` in the mix-in order. */
   trait FixedDataSource(ds: EphemDataSource) extends EphemDataSourceComponent:
     override val dataSource: EphemDataSource = ds
-
-  /** Sets the pruning mode before `Storages.DefaultStorages` reads it (its `storages` val is built at construction). */
-  trait FixedPruningMode(mode: PruningMode) extends Storages.PruningModeComponent:
-    override val pruningMode: PruningMode = mode
-
-/** Records, at the synced (flags) write, whether `probe` had already reached the data source. */
-final class FlagsProbeDataSource(probe: ByteString) extends EphemDataSource(Map.empty):
-  var nodeDurableAtFlags: Option[Boolean] = None
-  override def updateSync(dataSourceUpdates: Seq[DataUpdate]): Unit =
-    nodeDurableAtFlags = Some(new NodeStorage(this).get(probe).isDefined)
-    super.update(dataSourceUpdates)

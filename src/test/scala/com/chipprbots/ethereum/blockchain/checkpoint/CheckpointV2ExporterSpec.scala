@@ -166,7 +166,7 @@ class CheckpointV2ExporterSpec extends AnyWordSpec with Matchers with EitherValu
       def corrupted(bytes: Array[Byte]) =
         val (chain, tip) = streamAChain()
         // the account trie's root entry replaced
-        chain.storages.storages.nodeStorage.update(Nil, Seq(tip.stateRoot.value -> bytes))
+        chain.states.nodes.update(Nil, Seq(tip.stateRoot.value -> bytes))
         chain.exportBytes(chain.exporter(61), tip.number.value)
       val (_, tip) = streamAChain()
       // a node that is not this one (a leaf of an empty key and a 40-byte value), which fails keccak, and bytes that
@@ -177,7 +177,7 @@ class CheckpointV2ExporterSpec extends AnyWordSpec with Matchers with EitherValu
       corrupted(Array[Byte](1, 2, 3)).left.value shouldBe CheckpointExporter.CorruptTrieNode(tip.stateRoot.value)
       withClue("a node that is absent is still missing: ") {
         val (chain, tip) = streamAChain()
-        chain.storages.storages.nodeStorage.update(Seq(tip.stateRoot.value), Nil)
+        chain.states.nodes.update(Seq(tip.stateRoot.value), Nil)
         chain.exportBytes(chain.exporter(61), tip.number.value).left.value shouldBe
           CheckpointExporter.MissingTrieNode(tip.stateRoot.value, isMainTrie = true)
       }

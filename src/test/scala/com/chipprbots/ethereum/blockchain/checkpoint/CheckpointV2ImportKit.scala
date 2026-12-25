@@ -14,6 +14,8 @@ import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter.NodeSink
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter.Trust
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.db.storage.AppStateStorage
+import com.chipprbots.ethereum.db.storage.PathNodeStorage
+import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockHeaderImplicits.BlockHeaderEnc
@@ -61,7 +63,13 @@ object CheckpointV2ImportKit:
       s.appStateStorage,
       trust,
       codeGapThreshold,
-      sink
+      sink,
+      unified = Some(
+        CheckpointUnifiedKit.targetOver(
+          target.storages,
+          BlockRef(trust.genesisHash, 0, CheckpointV2Fixtures.EmptyTrieRoot)
+        )
+      )
     ).importFromStream(new ByteArrayInputStream(bytes))
 
   /** The trust of a node on `chain`'s chain, expecting `block`. */
@@ -69,22 +77,26 @@ object CheckpointV2ImportKit:
     val genesis = chain.reader.genesisHeader
     Trust(chainId, genesis.hash.value, genesis.difficulty.value, ttd, Some(block.hash.value))
 
-  /** The node stored under `hash` in `chain`'s hash-keyed store. */
+  /** The node of a state made in `chain`, by its hash. */
   def loader(chain: Chain): Array[Byte] => Array[Byte] =
-    hash => chain.storages.storages.nodeStorage.get(ByteString(hash)).getOrElse(sys.error("no such node"))
+    hash => chain.states.nodes.get(ByteString(hash)).getOrElse(sys.error("no such node"))
 
-  /** Every stored position of the state of `root` in `chain`, trie by trie. */
+  /** Every row of the state an import left in `target`, trie by trie. */
+  def importedRows(target: Chain): Map[Option[ByteString], Rows] =
+    CheckpointUnifiedKit.storedIn(new PathNodeStorage(target.storages.dataSource))
+
+  /** Every stored position of the state of `root` made in `chain`, trie by trie. */
   def positionsOf(chain: Chain, root: ByteString): Map[Option[ByteString], Rows] =
     RawTrieWalk.statePositions(root.toArray, loader(chain))
 
-  /** Records every node the importer places, by its position, and passes it on to the hash layout. */
-  final class RecordingSink(target: Chain, blockNumber: BigInt) extends NodeSink:
-    private val hashLayout = new CheckpointImporter.HashNodeSink(target.storages.storages.stateStorage, blockNumber)
+  /** Records every node the importer places, by its position, and passes it on to the datadir's rows. */
+  final class RecordingSink(target: Chain) extends NodeSink:
+    private val datadir = new CheckpointImporter.PathNodeSink(new PathNodeStorage(target.storages.dataSource))
     val placed: mutable.ArrayBuffer[(Option[ByteString], ByteString, ByteString)] = mutable.ArrayBuffer.empty
     def node(owner: Option[ByteString], path: Array[Byte], hash: ByteString, rlp: Array[Byte]): Unit =
       placed += ((owner, ByteString(HexPrefix.encode(path, isLeaf = false)), ByteString(rlp)))
-      hashLayout.node(owner, path, hash, rlp)
-    def flush(): Unit = hashLayout.flush()
+      datadir.node(owner, path, hash, rlp)
+    def flush(): Unit = datadir.flush()
     def rows: Map[Option[ByteString], Rows] =
       placed.groupBy(_._1).map((owner, rs) => owner -> rs.map(r => r._2 -> r._3).toMap)
 
