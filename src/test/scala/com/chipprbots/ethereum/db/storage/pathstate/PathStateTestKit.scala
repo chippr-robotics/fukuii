@@ -9,6 +9,7 @@ import scala.concurrent.duration.*
 
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.dataSource.DataSource
+import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
@@ -30,6 +31,7 @@ import com.chipprbots.ethereum.mpt.NibblePath
 import com.chipprbots.ethereum.mpt.PositionTestKit.RawTrieWalk
 import com.chipprbots.ethereum.mpt.PositionTestKit.ReferenceStore
 import com.chipprbots.ethereum.mpt.PositionTestKit.Rows
+import com.chipprbots.ethereum.mpt.byteStringSerializer
 
 /** What the specs of the position store's read side share (spec 018 Track C, C2a part 2): the two data sources they run
   * on, and a state that exists twice, on a hash-keyed store and as rows of CF `t` and CF `u`.
@@ -184,6 +186,42 @@ object PathStateTestKit:
   def seedPositions(dataSource: DataSource, positions: Map[Option[ByteString], Rows], anchor: BlockRef): Unit =
     writeState(new PathNodeStorage(dataSource), positions)
     new AppStateStorage(dataSource).putStateAnchor(anchor).commit()
+
+  /** Makes `block` the block whose state the datadir holds, with `extra` (its records, the best block), by the path a
+    * node does it: the genesis's commit for block 0, and for a later block the end of a sync, over rows written as a
+    * sync writes them. Once, on a datadir that holds no state. `load` finds a node of the block's state by its hash.
+    */
+  def holdStateOf(
+      dataSource: DataSource,
+      state: PathStateStorage,
+      block: BlockRef,
+      load: Array[Byte] => Array[Byte],
+      extra: Option[DataSourceBatchUpdate]
+  ): Unit =
+    val root = block.stateRoot.toArray
+    if block.number > 0 then
+      writeState(new PathNodeStorage(dataSource), RawTrieWalk.statePositions(root, load))
+      val appState = new AppStateStorage(dataSource)
+      appState.markDatadirCreated(countsExact = false).and(appState.putStateLayout()).commit()
+      state.commitHandoff(block, extra)
+    else
+      val layer = state.genesisLayer()
+      buildAgain(root, load, owner => layer.storage.forOwner(owner))
+      state.commitGenesis(layer, block, extra)
+
+  /** Builds the state at `root` again, trie by trie, on the storage `on` gives for each: the account trie's for `None`,
+    * and an account's storage trie's for its owner. `load` finds a node of the state by its hash.
+    */
+  def buildAgain(root: Array[Byte], load: Array[Byte] => Array[Byte], on: Option[ByteString] => MptStorage): Unit =
+    def build(owner: Option[ByteString], trieRoot: Array[Byte]): Unit =
+      val built = RawTrieWalk
+        .leaves(trieRoot, load)
+        .foldLeft(MerklePatriciaTrie[ByteString, ByteString](on(owner))) { case (trie, (nibbles, value)) =>
+          trie.put(ByteString(HexPrefix.nibblesToBytes(nibbles)), ByteString(value))
+        }
+      require(ByteString(built.getRootHash) == ByteString(trieRoot), "a trie was not built again")
+    RawTrieWalk.storageRoots(root, load).foreach { case (owner, storageRoot) => build(Some(owner), storageRoot) }
+    build(None, root)
 
   /** `under`, as a view the disk moves away from: the first `healthy` reads are `under`'s, and every read after them
     * says the view is stale. The count is one for the whole state, so it runs on across the tries of [[forOwner]]. What

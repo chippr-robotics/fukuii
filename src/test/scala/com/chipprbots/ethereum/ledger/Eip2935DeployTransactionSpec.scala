@@ -139,7 +139,7 @@ class Eip2935DeployTransactionSpec extends AnyFlatSpec with Matchers:
     /** The deployer funded for the transaction (0.25 ETC at 1000 gwei), nothing at the history address. */
     val fundedWorld: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       ByteString(MerklePatriciaTrie.EmptyRootHash),
