@@ -174,9 +174,8 @@ private[snap] trait HealingOrchestrator
       Behaviors.same
 
     // #1555: this hand-off can never finish: the root is, by this message, absent locally, so the hand-off's sample
-    // stops it and SyncController restarts SNAP. Re-peg
-    // instead (the root is known unservable) and keep healing; HealingPivotRefreshed seeds an absent new root. Hash
-    // scheme (ETC): unchanged.
+    // stops it and SyncController restarts SNAP. Re-peg instead (the root is known unservable) and keep healing;
+    // HealingPivotRefreshed seeds an absent new root.
     case HealingRootUnservable(root) if lazyHandoffBlockedByAbsentPathRoot() =>
       ctx.log.warn(
         s"[HEAL-ROOT-UNSERVABLE] Heal walk root ${root.toHex.take(16)} is absent from local storage: the " +

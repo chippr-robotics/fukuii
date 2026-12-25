@@ -1066,6 +1066,44 @@ class StorageRangeCoordinatorSpec
     impl.accountSubtaskCounters.get(acctB) shouldBe None
   }
 
+  it should "bound per-account streaming trie memory across continuation responses" taggedAs UnitTest in {
+    import com.chipprbots.ethereum.blockchain.sync.snap.SnapPathTrie
+    import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
+    import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.defaultByteArraySerializable
+    import com.chipprbots.ethereum.mpt.PositionTestKit.ReferenceStore
+
+    // Three "responses" of 1000 slots each, strictly ascending: the wire-level monotonicity that
+    // `SNAPRequestTracker.validateStorageRanges` enforces. Big-endian keys, so that key order is numeric order.
+    val slots = (0 until 3000).map { i =>
+      val key = new Array[Byte](32)
+      java.nio.ByteBuffer.wrap(key).putInt(28, i)
+      key -> kec256(ByteString(s"slotvalue-$i")).toArray
+    }
+
+    /** The nodes written while the first `count` slots arrive, the nodes only the commit writes, and the root. */
+    def streamed(count: Int): (Int, Int, ByteString) =
+      var written = 0
+      val trie = new SnapPathTrie(ByteString.empty, skipLeftBoundary = false, (_, _, _) => written += 1, _ => ())
+      slots.take(count).foreach { case (key, value) => trie.update(key, value) }
+      val whileStreaming = written
+      val root = trie.commit()
+      (whileStreaming, written - whileStreaming, root)
+
+    // The trie holds a node until it is written, and writes it as soon as no later key can change it. So what it still
+    // holds after each response is the path to its last key: at most one node a nibble, however many slots came before.
+    Seq(1000, 2000, 3000).foreach { count =>
+      withClue(s"after $count slots: ") {
+        val (whileStreaming, held, root) = streamed(count)
+        held should be <= 65
+        whileStreaming should be >= count - 1 // every leaf but the last
+        val reference = slots.take(count).foldLeft(MerklePatriciaTrie[Array[Byte], Array[Byte]](new ReferenceStore)) {
+          case (trie, (key, value)) => trie.put(key, value)
+        }
+        root shouldBe ByteString(reference.getRootHash)
+      }
+    }
+  }
+
   // ========================================
   // Storage-ordering gate (StackTrie "keys must be strictly ascending" crash fix)
   // ========================================
