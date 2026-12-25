@@ -309,6 +309,10 @@ class BranchHeadersFetchSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     tries.notJudgedAgain(hashes(0)) shouldBe None
     tries.told(hashes(0))
     tries.notJudgedAgain(hashes(0)).get should include("too long")
+    // the head outweighs what the escalation was told of: a wait at it is over, and it may have grown
+    tries.told(hashes(0), Some(BigInt(1000)))
+    tries.notJudgedAgain(hashes(0), Some(BigInt(999))) should not be empty
+    tries.notJudgedAgain(hashes(0), Some(BigInt(1000))) shouldBe None
     now = BlockImporter.ToldAgainAfter
     tries.notJudgedAgain(hashes(0)) shouldBe None
   }

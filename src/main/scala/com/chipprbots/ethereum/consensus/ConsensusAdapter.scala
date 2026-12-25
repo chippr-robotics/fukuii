@@ -434,6 +434,18 @@ class ConsensusAdapter(
   def validBranchOutOfReach(headers: List[BlockHeader], fault: StateFault): Unit =
     toldTheFeed("a branch out of reach")(_.notJudgedHeaders(headers, fault, _ => None))
 
+  /** Whether [[branchOutOfReach]] would validate `headers`, their seals with them, and count them if they are valid
+    * ([[PowEscalationFeed.wouldValidate]]). False with no feed.
+    */
+  def branchWouldBeValidated(headers: List[BlockHeader]): Boolean =
+    escalationFeed.exists { feed =>
+      try feed.wouldValidate(headers)
+      catch
+        case NonFatal(failed) =>
+          log.warn("[STATE-ESCALATION] The weight of a branch out of reach could not be read", failed)
+          false
+    }
+
   /** The first of `headers`, on `parent`, that is not valid, with why: as [[firstInvalidHeaderOf]], the seals checked
     * in parallel where the prewarm applies (B-1049). Reads only, and needs no lock.
     */

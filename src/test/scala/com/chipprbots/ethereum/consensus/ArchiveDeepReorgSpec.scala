@@ -108,13 +108,20 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
       onMordor: Boolean = false,
       // the headers are checked by the rules of a proof-of-work node: difficulty, seal and all
       realRules: Boolean = false,
-      answerWithin: FiniteDuration = 20.seconds
+      answerWithin: FiniteDuration = 20.seconds,
+      // told who holds the import lock, at each check of a header
+      onHeaderCheck: Option[String] => Unit = _ => ()
   ):
+    // before the node, whose validators read it
+    private val lock = ImportLock()
     val bodiesServed: AtomicInteger = new AtomicInteger(bodiesAtFirst)
     val node: kit.Node =
       new kit.Node(guard = true, state, Some(source), restart):
         override lazy val mining: TestMining = buildTestMining()
-          .withValidators(if realRules then ValidatorsExecutor(Protocol.PoW) else new HeaderRejected(invalid))
+          .withValidators(
+            if realRules then ValidatorsExecutor(Protocol.PoW)
+            else new HeaderRejected(invalid, () => onHeaderCheck(lock.heldBy))
+          )
           .withVM(vm)
         implicit override lazy val blockchainConfig: BlockchainConfig =
           if onMordor then PowHeaderFixtures.mordorConfig else super.blockchainConfig
@@ -140,7 +147,6 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
     /** How many bodies the node's own fetcher asked for, and the peers it blamed. */
     val bodiesAsked: AtomicInteger = new AtomicInteger
     val blamed: AtomicReference[Vector[PeerId]] = new AtomicReference(Vector.empty)
-    private val lock = ImportLock()
     lazy val fetcherRef: TypedActorRef[BlockFetcher.FetchCommand] = served match
       case None => fetcher.ref.toTyped
       case Some(blocks) =>
@@ -361,6 +367,10 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
     def mined(on: Block): Block = oracle.extendCanonical(on, 1, difficulty = Weight).head
     val chain: List[Block] = oracle.extendCanonical(oracle.genesis, own, difficulty = Weight)
     val branch: List[Block] = oracle.extendSide(chain(branchFrom - 1), branchBlocks, difficulty = Weight, tag = 0x61)
+
+    /** A branch from the same block as heavy as the chain, in half the blocks. */
+    def lowerTie: List[Block] =
+      oracle.extendSide(chain(branchFrom - 1), (own - branchFrom) / 2, difficulty = Weight * 2, tag = 0x62)
     val headers: Vector[BlockHeader] = branch.map(_.header).toVector
     val source: EphemDataSource = EphemDataSource()
     val ownBytes: Long = chain.drop(branchFrom).map(Block.size).sum
@@ -651,6 +661,65 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
     finally node.stop()
   }
 
+  it should "wait again at once at a branch that has grown, once its own chain outweighed what it waited for" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in {
+    val chains = new Chains(branchBlocks = BranchBlocks + 30)
+    import chains.*
+    val node = on(
+      new Started(
+        source,
+        Shipped,
+        restart = false,
+        served = Some(branch.toVector),
+        onlyBodies = true,
+        headerLimits = BlockImporter.BranchHeaderLimits(followed = 400, weighed = 2000)
+      )
+    )
+    try
+      node.meetsTheFork()
+      node.answersHeadersUntilHeld(headers.take(BranchBlocks))
+      // others mine on its chain: it outweighs the headers it was held for, and not the branch
+      val more = (1 to 12).foldLeft(Vector(chain.last))((made, _) => made :+ mined(made.last)).tail
+      node.node.importAll(more.toList)
+      node.node.archiveHolds.get.held shouldBe None
+      node.meetsTheFork()
+      node.answersHeadersUntilHeld(headers)
+      node.node.archiveHolds.get.held.get.totalDifficulty.get should be > node.weightOfTheHead
+      node.bodiesAsked.get shouldBe 0
+    finally node.stop()
+  }
+
+  // forge F3 (#2497): the feed counts by a looser rule than a branch is followed by, and checks seals where it counts
+  it should "check no header under the import lock where only the escalation's rule takes the branch" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in {
+    // the same difficulty in fewer blocks: the rule takes the lower tip of a tie (B-284)
+    val chains = new Chains(branchBlocks = 0)
+    val lower = chains.lowerTie
+    val checkedUnder = new AtomicReference(Vector.empty[Option[String]])
+    val node = chains.on(
+      new Started(
+        chains.source,
+        Shipped,
+        restart = false,
+        served = Some(lower.toVector),
+        onlyBodies = true,
+        onHeaderCheck = holder => checkedUnder.updateAndGet(_ :+ holder): Unit
+      )
+    )
+    try
+      checkedUnder.set(Vector.empty)
+      node.meetsTheFork()
+      node.answersHeadersUntilHeld(lower.map(_.header).toVector)
+      checkedUnder.get.size shouldBe lower.size
+      checkedUnder.get.flatten shouldBe empty
+      node.bodiesAsked.get shouldBe 0
+    finally node.stop()
+  }
+
   it should "decide nothing by as many headers as it weighs that do not outweigh its head" taggedAs (
     UnitTest,
     SyncTest
@@ -850,7 +919,7 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
   }
 
   // every header is valid but the one named
-  private class HeaderRejected(rejected: Option[BlockHash]) extends MockValidatorsAlwaysSucceed:
+  private class HeaderRejected(rejected: Option[BlockHash], onCheck: () => Unit) extends MockValidatorsAlwaysSucceed:
     override val blockHeaderValidator: BlockHeaderValidator = new BlockHeaderValidator:
       override def validate(header: BlockHeader, getBlockHeaderByHash: GetBlockHeaderByHash)(implicit
           blockchainConfig: BlockchainConfig
@@ -858,6 +927,7 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
       override def validateHeaderOnly(header: BlockHeader)(implicit
           blockchainConfig: BlockchainConfig
       ): Either[BlockHeaderError, BlockHeaderValid] =
+        onCheck()
         if rejected.contains(header.hash) then Left(HeaderPoWError) else Right(BlockHeaderValid)
 
   private def fishFor[A](probe: TestProbe)(what: PartialFunction[Any, A]): A =

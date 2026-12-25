@@ -67,6 +67,13 @@ final class DeepForkWeight(
       (header, _) <- head()
     yield more / header.difficulty.value.max(1)
 
+  /** The total difficulty of the chain that ends with the branch of `headers`; None where it is not known. */
+  def totalDifficultyOf(headers: NonEmptyList[BlockHeader]): Option[BigInt] =
+    weightOf(headers.head.parentHash).map(headers.toList.foldLeft(_)(_.increase(_)).totalDifficulty.value)
+
+  /** The head's total difficulty; None where it is not known exactly. */
+  def totalDifficultyOfTheHead: Option[BigInt] = head().map(_._2.totalDifficulty.value)
+
   private def heavierBy(headers: NonEmptyList[BlockHeader]): Option[BigInt] =
     for
       commonWeight <- weightOf(headers.head.parentHash)

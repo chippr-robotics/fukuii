@@ -349,8 +349,8 @@ It stops, with the reason in the `[STATE-HOLD]` line, where the heavier branch f
 take more than `max-deep-branch-bytes`, where it takes more than 8,192 headers to outweigh the head, or where no peer
 served the blocks in three tries. A branch refused for one of the last three is not followed until the node starts again.
 To know that a branch is the heavier, an archive reads its headers up to 73,728, also where the fork is below its records:
-it never waits at a branch it has not seen to be the heavier. **A branch that does not outweigh the head by then, or whose
-weight cannot be told since this node's own is an estimate, decides nothing**: the node stays on its chain, goes on
+it never waits at a branch it has not seen to be the heavier. **A branch that does not outweigh the head by
+then decides nothing**: the node stays on its chain, goes on
 mining, and says so at ERROR (`[STATE-REORG-TOO-DEEP] ... decides nothing`). Then compare its head with an explorer's. A
 `basic` node reads 8,192 headers at most and does the same past them, without a clear. The reorganisations of Ethereum Classic in 2020 were 3,000 to 7,000 blocks long.
 In 128 MiB, a branch and the node's own blocks of 7,000 each may be 9.6 kB a block on average.

@@ -4601,11 +4601,12 @@ a branch is followed by itself, under a cap in bytes. Below the records, and ove
   most records, and 8,192) and holds once the branch is the heavier, with the header limit in the reason. Short of that
   nothing is decided, and it is said at ERROR. A basic node stops at 8,192, as before, with that line.
 - **Refused branches** (H3, H4): the 16 met last, each with its own tries. The first answer of headers tells which branch it
-  is: one the escalation was told of less than 15 minutes ago is not fetched, validated or told again.
+  is: one the escalation was told of less than 15 minutes ago is not fetched, validated or told again, unless the head
+  outweighs by now what it was told of: a hold ends by that, and the branch may have grown.
 - **The resolution of a deep branch ends with its fetch** (H1), whatever is imported meanwhile, and the fetcher gives a
   branch up also when all its blocks are there and none asks for them.
 - **A fork below the records** (F6) is known before any header is asked for: the common block is found first. The headers
-  are fetched all the same, within the same bounds, because the wait (or the clear) is for a branch that is the heavier,
+  are fetched all the same, within the same bounds (on an archive 73,728 headers, just over an hour at the least pace), because the wait (or the clear) is for a branch that is the heavier,
   and only they show it. No block of it is ever asked for.
 - **Real headers** (F4): Mordor's blocks 5 on, with their difficulties and seals, are followed off a lighter chain by the
   rules of a Mordor node, and refused with one seal or one difficulty altered.

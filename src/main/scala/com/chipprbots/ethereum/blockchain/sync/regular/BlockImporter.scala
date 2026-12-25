@@ -397,8 +397,9 @@ object BlockImporter:
     final private case class Tried(
         times: Int = 0,
         refused: Option[String] = None,
-        toldAt: Option[FiniteDuration] = None
+        told: Option[Told] = None
     )
+    final private case class Told(at: FiniteDuration, totalDifficulty: Option[BigInt])
 
     // read through another name: inside the LinkedHashMap subclass `capacity` would also be its own member
     private val most: Int = capacity
@@ -429,16 +430,20 @@ object BlockImporter:
       tried.put(first, of(first).copy(refused = Some(why))): Unit
     }
 
-    /** The escalation was told of it, with headers that are valid. */
-    def told(first: BlockHash): Unit = synchronized {
-      tried.put(first, of(first).copy(toldAt = Some(now()))): Unit
+    /** The escalation was told of it, with headers that are valid, up to a chain of `totalDifficulty`. */
+    def told(first: BlockHash, totalDifficulty: Option[BigInt] = None): Unit = synchronized {
+      tried.put(first, of(first).copy(told = Some(Told(now(), totalDifficulty)))): Unit
     }
 
-    /** Why it is not to be judged again now: the escalation was told of it, less than [[ToldAgainAfter]] ago. */
-    def notJudgedAgain(first: BlockHash): Option[String] = synchronized {
+    /** Why it is not to be judged again now: the escalation was told of it less than [[ToldAgainAfter]] ago, and what
+      * it was told outweighs the head, at `ofTheHead`, still. A wait for the operator ends once the head outweighs
+      * that, and the branch may have grown: it is judged again then.
+      */
+    def notJudgedAgain(first: BlockHash, ofTheHead: Option[BigInt] = None): Option[String] = synchronized {
       val known = of(first)
-      known.toldAt
-        .filter(now() - _ < ToldAgainAfter)
+      known.told
+        .filter(told => now() - told.at < ToldAgainAfter)
+        .filterNot(told => told.totalDifficulty.exists(weight => ofTheHead.exists(_ >= weight)))
         .map(_ =>
           s"it was refused less than ${ToldAgainAfter.toMinutes} minutes ago" + known.refused.fold("")(", " + _)
         )
@@ -3377,9 +3382,9 @@ final private class BlockImporterLogic(
           enough,
           tell,
           BranchHeadersFetch.Progress(
-            from = branchHeadersKept.from(lcaHeader.hash),
+            from = branchHeadersKept.from(lcaHeader.hash).take(wanted),
             keep = branchHeadersKept.keep(lcaHeader.hash, _),
-            notJudgedAgain = first => deepBranchTries.notJudgedAgain(first.hash),
+            notJudgedAgain = first => deepBranchTries.notJudgedAgain(first.hash, weightOfTheHead),
             againstTheRules = againstTheRules,
             invalid = invalid
           )
@@ -3387,17 +3392,27 @@ final private class BlockImporterLogic(
         BranchHeadersFetchName
       ): Unit
 
+  // the head's total difficulty; None where it is not known exactly, or cannot be read
+  private def weightOfTheHead: Option[BigInt] =
+    try deepForkWeight.totalDifficultyOfTheHead
+    catch case NonFatal(_) => None
+
   // how many headers of a branch are weighed at most: an archive has to know of a heavier one it does not follow
   private def mostHeaders: Int =
     if blockchainWriter.keepsHistory then headerLimits.weighed else headerLimits.followed
 
-  // Enough headers of a branch to follow it: the heavier by a margin, or, where that takes more than are followed, by
-  // any weight. The peer's last one ends the fetch too, with whatever weight the branch has
+  // Enough headers of a branch to follow it: the heavier by a margin, or as many as are followed, if those are the
+  // heavier by any weight. Past those a branch is not followed, and the margin keeps the wait at it from ending with the
+  // head's next block. The peer's last one ends the fetch too, with whatever weight the branch has
   private def enoughToFollow(headers: List[BlockHeader]): Boolean =
     try
       NonEmptyList.fromList(headers).exists { branch =>
         deepForkWeight.heavierByBlocks(branch).exists(_ >= DeepBranchMargin) ||
-        (branch.size >= headerLimits.followed && deepForkWeight.strictlyHeavier(branch).contains(true))
+        (headers.size >= headerLimits.followed &&
+          NonEmptyList
+            .fromList(headers.take(headerLimits.followed))
+            .flatMap(deepForkWeight.strictlyHeavier)
+            .contains(true))
       }
     catch case NonFatal(_) => false
 
@@ -3416,8 +3431,10 @@ final private class BlockImporterLogic(
     importLock.guardAs(BranchOutOfReachHolder)(IO.delay {
       consensus.validBranchOutOfReach(headers, fault)
       // one the head outweighs by now was not counted, and is judged again when it is met
-      if consensus.branchOutweighsTheHead(headers) then
-        headers.headOption.foreach(first => deepBranchTries.told(first.hash))
+      if consensus.branchWouldBeValidated(headers) then
+        NonEmptyList
+          .fromList(headers)
+          .foreach(branch => deepBranchTries.told(branch.head.hash, deepForkWeight.totalDifficultyOf(branch)))
     })
 
   /** Why one of `headers` is not valid, or None: as an import checks them, the seals with them, in parallel. Outside
@@ -3432,14 +3449,14 @@ final private class BlockImporterLogic(
     invalid.map((header, why) => s"the header of block ${header.number}: $why")
   }
 
-  /** What is done with the headers of a branch refused before they were asked for, where the fork is out of the records
-    * or no deep branch is followed: the escalation's feed is told, if they outweigh the head, once they are found
-    * valid.
+  /** What is done with the headers of a branch that is not followed: the escalation's feed is told of them, once they
+    * are found valid if it is to count them. It counts by weights this importer does not follow a branch by: a tie the
+    * fork choice's rule takes, or a head whose weight is not exact.
     */
   private def judgedForTheEscalation(lcaHeader: BlockHeader, fault: ReorgTooDeep)(
       headers: List[BlockHeader]
   ): IO[Unit] =
-    IO.blocking(consensus.branchOutweighsTheHead(headers)).flatMap {
+    IO.blocking(consensus.branchWouldBeValidated(headers)).flatMap {
       // the feed says why it does not count it
       case false => IO(saysTheMostWereWeighed(lcaHeader, headers)) >> tellTheEscalation(headers, fault)
       case true =>
@@ -3511,14 +3528,14 @@ final private class BlockImporterLogic(
     val branch = NonEmptyList.fromListUnsafe(headers)
     IO.blocking(outweigh(headers)).flatMap {
       case false =>
-        IO(saysTheMostWereWeighed(lcaHeader, headers)) >> tellTheEscalation(
-          headers,
+        judgedForTheEscalation(
+          lcaHeader,
           beyondTheFetchAt(
             lca,
             reach,
             s"and is not fetched: its ${headers.size} header(s) are not shown to outweigh the head by exact weights"
           )
-        )
+        )(headers)
       case true =>
         invalidAmong(lcaHeader, headers).flatMap {
           case Some(why) =>
