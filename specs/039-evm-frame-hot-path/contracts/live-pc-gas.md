@@ -20,9 +20,10 @@ Only these, and only on a path that does not halt:
 | JUMPI | condition zero, or destination valid |
 | DUPN, SWAPN, EXCHANGE | immediate valid and stack deep enough |
 
-They do it through `advanceInPlace(pcIncrement, gasSpent)` and `jumpInPlace(dest, gasSpent)`, both `private[vm]`.
+They do it through `advanceInPlace(pcIncrement, gasSpent)` and `jumpInPlace(dest, gasSpent)`, both `private[vm]`,
+and from S3 a `StackOnlyOp` with a constant cost through `advanceInPlaceConst(pcIncrement, cost)` (§8).
 Nothing else assigns `pc` or `gas`: `LivePcGasRatchetSpec` (Tier 1) reads the compiled classes and fails if any class
-other than `ProgramState` refers to either setter, or if any `ProgramState` method besides the two mutators and the
+other than `ProgramState` refers to either setter, or if any `ProgramState` method besides the three mutators and the
 constructor writes either field. `step`, `goto`,
 `spendGas`, `withError` and every other method keep returning a copy.
 
@@ -85,3 +86,22 @@ outcomes at 2^63−1 gas, and below zero, are rows of `StepDigestGoldenSpec`.
   blocks; RPC entry points clamp the message's gas limit, not the frame's (`CallTxBuilder.MaxMessageGas` for the call,
   estimate, access-list and trace methods; `eth_simulateV1` has its own budget of 50,000,000 a call).
 
+## 8. Constant costs as 64-bit (S3)
+
+- **The table.** `EvmConfig` holds a lazily built array of 256 signed 64-bit entries, indexed by opcode byte. It is
+  built once per configuration instance, completely, before anything can read it, from that instance's own
+  `opCodeFor` and `feeSchedule`; a `copy` of the configuration builds its own. Nothing outside `vm/` reads it.
+- **Who is in it.** An instruction that is both `StackOnlyOp` and `ConstGas`, whose cost is `baseGasFn(feeSchedule)`
+  and nothing else. `ConstGas` makes `varGas` and `calcGas` final, and `StackOnlyOp` its two transitions, so that
+  stays true. Its entry is that cost when it is within 0..2^63−1. Every other byte, and a cost outside that range,
+  is absent (a negative entry) and keeps the arbitrary-precision path's behaviour.
+- **The fast path** in `OpCode.execute` comes after the static-context, pure-context, underflow and overflow checks,
+  in that order, and is taken only when the entry is present and affordable: `cost >= 0 && cost <= gas`. It runs the
+  stack effect, then advances `pc` and subtracts the cost (§3's order). Computing the charge reads no fee value and
+  builds no state (the stack effect itself may: GAS reads `G_base`, a constant instruction builds its word).
+- **Everything else is unchanged.** An absent entry, an unaffordable cost and every instruction that is not eligible
+  take the arbitrary-precision path of §7, which decides out of gas, sets the halted state's cost and records what
+  EIP-7928 asks. The fast path never halts.
+- **No cost arithmetic in 64-bit.** The table holds values, read once each; no sum, product or quotient of costs is
+  computed in 64-bit anywhere. `FeeSchedule` fields and precompile prices stay arbitrary-precision.
+- JUMP, JUMPI, EXP, DUPN, SWAPN and EXCHANGE are not in the table.

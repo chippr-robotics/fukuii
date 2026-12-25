@@ -80,10 +80,10 @@ object ProgramState:
   *   current gas for the execution: a signed 64-bit integer since spec 039 S2, while every cost stays a `BigInt`
   *   (contracts/live-pc-gas.md §7). It may be negative after a halt, and it may wrap between a call's credit and its
   *   charge (`spendGas`). Never multiply or divide it as a `Long`. LIVE since spec 039 S1, as `pc` is: an instruction
-  *   that only changes the stack advances both in place (`advanceInPlace`, `jumpInPlace`) and returns this same state,
-  *   so no state is built for it. A `copy` reads both when it is made, so it is a snapshot of them: code that needs the
-  *   pre-instruction `pc` or `gas` after `execute` reads them, or copies the state, first
-  *   (specs/039-evm-frame-hot-path/contracts/live-pc-gas.md). Nothing but those two methods assigns either
+  *   that only changes the stack advances both in place (`advanceInPlace`, `advanceInPlaceConst`, `jumpInPlace`) and
+  *   returns this same state, so no state is built for it. A `copy` reads both when it is made, so it is a snapshot of
+  *   them: code that needs the pre-instruction `pc` or `gas` after `execute` reads them, or copies the state, first
+  *   (specs/039-evm-frame-hot-path/contracts/live-pc-gas.md). Nothing but those three methods assigns either
   *   (`LivePcGasRatchetSpec`).
   * @param world
   *   world state
@@ -352,6 +352,15 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
   private[vm] def advanceInPlace(pcIncrement: Int, gasSpent: BigInt): ProgramState[W, S] =
     pc = pc + pcIncrement
     gas = gas - ProgramState.frameGas(gasSpent)
+    this
+
+  /** `advanceInPlace`, under the same rules, for a cost that is already a 64-bit value from `EvmConfig`'s constant-cost
+    * table (spec 039 S3, contracts/live-pc-gas.md §8). The caller, `OpCode.execute`, has checked `0 <= cost <= gas`, so
+    * the subtraction cannot wrap and no conversion is needed. Called only by `StackOnlyOp.execConstGas`.
+    */
+  private[vm] def advanceInPlaceConst(pcIncrement: Int, cost: Long): ProgramState[W, S] =
+    pc = pc + pcIncrement
+    gas = gas - cost
     this
 
   /** `goto(dest).spendGas(gasSpent)` without a new state: a JUMP or JUMPI that is taken. Same rules as

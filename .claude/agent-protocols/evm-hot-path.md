@@ -61,7 +61,7 @@ there, with rows in `InPlaceInstructionSpec`, after a review by beacon and forge
 state-gas charge (EIP-8037) can never be one: `execute` rebuilds from the pre-instruction state on that arm.
 
 `StepDigestGoldenSpec` holds every instruction to what it did before spec 039: per-step and final-state
-digests of 695 programs on fifteen chains (6,012 rows; 677 and 5,959 before S2's rows). It is the check to run after any change to `execute` or an
+digests of 711 programs on fifteen chains (6,070 rows; 677 and 5,959 before S2's and S3's rows). It is the check to run after any change to `execute` or an
 instruction; `ExecPathEquivalenceSpec` shares `execute` between the two loops it compares and cannot see
 such a defect. The table is never regenerated to make a change pass.
 
@@ -89,6 +89,30 @@ counters and every tracer record are still `BigInt`. The rules are
 
 `FrameGasSpec` checks the conversion, the wrap and the two source rules. In tests, a frame's gas is at most
 `Long.MaxValue`: the generators' default was 2^256 − 1 before S2.
+
+## Constant costs come from a table on the config (spec 039 S3)
+
+An instruction that is both `StackOnlyOp` and `ConstGas` (108 on Spiral and Cancun, 109 on Osaka, 110 on Amsterdam)
+does not compute its cost. `EvmConfig.constGas(byte)` gives it as a `Long`, and `OpCode.execute` takes it when
+`cost >= 0 && cost <= state.gas`, after its four checks. Everything else, and every out-of-gas outcome, runs
+`executeMetered`, the `BigInt` path. Contract: `specs/039-evm-frame-hot-path/contracts/live-pc-gas.md` §8.
+
+- **Being in the table is a claim about the instruction.** Its cost is `baseGasFn(feeSchedule)` and nothing else:
+  no `baseGas`, `varGas`, `calcGas` or `stateGasDelta` of its own, no warm/cold part, nothing read from state. A new
+  instruction that mixes in both traits joins the table by itself; `ConstCostTableSpec` then fails until its byte
+  and cost are written there, which is the review point. EXP is stack-only and not constant; BALANCE and SLOAD are
+  constant-gas (with a warm/cold `baseGas`) and not stack-only.
+- **Negative means absent, and the guard says so.** `cost <= gas` alone is true for an absent entry in any frame
+  with gas of −1 or more: the instruction would run and gain one gas. Keep `cost >= 0`.
+- **The table belongs to one config instance.** A plain `lazy val` in the class body: built whole before it is
+  visible, rebuilt by `copy`, from that instance's `opCodeFor` and `feeSchedule`. Do not cache it by opcode, by fee
+  schedule identity or in `OpCode` (configs are rebuilt several times a transaction, and a racy cache reads as a
+  cost of zero).
+- **The five tiers have never changed** (1, 2, 3, 5, 8, set in `FrontierFeeSchedule`). No digest and no block
+  corpus can tell a table built from the wrong schedule from a right one; only `ConstCostTableSpec`'s synthetic
+  schedule can. Keep it when changing how the table is built.
+- **No arithmetic on costs in `Long`.** The table holds values. A cost that does not fit has no entry and is out of
+  gas on the `BigInt` path, as before.
 
 ## JIT: ProgramState's constructor must be inlined
 

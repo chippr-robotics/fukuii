@@ -147,7 +147,11 @@ class FrameGasSpec extends AnyFunSuite with Matchers:
     // and every write of `gas` there goes through it, or is the constructor's own parameter
     val writes = lines(file).filter((_, l) => code(l) && """\bgas = """.r.findFirstIn(l).isDefined)
     writes should not be empty
-    for (n, l) <- writes do withClue(s"ProgramState.scala:$n: $l: ")(l should include("frameGas("))
+    // The one write that converts nothing is spec 039 S3's `advanceInPlaceConst`, whose cost is already a 64-bit
+    // table entry that `execute` checked against the gas: that exact line, and only once.
+    val constLine = "    gas = gas - cost"
+    writes.count(_._2 == constLine) shouldBe 1
+    for (n, l) <- writes if l != constLine do withClue(s"ProgramState.scala:$n: $l: ")(l should include("frameGas("))
     // nor is its own `gas` multiplied or divided
     val scaling = """\bgas\s*[*/%]|[*/%]\s*gas\b""".r
     val scaled = lines(file).filter((_, l) => code(l) && scaling.findFirstIn(noTail(l)).isDefined)
@@ -163,9 +167,18 @@ class FrameGasSpec extends AnyFunSuite with Matchers:
     yield (s"${file.getFileName}:$n: ${l.trim}", l)
     // the out-of-gas arms of OpCode.scala and APPROVE's halt
     copies.size should be >= 8
+    // and nothing outside ProgramState writes a state's gas any other way: `x.gas = `, `gas -= `, `gas += `
+    val assigns = """\.gas\s*[-+]?=[^=]""".r
+    val assigned = for
+      file <- others
+      (n, l) <- lines(file)
+      if code(l) && assigns.findFirstIn(noTail(l)).isDefined
+    yield s"${file.getFileName}:$n: ${l.trim}"
+    withClue(assigned.mkString("\n"))(assigned shouldBe empty)
     val zero = """copy\(gas = 0[,)]""".r
     for (where, l) <- copies do withClue(where + ": ")(zero.findFirstIn(l) should not be empty)
-    val toLong = """(?i)gas\w*\)?\.toLong""".r
+    // a gas amount, a cost, or `baseGasFn(...)` converted with `.toLong`
+    val toLong = """(?i)(gas\w*|cost\w*|baseGasFn\([^)]*\))\)?\.toLong""".r
     val conversions = for
       file <- others
       (n, l) <- lines(file)

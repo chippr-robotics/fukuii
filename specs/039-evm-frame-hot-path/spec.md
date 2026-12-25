@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-25
 
-**Status**: Active (2026-12-25). Slice S0 (the step-digest oracle) merged in #2506 and S1 (live `pc` and gas) in #2508. The go/no-go for 64-bit gas was go (research.md R-8); S2 (the frame's gas as a signed 64-bit integer, costs unchanged) is in its PR, after its prerequisite B-1174 (#2510). Open: S3's own go/no-go, on a profile taken after S2.
+**Status**: Active (2026-12-25). Slice S0 (the step-digest oracle) merged in #2506 and S1 (live `pc` and gas) in #2508. The go/no-go for 64-bit gas was go (research.md R-8); S2 (the frame's gas as a signed 64-bit integer, costs unchanged) merged in #2511, after its prerequisite B-1174 (#2510). S3's go/no-go (research.md R-10): no-go for 64-bit cost arithmetic; go, with a 10% floor on the built form, for a narrow S3, the constant cost of a stack-only instruction read as 64-bit from a per-config table. Open: that narrow S3.
 
 **In flight**: claude/ecstatic-keller-o69ron (B-1164)
 
@@ -208,6 +208,13 @@ three fixtures.
     limit under the intrinsic cost.
   A CALL-family gas request keeps today's arithmetic (the 63/64 cap from EIP-150; out of gas before it). Refunds
   stay signed. Intrinsic gas and the calldata floors (EIP-7623, EIP-7976) stay as they are.
+
+  S3, as narrowed on 2026-12-25 (research.md R-10): the cost of an instruction that is both stack-only and
+  constant-gas MAY be read as a 64-bit value from a table held by the fork's configuration, built from that
+  configuration's own opcode table and fee schedule. The values are the ones the arbitrary-precision path gives; an
+  instruction is in the table only if its cost is a function of the fee schedule alone; an entry that is absent, and
+  every out-of-gas outcome, takes the arbitrary-precision path unchanged. No cost sum, no `FeeSchedule` field and no
+  precompile price becomes 64-bit in this spec (`contracts/live-pc-gas.md` §8).
 - **FR-012**: Gas entering the interpreter MUST be at most 2^63−1. Block import through the header validator and
   block building are bounded by the header's gas limit; `engine_newPayload`'s inline header checks have no such
   maximum today and MUST get one before S2 (B-1174, its own consensus commit). For RPC calls with the gas cap
@@ -218,7 +225,7 @@ three fixtures.
   It is the one outwardly visible change of the spec and needs a changelog entry; `conduit` reviews it.
 - **FR-013**: Fee values, opcode tables, refund settlement, `saveNewContract`, error precedence, error text, the
   order of EIP-7928 recording and every tracer and RPC output MUST NOT change in any slice. Precompile pricing and
-  `FeeSchedule` field types change only in S3, in their own PR.
+  `FeeSchedule` field types do not change in this spec (S3 was narrowed; FR-011).
 
 **Gates and go/no-go**
 

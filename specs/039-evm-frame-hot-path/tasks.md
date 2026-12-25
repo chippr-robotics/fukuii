@@ -47,10 +47,14 @@
 - [x] T024 [US3] RPC gas clamp in `CallTxBuilder.callGas` and `estimateGasCeiling` (FR-012), with tests at 2^63−1, 2^63 and 2^64−1 asserting used gas — with `conduit`
 - [x] T025 [US3] Mutation evidence (checked add in `spendGas`; bare `.toLong` in the comparison; pre-EIP-150 request truncated; 63/64 in `Long`: each fails a named row); gates incl. `EvmStackSizeSpec`, the Hegotá fixtures and a storage A/B; reviews (`beacon`, `forge`, `conduit`, `watchword`); changelog; PR; merge (research.md R-9)
 
-## Phase 6: Slice S3 — 64-bit fee constants and precompile gas
+## Phase 6: Slice S3 — constant costs in 64-bit (narrowed; research.md R-10)
 
-- [ ] T026 [US3] Go/no-go for S3 on a profile taken after S2; if go: `FeeSchedule` fields, cost sums with saturation and precompile pricing in 64-bit, values unchanged
-- [ ] T027 [US3] Gates, reviews, changelog, PR, merge
+- [x] T026 [US3] Go/no-go for S3 on a profile and a spike taken after S2: no-go for `FeeSchedule` fields, cost sums with saturation and precompile pricing in 64-bit; go for the constant cost of a stack-only instruction, after impact analyses by `forge` and `beacon` (research.md R-10)
+- [x] T026a [US3] New digest rows before the change (58 rows, table at 6,070; the tier boundary rows existed), on the unchanged interpreter (`beacon`): Bogotá pure context with eligible instructions (forbidden ones halt, also with too little gas; a permitted program completes); on all fifteen chains underflow and overflow at zero gas, a frame starting at −1, and each cost tier at gas = cost and cost − 1
+- [x] T026b [US3] The table (`EvmConfig`, lazy, from `opCodeFor` and the config's fee schedule; a cost outside 0..2^63−1 is absent), the guarded fast path in `OpCode.execute`, a separately named `Long` mutator called only by `StackOnlyOp`; ratchets extended (`LivePcGasRatchetSpec`, `FrameGasSpec`, `StackOnlyTransitionSpec`)
+- [x] T026c [US3] A/B on the built form first: drop the slice if the `loopMul` median gains under 10%; `Call50000` and the small-block storage fixture within 5% (SC-002)
+- [x] T026d [US3] Tests: literal cost per byte and the eligible set by name on all fifteen chains; a synthetic fee schedule, also after `copy`, with one cost above 2^63−1; boundary rows (cost − 1, cost, cost + 1, 0, −1, Long.MinValue, Long.MaxValue) for every eligible instruction; an eligible instruction under a config whose table lacks it; `baseGas` declared by `OpCode` for each (reflection)
+- [ ] T027 [US3] Mutation evidence (table from a fixed schedule; table kept across `copy`; `cost >= 0` removed; no affordability check; EXP or SLOAD in the table; fast path before the stack checks, before the pure-context check; gas charged or `pc` advanced before the stack effect); gates of FR-014; reviews (`beacon`, `forge`); changelog; PR; merge
 
 ## Phase 7: Close
 

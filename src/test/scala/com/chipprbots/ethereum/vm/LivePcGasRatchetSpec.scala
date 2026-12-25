@@ -22,7 +22,7 @@ import com.chipprbots.ethereum.testing.Tags.*
   * language stops any code from assigning them. This spec does:
   *   - no class other than `ProgramState` refers to either setter (`gas_=`, `pc_=`): a class file that calls one has
   *     its name in its constant pool;
-  *   - inside `ProgramState`, only the constructor, the two setters and the two in-place mutators write either field;
+  *   - inside `ProgramState`, only the constructor, the two setters and the three in-place mutators write either field;
   *   - only the instructions FR-004 lists call a mutator;
   *   - no tracer, and no class nested in one, has a field that holds a `ProgramState`: `nextState` may be the live
   *     state, valid during the hook only.
@@ -61,12 +61,16 @@ class LivePcGasRatchetSpec extends AnyFunSuite with Matchers:
       if hasUtf8Constant(bytes, setter)
     yield s"${mainClasses.relativize(file)} refers to $setter"
     withClue(
-      "pc and gas are assigned only by ProgramState.advanceInPlace and jumpInPlace (spec 039 contracts/live-pc-gas.md §2); " +
+      "pc and gas are assigned only by ProgramState.advanceInPlace, advanceInPlaceConst and jumpInPlace (spec 039 contracts/live-pc-gas.md §2); " +
         "a class with a `var gas` or `var pc` of its own also lands here and needs another name: "
     )(offenders shouldBe empty)
   }
 
-  test("inside ProgramState only the constructor, the setters and the two mutators write pc or gas", UnitTest, VMTest) {
+  test(
+    "inside ProgramState only the constructor, the setters and the three mutators write pc or gas",
+    UnitTest,
+    VMTest
+  ) {
     val javap = ToolProvider.findFirst("javap")
     if javap.isEmpty && sys.env.contains("CI") then fail("CI's JVM has no javap: this check needs a JDK")
     assume(javap.isPresent, "javap is not available in this JVM (a JRE): the check runs on a JDK, as CI's is")
@@ -93,11 +97,19 @@ class LivePcGasRatchetSpec extends AnyFunSuite with Matchers:
       val beforeArgs = header.takeWhile(_ != '(')
       beforeArgs.substring(beforeArgs.lastIndexOf(' ') + 1)
     val names = writers.map(named).toSet
-    val allowed = Set("com.chipprbots.ethereum.vm.ProgramState", "gas_$eq", "pc_$eq", "advanceInPlace", "jumpInPlace")
+    val allowed = Set(
+      "com.chipprbots.ethereum.vm.ProgramState",
+      "gas_$eq",
+      "pc_$eq",
+      "advanceInPlace",
+      "jumpInPlace",
+      "advanceInPlaceConst"
+    )
     withClue(s"methods that write pc or gas: ${writers.mkString("; ")}: ")((names -- allowed) shouldBe empty)
     // The detector found the writes it is there to find.
     names should contain("advanceInPlace")
     names should contain("jumpInPlace")
+    names should contain("advanceInPlaceConst")
   }
 
   test(
@@ -105,7 +117,9 @@ class LivePcGasRatchetSpec extends AnyFunSuite with Matchers:
     UnitTest,
     VMTest
   ) {
-    val mutators = Seq("advanceInPlace", "jumpInPlace")
+    // Spec 039 S3 added `advanceInPlaceConst`; its only caller is `StackOnlyOp.execConstGas`. `OpCode.execute`
+    // calls that, never a mutator, so `OpCode` is not in the set below.
+    val mutators = Seq("advanceInPlace", "jumpInPlace", "advanceInPlaceConst")
     val callers = (for
       file <- classFiles
       bytes = Files.readAllBytes(file)
@@ -119,6 +133,12 @@ class LivePcGasRatchetSpec extends AnyFunSuite with Matchers:
     // FR-004. A new caller is a new in-place instruction: it needs the rules of contracts/live-pc-gas.md §3 and §5,
     // rows in InPlaceInstructionSpec, and a review by beacon and forge.
     callers shouldBe Set("ProgramState", "StackOnlyOp", "JUMP$", "JUMPI$", "ImmediateStackOp")
+    // and the 64-bit one is StackOnlyOp's alone: JUMP, JUMPI and the immediate instructions pay through the BigInt path
+    val constCallers = classFiles
+      .filter(file => hasUtf8Constant(Files.readAllBytes(file), "advanceInPlaceConst"))
+      .map(_.getFileName.toString.stripSuffix(".class"))
+      .toSet
+    constCallers shouldBe Set("ProgramState", "StackOnlyOp")
   }
 
   test("no tracer has a field that holds a ProgramState", UnitTest, VMTest) {
