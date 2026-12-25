@@ -121,15 +121,18 @@ class ChainDownloaderHeaderWindowSpec
         appStateStorage = appState,
         networkPeerManager = networkPeerManager.ref,
         peerEventBus = peerEventBus.ref,
-        syncConfig = defaultSyncConfig.copy(blockHeadersPerRequest = perRequest, blacklistDuration = 60.seconds),
+        syncConfig = defaultSyncConfig.copy(
+          blockHeadersPerRequest = perRequest,
+          blacklistDuration = 60.seconds,
+          chainDownloadHeaderWindow = window,
+          chainDownloadHeaderHedgeDelay = 2.seconds
+        ),
         replyTo = TestProbe().ref,
         maxConcurrentRequests = slots,
         blacklist = blacklist,
         deferBodiesAndReceipts = deferred,
         headerChainCheck = check,
-        nowMs = () => clock.get(),
-        headerWindow = window,
-        headerHedgeDelay = 2.seconds
+        nowMs = () => clock.get()
       ),
       s"chain-downloader-header-window-${System.nanoTime()}"
     )

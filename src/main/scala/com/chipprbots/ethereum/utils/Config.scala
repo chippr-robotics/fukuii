@@ -90,7 +90,15 @@ object Config extends InstanceConfig(ConfigFactory.load().getConfig("fukuii")):
       //   twenty times the longest wait of one backfill request (peer-response-timeout, 90 s), so a peer drought or a
       //   restart of the download is not taken for a stall; the watch then still needs the branch to grow past its
       //   threshold.
-      backfillStallTimeout: FiniteDuration = 30.minutes
+      backfillStallTimeout: FiniteDuration = 30.minutes,
+      // - `chainDownloadHeaderWindow`: how many header ranges (of `blockHeadersPerRequest` each) the SNAP chain
+      //   downloader keeps outstanding at once, each asked of another peer, within its request budget (B-522). Key
+      //   `sync.chain-download-header-window`; 1 is one range at a time.
+      chainDownloadHeaderWindow: Int = 8,
+      // - `chainDownloadHeaderHedgeDelay`: how long the range right above the downloader's cursor may go unanswered
+      //   before it is asked of one more peer. The dispatch tick during SNAP state sync, at which the single range was
+      //   re-sent before B-522. No key.
+      chainDownloadHeaderHedgeDelay: FiniteDuration = 2.seconds
   )
 
   object SyncConfig:
@@ -171,7 +179,11 @@ object Config extends InstanceConfig(ConfigFactory.load().getConfig("fukuii")):
         backfillStallTimeout =
           if syncConfig.hasPath("backfill-stall-timeout") then
             syncConfig.getDuration("backfill-stall-timeout").toMillis.millis
-          else 30.minutes
+          else 30.minutes,
+        chainDownloadHeaderWindow =
+          if syncConfig.hasPath("chain-download-header-window") then
+            syncConfig.getInt("chain-download-header-window").max(1)
+          else 8
       )
 
   // SyncConfig remains here as it's a case class used as a type throughout the codebase.

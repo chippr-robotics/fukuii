@@ -250,8 +250,7 @@ trait ChildFactories:
       nowMs: () => Long = () => System.currentTimeMillis(),
       headerChainCheck: HeaderChainCheck,
       sharedBlacklist: Option[Blacklist] = None,
-      lackingBackoff: FiniteDuration = LackingTracker.DefaultTtl,
-      headerWindow: Int = ChainDownloader.DefaultHeaderWindow
+      lackingBackoff: FiniteDuration = LackingTracker.DefaultTtl
   ): Behavior[ChainDownloader.Command] =
     ChainDownloader(
       blockchainReader = blockchainReader,
@@ -271,8 +270,7 @@ trait ChildFactories:
       nowMs = nowMs,
       headerChainCheck = headerChainCheck,
       sharedBlacklist = sharedBlacklist,
-      lackingBackoff = lackingBackoff,
-      headerWindow = headerWindow
+      lackingBackoff = lackingBackoff
     )
   // scalastyle:on parameter.number
 

@@ -95,15 +95,18 @@ class ChainDownloader private (
     nowMs: () => Long,
     headerChainCheck: HeaderChainCheck,
     sharedBlacklist: Option[Blacklist],
-    lackingBackoff: FiniteDuration,
-    headerWindow: Int,
-    headerHedgeDelay: FiniteDuration
+    lackingBackoff: FiniteDuration
 ):
 
   import ChainDownloader.*
 
   require(cursorScanCap >= 1, s"cursorScanCap must be at least 1, was $cursorScanCap")
-  require(headerWindow >= 1, s"headerWindow must be at least 1, was $headerWindow")
+
+  // How many header ranges are outstanding at once (in flight, or answered and waiting for the ranges below them),
+  // within `maxConcurrentRequests`, and how long the range right above the cursor waits before it is asked of one more
+  // peer (B-522). From the sync configuration, which this downloader's request size comes from too.
+  private val headerWindow: Int = syncConfig.chainDownloadHeaderWindow.max(1)
+  private val headerHedgeDelay: FiniteDuration = syncConfig.chainDownloadHeaderHedgeDelay
 
   // Hash of the stored header at `bestHeaderNumber`: the parent the next response must extend, read by hash so that
   // another writer of the number→hash index cannot change it. Settled by `establishTip` on every (re)start, then
@@ -765,6 +768,9 @@ class ChainDownloader private (
     *   - the next ranges above, while fewer than `headerWindow` are outstanding (in flight or held).
     */
   private def dispatchHeaderRanges(peers: List[Peer], slots: Int): Int =
+    // One reading of the clock for the whole dispatch: a request is in its handler's hands as soon as it is sent, so a
+    // second reading after the send could be later than the time the request carries.
+    val now = nowMs()
     var free = peers
     var sent = 0
     // The first of `free` that may be asked for the headers from `start`, taken out of `free`.
@@ -775,7 +781,7 @@ class ChainDownloader private (
     def send(start: BigInt, limit: BigInt): Boolean =
       takePeer(start) match
         case Some(peer) if limit > 0 =>
-          requestHeaders(peer, start, limit.toInt)
+          requestHeaders(peer, start, limit.toInt, now)
           sent += 1
           true
         case _ => false
@@ -792,20 +798,20 @@ class ChainDownloader private (
       val headRequests =
         headerRequestPeers.valuesIterator.filter(r => r.epoch == headerEpoch && r.covers(head)).toVector
       // A range asked for ahead of the cursor that the cursor has now reached is timed from here.
-      if headRequests.nonEmpty && headFirstAskedMs.isEmpty then headFirstAskedMs = Some(nowMs())
+      if headRequests.nonEmpty && headFirstAskedMs.isEmpty then headFirstAskedMs = Some(now)
       if start == head then
         more = send(start, limit)
-        if more && headFirstAskedMs.isEmpty then headFirstAskedMs = Some(nowMs())
+        if more && headFirstAskedMs.isEmpty then headFirstAskedMs = Some(now)
       else if headRequests.nonEmpty &&
-        headFirstAskedMs.exists(_ + headerHedgeDelay.toMillis * headRequests.size <= nowMs())
+        headFirstAskedMs.exists(_ + headerHedgeDelay.toMillis * headRequests.size <= now)
       then more = send(head, headRequests.map(_.end).max - head + 1)
       else if start <= targetBlock && outstanding < headerWindow then more = send(start, limit)
       else more = false
     sent
 
-  private def requestHeaders(peer: Peer, start: BigInt, limit: Int): Unit =
+  private def requestHeaders(peer: Peer, start: BigInt, limit: Int, now: Long): Unit =
     if limit > 0 then
-      headerRequestPeers += peer.id -> HeaderRange(start, limit, nowMs(), headerEpoch)
+      headerRequestPeers += peer.id -> HeaderRange(start, limit, now, headerEpoch)
 
       val requestMsg = ETHPackets.GetBlockHeaders(
         ETHPackets.nextRequestId,
@@ -2084,15 +2090,6 @@ object ChainDownloader:
   val OffBranchHeaderBackoff: scala.concurrent.duration.FiniteDuration =
     scala.concurrent.duration.FiniteDuration(10, java.util.concurrent.TimeUnit.MINUTES)
 
-  /** How many header ranges are outstanding at once by default (`sync.snap-sync.chain-download-header-window`). */
-  val DefaultHeaderWindow: Int = 8
-
-  /** How long the range right above the cursor waits for its answer before it is asked of another peer as well. The
-    * dispatch tick during SNAP state sync, at which the single range was re-sent before B-522.
-    */
-  val DefaultHeaderHedgeDelay: scala.concurrent.duration.FiniteDuration =
-    scala.concurrent.duration.FiniteDuration(2, java.util.concurrent.TimeUnit.SECONDS)
-
   /** The headers `start..end` asked of a peer at `sentAtMs`, in the header epoch `epoch`. */
   final private case class HeaderRange(start: BigInt, limit: Int, sentAtMs: Long, epoch: Long):
     def end: BigInt = start + limit - 1
@@ -2223,12 +2220,7 @@ object ChainDownloader:
       sharedBlacklist: Option[Blacklist] = None,
       // How long a peer that answered a request for bodies or receipts with nothing is passed over for those blocks
       // when that proves nothing against it (B-552). Injectable so that tests need not wait.
-      lackingBackoff: FiniteDuration = LackingTracker.DefaultTtl,
-      // How many header ranges are outstanding at once (in flight, or answered and waiting for the ranges below them),
-      // within `maxConcurrentRequests` (B-522). 1: one range at a time.
-      headerWindow: Int = DefaultHeaderWindow,
-      // How long the range right above the cursor waits before it is asked of another peer as well.
-      headerHedgeDelay: FiniteDuration = DefaultHeaderHedgeDelay
+      lackingBackoff: FiniteDuration = LackingTracker.DefaultTtl
   ): Behavior[Command] =
     Behaviors.setup { context =>
       Behaviors.withTimers { timers =>
@@ -2266,9 +2258,7 @@ object ChainDownloader:
           nowMs,
           headerChainCheck,
           sharedBlacklist,
-          lackingBackoff,
-          headerWindow,
-          headerHedgeDelay
+          lackingBackoff
         )
 
         // Immediate poll, then periodic poll for handshaked peers (replaces PeerListSupportNg's scheduleWithFixedDelay).
