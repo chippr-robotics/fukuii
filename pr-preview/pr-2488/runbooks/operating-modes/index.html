@@ -8413,7 +8413,7 @@ So the first block that can be traced is the one after the first that can be rea
 <tr>
 <td>What the node takes in</td>
 <td><strong>512 blocks</strong> above the fork, counted on the longer of the branch and this node's own chain (<code>fukuii.sync.max-ready-blocks-queue-size</code>). A branch is executed whole or not at all, so all its blocks wait in memory</td>
-<td>What the consensus client names, over <code>fukuii.state.recovery.max-blocks</code></td>
+<td>Of a branch that leaves this node's chain, up to 64 blocks it has not executed yet (<code>fukuii.state.recovery.max-blocks</code>, which is <code>pruning.history</code> unless set). Of a straight extension of its chain, up to 8,192 (<code>fukuii.state.recovery.max-catch-up</code>)</td>
 </tr>
 </tbody>
 </table>
@@ -8429,7 +8429,9 @@ lose its history by that, so it <strong>stops and waits for its operator</strong
 <ul>
 <li>a heavier chain (proof of work) leaves this node's chain further back than sync can fetch in one piece (512 blocks as
   shipped), or</li>
-<li>such a chain, or the consensus client's, leaves it below the blocks it has changeset records for, or</li>
+<li>such a chain leaves it below the blocks it has changeset records for, or</li>
+<li>the consensus client names a head on a chain the node cannot reach by the bounds above: at once where the chain is too
+  long, and after 64 refused fork choices where the head could not be moved to it, or</li>
 <li>the node's own state is at fault, and has refused its chain for some time (64 blocks, or 64 fork choices).</li>
 </ul>
 <p>While it waits:</p>
