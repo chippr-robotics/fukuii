@@ -565,7 +565,6 @@ jobs:
             ${{ env.DOCKERHUB_IMAGE }}
           tags: |
             type=raw,value=${{ inputs.version }}
-            type=raw,value=latest,enable=${{ steps.scan.outputs.passed == 'true' }}
           labels: |
             org.opencontainers.image.title=Fukuii Ethereum Client
             org.opencontainers.image.description=Fukuii - A Scala-based Ethereum Classic client
@@ -595,6 +594,23 @@ jobs:
           echo "Signing image with digest: ${{ steps.build.outputs.digest }}"
           cosign sign --yes \
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+
+      # B-595: latest moves only after the signature exists, to the digest that was signed. A failing scan or signing
+      # step leaves it on the previous image.
+      - name: Move latest to the signed image
+        if: steps.scan.outputs.passed == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for image in "${REGISTRY}/${IMAGE_NAME}" "${DOCKERHUB_IMAGE}"; do
+            docker buildx imagetools create -t "${image}:latest" "${image}@${DIGEST}"
+            moved=$(docker buildx imagetools inspect "${image}:latest" --format '{{.Manifest.Digest}}')
+            if [ "$moved" != "$DIGEST" ]; then
+              echo "::error::${image}:latest is ${moved}, not the signed ${DIGEST}"
+              exit 1
+            fi
+          done
 
       - name: Output image information
         run: |
