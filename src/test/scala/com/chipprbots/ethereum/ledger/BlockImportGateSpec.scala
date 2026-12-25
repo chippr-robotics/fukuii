@@ -12,22 +12,22 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.StagedBlockState
 import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
+import com.chipprbots.ethereum.db.storage.pathstate.GenesisLayer
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.mpt.*
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
-import com.chipprbots.ethereum.db.storage.pathstate.GenesisLayer
-import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
 
 /** The Engine API's `newPayload` (`executeAndValidateBlockFull`) and the regular-sync importer
-  * (`executeAndValidateBlocks`) racing on the SAME block hash, against a real reference-counted state storage: exactly
-  * one execution and one commit, and both callers get the correct result.
+  * (`executeAndValidateBlocks`) racing on the SAME block hash, against the real state storage: exactly one execution
+  * and one commit, and both callers get the correct result.
   *
   * Deterministic: the first execution parks on a latch; the second caller is started only after the first is inside,
   * and the test waits (by thread state, never by sleeping) until it is either parked behind the first (the gate) or has
