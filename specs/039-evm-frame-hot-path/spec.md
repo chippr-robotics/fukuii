@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-25
 
-**Status**: Planned (2026-12-25). Spec, plan and tasks written after beacon's and forge's impact analyses; no code has landed. Slice S0 (the step-digest oracle, 5,959 rows) is in its PR; S1 is next.
+**Status**: Active (2026-12-25). Slice S0 (the step-digest oracle, 5,959 rows) merged in #2506; S1 (live `pc` and gas) is in #2508. Open: the go/no-go measurement for 64-bit gas (S2, S3).
 
 **In flight**: claude/ecstatic-keller-o69ron (B-1164)
 
