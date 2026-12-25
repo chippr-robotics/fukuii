@@ -1,7 +1,7 @@
 name: Hive · upstream definition
 
 # Guards the fukuii client definition that hive itself builds (B-569). hive's clients/fukuii/
-# builds FROM chipprbots/fukuii:latest, the head of main, so a fukuii change the definition does
+# builds FROM chipprbots/fukuii:latest, the newest release, so a fukuii change the definition does
 # not handle breaks hive for everyone the next time `latest` moves, and nothing here would notice:
 # every other hive workflow copies this repository's hive/fukuii/ over hive's copy.
 #
