@@ -181,12 +181,12 @@ class ResnapOnTheBranchSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
             case other => fail(s"expected a header request, got $other")
           answered += 1
 
-  "A hash-layout SNAP re-sync for a heavier chain below the fork recovery's floor" should "take the index from the common block to the pivot from the heavier chain, and keep nothing of the chain it left (B-351)" taggedAs (
-    UnitTest,
-    SyncTest
-  ) in {
-    // the hand-off below is the hash layout's: `clearIndexAbove`, which the unified layout's writer refuses
-    val rig = new Rig(holdToTheBranch = true, new EphemOnTheHashLayout {})
+  /** The sync held to the heavier chain's branch, its header download run to the pivot, and what is so of it on either
+    * layout: where the download went on from, the branch it is on, and the index it wrote from the genesis to the
+    * pivot.
+    */
+  private def downloadedOnTheBranch(storage: EphemBlockchainTestSetup): Rig =
+    val rig = new Rig(holdToTheBranch = true, storage)
     withClue("the download goes on from the common block, not from the cursor at 40 on the chain left: ") {
       rig.appState.getBackfillBestHeader() shouldBe common
       rig.appState.getBackfillBestHeaderHash() shouldBe Some(fromGenesis(common.toInt).hash.value)
@@ -195,8 +195,34 @@ class ResnapOnTheBranchSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
     rig.appState.getBackfillBestHeader() shouldBe pivot
     PivotAnchor.branchCheck(rig.appState, rig.storage.blockchainReader) shouldBe
       PivotAnchor.BranchCheck.OnTheBranch(PivotOnBranch(common + 1, theirs(common.toInt).hash.value))
+    indexIsTheBranchToThePivot(rig)
+    rig
 
-    // the hand-off on the hash layout
+  private def indexIsTheBranchToThePivot(rig: Rig): Unit =
+    (BigInt(1) to common).foreach(n => hashAt(rig, n) shouldBe Some(fromGenesis(n.toInt).hash.value))
+    withClue("from the common block to the pivot, the heavier chain's blocks: ") {
+      (common + 1 to pivot).foreach(n => hashAt(rig, n) shouldBe Some(theirs(n.toInt - 1).hash.value))
+    }
+
+  // On the unified layout this is the sync that follows an escalation for a branch (B-307). What the hand-off then does
+  // with the index above the pivot is `SyncHandoff.commit`'s: SyncHandoffSpec.
+  "A SNAP re-sync for a heavier chain below the fork recovery's floor" should "download the heavier chain from the common block to the pivot, on the unified layout (B-351, B-307)" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in {
+    val storage = new EphemBlockchainTestSetup {}
+    storage.blockchainWriter.holdsStateInPlace shouldBe true
+    val rig = downloadedOnTheBranch(storage)
+    testKit.stop(rig.downloader)
+  }
+
+  // `clearIndexAbove` is the hash layout's: the unified layout's writer refuses it. It goes with that layout (spec 018
+  // C8b).
+  it should "keep nothing of the chain it left above the pivot, once handed off on the hash layout (B-351)" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in {
+    val rig = downloadedOnTheBranch(new EphemOnTheHashLayout {})
     PivotAnchor.clearIndexAbove(
       rig.appState,
       rig.storage.blockchainReader,
@@ -205,10 +231,7 @@ class ResnapOnTheBranchSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
     ) shouldBe
       BigInt(90)
 
-    (BigInt(1) to common).foreach(n => hashAt(rig, n) shouldBe Some(fromGenesis(n.toInt).hash.value))
-    withClue("from the common block to the pivot, the heavier chain's blocks: ") {
-      (common + 1 to pivot).foreach(n => hashAt(rig, n) shouldBe Some(theirs(n.toInt - 1).hash.value))
-    }
+    indexIsTheBranchToThePivot(rig)
     withClue("above the pivot, nothing: the chain left answered there up to its head at 90: ") {
       (pivot + 1 to BigInt(95)).foreach(n => hashAt(rig, n) shouldBe None)
     }
