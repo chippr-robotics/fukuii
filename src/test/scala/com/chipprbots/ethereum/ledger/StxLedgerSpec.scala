@@ -11,10 +11,11 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.crypto.ECDSASignature
+import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.Block.toBlock
+import com.chipprbots.ethereum.jsonrpc.StateRead
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
-import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MPTException
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.*
 import com.chipprbots.ethereum.vm.CallTracer
@@ -430,12 +431,10 @@ class StxLedgerSpec extends AnyFlatSpec with Matchers with EitherValues with Log
 
     estimationResult shouldEqual executionResult.gasUsed
 
-  // On the hash-keyed layout still (spec 018 C8b): asked for the state of a block it does not hold, the unified layout
-  // throws `StateUnavailable`, which is no `MPTException`. Whether that is right is for the reviewers of C8b.
   it should "correctly simulate transaction on pending block when supplied prepared world" taggedAs (
     UnitTest,
     StateTest
-  ) in new ScenarioSetup with com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout:
+  ) in new ScenarioSetup:
     val transferValue = 2
 
     val tx: LegacyTransaction =
@@ -465,12 +464,10 @@ class StxLedgerSpec extends AnyFlatSpec with Matchers with EitherValues with Log
     val header: BlockHeader =
       preparedBlock.block.header.copy(number = BlockNumber(1), stateRoot = TrieRoot(preparedBlock.stateRootHash))
 
-    /** All operations in `ledger.prepareBlock` are performed on ReadOnlyWorldStateProxy so there are no updates in
-      * underlying storages, but StateRootHash returned by it `expect` this updates to be in storages. It leads to
-      * MPTexception.RootNotFound
+    /** `prepareBlock` keeps what it executes in its world: the node holds no state for the block it prepared, and says
+      * so when asked for it. In a scope of reads, as every RPC asks: outside one any block but the head is refused.
       */
-
-    assertThrows[MPTException](stxLedger.simulateTransaction(stxFromAddress, header, stxLedger.worldAt(header)))
+    intercept[StateUnavailable](StateRead.scoped(stxLedger.worldAt(header))).askAgain shouldBe false
 
     /** Solution is to return this ReadOnlyWorldStateProxy from `ledger.prepareBlock` along side with preparedBlock and
       * perform simulateTransaction on this world.
