@@ -283,21 +283,17 @@ class RocksDbDataSource(
     finally dbLock.readLock().unlock()
 
   /** Batch point-lookup via a single JNI call. Amortises per-call overhead and bloom-filter evaluation across the
-    * batch; up to 16 keys per branch node in the healing DFS, up to 512 per reference-count update (B-1074). Null
-    * entries in the result list indicate an absent key. Read with the same options as [[getOptimized]] (the configured
-    * checksum check), so a batch reads exactly what its keys read one at a time.
+    * batch; up to 16 keys per branch node in the healing DFS, up to 512 per reference-count update (B-1074). Read with
+    * the same options as [[getOptimized]] (the configured checksum check), so a batch reads exactly what its keys read
+    * one at a time, and fails where one of them would ([[multiGetConfirmed]]).
     */
   override def multiGetOptimized(namespace: Namespace, keys: Seq[Array[Byte]]): Seq[Option[Array[Byte]]] =
     if keys.isEmpty then Seq.empty
     else
-      import scala.jdk.CollectionConverters.*
       dbLock.readLock().lock()
       try
         assureNotClosed()
-        val handle = handles(namespace)
-        val cfList = java.util.Collections.nCopies(keys.size, handle)
-        val keyList = keys.asJava
-        db.multiGetAsList(readOptions, cfList, keyList).asScala.map(Option(_)).toSeq
+        multiGetConfirmed(readOptions, handles(namespace), keys)
       catch
         case error: RocksDbDataSourceClosedException => throw error
         case NonFatal(error) =>
@@ -307,18 +303,30 @@ class RocksDbDataSource(
   override def multiGetOptimizedNoFill(namespace: Namespace, keys: Seq[Array[Byte]]): Seq[Option[Array[Byte]]] =
     if keys.isEmpty then Seq.empty
     else
-      import scala.jdk.CollectionConverters.*
       dbLock.readLock().lock()
       try
         assureNotClosed()
-        val handle = handles(namespace)
-        val cfList = java.util.Collections.nCopies(keys.size, handle)
-        db.multiGetAsList(scanReadOptions, cfList, keys.asJava).asScala.map(Option(_)).toSeq
+        multiGetConfirmed(scanReadOptions, handles(namespace), keys)
       catch
         case error: RocksDbDataSourceClosedException => throw error
         case NonFatal(error) =>
           throw RocksDbDataSourceException(s"multiGetOptimizedNoFill failed for namespace $namespace", error)
       finally dbLock.readLock().unlock()
+
+  /** `multiGetAsList` in which `None` means the key is absent. RocksDB answers null, and throws nothing, both for an
+    * absent key and for one whose read failed (a corrupt block, an I/O error), so each null is read again on its own:
+    * that read throws for a failed one (B-1093). The caller holds the read lock, and writers take the write lock, so
+    * the second read sees the data the batch saw.
+    */
+  private def multiGetConfirmed(
+      options: ReadOptions,
+      handle: ColumnFamilyHandle,
+      keys: Seq[Array[Byte]]
+  ): Seq[Option[Array[Byte]]] =
+    import scala.jdk.CollectionConverters.*
+    val cfList = java.util.Collections.nCopies(keys.size, handle)
+    val values = db.multiGetAsList(options, cfList, keys.asJava).asScala
+    values.lazyZip(keys).map((value, key) => Option(value).orElse(Option(db.get(handle, options, key)))).toSeq
 
   override def update(dataSourceUpdates: Seq[DataUpdate]): Unit =
     doWrite(dataSourceUpdates, sync = false)
