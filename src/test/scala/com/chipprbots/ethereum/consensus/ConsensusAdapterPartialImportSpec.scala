@@ -11,7 +11,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportFailed
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportFailedAt
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportFailedDueToMissingNode
@@ -50,7 +50,7 @@ class ConsensusAdapterPartialImportSpec extends AnyFlatSpec with Matchers with M
   private val localFault: String = MPTError(new MPTException("Invalid Node")).toString
   private val invalidBlock: String = ValidationAfterExecError("Block has invalid state root").toString
 
-  private class Setup extends EphemBlockchainTestSetup:
+  private class Setup extends EphemOnTheHashLayout:
     blockchainWriter.save(BlockHelpers.genesis, Nil, ChainWeight.totalDifficultyOnly(1000), saveAsBestBlock = true)
 
     // b1 became the head; b2 failed; b3 stands on it. All three are queued, as a batch a fault of this node's state

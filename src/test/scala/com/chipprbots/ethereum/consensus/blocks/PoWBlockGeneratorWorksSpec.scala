@@ -15,7 +15,7 @@ import org.scalatest.time.Span
 
 import com.chipprbots.ethereum.Mocks.MockValidatorsAlwaysSucceed
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.difficulty.DifficultyCalculator
 import com.chipprbots.ethereum.consensus.mining.MiningConfig
 import com.chipprbots.ethereum.consensus.mining.MiningConfigs
@@ -54,7 +54,7 @@ class PoWBlockGeneratorWorksSpec extends AnyFlatSpec with Matchers with Eventual
     * and the stale window of `staleWindow` blocks.
     */
   final private class Node(restricted: Boolean, cacheBlocks: Int = 2, staleWindow: Int = 7)
-      extends EphemBlockchainTestSetup:
+      extends EphemOnTheHashLayout:
     implicit override lazy val blockchainConfig: BlockchainConfig = BlockchainConfig(
       forkBlockNumbers = ForkBlockNumbers.Empty.copy(
         homesteadBlockNumber = 1150000,

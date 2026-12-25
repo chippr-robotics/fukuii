@@ -23,7 +23,7 @@ import org.json4s.native.JsonMethods.parse
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.mining.Protocol
 import com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor
 import com.chipprbots.ethereum.consensus.validators.SignedTransactionError.TransactionStateGasExceedsBlockCapacity
@@ -156,7 +156,7 @@ class EngineApiAmsterdamBuildSpec extends AnyWordSpec with Matchers:
       withPool: Boolean,
       gasCeil: BigInt = EngineApiService.DefaultBuilderGasCeil,
       omit: Set[Address] = Set.empty
-  ) extends EphemBlockchainTestSetup:
+  ) extends EphemOnTheHashLayout:
 
     val config: BlockchainConfig = EestBlockchainReplay
       .configFor(blockchainConfig, network, ChainIdValue)

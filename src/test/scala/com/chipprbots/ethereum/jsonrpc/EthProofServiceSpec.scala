@@ -16,7 +16,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.*
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceState
 import com.chipprbots.ethereum.domain.*
@@ -354,7 +354,7 @@ class EthProofServiceSpec
         accountProof.storageProof.size shouldBe 0
     )
 
-  class TestSetup() extends EphemBlockchainTestSetup with ApisBuilder:
+  class TestSetup() extends EphemOnTheHashLayout with ApisBuilder:
     val address: Address = Address(ByteString(Hex.decode("abbb6bebfa05aa13e908eaa492bd7a8343760477")))
     val balance: UInt256 = UInt256(0)
     val nonce = 0

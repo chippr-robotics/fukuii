@@ -23,7 +23,7 @@ import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.ScenarioSetup
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.consensus.engine.DesignatedHead
@@ -193,7 +193,7 @@ object OnDemandFetchByPositionSpec:
     override val pruningMode: PruningMode = ArchivePruning
 
   /** Seals block 1 by executing it on its hash store: what block 1's state is. */
-  final class Oracle(terminalTotalDifficulty: Option[BigInt] = None) extends EphemBlockchainTestSetup:
+  final class Oracle(terminalTotalDifficulty: Option[BigInt] = None) extends EphemOnTheHashLayout:
     implicit override lazy val blockchainConfig: BlockchainConfig =
       terminalTotalDifficulty.fold(super.blockchainConfig)(ttd =>
         super.blockchainConfig.copy(terminalTotalDifficulty = Some(ttd))

@@ -13,7 +13,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.*
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceState
 import com.chipprbots.ethereum.domain.*
@@ -327,7 +327,7 @@ class EthUserServiceSpec
     result.isRight shouldBe true
     UInt256(result.toOption.value.values(unknownAddress.toString).head) shouldEqual UInt256(0)
 
-  class TestSetup() extends EphemBlockchainTestSetup:
+  class TestSetup() extends EphemOnTheHashLayout:
     lazy val ethUserService = new EthUserService(
       blockchain,
       blockchainReader,

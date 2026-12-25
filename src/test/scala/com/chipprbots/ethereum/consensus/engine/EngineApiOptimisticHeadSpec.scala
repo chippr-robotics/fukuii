@@ -8,7 +8,7 @@ import cats.effect.unsafe.IORuntime
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.*
@@ -42,7 +42,7 @@ class EngineApiOptimisticHeadSpec extends AnyWordSpec with Matchers:
 
   "EngineApiService optimistic head handling" should {
 
-    trait Setup extends EphemBlockchainTestSetup:
+    trait Setup extends EphemOnTheHashLayout:
 
       override lazy val vm: VMImpl = new VMImpl
 

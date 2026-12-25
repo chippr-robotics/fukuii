@@ -160,11 +160,11 @@ class AmsterdamTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamF
         )
         .saveCode(address, code)
 
-    /** The parent block's state, persisted to the node storage that block execution and the replays both read. */
+    /** The parent block's state: block execution takes it as it is, and the replays read it from the node. */
     val parent: InMemoryWorldStateProxy =
       val empty = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(-1),
+        scratchState,
         (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
         UInt256.Zero,
         ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -192,6 +192,7 @@ class AmsterdamTraceReplaySpec extends AnyFlatSpec with Matchers with AmsterdamF
     /** The parent block's header: a replay takes the parent's state by its header. */
     lazy val parentHeader: BlockHeader =
       header.copy(number = BlockNumber(header.number.value - 1), stateRoot = TrieRoot(parent.stateRootHash))
+    holdState(Block(parentHeader, BlockBody.empty))
 
     def withSenders(stxs: Seq[SignedTransaction]): Seq[SignedTransactionWithSender] =
       stxs.map(SignedTransactionWithSender(_, senderAddress))

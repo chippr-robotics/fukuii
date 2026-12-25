@@ -12,7 +12,7 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportResult
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportedToTop
 import com.chipprbots.ethereum.blockchain.sync.regular.ChainReorganised
@@ -339,7 +339,7 @@ object BastionOlympiaZeroBlockSpec:
     * ConsensusAdapter as block import does.
     */
   final class Host(config: BlockchainConfig, extraAlloc: Map[String, GenesisAccount] = Map.empty)
-      extends EphemBlockchainTestSetup:
+      extends EphemOnTheHashLayout:
     implicit val runtime: IORuntime = IORuntime.global
     implicit override lazy val blockchainConfig: BlockchainConfig = config
 

@@ -19,7 +19,7 @@ import org.json4s.native.JsonMethods.parse
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.BlockAccessList
@@ -300,7 +300,7 @@ class EngineApiNewPayloadV5Spec extends AnyWordSpec with Matchers:
     * payload's parent is unknown, so a payload that passes the envelope checks is stored by hash and ACCEPTED without
     * execution.
     */
-  private class Fixture extends EphemBlockchainTestSetup:
+  private class Fixture extends EphemOnTheHashLayout:
     val config: BlockchainConfig = EestBlockchainReplay
       .configFor(blockchainConfig, "Amsterdam", BigInt(1))
       .fold(err => throw new IllegalStateException(err), identity)

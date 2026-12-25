@@ -9,7 +9,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.SignedTransaction
@@ -29,7 +29,7 @@ import com.chipprbots.ethereum.transactions.TxPoolReset
 // scalastyle:off magic.number
 class EngineApiPoolResetSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike with Matchers:
 
-  private trait Setup extends EphemBlockchainTestSetup:
+  private trait Setup extends EphemOnTheHashLayout:
     val pool: TestProbe[Command] = createTestProbe[PendingTransactionsManager.Command]()
     lazy val forkChoiceManager = new ForkChoiceManager(blockchainReader, blockchainWriter)
     // a reset that throws, when set: the fork choice is answered all the same

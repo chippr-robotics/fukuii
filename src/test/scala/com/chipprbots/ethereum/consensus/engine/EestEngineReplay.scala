@@ -11,7 +11,7 @@ import org.json4s.*
 import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.mining.Protocol
 import com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor
 import com.chipprbots.ethereum.consensus.validators.Validators
@@ -46,7 +46,7 @@ object EestEngineReplay:
   private def str(v: JValue): String = v.values.toString
   private def optStr(v: JValue): Option[String] = v.toOption.collect { case JString(s) => s }
 
-  private class Env extends EphemBlockchainTestSetup:
+  private class Env extends EphemOnTheHashLayout:
     override lazy val validators: Validators = ValidatorsExecutor(Protocol.EngineApi)
     override lazy val vm: VMImpl = new VMImpl
 

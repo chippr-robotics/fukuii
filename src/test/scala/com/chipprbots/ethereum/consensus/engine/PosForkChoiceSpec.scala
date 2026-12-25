@@ -14,7 +14,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.NormalPatience
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.Consensus.*
 import com.chipprbots.ethereum.consensus.ConsensusImpl
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError
@@ -431,7 +431,7 @@ class PosForkChoiceSpec extends AnyFlatSpec with Matchers with ScalaFutures with
     fcm.notifyBeaconHead(ForkChoiceState(acceptedSideHead.hash.value, zero32, zero32))
 
   /** Just a place to put headers so the ancestry walk has something to walk. */
-  class HeaderStore extends EphemBlockchainTestSetup:
+  class HeaderStore extends EphemOnTheHashLayout:
     def storeChain(n: Int): List[Block] =
       val chain = BlockHelpers.generateChain(n, BlockHelpers.genesis, posBlock)
       chain.foreach(b => blockchainWriter.storeBlockHeader(b.header).commit())
@@ -446,7 +446,7 @@ class PosForkChoiceSpec extends AnyFlatSpec with Matchers with ScalaFutures with
     * EngineApiService ChainWeight write; anything still refused here is refused for fork-choice reasons, not for want
     * of a weight.
     */
-  class PosChainSetup extends EphemBlockchainTestSetup:
+  class PosChainSetup extends EphemOnTheHashLayout:
     implicit val runtime: IORuntime = IORuntime.global
 
     val reported: mutable.ListBuffer[(ByteString, ByteString)] = mutable.ListBuffer.empty

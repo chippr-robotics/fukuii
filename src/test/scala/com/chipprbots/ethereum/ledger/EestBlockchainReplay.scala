@@ -621,7 +621,8 @@ object EestBlockchainReplay:
     */
   def replay(t: JValue, observer: StorageObserver, afterBlock: (Block, Seq[Receipt]) => Seq[String]): Seq[String] =
     val observed = observer ne Unobserved
-    val env = new Env
+    // the hash-keyed side of the comparison with [[replayOnPositions]]
+    val env = new Env with com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
     import env.{blockQueue, blockchain, blockchainReader, blockchainWriter, mining, storagesInstance}
     val chainId = (t \ "config" \ "chainid").toOption.map(v => bi(str(v))).getOrElse(BigInt(1))
     configFor(env.blockchainConfig, str(t \ "network"), chainId).flatMap(withFixtureBlobSchedule(_, t)) match

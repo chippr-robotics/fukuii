@@ -28,7 +28,7 @@ import org.scalatest.time.Seconds
 import org.scalatest.time.Span
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.blocks.PendingBlock
 import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
 import com.chipprbots.ethereum.consensus.mining.MiningConfigs
@@ -1090,7 +1090,7 @@ class GraphQLServiceSpec
     override def persist(): Unit = ()
 
   // -------------------------------------------------------------------------
-  abstract class GraphQLTestSetup(val maxDepth: Int = GraphQLSchema.MaxQueryDepth) extends EphemBlockchainTestSetup:
+  abstract class GraphQLTestSetup(val maxDepth: Int = GraphQLSchema.MaxQueryDepth) extends EphemOnTheHashLayout:
 
     // Mining — needed by resolveBlock(Pending) path. The tests here don't exercise the
     // Pending branch, so the mock's default return is sufficient.
