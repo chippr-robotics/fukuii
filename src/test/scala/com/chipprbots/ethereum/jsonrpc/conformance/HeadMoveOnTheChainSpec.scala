@@ -284,10 +284,10 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     def dropAppState(key: String): Unit =
       source.update(Seq(DataSourceUpdate(Namespaces.AppStateNamespace, Seq(key.getBytes.toIndexedSeq), Nil)))
 
-    /** The datadir but for the finalized block a fork choice names (C4d part 1). */
+    /** The datadir but for the finalized block a fork choice names (C4d part 1), and the head it set (B-1177). */
     def withoutFinalized: Map[ByteString, ByteString] =
-      val key = ByteString(Namespaces.AppStateNamespace.toArray ++ AppStateStorage.Keys.StateFinalized.getBytes)
-      everything - key
+      everything -- Seq(AppStateStorage.Keys.StateFinalized, AppStateStorage.Keys.StateFollowedHead)
+        .map(key => ByteString(Namespaces.AppStateNamespace.toArray ++ key.getBytes))
 
     /** The datadir but for what the reconciliation may write: the index, the transaction lookups, the best block. */
     def outsideTheHead: Map[ByteString, ByteString] =
@@ -746,8 +746,11 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
   /** A writer over `on`'s stores that runs `first` before the first move of the head asked of it, once: what another
     * writer does between a fork choice's read of the index and its move.
     */
-  private def racingWriter(on: Node)(first: => Unit): BlockchainWriter =
-    val ran = new java.util.concurrent.atomic.AtomicBoolean(false)
+  private def racingWriter(on: Node)(first: => Unit): BlockchainWriter = racingAt(on, 1)(first)
+
+  /** The same, before the `nth` move asked of it. */
+  private def racingAt(on: Node, nth: Int)(first: => Unit): BlockchainWriter =
+    val asked = new java.util.concurrent.atomic.AtomicInteger(0)
     val s = on.storages
     new BlockchainWriter(
       s.blockHeadersStorage,
@@ -768,7 +771,7 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
           admit: HeadMovePlan => Option[String],
           forkChoice: Boolean
       ): PathStateStorage.MoveOutcome =
-        if !ran.getAndSet(true) then first
+        if asked.incrementAndGet() == nth then first
         super.moveHeadInPlace(target, reader, refuse, finalized, admit, forkChoice)
 
   // B-1066: the fork choice re-derives the weights of the blocks it makes canonical from a read of the index made before
@@ -1621,7 +1624,9 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       holds.held should not be empty
     }
     // a head like any other to build on (B-1177)
-    choose(blocks(36), attributes = true).payloadStatus.status shouldBe PayloadStatus.Valid
+    val answer = choose(blocks(36), attributes = true)
+    answer.payloadStatus.status shouldBe PayloadStatus.Valid
+    answer.payloadId should not be empty
     holds.held should not be empty
     handedOn.isEmpty shouldBe true
     // moved back to that ancestor, which is where the consensus client has the head (B-1177)
@@ -4111,16 +4116,24 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
   // latest known FINALIZED block, and go-ethereum skips no other. A consensus client that takes a late block off the
   // chain names its parent, with the attributes of the payload it proposes there: skipped, the proposal is missed.
 
-  /** A node at block 39 driven as a consensus client drives it, whose pool holds what a fork choice puts back in it. */
-  private class Proposing(tuning: StateConfig => StateConfig = identity):
+  /** A node at block 39 driven as a consensus client drives it, whose pool holds what a fork choice puts back in it; or
+    * started again on `opened`, another's datadir. `writing` is the writer its fork choices are made with.
+    */
+  private class Proposing(
+      tuning: StateConfig => StateConfig = identity,
+      opened: Option[Failing] = None,
+      writing: Node => BlockchainWriter = _.writer,
+      escalation: Option[com.chipprbots.ethereum.blockchain.sync.EscalationWatch] = None
+  ):
     import com.chipprbots.ethereum.jsonrpc.NewBlockImported
     import com.chipprbots.ethereum.transactions.PendingTransactionsManager
-    val on = new Node(tuned = tuning)
+    val on = new Node(opened, tuned = tuning)
     private given BlockchainConfig = on.node.blockchainConfig
     val base: Vector[Block] = blocks.take(39)
-    base.foreach(on.imports)
+    if opened.isEmpty then base.foreach(on.imports)
+    else on.reconcile() shouldBe a[StateReconciliation.Outcome.Consistent]
     val told = new java.util.concurrent.ConcurrentLinkedQueue[NewBlockImported]()
-    val choices = new ForkChoiceManager(on.reader, on.writer, onNewCanonical = event => told.add(event): Unit)
+    val choices = new ForkChoiceManager(on.reader, writing(on), onNewCanonical = event => told.add(event): Unit)
     val pooled =
       new java.util.concurrent.atomic.AtomicReference[Seq[com.chipprbots.ethereum.domain.SignedTransaction]](Nil)
     private val pool = testKit.spawn(
@@ -4140,7 +4153,13 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     )
     val recovery = new on.Recovery(maxBlocks = 8)
     val engine: EngineApiService =
-      on.engine(() => on.pathState.anchor.map(_.hash), choices, recovery = Some(recovery), pool = Some(pool))
+      on.engine(
+        () => on.pathState.anchor.map(_.hash),
+        choices,
+        recovery = Some(recovery),
+        escalation = escalation,
+        pool = Some(pool)
+      )
     given cats.effect.unsafe.IORuntime = cats.effect.unsafe.IORuntime.global
     def newPayload(block: Block): PayloadStatusV1 = engine.newPayload(payloadOf(block)).unsafeRunSync()
     def choose(
@@ -4301,7 +4320,43 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       import proposing.*
       followed(base.last)
       val before = on.everything
-      choose(base(5)).left.toOption.getOrElse("") should startWith(EngineApiService.TooDeepReorgPrefix)
+      // whether or not it asks for a payload; and as go-ethereum answers it: the message, and the reason in the data
+      Seq(None, Some(insteadOf(base(6)))).foreach { attributes =>
+        choose(base(5), attributes = attributes) shouldBe
+          Left(EngineApiService.TooDeepReorgPrefix + "reorg depth 33 exceeds limit 32")
+      }
+      import org.json4s.*
+      val zero = JString("0x" + "00" * 32)
+      val refused = new com.chipprbots.ethereum.consensus.engine.EngineApiController(
+        engine,
+        None,
+        on.node.blockchainConfig
+      ).handleRequest(
+        com.chipprbots.ethereum.jsonrpc.JsonRpcRequest(
+          "2.0",
+          "engine_forkchoiceUpdatedV1",
+          Some(
+            JArray(
+              List(
+                JObject(
+                  "headBlockHash" -> JString("0x" + base(5).header.hash.value.toArray.map("%02x".format(_)).mkString),
+                  "safeBlockHash" -> zero,
+                  "finalizedBlockHash" -> zero
+                )
+              )
+            )
+          ),
+          Some(JInt(1))
+        )
+      ).unsafeRunSync()(using cats.effect.unsafe.IORuntime.global)
+      refused.error shouldBe Some(
+        com.chipprbots.ethereum.jsonrpc.JsonRpcError(
+          -38006,
+          "Too deep reorg",
+          Some(JObject("err" -> JString("reorg depth 33 exceeds limit 32")))
+        )
+      )
+      refused.result shouldBe None
       on.everything shouldBe before
       choices.getRequestedHeadBlockHash shouldBe Some(base.last.header.hash.value)
       followed(base(6))
@@ -4353,6 +4408,212 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       followed(blocks(39))
       followed(base(37))
       on.holds(base(37).header, base.take(38))
+    }
+
+  // The first fork choice of a process may be the one that takes the late block off: the proposal is not missed for it
+  it should "take a late block off and build on its parent when it is the first fork choice after a restart" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val before = new Proposing
+      val late = blocks(40)
+      Seq(blocks(39), late).foreach { block =>
+        before.newPayload(block).status shouldBe PayloadStatus.Valid
+        before.followed(block)
+      }
+      val proposing = new Proposing(opened = Some(before.on.source))
+      import proposing.*
+      val answer = choose(blocks(39), attributes = Some(insteadOf(late)))
+      answer.map(_.payloadStatus.status) shouldBe Right(PayloadStatus.Valid)
+      on.holds(blocks(39).header, blocks.take(40))
+      val id = answer.toOption.flatMap(_.payloadId)
+      id should not be empty
+      val built = builtFor(id.get)
+      built.header.parentHash shouldBe blocks(39).header.hash
+      newPayload(built).status shouldBe PayloadStatus.Valid
+      followed(built)
+    }
+
+  // A head an import made is not the consensus client's after a restart either
+  it should "be skipped after a restart on a head that an import made" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val before = new Proposing
+      before.followed(before.base.last)
+      before.on.imports(blocks(39))
+      val proposing = new Proposing(opened = Some(before.on.source))
+      import proposing.*
+      choose(base.last, attributes = Some(insteadOf(blocks(39)))).map(_.payloadId) shouldBe Right(None)
+      on.holds(blocks(39).header, blocks.take(40))
+    }
+
+  // One block a batch, killed after each of its writes: whole wherever it stopped, and made again by the retry
+  it should "be whole after a kill at any write of it, and be followed when it is made again" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val tuning = (config: StateConfig) => config.copy(maxBlocksPerMoveBatch = 1)
+      val first = new Proposing(tuning)
+      first.followed(first.base.last)
+      val source = first.on.source
+      val target = blocks(35)
+      val stoppedAt = scala.collection.mutable.Set.empty[BigInt]
+      def killedAfter(writes: Int, running: Proposing): Unit =
+        source.writesLeft.set(writes)
+        val answer = scala.util.Try(running.choose(target)).toOption.flatMap(_.toOption)
+        val whole = source.writesLeft.get() >= 0
+        source.writesLeft.set(Int.MaxValue)
+        withClue(s"killed after $writes writes: ") {
+          val again = new Proposing(tuning, opened = Some(source))
+          val at = again.on.reader.getBestBlockNumber
+          stoppedAt += at
+          again.on.holds(blocks(at.toInt - 1).header, blocks.take(at.toInt))
+          val made = again.choose(target, attributes = Some(again.insteadOf(blocks(36))))
+          made.map(_.payloadStatus.status) shouldBe Right(PayloadStatus.Valid)
+          made.toOption.flatMap(_.payloadId) should not be empty
+          again.on.holds(target.header, blocks.take(36))
+          if whole then answer.map(_.payloadStatus.status) shouldBe Some(PayloadStatus.Valid)
+          else
+            again.followed(again.base.last)
+            killedAfter(writes + 1, again)
+        }
+      killedAfter(0, first)
+      // before the move, between any two of its batches, and after it
+      stoppedAt.toSet shouldBe Set(39, 38, 37, 36).map(BigInt(_))
+    }
+
+  it should "be refused as this node's fault when a record it needs is lost, and counted as one" taggedAs
+    (UnitTest, ConsensusTest) in {
+      import com.chipprbots.ethereum.blockchain.sync.EscalationTrigger
+      import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
+      val asked =
+        new java.util.concurrent.ConcurrentLinkedQueue[com.chipprbots.ethereum.db.storage.pathstate.EscalationKind]()
+      val watch = new EscalationWatch(
+        new EscalationTrigger(refusals = 2),
+        () => System.currentTimeMillis(),
+        kind => asked.add(kind): Unit,
+        (_, _) => ()
+      )
+      val proposing = new Proposing(escalation = Some(watch))
+      import proposing.*
+      followed(base.last)
+      on.source.update(
+        Seq(
+          DataSourceUpdateOptimized(
+            Namespaces.StateChangesetNamespace,
+            Seq(ChangesetStorage.undoKey(base.last.header.number.value, base.last.header.hash.value)),
+            Nil
+          )
+        )
+      )
+      // the first finds the record gone, and closes the state; the second finds it closed
+      (1 to 2).foreach { _ =>
+        choose(base(36)).map(_.payloadStatus.status) shouldBe Right(PayloadStatus.Syncing)
+        on.pathState.hasFailedClosed shouldBe true
+        on.reader.getBestBlockNumber shouldBe BigInt(39)
+      }
+      asked.toArray.toSeq shouldBe Seq(com.chipprbots.ethereum.db.storage.pathstate.EscalationKind.LocalFault)
+    }
+
+  // A node that synced with SNAP has no state below its pivot
+  it should "be answered too deep a reorg below the block a SNAP sync began the state at, and be followed down to it" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val proposing = new Proposing
+      import proposing.*
+      followed(base.last)
+      on.putAppState(
+        AppStateStorage.Keys.StateOrigin,
+        com.chipprbots.ethereum.db.storage.pathstate.StateAnchor.encode(refOf(base(30).header))
+      )
+      val before = on.everything
+      choose(base(29)).left.toOption.getOrElse("") should startWith(EngineApiService.TooDeepReorgPrefix)
+      on.everything shouldBe before
+      on.pathState.hasFailedClosed shouldBe false
+      followed(base(30))
+      on.holds(base(30).header, base.take(31))
+    }
+
+  // Between the Engine API's look and the move, which it does under the locks of the state
+  it should "leave the head on a block an import commits just before the move" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val proposing = new Proposing(writing = on => racingAt(on, 2)(on.imports(blocks(39))))
+      import proposing.*
+      followed(base.last)
+      choose(base(36), attributes = Some(insteadOf(base(37)))) shouldBe Right(
+        ForkchoiceUpdatedResponse(PayloadStatusV1(PayloadStatus.Valid, Some(base(36).header.hash.value)), None)
+      )
+      on.holds(blocks(39).header, blocks.take(40))
+      on.pathState.hasFailedClosed shouldBe false
+    }
+
+  it should "go back while the next payload is executed, which is followed after" taggedAs
+    (UnitTest, ConsensusTest) in {
+      lazy val proposing: Proposing =
+        new Proposing(writing =
+          on => racingAt(on, 2)(proposing.newPayload(blocks(39)).status shouldBe PayloadStatus.Valid)
+        )
+      import proposing.*
+      followed(base.last)
+      followed(base(36))
+      on.holds(base(36).header, base.take(37))
+      // its layer stood on the head that was left, and went with it: it is executed again when it is named (C4d part 3;
+      // the node waits for a recovery this short before it answers, B-1139)
+      choose(blocks(39)).map(_.payloadStatus.status) shouldBe Right(PayloadStatus.Syncing)
+      recovery.outcomes should have size 1
+      followed(blocks(39))
+      on.holds(blocks(39).header, blocks.take(40))
+    }
+
+  it should "be held to 32 blocks of the move itself, when the head goes up just before it" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val proposing = new Proposing(writing =
+        on =>
+          racingAt(on, 2) {
+            val up = blocks(38).header.hash.value
+            new ForkChoiceManager(on.reader, on.writer)
+              .applyForkChoiceState(
+                ForkChoiceState(up, ForkChoiceManager.ZeroHash, ForkChoiceManager.ZeroHash)
+              ) shouldBe
+              Right(())
+          }
+      )
+      import proposing.*
+      followed(base(33))
+      choose(base(5)) shouldBe Left(EngineApiService.TooDeepReorgPrefix + "reorg depth 33 exceeds limit 32")
+      on.holds(base.last.header, base)
+    }
+
+  // go-ethereum's forkchoiceLock: one made while another moves the head is made after it, not skipped
+  it should "be made after the fork choice under way, and both be followed" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val second = new java.util.concurrent.atomic.AtomicReference[java.util.concurrent.Future[Any]]()
+      val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+      lazy val proposing: Proposing =
+        new Proposing(writing =
+          on =>
+            racingAt(on, 2) {
+              second.set(pool.submit(() => proposing.choose(blocks(35)): Any))
+              // it has begun, and waits for this one
+              while !proposing.choices.hasWaiting do Thread.onSpinWait()
+            }
+        )
+      import proposing.*
+      try
+        followed(base.last)
+        followed(base(37))
+        second.get().get(60, java.util.concurrent.TimeUnit.SECONDS) shouldBe Right(
+          ForkchoiceUpdatedResponse(PayloadStatusV1(PayloadStatus.Valid, Some(blocks(35).header.hash.value)), None)
+        )
+        on.holds(blocks(35).header, blocks.take(36))
+        choices.getHeadBlockHash shouldBe Some(blocks(35).header.hash.value)
+      finally pool.shutdownNow(): Unit
+    }
+
+  it should "neither begin nor end a wait of an archive for its operator" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val archive = new ArchiveAndASideChain(sideBlocks = 1)
+      import archive.*
+      Seq(38, 34).foreach(at =>
+        choose(blocks(at), attributes = false).payloadStatus.status shouldBe PayloadStatus.Valid
+      )
+      on.holds(blocks(34).header, blocks.take(35))
+      holds.held shouldBe None
+      handedOn.isEmpty shouldBe true
     }
 
   it should "move the head down, and up again, on an archive" taggedAs

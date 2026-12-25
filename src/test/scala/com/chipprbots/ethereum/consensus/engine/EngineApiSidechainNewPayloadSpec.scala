@@ -227,7 +227,9 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
         .unsafeRunSync()
         .getOrElse(fail("forkchoiceUpdated answered an error"))
 
-    /** The canonical-head write itself — what forkchoiceUpdated calls once it adopts a head. */
+    /** The canonical-head write itself — what forkchoiceUpdated calls once it adopts a head — for heads the engine API
+      * does not move to (an ancestor of the canonical head).
+      */
     def makeHead(head: Block): Unit =
       forkChoiceManager.applyForkChoiceState(ForkChoiceState(head.hash.value, zero32, zero32)) shouldBe Right(())
 
@@ -374,8 +376,9 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
   "engine_forkchoiceUpdated to a lower head" should {
 
     "delete the index entries above an ancestor made the head" taggedAs (UnitTest, ConsensusTest) in new Setup:
-      // The canonical-head write itself: it must leave the index exactly the head's ancestry when the head it is given
-      // lies below the old one.
+      // The canonical-head write itself. engine_forkchoiceUpdated no longer moves the head to an ancestor (see
+      // "engine_forkchoiceUpdated to an ancestor of the canonical head"), but the write it calls must still leave the
+      // index exactly the head's ancestry when the head it is given lies below the old one.
       block2 // canonical genesis <- block1 <- block2, head block2
       makeHead(block1)
 
@@ -460,7 +463,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
       reportedBlockOf(tx1) shouldBe Some(head.hash.value)
 
       // Rewind: block2, the only block carrying tx1, is dropped. Through the canonical-head write itself, as
-      // A reorganisation to a sibling drops it the same way
+      // engine_forkchoiceUpdated no longer rewinds to an ancestor; a reorganisation to a sibling drops it the same way
       // (next case).
       makeHead(block1)
 
@@ -494,50 +497,49 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
       )
   }
 
-  /** B-1177. execution-apis paris.md engine_forkchoiceUpdatedV1 point 2 lets a client skip an update only for a VALID
-    * ancestor "of the latest known finalized block"; it said "of the head of canonical chain" before, and go-ethereum
-    * v1.16 skipped every one ("Ignoring beacon update to old head"), as these cases asserted. A proposer that takes a
-    * late block off the chain names its parent with payload attributes, and got no payload.
+  /** execution-apis paris.md engine_forkchoiceUpdatedV1 point 2, carried into V2/V3: "Client software MAY skip an
+    * update of the forkchoice state and MUST NOT begin a payload build process if forkchoiceState.headBlockHash
+    * references a VALID ancestor of the head of canonical chain … In the case of such an event, client software MUST
+    * return {payloadStatus: {status: VALID, latestValidHash: forkchoiceState.headBlockHash, validationError: null},
+    * payloadId: null}."
     *
-    * The unified layout's cases are HeadMoveOnTheChainSpec's, "A fork choice to an ancestor of the head".
+    * go-ethereum v1.16 — the version hive's engine simulator is built on — takes the skip ("Ignoring beacon update to
+    * old head"): it answers before the head, safe/finalized or payload building are touched.
+    *
+    * The defect: we rewound the head to the ancestor, deleting the index and the transaction lookups above it, and,
+    * given payload attributes, built a payload on it and returned its id.
     */
   "engine_forkchoiceUpdated to an ancestor of the canonical head" should {
 
-    "move the head back to it, with the index and the lookups" taggedAs (UnitTest, ConsensusTest) in new Setup:
+    "answer VALID for it with no payloadId, and leave the head, the index and the lookups alone" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new Setup:
       block2 // canonical genesis <- block1 <- block2, head block2
       val response: ForkchoiceUpdatedResponse = fcu(block1, withAttributes = false)
 
       response.payloadStatus shouldBe PayloadStatusV1(Valid, latestValidHash = Some(block1.hash.value))
       response.payloadId shouldBe None
-      blockchainReader.getBestBlockNumber shouldBe BigInt(1)
-      canonicalAt(2) shouldBe None
-      lookupOf(tx1) shouldBe None
-      // and up again
-      forkchoice(block2)
+      blockchainReader.getBestBlockNumber shouldBe BigInt(2)
       canonicalAt(2) shouldBe Some(block2.hash)
       lookupOf(tx1) shouldBe Some(block2.hash.value)
 
-    "begin a payload build on it, with payload attributes" taggedAs (UnitTest, ConsensusTest) in new Setup:
+    "not begin a payload build for it, even with payload attributes" taggedAs (UnitTest, ConsensusTest) in new Setup:
       block2
+      val poolReadsBefore = poolQueries.get
       val response: ForkchoiceUpdatedResponse = fcu(block1, withAttributes = true)
 
       response.payloadStatus shouldBe PayloadStatusV1(Valid, latestValidHash = Some(block1.hash.value))
-      response.payloadId should not be empty
-      engineApi.getPayload(response.payloadId.get).unsafeRunSync().map(_.header.parentHash) shouldBe Right(block1.hash)
-      blockchainReader.getBestBlockNumber shouldBe BigInt(1)
+      response.payloadId shouldBe None
+      withClue("a payload build begins by reading the pool: ")(poolQueries.get shouldBe poolReadsBefore)
+      blockchainReader.getBestBlockNumber shouldBe BigInt(2)
 
-    "skip it below the finalized block, and begin no build" taggedAs (UnitTest, ConsensusTest) in new Setup:
+    "treat genesis as such an ancestor too" taggedAs (UnitTest, ConsensusTest) in new Setup:
       block2
-      engineApi
-        .forkchoiceUpdated(ForkChoiceState(block2.hash.value, block1.hash.value, block1.hash.value), None)
-        .unsafeRunSync()
-        .map(_.payloadStatus.status) shouldBe Right(Valid)
-      val poolReadsBefore = poolQueries.get
       val response: ForkchoiceUpdatedResponse = fcu(Block(genesisHeader, BlockBody(Nil, Nil)), withAttributes = true)
 
       response.payloadStatus shouldBe PayloadStatusV1(Valid, latestValidHash = Some(genesisHeader.hash.value))
       response.payloadId shouldBe None
-      withClue("a payload build begins by reading the pool: ")(poolQueries.get shouldBe poolReadsBefore)
       blockchainReader.getBestBlockNumber shouldBe BigInt(2)
 
     "still build on the canonical head itself" taggedAs (UnitTest, ConsensusTest) in new Setup:

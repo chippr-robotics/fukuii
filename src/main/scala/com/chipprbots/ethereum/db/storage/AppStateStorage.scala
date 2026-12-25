@@ -91,6 +91,7 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
         Keys.StateLayout,
         Keys.StateChangesetPrunedTo,
         Keys.StateFinalized,
+        Keys.StateFollowedHead,
         Keys.StateFault,
         Keys.StateArchive,
         // what an archive waited for its operator's word on: this clear is what the word permitted
@@ -322,6 +323,7 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
         Keys.StateAnchor,
         Keys.StateOrigin,
         Keys.StateFinalized,
+        Keys.StateFollowedHead,
         Keys.StateChangesetPrunedTo,
         // the offline import that left the state without its undo depth (B-1145): there is no head to undo any more
         Keys.StateImportIncomplete,
@@ -373,6 +375,23 @@ class AppStateStorage(val dataSource: DataSource) extends TransactionalKeyValueS
     */
   private[storage] def putStateFinalized(block: pathstate.FinalizedBlock): DataSourceBatchUpdate =
     put(Keys.StateFinalized, pathstate.FinalizedBlock.encode(block))
+
+  /** The block the last move of the head that a consensus client's fork choice asked for left the head on (B-1177), by
+    * its hash; `None` before one was made. While it is the head, the consensus layer put the head there and may take it
+    * back to an ancestor; a head an import took past it is not one the consensus layer set.
+    *
+    * Every batch of such a move names the block that batch ends on, with the anchor: so it holds across a restart, and
+    * for a move stopped between two batches, whose fork choice is then made again.
+    *
+    * An addition to format 1 that raises no number (data-model 4.4): a build that does not know the key reads nothing
+    * else differently, and one that finds it stale or absent keeps the head until a fork choice to it is followed.
+    */
+  def getStateFollowedHead(): Option[ByteString] =
+    get(Keys.StateFollowedHead).map(v => ByteString(org.bouncycastle.util.encoders.Hex.decode(v)))
+
+  /** The update that sets [[getStateFollowedHead]]. It belongs in the batches of a fork choice's move of the head. */
+  def putStateFollowedHead(hash: ByteString): DataSourceBatchUpdate =
+    put(Keys.StateFollowedHead, org.bouncycastle.util.encoders.Hex.toHexString(hash.toArray))
 
   /** The block this datadir's state on the unified layout began at (spec 018 plan.md "C4b: the move core"): its
     * genesis, or the block a sync or an imported checkpoint left the state of. No state before it was ever here, so no
@@ -1591,6 +1610,7 @@ object AppStateStorage:
     val StateAnchor = com.chipprbots.ethereum.db.storage.pathstate.StateAnchor.Key
     val StateOrigin = "state.origin"
     val StateFinalized = "state.finalized"
+    val StateFollowedHead = "state.followed-head"
     val StateEscalationLast = com.chipprbots.ethereum.db.storage.pathstate.StateEscalation.Key
     val StateEscalationGivenUp = com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranches.Key
     val StateResetPending = com.chipprbots.ethereum.db.storage.pathstate.StateResetPending.Key

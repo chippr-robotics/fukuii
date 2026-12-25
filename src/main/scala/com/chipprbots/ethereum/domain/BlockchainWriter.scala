@@ -579,7 +579,9 @@ class BlockchainWriter(
                   s"the header of block ${chunk.head.show}, which a move of the head was planned through, is gone"
                 )
               )
-        Some(canonicalHeadUpdate(head, reader).batch)
+        val rows = canonicalHeadUpdate(head, reader).batch
+        // the head is where a fork choice put it, after any batch of its move (B-1177)
+        Some(if forkChoice then rows.and(appStateStorage.putStateFollowedHead(head.hash.value)) else rows)
       ,
       finalized,
       admit,
@@ -716,6 +718,11 @@ class BlockchainWriter(
 
   /** The finalized block the state on the unified layout is held to ([[PathStateStorage.finalizedBlock]]). */
   def finalizedOfTheState: Option[FinalizedBlock] = pathState.flatMap(_.finalizedBlock)
+
+  /** Whether the head at block `hash` is one a fork choice put there on the unified layout, and no import since
+    * ([[com.chipprbots.ethereum.db.storage.AppStateStorage.getStateFollowedHead]], B-1177).
+    */
+  def isSetByForkChoice(hash: ByteString): Boolean = appStateStorage.getStateFollowedHead().contains(hash)
 
   private def saveBlockNumberMapping(number: BigInt, hash: BlockHash): DataSourceBatchUpdate =
     blockNumberMappingStorage.put(number, hash.value)

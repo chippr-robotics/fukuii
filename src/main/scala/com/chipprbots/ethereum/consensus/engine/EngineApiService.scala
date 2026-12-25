@@ -1483,6 +1483,8 @@ class EngineApiService(
       // The head names a VALID ancestor of the canonical head: canonical at its height and below the best block (up to
       // the best block the index is the best block's ancestry, of executed or imported blocks).
       val headBehind = headHeader.filter(h => blockFullyStored && h.number.value < bestBlockNumber).map(behindTheHead)
+      val skippedBehind = headBehind.collect { case BehindTheHead.Skipped(why) => why }
+      val deepBehind = headBehind.collect { case BehindTheHead.TooDeep(why) => why }
 
       if !blockExistsByHash && !isGenesis then
         // Head unknown — client is still syncing to this head. Notify ForkChoiceManager
@@ -1534,7 +1536,7 @@ class EngineApiService(
           )
         EngineApiMetrics.recordForkchoiceUpdated("SYNCING")
         IO.pure(Right(ForkchoiceUpdatedResponse(payloadStatus = PayloadStatusV1(Syncing))))
-      else if headBehind.exists(_.skipped.isDefined) then
+      else if skippedBehind.isDefined then
         // The head names a VALID ancestor of the canonical head that the head is not moved back to: VALID, no payload,
         // and nothing touched (paris.md point 2: "MUST return {payloadStatus: {status: VALID, latestValidHash:
         // forkchoiceState.headBlockHash, validationError: null}, payloadId: null}").
@@ -1543,7 +1545,7 @@ class EngineApiService(
           headHeader.map(_.number.value).getOrElse(BigInt(-1)),
           hexOf(forkChoiceState.headBlockHash),
           bestBlockNumber,
-          headBehind.flatMap(_.skipped).getOrElse("")
+          skippedBehind.getOrElse("")
         )
         escalationWatch.foreach(_.headMoved())
         EngineApiMetrics.recordForkchoiceUpdated("VALID")
@@ -1555,12 +1557,9 @@ class EngineApiService(
             )
           )
         )
-      else if headBehind.exists(_.depth > EngineApiService.MaxHeadRewind) then
+      else if deepBehind.isDefined then
         // paris.md point 6: "MUST return -38006: Too deep reorg"; go-ethereum's bound on the same move (B-1177)
-        tooDeepReorg(
-          forkChoiceState.headBlockHash,
-          s"reorg depth ${headBehind.fold(BigInt(0))(_.depth)} exceeds limit ${EngineApiService.MaxHeadRewind}"
-        )
+        tooDeepReorg(forkChoiceState.headBlockHash, deepBehind.getOrElse(""))
       else if safeUnknown || finalizedUnknown then
         val msg = if safeUnknown then "unknown safe block hash" else "unknown finalized block hash"
         EngineApiMetrics.recordForkchoiceUpdated("INVALID")
@@ -1654,10 +1653,13 @@ class EngineApiService(
             // names, so this says nothing against the state: not told to the escalation watch. Nothing was moved.
             forkChoiceManager.forgetRefused(forkChoiceState.headBlockHash)
             tooDeepReorg(forkChoiceState.headBlockHash, reason)
-          case Left(refused) if stateHeldInPlace.isDefined && isNowAnAncestorOfTheHead(headHeader) =>
+          // not a fault of this node: that is refused and counted below, as for any other head
+          case Left(refused)
+              if stateHeldInPlace.isDefined && !refused.isInstanceOf[ForkChoiceManager.Refusal.LocalFault] &&
+                isNowAnAncestorOfTheHead(headHeader) =>
             // The head it names is a VALID ancestor of the canonical head, and the head was not moved back to it: the
-            // next block was committed in place since it was looked at (T145), the finalized block is above it, or the
-            // state takes no move. Answered as the branch above answers one that is skipped. No payload is built.
+            // next block was committed in place since it was looked at (T145), or the finalized block is
+            // above it. Answered as the branch above answers one that is skipped. No payload is built.
             log.info(
               "[ENGINE-API] forkchoiceUpdated names #{} {}, an ancestor of the head #{}, not moved back to ({}): head " +
                 "kept, no payload built",
@@ -1896,10 +1898,11 @@ class EngineApiService(
         case scala.util.control.NonFatal(e) =>
           log.error(s"[ENGINE-API] the head was not taken back from invalid head ${hexOf(head)}", e)
 
-  /** A VALID ancestor of the canonical head that a fork choice names (B-1177): how many blocks the head would come off,
-    * and why the head is not moved back to it, when it is not.
-    */
-  final private case class BehindTheHead(depth: BigInt, skipped: Option[String])
+  /** What is done with a fork choice to a VALID ancestor of the canonical head ([[behindTheHead]], B-1177). */
+  private enum BehindTheHead:
+    case MovedBack
+    case Skipped(why: String)
+    case TooDeep(why: String)
 
   /** What a fork choice to `ancestor`, a VALID ancestor of the canonical head, does.
     *
@@ -1910,36 +1913,32 @@ class EngineApiService(
     * finalized block". The point once said "of the head of canonical chain", go-ethereum v1.16 skipped every such
     * update ("Ignoring beacon update to old head"), and so did this method until B-1177.
     *
-    * It is skipped:
-    *   - below the finalized block this node knows, as go-ethereum skips it ("Skipping beacon update to finalized
-    *     ancestor"): strictly below, the finalized block itself is moved back to;
-    *   - when the canonical head is not the one the last fork choice followed set. The p2p import, or an import before
-    *     this start, took it there, and a consensus client that is behind (resyncing from an older checkpoint, say)
-    *     must not pull it down block by block while the import takes it up. go-ethereum has no such import; its check
-    *     in this place is `!Synced()` ("Ignoring beacon update to old head while syncing"), which a fork choice that
-    *     sets the head also ends.
+    * In go-ethereum's order:
+    *   - skipped below the finalized block this node knows ("Skipping beacon update to finalized ancestor"): strictly
+    *     below, the finalized block itself is moved back to;
+    *   - too deep, -38006, more than [[ForkChoiceManager.MaxHeadRewind]] blocks back, whoever set the head;
+    *   - skipped when no fork choice put the head where it is ([[BlockchainWriter.isSetByForkChoice]]). The p2p import
+    *     took it there, and a consensus client that is behind (resyncing from an older checkpoint, say) must not pull
+    *     it down block by block while the import takes it up. go-ethereum has no such import; its check in this place
+    *     is `!Synced()` ("Ignoring beacon update to old head while syncing").
+    *
+    * The hash layout, which is on its way out (spec 018 C8b), skips every one as before: its move holds no lock against
+    * an import from this look to its write.
     */
   private def behindTheHead(ancestor: BlockHeader): BehindTheHead =
-    val number = ancestor.number.value
-    val head = blockchainReader.getBestBlockHeader
-    val finalized = blockchainWriter.finalizedOfTheState
-      .map(_.number)
-      .orElse(
-        forkChoiceManager.getFinalizedBlockHash.flatMap(hash =>
-          blockchainReader.getBlockHeaderByHash(BlockHash(hash)).map(_.number.value)
-        )
-      )
-    BehindTheHead(
-      depth = head.fold(BigInt(0))(_.number.value - number),
-      skipped = finalized
-        .filter(number < _)
-        .map(at => s"below the finalized block #$at")
-        .orElse(
-          Option.when(!head.exists(h => forkChoiceManager.isTheHeadFollowed(h.hash.value)))(
-            "which is not a head that a fork choice set"
-          )
-        )
-    )
+    if stateHeldInPlace.isEmpty then BehindTheHead.Skipped("which the hash layout does not leave")
+    else
+      val number = ancestor.number.value
+      val head = blockchainReader.getBestBlockHeader
+      val depth = head.fold(BigInt(0))(_.number.value - number)
+      blockchainWriter.finalizedOfTheState.map(_.number).filter(number < _) match
+        case Some(finalized) => BehindTheHead.Skipped(s"below the finalized block #$finalized")
+        case None if depth > ForkChoiceManager.MaxHeadRewind => BehindTheHead.TooDeep(ForkChoiceManager.tooDeep(depth))
+        case None if !head.exists(h => blockchainWriter.isSetByForkChoice(h.hash.value)) =>
+          // another fork choice may have moved the head between the two reads: they are of one head, or read again
+          if blockchainReader.getBestBlockHeader.map(_.hash) != head.map(_.hash) then behindTheHead(ancestor)
+          else BehindTheHead.Skipped("which is not a head that a fork choice set")
+        case None => BehindTheHead.MovedBack
 
   /** -38006 (execution-apis paris.md engine_forkchoiceUpdatedV1 point 6): the head was not moved. */
   private def tooDeepReorg(head: ByteString, why: String): IO[Either[String, ForkchoiceUpdatedResponse]] =
@@ -4004,12 +4003,6 @@ object BlobGasUtils:
     BlobParams.fakeExponential(factor, numerator, denominator)
 
 object EngineApiService:
-
-  /** How many blocks a fork choice may take the head back to an ancestor of it: go-ethereum's default
-    * (`ethconfig.Defaults.EngineMaxReorgDepth`). Deeper is answered -38006 (B-1177). A move across a fork is bounded by
-    * the records kept (`state.reorg.max-depth`) and the finalized block, not by this.
-    */
-  private[engine] val MaxHeadRewind: Int = 32
 
   /** Marks an error `forkchoiceUpdated` returns as -38006, "Too deep reorg", as "ATTR:" marks one as -38003. */
   val TooDeepReorgPrefix: String = "TOO-DEEP-REORG:"
