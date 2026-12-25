@@ -38,19 +38,36 @@ frame runs the older body, one step per tail call, and asks again at each step.
   What the unwatched loop saves is the four `Option.foreach` hook calls, the level check and the
   `DebugTrace` lookup at each instruction.
 
-## One ProgramState copy per stack-only instruction
+## No ProgramState for a stack-only instruction (spec 039 S1)
 
-`ProgramState` is a 26-field case class and is copied at least once per instruction. `StackOnlyOp` (the
-arithmetic, comparison, bitwise, PUSH, DUP, SWAP, POP and JUMPDEST families, plus ConstOp) derives both
-`exec` and the fused `execAndSpendGas` from `nextStack` and `pcIncrement`. A new instruction whose only
-effect is on the stack and the pc should mix in `StackOnlyOp` rather than write
-`state.withStack(..).step()`: that is three copies, since `execute` then adds `spendGas`.
+`ProgramState` is a 28-field case class. Every instruction used to build at least one. Since spec 039 S1 its
+`pc` and `gas` are live, as its stack and memory are (spec 021), and an instruction that only changes the
+stack advances them on the state it runs on and returns that state:
 
-`ProgramState.stepWithStack` and `jumpWithStack` are, field for field,
-`withStack(s).step(n).spendGas(g)` and `withStack(s).goto(d).spendGas(g)` (`StackOnlyTransitionSpec`).
+- `StackOnlyOp` (the arithmetic, comparison, bitwise, PUSH, DUP, SWAP, POP and JUMPDEST families, plus
+  ConstOp), a taken JUMP, both non-error arms of JUMPI, and a successful DUPN, SWAPN or EXCHANGE;
+- through `ProgramState.advanceInPlace` and `jumpInPlace` only, last, after the stack effect and every check;
+- never on a path that halts: an error arm returns `withError(...)`, a copy.
+
+A `copy` snapshots `pc` and `gas`. So code that needs the pre-instruction values after `execute` reads them
+first (`VM.exec`'s watched loop does), a tracer never stores a state, and a test that executes on a state
+and then compares with it copies it first. The contract is
+`specs/039-evm-frame-hot-path/contracts/live-pc-gas.md`.
+
+A new instruction whose only effect is on the stack and the pc mixes in `StackOnlyOp`. One that can halt
+after `execute`'s checks (as JUMP can) calls the mutator on its non-error arm only, and is then a new caller:
+`LivePcGasRatchetSpec` lists the callers from the compiled classes and fails on a new one until it is added
+there, with rows in `InPlaceInstructionSpec`, after a review by beacon and forge. An instruction with a
+state-gas charge (EIP-8037) can never be one: `execute` rebuilds from the pre-instruction state on that arm.
+
+`StepDigestGoldenSpec` holds every instruction to what it did before spec 039: per-step and final-state
+digests of 677 programs on fifteen chains. It is the check to run after any change to `execute` or an
+instruction; `ExecPathEquivalenceSpec` shares `execute` between the two loops it compares and cannot see
+such a defect. The table is never regenerated to make a change pass.
 
 ## JIT: ProgramState's constructor must be inlined
 
+This matters for the instructions that still build a state (memory, storage, calls, logs, every halt).
 Compiled on its own, `ProgramState.<init>` is ~6 KB of machine code: each reference store carries a G1
 barrier. That is over `InlineSmallCode` (2500), so C2 calls it out of line from every copy site
 (`-XX:+PrintInlining`: "already compiled into a big method"). hive's `fukuii.sh` passes

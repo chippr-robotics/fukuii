@@ -17,7 +17,7 @@
 - [x] T004 [US2] `StepDigestGoldenSpec` and its table: the `ExecPathEquivalenceSpec` corpus on every chain, a Stinger era, halting rows for every in-place instruction, overflow rows (FR-001, FR-002) — `forge`
 - [x] T005 [US2] ETH rows: Amsterdam state-gas shortfall and refill, block-access recording at an out-of-gas, 7702-delegated targets, the Amsterdam opcodes — `beacon`
 - [x] T006 [US2] Mutation evidence: at least three deliberate defects each fail named rows; `src/main` restored
-- [ ] T007 [US2] `formatCheck`, changelog fragment, spec index regenerated, PR into `staging`, merge on green CI
+- [x] T007 [US2] `formatCheck`, changelog fragment, spec index regenerated, PR into `staging`, merge on green CI
 
 ## Phase 3: Slice S1 — live `pc` and gas (User Story 1)
 

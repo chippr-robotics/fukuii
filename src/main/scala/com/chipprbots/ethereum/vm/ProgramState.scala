@@ -62,7 +62,11 @@ object ProgramState:
   * @param env
   *   program constants
   * @param gas
-  *   current gas for the execution
+  *   current gas for the execution. LIVE since spec 039 S1, as `pc` is: an instruction that only changes the stack
+  *   advances both in place (`advanceInPlace`, `jumpInPlace`) and returns this same state, so no state is built for
+  *   it. A `copy` reads both when it is made, so it is a snapshot of them: code that needs the pre-instruction `pc` or
+  *   `gas` after `execute` reads them, or copies the state, first (specs/039-evm-frame-hot-path/contracts/live-pc-gas.md).
+  *   Nothing but those two methods assigns either (`LivePcGasRatchetSpec`).
   * @param world
   *   world state
   * @param addressesToDelete
@@ -103,12 +107,12 @@ object ProgramState:
 case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     vm: VM[W, S],
     env: ExecEnv,
-    gas: BigInt,
+    var gas: BigInt,
     world: W,
     addressesToDelete: Set[Address],
     stack: Stack = Stack.empty(),
     memory: Memory = Memory.empty,
-    pc: Int = 0,
+    var pc: Int = 0,
     returnData: ByteString = ByteString.empty,
     gasRefund: BigInt = 0,
     internalTxs: Vector[InternalTransaction] = Vector.empty,
@@ -309,15 +313,26 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
   def goto(i: Int): ProgramState[W, S] =
     copy(pc = i)
 
-  /** `step(pcIncrement).spendGas(gasSpent)`, built as one copy instead of two: the whole transition of an instruction
-    * that only changes the stack (in place) and moves the program counter (see `StackOnlyOp` in OpCode.scala).
+  /** `step(pcIncrement).spendGas(gasSpent)` without a new state: the whole transition of an instruction that only
+    * changes the stack (in place) and moves the program counter (see `StackOnlyOp` in OpCode.scala). It assigns `pc`
+    * and `gas` and returns THIS state (spec 039 S1).
+    *
+    * Only for a path that does not halt, and last on it: after the stack effect and every check, both of which read
+    * the `pc` and `gas` from before the instruction (contracts/live-pc-gas.md §2, §3). An error path returns
+    * `withError(...)`, a copy, and leaves this state's `pc` and `gas` as they were.
     */
-  def stepAndSpendGas(pcIncrement: Int, gasSpent: BigInt): ProgramState[W, S] =
-    copy(pc = pc + pcIncrement, gas = gas - gasSpent)
+  private[vm] def advanceInPlace(pcIncrement: Int, gasSpent: BigInt): ProgramState[W, S] =
+    pc = pc + pcIncrement
+    gas = gas - gasSpent
+    this
 
-  /** `goto(dest).spendGas(gasSpent)`, built as one copy: a JUMP or JUMPI that is taken. */
-  def jumpAndSpendGas(dest: Int, gasSpent: BigInt): ProgramState[W, S] =
-    copy(pc = dest, gas = gas - gasSpent)
+  /** `goto(dest).spendGas(gasSpent)` without a new state: a JUMP or JUMPI that is taken. Same rules as
+    * `advanceInPlace`.
+    */
+  private[vm] def jumpInPlace(dest: Int, gasSpent: BigInt): ProgramState[W, S] =
+    pc = dest
+    gas = gas - gasSpent
+    this
 
   /** This state with `stack` installed in place of the frame's live stack: the VM's tracer snapshot, and tests. */
   def withStack(stack: Stack): ProgramState[W, S] =

@@ -79,12 +79,29 @@ class WordStackAllocationSpec extends AnyFunSuite:
       round += 1
     best
 
-  /** Runs `ops` in order, each on `st` (whose stack every step shares once the stack is in place). */
-  private def sequence(st: PS, ops: Array[OpCode]): Call = _ =>
+  /** Runs `ops` in order, each on `st` (whose stack every step shares once the stack is in place).
+    *
+    * Since spec 039 S1 these instructions also advance `st`'s own `pc` and gas, so each pass first puts both back to
+    * what `st` had when the sequence was built: PUSH32 then reads the same immediate and the gas never runs out. The
+    * rewind is one `BigInt` subtraction, the same in the measured sequence and in its JUMPDEST baseline.
+    */
+  private def sequence(st: PS, ops: Array[OpCode]): Call =
+    val (pc0, gas0) = (st.pc, st.gas)
+    _ =>
+      st.jumpInPlace(pc0, st.gas - gas0)
+      var last: AnyRef = st
+      var k = 0
+      while k < ops.length do
+        last = ops(k).execute(st)
+        k += 1
+      last
+
+  /** The same, the way every step ran before spec 039 S1: on a copy of the state. */
+  private def copying(st: PS, ops: Array[OpCode]): Call = _ =>
     var last: AnyRef = st
     var k = 0
     while k < ops.length do
-      last = ops(k).execute(st)
+      last = ops(k).execute(st.copy())
       k += 1
     last
 
@@ -116,6 +133,9 @@ class WordStackAllocationSpec extends AnyFunSuite:
       assumeMeasurable()
       val st = state(osaka, osakaHeader, operands(operandWords*), gas = 1_000_000_000L, code = code)
       val before = words(st.stack)
+      // Built here, before any step: each remembers the pc and gas `st` starts with and rewinds to them on every pass.
+      val run = sequence(st, ops.toArray)
+      val baseline = sequence(st, Array.fill[OpCode](ops.size)(JUMPDEST))
       // One pass, step by step, before measuring (S3 review M4): every step succeeds, and the step before the last
       // leaves its result on top, one word deeper than the operands (SWAP1 leaves the depth as it is).
       for (op, k) <- ops.zipWithIndex do
@@ -126,8 +146,6 @@ class WordStackAllocationSpec extends AnyFunSuite:
           val depth = if op == SWAP1 then before.size else before.size + 1
           assert(st.stack.size == depth, s"$name: $op left ${st.stack.size} words, expected $depth")
       assert(words(st.stack) == before, s"$name's sequence must leave the stack as it found it")
-      val run = sequence(st, ops.toArray)
-      val baseline = sequence(st, Array.fill[OpCode](ops.size)(JUMPDEST))
       val excess = pairedExcess(run, baseline, Ops, rounds = 4)
       info(f"$name (${ops.mkString(", ")}): $excess%.1f bytes per sequence over as many JUMPDESTs")
       assert(
@@ -138,6 +156,29 @@ class WordStackAllocationSpec extends AnyFunSuite:
       assert(excess > -NoAllocation, f"$name: excess $excess%.1f, the baseline is not comparable")
       assert(words(st.stack) == before)
     }
+
+  // Spec 039 SC-004: an instruction that only changes the stack builds no ProgramState. The same four steps on a copy
+  // of the state each (what every step did before S1) must cost at least four states more than in place; a state is
+  // well over 100 bytes, and the bound asks for 64 a step so that it does not depend on the JVM's object layout.
+  test("stack-only instructions and a taken JUMP build no ProgramState", VMTest, AllocationTest) {
+    assumeMeasurable()
+    // PUSH1 5, DUP1, POP, JUMP to the JUMPDEST at 5: four steps that leave the stack as they found it
+    val code = ByteString(PUSH1.code, 0x05, DUP1.code, POP.code, JUMP.code, JUMPDEST.code)
+    val ops = Array[OpCode](PUSH1, DUP1, POP, JUMP)
+    val st = state(osaka, osakaHeader, operands(Wide), gas = 1_000_000_000L, code = code)
+    val pass = sequence(st, ops)
+    for k <- 0 until 3 do
+      val out = pass(k).asInstanceOf[PS]
+      assert(out eq st, "each step returns the state it ran on")
+      assert(out.error.isEmpty && out.pc == 5 && st.stack.size == 1, s"pc ${out.pc}, ${out.error}, ${st.stack.size} words")
+    // back to pc 0 for the copies, which all start where `st` is
+    st.jumpInPlace(0, BigInt(0))
+    val copied = bytesPerCall(copying(st, ops), Ops)
+    assert(st.pc == 0 && st.stack.size == 1, "the copying passes leave the state they copy where it was")
+    val inPlace = bytesPerCall(pass, Ops)
+    info(f"four steps: $inPlace%.1f bytes in place, $copied%.1f bytes on a copy each")
+    assert(copied - inPlace >= 64.0 * ops.length, f"in place $inPlace%.1f, on copies $copied%.1f")
+  }
 
   test("the harness sees a word allocated per call", VMTest) {
     assumeMeasurable()

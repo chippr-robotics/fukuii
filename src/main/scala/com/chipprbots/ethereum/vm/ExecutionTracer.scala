@@ -63,7 +63,8 @@ trait ExecutionTracer:
 
   /** Called before each opcode executes, with the state it runs on: where go-ethereum's tracers see an opcode
     * (`OnOpcode`), before any frame it opens. A structLog step is ordered from here (B-026). `state.stack` is the live
-    * pre-step stack: read it during the call, never mutate or retain it.
+    * pre-step stack: read it during the call, never mutate or retain it. `state` itself is the frame's live state: the
+    * instruction may advance its `pc` and `gas` in place (spec 039 S1), so read both here and do not keep the state.
     */
   def onStepStart[W <: WorldStateProxy[W, S], S <: Storage[S]](opCode: OpCode, state: ProgramState[W, S]): Unit = ()
 
@@ -79,6 +80,10 @@ trait ExecutionTracer:
     * the pre-execution view of everything but the memory; its stack is a snapshot the tracer may keep. nextState's
     * stack is live and valid only during the call. Both states' memory is the live post-step buffer: read
     * `nextState.memory` through `copyOut`, never `prevState.memory` (memory rule 2 above).
+    *
+    * `prevState` is a copy and keeps the pre-step `pc` and `gas`. `nextState` may be the frame's live state, whose `pc`
+    * and `gas` the next instruction advances in place (spec 039 S1): read what is needed during the call and never
+    * store a state (`LivePcGasRatchetSpec`).
     */
   def onStep[W <: WorldStateProxy[W, S], S <: Storage[S]](
       opCode: OpCode,
