@@ -67,7 +67,7 @@ class FastSyncBranchResolverActorSpec
 
   "FastSyncBranchResolver" - {
     "fetch headers from the new master peer" - {
-      "the chain is repaired from the first request to the new master pair and then the last two blocks are removed" taggedAs (
+      "the common block is found from the first request to the new master peer" taggedAs (
         UnitTest,
         SyncTest
       ) in new TestSetup:
@@ -120,7 +120,7 @@ class FastSyncBranchResolverActorSpec
       "this node's blocks above the common block are discarded under the import lock, after an import that holds it" taggedAs (
         UnitTest,
         SyncTest
-      ) in new TestSetup:
+      ) in new TestSetup with EphemOnTheHashLayout:
         implicit override lazy val system: ActorSystem = self.system.classicSystem
         implicit override lazy val ioRuntime: IORuntime = IORuntime.global
 
@@ -208,7 +208,7 @@ class FastSyncBranchResolverActorSpec
         blockchainReader.getBlockHeaderByNumber(blocksSaved.last.number.value).map(_.hash) shouldBe
           Some(blocksSaved.last.hash)
 
-      "The chain is repaired doing binary searching with the new master peer and then remove the last invalid blocks" - {
+      "the common block is found by a binary search with the new master peer" - {
         "highest common block is in the middle" taggedAs (UnitTest, SyncTest) in new TestSetup:
           implicit override lazy val system: ActorSystem = self.system.classicSystem
           implicit override lazy val ioRuntime: IORuntime = IORuntime.global
@@ -680,7 +680,7 @@ class FastSyncBranchResolverActorSpec
         stopController(resolver)
         response.masterPeer shouldBe heavyPeer
 
-      "the unified layout keeps the peer with the highest block" taggedAs (UnitTest, SyncTest) in new HashLayoutSetup:
+      "the unified layout keeps the peer with the highest block" taggedAs (UnitTest, SyncTest) in new ServedSetup:
         val ours: List[Block] = BlockHelpers.generateChain(6, BlockHelpers.genesis)
         val theirs: List[Block] = ours :++ BlockHelpers.generateChain(2, ours.last)
         saveBlocks(ours)
@@ -696,7 +696,7 @@ class FastSyncBranchResolverActorSpec
   }
 
   /** Peers that serve the headers asked for from their own chain, by number, as a peer does. */
-  trait HashLayoutSetup extends TestSetup:
+  trait ServedSetup extends TestSetup:
     implicit override lazy val system: ActorSystem = self.system.classicSystem
     implicit override lazy val ioRuntime: IORuntime = IORuntime.global
 
@@ -784,6 +784,12 @@ class FastSyncBranchResolverActorSpec
       resolver ! StartBranchResolver
       resolver
 
+  /** The resolver with a discard guard, which `BlockImporter` gives it on the hash layout alone: the discard deletes
+    * from the index of blocks by number, which the unified layout's writer refuses. Goes with that layout (spec 018
+    * C8b).
+    */
+  trait HashLayoutSetup extends ServedSetup with EphemOnTheHashLayout
+
   trait TestSetup extends EphemBlockchainTestSetup with TestSyncConfig with TestSyncPeers:
 
     // The whole resolution, not one request: a cold JVM's first resolution (class loading, the first logger, the
@@ -833,10 +839,9 @@ class FastSyncBranchResolverActorSpec
         fastSync: ActorRef,
         networkPeerManager: ActorRef,
         blacklist: Blacklist,
-        // the hash layout's guard, with no floor and no weighing: the search as it always was
-        discardGuard: Option[FastSyncBranchResolverActor.DiscardGuard] = Some(
-          FastSyncBranchResolverActor.DiscardGuard(deepestCommonBlock = 0, heavier = None, importLock = ImportLock())
-        )
+        // none, as BlockImporter gives on the unified layout: the common block is found and answered, and no block is
+        // taken off this node's chain. The hash layout's guard, which discards, is `HashLayoutSetup`'s.
+        discardGuard: Option[FastSyncBranchResolverActor.DiscardGuard] = None
     ): TypedActorRef[FastSyncBranchResolverActor.Command] =
       self.testKit.spawn(
         FastSyncBranchResolverActor(
