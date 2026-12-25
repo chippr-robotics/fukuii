@@ -2976,19 +2976,17 @@ final private class BlockImporterLogic(
     }.size
 
   /** Check if a block's transactions touch any contract whose code is missing from local storage. Returns the codeHash
-    * of the first missing contract found.
+    * of the first missing contract found. The accounts are read from the state the block is executed on, its parent's,
+    * by the parent's header: a block that failed is not stored, and its number may name a block of another branch.
     */
   private def findMissingContractCode(block: Block): Option[ByteString] =
-    // Use the parent block number — execution starts from the parent's state root.
-    // The failing block hasn't been imported yet, so its state root doesn't exist locally.
-    val parentBlockNumber = block.header.number - 1
+    lazy val parent = blockchainReader.getBlockHeaderByHash(block.header.parentHash)
     block.body.transactionList.iterator
       .flatMap { stx =>
         stx.tx.receivingAddress.flatMap { address =>
           try
-            // Look up the account directly via blockchainReader
-            blockchainReader
-              .getAccount(blockchainReader.getBestBranch, address, parentBlockNumber.value)
+            parent
+              .flatMap(blockchainReader.accountAt(_, address))
               .flatMap { account =>
                 if account.codeHash != Account.EmptyCodeHash then
                   evmCodeStorage.get(account.codeHash.value) match
@@ -3005,9 +3003,9 @@ final private class BlockImporterLogic(
           catch
             case ex: Exception =>
               log.warning(
-                "Failed to check contract code for {} at block {}: {}",
+                "Failed to check contract code for {} in the parent state of block {}: {}",
                 address,
-                parentBlockNumber,
+                block.header.number,
                 ex.getMessage
               )
               None
