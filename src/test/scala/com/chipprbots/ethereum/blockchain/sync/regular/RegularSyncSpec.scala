@@ -132,7 +132,8 @@ class RegularSyncSpec
       // how many blocks the fetcher holds ready, where not the default (B-300 g)
       readyBlocks: Option[Int] = None,
       // false: this node has no header at the common block
-      lcaHeaderStored: Boolean = true
+      lcaHeaderStored: Boolean = true,
+      deepBranchPeers: BlockImporter.DeepBranchPeers = new BlockImporter.DeepBranchPeers
   ) extends Fixture:
     // the branches told to the escalation as out of reach, by an adapter that records them, and who held the import
     // lock as each was (B-300 g)
@@ -208,7 +209,8 @@ class RegularSyncSpec
         None,
         recordingReorgState,
         exhausts = exhausts,
-        importLock = importLock
+        importLock = importLock,
+        deepBranchPeers = deepBranchPeers
       ),
       s"$name-fork-recovery-importer"
     )
@@ -437,8 +439,20 @@ class RegularSyncSpec
   /** An importer on the unified state layout whose every import of block 15 fails as an invalid block: the importer
     * starts the fork recovery itself (B-300).
     */
-  abstract class ImportThatKeepsFailingOnTheUnifiedLayout(name: String)
-      extends ForkRecoveryOnTheUnifiedLayout(name, recoveryStarted = false):
+  abstract class ImportThatKeepsFailingOnTheUnifiedLayout(
+      name: String,
+      refusal: Option[ReorgTooDeep] = None,
+      readyBlocks: Option[Int] = None,
+      lcaHeaderStored: Boolean = true,
+      deepBranchPeers: BlockImporter.DeepBranchPeers = new BlockImporter.DeepBranchPeers
+  ) extends ForkRecoveryOnTheUnifiedLayout(
+        name,
+        refusal,
+        recoveryStarted = false,
+        readyBlocks = readyBlocks,
+        lcaHeaderStored = lcaHeaderStored,
+        deepBranchPeers = deepBranchPeers
+      ):
     // a block of another chain at height 15: one of this node's own is dropped from a batch before it is imported
     val failing: Block =
       val own = testBlocks.find(_.number.value == 15).get
@@ -478,6 +492,14 @@ class RegularSyncSpec
       val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30)
       while imports.get() <= before && System.nanoTime() < deadline do Thread.onSpinWait()
       imports.get() shouldBe before + 1
+
+    /** As often as a fork recovery is started at, each import ended before the next, and the last maybe not. */
+    def failUntilARecovery(): Unit =
+      (1 to 4).foreach { _ =>
+        failOnce()
+        toTheFetcher()
+      }
+      failOnce()
 
   /** What the importer's on-demand fetch writes through, on the unified layout (spec 018 C5b): it records every call
     * and answers `outcome`. The rules that make a write safe (state lock, anchor compare-and-set, the reach of the
@@ -2177,6 +2199,98 @@ class RegularSyncSpec
           nothingMoved()
           testKit.stop(importer)
       )
+
+      // herald (#2500): the latch above is for a recovery that was made. Where every peer is passed over none is, and
+      // the fork was then not looked at again, not even once the peers were to be asked again
+      "resolve the same fork once a peer is no longer passed over, where every one was as it was first met, on the unified state layout" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in {
+        val clock = new java.util.concurrent.atomic.AtomicReference[FiniteDuration](1.hour)
+        val peers = new BlockImporter.DeepBranchPeers(now = () => clock.get)
+        sync(
+          new ImportThatKeepsFailingOnTheUnifiedLayout("passed-over", deepBranchPeers = peers):
+            private val higher = handshakedPeers.map((peer, info) => peer -> info.copy(maxBlockNumber = BigInt(100)))
+            higher.keys.foreach(peers.passOver(_, 1.second, BlockImporter.PeerPassedOverFor))
+            networkPeerManager.setAutoPilot(
+              new AutoPilot:
+                def run(sender: ActorRef, msg: Any): AutoPilot = msg match
+                  case cmd: GetHandshakedPeersCmd =>
+                    cmd.replyTo ! HandshakedPeers(higher)
+                    this
+                  case _ => this
+            )
+            def goesOnFromTheHead(): Unit =
+              val _ = importerFetcher.fishForSpecificMessage(willArrive) {
+                case m: BlockFetcher.InvalidateBlocksFrom if m.fromBlock == capturedBest + 1 => m
+              }
+
+            // the resolver is the node's own: it finds no peer to ask, twice
+            (1 to 2).foreach { _ =>
+              failUntilARecovery()
+              goesOnFromTheHead()
+            }
+            // the peers are to be asked again: the same block starts a recovery that asks one
+            clock.updateAndGet(_ + BlockImporter.PeerPassedOverFor + 1.second)
+            while networkPeerManager.msgAvailable do networkPeerManager.receiveOne(Duration.Zero)
+            failUntilARecovery()
+            networkPeerManager.fishForSpecificMessage(willArrive) {
+              case NetworkPeerManagerActor.SendMessageCmd(message, to) if higher.keys.exists(_.id == to) =>
+                message.underlyingMsg
+            } shouldBe a[ETHPackets.GetBlockHeaders]
+            importer ! BlockImporter.BranchResolverMsg(
+              FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            )
+            importerFetcher.fishForSpecificMessage(willArrive) {
+              case m: BlockFetcher.InvalidateBlocksFrom if m.fromBlock == lca + 1 => m
+            }
+            nothingMoved()
+            testKit.stop(importer)
+        )
+      }
+
+      // The other ends of a recovery that weigh no branch: the block that fails again starts another
+      for (what, found, refusal, readyBlocks, lcaHeaderStored) <- Seq[
+          (String, Boolean, Option[ReorgTooDeep], Option[Int], Boolean)
+        ](
+          ("no common block was found", false, None, None, true),
+          ("this node has no header at the common block", true, None, None, false),
+          // its headers are asked of a peer that does not answer
+          ("the branch is longer than the fetcher holds ready", true, None, Some(4), true),
+          (
+            "the branch leaves the chain below the records",
+            true,
+            Some(new ReorgTooDeep(ReorgRefusal.Deep, "below what the records reach")),
+            None,
+            true
+          )
+        )
+      do
+        s"make another fork recovery for a block that fails again where $what, on the unified state layout" taggedAs (
+          UnitTest,
+          SyncTest
+        ) in sync(
+          new ImportThatKeepsFailingOnTheUnifiedLayout(
+            s"not-judged-${what.hashCode.toHexString}",
+            refusal,
+            readyBlocks,
+            lcaHeaderStored
+          ):
+            private val noCommonBlock = FastSyncBranchResolverActor.BranchResolutionFailed.noCommonBlock
+            private val resolved = FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            failUntilARecovery()
+            toTheFetcher()
+            importer ! BlockImporter.BranchResolverMsg(if found then resolved else noCommonBlock)
+            failUntilARecovery()
+            toTheFetcher()
+            // only a recovery that runs acts on a resolver's answer
+            importer ! BlockImporter.BranchResolverMsg(noCommonBlock)
+            importerFetcher
+              .fishForSpecificMessage(willArrive) { case m: BlockFetcher.InvalidateBlocksFrom => m }
+              .fromBlock shouldBe BigInt(1)
+            nothingMoved()
+            testKit.stop(importer)
+        )
 
       // B-300 (forge): the import that starts a recovery sends the fetcher back to the block that failed as it ends,
       // and its end clears the branch being resolved; an answer acted on before that would be undone by both

@@ -316,6 +316,14 @@ class BranchHeadersFetchSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     ends.get shouldBe Vector(BranchHeadersFetch.End.Invalid, BranchHeadersFetch.End.Invalid)
   }
 
+  // herald (#2497): what the shared generator gives is sent to peers elsewhere, and its state follows from it
+  it should "take the header whose seal is checked from no generator a peer can foresee" taggedAs UnitTest in {
+    def picks(): Seq[Int] =
+      scala.util.Random.setSeed(1L)
+      Seq.fill(4)(BranchHeadersFetch.Progress().pick(1 << 30))
+    picks() should not be picks()
+  }
+
   it should "not count the time a seal takes against the peer" taggedAs UnitTest in {
     val headers = branch(2)
     val slow = new java.util.concurrent.CountDownLatch(1)
@@ -379,12 +387,16 @@ class BranchHeadersFetchSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     peers.passedOver(a) shouldBe None
     peers.passOver(a, held = 1.second, least = 15.minutes)
     peers.passedOver(a) shouldBe Some(15.minutes)
-    peers.passOver(b, held = 40.minutes, least = 15.minutes)
+    peers.passOver(b, held = 10.minutes, least = 15.minutes)
+    peers.passedOver(b) shouldBe Some(20.minutes)
+    peers.passOver(b, held = 40.minutes, least = 1.minute)
+    peers.passedOver(b) shouldBe Some(30.minutes)
     now = 15.minutes
     peers.passedOver(a) shouldBe None
-    peers.passedOver(b) shouldBe Some(65.minutes)
+    // twice 40 minutes, and 30 at most
+    peers.passedOver(b) shouldBe Some(15.minutes)
     // the same node on another connection
-    peers.passedOver(peer("b again", b.nodeId)) shouldBe Some(65.minutes)
+    peers.passedOver(peer("b again", b.nodeId)) shouldBe Some(15.minutes)
     // a few are remembered, the one passed over longest ago dropped first
     peers.passOver(a, 1.second, 15.minutes)
     peers.passOver(peer("c"), 1.second, 15.minutes)
