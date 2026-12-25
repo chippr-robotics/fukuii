@@ -4609,3 +4609,14 @@ a branch is followed by itself, under a cap in bytes. Below the records, and ove
   and only they show it. No block of it is ever asked for.
 - **Real headers** (F4): Mordor's blocks 5 on, with their difficulties and seals, are followed off a lighter chain by the
   rules of a Mordor node, and refused with one seal or one difficulty altered.
+
+## C8a part (b): what its gates are, and when they run (2026-12-24)
+
+- **T276's live subset has not run.** The Mordor and Hoodi ranges and the short head-follow run with the final gates: the
+  user's instruction, relayed by the coordinating session, is to hold node runs until the builds are complete. T276 and
+  T277 stay open until then.
+- **`run-eg12.sh`'s "no copy at the hand-off" check could no longer fail**: it counted `[PATH-PUBLISH]` lines, and no code
+  writes one after this part. It now requires the `[HANDOFF] sample done` line. The recorded runs of C7 were made with the
+  old check, on builds that could still write the line.
+- **The storage trie's memory bound is tested again.** `StorageRangeCoordinatorSpec` checked it on `SnapHashTrie`, which
+  this part deletes; the case now checks `SnapPathTrie`, by the number of nodes only the commit writes.

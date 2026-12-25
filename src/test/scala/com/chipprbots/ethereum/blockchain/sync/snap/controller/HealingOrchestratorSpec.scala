@@ -153,7 +153,6 @@ private[snap] class StubHealingOrchestratorState(
   def isPoSChain: Boolean = posChain
   var headerChainCheck: HeaderChainCheck = HeaderChainCheck.LinkOnly
   def ec: ExecutionContext = ExecutionContext.parasitic
-  var trieNodesCachedInMemory: Boolean = false
 
   // SnapSharedState
   var pivotBlock: Option[BigInt] = None
@@ -297,7 +296,6 @@ class HealingOrchestratorSpec extends ScalaTestWithActorTestKit(ManualTime.confi
 
     h.module.healRepegNoRootAttempts shouldBe 0
     h.module.trieNodeHealingCoordinator.isDefined shouldBe true
-    h.module.mptStorageRequests.toSeq shouldBe Seq(pivot)
     h.module.snapServerSchedulerStarts shouldBe 1
     val effects = h.effects()
     spawnedNames(effects) shouldBe Seq("trie-node-healing-coordinator-3")
@@ -306,7 +304,6 @@ class HealingOrchestratorSpec extends ScalaTestWithActorTestKit(ManualTime.confi
       case Seq(s: ChildSpawn.Healing) => s
       case other                      => fail(s"expected one healing spawn, got $other")
     spawn.stateRoot shouldBe root.value
-    (spawn.mptStorage should be).theSameInstanceAs(h.module.mptStorage)
     spawn.walkLocalOnly.exists(_ eq h.module.healingWalkLocalOnly) shouldBe true
     withClue("spec 022 D5, T038b: production works the excluded set, and a restart finds the current root: ") {
       spawn.excludedAccounts shouldBe true
@@ -724,9 +721,9 @@ class HealingOrchestratorSpec extends ScalaTestWithActorTestKit(ManualTime.confi
     h.module.completions shouldBe 0
   }
 
-  // #1555 fix (b): under the Path scheme a lazy hand-off with the pivot root absent can only fail the Path publish, so
-  // HealingRootUnservable re-pegs (as unservable) instead. Hash scheme: the hand-off is unchanged.
-  it should "re-peg instead of handing off when the heal root is unservable and absent under the Path scheme" taggedAs UnitTest in {
+  // #1555 fix (b): a lazy hand-off with the pivot root absent can only fail the hand-off's sample, so HealingRootUnservable
+  // re-pegs (as unservable) instead.
+  it should "re-peg instead of handing off when the heal root is unservable and absent" taggedAs UnitTest in {
     val h = new Harness()
     h.module.pathNodeStorageOpt = Some(new PathNodeStorage(EphemDataSource()))
     h.module.pivotBlock = Some(pivot)
@@ -735,20 +732,8 @@ class HealingOrchestratorSpec extends ScalaTestWithActorTestKit(ManualTime.confi
     h.call(_.stateHealingArms(HealingRootUnservable(root.value)))
 
     h.module.completions shouldBe 0
-    h.module.refreshes.toSeq shouldBe Seq(("heal root absent locally (Path scheme, lazy hand-off blocked)", true, true))
+    h.module.refreshes.toSeq shouldBe Seq(("heal root absent locally (lazy hand-off blocked)", true, true))
     h.module.appStateStorage.getSnapSyncPivotBlock() shouldBe None
-  }
-
-  it should "anchor and hand off to lazy healing when the heal root is unservable under the Hash scheme" taggedAs UnitTest in {
-    val h = new Harness()
-    h.module.pivotBlock = Some(pivot)
-    h.module.stateRoot = Some(root)
-
-    h.call(_.stateHealingArms(HealingRootUnservable(root.value)))
-
-    h.module.completions shouldBe 1
-    h.module.refreshes shouldBe empty
-    h.module.appStateStorage.getSnapSyncPivotBlock() shouldBe Some(pivot)
   }
 
   it should "anchor the in-memory pivot and hand off to lazy healing when healing is abandoned" taggedAs UnitTest in {

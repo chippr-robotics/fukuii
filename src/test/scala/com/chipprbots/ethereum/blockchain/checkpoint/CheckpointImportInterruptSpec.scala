@@ -37,6 +37,7 @@ import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.AppStateStorage.Keys
 import com.chipprbots.ethereum.db.storage.Namespaces
+import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pruning.ArchivePruning
 import com.chipprbots.ethereum.domain.BlockchainWriter
@@ -267,12 +268,17 @@ class CheckpointImportInterruptSpec
     peer.serveFrom.set(Some(trie.served))
     val controller: TestProbe[SNAPSyncController.Command] = createTestProbe[SNAPSyncController.Command]()
     val cleanRoot = new AtomicReference[ByteString]()
+    // What the import left, at its positions: on the unified layout the importer's sink puts it there itself.
+    val positions: PathNodeStorage = HealingTrieFixtures.positionsOf(
+      stateTries.getBackingStorage(header.blockHeader.number.value),
+      trie.root.hash
+    )
     val coordinator: ActorRef[TrieNodeHealingCoordinator.Command] = HealingTrieFixtures.spawnCoordinator(
       stateRoot = trie.root.hash,
       networkPeerManager = peer.ref,
       requestTracker =
         new SNAPRequestTracker()(using CheckpointImportInterruptSpec.this.system.classicSystem.scheduler),
-      mptStorage = stateTries.getBackingStorage(header.blockHeader.number.value),
+      pathNodeStorageOpt = Some(positions),
       batchSize = 16,
       snapSyncController = controller.ref,
       movingRootDeltaHeal = true,
@@ -288,7 +294,7 @@ class CheckpointImportInterruptSpec
       case _                                       => FishingOutcomes.continueAndIgnore
     }
     withClue("it asked for what the import never wrote: ")(peer.autoRequests should not be empty)
-    trie.nodes.foreach(n => withClue(s"${n.label}: ")(holds(n.hash) shouldBe true))
+    trie.nodes.foreach(n => withClue(s"${n.label}: ")(HealingTrieFixtures.holdsNode(positions, n.hash) shouldBe true))
     withClue("that clean walk is what may stamp the marker: ")(cleanRoot.get() shouldBe trie.root.hash)
     testKit.stop(coordinator)
     testKit.stop(peer.ref)

@@ -29,7 +29,6 @@ export LC_ALL=C
 #
 #   backing-mpt, readonly-mpt   Blockchain's two: the store of a block number, and a buffer over the store
 #   backing, readonly           StateStorage's two, the same
-#   bulk-load                   the store without its per-node undo rows
 #   stage-block                 the staged write of a block
 #   prefetch-reader             a reader for the prefetch of a block
 #   node-by-hash                one node, by its hash
@@ -47,7 +46,7 @@ export LC_ALL=C
 # it; and since a map is often called `storage` too, it looks only in files that name a store or a trie
 # (scope_of). The proof that nothing reads by hash alone is the track's last slice, which deletes the read;
 # until then this is a tripwire on the shapes the code uses today.
-NAMES="backing-mpt readonly-mpt backing readonly bulk-load stage-block prefetch-reader node-by-hash get-by-hash multi-get raw-nodes raw-store snap-store store-handed storage-mpt visit-hash trie-of store-built"
+NAMES="backing-mpt readonly-mpt backing readonly stage-block prefetch-reader node-by-hash get-by-hash multi-get raw-nodes raw-store snap-store store-handed storage-mpt visit-hash trie-of store-built"
 
 # What a type argument is made of, brackets aside. `trie-of` takes type arguments nested two deep, and a `(` straight
 # after them: `MerklePatriciaTrie[Address, Account](root, store)` is a trie being built, and
@@ -60,7 +59,6 @@ regex_of() {
     readonly-mpt)    echo '\bgetReadOnlyMptStorage\b' ;;
     backing)         echo '\bgetBackingStorage\b' ;;
     readonly)        echo '\bgetReadOnlyStorage\b' ;;
-    bulk-load)       echo '\bgetBulkLoadStorage\b' ;;
     stage-block)     echo '\bstageBlock(State)?(Apart)?\(' ;;
     prefetch-reader) echo '\bprefetchReader\(' ;;
     node-by-hash)    echo '\bgetMptNodeByHash\b|\bgetNode\(' ;;

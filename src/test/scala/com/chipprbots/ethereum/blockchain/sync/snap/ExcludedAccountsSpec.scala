@@ -51,9 +51,9 @@ final private class ScanFailingDataSource extends EphemDataSource(Map.empty):
     if limit > 1 then pageReads += 1
     super.scanRangeLimit(ns, from, to, limit)
 
-/** Spec 022 T029 (Path) and T030 (Hash), amended FR-005 and FR-006: an account whose storage or code was left
-  * incomplete never looks complete to healing. It is recorded durably, reached from the current root and completed
-  * before completion is declared, whatever made it incomplete and however the root moves.
+/** Spec 022 T029 (T030 was the Hash scheme's, deleted with it by spec 018 C8a), amended FR-005 and FR-006: an account
+  * whose storage or code was left incomplete never looks complete to healing. It is recorded durably, reached from the
+  * current root and completed before completion is declared, whatever made it incomplete and however the root moves.
   *
   * Fixture: two accounts, `acct0` over a two-slot storage trie and `acct1` over a one-slot one.
   * {{{
@@ -70,8 +70,6 @@ class ExcludedAccountsSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
 
   implicit private val classicSystem: org.apache.pekko.actor.ActorSystem = system.classicSystem
   implicit private val actorTestKit: ActorTestKit = testKit
-
-  private val Schemes = Seq(StorageScheme.Path, StorageScheme.Hash)
 
   private val rest0: Array[Byte] = (0 until 63).map(i => ((i * 5 + 1) % 16).toByte).toArray
   private val rest1: Array[Byte] = (0 until 63).map(i => ((i * 3 + 7) % 16).toByte).toArray
@@ -106,7 +104,6 @@ class ExcludedAccountsSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
     )
 
   final private class Rig(
-      val scheme: StorageScheme,
       val trie: Trie,
       absent: Set[String],
       excluded: Seq[ExcludedAccount],
@@ -125,12 +122,10 @@ class ExcludedAccountsSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
       stateRoot = trie.root.hash,
       networkPeerManager = peer.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = if scheme == StorageScheme.Hash then hashStore else new TestMptStorage(),
       batchSize = 16,
       snapSyncController = controller.ref,
       healingWriterEcOverride = Some(ec),
-      storageScheme = scheme,
-      pathNodeStorageOpt = Option.when(scheme == StorageScheme.Path)(pns),
+      pathNodeStorageOpt = Some(pns),
       movingRootDeltaHeal = true,
       evmCodeStorage = Some(codes),
       excludedStore = Some(progress)
@@ -138,8 +133,7 @@ class ExcludedAccountsSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
     peer.coordinator.set(coordinator)
 
     def seed(nodes: Seq[Placed]): Unit =
-      if scheme == StorageScheme.Hash then PathHealPresenceFixtures.seedHash(hashStore, nodes)
-      else PathHealPresenceFixtures.seedPath(pns, nodes)
+      PathHealPresenceFixtures.seedPath(pns, nodes)
 
     def start(): Unit =
       coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(trie.root.hash)
@@ -153,11 +147,7 @@ class ExcludedAccountsSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
     def serve(t: Trie): Unit = peer.serveFrom.set(Some(t.served))
 
     def onDisk(n: Placed): Boolean =
-      if scheme == StorageScheme.Hash then
-        try
-          hashStore.get(n.hash.toArray); true
-        catch case _: Exception => false
-      else readAtPath(pns, n).map(ByteString(_)).contains(n.encoded)
+      readAtPath(pns, n).map(ByteString(_)).contains(n.encoded)
 
     /** Mailbox barrier, four deep: a message sent before the call, the check it sends, and what those send. */
     def settle(): Unit =
@@ -220,10 +210,9 @@ class ExcludedAccountsSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
     ("rejected for a root mismatch", ExcludedReason.StorageRootMismatch, true)
   )
 
-  private def storageRig(scheme: StorageScheme, reason: ExcludedReason, staleRoot: Boolean): Rig =
+  private def storageRig(reason: ExcludedReason, staleRoot: Boolean): Rig =
     val trie = fixture()
     val rig = new Rig(
-      scheme,
       trie,
       absent = Set("s0", "s0b"),
       excluded = Seq(ExcludedAccount(a0, reason, claimedStorageRoot = trie("s0").hash))
@@ -234,7 +223,7 @@ class ExcludedAccountsSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
 
   for (name, reason, stale) <- StorageReasons do
     "A healing coordinator on Path" should s"delete the positions on the key of an account $name, heal it from the root and only then complete (T029)" taggedAs UnitTest in {
-      val rig = storageRig(StorageScheme.Path, reason, stale)
+      val rig = storageRig(reason, stale)
       rig.start()
       withClue("every position on the key is gone, in one write: ") {
         readAtPath(rig.pns, rig.trie("root")) shouldBe None
@@ -259,21 +248,6 @@ class ExcludedAccountsSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
       withClue("the entry left once the account was complete: ")(rig.progress.hasExcluded shouldBe false)
     }
 
-    "A healing coordinator on Hash" should s"seed the storage root of an account $name, resolved against the current root, and only then complete (T030)" taggedAs UnitTest in {
-      val rig = storageRig(StorageScheme.Hash, reason, stale)
-      rig.serve(rig.trie)
-      rig.peerAvailable()
-      rig.start() // the rebuild walk stays queued on the writer executor
-      rig.settle()
-      withClue("the seed goes out without any walk having run: ")(rig.requested should contain(rig.trie("s0").pathset))
-      withClue("no completion while the entry stands: ")(
-        rig.seen() should not contain SNAPSyncController.StateHealingComplete
-      )
-      rig.awaitComplete()
-      rig.trie.nodes.foreach(n => withClue(s"${n.label} on disk: ")(rig.onDisk(n) shouldBe true))
-      withClue("the entry left once the account was complete: ")(rig.progress.hasExcluded shouldBe false)
-    }
-
   // B-080 (T061a, not proven live): the partial download of an abandoned account left more than its leaf. Here it also
   // wrote the root of the storage trie and one child, and never the other child, so on Path the trie has a node present
   // over an absent one. The heal start deletes the account trie positions on the key and no storage position, so this
@@ -281,7 +255,6 @@ class ExcludedAccountsSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
   "A healing coordinator on Path" should "heal the absent child of a storage root the partial download did write, before it lets the account go (T029)" taggedAs UnitTest in {
     val trie = fixture()
     val rig = new Rig(
-      StorageScheme.Path,
       trie,
       absent = Set("s0b"),
       excluded = Seq(ExcludedAccount(a0, ExcludedReason.StorageAbandoned, claimedStorageRoot = trie("s0").hash))
@@ -311,216 +284,196 @@ class ExcludedAccountsSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
     withClue("the entry left once the account was complete: ")(rig.progress.hasExcluded shouldBe false)
   }
 
-  for scheme <- Schemes do
-    "A healing coordinator" should s"not complete over a clean walk while a bytecode the download gave up on is missing, on $scheme (T029, T030)" taggedAs UnitTest in {
-      val rig =
-        new Rig(
-          scheme,
-          fixture(withCode = true),
-          absent = Set.empty,
-          Seq(ExcludedAccount(codeHash, ExcludedReason.CodeMissing))
-        )
-      rig.start()
-      rig.drive()
-      val before = rig.seen()
-      withClue("the code is asked for: ")(before should contain(SNAPSyncController.HealedCodeHashes(Seq(codeHash))))
-      withClue("no completion, however clean the trie: ")(
-        before should not contain SNAPSyncController.StateHealingComplete
-      )
-      rig.codes.put(codeHash, code).commit()
-      rig.coordinator ! TrieNodeHealingCoordinator.HealedCodeStored(Seq(codeHash))
-      rig.awaitComplete()
-      rig.progress.hasExcluded shouldBe false
-    }
-
-    it should s"resolve an entry recorded before a re-peg against the new root, and not stall past the next re-peg, on $scheme (T030)" taggedAs UnitTest in {
-      val oldTrie = PathHealPresenceFixtures.storageTrieOld()
-      val newTrie = PathHealPresenceFixtures.storageTrieNew()
-      val rig = new Rig(scheme, oldTrie, absent = Set("sRoot", "sLeaf1"), excluded = Nil)
-      rig.seed(Seq(newTrie.root)) // the new root's leaf is on disk too: it is the storage below it that is missing
-      rig.start() // the old root's walk is queued: the re-peg overtakes it
-      rig.progress.recordExcluded(
-        Seq(
-          ExcludedAccount(
-            PathHealPresenceFixtures.accountHash,
-            ExcludedReason.StorageAbandoned,
-            claimedStorageRoot = oldTrie("sRoot").hash
-          )
-        )
-      )
-      rig.serve(newTrie) // a peer at the new root: the old storage root is not served any more
-      rig.peerAvailable()
-      rig.coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(newTrie.root.hash)
-      val reached =
-        if scheme == StorageScheme.Path then newTrie // the old walk's batch is dropped: its position is another root's
-        else
-          // The bound, on Hash (T051a, forge F1): the old walk's batch is queued, since most of what such a walk finds the
-          // new root needs too. What only the old root holds no peer at the new root serves, so it holds completion...
-          rig.awaitOnDisk(newTrie("sRoot")) // the new root's own work is done, so all that is left is the old root's
-          val stats = createTestProbe[HealingStatistics]()
-          rig.coordinator ! TrieNodeHealingCoordinator.HealingGetProgress(stats.ref)
-          val left = stats.receiveMessage(30.seconds)
-          withClue("what only the old root holds is still owed: ")((left.pendingTasks + left.activeTasks) should be > 0)
-          withClue("and holds completion: ")(rig.seen() should not contain SNAPSyncController.StateHealingComplete)
-          // ... until the next re-peg clears it.
-          val next = PathHealPresenceFixtures.storageTrie("path-heal-presence/storage/slot1-next")
-          rig.seed(Seq(next.root))
-          rig.serve(next)
-          rig.coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(next.root.hash)
-          next
-      rig.awaitComplete()
-      Seq("sRoot", "sLeaf0", "sLeaf1").foreach(l => withClue(s"$l on disk: ")(rig.onDisk(reached(l)) shouldBe true))
-      rig.progress.hasExcluded shouldBe false
-    }
-
-    it should s"complete over an entry whose account the current root does not hold, and keep it dormant, on $scheme" taggedAs UnitTest in {
-      val trie = PathHealPresenceFixtures.storageTrieOld()
-      val gone = ByteString(Array.fill(32)(0x7a.toByte))
-      val rig = new Rig(scheme, trie, absent = Set.empty, Seq(ExcludedAccount(gone, ExcludedReason.StorageSkipped)))
-      rig.serve(trie)
-      rig.peerAvailable()
-      rig.start()
-      rig.awaitComplete()
-      rig.progress.hasExcluded shouldBe false
-      withClue("a later root may hold it again (hunter W2): ") {
-        rig.progress.excludedPage(None, 10).map(e => (e.subject, e.dormant)) shouldBe Seq((gone, true))
-      }
-    }
-
-    // T055, FR-017: what the last pass to end left, since a count of the set would read the store at each tick.
-    it should s"report at each tick how many entries the last pass left, on $scheme" taggedAs UnitTest in {
-      val trie = PathHealPresenceFixtures.storageTrieOld()
-      val gone = ByteString(Array.fill(32)(0x7a.toByte))
-      val rig = new Rig(scheme, trie, absent = Set.empty, Seq(ExcludedAccount(gone, ExcludedReason.StorageSkipped)))
-      rig.serve(trie)
-      rig.peerAvailable()
-      rig.start()
-      rig.awaitComplete()
-      rig.coordinator ! TrieNodeHealingCoordinator.HealingBlockedTick
-      rig.settle()
-      com.chipprbots.ethereum.metrics.Metrics
-        .get()
-        .registry
-        .find("snap.heal.excluded.accounts")
-        .gauge()
-        .value() shouldBe 1d
-    }
-
-    // Spec 022 review W-1: on a live chain a re-peg comes every 14 to 26 minutes and heals the spine. Neither a re-peg nor
-    // that heal is a blocker shrinking, so the count goes on through both.
-    it should s"count idle minutes across a re-peg and a heal, and hand off, when only code blocks, on $scheme (W-1)" taggedAs UnitTest in {
-      val rig = new Rig(
-        scheme,
+  "A healing coordinator" should s"not complete over a clean walk while a bytecode the download gave up on is missing (T029, T030)" taggedAs UnitTest in {
+    val rig =
+      new Rig(
         fixture(withCode = true),
         absent = Set.empty,
         Seq(ExcludedAccount(codeHash, ExcludedReason.CodeMissing))
       )
-      rig.start()
-      rig.drive()
-      val half = TrieNodeHealingCoordinator.MaxBlockedTicks / 2
-      def ticks(n: Int): Unit =
-        (1 to n).foreach(_ => rig.coordinator ! TrieNodeHealingCoordinator.HealingBlockedTick)
-        rig.drive()
-      ticks(half)
-      val next = fixture(withCode = true, acct1Nonce = 3L)
-      rig.serve(next)
-      rig.coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(next.root.hash)
-      rig.peerAvailable()
-      rig.awaitOnDisk(next("root"))
-      rig.seen() should not contain SNAPSyncController.StateHealingAbandoned
-      ticks(TrieNodeHealingCoordinator.MaxBlockedTicks - half)
-      val end = rig.seen()
-      end should contain(SNAPSyncController.StateHealingAbandoned)
-      end should not contain SNAPSyncController.StateHealingComplete
-      rig.progress.hasExcludedCode shouldBe true
-    }
+    rig.start()
+    rig.drive()
+    val before = rig.seen()
+    withClue("the code is asked for: ")(before should contain(SNAPSyncController.HealedCodeHashes(Seq(codeHash))))
+    withClue("no completion, however clean the trie: ")(
+      before should not contain SNAPSyncController.StateHealingComplete
+    )
+    rig.codes.put(codeHash, code).commit()
+    rig.coordinator ! TrieNodeHealingCoordinator.HealedCodeStored(Seq(codeHash))
+    rig.awaitComplete()
+    rig.progress.hasExcluded shouldBe false
+  }
 
-    // Spec 022 round 2 review A (beacon W-1b): at each re-peg a dormant entry is seen over the absent new root, promoted,
-    // then demoted once the root is written. That is no blocker shrinking.
-    it should s"hand off a stuck code hash across three re-pegs with a dormant entry going up and down, on $scheme" taggedAs UnitTest in {
-      val gone = ByteString(Array.fill(32)(0x7a.toByte))
-      val rig = new Rig(
-        scheme,
-        fixture(withCode = true),
-        absent = Set.empty,
-        Seq(
-          ExcludedAccount(codeHash, ExcludedReason.CodeMissing),
-          ExcludedAccount(gone, ExcludedReason.StorageSkipped, dormant = true)
+  it should s"resolve an entry recorded before a re-peg against the new root, and not stall past the next re-peg (T030)" taggedAs UnitTest in {
+    val oldTrie = PathHealPresenceFixtures.storageTrieOld()
+    val newTrie = PathHealPresenceFixtures.storageTrieNew()
+    val rig = new Rig(oldTrie, absent = Set("sRoot", "sLeaf1"), excluded = Nil)
+    rig.seed(Seq(newTrie.root)) // the new root's leaf is on disk too: it is the storage below it that is missing
+    rig.start() // the old root's walk is queued: the re-peg overtakes it
+    rig.progress.recordExcluded(
+      Seq(
+        ExcludedAccount(
+          PathHealPresenceFixtures.accountHash,
+          ExcludedReason.StorageAbandoned,
+          claimedStorageRoot = oldTrie("sRoot").hash
         )
       )
-      rig.start()
-      rig.drive()
-      def ticks(n: Int): Unit =
-        (1 to n).foreach(_ => rig.coordinator ! TrieNodeHealingCoordinator.HealingBlockedTick)
-        rig.drive()
-      val window = TrieNodeHealingCoordinator.MaxBlockedTicks / 3 - 1
-      Seq(3L, 4L, 5L).foreach { nonce =>
-        ticks(window)
-        val next = fixture(withCode = true, acct1Nonce = nonce)
-        rig.serve(next)
-        rig.coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(next.root.hash)
-        rig.peerAvailable()
-        rig.awaitOnDisk(next("root"))
-        withClue("not before its 30 idle minutes: ") {
-          rig.seen() should not contain SNAPSyncController.StateHealingAbandoned
-        }
-      }
-      ticks(TrieNodeHealingCoordinator.MaxBlockedTicks - 3 * window)
-      val end = rig.seen()
-      end should contain(SNAPSyncController.StateHealingAbandoned)
-      end should not contain SNAPSyncController.StateHealingComplete
-      rig.progress.hasExcludedCode shouldBe true
-    }
+    )
+    rig.serve(newTrie) // a peer at the new root: the old storage root is not served any more
+    rig.peerAvailable()
+    rig.coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(newTrie.root.hash)
+    // The old walk's batch is dropped: its position is another root's.
+    rig.awaitComplete()
+    Seq("sRoot", "sLeaf0", "sLeaf1").foreach(l => withClue(s"$l on disk: ")(rig.onDisk(newTrie(l)) shouldBe true))
+    rig.progress.hasExcluded shouldBe false
+  }
 
-    it should s"count idle minutes across a re-peg and a heal, and abandon, when the set cannot be read, on $scheme (W-1)" taggedAs UnitTest in {
-      val source = new ScanFailingDataSource
-      val rig = new Rig(scheme, fixture(), absent = Set.empty, excluded = Nil, progressSource = source)
-      source.failing = true
-      rig.start()
+  it should s"complete over an entry whose account the current root does not hold, and keep it dormant" taggedAs UnitTest in {
+    val trie = PathHealPresenceFixtures.storageTrieOld()
+    val gone = ByteString(Array.fill(32)(0x7a.toByte))
+    val rig = new Rig(trie, absent = Set.empty, Seq(ExcludedAccount(gone, ExcludedReason.StorageSkipped)))
+    rig.serve(trie)
+    rig.peerAvailable()
+    rig.start()
+    rig.awaitComplete()
+    rig.progress.hasExcluded shouldBe false
+    withClue("a later root may hold it again (hunter W2): ") {
+      rig.progress.excludedPage(None, 10).map(e => (e.subject, e.dormant)) shouldBe Seq((gone, true))
+    }
+  }
+
+  // T055, FR-017: what the last pass to end left, since a count of the set would read the store at each tick.
+  it should s"report at each tick how many entries the last pass left" taggedAs UnitTest in {
+    val trie = PathHealPresenceFixtures.storageTrieOld()
+    val gone = ByteString(Array.fill(32)(0x7a.toByte))
+    val rig = new Rig(trie, absent = Set.empty, Seq(ExcludedAccount(gone, ExcludedReason.StorageSkipped)))
+    rig.serve(trie)
+    rig.peerAvailable()
+    rig.start()
+    rig.awaitComplete()
+    rig.coordinator ! TrieNodeHealingCoordinator.HealingBlockedTick
+    rig.settle()
+    com.chipprbots.ethereum.metrics.Metrics
+      .get()
+      .registry
+      .find("snap.heal.excluded.accounts")
+      .gauge()
+      .value() shouldBe 1d
+  }
+
+  // Spec 022 review W-1: on a live chain a re-peg comes every 14 to 26 minutes and heals the spine. Neither a re-peg nor
+  // that heal is a blocker shrinking, so the count goes on through both.
+  it should s"count idle minutes across a re-peg and a heal, and hand off, when only code blocks (W-1)" taggedAs UnitTest in {
+    val rig = new Rig(
+      fixture(withCode = true),
+      absent = Set.empty,
+      Seq(ExcludedAccount(codeHash, ExcludedReason.CodeMissing))
+    )
+    rig.start()
+    rig.drive()
+    val half = TrieNodeHealingCoordinator.MaxBlockedTicks / 2
+    def ticks(n: Int): Unit =
+      (1 to n).foreach(_ => rig.coordinator ! TrieNodeHealingCoordinator.HealingBlockedTick)
       rig.drive()
-      rig.coordinator ! TrieNodeHealingCoordinator.HealingCheckCompletion
+    ticks(half)
+    val next = fixture(withCode = true, acct1Nonce = 3L)
+    rig.serve(next)
+    rig.coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(next.root.hash)
+    rig.peerAvailable()
+    rig.awaitOnDisk(next("root"))
+    rig.seen() should not contain SNAPSyncController.StateHealingAbandoned
+    ticks(TrieNodeHealingCoordinator.MaxBlockedTicks - half)
+    val end = rig.seen()
+    end should contain(SNAPSyncController.StateHealingAbandoned)
+    end should not contain SNAPSyncController.StateHealingComplete
+    rig.progress.hasExcludedCode shouldBe true
+  }
+
+  // Spec 022 round 2 review A (beacon W-1b): at each re-peg a dormant entry is seen over the absent new root, promoted,
+  // then demoted once the root is written. That is no blocker shrinking.
+  it should s"hand off a stuck code hash across three re-pegs with a dormant entry going up and down" taggedAs UnitTest in {
+    val gone = ByteString(Array.fill(32)(0x7a.toByte))
+    val rig = new Rig(
+      fixture(withCode = true),
+      absent = Set.empty,
+      Seq(
+        ExcludedAccount(codeHash, ExcludedReason.CodeMissing),
+        ExcludedAccount(gone, ExcludedReason.StorageSkipped, dormant = true)
+      )
+    )
+    rig.start()
+    rig.drive()
+    def ticks(n: Int): Unit =
+      (1 to n).foreach(_ => rig.coordinator ! TrieNodeHealingCoordinator.HealingBlockedTick)
       rig.drive()
-      val half = TrieNodeHealingCoordinator.MaxBlockedTicks / 2
-      def ticks(n: Int): Unit =
-        (1 to n).foreach(_ => rig.coordinator ! TrieNodeHealingCoordinator.HealingBlockedTick)
-        rig.drive()
-      ticks(half)
-      val next = fixture(acct1Nonce = 3L)
+    val window = TrieNodeHealingCoordinator.MaxBlockedTicks / 3 - 1
+    Seq(3L, 4L, 5L).foreach { nonce =>
+      ticks(window)
+      val next = fixture(withCode = true, acct1Nonce = nonce)
       rig.serve(next)
       rig.coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(next.root.hash)
       rig.peerAvailable()
       rig.awaitOnDisk(next("root"))
-      rig.seen() should not contain SNAPSyncController.StateHealingAbandoned
-      ticks(TrieNodeHealingCoordinator.MaxBlockedTicks - half)
-      val end = rig.seen()
-      end should contain(SNAPSyncController.StateHealingAbandoned)
-      end should not contain SNAPSyncController.StateHealingComplete
+      withClue("not before its 30 idle minutes: ") {
+        rig.seen() should not contain SNAPSyncController.StateHealingAbandoned
+      }
     }
+    ticks(TrieNodeHealingCoordinator.MaxBlockedTicks - 3 * window)
+    val end = rig.seen()
+    end should contain(SNAPSyncController.StateHealingAbandoned)
+    end should not contain SNAPSyncController.StateHealingComplete
+    rig.progress.hasExcludedCode shouldBe true
+  }
 
-    it should s"not complete while the excluded set cannot be read, complete once it can, and hand off after 30 minutes of it, on $scheme (P3)" taggedAs UnitTest in {
-      val source = new ScanFailingDataSource
-      val rig = new Rig(scheme, fixture(), absent = Set.empty, excluded = Nil, progressSource = source)
-      source.failing = true
-      rig.start()
+  it should s"count idle minutes across a re-peg and a heal, and abandon, when the set cannot be read (W-1)" taggedAs UnitTest in {
+    val source = new ScanFailingDataSource
+    val rig = new Rig(fixture(), absent = Set.empty, excluded = Nil, progressSource = source)
+    source.failing = true
+    rig.start()
+    rig.drive()
+    rig.coordinator ! TrieNodeHealingCoordinator.HealingCheckCompletion
+    rig.drive()
+    val half = TrieNodeHealingCoordinator.MaxBlockedTicks / 2
+    def ticks(n: Int): Unit =
+      (1 to n).foreach(_ => rig.coordinator ! TrieNodeHealingCoordinator.HealingBlockedTick)
       rig.drive()
-      rig.coordinator ! TrieNodeHealingCoordinator.HealingCheckCompletion
-      rig.drive()
-      withClue("an unreadable set keeps the gate shut: ")(
-        rig.seen() should not contain SNAPSyncController.StateHealingComplete
-      )
-      (1 to TrieNodeHealingCoordinator.MaxBlockedTicks).foreach { _ =>
-        rig.coordinator ! TrieNodeHealingCoordinator.HealingBlockedTick
-      }
-      rig.settle()
-      val atFallback = rig.seen()
-      withClue("the fallback is the abandonment, never a completion: ") {
-        atFallback should contain(SNAPSyncController.StateHealingAbandoned)
-        atFallback should not contain SNAPSyncController.StateHealingComplete
-      }
-      source.failing = false
-      rig.coordinator ! TrieNodeHealingCoordinator.HealingBlockedTick // the tick tries again
-      rig.awaitComplete()
+    ticks(half)
+    val next = fixture(acct1Nonce = 3L)
+    rig.serve(next)
+    rig.coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(next.root.hash)
+    rig.peerAvailable()
+    rig.awaitOnDisk(next("root"))
+    rig.seen() should not contain SNAPSyncController.StateHealingAbandoned
+    ticks(TrieNodeHealingCoordinator.MaxBlockedTicks - half)
+    val end = rig.seen()
+    end should contain(SNAPSyncController.StateHealingAbandoned)
+    end should not contain SNAPSyncController.StateHealingComplete
+  }
+
+  it should s"not complete while the excluded set cannot be read, complete once it can, and hand off after 30 minutes of it (P3)" taggedAs UnitTest in {
+    val source = new ScanFailingDataSource
+    val rig = new Rig(fixture(), absent = Set.empty, excluded = Nil, progressSource = source)
+    source.failing = true
+    rig.start()
+    rig.drive()
+    rig.coordinator ! TrieNodeHealingCoordinator.HealingCheckCompletion
+    rig.drive()
+    withClue("an unreadable set keeps the gate shut: ")(
+      rig.seen() should not contain SNAPSyncController.StateHealingComplete
+    )
+    (1 to TrieNodeHealingCoordinator.MaxBlockedTicks).foreach { _ =>
+      rig.coordinator ! TrieNodeHealingCoordinator.HealingBlockedTick
     }
+    rig.settle()
+    val atFallback = rig.seen()
+    withClue("the fallback is the abandonment, never a completion: ") {
+      atFallback should contain(SNAPSyncController.StateHealingAbandoned)
+      atFallback should not contain SNAPSyncController.StateHealingComplete
+    }
+    source.failing = false
+    rig.coordinator ! TrieNodeHealingCoordinator.HealingBlockedTick // the tick tries again
+    rig.awaitComplete()
+  }
 
   "The excluded gate" should "keep the deletes of a heal start atomic per account: every position of the key in one batch" taggedAs UnitTest in {
     val trie = fixture()
@@ -535,11 +488,9 @@ class ExcludedAccountsSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
       stateRoot = trie.root.hash,
       networkPeerManager = new ScriptedPeer(testKit).ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       batchSize = 16,
       snapSyncController = controller.ref,
       healingWriterEcOverride = Some(new ManualExecutionContext),
-      storageScheme = StorageScheme.Path,
       pathNodeStorageOpt = Some(pns),
       movingRootDeltaHeal = true,
       excludedStore = Some(progress)
@@ -561,7 +512,7 @@ class ExcludedAccountsSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
   }
 
   "The blocked tick" should "not count while a fetch is in flight: that is the stagnation paths' business" taggedAs UnitTest in {
-    val rig = storageRig(StorageScheme.Hash, ExcludedReason.StorageAbandoned, staleRoot = false)
+    val rig = storageRig(ExcludedReason.StorageAbandoned, staleRoot = false)
     rig.peerAvailable()
     rig.start() // the seed goes out, and nobody answers it
     withClue("the seed is in flight: ")(rig.peer.manual.receiveMessages(1, 30.seconds) should have size 1)
@@ -576,7 +527,6 @@ class ExcludedAccountsSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
   it should "not read the whole set again every minute of a walk once a pass has found nothing to do" taggedAs UnitTest in {
     val source = new ScanFailingDataSource
     val rig = new Rig(
-      StorageScheme.Hash,
       fixture(withCode = true),
       absent = Set.empty,
       Seq(ExcludedAccount(codeHash, ExcludedReason.CodeMissing)),
@@ -595,7 +545,6 @@ class ExcludedAccountsSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
   // nearly fill the window, so a walk does not stop the count. The gate acts when the walk ends.
   it should "count while a walk runs, and hand off when it ends" taggedAs UnitTest in {
     val rig = new Rig(
-      StorageScheme.Hash,
       fixture(withCode = true),
       absent = Set.empty,
       Seq(ExcludedAccount(codeHash, ExcludedReason.CodeMissing))

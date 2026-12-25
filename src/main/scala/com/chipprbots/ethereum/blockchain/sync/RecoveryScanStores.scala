@@ -14,7 +14,7 @@ import com.chipprbots.ethereum.mpt.NibblePath
   *
   * On the unified layout (`positions` is defined) the state is the anchor's rows, read directly by position and judged
   * against each parent ([[DirectRowMptStorage]]); the scan's root is the anchor's, since no other state has rows to
-  * read. Off it (the Hash scheme, or the guard off) nothing changes: the scans read the hash store through
+  * read. Off it (unit fixtures only, since spec 018 C8a) the scans read the hash store through
   * `getBackingStorage(number)`, as they did.
   */
 object RecoveryScanStores:

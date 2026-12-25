@@ -53,44 +53,14 @@ class SnapStartRefCountStampSpec
       factories.accountSpawns.get() + factories.storageSpawns.get() + factories.healingSpawns.get() +
         factories.byteCodeSpawns.get() + factories.chainSpawns.get()
 
-  "A Hash-scheme SNAP start" should "take the stamp away, in a synced write, before any child is spawned" taggedAs UnitTest in {
-    val f = new Fixture(new Journal)
-    f.appStateStorage.markDatadirCreated(countsExact = true).commitSync()
-    f.appStateStorage.hasRefCountsExact() shouldBe true
-    f.storeGenesis()
-    f.peers.set(f.peersAt(height = 10))
-    val before = f.journal.writes.size
-
-    f.spawnController(SNAPSyncConfig(storageScheme = StorageScheme.Hash))
-
-    // `spawnController` returns once start() has run and its first peer poll was answered: nothing has been spawned.
-    f.childSpawns shouldBe 0
-    f.appStateStorage.hasRefCountsExact() shouldBe false
-    withClue("the write that took it away was synced, and no earlier write of the run had: ") {
-      val run = f.journal.writes.asScala.toSeq.drop(before)
-      val removal = run.indexWhere { case (_, stampStands) => !stampStands }
-      removal should be >= 0
-      run(removal)._1 shouldBe true
-    }
-  }
-
-  it should "leave it away when SNAP then spawns its first child" taggedAs UnitTest in {
-    val f = new Fixture(new Journal)
-    f.appStateStorage.markDatadirCreated(countsExact = true).commitSync()
-    val snap = f.enterGenesisAccountSync(SNAPSyncConfig(storageScheme = StorageScheme.Hash))
-    f.factories.accountSpawns.get() shouldBe 1
-    f.appStateStorage.hasRefCountsExact() shouldBe false
-    f.awaitProcessed(snap)
-  }
-
-  "A Path-scheme SNAP start" should "leave the stamp, and write nothing for it" taggedAs UnitTest in {
+  "A SNAP start" should "leave the stamp, and write nothing for it" taggedAs UnitTest in {
     val f = new Fixture(new Journal)
     f.appStateStorage.markDatadirCreated(countsExact = true).commitSync()
     f.storeGenesis()
     f.peers.set(f.peersAt(height = 10))
     val before = f.journal.writes.size
 
-    f.spawnController(SNAPSyncConfig(storageScheme = StorageScheme.Path))
+    f.spawnController(SNAPSyncConfig())
 
     f.appStateStorage.hasRefCountsExact() shouldBe true
     withClue("no write of the run took the stamp: ") {
@@ -101,7 +71,7 @@ class SnapStartRefCountStampSpec
   it should "leave it when SNAP then spawns its first child" taggedAs UnitTest in {
     val f = new Fixture(new Journal)
     f.appStateStorage.markDatadirCreated(countsExact = true).commitSync()
-    val snap = f.enterGenesisAccountSync(SNAPSyncConfig(storageScheme = StorageScheme.Path))
+    val snap = f.enterGenesisAccountSync(SNAPSyncConfig())
     f.factories.accountSpawns.get() shouldBe 1
     f.appStateStorage.hasRefCountsExact() shouldBe true
     f.awaitProcessed(snap)

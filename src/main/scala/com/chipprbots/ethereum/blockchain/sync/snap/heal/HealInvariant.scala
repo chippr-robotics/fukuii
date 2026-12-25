@@ -4,7 +4,6 @@ import scala.util.control.NonFatal
 
 import org.slf4j.Logger
 
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.HealingFrontierStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
@@ -33,42 +32,19 @@ object HealInvariant:
     /** No marker, and not empty: this run's clean walk, if one finishes, is the repair pass, and stamps. */
     case PreInvariant(reason: String)
 
-    /** The marker cannot hold on this scheme and pruning mode (see [[canHold]]). `clearedOne`: one was found, and
-      * removed.
+    /** The marker cannot hold with these settings (see [[canHold]]). `clearedOne`: one was found, and removed.
       */
     case CannotHold(clearedOne: Boolean)
 
-  /** Whether "present implies complete" can hold on disk at all. Not on the Hash scheme under `pruning.mode =
-    * inmemory`: there the trie store is the node cache, which writes healed nodes to disk one by one as it evicts them,
-    * least recently used first, so a crash can leave a present node over an absent child (spec 022 review vault V3, R1,
-    * V-N2). The Path scheme is not affected: its heal commits, account phase and storage phase all write to the two
-    * Path column families through `PathNodeStorage`, in atomic batches, and never touch the cache, which only the
-    * hand-off's export goes through, behind its own barrier (#1581). Hence scheme-aware (V-N2 (4)).
-    *
-    * Nor under `deferred-merkleization = true`, on either scheme: no trie is built during the download and a lone
+  /** Whether "present implies complete" can hold on disk at all. The heal commits, the account phase and the storage
+    * phase all write to the two position column families through `PathNodeStorage`, in atomic batches, whatever the
+    * pruning mode (V-N2). Not under `deferred-merkleization = true`: no trie is built during the download and a lone
     * absence still gets a done marker, which vouches for flat slots alone (H1, tasks.md T050a).
     *
     * Where it cannot hold, the verification walk stays at every start and every completion: that walk is the repair,
     * and there is no second mechanism (V-N2 (3)).
     */
-  def canHold(scheme: StorageScheme, deferredMerkleization: Boolean, trieNodesCachedInMemory: Boolean): Boolean =
-    !deferredMerkleization && (scheme == StorageScheme.Path || !trieNodesCachedInMemory)
-
-  /** Whether a storage task's done marker holds what it claims once written. Not on the Hash scheme building the trie
-    * during the download under `pruning.mode = inmemory`: storage trie nodes go through the node cache there, not
-    * RocksDB, so they could be lost with a marker on disk. The Path scheme writes through `PathNodeStorage`, other
-    * pruning modes write through, and a deferred build makes no trie.
-    *
-    * With no markers a restarted storage coordinator cannot sweep (spec 022 T050a, hunter W1.3), since its task file
-    * would name every account. That never leaves a marker standing over what it lost: where these do not hold, neither
-    * does [[canHold]], and the walk stays at every completion. `InvariantMarkerSpec` goes through every combination.
-    */
-  def doneMarkersHold(
-      scheme: StorageScheme,
-      deferredMerkleization: Boolean,
-      trieNodesCachedInMemory: Boolean
-  ): Boolean =
-    scheme == StorageScheme.Path || deferredMerkleization || !trieNodesCachedInMemory
+  def canHold(deferredMerkleization: Boolean): Boolean = !deferredMerkleization
 
   /** Run at every SNAP start, before anything of this run is written. The checkpoint key outranks the marker: while it
     * is set, the datadir is pre-invariant whatever else it holds.
@@ -96,11 +72,11 @@ object HealInvariant:
 
   /** Run where an account phase is about to start, before it writes (spec 022 T050a). True when a marker was removed.
     *
-    * On the Path scheme a node's position holds one node, so a phase that starts over existing nodes can rewrite a
-    * region at another root. If a state then returns to an earlier value and a second interruption falls between
-    * rewriting a descendant and rewriting the node, a node with the right hash sits over a wrong child. Publish keys
-    * every node by its own keccak, so what that leaves in the store execution reads is an absence, which throws, and
-    * never a wrong root.
+    * A node's position holds one node, so a phase that starts over existing nodes can rewrite a region at another root.
+    * If a state then returns to an earlier value and a second interruption falls between rewriting a descendant and
+    * rewriting the node, a node with the right hash sits over a wrong child. Every read of a position by a hash
+    * (healing, the hand-off's sample, execution) checks the node's keccak, so what that leaves is an absence, which
+    * throws, and never a wrong root.
     *
     * Only a fresh phase over nodes already there withdraws (the accounts-complete flag set with no task-file pointer
     * persisted is one, and so is a supervisor restart of a launch that had nothing to resume from): the marker says
@@ -111,16 +87,14 @@ object HealInvariant:
     * user's decision, 2026-11-01): a multi-day sync restarts many times, and the background audit covers that crash
     * class, one hole at a time. A clean walk stamps the marker again, so a withdrawal costs one walk on such a run.
     *
-    * Nothing here on Hash: nodes are content-addressed, so a node's bytes cannot change under it. Nor at a
-    * storage-phase restart: its chunks verify against the task's root.
+    * Nothing here at a storage-phase restart: its chunks verify against the task's root.
     */
   def withdrawForPathAccountPhase(
       appState: AppStateStorage,
       pathNodes: Option[PathNodeStorage],
-      scheme: StorageScheme,
       resumesRanges: Boolean
   ): Boolean =
-    val withdraw = scheme == StorageScheme.Path && appState.isSnapHealInvariantPresent() &&
+    val withdraw = appState.isSnapHealInvariantPresent() &&
       !resumesRanges && pathNodes.exists(!_.isEmpty)
     if withdraw then appState.clearSnapHealInvariant().commitSync()
     withdraw

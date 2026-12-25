@@ -21,7 +21,6 @@ import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.p2p.messages.SNAP
 import com.chipprbots.ethereum.testing.PeerTestHelpers
 import com.chipprbots.ethereum.testing.Tags.*
-import com.chipprbots.ethereum.testing.TestMptStorage
 
 /** Spec 016 C-H0 (T070): the arm-order table of `TrieNodeHealingCoordinator`'s `activeBehavior` (research.md R4c), as a
   * test. The TNHC counterpart of T036's R4b table and T027's `SNAPSyncingDispatchTableSpec`.
@@ -74,7 +73,6 @@ class TrieNodeHealingDispatchTableSpec extends ScalaTestWithActorTestKit() with 
           initialStateRoot = Root,
           networkPeerManager = TestInbox[NetworkPeerManagerActor.Command]().ref,
           requestTracker = new SNAPRequestTracker()(using system.classicSystem.scheduler),
-          mptStorage = new TestMptStorage(),
           batchSize = 16,
           snapSyncController = TestInbox[SNAPSyncController.Command]().ref,
           concurrency = 4,
@@ -93,7 +91,6 @@ class TrieNodeHealingDispatchTableSpec extends ScalaTestWithActorTestKit() with 
   private val Rebuild = "frontierRebuildArms"
   private val Response = "healResponseArms"
   private val Dispatch = "healDispatchArms"
-  private val Persistence = "frontierPersistenceArms"
   private val Verification = "healVerificationArms"
 
   /** The concern groups, in `activeBehavior`'s chain order (the catch-all, `unhandledCommandArms`, follows them). */
@@ -103,7 +100,6 @@ class TrieNodeHealingDispatchTableSpec extends ScalaTestWithActorTestKit() with 
       Rebuild -> impl.frontierRebuildArms,
       Response -> impl.healResponseArms,
       Dispatch -> impl.healDispatchArms,
-      Persistence -> impl.frontierPersistenceArms,
       Verification -> impl.healVerificationArms
     )
 
@@ -113,8 +109,6 @@ class TrieNodeHealingDispatchTableSpec extends ScalaTestWithActorTestKit() with 
   private def rows: Seq[Row] = Seq(
     Row("StartTrieNodeHealing", StartTrieNodeHealing(Root), 1, Some(Lifecycle)),
     Row("FrontierRebuilt", FrontierRebuilt(Seq.empty, Root), 2, Some(Rebuild)),
-    // S-1: the walk's corrupt entries, arm 2a, beside #2 in the same group (review beacon N2).
-    Row("FrontierCorruptFound (2a)", FrontierCorruptFound(Seq.empty, Root), 2, Some(Rebuild)),
     Row("FrontierRebuildComplete", FrontierRebuildComplete(1L, Root, Walk), 3, Some(Rebuild)),
     Row("FrontierWalkFailed", FrontierWalkFailed(Walk, Some(new RuntimeException("c-h0 table"))), 4, Some(Rebuild)),
     Row("QueueMissingNodes", QueueMissingNodes(Seq.empty), 5, Some(Response)),
@@ -126,8 +120,6 @@ class TrieNodeHealingDispatchTableSpec extends ScalaTestWithActorTestKit() with 
     Row("HealingServeRootRefresh", HealingServeRootRefresh(OtherRoot), 11, Some(Dispatch)),
     Row("HealingResumeDispatch", HealingResumeDispatch, 12, Some(Dispatch)),
     Row("TrieNodesResponseMsg", TrieNodesResponseMsg(SNAP.TrieNodes(BigInt(1), Seq.empty)), 13, Some(Response)),
-    Row("FlushComplete", FlushComplete(0L, 0), 14, Some(Persistence)),
-    Row("FlushFailed", FlushFailed(0L, new RuntimeException("c-h0 table")), 14, Some(Persistence)),
     Row("HealingTaskComplete", HealingTaskComplete(BigInt(1), Right(1)), 15, Some(Response)),
     Row("HealingCheckCompletion", HealingCheckCompletion, 16, Some(Verification)),
     Row(

@@ -18,7 +18,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.*
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.SyncPhase.*
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncMetrics
 import com.chipprbots.ethereum.blockchain.sync.snap.actors
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
 import com.chipprbots.ethereum.domain.TrieRoot
@@ -32,7 +31,6 @@ private[snap] trait ByteCodeRequestApi:
 private[snap] trait DownloadRecoveryApi:
   def spawnRecoveryCoordinators(
       rootBs: ByteString,
-      storage: MptStorage,
       bytecodeAlreadyDone: Boolean,
       storageAlreadyDone: Boolean
   ): Unit
@@ -41,7 +39,6 @@ private[snap] trait DownloadRecoveryApi:
 private[snap] trait DownloadSupervisorState:
   def coordinatorGeneration: Long
   def snapProgressStorage: SnapSyncProgressStorage
-  def recordStorageDone: Boolean
   def SnapCapabilityCheckKey: String
   var pivotProbeRequestId: Option[BigInt]
   var consecutivePivotRefreshes: Int
@@ -74,8 +71,8 @@ private[snap] trait DownloadSupervisorState:
 private[snap] trait DownloadSupervisor extends AccountRangeStartApi with ByteCodeRequestApi with DownloadRecoveryApi:
   self: DownloadSupervisorState & SnapSharedState & SnapControllerEnv & CoordinatorHandles & PhaseFlags & PeerPoolApi &
     SnapServerPeersApi & SnapPeerEvictionApi & ChainDownloadStartApi & FinalizationApi & HealingApi & LifecycleApi &
-    PivotProbeResponseApi & StagnationResetApi & StagnationScheduleApi & StorageDoneMarkersApi & ResumeApi &
-    HeapWatchdogApi & AccountResumeSelectionApi =>
+    PivotProbeResponseApi & StagnationResetApi & StagnationScheduleApi & StorageDoneMarkersApi & HeapWatchdogApi &
+    AccountResumeSelectionApi =>
 
   private lazy val AccountProgressResetThreshold: Long = 100_000L
 
@@ -120,7 +117,6 @@ private[snap] trait DownloadSupervisor extends AccountRangeStartApi with ByteCod
     */
   def spawnRecoveryCoordinators(
       rootBs: ByteString,
-      storage: MptStorage,
       bytecodeAlreadyDone: Boolean,
       storageAlreadyDone: Boolean
   ): Unit =
@@ -160,7 +156,6 @@ private[snap] trait DownloadSupervisor extends AccountRangeStartApi with ByteCod
                 stateRoot = rootBs,
                 networkPeerManager = networkPeerManager,
                 requestTracker = requestTracker,
-                mptStorage = storage,
                 maxAccountsPerBatch = snapSyncConfig.storageBatchSize,
                 maxInFlightRequests = snapSyncConfig.storageConcurrency,
                 requestTimeout = snapSyncConfig.timeout,
@@ -171,9 +166,8 @@ private[snap] trait DownloadSupervisor extends AccountRangeStartApi with ByteCod
                 deferredMerkleization = snapSyncConfig.deferredMerkleization,
                 maxConcurrentStorageAccounts = snapSyncConfig.maxConcurrentStorageAccounts,
                 snapProgressStorage = Some(snapProgressStorage),
-                storageScheme = snapSyncConfig.storageScheme,
                 stateIngest = stateIngest,
-                recordStorageDone = recordStorageDone,
+                recordStorageDone = true,
                 intakeBudget = Some(intakeBudget),
                 recordExcluded = true
               )
@@ -812,7 +806,6 @@ private[snap] trait DownloadSupervisor extends AccountRangeStartApi with ByteCod
 
     val (resumeProgress, carriedTaskFiles) = selectAccountResume(rootHash, effectiveConcurrency, currentPivot)
 
-    val storage = getOrCreateMptStorage(currentPivot)
     launchedAccountGeneration = coordinatorGeneration
     ensureHeapWatchdog()
     currentCarrySource = carriedTaskFiles
@@ -825,7 +818,6 @@ private[snap] trait DownloadSupervisor extends AccountRangeStartApi with ByteCod
               stateRoot = rootHash.value,
               networkPeerManager = networkPeerManager,
               requestTracker = requestTracker,
-              mptStorage = storage,
               concurrency = effectiveConcurrency,
               snapSyncController = ctx.self,
               resumeProgress = resumeProgress,
@@ -833,12 +825,11 @@ private[snap] trait DownloadSupervisor extends AccountRangeStartApi with ByteCod
                 5, // Full per-peer budget during AccountRangeSync (storage+bytecode deferred to 0)
               initialResponseBytes = snapSyncConfig.accountInitialResponseBytes,
               minResponseBytes = snapSyncConfig.accountMinResponseBytes,
-              storageScheme = snapSyncConfig.storageScheme,
               stateIngest = stateIngest,
               taskFileDir = snapSyncConfig.taskFileDir,
               carriedTaskFiles = carriedTaskFiles,
               progressGeneration = coordinatorGeneration,
-              storageDone = Option.when(recordStorageDone)(storageDoneStorage),
+              storageDone = Some(storageDoneStorage),
               intakeBudget = Some(intakeBudget)
             )
           )
@@ -894,8 +885,6 @@ private[snap] trait DownloadSupervisor extends AccountRangeStartApi with ByteCod
       timers.startTimerWithFixedDelay(RequestByteCodes, RequestByteCodes, 1.second)
 
     if storageRangeCoordinator.isEmpty then
-      val storage = getOrCreateMptStorage(currentPivot)
-
       forceCompleteStorageSent = false
       storageRangeCoordinator = Some(
         ctx.spawn(
@@ -905,7 +894,6 @@ private[snap] trait DownloadSupervisor extends AccountRangeStartApi with ByteCod
                 stateRoot = rootHash.value,
                 networkPeerManager = networkPeerManager,
                 requestTracker = requestTracker,
-                mptStorage = storage,
                 maxAccountsPerBatch = snapSyncConfig.storageBatchSize,
                 maxInFlightRequests = snapSyncConfig.storageConcurrency,
                 requestTimeout = snapSyncConfig.timeout,
@@ -924,9 +912,8 @@ private[snap] trait DownloadSupervisor extends AccountRangeStartApi with ByteCod
                 deferredMerkleization = snapSyncConfig.deferredMerkleization,
                 maxConcurrentStorageAccounts = snapSyncConfig.maxConcurrentStorageAccounts,
                 snapProgressStorage = Some(snapProgressStorage),
-                storageScheme = snapSyncConfig.storageScheme,
                 stateIngest = stateIngest,
-                recordStorageDone = recordStorageDone,
+                recordStorageDone = true,
                 intakeBudget = Some(intakeBudget),
                 recordExcluded = true
               )

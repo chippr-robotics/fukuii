@@ -86,9 +86,9 @@ class ReferenceCountNodeStorage(
     *
     * Filled only when `trackNetDeltas` is set, which `stageBlock` alone does: one entry per node the instance touches,
     * held until it is dropped, so it is bounded by one block's writes there and by nothing on an instance that lives
-    * through a bulk load. The Path publish (`PathToHashExporter`) streams the whole state through one instance and kept
-    * ~100 B per node, an OutOfMemoryError at Sepolia's size (T063, spec 022 Gate 2). Nothing reads the deltas of an
-    * instance that was not asked to track them, so the counts it writes are the same either way.
+    * longer: a copy of the whole state through one instance once kept ~100 B per node, an OutOfMemoryError at Sepolia's
+    * size (T063, spec 022 Gate 2; that copy went with spec 018 C8a). Nothing reads the deltas of an instance that was
+    * not asked to track them, so the counts it writes are the same either way.
     */
   private val netDeltaByNode = scala.collection.mutable.LinkedHashMap.empty[NodeHash, Int]
 

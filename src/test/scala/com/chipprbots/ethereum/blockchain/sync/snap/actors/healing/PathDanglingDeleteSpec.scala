@@ -18,7 +18,6 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.HealingStatistics
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.HealingTrieFixtures
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.PathHealPresenceFixtures.readAtPath
@@ -33,7 +32,6 @@ import com.chipprbots.ethereum.mpt.LeafNode
 import com.chipprbots.ethereum.network.p2p.messages.SNAP
 import com.chipprbots.ethereum.testing.PeerTestHelpers
 import com.chipprbots.ethereum.testing.Tags.UnitTest
-import com.chipprbots.ethereum.testing.TestMptStorage
 
 /** Spec 022 slice 1, T008 (FR-008, D10, Path scheme), as slice 2 (D3) writes it: healing deletes the positions a node
   * leaves stale:
@@ -67,11 +65,9 @@ class PathDanglingDeleteSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
       stateRoot = root,
       networkPeerManager = peer.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       batchSize = 16,
       snapSyncController = createTestProbe[SNAPSyncController.Command]().ref,
       healingWriterEcOverride = Some(ExecutionContext.fromExecutorService(pool)),
-      storageScheme = StorageScheme.Path,
       pathNodeStorageOpt = Some(pns),
       movingRootDeltaHeal = true
     )
@@ -258,11 +254,9 @@ class PathDanglingDeleteSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
       stateRoot = trie.root.hash,
       networkPeerManager = peer.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       batchSize = 16,
       snapSyncController = controller.ref,
       healingWriterEcOverride = Some(ExecutionContext.fromExecutorService(pool)),
-      storageScheme = StorageScheme.Path,
       pathNodeStorageOpt = Some(pns),
       movingRootDeltaHeal = true
     )

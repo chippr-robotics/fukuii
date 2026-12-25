@@ -13,7 +13,6 @@ import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.HealingCheckCompletion
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.VerificationBFSComplete
@@ -38,22 +37,19 @@ import com.chipprbots.ethereum.testing.Tags.*
 
 /** `HealVerification`'s state, environment, walk launcher and completion check as plain fields (spec 016 C-H3). The
   * launcher records its seed and keeps `onComplete`, so a test can finish the walk by hand; `isComplete` is a settable
-  * flag. `stateIngest` hands out only `pathNodes` (the spec's Path store, or `None` for the Hash scheme).
+  * flag. `stateIngest` hands out only `pathNodes` (the spec's store, or `None`).
   */
 private class StubHealVerificationState(
-    pathStore: Option[PathNodeStorage],
-    val storageScheme: StorageScheme
+    pathStore: Option[PathNodeStorage]
 ) extends HealVerificationState
     with TrieNodeHealingEnv
     with FrontierRebuildApi
-    with HealCompletionApi
-    with WalkFlushApi:
+    with HealCompletionApi:
 
   // HealVerificationState
   var stateRoot: ByteString = ByteString(Array.fill[Byte](32)(7))
   var verificationBFSRunning: Boolean = false
   var verificationPassComplete: Boolean = true
-  var flushing: Boolean = false
   var markerStanding: Boolean = false
   def markerStands(): Boolean = markerStanding
 
@@ -72,7 +68,6 @@ private class StubHealVerificationState(
   val healedCodeCheck: Boolean = false
   val selfInbox: TestInbox[TrieNodeHealingCoordinator.Command] = TestInbox[TrieNodeHealingCoordinator.Command]()
   val self: ActorRef[TrieNodeHealingCoordinator.Command] = selfInbox.ref
-  def mptStorage: MptStorage = notReached("mptStorage")
   val decoupledHealServeRoot: Boolean = false
   val decoupledHealMaxAttemptsNoRefresh: Int = 3
   val frontierHighWater: Int = 100
@@ -114,24 +109,16 @@ private class StubHealVerificationState(
   // HealCompletionApi
   var isComplete: Boolean = true
 
-  // WalkFlushApi: whether the flush buffer is written (or empty) when a walk asks, and how often a walk asked
-  var bufferWritten: Boolean = true
-  var walkFlushes: Int = 0
-  def flushedForWalk(): Boolean =
-    walkFlushes += 1
-    bufferWritten
-
   private def notReached(member: String): Nothing =
     throw new UnsupportedOperationException(s"HealVerification read $member")
 
 /** Spec 016 C-H3 stub test (FR-016 (b)): `HealVerification` mixed into a stub of its state, environment, the frontier
-  * walk's launchers and the completion check. It pins the module's seams: the Path-scheme verified reads (present only
-  * when the bytes at the entry's own path hash to the entry's hash; absent for a stale node, an empty slot, a pathset
-  * of another shape, a missing Path store, or bytes that hash right but do not decode); `reverifyCurrentRoot`'s gate (a
-  * direct full-root walk of the current root when nothing is pending, flushing or walking, else a
-  * `HealingCheckCompletion` to `self`, the verdict reset either way); the full-root entry's pruned engagement and
-  * counter reset; and the scoped entry's seed mapping, its observability, and its completion against the root it was
-  * launched on.
+  * walk's launchers and the completion check. It pins the module's seams: the verified reads (present only when the
+  * bytes at the entry's own path hash to the entry's hash; absent for a stale node, an empty slot, a pathset of another
+  * shape, a missing store, or bytes that hash right but do not decode); `reverifyCurrentRoot`'s gate (a direct
+  * full-root walk of the current root when nothing is pending or walking, else a `HealingCheckCompletion` to `self`,
+  * the verdict reset either way); the full-root entry's pruned engagement and counter reset; and the scoped entry's
+  * seed mapping, its observability, and its completion against the root it was launched on.
   */
 class HealVerificationSpec extends AnyFlatSpec with Matchers:
 
@@ -143,10 +130,9 @@ class HealVerificationSpec extends AnyFlatSpec with Matchers:
     LeafNode(ByteString(Array[Byte](1, 2, 3)), ByteString(s"heal-verification-$tag-".padTo(40, 'x').getBytes))
 
   private def stub(
-      store: Option[PathNodeStorage],
-      scheme: StorageScheme = StorageScheme.Path
+      store: Option[PathNodeStorage]
   ): StubHealVerificationState & HealVerification =
-    new StubHealVerificationState(store, scheme) with HealVerification
+    new StubHealVerificationState(store) with HealVerification
 
   "HealVerification.readPathVerifiedRlp" should "return the account node stored at its own path when it hashes to the hash" taggedAs UnitTest in {
     val pns = new PathNodeStorage(EphemDataSource())
@@ -170,7 +156,7 @@ class HealVerificationSpec extends AnyFlatSpec with Matchers:
     s.readPathVerifiedRlp(ByteString(node.hash), Seq(compact(3))) shouldBe None
   }
 
-  it should "report absent a stale node, an empty slot, an unexpected pathset shape and a missing Path store" taggedAs UnitTest in {
+  it should "report absent a stale node, an empty slot, an unexpected pathset shape and a missing store" taggedAs UnitTest in {
     val pns = new PathNodeStorage(EphemDataSource())
     val stored = leaf("stored")
     val wanted = leaf("wanted")
@@ -181,7 +167,7 @@ class HealVerificationSpec extends AnyFlatSpec with Matchers:
     s.readPathVerifiedRlp(ByteString(stored.hash), Seq(compact(5))) shouldBe None
     s.readPathVerifiedRlp(ByteString(stored.hash), Seq.empty) shouldBe None
     s.readPathVerifiedRlp(ByteString(stored.hash), Seq(compact(4), compact(4), compact(4))) shouldBe None
-    stub(None, StorageScheme.Hash).readPathVerifiedRlp(ByteString(stored.hash), Seq(compact(4))) shouldBe None
+    stub(None).readPathVerifiedRlp(ByteString(stored.hash), Seq(compact(4))) shouldBe None
   }
 
   "HealVerification.readPathVerifiedNode" should "decode a verified node and report absent bytes that hash right but do not decode" taggedAs UnitTest in {
@@ -197,8 +183,8 @@ class HealVerificationSpec extends AnyFlatSpec with Matchers:
     s.readPathVerifiedNode(ByteString(kec256(garbage)), Seq(compact(7))) shouldBe None
   }
 
-  "HealVerification.reverifyCurrentRoot" should "walk the current root directly when nothing is pending, flushing or walking" taggedAs UnitTest in {
-    val s = stub(None, StorageScheme.Hash)
+  "HealVerification.reverifyCurrentRoot" should "walk the current root directly when nothing is pending or walking" taggedAs UnitTest in {
+    val s = stub(None)
 
     s.reverifyCurrentRoot()
 
@@ -213,7 +199,7 @@ class HealVerificationSpec extends AnyFlatSpec with Matchers:
 
   // spec 022 5d: this launcher runs no gate, so a re-peg under the fallback walk could start a walk no marker read decided.
   it should "defer to the completion gate where the marker stands, and start no walk" taggedAs UnitTest in {
-    val s = stub(None, StorageScheme.Hash)
+    val s = stub(None)
     s.markerStanding = true
 
     s.reverifyCurrentRoot()
@@ -223,13 +209,12 @@ class HealVerificationSpec extends AnyFlatSpec with Matchers:
     s.selfInbox.receiveAll() shouldBe Seq(HealingCheckCompletion)
   }
 
-  it should "defer to the completion gate when work is pending, a flush is in flight or a walk is running" taggedAs UnitTest in {
-    for blocker <- Seq("pending", "flushing", "verificationWalk") do
-      val s = stub(None, StorageScheme.Hash)
+  it should "defer to the completion gate when work is pending or a walk is running" taggedAs UnitTest in {
+    for blocker <- Seq("pending", "verificationWalk") do
+      val s = stub(None)
       blocker match
-        case "pending"  => s.isComplete = false
-        case "flushing" => s.flushing = true
-        case _          => s.verificationBFSRunning = true
+        case "pending" => s.isComplete = false
+        case _         => s.verificationBFSRunning = true
 
       s.reverifyCurrentRoot()
 
@@ -240,40 +225,10 @@ class HealVerificationSpec extends AnyFlatSpec with Matchers:
       }
   }
 
-  it should "start no walk while the flush buffer cannot be written, and leave the retry to the completion gate (forge F1)" taggedAs UnitTest in {
-    val s = stub(None, StorageScheme.Hash)
-    s.bufferWritten = false
-
-    s.reverifyCurrentRoot()
-
-    s.walkFlushes shouldBe 1
-    s.singleSeedLaunches shouldBe empty
-    s.verificationBFSRunning shouldBe false
-    s.verificationPassComplete shouldBe false
-    s.selfInbox.receiveAll() shouldBe Seq(HealingCheckCompletion)
-  }
-
-  "HealVerification's walk launcher" should "write the flush buffer before a verification walk, and start none if it cannot (forge F1)" taggedAs UnitTest in {
-    val s = stub(None, StorageScheme.Hash)
-
-    s.bufferWritten = false
-    s.startVerificationBFS(s.stateRoot, emptyPath)
-    s.walkFlushes shouldBe 1
-    s.singleSeedLaunches shouldBe empty
-    s.verificationBFSRunning shouldBe false
-    s.selfInbox.receiveAll() shouldBe Seq(HealingCheckCompletion)
-
-    s.bufferWritten = true
-    s.startVerificationBFS(s.stateRoot, emptyPath)
-    s.walkFlushes shouldBe 2
-    s.singleSeedLaunches.toSeq shouldBe Seq((s.stateRoot, emptyPath, false))
-    s.verificationBFSRunning shouldBe true
-  }
-
   "HealVerification.startVerificationBFS" should "walk the given root and report the walk's end against it" taggedAs UnitTest in {
     val root = ByteString(Array.fill[Byte](32)(3))
     val rootPath = compact(1)
-    val s = stub(None, StorageScheme.Hash)
+    val s = stub(None)
 
     s.startVerificationBFS(root, rootPath)
 

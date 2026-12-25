@@ -400,6 +400,10 @@ class SnapControllerFixture(val testKit: ActorTestKit) extends EphemBlockchainTe
     expectSpawn[ChildSpawn.Healing]
     snap
 
+  /** Puts `root` at the empty path, where a lazy hand-off looks for it: without it the hand-off is refused. */
+  def placeRoot(root: ByteString = Root): Unit =
+    PlacedRoots.place(storagesInstance.storages.flatSlotStorage.dataSource, root)
+
   /** spec 022 5d: what a real coordinator does before it sends `StateHealingComplete`: says which root it decided on.
     */
   def decideHealing(root: ByteString): Unit =
@@ -503,4 +507,4 @@ object SnapControllerFixture:
   val Pivot: BigInt = BigInt(10_000)
   val Root: ByteString = root(0x11)
 
-  def root(tag: Int): ByteString = ByteString(Array.fill(32)(tag.toByte))
+  def root(tag: Int): ByteString = PlacedRoots.root(tag.toInt)

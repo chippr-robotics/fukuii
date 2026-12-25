@@ -26,10 +26,10 @@ import com.chipprbots.ethereum.mpt.byteStringSerializer
 /** The sample at the hand-off of a SNAP sync onto the position store (spec 018 data-model G, spec 022 decision 11).
   *
   * On the unified layout nothing is copied at the hand-off: the rows SNAP wrote are the state a block is executed on.
-  * So there is no scan to sample from, as [[com.chipprbots.ethereum.blockchain.sync.snap.PathToHashExporter]] has, and
-  * no second store to look things up in. The rows are sampled by seeks at random keys, and each leaf found is looked up
-  * from the state root, through the rows, with every node on the way checked against the hash its parent holds: what
-  * the execution of a block does.
+  * So there is no scan to sample from (the copy to a hash-keyed store had one, until spec 018 C8a), and no second store
+  * to look things up in. The rows are sampled by seeks at random keys, and each leaf found is looked up from the state
+  * root, through the rows, with every node on the way checked against the hash its parent holds: what the execution of
+  * a block does.
   *
   * It answers whether lookups from the root reach what the rows hold. It is not a recompute of the root and says
   * nothing of a row it did not land on: the audit looks at all of it later.

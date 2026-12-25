@@ -10,24 +10,22 @@ import org.bouncycastle.util.encoders.Hex
   * satisfied, whether still queued or in flight; the requests waiting on each node hash; and the parent edges of each.
   *
   * '''One fetch per hash.''' A node hash is fetched once however many requests wait on it, and a served node fills all
-  * of them. Under the Path scheme those are positions (aliases: an identical subtree under two accounts, say); under
-  * the Hash scheme there is one request per hash. The caller keeps one queue or in-flight entry per hash: [[add]] and
-  * [[addChildren]] say when a request needs a new one.
+  * of them. Those are positions (aliases: an identical subtree under two accounts, say). The caller keeps one queue or
+  * in-flight entry per hash: [[add]] and [[addChildren]] say when a request needs a new one.
   *
   * '''Live means pending or in flight.''' A request stays here from when it is recorded until [[satisfy]] (or
   * [[clear]], on a pivot move or force-complete). Dispatching it does not remove it, so a second parent that finds the
   * child while it is in flight joins the request already out instead of fetching it again.
   *
   * '''Parent edges.''' Each missing child a healed node references is one edge from that node (the parent, by its held
-  * id, see [[HeldNodeSet.idOf]]) to the child's request. A Hash-scheme child shared by two parents, or referenced twice
-  * by one, has several edges. [[satisfy]] hands a filled request's edges to the caller, which moves them to the held
-  * node (or commits it): a parent's count goes down only when the child's whole subtree is committed (spec 022 slice 2,
-  * forge N5), and that count lives in [[HeldNodeSet]], not here.
+  * id, see [[HeldNodeSet.idOf]]) to the child's request. [[satisfy]] hands a filled request's edges to the caller,
+  * which moves them to the held node (or commits it): a parent's count goes down only when the child's whole subtree is
+  * committed (spec 022 slice 2, forge N5), and that count lives in [[HeldNodeSet]], not here.
   *
-  * '''A position wanted for another node.''' Under the Path scheme a request is keyed by position alone, so recording a
-  * request whose position is live with a DIFFERENT hash is a conflict ([[HealRequestBook.Added.Conflict]], logged at
-  * warn, throttled). Only a parent's child ([[addChildren]]) may replace a live request; a parentless entry (a root, a
-  * walk or controller entry) never replaces one that a held parent waits on, and is dropped instead
+  * '''A position wanted for another node.''' A request is keyed by position alone, so recording a request whose
+  * position is live with a DIFFERENT hash is a conflict ([[HealRequestBook.Added.Conflict]], logged at warn,
+  * throttled). Only a parent's child ([[addChildren]]) may replace a live request; a parentless entry (a root, a walk
+  * or controller entry) never replaces one that a held parent waits on, and is dropped instead
   * ([[HealRequestBook.Added.Refused]], beacon N1), so the outcome does not depend on which arrives first. Otherwise the
   * newer request replaces the live one, last writer wins as in geth `trie/sync.go` `scheduleNodeRequest`: within one
   * pivot root a position has one hash, the book is cleared on every re-peg, and the walk batches of a superseded root
