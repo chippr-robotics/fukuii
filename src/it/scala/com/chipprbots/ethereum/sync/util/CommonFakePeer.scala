@@ -29,22 +29,21 @@ import com.chipprbots.ethereum.blockchain.sync.BlockchainHostActor
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockBroadcast
-import com.chipprbots.ethereum.blockchain.sync.regular.BlockBroadcast.BlockToBroadcast
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockBroadcasterActor
-import com.chipprbots.ethereum.blockchain.sync.regular.BlockBroadcasterActor.BroadcastBlock
-import com.chipprbots.ethereum.db.components.HashLayoutStorages
 import com.chipprbots.ethereum.db.components.RocksDbDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.Namespaces
+import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
 import com.chipprbots.ethereum.db.storage.pruning.ArchivePruning
 import com.chipprbots.ethereum.db.storage.pruning.PruningMode
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
-import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.domain.Blockchain
 import com.chipprbots.ethereum.domain.BlockchainImpl
 import com.chipprbots.ethereum.domain.BlockchainReader
@@ -139,7 +138,7 @@ abstract class CommonFakePeer(
   lazy val storagesInstance: RocksDbDataSourceComponent & LocalPruningConfigBuilder & Storages.DefaultStorages =
     new RocksDbDataSourceComponent
       with LocalPruningConfigBuilder
-      with HashLayoutStorages
+      with Storages.DefaultStorages
       with com.chipprbots.ethereum.TestInstanceConfigProvider:
       override lazy val dataSource: RocksDbDataSource =
         RocksDbDataSource(getRockDbTestConfig(tempDir.toAbsolutePath.toString), Namespaces.nsSeq)
@@ -173,6 +172,10 @@ abstract class CommonFakePeer(
   val blockchainWriter: BlockchainWriter = BlockchainWriter(storagesInstance.storages)
   val bl: BlockchainImpl = BlockchainImpl(storagesInstance.storages, blockchainReader)
   val evmCodeStorage = storagesInstance.storages.evmCodeStorage
+  private def pathState: PathStateStorage =
+    storagesInstance.storages.pathStateStorage.getOrElse(
+      throw new IllegalStateException("the peer is not on the unified state layout")
+    )
 
   val genesis: Block = Block(
     Fixtures.Blocks.Genesis.header.copy(stateRoot = TrieRoot(ByteString(MerklePatriciaTrie.EmptyRootHash))),
@@ -181,7 +184,14 @@ abstract class CommonFakePeer(
   val genesisWeight: ChainWeight = ChainWeight.zero.increase(genesis.header)
 
   // A restarted peer finds its chain on disk: saving the genesis again would make it the best block again.
-  if existingDataDir.isEmpty then blockchainWriter.save(genesis, Seq(), genesisWeight, saveAsBestBlock = true)
+  if existingDataDir.isEmpty then
+    PathStateTestKit.holdStateOf(
+      storagesInstance.dataSource,
+      pathState,
+      BlockRef(genesis.hash.value, genesis.number.value, genesis.header.stateRoot.value),
+      _ => throw new IllegalStateException("the genesis has no account"),
+      Some(blockchainWriter.saveBatch(genesis, Seq(), genesisWeight, saveAsBestBlock = true))
+    )
 
   lazy val nh = nodeStatusHolder
 
@@ -318,19 +328,17 @@ abstract class CommonFakePeer(
       "fake-peer-block-broadcaster"
     )
 
+  /** The world of `block`, whose state this peer holds. What is persisted in it is dropped with it. */
   protected def getMptForBlock(block: Block): InMemoryWorldStateProxy =
     InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      bl.getBackingMptStorage(block.number.value),
+      blockchainReader.scratchStateAt(block.header),
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       blockchainConfig.accountStartNonce,
       block.header.stateRoot.value,
       noEmptyAccounts = EvmConfig.forBlock(block.number.value, blockchainConfig).noEmptyAccounts,
       ethCompatibleStorage = blockchainConfig.ethCompatibleStorage
     )
-
-  private def broadcastBlock(block: Block, weight: ChainWeight) =
-    broadcasterActor ! BroadcastBlock(BlockToBroadcast(block, weight))
 
   /** The account at `address` in this peer's best block's state. Reads the state trie under the best header's own
     * `stateRoot`, so it throws a missing-node error if this peer never held that state.
@@ -489,93 +497,3 @@ abstract class CommonFakePeer(
     */
   def connectToPeersBestEffort(nodes: Set[Node], maxRetries: Int = 15): IO[Unit] =
     connectToPeers(nodes, maxRetries).attempt.void
-
-  private def createChildBlock(parent: Block, parentWeight: ChainWeight, parentWorld: InMemoryWorldStateProxy)(
-      updateWorldForBlock: (BigInt, InMemoryWorldStateProxy) => InMemoryWorldStateProxy
-  ): (Block, ChainWeight, InMemoryWorldStateProxy) =
-    val newBlockNumber = parent.header.number + 1
-    val newWorld = updateWorldForBlock(newBlockNumber.value, parentWorld)
-    val newBlock = parent.copy(header =
-      parent.header.copy(
-        parentHash = parent.header.hash,
-        number = newBlockNumber,
-        stateRoot = TrieRoot(newWorld.stateRootHash),
-        unixTimestamp = parent.header.unixTimestamp + 1
-      )
-    )
-    val newWeight = parentWeight.increase(newBlock.header)
-    (newBlock, newWeight, parentWorld)
-
-  private def generateInvalidBlock(
-      currentBestBlock: Block
-  )(updateWorldForBlock: (BigInt, InMemoryWorldStateProxy) => InMemoryWorldStateProxy): IO[Unit] =
-    IO {
-      val currentWorld = getMptForBlock(currentBestBlock)
-
-      val newBlockNumber = currentBestBlock.header.number + 1
-      val newWorld = updateWorldForBlock(newBlockNumber.value, currentWorld)
-
-      // The child block is made invalid by not properly updating its parent hash.
-      val childBlock =
-        currentBestBlock.copy(header =
-          currentBestBlock.header.copy(
-            number = newBlockNumber,
-            stateRoot = TrieRoot(newWorld.stateRootHash)
-          )
-        )
-      val newWeight = ChainWeight.totalDifficultyOnly(1)
-
-      broadcastBlock(childBlock, newWeight)
-      blockchainWriter.save(childBlock, Seq(), newWeight, saveAsBestBlock = true)
-    }
-
-  private def generateValidBlock(
-      currentBestBlock: Block
-  )(updateWorldForBlock: (BigInt, InMemoryWorldStateProxy) => InMemoryWorldStateProxy): IO[Unit] =
-    IO {
-      val currentWeight = blockchainReader.getChainWeightByHash(currentBestBlock.hash).get
-      val currentWorld = getMptForBlock(currentBestBlock)
-      val (newBlock, newWeight, _) =
-        createChildBlock(currentBestBlock, currentWeight, currentWorld)(updateWorldForBlock)
-      blockchainWriter.save(newBlock, Seq(), newWeight, saveAsBestBlock = true)
-      broadcastBlock(newBlock, newWeight)
-    }
-
-  def importBlocksUntil(
-      n: BigInt
-  )(updateWorldForBlock: (BigInt, InMemoryWorldStateProxy) => InMemoryWorldStateProxy): IO[Unit] =
-    IO(blockchainReader.getBestBlock).flatMap { block =>
-      if block.get.number.value >= n then IO(())
-      else generateValidBlock(block.get)(updateWorldForBlock).flatMap(_ => importBlocksUntil(n)(updateWorldForBlock))
-    }
-
-  def importInvalidBlocks(
-      from: BigInt,
-      to: BigInt
-  )(updateWorldForBlock: (BigInt, InMemoryWorldStateProxy) => InMemoryWorldStateProxy): IO[Unit] =
-    IO(blockchainReader.getBestBlock).flatMap { block =>
-      if block.get.number.value >= to then IO(())
-      else if block.get.number.value >= from then
-        generateInvalidBlock(block.get)(updateWorldForBlock).flatMap(_ =>
-          importInvalidBlocks(from, to)(updateWorldForBlock)
-        )
-      else
-        generateValidBlock(block.get)(updateWorldForBlock).flatMap(_ =>
-          importInvalidBlocks(from, to)(updateWorldForBlock)
-        )
-
-    }
-
-  def importInvalidBlockNumbers(
-      from: BigInt,
-      to: BigInt
-  )(updateWorldForBlock: (BigInt, InMemoryWorldStateProxy) => InMemoryWorldStateProxy): IO[Unit] =
-    IO(blockchainReader.getBestBlock).flatMap { block =>
-      if block.get.number.value >= to then IO(())
-      else if block.get.number.value >= from then
-        generateInvalidBlock(block.get)(updateWorldForBlock).flatMap(_ =>
-          importInvalidBlockNumbers(from, to)(updateWorldForBlock)
-        )
-      else importBlocksUntil(from)(updateWorldForBlock)
-
-    }
