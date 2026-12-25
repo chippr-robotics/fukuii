@@ -711,6 +711,16 @@ class EthTxServiceSpec
     res shouldBe Left(JsonRpcError.LogicError("missing sidecar in blob transaction"))
     pendingTransactionsManager.expectNoMessage(200.millis)
 
+  it should "answer eth_sendRawTransaction of 0x with an error, not an exception (B-1155)" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val res: Either[JsonRpcError, SendRawTransactionResponse] =
+      ethTxService.sendRawTransaction(SendRawTransactionRequest(ByteString.empty)).unsafeRunSync()
+
+    res shouldBe Left(JsonRpcError.InvalidRequest)
+    pendingTransactionsManager.expectNoMessage(200.millis)
+
   it should "hand a blob tx sent with its sidecar to the pool, sidecar included" taggedAs (
     UnitTest,
     RPCTest
