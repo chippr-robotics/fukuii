@@ -83,7 +83,8 @@ class ArchiveHoldsSpec extends AnyFlatSpec with Matchers:
     val onWork = ArchiveHold(12L, EscalationKind.Unreachable, block(4001, 7), Some(BigInt(10).pow(23)), "why: a:b")
     val onStake = ArchiveHold(12L, EscalationKind.LocalFault, block(4001, 7), None, "")
     val whole = onWork.copy(clearedBefore = true, reach = Some(BigInt(3001)))
-    Seq(onWork, onStake, whole).foreach(hold => ArchiveHold.decode(ArchiveHold.encode(hold)) shouldBe hold)
+    val higher = onStake.copy(highestRefused = Some(BigInt(4096)))
+    Seq(onWork, onStake, whole, higher).foreach(hold => ArchiveHold.decode(ArchiveHold.encode(hold)) shouldBe hold)
     val written = ArchiveHold.encode(onWork)
     Seq("", "v2" + written.drop(2), written.replace("4001", "x"), written.replace("07", "7"), written.take(40))
       .foreach(value => an[IllegalStateException] should be thrownBy ArchiveHold.decode(value))
@@ -330,6 +331,24 @@ class ArchiveHoldsSpec extends AnyFlatSpec with Matchers:
     node.holds.over(EscalationWatch.End.HeadSet(40)) shouldBe false
     node.holds.over(EscalationWatch.End.HeadSet(41)) shouldBe true
     node.holds.held shouldBe None
+  }
+
+  it should "not end below the highest head that was refused, after a restart either" taggedAs UnitTest in {
+    val datadir = new Datadir
+    val first = new datadir.Start()
+    first.holds.onVerdict(head(40))
+    val written = datadir.app.getArchiveHold().map(ArchiveHold.encode)
+    // again, and a lower one: what is stored stays what it was
+    Seq(40, 39).foreach(of => first.holds.onVerdict(head(of)))
+    datadir.app.getArchiveHold().map(ArchiveHold.encode) shouldBe written
+    // a higher one is stored at once
+    first.holds.onVerdict(head(60))
+    val node = new datadir.Start()
+    node.at shouldBe Some(block(40, 40))
+    datadir.chain = Map(BigInt(90) -> hash(90))
+    Seq(41, 60).foreach(at => node.holds.over(EscalationWatch.End.HeadSet(at)) shouldBe false)
+    node.holds.over(EscalationWatch.End.HeadSet(61)) shouldBe true
+    (node.at, datadir.app.getArchiveHold()) shouldBe ((None, None))
   }
 
   it should "keep the count of refusals where it stands on" taggedAs UnitTest in {

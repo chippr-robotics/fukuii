@@ -66,6 +66,8 @@ class EngineApiController(
     else dispatch(request)
 
   private def dispatch(request: JsonRpcRequest): IO[JsonRpcResponse] =
+    // read once for a request: a hold that ends meanwhile is answered as it was
+    lazy val heldAt = syncingWhileHeld()
     request.method match
       case "engine_newPayloadV1"        => handleNewPayload(request, version = 1)
       case "engine_newPayloadV2"        => handleNewPayload(request, version = 2)
@@ -101,11 +103,11 @@ class EngineApiController(
       // B-1149: an archive that waits for its operator. The consensus client's fork choices are what ends that wait, and a
       // client that finds its execution client failing may send it none: it is told of a node that is syncing, which is
       // what its fork choices are answered. The public port says why the node does no work.
-      case "eth_syncing" if syncingWhileHeld().isDefined =>
+      case "eth_syncing" if heldAt.isDefined =>
         IO(
           JsonRpcResponse(
             "2.0",
-            Some(eth_syncing.encodeJson(EthInfoService.SyncingResponse(syncingWhileHeld()))),
+            Some(eth_syncing.encodeJson(EthInfoService.SyncingResponse(heldAt))),
             None,
             reqId(request)
           )

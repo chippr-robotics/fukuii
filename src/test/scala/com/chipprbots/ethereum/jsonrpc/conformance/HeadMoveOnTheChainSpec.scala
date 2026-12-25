@@ -1596,8 +1596,51 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     UnitTest,
     ConsensusTest
   ) in {
+    val archive = new ArchiveAndASideChain(sideBlocks = 21)
+    import archive.*
+    Seq(false, true).foreach { attributes =>
+      val answer = choose(head, attributes)
+      (answer.payloadStatus.status, answer.payloadId) shouldBe ((PayloadStatus.Syncing, None))
+      heldAt shouldBe Some(
+        (com.chipprbots.ethereum.db.storage.pathstate.EscalationKind.Unreachable, head.header.hash.value)
+      )
+    }
+    // its own head named again, and an ancestor of it, both below the head it refused: VALID, and it waits on
+    Seq(38, 36).foreach { at =>
+      choose(blocks(at), attributes = false).payloadStatus.status shouldBe PayloadStatus.Valid
+      holds.held should not be empty
+    }
+    choose(blocks(36), attributes = true).payloadId shouldBe None
+    holds.held should not be empty
+    handedOn.isEmpty shouldBe true
+    on.reader.getBestBlockNumber shouldBe BigInt(39)
+    // what the consensus client is told of the sync meanwhile
+    holds.syncing.map(status => (status.currentBlock, status.highestBlock)) shouldBe Some((BigInt(39), BigInt(41)))
+  }
+
+  // the consensus client is back on the chain this node is on, which goes higher than the one it could not reach
+  it should "end the wait when its own head is named again, above every head it refused" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val archive = new ArchiveAndASideChain(sideBlocks = 10)
+    import archive.*
+    choose(head, attributes = false).payloadStatus.status shouldBe PayloadStatus.Syncing
+    heldAt shouldBe Some(
+      (com.chipprbots.ethereum.db.storage.pathstate.EscalationKind.Unreachable, head.header.hash.value)
+    )
+    // an ancestor of its head, though it is above the refused one, sets nothing
+    choose(blocks(36), attributes = false).payloadStatus.status shouldBe PayloadStatus.Valid
+    holds.held should not be empty
+    choose(blocks(38), attributes = false).payloadStatus.status shouldBe PayloadStatus.Valid
+    holds.held shouldBe None
+    handedOn.isEmpty shouldBe true
+    on.reader.getBestBlockNumber shouldBe BigInt(39)
+  }
+
+  /** An archive at block 39 that keeps the records of 8 blocks, and a stored chain that leaves it at block 20. */
+  private class ArchiveAndASideChain(sideBlocks: Int):
     import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
-    import com.chipprbots.ethereum.db.storage.pathstate.EscalationKind
     val on = new Node(tuned =
       config =>
         config.copy(
@@ -1609,8 +1652,7 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     val handedOn = new java.util.concurrent.ConcurrentLinkedQueue[EscalationWatch.Request]()
     on.node.escalationRequests.set(request => handedOn.add(request): Unit)
     val holds = on.node.archiveHolds.get
-    // a sibling chain that leaves this one at block 20, far below the records of 8 blocks
-    val side = (0 until 21).foldLeft(Vector(blocks(19))) { (made, _) =>
+    private val side = (0 until sideBlocks).foldLeft(Vector(blocks(19))) { (made, _) =>
       val parent = made.last
       made :+ parent.copy(header =
         parent.header.copy(
@@ -1622,13 +1664,13 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
     }
     side.tail.foreach(block => on.writer.storeBlockByHashOnly(block).commit())
     val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 1)
-    val engine = on.engine(
+    val engine: EngineApiService = on.engine(
       () => on.pathState.anchor.map(_.hash),
       recovery = Some(recovery),
       escalation = on.node.escalationWatch
     )
     given cats.effect.unsafe.IORuntime = cats.effect.unsafe.IORuntime.global
-    def choose(head: Block, attributes: Boolean) = engine
+    def choose(head: Block, attributes: Boolean): ForkchoiceUpdatedResponse = engine
       .forkchoiceUpdated(
         ForkChoiceState(head.header.hash.value, ForkChoiceManager.ZeroHash, ForkChoiceManager.ZeroHash),
         Option.when(attributes)(
@@ -1642,27 +1684,14 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       .unsafeRunSync()
       .toOption
       .get
-    val head = side.last
-    Seq(false, true).foreach { attributes =>
-      val answer = choose(head, attributes)
-      (answer.payloadStatus.status, answer.payloadId) shouldBe ((PayloadStatus.Syncing, None))
-      recovery.outcomes
-      eventuallyHeld(holds) shouldBe Some((EscalationKind.Unreachable, head.header.hash.value))
-    }
-    // an ancestor of its own head: VALID, and it waits on
-    choose(blocks(36), attributes = true).payloadId shouldBe None
-    holds.held should not be empty
-    handedOn.isEmpty shouldBe true
-    on.reader.getBestBlockNumber shouldBe BigInt(39)
-    // what the consensus client is told of the sync meanwhile
-    holds.syncing.map(status => (status.currentBlock, status.highestBlock)) shouldBe Some((BigInt(39), BigInt(41)))
-  }
+    val head: Block = side.last
 
-  // the end of a recovery is told to the watch on the recovery's thread
-  private def eventuallyHeld(holds: com.chipprbots.ethereum.blockchain.sync.ArchiveHolds) =
-    val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20)
-    while holds.held.isEmpty && System.nanoTime() < deadline do Thread.onSpinWait()
-    holds.held.map(hold => (hold.kind, hold.branch.hash))
+    /** What it waits at, once the recovery has ended: the watch is told on the recovery's thread. */
+    def heldAt: Option[(com.chipprbots.ethereum.db.storage.pathstate.EscalationKind, ByteString)] =
+      recovery.outcomes
+      val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20)
+      while holds.held.isEmpty && System.nanoTime() < deadline do Thread.onSpinWait()
+      holds.held.map(hold => (hold.kind, hold.branch.hash))
 
   it should "execute nothing for a chain longer than it covers, a missing body, or a head below no held state, and not try such a head again at once" taggedAs
     (UnitTest, ConsensusTest) in {

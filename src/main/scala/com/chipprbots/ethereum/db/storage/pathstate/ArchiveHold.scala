@@ -30,6 +30,10 @@ import com.chipprbots.ethereum.utils.Hex
   *   how many blocks the branch reaches above the block it leaves the chain at, where that, and nothing else, is what
   *   it was refused for: more than `sync.max-ready-blocks-queue-size`, with a fork the records reach. A node that may
   *   hold as many ready follows it
+  * @param highestRefused
+  *   on proof of stake, the height of the highest head refused while the hold stands, where that is above `branch`: a
+  *   head set below it does not end the hold, after a restart either. It is written where `reach` is, which only proof
+  *   of work has, and a hold without it is written as before
   */
 final case class ArchiveHold(
     sinceMillis: Long,
@@ -38,7 +42,8 @@ final case class ArchiveHold(
     totalDifficulty: Option[BigInt],
     why: String,
     clearedBefore: Boolean = false,
-    reach: Option[BigInt] = None
+    reach: Option[BigInt] = None,
+    highestRefused: Option[BigInt] = None
 ):
   /** Whether its clear was made before: `state.archive.allow-clear` permits one. The records of the clears that were
     * made say so, which each clear writes in the batch that removes the hold.
@@ -54,11 +59,13 @@ object ArchiveHold:
   private val HashHexLength = 64
   private val Absent = "-"
   private val Cleared = "cleared"
+  private val Highest = "h"
 
   def encode(hold: ArchiveHold): String =
     s"$Version:${hold.sinceMillis}:${hold.kind.text}:${hold.branch.number}:" +
       s"${Hex.toHexString(hold.branch.hash.toArray)}:${number(hold.totalDifficulty)}:" +
-      s"${if hold.clearedBefore then Cleared else Absent}:${number(hold.reach)}:${hold.why}"
+      s"${if hold.clearedBefore then Cleared else Absent}:" +
+      s"${hold.highestRefused.fold(number(hold.reach))(height => s"$Highest$height")}:${hold.why}"
 
   private def number(value: Option[BigInt]): String = value.fold(Absent)(_.toString)
 
@@ -70,7 +77,9 @@ object ArchiveHold:
     value.split(":", 9) match
       case Array(Version, since, kind, number, hash, weight, cleared, reach, why)
           if digits(since) && digits(number) && hash.length == HashHexLength && optional(weight) &&
-            optional(reach) && (cleared == Absent || cleared == Cleared) =>
+            optional(
+              reach.stripPrefix(Highest)
+            ) && reach != s"$Highest$Absent" && (cleared == Absent || cleared == Cleared) =>
         ArchiveHold(
           Try(since.toLong).getOrElse(malformed),
           EscalationKind.values.find(_.text == kind).getOrElse(malformed),
@@ -78,6 +87,7 @@ object ArchiveHold:
           Option.when(weight != Absent)(BigInt(weight)),
           why,
           clearedBefore = cleared == Cleared,
-          reach = Option.when(reach != Absent)(BigInt(reach))
+          reach = Option.when(digits(reach))(BigInt(reach)),
+          highestRefused = Option.when(reach.startsWith(Highest))(BigInt(reach.drop(Highest.length)))
         )
       case _ => malformed

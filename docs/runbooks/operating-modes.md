@@ -328,9 +328,11 @@ Two bounds apply, and the smaller one decides.
 So with the shipped settings a proof-of-work archive follows a reorganisation of up to 512 blocks **by itself**, and
 stops at a longer one. The reorganisations of Ethereum Classic in 2020 were 3,000 to 7,000 blocks long. Such a branch
 is followed, and no history lost, once the setting is raised and the node started again: the `[STATE-HOLD]` line gives
-the value. This way is tested with a branch of 530 blocks, and moves back of up to 7,000 blocks are tested by themselves; a
-reorganisation of thousands of blocks has not been run on a live node. Raise the setting for that only, and mind the
-heap: up to that many blocks are held in memory, whenever the node is behind.
+the value. An automated test drives this with a branch of 530 blocks, through the node's own fetcher, importer and store; its peer
+is simulated and is told to have the fork, and the blocks are nearly empty. Moves of the head back over 7,000 blocks are
+tested by themselves. **Not measured:** how long the execution of a branch of 7,000 blocks takes, and the heap it needs.
+None has been run on a live node. Up to as many blocks as the setting says are held in memory whenever the node is
+behind, so raise it for this only, and restart the node without it afterwards.
 
 ### When an Archive Stops and Waits
 
@@ -370,11 +372,13 @@ A restart by itself changes nothing: the hold is stored in the data directory. W
 1. **Nothing on this node, if the refused chain is not the one to follow.** Look at the block the log names in an
    explorer, and at your peers or your consensus client. On proof of work the hold ends by itself when this node's chain
    is heavier than the refused branch; at equal weight only if the node took the branch. With a consensus client it ends
-   when a refused head is on this node's chain, or when the client sets a head above all of them. A fork choice for
-   the head the node has, or for an older block, does not end it, though it is answered `VALID`.
-2. **Follow the branch and keep the history, where it was refused for its length only.** The log then offers it: stop
-   the node, and start it with the value of `-Dfukuii.sync.max-ready-blocks-queue-size` it gives. Set it back once the
-   branch is followed.
+   when a refused head is on this node's chain, or when the client sets a head above all of them. The head
+   the node has already counts too, if it is higher than every refused one: the client is back on this chain. A fork
+   choice for an older block, or for a head no higher than a refused one, does not end it, though it is answered `VALID`.
+2. **Follow the branch and keep the history, where it was refused for its length only.** The log then offers it:
+   stop the node, and start it with the value of `-Dfukuii.sync.max-ready-blocks-queue-size` it gives, about twice the
+   length of the branch. A connected peer must serve the branch. Once it is followed, restart the node without the
+   setting: the default stays 512, since it also holds the fetch back while the import is behind.
 3. **Keep a full history.** Go on from a copy of the data directory that was made below the fork, or import the chain
    from its genesis into a new directory.
 4. **Give the history up.** Stop the node, copy the data directory if you may want it, and start it once with the hash

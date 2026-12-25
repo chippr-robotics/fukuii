@@ -208,6 +208,16 @@ class EngineApiFenceSpec extends AnyWordSpec with Matchers:
           "highestBlock" -> JString("0x29")
         )
       )
+      // a hold that ends as it is asked about: one answer, of the one look at it
+      val looks = new java.util.concurrent.atomic.AtomicInteger(0)
+      val ending = new EngineApiController(
+        engineApi,
+        None,
+        blockchainConfig,
+        syncingWhileHeld = () => held.filter(_ => looks.getAndIncrement() == 0)
+      )
+      call(ending, "eth_syncing") shouldBe answer
+      looks.get shouldBe 1
       held = None
       call(port, "eth_syncing") shouldBe call(unfenced, "eth_syncing")
   }

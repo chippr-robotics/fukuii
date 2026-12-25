@@ -165,11 +165,16 @@ final class ArchiveHolds(
       totalDifficulty = (hold.totalDifficulty ++ request.branch.flatMap(_.totalDifficulty)).maxOption,
       // looked for among the branches given up for only where the answer decides something: the walk may be long
       clearedBefore = hold.clearedBefore || (allowClear.contains(hold.branch.hash) && givenUpBefore(request)),
-      reach = request.branch.flatMap(_.reach)
+      reach = request.branch.flatMap(_.reach),
+      highestRefused =
+        if request.branch.isDefined then None
+        else (hold.highestRefused ++ request.head.flatMap(numberOf).filter(_ > hold.branch.number)).maxOption
     )
+    // a node that starts again knows the first head refused, and how high the highest was
+    val higher = again.highestRefused != hold.highestRefused
     val another = again.reach.isDefined != hold.reach.isDefined
     // a node that starts again measures its head by what the branch weighed last
-    if (again != hold && now - writtenAt >= WrittenAgainAfterMillis) || another then write(again)
+    if (again != hold && now - writtenAt >= WrittenAgainAfterMillis) || another || higher then write(again)
     else current.set(Some(again))
     if now - saidAt >= (if another then WrittenAgainAfterMillis else SaidAgainAfterMillis) then
       say("still waits for its operator", again)
@@ -227,7 +232,7 @@ final class ArchiveHolds(
       case End.StateReplaced           => true
       case _ if hold.branch == Unnamed => false
       case End.AtTheHead               => refusedHeads.exists(isOnTheChain)
-      case End.HeadSet(number)         => refusedHeads.exists(isOnTheChain) || isAboveTheRefused(number)
+      case End.HeadSet(number)         => refusedHeads.exists(isOnTheChain) || isAboveTheRefused(hold, number)
       // At equal weight the import may take the branch still, by its tie rule: only the branch itself says it did
       case End.ByWeight =>
         (hold.totalDifficulty, chain.headWeight()) match
@@ -242,9 +247,9 @@ final class ArchiveHolds(
     number <= chain.headNumber() && chain.hashAt(number).contains(hash)
 
   // the consensus client's chain is another one by now, and the node is on it above whatever it could not follow
-  private def isAboveTheRefused(number: BigInt): Boolean =
+  private def isAboveTheRefused(hold: ArchiveHold, number: BigInt): Boolean =
     val heights = refusedHeads.map(numberOf)
-    heights.nonEmpty && heights.forall(_.exists(_ < number))
+    heights.nonEmpty && heights.forall(_.exists(_ < number)) && hold.highestRefused.forall(_ < number)
 
   private def released(hold: ArchiveHold): Unit =
     try appState.removeArchiveHold().commitSync()
