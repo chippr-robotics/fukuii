@@ -51,9 +51,10 @@ object StateLayoutGuard:
       case (true, Some(StateLayout.PathLive1)) =>
         Some(
           s"This data directory was written in the state layout '${StateLayout.PathLive1}' of a version before 1.0.0, " +
-            "which this version cannot read or convert (it needs database format (db.format) " +
-            s"${DatabaseFormat.Current} and layout '${StateLayout.PathLive2}'): 1.0.0 needs one sync from the " +
-            "beginning. Stop the node, move or delete the rocksdb directory under the data directory, and start again."
+            "which this version cannot read or convert (it needs database format " +
+            s"${DatabaseFormat.Current}, db.format, and layout '${StateLayout.PathLive2}'): 1.0.0 needs one sync from " +
+            "the beginning. Stop the node, move or delete the rocksdb directory under the data directory, and start " +
+            "again."
         )
       case (true, Some(other)) =>
         Some(s"This data directory was written by a state layout this build does not know (state.layout = '$other').")
@@ -61,8 +62,8 @@ object StateLayoutGuard:
         Some(
           "This data directory was written by an earlier storage layout (the hash-keyed state of a version before " +
             "1.0.0, with no database format, db.format), which this version cannot read or convert (it needs " +
-            s"${DatabaseFormat.Current}). Stop the node, move or delete the rocksdb directory under the data " +
-            "directory, and start again: the node syncs from the beginning."
+            s"database format ${DatabaseFormat.Current}). Stop the node, move or delete the rocksdb directory under " +
+            "the data directory, and start again: the node syncs from the beginning."
         )
       // with the guard on, an empty directory: the genesis commit that follows stamps it. With the guard off, a
       // directory with no marker: the hash layout's, as it always was

@@ -123,15 +123,16 @@ class OldDatadirRefusedSpec extends AnyFlatSpec with Matchers:
       override lazy val instanceConfig: InstanceConfig = of
 
   /** A start on `db` is refused, leaves every file of it as it was, and says each of `saying`. */
-  private def refused(db: Path, extra: String = "")(saying: String*): Unit =
+  private def refused(db: Path, extra: String = "")(saying: String*): String =
     val before = files(db)
     val why = intercept[StateLayoutGuard.Refused](builder(db, extra).storagesInstance).why
     files(db) shouldBe before
     saying.foreach(part => why should include(part))
     why should include(db.toString)
     why should include("nothing in it was changed")
+    why
 
-  private def resync = Seq("db.format", "it needs", "rocksdb directory", "start again")
+  private def resync = Seq("db.format", "it needs database format 1", "rocksdb directory", "start again")
 
   "A start" should "refuse a v0.16.0 hash-layout datadir, and leave it openable by v0.16.0" taggedAs
     (UnitTest, DatabaseTest) in datadir() { old =>
@@ -143,16 +144,7 @@ class OldDatadirRefusedSpec extends AnyFlatSpec with Matchers:
       open(db, OldFamilies).close()
     }
 
-  // why the guard is asked on a read-only open: the open for writing is one the older version does not survive
-  "An open for writing" should "change a v0.16.0 database so that v0.16.0 no longer opens it" taggedAs
-    (UnitTest, DatabaseTest) in datadir()(_.genesis()) { db =>
-      val before = files(db)
-      open(db, Namespaces.nsSeq).close()
-      files(db) should not be before
-      a[RocksDbDataSource.RocksDbDataSourceException] should be thrownBy open(db, OldFamilies)
-    }
-
-  "A start, after it," should "refuse one that holds no more than its genesis, as a SNAP sync under way does" taggedAs
+  it should "refuse one that holds no more than its genesis, as a SNAP sync under way does" taggedAs
     (UnitTest, DatabaseTest) in datadir() { old =>
       old.genesis()
       old.source.update(
@@ -181,7 +173,7 @@ class OldDatadirRefusedSpec extends AnyFlatSpec with Matchers:
       old.genesis()
       old.marker(StateLayout.PathLive2)
       old.format("2")
-    }(db => refused(db)("database format 2", "up to 1", "later version"))
+    }(db => (refused(db)("database format 2", "up to 1", "later version") should not).include("delete"))
 
   it should "refuse a later version's datadir that has a column family this build does not know" taggedAs
     (UnitTest, DatabaseTest) in datadir(Namespaces.nsSeq :+ IndexedSeq('x'.toByte)) { old =>
@@ -209,4 +201,21 @@ class OldDatadirRefusedSpec extends AnyFlatSpec with Matchers:
       ChainTool.run(Seq(ChainTool.Import, target.getPath), config(db)) shouldBe 1
       target.exists() shouldBe false
       files(db) shouldBe before
+    }
+
+  "A node that is built on one" should "fail with the refusal itself, which the launcher prints as its one line" taggedAs
+    (UnitTest, DatabaseTest) in datadir()(_.genesis()) { db =>
+      val thrown = intercept[Throwable](new ChainTool.ChainToolNode(config(db)))
+      NodeStartup.userMessage(thrown) should (include("earlier storage layout").and(include("rocksdb directory")))
+      (NodeStartup.userMessage(thrown) should not).include("stack trace")
+      ChainTool.layoutRefusal(thrown) shouldBe defined
+    }
+
+  // why the guard is asked on a read-only open: the open for writing is one the older version does not survive
+  "An open for writing" should "change a v0.16.0 database so that v0.16.0 no longer opens it" taggedAs
+    (UnitTest, DatabaseTest) in datadir()(_.genesis()) { db =>
+      val before = files(db)
+      open(db, Namespaces.nsSeq).close()
+      files(db) should not be before
+      a[RocksDbDataSource.RocksDbDataSourceException] should be thrownBy open(db, OldFamilies)
     }
