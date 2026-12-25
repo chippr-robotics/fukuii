@@ -354,7 +354,7 @@ private[actors] class AccountRangeCoordinatorImpl(
 
   // Generation token. Bumped at finalisation spawn. Async result messages carry the generation
   // they were spawned under and are ignored if it no longer matches — defensive guard so a stale
-  // completion can't apply against the wrong assumption. Mirrors the validateState() async pattern.
+  // completion can't apply against the wrong assumption.
   // Package-private so unit tests can verify generation behaviour.
   var trieFlushGeneration: Long = 0L
 

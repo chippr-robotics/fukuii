@@ -29,14 +29,12 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.*
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
-import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.blockchain.sync.snap.SyncProgressMonitor
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
@@ -91,7 +89,6 @@ private[snap] class StubPivotRefresherState(
   var headerChainCheck: HeaderChainCheck = HeaderChainCheck.LinkOnly
   var pendingPivotRefresh: Option[(BigInt, String)] = None
   var healRepegNoRootAttempts: Int = 0
-  var validationGeneration: Long = 0L
   var preservedRangeProgress: Map[ByteString, ByteString] = Map.empty
   var preservedAtPivotBlock: Option[BigInt] = None
   var lastProactivePivotBlock: Option[BigInt] = None
@@ -125,7 +122,6 @@ private[snap] class StubPivotRefresherState(
   def stateStorage: StateStorage = notUsed("stateStorage")
   def evmCodeStorage: EvmCodeStorage = notUsed("evmCodeStorage")
   def flatSlotStorage: FlatSlotStorage = notUsed("flatSlotStorage")
-  def validatorFactory: MptStorage => StateValidator = notUsed("validatorFactory")
   def snapValidationEc: ExecutionContext = notUsed("snapValidationEc")
   def networkPeerManager: ActorRef[NetworkPeerManagerActor.Command] = notUsed("networkPeerManager")
   def blockchainReader: BlockchainReader = chain.blockchainReader
@@ -145,8 +141,7 @@ private[snap] class StubPivotRefresherState(
     pathNodeStorageOpt,
     evmCodeStorage,
     blockchainReader,
-    blockchainWriter,
-    validatorFactory
+    blockchainWriter
   )
 
   // CoordinatorHandles (the ChainDownloader handle is real and empty, so `tell` is a no-op)
@@ -198,10 +193,9 @@ private[snap] class StubPivotRefresherState(
   * and callee Api traits, inside a `BehaviorTestKit` so that `ctx.log` and the timers are real (timers are recorded as
   * effects). Each module call runs while the kit processes a message, as it would in the controller. Nothing waits on a
   * clock: the retries are recorded timers, and the one wall-clock comparison (the `PivotStateUnservable` debounce) is
-  * set far outside or far inside its window. The bodies read and write `pendingPivotRefresh`, `validationGeneration`,
-  * `preservedAtPivotBlock`, `lastProactivePivotBlock`, `healRepegNoRootAttempts`, the probe state
-  * (`pivotProbeRequestId`, `pendingProbeCommit`, `probeAttemptCount`), `consecutivePivotRefreshes` and
-  * `lastPivotRestartMs`.
+  * set far outside or far inside its window. The bodies read and write `pendingPivotRefresh`, `preservedAtPivotBlock`,
+  * `lastProactivePivotBlock`, `healRepegNoRootAttempts`, the probe state (`pivotProbeRequestId`, `pendingProbeCommit`,
+  * `probeAttemptCount`), `consecutivePivotRefreshes` and `lastPivotRestartMs`.
   */
 class PivotRefresherSpec extends AnyFlatSpec with Matchers:
 
@@ -257,7 +251,6 @@ class PivotRefresherSpec extends AnyFlatSpec with Matchers:
     h.module.pendingPivotRefresh = Some((BigInt(500), "stateless peers"))
     h.module.preservedAtPivotBlock = Some(BigInt(400))
     h.module.preservedRangeProgress = Map(ByteString("last") -> ByteString("next"))
-    h.module.validationGeneration = 7L
     h.module.healRepegNoRootAttempts = 3
 
     h.module.pivotRefreshBootstrapCompleteArms.isDefinedAt(BootstrapComplete(Some(header))) shouldBe true
@@ -266,7 +259,6 @@ class PivotRefresherSpec extends AnyFlatSpec with Matchers:
     h.module.pendingPivotRefresh shouldBe None
     h.module.pivotBlock shouldBe Some(BigInt(500))
     h.module.stateRoot shouldBe Some(TrieRoot(rootB))
-    h.module.validationGeneration shouldBe 8L
     h.module.preservedAtPivotBlock shouldBe Some(BigInt(500))
     h.module.snapProgressStorage.readProgress(rootB).map(_.pivotBlock) shouldBe Some(500L)
     h.module.lastProactivePivotBlock shouldBe Some(BigInt(500 + 64))
@@ -543,7 +535,6 @@ class PivotRefresherSpec extends AnyFlatSpec with Matchers:
   it should "skip a refresh retry outside the download and healing phases, and refuse a commit during validation" taggedAs UnitTest in {
     val h = new Harness()
     h.module.currentPhase = SyncPhase.StateValidation
-    h.module.validationGeneration = 7L
 
     h.call(m => m.retryPivotRefreshArms(RetryPivotRefresh))
     h.call(m => m.completePivotRefreshWithStateRoot(BigInt(500), headerAt(500, rootB), "late bootstrap"))
@@ -552,7 +543,6 @@ class PivotRefresherSpec extends AnyFlatSpec with Matchers:
     h.module.healRepegNoRootAttempts shouldBe 0
     h.module.pivotBlock shouldBe Some(BigInt(400))
     h.module.stateRoot shouldBe Some(TrieRoot(rootA))
-    h.module.validationGeneration shouldBe 7L
     h.accounts.hasMessages shouldBe false
   }
 

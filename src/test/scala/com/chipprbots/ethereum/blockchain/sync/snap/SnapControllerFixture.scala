@@ -33,7 +33,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinat
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.HeapWatchdogStart
 import com.chipprbots.ethereum.db.storage.AppStateStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
@@ -157,7 +156,6 @@ class SnapControllerFixture(val testKit: ActorTestKit) extends EphemBlockchainTe
   def spawnController(
       config: SNAPSyncConfig,
       isPoS: Boolean = false,
-      validatorFactory: MptStorage => StateValidator = new StateValidator(_),
       failedFinalizationPivot: Option[BigInt] = None,
       stateStorage: Option[StateStorage] = None
   ): ActorRef[SNAPSyncController.Command] =
@@ -177,12 +175,12 @@ class SnapControllerFixture(val testKit: ActorTestKit) extends EphemBlockchainTe
         testKit.system.classicSystem.scheduler,
         CacheBasedBlacklist.empty(100),
         parent.ref,
-        validatorFactory = validatorFactory,
         isPoSChainOverride = Option.when(isPoS)(true),
         childFactories = factories,
         heapWatchdogStart = heapWatchdogStart,
         intakeBudgetOverride = Some(budget),
-        failedFinalizationPivot = failedFinalizationPivot
+        failedFinalizationPivot = failedFinalizationPivot,
+        handoff = Some(UnifiedHandOff.over(this))
       )
     )
     awaitPoll()
@@ -310,9 +308,11 @@ class SnapControllerFixture(val testKit: ActorTestKit) extends EphemBlockchainTe
       saveAsBestBlock = true
     )
 
-  /** A header at `number` with `root` as its state root, stored so `getBlockHeaderByNumber` finds it. */
+  /** A header at `number` with `root` as its state root, stored so `getBlockHeaderByNumber` finds it, over the window a
+    * hand-off there needs.
+    */
   def storeHeaderAt(number: BigInt, root: ByteString): BlockHeader =
-    val header = Fixtures.Blocks.Genesis.header.copy(number = BlockNumber(number), stateRoot = TrieRoot(root))
+    val header = UnifiedHandOff.windowBelow(this, headerAt(number, root))
     blockchainWriter.storeBlock(Block(header, BlockBody.empty)).commit()
     header
 
@@ -389,13 +389,12 @@ class SnapControllerFixture(val testKit: ActorTestKit) extends EphemBlockchainTe
       config: SNAPSyncConfig = SNAPSyncConfig(deferredMerkleization = false),
       pivot: BigInt = Pivot,
       root: ByteString = Root,
-      isPoS: Boolean = false,
-      validatorFactory: MptStorage => StateValidator = new StateValidator(_)
+      isPoS: Boolean = false
   ): ActorRef[SNAPSyncController.Command] =
     storeGenesis()
     storeHeaderAt(pivot, root)
     seedAllComplete(pivot, root)
-    val snap = spawnController(config, isPoS = isPoS, validatorFactory = validatorFactory)
+    val snap = spawnController(config, isPoS = isPoS)
     snap ! SNAPSyncController.Start
     expectSpawn[ChildSpawn.Healing]
     snap

@@ -104,7 +104,6 @@ trie-of 1 src/main/scala/com/chipprbots/ethereum/transactions/PendingTransaction
 # state, the store a walk is handed (SNAP's own until C5a), and one check that C3c replaces.
 get-by-hash 1 src/main/scala/com/chipprbots/ethereum/network/snapserver/SnapServer.scala not the state: serveByteCodes reads the code store, named `storage` (kept)
 node-by-hash 3 src/main/scala/com/chipprbots/ethereum/domain/BlockchainReader.scala the definition of getMptNodeByHash, its call of getNode, and holdsStateOf, which asks it on the hash store only (the unified layout asks the anchor, C3b); deleted with the Hash scheme (C8b)
-snap-store 2 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/controller/StateValidationModule.scala the pivot's store, handed to the two validation walks, which read it by position since C2b: the store SNAP builds, before there is an anchor to take a view of; C5a
 visit-hash 1 src/main/scala/com/chipprbots/ethereum/mpt/MptVisitors/PathTrackingLeafWalkVisitor.scala the visitor interface hands visitHash no position; this visitor carries its own and reads each node at it (kept)
 
 # Execution, block production and the writers beside them: C3b and C3c.
@@ -120,8 +119,6 @@ storage-mpt 1 src/main/scala/com/chipprbots/ethereum/jsonrpc/TestService.scala t
 readonly 2 src/main/scala/com/chipprbots/ethereum/blockchain/data/GenesisDataLoader.scala WRITER: genesis builds its state in a buffer over the store; the genesis commit, C3c (T115). Second: pureStateRoot's buffer over an EphemDataSource, never the node's store; it reads nothing by hash and writes nothing that is kept (spec 028 R3, kept)
 
 # SNAP hand-off, the audit, repair and import: C5a, C5b and C5c.
-backing 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/controller/StateIngest.scala WRITER: the store SNAP ingest and healing write the pivot's state to; the hand-off without a copy, C5a
-readonly 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/SyncController.scala a log-only check that the SNAP root is in the store; C5a
 readonly 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/BackgroundAudit.scala WRITER: the audit walks the hash store, and repairs it; the anchor's tries by position in C5b (T217)
 raw-nodes 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/BackgroundAudit.scala the audit's batch read by hash; rows by position in C5b (T217)
 raw-store 2 src/main/scala/com/chipprbots/ethereum/blockchain/sync/BackgroundAudit.scala WRITER: the audit repairs a node, and deletes a bad one, by hash; repairNodeAt and deleteBadNodeAt in C5b (T216, T217)
@@ -131,8 +128,3 @@ backing 1 src/main/scala/com/chipprbots/ethereum/blockchain/checkpoint/Checkpoin
 raw-store 1 src/main/scala/com/chipprbots/ethereum/blockchain/checkpoint/CheckpointImporter.scala WRITER: that import's batch write by hash; C5c (T230)
 
 # What is left of SNAP's hash store after C8a: no node writes it, and it goes with the Hash scheme (C8b).
-snap-store 2 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/controller/StateIngest.scala trieStore, declared and defined: getBackingStorage under SNAP's name; it goes with SNAP's hash store (C8b)
-store-handed 2 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/controller/StateIngest.scala trieStore, declared and defined, hands out the pivot's hash store; it goes with SNAP's hash store (C8b)
-snap-store 3 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/controller/SnapResumePlanner.scala getOrCreateMptStorage, declared and defined over trieStore, and the resume's use of it: the pivot's hash store, kept for the run; C8b
-store-handed 2 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/controller/SnapResumePlanner.scala getOrCreateMptStorage, declared and defined, hands out the pivot's hash store; C8b
-snap-store 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/controller/HealingOrchestrator.scala the re-walk after a state validation turned down, which no route reaches; C8b (T281)

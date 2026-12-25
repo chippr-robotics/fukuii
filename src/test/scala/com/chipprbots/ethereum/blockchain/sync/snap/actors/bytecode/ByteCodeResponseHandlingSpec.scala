@@ -19,7 +19,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.ByteCodeTask
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
-import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.ByteCodeCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.ByteCodeCoordinator.ActiveByteCodeRequest
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.ByteCodeCoordinator.ByteCodeWorkerRelease
@@ -33,7 +32,6 @@ import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
@@ -96,9 +94,7 @@ private[actors] class StubByteCodeResponseHandlingState(
     def bytecode: EvmCodeStorage = bytecodeStore
     def chainReader: BlockchainReader = notUsed("chainReader")
     def chainWriter: BlockchainWriter = notUsed("chainWriter")
-    def validatorFactory: MptStorage => StateValidator = notUsed("validatorFactory")
     def durability: StateIngest.Durability = StateIngest.Durability.Default
-    def trieStore(pivot: BigInt): MptStorage = notUsed("trieStore")
     def snapProgress: SnapSyncProgressStorage = progressStore
     def storageDone: SnapStorageDoneStorage = notUsed("storageDone")
     def bfsQueue: Option[BfsQueueStorage] = notUsed("bfsQueue")

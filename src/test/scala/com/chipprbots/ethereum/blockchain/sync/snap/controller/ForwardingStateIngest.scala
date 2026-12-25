@@ -1,12 +1,10 @@
 package com.chipprbots.ethereum.blockchain.sync.snap.controller
 
 import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
-import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
@@ -27,7 +25,6 @@ final private[snap] class ForwardingStateIngest(
     code: => EvmCodeStorage,
     reader: => BlockchainReader,
     writer: => BlockchainWriter,
-    validators: => MptStorage => StateValidator,
     bfs: => Option[BfsQueueStorage] = ForwardingStateIngest.notReached("bfsQueue"),
     offActorWrites: => OffActorWrites = OffActorWrites.Unwatched
 ) extends StateIngest:
@@ -38,11 +35,9 @@ final private[snap] class ForwardingStateIngest(
   def bytecode: EvmCodeStorage = code
   def chainReader: BlockchainReader = reader
   def chainWriter: BlockchainWriter = writer
-  def validatorFactory: MptStorage => StateValidator = validators
   def durability: StateIngest.Durability = StateIngest.Durability.Default
   // The derived stores (spec 016 T060d): `trieStore` forwards as the production capability does; no module reaches the
   // other two through the capability yet, so they fail loudly.
-  def trieStore(pivot: BigInt): MptStorage = tries.getBackingStorage(pivot)
   // spec 022 D5: the heal gate's excluded set; one store per capability, empty unless a test records in it. A test that
   // needs a store that fails replaces it.
   var snapProgress: SnapSyncProgressStorage =
@@ -68,9 +63,7 @@ final private[snap] class ForwardingStateIngestForProgress(progress: SnapSyncPro
   def bytecode: EvmCodeStorage = ForwardingStateIngest.notReached("bytecode")
   def chainReader: BlockchainReader = ForwardingStateIngest.notReached("chainReader")
   def chainWriter: BlockchainWriter = ForwardingStateIngest.notReached("chainWriter")
-  def validatorFactory: MptStorage => StateValidator = ForwardingStateIngest.notReached("validatorFactory")
   def durability: StateIngest.Durability = StateIngest.Durability.Default
-  def trieStore(pivot: BigInt): MptStorage = ForwardingStateIngest.notReached("trieStore")
   def snapProgress: SnapSyncProgressStorage = progress
   def storageDone: SnapStorageDoneStorage = ForwardingStateIngest.notReached("storageDone")
   def bfsQueue: Option[BfsQueueStorage] = ForwardingStateIngest.notReached("bfsQueue")

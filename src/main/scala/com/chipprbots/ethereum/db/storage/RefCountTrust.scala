@@ -16,9 +16,8 @@ import com.chipprbots.ethereum.utils.Logger
   *   - The genesis write sets it (`AppStateStorage.markDatadirCreated`) when the genesis counts every position
   *     (`GenesisDataLoader.countsExact`). Nothing else sets it again: counts can go negative, so a stamp set after a
   *     stretch without pruning, plus a republish, could meet a live node at zero in a death row.
-  *   - It is taken away in a synced write before the first write that could count a node short: a Hash-scheme SNAP
-  *     start ([[withdrawAtSnapStart]]), a checkpoint import (`AppStateStorage.beginCheckpointImport`, any scheme), and
-  *     the publish of a Path hand-off that is not clean ([[withdrawAtPathPublish]]).
+  *   - It is taken away in a synced write before the first write that could count a node short: a checkpoint import
+  *     (`AppStateStorage.beginCheckpointImport`). SNAP took it away too while it wrote this store (until spec 018 C8a).
   *   - The one exception to "nothing sets it again": a hash-layout checkpoint import that succeeds, over a datadir that
   *     had it when the import began, puts it back in its final batch (B-377). Archive format version 2 holds a shared
   *     subtree under each position and the importer stores each, so the counts equal block import's.
@@ -34,26 +33,3 @@ object RefCountTrust extends Logger:
       case NonFatal(e) =>
         log.error("Could not read whether reference counts can be trusted; trie nodes are kept (#1692)", e)
         false
-
-  /** Run at every SNAP start, before anything of the run is written. On the Hash scheme SNAP's writers skip a node that
-    * is already there, so the stamp goes in a synced write, and a node on disk from this run implies it is gone. True
-    * when it was taken away. Nothing calls it, or [[withdrawAtPathPublish]], since spec 018 C8a took SNAP off the hash
-    * store; C8b deletes this object with the store.
-    */
-  def withdrawAtSnapStart(appState: AppStateStorage, hashScheme: Boolean): Boolean =
-    if hashScheme && appState.hasRefCountsExact() then
-      appState.clearRefCountsExact().commitSync()
-      true
-    else false
-
-  /** Run on the Path scheme before the publish writes anything to the hash store. A hand-off that is clean, with a
-    * complete walk or decision on this root and the invariant marker standing, publishes every position once. One that
-    * is not, a lazy hand-off, publishes over a path store that has holes: a missing position P whose node also sits at
-    * position Q is read through Q's write, so the node is counted once for two live positions. The stamp goes in a
-    * synced write then. True when it was taken away.
-    */
-  def withdrawAtPathPublish(appState: AppStateStorage, handOffClean: Boolean): Boolean =
-    if !handOffClean && appState.hasRefCountsExact() then
-      appState.clearRefCountsExact().commitSync()
-      true
-    else false

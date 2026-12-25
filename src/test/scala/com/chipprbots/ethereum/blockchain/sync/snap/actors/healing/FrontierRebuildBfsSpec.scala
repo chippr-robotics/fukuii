@@ -13,7 +13,6 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
-import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.HealingTrieFixtures
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.FrontierRebuilt
@@ -113,9 +112,7 @@ private class StubFrontierRebuildState(
     def bytecode: EvmCodeStorage = notReached("bytecode")
     def chainReader: BlockchainReader = notReached("chainReader")
     def chainWriter: BlockchainWriter = notReached("chainWriter")
-    def validatorFactory: MptStorage => StateValidator = notReached("validatorFactory")
     def durability: StateIngest.Durability = StateIngest.Durability.Default
-    def trieStore(pivot: BigInt): MptStorage = notReached("trieStore")
     def snapProgress: SnapSyncProgressStorage = notReached("snapProgress")
     def storageDone: SnapStorageDoneStorage = notReached("storageDone")
     def bfsQueue: Option[BfsQueueStorage] = notReached("bfsQueue")

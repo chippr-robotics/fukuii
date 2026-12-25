@@ -30,7 +30,6 @@ private[snap] trait PivotRefresherState:
   def headerChainCheck: HeaderChainCheck
   var pendingPivotRefresh: Option[(BigInt, String)]
   var healRepegNoRootAttempts: Int
-  var validationGeneration: Long
   var preservedRangeProgress: Map[ByteString, ByteString]
   var preservedAtPivotBlock: Option[BigInt]
   def snapProgressStorage: SnapSyncProgressStorage
@@ -875,11 +874,6 @@ private[snap] trait PivotRefresher
                   preservedRangeProgress.map { case (k, v) => k.toHex -> v.toHex }
                 )
             stateRoot = Some(newStateRoot)
-            // Bump validationGeneration so any in-flight validation Future's result
-            // is dropped on arrival rather than applied against the stale root. The
-            // phase gate above is the primary defense; this is defense-in-depth for
-            // any code path that mutates pivot/root from a different phase.
-            validationGeneration += 1
             lastProactivePivotBlock =
               // approximate head at roll time (the roll's clock, PivotPolicy.rollReferenceHead):
               // pivotBlock = head - max(offset, margin)
@@ -887,7 +881,7 @@ private[snap] trait PivotRefresher
 
             // Persist new pivot — but NOT during healing: AppStateStorage is updated only when healing
             // succeeds (trie walk finds 0 missing nodes). Mid-healing writes cause root mismatch (BUG-006):
-            // the new root is stored before all its nodes are healed, then validateState() sees a mismatch.
+            // the new root is stored before all its nodes are healed, and finalisation then compares the wrong pair.
             if currentPhase != StateHealing then
               PivotAnchor.committed(stateIngest, newPivotBlock, newPivotHeader).commit() // root = newStateRoot
             updateBestBlockForPivot(newPivotHeader, newPivotBlock)

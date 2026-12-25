@@ -439,6 +439,7 @@ class HealConvergenceControllerSpec
     val (snap, _) = healing(f)
     f.appStateStorage.stampSnapHealInvariant().commit()
     decide(f, Root)
+    f.placeRoot()
     snap ! StateHealingComplete
     f.parent.fishForMessage(30.seconds) {
       case SnapSyncFinalized(_) => FishingOutcomes.complete

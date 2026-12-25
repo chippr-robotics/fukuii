@@ -18,7 +18,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.PivotAnchor
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.*
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.SyncPhase.*
-import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
@@ -47,9 +46,7 @@ private[snap] trait HealingOrchestratorState:
   def ec: ExecutionContext
 
 private[snap] trait HealingApi:
-  def triggerHealingForMissingNodes(missingNodes: Seq[ByteString]): Unit
   def startStateHealing(): Unit
-  def reopenHealing(): Unit
 
 private[snap] trait HealedCodeApi:
   def dropHealedCodeNowPresent(): Unit
@@ -63,11 +60,10 @@ private[snap] trait LazyHandoffApi:
   def anchorPivotBeforeLazyHandoff(reason: String): Unit
 
 /** SNAP healing orchestration (spec 016 M6b, research.md R6 "Healing orchestration"): the `StateHealing` arms of
-  * `syncing` (`stateHealingArms`: stateless peers, stagnation, the lazy-heal handoffs, validation's re-walk results),
-  * the healing-coordinator spawn (`spawnHealingCoordinator`, `startStateHealing`), the 1 s healing tick
-  * (`startHealingRequestScheduler`, `requestTrieNodeHealing`) and the serve-root / re-peg staleness check
-  * (`maybeRequestHealingServeRoot`), validation's re-walk (`triggerHealingForMissingNodes`), the clean exit
-  * (`completeHealingWalkClean`), the lazy-heal anchor (`anchorPivotBeforeLazyHandoff`) and the healed-code helpers
+  * `syncing` (`stateHealingArms`: stateless peers, stagnation, the lazy-heal handoffs), the healing-coordinator spawn
+  * (`spawnHealingCoordinator`, `startStateHealing`), the 1 s healing tick (`startHealingRequestScheduler`,
+  * `requestTrieNodeHealing`) and the serve-root / re-peg staleness check (`maybeRequestHealingServeRoot`), the clean
+  * exit (`completeHealingWalkClean`), the lazy-heal anchor (`anchorPivotBeforeLazyHandoff`) and the healed-code helpers
   * (`resetHealedCodeHold`, `dropHealedCodeNowPresent`, `queueHealedCode`). The core keeps the dispatch:
   * `phaseArms(StateHealing)` and the healing arms of `commonSyncingArms` call these members.
   */
@@ -76,9 +72,8 @@ private[snap] trait HealingOrchestrator
     with HealedCodeApi
     with HealedCodeHoldApi
     with LazyHandoffApi:
-  self: HealingOrchestratorState & SnapSharedState & SnapControllerEnv & CoordinatorHandles & PhaseFlags & ResumeApi &
-    PeerPoolApi & SnapServerPeersApi & ValidationApi & FinalizationApi & PivotRefreshApi & PivotSelectionApi &
-    ByteCodeRequestApi =>
+  self: HealingOrchestratorState & SnapSharedState & SnapControllerEnv & CoordinatorHandles & PhaseFlags & PeerPoolApi &
+    SnapServerPeersApi & ValidationApi & FinalizationApi & PivotRefreshApi & PivotSelectionApi & ByteCodeRequestApi =>
 
   // The serve root is considered stale when it is more than this many blocks behind the network head. Matches
   // SyncController.RecentRootMarginBlocks (64) so the refreshed root lands comfortably inside peers' serve window.
@@ -206,31 +201,6 @@ private[snap] trait HealingOrchestrator
       completeSnapSync()
       Behaviors.same
 
-    // Validation's re-walk with paths (`triggerHealingForMissingNodes`). What it found goes to the coordinator, which
-    // fetches it and decides again, so completion takes its one route, `StateHealingComplete` (spec 022 T052). The
-    // Hash controller's own trie walk, which these results used to feed, is gone (spec 022 slice 6).
-    // The peer tick, which the completion cancelled, comes back: the coordinator has work again (beacon).
-    case ValidationMissingNodes(missingNodes) =>
-      if missingNodes.isEmpty then ctx.log.info("Validation's re-walk found nothing missing: healing decides again")
-      else
-        trieNodeHealingCoordinator match
-          case Some(coordinator) =>
-            ctx.log.info(s"Validation's re-walk found ${missingNodes.size} missing nodes: queuing them for healing")
-            coordinator ! actors.TrieNodeHealingCoordinator.QueueMissingNodes(missingNodes)
-          case None =>
-            ctx.log.info(
-              s"Validation's re-walk found ${missingNodes.size} missing nodes, and no coordinator is running: a new " +
-                "one walks the root, the marker being gone"
-            )
-      reopenHealing()
-      startHealingRequestScheduler()
-      Behaviors.same
-
-    case ValidationRewalkFailed(error) =>
-      ctx.log.error(s"Validation's re-walk failed: $error. Healing decides again")
-      reopenHealing()
-      startHealingRequestScheduler()
-      Behaviors.same
   }
 
   /** Have healing decide again, whichever coordinator there is or none: a phase with nothing running would otherwise
@@ -240,17 +210,6 @@ private[snap] trait HealingOrchestrator
     trieNodeHealingCoordinator match
       case Some(coordinator) => coordinator ! actors.TrieNodeHealingCoordinator.HealingCheckCompletion
       case None              => startStateHealing()
-
-  /** Validation could not vouch for the state, so healing goes on (spec 022 5d, hunter 1). Nothing on record from
-    * before this stands, or finalisation would take its word, and a coordinator that has said so once would not say so
-    * again. The coordinator keeps what it knows: where it has walked clean, or the marker stands, it decides again with
-    * no new walk. Only here: a second start can come after a completion has been taken, and would cost that completion
-    * its marker (beacon W1).
-    */
-  def reopenHealing(): Unit =
-    healingCleanWalkRoot.set(null)
-    healingDecidedRoot.set(null)
-    askHealingAgain()
 
   /** Healing has completed clean at this root, and a pass has looked at every dormant entry from it: none is held by
     * this root, and none should cost the next start a recovery scan. A write that fails leaves them, at that cost only.
@@ -539,39 +498,6 @@ private[snap] trait HealingOrchestrator
               syncController ! SNAPSyncController.RequestHealingServeRoot
         }
       }
-
-  /** Validation found missing nodes. The hashes it passes have no paths, so the trie is walked again with paths for
-    * `GetTrieNodes`, and what that finds goes to the coordinator (`ValidationMissingNodes`), which forgets any earlier
-    * clean pass and walks again before it decides. Not reachable today, since every route into `validateState` sets
-    * `healingValidatedRoot` first (research.md, "Reopening healing"); kept so a later wiring cannot leave a decision
-    * standing over a state validation turned down. The walk reads the hash store, which SNAP does not write (spec 018
-    * C8b, T281, takes it away), so a finding there means only that: the coordinator's own walk is what decides.
-    */
-  def triggerHealingForMissingNodes(missingNodes: Seq[ByteString]): Unit =
-    ctx.log.info(s"Validation found ${missingNodes.size} missing nodes — re-running trie walk with paths for healing")
-    // spec 022 T043 (review vault F2): validation walks every node, so no earlier clean walk stands, and a marker that says
-    // everything present is complete has just been contradicted. A clean full walk stamps again.
-    healingCleanWalkRoot.set(null)
-    healingDecidedRoot.set(null)
-    // The coordinator's own clean pass goes too, now and not when the re-walk answers: whatever the re-walk finds, or if
-    // it fails, the gate walks again before it decides (forge, spec 022 slice 6b). An empty queue does only that.
-    trieNodeHealingCoordinator.foreach(_ ! actors.TrieNodeHealingCoordinator.QueueMissingNodes(Seq.empty))
-    if stateIngest.appState.isSnapHealInvariantPresent() then
-      ctx.log.warn("[HEAL-INVARIANT] Validation found nodes missing under a stamped datadir: marker removed")
-      stateIngest.appState.clearSnapHealInvariant().commitSync()
-    currentPhase = StateHealing
-    stateRoot.foreach { root =>
-      val storage = getOrCreateMptStorage(pivotBlock.getOrElse(BigInt(0)))
-      scala.concurrent
-        .Future {
-          val validator = new StateValidator(storage)
-          validator.findMissingNodesWithPaths(root.value)
-        }(using ec)
-        .foreach {
-          case Right(nodes) => ctx.self ! ValidationMissingNodes(nodes)
-          case Left(error)  => ctx.self ! ValidationRewalkFailed(error)
-        }(using ec)
-    }
 
   /** True when a lazy-heal hand-off is certain to fail (#1555): the current pivot root's node is not at its position
     * (see `FinalizationPolicy.pathPivotRootAbsent`).

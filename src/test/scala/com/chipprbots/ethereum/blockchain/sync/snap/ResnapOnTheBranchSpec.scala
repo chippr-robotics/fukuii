@@ -16,7 +16,6 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PivotOnBranch
@@ -46,9 +45,9 @@ import com.chipprbots.ethereum.testing.Tags.*
   *
   * The controller holds the sync to the branch ([[AppStateStorage.holdTheSyncToTheBranch]], what `resnapNow` writes for
   * a stuck that names one); the real header download then runs against two peers, one on each chain, through the wire
-  * protocol; and the hand-off clears the index above the pivot ([[PivotAnchor.clearIndexAbove]]). The index from the
-  * common block to the pivot must then name the heavier chain's blocks, and nothing of this node's old chain may be
-  * left in it.
+  * protocol; and the hand-off clears the index above the pivot
+  * ([[com.chipprbots.ethereum.db.storage.pathstate.SyncHandoff.commit]]). The index from the common block to the pivot
+  * must then name the heavier chain's blocks, and nothing of this node's old chain may be left in it.
   *
   * Driven with the parent-link-only check: a second chain of real Mordor seals cannot be mined in a test, and the parts
   * this exercises (the branch's gate, the cursor, the parent links and the index) do not depend on the check. What a
@@ -216,28 +215,6 @@ class ResnapOnTheBranchSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
     testKit.stop(rig.downloader)
   }
 
-  // `clearIndexAbove` is the hash layout's: the unified layout's writer refuses it. It goes with that layout (spec 018
-  // C8b).
-  it should "keep nothing of the chain it left above the pivot, once handed off on the hash layout (B-351)" taggedAs (
-    UnitTest,
-    SyncTest
-  ) in {
-    val rig = downloadedOnTheBranch(new EphemOnTheHashLayout {})
-    PivotAnchor.clearIndexAbove(
-      rig.appState,
-      rig.storage.blockchainReader,
-      rig.storage.blockchainWriter,
-      pivot
-    ) shouldBe
-      BigInt(90)
-
-    indexIsTheBranchToThePivot(rig)
-    withClue("above the pivot, nothing: the chain left answered there up to its head at 90: ") {
-      (pivot + 1 to BigInt(95)).foreach(n => hashAt(rig, n) shouldBe None)
-    }
-    testKit.stop(rig.downloader)
-  }
-
   // What B-351 found: the header download alone follows whichever chain continues the tip it remembers. From the cursor
   // an earlier sync left above the common block, every header of the heavier chain is refused (its parent is not that
   // tip), and the chain this node leaves is downloaded to the pivot's height: the index keeps it, and the pivot is
@@ -251,15 +228,4 @@ class ResnapOnTheBranchSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
     rig.appState.getBackfillBestHeader() shouldBe pivot
     (common + 1 to pivot).foreach(n => hashAt(rig, n) shouldBe Some(ours(n.toInt - 1).hash.value))
     testKit.stop(rig.downloader)
-  }
-
-  "The hash layout's hand-off" should "delete nothing when the index ends at the pivot (B-351)" taggedAs (
-    UnitTest,
-    SyncTest
-  ) in {
-    val storage = new EphemOnTheHashLayout {}
-    val appState = storage.storagesInstance.storages.appStateStorage
-    fromGenesis.take(11).foreach(h => storage.blockchainWriter.storeBlockHeader(h).commit())
-    PivotAnchor.clearIndexAbove(appState, storage.blockchainReader, storage.blockchainWriter, 10) shouldBe BigInt(10)
-    storage.blockchainReader.getCanonicalHashByNumber(10).map(_.value) shouldBe Some(fromGenesis(10).hash.value)
   }

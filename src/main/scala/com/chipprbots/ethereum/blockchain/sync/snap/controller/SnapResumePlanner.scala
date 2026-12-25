@@ -22,7 +22,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTaskFile
 import com.chipprbots.ethereum.blockchain.sync.snap.actors
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
 import com.chipprbots.ethereum.domain.TrieRoot
@@ -30,7 +29,6 @@ import com.chipprbots.ethereum.utils.ByteStringUtils.toHex
 import com.chipprbots.ethereum.utils.Hex
 
 private[snap] trait SnapResumePlannerState:
-  var mptStorage: Option[MptStorage]
   def storageDoneStorage: SnapStorageDoneStorage
   def scheduler: Scheduler
   def minPivotHint: BigInt
@@ -46,9 +44,6 @@ private[snap] trait SnapResumePlannerState:
   def snapProgressStorage: SnapSyncProgressStorage
   def launchedAccountGeneration: Long
   def currentCarrySource: Option[ContractTaskFiles]
-
-private[snap] trait ResumeApi:
-  def getOrCreateMptStorage(pivotBlockNumber: BigInt): MptStorage
 
 private[snap] trait TaskFileSweepApi:
   def accountsCompleteTaskFilePaths: Set[String]
@@ -74,16 +69,14 @@ private[snap] trait AccountResumeSelectionApi:
     */
   def releaseHeldResumeCheckpoint(): Unit
 
-/** SNAP resume planner (spec 016 M5, research.md R6 "Persistence / resume"): the trie store for the pivot
-  * (`getOrCreateMptStorage`), the storage-task completion markers' clear (`clearStorageDoneMarkers`), the contract
-  * task-file bookkeeping (`accountsCompleteTaskFilePaths`, `sweepSupersededTaskFiles`), the gated recovery reader
-  * (`runGatedReplay`, #1501) and the legacy progress parser (`deserializeSnapProgress`). The core keeps the resume
-  * decisions that sit inside `startSnapSync` and `launchAccountRangeWorkers` and the checkpoint arm of `syncing`; they
-  * call these members.
+/** SNAP resume planner (spec 016 M5, research.md R6 "Persistence / resume"): the storage-task completion markers' clear
+  * (`clearStorageDoneMarkers`), the contract task-file bookkeeping (`accountsCompleteTaskFilePaths`,
+  * `sweepSupersededTaskFiles`), the gated recovery reader (`runGatedReplay`, #1501) and the legacy progress parser
+  * (`deserializeSnapProgress`). The core keeps the resume decisions that sit inside `startSnapSync` and
+  * `launchAccountRangeWorkers` and the checkpoint arm of `syncing`; they call these members.
   */
 private[snap] trait SnapResumePlanner
-    extends ResumeApi
-    with TaskFileSweepApi
+    extends TaskFileSweepApi
     with StorageDoneMarkersApi
     with AccountResumeSelectionApi:
   self: SnapResumePlannerState & SnapSharedState & SnapControllerEnv & CoordinatorHandles & PhaseFlags &
@@ -92,18 +85,10 @@ private[snap] trait SnapResumePlanner
 
   private lazy val MaxPreservedPivotDistance: BigInt = 50_000
 
-  def getOrCreateMptStorage(pivotBlockNumber: BigInt): MptStorage =
-    mptStorage.getOrElse {
-      val storage = stateIngest.trieStore(pivotBlockNumber)
-      mptStorage = Some(storage)
-      ctx.log.info(s"Created writable MptStorage for pivot block $pivotBlockNumber")
-      storage
-    }
-
   /** Drop every completion marker (a cheap range tombstone, here), then compact the range off the actor thread so the
     * tombstoned space (~80 B per marker, ~750 MB on Sepolia) is reclaimed now. The compaction is blocking I/O of about
-    * the markers' size; it runs on the single-thread snap-validation dispatcher, delaying a validation walk queued
-    * behind it by that long at most. A failure only leaves the space to background compaction.
+    * the markers' size; it runs on the single-thread snap-validation dispatcher. A failure only leaves the space to
+    * background compaction.
     */
   def clearStorageDoneMarkers(reason: String): Unit =
     storageDoneStorage.clear()

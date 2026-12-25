@@ -24,16 +24,13 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.*
 import com.chipprbots.ethereum.blockchain.sync.snap.SyncProgressMonitor
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
-import com.chipprbots.ethereum.db.components.HashLayoutStorages
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdate
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
 import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.Namespaces
-import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.PathHandoffSample
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
@@ -42,7 +39,6 @@ import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.SyncHandoff
 import com.chipprbots.ethereum.db.storage.pruning.ArchivePruning
 import com.chipprbots.ethereum.db.storage.pruning.BasicPruning
-import com.chipprbots.ethereum.db.storage.pruning.InMemoryPruning
 import com.chipprbots.ethereum.db.storage.pruning.PruningMode
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
@@ -95,7 +91,7 @@ private class RecordingChain(mode: PruningMode = ArchivePruning) extends EphemBl
       with RecordingStore
       with LocalPruningConfigBuilder
       with FixedPruningMode(mode)
-      with HashLayoutStorages
+      with Storages.DefaultStorages
       with com.chipprbots.ethereum.TestInstanceConfigProvider
 
   def recording: RecordingDataSource = storagesInstance.dataSource.asInstanceOf[RecordingDataSource]
@@ -143,8 +139,7 @@ private class DurabilityStub(
   * comes from one place: the hand-off is one synced batch with the state's anchor and the flag, after every row. A
   * synced RocksDB write syncs the WAL up to and including itself, so a crash leaves a prefix of the writes: if the flag
   * survived, everything before it did. These cases pin that ordering with a store that records each write, and check
-  * the prefix property directly by replaying every prefix of the recorded writes. The first cases pin the same of the
-  * hash layout's anchor (`finishOnTheHashLayout`), which only fixtures reach since spec 018 C8a, and which goes in C8b.
+  * the prefix property directly by replaying every prefix of the recorded writes.
   *
   * Scope of this test (vault review): the prefix replay models the RocksDB sync guarantee, it does not exercise it, so
   * it pins call order, not durability: `HandoffCrashItSpec` kills a process over a real store. A relaxed WAL policy
@@ -156,15 +151,13 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
 
   /** One finalization run over a recording store. */
   final private class Harness(
-      pathScheme: Boolean,
       mode: PruningMode = ArchivePruning,
       terminalTotalDifficulty: Option[BigInt] = None,
       config: SNAPSyncConfig = SNAPSyncConfig(chainDownloadEnabled = false)
   ):
     val chain: RecordingChain = new RecordingChain(mode)
     val recording: RecordingDataSource = chain.recording
-    val target: MptStorage = chain.storagesInstance.storages.stateStorage.getBackingStorage(pivot)
-    val pathStore: Option[PathNodeStorage] = Option.when(pathScheme)(new PathNodeStorage(recording))
+    val pathStore: Option[PathNodeStorage] = Some(new PathNodeStorage(recording))
     val parent: TestInbox[SyncProtocol.SyncControllerReply] = TestInbox[SyncProtocol.SyncControllerReply]()
     private var action: () => Unit = () => ()
     private var captured: DurabilityStub & SnapFinalization = null
@@ -315,51 +308,6 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
     def rootRowAfter(n: Int): Boolean =
       new PathNodeStorage(recording.prefix(n)).readAccountNode(Array.emptyByteArray).exists(_.sameElements(rootNode))
 
-    def rootNodeDurableAfter(n: Int): Boolean = new NodeStorage(recording.prefix(n)).get(root).isDefined
-
-  /** Every prefix of the recorded writes that holds `snapSyncDone` also holds the pivot root node. */
-  private def flagImpliesRoot(h: Harness): Unit =
-    (0 to h.recording.writes.size).foreach { n =>
-      if h.flagSetAfter(n) then withClue(s"after the first $n writes: ")(h.rootNodeDurableAfter(n) shouldBe true)
-    }
-
-  "SNAP finalization" should "sync the completion flags after the hash layout's ingest (FR-044)" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = false)
-    h.storeChain()
-    // The ingest write SNAP made before finalization: the pivot's state trie, written straight into the store
-    // execution reads (Hash scheme has no export step).
-    h.target.storeRawNodes(Seq(h.root -> h.rootNode))
-    val ingestWrites = h.recording.writes.size
-
-    h.call(_.finalizeSnapSync(pivot))
-
-    h.module.currentPhase shouldBe SyncPhase.Completed
-    val synced = h.recording.writes.indices.filter(i => h.recording.writes(i)._1)
-    synced should have size 1
-    val flags = synced.head
-    flags should be >= ingestWrites
-    h.recording.writes.take(ingestWrites).forall(!_._1) shouldBe true
-    h.flagSetAfter(flags) shouldBe false
-    h.flagSetAfter(flags + 1) shouldBe true
-    h.rootNodeDurableAfter(flags) shouldBe true
-    flagImpliesRoot(h)
-  }
-
-  it should "write the ingested nodes to the data source before the completion flags under inmemory pruning (#1581)" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = false, mode = InMemoryPruning(10))
-    h.storeChain()
-    // Under inmemory pruning this write lands in the LRU cache only; nothing reaches the data source yet.
-    h.target.storeRawNodes(Seq(h.root -> h.rootNode))
-
-    h.call(_.finalizeSnapSync(pivot))
-
-    h.module.currentPhase shouldBe SyncPhase.Completed
-    val flags = h.recording.writes.indices.filter(i => h.recording.writes(i)._1).head
-    h.flagSetAfter(flags + 1) shouldBe true
-    h.rootNodeDurableAfter(flags) shouldBe true
-    flagImpliesRoot(h)
-  }
-
   // ---- the unified state layout (spec 018 C5a part 5; T199, T201; data-model 7.4) ----
   //
   // Nothing is copied: the rows the sync wrote are the state. The barrier is one synced write that carries the anchor
@@ -376,7 +324,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
 
   Seq[(String, PruningMode)]("archive" -> ArchivePruning, "basic" -> BasicPruning(64)).foreach { (name, mode) =>
     "SNAP finalization on the unified state layout" should s"hand off in one synced write after the rows, with nothing copied ($name pruning)" taggedAs UnitTest in {
-      val h = new Harness(pathScheme = true, mode = mode)
+      val h = new Harness(mode = mode)
       val pivotHeader = h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 6)
       val state = h.unifiedLayoutAtTheEndOfASync()
       val before = h.recording.writes.size
@@ -409,7 +357,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
   }
 
   "SNAP finalization on the unified state layout" should "hold while the window below the pivot is not stored, and hand off when it is" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = true)
+    val h = new Harness()
     // the headers, and the bodies of all but the lowest of the five whose ommers a block's are checked against (B-302)
     val pivotHeader = h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 4, withOmmers = true)
     h.unifiedLayoutAtTheEndOfASync()
@@ -444,7 +392,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
   }
 
   it should "hold for a header of the 256 below the pivot that is not stored" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = true)
+    val h = new Harness()
     h.storeChainBelowThePivot(below = 255, bodiesOfTheLast = 6)
     h.unifiedLayoutAtTheEndOfASync()
 
@@ -455,7 +403,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
   }
 
   it should "ask for no body after the merge: a block there has no ommers" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = true, terminalTotalDifficulty = Some(BigInt(0)))
+    val h = new Harness(terminalTotalDifficulty = Some(BigInt(0)))
     h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 0, afterTheMerge = true)
     h.unifiedLayoutAtTheEndOfASync()
 
@@ -470,7 +418,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
   // the user's decision 1 (2026-11-17, spec 018 C5a part 10): nothing fetches a left-out account's storage on this
   // layout after the hand-off, so the sync does not hand off; the parent restarts healing and counts it
   it should "not sample or hand off when the sync left accounts out, and tell the parent" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = true)
+    val h = new Harness()
     h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 6)
     h.unifiedLayoutAtTheEndOfASync()
     h.module.stateIngest.snapProgress.recordExcluded(
@@ -494,7 +442,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
 
   // B-074: the set is read again at the commit, and an entry that came in after the sample holds the hand-off
   it should "hold the hand-off when the re-read of the excluded set finds an account that came in after the sample" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = true)
+    val h = new Harness()
     h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 6)
     h.unifiedLayoutAtTheEndOfASync()
     h.module.stateIngest.snapProgress.hasExcludedAccounts shouldBe false // what the sample's read saw
@@ -521,7 +469,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
   }
 
   it should "still commit when the re-read of the excluded set is empty" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = true)
+    val h = new Harness()
     h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 6)
     h.unifiedLayoutAtTheEndOfASync()
 
@@ -534,7 +482,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
   }
 
   it should "refuse to hand off, and say nothing is synced, when the pivot's header is not stored" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = true)
+    val h = new Harness()
     h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 6, indexThePivot = false)
     h.unifiedLayoutAtTheEndOfASync()
     val before = h.recording.writes.size
@@ -548,7 +496,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
   }
 
   it should "go on from a sample that passed, and write nothing when the sample stops the hand-off" taggedAs UnitTest in {
-    val passed = new Harness(pathScheme = true)
+    val passed = new Harness()
     passed.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 6)
     passed.unifiedLayoutAtTheEndOfASync()
     passed.handOffFromAPassedSample()
@@ -557,7 +505,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
     passed.module.currentPhase shouldBe SyncPhase.Completed
     passed.flagSetAfter(passed.recording.writes.size) shouldBe true
 
-    val stopped = new Harness(pathScheme = true)
+    val stopped = new Harness()
     stopped.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 6)
     stopped.unifiedLayoutAtTheEndOfASync()
     stopped.module.handoffSample = Some((pivot, stopped.root))
@@ -581,7 +529,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
   }
 
   it should "throw what a store that failed under the sample threw: healing again does not mend it" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = true)
+    val h = new Harness()
     h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 6)
     h.unifiedLayoutAtTheEndOfASync()
     h.module.handoffSample = Some((pivot, h.root))
@@ -596,7 +544,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
 
   // forge (T243): the heaviest chain is chosen by this number for every block above the pivot.
   it should "refuse to hand off with an estimated weight where fork choice is by weight, and write nothing" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = true)
+    val h = new Harness()
     h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 6, weighed = false)
     h.unifiedLayoutAtTheEndOfASync()
     val before = h.recording.writes.size
@@ -610,7 +558,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
   }
 
   it should "take an estimated weight after the merge, where no fork is chosen by it" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = true, terminalTotalDifficulty = Some(BigInt(0)))
+    val h = new Harness(terminalTotalDifficulty = Some(BigInt(0)))
     h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 0, weighed = false, afterTheMerge = true)
     h.unifiedLayoutAtTheEndOfASync()
 
@@ -666,7 +614,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
     }
 
     it should "hold, writing nothing, while the bodies of the pivot and the four below it that name ommers are not stored" taggedAs UnitTest in {
-      val h = new Harness(pathScheme = true, terminalTotalDifficulty = shipped(name).terminalTotalDifficulty)
+      val h = new Harness(terminalTotalDifficulty = shipped(name).terminalTotalDifficulty)
       // every header of the 256, and the bodies of all but the lowest of the five
       val pivotHeader = h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 4, withOmmers = true)
       h.unifiedLayoutAtTheEndOfASync()
@@ -682,7 +630,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
     }
 
     it should "hold, writing nothing, while a header of the 256 below the pivot is not stored" taggedAs UnitTest in {
-      val h = new Harness(pathScheme = true, terminalTotalDifficulty = shipped(name).terminalTotalDifficulty)
+      val h = new Harness(terminalTotalDifficulty = shipped(name).terminalTotalDifficulty)
       h.storeChainBelowThePivot(below = 255, bodiesOfTheLast = 6, withOmmers = true)
       h.unifiedLayoutAtTheEndOfASync()
       val before = h.recording.writes.size
@@ -695,7 +643,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
     }
 
     it should "refuse an estimated weight of the pivot, write nothing, and ask for a SNAP restart" taggedAs UnitTest in {
-      val h = new Harness(pathScheme = true, terminalTotalDifficulty = shipped(name).terminalTotalDifficulty)
+      val h = new Harness(terminalTotalDifficulty = shipped(name).terminalTotalDifficulty)
       // the window is whole; the weight of the pivot's parent is not stored, so the pivot's is an estimate
       h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 6, weighed = false, withOmmers = true)
       h.unifiedLayoutAtTheEndOfASync()
@@ -710,7 +658,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
     }
 
     it should "hand off once the window is whole and the weight exact" taggedAs UnitTest in {
-      val h = new Harness(pathScheme = true, terminalTotalDifficulty = shipped(name).terminalTotalDifficulty)
+      val h = new Harness(terminalTotalDifficulty = shipped(name).terminalTotalDifficulty)
       h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 6, withOmmers = true)
       h.unifiedLayoutAtTheEndOfASync()
 
@@ -724,7 +672,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
 
   // A chain with a terminal total difficulty whose pivot is still before the merge: blocks above it have ommers.
   it should "hold for the bodies below a pivot that has a difficulty, on a chain with a terminal total difficulty" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = true, terminalTotalDifficulty = Some(BigInt("58750000000000000000000")))
+    val h = new Harness(terminalTotalDifficulty = Some(BigInt("58750000000000000000000")))
     val pivotHeader = h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 4, withOmmers = true)
     pivotHeader.difficulty.value should be > BigInt(0)
     h.unifiedLayoutAtTheEndOfASync()
@@ -737,7 +685,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
 
   // The write that hands off names a root: it is the one the sample looked at, or the sample is made again.
   it should "not hand off on a sample that passed for another root" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = true)
+    val h = new Harness()
     h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 6)
     h.unifiedLayoutAtTheEndOfASync()
     val before = h.recording.writes.size
@@ -752,7 +700,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
   }
 
   it should "ignore a sample's result when none is in flight" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = true)
+    val h = new Harness()
     h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 6)
     h.unifiedLayoutAtTheEndOfASync()
     val before = h.recording.writes.size
@@ -764,7 +712,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
   }
 
   it should "take the heal's marker away in the same write, when no clean decision stands on this root" taggedAs UnitTest in {
-    val h = new Harness(pathScheme = true)
+    val h = new Harness()
     h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 6)
     h.unifiedLayoutAtTheEndOfASync()
     val appState = h.chain.storagesInstance.storages.appStateStorage
@@ -789,7 +737,7 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
     // every tick finds "the headers have reached the pivot" again
     val config = SNAPSyncConfig(deferChainBackfillUntilStateComplete = true)
     SNAPSyncController.chainBackfillDeferredToFinalization(config) shouldBe true
-    val h = new Harness(pathScheme = true, config = config)
+    val h = new Harness(config = config)
     val pivotHeader = h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 4, withOmmers = true)
     h.unifiedLayoutAtTheEndOfASync()
     h.chain.storagesInstance.storages.appStateStorage.putBackfillBestHeader(pivot).commit()
@@ -823,7 +771,6 @@ class StateIngestDurabilitySpec extends AnyFlatSpec with Matchers:
   it should "start the chain download again for a window that does not fill, and give the sync up the third time" taggedAs UnitTest in {
     // no time between two looks counts as a stall: every tick that finds the same thing missing
     val h = new Harness(
-      pathScheme = true,
       config = SNAPSyncConfig(headerHoldStallTimeout = scala.concurrent.duration.Duration.Zero)
     )
     val pivotHeader = h.storeChainBelowThePivot(below = 256, bodiesOfTheLast = 4, withOmmers = true)
