@@ -500,8 +500,9 @@ class EngineApiServiceSpec extends AnyWordSpec with Matchers:
         // to engine_newPayloadV3; the EL must compare the CL's list against the concatenation
         // of every blob tx's blobVersionedHashes in the payload and reject on mismatch. The
         // payload built here has no blob txs (derived list is empty), but we declare a single
-        // expected hash — so the comparison must fail and return INVALID with
-        // latestValidHash = parent.hash.
+        // expected hash — so the comparison must fail and return INVALID with a null
+        // latestValidHash (execution-apis cancun.md, engine_newPayloadV3; B-1190. The cases are in
+        // EngineApiBlobTransactionRulesSpec).
         val (validBlock, _) = buildValidBlock1()
         val payload: ExecutionPayload = blockToPayload(validBlock)
         val fakeHash: ByteString = ByteString(kec256(Array[Byte](0xde.toByte, 0xad.toByte, 0xbe.toByte, 0xef.toByte)))
@@ -512,7 +513,7 @@ class EngineApiServiceSpec extends AnyWordSpec with Matchers:
         val result: PayloadStatusV1 = engineApi.newPayload(payloadWithMismatchedHashes).unsafeRunSync()
 
         result.status shouldBe Invalid
-        result.latestValidHash shouldBe Some(genesisHeader.hash)
+        result.latestValidHash shouldBe None
         result.validationError.getOrElse("") should include("INVALID_VERSIONED_HASHES")
       )
 
