@@ -71,13 +71,17 @@ outcomes at 2^63−1 gas, and below zero, are rows of `StepDigestGoldenSpec`.
   outside the 64-bit range. `ProgramState` has no bare `.toLong` on a gas operand. The helper checks the operand's
   range only: not its sign, and never a sum.
 - **Plain arithmetic on frame gas.** `gas + x` and `gas - x` are unchecked. A CALL-family instruction credits the
-  child's leftover before it charges its own cost, so the running value may pass 2^63−1 and wrap; the net is at most
-  the gas before the instruction and is exact. Between that credit and that charge nothing may compare frame gas,
-  widen it to `BigInt` or render it. `Math.addExact` and `subtractExact` are wrong here.
+  child's leftover before it charges its own cost, so the running value may pass 2^63−1 and wrap; the net is exact.
+  It fits because a credit only returns gas this frame already paid: `gas + stateGasFromGasLeft` never exceeds its
+  value at frame entry, at most the transaction's gas limit. (On Amsterdam the net may exceed the gas before the
+  instruction, when a child's EIP-8037 refill is merged; it is not bounded by that.) Between that credit and that
+  charge nothing may compare frame gas, widen it to `BigInt` or render it. `Math.addExact` and `subtractExact` are
+  wrong here.
 - **Negative values are legal** after CREATE or CREATE2's account-charge shortfall on Amsterdam, after APPROVE's halt
   with memory expansion, and at the start of a frame given less than the intrinsic cost.
 - **No 64-bit multiplication or division on frame gas** in `vm/`: `state.gas * 63 / 64` compiles and overflows. The
   63/64 rule stays in `EvmConfig.gasCap`, on `BigInt`.
 - **Entry.** A frame's start gas is at most 2^63−1: the header validator and, from B-1174, `engine_newPayload` bound
-  blocks; RPC entry points clamp the message's gas limit, not the frame's.
+  blocks; RPC entry points clamp the message's gas limit, not the frame's (`CallTxBuilder.MaxMessageGas` for the call,
+  estimate, access-list and trace methods; `eth_simulateV1` has its own budget of 50,000,000 a call).
 

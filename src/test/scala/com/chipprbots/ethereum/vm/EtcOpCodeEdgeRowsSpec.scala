@@ -23,9 +23,10 @@ import com.chipprbots.ethereum.vm.MockWorldState.PS
   *
   *   - F03 (C12): SSTORE below Phoenix (the Frontier rule), at Phoenix (EIP-2200) and at Magneto (EIP-2929, cold and
   *     warm), with keys and values that touch the sign bit: gas, refund and the storage root, as a golden table.
-  *   - F04 (C13): pre-EIP-150 CALL, CALLCODE and DELEGATECALL with a request of 2^64 + 5 or 2^256 - 1: out of gas in
-  *     `calcGas`, the stack unchanged, the full request charged (`gasCap` returns the raw request when
-  *     `subGasCapDivisor` is `None`).
+  *   - F04 (C13): pre-EIP-150 CALL, CALLCODE and DELEGATECALL charge the raw request (`gasCap` returns it when
+  *     `subGasCapDivisor` is `None`). A request of 2^64 + 5 or 2^256 - 1 is out of gas with the stack unchanged, with
+  *     100,000 gas and with 2^63 - 1, all a frame can hold since spec 039 S2 (a request truncated to 64 bits would be
+  *     affordable); requests of 2^62 + 5 and 2^63 - 41 are paid exactly, and are out of gas one unit short.
   *   - F05 (C15): Wasp's opcodes on the ETC table: MCOPY, TLOAD and TSTORE; CLZ and BASEFEE are absent, as the Wasp
   *     Meta draft (ECIPs PR #592) defers them (B-924).
   *
@@ -37,7 +38,8 @@ import com.chipprbots.ethereum.vm.MockWorldState.PS
   *
   * RP-3 added F10 (forge C12): SLOAD then SLOAD, and SLOAD then SSTORE, at Magneto, cold then warm.
   *
-  * Pins: today's values, captured on the pre-swap tree, unchanged through S1 to S4.
+  * Pins: today's values, captured on the pre-swap tree, unchanged through S1 to S4. Spec 039 S2 rewrote F04's rows:
+  * they had run a frame holding more than 2^64 gas, which no block could give one.
   */
 // scalastyle:off magic.number
 class EtcOpCodeEdgeRowsSpec extends AnyFunSuite with Matchers:

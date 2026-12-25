@@ -116,7 +116,7 @@ no saturating arithmetic; that belongs to S3, which gets its own measurement.
 
 - *A credit comes before its debit.* A CALL-family `exec` credits the child's leftover (`OpCode.scala`, the two
   `spendGas` calls with a negative amount) and the instruction's whole cost is charged afterwards by
-  `execAndSpendGas`. With more than about 2^62 gas the running value passes 2^63−1 in between. Plain 64-bit arithmetic
+  `CallOp.execute` (`exec(state).spendGas(gas)`). With more than about 2^62 gas the running value passes 2^63−1 in between. Plain 64-bit arithmetic
   wraps and unwraps to the exact result; a checked addition throws on valid blocks. The legacy corpus has 308 valid
   transactions with a gas limit above 2^62 (18 at exactly 2^63−1), and the digest rows at top gas cover it. So the
   conversion checks an operand's range and nothing checks a result.

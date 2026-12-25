@@ -22,8 +22,10 @@ import com.chipprbots.ethereum.vm.PinHarness.*
   *     charge that follows give the exact result (a call credits its child's leftover before its own cost);
   *   - a cost that does not fit in 64 bits is out of gas, whatever the frame holds;
   *   - a frame may start, and end, below zero;
-  *   - in `vm/`, nothing truncates a gas amount on its way to a frame and nothing multiplies or divides a frame's gas
-  *     as a `Long` (`state.gas * 63 / 64` compiles, and overflows above about 2^57).
+  *   - the sources: `ProgramState` converts in one place; elsewhere in `vm/` a state is only ever copied with `gas =
+  *     0`, and `OpCode.scala` has the one guarded `.toLong` of `execute`; no line of `vm/` multiplies or divides a
+  *     `.gas` (`state.gas * 63 / 64` compiles, and overflows above about 2^57). These are text checks of the forms a
+  *     mistake would most likely take, not a proof.
   *
   * The instruction-level outcomes at 2^63 - 1 gas are `StepDigestGoldenSpec`'s rows.
   */
@@ -55,9 +57,9 @@ class FrameGasSpec extends AnyFunSuite with Matchers:
     intercept[ArithmeticException](state(config, header, gas = BigInt(2).pow(64) - 1))
   }
 
-  // What a CALL-family instruction does: `exec` credits the child's leftover, then `execAndSpendGas` charges the
-  // instruction's whole cost, the gas handed to the child included. Above about 2^62 the value in between is past
-  // 2^63 - 1. The net is exact; a checked subtraction would have thrown at the credit.
+  // What a CALL-family instruction does (`CallOp.execute`: `exec(state).spendGas(gas)`): `exec` credits the child's
+  // leftover, then the instruction's whole cost is charged, the gas handed to the child included. Above about 2^62
+  // the value in between is past 2^63 - 1. The net is exact; a checked subtraction would have thrown at the credit.
   test("a credit past 2^63 - 1 and the charge after it give the exact result", UnitTest, VMTest) {
     for
       start <- Seq(Max, Max - 21, Max - BigInt(2).pow(61))
@@ -77,7 +79,8 @@ class FrameGasSpec extends AnyFunSuite with Matchers:
   }
 
   test("a cost outside 64 bits is out of gas with all the gas a frame can hold", UnitTest, VMTest) {
-    // MLOAD at 2^62: 2^57 words of memory, far over 2^64 gas.
+    // MLOAD at 2^62: for an offset of 2^31 or more `calcMemCost` returns its sentinel, 2^255 - 1, whose low 64 bits
+    // are all ones: truncated, the cost would be 2 (the sentinel's -1 plus G_verylow) and the instruction would run.
     val st = state(config, header, operands(UInt256(BigInt(2).pow(62))), gas = Max, code = Assembly(MLOAD).code)
     val out = MLOAD.execute(st)
     out.error shouldBe Some(OutOfGas)
@@ -122,6 +125,17 @@ class FrameGasSpec extends AnyFunSuite with Matchers:
     val t = line.trim
     !(t.startsWith("*") || t.startsWith("/*") || t.startsWith("//"))
 
+  /** The line without a trailing `//` comment, whose slashes would read as divisions. */
+  private def noTail(line: String): String =
+    val at = line.indexOf("//")
+    if at < 0 then line else line.substring(0, at)
+
+  private def vmFiles: Seq[Path] =
+    Files.isDirectory(vmSources) shouldBe true
+    val stream = Files.list(vmSources)
+    try stream.iterator.asScala.filter(_.toString.endsWith(".scala")).toSeq.sortBy(_.toString)
+    finally stream.close()
+
   test("ProgramState converts a gas amount in one place only", UnitTest, VMTest) {
     val file = vmSources.resolve("ProgramState.scala")
     Files.isRegularFile(file) shouldBe true
@@ -134,21 +148,46 @@ class FrameGasSpec extends AnyFunSuite with Matchers:
     val writes = lines(file).filter((_, l) => code(l) && """\bgas = """.r.findFirstIn(l).isDefined)
     writes should not be empty
     for (n, l) <- writes do withClue(s"ProgramState.scala:$n: $l: ")(l should include("frameGas("))
+    // nor is its own `gas` multiplied or divided
+    val scaling = """\bgas\s*[*/%]|[*/%]\s*gas\b""".r
+    val scaled = lines(file).filter((_, l) => code(l) && scaling.findFirstIn(noTail(l)).isDefined)
+    withClue(scaled.mkString("\n"))(scaled shouldBe empty)
   }
 
-  test("nothing in vm/ multiplies or divides a frame's gas as a Long", UnitTest, VMTest) {
-    Files.isDirectory(vmSources) shouldBe true
-    val stream = Files.list(vmSources)
-    val files =
-      try stream.iterator.asScala.filter(_.toString.endsWith(".scala")).toSeq.sortBy(_.toString)
-      finally stream.close()
+  test("outside ProgramState, vm/ copies a state with gas = 0 only and converts a cost once", UnitTest, VMTest) {
+    val others = vmFiles.filterNot(_.getFileName.toString == "ProgramState.scala")
+    val copies = for
+      file <- others
+      (n, l) <- lines(file)
+      if code(l) && l.contains("copy(gas = ")
+    yield (s"${file.getFileName}:$n: ${l.trim}", l)
+    // the out-of-gas arms of OpCode.scala and APPROVE's halt
+    copies.size should be >= 8
+    val zero = """copy\(gas = 0[,)]""".r
+    for (where, l) <- copies do withClue(where + ": ")(zero.findFirstIn(l) should not be empty)
+    val toLong = """(?i)gas\w*\)?\.toLong""".r
+    val conversions = for
+      file <- others
+      (n, l) <- lines(file)
+      if code(l) && toLong.findFirstIn(noTail(l)).isDefined
+    yield s"${file.getFileName}:$n: ${l.trim}"
+    withClue(conversions.mkString("\n")) {
+      conversions should have size 1
+      conversions.head should include("OpCode.scala")
+      conversions.head should include("if !gas.isValidLong || gas.toLong > state.gas then")
+    }
+  }
+
+  test("no line of vm/ multiplies or divides a .gas", UnitTest, VMTest) {
+    val files = vmFiles
     (files.map(_.getFileName.toString) should contain).allOf("OpCode.scala", "ProgramState.scala", "VM.scala")
-    // `x.gas * ...`, `x.gas / ...`, `x.gas % ...`: the frame's gas is the only `.gas` member in vm/
-    val pattern = """\.gas\s*[*/%]""".r
+    // `x.gas * ...`, `x.gas / ...`, `x.gas % ...` and `63 * x.gas`. A tracer record's `.gas` is a BigInt and would be
+    // harmless, but none is scaled today, so the check needs no exception.
+    val pattern = """\.gas\s*[*/%]|[*/%]\s*[\w.]*\.gas\b""".r
     val hits = for
       file <- files
       (n, l) <- lines(file)
-      if code(l) && pattern.findFirstIn(l).isDefined
+      if code(l) && pattern.findFirstIn(noTail(l)).isDefined
     yield s"${file.getFileName}:$n: ${l.trim}"
     withClue(hits.mkString("\n"))(hits shouldBe empty)
   }

@@ -49,9 +49,10 @@ object CallTxBuilder:
   private val TxGas: BigInt = BigInt(21000)
 
   /** The most gas a message built here carries: 2^63−1, what a frame's signed 64-bit gas can hold (spec 039 FR-012,
-    * contracts/live-pc-gas.md §7). Block gas is bounded by the header; an RPC request's is bounded only here. The clamp
-    * is on the message's `tx.gas`, not on the frame, because used gas is `tx.gas - gasRemaining` (`StxLedger`): a clamp
-    * at the frame would report what it took off as gas used.
+    * contracts/live-pc-gas.md §7). Block gas is bounded by the header; an RPC request's is bounded here
+    * (`eth_simulateV1` does not come through here and has its own budget of 50,000,000 a call). The clamp is on the
+    * message's `tx.gas`, not on the frame, because used gas is `tx.gas - gasRemaining` (`StxLedger`): a clamp at the
+    * frame would report what it took off as gas used.
     *
     * go-ethereum and core-geth (their master branches, not a pinned revision) give a call that names no gas, with the
     * cap disabled, `math.MaxUint64 / 2`, which is this value; a larger explicit one they pass through. fukuii diverges

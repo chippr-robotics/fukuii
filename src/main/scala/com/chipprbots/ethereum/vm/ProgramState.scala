@@ -192,9 +192,11 @@ case class ProgramState[W <: WorldStateProxy[W, S], S <: Storage[S]](
     *
     * The subtraction is plain 64-bit arithmetic, and must stay so (spec 039 S2): a CALL-family instruction credits the
     * child's leftover here BEFORE the instruction's own cost is charged, so with more than about 2^62 gas the running
-    * value passes 2^63 - 1 and wraps, and the charge that follows unwraps it to the exact result, which is at most the
-    * gas before the instruction. `Math.subtractExact` would throw on valid blocks. Nothing compares, widens or renders
-    * `gas` between that credit and that charge.
+    * value passes 2^63 - 1 and wraps, and the charge that follows unwraps it to the exact result. That result fits:
+    * `gas + stateGasFromGasLeft` never exceeds its value at frame entry, which is at most the transaction's gas limit.
+    * (On Amsterdam the result may exceed the gas before the instruction, when a child's refill is merged.)
+    * `Math.subtractExact` would throw on valid blocks. Nothing compares, widens or renders `gas` between that credit
+    * and that charge.
     */
   def spendGas(amount: BigInt): ProgramState[W, S] =
     copy(gas = gas - ProgramState.frameGas(amount))

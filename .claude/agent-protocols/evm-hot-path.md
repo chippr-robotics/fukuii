@@ -77,7 +77,7 @@ counters and every tracer record are still `BigInt`. The rules are
 - **One conversion.** A `BigInt` amount reaches a frame's gas through `ProgramState.frameGas`, which throws on a
   value outside 64 bits. No bare `.toLong` on a gas amount.
 - **Never a checked add or subtract on `gas`.** A CALL-family `exec` credits the child's leftover before
-  `execAndSpendGas` charges the instruction's cost, so above about 2^62 the running value passes 2^63 − 1, wraps, and
+  `CallOp.execute` charges the instruction's cost (`exec(state).spendGas(gas)`), so above about 2^62 the running value passes 2^63 − 1, wraps, and
   the charge unwraps it. `Math.addExact` throws on valid blocks (the legacy corpus has 308 such transactions).
 - **Never `Long` multiplication or division on `gas`.** `val x: BigInt = state.gas * 63 / 64` compiles and
   overflows. The 63/64 rule is `EvmConfig.gasCap`, on `BigInt`.
