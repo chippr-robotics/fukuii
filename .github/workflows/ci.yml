@@ -51,6 +51,8 @@ concurrency:
 #   build            source checks, compile-all, bytecode checks, formatCheck, gating IT subset, assembly, dist
 #   tier1 (matrix)   testEssential, split by project/tier1-shards.txt (build.sbt: `testEssentialShard-<shard>`)
 #   tier2            testStandard, off the staging fast path (develop, PRs into main)
+#   sync-tests       testSync, the SyncTest-tagged suites Tiers 1 and 2 exclude (B-1169): PRs into staging and main.
+#                    Not part of the aggregator: it is its own check
 #   differential-*   spec 021 GT-2 and memory, B-870 secp256k1: PRs that touch their subjects, or by hand
 #   test             the aggregator
 
@@ -296,6 +298,7 @@ jobs:
           #
           #   ethtest:    SimpleEthereumTest, BlockchainTestsSpec, VMTestsSpec  (EVM compliance)
           #   txExecTest: ForksTest, ContractTest, ECIP1017Test                 (block exec vs fixtures)
+          #   sync:       OnDemandFetchByPositionSpec                           (no sockets; B-1169)
           #
           # SlowTest is NOT excluded here: ForksTest/VMTestsSpec are tagged SlowTest but each runs in
           # well under a minute, and excluding it would skip exactly the specs this gate exists to guard.
@@ -305,7 +308,8 @@ jobs:
             com.chipprbots.ethereum.ethtest.VMTestsSpec \
             com.chipprbots.ethereum.txExecTest.ForksTest \
             com.chipprbots.ethereum.txExecTest.ContractTest \
-            com.chipprbots.ethereum.txExecTest.ECIP1017Test"
+            com.chipprbots.ethereum.txExecTest.ECIP1017Test \
+            com.chipprbots.ethereum.blockchain.sync.regular.OnDemandFetchByPositionSpec"
 
           echo ""
           echo "=== Gating Integration Results ==="
@@ -499,6 +503,69 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: test-results-tier2-jdk25-scala-3.9.0
+          path: |
+            **/target/test-reports/**
+            /tmp/sbt-*.log
+          retention-days: 7
+          if-no-files-found: warn
+
+  # B-1169: the SyncTest-tagged suites, which Tiers 1 and 2 exclude (`-l SyncTest`: ADR-017's actor choreography, with
+  # timeouts under CI load, also in instrumented runs). Without this job a sync regression merges green and shows only in the
+  # nightly's Tier 3. It is deliberately not in the `test` aggregator's `needs`: it is a check of its own, which the
+  # repository owner makes required or not. Of the `src/it` SyncTest suites, E2EStateTestSpec, E2ESyncSpec and
+  # RegularSyncItSpec connect fake peers over real ports and stay in the nightly; OnDemandFetchByPositionSpec opens none
+  # and is in the `build` job's gating integration subset.
+  sync-tests:
+    name: Sync Tests (testSync)
+    needs: changes
+    if: >-
+      needs.changes.outputs.code == 'true' &&
+      github.event_name == 'pull_request' &&
+      (github.base_ref == 'staging' || github.base_ref == 'main')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+          cache: 'sbt'
+
+      - name: Cache Coursier
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/coursier
+            ~/.ivy2/cache
+            ~/.sbt
+          key: ${{ runner.os }}-sbt-25-${{ hashFiles('**/build.sbt', '**/build.properties', '**/Dependencies.scala', '**/plugins.sbt') }}
+          restore-keys: |
+            ${{ runner.os }}-sbt-25-
+            ${{ runner.os }}-sbt-
+
+      - name: Set up SBT
+        uses: ./.github/actions/setup-sbt
+
+      - name: Run the SyncTest suites
+        run: |
+          set -o pipefail
+          scripts/ci/sbt-retry.sh -v testSync 2>&1 | tee /tmp/sbt-testSync.log
+        env:
+          FUKUII_DEV: true
+        timeout-minutes: 45
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-sync-jdk25-scala-3.9.0
           path: |
             **/target/test-reports/**
             /tmp/sbt-*.log

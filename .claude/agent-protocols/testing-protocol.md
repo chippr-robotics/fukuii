@@ -17,6 +17,24 @@ Referenced by: `fukuii/CLAUDE.md`, loom.md
 | `sbt testStandard` | Unit + integration | ~30 min | — |
 | `sbt testComprehensive` | Full ethereum/tests compliance | <3 h | — |
 
+`testEssential` and `testStandard` exclude `SyncTest`, so neither covers the sync actor suites (`SyncControllerSpec`,
+`RegularSyncSpec`, `FastSyncBranchResolverActorSpec`, `ResnapOnTheBranchSpec` and the rest).
+
+### Sync changes: `testSync` before push
+
+```bash
+sbt testSync    # testOnly -- -n SyncTest
+```
+
+A change that touches `sync/` (main or test sources) or the shared test fixtures runs `testSync` before it is pushed
+(B-1169). CI runs the same alias in the `Sync Tests (testSync)` job on every PR into staging or main. Pushes to staging
+do not run it (PRs only). A red nightly Tier 3 blocks the nightly's images and pre-release, and the workflow sends no
+notification of its own, so check the run.
+
+The `src/it` suites tagged `SyncTest` are not in `testSync`. `E2EStateTestSpec`, `E2ESyncSpec` and `RegularSyncItSpec`
+connect fake peers over real ports and run in the nightly only (`IntegrationTest / testOnly`);
+`OnDemandFetchByPositionSpec` opens none and also runs in CI's gating integration subset.
+
 ---
 
 ## Per-phase cadence
