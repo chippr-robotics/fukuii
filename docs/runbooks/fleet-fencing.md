@@ -60,8 +60,8 @@ marker's state from the log (`[FENCE] Fenced in <n> ms: ... fleet.fenced written
 Step 5 is not cut by the bound: the write of the in-memory state cache (`pruning.mode = inmemory`) runs to its end
 once it has begun, so a `504` at step 5 can come later than the bound by the length of that write.
 
-A `fence` while an operation that cannot be paused is running (a checkpoint import, the combined recovery scan, the
-Path-scheme publish) is meant to answer `409 busy` naming it. That detection is a follow-up: today such a fence waits
+A `fence` while an operation that cannot be paused is running (a checkpoint import, the combined recovery scan) is
+meant to answer `409 busy` naming it. That detection is a follow-up: today such a fence waits
 at step 4 and answers `504 timeout` at its bound, fenced in memory as above. Retry once the operation has ended.
 
 ## What a fenced process does and does not do

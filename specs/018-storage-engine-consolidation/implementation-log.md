@@ -4540,3 +4540,14 @@ The last change of the stored format before 1.0.0; data-model 4 and 5.2-5.3 are 
   ZSTD, which suits rows that stay; a changeset record is deleted within the retention.
 - **The format number is written where a datadir is created, with the genesis.** SNAP, a checkpoint and an offline import all
   start from a stored genesis, so there is no other place. A hand-off refuses a datadir without it.
+
+## C8a part (b): what its gates are, and when they run (2026-12-24)
+
+- **T276's live subset has not run.** The Mordor and Hoodi ranges and the short head-follow run with the final gates: the
+  user's instruction, relayed by the coordinating session, is to hold node runs until the builds are complete. T276 and
+  T277 stay open until then.
+- **`run-eg12.sh`'s "no copy at the hand-off" check could no longer fail**: it counted `[PATH-PUBLISH]` lines, and no code
+  writes one after this part. It now requires the `[HANDOFF] sample done` line. The recorded runs of C7 were made with the
+  old check, on builds that could still write the line.
+- **The storage trie's memory bound is tested again.** `StorageRangeCoordinatorSpec` checked it on `SnapHashTrie`, which
+  this part deletes; the case now checks `SnapPathTrie`, by the number of nodes only the commit writes.

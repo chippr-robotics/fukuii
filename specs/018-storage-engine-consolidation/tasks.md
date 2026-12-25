@@ -1006,6 +1006,10 @@ publish reached it: the healed-node flush buffer and its tickets, the corrupt-en
    new ask; `hive/` must stay byte-identical to it). `hive/fukuii/fukuii.sh` still accepts `FUKUII_PATH_LIVE=0/false`,
    which the node then refuses at start, and its comment and `hive/README.md` still call the layout a guard that is off
    by default. When the key goes: delete the switch, or make 0/false exit 1 there.
+5. **Still on the hash store** (the review of the C8a pull request, 2026-12-24): `SnapFinalization`'s anchor commit with
+   `handoff = None`, which only fixtures reach; `SyncController.logSnapStateRootDiagnostic`, which probes the hash store;
+   `BlockImporter`'s location of a storage hole, which reads it; and `StorageRecoveryActor`, which refuses to run on the
+   unified layout (B-376).
 
 ---
 
