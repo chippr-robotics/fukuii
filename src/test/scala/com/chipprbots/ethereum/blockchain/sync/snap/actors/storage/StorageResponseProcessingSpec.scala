@@ -16,11 +16,10 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
-import com.chipprbots.ethereum.blockchain.sync.snap.SnapHashTrie
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapTrie
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
+import com.chipprbots.ethereum.blockchain.sync.snap.TestTries
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator.PendingResponse
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinator.PrebuiltStorageTrie
@@ -32,7 +31,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinat
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.ExcludedRecorder
 import com.chipprbots.ethereum.crypto.kec256
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.Peer
@@ -97,9 +95,7 @@ private[actors] class StubStorageResponseProcessingState(
   var deferredMerkleization: Boolean = true
   val maxConcurrentStorageAccounts: Int = 256
   val intakeBudget: Option[SnapIntakeBudget] = None
-  def mptStorage: MptStorage = notReached("mptStorage")
   val snapProgressStorage: Option[SnapSyncProgressStorage] = None
-  val storageScheme: StorageScheme = StorageScheme.Hash
   // spec 022 T033: the one store this module writes through the capability, the excluded set.
   val progress: SnapSyncProgressStorage =
     new SnapSyncProgressStorage(com.chipprbots.ethereum.db.dataSource.EphemDataSource())
@@ -172,7 +168,7 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
       .sortWith((a, b) => java.util.Arrays.compareUnsigned(a._1.toArray, b._1.toArray) < 0)
 
   private def rootOf(slots: Seq[(ByteString, ByteString)]): ByteString =
-    val trie = new SnapHashTrie(_ => ())
+    val trie = TestTries.rootOnly()
     slots.foreach { case (k, v) => trie.update(k.toArray, v.toArray) }
     trie.commit()
 
@@ -311,7 +307,7 @@ class StorageResponseProcessingSpec extends AnyFlatSpec with Matchers:
     val m = module(self)
     val slots = slotsFor("a", 3)
     val task = wholeTask("a", slots)
-    val prebuilt = PrebuiltStorageTrie.Hash(Vector.empty, task.storageRoot)
+    val prebuilt = PrebuiltStorageTrie(Vector.empty, task.storageRoot)
     val response = StorageRanges(BigInt(1), Seq(slots), Nil)
 
     m.processServedTasks(

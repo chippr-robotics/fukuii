@@ -2,20 +2,13 @@ package com.chipprbots.ethereum.blockchain.sync.snap
 
 import org.apache.pekko.util.ByteString
 
-/** Common interface for SNAP sync trie builders.
+/** What a SNAP trie builder does: it assembles merkle-patricia trie state from ordered `(key, value)` pairs delivered
+  * by remote peers. Its one implementation is [[SnapPathTrie]], which stores each node at its position: exactly one
+  * node occupies a path, so what a prior run left stale there must be cleaned up (left-boundary skip, extension-gap
+  * cleanup, right-boundary discard). The hash-keyed builder went with the hash layout (spec 018 C8a).
   *
-  * SNAP sync assembles merkle-patricia trie state from ordered `(key, value)` pairs delivered by remote peers. Two
-  * storage schemes require different implementations:
-  *
-  *   - [[SnapHashTrie]] — nodes are stored keyed by their keccak256 hash (HashScheme, ETC default). Content-addressed
-  *     storage means partial re-runs are harmless — duplicate writes are no-ops. No boundary logic required.
-  *
-  *   - [[SnapPathTrie]] — nodes are stored keyed by their nibble path (PathScheme, ETH full nodes). Exactly one node
-  *     occupies each path, so prior-run stale nodes must be cleaned up. [[SnapPathTrie]] handles left-boundary skip,
-  *     extension-gap cleanup, and right-boundary discard.
-  *
-  * Callers in the SNAP coordinator actors ([[actors.AccountRangeCoordinator]], [[actors.StorageRangeCoordinator]])
-  * interact only through this trait, so scheme selection is a configuration concern isolated to the constructor site.
+  * The SNAP coordinators ([[actors.AccountRangeCoordinator]], [[actors.StorageRangeCoordinator]]) interact with a trie
+  * only through this trait.
   */
 trait SnapTrie:
 

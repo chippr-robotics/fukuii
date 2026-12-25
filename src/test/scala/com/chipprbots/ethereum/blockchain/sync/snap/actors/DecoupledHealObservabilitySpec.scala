@@ -18,7 +18,6 @@ import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.p2p.messages.SNAP
 import com.chipprbots.ethereum.testing.PeerTestHelpers
 import com.chipprbots.ethereum.testing.Tags.*
-import com.chipprbots.ethereum.testing.TestMptStorage
 
 /** spec 004 (Decoupled Heal Serve-Root), US3 — engagement + observability (T-7, FR-010, C9).
   *
@@ -72,7 +71,6 @@ class DecoupledHealObservabilitySpec
       stateRoot = stateRoot,
       networkPeerManager = networkPeerManager.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       batchSize = 16,
       snapSyncController = testKit.createTestProbe[SNAPSyncController.Command]().ref,
       healingWriterEcOverride = Some(classicSystem.dispatcher),

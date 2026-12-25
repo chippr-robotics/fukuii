@@ -30,12 +30,10 @@ import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
-import com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.Command
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.PathHealPresenceFixtures
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.PathHealPresenceFixtures.Trie
-import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
@@ -85,7 +83,7 @@ class SNAPLazyHealAnchorSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
   private val MaxHealRepegNoRootAttempts = 10
   private val PivotOffset = SNAPSyncConfig().pivotBlockOffset
 
-  private def fakeRoot(tag: Int): ByteString = ByteString(Array.fill(32)(tag.toByte))
+  private def fakeRoot(tag: Int): ByteString = PlacedRoots.root(tag)
 
   // BUG-BC3 (Platåberget ePBS-devnet soak, 2026-09-27): the heal-root staleness clock used networkBest
   // (peer-reported) even under movingRootDeltaHeal on a PoS chain, where the actual re-peg decision is
@@ -365,6 +363,7 @@ class SNAPLazyHealAnchorSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
     "pivot header's root (A5 guard must not be weakened)" taggedAs UnitTest in (new Fixture:
       val pivotX: BigInt = BigInt(10_000)
       val persistedRoot: ByteString = fakeRoot(0x11) // what AppStateStorage says
+      placeRoot(persistedRoot)
       val realHeaderRoot: ByteString =
         fakeRoot(0x99) // what the pivot header ACTUALLY stored on disk says — genuinely different
 
@@ -466,6 +465,7 @@ class SNAPLazyHealAnchorSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
     "however many times it repeats, while a genuine all-peers-stateless failure still exhausts it" taggedAs UnitTest in (new Fixture:
       val pivot0: BigInt = BigInt(100)
       val root0: ByteString = fakeRoot(0x77)
+      placeRoot(root0)
       storeGenesis()
       storeHeaderAt(pivot0, root0)
       seedResumeState(pivot0, root0)
@@ -542,6 +542,7 @@ class SNAPLazyHealAnchorSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
     "HealingAllPeersStateless, repeatedly finds genuinely no peer during StateHealing" taggedAs UnitTest in (new Fixture:
       val pivot0: BigInt = BigInt(2_000)
       val root0: ByteString = fakeRoot(0xdd)
+      placeRoot(root0)
       storeGenesis()
       storeHeaderAt(pivot0, root0)
       seedResumeState(pivot0, root0)
@@ -666,6 +667,7 @@ class SNAPLazyHealAnchorSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
       storeGenesis()
       storeHeaderAt(pivot0, fakeRoot(0xe1))
       seedResumeState(pivot0, fakeRoot(0xe1))
+      placeRoot(fakeRoot(0xe1))
       peers.set(Map.empty)
       val snap: TypedActorRef[Command] =
         spawnController(SNAPSyncConfig(deferredMerkleization = false, movingRootDeltaHeal = true), isPoS = true)
@@ -712,6 +714,7 @@ class SNAPLazyHealAnchorSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
     storeGenesis()
     storeHeaderAt(pivot0, fakeRoot(0xe3))
     seedResumeState(pivot0, fakeRoot(0xe3))
+    placeRoot(fakeRoot(0xe3))
     peers.set(Map.empty)
     val snap: TypedActorRef[Command] =
       spawnController(SNAPSyncConfig(deferredMerkleization = false, movingRootDeltaHeal = true), isPoS = true)
@@ -778,10 +781,10 @@ class SNAPLazyHealAnchorSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
     }
     parent.expectNoMessage(500.millis)
 
-  // Path scheme: the controller's own trie walk / StateValidator read the hash-keyed store, which Path never
-  // populates, so they could never report "0 missing". The coordinator's path-aware verification is the clean signal.
+  // The controller's own trie walk / StateValidator read the hash-keyed store, which SNAP never writes, so they could
+  // never report "0 missing". The coordinator's verification at the positions is the clean signal.
   it should
-    "complete SNAP under the Path scheme once the coordinator verifies a fully healed trie (no blind controller walk)" taggedAs UnitTest in (new Fixture:
+    "complete SNAP once the coordinator verifies a fully healed trie (no blind controller walk)" taggedAs UnitTest in (new Fixture:
       val pivot0: BigInt = BigInt(10_000)
       val trie: Trie = PathHealPresenceFixtures.accountTrieNew()
       val root0 = trie.root.hash
@@ -789,7 +792,7 @@ class SNAPLazyHealAnchorSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
       storeGenesis()
       storeHeaderAt(pivot0, root0)
       seedResumeState(pivot0, root0)
-      // Fully healed trie: every node at its path in PathNodeStorage; the hash-keyed store stays empty, as under Path.
+      // Fully healed trie: every node at its path in PathNodeStorage; the hash-keyed store stays empty.
       PathHealPresenceFixtures.seedPath(
         new PathNodeStorage(storagesInstance.storages.flatSlotStorage.dataSource),
         trie.nodes
@@ -797,7 +800,7 @@ class SNAPLazyHealAnchorSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
 
       peers.set(Map.empty)
       val snap: TypedActorRef[Command] = spawnController(
-        SNAPSyncConfig(deferredMerkleization = false, movingRootDeltaHeal = true, storageScheme = StorageScheme.Path)
+        SNAPSyncConfig(deferredMerkleization = false, movingRootDeltaHeal = true)
       )
       awaitFirstPoll()
       snap ! SNAPSyncController.Start
@@ -805,58 +808,8 @@ class SNAPLazyHealAnchorSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
       parent.fishForMessage(20.seconds) {
         case SNAPSyncController.SnapSyncFinalized(p) if p == pivot0 => FishingOutcomes.complete
         case SyncProtocol.HealingImpossible =>
-          FishingOutcomes.fail("SNAP aborted (HealingImpossible) instead of completing a fully healed Path trie")
+          FishingOutcomes.fail("SNAP aborted (HealingImpossible) instead of completing a fully healed trie")
         case _ => FishingOutcomes.continueAndIgnore
-      }
-    )
-
-  // The Path publish scans the whole state: it must run off the controller thread, report by message, and leave the
-  // controller answering status queries until it finishes.
-  it should
-    "publish the Path trie asynchronously: stay responsive to GetStatus mid-publish, then finalize on PublishDone" taggedAs UnitTest in (new Fixture:
-      val pivot0: BigInt = BigInt(10_000)
-      val trie: Trie = PathHealPresenceFixtures.accountTrieNew()
-      storeGenesis()
-      storeHeaderAt(pivot0, trie.root.hash)
-      seedResumeState(pivot0, trie.root.hash)
-
-      val entered = new java.util.concurrent.CountDownLatch(1)
-      val release = new java.util.concurrent.CountDownLatch(1)
-      val gated: EphemDataSource = new com.chipprbots.ethereum.db.dataSource.EphemDataSource(Map.empty):
-        override def iterate(
-            namespace: com.chipprbots.ethereum.db.dataSource.DataSource.Namespace
-        ): fs2.Stream[cats.effect.IO, Either[
-          com.chipprbots.ethereum.db.dataSource.RocksDbDataSource.IterationError,
-          (Array[Byte], Array[Byte])
-        ]] =
-          entered.countDown()
-          release.await(30, java.util.concurrent.TimeUnit.SECONDS)
-          super.iterate(namespace)
-      PathHealPresenceFixtures.seedPath(new PathNodeStorage(gated), trie.nodes)
-
-      peers.set(Map.empty)
-      val snap: TypedActorRef[Command] = spawnController(
-        SNAPSyncConfig(deferredMerkleization = false, movingRootDeltaHeal = true, storageScheme = StorageScheme.Path),
-        flatSlot = new com.chipprbots.ethereum.db.storage.FlatSlotStorage(gated)
-      )
-      awaitFirstPoll()
-      snap ! SNAPSyncController.Start
-
-      // The publish worker is inside the scan, blocked on the gate ...
-      entered.await(20, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
-      // ... and the controller still answers status and progress ...
-      val statusProbe: TypedTestProbe[Status] = testKit.createTestProbe[SyncProtocol.Status]()
-      snap ! SNAPSyncController.GetStatus(statusProbe.ref)
-      statusProbe.expectMessageType[SyncProtocol.Status.Syncing](5.seconds)
-      awaitProcessed(snap)
-      // ... without having handed off to regular sync yet.
-      parent.expectNoMessage(300.millis)
-
-      release.countDown()
-      parent.fishForMessage(20.seconds) {
-        case SNAPSyncController.SnapSyncFinalized(p) if p == pivot0 => FishingOutcomes.complete
-        case SyncProtocol.HealingImpossible => FishingOutcomes.fail("publish failed (HealingImpossible)")
-        case _                              => FishingOutcomes.continueAndIgnore
       }
     )
 
@@ -921,8 +874,7 @@ class SNAPLazyHealAnchorSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
 
     def spawnController(
         config: SNAPSyncConfig,
-        isPoS: Boolean = false,
-        flatSlot: com.chipprbots.ethereum.db.storage.FlatSlotStorage = storagesInstance.storages.flatSlotStorage
+        isPoS: Boolean = false
     ): TypedActorRef[SNAPSyncController.Command] =
       given ExecutionContext = system.executionContext
       testKit.spawn(
@@ -932,7 +884,7 @@ class SNAPLazyHealAnchorSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
           appStateStorage,
           storagesInstance.storages.stateStorage,
           storagesInstance.storages.evmCodeStorage,
-          flatSlot,
+          storagesInstance.storages.flatSlotStorage,
           networkPeerManager.ref.toTyped[NetworkPeerManagerActor.Command],
           testKit.spawn(PeerEventBusActor.behavior()),
           syncConfig,
@@ -977,6 +929,11 @@ class SNAPLazyHealAnchorSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
         awaitProcessed(snap)
         appStateStorage.getBestBlockNumber() shouldBe targetPivot
       }
+      // healing brings the new root to its position, or the lazy hand-off is refused
+      blockchainReader.getBlockHeaderByNumber(targetPivot).foreach(h => placeRoot(h.stateRoot.value))
+
+    def placeRoot(root: ByteString): Unit =
+      PlacedRoots.place(storagesInstance.storages.flatSlotStorage.dataSource, root)
 
     def peersAt(height: Int, snap: Boolean): Map[Peer, PeerInfo] =
       val status = RemoteStatus(

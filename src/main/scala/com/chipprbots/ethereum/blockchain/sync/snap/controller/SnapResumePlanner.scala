@@ -18,13 +18,11 @@ import com.chipprbots.ethereum.blockchain.sync.snap.PivotAnchor
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.*
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.SyncPhase.*
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTaskFile
 import com.chipprbots.ethereum.blockchain.sync.snap.actors
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant
 import com.chipprbots.ethereum.db.storage.MptStorage
-import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
 import com.chipprbots.ethereum.domain.TrieRoot
@@ -40,7 +38,6 @@ private[snap] trait SnapResumePlannerState:
   def clPivotHint: Option[CLPivotHint]
   def failedFinalizationPivot: Option[BigInt]
   var coordinatorGeneration: Long
-  def recordStorageDone: Boolean
   def SnapServeWindowMargin: BigInt
   def BootstrapCheckKey: String
   var preservedRangeProgress: Map[ByteString, ByteString]
@@ -77,12 +74,12 @@ private[snap] trait AccountResumeSelectionApi:
     */
   def releaseHeldResumeCheckpoint(): Unit
 
-/** SNAP resume planner (spec 016 M5, research.md R6 "Persistence / resume"): the storage-scheme guard run at start
-  * (`checkStorageSchemeMismatch`), the writable trie store for the pivot (`getOrCreateMptStorage`), the storage-task
-  * completion markers' clear (`clearStorageDoneMarkers`), the contract task-file bookkeeping
-  * (`accountsCompleteTaskFilePaths`, `sweepSupersededTaskFiles`), the gated recovery reader (`runGatedReplay`, #1501)
-  * and the legacy progress parser (`deserializeSnapProgress`). The core keeps the resume decisions that sit inside
-  * `startSnapSync` and `launchAccountRangeWorkers` and the checkpoint arm of `syncing`; they call these members.
+/** SNAP resume planner (spec 016 M5, research.md R6 "Persistence / resume"): the trie store for the pivot
+  * (`getOrCreateMptStorage`), the storage-task completion markers' clear (`clearStorageDoneMarkers`), the contract
+  * task-file bookkeeping (`accountsCompleteTaskFilePaths`, `sweepSupersededTaskFiles`), the gated recovery reader
+  * (`runGatedReplay`, #1501) and the legacy progress parser (`deserializeSnapProgress`). The core keeps the resume
+  * decisions that sit inside `startSnapSync` and `launchAccountRangeWorkers` and the checkpoint arm of `syncing`; they
+  * call these members.
   */
 private[snap] trait SnapResumePlanner
     extends ResumeApi
@@ -94,27 +91,6 @@ private[snap] trait SnapResumePlanner
     StagnationResetApi & StagnationScheduleApi & ChainDownloadStartApi & SnapServerPeersApi & OffBranchPeersApi =>
 
   private lazy val MaxPreservedPivotDistance: BigInt = 50_000
-
-  /** Guard: fail fast if the DB was written with PathScheme but config says HashScheme (or vice versa).
-    *
-    * Path-scheme data lives in [[Namespaces.StateTriePathNamespace]] (namespace 't'). We check for the root node at
-    * empty nibble path — HP([]) = 0x20. If it exists, a PathScheme SNAP sync was performed on this datadir. A
-    * HashScheme config at that point would silently ignore all path-keyed nodes, so we throw immediately.
-    *
-    * The reverse (HashScheme data + PathScheme config) is safe: PathScheme simply ignores the existing hash-keyed nodes
-    * and starts fresh. No silent data loss — just wasted disk space.
-    */
-  private[snap] def checkStorageSchemeMismatch(): Unit =
-    val emptyHp = com.chipprbots.ethereum.mpt.HexPrefix.encode(Array.empty[Byte], isLeaf = false)
-    val hasPathRoot = stateIngest.flatSlots.dataSource
-      .getOptimized(Namespaces.StateTriePathNamespace, emptyHp)
-      .isDefined
-    if hasPathRoot && snapSyncConfig.storageScheme == StorageScheme.Hash then
-      throw new IllegalStateException(
-        "Storage scheme mismatch: DB contains path-scheme account trie data (root at empty path) " +
-          "but config has storage-scheme = hash. " +
-          "Either set storage-scheme = path in snap-sync config, or wipe the datadir and resync."
-      )
 
   def getOrCreateMptStorage(pivotBlockNumber: BigInt): MptStorage =
     mptStorage.getOrElse {
@@ -393,7 +369,7 @@ private[snap] trait SnapResumePlanner
 
           // #1555 (PoS): a heal-only recovery (every download phase complete) must not resume healing on a pivot that
           // just failed finalization (Platåberget 2026-10-10: a frozen CL kept the heal on root 450887ee at 358880, no
-          // peer served it, the Path publish failed and this branch resumed on 358880 again, every 17-24 minutes), nor
+          // peer served it, the hand-off failed and this branch resumed on 358880 again, every 17-24 minutes), nor
           // on one the CL head shows to be past maxPivotStalenessBlocks. Right after a restart no snap peer has been
           // polled, so the peer-based drift check below sees networkBest = 0; the CL head SyncController primes before
           // Start is the authoritative tip on PoS. Only this heal-only case uses it: with downloads incomplete, a
@@ -492,11 +468,10 @@ private[snap] trait SnapResumePlanner
                 RecoveredPivotDriftPollInterval
               )
 
-            val storage = getOrCreateMptStorage(pivot)
             coordinatorGeneration += 1
             ensureHeapWatchdog()
 
-            spawnRecoveryCoordinators(rootBs, storage, bytecodeAlreadyDone, storageAlreadyDone)
+            spawnRecoveryCoordinators(rootBs, bytecodeAlreadyDone, storageAlreadyDone)
 
             // Stream storage tasks from the persisted file. If it is missing or damaged, re-derive the tasks from the
             // account trie. Storage is never marked complete here without having been downloaded.
@@ -527,9 +502,7 @@ private[snap] trait SnapResumePlanner
                   )
                 }
                 // Tasks finished before the restart carry a completion marker: re-queue only the rest.
-                val unfinished =
-                  if recordStorageDone then storageDoneStorage.unfinished(batch)(t => (t.accountHash, t.storageRoot))
-                  else batch
+                val unfinished = storageDoneStorage.unfinished(batch)(t => (t.accountHash, t.storageRoot))
                 skippedFinished += batch.size - unfinished.size
                 if unfinished.nonEmpty then
                   intakeBudget.reserve(unfinished.size, 0)
@@ -811,7 +784,6 @@ private[snap] trait SnapResumePlanner
     if HealInvariant.withdrawForPathAccountPhase(
         stateIngest.appState,
         stateIngest.pathNodes,
-        snapSyncConfig.storageScheme,
         resumesRanges = carriedTaskFiles.isDefined
       )
     then

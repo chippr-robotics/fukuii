@@ -32,7 +32,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.StartRegu
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController.StartRegularSyncBootstrapByHash
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapTaskFileCleanup
 import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTaskFile
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant
@@ -69,7 +68,6 @@ import com.chipprbots.ethereum.nodebuilder.BlockchainConfigBuilder
 import com.chipprbots.ethereum.utils.Config
 import com.chipprbots.ethereum.utils.Config.SyncConfig
 import com.chipprbots.ethereum.utils.FenceState
-import com.chipprbots.ethereum.utils.NetworkType
 
 /** Top-level sync orchestrator.
   *
@@ -245,29 +243,6 @@ object SyncController:
 
     /** Not yet, for `why`: the check is asked again in [[SnapStartRecheckDelay]], and nothing else runs meanwhile. */
     case Wait(why: String)
-
-  /** The storage scheme a SNAP sync writes. On the unified state layout it is the path scheme, on every network (spec
-    * 018 C5a part 10, step 6; B-308; the user's decision of 2026-11-17 narrows FR-020, "ETC keeps the hash scheme", to
-    * the hash layout): its hand-off commits the position families, and the hash-keyed store is never read there. On the
-    * hash layout it is the network's: path on Ethereum's networks, hash on ETC's.
-    *
-    * @return
-    *   why not, when the configured scheme is not the hash layout's for the network
-    */
-  def snapStorageScheme(
-      networkType: NetworkType,
-      configured: StorageScheme,
-      unifiedLayout: Boolean
-  ): Either[String, StorageScheme] =
-    if unifiedLayout then Right(StorageScheme.Path)
-    else
-      val expected = if networkType == NetworkType.ETH then StorageScheme.Path else StorageScheme.Hash
-      Either.cond(
-        configured == expected,
-        configured,
-        s"storageScheme=$configured does not match expected $expected for networkType=$networkType — check " +
-          "sync.snap-sync.storage-scheme in reference.conf"
-      )
 
   /** How long before a [[SnapStartOnGuard.Wait]] is asked again. */
   val SnapStartRecheckDelay: FiniteDuration = 5.seconds
@@ -741,8 +716,6 @@ object SyncController:
 
     // B-304: the hand-off's samples that stopped a sync since the last hand-off.
     private val handoffSampleFailures = new HandoffSampleFailures
-    // spec 018 C5a part 10: the scheme override is said once, not at every backfill resume (forge)
-    private var pathSchemeSaid = false
     // spec 018 C5a part 10: the hand-offs held back for accounts left out, since the last hand-off
     private val handoffsHeldForExcluded = new HandoffsHeldForExcluded
 
@@ -1017,21 +990,12 @@ object SyncController:
             "header download to reach the pivot"
         )
       }
-      val scheme = SyncController
-        .snapStorageScheme(configBuilder.blockchainConfig.networkType, config.storageScheme, pathLiveSync.isDefined)
-        .fold(why => throw new IllegalArgumentException(why), identity)
-      if scheme != config.storageScheme && !pathSchemeSaid then
-        pathSchemeSaid = true
-        log.info(
-          s"[STATE-PATH-LIVE] SNAP writes the path scheme on the unified state layout (configured: " +
-            s"${config.storageScheme}): its hand-off commits the position families, and the hash-keyed store is never read"
-        )
       // Keep the SNAP storage-task file under the datadir so it survives a reboot (/tmp does not).
       val taskFileDir = scala.util
         .Try(nodeConfig.getString("datadir"))
         .toOption
         .map(d => StorageTaskFile.dirUnder(java.nio.file.Paths.get(d)))
-      config.copy(taskFileDir = taskFileDir, storageScheme = scheme)
+      config.copy(taskFileDir = taskFileDir)
 
     // ---- spec 023 S5b-1: the fence's pause and the unfence's resume -------------------------------------------------
     //
@@ -1041,9 +1005,9 @@ object SyncController:
     // sync and its importers, the bootstraps, the recoveries, the backfill, the audit) and the passes beside them (the
     // history prune first, then the chain-weight pass), and answers once
     //   - every stopped child has terminated (its death-watch),
-    //   - the writes they ran off their threads have returned (`offActorWrites.drained`: the healed-node flush, the
-    //     frontier walk, the account trie, the storage batches, the excluded-set sweeps, the Path publish, the done
-    //     markers' compaction, the audit's repairs),
+    //   - the writes they ran off their threads have returned (`offActorWrites.drained`: the frontier walk, the
+    //     account trie, the storage batches, the excluded-set sweeps, the done markers' compaction, the audit's
+    //     repairs),
     //   - the holder of the import lock has ended (`ImportLock.barrier`: the mutex is FIFO), and
     //   - the chain-weight pass and the prune have ended (their cancels complete when their step under way has).
     // The wait is bounded (`pauseQuiesceTimeout`): at the bound it is given up, said at ERROR, and no `Paused` is
@@ -1702,7 +1666,7 @@ object SyncController:
       snapPivotFailedFinalization = appStateStorage.getSnapSyncPivotBlock()
       log.warn(
         s"SNAP finalization aborted at pivot ${snapPivotFailedFinalization.getOrElse("unknown")} (state root " +
-          "mismatch or Path publish failure). Clearing the SNAP done flags and restarting SNAP; on PoS chains a " +
+          "mismatch, or a sample that did not pass). Clearing the SNAP done flags and restarting SNAP; on PoS chains a " +
           "heal-only recovery takes a newer pivot than that one, otherwise recovery resumes on the saved pivot."
       )
       // spec 004 MUST-FIX: clear the healing serve-root latch on every exit from runningSnapSync. The new SNAP
@@ -1725,7 +1689,7 @@ object SyncController:
       // progress. Revisit only if a residual HealingImpossible is ever observed looping on the same pivot.
       //
       // #1555 (Platåberget, 2026-10-10): it was observed looping on the same pivot. A frozen CL kept the heal
-      // pivot on a root no peer served; the lazy hand-off's Path publish then failed (root node absent) and this
+      // pivot on a root no peer served; the lazy hand-off then failed (root node absent) and this
       // restart resumed healing on that same pivot, every 17-24 minutes. The keys are still NOT cleared (the
       // downloaded data stays usable); instead the failed pivot is recorded above and passed to the new SNAP
       // controller, whose recovery takes a newer pivot on PoS chains (SNAPSyncController.recoverAccountsComplete).
@@ -4010,13 +3974,9 @@ object SyncController:
 
           // D-T060-2 (spec 016 T060c): the recovery actors reach the stores through one `StateIngest`, built here
           // as SNAPSyncController builds its own: the same constructor stores, `pathNodeStorageOpt` derived as it
-          // derives it (`None` on the Hash scheme: ETC off the unified layout), `validatorFactory` as its `apply` default. Building it
-          // only stores the references; on the Path scheme it also wraps the flat-slot data source in a new
-          // `PathNodeStorage`, which holds no state of its own and which the recovery actors do not read.
-          val pathNodeStorageOpt: Option[PathNodeStorage] =
-            if snapSyncConfig.storageScheme == StorageScheme.Path then
-              Some(new PathNodeStorage(flatSlotStorage.dataSource))
-            else None
+          // derives it, `validatorFactory` as its `apply` default. Building it only stores the references, and wraps
+          // the flat-slot data source in a new `PathNodeStorage`, which holds no state of its own.
+          val pathNodeStorageOpt: Option[PathNodeStorage] = Some(new PathNodeStorage(flatSlotStorage.dataSource))
           val validatorFactory: MptStorage => StateValidator = new StateValidator(_)
           val snapProgressStorage = new SnapSyncProgressStorage(appStateStorage.dataSource)
           val storageDoneStorage: SnapStorageDoneStorage = new SnapStorageDoneStorage(flatSlotStorage.dataSource)

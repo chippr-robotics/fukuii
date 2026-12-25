@@ -4,9 +4,9 @@ import java.util.concurrent.atomic.AtomicInteger
 
 import org.apache.pekko.actor.testkit.typed.scaladsl.TestInbox
 import org.apache.pekko.actor.typed.ActorRef
+import org.apache.pekko.util.ByteString
 
 import scala.collection.mutable
-import scala.concurrent.ExecutionContext
 import scala.jdk.CollectionConverters.*
 
 import ch.qos.logback.classic.Level
@@ -17,13 +17,10 @@ import com.chipprbots.ethereum.blockchain.sync.OffActorWrites
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.ActiveRequest
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.HealingEntry
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
-import com.chipprbots.ethereum.blockchain.sync.snap.heal.FlushBuffer
-import com.chipprbots.ethereum.blockchain.sync.snap.heal.FlushTicket
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealRequest
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealTaskQueue
 import com.chipprbots.ethereum.db.storage.AppStateStorage
@@ -37,19 +34,11 @@ import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
-import com.chipprbots.ethereum.mpt.MptNode
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.testing.Tags.*
 
-/** An `MptStorage` the drain wait never reaches. */
-final private class OrderRecordingMptStorage extends MptStorage:
-  def get(nodeId: Array[Byte]): MptNode = throw new UnsupportedOperationException("FrontierPersistence reads no node")
-  def updateNodesInStorage(newRoot: Option[MptNode], toRemove: Seq[MptNode]): Option[MptNode] =
-    throw new UnsupportedOperationException("FrontierPersistence writes raw nodes only")
-  def persist(): Unit = ()
-
 /** `FrontierPersistence`'s state and environment as plain fields (spec 016 C-H1), with a logger of its own. */
-private class StubFrontierOrderState(val healingWriterEc: ExecutionContext)
+private class StubFrontierOrderState(val frontierBackpressureMaxWaitMs: Long = 0L)
     extends FrontierPersistenceState
     with TrieNodeHealingEnv:
 
@@ -61,7 +50,6 @@ private class StubFrontierOrderState(val healingWriterEc: ExecutionContext)
   val selfInbox: TestInbox[TrieNodeHealingCoordinator.Command] = TestInbox[TrieNodeHealingCoordinator.Command]()
   val asyncLog: org.slf4j.Logger = log
   val self: ActorRef[TrieNodeHealingCoordinator.Command] = selfInbox.ref
-  val storageScheme: StorageScheme = StorageScheme.Hash
   def networkPeerManager: ActorRef[NetworkPeerManagerActor.Command] =
     throw new UnsupportedOperationException("FrontierPersistence read networkPeerManager")
   def requestTracker: SNAPRequestTracker = throw new UnsupportedOperationException(
@@ -72,12 +60,10 @@ private class StubFrontierOrderState(val healingWriterEc: ExecutionContext)
   val batchSize: Int = 32
   val movingRootDeltaHeal: Boolean = false
   val healedCodeCheck: Boolean = false
-  val mptStorage: OrderRecordingMptStorage = new OrderRecordingMptStorage
   val decoupledHealServeRoot: Boolean = false
   val decoupledHealMaxAttemptsNoRefresh: Int = 3
   val frontierHighWater: Int = 100
   val frontierLowWater: Int = 10
-  val frontierBackpressureMaxWaitMs: Long = 0L
   val stateIngest: StateIngest = new StateIngest:
     def appState: AppStateStorage = notReached("appState")
     def stateTries: StateStorage = notReached("stateTries")
@@ -101,22 +87,23 @@ private class StubFrontierOrderState(val healingWriterEc: ExecutionContext)
   val pendingBackpressure: AtomicInteger = new AtomicInteger(0)
   var crossRootHealCount: Long = 0L
   val healAttempts: HealAttemptMap = new HealAttemptMap(() => decoupledHealMaxAttemptsNoRefresh)
-  val rawNodeBuffer: FlushBuffer = new FlushBuffer()
-  var flushInFlight: Option[FlushTicket] = None
   var totalNodesHealed: Int = 0
 
   private def notReached(member: String): Nothing =
     throw new UnsupportedOperationException(s"FrontierPersistence read StateIngest.$member")
 
-/** Spec 016 C-H1 review follow-up (stub test, FR-016 (b)), next to `FrontierPersistenceSpec`. It pins the frontier
-  * walk's drain wait: no wait and no log below the high-water mark, and the INFO pause and WARN safety-timeout lines
-  * above it. (The flush's order against the persisted frontier and the subtree records it pinned went with them: spec
-  * 022 D6.)
+/** Spec 016 C-H1 review follow-up (stub test, FR-016 (b)), the one spec of the module since the healed-node flush went
+  * with the hash scheme (spec 018 C8a). It pins the frontier walk's drain wait: no wait and no log below the high-water
+  * mark, and the INFO pause and WARN safety-timeout lines above it. (The flush's order against the persisted frontier
+  * and the subtree records it pinned went with them: spec 022 D6.)
   */
 class FrontierPersistenceOrderSpec extends AnyFlatSpec with Matchers:
 
-  private def stub(): StubFrontierOrderState & FrontierPersistence =
-    new StubFrontierOrderState(ExecutionContext.parasitic) with FrontierPersistence
+  private def stub(maxWaitMs: Long = 0L): StubFrontierOrderState & FrontierPersistence =
+    new StubFrontierOrderState(maxWaitMs) with FrontierPersistence
+
+  private def entry(i: Int): HealingEntry =
+    HealingEntry(Seq(ByteString(Array(i.toByte))), ByteString(Array.fill[Byte](32)(i.toByte)))
 
   /** The (level, message) lines `run` logs through the stub's own logger, at INFO. */
   private def logLines(s: StubFrontierOrderState)(run: => Unit): Seq[(Level, String)] =
@@ -140,4 +127,29 @@ class FrontierPersistenceOrderSpec extends AnyFlatSpec with Matchers:
     lines.map(_._1) shouldBe Seq(Level.INFO, Level.WARN)
     lines(0)._2 should include("Backpressure: healing backlog 1000 >= high-water 100")
     lines(1)._2 should include("Backpressure wait hit the 0s safety timeout (backlog still 1000)")
+  }
+
+  it should "mirror the backlog into the backpressure counter and return from the drain wait" taggedAs UnitTest in {
+    val s = stub()
+    s.pendingTasks ++= Seq(entry(1), entry(2), entry(3))
+    s.emitHealingFrontierGauges()
+    s.pendingBackpressure.get() shouldBe 3
+
+    // below the high-water mark the wait returns at once; above it, the 0 ms safety timeout returns it too
+    s.awaitFrontierDrain(() => false)
+    s.pendingBackpressure.set(1000)
+    s.awaitFrontierDrain(() => false)
+    s.pendingBackpressure.get() shouldBe 1000
+  }
+
+  it should "end the drain wait at once for a cancelled walk: nothing refreshes a replaced incarnation's gauge (T038a)" taggedAs UnitTest in {
+    val s = stub(maxWaitMs = 3600000L)
+    s.pendingBackpressure.set(1000)
+    @volatile var cancelled = false
+    val waiter = new Thread(() => s.awaitFrontierDrain(() => cancelled))
+    waiter.setDaemon(true)
+    waiter.start()
+    cancelled = true
+    waiter.join(30000L)
+    waiter.isAlive shouldBe false
   }

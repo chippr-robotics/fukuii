@@ -27,7 +27,6 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
 import com.chipprbots.ethereum.blockchain.sync.snap.SnapIntakeBudget
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTask
 import com.chipprbots.ethereum.blockchain.sync.snap.StorageTaskFile
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.AccountRangeCoordinator
@@ -36,22 +35,13 @@ import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.ExcludedTaskFile
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.ExcludedAccount
-import com.chipprbots.ethereum.db.storage.MptStorage
-import com.chipprbots.ethereum.db.storage.NodeStorage
-import com.chipprbots.ethereum.db.storage.RawNodeRead
-import com.chipprbots.ethereum.db.storage.ReferenceCountedStateStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
-import com.chipprbots.ethereum.db.storage.StoredNodeTestAccess
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.CodeHash
 import com.chipprbots.ethereum.domain.TrieRoot
-import com.chipprbots.ethereum.mpt.LeafNode
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
-import com.chipprbots.ethereum.mpt.MptNode
-import com.chipprbots.ethereum.mpt.MptTraversals
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.testing.Tags.UnitTest
-import com.chipprbots.ethereum.testing.TestMptStorage
 
 /** Everything `ContractWorkCarry` needs, as a stub (spec 016 FR-016 (b), C-A4): its `ContractWorkCarryState`, the
   * coordinator's `AccountRangeEnv` and the `AccountIntakeGateApi` it reads. The task files are real temporary files;
@@ -64,8 +54,6 @@ private[actors] class StubContractWorkCarryState(
     val networkPeerManager: ActorRef[NetworkPeerManagerActor.Command],
     val requestTracker: SNAPRequestTracker,
     val snapSyncController: ActorRef[SNAPSyncController.Command],
-    val storageScheme: StorageScheme,
-    val mptStorage: MptStorage,
     val storageDone: Option[SnapStorageDoneStorage],
     carriedStorage: Seq[(ByteString, ByteString)],
     carriedCodeHashes: Seq[ByteString]
@@ -100,8 +88,8 @@ private[actors] class StubContractWorkCarryState(
   var contractStorageCount: Long = carriedStorageCount
   var uniqueCodeHashesCount: Long = carriedCodeHashesCount
 
-  // AccountRangeEnv (ctx, timers, networkPeerManager, requestTracker, snapSyncController, storageScheme, mptStorage and
-  // storageDone are constructor vals)
+  // AccountRangeEnv (ctx, timers, networkPeerManager, requestTracker, snapSyncController, and storageDone
+  // are constructor vals)
   val log: org.slf4j.Logger = org.slf4j.LoggerFactory.getLogger(classOf[StubContractWorkCarryState])
   val futureLog: org.slf4j.Logger = log
   val concurrency: Int = 1
@@ -117,16 +105,14 @@ private[actors] class StubContractWorkCarryState(
 
 /** Spec 016 C-A4 stub test (FR-016 (b), T065): `ContractWorkCarry` mixed into a stub of its state interface, the
   * coordinator environment and the intake-gate Api, inside a `BehaviorTestKit` so that the context is real. The cases
-  * call the module's contract identification, carried replay (the #1487/#1498/#1501 completion-marker skip and the
-  * Hash-scheme root-presence check), task-file sync and task-file reads, which read and write `ContractWorkCarryState`,
-  * the env's `storageDone` and `mptStorage`, and real task files.
+  * call the module's contract identification, carried replay (the #1487/#1498/#1501 completion-marker skip), task-file
+  * sync and task-file reads, which read and write `ContractWorkCarryState`, the env's `storageDone`, and real task
+  * files.
   */
 class ContractWorkCarrySpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike with Matchers:
 
   /** The module on its stub, the kit that runs it, and the controller inbox it talks to. */
   final private class Harness(
-      scheme: StorageScheme = StorageScheme.Hash,
-      mpt: MptStorage = new TestMptStorage,
       storageDone: Option[SnapStorageDoneStorage] = None,
       carriedStorage: Seq[(ByteString, ByteString)] = Seq.empty,
       carriedCodeHashes: Seq[ByteString] = Seq.empty
@@ -145,8 +131,6 @@ class ContractWorkCarrySpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
             peerManager.ref,
             tracker,
             controller.ref,
-            scheme,
-            mpt,
             storageDone,
             carriedStorage,
             carriedCodeHashes
@@ -281,21 +265,17 @@ class ContractWorkCarrySpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     val fm = first.module
     val carriedStorage = fm.readContractFile(fm.contractStorageFile, fm.contractStorageOut, fm.contractStorageCount)
 
-    Seq(StorageScheme.Hash, StorageScheme.Path).foreach { scheme =>
-      val h =
-        new Harness(scheme = scheme, carriedStorage = carriedStorage, carriedCodeHashes = fm.readUniqueCodeHashes())
-      h.call(_.replayCarriedChunk())
-      withClue(s"$scheme: ")(
-        h.controller.receiveAll() shouldBe Seq(
-          SNAPSyncController.IncrementalContractData(
-            Seq(h32(0xc1)),
-            Seq(StorageTask.createStorageTask(h32(2), h32(0x21)), StorageTask.createStorageTask(h32(5), h32(0x51))),
-            replayed = true
-          )
-        )
+    val h =
+      new Harness(carriedStorage = carriedStorage, carriedCodeHashes = fm.readUniqueCodeHashes())
+    h.call(_.replayCarriedChunk())
+    h.controller.receiveAll() shouldBe Seq(
+      SNAPSyncController.IncrementalContractData(
+        Seq(h32(0xc1)),
+        Seq(StorageTask.createStorageTask(h32(2), h32(0x21)), StorageTask.createStorageTask(h32(5), h32(0x51))),
+        replayed = true
       )
-      h.module.replayDone shouldBe true
-    }
+    )
+    h.module.replayDone shouldBe true
   }
 
   it should "leave a mixed run's storage file usable at its own count, read back in full by the restart sweep" taggedAs UnitTest in {
@@ -349,17 +329,12 @@ class ContractWorkCarrySpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     falsePositiveRate(16_000_000L) should be <= 1e-17
   }
 
-  "ContractWorkCarry" should "replay the carried prefix, skipping marked tasks and, on the Hash scheme, present roots" taggedAs UnitTest in {
-    val mpt = new TestMptStorage
-    val leaf = LeafNode(ByteString(Array[Byte](1, 2)), ByteString(Array[Byte](3)))
-    mpt.putNode(leaf)
-    val presentRoot = ByteString(leaf.hash)
+  "ContractWorkCarry" should "replay the carried prefix, skipping marked tasks and empty roots" taggedAs UnitTest in {
     val done = new SnapStorageDoneStorage(EphemDataSource())
     done.markDone(Seq(h32(1) -> h32(0x11))).commit()
     val h = new Harness(
-      mpt = mpt,
       storageDone = Some(done),
-      carriedStorage = Seq(h32(1) -> h32(0x11), h32(2) -> presentRoot, h32(3) -> h32(0x33), h32(4) -> emptyRoot),
+      carriedStorage = Seq(h32(1) -> h32(0x11), h32(3) -> h32(0x33), h32(4) -> emptyRoot),
       carriedCodeHashes = Seq(h32(0xc1), h32(0xc2))
     )
     val m = h.module
@@ -377,53 +352,6 @@ class ContractWorkCarrySpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     m.replayDone shouldBe true
     h.selfMessages() shouldBe Seq(AccountRangeCoordinator.CheckCompletion)
     h.scheduledTimers() shouldBe empty
-  }
-
-  it should "replay every carried task on the Path scheme without reading the trie store" taggedAs UnitTest in {
-    val mpt = new TestMptStorage:
-      override def multiGetNodes(hashes: Seq[Array[Byte]]): Seq[Option[MptNode]] =
-        throw new UnsupportedOperationException("the Path scheme read mptStorage")
-      override def rawNodes(hashes: Seq[ByteString]): Seq[RawNodeRead] =
-        throw new UnsupportedOperationException("the Path scheme read mptStorage")
-    val h = new Harness(
-      scheme = StorageScheme.Path,
-      mpt = mpt,
-      carriedStorage = Seq(h32(2) -> h32(0x22), h32(3) -> h32(0x33))
-    )
-
-    h.call(_.replayCarriedChunk())
-
-    h.controller.receiveAll() shouldBe Seq(
-      SNAPSyncController.IncrementalContractData(
-        Seq.empty,
-        Seq(StorageTask.createStorageTask(h32(2), h32(0x22)), StorageTask.createStorageTask(h32(3), h32(0x33))),
-        replayed = true
-      )
-    )
-    h.module.replayDone shouldBe true
-  }
-
-  // H3, review vault: the Hash scheme's root-presence check read multiGetNodes, which throws for the whole batch on a
-  // root stored under the wrong hash: the coordinator failed, and each restart failed the same way. It reads raw now,
-  // and a root that is not its node counts as absent: the task replays, and the heal walk deletes the bad entry.
-  it should "replay, without a throw, a carried task whose root is under the wrong hash (H3)" taggedAs UnitTest in {
-    val nodes = new NodeStorage(EphemDataSource())
-    val mpt = new ReferenceCountedStateStorage(nodes, 64, 0L).getBackingStorage(0)
-    val otherLeaf =
-      MptTraversals.encodeNode(LeafNode(ByteString(Array.fill[Byte](4)(5)), ByteString(Array.fill[Byte](40)(6))))
-    nodes.put(h32(0x33), StoredNodeTestAccess.wrapped(otherLeaf, 1)): Unit // a valid node, not the root 0x33..
-    val h = new Harness(mpt = mpt, carriedStorage = Seq(h32(3) -> h32(0x33)))
-
-    h.call(_.replayCarriedChunk())
-
-    h.controller.receiveAll() shouldBe Seq(
-      SNAPSyncController.IncrementalContractData(
-        Seq.empty,
-        Seq(StorageTask.createStorageTask(h32(3), h32(0x33))),
-        replayed = true
-      )
-    )
-    h.module.replayDone shouldBe true
   }
 
   it should "hold the replay while the intake gate is closed, and resume when it opens" taggedAs UnitTest in {

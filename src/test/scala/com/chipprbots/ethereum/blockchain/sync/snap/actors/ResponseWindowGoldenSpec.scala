@@ -333,7 +333,7 @@ class ResponseWindowGoldenSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
       stateRoot = stateRoot,
       networkPeerManager = network.ref,
       requestTracker = tracker,
-      mptStorage = storage,
+      hashed = storage,
       batchSize = 1,
       snapSyncController = controller.ref
     )

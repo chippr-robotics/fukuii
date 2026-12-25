@@ -270,8 +270,8 @@ object BackgroundAudit:
         timestampOf(held.hash).map(seconds => AuditHead(held.number, held.stateRoot, seconds))
       )
 
-  /** What the walk reads: the hash store on both schemes (what import reads, and Path publishes into at finalisation),
-    * a read-only view with nothing in its buffer, and the best block by its hash, as `getBestBlock` has it.
+  /** What the walk reads: the hash store (what import reads off the unified layout: unit fixtures only, since spec 018
+    * C8a), a read-only view with nothing in its buffer, and the best block by its hash, as `getBestBlock` has it.
     */
   final class StorageReader(
       blockchainReader: BlockchainReader,

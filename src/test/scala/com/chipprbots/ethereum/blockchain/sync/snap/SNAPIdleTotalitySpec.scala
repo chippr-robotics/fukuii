@@ -39,9 +39,9 @@ import com.chipprbots.ethereum.testing.Tags.*
   * behaviour `Start` switched to, which is still `Alive`.
   *
   * Today's exceptions are pinned as `Crashed` (characterization: today's behaviour, not a fix). `idle` has no arm for
-  * `HeaderHoldTick` (#1466) or the three `PathPublish*` messages (236d54278); `idle` is entered only from `start()`,
-  * and those four are sent only after `Start`, so they cannot reach it in practice (CHASE-QUEUE CQ-SNAP-016-14). A fix
-  * PR that adds the arms flips these four entries on purpose.
+  * `HeaderHoldTick` (#1466) or the hand-off sample's two; `idle` is entered only from `start()`, and those four are
+  * sent only after `Start`, so they cannot reach it in practice (CHASE-QUEUE CQ-SNAP-016-14). A fix PR that adds the
+  * arms flips these four entries on purpose.
   *
   * The subtype count comes from `Tuple.Size` rather than `constValueTuple` of the labels, because the labels tuple (77
   * entries) is deeper than the build's `-Xmax-inlines:64`.
@@ -136,9 +136,6 @@ class SNAPIdleTotalitySpec
     StateValidationComplete,
     GetStatus(statusProbe.ref),
     GetProgress(progressProbe.ref),
-    PathPublishProgress(1L, 1L),
-    PathPublishDone(PathToHashExporter.Result(1L, 1L), 1L),
-    PathPublishFailed(new RuntimeException("idle totality")),
     HandoffSampleDone(PathHandoffSample.Result()),
     HandoffSampleFailed(new RuntimeException("idle totality")),
     HealingServeRoot(BigInt(5), None),
@@ -165,9 +162,6 @@ class SNAPIdleTotalitySpec
   private val expected: Map[String, Outcome] = Map(
     // No `idle` arm (CQ-SNAP-016-14); unreachable in practice, see the class comment.
     "HeaderHoldTick" -> Crashed,
-    "PathPublishProgress" -> Crashed,
-    "PathPublishDone" -> Crashed,
-    "PathPublishFailed" -> Crashed,
     "HandoffSampleDone" -> Crashed,
     "HandoffSampleFailed" -> Crashed
   ).withDefaultValue(Alive)

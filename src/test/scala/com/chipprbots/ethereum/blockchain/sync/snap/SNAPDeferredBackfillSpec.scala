@@ -160,7 +160,7 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
       ()
 
     val pivot: BigInt = BigInt(10_000)
-    val root: ByteString = ByteString(Array.fill(32)(0x11.toByte))
+    val root: ByteString = PlacedRoots.root(0x11)
 
     /** `genesis` and `terminalTotalDifficulty` default to the ETC genesis and no terminal TD; every header below the
       * pivot copies the genesis difficulty.
@@ -200,6 +200,7 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
         .and(appStateStorage.putSnapSyncPivotBlock(pivot))
         .and(appStateStorage.putSnapSyncStateRoot(persistedRoot))
         .commit()
+      PlacedRoots.place(storagesInstance.storages.flatSlotStorage.dataSource, persistedRoot)
       beforeSpawn()
       given ExecutionContext = system.executionContext
       val snap = testKit.spawn(
@@ -466,7 +467,7 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
   ) in new Fixture:
     // The committed pivot: a header at the pivot's number on the real parent, with another state root, stored with its
     // number index entry (as the pivot bootstrap stores it); SNAP synced its state root.
-    val otherRoot: ByteString = ByteString(Array.fill(32)(0x22.toByte))
+    val otherRoot: ByteString = PlacedRoots.root(0x22)
     var validatedPivot: BlockHeader = null
     val snap: TypedActorRef[Command] = start(
       cfg(defer = true),

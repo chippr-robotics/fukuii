@@ -44,7 +44,6 @@ import com.chipprbots.ethereum.metrics.Metrics
 import com.chipprbots.ethereum.network.p2p.messages.SNAP
 import com.chipprbots.ethereum.testing.PeerTestHelpers
 import com.chipprbots.ethereum.testing.Tags.UnitTest
-import com.chipprbots.ethereum.testing.TestMptStorage
 
 /** Spec 022 T046, T047 (FR-009 to FR-012, SC-005): healing converges on a root that moves, with no full-trie walk
   * before it completes, and what a re-peg costs is what changed.
@@ -57,8 +56,6 @@ class HealConvergenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
 
   implicit private val classicSystem: org.apache.pekko.actor.ActorSystem = system.classicSystem
   implicit private val actorTestKit: ActorTestKit = testKit
-
-  private val Schemes = Seq(StorageScheme.Hash, StorageScheme.Path)
 
   /** The state at block `block`: leaf `(i, j)` carries the last block that wrote it, and block `k` writes one. */
   private def chainAt(block: Int): Trie =
@@ -81,7 +78,7 @@ class HealConvergenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
         leaves.map { case ((i, j), leaf) => Placed(s"leaf$i/$j", None, Array(i.toByte, j.toByte), leaf) }
     )
 
-  final private class Sim(scheme: StorageScheme, startBlock: Int, stored: Set[String] => Set[String] = identity):
+  final private class Sim(startBlock: Int, stored: Set[String] => Set[String] = identity):
     private val clears = new AtomicInteger(0)
     private val queue: InMemoryBfsQueueStorage = new InMemoryBfsQueueStorage:
       override def clear(): Unit =
@@ -90,12 +87,10 @@ class HealConvergenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
     var block: Int = startBlock
     def current: Trie = chainAt(block)
     private val first: Trie = current
-    val hashStore = new TestMptStorage()
     val pns = new PathNodeStorage(EphemDataSource())
     private val keep = stored(first.nodes.map(_.label).toSet)
     private val seeded = first.nodes.filter(n => keep(n.label))
-    if scheme == StorageScheme.Hash then PathHealPresenceFixtures.seedHash(hashStore, seeded)
-    else PathHealPresenceFixtures.seedPath(pns, seeded)
+    PathHealPresenceFixtures.seedPath(pns, seeded)
     val appState = new AppStateStorage(EphemDataSource())
     appState.stampSnapHealInvariant().commit()
     val decided = new AtomicReference[ByteString]()
@@ -105,13 +100,11 @@ class HealConvergenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
       stateRoot = first.root.hash,
       networkPeerManager = peer.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = if scheme == StorageScheme.Hash then hashStore else new TestMptStorage(),
       batchSize = 16,
       snapSyncController = controller.ref,
       healingWriterEcOverride = Some(ExecutionContext.parasitic),
       bfsQueueStorageOpt = Some(queue),
-      storageScheme = scheme,
-      pathNodeStorageOpt = Option.when(scheme == StorageScheme.Path)(pns),
+      pathNodeStorageOpt = Some(pns),
       movingRootDeltaHeal = true,
       decidedRoot = Some(decided),
       markerStore = Some(appState),
@@ -160,11 +153,7 @@ class HealConvergenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
         req.paths
 
     def onDisk(n: Placed): Boolean =
-      if scheme == StorageScheme.Hash then
-        try
-          hashStore.get(n.hash.toArray); true
-        catch case _: Exception => false
-      else readAtPath(pns, n).map(ByteString(_)).contains(n.encoded)
+      readAtPath(pns, n).map(ByteString(_)).contains(n.encoded)
 
     /** What the audit would say: every node of the root is there. */
     def missing(t: Trie): Seq[String] = t.nodes.filterNot(onDisk).map(_.label)
@@ -172,77 +161,70 @@ class HealConvergenceSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLi
   private def nodesPerRepeg: Long =
     Metrics.get().registry.find("snap.heal.nodes.per.repeg").summary().count()
 
-  for scheme <- Schemes do
-    "Healing under a root that moves" should s"converge with no full-trie walk, re-pegged every 4 responses, on $scheme" taggedAs UnitTest in {
-      // Half the leaves are there from the download. No branch is, so everything above them has to come.
-      val sim =
-        new Sim(scheme, startBlock = 0, labels => labels.filter(l => l.startsWith("leaf") && l.hashCode % 2 == 0))
-      sim.coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(sim.current.root.hash)
-      sim.available()
-      var responses = 0
-      var repegs = 0
-      while !sim.completedNow() do
-        withClue("no more responses than a trie of 273 nodes could need, re-pegs and all: ")(responses should be < 400)
-        sim.answerNext()
-        responses += 1
-        if responses % 4 == 0 then
-          sim.repeg()
-          repegs += 1
-      withClue("the walk is what this test says is gone: ")(sim.walked shouldBe false)
-      withClue("the root moved under it: ")(repegs should be > 0)
-      withClue("complete: every node of the root it completed on is on disk: ") {
-        sim.missing(sim.current) shouldBe empty
-      }
-      testKit.stop(sim.coordinator)
-    }
-
-    it should s"then pay for each re-peg with what changed, not with the state, on $scheme" taggedAs UnitTest in {
-      val sim = new Sim(scheme, startBlock = 0)
-      sim.coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(sim.current.root.hash)
-      sim.completedNow() shouldBe true
-      val before = nodesPerRepeg
-      (1 to 8).foreach { block =>
-        val previous = sim.current
+  "Healing under a root that moves" should s"converge with no full-trie walk, re-pegged every 4 responses" taggedAs UnitTest in {
+    // Half the leaves are there from the download. No branch is, so everything above them has to come.
+    val sim =
+      new Sim(startBlock = 0, labels => labels.filter(l => l.startsWith("leaf") && l.hashCode % 2 == 0))
+    sim.coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(sim.current.root.hash)
+    sim.available()
+    var responses = 0
+    var repegs = 0
+    while !sim.completedNow() do
+      withClue("no more responses than a trie of 273 nodes could need, re-pegs and all: ")(responses should be < 400)
+      sim.answerNext()
+      responses += 1
+      if responses % 4 == 0 then
         sim.repeg()
-        val changed = sim.current.nodes.filter(n => previous.nodes.find(_.label == n.label).forall(_.hash != n.hash))
-        withClue(s"block $block changes one leaf, its branch and the root: ")(changed.map(_.label).size shouldBe 3)
-        var asked = Seq.empty[Seq[ByteString]]
-        while !sim.completedNow() do asked ++= sim.answerNext()
-        withClue(s"block $block fetches its diff and nothing else: ") {
-          asked.toSet shouldBe changed.map(_.pathset).toSet
-          asked.size shouldBe changed.size
-        }
-        withClue(s"block $block: ")(sim.missing(sim.current) shouldBe empty)
-      }
-      sim.walked shouldBe false
-      withClue("each re-peg is recorded: ")(nodesPerRepeg - before shouldBe 8L)
-      testKit.stop(sim.coordinator)
+        repegs += 1
+    withClue("the walk is what this test says is gone: ")(sim.walked shouldBe false)
+    withClue("the root moved under it: ")(repegs should be > 0)
+    withClue("complete: every node of the root it completed on is on disk: ") {
+      sim.missing(sim.current) shouldBe empty
     }
+    testKit.stop(sim.coordinator)
+  }
+
+  it should s"then pay for each re-peg with what changed, not with the state" taggedAs UnitTest in {
+    val sim = new Sim(startBlock = 0)
+    sim.coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(sim.current.root.hash)
+    sim.completedNow() shouldBe true
+    val before = nodesPerRepeg
+    (1 to 8).foreach { block =>
+      val previous = sim.current
+      sim.repeg()
+      val changed = sim.current.nodes.filter(n => previous.nodes.find(_.label == n.label).forall(_.hash != n.hash))
+      withClue(s"block $block changes one leaf, its branch and the root: ")(changed.map(_.label).size shouldBe 3)
+      var asked = Seq.empty[Seq[ByteString]]
+      while !sim.completedNow() do asked ++= sim.answerNext()
+      withClue(s"block $block fetches its diff and nothing else: ") {
+        asked.toSet shouldBe changed.map(_.pathset).toSet
+        asked.size shouldBe changed.size
+      }
+      withClue(s"block $block: ")(sim.missing(sim.current) shouldBe empty)
+    }
+    sim.walked shouldBe false
+    withClue("each re-peg is recorded: ")(nodesPerRepeg - before shouldBe 8L)
+    testKit.stop(sim.coordinator)
+  }
 
   // ---- T047: what the controller does with the signal ---------------------------------------------------------------
 
-  "HealingForceComplete" should "send StateHealingAbandoned on Hash too: the walk it relied on is gone (T047)" taggedAs UnitTest in {
-    Schemes.foreach { scheme =>
-      val trie = PathHealPresenceFixtures.accountTrieOld()
-      val controller = createTestProbe[Command]()
-      val coordinator = HealingTrieFixtures.spawnCoordinator(
-        stateRoot = trie.root.hash,
-        networkPeerManager = new ScriptedPeer(testKit).ref,
-        requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-        mptStorage = new TestMptStorage(),
-        batchSize = 16,
-        snapSyncController = controller.ref,
-        storageScheme = scheme,
-        pathNodeStorageOpt = Option.when(scheme == StorageScheme.Path)(new PathNodeStorage(EphemDataSource()))
-      )
-      coordinator ! TrieNodeHealingCoordinator.HealingForceComplete
-      withClue(s"$scheme: ") {
-        controller.fishForMessage(30.seconds) {
-          case StateHealingAbandoned => FishingOutcomes.complete
-          case StateHealingComplete  => FishingOutcomes.fail("a force-complete has verified nothing")
-          case _                     => FishingOutcomes.continueAndIgnore
-        }
-      }
+  "HealingForceComplete" should "send StateHealingAbandoned: the walk it relied on is gone (T047)" taggedAs UnitTest in {
+    val trie = PathHealPresenceFixtures.accountTrieOld()
+    val controller = createTestProbe[Command]()
+    val coordinator = HealingTrieFixtures.spawnCoordinator(
+      stateRoot = trie.root.hash,
+      networkPeerManager = new ScriptedPeer(testKit).ref,
+      requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
+      batchSize = 16,
+      snapSyncController = controller.ref,
+      pathNodeStorageOpt = Some(new PathNodeStorage(EphemDataSource()))
+    )
+    coordinator ! TrieNodeHealingCoordinator.HealingForceComplete
+    controller.fishForMessage(30.seconds) {
+      case StateHealingAbandoned => FishingOutcomes.complete
+      case StateHealingComplete  => FishingOutcomes.fail("a force-complete has verified nothing")
+      case _                     => FishingOutcomes.continueAndIgnore
     }
   }
 
@@ -256,12 +238,11 @@ class HealConvergenceControllerSpec
 
   import SnapControllerFixture.*
 
-  private val Schemes = Seq(StorageScheme.Hash, StorageScheme.Path)
-  private def config(scheme: StorageScheme) = SNAPSyncConfig(deferredMerkleization = false, storageScheme = scheme)
+  private val config = SNAPSyncConfig(deferredMerkleization = false)
 
   /** The controller in `StateHealing` on `Root`. */
-  private def healing(f: SnapControllerFixture, scheme: StorageScheme) =
-    val snap = f.enterStateHealing(config(scheme))
+  private def healing(f: SnapControllerFixture) =
+    val snap = f.enterStateHealing(config)
     f.awaitProcessed(snap)
     (snap, f.healingInbox)
 
@@ -279,7 +260,7 @@ class HealConvergenceControllerSpec
     val before = PathHealPresenceFixtures.accountTrieOld()
     val after = PathHealPresenceFixtures.accountTrieNew()
     val snap = f.enterStateHealing(
-      SNAPSyncConfig(deferredMerkleization = false, movingRootDeltaHeal = true, storageScheme = StorageScheme.Path),
+      SNAPSyncConfig(deferredMerkleization = false, movingRootDeltaHeal = true),
       pivot = BigInt(2_000),
       root = before.root.hash,
       isPoS = true
@@ -296,10 +277,8 @@ class HealConvergenceControllerSpec
       stateRoot = before.root.hash,
       networkPeerManager = new ScriptedPeer(testKit).ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = new TestMptStorage(),
       batchSize = 16,
       snapSyncController = signals.ref,
-      storageScheme = StorageScheme.Path,
       pathNodeStorageOpt = Some(nodes),
       movingRootDeltaHeal = true,
       decidedRoot = f.factories.lastHealingDecidedRoot.get(),
@@ -363,70 +342,70 @@ class HealConvergenceControllerSpec
     testKit.stop(coordinator)
   }
 
-  for scheme <- Schemes do
-    "A completion signal" should s"route to completeHealingWalkClean with no controller walk, on $scheme (T047)" taggedAs UnitTest in {
-      val f = new SnapControllerFixture(testKit)
-      val (snap, _) = healing(f, scheme)
-      decide(f, Root)
-      Using.resource(new SnapLogCapture) { log =>
-        snap ! StateHealingComplete
-        log.awaitLine("healing complete (no controller walk)")
-        f.awaitProcessed(snap)
-        withClue("no second coordinator: ")(f.factories.healingSpawns.get() shouldBe 1)
-      }
-      f.appStateStorage.getSnapSyncStateRoot() shouldBe Some(Root)
-    }
-
-    it should s"be ignored for another root, with the coordinator asked again: a re-peg passed it, on $scheme" taggedAs UnitTest in {
-      val f = new SnapControllerFixture(testKit)
-      val (snap, inbox) = healing(f, scheme)
-      decide(f, root(0x55))
-      Using.resource(new SnapLogCapture) { log =>
-        snap ! StateHealingComplete
-        inbox.fishForMessage(30.seconds) {
-          case TrieNodeHealingCoordinator.HealingCheckCompletion => FishingOutcomes.complete
-          case _                                                 => FishingOutcomes.continueAndIgnore
-        }
-        f.awaitProcessed(snap)
-        log.contains("healing complete") shouldBe false
-      }
-      withClue("and it takes one for the root it is on: ")(decide(f, Root))
-      Using.resource(new SnapLogCapture) { log =>
-        snap ! StateHealingComplete
-        log.awaitLine("healing complete (no controller walk)")
-      }
-    }
-
-    it should s"be ignored with no decision behind it at all, on $scheme" taggedAs UnitTest in {
-      val f = new SnapControllerFixture(testKit)
-      val (snap, inbox) = healing(f, scheme)
-      Using.resource(new SnapLogCapture) { log =>
-        snap ! StateHealingComplete
-        inbox.fishForMessage(30.seconds) {
-          case TrieNodeHealingCoordinator.HealingCheckCompletion => FishingOutcomes.complete
-          case _                                                 => FishingOutcomes.continueAndIgnore
-        }
-        f.awaitProcessed(snap)
-        log.contains("healing complete") shouldBe false
-      }
-    }
-
-    it should s"be ignored outside StateHealing: nothing spawns and no phase timer restarts, on $scheme" taggedAs UnitTest in {
-      val f = new SnapControllerFixture(testKit)
-      val snap = f.enterStorageResume(config(scheme))
-      f.factories.healingSpawns.get() shouldBe 0
+  "A completion signal" should s"route to completeHealingWalkClean with no controller walk (T047)" taggedAs UnitTest in {
+    val f = new SnapControllerFixture(testKit)
+    val (snap, _) = healing(f)
+    decide(f, Root)
+    Using.resource(new SnapLogCapture) { log =>
       snap ! StateHealingComplete
+      log.awaitLine("healing complete (no controller walk)")
       f.awaitProcessed(snap)
-      f.factories.healingSpawns.get() shouldBe 0
+      withClue("no second coordinator: ")(f.factories.healingSpawns.get() shouldBe 1)
     }
+    f.appStateStorage.getSnapSyncStateRoot() shouldBe Some(Root)
+  }
+
+  it should s"be ignored for another root, with the coordinator asked again: a re-peg passed it" taggedAs UnitTest in {
+    val f = new SnapControllerFixture(testKit)
+    val (snap, inbox) = healing(f)
+    decide(f, root(0x55))
+    Using.resource(new SnapLogCapture) { log =>
+      snap ! StateHealingComplete
+      inbox.fishForMessage(30.seconds) {
+        case TrieNodeHealingCoordinator.HealingCheckCompletion => FishingOutcomes.complete
+        case _                                                 => FishingOutcomes.continueAndIgnore
+      }
+      f.awaitProcessed(snap)
+      log.contains("healing complete") shouldBe false
+    }
+    withClue("and it takes one for the root it is on: ")(decide(f, Root))
+    Using.resource(new SnapLogCapture) { log =>
+      snap ! StateHealingComplete
+      log.awaitLine("healing complete (no controller walk)")
+    }
+  }
+
+  it should s"be ignored with no decision behind it at all" taggedAs UnitTest in {
+    val f = new SnapControllerFixture(testKit)
+    val (snap, inbox) = healing(f)
+    Using.resource(new SnapLogCapture) { log =>
+      snap ! StateHealingComplete
+      inbox.fishForMessage(30.seconds) {
+        case TrieNodeHealingCoordinator.HealingCheckCompletion => FishingOutcomes.complete
+        case _                                                 => FishingOutcomes.continueAndIgnore
+      }
+      f.awaitProcessed(snap)
+      log.contains("healing complete") shouldBe false
+    }
+  }
+
+  it should s"be ignored outside StateHealing: nothing spawns and no phase timer restarts" taggedAs UnitTest in {
+    val f = new SnapControllerFixture(testKit)
+    val snap = f.enterStorageResume(config)
+    f.factories.healingSpawns.get() shouldBe 0
+    snap ! StateHealingComplete
+    f.awaitProcessed(snap)
+    f.factories.healingSpawns.get() shouldBe 0
+  }
 
   // The record is for the root it names: a hand-off at another still takes the marker. Finalisation's other side, keeping it
   // on a decision for this root, is `InvariantMarkerControllerSpec`'s end-to-end heal over a standing marker.
   "A hand-off" should "take the marker though a decision on another root is on record" taggedAs UnitTest in {
     val f = new SnapControllerFixture(testKit)
-    val (snap, _) = healing(f, StorageScheme.Hash)
+    val (snap, _) = healing(f)
     f.appStateStorage.stampSnapHealInvariant().commit()
     decide(f, root(0x55))
+    f.placeRoot()
     snap ! HealingRootUnservable(Root)
     f.parent.fishForMessage(30.seconds) {
       case SnapSyncFinalized(_) => FishingOutcomes.complete
@@ -443,9 +422,10 @@ class HealConvergenceControllerSpec
   do
     it should s"take the marker on $route though a decision on this very root is on record" taggedAs UnitTest in {
       val f = new SnapControllerFixture(testKit)
-      val (snap, _) = healing(f, StorageScheme.Hash)
+      val (snap, _) = healing(f)
       f.appStateStorage.stampSnapHealInvariant().commit()
       decide(f, Root)
+      f.placeRoot()
       snap ! message
       f.parent.fishForMessage(30.seconds) {
         case SnapSyncFinalized(_) => FishingOutcomes.complete
@@ -456,7 +436,7 @@ class HealConvergenceControllerSpec
 
   it should "keep the marker on a decision for this root, with no walk's proof beside it" taggedAs UnitTest in {
     val f = new SnapControllerFixture(testKit)
-    val (snap, _) = healing(f, StorageScheme.Hash)
+    val (snap, _) = healing(f)
     f.appStateStorage.stampSnapHealInvariant().commit()
     decide(f, Root)
     snap ! StateHealingComplete

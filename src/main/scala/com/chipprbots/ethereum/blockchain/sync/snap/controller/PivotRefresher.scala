@@ -606,16 +606,15 @@ private[snap] trait PivotRefresher
         else
           healRepegNoRootAttempts += 1
           if healRepegNoRootAttempts >= MaxHealRepegNoRootAttempts && lazyHandoffBlockedByAbsentPathRoot() then
-            // #1555: under the Path scheme the hand-off publishes the trie to the hash-keyed store and verifies it from
-            // the pivot root; with that root's node stored nowhere the publish scans the whole state (6-12 minutes on
-            // Platåberget), fails "Root node not found", and SyncController restarts SNAP. Keep healing on the current
+            // #1555: the hand-off samples the state from the pivot root; with that root's node not at its position the
+            // sample stops it, and SyncController restarts SNAP. Keep healing on the current
             // root instead and keep retrying the re-peg: a fresh budget, and the same counted, unservable-preserving
             // 30 s retry as below. This repeats (one WARN per exhausted budget) until the CL head or a snap peer
-            // offers a newer target. Hash scheme (ETC) never reaches this branch.
+            // offers a newer target.
             ctx.log.warn(
               s"[HEAL-REPEG] No servable root for $healRepegNoRootAttempts consecutive re-peg attempts, but the heal " +
                 s"root ${stateRoot.map(_.value.toHex.take(16)).getOrElse("?")} at pivot ${pivotBlock.getOrElse("?")} " +
-                "is not stored locally (Path scheme), so the lazy hand-off could not publish it. NOT handing off: " +
+                "is not stored locally, so the lazy hand-off could not pass its sample. NOT handing off: " +
                 "continuing to heal and retrying the re-peg every 30s with a fresh budget."
             )
             healRepegNoRootAttempts = 0
@@ -885,9 +884,6 @@ private[snap] trait PivotRefresher
               // approximate head at roll time (the roll's clock, PivotPolicy.rollReferenceHead):
               // pivotBlock = head - max(offset, margin)
               pivotBlock.map(_ + BigInt(snapSyncConfig.pivotBlockOffset).max(SnapServeWindowMargin))
-            // Note: mptStorage stays the same — content-addressed nodes don't need re-tagging.
-            // The backing storage was already created for the original pivot block number,
-            // but since nodes are keyed by hash, they're valid for any root.
 
             // Persist new pivot — but NOT during healing: AppStateStorage is updated only when healing
             // succeeds (trie walk finds 0 missing nodes). Mid-healing writes cause root mismatch (BUG-006):

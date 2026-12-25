@@ -42,7 +42,7 @@ read/write lock, so T-010 (the close-fence, OQ-7) has not shipped.
 | C5c | B-066 (done) | done; B-377, B-379, T233 (M9), T234 (user) open | #1931, #1932, #1935 (11-18); follow-ups #1939, #1944 (11-18), #1976 (11-20) |
 | C6 | B-067 (done) | code done; live gates in B-393 | #1936, #1937, #1938, #1940, #1942 (11-18); follow-ups #1943, #1946, #1949 (11-18), #1965, #1966, #1971 (11-20), #1977 (11-21) |
 | C7 | B-068 (open); B-393 (in progress) | in progress: live gates | #1969, #1972, #1974, #1975 (11-20: T248's results and `baselines/c7-gate-report.md`). No soak build cut (T250) |
-| C8a | B-069 (open) | not started; waits for C7 and EG-12 | none |
+| C8a | B-069 (in progress) | two PRs: (a) the unified layout is the default and `path-live = false` is refused, merged 2026-12-24; (b) the deletions, on `fix/b069-c8a-retire-publish-2`, not merged (tasks.md, Phase 17, "The split with C8b") | #2478 |
 | C8b | B-070 (open) | not started; waits for C8a | none |
 | C9a | B-552 (in progress, P1) | designed 2026-11-27; before-code review T293 signed with changes 2026-11-30 and applied; five PRs ("C9a in five PRs" below): all five merged (PR4 as #2195 and #2196, PR5 as #2198, 2026-12-01): code complete, live runs T313, T339, T340 left; independent of C7, C8a and C8b | #2185, #2182, #2192 (11-30); #2195, #2196, #2198 (12-01) |
 | C9b | B-552 (open, P1) | not started; after C9a; operator opt-in | none |
@@ -67,8 +67,9 @@ read/write lock, so T-010 (the close-fence, OQ-7) has not shipped.
 
 **The guard.** `fukuii.state.path-live` is **`false` by default** (`src/main/resources/conf/base/state.conf`) in every
 release so far, including v0.12.0 and the pinned oracle v0.12.1: the unified layout runs only on nodes and harnesses that
-set it (the C7 gate runs, the hive switch of #1910). It never becomes an operator default: C8b deletes the key with the
-Hash-scheme code, after which the unified layout is the only layout (see "Order" under Phase 1b).
+set it (the C7 gate runs, the hive switch of #1910). C8a makes it `true` by default and refuses `false` at start, for 1.0.0 (the
+owner, 2026-12-22: one layout, a resync, no fallback); C8b deletes the key with the Hash-scheme code (see "Order" under
+Phase 1b).
 
 ## Summary
 

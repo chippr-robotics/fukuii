@@ -71,7 +71,7 @@ class SNAPPivotBodyFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFlat
     val parent: TypedTestProbe[SyncProtocol.SyncControllerReply] =
       testKit.createTestProbe[SyncProtocol.SyncControllerReply]()
 
-    val root: ByteString = ByteString(Array.fill(32)(0x11.toByte))
+    val root: ByteString = PlacedRoots.root(0x11)
 
     /** Ephemery 137,594's shape: no transactions, 16 withdrawals. */
     val pivotHeader: BlockHeader = StoredBodyCheckSpec.withdrawalsPivot.copy(stateRoot = TrieRoot(root))
@@ -96,6 +96,7 @@ class SNAPPivotBodyFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFlat
         .and(appStateStorage.putSnapSyncPivotBlock(pivot))
         .and(appStateStorage.putSnapSyncStateRoot(root))
         .commit()
+      PlacedRoots.place(storagesInstance.storages.flatSlotStorage.dataSource, root)
       given ExecutionContext = system.executionContext
       val snap = testKit.spawn(
         SNAPSyncController(

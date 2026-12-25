@@ -15,7 +15,6 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPRequestTracker
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController
-import com.chipprbots.ethereum.blockchain.sync.snap.StorageScheme
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.HealingStatistics
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.HealingTrieFixtures
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.PathHealPresenceFixtures
@@ -24,29 +23,13 @@ import com.chipprbots.ethereum.blockchain.sync.snap.actors.PathHealPresenceFixtu
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
-import com.chipprbots.ethereum.db.storage.RawNodeRead
-import com.chipprbots.ethereum.mpt.MptNode
 import com.chipprbots.ethereum.network.p2p.messages.SNAP
 import com.chipprbots.ethereum.testing.PeerTestHelpers
 import com.chipprbots.ethereum.testing.Tags.UnitTest
-import com.chipprbots.ethereum.testing.TestMptStorage
 
-/** A trie store whose batched reads that include `hash` throw while `failing` is set: a stored node that cannot be read
-  * (a RocksDB Corruption, say). The walks never read it while its parent is absent, so only the parent's child lookup
-  * fails.
+/** Reads of `key` in `namespace` throw while `failing` is set: a stored node that cannot be read (a RocksDB Corruption,
+  * say).
   */
-final private class NodeReadFailingMptStorage(hash: ByteString) extends TestMptStorage:
-  @volatile var failing: Boolean = true
-  override def multiGetNodes(hashes: Seq[Array[Byte]]): Seq[Option[MptNode]] =
-    if failing && hashes.exists(h => ByteString(h) == hash) then
-      throw new RuntimeException("injected node read failure")
-    super.multiGetNodes(hashes)
-  // The child lookup reads raw (H3).
-  override def rawNodes(hashes: Seq[ByteString]): Seq[RawNodeRead] =
-    if failing && hashes.contains(hash) then throw new RuntimeException("injected node read failure")
-    super.rawNodes(hashes)
-
-/** The Path-scheme counterpart: reads of `key` in `namespace` throw while `failing` is set. */
 final private class KeyReadFailingDataSource(namespace: IndexedSeq[Byte], key: ByteString)
     extends EphemDataSource(Map.empty):
   @volatile var failing: Boolean = true
@@ -75,35 +58,30 @@ class HealGiveUpCompletionSpec extends ScalaTestWithActorTestKit() with AnyFlatS
   import HealRequestFixtures.*
 
   /** A coordinator over the trie on disk minus `brX`, with `leafX1` unreadable while the fault is on. Its walks and
-    * flushes run on `ec` only when the test runs them, so every step is ordered by the test.
+    * walks run on `ec` only when the test runs them, so every step is ordered by the test.
     */
-  final private class Rig(scheme: StorageScheme, hole: Boolean = true):
+  final private class Rig(hole: Boolean = true):
     val ec = new ManualExecutionContext
     val trie: PathHealPresenceFixtures.Trie = PathHealPresenceFixtures.accountTrieOld()
     private val stored: Seq[Placed] = trie.nodes.filterNot(n => hole && n.label == "brX")
-    val hashStore = new NodeReadFailingMptStorage(trie("leafX1").hash)
     val pathSource = new KeyReadFailingDataSource(AccountNs, accountKey(trie("leafX1").nibbles))
     val pns = new PathNodeStorage(pathSource)
-    if scheme == StorageScheme.Hash then PathHealPresenceFixtures.seedHash(hashStore, stored)
-    else PathHealPresenceFixtures.seedPath(pns, stored)
+    PathHealPresenceFixtures.seedPath(pns, stored)
     val peer = new ScriptedPeer(testKit)
     val controller: TestProbe[SNAPSyncController.Command] = createTestProbe[SNAPSyncController.Command]()
     val coordinator: ActorRef[TrieNodeHealingCoordinator.Command] = HealingTrieFixtures.spawnCoordinator(
       stateRoot = trie.root.hash,
       networkPeerManager = peer.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
-      mptStorage = if scheme == StorageScheme.Hash then hashStore else new TestMptStorage(),
       batchSize = 16,
       snapSyncController = controller.ref,
       healingWriterEcOverride = Some(ec),
-      storageScheme = scheme,
-      pathNodeStorageOpt = Option.when(scheme == StorageScheme.Path)(pns),
+      pathNodeStorageOpt = Some(pns),
       movingRootDeltaHeal = true
     )
     peer.coordinator.set(coordinator)
 
     def fault(on: Boolean): Unit =
-      hashStore.failing = on
       pathSource.failing = on
 
     def peerAvailable(): Unit =
@@ -113,11 +91,7 @@ class HealGiveUpCompletionSpec extends ScalaTestWithActorTestKit() with AnyFlatS
 
     def onDisk(label: String): Boolean =
       val n = trie(label)
-      if scheme == StorageScheme.Hash then
-        try
-          hashStore.get(n.hash.toArray); true
-        catch case _: Exception => false
-      else readAtPath(pns, n).map(ByteString(_)).contains(n.encoded)
+      readAtPath(pns, n).map(ByteString(_)).contains(n.encoded)
 
     /** The next request, which must ask for `brX` only; answered with `brX`. */
     def serveBrX(attempt: Int): Unit =
@@ -135,8 +109,8 @@ class HealGiveUpCompletionSpec extends ScalaTestWithActorTestKit() with AnyFlatS
         probe.receiveMessage(30.seconds)
       }
 
-    /** Run what waits on the writer executor (walks, flushes) and what follows from it, one task at a time, at most
-      * `steps` tasks.
+    /** Run what waits on the writer executor (walks) and what follows from it, one task at a time, at most `steps`
+      * tasks.
       */
     def drive(steps: Int = 24): Unit =
       settle()
@@ -175,8 +149,8 @@ class HealGiveUpCompletionSpec extends ScalaTestWithActorTestKit() with AnyFlatS
     finally rig.stop()
 
   /** A fresh coordinator heals nothing: its only node, brX, is given up on at the third fill whose child read fails. */
-  private def giveUpWithNothingHealed(scheme: StorageScheme): Unit =
-    withRig(new Rig(scheme)) { rig =>
+  private def giveUpWithNothingHealed(): Unit =
+    withRig(new Rig()) { rig =>
       rig.coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(rig.trie.root.hash)
       rig.peerAvailable()
       rig.drive() // the rebuild walk runs to its end and finds brX missing
@@ -204,18 +178,14 @@ class HealGiveUpCompletionSpec extends ScalaTestWithActorTestKit() with AnyFlatS
       withClue("brX is on disk when healing completes: ")(rig.onDisk("brX") shouldBe true)
     }
 
-  "A healing coordinator" should "walk, not complete, after a give-up with nothing else healed, and complete once the node is on disk, under the Hash scheme (hunter-r3 C1, forge F6)" taggedAs UnitTest in {
-    giveUpWithNothingHealed(StorageScheme.Hash)
-  }
-
-  it should "walk, not complete, after a give-up with nothing else healed, and complete once the node is on disk, under the Path scheme (beacon W1-r3)" taggedAs UnitTest in {
-    giveUpWithNothingHealed(StorageScheme.Path)
+  "A healing coordinator" should "walk, not complete, after a give-up with nothing else healed, and complete once the node is on disk (beacon W1-r3)" taggedAs UnitTest in {
+    giveUpWithNothingHealed()
   }
 
   it should "walk, not complete, when an incarnation that never started gets a completion check, as after a supervisor restart (beacon N3-r3)" taggedAs UnitTest in {
     // What a supervisor restart leaves: a new instance (totalNodesHealed = 0, nothing queued) built from the spawn
     // arguments, no StartTrieNodeHealing replayed, and a completion check the old instance queued.
-    withRig(new Rig(StorageScheme.Hash)) { rig =>
+    withRig(new Rig()) { rig =>
       rig.fault(on = false)
       rig.peerAvailable()
       rig.coordinator ! TrieNodeHealingCoordinator.HealingCheckCompletion
@@ -230,7 +200,7 @@ class HealGiveUpCompletionSpec extends ScalaTestWithActorTestKit() with AnyFlatS
   }
 
   it should "complete a coordinator that healed nothing only after a clean walk of its root (forge F6)" taggedAs UnitTest in {
-    withRig(new Rig(StorageScheme.Hash, hole = false)) { rig =>
+    withRig(new Rig(hole = false)) { rig =>
       rig.fault(on = false)
       rig.coordinator ! TrieNodeHealingCoordinator.HealingCheckCompletion
       rig.settle()
@@ -246,8 +216,8 @@ class HealGiveUpCompletionSpec extends ScalaTestWithActorTestKit() with AnyFlatS
     * answer that never comes (a controller outside StateHealing) or one that leaves it set (a same-root refresh) cannot
     * freeze every fetch for the 15-minute watchdog.
     */
-  private def escalationDoesNotFreeze(scheme: StorageScheme, answer: Rig => Unit): Unit =
-    withRig(new Rig(scheme)) { rig =>
+  private def escalationDoesNotFreeze(answer: Rig => Unit): Unit =
+    withRig(new Rig()) { rig =>
       def stagnations(): Int =
         var seen = 0
         var open = true
@@ -283,14 +253,13 @@ class HealGiveUpCompletionSpec extends ScalaTestWithActorTestKit() with AnyFlatS
       rig.awaitComplete()
     }
 
-  it should "keep dispatching while a give-up's escalation waits, and escalate again after the hold policy's answer, under the Hash scheme (beacon N2-r3, hunter-r3 N1)" taggedAs UnitTest in {
-    escalationDoesNotFreeze(StorageScheme.Hash, _.coordinator ! TrieNodeHealingCoordinator.HealingResumeDispatch)
+  it should "keep dispatching while a give-up's escalation waits, and escalate again after the hold policy's answer (beacon N2-r3, hunter-r3 N1)" taggedAs UnitTest in {
+    escalationDoesNotFreeze(_.coordinator ! TrieNodeHealingCoordinator.HealingResumeDispatch)
   }
 
-  it should "keep dispatching while a give-up's escalation waits, and escalate again after a same-root refresh, under the Path scheme (beacon N2-r3)" taggedAs UnitTest in {
-    escalationDoesNotFreeze(
-      StorageScheme.Path,
-      rig => rig.coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(rig.trie.root.hash)
+  it should "keep dispatching while a give-up's escalation waits, and escalate again after a same-root refresh (beacon N2-r3)" taggedAs UnitTest in {
+    escalationDoesNotFreeze(rig =>
+      rig.coordinator ! TrieNodeHealingCoordinator.HealingPivotRefreshed(rig.trie.root.hash)
     )
   }
 
@@ -315,8 +284,8 @@ class HealGiveUpCompletionSpec extends ScalaTestWithActorTestKit() with AnyFlatS
     seen
 
   /** forge N-r4-1: a walk running when a node is given up on may not cover it, so its clean end vouches for nothing. */
-  private def giveUpDuringAWalk(scheme: StorageScheme): Unit =
-    withRig(new Rig(scheme, hole = false)) { rig =>
+  private def giveUpDuringAWalk(): Unit =
+    withRig(new Rig(hole = false)) { rig =>
       rig.fault(on = false)
       rig.peerAvailable()
       rig.coordinator ! TrieNodeHealingCoordinator.HealingCheckCompletion
@@ -335,16 +304,12 @@ class HealGiveUpCompletionSpec extends ScalaTestWithActorTestKit() with AnyFlatS
       rig.awaitComplete()
     }
 
-  it should "not count a walk during which a node was given up on, under the Hash scheme (forge N-r4-1)" taggedAs UnitTest in {
-    giveUpDuringAWalk(StorageScheme.Hash)
-  }
-
-  it should "not count a walk during which a node was given up on, under the Path scheme (forge N-r4-1)" taggedAs UnitTest in {
-    giveUpDuringAWalk(StorageScheme.Path)
+  it should "not count a walk during which a node was given up on (forge N-r4-1)" taggedAs UnitTest in {
+    giveUpDuringAWalk()
   }
 
   it should "walk again after a clean pass followed by a give-up (hunter-r3 C1 (5))" taggedAs UnitTest in {
-    withRig(new Rig(StorageScheme.Hash, hole = false)) { rig =>
+    withRig(new Rig(hole = false)) { rig =>
       rig.fault(on = false)
       rig.peerAvailable()
       rig.coordinator ! TrieNodeHealingCoordinator.HealingCheckCompletion
@@ -363,7 +328,7 @@ class HealGiveUpCompletionSpec extends ScalaTestWithActorTestKit() with AnyFlatS
   }
 
   it should "forget a read-failure count below the cap at a re-peg: the requests it was for have gone (hunter-r3 N2)" taggedAs UnitTest in {
-    withRig(new Rig(StorageScheme.Hash)) { rig =>
+    withRig(new Rig()) { rig =>
       rig.coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(rig.trie.root.hash)
       rig.peerAvailable()
       rig.drive()
@@ -384,7 +349,7 @@ class HealGiveUpCompletionSpec extends ScalaTestWithActorTestKit() with AnyFlatS
   }
 
   it should "keep a read-failure count at the cap across a re-peg: a child that never reads is not fetched in a loop (hunter-r3 N2)" taggedAs UnitTest in {
-    withRig(new Rig(StorageScheme.Hash)) { rig =>
+    withRig(new Rig()) { rig =>
       rig.coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(rig.trie.root.hash)
       rig.peerAvailable()
       rig.drive()
@@ -403,7 +368,7 @@ class HealGiveUpCompletionSpec extends ScalaTestWithActorTestKit() with AnyFlatS
   }
 
   it should "let a later give-up escalate again once the latch has waited as long as the pivot-refresh watchdog (hunter-r3 N1)" taggedAs UnitTest in {
-    withRig(new Rig(StorageScheme.Hash)) { rig =>
+    withRig(new Rig()) { rig =>
       rig.coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(rig.trie.root.hash)
       rig.peerAvailable()
       rig.drive()

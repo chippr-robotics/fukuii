@@ -7,7 +7,7 @@
 #             debug_listPeersInfo and from the node's own [SNAP-PEERS] start line (T242), and whether the two agree;
 #             apply the operator's rule for fewer than 2 (T011 item 3, a user decision: --few-snap-peers).
 #   sync      wait for the SNAP hand-off and for the head to reach the reference node's; check that nothing was copied
-#             ([PATH-PUBLISH] absent) and that the head's hash and stateRoot equal the reference's; run the
+#             ([HANDOFF] sample done) and that the head's hash and stateRoot equal the reference's; run the
 #             ancestor-window check over RPC while the head is within 256 blocks of the pivot.
 #   follow    follow the head for --follow-hours (24); then count rejected canonical blocks, REORG-EXEC-FAIL lines,
 #             fork moves by depth, and compare every block from the pivot up with the reference node.
@@ -350,7 +350,7 @@ stop_sampler() { if alive "$SAMPLER_PID"; then kill "$SAMPLER_PID" 2>/dev/null |
 trap stop_sampler EXIT
 
 write_logback() {
-  # INFO for fukuii, so that REORG-SETTLE, REORG-EXEC-FAIL, [HANDOFF] and [PATH-PUBLISH] are written; the shipped
+  # INFO for fukuii, so that REORG-SETTLE, REORG-EXEC-FAIL and [HANDOFF] are written; the shipped
   # logback.xml keeps consensus and regular-sync loggers at ERROR. One plain file per process, never rolled, so that
   # every line of the run is counted.
   cat >"$OUT/logback.xml" <<'EOF'
@@ -717,9 +717,11 @@ if [ "$FROM" = sync ]; then
   fi
   setstate SYNC_DONE_EPOCH "$(date +%s)"
   result "sync reaches the head" PASS "pivot $PIVOT, head $head, $(((SYNC_DONE_EPOCH - START_EPOCH) / 60)) min after launch"
-  copies=$(grep -c '\[PATH-PUBLISH\]' "$OUT/node-a.log" || true)
-  if [ "$copies" = 0 ]; then result "no copy at the hand-off" PASS "no [PATH-PUBLISH] line"
-  else result "no copy at the hand-off" FAIL "$copies [PATH-PUBLISH] line(s): the Hash publish ran"; fi
+  # The hand-off samples the state where the sync wrote it and copies nothing: the line is the proof that it ran. (The
+  # copy, and its [PATH-PUBLISH] line, went with spec 018 C8a, so the absence of that line shows nothing.)
+  sampled=$(grep -c '\[HANDOFF\] sample done' "$OUT/node-a.log" || true)
+  if [ "$sampled" -ge 1 ]; then result "no copy at the hand-off" PASS "$sampled [HANDOFF] sample done line(s)"
+  else result "no copy at the hand-off" FAIL "no [HANDOFF] sample done line in node-a.log"; fi
   # The root at the head: the head block's hash covers its stateRoot, and the node answers a state read there.
   n=$((head - CONFIRMATIONS))
   ours=$(block_of "$LOCAL_RPC" "$n")

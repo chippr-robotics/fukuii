@@ -171,7 +171,6 @@ class StateAccessorRatchetSpec extends AnyFlatSpec with Matchers:
     ("readonly-mpt", "blockchain.getReadOnlyMptStorage()", "blockchain.getReadOnlyMpt()"),
     ("backing", "stateStorage.getBackingStorage(number)", "stateStorage.getBackingStore(number)"),
     ("readonly", "stateStorage.getReadOnlyStorage", "stateStorage.getReadOnlyStore"),
-    ("bulk-load", "stateStorage.getBulkLoadStorage(number)", "stateStorage.getBulkLoad(number)"),
     ("stage-block", "blockchain.stageBlockState(number)", "blockchain.stageBlocks(number)"),
     ("stage-block", "stateStorage.stageBlock(number)", "val stageBlock = 1"),
     ("prefetch-reader", "stateStorage.prefetchReader(budget, onLoaded)", "val prefetchReader = reader"),

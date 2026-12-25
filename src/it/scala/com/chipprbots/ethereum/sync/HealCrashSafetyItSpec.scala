@@ -11,8 +11,6 @@ import java.util.concurrent.TimeUnit
 
 import org.apache.pekko.util.ByteString
 
-import cats.effect.unsafe.implicits.global
-
 import scala.collection.mutable
 import scala.util.Try
 
@@ -26,11 +24,8 @@ import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.ExcludedAccount
-import com.chipprbots.ethereum.db.storage.FastSyncNodeStorage
 import com.chipprbots.ethereum.db.storage.HealingFrontierStorage
-import com.chipprbots.ethereum.db.storage.HeapEntry
 import com.chipprbots.ethereum.db.storage.Namespaces
-import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
 import com.chipprbots.ethereum.domain.Account
@@ -52,27 +47,19 @@ import com.chipprbots.ethereum.testing.Tags.*
   * Method: a child JVM (`HealCrashChild`) heals a synthetic trie with the real coordinator over a real RocksDB and
   * stops at a kill point, printing `KP:<point>`. This JVM then sends SIGKILL (`destroyForcibly`; the exit status 137
   * proves the signal), reopens the database and audits every node stored in it: each hash-referenced child must be
-  * present (Path: at its own position, with the right hash; Hash: by hash, under the pruning mode's encoding), and an
-  * account leaf's storage root likewise. Nothing waits on time: the child signals on stdout, which this JVM reads line
-  * by line.
+  * present at its own position, with the right hash, and an account leaf's storage root likewise. Nothing waits on
+  * time: the child signals on stdout, which this JVM reads line by line.
   *
-  * Parameters: the storage scheme; the fixture (`account`: branches, an extension and leaves; `storage`: an account
-  * leaf over a storage trie, so a Path chain commit spans both trie column families and the audit checks the storage
-  * root; `twin`: two accounts with one storage trie, aliased positions); and `pruning.mode`, for the Hash scheme only
-  * (the Path scheme writes the path store directly whatever the pruning mode, so a Path `inmemory` run would repeat the
-  * `basic` one, vault V4 (a)).
+  * Parameter: the fixture (`account`: branches, an extension and leaves; `storage`: an account leaf over a storage
+  * trie, so a chain commit spans both trie column families and the audit checks the storage root; `twin`: two accounts
+  * with one storage trie, aliased positions). The Hash scheme's cells went with it (spec 018 C8a).
   *
   * Kill points (see `HealCrashChild`): after a node is held, inside a commit write before and after it is applied, and
   * in the first commit write after a re-peg that writes a node, with nodes held (`repeg-partial`) or the old trie
-  * healed (`repeg-full`); under Path also in the first write after a re-peg that only deletes (`repeg-delete`); and
+  * healed (`repeg-full`); also in the first write after a re-peg that only deletes (`repeg-delete`); and
   * mid-excluded-set write (T032-T034): inside the fsynced write of an entry, before and after it is applied
-  * (`excluded-write`, `excluded-written`), and under Path right after a heal start's position deletes
-  * (`excluded-delete`). Those three also check the set itself: an entry is there whole, or not at all.
-  *
-  * Under in-memory pruning (Hash) the invariant is NOT claimed (spec.md, after FR-004; vault V3): the node cache, two
-  * entries here, writes what it evicts one node at a time, least recently used first, so a kill can leave a present
-  * node over an absent child. Those runs check that the kill point is reached and that eviction put nodes on disk, and
-  * report the audit's result without asserting it; the full verification walk decides completion under that mode.
+  * (`excluded-write`, `excluded-written`), and right after a heal start's position deletes (`excluded-delete`). Those
+  * three also check the set itself: an entry is there whole, or not at all.
   */
 class HealCrashSafetyItSpec extends AnyFlatSpec with Matchers:
 
@@ -80,49 +67,33 @@ class HealCrashSafetyItSpec extends AnyFlatSpec with Matchers:
   private val basePoints = Seq("held", "chain-before", "chain-after", "repeg-partial", "repeg-full")
   private val excludedPoints = Seq("excluded-write", "excluded-written")
 
-  private val cells: Seq[(String, String, String, String)] =
+  private val cells: Seq[(String, String)] =
     for
-      (scheme, prunings, points) <- Seq(
-        ("path", Seq("basic"), (basePoints :+ "repeg-delete") ++ excludedPoints :+ "excluded-delete"),
-        ("hash", Seq("basic"), basePoints ++ excludedPoints),
-        ("hash", Seq("inmemory"), basePoints)
-      )
       fixture <- fixtures
-      pruning <- prunings
-      point <- points
-    yield (scheme, fixture, pruning, point)
+      point <- (basePoints :+ "repeg-delete") ++ excludedPoints :+ "excluded-delete"
+    yield (fixture, point)
 
   // Spec 022 review: these exercise slice 3's own logic, the resolver and the code-only hand-off, on a real RocksDB.
-  private val sliceThreeCells: Seq[(String, String, String, String)] =
-    for
-      scheme <- Seq("path", "hash")
-      (fixture, point) <- Seq(
-        ("storage", "excluded-resolved"),
-        ("storage", "excluded-removed"),
-        ("contract", "code-recorded"),
-        ("contract", "code-committed")
-      )
-    yield (scheme, fixture, "basic", point)
+  private val sliceThreeCells: Seq[(String, String)] = Seq(
+    ("storage", "excluded-resolved"),
+    ("storage", "excluded-removed"),
+    ("contract", "code-recorded"),
+    ("contract", "code-committed")
+  )
 
-  for (scheme, fixture, pruning, point) <- cells ++ sliceThreeCells do
-    // vault V4 (2): held and chain-before have written nothing yet, so under in-memory pruning they show nothing evicted.
-    val claim =
-      if pruning == "inmemory" && Set("held", "chain-before")(point) then
-        "reach the kill point (the invariant is not claimed under in-memory pruning)"
-      else if pruning == "inmemory" then "evict nodes to disk (the invariant is not claimed under in-memory pruning)"
-      else "leave no present node with an absent child"
-    "Healing under kill -9" should s"$claim: $scheme, $fixture trie, pruning $pruning, kill at $point" taggedAs (
+  for (fixture, point) <- cells ++ sliceThreeCells do
+    "Healing under kill -9" should s"leave no present node with an absent child: $fixture trie, kill at $point" taggedAs (
       IntegrationTest,
       DatabaseTest,
       SlowTest
     ) in {
-      val dir = Files.createTempDirectory(s"heal-crash-$scheme-$fixture-$pruning-$point")
-      val (signal, output, exit) = runAndKill(dir, scheme, pruning, fixture, point)
+      val dir = Files.createTempDirectory(s"heal-crash-$fixture-$point")
+      val (signal, output, exit) = runAndKill(dir, fixture, point)
       withClue(s"child output:\n${output.mkString("\n")}\n") {
         signal shouldBe s"KP:$point"
         exit shouldBe 137 // SIGKILL
       }
-      val audit = auditStore(dir, scheme, pruning)
+      val audit = auditStore(dir)
       val (oldTrie, newTrie) = HealCrashChild.fixture(fixture)
       if point.startsWith("excluded") then
         val entries = excludedEntries(dir)
@@ -148,24 +119,20 @@ class HealCrashSafetyItSpec extends AnyFlatSpec with Matchers:
         if point == "excluded-delete" then
           // Every position on the key went in one batch: the root with the rest, and the audit above holds without it.
           audit.present should not contain oldTrie.root.hash
-        if pruning == "inmemory" then
-          info(s"in-memory pruning: ${audit.violations.size} present node(s) over an absent child (not asserted)")
-        else
-          audit.violations shouldBe empty
-          // vault V4 (e): repeg-full is killed right after the first write of new nodes; old nodes alone would satisfy
-          // `nodes > 0`, so the new root itself must be on disk.
-          if point == "repeg-full" then audit.present should contain(newTrie.root.hash)
+        audit.violations shouldBe empty
+        // vault V4 (e): repeg-full is killed right after the first write of new nodes; old nodes alone would satisfy
+        // `nodes > 0`, so the new root itself must be on disk.
+        if point == "repeg-full" then audit.present should contain(newTrie.root.hash)
       }
       // spec 022 SC-006 (vault V4 (h)): a restart over what the kill left heals to completion, with nothing to trust but
-      // what it walks: the audit stays clean and the whole trie is there. Not under in-memory pruning, whose node cache
-      // this second kill also loses, nor after a kill in the excluded set's own cells, which have a story of their own.
-      if pruning != "inmemory" && (basePoints :+ "repeg-delete").contains(point) then
-        val (restarted, restartOutput, restartExit) = runAndKill(dir, scheme, pruning, fixture, "resume")
+      // what it walks: the audit stays clean and the whole trie is there. Not after a kill in the excluded set's own cells, which have a story of their own.
+      if (basePoints :+ "repeg-delete").contains(point) then
+        val (restarted, restartOutput, restartExit) = runAndKill(dir, fixture, "resume")
         withClue(s"restart output:\n${restartOutput.mkString("\n")}\n") {
           restarted shouldBe "KP:none" // it completed
           restartExit shouldBe 137
         }
-        val healed = auditStore(dir, scheme, pruning)
+        val healed = auditStore(dir)
         withClue(
           s"after the restart, ${healed.nodes} node(s) on disk; violations:\n${healed.violations.mkString("\n")}\n"
         ) {
@@ -182,7 +149,7 @@ class HealCrashSafetyItSpec extends AnyFlatSpec with Matchers:
       SlowTest
     ) in {
       val dir = Files.createTempDirectory(s"heal-crash-$point")
-      val (signal, output, exit) = runAndKill(dir, "hash", "basic", "account", point)
+      val (signal, output, exit) = runAndKill(dir, "account", point)
       withClue(s"child output:\n${output.mkString("\n")}\n") {
         signal shouldBe s"KP:$point"
         exit shouldBe 137
@@ -220,8 +187,6 @@ class HealCrashSafetyItSpec extends AnyFlatSpec with Matchers:
   /** Start the child, wait for its kill-point line, SIGKILL it. Returns the line, all output, and the exit status. */
   private def runAndKill(
       dir: Path,
-      scheme: String,
-      pruning: String,
       fixture: String,
       point: String
   ): (String, Seq[String], Int) =
@@ -236,8 +201,6 @@ class HealCrashSafetyItSpec extends AnyFlatSpec with Matchers:
       System.getProperty("java.class.path"),
       "com.chipprbots.ethereum.blockchain.sync.snap.actors.HealCrashChild",
       dir.toAbsolutePath.toString,
-      scheme,
-      pruning,
       fixture,
       point
     )
@@ -275,9 +238,9 @@ class HealCrashSafetyItSpec extends AnyFlatSpec with Matchers:
   /** `present`: the hashes of the well-formed nodes on disk. */
   final private case class Audit(nodes: Int, violations: Seq[String], present: Set[ByteString])
 
-  private def auditStore(dir: Path, scheme: String, pruning: String): Audit =
+  private def auditStore(dir: Path): Audit =
     val source = RocksDbDataSource(rocksConfig(dir.toAbsolutePath.toString), Namespaces.nsSeq)
-    try if scheme == "path" then auditPath(new PathNodeStorage(source)) else auditHash(source, pruning)
+    try auditPath(new PathNodeStorage(source))
     finally source.close()
 
   private def excludedEntries(dir: Path): Seq[ExcludedAccount] =
@@ -288,13 +251,11 @@ class HealCrashSafetyItSpec extends AnyFlatSpec with Matchers:
   private def hex(b: ByteString): String = b.map("%02x".format(_)).mkString
 
   /** The hash-referenced children of `node` at `nibbles`, as (child nibbles, child hash), and its storage root if it is
-    * an account leaf whose storage is not empty: `(account hash, storage root)`. With `positioned` false (the Hash
-    * scheme, where a node has no position) any leaf whose value is an account counts, and the account hash is empty.
+    * an account leaf whose storage is not empty: `(account hash, storage root)`.
     */
   private def children(
       node: MptNode,
-      nibbles: Array[Byte],
-      positioned: Boolean = true
+      nibbles: Array[Byte]
   ): (Seq[(Array[Byte], ByteString)], Option[(ByteString, ByteString)]) =
     node match
       case b: BranchNode =>
@@ -311,13 +272,11 @@ class HealCrashSafetyItSpec extends AnyFlatSpec with Matchers:
       case l: LeafNode =>
         val all = nibbles ++ l.key.toArray
         val storage =
-          if positioned && all.length != 64 then None
+          if all.length != 64 then None
           else
             Try(Account(l.value)).toOption.flatMap(_.toOption).collect {
               case a if a.storageRoot != Account.EmptyStorageRootHash =>
-                val accountHash =
-                  if positioned then ByteString(all.grouped(2).map(g => ((g(0) << 4) | g(1)).toByte).toArray)
-                  else ByteString.empty
+                val accountHash = ByteString(all.grouped(2).map(g => ((g(0) << 4) | g(1)).toByte).toArray)
                 (accountHash, a.storageRoot.value)
             }
         (Seq.empty, storage)
@@ -352,40 +311,6 @@ class HealCrashSafetyItSpec extends AnyFlatSpec with Matchers:
     pns.foreachStorageNodeChunk(1000)(_.foreach { case (k, v) =>
       check(Some(ByteString(k.take(32))), k.drop(32), v)
     })
-    Audit(nodes, violations.toSeq, present.toSet)
-
-  private def auditHash(source: RocksDbDataSource, pruning: String): Audit =
-    val nodeStorage = new NodeStorage(source)
-    val counted = new FastSyncNodeStorage(nodeStorage, 0)
-    // The node bytes under `hash`, unwrapped from the pruning mode's encoding, only when they hash to it (CF `n` also
-    // holds reference-count snapshots and death rows, which are not nodes).
-    def nodeBytes(hash: ByteString): Option[Array[Byte]] =
-      val encoded =
-        if pruning == "basic" then Try(counted.get(hash)).toOption.flatten
-        else nodeStorage.get(hash).flatMap(raw => Try(HeapEntry.fromBytes(raw).nodeEncoded).toOption)
-      encoded.filter(e => ByteString(kec256(e)) == hash)
-    val keys = source
-      .iterate(Namespaces.NodeNamespace)
-      .compile
-      .toList
-      .unsafeRunSync()
-      .collect { case Right((k, _)) => ByteString(k) }
-      .filter(_.length == 32)
-    val violations = mutable.ArrayBuffer.empty[String]
-    val present = mutable.Set.empty[ByteString]
-    var nodes = 0
-    keys.foreach { key =>
-      nodeBytes(key).foreach { rlp =>
-        nodes += 1
-        present += key
-        Try(MptTraversals.decodeNode(rlp)).toOption.foreach { node =>
-          val (kids, storageRoot) = children(node, Array.empty, positioned = false)
-          (kids.map(_._2) ++ storageRoot.map(_._2)).foreach { hash =>
-            if nodeBytes(hash).isEmpty then violations += s"node ${hex(key.take(4))}: child ${hex(hash.take(4))} absent"
-          }
-        }
-      }
-    }
     Audit(nodes, violations.toSeq, present.toSet)
 
   private def rocksConfig(dbPath: String): RocksDbConfig =
