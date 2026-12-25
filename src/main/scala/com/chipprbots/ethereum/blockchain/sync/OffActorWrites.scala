@@ -7,12 +7,12 @@ import scala.concurrent.Promise
 /** The writes a sync's actors run off their own threads, counted so that the controller can wait for the last of them
   * (spec 023 S5b-1, B-827).
   *
-  * Stopping an actor does not stop a Future it started: the frontier walk, the account trie's finalisation, the
-  * storage slots' batches and the audit's repairs by position each keep writing after the actor that started them is
-  * gone. `SyncController.Pause` answers only once none of them runs, so that a fenced node's datadir is
-  * quiet. A write is counted from the moment it is started, on the starting actor's thread, before its Future is
-  * queued: one queued and not yet begun is counted too. Once every actor that can start one has terminated, [[drained]]
-  * is a correct wait for the rest, with no sleep.
+  * Stopping an actor does not stop a Future it started: the frontier walk, the account trie's finalisation, the storage
+  * slots' batches and the audit's repairs by position each keep writing after the actor that started them is gone.
+  * `SyncController.Pause` answers only once none of them runs, so that a fenced node's datadir is quiet. A write is
+  * counted from the moment it is started, on the starting actor's thread, before its Future is queued: one queued and
+  * not yet begun is counted too. Once every actor that can start one has terminated, [[drained]] is a correct wait for
+  * the rest, with no sleep.
   *
   * Counting changes nothing of what a write does or when it runs. Thread-safe.
   */
