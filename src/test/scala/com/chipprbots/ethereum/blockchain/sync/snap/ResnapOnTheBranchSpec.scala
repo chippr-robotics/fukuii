@@ -16,6 +16,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PivotOnBranch
@@ -85,8 +86,10 @@ class ResnapOnTheBranchSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
   private def hashAt(rig: Rig, height: BigInt): Option[ByteString] =
     rig.storage.blockchainReader.getCanonicalHashByNumber(height).map(_.value)
 
-  final private class Rig(holdToTheBranch: Boolean):
-    val storage: EphemBlockchainTestSetup = new EphemBlockchainTestSetup {}
+  final private class Rig(
+      holdToTheBranch: Boolean,
+      val storage: EphemBlockchainTestSetup = new EphemBlockchainTestSetup {}
+  ):
     val appState: AppStateStorage = storage.storagesInstance.storages.appStateStorage
     private val networkPeerManager: TestProbe = TestProbe()
     private val peerEventBus: TestProbe = TestProbe()
@@ -182,7 +185,8 @@ class ResnapOnTheBranchSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
     UnitTest,
     SyncTest
   ) in {
-    val rig = new Rig(holdToTheBranch = true)
+    // the hand-off below is the hash layout's: `clearIndexAbove`, which the unified layout's writer refuses
+    val rig = new Rig(holdToTheBranch = true, new EphemOnTheHashLayout {})
     withClue("the download goes on from the common block, not from the cursor at 40 on the chain left: ") {
       rig.appState.getBackfillBestHeader() shouldBe common
       rig.appState.getBackfillBestHeaderHash() shouldBe Some(fromGenesis(common.toInt).hash.value)
@@ -230,7 +234,7 @@ class ResnapOnTheBranchSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
     UnitTest,
     SyncTest
   ) in {
-    val storage = new EphemBlockchainTestSetup {}
+    val storage = new EphemOnTheHashLayout {}
     val appState = storage.storagesInstance.storages.appStateStorage
     fromGenesis.take(11).foreach(h => storage.blockchainWriter.storeBlockHeader(h).commit())
     PivotAnchor.clearIndexAbove(appState, storage.blockchainReader, storage.blockchainWriter, 10) shouldBe BigInt(10)
