@@ -97,7 +97,8 @@ One PR per slice, each into `staging`, each merged before the next starts.
 | S1 | Live `pc` and `gas` (FR-004 to FR-010) | consensus path, narrow | `beacon`, `forge` |
 | — | Go/no-go for S2: spike 64-bit frame gas on top of S1 (FR-014). **Go**, 2026-12-25: research.md R-8 | | recorded on B-1164 |
 | S2 | Signed 64-bit frame gas only; costs stay `BigInt`; one checked operand conversion; RPC clamp on the message (FR-011, FR-012). Prerequisite: B-1174 | consensus path, narrow in `src/main` (about ten lines of `ProgramState`, the comparison in `OpCode.execute`, `CallTxBuilder`), wider in tests (generators) | `beacon`, `forge`, `conduit`; `watchword` for the APPROVE row |
-| S3 | 64-bit costs: fee constants, cost sums with saturation, precompile gas. Its own go/no-go after S2, on a profile | consensus path, wide | `beacon`, `forge` |
+| — | Go/no-go for S3, on a profile and a spike taken after S2. **No-go** for 64-bit cost arithmetic (fee fields, cost sums with saturation, precompile gas); **go** for the narrow form below, to be dropped if the built form gains under 10% on `loopMul`: research.md R-10 | | recorded on B-1164 |
+| S3 | Narrow: the constant cost of a `StackOnlyOp with ConstGas` as a `Long` from a lazy 256-entry table on `EvmConfig`; guard `cost >= 0 && cost <= gas` after `execute`'s four checks; everything else, and out of gas, on the `BigInt` path. New digest rows first | consensus path, narrow (`EvmConfig`, `OpCode.execute`, one new `ProgramState` mutator) | `beacon`, `forge` |
 
 ### S1 design
 

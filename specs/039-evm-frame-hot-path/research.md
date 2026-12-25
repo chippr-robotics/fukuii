@@ -167,6 +167,56 @@ holds is `gas + stateGasFromGasLeft` at most its value at frame entry. `watchwor
 applies the 2^24 execution-gas bound before a peer's transaction is simulated, so `frameGas` cannot be made to throw
 from the network. Follow-ups: B-1179 (end APPROVE's halt and the CREATE shortfall at 0), B-1180 (more Bogotá rows).
 
+## R-10 Go/no-go for S3 (2026-12-25, on merged S2)
+
+**Profile.** Java Flight Recorder, merged S2 (`34105a09`), self time on the EVM thread.
+
+| `loopMul_d2g0v0_Cancun`, 2,150 samples | | `Call50000_d0g1v0_Berlin`, 597 samples | |
+|---|---|---|---|
+| `VM.exec` | 43.9% | `VM.exec` | 14.7% |
+| stack (`pushImmediate`, `exchangeSlots`, `dup`, `ensure`) | 15% | `Address.apply` | 11.7% |
+| division kernels | 14% | `ProgramState.copy` | 11.6% |
+| `OpCode.execute` | 12.6% | access-set `concat` | 7.7% |
+| `BigInt.isValidLong` | 6.7% | `CallOp.peekParams` | 7.0% |
+| `OpCode.baseGas` | 3.2% | `BigInt.isValidLong`, `compare`, `apply` | 6.2%, 3.0%, 1.8% |
+
+The arithmetic fixture allocates nothing on the EVM path any more. On the call-heavy one, cost arithmetic is at most
+11% and call set-up about 38%.
+
+**Spike.** 64 lines, not committed: an instruction that is `StackOnlyOp with ConstGas` takes
+`if cost <= gas then { stackEffect; pc += n; gas -= cost }` after `execute`'s checks, with `cost` a `Long` cached
+per fee schedule. `loopMul`, merged S2 against the spike, four runs of 6 rounds each: best round 3.21 to 3.68 s
+against 2.53 to 2.87 s, medians 3.43 to 4.17 s against 2.60 to 3.29 s. The machine was noisy (two identical builds
+differed by up to 0.3 s), so this is "about a fifth", not a figure. `Call50000` unchanged; fixture checks passed.
+The gain is larger than the profile's 10% for the cost read because the path also loses a megamorphic call
+(`baseGasFn`) and the second conversion in `advanceInPlace`.
+
+**Decision.** No-go for S3 as first written (fee fields, every cost sum with saturation, precompile gas): where
+cost arithmetic is not constant it is a small share, and it is where a truncation would change consensus. Go for
+the narrow form, to be dropped if the built form gains under 10% on `loopMul` (`forge`). What the profile says
+about call-heavy code (call set-up) is outside this spec.
+
+**What the impact analyses changed** (`forge`, `beacon`; by reading, neither ran the build):
+
+- The proposed "absent" value −1 passes `cost <= gas` for any gas of −1 or more: an absent instruction would run and
+  be credited one gas. The guard is `cost >= 0 && cost <= gas`. 2^63−1 is no better a marker: a frame can hold it.
+- The table is a plain `lazy val` of `EvmConfig`, filled completely before it is visible and never written again.
+  The spike's per-opcode cache is a data race whose failure is a zero cost; a config is built several times per
+  transaction with a new fee schedule each time, so an identity cache would also thrash.
+- Filled from `opCodeFor(byte)`, the resolved mapping, not the opcode list (last wins on a clash). A cost that is
+  negative or does not fit 64 bits is absent, not an error: today it is out of gas (`beacon`; `forge` had asked for
+  the throwing conversion).
+- The five tiers read by eligible instructions (`G_base`, `G_verylow`, `G_low`, `G_mid`, `G_jumpdest`) are set in
+  the Frontier schedule and never overridden, on either chain family. So no digest row and no block corpus can see
+  a table built from the wrong schedule: only a synthetic schedule can, and the tests need one.
+- Eligible: 108 instructions on Spiral, Wasp and Cancun; 109 on Osaka (CLZ); 110 on Amsterdam and Bogotá (SLOTNUM).
+  None overrides `baseGas`, `calcGas` or `varGas`. EXP is stack-only but not constant-gas; BALANCE, EXTCODE*, SLOAD
+  are constant-gas with a warm/cold `baseGas` but not stack-only; the frame-transaction instructions are neither.
+- `calcGas` has no side effect for these instructions; EIP-7928 recording on the success path is in `exec` of
+  state-reading instructions, none eligible; `stateGasDelta` is overridden only by SSTORE and SELFDESTRUCT.
+- JUMP and JUMPI stay on the arbitrary-precision path: they have an error arm that charges.
+- No digest row ran an eligible instruction in EIP-8141's pure context: rows first.
+
 ## R-7 Prior decisions
 
 Spec 021 R-17 put the per-step copy and `BigInt` gas out of its scope and named a later spec. Its Rule P (operands

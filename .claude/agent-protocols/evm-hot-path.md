@@ -61,7 +61,7 @@ there, with rows in `InPlaceInstructionSpec`, after a review by beacon and forge
 state-gas charge (EIP-8037) can never be one: `execute` rebuilds from the pre-instruction state on that arm.
 
 `StepDigestGoldenSpec` holds every instruction to what it did before spec 039: per-step and final-state
-digests of 695 programs on fifteen chains (6,012 rows; 677 and 5,959 before S2's rows). It is the check to run after any change to `execute` or an
+digests of 711 programs on fifteen chains (6,070 rows; 677 and 5,959 before S2's and S3's rows). It is the check to run after any change to `execute` or an
 instruction; `ExecPathEquivalenceSpec` shares `execute` between the two loops it compares and cannot see
 such a defect. The table is never regenerated to make a change pass.
 
