@@ -6563,6 +6563,13 @@ must become required or be formally re-scoped in a reviewed PR.</p>
 </thead>
 <tbody>
 <tr>
+<td><code>ci-sync-tests</code></td>
+<td><code>sbt testSync</code>, the src/test suites tagged SyncTest, which testEssential and testStandard exclude. PRs into staging and main that change code; not a <code>needs</code> of the ci-test-build aggregator, and not run on pushes.</td>
+<td>2027-03-31</td>
+<td>B-1169</td>
+<td></td>
+</tr>
+<tr>
 <td><code>hive-upstream-definition</code></td>
 <td>The fukuii client definition hive itself builds (clients/fukuii/, from chipprbots/fukuii:latest), run unmodified against this checkout's build: smoke/genesis, nightly and on promotions to main. Its <code>upstream-definition-drift</code> job fails when hive/fukuii/ and hive's copy differ (B-569).</td>
 <td>2027-03-31</td>

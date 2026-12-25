@@ -6639,7 +6639,7 @@ themselves, step by step, are in <a href="../../development/ci-cd/">CI/CD</a>; t
 </tr>
 <tr>
 <td>Every push to <code>staging</code></td>
-<td>Tier 1 again; the full Semgrep scan into code scanning (when Scala or the rules changed); coverage (informational); dependency graph submission</td>
+<td>Tier 1 again; the full Semgrep scan into code scanning (when Scala or the rules changed); coverage (informational); dependency graph submission. Not <code>testSync</code>, which runs on PRs only</td>
 <td>Nothing; a red push is shown in the next nightly verdict</td>
 </tr>
 <tr>
@@ -6649,7 +6649,7 @@ themselves, step by step, are in <a href="../../development/ci-cd/">CI/CD</a>; t
 </tr>
 <tr>
 <td>Nightly, 03:30 UTC, when <code>staging</code> has moved</td>
-<td>Tier 3; the ethereum/tests corpora and full differentials; scapegoat; the SBOM and CBOM; image builds with a Trivy scan; then the verdict. The hostile-input probes no longer run nightly (B-1053); run them locally</td>
+<td>Tier 3; the ethereum/tests corpora and full differentials; scapegoat; the SBOM and CBOM; image builds with a Trivy scan; then the verdict. The hostile-input probes no longer run nightly (B-1053); run them locally. A red Tier 3 blocks the images and the pre-release, and the workflow notifies nobody</td>
 <td>Publication of the nightly (see below)</td>
 </tr>
 <tr>
