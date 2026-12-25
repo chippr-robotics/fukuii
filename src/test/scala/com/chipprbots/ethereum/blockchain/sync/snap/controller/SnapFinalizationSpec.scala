@@ -87,7 +87,8 @@ final private[snap] class RecordingChainDownloaderFactory extends ChildFactories
       nowMs: () => Long,
       headerChainCheck: HeaderChainCheck,
       sharedBlacklist: Option[Blacklist],
-      lackingBackoff: FiniteDuration
+      lackingBackoff: FiniteDuration,
+      headerWindow: Int
   ): Behavior[ChainDownloader.Command] =
     sharedBlacklists += sharedBlacklist
     calls += ChainDownloaderCall(

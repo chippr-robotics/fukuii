@@ -1744,6 +1744,8 @@ case class SNAPSyncConfig(
     chainDownloadEnabled: Boolean = true,
     chainDownloadMaxConcurrentRequests: Int = 2,
     chainDownloadBoostedConcurrentRequests: Int = 16,
+    // How many header ranges the chain downloader keeps outstanding at once, within its request budget (B-522).
+    chainDownloadHeaderWindow: Int = ChainDownloader.DefaultHeaderWindow,
     // Concurrency budget for chain backfill once SNAP state is finalised and regular sync has started.
     // Smaller than `chainDownloadMaxConcurrentRequests` so backfill yields peer slots to regular sync.
     chainBackfillConcurrentRequests: Int = 2,
@@ -1942,6 +1944,10 @@ object SNAPSyncConfig:
         if snapConfig.hasPath("chain-download-boosted-concurrent-requests") then
           snapConfig.getInt("chain-download-boosted-concurrent-requests")
         else 16,
+      chainDownloadHeaderWindow =
+        if snapConfig.hasPath("chain-download-header-window") then
+          snapConfig.getInt("chain-download-header-window").max(1)
+        else ChainDownloader.DefaultHeaderWindow,
       chainBackfillConcurrentRequests =
         if snapConfig.hasPath("chain-backfill-concurrent-requests") then
           snapConfig.getInt("chain-backfill-concurrent-requests")

@@ -417,7 +417,8 @@ final class RecordingChildFactories(
       nowMs: () => Long,
       headerChainCheck: HeaderChainCheck,
       sharedBlacklist: Option[Blacklist],
-      lackingBackoff: FiniteDuration
+      lackingBackoff: FiniteDuration,
+      headerWindow: Int
   ): Behavior[ChainDownloader.Command] =
     chainSpawns.incrementAndGet()
     spawns ! ChildSpawn.Chain(

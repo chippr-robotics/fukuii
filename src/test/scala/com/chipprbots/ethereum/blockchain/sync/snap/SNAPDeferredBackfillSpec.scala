@@ -110,7 +110,8 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
           nowMs: () => Long,
           headerChainCheck: HeaderChainCheck,
           sharedBlacklist: Option[Blacklist],
-          lackingBackoff: FiniteDuration
+          lackingBackoff: FiniteDuration,
+          headerWindow: Int
       ): Behavior[ChainDownloader.Command] =
         Behaviors.monitor(
           chainMessages.ref,

@@ -285,9 +285,9 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
 
   /** During the hold, state is complete and regular sync has not started, so every peer is free: the downloader gets
     * `chain-download-boosted-concurrent-requests` instead of the SNAP-era budget, and its dispatch tick drops from 2 s
-    * to 200 ms (#1654). Headers still go one range at a time (`ChainDownloader.dispatchRequests`), so the extra slots
-    * re-send a pending range to another peer sooner; they do not fetch ranges in parallel. `finalizeSnapSync` lowers
-    * the budget to `chain-backfill-concurrent-requests` when it hands off.
+    * to 200 ms (#1654). The slots fetch header ranges in parallel, up to `chain-download-header-window` of them
+    * (`ChainDownloader.dispatchHeaderRanges`, B-522). `finalizeSnapSync` lowers the budget to
+    * `chain-backfill-concurrent-requests` when it hands off.
     */
   private def boostHeaderDownload(): Unit =
     chainDownloader.tell(ChainDownloader.BoostConcurrency(snapSyncConfig.chainDownloadBoostedConcurrentRequests))
@@ -1467,7 +1467,8 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
                     SNAPSyncController.EmptyHeaderBackoff
                   ),
                 headerChainCheck = headerChainCheck,
-                sharedBlacklist = Some(sharedBlacklist)
+                sharedBlacklist = Some(sharedBlacklist),
+                headerWindow = snapSyncConfig.chainDownloadHeaderWindow
               ),
               s"chain-downloader-$coordinatorGeneration",
               DispatcherSelector.fromConfig("sync-dispatcher")

@@ -3870,7 +3870,8 @@ object SyncController:
                     maxConcurrentRequests = snapSyncConfig.chainBackfillConcurrentRequests,
                     requestTimeout = snapSyncConfig.chainDownloadTimeout,
                     headerChainCheck = snapHeaderChainCheck,
-                    sharedBlacklist = Some(blacklist)
+                    sharedBlacklist = Some(blacklist),
+                    headerWindow = snapSyncConfig.chainDownloadHeaderWindow
                   )
                 )(_(chainDownloaderAdapter))
               )
