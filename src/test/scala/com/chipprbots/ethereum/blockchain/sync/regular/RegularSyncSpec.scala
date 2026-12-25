@@ -2886,6 +2886,46 @@ class RegularSyncSpec
           seen.collect { case PeersClient.Request(_: GetByteCodes, _, _, _) => 1 } shouldBe empty
       )
 
+      // SyncController ignores a bulk recovery on the unified layout, so an importer that asked for one would wait with no
+      // fetch in flight, and the import with it. The case above, on that layout: the same miss is fetched by its hash.
+      "fetch missing contract code by its hash on the unified layout, however many have been missing" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in sync(
+        new Fixture:
+          override protected def fixtureOnPositions: Boolean = true
+          blockchainWriter.holdsStateInPlace shouldBe true
+          BlockImporter.resetBulkCodeRecoveryForTests()
+          storagesInstance.storages.appStateStorage.snapSyncDone().commit() // a SNAP-synced node
+          (1 until BlockImporter.BulkCodeRecoveryAfterMisses).foreach(i =>
+            BlockImporter.claimBulkCodeRecovery(ByteString(s"an earlier miss $i")) shouldBe false
+          )
+          val failingBlock: Block = testBlocksChunked.head.head
+          val codeHash: ByteString = kec256(ByteString("contract code this node never stored"))
+          setImportResult(
+            failingBlock,
+            IO.pure(
+              BlockImportFailedDueToMissingNode(
+                new MissingCodeException(codeHash, ByteString(Array.fill[Byte](20)(0x16)))
+              )
+            )
+          )
+          peersClient.setAutoPilot(new PeersClientAutoPilot)
+
+          regularSync ! SyncProtocol.Start
+
+          peersClient.fishForSpecificMessage(max = 10.seconds) {
+            case PeersClient.Request(GetByteCodes(_, hashes, _), _, _, _) if hashes == Seq(codeHash) => true
+          }
+          val toSupervisor: Seq[Object] = supervisor.receiveWhile(1.second) { case m => m }
+          toSupervisor.collect {
+            case com.chipprbots.ethereum.blockchain.sync.SyncController.WrappedSyncProtocol(
+                  r: SyncProtocol.MissingCodeNeedsBulkRecovery
+                ) =>
+              r
+          } shouldBe empty
+      )
+
       "count a code met again once, and ask for a bulk recovery at most once a process" taggedAs (
         UnitTest,
         SyncTest
