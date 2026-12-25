@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-25
 
-**Status**: Planned (2026-12-25). Spec, plan and tasks written after beacon's and forge's impact analyses; no code has landed. Slice S0 (the step-digest oracle) is next.
+**Status**: Planned (2026-12-25). Spec, plan and tasks written after beacon's and forge's impact analyses; no code has landed. Slice S0 (the step-digest oracle, 5,959 rows) is in its PR; S1 is next.
 
 **In flight**: claude/ecstatic-keller-o69ron (B-1164)
 
@@ -159,8 +159,8 @@ three fixtures.
 **Oracle (S0)**
 
 - **FR-001**: A checked-in table of digests MUST be recorded from the interpreter at the commit before S1, for a
-  corpus of programs on every era of the ETC ladder (Frontier to Spiral, Wasp, Stinger) and on Cancun, Osaka and
-  Amsterdam. Each row carries a per-step digest of a traced run (`pc`, instruction, gas before, gas after, call
+  corpus of programs on every era of the ETC ladder (Frontier to Spiral, Wasp, Stinger) and on Cancun, Osaka,
+  Amsterdam and Bogotá. Each row carries a per-step digest of a traced run (`pc`, instruction, gas before, gas after, call
   depth, stack depth, error) and a final-state digest of an untraced run (gas, `pc`, error, return data, refund,
   logs, deletions, warm sets, world changes, the EIP-8037 counters and, on Amsterdam, the recorded block accesses).
 - **FR-002**: The corpus MUST include rows whose costs or gas requests exceed 2^63−1 (memory offset and length,

@@ -47,7 +47,12 @@ every in-place instruction is zero (FR-008). Its out-of-gas arm copies before an
 cannot see a defect in an instruction. The independent check is a recording of the old interpreter's behaviour.
 
 **Decision**: digests recorded from the commit before S1, checked in, regenerated only by a switch (FR-001 to
-FR-003). **Rejected**: a second interpreter in test code (2,300 lines to keep in step); a two-JVM differential as the
+FR-003). As recorded: 677 programs, 5,959 rows (ETC 3,643 over eleven eras; Cancun 474, Osaka 519, Amsterdam 646,
+Bogotá 677, added for the frame-transaction rows). Not expressed: the pre-execution charges of EIP-2780 and EIP-7702
+(the rig starts at the top frame), the call-depth limit, nonce overflow. The ETH headers take fork timestamps from
+the shipped configs, so rescheduling a fork moves the TIMESTAMP rows. Five deliberate defects each failed named rows:
+ADD charged `G_low` (84), PUSH `pc` short by one (4,024), JUMPI not-taken jumping (70), out-of-gas keeping its gas
+(1,835), a CALL request truncated to 64 bits (440); `ExecPathEquivalenceSpec` passed on three of the five. **Rejected**: a second interpreter in test code (2,300 lines to keep in step); a two-JVM differential as the
 only check (`scripts/spec020/differential.sh` has host paths and cannot run in CI). The two-JVM A/B over fixture
 files stays as a manual gate, because fixture post-state checks are an end-state oracle over 80,000 cases.
 
@@ -64,6 +69,19 @@ files stays as a manual gate, because fixture post-state checks are an end-state
 - A failed call credits the child's start gas (`OpCode.scala:1812`, `1861`) before the outer charge (`1715`).
 - A wrapped cost sum would pass `state.gas >= preStateCost` (`OpCode.scala:1672`) and record a false block-access
   read; hence saturation.
+
+What S0's overflow rows pinned (forge, 2026-12-25):
+
+- `opcodeGasCost` on an out-of-gas state holds the raw cost, up to about 260 bits. Nothing prints it:
+  `StructLogTracer.onStep` writes `gasCost` 0 for every exceptional halt, so its out-of-gas branch in `gasCost` is
+  never reached (beacon, read at `StructLogTracer.scala:153`, `178`). S2 may saturate the field, and the digest
+  renders it capped at 2^63−1 so that those rows do not move when it does.
+- A CALL-family request above what is left is capped at 63/64 from EIP-150 and is out of gas before it.
+- A zero-length region at offset 2^256−1 is free, except RETURNDATACOPY from that offset (`ReturnDataOverflow`).
+- MODEXP with only a huge base length is payable at 2^63−1 frame gas: it succeeds from Atlantis to Cancun and fails
+  from Osaka.
+- A halted frame can hold non-zero gas until `toResult`: InvalidJump, the stack errors and InitCodeSizeLimit do.
+  On Amsterdam, a CREATE or CREATE2 whose account charge cannot be met leaves −12,002 and −12,008.
 
 **Decision**: saturating cost arithmetic; a saturated cost is out of gas; RPC gas clamped (FR-011, FR-012).
 Equivalence argument: with frame gas at most 2^63−1, any cost above it already fails `cost > gas` today.
