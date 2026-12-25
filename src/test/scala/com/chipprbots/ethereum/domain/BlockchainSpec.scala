@@ -10,7 +10,7 @@ import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.ObjectGenerators.*
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.Account.accountSerializer
@@ -30,7 +30,7 @@ class BlockchainSpec
   "Blockchain" should "be able to store a block and return it if queried by hash" taggedAs (
     UnitTest,
     StateTest
-  ) in new EphemBlockchainTestSetup:
+  ) in new EphemOnTheHashLayout:
     val validBlock = Fixtures.Blocks.ValidBlock.block
     blockchainWriter.storeBlock(validBlock).commit()
     val block: Option[Block] = blockchainReader.getBlockByHash(validBlock.header.hash)
@@ -46,7 +46,7 @@ class BlockchainSpec
   it should "be able to store a block and retrieve it by number" taggedAs (
     UnitTest,
     StateTest
-  ) in new EphemBlockchainTestSetup:
+  ) in new EphemOnTheHashLayout:
     val validBlock = Fixtures.Blocks.ValidBlock.block
     blockchainWriter.storeBlock(validBlock).commit()
     blockchainWriter.saveBestKnownBlocks(validBlock.hash, validBlock.number.value)
@@ -55,7 +55,7 @@ class BlockchainSpec
     block.isDefined should ===(true)
     validBlock should ===(block.get)
 
-  it should "be able to do strict check of block existence taggedAs (UnitTest, StateTest) in the chain" in new EphemBlockchainTestSetup:
+  it should "be able to do strict check of block existence taggedAs (UnitTest, StateTest) in the chain" in new EphemOnTheHashLayout:
     val validBlock = Fixtures.Blocks.ValidBlock.block
     blockchainWriter.save(
       validBlock.copy(header = validBlock.header.copy(number = validBlock.number - 1)),
@@ -72,14 +72,14 @@ class BlockchainSpec
   it should "be able to query a stored blockHeader by it's number" taggedAs (
     UnitTest,
     StateTest
-  ) in new EphemBlockchainTestSetup:
+  ) in new EphemOnTheHashLayout:
     val validHeader = Fixtures.Blocks.ValidBlock.header
     blockchainWriter.storeBlockHeader(validHeader).commit()
     val header: Option[BlockHeader] = blockchainReader.getBlockHeaderByNumber(validHeader.number.value)
     header.isDefined should ===(true)
     validHeader should ===(header.get)
 
-  it should "not return a value if not stored" taggedAs (UnitTest, StateTest) in new EphemBlockchainTestSetup:
+  it should "not return a value if not stored" taggedAs (UnitTest, StateTest) in new EphemOnTheHashLayout:
     blockchainReader
       .getBlockByNumber(blockchainReader.getBestBranch, Fixtures.Blocks.ValidBlock.header.number.value) shouldBe None
     blockchainReader.getBlockByHash(Fixtures.Blocks.ValidBlock.header.hash) shouldBe None
@@ -88,7 +88,7 @@ class BlockchainSpec
     UnitTest,
     StateTest,
     MPTTest
-  ) in new EphemBlockchainTestSetup:
+  ) in new EphemOnTheHashLayout:
     val address: Address = Address(42)
     val account: Account = Account.empty(UInt256(7))
 
@@ -108,7 +108,7 @@ class BlockchainSpec
       blockchainReader.getAccount(blockchainReader.getBestBranch, address, headerWithAcc.number.value)
     retrievedAccount shouldEqual Some(account)
 
-  it should "return correct account proof" taggedAs (UnitTest, StateTest, MPTTest) in new EphemBlockchainTestSetup:
+  it should "return correct account proof" taggedAs (UnitTest, StateTest, MPTTest) in new EphemOnTheHashLayout:
     val address: Address = Address(42)
     val account: Account = Account.empty(UInt256(7))
 
@@ -150,7 +150,7 @@ class BlockchainSpec
     UnitTest,
     StateTest,
     MPTTest
-  ) in new EphemBlockchainTestSetup:
+  ) in new EphemOnTheHashLayout:
     val emptyMpt: MerklePatriciaTrie[Address, Account] = MerklePatriciaTrie[Address, Account](
       storagesInstance.storages.stateStorage.getBackingStorage(0)
     )
@@ -237,7 +237,7 @@ class BlockchainSpec
       def blockchainWithStubPersisting: BlockchainImpl
 
     def newSetup(): StubPersistingBlockchainSetup =
-      new StubPersistingBlockchainSetup with EphemBlockchainTestSetup:
+      new StubPersistingBlockchainSetup with EphemOnTheHashLayout:
         override val stubStateStorage: StateStorage = stub[StateStorage]
         override val blockchainStoragesWithStubPersisting: BlockchainStorages = new BlockchainStorages:
           val blockHeadersStorage = storagesInstance.storages.blockHeadersStorage

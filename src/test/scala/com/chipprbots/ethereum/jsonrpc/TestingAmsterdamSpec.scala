@@ -18,7 +18,7 @@ import org.json4s.native.JsonMethods.parse
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.engine.EngineApiService
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.consensus.engine.PayloadAttributes
@@ -100,7 +100,7 @@ class TestingAmsterdamSpec extends AnyWordSpec with Matchers:
       )
     }
 
-  private trait Setup extends EphemBlockchainTestSetup:
+  private trait Setup extends EphemOnTheHashLayout:
 
     val config: BlockchainConfig = EestBlockchainReplay
       .configFor(blockchainConfig, "Amsterdam", ChainIdValue)

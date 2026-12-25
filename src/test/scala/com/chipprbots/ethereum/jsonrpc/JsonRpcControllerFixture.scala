@@ -19,7 +19,7 @@ import org.scalamock.scalatest.MockFactory
 
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.Timeouts
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.blocks.BlockTimestampProvider
 import com.chipprbots.ethereum.consensus.blocks.DefaultBlockTimestampProvider
 import com.chipprbots.ethereum.consensus.blocks.PendingBlock
@@ -70,7 +70,7 @@ class JsonRpcControllerFixture(implicit
     system: ActorSystem,
     mockFactory: org.scalamock.scalatest.MockFactory,
     actorTestKit: ActorTestKit
-) extends EphemBlockchainTestSetup
+) extends EphemOnTheHashLayout
     with JsonMethodsImplicits
     with ApisBuilder:
 

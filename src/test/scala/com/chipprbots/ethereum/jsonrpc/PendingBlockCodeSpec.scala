@@ -20,7 +20,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.blocks.PendingBlock
 import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
 import com.chipprbots.ethereum.consensus.mining.Protocol
@@ -74,7 +74,7 @@ class PendingBlockCodeSpec extends AnyFlatSpec with Matchers:
   private val Contract: Address = CallErrors.createAddress(Sender, mordor.accountStartNonce.toBigInt)
   private val FortyTwo: ByteString = ByteString(Hex.decode("00" * 31 + "2a"))
 
-  private class Node extends EphemBlockchainTestSetup:
+  private class Node extends EphemOnTheHashLayout:
     implicit override lazy val blockchainConfig: BlockchainConfig = mordor
     override lazy val validators: ValidatorsExecutor = ValidatorsExecutor(Protocol.MockedPow)
     override lazy val mining: TestMining = buildTestMining().withValidators(validators).withVM(vm)

@@ -234,7 +234,7 @@ class ExtCodeHashSourceSpec extends AnyFlatSpec with Matchers:
   private class Setup(val fork: Fork) extends EphemBlockchainTestSetup:
     val world: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (_: BigInt) => None,
       UInt256.Zero,
       ByteString(MerklePatriciaTrie.EmptyRootHash),

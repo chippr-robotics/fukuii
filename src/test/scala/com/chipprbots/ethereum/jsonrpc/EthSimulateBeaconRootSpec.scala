@@ -8,7 +8,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
@@ -39,7 +39,7 @@ class EthSimulateBeaconRootSpec extends AnyFlatSpec with Matchers with Amsterdam
   private val Root: ByteString = ByteString(Array.fill[Byte](32)(0xab.toByte))
 
   /** A node whose best block sits at `baseTimestamp`, in the header shape its fork gives it. */
-  private class Node(baseTimestamp: Long, config: BlockchainConfig = amsterdamConfig) extends EphemBlockchainTestSetup:
+  private class Node(baseTimestamp: Long, config: BlockchainConfig = amsterdamConfig) extends EphemOnTheHashLayout:
     implicit override lazy val blockchainConfig: BlockchainConfig = config
 
     private val ts = Timestamp(baseTimestamp)

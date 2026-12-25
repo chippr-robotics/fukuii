@@ -97,7 +97,7 @@ trait TestSetup extends SecureRandomBuilder with EphemBlockchainTestSetup:
 
   val emptyWorld: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
     storagesInstance.storages.evmCodeStorage,
-    blockchain.getBackingMptStorage(-1),
+    scratchState,
     (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
     UInt256.Zero,
     ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -151,7 +151,7 @@ trait TestSetup extends SecureRandomBuilder with EphemBlockchainTestSetup:
   ): ByteString =
     val initialWorld = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       stateRootHash,
@@ -176,7 +176,10 @@ trait TestSetup extends SecureRandomBuilder with EphemBlockchainTestSetup:
 trait BlockchainSetup extends TestSetup:
   val blockchainStorages = storagesInstance.storages
 
-  val validBlockParentHeader: BlockHeader = defaultBlockHeader.copy(stateRoot = TrieRoot(initialWorld.stateRootHash))
+  val validBlockParentHeader: BlockHeader = defaultBlockHeader.copy(
+    number = BlockNumber(defaultBlockHeader.number.value - 1),
+    stateRoot = TrieRoot(initialWorld.stateRootHash)
+  )
   val validBlockParentBlock: Block = Block(validBlockParentHeader, BlockBody.empty)
   val validBlockHeader: BlockHeader = defaultBlockHeader.copy(
     stateRoot = TrieRoot(initialWorld.stateRootHash),
@@ -189,12 +192,28 @@ trait BlockchainSetup extends TestSetup:
   )
   val validBlockBodyWithNoTxs: BlockBody = BlockBody(Nil, Nil)
 
-  blockchainWriter
-    .storeBlockHeader(validBlockParentHeader)
-    .and(blockchainWriter.storeBlockBody(validBlockParentHeader.hash, validBlockBodyWithNoTxs))
-    .and(storagesInstance.storages.appStateStorage.putBestBlockNumber(validBlockParentHeader.number.value))
-    .and(storagesInstance.storages.chainWeightStorage.put(validBlockParentHeader.hash.value, ChainWeight.zero))
-    .commit()
+  // the best block, with its state held by the node
+  holdState(validBlockParentBlock)
+
+  /** `block`, whose header still carries its parent's state root (as [[validBlockHeader]] and a generated block do),
+    * with the state root its transactions and its reward lead to, run by `preparator` on [[scratchState]]. A node
+    * commits no block whose header names another state than its execution left, whatever a mocked validator says of it.
+    */
+  def withItsStateRoot(block: Block, preparator: BlockPreparator): Block =
+    val parentWorld = InMemoryWorldStateProxy(
+      storagesInstance.storages.evmCodeStorage,
+      scratchState,
+      (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
+      blockchainConfig.accountStartNonce,
+      block.header.stateRoot.value,
+      noEmptyAccounts = false,
+      ethCompatibleStorage = blockchainConfig.ethCompatibleStorage
+    )
+    val executed = preparator
+      .executeTransactions(block.body.transactionList, parentWorld, block.header)
+      .fold(error => throw new IllegalStateException(s"the block does not execute: $error"), _.worldState)
+    val after = InMemoryWorldStateProxy.persistState(preparator.payBlockReward(block, executed))
+    block.copy(header = block.header.copy(stateRoot = TrieRoot(after.stateRootHash)))
 
   val validTx: LegacyTransaction = defaultTx.copy(
     nonce = initialOriginNonce,
@@ -404,7 +423,7 @@ trait TestSetupWithVmAndValidators extends EphemBlockchainTestSetup:
         ): Either[BlockExecutionError, (Seq[Receipt], Seq[ByteString], Option[BlockAccessList])] =
           val emptyWorld = InMemoryWorldStateProxy(
             storagesInstance.storages.evmCodeStorage,
-            blockchain.getBackingMptStorage(-1),
+            scratchState,
             (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
             blockchainConfig.accountStartNonce,
             ByteString(MerklePatriciaTrie.EmptyRootHash),

@@ -23,7 +23,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.fast.FastSyncBranchResolverActor
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockFetcher.PickBlocks
@@ -338,7 +338,7 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
     *   no designated head for BranchResolution (SyncController builds none without TTD) and an UNBOUND LateBound for
     *   ConsensusImpl (NodeBuilder always passes one; only the Engine API on a TTD chain binds it).
     */
-  class ImporterFixture(postMerge: Boolean = true) extends EphemBlockchainTestSetup with TestSyncConfig:
+  class ImporterFixture(postMerge: Boolean = true) extends EphemOnTheHashLayout with TestSyncConfig:
     // The cake's own classic system, should anything in it ask: the test kit's, so no stray ActorSystem is started.
     override lazy val classicSystem: org.apache.pekko.actor.ActorSystem = testKit.system.classicSystem
 

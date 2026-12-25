@@ -16,7 +16,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.crypto.sha256
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
@@ -87,7 +87,7 @@ class PrecompileOverridesSpec extends AnyFlatSpec with Matchers with EitherValue
   private val zero32: ByteString = ByteString(new Array[Byte](32))
 
   /** The simulated block is at `time` (the default increment is 12 s, so the base block is 12 s earlier). */
-  private class SimNode(time: Long) extends EphemBlockchainTestSetup:
+  private class SimNode(time: Long) extends EphemOnTheHashLayout:
     implicit override lazy val blockchainConfig: BlockchainConfig = amsterdamConfig
 
     private val baseTime = time - 12
@@ -166,7 +166,7 @@ class PrecompileOverridesSpec extends AnyFlatSpec with Matchers with EitherValue
   private class CallNode(
       config: BlockchainConfig = preAmsterdamConfig,
       header: BlockHeader = preAmsterdamHeader(46, 300)
-  ) extends EphemBlockchainTestSetup:
+  ) extends EphemOnTheHashLayout:
     implicit override lazy val blockchainConfig: BlockchainConfig = config
 
     lazy val ledger: StxLedger =

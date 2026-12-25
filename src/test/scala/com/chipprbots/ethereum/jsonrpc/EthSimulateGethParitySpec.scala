@@ -9,7 +9,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
 import com.chipprbots.ethereum.jsonrpc.EthSimulateService.*
@@ -38,7 +38,7 @@ class EthSimulateGethParitySpec extends AnyFlatSpec with Matchers with Amsterdam
   private class Node(
       config: BlockchainConfig = amsterdamConfig,
       baseMiner: ByteString = ByteString(new Array[Byte](20))
-  ) extends EphemBlockchainTestSetup:
+  ) extends EphemOnTheHashLayout:
     implicit override lazy val blockchainConfig: BlockchainConfig = config
 
     blockchainWriter.save(

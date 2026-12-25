@@ -5,7 +5,7 @@ import org.apache.pekko.util.ByteString
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHash
@@ -29,7 +29,7 @@ import com.chipprbots.ethereum.testing.Tags.*
   */
 class ForkChoiceManagerNewHeadsSpec extends AnyFlatSpec with Matchers:
 
-  trait Fixture extends EphemBlockchainTestSetup:
+  trait Fixture extends EphemOnTheHashLayout:
     @volatile var told: Vector[Block] = Vector.empty
     @volatile var toldAsHead: Vector[Boolean] = Vector.empty
     @volatile var toldUnderTheLock: Vector[Boolean] = Vector.empty

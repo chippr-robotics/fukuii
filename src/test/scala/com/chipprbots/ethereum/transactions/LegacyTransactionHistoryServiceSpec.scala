@@ -11,7 +11,7 @@ import com.softwaremill.diffx.scalatest.DiffMatcher
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.*
-import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.crypto.generateKeyPair
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
@@ -27,7 +27,7 @@ class LegacyTransactionHistoryServiceSpec
     with DiffMatcher:
 
   implicit private val classicActorSystem: org.apache.pekko.actor.ActorSystem = system.toClassic
-  class Fixture extends EphemBlockchainTestSetup:
+  class Fixture extends EphemOnTheHashLayout:
     val pendingTransactionManager: TestProbe = TestProbe()
     pendingTransactionManager.setAutoPilot(PendingTransactionsManagerAutoPilot())
     val transactionHistoryService =

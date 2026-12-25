@@ -81,7 +81,7 @@ class AmsterdamSelfDestructSpec extends AnyFlatSpec with Matchers with Amsterdam
   private def worldWithEntry(code: ByteString): InMemoryWorldStateProxy =
     InMemoryWorldStateProxy(
       setup.storagesInstance.storages.evmCodeStorage,
-      setup.blockchain.getBackingMptStorage(-1),
+      setup.scratchState,
       (_: BigInt) => None,
       UInt256.Zero,
       ByteString(MerklePatriciaTrie.EmptyRootHash),

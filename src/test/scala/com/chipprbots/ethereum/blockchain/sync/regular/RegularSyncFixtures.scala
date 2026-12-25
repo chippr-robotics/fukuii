@@ -31,6 +31,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.blockchain.sync.*
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.ConsensusAdapter
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
@@ -66,11 +67,7 @@ class FollowingAConsensusLayer(reader: BlockchainReader) extends BranchResolutio
 // Fixture classes are wrapped in a trait due to problems with making mocks available inside of them
 trait RegularSyncFixtures:
   self: Matchers & AsyncMockFactory =>
-  class RegularSyncFixture
-      extends TestKitBase
-      with EphemBlockchainTestSetup
-      with TestSyncConfig
-      with SecureRandomBuilder:
+  class RegularSyncFixture extends TestKitBase with EphemOnTheHashLayout with TestSyncConfig with SecureRandomBuilder:
     // Each fixture owns a per-test ActorTestKit (typed). Its system has a custom user guardian that
     // forbids top-level spawning "from the outside" (system.spawn / system.actorOf), so all actor
     // creation routes through testKit.spawn. The Classic system below is the testKit's underlying
