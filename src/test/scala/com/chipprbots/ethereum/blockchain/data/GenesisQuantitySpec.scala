@@ -24,12 +24,12 @@ class GenesisQuantitySpec extends AnyFlatSpec with Matchers:
   private val AllFields = "timestamp" +: (Uint64Fields ++ Uint256Fields)
 
   /** A genesis file whose `field` is the raw JSON `value`. */
-  private def genesis(field: String, value: String): String =
+  private def genesis(field: String, value: String, timestamp: String = "\"0x0\""): String =
     val base = Map(
       "nonce" -> "\"0x0\"",
       "difficulty" -> "\"0x1\"",
       "gasLimit" -> "\"0x1000000\"",
-      "timestamp" -> "\"0x0\""
+      "timestamp" -> timestamp
     )
     val fields = base.updated(field, value).map((k, v) => s""""$k": $v""").mkString(", ")
     s"""{$fields, "extraData": "0x", "coinbase": "0x0000000000000000000000000000000000000000", "alloc": {}}"""
@@ -98,13 +98,18 @@ class GenesisQuantitySpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  /** Block 0 past Sepolia's Amsterdam timestamp, so that every quantity, `slotNumber` included, is in the header. */
   private def header(field: String, value: String): BlockHeader =
-    GenesisDataLoader.genesisHeader(GenesisDataLoader.parseGenesisData(genesis(field, value)).get)
+    val json = genesis(field, value, timestamp = "\"0x6b09326d\"")
+    GenesisDataLoader.genesisHeader(GenesisDataLoader.parseGenesisData(json).get)
 
   it should "give the same block 0 whether written in decimal or in hex" taggedAs (UnitTest, ConsensusTest) in {
     AllFields.foreach { field =>
       withClue(s"$field: ") {
-        header(field, "\"1795764845\"").hash shouldBe header(field, "\"0x6b09326d\"").hash
+        val decimal = header(field, "\"1795764845\"").hash
+        decimal shouldBe header(field, "\"0x6b09326d\"").hash
+        // the field is in the header: the old hex reading of the same digits is another block
+        decimal should not be header(field, "\"0x1795764845\"").hash
       }
     }
     // the case that was found: a decimal timestamp was read as 0x1795764845
