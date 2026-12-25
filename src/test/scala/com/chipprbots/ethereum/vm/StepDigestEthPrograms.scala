@@ -19,7 +19,7 @@ import com.chipprbots.ethereum.vm.PinHarness.Owner
 
 /** The programs [[StepDigestGoldenSpec]] runs on the ETH chains only (spec 039 T005): EIP-8037's state gas with every
   * kind of reservoir, the reads EIP-7928 records around an out of gas, the access charges to the last gas, static
-  * frames, the size limits of a creation, and EIP-8141's and EIP-7851's instructions.
+  * frames, the size limits of a creation, EIP-8141's and EIP-7851's instructions, and gas at 2^63 - 1 and below zero.
   */
 // scalastyle:off magic.number
 private[vm] object StepDigestEthPrograms:
@@ -762,6 +762,160 @@ private[vm] object StepDigestEthPrograms:
     )
   )
 
+  // ── The top of the gas range (spec 039 S2) ───────────────────────────────────────────────────────────────────────
+
+  private val TopGas = StepDigestPrograms.TopGas
+
+  /** What a call asks for. A frame that holds [[TopGas]] and gets most of this back passes 2^63 - 1 until the call's
+    * own charge is made: the credit comes first.
+    */
+  private val Half = two(62)
+  private val AtTheTop = "asking for 2^62 of 2^63 - 1 gas"
+
+  /** More than half of what the call asked for came back, so the credit did pass 2^63 - 1. */
+  private def cameBack(s: PS): Assertion = s.gas should be > Half + two(61)
+
+  /** Nothing of what the call asked for came back. */
+  private def allSpent(s: PS): Assertion = s.gas should be < Half
+
+  /** The callee sets a slot and clears two that its caller set and paid for: the first clearing gives back the gas the
+    * callee paid, the second fills the reservoir, which the merge then moves to the caller's gas.
+    */
+  private val PaidSlots = store(1, 7) ++ store(3, 7)
+  private val SetsAndClears = store(2, 7) ++ store(1, 0) ++ store(3, 0)
+
+  private def mergedToGas(s: PS): Assertion =
+    s.stack.toSeq.map(_.toBigInt) should contain(BigInt(1))
+    met(Slot)(s, had = 0)
+    s.world.getStorage(Owner).data.keySet shouldBe Set(BigInt(SetSlot), BigInt(2))
+    cameBack(s)
+
+  /** Sets two slots and calls itself with a byte of input; with input, runs `inner`. */
+  private def callingItself(inner: ByteString): ByteString =
+    val outer = PaidSlots ++ on(CALL, Half, word(Owner), 0, 0, 1, 0, 0) ++ asm(ops(STOP))
+    // CALLDATASIZE, PUSH2 and JUMPI are five bytes
+    val dest = 5 + outer.size
+    asm(ops(CALLDATASIZE, PUSH2, dest >> 8, dest & 0xff, JUMPI)) ++ outer ++ asm(ops(JUMPDEST)) ++ inner
+
+  /** No reservoir, so every unit of state gas is drawn from the gas. */
+  private val stateGasAtTheTop: Seq[Case] = Seq(
+    Case(
+      s"CALL of a callee that sets a slot, no reservoir, $AtTheTop",
+      calling(CALL, Writer, gas = Half),
+      amsterdam,
+      gas = TopGas,
+      prepare = reservoir(0)
+    ) { s =>
+      childEnded(success = true)(s)
+      met(Slot)(s, had = 0)
+      cameBack(s)
+    },
+    Case(
+      s"CALL of a callee that sets a slot and reverts, no reservoir, $AtTheTop",
+      calling(CALL, Reverter, gas = Half),
+      amsterdam,
+      gas = TopGas,
+      prepare = reservoir(0)
+    ) { s =>
+      childEnded(success = false)(s)
+      undone(s, had = 0)
+      cameBack(s)
+    },
+    Case(
+      s"DELEGATECALL of a callee that sets a slot and clears two of its caller's, no reservoir, $AtTheTop",
+      PaidSlots ++ calling(DELEGATECALL, Callee, gas = Half),
+      amsterdam,
+      gas = TopGas,
+      prepare = reservoir(0).andThen(callee(SetsAndClears))
+    )(mergedToGas),
+    Case(
+      s"CALL of itself that sets a slot and clears two of its caller's, no reservoir, $AtTheTop",
+      callingItself(SetsAndClears),
+      amsterdam,
+      gas = TopGas,
+      prepare = reservoir(0)
+    )(mergedToGas),
+    Case(
+      s"CALL with value to an absent account that the balance cannot fund, no reservoir, $AtTheTop",
+      calling(CALL, Absent, gas = Half, value = BigInt(10).pow(19)),
+      amsterdam,
+      gas = TopGas,
+      prepare = reservoir(0)
+    ) { s =>
+      childEnded(success = false)(s)
+      undone(s, had = 0)
+      cameBack(s)
+    }
+  )
+
+  /** The outcomes [[StepDigestPrograms]] does not have at 2^63 - 1 gas: it has every call that succeeds, a CALL that
+    * reverts and one that halts, and both creations that succeed. A STATICCALL needs callees that write nothing.
+    */
+  private val outcomesAtTheTop: Seq[Case] =
+    Seq(CALLCODE, DELEGATECALL, STATICCALL).flatMap { op =>
+      val (revert, halt) =
+        if op == STATICCALL then (asm(ReturnWord :+ REVERT), asm(ops(Undefined)))
+        else (callees(Reverter), callees(Broken))
+      Seq(
+        Case(
+          s"$op into a callee that reverts $AtTheTop",
+          calling(op, Callee, gas = Half),
+          eth,
+          gas = TopGas,
+          prepare = callee(revert)
+        ) { s =>
+          childEnded(success = false)(s)
+          // the word the callee reverted with
+          s.stack.peek(0) shouldBe u(0x2a)
+          cameBack(s)
+        },
+        Case(
+          s"$op into a callee that halts $AtTheTop",
+          calling(op, Callee, gas = Half),
+          eth,
+          gas = TopGas,
+          prepare = callee(halt)
+        ) { s =>
+          childEnded(success = false)(s)
+          allSpent(s)
+        }
+      )
+    } ++ Seq(CREATE, CREATE2).flatMap { op =>
+      Seq(
+        Case(s"$op whose init code reverts, 2^63 - 1 of frame gas", creating(op, reverts), eth, gas = TopGas) { s =>
+          ends(s, 0)
+          cameBack(s)
+        },
+        Case(s"$op whose init code halts, 2^63 - 1 of frame gas", creating(op, halts), eth, gas = TopGas) { s =>
+          ends(s, 0)
+          // a 64th was kept, and on Amsterdam what the gas paid for the account came back
+          s.gas should be < two(58)
+        }
+      )
+    }
+
+  /** APPROVE's halt empties the gas, and the memory expansion is charged after it: the frame ends below zero. */
+  private val approvalsBelowZero: Seq[Case] =
+    // 3 for each word, and the square of the words over 512
+    Seq[(Int, Int)](32 -> 3, 64 -> 6, 4_096 -> 416).map { case (length, expansion) =>
+      Case(
+        s"APPROVE that halts for its state gas and expands the memory by $length bytes",
+        on(APPROVE, 0, length, Frame.ApprovePayment),
+        bogota,
+        prepare = framed(
+          pool = NewAccount - 1,
+          mode = Frame.ModeVerify,
+          flags = Frame.ApprovePayment,
+          sender = Absent,
+          journal = FrameJournal.Empty.copy(senderApproved = true)
+        )
+      ) { s =>
+        runsOut(s)
+        s.gas shouldBe BigInt(-expansion)
+        s.toResult.gasRemaining shouldBe BigInt(0)
+      }
+    }
+
   val groups: Seq[(String, Seq[Case])] = Seq(
     "state gas by reservoir" -> byReservoirs,
     "the last unit of a state charge" -> stateEdges,
@@ -773,5 +927,8 @@ private[vm] object StepDigestEthPrograms:
     "the other instructions of ETH" -> others,
     "frame instructions outside a frame transaction" -> outside,
     "frame transactions" -> inFrames,
-    "EIP-7851" -> selfDelegations
+    "EIP-7851" -> selfDelegations,
+    "state gas at the top of the gas range" -> stateGasAtTheTop,
+    "failing calls and creations at the top of the gas range" -> outcomesAtTheTop,
+    "approvals that end below zero gas" -> approvalsBelowZero
   )
