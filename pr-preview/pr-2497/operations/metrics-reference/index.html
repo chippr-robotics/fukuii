@@ -7348,7 +7348,7 @@ defined in code but only appear on <code>/metrics</code> after their emitting su
 <tr>
 <td><code>app_regularsync_*</code></td>
 <td>Regular (full) sync block import</td>
-<td><code>block_current_number_gauge</code>, <code>block_bestKnown_number_gauge</code>, <code>blocks_imported_total</code>, <code>reorg_total</code>, <code>reorg_last_depth_gauge</code>, <code>blocks_propagation_timer{blocktype=}</code></td>
+<td><code>block_current_number_gauge</code>, <code>block_bestKnown_number_gauge</code>, <code>blocks_imported_total</code>, <code>reorg_total</code>, <code>reorg_last_depth_gauge</code>, <code>blocks_propagation_timer{blocktype=}</code>; while a proof-of-work branch of more than 512 blocks is followed: <code>deepbranch_headers_gauge</code>, <code>deepbranch_bytes_gauge</code>, <code>deepbranch_blocks_missing_gauge</code>, <code>deepbranch_fetches_total{ended=}</code> (<code>Picked</code>, <code>OverTheCap</code>, <code>Stalled</code>, <code>Dropped</code>)</td>
 <td>Node Health: Current Block, Blocks Behind, Block height, Import rate</td>
 </tr>
 <tr>
