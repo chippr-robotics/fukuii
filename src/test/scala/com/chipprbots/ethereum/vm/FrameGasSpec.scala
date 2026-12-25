@@ -142,7 +142,7 @@ class FrameGasSpec extends AnyFunSuite with Matchers:
     val files =
       try stream.iterator.asScala.filter(_.toString.endsWith(".scala")).toSeq.sortBy(_.toString)
       finally stream.close()
-    files.map(_.getFileName.toString) should contain allOf ("OpCode.scala", "ProgramState.scala", "VM.scala")
+    (files.map(_.getFileName.toString) should contain).allOf("OpCode.scala", "ProgramState.scala", "VM.scala")
     // `x.gas * ...`, `x.gas / ...`, `x.gas % ...`: the frame's gas is the only `.gas` member in vm/
     val pattern = """\.gas\s*[*/%]""".r
     val hits = for
