@@ -35,20 +35,21 @@
 
 ## Phase 4: Go/no-go for 64-bit gas
 
-- [ ] T019 Spike signed 64-bit frame gas on top of S1; A/B on arithmetic, call-heavy and storage-heavy fixtures; record on B-1164
-- [ ] T020 If no fixture improves by 10%: park S2 and S3 in the spec header and stop here
+- [x] T019 Spike signed 64-bit frame gas on top of S1; A/B on arithmetic and call-heavy fixtures; recorded on B-1164 and in research.md R-8 (no storage-heavy fixture runs in the harness yet: T025)
+- [x] T020 Not parked: `loopMul` improved by 21% to 36%
 
 ## Phase 5: Slice S2 — 64-bit frame gas (User Story 3)
 
-- [ ] T021 [US3] Plan S2 in this file's terms after T019: fee constants with frame gas or after; go-ethereum's behaviour at each overflow point, read from its source
-- [ ] T022 [US3] Saturating cost helpers, tested against `BigInt` over the boundary values
-- [ ] T023 [US3] Frame gas, `opcodeGasCost` and the EIP-8037 counters in signed 64-bit; conversion once at `ProgramContext` and `ProgramResult`
-- [ ] T024 [US3] RPC gas clamp (FR-012) — with `conduit`
-- [ ] T025 [US3] Gates, reviews (`beacon`, `forge`, `conduit`), changelog, PR, merge
+- [x] T021 [US3] S2 planned after T019 and both impact analyses: frame gas only, costs stay `BigInt` (FR-011 as amended, contracts/live-pc-gas.md §7)
+- [ ] T022 [US3] B-1174 first: `engine_newPayload` rejects a gas limit above 2^63−1 (own PR, `beacon`)
+- [ ] T022a [US3] New digest rows before the change, recorded on the unchanged interpreter: Amsterdam at top gas with an empty reservoir (child state gas merged; refilled); Bogotá APPROVE halting with memory expansion
+- [ ] T023 [US3] `ProgramState.gas` as `Long`; the checked conversion and its boundary tests; allocation-free comparison in `OpCode.execute`; `VmTracer`'s cost widened; test generators from 2^256−1 to 2^63−1; ratchet: no bare `.toLong` on gas in `ProgramState`, no `Long` `*` or `/` on `state.gas` in `vm/`
+- [ ] T024 [US3] RPC gas clamp in `CallTxBuilder.callGas` and `estimateGasCeiling` (FR-012), with tests at 2^63−1, 2^63 and 2^64−1 asserting used gas — with `conduit`
+- [ ] T025 [US3] Mutation evidence (checked add in `spendGas`; bare `.toLong` in the comparison; pre-EIP-150 request truncated; 63/64 in `Long`: each fails a named row); gates incl. `EvmStackSizeSpec` and a storage-heavy A/B; reviews (`beacon`, `forge`, `conduit`, `watchword`); changelog; PR; merge
 
 ## Phase 6: Slice S3 — 64-bit fee constants and precompile gas
 
-- [ ] T026 [US3] `FeeSchedule` fields and precompile pricing in 64-bit, values unchanged
+- [ ] T026 [US3] Go/no-go for S3 on a profile taken after S2; if go: `FeeSchedule` fields, cost sums with saturation and precompile pricing in 64-bit, values unchanged
 - [ ] T027 [US3] Gates, reviews, changelog, PR, merge
 
 ## Phase 7: Close

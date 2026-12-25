@@ -57,3 +57,26 @@ returns.
 ## 6. Frames
 
 A frame's state is created by `ProgramState.apply` for that frame and dropped with it. No pooling, no reuse.
+
+## 7. Frame gas as a signed 64-bit integer (S2)
+
+In force from slice S2; until then frame gas is a `BigInt` and this section describes nothing in the tree.
+
+- Only the frame's gas is 64-bit. Costs, fee values, `startGas`, `gasRemaining`, the EIP-8037 reservoir and counters,
+  refunds and every tracer record stay `BigInt`. No cost is added or multiplied in 64-bit.
+- **Affordability first, exactly.** A charge is compared with the gas left before it is applied: either in `BigInt`,
+  or as `cost.isValidLong && cost.toLong <= gas` where it is hot.
+- **One conversion.** A `BigInt` operand becomes a 64-bit one through a single helper that throws when the value is
+  outside the 64-bit range. `ProgramState` has no bare `.toLong` on a gas operand. The helper checks the operand's
+  range only: not its sign, and never a sum.
+- **Plain arithmetic on frame gas.** `gas + x` and `gas - x` are unchecked. A CALL-family instruction credits the
+  child's leftover before it charges its own cost, so the running value may pass 2^63−1 and wrap; the net is at most
+  the gas before the instruction and is exact. Between that credit and that charge nothing may compare frame gas,
+  widen it to `BigInt` or render it. `Math.addExact` and `subtractExact` are wrong here.
+- **Negative values are legal** after CREATE or CREATE2's account-charge shortfall on Amsterdam, after APPROVE's halt
+  with memory expansion, and at the start of a frame given less than the intrinsic cost.
+- **No 64-bit multiplication or division on frame gas** in `vm/`: `state.gas * 63 / 64` compiles and overflows. The
+  63/64 rule stays in `EvmConfig.gasCap`, on `BigInt`.
+- **Entry.** A frame's start gas is at most 2^63−1: the header validator and, from B-1174, `engine_newPayload` bound
+  blocks; RPC entry points clamp the message's gas limit, not the frame's.
+

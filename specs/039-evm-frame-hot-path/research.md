@@ -89,6 +89,54 @@ Equivalence argument: with frame gas at most 2^63−1, any cost above it already
 **Open for S2's plan**: whether fee constants move with frame gas or after it (S2 against S3), and the exact
 go-ethereum behaviour at each overflow point, which neither reviewer could check without its source.
 
+## R-8 Go/no-go for 64-bit gas (2026-12-25, on S1)
+
+**Profile.** Java Flight Recorder on `loopMul_d2g0v0_Cancun`, S1 classes, 8 rounds, 2,334 samples inside the
+interpreter: `ProgramState.gas_$eq` 16.8% self time (a reference store, so it carries the collector's write barrier),
+`advanceInPlace` 22.8% inclusive, `BigInt.-` 7.9%, `BigInt.apply` 4.4%, `longEncoding` and `signum` 4.7% each.
+99.2% of sampled allocation is `scala.math.BigInt`.
+
+**Spike.** Ten changed lines, not committed: `ProgramState.gas` as `Long`, nine `.toLong` conversions in
+`ProgramState.scala`, and `!cost.isValidLong || cost.toLong > state.gas` in `OpCode.execute`. Everything else in
+`src/main` compiled unchanged, because a read of `state.gas` widens to `BigInt` where one is expected. Same machine and
+method as R-2, S1 (B) against the spike (C), B C B C B C, median seconds per round:
+
+| Fixture | S1 | Spike |
+|---|---|---|
+| `loopMul_d2g0v0_Cancun` (6 rounds) | 3.79, 3.81, 4.60 | 3.01, 3.02, 2.94 |
+| `Call50000_d0g1v0_Berlin` (12 rounds) | 0.390, 0.400, 0.355 | 0.355, 0.340, 0.370 |
+
+Both fixtures passed. The spike is a measurement, not a design: `.toLong` truncates. No storage-heavy fixture runs in
+the harness yet.
+
+**Decision.** Go, and narrower than planned: only the frame's gas changes type in S2. Costs stay `BigInt`, so S2 has
+no saturating arithmetic; that belongs to S3, which gets its own measurement.
+
+**What the impact analyses changed** (`forge` for ETC, `beacon` for ETH, both by reading; neither ran the build):
+
+- *A credit comes before its debit.* A CALL-family `exec` credits the child's leftover (`OpCode.scala`, the two
+  `spendGas` calls with a negative amount) and the instruction's whole cost is charged afterwards by
+  `execAndSpendGas`. With more than about 2^62 gas the running value passes 2^63−1 in between. Plain 64-bit arithmetic
+  wraps and unwraps to the exact result; a checked addition throws on valid blocks. The legacy corpus has 308 valid
+  transactions with a gas limit above 2^62 (18 at exactly 2^63−1), and the digest rows at top gas cover it. So the
+  conversion checks an operand's range and nothing checks a result.
+- *Negative frame gas has three sources:* the Amsterdam CREATE and CREATE2 account-charge shortfall (pinned);
+  APPROVE's halt, which zeroes gas and is then charged the memory expansion (Bogotá today; ETC once Stinger adopts
+  it); and a gas estimate that starts a frame below the intrinsic cost.
+- *The clamp goes on the message.* `StxLedger` and `BlockPreparator` compute used gas as the limit minus the
+  remainder; clamping at the frame would report the clamped-off gas as used.
+- *`engine_newPayload` has no 2^63−1 maximum* on the gas limit (its inline checks do not go through the skeleton
+  validator). Already present; B-1174; fixed before S2 so that the conversion cannot throw where the answer is INVALID.
+- *Reference clients:* with the cap disabled, an absent gas argument is 2^63−1 in go-ethereum and core-geth, as here;
+  an explicit larger value is passed through. Read from both `master` branches, no pinned release.
+- *Tests.* `Long` against `BigInt` under ScalaTest compares by value in both directions (checked against the
+  project's jars), so existing assertions keep their meaning. About fifteen sites stop compiling. The risk is the
+  generators: `Generators.scala` defaults a frame's gas to 2^256−1, which a truncation would turn into −1 and which
+  `OpCodeTesting.verifyGas` would then accept; they move to 2^63−1 in the same PR.
+- *Two reads become 64-bit subtractions* (`VmTracer`'s step cost and the TRACE log line); neither is consensus and
+  neither can overflow on a reachable state; the tracer's is widened anyway. A future `state.gas * 63 / 64` would
+  compile and overflow, so a source check forbids `Long` multiplication and division on frame gas in `vm/`.
+
 ## R-7 Prior decisions
 
 Spec 021 R-17 put the per-step copy and `BigInt` gas out of its scope and named a later spec. Its Rule P (operands
