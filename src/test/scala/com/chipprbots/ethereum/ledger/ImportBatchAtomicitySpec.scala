@@ -160,7 +160,8 @@ class ImportBatchAtomicitySpec extends AnyFlatSpec with Matchers with MockFactor
             else Right((Nil, Nil, None))
           }
 
-      val consensus = new ConsensusImpl(reader, writer, new SimExecution, reorgState = chain)
+      val execution = new SimExecution
+      val consensus = new ConsensusImpl(reader, writer, execution, reorgState = chain)
 
       def importBatch(blocks: List[Block]): ConsensusResult =
         consensus.evaluateBranch(NonEmptyList.fromListUnsafe(blocks)).unsafeRunSync()
@@ -300,9 +301,9 @@ class ImportBatchAtomicitySpec extends AnyFlatSpec with Matchers with MockFactor
   ) in new Setup:
     val node: Node = started()
     node.importEach(chain.take(6))
-    ds.updatesUntilKill = Some(1) // block 7's commit lands; whatever write follows it dies
-    scala.util.Try(node.importBatch(List(chain(6)))): Unit
-    ds.updatesUntilKill = None
+    val before: Int = ds.updates
+    node.importBatch(List(chain(6))) shouldBe a[ExtendedCurrentBestBranch]
+    withClue("block 7 is one write, so a kill after it is after everything: ")(ds.updates - before shouldBe 1)
 
     val restarted = new Node
     restarted.reader.getBestBlockNumber shouldBe BigInt(7)
@@ -314,6 +315,114 @@ class ImportBatchAtomicitySpec extends AnyFlatSpec with Matchers with MockFactor
     restarted.importBatch(chain.drop(7)) shouldBe a[ExtendedCurrentBestBranch]
     dbContent shouldBe referenceContent(lastBlock)
     noException should be thrownBy restarted.readWholeState(chain.last)
+
+  it should "leave whole blocks only, whichever write of a batch it falls before" taggedAs (
+    UnitTest,
+    DatabaseTest,
+    ConsensusTest
+  ) in {
+    val batch = chain.drop(6)
+    val counted = new Setup
+    val whole = counted.started()
+    whole.importEach(chain.take(6))
+    val before = counted.ds.updates
+    whole.importBatch(batch) shouldBe a[ExtendedCurrentBestBranch]
+    val writes = counted.ds.updates - before
+    writes should be >= batch.size
+
+    (0 until writes).foreach { landed =>
+      withClue(s"killed after $landed of $writes writes: ") {
+        val setup = new Setup
+        val node = setup.started()
+        node.importEach(chain.take(6))
+        setup.ds.updatesUntilKill = Some(landed)
+        a[RuntimeException] should be thrownBy node.importBatch(batch)
+        setup.ds.updatesUntilKill = None
+
+        val restarted = new setup.Node
+        val best = restarted.reader.getBestBlockNumber.toInt
+        best should ((be >= 6).and(be < lastBlock))
+        setup.dbContent shouldBe referenceContent(best)
+        restarted.importBatch(chain.drop(best)) shouldBe a[ExtendedCurrentBestBranch]
+        setup.dbContent shouldBe referenceContent(lastBlock)
+      }
+    }
+  }
+
+  /** `block` with a state root its transactions do not leave. The execution of this spec checks no root, so nothing
+    * before the state's own commit can tell.
+    */
+  private def withFalseRoot(block: Block): Block =
+    val forged = block.copy(header = block.header.copy(stateRoot = TrieRoot(kec256(ByteString("no state has this")))))
+    plans(forged.hash.value) = plans(block.hash.value)
+    forged
+
+  "A block with a false state root that validation let through" should
+    "be refused where it would extend the head: nothing is stored, and it is not called invalid" taggedAs (
+      UnitTest,
+      DatabaseTest,
+      ConsensusTest
+    ) in (new Setup:
+      val node: Node = started()
+      node.importEach(chain.take(6))
+      val before: Map[Seq[Byte], Seq[Byte]] = dbContent
+      val forged: Block = withFalseRoot(chain(6))
+      // no verdict on the block is returned, which is what a caller would blame a peer or answer INVALID by
+      (the[IllegalStateException] thrownBy node.importBatch(List(forged))).getMessage should
+        include("are not what a block does to the state of")
+      dbContent shouldBe before
+      node.reader.getBestBlock.map(_.hash) shouldBe Some(chain(5).hash)
+      node.assertNothingOf(forged)
+      // and the honest block goes in after it
+      node.importBatch(chain.drop(6)) shouldBe a[ExtendedCurrentBestBranch]
+      dbContent shouldBe referenceContent(lastBlock)
+    )
+
+  it should "be refused where a payload beside the head brings it: nothing is stored, and it is not called invalid" taggedAs (
+    UnitTest,
+    DatabaseTest,
+    ConsensusTest
+  ) in new Setup:
+    val node: Node = started()
+    node.importEach(chain.take(6))
+    val before: Map[Seq[Byte], Seq[Byte]] = dbContent
+    val forged: Block = withFalseRoot(child(chain(4), Seq(9 -> "sibling")))
+    // what `engine_newPayload` executes a payload by: a throw is no verdict, where a Left would be INVALID
+    (the[IllegalStateException] thrownBy node.execution.executeAndValidateBlockFull(forged)).getMessage should
+      include("are not what a block does to the state of")
+    dbContent shouldBe before
+    node.reader.getBestBlock.map(_.hash) shouldBe Some(chain(5).hash)
+    node.reader.getBlockByHash(forged.hash) shouldBe None
+    node.state.stateAvailable(BlockRef(forged.hash.value, forged.number.value, forged.header.stateRoot.value)) shouldBe
+      false
+
+  it should "be refused where a heavier branch brings it: the head stays, and what is left of it is not trusted" taggedAs (
+    UnitTest,
+    DatabaseTest,
+    ConsensusTest
+  ) in new Setup:
+    val node: Node = started()
+    node.importEach(chain.take(6))
+    val before: Map[Seq[Byte], Seq[Byte]] = dbContent
+    val head: Map[Int, Option[ByteString]] = node.readWholeState(chain(5))
+    val forged: Block = withFalseRoot(child(chain(4), Seq(9 -> "sibling"), heavy(12)))
+    def refused(): Unit =
+      (the[IllegalStateException] thrownBy node.importBatch(List(forged))).getMessage should
+        include("are not what a block does to the state of")
+    refused()
+    // A block executed apart has its records stored by its hash before its state (`BlockExecution`): those are left,
+    // and nothing else, not one byte of what was there before, no index entry and no state.
+    val after: Map[Seq[Byte], Seq[Byte]] = dbContent
+    after.filter((k, _) => before.contains(k)) shouldBe before
+    (after.keySet -- before.keySet).map(_.tail) shouldBe Set(forged.hash.value.toSeq)
+    node.reader.getCanonicalHashByNumber(forged.number.value) shouldBe Some(chain(5).hash)
+    node.state.stateAvailable(BlockRef(forged.hash.value, forged.number.value, forged.header.stateRoot.value)) shouldBe
+      false
+    node.reader.getBestBlock.map(_.hash) shouldBe Some(chain(5).hash)
+    node.readWholeState(chain(5)) shouldBe head
+    // presented again it is executed again, and refused again: its records vouch for nothing
+    refused()
+    dbContent shouldBe after
 
   "A shorter-heavier reorg that writes the same bytes as the block it replaces" should
     "keep them, across a restart" taggedAs (

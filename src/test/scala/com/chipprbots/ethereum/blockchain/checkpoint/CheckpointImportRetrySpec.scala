@@ -11,6 +11,8 @@ import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter.BadForma
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointUnifiedKit.*
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointV2ImportKit.positionsOf
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointV2ImportKit.trustOf
+import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant
+import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant.AtSnapStart
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.domain.appstate.BlockInfo
@@ -66,6 +68,24 @@ class CheckpointImportRetrySpec extends AnyWordSpec with Matchers with EitherVal
       d.appState.getCheckpointImportInProgress() shouldBe None
       d.appState.isSnapSyncDone() shouldBe false
       d.appState.getBestBlockInfo() shouldBe BlockInfo(d.genesisRef.hash, 0)
+    }
+
+    "leave a datadir a SNAP start takes for an empty one, and not for an interrupted import" taggedAs UnitTest in {
+      val d = fresh()
+      // as the genesis write says it on a node
+      d.appState.markDatadirCreatedUnderInvariant().commit()
+      d.importBytes(badCrc, trustA).left.value shouldBe a[BadFormat]
+      val rowsAtStart = d.rows.isEmpty
+      HealInvariant.atSnapStart(d.appState, Some(d.rows), canHold = true) shouldBe AtSnapStart.StampedEmpty
+      withClue("the stamp vouches for no row of the import: ")(rowsAtStart shouldBe true)
+      d.appState.getSnapCodeScanOwed() shouldBe None
+
+      // where the import was killed and not refused, its rows and its key are there: that is not an empty datadir
+      val killed = fresh()
+      killed.appState.markDatadirCreatedUnderInvariant().commit()
+      killed.appState.beginCheckpointImport(tipA.stateRoot.value, 1L, Some(idA)).commit()
+      killed.rows.writeAccountNode(Array[Byte](4), Array[Byte](1, 2, 3))
+      HealInvariant.atSnapStart(killed.appState, Some(killed.rows), canHold = true) shouldBe a[AtSnapStart.PreInvariant]
     }
 
     "not be imported again on a restart, and a SNAP run in progress is not wiped" taggedAs UnitTest in {
