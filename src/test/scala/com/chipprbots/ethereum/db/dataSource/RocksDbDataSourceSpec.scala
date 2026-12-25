@@ -1,6 +1,7 @@
 package com.chipprbots.ethereum.db.dataSource
 
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.file.Files
 
@@ -9,6 +10,7 @@ import scala.concurrent.Await
 import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 import scala.concurrent.duration.*
+import scala.util.Try
 
 import org.rocksdb.RocksDB
 import org.scalatest.flatspec.AnyFlatSpec
@@ -17,6 +19,7 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.db.dataSource.DataSource.Key
 import com.chipprbots.ethereum.db.dataSource.DataSource.Value
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource.RocksDbDataSourceClosedException
+import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource.RocksDbDataSourceException
 import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.testing.Tags.*
 
@@ -139,6 +142,53 @@ class RocksDbDataSourceSpec extends AnyFlatSpec with Matchers:
       val filled = misses
       reader.multiGetOptimized(Ns, keys)
       misses shouldBe filled
+    finally reader.destroy()
+  }
+
+  // B-1093: `multiGetAsList` answers null, with no exception, for a key whose read failed.
+  "A batched read of a corrupt block" should "fail as the single-key read does, never answer 'absent' (B-1093)" taggedAs (
+    UnitTest,
+    DatabaseTest
+  ) in withTempDir { dbPath =>
+    val cfg = config(dbPath, statisticsEnabled = false)
+    val writer = RocksDbDataSource(cfg, Namespaces.nsSeq)
+    writer.update(Seq(DataSourceUpdate(Ns, Nil, (0 until N).map(i => key(i % 256) -> value(i % 256)))))
+    writer.flushAll() // close() leaves WAL-backed memtables unflushed, and only a block of an SST file can be damaged
+    writer.close()
+
+    val ssts = new File(dbPath).listFiles().filter(_.getName.endsWith(".sst"))
+    ssts should not be empty
+    // The data blocks come first in the file, the index and footer last: damage lands in the first data block.
+    ssts.foreach { sst =>
+      val file = new RandomAccessFile(sst, "rw")
+      try
+        file.seek(16)
+        val byte = file.read()
+        file.seek(16)
+        file.write(byte ^ 0xff)
+      finally file.close()
+    }
+
+    val reader = RocksDbDataSource(cfg, Namespaces.nsSeq)
+    try
+      val all = (0 until 256).map(i => key(i).toArray)
+      val (unreadable, readable) = all.partition(k => Try(reader.getOptimized(Ns, k)).isFailure)
+      withClue("the single-key read fails for the damaged block, and only for it: ") {
+        unreadable should not be empty
+        readable should not be empty
+      }
+      val absent = Array.fill[Byte](31)(1) :+ 2.toByte
+
+      for keys <- Seq(Seq(unreadable.head), Seq(readable.head, absent, unreadable.head)) do
+        a[RocksDbDataSourceException] should be thrownBy reader.multiGetOptimized(Ns, keys)
+        a[RocksDbDataSourceException] should be thrownBy reader.multiGetOptimizedNoFill(Ns, keys)
+
+      // The control: beside the damage, present keys answer and an absent one is still `None`.
+      val intact = Seq(readable.head, absent, readable.last)
+      val expected = intact.map(k => reader.getOptimized(Ns, k).map(_.toSeq))
+      expected(1) shouldBe None
+      reader.multiGetOptimized(Ns, intact).map(_.map(_.toSeq)) shouldBe expected
+      reader.multiGetOptimizedNoFill(Ns, intact).map(_.map(_.toSeq)) shouldBe expected
     finally reader.destroy()
   }
 
