@@ -3046,21 +3046,22 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
   it should "be left for the head followed last by a fork choice to a head engine_newPayload found invalid" taggedAs
     (UnitTest, ConsensusTest) in {
       val on = new Node
-      val chain = blocks.take(39)
-      val ours = blocks.slice(39, 41) // 40 and 41
+      val chain = blocks.take(37)
+      val ours = blocks.slice(37, 43) // 38 to 43
       (chain ++ ours).foreach(on.imports)
       val recovery = new on.Recovery(maxBlocks = 1, maxAdopted = 2, catchUp = 30)
       val (newPayload, choose) = recoveringEngine(on, recovery)
       val theirs = siblingOf(ours.head)
       newPayload(theirs).status shouldBe PayloadStatus.Valid
       statusOf(choose(theirs)) shouldBe PayloadStatus.Valid
-      on.records.dropRedo(41, ours.last.header.hash.value)
-      val bad = blocks(41).pipe(b => b.copy(header = b.header.copy(stateRoot = TrieRoot.Empty)))
-      on.writer.storeBlockByHashOnly(bad).commit()
-      // the step that executes 41, whose record is gone, leaves the head on it, the invalid block's parent
-      statusOf(choose(bad)) shouldBe PayloadStatus.Syncing
+      on.records.dropRedo(43, ours.last.header.hash.value)
+      val bad = blocks(43).pipe(b => b.copy(header = b.header.copy(stateRoot = TrieRoot.Empty)))
+      // the step that executes 43, whose record is gone, leaves the head on it
+      statusOf(choose(ours.last)) shouldBe PayloadStatus.Syncing
       recovery.outcomes shouldBe Seq(StateRecovery.Outcome.Adopted(1))
       on.holds(ours.last.header, chain ++ ours)
+      // the consensus client goes on to the block above it, which it names before it sends it
+      statusOf(choose(bad)) shouldBe PayloadStatus.Syncing
       val status = newPayload(bad)
       status.status shouldBe PayloadStatus.Invalid
       status.latestValidHash shouldBe Some(ours.last.header.hash.value)

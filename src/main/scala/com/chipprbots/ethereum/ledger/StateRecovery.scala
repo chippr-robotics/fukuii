@@ -182,6 +182,33 @@ class StateRecovery(
                     ticket.finish(outcome)
                     ticket
 
+  /** For a fork choice that names `head`, known to be invalid already (B-1147): nothing is asked for, and the head may
+    * have been left on the valid part of its chain by a step before `engine_newPayload`, or the import path, found the
+    * invalid block. It goes back as after a recovery that finds one ([[backToTheFollowedHead]]), on the calling thread,
+    * which may block; only from `latestValid`, the last valid block of `head`'s chain, or a block below it on that
+    * chain. The head may stand elsewhere for a reason of its own (a branch the import path follows): it is left there.
+    *
+    * Nothing is done while a fork choice's recovery is under way, which ends with the head where it is to be, nor under
+    * the fence, a reset or a stop: the requests' read lock is held, so none of those begins before the move ends.
+    */
+  def backFromInvalid(head: ByteString, latestValid: ByteString, sink: Sink): Unit =
+    taking.readLock().lock()
+    try
+      val underWay = running.keySet.stream.anyMatch((_, authority) => authority == Authority.ForkChoice)
+      if !refusesRequests && !underWay then
+        backToTheFollowedHead(head, sink, onlyFrom = leadsUpTo(_, latestValid, maxCatchUp))
+    finally taking.readLock().unlock()
+
+  /** Whether `at` is the block `tip` names or one below it on its chain, no more than `reach` blocks. */
+  @tailrec
+  private def leadsUpTo(at: BlockRef, tip: ByteString, reach: Int): Boolean =
+    if tip == at.hash then true
+    else if reach == 0 then false
+    else
+      reader.getBlockHeaderByHash(BlockHash(tip)) match
+        case Some(header) if header.number.value > at.number => leadsUpTo(at, header.parentHash.value, reach - 1)
+        case _                                               => false
+
   /** How many stored blocks a fork choice's recovery of `head` would execute again, when it would execute them as
     * forward layers, no more than [[maxBlocks]] with the layers they stand on, and commit nothing in place: the
     * recoveries short enough for the Engine API to wait for (B-1139). `None` for any other: a chain longer than that,
@@ -778,8 +805,9 @@ class StateRecovery(
     *     invalid on the way, or a fault of this node, leaves the head at the last block committed, which is the last
     *     valid block of the chain: after a hand-off there is no head the consensus client validated to go back to, and
     *     the blocks under the head cannot be undone below the block the state began at (beacon). Where there is one,
-    *     and the head is not on its chain, it is gone back to ([[backToTheFollowedHead]]). The invalid block and what
-    *     stands on it are handed to the [[Sink]], as ever;
+    *     and the head is not on its chain, it is gone back to after an invalid block ([[backToTheFollowedHead]]), and
+    *     not after a fault: the chain is no extension of that head, and may be too long to be adopted from there once
+    *     the fault is gone (B-1147). The invalid block and what stands on it are handed to the [[Sink]], as ever;
     *   - '''the bodies are read a chunk at a time''': thousands of blocks at once do not fit a heap.
     *
     * It stops when the consensus client names a head that the chain does not lead to, or the node stops; what was
@@ -1022,8 +1050,15 @@ class StateRecovery(
     * the head is left where it is: at the last valid block. So it is when another head is named meanwhile, whose fork
     * choice moves it: looked at after the head is read, so that a move that began since finds the head elsewhere, and
     * [[moveBack]] is refused.
+    *
+    * @param onlyFrom
+    *   the blocks the head goes back from
     */
-  private def backToTheFollowedHead(head: ByteString, sink: Sink): Unit =
+  private def backToTheFollowedHead(
+      head: ByteString,
+      sink: Sink,
+      onlyFrom: BlockRef => Boolean = _ => true
+  ): Unit =
     val leftOn = state.anchor
     val noOtherIsNamed = stillAsked(head, sink) || sink.requestedHead.forall { requested =>
       sink.followedHead.contains(requested) || reader.getBlockHeaderByHash(BlockHash(requested)).isEmpty
@@ -1034,7 +1069,7 @@ class StateRecovery(
         !reader.getCanonicalHashByNumber(followed.number.value).contains(followed.hash)
       }
     }
-    if !closed && noOtherIsNamed && leftIt then
+    if !closed && noOtherIsNamed && leftIt && leftOn.exists(onlyFrom) then
       log.info(
         s"[STATE-RECOVERY] Head ${hex(head)} is invalid, and the head was left on its chain at " +
           s"${leftOn.fold("no block")(_.show)}: it goes back to the head followed last"
