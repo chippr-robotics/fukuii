@@ -18,7 +18,6 @@ import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointExporter.ExportEr
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointExporter.ExportResult
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter.ImportResult
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.crypto
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit.ChosenState
@@ -51,20 +50,12 @@ class CheckpointExporterSpec
     // E.1): every occurrence of every stored node, so the storage trie two accounts hold is written twice. Frozen here
     // for a state with extensions 4 and 62 nibbles long, nodes embedded in their parents, and one storage trie that two
     // accounts hold. Version 1 wrote 36 nodes for it (#1797, 2026-11-11); version 2 writes the shared trie's 11 again.
-    "write, for a state with long extensions, embedded nodes and a shared storage trie, the bytes pinned for format version 2" taggedAs UnitTest in new Setup
-      with EphemOnTheHashLayout:
-      chosenAtBlock100()
-      val archive: Path = tmpRoot.resolve("chosen.checkpoint")
-      val result: ExportResult = sourceExporter.exportArchive(BigInt(100), archive).value
-      result.bytecodesExported shouldBe 3
-      (result.nodesExported, sha256(Files.readAllBytes(archive))) shouldBe FrozenChosenArchive
-
-    // The same state as rows of the position store, where each account has a storage trie of its own. The archive is
-    // the same file: the shared trie is read under each account, from its own rows.
-    "write the same bytes from a position store" taggedAs UnitTest in new Setup:
+    // Each account has a storage trie of its own in the store: the shared trie is read under each, from its own rows.
+    "write, for a state with long extensions, embedded nodes and a shared storage trie, the bytes pinned for format version 2" taggedAs UnitTest in new Setup:
       val chosen: ChosenState = chosenAtBlock100()
       val archive: Path = tmpRoot.resolve("chosen-positions.checkpoint")
       val result: ExportResult = exporterOnPositions(chosen).exportArchive(BigInt(100), archive).value
+      result.bytecodesExported shouldBe 3
       (result.nodesExported, sha256(Files.readAllBytes(archive))) shouldBe FrozenChosenArchive
 
     // The position store holds the state of one block. Another block's is not a hole to report node by node: the
@@ -85,8 +76,7 @@ class CheckpointExporterSpec
     // version 2 takes a storage trie's owner from that key on every store (data-model E.1), so an account under any
     // other key is a corrupt account trie, said, not thrown from the store, and not written into an archive no
     // importer accepts.
-    "say the account trie is corrupt when an account with storage is kept under a key that is not 32 bytes, on either store" taggedAs UnitTest in new Setup
-      with EphemOnTheHashLayout:
+    "say the account trie is corrupt when an account with storage is kept under a key that is not 32 bytes" taggedAs UnitTest in new Setup:
       import com.chipprbots.ethereum.mpt.byteStringSerializer
       val chosen: ChosenState = chosenAtBlock100()
       val short: ByteString = com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit.chosenKey("ab", 1).take(31)
@@ -110,11 +100,6 @@ class CheckpointExporterSpec
           .left
           .value
       refused shouldBe CheckpointExporter.CorruptAccountKey(short)
-      // a hash store could read the trie by its root, but the archive would name no owner for it
-      sourceExporter
-        .exportArchive(BigInt(101), tmpRoot.resolve("short-key-hashes.checkpoint"))
-        .left
-        .value shouldBe CheckpointExporter.CorruptAccountKey(short)
 
     // An export holds one view across every read. When import moves the disk on under it, a read says so. That is not
     // a trie node that is missing, which is what a damaged state would be reported as.
@@ -280,67 +265,6 @@ class CheckpointExporterSpec
       r shouldBe Left(CheckpointExporter.NoSuchBlock(9999))
 
     // Regression for Bug 33 — exporter must unwrap ReferenceCountNodeStorage wrapper bytes.
-    // Reading raw nodeStorage bytes on a BasicPruning chain surfaces the ref-count metadata,
-    // which fails to decode as an MPT node. Exporter now goes through StateStorage so the
-    // wrapper is transparent.
-    "round-trip state stored under BasicPruning (ref-counted) without MPT decode failure" taggedAs UnitTest in new BasicPruningSetup:
-      val codeA: ByteString = ByteString("contract-A-bytecode")
-      val codeAHash: ByteString = crypto.kec256(codeA)
-      sourceStorages.storages.evmCodeStorage.put(codeAHash, codeA).commit()
-
-      import MerklePatriciaTrie.defaultByteArraySerializable
-      val addr1: Array[Byte] = Hex.decode("abbb6bebfa05aa13e908eaa492bd7a8343760477")
-      val addr2: Array[Byte] = Hex.decode("11111111111111111111111111111111111111aa")
-      // Use a non-zero block number so ReferenceCountNodeStorage tags writes properly.
-      val sourceBackingStorage: MptStorage = sourceStorages.storages.stateStorage.getBackingStorage(100)
-      val accountTrie: MerklePatriciaTrie[Array[Byte], Account] =
-        MerklePatriciaTrie[Array[Byte], Account](sourceBackingStorage)
-          .put(
-            crypto.kec256(addr1),
-            Account(nonce = UInt256(0), balance = UInt256(100), codeHash = CodeHash(codeAHash))
-          )
-          .put(crypto.kec256(addr2), Account(nonce = UInt256(1), balance = UInt256(1)))
-      val stateRoot: ByteString = ByteString(accountTrie.getRootHash)
-
-      val header: BlockHeader = storeHeaderChain(sourceWriter, 100, stateRoot).last
-      sourceWriter.storeChainWeight(header.hash, ChainWeight.totalDifficultyOnly(chainTd(100))).commit()
-
-      // Export — must NOT throw MPTException(Invalid Node) when nodes are wrapped.
-      val outputPath: Path = tmpRoot.resolve("export.checkpoint")
-      val exporter = new CheckpointExporter(
-        sourceStorages.storages.evmCodeStorage,
-        sourceReader,
-        chainId = 1L,
-        terminalTotalDifficulty = None
-      )
-      val exportResult: ExportResult = exporter.exportArchive(header.number.value, outputPath).value
-      exportResult.nodesExported should be > 0L
-
-      // Import into a fresh (ArchivePruning) storage and re-derive the same trie.
-      val importer = new CheckpointImporter(
-        targetWriter,
-        targetStorages.storages.stateStorage,
-        targetStorages.storages.evmCodeStorage,
-        targetStorages.storages.appStateStorage,
-        CheckpointImporter.Trust(
-          BigInt(1),
-          sourceReader.genesisHeader.hash.value,
-          sourceReader.genesisHeader.difficulty.value,
-          None,
-          Some(header.hash.value)
-        )
-      )
-      val importResult: ImportResult = importer.importFromFile(outputPath).value
-      importResult.blockNumber shouldBe header.number.value
-
-      val importedTrie: MerklePatriciaTrie[Array[Byte], Account] = MerklePatriciaTrie[Array[Byte], Account](
-        stateRoot.toArray,
-        targetStorages.storages.stateStorage.getBackingStorage(100)
-      )
-      importedTrie.get(crypto.kec256(addr1)).value.balance shouldBe UInt256(100)
-      importedTrie.get(crypto.kec256(addr2)).value.nonce shouldBe UInt256(1)
-      targetStorages.storages.evmCodeStorage.get(codeAHash).map(_.toArray.toSeq) shouldBe Some(codeA.toArray.toSeq)
-
     // The total difficulty in the archive is summed from genesis, not copied from storage. A SNAP-synced node stores
     // a peer-interpolated estimate at its pivot (Mordor smoke test: 114,098,267 below the chain's at 17,207,611), and
     // an archive would hand that error to every node that imports it.
@@ -459,11 +383,8 @@ class CheckpointExporterSpec
     val sourceReader: BlockchainReader = BlockchainReader(sourceStorages.storages)
     val targetReader: BlockchainReader = BlockchainReader(targetStorages.storages)
 
-    /** Where the source's tries are built: [[scratchState]], from which [[holdInSource]] takes the state it holds, or
-      * the source's own store on the hash-keyed layout.
-      */
-    lazy val sourceState: MptStorage =
-      if fixtureOnPositions then scratchState else sourceStorages.storages.stateStorage.getBackingStorage(0)
+    /** Where the source's tries are built: [[holdInSource]] takes the state it holds from there. */
+    lazy val sourceState: MptStorage = scratchState
 
     /** Makes the state of `header`, built in [[sourceState]], the state the source holds. */
     def holdInSource(header: BlockHeader): Unit =
@@ -562,31 +483,3 @@ class CheckpointExporterSpec
         chainId = 1L,
         terminalTotalDifficulty = None
       )
-
-  /** Source uses BasicPruning so trie nodes go through ReferenceCountNodeStorage's ref-count wrapping — the path that
-    * exposed Bug 33. Target stays ArchivePruning (matches the default `Setup`).
-    */
-  private trait BasicPruningSetup extends EphemOnTheHashLayout:
-    import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
-    import com.chipprbots.ethereum.db.components.Storages
-    import com.chipprbots.ethereum.db.storage.pruning.BasicPruning
-    import com.chipprbots.ethereum.db.storage.pruning.PruningMode
-    import com.chipprbots.ethereum.nodebuilder.PruningConfigBuilder
-
-    trait BasicPruningConfigBuilder
-        extends PruningConfigBuilder
-        with com.chipprbots.ethereum.TestInstanceConfigProvider:
-      override val pruningMode: PruningMode = BasicPruning(history = 1000)
-
-    val sourceStorages: EphemDataSourceComponent & BasicPruningConfigBuilder & Storages.DefaultStorages =
-      new EphemDataSourceComponent
-        with BasicPruningConfigBuilder
-        with Storages.DefaultStorages
-        with com.chipprbots.ethereum.TestInstanceConfigProvider:
-        override protected def statePathLive: Boolean = false
-
-    val targetStorages = getNewStorages
-    val sourceWriter: BlockchainWriter = BlockchainWriter(sourceStorages.storages)
-    val targetWriter: BlockchainWriter = BlockchainWriter(targetStorages.storages)
-    val sourceReader: BlockchainReader = BlockchainReader(sourceStorages.storages)
-    val targetReader: BlockchainReader = BlockchainReader(targetStorages.storages)

@@ -255,7 +255,7 @@ class CheckpointV2RefusalSpec extends AnyWordSpec with Matchers with EitherValue
       val account = Nodes.leaf(Nodes.key("tiny"), Nodes.account(storageRoot = Nodes.hash(tiny)))
       val (whole, trust) = crafted(Nodes.hash(account), Seq(account, tiny))
       val target = imports(whole, trust)
-      target.storages.storages.nodeStorage.get(Nodes.hash(tiny)).map(_.toSeq) shouldBe Some(tiny.toSeq)
+      importedRows(target).collect { case (Some(_), rows) => rows.values.toSeq } shouldBe Seq(Seq(ByteString(tiny)))
       refusedAfterWrites(crafted(Nodes.hash(account), Seq(account))._1, trust) match
         case Assertion(n, _) => n shouldBe 5
         case other           => fail(s"not the fifth assertion: $other")
