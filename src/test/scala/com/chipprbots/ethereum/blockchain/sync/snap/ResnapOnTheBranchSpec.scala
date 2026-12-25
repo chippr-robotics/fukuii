@@ -18,11 +18,16 @@ import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.db.storage.AppStateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.EscalationKind
+import com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranch
 import com.chipprbots.ethereum.db.storage.pathstate.PivotOnBranch
+import com.chipprbots.ethereum.db.storage.pathstate.StateEscalation
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.ChainWeight
+import com.chipprbots.ethereum.domain.TrieRoot
+import com.chipprbots.ethereum.domain.appstate.BlockInfo
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.RemoteStatus
@@ -45,9 +50,13 @@ import com.chipprbots.ethereum.testing.Tags.*
   *
   * The controller holds the sync to the branch ([[AppStateStorage.holdTheSyncToTheBranch]], what `resnapNow` writes for
   * a stuck that names one); the real header download then runs against two peers, one on each chain, through the wire
-  * protocol; and the hand-off clears the index above the pivot
-  * ([[com.chipprbots.ethereum.db.storage.pathstate.SyncHandoff.commit]]). The index from the common block to the pivot
-  * must then name the heavier chain's blocks, and nothing of this node's old chain may be left in it.
+  * protocol. The index from the common block to the pivot must then name the heavier chain's blocks.
+  *
+  * On a node the sync begins with the clear of an escalation
+  * ([[com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage.clearForResync]]) and ends with the hand-off
+  * ([[com.chipprbots.ethereum.db.storage.pathstate.SyncHandoff.commit]]). Each clears a part of the index: the clear
+  * what this node's chain has above the common block, the hand-off what a higher pivot left above its own. The case
+  * that runs both asserts that nothing of the old chain is left at any height.
   *
   * Driven with the parent-link-only check: a second chain of real Mordor seals cannot be mined in a test, and the parts
   * this exercises (the branch's gate, the cursor, the parent links and the index) do not depend on the check. What a
@@ -67,12 +76,16 @@ class ResnapOnTheBranchSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
   /** This node's chain: real Mordor headers 1..90. */
   private val ours: IndexedSeq[BlockHeader] = fromGenesis.slice(1, 91)
 
+  /** The state root of the pivot: one that [[PlacedRoots]] can place, for the hand-off to find. */
+  private val pivotRoot: ByteString = PlacedRoots.root(7)
+
   /** The heavier chain: this node's up to the common block, then its own blocks 21..75. */
   private val theirs: IndexedSeq[BlockHeader] =
     val above = fromGenesis
       .slice(common.toInt + 1, 76)
       .scanLeft(fromGenesis(common.toInt)) { (parent, header) =>
-        header.copy(parentHash = parent.hash, extraData = ByteString("the heavier chain"))
+        val root = if header.number.value == pivot then TrieRoot(pivotRoot) else header.stateRoot
+        header.copy(parentHash = parent.hash, extraData = ByteString("the heavier chain"), stateRoot = root)
       }
       .tail
     fromGenesis.slice(1, common.toInt + 1) ++ above
@@ -85,8 +98,19 @@ class ResnapOnTheBranchSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
   private def hashAt(rig: Rig, height: BigInt): Option[ByteString] =
     rig.storage.blockchainReader.getCanonicalHashByNumber(height).map(_.value)
 
+  /** What was written before the sync starts. */
+  private enum Begun:
+    /** Nothing: the sync is bound to no branch. */
+    case Unbound
+
+    /** The hold to the branch, with nothing deleted. */
+    case Held
+
+    /** The clear of an escalation for the branch, as a node's escalation runs it. */
+    case Cleared
+
   final private class Rig(
-      holdToTheBranch: Boolean,
+      begun: Begun,
       val storage: EphemBlockchainTestSetup = new EphemBlockchainTestSetup {}
   ):
     val appState: AppStateStorage = storage.storagesInstance.storages.appStateStorage
@@ -111,14 +135,25 @@ class ResnapOnTheBranchSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
     }: Unit
     appState.putBackfillBestHeader(40).and(appState.putBackfillBestHeaderHash(ours(39).hash.value)).commit()
 
-    // What SyncController.resnapNow writes before the re-SNAP starts, for a stuck that names the branch (B-351).
-    if holdToTheBranch then
-      appState
-        .holdTheSyncToTheBranch(
-          PivotOnBranch(common + 1, theirs(common.toInt).hash.value),
-          height => hashAt(this, height)
+    begun match
+      case Begun.Unbound => ()
+      case Begun.Held    =>
+        // What SyncController.resnapNow writes before the re-SNAP starts, for a stuck that names the branch (B-351).
+        appState
+          .holdTheSyncToTheBranch(
+            PivotOnBranch(common + 1, theirs(common.toInt).hash.value),
+            height => hashAt(this, height)
+          )
+          .commitSync()
+      case Begun.Cleared =>
+        val head = ours.last
+        appState.putBestBlockInfo(BlockInfo(head.hash.value, head.number.value)).commit()
+        storage.storagesInstance.storages.pathStateStorage.get.clearForResync(
+          genesis.hash.value,
+          atMillis = 1L,
+          Some(StateEscalation(1L, EscalationKind.Unreachable, head.hash.value, head.number.value)),
+          Some(GivenUpBranch(common + 1, theirs(common.toInt).hash.value))
         )
-        .commitSync()
 
     val downloader: TypedActorRef[ChainDownloader.Command] = testKit.spawn(
       ChainDownloader(
@@ -180,12 +215,12 @@ class ResnapOnTheBranchSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
             case other => fail(s"expected a header request, got $other")
           answered += 1
 
-  /** The sync held to the heavier chain's branch, its header download run to the pivot, and what is so of it on either
-    * layout: where the download went on from, the branch it is on, and the index it wrote from the genesis to the
+  /** The sync held to the heavier chain's branch, its header download run to the pivot, and what is so of it however it
+    * was begun: where the download went on from, the branch it is on, and the index it wrote from the genesis to the
     * pivot.
     */
-  private def downloadedOnTheBranch(storage: EphemBlockchainTestSetup): Rig =
-    val rig = new Rig(holdToTheBranch = true, storage)
+  private def downloadedOnTheBranch(storage: EphemBlockchainTestSetup, begun: Begun): Rig =
+    val rig = new Rig(begun, storage)
     withClue("the download goes on from the common block, not from the cursor at 40 on the chain left: ") {
       rig.appState.getBackfillBestHeader() shouldBe common
       rig.appState.getBackfillBestHeaderHash() shouldBe Some(fromGenesis(common.toInt).hash.value)
@@ -203,16 +238,50 @@ class ResnapOnTheBranchSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
       (common + 1 to pivot).foreach(n => hashAt(rig, n) shouldBe Some(theirs(n.toInt - 1).hash.value))
     }
 
-  // On the unified layout this is the sync that follows an escalation for a branch (B-307). What the hand-off then does
-  // with the index above the pivot is `SyncHandoff.commit`'s: SyncHandoffSpec.
   "A SNAP re-sync for a heavier chain below the fork recovery's floor" should "download the heavier chain from the common block to the pivot, on the unified layout (B-351, B-307)" taggedAs (
     UnitTest,
     SyncTest
   ) in {
     val storage = new EphemBlockchainTestSetup {}
     storage.blockchainWriter.holdsStateInPlace shouldBe true
-    val rig = downloadedOnTheBranch(storage)
+    val rig = downloadedOnTheBranch(storage, Begun.Held)
     testKit.stop(rig.downloader)
+  }
+
+  // The sync that follows an escalation for a branch (B-307), from its clear to its hand-off. Neither trims the whole
+  // index: the clear goes from the common block to the old head, and the hand-off above its pivot, up to the heights
+  // the sync recorded.
+  it should "leave nothing of the chain it left in the index, from the clear to the hand-off (B-351)" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in {
+    val storage = new EphemBlockchainTestSetup {}
+    val handOff = UnifiedHandOff.over(storage)
+    val rig = downloadedOnTheBranch(storage, Begun.Cleared)
+    testKit.stop(rig.downloader)
+    withClue("the clear took this node's chain off the index to its old head, above the pivot too: ") {
+      (pivot + 1 to ours.last.number.value).filter(n => hashAt(rig, n).isDefined) shouldBe empty
+    }
+    // a pivot this sync took first, higher on the heavier chain, left its header and its place in the index
+    val higher = theirs.last
+    storage.blockchainWriter.storeBlockHeader(higher).and(rig.appState.putSnapSyncBootstrapTarget(75)).commit()
+    hashAt(rig, 75) shouldBe Some(higher.hash.value)
+
+    PlacedRoots.place(storage.storagesInstance.storages.flatSlotStorage.dataSource, pivotRoot)
+    val at = theirs(pivot.toInt - 1)
+    handOff.commit(
+      at,
+      ChainWeight.totalDifficultyOnly(1),
+      storageRecoveryDone = true,
+      bytecodeRecoveryDone = true,
+      cleanDecision = true
+    ): Unit
+
+    rig.appState.getBestBlockInfo() shouldBe BlockInfo(at.hash.value, pivot)
+    indexIsTheBranchToThePivot(rig)
+    withClue("above the pivot, no entry at all: ") {
+      (pivot + 1 to ours.last.number.value).filter(n => hashAt(rig, n).isDefined) shouldBe empty
+    }
   }
 
   // What B-351 found: the header download alone follows whichever chain continues the tip it remembers. From the cursor
@@ -223,7 +292,7 @@ class ResnapOnTheBranchSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
     UnitTest,
     SyncTest
   ) in {
-    val rig = new Rig(holdToTheBranch = false)
+    val rig = new Rig(Begun.Unbound)
     rig.serve(requests = 40)
     rig.appState.getBackfillBestHeader() shouldBe pivot
     (common + 1 to pivot).foreach(n => hashAt(rig, n) shouldBe Some(ours(n.toInt - 1).hash.value))
