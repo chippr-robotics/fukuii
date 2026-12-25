@@ -17,6 +17,7 @@ import com.chipprbots.ethereum.consensus.ReorgStateHandler
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.*
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.components.HashLayoutStorages
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.storage.ReferenceCountNodeStorage
 import com.chipprbots.ethereum.db.storage.ReferenceCountedStateStorage
@@ -62,7 +63,7 @@ class EngineReorgRefCountSpec extends AnyFlatSpec with Matchers:
         : BasicPruningBuilder & com.chipprbots.ethereum.db.components.DataSourceComponent & Storages.DefaultStorages =
       new com.chipprbots.ethereum.db.components.EphemDataSourceComponent
         with BasicPruningBuilder
-        with Storages.DefaultStorages
+        with HashLayoutStorages
         with com.chipprbots.ethereum.TestInstanceConfigProvider
     val bs = comp.storages
     bs.appStateStorage.markRefCountsExact().commit() // #1692: a fresh datadir, as the genesis load stamps it

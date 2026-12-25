@@ -16,7 +16,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.*
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.SyncController
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol.Status.Progress
@@ -147,11 +147,11 @@ class EthServiceSpec
 
   it should "execute call and return a value" taggedAs (UnitTest, RPCTest) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     val worldStateProxy: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       ByteString.empty,
@@ -181,8 +181,10 @@ class EthServiceSpec
     UnitTest,
     RPCTest
   ) in new TestSetup:
-    blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    // its state is the empty one, which the node holds
+    val headBlock: Block =
+      blockToRequest.copy(header = blockToRequest.header.copy(stateRoot = TrieRoot(BlockHeader.EmptyMpt)))
+    holdState(headBlock)
     val tx: TxArgs = TxArgs(
       from = Some(Address("0xda714fe079751fa7a1ad80b76571ea6ec52a446c")),
       to = Some(Address("0xabbb6bebfa05aa13e908eaa492bd7a8343760477")),
@@ -197,7 +199,7 @@ class EthServiceSpec
       Left(JsonRpcError.InvalidParams("finalized block not available"))
 
     val forkChoice = new ForkChoiceManager(blockchainReader, blockchainWriter, blockchain)
-    val head = blockToRequest.hash.value
+    val head = headBlock.hash.value
     forkChoice.applyForkChoiceState(ForkChoiceState(head, head, head)) shouldBe Right(())
     val withForkChoice = new EthInfoService(
       blockchain,
@@ -214,7 +216,7 @@ class EthServiceSpec
     )
     val worldStateProxy: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       ByteString.empty,
@@ -239,7 +241,7 @@ class EthServiceSpec
     RPCTest
   ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
     val refused: String = "insufficient funds for transfer: address 0xdA714fE079751FA7a1aD80b76571EA6Ec52a446c"
     stxLedger.simulateCall.expects(*, *, *, *, *).returning(Left(StxLedger.CallPreCheckError(refused)))
     val tx: TxArgs = TxArgs(
@@ -259,7 +261,7 @@ class EthServiceSpec
     RPCTest
   ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
     val refused: String = "insufficient funds for transfer: address 0xdA714fE079751FA7a1aD80b76571EA6Ec52a446c"
     val cap: BigInt = CallTxBuilder.DefaultGasCap
     stxLedger.simulateCall
@@ -286,10 +288,10 @@ class EthServiceSpec
     RPCTest
   ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
     val world: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       ByteString.empty,
@@ -331,10 +333,10 @@ class EthServiceSpec
   // every precompile); eth_call answers it as any VM error, -32000 with no data.
   it should "report a failed precompile with go-ethereum's reason" taggedAs (UnitTest, RPCTest) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
     val world: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       ByteString.empty,
@@ -359,7 +361,7 @@ class EthServiceSpec
 
   it should "execute estimateGas and return a value" taggedAs (UnitTest, RPCTest) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
-    blockchainWriter.saveBestKnownBlocks(blockToRequest.hash, blockToRequest.number.value)
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
     // eth_estimateGas runs StxLedger.estimateCallGas (#1629 S3), which does the revert check at the ceiling and the
     // binary search itself.
@@ -379,7 +381,7 @@ class EthServiceSpec
     response.unsafeRunSync() shouldEqual Right(EstimateGasResponse(123))
 
   // NOTE TestSetup uses Ethash consensus; check `consensusConfig`.
-  class TestSetup(implicit system: ActorSystem) extends EphemOnTheHashLayout:
+  class TestSetup(implicit system: ActorSystem) extends EphemBlockchainTestSetup:
     val blockGenerator: PoWBlockGenerator = mock[PoWBlockGenerator]
     val appStateStorage: AppStateStorage = mock[AppStateStorage]
     val keyStore: KeyStore = mock[KeyStore]

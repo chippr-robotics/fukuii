@@ -18,7 +18,7 @@ import org.json4s.native.JsonMethods.parse
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.engine.EngineApiService
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.consensus.engine.PayloadAttributes
@@ -100,7 +100,7 @@ class TestingAmsterdamSpec extends AnyWordSpec with Matchers:
       )
     }
 
-  private trait Setup extends EphemOnTheHashLayout:
+  private trait Setup extends EphemBlockchainTestSetup:
 
     val config: BlockchainConfig = EestBlockchainReplay
       .configFor(blockchainConfig, "Amsterdam", ChainIdValue)
@@ -128,7 +128,8 @@ class TestingAmsterdamSpec extends AnyWordSpec with Matchers:
       blockchainWriter,
       blockExecution,
       new ForkChoiceManager(blockchainReader, blockchainWriter),
-      Some(pendingTxManager)
+      Some(pendingTxManager),
+      stateHeldInPlace = stateHeldAt
     )(using config, classicSystem.toTyped.scheduler)
 
     lazy val service = new TestingService(
@@ -137,13 +138,14 @@ class TestingAmsterdamSpec extends AnyWordSpec with Matchers:
       blockchainWriter,
       new ForkChoiceManager(blockchainReader, blockchainWriter),
       blockTopic = None,
-      gasLimitTarget = ConfiguredTarget
+      gasLimitTarget = ConfiguredTarget,
+      importInPlace = Some(TestingService.importInPlace(blockchainReader, blockExecution)(using config))
     )(using config)
 
     val genesis: Block =
       val empty = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(0),
+        scratchState,
         (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
         UInt256.Zero,
         ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -183,10 +185,7 @@ class TestingAmsterdamSpec extends AnyWordSpec with Matchers:
         )
       )
       Block(header, BlockBody(Nil, Nil, withdrawals = Some(Nil)))
-    blockchainWriter.storeBlock(genesis).commit()
-    blockchainWriter.storeReceipts(genesis.header.hash, Nil).commit()
-    blockchainWriter.storeChainWeight(genesis.header.hash, ChainWeight.zero).commit()
-    blockchainWriter.saveBestKnownBlocks(genesis.header.hash, 0)
+    holdState(genesis)
 
     /** The vectors' attributes: zero prevRandao, zero fee recipient, empty withdrawals, their beacon root. */
     def attrs(

@@ -23,7 +23,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.mining.MiningConfigs
 import com.chipprbots.ethereum.consensus.mining.TestMining
 import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGenerator
@@ -185,7 +185,7 @@ class GraphQLHttpRouteSpec extends AnyFlatSpec with Matchers with ScalatestRoute
     }
 
   // -------------------------------------------------------------------------
-  abstract class TestSetup(val graphQLEnabled: Boolean = true) extends EphemOnTheHashLayout:
+  abstract class TestSetup(val graphQLEnabled: Boolean = true) extends EphemBlockchainTestSetup:
 
     implicit override lazy val classicSystem: ActorSystem = GraphQLHttpRouteSpec.this.system
 
@@ -281,7 +281,7 @@ class GraphQLHttpRouteSpec extends AnyFlatSpec with Matchers with ScalatestRoute
     val block: Block = Block(Fixtures.Blocks.Block3125369.header, Fixtures.Blocks.Block3125369.body)
     val weight: ChainWeight = ChainWeight.totalDifficultyOnly(block.header.difficulty.value)
     blockchainWriter.storeBlock(block).and(blockchainWriter.storeChainWeight(block.header.hash, weight)).commit()
-    blockchainWriter.saveBestKnownBlocks(block.hash, block.number.value)
+    bestBlockIs(block.hash, block.number.value)
 
 /** Mockable controller — matches the pattern in JsonRpcHttpServerSpec. */
 class MockableJsonRpcControllerForGraphQL extends JsonRpcBaseController with ApisBase with Logger:

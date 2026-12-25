@@ -8,6 +8,7 @@ import cats.effect.unsafe.IORuntime
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.crypto.kec256
@@ -42,7 +43,7 @@ class EngineApiOptimisticHeadSpec extends AnyWordSpec with Matchers:
 
   "EngineApiService optimistic head handling" should {
 
-    trait Setup extends EphemOnTheHashLayout:
+    trait Setup extends EphemBlockchainTestSetup:
 
       override lazy val vm: VMImpl = new VMImpl
 
@@ -72,13 +73,14 @@ class EngineApiOptimisticHeadSpec extends AnyWordSpec with Matchers:
         blockchainWriter,
         blockExec,
         forkChoiceManager,
-        Some(pendingTxManager)
+        Some(pendingTxManager),
+        stateHeldInPlace = stateHeldAt
       )(using blockchainConfig, typedScheduler)
 
       private val genesisStateRoot =
         val world = InMemoryWorldStateProxy(
           storagesInstance.storages.evmCodeStorage,
-          blockchain.getBackingMptStorage(0),
+          scratchState,
           (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
           UInt256.Zero,
           ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash),
@@ -110,8 +112,7 @@ class EngineApiOptimisticHeadSpec extends AnyWordSpec with Matchers:
         extraFields = HefPostOlympia(BigInt("1000000000"))
       )
 
-      blockchainWriter.storeBlock(Block(genesisHeader, BlockBody(Nil, Nil))).commit()
-      storagesInstance.storages.appStateStorage.putBestBlockNumber(0).commit()
+      holdState(Block(genesisHeader, BlockBody(Nil, Nil)))
 
       /** Build a valid empty post-Shanghai block on top of `parentHeader`, executing it to fill in the correct
         * stateRoot / gasUsed. The parent header MUST already be readable by hash.
@@ -139,7 +140,7 @@ class EngineApiOptimisticHeadSpec extends AnyWordSpec with Matchers:
           )
         )
         val candidate = Block(template, BlockBody(Nil, Nil, withdrawals = Some(Nil)))
-        blockExec.executeBlockNoValidation(candidate)(using blockchainConfig) match
+        sealer.executeBlockNoValidation(candidate)(using blockchainConfig) match
           case Right((_, gasUsed, computedStateRoot)) =>
             Block(
               template.copy(stateRoot = TrieRoot(computedStateRoot), gasUsed = GasAmount(gasUsed)),
@@ -258,7 +259,7 @@ class EngineApiOptimisticHeadSpec extends AnyWordSpec with Matchers:
       * against over-correcting: removing the dedup shortcut must let the re-send genuinely re-execute.
       */
     "re-execute and return VALID for a valid block re-sent after its withheld parent arrives" taggedAs UnitTest in
-      (new Setup:
+      (new Setup with EphemOnTheHashLayout: // newPayload writes the index for a block that extends the head
         val (block1, block2) = buildWithheldParentAndChild()
         val childPayload: ExecutionPayload = blockToPayload(block2)
 
@@ -288,6 +289,40 @@ class EngineApiOptimisticHeadSpec extends AnyWordSpec with Matchers:
             .forkchoiceUpdated(syncingForkChoice(childPayload.blockHash), payloadAttributes = None)
             .unsafeRunSync()
         finalFcu.toOption.map(_.payloadStatus.status) shouldBe Some(Valid)
+      )
+
+    "re-execute and return VALID for a valid block re-sent after its withheld parent arrives, on the unified layout" taggedAs UnitTest in
+      (new Setup:
+        val (block1, block2) = buildWithheldParentAndChild()
+        val childPayload: ExecutionPayload = blockToPayload(block2)
+
+        val accepted: PayloadStatusV1 = engineApi.newPayload(childPayload).unsafeRunSync()
+        accepted.status shouldBe Accepted
+        accepted.latestValidHash shouldBe None
+
+        val fcuResponse: Either[String, ForkchoiceUpdatedResponse] =
+          engineApi
+            .forkchoiceUpdated(syncingForkChoice(childPayload.blockHash), payloadAttributes = None)
+            .unsafeRunSync()
+        fcuResponse.toOption.map(_.payloadStatus.status) shouldBe Some(Syncing)
+        blockchainReader.getBlockHeaderByNumber(2) shouldBe None
+
+        engineApi.newPayload(blockToPayload(block1)).unsafeRunSync().status shouldBe Valid
+
+        val revalidated: PayloadStatusV1 = engineApi.newPayload(childPayload).unsafeRunSync()
+        revalidated.status shouldBe Valid
+        revalidated.latestValidHash shouldBe Some(block2.header.hash)
+        // Genuinely executed this time: receipts present.
+        blockchainReader.getReceiptsByHash(block2.header.hash) shouldBe defined
+
+        // And the CL can now finalize it.
+        val finalFcu: Either[String, ForkchoiceUpdatedResponse] =
+          engineApi
+            .forkchoiceUpdated(syncingForkChoice(childPayload.blockHash), payloadAttributes = None)
+            .unsafeRunSync()
+        finalFcu.toOption.map(_.payloadStatus.status) shouldBe Some(Valid)
+        // canonical by number once the fork choice made it the head: newPayload stores a block by its hash only
+        blockchainReader.getBlockHeaderByNumber(2).map(_.hash) shouldBe Some(block2.header.hash)
       )
 
     /** Unit-level pin on the split: the notify-only entry point must publish BeaconHead and write nothing. */

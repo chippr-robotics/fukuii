@@ -15,7 +15,7 @@ import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.EngineApiService
@@ -66,7 +66,7 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
       terminalTotalDifficulty: Option[BigInt] = None,
       // an ETH chain (no ECIP-1111 treasury to pay): the proof-of-work block reward is paid only on these
       eth: Boolean = false
-  ) extends EphemOnTheHashLayout:
+  ) extends EphemBlockchainTestSetup:
 
     implicit override def blockchainConfig: BlockchainConfig =
       val config = EngineTestChain
@@ -123,7 +123,8 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
       blockchainWriter,
       blockExec,
       new ForkChoiceManager(blockchainReader, blockchainWriter),
-      Some(pendingTxManager)
+      Some(pendingTxManager),
+      stateHeldInPlace = stateHeldAt
     )(using blockchainConfig, typedScheduler)
 
     /** The clock's second the pending timestamp is read from, and the clock of the ttl. */
@@ -156,7 +157,7 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
     private val genesisStateRoot: ByteString =
       val world = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(0),
+        scratchState,
         (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
         UInt256.Zero,
         ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash),
@@ -188,14 +189,7 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
       extraFields = genesisExtraFields
     )
 
-    blockchainWriter.storeBlock(Block(genesisHeader, BlockBody(Nil, Nil))).commit()
-    blockchainWriter.storeReceipts(genesisHeader.hash, Nil).commit()
-    blockchainWriter.storeChainWeight(genesisHeader.hash, ChainWeight.zero).commit()
-    // the best block by hash as well as number: the source builds on `getBestBlock`, which reads the hash
-    // (an engine payload build names its parent by hash and needs neither)
-    storagesInstance.storages.appStateStorage
-      .putBestBlockInfo(com.chipprbots.ethereum.domain.appstate.BlockInfo(genesisHeader.hash.value, 0))
-      .commit()
+    holdState(Block(genesisHeader, BlockBody(Nil, Nil)))
 
     /** The head moves to an empty child of the genesis on the genesis' state. */
     def moveHead(): BlockHeader =
@@ -204,7 +198,7 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
         number = BlockNumber(1),
         unixTimestamp = Timestamp(genesisTimestamp + 1)
       )
-      blockchainWriter.save(Block(child, BlockBody(Nil, Nil)), Nil, ChainWeight.zero, true)
+      commitExecuted(Block(child, BlockBody(Nil, Nil)), ChainWeight.zero)
       child
 
     /** The pending block now ([[PendingSource.pending]], which keeps the source's caching); with none, the build is

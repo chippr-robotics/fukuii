@@ -13,6 +13,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.TestInstanceConfigProvider
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.engine.EngineApiService
 import com.chipprbots.ethereum.consensus.engine.ExecutionPayload
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
@@ -80,7 +81,7 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
 
   // The chain on the hash store: it says what each block's state is.
   private lazy val reference: RpcCompatNode =
-    val node = new RpcCompatNode
+    val node = new RpcCompatNode with EphemOnTheHashLayout
     node.importChain()
     node
 

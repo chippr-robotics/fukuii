@@ -14,7 +14,6 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.EscalationTrigger
 import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
 import com.chipprbots.ethereum.blockchain.sync.PowEscalationFeed
@@ -200,7 +199,7 @@ class ConsensusAdapterEscalationSpec extends AnyFlatSpec with Matchers:
     val corrupt = new ReorgTooDeep(ReorgRefusal.Corrupt, "a record is not what it should be")
     val missing =
       new com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException(ByteString(Array.fill[Byte](32)(9)))
-    val hashLayout = new EphemOnTheHashLayout {}.blockchainReader
+    val hashLayout = new com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout {}.blockchainReader
     var refuse = true
     val rig = new Rig(
       blocks =>
@@ -316,7 +315,7 @@ class ConsensusAdapterEscalationSpec extends AnyFlatSpec with Matchers:
       override def getBestBlockHeader: Option[BlockHeader] = throw unreadable
       override def getBlockHeaderByHash(hash: BlockHash): Option[BlockHeader] = throw unreadable
       override def getChainWeightByHash(hash: BlockHash): Option[ChainWeight] = throw unreadable
-    val host = new EphemOnTheHashLayout {}
+    val host = new EphemBlockchainTestSetup {}
     val queue = BlockQueue(host.blockchainReader, com.chipprbots.ethereum.utils.Config.SyncConfig(Config.config))
     val refused = Thrown.wrapped(Thrown.rocks(org.rocksdb.Status.Code.IOError, org.rocksdb.Status.SubCode.NoSpace))
     val rig = new Rig(_ => throw refused, reader, queue)

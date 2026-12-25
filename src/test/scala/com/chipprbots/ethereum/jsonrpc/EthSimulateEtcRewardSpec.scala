@@ -11,7 +11,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.crypto.keyPairFromPrvKey
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields
@@ -85,12 +85,12 @@ class EthSimulateEtcRewardSpec extends AnyFlatSpec with Matchers:
       baseDifficulty: BigInt,
       baseExtraFields: HeaderExtraFields = HefEmpty,
       baseTimestamp: Long = 1_500_000_000L
-  ) extends EphemOnTheHashLayout:
+  ) extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig = config
 
     private val preState: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(-1),
+      scratchState,
       (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
       config.accountStartNonce,
       ByteString(MerklePatriciaTrie.EmptyRootHash),
@@ -108,7 +108,7 @@ class EthSimulateEtcRewardSpec extends AnyFlatSpec with Matchers:
       unixTimestamp = Timestamp(baseTimestamp),
       extraFields = baseExtraFields
     )
-    blockchainWriter.save(Block(base, BlockBody.empty), Nil, ChainWeight.zero, saveAsBestBlock = true)
+    holdState(Block(base, BlockBody.empty))
 
     lazy val service = new EthSimulateService(
       blockchain,

@@ -18,7 +18,7 @@ import org.json4s.native.JsonMethods.parse
 import org.json4s.native.JsonMethods.render
 
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceState
 import com.chipprbots.ethereum.consensus.mining.Protocol
@@ -33,6 +33,7 @@ import com.chipprbots.ethereum.keystore.KeyStore.KeyStoreError
 import com.chipprbots.ethereum.keystore.Wallet
 import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.ledger.BlockValidation
+import com.chipprbots.ethereum.ledger.HeaderTrustingBlockExecution
 import com.chipprbots.ethereum.ledger.VMImpl
 import com.chipprbots.ethereum.network.p2p.messages.Capability
 import com.chipprbots.ethereum.nodebuilder.ApisBuilder
@@ -56,7 +57,7 @@ import com.chipprbots.ethereum.utils.TxPoolConfig
   * EthTxService (with S0 pool admission), EthInfoService (eth_call, estimate, access list on the real VM),
   * TxPoolService and a real PendingTransactionsManager.
   */
-class RpcCompatNode(using system: ActorSystem, testKit: ActorTestKit) extends EphemOnTheHashLayout with ApisBuilder:
+class RpcCompatNode(using system: ActorSystem, testKit: ActorTestKit) extends EphemBlockchainTestSetup with ApisBuilder:
   import RpcCompatNode.str
 
   implicit override lazy val blockchainConfig: BlockchainConfig = RpcCompatNode.chainConfig
@@ -65,12 +66,37 @@ class RpcCompatNode(using system: ActorSystem, testKit: ActorTestKit) extends Ep
 
   /** Loads the genesis and imports every block of chain.rlp; returns the imported head. */
   def importChain(): Block =
-    new GenesisDataLoader(
+    GenesisDataLoader.over(blockchainReader, blockchainWriter, storagesInstance.storages).loadGenesisData()
+    if fixtureOnPositions then importInPlace() else importOnHashes()
+    // hive's rpc-compat sends tests/headfcu.json (engine_forkchoiceUpdatedV4) once the chain is in; it names the
+    // head, safe and finalized blocks the "safe"/"finalized" vectors read.
+    val forkchoice = (parse(RpcCompatNode.resource("headfcu.json")) \ "params")(0)
+    def hash(field: String) = org.apache.pekko.util.ByteString(Hex.decode(str(forkchoice \ field).stripPrefix("0x")))
+    forkChoiceManager
+      .applyForkChoiceState(ForkChoiceState(hash("headBlockHash"), hash("safeBlockHash"), hash("finalizedBlockHash")))
+      .fold(e => throw new IllegalStateException(s"headfcu.json: $e"), identity)
+    blockchainReader.getBestBlock.get
+
+  /** Each block as the node imports a block: executed on the head, checked, and committed with its state. */
+  private def importInPlace(): Unit =
+    val execution = new HeaderTrustingBlockExecution(
+      blockchain,
       blockchainReader,
       blockchainWriter,
       storagesInstance.storages.evmCodeStorage,
-      storagesInstance.storages.stateStorage
-    ).loadGenesisData()
+      mining.blockPreparator,
+      new BlockValidation(mining, blockchainReader, blockQueue)
+    )
+    for block <- RpcCompatNode.blocks do
+      val parentWeight = blockchainReader.getChainWeightByHash(block.header.parentHash).getOrElse(ChainWeight.zero)
+      execution.executeAndValidateBlocks(List(block), parentWeight, adoptEachBlock = true) match
+        case (_, Some(error)) => throw new IllegalStateException(s"block ${block.header.number} not imported: $error")
+        case _                => ()
+
+  /** The chain on the hash-keyed layout ([[com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout]]), where the
+    * state of every block stays readable: the reference the suites that compare the two layouts hold the other one to.
+    */
+  private def importOnHashes(): Unit =
     val blockValidation = new BlockValidation(mining, blockchainReader, blockQueue)
     val blockExecution = new BlockExecution(
       blockchain,
@@ -94,14 +120,6 @@ class RpcCompatNode(using system: ActorSystem, testKit: ActorTestKit) extends Ep
           val parentWeight = blockchainReader.getChainWeightByHash(block.header.parentHash).getOrElse(ChainWeight.zero)
           blockchainWriter.save(block, receipts, parentWeight.increase(block.header), saveAsBestBlock = true)
           accessList.foreach(bal => blockchainWriter.storeBlockAccessList(block.header.hash, bal).commit())
-    // hive's rpc-compat sends tests/headfcu.json (engine_forkchoiceUpdatedV4) once the chain is in; it names the
-    // head, safe and finalized blocks the "safe"/"finalized" vectors read.
-    val forkchoice = (parse(RpcCompatNode.resource("headfcu.json")) \ "params")(0)
-    def hash(field: String) = org.apache.pekko.util.ByteString(Hex.decode(str(forkchoice \ field).stripPrefix("0x")))
-    forkChoiceManager
-      .applyForkChoiceState(ForkChoiceState(hash("headBlockHash"), hash("safeBlockHash"), hash("finalizedBlockHash")))
-      .fold(e => throw new IllegalStateException(s"headfcu.json: $e"), identity)
-    blockchainReader.getBestBlock.get
 
   lazy val forkChoiceManager: ForkChoiceManager = new ForkChoiceManager(blockchainReader, blockchainWriter)
 

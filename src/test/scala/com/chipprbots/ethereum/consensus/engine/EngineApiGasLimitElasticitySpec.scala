@@ -8,7 +8,7 @@ import cats.effect.unsafe.IORuntime
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.domain.*
@@ -41,7 +41,7 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
     * at block 0 and a single executed block 1. Olympia (EIP-1559) activates at block 1, so block 1 IS the activation
     * block and its parent (genesis) is the last pre-fork block — the exact crossing the scaling rule governs.
     */
-  private trait Setup extends EphemOnTheHashLayout:
+  private trait Setup extends EphemBlockchainTestSetup:
 
     /** Some(2) = ETH/London regime, None = ETC regime. */
     def elasticity: Option[Int]
@@ -91,13 +91,14 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
       blockchainWriter,
       blockExec,
       forkChoiceManager,
-      Some(pendingTxManager)
+      Some(pendingTxManager),
+      stateHeldInPlace = stateHeldAt
     )(using blockchainConfig, typedScheduler)
 
     private val genesisStateRoot =
       val world = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(0),
+        scratchState,
         (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
         UInt256.Zero,
         ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash),
@@ -129,8 +130,7 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
       extraFields = HefPostOlympia(BaseFeeCalculator.InitialBaseFee)
     )
 
-    blockchainWriter.storeBlock(Block(genesisHeader, BlockBody(Nil, Nil))).commit()
-    storagesInstance.storages.appStateStorage.putBestBlockNumber(0).commit()
+    holdState(Block(genesisHeader, BlockBody(Nil, Nil)))
 
     /** Build a fully valid, executed block 1 with the requested gas limit. */
     def buildBlock1(gasLimit: BigInt): Block =
@@ -156,7 +156,7 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
         )
       )
       val block = Block(template, BlockBody(Nil, Nil, withdrawals = Some(Nil)))
-      blockExec.executeBlockNoValidation(block)(using blockchainConfig) match
+      sealer.executeBlockNoValidation(block)(using blockchainConfig) match
         case Right((_, gasUsed, computedStateRoot)) =>
           Block(
             template.copy(stateRoot = TrieRoot(computedStateRoot), gasUsed = GasAmount(gasUsed)),

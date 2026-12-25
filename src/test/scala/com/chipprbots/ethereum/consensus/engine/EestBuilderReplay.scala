@@ -51,7 +51,7 @@ object EestBuilderReplay:
   private def bi(s: String): BigInt = if s.stripPrefix("0x").isEmpty then 0 else BigInt(s.stripPrefix("0x"), 16)
   private def str(v: JValue): String = v.values.toString
 
-  private class Env extends EphemOnTheHashLayout:
+  private class Env extends EphemBlockchainTestSetup:
     override lazy val validators: Validators = ValidatorsExecutor(Protocol.EngineApi)
     override lazy val vm: VMImpl = new VMImpl
 
@@ -76,7 +76,7 @@ object EestBuilderReplay:
     val env: EphemBlockchainTestSetup =
       if onPositions then
         new EestBlockchainReplay.EnvOver(com.chipprbots.ethereum.db.dataSource.EphemDataSource(), guard = true)
-      else new Env
+      else new Env with EphemOnTheHashLayout
     import env.{blockQueue, blockchain, blockchainReader, blockchainWriter, mining, storagesInstance}
     val chainId = (t \ "config" \ "chainid").toOption.map(v => bi(str(v))).getOrElse(BigInt(1))
     EestBlockchainReplay
@@ -179,7 +179,7 @@ object EestBuilderReplay:
     *   IMPORTED, which executes it again and commits it with its state. On the hash store the block is saved as it was
     *   built, the build having written its state.
     */
-  def rebuild(t: JValue, onPositions: Boolean = false, throughPool: Boolean = false): Outcome =
+  def rebuild(t: JValue, onPositions: Boolean = true, throughPool: Boolean = false): Outcome =
     setUp(t, onPositions) match
       case Left(why) => Outcome(0, why)
       case Right(Chain(env, config, _, service, commit)) =>
@@ -323,7 +323,7 @@ object EestBuilderReplay:
     */
   def throughPoolAndLenientBuild(t: JValue): InvalidTxOutcome =
     import InvalidTxOutcome.*
-    setUp(t, onPositions = false) match
+    setUp(t, onPositions = true) match
       case Left(why) => Wrong(s"set-up: ${why.mkString("; ")}")
       case Right(Chain(env, config, blockExecution, service, _)) =>
         given BlockchainConfig = config

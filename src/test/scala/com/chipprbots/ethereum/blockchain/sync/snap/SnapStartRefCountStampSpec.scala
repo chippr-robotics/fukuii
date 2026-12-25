@@ -11,6 +11,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporterSpec
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
+import com.chipprbots.ethereum.db.components.HashLayoutStorages
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
@@ -46,7 +47,7 @@ class SnapStartRefCountStampSpec
       new EphemDataSourceComponent
         with CheckpointImporterSpec.FixedDataSource(journal)
         with LocalPruningConfigBuilder
-        with Storages.DefaultStorages
+        with HashLayoutStorages
         with com.chipprbots.ethereum.TestInstanceConfigProvider
 
     def childSpawns: Int =

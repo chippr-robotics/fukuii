@@ -12,15 +12,17 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.BlockHelpers
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
 import com.chipprbots.ethereum.domain.BloomFilter
 import com.chipprbots.ethereum.ledger.*
 import com.chipprbots.ethereum.metrics.Metrics
+import com.chipprbots.ethereum.mpt.HexPrefix
 import com.chipprbots.ethereum.mpt.LeafNode
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingRootNodeException
@@ -45,7 +47,7 @@ class EngineApiMissingCodeSpec extends AnyWordSpec with Matchers:
   private val codeHash = CodeHash(kec256(code))
   private val contract = Address(ByteString(Array.fill[Byte](20)(0x16)))
 
-  private trait Setup extends EphemOnTheHashLayout:
+  private trait Setup extends EphemBlockchainTestSetup:
 
     implicit override def blockchainConfig: BlockchainConfig =
       initBlockchainConfig
@@ -96,7 +98,8 @@ class EngineApiMissingCodeSpec extends AnyWordSpec with Matchers:
       blockchainWriter,
       blockExec,
       forkChoiceManager,
-      Some(pendingTxManager)
+      Some(pendingTxManager),
+      stateHeldInPlace = stateHeldAt
     )(using blockchainConfig, typedScheduler)
 
     /** The call's gas limit. 21000 leaves the contract no gas to run on, so its code changes nothing the block commits
@@ -126,7 +129,7 @@ class EngineApiMissingCodeSpec extends AnyWordSpec with Matchers:
     private val genesisStateRoot =
       val world = InMemoryWorldStateProxy(
         evmCodes,
-        blockchain.getBackingMptStorage(0),
+        scratchState,
         (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
         UInt256.Zero,
         ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash),
@@ -160,10 +163,19 @@ class EngineApiMissingCodeSpec extends AnyWordSpec with Matchers:
       extraFields = HefPostOlympia(BaseFeeCalculator.InitialBaseFee)
     )
 
-    blockchainWriter.storeBlock(Block(genesisHeader, BlockBody(Nil, Nil))).commit()
-    blockchainWriter.storeReceipts(genesisHeader.hash, Nil).commit()
-    blockchainWriter.storeChainWeight(genesisHeader.hash, ChainWeight.zero).commit()
-    storagesInstance.storages.appStateStorage.putBestBlockNumber(0).commit()
+    holdState(Block(genesisHeader, BlockBody(Nil, Nil)))
+
+    /** The sender's account leaf in the genesis' state, and the position of its row: the nibbles above it. */
+    lazy val accountRows = new PathNodeStorage(storagesInstance.dataSource)
+    lazy val senderLeaf: LeafNode =
+      MerklePatriciaTrie[Address, Account](genesisHeader.stateRoot.value.toArray, scratchState)(using
+        Address.hashedAddressEncoder,
+        Account.accountSerializer
+      ).getProof(sender).flatMap(_.lastOption) match
+        case Some(leaf: LeafNode) => leaf
+        case other                => fail(s"no account leaf for the sender: $other")
+    lazy val senderPosition: Array[Byte] =
+      HexPrefix.bytesToNibbles(Address.hashedAddressEncoder.toBytes(sender)).dropRight(senderLeaf.key.size)
 
     private val zero32 = ByteString(new Array[Byte](32))
 
@@ -181,6 +193,37 @@ class EngineApiMissingCodeSpec extends AnyWordSpec with Matchers:
       val payloadId =
         response.getOrElse(fail(s"forkchoiceUpdated failed: $response")).payloadId.getOrElse(fail("no id"))
       val block = engineApi.getPayload(payloadId).unsafeRunSync().getOrElse(fail("getPayload failed"))
+      block.body.transactionList shouldBe Seq(callTx)
+      block
+
+    /** The same block, built by a node that holds the genesis' state in a store of its own ([[sealer]]): this node has
+      * not read the state, so what execution reads are the rows as they are, and no row it verified before.
+      */
+    def block1OfAnotherNode(): Block =
+      val attrs = PayloadAttributes(
+        timestamp = genesisHeader.unixTimestamp.toLong + 1,
+        prevRandao = ByteString(Array.fill(32)(0x42.toByte)),
+        suggestedFeeRecipient = Address(ByteString(new Array[Byte](20)))
+      )
+      val builder = new EngineApiService(
+        blockchainReader,
+        blockchainWriter,
+        sealer,
+        new ForkChoiceManager(blockchainReader, blockchainWriter),
+        None,
+        stateHeldInPlace = stateHeldAt
+      )(using blockchainConfig, typedScheduler)
+      val block = builder
+        .buildBlockOnParent(
+          Block(genesisHeader, BlockBody(Nil, Nil)),
+          attrs,
+          Seq(callTx),
+          ByteString.empty,
+          genesisHeader.gasLimit,
+          strict = true
+        )
+        .getOrElse(fail("build failed"))
+        .block
       block.body.transactionList shouldBe Seq(callTx)
       block
 
@@ -383,26 +426,18 @@ class EngineApiMissingCodeSpec extends AnyWordSpec with Matchers:
   // spec 022 T062, beacon: the sender's account leaf in the parent state holds 0x80, which decodes to an empty value.
   // It read as "no account" before, so newPayload executed this valid block against a sender with no balance, found it
   // invalid, removed it and recorded the verdict. A stored entry that is not its node is a missing node now: the block
-  // waits for its state. Nothing is stubbed: the engine's own producer builds the block, and execution reads the archive
-  // store the corrupt bytes are planted in.
+  // waits for its state. Nothing is stubbed: the engine's own producer builds the block, on another node, and
+  // execution reads the row the corrupt bytes are planted in.
   "engine_newPayload over a stored account node that is not that node" should {
 
     "answer ACCEPTED/SYNCING, never INVALID, keep the block, and answer VALID once the node is repaired" taggedAs (
       UnitTest,
       ConsensusTest
     ) in new Setup:
-      val block1: Block = buildBlock1()
-      val nodes = storagesInstance.storages.nodeStorage
-      val senderLeaf: ByteString =
-        MerklePatriciaTrie[Address, Account](genesisHeader.stateRoot.value.toArray, blockchain.getBackingMptStorage(0))(
-          using
-          Address.hashedAddressEncoder,
-          Account.accountSerializer
-        ).getProof(sender).flatMap(_.lastOption) match
-          case Some(leaf: LeafNode) => ByteString(leaf.hash)
-          case other                => fail(s"no account leaf for the sender: $other")
-      val good: Array[Byte] = nodes.get(senderLeaf).getOrElse(fail("the sender's leaf is not stored by its hash"))
-      nodes.put(senderLeaf, Array(0x80.toByte))
+      val block1: Block = block1OfAnotherNode()
+      val good: Array[Byte] =
+        accountRows.readAccountNode(senderPosition).getOrElse(fail("the sender's leaf has no row"))
+      accountRows.writeAccountNode(senderPosition, Array(0x80.toByte))
 
       val status: PayloadStatusV1 = engineApi.newPayload(toPayload(block1)).unsafeRunSync()
 
@@ -415,7 +450,7 @@ class EngineApiMissingCodeSpec extends AnyWordSpec with Matchers:
         blockchainReader.getBlockHeaderByHash(block1.hash) shouldBe defined
       }
 
-      nodes.put(senderLeaf, good)
+      accountRows.writeAccountNode(senderPosition, good)
       val repaired: PayloadStatusV1 = engineApi.newPayload(toPayload(block1)).unsafeRunSync()
       withClue(s"validationError=${repaired.validationError}: ")(repaired.status shouldBe Valid)
       engineApi.invalidBlocksSnapshot shouldBe empty
@@ -427,24 +462,15 @@ class EngineApiMissingCodeSpec extends AnyWordSpec with Matchers:
       UnitTest,
       ConsensusTest
     ) in new Setup:
-      val block1: Block = buildBlock1()
-      val nodes = storagesInstance.storages.nodeStorage
-      val senderLeaf: LeafNode =
-        MerklePatriciaTrie[Address, Account](genesisHeader.stateRoot.value.toArray, blockchain.getBackingMptStorage(0))(
-          using
-          Address.hashedAddressEncoder,
-          Account.accountSerializer
-        ).getProof(sender).flatMap(_.lastOption) match
-          case Some(leaf: LeafNode) => leaf
-          case other                => fail(s"no account leaf for the sender: $other")
-      val leafHash: ByteString = ByteString(senderLeaf.hash)
-      val good: Array[Byte] = nodes.get(leafHash).getOrElse(fail("the sender's leaf is not stored by its hash"))
+      val block1: Block = block1OfAnotherNode()
+      val good: Array[Byte] =
+        accountRows.readAccountNode(senderPosition).getOrElse(fail("the sender's leaf has no row"))
       val poor: Account = Account(senderLeaf.value).get.copy(balance = UInt256.Zero)
-      nodes.put(
-        leafHash,
+      accountRows.writeAccountNode(
+        senderPosition,
         com.chipprbots.ethereum.mpt.MptTraversals
           .encodeNode(LeafNode(senderLeaf.key, ByteString(Account.accountSerializer.toBytes(poor))))
-      ): Unit
+      )
 
       val status: PayloadStatusV1 = engineApi.newPayload(toPayload(block1)).unsafeRunSync()
 
@@ -453,7 +479,7 @@ class EngineApiMissingCodeSpec extends AnyWordSpec with Matchers:
       }
       engineApi.invalidBlocksSnapshot shouldBe empty
 
-      nodes.put(leafHash, good): Unit
+      accountRows.writeAccountNode(senderPosition, good)
       val repaired: PayloadStatusV1 = engineApi.newPayload(toPayload(block1)).unsafeRunSync()
       withClue(s"validationError=${repaired.validationError}: ")(repaired.status shouldBe Valid)
       engineApi.invalidBlocksSnapshot shouldBe empty

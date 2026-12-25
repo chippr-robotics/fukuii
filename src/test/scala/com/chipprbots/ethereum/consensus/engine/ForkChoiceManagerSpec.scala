@@ -8,10 +8,13 @@ import org.apache.pekko.util.ByteString
 import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.ReorgStateHandler
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager.BeaconHead
 import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
+import com.chipprbots.ethereum.domain.Block
+import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
@@ -23,7 +26,6 @@ import com.chipprbots.ethereum.domain.Difficulty
 import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.Timestamp
 import com.chipprbots.ethereum.domain.TrieRoot
-import com.chipprbots.ethereum.domain.appstate.BlockInfo
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** Verifies the publisher pattern added in #1207: every `applyForkChoiceState` call must notify the registered listener
@@ -34,19 +36,19 @@ class ForkChoiceManagerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
 
   implicit private val classicActorSystem: org.apache.pekko.actor.ActorSystem = system.toClassic
 
-  trait Fixture extends EphemOnTheHashLayout:
+  trait Fixture extends EphemBlockchainTestSetup:
     val fcm = new ForkChoiceManager(blockchainReader, blockchainWriter)
 
-    val storedHeader: BlockHeader = BlockHeader(
+    private val headHeader: BlockHeader = BlockHeader(
       parentHash = BlockHash(ByteString(new Array[Byte](32))),
       ommersHash = BlockHash(BlockHeader.EmptyOmmers),
       beneficiary = ByteString(new Array[Byte](20)),
-      stateRoot = TrieRoot(ByteString(Array.fill(32)(0x44.toByte))),
+      stateRoot = TrieRoot(BlockHeader.EmptyMpt),
       transactionsRoot = TrieRoot(BlockHeader.EmptyMpt),
       receiptsRoot = TrieRoot(BlockHeader.EmptyMpt),
       logsBloom = BloomFilter.Empty,
       difficulty = Difficulty.Zero,
-      number = BlockNumber(12345),
+      number = BlockNumber(12344),
       gasLimit = GasAmount(30000000),
       gasUsed = GasAmount(0),
       unixTimestamp = Timestamp(1700000000),
@@ -55,7 +57,12 @@ class ForkChoiceManagerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
       nonce = ByteString(new Array[Byte](8)),
       extraFields = HefPostOlympia(BigInt("1000000000"))
     )
-    blockchainWriter.storeBlockHeader(storedHeader).commit()
+    // the block of the state the node holds, and the head a fork choice names: executed, its state kept beside
+    val storedHeader: BlockHeader = headHeader.copy(number = BlockNumber(12345), parentHash = headHeader.hash)
+    if fixtureOnPositions then
+      holdState(Block(headHeader, BlockBody.empty))
+      commitExecuted(Block(storedHeader, BlockBody.empty), ChainWeight.zero, apart = true)
+    else blockchainWriter.storeBlockHeader(storedHeader).commit()
 
     val unknownHeadHash: ByteString = ByteString(Array.fill(32)(0x99.toByte))
     val knownHeadHash: ByteString = storedHeader.hash.value
@@ -86,7 +93,7 @@ class ForkChoiceManagerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
   // it, so that a branch the p2p import settles is never between the move and the counts: it would re-adopt or abandon
   // against an index the counts do not match yet. The move's own lock (promoteToCanonicalHead) covers the move alone.
   it should "take the reference counts that follow a move of the head under the head's lock" taggedAs UnitTest in (
-    new Fixture:
+    new Fixture with EphemOnTheHashLayout:
       @volatile var countedUnderTheLock: List[Boolean] = Nil
       val recording: ReorgStateHandler = new com.chipprbots.ethereum.consensus.ReorgStateHandler:
         override def abandonBlockStates(blocks: Seq[(BigInt, ByteString)]): Unit =
@@ -104,7 +111,7 @@ class ForkChoiceManagerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
   // A stop between the two then leaves a block counted that is not indexed, which only keeps nodes longer; never one
   // indexed that is not counted, whose nodes the prune would delete under the head.
   it should "put back the counts of what a move adopts before its write, and take out what it drops after" taggedAs UnitTest in (
-    new Fixture:
+    new Fixture with EphemOnTheHashLayout:
       @volatile var bestAt: List[(String, Option[ByteString])] = Nil
       def best: Option[ByteString] = blockchainReader.getBestBlockHeader.map(_.hash.value)
       val recording: ReorgStateHandler = new com.chipprbots.ethereum.consensus.ReorgStateHandler:
@@ -303,7 +310,7 @@ class ForkChoiceManagerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
   /** Genesis and `a1` canonical; `s1` on genesis and `s2` on `s1` stored by their hashes only, as side payloads, each
     * with the weight derived from genesis's weight BEFORE a repair. Then genesis's weight is repaired.
     */
-  trait WeightFixture extends EphemOnTheHashLayout:
+  trait WeightFixture extends EphemBlockchainTestSetup:
     val writtenWeights = new java.util.concurrent.CountDownLatch(1)
 
     override lazy val blockchainWriter: BlockchainWriter =
@@ -330,7 +337,7 @@ class ForkChoiceManagerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
         parentHash = BlockHash(parent.map(_.hash.value).getOrElse(ByteString(new Array[Byte](32)))),
         ommersHash = BlockHash(BlockHeader.EmptyOmmers),
         beneficiary = ByteString(new Array[Byte](20)),
-        stateRoot = TrieRoot(ByteString(Array.fill(32)(0x44.toByte))),
+        stateRoot = TrieRoot(BlockHeader.EmptyMpt),
         transactionsRoot = TrieRoot(BlockHeader.EmptyMpt),
         receiptsRoot = TrieRoot(BlockHeader.EmptyMpt),
         logsBloom = BloomFilter.Empty,
@@ -355,9 +362,9 @@ class ForkChoiceManagerSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
 
     val unrepaired = 100
     val repaired = 5000
-    Seq(genesis, a1).foreach(h => blockchainWriter.storeBlockHeader(h).commit())
-    Seq(s1, s2).foreach(h => blockchainWriter.storeBlockHeaderByHashOnly(h).commit())
-    storagesInstance.storages.appStateStorage.putBestBlockInfo(BlockInfo(a1.hash.value, 1)).commit()
+    holdState(Block(genesis, BlockBody.empty))
+    commitExecuted(Block(a1, BlockBody.empty), ChainWeight.zero)
+    Seq(s1, s2).foreach(h => commitExecuted(Block(h, BlockBody.empty), ChainWeight.zero, apart = true))
     blockchainWriter.storeChainWeight(a1.hash, td(repaired + 10)).commit()
     blockchainWriter.storeChainWeight(s1.hash, td(unrepaired + 20)).commit()
     blockchainWriter.storeChainWeight(s2.hash, td(unrepaired + 20 + 30)).commit()

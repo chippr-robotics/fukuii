@@ -18,7 +18,7 @@ import org.json4s.jvalue2monadic
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockAccessList.AccountChanges
@@ -207,7 +207,7 @@ class EngineApiGetPayloadV6Spec extends AnyWordSpec with Matchers:
     "be accepted by engine_newPayloadV5 as the same block (header hash reproduced)" taggedAs (
       UnitTest,
       ConsensusTest
-    ) in new EphemOnTheHashLayout:
+    ) in new EphemBlockchainTestSetup:
       // EEST's Amsterdam schedule: every fork at genesis, so the payload's timestamp is Amsterdam for both calls.
       val config: BlockchainConfig = EestBlockchainReplay
         .configFor(blockchainConfig, "Amsterdam", BigInt(1))
@@ -227,7 +227,8 @@ class EngineApiGetPayloadV6Spec extends AnyWordSpec with Matchers:
         blockchainWriter,
         null,
         new ForkChoiceManager(blockchainReader, blockchainWriter),
-        None
+        None,
+        stateHeldInPlace = stateHeldAt
       )(using config, null)
       val params: List[JValue] =
         List(envelope \ "executionPayload", JArray(Nil), JString(hex(beaconRoot)), envelope \ "executionRequests")

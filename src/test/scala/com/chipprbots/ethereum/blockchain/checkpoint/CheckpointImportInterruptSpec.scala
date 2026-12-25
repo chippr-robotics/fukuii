@@ -30,7 +30,7 @@ import com.chipprbots.ethereum.blockchain.sync.snap.actors.healing.HealRequestFi
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.healing.HealRequestFixtures.ScriptedPeer
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant
 import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant.AtSnapStart
-import com.chipprbots.ethereum.db.components.Storages
+import com.chipprbots.ethereum.db.components.HashLayoutStorages
 import com.chipprbots.ethereum.db.components.Storages.DefaultStorages
 import com.chipprbots.ethereum.db.dataSource.DataUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
@@ -80,7 +80,7 @@ class CheckpointImportInterruptSpec
         with CheckpointImporterSpec.FixedDataSource(source)
         with LocalPruningConfigBuilder
         with CheckpointImporterSpec.FixedPruningMode(ArchivePruning)
-        with Storages.DefaultStorages
+        with HashLayoutStorages
         with com.chipprbots.ethereum.TestInstanceConfigProvider
     val appState: AppStateStorage = store.storages.appStateStorage
     val stateTries: StateStorage = store.storages.stateStorage

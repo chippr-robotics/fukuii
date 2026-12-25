@@ -17,7 +17,6 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Mocks
 import com.chipprbots.ethereum.Mocks.MockValidatorsAlwaysSucceed
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockEnqueued
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportFailed
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportedToTop
@@ -31,6 +30,7 @@ import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.HeaderDiffi
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError.HeaderParentNotFoundError
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.StagedBlockState
+import com.chipprbots.ethereum.db.storage.pathstate.BranchPin
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.branch.Branch
 import com.chipprbots.ethereum.domain.branch.EmptyBranch
@@ -199,7 +199,7 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
   it should "reorganise chain when a newly enqueued block forms a better branch" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new EphemBlockchain with EphemOnTheHashLayout:
+  ) in new EphemBlockchain:
     val block1: Block = getBlock(bestNum - 2)
     val newBlock2: Block = getBlock(bestNum - 1, difficulty = 101, parent = block1.header.hash.value)
     val newBlock3: Block = getBlock(bestNum, difficulty = 105, parent = newBlock2.header.hash.value)
@@ -212,23 +212,26 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
     val oldWeight2: ChainWeight = weight1.increase(oldBlock2.header)
     val oldWeight3: ChainWeight = oldWeight2.increase(oldBlock3.header)
 
-    blockchainWriter.save(block1, Nil, weight1, saveAsBestBlock = true)
-    blockchainWriter.save(oldBlock2, receipts, oldWeight2, saveAsBestBlock = true)
-    blockchainWriter.save(oldBlock3, Nil, oldWeight3, saveAsBestBlock = true)
+    holdState(block1, weight1)
+    commitExecuted(oldBlock2, oldWeight2, receipts)
+    commitExecuted(oldBlock3, oldWeight3)
 
     val ancestorForValidation: Block = getBlock(0, difficulty = 1)
     blockchainWriter.save(ancestorForValidation, Nil, ChainWeight.totalDifficultyOnly(1), saveAsBestBlock = false)
 
     val oldBranch: List[Block] = List(oldBlock2, oldBlock3)
     val newBranch: List[Block] = List(newBlock2, newBlock3)
-    val blockData2: BlockData = BlockData(newBlock2, Seq.empty[Receipt], newWeight2)
-    val blockData3: BlockData = BlockData(newBlock3, Seq.empty[Receipt], newWeight3)
 
     val mockExecution: BlockExecution = mock[BlockExecution]
     (mockExecution
-      .executeAndValidateBlocks(_: List[Block], _: ChainWeight, _: Boolean)(using _: BlockchainConfig))
-      .expects(newBranch, *, *, *)
-      .returning((List(blockData2, blockData3), None))
+      .executeAndValidateBranch(
+        _: List[Block],
+        _: ChainWeight,
+        _: Map[ByteString, BlockAccessList],
+        _: Option[BranchPin]
+      )(using _: BlockchainConfig))
+      .expects(newBranch, *, *, *, *)
+      .onCall((blocks, weight, _, pin, _) => (commitAllExecuted(blocks, weight, apart = true, pin), None))
 
     val withMockedBlockExecution: ConsensusAdapter = blockImportWithMockedBlockExecution(mockExecution)
     whenReady(withMockedBlockExecution.evaluateBranchBlock(newBlock3).unsafeToFuture())(
@@ -238,18 +241,13 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
       result shouldEqual ChainReorganised(oldBranch, newBranch, List(newWeight2, newWeight3), 2)
     }
 
-    // Saving new blocks, because it's part of executeBlocks method mechanism
-    blockchainWriter.save(blockData2.block, blockData2.receipts, blockData2.weight, saveAsBestBlock = true)
-    blockchainWriter.save(blockData3.block, blockData3.receipts, blockData3.weight, saveAsBestBlock = true)
-
     blockchainReader.getBestBlock.get shouldEqual newBlock3
     blockchainReader.getChainWeightByHash(newBlock3.header.hash) shouldEqual Some(newWeight3)
 
     blockQueue.isQueued(oldBlock2.header.hash) shouldBe true
     blockQueue.isQueued(oldBlock3.header.hash) shouldBe true
 
-  it should "handle error when trying to reorganise chain" taggedAs (UnitTest, ConsensusTest) in new EphemBlockchain
-    with EphemOnTheHashLayout:
+  it should "handle error when trying to reorganise chain" taggedAs (UnitTest, ConsensusTest) in new EphemBlockchain:
     val block1: Block = getBlock(bestNum - 2)
     val newBlock2: Block = getBlock(bestNum - 1, difficulty = 101, parent = block1.header.hash.value)
     val newBlock3: Block = getBlock(bestNum, difficulty = 105, parent = newBlock2.header.hash.value)
@@ -262,27 +260,28 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
     val oldWeight2: ChainWeight = weight1.increase(oldBlock2.header)
     val oldWeight3: ChainWeight = oldWeight2.increase(oldBlock3.header)
 
-    blockchainWriter.save(block1, Nil, weight1, saveAsBestBlock = true)
-    blockchainWriter.save(oldBlock2, receipts, oldWeight2, saveAsBestBlock = true)
-    blockchainWriter.save(oldBlock3, Nil, oldWeight3, saveAsBestBlock = true)
+    holdState(block1, weight1)
+    commitExecuted(oldBlock2, oldWeight2, receipts)
+    commitExecuted(oldBlock3, oldWeight3)
 
     val ancestorForValidation: Block = getBlock(0, difficulty = 1)
     blockchainWriter.save(ancestorForValidation, Nil, ChainWeight.totalDifficultyOnly(1), saveAsBestBlock = false)
 
     val newBranch: List[Block] = List(newBlock2, newBlock3)
-    val blockData2: BlockData = BlockData(newBlock2, Seq.empty[Receipt], newWeight2)
 
     val mockExecution: BlockExecution = mock[BlockExecution]
-    // simulate execute-first: the mock must persist newBlock2 (the block that succeeds)
-    // exactly as real executeAndValidateBlocks does — otherwise saveBestKnownBlocks updates
-    // the chain pointer to a hash that isn't in the DB and getBestBlock() returns None
+    // the block that succeeds is kept as the real execution keeps it: by its hash, its state beside the old head's
     (mockExecution
-      .executeAndValidateBlocks(_: List[Block], _: ChainWeight, _: Boolean)(using _: BlockchainConfig))
-      .expects(newBranch, *, *, *)
-      .onCall { (_, _, _, _) =>
-        blockchainWriter.save(newBlock2, Seq.empty[Receipt], newWeight2, saveAsBestBlock = false)
-        (List(blockData2), Some(execError))
-      }
+      .executeAndValidateBranch(
+        _: List[Block],
+        _: ChainWeight,
+        _: Map[ByteString, BlockAccessList],
+        _: Option[BranchPin]
+      )(using _: BlockchainConfig))
+      .expects(newBranch, *, *, *, *)
+      .onCall((_, weight, _, pin, _) =>
+        (commitAllExecuted(List(newBlock2), weight, apart = true, pin), Some(execError))
+      )
 
     val withMockedBlockExecution: ConsensusAdapter = blockImportWithMockedBlockExecution(mockExecution)
     whenReady(withMockedBlockExecution.evaluateBranchBlock(newBlock3).unsafeToFuture())(
@@ -325,7 +324,7 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
   it should "report a branch whose parent has no stored weight as an orphan, not as a failed import" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new EphemBlockchain with EphemOnTheHashLayout:
+  ) in new EphemBlockchain:
     // What ConsensusImpl answers when the branch does not extend the best block and its parent is not in the database:
     // right after SNAP hand-off, a batch that starts above the best block (#1683).
     val best: Block = getBlock(bestNum)
@@ -391,8 +390,7 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
 
     whenReady(failConsensus.evaluateBranchBlock(genesisBlock).unsafeToFuture())(_ shouldEqual DuplicateBlock)
 
-  it should "correctly import block with ommers and ancestor taggedAs (UnitTest, ConsensusTest) in block queue " in new OmmersTestSetup
-    with EphemOnTheHashLayout:
+  it should "correctly import block with ommers and ancestor taggedAs (UnitTest, ConsensusTest) in block queue " in new OmmersTestSetup:
     val ancestorForValidation: Block = getBlock(0, difficulty = 1)
     val ancestorForValidation1: Block = getBlock(difficulty = 2, parent = ancestorForValidation.header.hash.value)
     val ancestorForValidation2: Block = getBlock(2, difficulty = 3, parent = ancestorForValidation1.header.hash.value)
@@ -417,20 +415,23 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
     blockchainWriter.save(ancestorForValidation1, Nil, ChainWeight.totalDifficultyOnly(3), saveAsBestBlock = false)
     blockchainWriter.save(ancestorForValidation2, Nil, ChainWeight.totalDifficultyOnly(6), saveAsBestBlock = false)
 
-    blockchainWriter.save(block1, Nil, weight1, saveAsBestBlock = true)
-    blockchainWriter.save(oldBlock2, receipts, oldWeight2, saveAsBestBlock = true)
-    blockchainWriter.save(oldBlock3, Nil, oldWeight3, saveAsBestBlock = true)
+    holdState(block1, weight1)
+    commitExecuted(oldBlock2, oldWeight2, receipts)
+    commitExecuted(oldBlock3, oldWeight3)
 
     val oldBranch: List[Block] = List(oldBlock2, oldBlock3)
     val newBranch: List[Block] = List(newBlock2, newBlock3WithOmmer)
-    val blockData2: BlockData = BlockData(newBlock2, Seq.empty[Receipt], newWeight2)
-    val blockData3: BlockData = BlockData(newBlock3WithOmmer, Seq.empty[Receipt], newWeight3)
 
     val mockExecution: BlockExecution = mock[BlockExecution]
     (mockExecution
-      .executeAndValidateBlocks(_: List[Block], _: ChainWeight, _: Boolean)(using _: BlockchainConfig))
-      .expects(newBranch, *, *, *)
-      .returning((List(blockData2, blockData3), None))
+      .executeAndValidateBranch(
+        _: List[Block],
+        _: ChainWeight,
+        _: Map[ByteString, BlockAccessList],
+        _: Option[BranchPin]
+      )(using _: BlockchainConfig))
+      .expects(newBranch, *, *, *, *)
+      .onCall((blocks, weight, _, pin, _) => (commitAllExecuted(blocks, weight, apart = true, pin), None))
 
     val withMockedBlockExecution: ConsensusAdapter = blockImportWithMockedBlockExecution(mockExecution)
     whenReady(withMockedBlockExecution.evaluateBranchBlock(newBlock2).unsafeToFuture())(
@@ -440,31 +441,26 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
       result shouldEqual ChainReorganised(oldBranch, newBranch, List(newWeight2, newWeight3), 2)
     }
 
-    // Saving new blocks, because it's part of executeBlocks method mechanism
-    blockchainWriter.save(blockData2.block, blockData2.receipts, blockData2.weight, saveAsBestBlock = true)
-    blockchainWriter.save(blockData3.block, blockData3.receipts, blockData3.weight, saveAsBestBlock = true)
-
     blockchainReader.getBestBlock.get shouldEqual newBlock3WithOmmer
 
   it should "dequeue blocks where there is an execution error" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new EphemBlockchain with EphemOnTheHashLayout:
+  ) in new EphemBlockchain:
     val mockExecution: BlockExecution = mock[BlockExecution]
 
     val currentBestBlock: Block = getBlock(bestNum - 2)
     val block1Weight: ChainWeight = ChainWeight.totalDifficultyOnly(currentBestBlock.header.difficulty.value + 999)
 
-    blockchainWriter.save(currentBestBlock, Nil, block1Weight, saveAsBestBlock = true)
+    holdState(currentBestBlock, block1Weight)
 
     val newBlock1: Block = getBlock(bestNum - 1, difficulty = 101, parent = currentBestBlock.header.hash.value)
     val newBlock2: Block = getBlock(bestNum, difficulty = 105, parent = newBlock1.header.hash.value)
 
-    // B-511: on the hash layout a batch onto the head is executed a block at a time, under the head's lock, so that a
-    // fork choice waits a hold and a block, not the whole batch: one call per block, ending at the first that fails
+    // a batch onto the head is executed by one call, which ends at the first block that fails
     (mockExecution
       .executeAndValidateBlocks(_: List[Block], _: ChainWeight, _: Boolean)(using _: BlockchainConfig))
-      .expects(List(newBlock1), *, *, *)
+      .expects(List(newBlock1, newBlock2), *, *, *)
       .returning((Nil, Some(execError)))
     val consensusAdapterWithFailingExecution: ConsensusAdapter = blockImportWithMockedBlockExecution(mockExecution)
 
@@ -482,22 +478,21 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
   it should "dequeue blocks that are children of a failing block when all blocks are failing" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new EphemBlockchain with EphemOnTheHashLayout:
+  ) in new EphemBlockchain:
     val mockExecution: BlockExecution = mock[BlockExecution]
 
     val currentBestBlock: Block = getBlock(bestNum)
 
-    blockchainWriter.save(currentBestBlock, Nil, currentWeight, saveAsBestBlock = true)
+    holdState(currentBestBlock, currentWeight)
 
     val newBlock1: Block = getBlock(bestNum + 1, difficulty = 101, parent = currentBestBlock.header.hash.value)
     val newBlock2: Block = getBlock(bestNum + 2, difficulty = 105, parent = newBlock1.header.hash.value)
     val newBlock2bis: Block = getBlock(bestNum + 2, difficulty = 50, parent = newBlock1.header.hash.value)
 
-    // B-511: on the hash layout a batch onto the head is executed a block at a time, under the head's lock, so that a
-    // fork choice waits a hold and a block, not the whole batch: one call per block, ending at the first that fails
+    // a batch onto the head is executed by one call, which ends at the first block that fails
     (mockExecution
       .executeAndValidateBlocks(_: List[Block], _: ChainWeight, _: Boolean)(using _: BlockchainConfig))
-      .expects(List(newBlock1), *, *, *)
+      .expects(List(newBlock1, newBlock2), *, *, *)
       .returning((Nil, Some(execError)))
     val consensusAdapterWithFailingExecution: ConsensusAdapter = blockImportWithMockedBlockExecution(mockExecution)
 
@@ -518,29 +513,23 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
       blockQueue.isQueued(newBlock2bis.hash) shouldBe false
     }
 
-  it should "dequeue blocks that are children of a failing block taggedAs (UnitTest, ConsensusTest) in case of partial execution" in new EphemBlockchain
-    with EphemOnTheHashLayout:
+  it should "dequeue blocks that are children of a failing block taggedAs (UnitTest, ConsensusTest) in case of partial execution" in new EphemBlockchain:
     val mockExecution: BlockExecution = mock[BlockExecution]
 
     val currentBestBlock: Block = getBlock(bestNum)
 
-    blockchainWriter.save(currentBestBlock, Nil, currentWeight, saveAsBestBlock = true)
+    holdState(currentBestBlock, currentWeight)
 
     val newBlock1: Block = getBlock(bestNum + 1, difficulty = 101, parent = currentBestBlock.header.hash.value)
     val newBlock2: Block = getBlock(bestNum + 2, difficulty = 105, parent = newBlock1.header.hash.value)
     val newBlock3: Block = getBlock(bestNum + 3, difficulty = 105, parent = newBlock2.header.hash.value)
     val newBlock3bis: Block = getBlock(bestNum + 3, difficulty = 50, parent = newBlock2.header.hash.value)
 
-    // B-511: on the hash layout a batch onto the head is executed a block at a time, under the head's lock, so that a
-    // fork choice waits a hold and a block, not the whole batch: one call per block, ending at the first that fails
+    // a batch onto the head is executed by one call, which ends at the first block that fails
     (mockExecution
       .executeAndValidateBlocks(_: List[Block], _: ChainWeight, _: Boolean)(using _: BlockchainConfig))
-      .expects(List(newBlock1), *, *, *)
-      .returning((List(BlockData(newBlock1, Nil, currentWeight.increase(newBlock1.header))), None))
-    (mockExecution
-      .executeAndValidateBlocks(_: List[Block], _: ChainWeight, _: Boolean)(using _: BlockchainConfig))
-      .expects(List(newBlock2), *, *, *)
-      .returning((Nil, Some(execError)))
+      .expects(List(newBlock1, newBlock2, newBlock3), *, *, *)
+      .onCall((_, weight, _, _) => (commitAllExecuted(List(newBlock1), weight, apart = false), Some(execError)))
     val consensusAdapterWithFailingExecution: ConsensusAdapter = blockImportWithMockedBlockExecution(mockExecution)
 
     whenReady(consensusAdapterWithFailingExecution.evaluateBranchBlock(newBlock2).unsafeToFuture()) { result =>
@@ -568,24 +557,28 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
       blockQueue.isQueued(newBlock3bis.hash) shouldBe false
     }
 
-  it should "dequeue blocks that are children of a failing block taggedAs (UnitTest, ConsensusTest) in case of partial execution during a reorganisation" in new EphemBlockchain
-    with EphemOnTheHashLayout:
+  it should "dequeue blocks that are children of a failing block taggedAs (UnitTest, ConsensusTest) in case of partial execution during a reorganisation" in new EphemBlockchain:
     val mockExecution: BlockExecution = mock[BlockExecution]
 
     val currentBestBlock: Block = getBlock(bestNum)
     val block1: Block = getBlock(bestNum + 1, difficulty = 101, parent = currentBestBlock.header.hash.value)
     val block2: Block = getBlock(bestNum + 2, difficulty = 105, parent = block1.header.hash.value)
-    blockchainWriter.save(currentBestBlock, Nil, currentWeight, saveAsBestBlock = true)
-    blockchainWriter.save(block1, Nil, currentWeight, saveAsBestBlock = true)
-    blockchainWriter.save(block2, Nil, currentWeight, saveAsBestBlock = true)
+    holdState(currentBestBlock, currentWeight)
+    commitExecuted(block1, currentWeight)
+    commitExecuted(block2, currentWeight)
 
     val badBlock: Block = getBlock(bestNum + 2, difficulty = 105, parent = block1.header.hash.value)
     val newBlock3: Block = getBlock(bestNum + 3, difficulty = 105, parent = badBlock.header.hash.value)
     val newBlock3bis: Block = getBlock(bestNum + 3, difficulty = 10, parent = badBlock.header.hash.value)
 
     (mockExecution
-      .executeAndValidateBlocks(_: List[Block], _: ChainWeight, _: Boolean)(using _: BlockchainConfig))
-      .expects(List(badBlock, newBlock3), *, *, *)
+      .executeAndValidateBranch(
+        _: List[Block],
+        _: ChainWeight,
+        _: Map[ByteString, BlockAccessList],
+        _: Option[BranchPin]
+      )(using _: BlockchainConfig))
+      .expects(List(badBlock, newBlock3), *, *, *, *)
       .returning((Nil, Some(execError)))
     val consensusAdapterWithFailingExecution: ConsensusAdapter = blockImportWithMockedBlockExecution(mockExecution)
 
@@ -605,7 +598,7 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
       blockQueue.isQueued(newBlock3bis.hash) shouldBe false
     }
 
-  class ImportBlockTestSetupImpl extends TestSetupWithVmAndValidators with EphemOnTheHashLayout with MockBlockchain:
+  class ImportBlockTestSetupImpl extends TestSetupWithVmAndValidators with MockBlockchain:
     // Provide mock implementations - these are created in the test class context which has MockFactory
     override lazy val mockBlockchainReader: BlockchainReader = mock[BlockchainReader]
     override lazy val mockBlockchainWriter: BlockchainWriter = mock[BlockchainWriter]

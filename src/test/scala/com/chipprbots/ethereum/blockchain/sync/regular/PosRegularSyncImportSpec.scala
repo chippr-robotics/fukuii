@@ -23,6 +23,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.fast.FastSyncBranchResolverActor
@@ -33,6 +34,7 @@ import com.chipprbots.ethereum.consensus.engine.DesignatedHead
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.BranchPin
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostAmsterdam
 import com.chipprbots.ethereum.domain.BlockHeaderImplicits.*
@@ -188,11 +190,13 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
     blockchainReader.getBestBlock.map(_.hash) shouldBe Some(side.last.hash)
     stop()
 
+  // On the hash layout: on the unified one the importer answers the resolver by resolving the branch from lca + 1 (B-300),
+  // so the pick after it is a StrictPickBlocks of that branch.
   it should "pick again after a fork recovery raised mid-import while a batch was deferred" taggedAs (
     UnitTest,
     SyncTest,
     ConsensusTest
-  ) in new ImporterFixture():
+  ) in new ImporterFixture() with EphemOnTheHashLayout:
     start()
     requestPick()
     requestPick()
@@ -299,11 +303,13 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
     executedNumbers shouldBe ahead.take(52).map(_.number.value)
     stop()
 
+  // On the hash layout: on the unified one the importer answers the resolver by resolving the branch from lca + 1 (B-300),
+  // so the pick after it is a StrictPickBlocks of that branch.
   it should "pick again after a fork recovery raised mid-import — the stale importing flag is cleared here too" taggedAs (
     UnitTest,
     SyncTest,
     ConsensusTest
-  ) in new ImporterFixture(postMerge = false):
+  ) in new ImporterFixture(postMerge = false) with EphemOnTheHashLayout:
     // A liveness fix on ETC as well (forge review): resolvingFork used to drop the ImportDone of the import that
     // raised StartForkRecovery, on every chain. The only ETC change is that flag — no consensus rule moves.
     start()
@@ -338,7 +344,7 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
     *   no designated head for BranchResolution (SyncController builds none without TTD) and an UNBOUND LateBound for
     *   ConsensusImpl (NodeBuilder always passes one; only the Engine API on a TTD chain binds it).
     */
-  class ImporterFixture(postMerge: Boolean = true) extends EphemOnTheHashLayout with TestSyncConfig:
+  class ImporterFixture(postMerge: Boolean = true) extends EphemBlockchainTestSetup with TestSyncConfig:
     // The cake's own classic system, should anything in it ask: the test kit's, so no stray ActorSystem is started.
     override lazy val classicSystem: org.apache.pekko.actor.ActorSystem = testKit.system.classicSystem
 
@@ -356,12 +362,12 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
     private val adjust: Block => Block = if postMerge then amsterdamBlock else powBlock
 
     private val genesisWeight = ChainWeight.totalDifficultyOnly(BlockHelpers.genesis.header.difficulty.value)
-    blockchainWriter.save(BlockHelpers.genesis, Nil, genesisWeight, saveAsBestBlock = true)
+    holdState(BlockHelpers.genesis, genesisWeight)
 
     val canonical: List[Block] = BlockHelpers.generateChain(100, BlockHelpers.genesis, adjust)
     canonical.foldLeft(genesisWeight) { (w, b) =>
       val next = w.increase(b.header)
-      blockchainWriter.save(b, Nil, next, saveAsBestBlock = true)
+      commitExecuted(b, next)
       next
     }
     val head: Block = canonical.last
@@ -401,32 +407,44 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
       (started, release)
 
     private val execution: BlockExecution = stub[BlockExecution]
+    private def execute(
+        blocks: List[Block],
+        weight: ChainWeight,
+        apart: Boolean,
+        pin: Option[BranchPin] = None
+    ): (List[BlockData], Option[BlockExecutionError]) =
+      hold.filter { case (first, _, _) => blocks.headOption.exists(_.number.value == first) }.foreach {
+        case (_, started, release) =>
+          started.countDown()
+          release.await(30, TimeUnit.SECONDS)
+      }
+      val valid = blocks.takeWhile(b => !failing.contains(b.hash.value))
+      val data = commitAllExecuted(valid, weight, apart, pin)
+      valid.foreach(executed.add)
+      val failure: Option[BlockExecutionError] =
+        blocks
+          .find(b => failing.contains(b.hash.value))
+          .map(_ => ValidationBeforeExecError(BlockHeaderError.HeaderGasLimitError))
+      forkRecoveryFrom.filter(first => blocks.headOption.exists(_.number.value == first)).foreach { first =>
+        importer ! BlockImporter.StartForkRecovery(first)
+      }
+      (data, failure)
+
     (execution
       .executeAndValidateBlocks(_: List[Block], _: ChainWeight, _: Boolean)(using _: BlockchainConfig))
       .when(*, *, *, *)
       .anyNumberOfTimes()
-      .onCall { (blocks, weight, _, _) =>
-        hold.filter { case (first, _, _) => blocks.headOption.exists(_.number.value == first) }.foreach {
-          case (_, started, release) =>
-            started.countDown()
-            release.await(30, TimeUnit.SECONDS)
-        }
-        val valid = blocks.takeWhile(b => !failing.contains(b.hash.value))
-        val (_, data) = valid.foldLeft((weight, Vector.empty[BlockData])) { case ((w, acc), b) =>
-          val next = w.increase(b.header)
-          blockchainWriter.save(b, Nil, next, saveAsBestBlock = false)
-          executed.add(b)
-          (next, acc :+ BlockData(b, Nil, next))
-        }
-        val failure: Option[BlockExecutionError] =
-          blocks
-            .find(b => failing.contains(b.hash.value))
-            .map(_ => ValidationBeforeExecError(BlockHeaderError.HeaderGasLimitError))
-        forkRecoveryFrom.filter(first => blocks.headOption.exists(_.number.value == first)).foreach { first =>
-          importer ! BlockImporter.StartForkRecovery(first)
-        }
-        (data.toList, failure)
-      }
+      .onCall((blocks, weight, adoptEachBlock, _) => execute(blocks, weight, apart = !adoptEachBlock))
+    (execution
+      .executeAndValidateBranch(
+        _: List[Block],
+        _: ChainWeight,
+        _: Map[ByteString, BlockAccessList],
+        _: Option[BranchPin]
+      )(using _: BlockchainConfig))
+      .when(*, *, *, *, *)
+      .anyNumberOfTimes()
+      .onCall((blocks, weight, _, pin, _) => execute(blocks, weight, apart = true, pin))
 
     // --- the production objects under test ----------------------------------------------------------------------
     private val branchResolution =

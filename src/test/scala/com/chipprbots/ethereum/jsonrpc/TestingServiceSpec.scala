@@ -9,7 +9,7 @@ import org.json4s.JsonAST.*
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.blocks.GasLimitCalculator
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.BuiltBlock
@@ -287,6 +287,7 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
         forkChoiceManager,
         blockTopic = None,
         gasLimitTarget = GasLimitTarget,
+        importInPlace = commitsInPlace,
         fence = fence
       )(using blockchainConfig)
       fence.raise()
@@ -531,21 +532,26 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
       new Recording
         with LocalPruningConfigBuilder
         with com.chipprbots.ethereum.db.components.Storages.DefaultStorages
-        with com.chipprbots.ethereum.TestInstanceConfigProvider
+        with com.chipprbots.ethereum.TestInstanceConfigProvider:
+        override protected def statePathLive: Boolean = fixtureOnPositions
     def recorder: RecordingDataSource = storagesInstance.dataSource.asInstanceOf[RecordingDataSource]
 
-  private trait Setup extends EphemOnTheHashLayout:
+  private trait Setup extends EphemBlockchainTestSetup:
 
     implicit override def blockchainConfig: BlockchainConfig =
       initBlockchainConfig
-        .copy(networkType = NetworkType.ETH)
+        // a chain past its merge: without a terminal total difficulty import refuses a header of difficulty 0
+        .copy(networkType = NetworkType.ETH, terminalTotalDifficulty = Some(BigInt(0)))
         .withUpdatedForkBlocks(_.copy(londonBlockNumber = BigInt(0)))
 
     // REAL validators, not ScenarioSetup's MockValidatorsAlwaysSucceed. The whole point of the
     // invalid-transaction cases is that signed-transaction validation (nonce, funds, signature)
     // actually runs and actually fails; with the success mock a nonce-999 transaction sails
     // through and the test silently asserts nothing.
-    override lazy val validators: com.chipprbots.ethereum.consensus.validators.Validators = powValidators
+    override lazy val validators: com.chipprbots.ethereum.consensus.validators.Validators =
+      com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor(
+        com.chipprbots.ethereum.consensus.mining.Protocol.EngineApi
+      )
 
     override lazy val vm: VMImpl = new VMImpl
     override lazy val blockQueue: BlockQueue = BlockQueue(blockchainReader, syncConfig)
@@ -592,8 +598,13 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
       blockExec,
       forkChoiceManager,
       Some(pendingTxManager),
-      txPoolHead = txPoolHead
+      txPoolHead = txPoolHead,
+      stateHeldInPlace = stateHeldAt
     )(using blockchainConfig, typedScheduler)
+
+    /** How the node commits what it built: by the import, as NodeBuilder wires it. */
+    def commitsInPlace: Option[Block => Either[String, Unit]] =
+      Some(TestingService.importInPlace(blockchainReader, blockExec)(using blockchainConfig))
 
     lazy val service = new TestingService(
       engineApi,
@@ -601,7 +612,8 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
       blockchainWriter,
       forkChoiceManager,
       blockTopic = None,
-      gasLimitTarget = GasLimitTarget
+      gasLimitTarget = GasLimitTarget,
+      importInPlace = commitsInPlace
     )(using blockchainConfig)
 
     val senderKeys: org.bouncycastle.crypto.AsymmetricCipherKeyPair = crypto.generateKeyPair(
@@ -622,7 +634,7 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
     private val genesisStateRoot =
       val world = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(0),
+        scratchState,
         (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
         UInt256.Zero,
         ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash),
@@ -654,18 +666,13 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
       extraFields = HefPostOlympia(BaseFeeCalculator.InitialBaseFee)
     )
 
-    blockchainWriter.storeBlock(Block(genesisHeader, BlockBody(Nil, Nil))).commit()
-    // saveBestKnownBlocks, not putBestBlockNumber: `getBestBlock` resolves the head through
-    // appStateStorage's BlockInfo (hash AND number). Writing only the number leaves the hash at
-    // its zero default, getBestBlock returns None, and testing_commitBlockV1 has no head to build
-    // on — which is exactly the failure this fixture must not fake past.
-    blockchainWriter.saveBestKnownBlocks(genesisHeader.hash, 0)
+    holdState(Block(genesisHeader, BlockBody(Nil, Nil)))
 
     def attrs(ts: Long = 1001L): PayloadAttributes = PayloadAttributes(
       timestamp = ts,
       prevRandao = ByteString(Array.fill(32)(0x42.toByte)),
-      suggestedFeeRecipient = Address(ByteString(new Array[Byte](20))),
-      withdrawals = Some(Nil)
+      suggestedFeeRecipient = Address(ByteString(new Array[Byte](20)))
+      // no withdrawals: these timestamps are before Shanghai, and import refuses a body that has them there
     )
 
     /** A signed, fundable value transfer at `nonce`, in the raw form the RPC parameter carries.

@@ -24,13 +24,19 @@ import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
+import com.chipprbots.ethereum.mpt.BranchNode
+import com.chipprbots.ethereum.mpt.ExtensionNode
+import com.chipprbots.ethereum.mpt.HashNode
 import com.chipprbots.ethereum.mpt.HexPrefix
+import com.chipprbots.ethereum.mpt.LeafNode
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.MptNode
+import com.chipprbots.ethereum.mpt.MptTraversals
 import com.chipprbots.ethereum.mpt.NibblePath
 import com.chipprbots.ethereum.mpt.PositionTestKit.RawTrieWalk
 import com.chipprbots.ethereum.mpt.PositionTestKit.ReferenceStore
 import com.chipprbots.ethereum.mpt.PositionTestKit.Rows
+import com.chipprbots.ethereum.mpt.PositionTestKit.rowKey
 import com.chipprbots.ethereum.mpt.byteStringSerializer
 
 /** What the specs of the position store's read side share (spec 018 Track C, C2a part 2): the two data sources they run
@@ -186,6 +192,31 @@ object PathStateTestKit:
   def seedPositions(dataSource: DataSource, positions: Map[Option[ByteString], Rows], anchor: BlockRef): Unit =
     writeState(new PathNodeStorage(dataSource), positions)
     new AppStateStorage(dataSource).putStateAnchor(anchor).commit()
+
+  /** The stored positions of a state of which only some nodes are at hand (the paths of proofs): every node of `nodes`
+    * reached from `stateRoot`, trie by trie; what `nodes` does not have is left out, as a hole.
+    */
+  def positionsOfPart(
+      stateRoot: ByteString,
+      nodes: ByteString => Option[Array[Byte]]
+  ): Map[Option[ByteString], Rows] =
+    val rows = scala.collection.mutable.Map.empty[Option[ByteString], Rows].withDefaultValue(Map.empty)
+    def stored(hash: ByteString, trie: Option[ByteString], path: Array[Byte]): Unit =
+      nodes(hash).foreach { encoded =>
+        rows(trie) = rows(trie) + (rowKey(path.map(_.toInt).toIndexedSeq*) -> ByteString(encoded))
+        within(MptTraversals.decodeNode(encoded), trie, path)
+      }
+    def within(node: MptNode, trie: Option[ByteString], path: Array[Byte]): Unit = node match
+      case HashNode(hash) => stored(ByteString(hash), trie, path)
+      case branch: BranchNode =>
+        branch.children.zipWithIndex.foreach((child, i) => within(child, trie, path :+ i.toByte))
+      case extension: ExtensionNode => within(extension.next, trie, path ++ extension.sharedKey.toArray)
+      case leaf: LeafNode if trie.isEmpty =>
+        val owner = ByteString(HexPrefix.nibblesToBytes(path ++ leaf.key.toArray))
+        Account(leaf.value).foreach(account => stored(account.storageRoot.value, Some(owner), Array.emptyByteArray))
+      case _ => ()
+    stored(stateRoot, None, Array.emptyByteArray)
+    rows.toMap
 
   /** Makes `block` the block whose state the datadir holds, with `extra` (its records, the best block), by the path a
     * node does it: the genesis's commit for block 0, and for a later block the end of a sync, over rows written as a

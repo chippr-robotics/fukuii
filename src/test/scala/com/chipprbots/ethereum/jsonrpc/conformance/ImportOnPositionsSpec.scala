@@ -11,6 +11,7 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.TestInstanceConfigProvider
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
@@ -99,7 +100,7 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     execution.executeAndValidateBlocks(List(block), weight, adoptEachBlock = adopt)
 
   // ─── The reference: the chain on the hash store, every block's state kept ─────────────────────────────────────────
-  private lazy val reference = new RpcCompatNode
+  private lazy val reference = new RpcCompatNode with EphemOnTheHashLayout
   private lazy val referenceHead = reference.importChain()
 
   /** The rows a block's state is, by a walk of its raw nodes in the reference's store. */

@@ -15,7 +15,7 @@ import org.json4s.jvalue2monadic
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.domain.*
@@ -153,7 +153,7 @@ class EngineApiPayloadTransactionDecodeSpec extends AnyWordSpec with Matchers:
     ("not a transaction", ByteString(0x01.toByte, 0x80.toByte), "")
   )
 
-  private trait Setup extends EphemOnTheHashLayout:
+  private trait Setup extends EphemBlockchainTestSetup:
     override lazy val blockQueue: BlockQueue = BlockQueue(blockchainReader, syncConfig)
     override lazy val blockValidation = new BlockValidation(mining, blockchainReader, blockQueue)
     lazy val blockExec = new BlockExecution(
@@ -166,8 +166,14 @@ class EngineApiPayloadTransactionDecodeSpec extends AnyWordSpec with Matchers:
     )
     lazy val forkChoiceManager = new ForkChoiceManager(blockchainReader, blockchainWriter)
     implicit lazy val typedScheduler: org.apache.pekko.actor.typed.Scheduler = classicSystem.toTyped.scheduler
-    lazy val engineApi = new EngineApiService(blockchainReader, blockchainWriter, blockExec, forkChoiceManager, None)(
-      using
+    lazy val engineApi = new EngineApiService(
+      blockchainReader,
+      blockchainWriter,
+      blockExec,
+      forkChoiceManager,
+      None,
+      stateHeldInPlace = stateHeldAt
+    )(using
       blockchainConfig,
       typedScheduler
     )

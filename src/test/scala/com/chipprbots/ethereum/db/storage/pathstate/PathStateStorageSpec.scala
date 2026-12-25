@@ -116,16 +116,17 @@ class PathStateStorageSpec extends AnyFlatSpec with Matchers:
   private trait Archive extends Storages.PruningModeComponent:
     override val pruningMode: PruningMode = ArchivePruning
 
-  private class GuardOff extends EphemDataSourceComponent with Archive with Storages.DefaultStorages
+  private class GuardOff extends EphemDataSourceComponent with Archive with Storages.DefaultStorages:
+    override protected def statePathLive: Boolean = false
 
   private class GuardOn extends EphemDataSourceComponent with Archive with Storages.DefaultStorages:
     override protected def statePathLive: Boolean = true
 
-  "The in-development guard" should "ship off, in the node's configuration" taggedAs UnitTest in {
+  "The in-development guard" should "ship on, in the node's configuration" taggedAs UnitTest in {
     val config = ConfigFactory.load()
     config.hasPath("fukuii.state.path-live") shouldBe true
-    config.getBoolean("fukuii.state.path-live") shouldBe false
-    StateLayoutConfig.pathLive shouldBe false
+    config.getBoolean("fukuii.state.path-live") shouldBe true
+    StateLayoutConfig.pathLive shouldBe true
   }
 
   it should "leave the node without a path state storage when off, and build one when on" taggedAs UnitTest in {

@@ -12,6 +12,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.BlockHelpers
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
@@ -41,7 +42,7 @@ class EngineApiStalePoolTxSpec extends AnyWordSpec with Matchers:
 
   implicit val ioRuntime: IORuntime = IORuntime.global
 
-  private trait Setup extends EphemOnTheHashLayout:
+  private trait Setup extends EphemBlockchainTestSetup:
 
     implicit override def blockchainConfig: BlockchainConfig =
       initBlockchainConfig
@@ -94,7 +95,8 @@ class EngineApiStalePoolTxSpec extends AnyWordSpec with Matchers:
       blockchainWriter,
       blockExec,
       forkChoiceManager,
-      Some(pendingTxManager)
+      Some(pendingTxManager),
+      stateHeldInPlace = stateHeldAt
     )(using blockchainConfig, typedScheduler)
 
     private def transfer(nonce: BigInt): SignedTransaction =
@@ -119,7 +121,7 @@ class EngineApiStalePoolTxSpec extends AnyWordSpec with Matchers:
     private val genesisStateRoot =
       val world = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(0),
+        scratchState,
         (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
         UInt256.Zero,
         ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash),
@@ -149,10 +151,7 @@ class EngineApiStalePoolTxSpec extends AnyWordSpec with Matchers:
       extraFields = HefPostOlympia(BaseFeeCalculator.InitialBaseFee)
     )
 
-    blockchainWriter.storeBlock(Block(genesisHeader, BlockBody(Nil, Nil))).commit()
-    blockchainWriter.storeReceipts(genesisHeader.hash, Nil).commit()
-    blockchainWriter.storeChainWeight(genesisHeader.hash, ChainWeight.zero).commit()
-    storagesInstance.storages.appStateStorage.putBestBlockNumber(0).commit()
+    holdState(Block(genesisHeader, BlockBody(Nil, Nil)))
 
     private val zero32 = ByteString(new Array[Byte](32))
 
@@ -261,9 +260,19 @@ class EngineApiStalePoolTxSpec extends AnyWordSpec with Matchers:
 
   "executableAtParent" should {
 
-    "return the list unchanged when the parent state cannot be read" taggedAs (UnitTest, ConsensusTest) in
-      new Setup:
+    "return the list unchanged when the parent state cannot be read, on the hash layout" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in
+      new Setup with EphemOnTheHashLayout:
         // Cannot judge -> pre-existing behaviour, never a silent drop.
         val unreadable: BlockHeader = genesisHeader.copy(stateRoot = TrieRoot(BlockHelpers.randomHash()))
         engineApi.executableAtParent(unreadable, Seq(includedTx, nextTx)) shouldBe Seq(includedTx, nextTx)
+
+    // Never a silent drop there either: the build would meet the same state, so the filter refuses with it (B-239).
+    "refuse when the parent state is not held, on the unified layout" taggedAs (UnitTest, ConsensusTest) in
+      new Setup:
+        val notHeld: BlockHeader = genesisHeader.copy(stateRoot = TrieRoot(BlockHelpers.randomHash()))
+        a[com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable] should be thrownBy
+          engineApi.executableAtParent(notHeld, Seq(includedTx, nextTx))
   }

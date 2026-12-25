@@ -8,7 +8,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 
 import com.chipprbots.ethereum.ObjectGenerators
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.mining.GetNBlocksBack
 import com.chipprbots.ethereum.consensus.mining.OmmerAncestor
 import com.chipprbots.ethereum.consensus.pow.validators.OmmersValidator.OmmersError.*
@@ -252,7 +252,7 @@ class StdOmmersValidatorSpec extends AnyFlatSpec with Matchers with ScalaCheckPr
       case Right(_)                    => fail("Unexpected validation success")
 
   // scalastyle:off magic.number
-  trait BlockUtils extends EphemOnTheHashLayout:
+  trait BlockUtils extends EphemBlockchainTestSetup:
 
     val ommersValidator = new StdOmmersValidator(PoWBlockHeaderValidator)
 
@@ -670,4 +670,4 @@ class StdOmmersValidatorSpec extends AnyFlatSpec with Matchers with ScalaCheckPr
       .and(blockchainWriter.storeBlock(block95))
       .and(blockchainWriter.storeBlock(block96))
       .commit()
-    blockchainWriter.saveBestKnownBlocks(block96.hash, block96.number.value)
+    bestBlockIs(block96.hash, block96.number.value)

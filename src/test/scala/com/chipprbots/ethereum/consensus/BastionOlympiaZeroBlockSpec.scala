@@ -12,7 +12,7 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportResult
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportedToTop
 import com.chipprbots.ethereum.blockchain.sync.regular.ChainReorganised
@@ -26,6 +26,7 @@ import com.chipprbots.ethereum.consensus.validators.BlockHeaderValid
 import com.chipprbots.ethereum.consensus.validators.DifficultyAgnosticValidator
 import com.chipprbots.ethereum.consensus.validators.std.StdBlockValidator
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefEmpty
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
@@ -99,11 +100,12 @@ class BastionOlympiaZeroBlockSpec extends AnyFlatSpec with Matchers:
     heavier.head.number shouldBe lighter(4).number
     heavier.head.header.unixTimestamp shouldBe Timestamp(T)
     heavier.forall(_.header.extraFields == HefPostOlympia(0)) shouldBe true
+    // the sibling at height 5, while it is of the node's chain: the state of a block the head left is not read
+    node.recorded(lighter(4), 5) shouldBe 0
     node.importAll(heavier) shouldBe a[ChainReorganised]
     node.head.hash shouldBe heavier.last.hash
     (5 to 8).foreach(k => node.recorded(heavier.last, k) shouldBe k) // re-executed with Bastion's TSTORE / TLOAD
-    // and the two siblings at height 5 differ in exactly the fork's effect
-    node.recorded(lighter(4), 5) shouldBe 0
+    // and the two siblings at height 5 differ in exactly the fork's effect (the other's, above)
     node.recorded(heavier.head, 5) shouldBe 5
   }
 
@@ -142,11 +144,11 @@ class BastionOlympiaZeroBlockSpec extends AnyFlatSpec with Matchers:
     val block = sealCases7And8(oracle)
     val fees = (Gwei * 2 + Gwei) * 21000
     def balance(at: Block, who: Address): BigInt =
-      oracle.blockchainReader.accountAt(at.header, who).map(_.balance.toBigInt).getOrElse(BigInt(0))
+      oracle.accountIn(at, who).map(_.balance.toBigInt).getOrElse(BigInt(0))
     balance(block, Sender) shouldBe balance(parent, Sender) - fees
     balance(block, Miner) shouldBe balance(parent, Miner) + fees + EraZeroReward
-    oracle.blockchainReader.accountAt(block.header, Payee) shouldBe None
-    oracle.blockchainReader.accountAt(block.header, Address(0)) shouldBe None
+    oracle.accountIn(block, Payee) shouldBe None
+    oracle.accountIn(block, Address(0)) shouldBe None
   }
 
   // ECIP rule 5 with the vault address fukuii ships (blockchains.conf `fukuii.olympia.treasury-address`, read by
@@ -161,12 +163,12 @@ class BastionOlympiaZeroBlockSpec extends AnyFlatSpec with Matchers:
 
     // absent at the fork block's parent: still absent after it
     val absent = new Host(zeroAtOneShippedTreasury)
-    absent.blockchainReader.accountAt(absent.genesis.header, ShippedTreasury) shouldBe None
+    absent.accountIn(absent.genesis, ShippedTreasury) shouldBe None
     val block = sealCases7And8(absent)
-    absent.blockchainReader.accountAt(block.header, ShippedTreasury) shouldBe None
+    absent.accountIn(block, ShippedTreasury) shouldBe None
     val fees = (Gwei * 2 + Gwei) * 21000
     def balanceIn(host: Host, at: Block, who: Address): BigInt =
-      host.blockchainReader.accountAt(at.header, who).map(_.balance.toBigInt).getOrElse(BigInt(0))
+      host.accountIn(at, who).map(_.balance.toBigInt).getOrElse(BigInt(0))
     balanceIn(absent, block, Miner) shouldBe balanceIn(absent, absent.genesis, Miner) + fees + EraZeroReward
 
     // present, with a balance and a nonce: neither moves, and its storage and code stay as they were
@@ -177,11 +179,11 @@ class BastionOlympiaZeroBlockSpec extends AnyFlatSpec with Matchers:
           GenesisAccount(None, UInt256(BigInt(123_456_789)), None, Some(UInt256(7)), None)
       )
     )
-    val before = funded.blockchainReader.accountAt(funded.genesis.header, ShippedTreasury).get
+    val before = funded.accountIn(funded.genesis, ShippedTreasury).get
     before.balance shouldBe UInt256(BigInt(123_456_789))
     before.nonce shouldBe UInt256(BigInt(7))
     val fundedBlock = sealCases7And8(funded)
-    funded.blockchainReader.accountAt(fundedBlock.header, ShippedTreasury) shouldBe Some(before)
+    funded.accountIn(fundedBlock, ShippedTreasury) shouldBe Some(before)
   }
 
   /** ECIPs PR #592 cases 7 and 8 sealed in one block at Zero's fork block on `oracle`'s genesis. */
@@ -214,6 +216,7 @@ class BastionOlympiaZeroBlockSpec extends AnyFlatSpec with Matchers:
     val block = oracle.seal(parent, difficulty = 1000, timestamp = parent.header.unixTimestamp.toLong + 15, 0x07, txs)
     block.header.extraFields shouldBe HefPostOlympia(0)
     block.header.gasUsed shouldBe GasAmount(42000)
+    oracle.importAll(List(block)) shouldBe a[BlockImportedToTop]
     block
 
   "A heavier branch from before a timestamp activation" should "replace one across it, dropping Bastion's effects" taggedAs (
@@ -251,7 +254,7 @@ class BastionOlympiaZeroBlockSpec extends AnyFlatSpec with Matchers:
     )
     def rootOf(body: BlockBody, fields: BlockHeader.HeaderExtraFields): ByteString =
       given BlockchainConfig = oracle.blockchainConfig
-      oracle.blockExecution
+      oracle.sealer
         .executeBlockNoValidation(Block(template.copy(extraFields = fields), body))
         .toOption
         .get
@@ -339,7 +342,7 @@ object BastionOlympiaZeroBlockSpec:
     * ConsensusAdapter as block import does.
     */
   final class Host(config: BlockchainConfig, extraAlloc: Map[String, GenesisAccount] = Map.empty)
-      extends EphemOnTheHashLayout:
+      extends EphemBlockchainTestSetup:
     implicit val runtime: IORuntime = IORuntime.global
     implicit override lazy val blockchainConfig: BlockchainConfig = config
 
@@ -364,6 +367,7 @@ object BastionOlympiaZeroBlockSpec:
           )
         )
         .get
+      scratchTheHeldState()
       blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, 0).get
 
     /** `count` blocks on `parent`, `spacing` seconds apart (from `firstTimestamp` where given), each calling the
@@ -405,7 +409,7 @@ object BastionOlympiaZeroBlockSpec:
         extraFields = fields
       )
       val block = Block(template, BlockBody(txs, Nil))
-      blockExecution.executeBlockNoValidation(block) match
+      sealer.executeBlockNoValidation(block) match
         case Right((_, gasUsed, stateRoot)) =>
           val sealed_ =
             block.copy(header = template.copy(stateRoot = TrieRoot(stateRoot), gasUsed = GasAmount(gasUsed)))
@@ -418,13 +422,16 @@ object BastionOlympiaZeroBlockSpec:
 
     def head: Block = blockchainReader.getBestBlock.get
 
+    /** The account `who` in `at`'s state, a block of this node's chain. */
+    def accountIn(at: Block, who: Address): Option[Account] = ReadScope.run(blockchainReader.accountAt(at.header, who))
+
     /** What the recorder holds at slot `k` in `at`'s state. */
-    def recorded(at: Block, k: Int): BigInt =
+    def recorded(at: Block, k: Int): BigInt = ReadScope.run:
       blockchainReader
         .accountAt(at.header, Recorder)
         .map(account =>
           blockchain.getAccountStorageAt(
-            blockchain.getBackingMptStorage(at.number.value),
+            blockchainReader.stateAt(at.header),
             Recorder,
             account.storageRoot.value,
             k,

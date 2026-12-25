@@ -17,7 +17,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.BlockHelpers
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockAccessList.AccountChanges
@@ -128,7 +128,7 @@ class EngineApiPayloadBodiesV2Spec extends AnyWordSpec with Matchers:
       )
     )
 
-  private trait Setup extends EphemOnTheHashLayout:
+  private trait Setup extends EphemBlockchainTestSetup:
     val preAmsterdam: Block = block(1, AmsterdamTs - 1, pragueFields)
     val withList: Block = block(2, AmsterdamTs, amsterdamFields(live.bytes))
     val withoutList: Block = block(3, AmsterdamTs + 12, amsterdamFields(unstoredList))
@@ -136,10 +136,13 @@ class EngineApiPayloadBodiesV2Spec extends AnyWordSpec with Matchers:
 
     Seq(preAmsterdam, withList, withoutList).foreach(b => blockchainWriter.storeBlock(b).commit())
     blockchainWriter.storeBlockAccessList(withList.header.hash, live.accessList).commit()
-    blockchainWriter.saveBestKnownBlocks(withoutList.header.hash, BigInt(3))
+    bestBlockIs(withoutList.header.hash, BigInt(3))
 
     val controller = new EngineApiController(
-      new EngineApiService(blockchainReader, blockchainWriter, null, null, None)(using amsterdamConfig, null),
+      new EngineApiService(blockchainReader, blockchainWriter, null, null, None, stateHeldInPlace = stateHeldAt)(using
+        amsterdamConfig,
+        null
+      ),
       None,
       amsterdamConfig
     )
@@ -249,7 +252,7 @@ class EngineApiPayloadBodiesV2Spec extends AnyWordSpec with Matchers:
       entries(byRange(2, 4, 1)) shouldBe Nil
 
       // The tip moves to 4, a block this node does not hold.
-      blockchainWriter.saveBestKnownBlocks(BlockHash(ByteString(Array.fill(32)(0x77.toByte))), BigInt(4))
+      bestBlockIs(BlockHash(ByteString(Array.fill(32)(0x77.toByte))), BigInt(4))
       Seq(1, 2).foreach { version =>
         withClue(s"V$version: ") {
           entries(byRange(version, 3, 5)).map(_ == JNull) shouldBe List(false, true)
@@ -269,7 +272,7 @@ class EngineApiPayloadBodiesV2Spec extends AnyWordSpec with Matchers:
       UnitTest,
       ConsensusTest
     ) in new Setup:
-      blockchainWriter.saveBestKnownBlocks(BlockHash(ByteString(Array.fill(32)(0x78.toByte))), BigInt(5000))
+      bestBlockIs(BlockHash(ByteString(Array.fill(32)(0x78.toByte))), BigInt(5000))
 
       Seq(1, 2).foreach { version =>
         withClue(s"V$version: ") {

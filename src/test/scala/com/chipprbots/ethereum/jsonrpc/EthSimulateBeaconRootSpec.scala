@@ -8,7 +8,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
@@ -39,7 +39,7 @@ class EthSimulateBeaconRootSpec extends AnyFlatSpec with Matchers with Amsterdam
   private val Root: ByteString = ByteString(Array.fill[Byte](32)(0xab.toByte))
 
   /** A node whose best block sits at `baseTimestamp`, in the header shape its fork gives it. */
-  private class Node(baseTimestamp: Long, config: BlockchainConfig = amsterdamConfig) extends EphemOnTheHashLayout:
+  private class Node(baseTimestamp: Long, config: BlockchainConfig = amsterdamConfig) extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig = config
 
     private val ts = Timestamp(baseTimestamp)
@@ -50,7 +50,7 @@ class EthSimulateBeaconRootSpec extends AnyFlatSpec with Matchers with Amsterdam
       else if config.isShanghaiTimestamp(ts) then HefPostShanghai(7, emptyRoot)
       else HefEmpty // ETC before Olympia
 
-    blockchainWriter.save(
+    holdState(
       Block(
         Fixtures.Blocks.ValidBlock.header.copy(
           number = BlockNumber(29),
@@ -58,7 +58,7 @@ class EthSimulateBeaconRootSpec extends AnyFlatSpec with Matchers with Amsterdam
           // the request contracts a real chain has: every Prague or later block calls them, a gap block too (B-163)
           stateRoot = TrieRoot(
             RequestContractStubs
-              .deployedRoot(storagesInstance.storages.evmCodeStorage, blockchain.getBackingMptStorage(0))
+              .deployedRoot(storagesInstance.storages.evmCodeStorage, scratchState)
           ),
           gasLimit = GasAmount(30_000_000),
           gasUsed = GasAmount.Zero,
@@ -66,10 +66,7 @@ class EthSimulateBeaconRootSpec extends AnyFlatSpec with Matchers with Amsterdam
           extraFields = baseExtraFields
         ),
         BlockBody.empty
-      ),
-      Nil,
-      ChainWeight.zero,
-      saveAsBestBlock = true
+      )
     )
 
     private lazy val service = new EthSimulateService(

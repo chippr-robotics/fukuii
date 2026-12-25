@@ -23,7 +23,7 @@ import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.ScenarioSetup
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.consensus.engine.DesignatedHead
@@ -192,8 +192,8 @@ object OnDemandFetchByPositionSpec:
   trait ArchivePruningBuilder extends PruningConfigBuilder with com.chipprbots.ethereum.TestInstanceConfigProvider:
     override val pruningMode: PruningMode = ArchivePruning
 
-  /** Seals block 1 by executing it on its hash store: what block 1's state is. */
-  final class Oracle(terminalTotalDifficulty: Option[BigInt] = None) extends EphemOnTheHashLayout:
+  /** Seals block 1 by executing it apart from any node's import: what block 1's state is. */
+  final class Oracle(terminalTotalDifficulty: Option[BigInt] = None) extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig =
       terminalTotalDifficulty.fold(super.blockchainConfig)(ttd =>
         super.blockchainConfig.copy(terminalTotalDifficulty = Some(ttd))
@@ -204,6 +204,7 @@ object OnDemandFetchByPositionSpec:
         .over(blockchainReader, blockchainWriter, storagesInstance.storages)
         .loadGenesisData(Genesis)
         .get
+      scratchTheHeldState()
       blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, 0).get
 
     /** A child of `parent` with one call of `Reader` from the sender, sealed with the state root execution gives. */
@@ -230,7 +231,7 @@ object OnDemandFetchByPositionSpec:
         gasUsed = GasAmount.Zero
       )
       val block = Block(template, BlockBody(Seq(call), Nil))
-      blockExecution.executeBlockNoValidation(block) match
+      sealer.executeBlockNoValidation(block) match
         case Right((_, gasUsed, stateRoot)) =>
           val sealedBlock =
             block.copy(header = template.copy(stateRoot = TrieRoot(stateRoot), gasUsed = GasAmount(gasUsed)))
@@ -238,7 +239,7 @@ object OnDemandFetchByPositionSpec:
           sealedBlock
         case Left(error) => throw new IllegalStateException(s"the oracle could not seal block 1: $error")
 
-  /** `header`'s state on `host`'s hash store, as rows of the position store. */
+  /** `header`'s state in `host`'s scratch store, as rows of the position store. */
   def stateOf(host: Oracle, header: BlockHeader): (Map[ByteString, ByteString], Map[ByteString, ByteString]) =
     val positions = statePositions(host, header)
     (
@@ -247,7 +248,7 @@ object OnDemandFetchByPositionSpec:
     )
 
   private def statePositions(host: Oracle, header: BlockHeader) =
-    val nodes = host.storagesInstance.storages.nodeStorage
+    val nodes = host.scratchNodes
     RawTrieWalk.statePositions(
       header.stateRoot.value.toArray,
       hash => nodes.get(ByteString(hash)).getOrElse(throw new IllegalStateException("the oracle lacks a node"))

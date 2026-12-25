@@ -14,10 +14,11 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.NormalPatience
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.Consensus.*
 import com.chipprbots.ethereum.consensus.ConsensusImpl
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderError
+import com.chipprbots.ethereum.db.storage.pathstate.BranchPin
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostAmsterdam
 import com.chipprbots.ethereum.domain.BlockHeaderImplicits.*
@@ -386,7 +387,7 @@ class PosForkChoiceSpec extends AnyFlatSpec with Matchers with ScalaFutures with
     val farChain: List[Block] = BlockHelpers.generateChain(100, canonicalTip, amsterdamBlock)
     farChain.foldLeft(ChainWeight.totalDifficultyOnly(BlockHelpers.genesis.header.difficulty.value)) { (w, b) =>
       val next = w.increase(b.header)
-      blockchainWriter.save(b, Nil, next, saveAsBestBlock = true)
+      commitExecuted(b, next)
       next
     }
     val head: Block = farChain.last
@@ -431,7 +432,7 @@ class PosForkChoiceSpec extends AnyFlatSpec with Matchers with ScalaFutures with
     fcm.notifyBeaconHead(ForkChoiceState(acceptedSideHead.hash.value, zero32, zero32))
 
   /** Just a place to put headers so the ancestry walk has something to walk. */
-  class HeaderStore extends EphemOnTheHashLayout:
+  class HeaderStore extends EphemBlockchainTestSetup:
     def storeChain(n: Int): List[Block] =
       val chain = BlockHelpers.generateChain(n, BlockHelpers.genesis, posBlock)
       chain.foreach(b => blockchainWriter.storeBlockHeader(b.header).commit())
@@ -446,20 +447,20 @@ class PosForkChoiceSpec extends AnyFlatSpec with Matchers with ScalaFutures with
     * EngineApiService ChainWeight write; anything still refused here is refused for fork-choice reasons, not for want
     * of a weight.
     */
-  class PosChainSetup extends EphemOnTheHashLayout:
+  class PosChainSetup extends EphemBlockchainTestSetup:
     implicit val runtime: IORuntime = IORuntime.global
 
     val reported: mutable.ListBuffer[(ByteString, ByteString)] = mutable.ListBuffer.empty
     val executedBlocks: mutable.ListBuffer[Block] = mutable.ListBuffer.empty
 
     private val genesisWeight = ChainWeight.totalDifficultyOnly(BlockHelpers.genesis.header.difficulty.value)
-    blockchainWriter.save(BlockHelpers.genesis, Nil, genesisWeight, saveAsBestBlock = true)
+    holdState(BlockHelpers.genesis, genesisWeight)
 
     /** canonical 1..6; the fork point is block 3. */
     val canonical: List[Block] = BlockHelpers.generateChain(6, BlockHelpers.genesis, posBlock)
     canonical.foldLeft(genesisWeight) { (w, b) =>
       val next = w.increase(b.header)
-      blockchainWriter.save(b, Nil, next, saveAsBestBlock = true)
+      commitExecuted(b, next)
       next
     }
     val canonicalTip: Block = canonical.last
@@ -482,24 +483,35 @@ class PosForkChoiceSpec extends AnyFlatSpec with Matchers with ScalaFutures with
     def failAt(block: Block): Unit = failingBlockHash = Some(block.hash.value)
 
     override lazy val blockExecution: BlockExecution = stub[BlockExecution]
+    private def executed(
+        blocks: List[Block],
+        weight: ChainWeight,
+        apart: Boolean,
+        pin: Option[BranchPin] = None
+    ): (List[BlockData], Option[BlockExecutionError]) =
+      val ok = blocks.takeWhile(b => !failingBlockHash.contains(b.hash.value))
+      executedBlocks ++= ok
+      val failure: Option[BlockExecutionError] =
+        blocks
+          .find(b => failingBlockHash.contains(b.hash.value))
+          .map(_ => ValidationBeforeExecError(BlockHeaderError.HeaderGasLimitError))
+      (commitAllExecuted(ok, weight, apart, pin), failure)
+
     (blockExecution
       .executeAndValidateBlocks(_: List[Block], _: ChainWeight, _: Boolean)(using _: BlockchainConfig))
       .when(*, *, *, *)
       .anyNumberOfTimes()
-      .onCall { (blocks, weight, _, _) =>
-        val ok = blocks.takeWhile(b => !failingBlockHash.contains(b.hash.value))
-        executedBlocks ++= ok
-        val executed = ok.foldLeft((weight, List.empty[BlockData])) { case ((w, acc), b) =>
-          val next = w.increase(b.header)
-          blockchainWriter.save(b, Nil, next, saveAsBestBlock = false)
-          (next, acc :+ BlockData(b, Nil, next))
-        }
-        val failure: Option[BlockExecutionError] =
-          blocks
-            .find(b => failingBlockHash.contains(b.hash.value))
-            .map(_ => ValidationBeforeExecError(BlockHeaderError.HeaderGasLimitError))
-        (executed._2, failure)
-      }
+      .onCall((blocks, weight, adoptEachBlock, _) => executed(blocks, weight, apart = !adoptEachBlock))
+    (blockExecution
+      .executeAndValidateBranch(
+        _: List[Block],
+        _: ChainWeight,
+        _: Map[ByteString, BlockAccessList],
+        _: Option[BranchPin]
+      )(using _: BlockchainConfig))
+      .when(*, *, *, *, *)
+      .anyNumberOfTimes()
+      .onCall((blocks, weight, _, pin, _) => executed(blocks, weight, apart = true, pin))
 
     def consensusWith(designatedHead: Option[DesignatedHead]): ConsensusImpl =
       new ConsensusImpl(

@@ -476,6 +476,17 @@ trait MockBlockchain:
 trait EphemBlockchain extends TestSetupWithVmAndValidators:
   override lazy val blockQueue: BlockQueue = BlockQueue(blockchainReader, SyncConfig(Config.config))
 
+  /** Its state is the empty one, so that a node can hold it: the execution of these blocks is a mock. */
+  override def getBlock(
+      number: BigInt,
+      difficulty: BigInt,
+      parent: ByteString,
+      salt: ByteString,
+      ommers: Seq[BlockHeader]
+  ): Block =
+    val block = super.getBlock(number, difficulty, parent, salt, ommers)
+    block.copy(header = block.header.copy(stateRoot = TrieRoot(BlockHeader.EmptyMpt)))
+
   def blockImportWithMockedBlockExecution(blockExecutionMock: BlockExecution): ConsensusAdapter =
     mkConsensus(blockExecutionOpt = Some(blockExecutionMock))
 

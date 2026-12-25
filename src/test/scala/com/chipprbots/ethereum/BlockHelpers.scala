@@ -18,6 +18,8 @@ object BlockHelpers extends SecureRandomBuilder:
   val defaultHeader: BlockHeader = Fixtures.Blocks.ValidBlock.header.copy(
     difficulty = Difficulty(1000000),
     number = BlockNumber(1),
+    // the empty state: a block made here changes nothing of its parent's, so a node can hold it
+    stateRoot = TrieRoot(BlockHeader.EmptyMpt),
     gasLimit = GasAmount(1000000),
     gasUsed = GasAmount(0),
     unixTimestamp = Timestamp(0)

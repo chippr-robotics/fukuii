@@ -15,6 +15,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.TestInstanceConfigProvider
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
@@ -61,7 +62,7 @@ class RpcReadersOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSp
     override val dataSource: EphemDataSource = source
 
   /** The node of the hash store: the chain imported, every block executed and validated. */
-  private lazy val onHashes = new RpcCompatNode
+  private lazy val onHashes = new RpcCompatNode with EphemOnTheHashLayout
   private lazy val head = onHashes.importChain()
 
   /** The same datadir read as the unified layout: the head's state as rows of CF `t` and CF `u`, anchored at the head.
@@ -201,7 +202,7 @@ class RpcReadersOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSp
     * `anchor` picks from it.
     */
   private def anchoredAt(anchor: RpcCompatNode => BlockHeader): (RpcCompatNode, RpcCompatNode) =
-    val hashes = new RpcCompatNode
+    val hashes = new RpcCompatNode with EphemOnTheHashLayout
     hashes.importChain()
     val parent = anchor(hashes)
     val source = hashes.storagesInstance.dataSource

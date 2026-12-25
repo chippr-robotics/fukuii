@@ -9,7 +9,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
 import com.chipprbots.ethereum.ledger.AmsterdamFixtureVectors
@@ -45,10 +45,10 @@ class EthSimulateMaxUsedGasSpec extends AnyFlatSpec with Matchers with Amsterdam
   private val One = "0x" + "00" * 31 + "01"
 
   /** The base block is `baseTimestamp`; the simulated block follows it by 12 seconds. */
-  private class Node(baseTimestamp: Long) extends EphemOnTheHashLayout:
+  private class Node(baseTimestamp: Long) extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig = amsterdamConfig
 
-    blockchainWriter.save(
+    holdState(
       Block(
         Fixtures.Blocks.ValidBlock.header.copy(
           number = BlockNumber(29),
@@ -57,7 +57,7 @@ class EthSimulateMaxUsedGasSpec extends AnyFlatSpec with Matchers with Amsterdam
           // the request contracts a real chain has: a simulated Prague or later block calls them (B-163)
           stateRoot = TrieRoot(
             RequestContractStubs
-              .deployedRoot(storagesInstance.storages.evmCodeStorage, blockchain.getBackingMptStorage(0))
+              .deployedRoot(storagesInstance.storages.evmCodeStorage, scratchState)
           ),
           gasLimit = GasAmount(30_000_000),
           gasUsed = GasAmount.Zero,
@@ -65,10 +65,7 @@ class EthSimulateMaxUsedGasSpec extends AnyFlatSpec with Matchers with Amsterdam
           extraFields = HefPostPrague(7, emptyRoot, 0, 0, zero32, zero32)
         ),
         BlockBody.empty
-      ),
-      Nil,
-      ChainWeight.zero,
-      saveAsBestBlock = true
+      )
     )
 
     lazy val service = new EthSimulateService(

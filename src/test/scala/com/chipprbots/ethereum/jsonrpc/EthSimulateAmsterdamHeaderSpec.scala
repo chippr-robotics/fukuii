@@ -8,7 +8,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockAccessList.AccountChanges
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields
@@ -52,7 +52,7 @@ class EthSimulateAmsterdamHeaderSpec extends AnyFlatSpec with Matchers with Amst
   private val zero32: ByteString = ByteString(Array.fill[Byte](32)(0))
 
   /** A node whose best block sits at `baseTimestamp`, in the shape its fork gives it. */
-  private class Node(config: BlockchainConfig, baseTimestamp: Long) extends EphemOnTheHashLayout:
+  private class Node(config: BlockchainConfig, baseTimestamp: Long) extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig = config
 
     private val baseExtraFields: HeaderExtraFields =
@@ -73,7 +73,7 @@ class EthSimulateAmsterdamHeaderSpec extends AnyFlatSpec with Matchers with Amst
       ),
       BlockBody.empty
     )
-    blockchainWriter.save(base, Nil, ChainWeight.zero, saveAsBestBlock = true)
+    holdState(base)
 
     lazy val service = new EthSimulateService(
       blockchain,

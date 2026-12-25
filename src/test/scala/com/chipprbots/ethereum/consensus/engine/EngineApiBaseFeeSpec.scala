@@ -8,7 +8,7 @@ import cats.effect.unsafe.IORuntime
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.domain.*
@@ -44,7 +44,7 @@ class EngineApiBaseFeeSpec extends AnyWordSpec with Matchers:
   /** Same harness as EngineApiGasLimitElasticitySpec (real VM, real validators, ephemeral storage), except EIP-1559 is
     * active from genesis so the parent's own baseFee drives the expectation, as in the fixture.
     */
-  private trait Setup extends EphemOnTheHashLayout:
+  private trait Setup extends EphemBlockchainTestSetup:
 
     implicit override def blockchainConfig: BlockchainConfig =
       initBlockchainConfig
@@ -89,13 +89,14 @@ class EngineApiBaseFeeSpec extends AnyWordSpec with Matchers:
       blockchainWriter,
       blockExec,
       forkChoiceManager,
-      Some(pendingTxManager)
+      Some(pendingTxManager),
+      stateHeldInPlace = stateHeldAt
     )(using blockchainConfig, typedScheduler)
 
     private val genesisStateRoot =
       val world = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        blockchain.getBackingMptStorage(0),
+        scratchState,
         (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
         UInt256.Zero,
         ByteString(com.chipprbots.ethereum.mpt.MerklePatriciaTrie.EmptyRootHash),
@@ -127,8 +128,7 @@ class EngineApiBaseFeeSpec extends AnyWordSpec with Matchers:
       extraFields = HefPostShanghai(baseFee = ParentBaseFee, withdrawalsRoot = BlockHeader.EmptyMpt)
     )
 
-    blockchainWriter.storeBlock(Block(genesisHeader, BlockBody(Nil, Nil, withdrawals = Some(Nil)))).commit()
-    storagesInstance.storages.appStateStorage.putBestBlockNumber(0).commit()
+    holdState(Block(genesisHeader, BlockBody(Nil, Nil, withdrawals = Some(Nil))))
 
     /** A fully executed, otherwise valid, empty block 1 carrying the requested base fee. `paris = true` builds the
       * pre-Shanghai shape (HefPostOlympia, no withdrawals), which `payloadToBlock` maps a V1 payload to.
@@ -155,7 +155,7 @@ class EngineApiBaseFeeSpec extends AnyWordSpec with Matchers:
           else HefPostShanghai(baseFee = baseFee, withdrawalsRoot = BlockHeader.EmptyMpt)
       )
       val block = Block(template, BlockBody(Nil, Nil, withdrawals = if paris then None else Some(Nil)))
-      blockExec.executeBlockNoValidation(block)(using blockchainConfig) match
+      sealer.executeBlockNoValidation(block)(using blockchainConfig) match
         case Right((_, gasUsed, computedStateRoot)) =>
           Block(template.copy(stateRoot = TrieRoot(computedStateRoot), gasUsed = GasAmount(gasUsed)), block.body)
         case Left(error) => throw new RuntimeException(s"Failed to execute block: ${error.describe}")

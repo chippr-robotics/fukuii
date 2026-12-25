@@ -20,7 +20,7 @@ import org.json4s.jvalue2monadic
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostAmsterdam
@@ -280,7 +280,7 @@ class EngineApiForkchoiceUpdatedV4Spec extends AnyWordSpec with Matchers:
   /** A real EngineApiService on EEST's `Amsterdam` schedule (every fork at genesis) whose chain is an Amsterdam
     * genesis.
     */
-  private class Fixture extends EphemOnTheHashLayout:
+  private class Fixture extends EphemBlockchainTestSetup:
     val config: BlockchainConfig = EestBlockchainReplay
       .configFor(blockchainConfig, "Amsterdam", BigInt(1))
       .fold(err => throw new IllegalStateException(err), identity)
@@ -290,7 +290,8 @@ class EngineApiForkchoiceUpdatedV4Spec extends AnyWordSpec with Matchers:
       blockchainWriter,
       null, // never reached: nothing is executed or built
       forkChoiceManager,
-      None
+      None,
+      stateHeldInPlace = stateHeldAt
     )(using config, null)
     val genesis: Block = Block(
       BlockHeader(
@@ -322,8 +323,7 @@ class EngineApiForkchoiceUpdatedV4Spec extends AnyWordSpec with Matchers:
       ),
       BlockBody(Nil, Nil, withdrawals = Some(Nil))
     )
-    blockchainWriter.storeBlock(genesis).commit()
-    storagesInstance.storages.appStateStorage.putBestBlockNumber(0).commit()
+    holdState(genesis)
     val genesisHash: String = "0x" + Hex.toHexString(genesis.header.hash.value.toArray)
 
     def fcuV4(params: List[JValue]): JsonRpcResponse =
