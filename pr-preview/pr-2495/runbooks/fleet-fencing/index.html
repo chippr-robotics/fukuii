@@ -6650,8 +6650,8 @@ marker is written, a crash or a restart comes back <strong>unfenced</strong>: fe
 marker's state from the log (<code>[FENCE] Fenced in &lt;n&gt; ms: ... fleet.fenced written</code>) or from <code>fenced</code> in <code>/health</code> after a restart.</p>
 <p>Step 5 is not cut by the bound: the write of the in-memory state cache (<code>pruning.mode = inmemory</code>) runs to its end
 once it has begun, so a <code>504</code> at step 5 can come later than the bound by the length of that write.</p>
-<p>A <code>fence</code> while an operation that cannot be paused is running (a checkpoint import, the combined recovery scan, the
-Path-scheme publish) is meant to answer <code>409 busy</code> naming it. That detection is a follow-up: today such a fence waits
+<p>A <code>fence</code> while an operation that cannot be paused is running (a checkpoint import, the combined recovery scan) is
+meant to answer <code>409 busy</code> naming it. That detection is a follow-up: today such a fence waits
 at step 4 and answers <code>504 timeout</code> at its bound, fenced in memory as above. Retry once the operation has ended.</p>
 <h2 id="what-a-fenced-process-does-and-does-not-do">What a fenced process does and does not do<a class="headerlink" href="#what-a-fenced-process-does-and-does-not-do" title="Permanent link">&para;</a></h2>
 <table>
