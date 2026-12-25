@@ -94,6 +94,11 @@ tracer.foreach(_.onStep(opCode, before, after))         // the same `before` for
 state.env.tracer.foreach(_.onStep(opCode, before, after))
 ```
 
+Since B-1167 this sequence runs only for a watched frame: one with a tracer on the VM or in its environment, the
+interpreter's TRACE log on, or `DebugTrace` set for its block. Any other frame runs a loop in the same method that
+fetches, looks up and executes, and calls no hook; no tracer is set there, so no snapshot is owed.
+`ExecPathEquivalenceSpec` holds the two loops to the same final state.
+
 The hooks' signatures do not change. The `ExecutionTracer` contract gains these sentences:
 - In `onStepStart`, `state.stack` is the live pre-step stack. It is valid during the call only, and it is read-only.
 - `prevState.stack` in `onStep` is a snapshot the tracer may keep.
