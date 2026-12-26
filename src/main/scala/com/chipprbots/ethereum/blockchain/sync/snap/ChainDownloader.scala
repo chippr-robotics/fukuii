@@ -205,8 +205,21 @@ class ChainDownloader private (
   // another answer on its way when it is refused.
   private var offBranchPeers: Map[PeerId, Long] = Map.empty
 
+  // The networks (`HeaderForkSearch.networkOf`) of peers that served headers found wrong (B-1231), until when: node
+  // identities cost nothing, so a peer passed over by its identity alone could come back under another.
+  private var offBranchNetworks: Map[String, Long] = Map.empty
+
+  private def networkOffBranch(peerId: PeerId): Boolean =
+    offBranchNetworks.nonEmpty && {
+      offBranchNetworks = offBranchNetworks.filter(_._2 > nowMs())
+      def passedOver(p: PeerWithInfo): Boolean = offBranchNetworks.contains(HeaderForkSearch.networkOf(p.peer))
+      // not when every peer left is of such a network: somebody has to be asked
+      peersToDownloadFrom.get(peerId).exists(passedOver) && !peersToDownloadFrom.valuesIterator.forall(passedOver)
+    }
+
   private def offBranch(peerId: PeerId): Boolean =
     offBranchPeers.get(peerId) match
+      case _ if networkOffBranch(peerId)              => true
       case Some(expiresAtMs) if expiresAtMs > nowMs() => true
       case Some(_) =>
         offBranchPeers -= peerId
@@ -230,15 +243,67 @@ class ChainDownloader private (
   // where nothing is stored: the next branch has to beat this, or two forks could take turns.
   private var adoptedWeight: Option[ChainWeight] = None
 
+  // The search for where the stored chain leaves the one most peers hold (B-1231, `HeaderForkSearch`), on a chain whose
+  // pivot the consensus layer chose; the peers whose headers did not follow the tip meanwhile; and the rewind to
+  // genesis that waits for the outcome, if finalisation asked for one.
+  private var forkSearch: Option[HeaderForkSearch] = None
+  private var forkRoundStartMs: Long = 0L
+  private var dissenters: Vector[Peer] = Vector.empty
+  private var pendingRewind: Option[PendingRewind] = None
+  // When the search for it begins again, after one that too few peers answered.
+  private var searchAgainMs: Long = 0L
+  private var noPeersSaidMs: Long = 0L
+
+  // How many rewinds to genesis have been held for a search: after `MaxRewindSearches` they go to genesis at once.
+  private var rewindSearches: Int = 0
+
+  // The last responses stored, with the peers that served them: the one that served the first header a search finds
+  // wrong is not asked again for a while. Only kept where a search may run.
+  private var servedRanges: Vector[(BigInt, BigInt, Peer)] = Vector.empty
+
+  // When a peer of each network was last asked for headers that extend the chain, as a count of such requests. Kept
+  // when the peer leaves.
+  private var headersAsked: Long = 0L
+  private var lastAskedForHeaders: Map[String, Long] = Map.empty
+  // The same for each peer connected, for the order within a network.
+  private var lastAskedPeers: Map[PeerId, Long] = Map.empty
+
+  private def noteAsked(peer: Peer): Unit =
+    if headerChainCheck.trustsPinnedPivot then
+      headersAsked += 1
+      if lastAskedForHeaders.size >= AskedNetworksCap then lastAskedForHeaders = Map.empty
+      lastAskedForHeaders += HeaderForkSearch.networkOf(peer) -> headersAsked
+      lastAskedPeers += peer.id -> headersAsked
+
+  /** `peers` in the order they are asked for headers. Where headers carry no seal, the one whose network was asked
+    * longest ago comes first: were the order fixed, the same few peers could serve every range, and no other would show
+    * that their chain is another. One not seen before stands behind those that wait: connecting anew does not bring a
+    * peer forward.
+    */
+  private def inHeaderOrder(peers: List[Peer]): List[Peer] =
+    if !headerChainCheck.trustsPinnedPivot then peers
+    else
+      val withNetwork = peers.map(p => p -> HeaderForkSearch.networkOf(p))
+      withNetwork.foreach((_, n) => if !lastAskedForHeaders.contains(n) then lastAskedForHeaders += n -> headersAsked)
+      withNetwork.sortBy((p, n) => (lastAskedForHeaders(n), lastAskedPeers.getOrElse(p.id, 0L))).map(_._1)
+
+  /** The requests in flight that count against the budget: all but votes. */
+  private def requestsInFlight: Int =
+    headerRequestPeers.valuesIterator.count(_.use != HeaderUse.Vote) + bodyRequestPeers.size + receiptRequestPeers.size
+
   // SNAP finalisation has asked whether the header at the target is on the heaviest chain (`CheckTarget`).
   private var targetCheck: Option[TargetCheck] = None
 
   /** The header ranges in flight, without those of a fork probe, which are not of the chain being extended. */
   private def headerRangesInFlight: Iterator[HeaderRange] =
-    headerRequestPeers.valuesIterator.filter(r => r.epoch == headerEpoch && !r.probe)
+    headerRequestPeers.valuesIterator.filter(r => r.epoch == headerEpoch && r.use == HeaderUse.Extend)
 
   private def resetHeaderWindow(): Unit =
     forkProbes = Vector.empty
+    forkSearch = None
+    dissenters = Vector.empty
+    pendingRewind = None
+    servedRanges = Vector.empty
     headerBuffer = SortedMap.empty
     headerEpoch += 1
     headFirstAskedMs = None
@@ -330,6 +395,7 @@ class ChainDownloader private (
     case PeerGone(peerId) =>
       peerListHelper.handlePeerDisconnected(peerId)
       lacking.forget(peerId)
+      lastAskedPeers -= peerId
       Some(Behaviors.same)
     case ReleaseBodiesAndReceipts =>
       releaseBodiesAndReceipts()
@@ -379,6 +445,7 @@ class ChainDownloader private (
       bodiesReceiptsDeferred = false
       // The header chain is the pivot's from here on: nothing below it is replaced any more (B-1166)
       forkProbes = Vector.empty
+      forkSearch = None
       answerTargetCheck(decided = false)
       scanPos = appStateStorage.getBackfillBestBody().min(appStateStorage.getBackfillBestReceipt())
       scanLimit = bestHeaderNumber
@@ -511,9 +578,9 @@ class ChainDownloader private (
             Behaviors.same
 
           case RewindTo(forkPoint, replyTo) =>
-            rewindTo(forkPoint)
-            replyTo ! Rewound(forkPoint.number.value)
-            if targetBlock > bestHeaderNumber then
+            val searching = searchBeforeRewind(forkPoint, replyTo)
+            if !searching then rewindAt(forkPoint, replyTo)
+            if searching || targetBlock > bestHeaderNumber then
               scheduleDispatch()
               downloading()
             else Behaviors.same
@@ -600,8 +667,7 @@ class ChainDownloader private (
             Behaviors.same
 
           case RewindTo(forkPoint, replyTo) =>
-            rewindTo(forkPoint)
-            replyTo ! Rewound(forkPoint.number.value)
+            if !searchBeforeRewind(forkPoint, replyTo) then rewindAt(forkPoint, replyTo)
             if !paused then dispatchRequests() else Behaviors.same // see Dispatch above: the returned Behavior
 
           // --- Header responses ---
@@ -666,10 +732,17 @@ class ChainDownloader private (
   private def handleHeaderResult(peer: Peer, headers: Seq[BlockHeader]): Unit =
     val sent = headerRequestPeers.get(peer.id)
     headerRequestPeers -= peer.id
-    if offBranch(peer.id) then
+    if sent.exists(_.use == HeaderUse.Vote) then
+      for
+        range <- sent.filter(_.epoch == headerEpoch)
+        search <- forkSearch.filter(_.at == range.start)
+      do
+        val vote = headers.headOption.filter(h => headers.size == 1 && h.number.value == search.at).map(_.hash)
+        forkSearch = Some(search.answered(peer.id, vote)) // the dispatch that follows counts the votes
+    else if offBranch(peer.id) then
       // Asked before it was refused for the branch: its chain is another, and that is no fault of its own.
       log.debug("Chain download: dropping {} header(s) from {}, which is on another branch", headers.size, peer.id)
-    else if sent.exists(_.probe) then
+    else if sent.exists(_.use == HeaderUse.Probe) then
       for
         range <- sent.filter(_.epoch == headerEpoch)
         asked <- probeOf(peer.id)
@@ -703,7 +776,13 @@ class ChainDownloader private (
     * why a request can still fail after Done already fired.
     */
   private def handleRequestFailed(peer: Peer, reason: String): Unit =
+    val vote = headerRequestPeers.get(peer.id).exists(_.use == HeaderUse.Vote)
     headerRequestPeers -= peer.id
+    // A vote not cast is no fault to be blamed for: the peer may still vote in another round (B-1231).
+    if vote then log.debug("Chain download: no vote from peer {} ({})", peer.id, reason)
+    else handleDownloadFailed(peer, reason)
+
+  private def handleDownloadFailed(peer: Peer, reason: String): Unit =
     probeOf(peer.id).foreach(passOver(_, s"a request to the peer failed ($reason)"))
     bodyRequestPeers.get(peer.id).foreach { case (_, hashes) =>
       bodiesQueue = hashes.toVector ++ bodiesQueue
@@ -722,7 +801,8 @@ class ChainDownloader private (
     refillQueuesWindow()
     warnIfNoPeerHolds()
     dispatchForkProbes()
-    val inFlightCount = headerRequestPeers.size + bodyRequestPeers.size + receiptRequestPeers.size
+    dispatchForkSearch()
+    val inFlightCount = requestsInFlight
     if inFlightCount >= maxConcurrentRequests then Behaviors.same
     else
       val available = peersToDownloadFrom.filterNot { case (peerId, p) =>
@@ -743,7 +823,7 @@ class ChainDownloader private (
 
         // Priority 1: Headers (if we haven't reached target yet). Up to `headerWindow` ranges are outstanding at once
         // (B-522), each asked of another peer; they are stored in order, each checked against its stored parent.
-        slotsLeft -= dispatchHeaderRanges(peers.map(_.peer), slotsLeft.min(headerSlotsLeft))
+        slotsLeft -= dispatchHeaderRanges(inHeaderOrder(peers.map(_.peer)), slotsLeft.min(headerSlotsLeft))
 
         // Priority 2: Bodies
         while slotsLeft > 0 && peerIdx < peers.size && bodiesQueue.nonEmpty do
@@ -853,9 +933,16 @@ class ChainDownloader private (
       else more = false
     sent
 
-  private def requestHeaders(peer: Peer, start: BigInt, limit: Int, now: Long, probe: Boolean = false): Unit =
+  private def requestHeaders(
+      peer: Peer,
+      start: BigInt,
+      limit: Int,
+      now: Long,
+      use: HeaderUse = HeaderUse.Extend
+  ): Unit =
     if limit > 0 then
-      headerRequestPeers += peer.id -> HeaderRange(start, limit, now, headerEpoch, probe)
+      headerRequestPeers += peer.id -> HeaderRange(start, limit, now, headerEpoch, use)
+      if use == HeaderUse.Extend then noteAsked(peer)
 
       val requestMsg = ETHPackets.GetBlockHeaders(
         ETHPackets.nextRequestId,
@@ -1184,11 +1271,11 @@ class ChainDownloader private (
     * it: on proof-of-work chains the block-import header rules, with the seal on the positions `sealPositions` picks;
     * on chains with a terminal total difficulty the post-merge rules and the transition, read from the parent's weight.
     * A response that does not follow the tip at all is no peer's fault on a proof-of-work chain while bodies are held
-    * back: the tip may be the wrong one, and the two chains are weighed (`forkFound`, B-1166). Otherwise, on the first
-    * header that fails, the peer that served the response is blacklisted (`ErrorInBlockHeaders` for a broken parent
-    * link, `BlockHeaderValidationFailed` for a rule), so the next dispatch asks another peer for the same range. A
-    * validated chain stores nothing from such a response; the parent-link-only check keeps the linked prefix, as it
-    * always did.
+    * back: the tip may be the wrong one, and the two chains are weighed (`forkFound`, B-1166). Where the consensus
+    * layer chose the pivot, the peers are asked instead (`forkDisputed`, B-1231). Otherwise, on the first header that
+    * fails, the peer that served the response is blacklisted (`ErrorInBlockHeaders` for a broken parent link,
+    * `BlockHeaderValidationFailed` for a rule), so the next dispatch asks another peer for the same range. A validated
+    * chain stores nothing from such a response; the parent-link-only check keeps the linked prefix, as it always did.
     *
     * The accepted run is stored in one write with each header's chain weight (the tip's plus the run's difficulties),
     * the cursor and the tip hash (#1169: the cursor never runs ahead of the data on disk), and, for the run that
@@ -1218,6 +1305,8 @@ class ChainDownloader private (
               )
             case Some(_) if usable.head.parentHash != tip.hash && comparesForks(usable) =>
               forkFound(peer, tip, usable)
+            case Some(_) if usable.head.parentHash != tip.hash && votesOnForks(usable) =>
+              forkDisputed(peer, tip, usable)
             case Some(tipWeight) =>
               val seals = headerChainCheck.sealPositions(usable, targetBlock)
               // spec 018 C9 d4: the configured hash at the history cutoff, read in this message
@@ -1258,6 +1347,9 @@ class ChainDownloader private (
                 bestHeaderNumber += stored
                 headersDownloaded += stored
                 headFirstAskedMs = None
+                if headerChainCheck.trustsPinnedPivot then
+                  servedRanges = (servedRanges :+ (run.head.number.value, run.last.number.value, peer))
+                    .takeRight(ServedRangesKept)
 
               failure.foreach { case (reason, metricReason) => rejectPeer(peer, reason, metricReason) }
 
@@ -1355,14 +1447,14 @@ class ChainDownloader private (
         .filter(probe => probe.expired && !requestInFlight(probe.peer.id))
         .foreach(passOver(_, "the peer did not show its chain within its limits"))
       beginTargetCheck(peers)
-      val inFlight = headerRequestPeers.size + bodyRequestPeers.size + receiptRequestPeers.size
+      val inFlight = requestsInFlight
       val slots = (maxConcurrentRequests - inFlight)
-        .min((maxConcurrentRequests / 2).max(1) - headerRequestPeers.valuesIterator.count(_.probe))
+        .min((maxConcurrentRequests / 2).max(1) - headerRequestPeers.valuesIterator.count(_.use == HeaderUse.Probe))
       val asked = forkProbes.filterNot(probe => requestInFlight(probe.peer.id)).take(slots.max(0))
       asked.foreach { probe =>
         endProbe(probe.peer.id)
         forkProbes :+= probe.copy(requests = probe.requests + 1)
-        requestHeaders(probe.peer, probe.next, syncConfig.blockHeadersPerRequest, nowMs(), probe = true)
+        requestHeaders(probe.peer, probe.next, syncConfig.blockHeadersPerRequest, nowMs(), HeaderUse.Probe)
       }
 
   private def requestInFlight(peerId: PeerId): Boolean =
@@ -1581,6 +1673,192 @@ class ChainDownloader private (
         if probe.ofTheTarget then answerTargetCheck(decided = true)
         else targetCheck = targetCheck.map(_.copy(asked = Set.empty)) // the header at the target is another now
       }
+
+  // ── A chain that does not follow the tip, where headers carry no seal (B-1231) ─────────────────────────────────────
+
+  /** Whether `usable`, which does not follow the tip, is a reason to ask the peers which chain is right: the consensus
+    * layer chose the pivot, bodies and receipts are still held back, and the response is itself a chain. Anything else
+    * is the peer's fault, as before.
+    */
+  private def votesOnForks(usable: IndexedSeq[BlockHeader]): Boolean =
+    headerChainCheck.trustsPinnedPivot && bodiesReceiptsDeferred &&
+      HeaderForkProbe.isRun(usable, usable.head.number.value)
+
+  /** `peer`'s headers do not follow the tip: nobody is blamed, and the peers vote on the tip. This peer is asked for
+    * nothing else until they have.
+    */
+  private def forkDisputed(peer: Peer, tip: BlockHeader, usable: IndexedSeq[BlockHeader]): Unit =
+    dropHeldFrom(peer.id)
+    notAskedFor(peer.id, DissentBackoff)
+    if !dissenters.exists(_.id == peer.id) then dissenters :+= peer
+    if forkSearch.isEmpty then
+      log.info(
+        s"${HeaderChainCheck.LogTag} Chain download: header ${usable.head.number} from peer ${peer.id} does not " +
+          s"follow the stored tip ${tip.idTag}; asking the peers which chain they hold"
+      )
+      if !beginForkSearch(tip) then log.debug("Chain download: no peer to ask which chain is right")
+
+  private def notAskedFor(peerId: PeerId, duration: FiniteDuration): Unit =
+    offBranchPeers += peerId -> (nowMs() + duration.toMillis)
+
+  /** Do not ask `peer`, which served or insisted on headers found wrong, for headers for a while, nor another peer of
+    * its network, unless only such peers are left (`networkOffBranch`).
+    */
+  private def notAskedForNetworkOf(peer: Peer): Unit =
+    offBranchNetworks += HeaderForkSearch.networkOf(peer) -> (nowMs() + OffBranchHeaderBackoff.toMillis)
+
+  /** The peer that served the stored header at `height`, if it is remembered. */
+  private def serverOf(height: BigInt): Option[Peer] =
+    servedRanges.reverseIterator.collectFirst { case (from, to, peer) if from <= height && height <= to => peer }
+
+  /** Rewind to `forkPoint` as SNAP finalisation asks. Where that is the block at which the stored chain leaves the
+    * pinned pivot's, the peer that served the header above it is not asked again for a while.
+    */
+  private def rewindAt(forkPoint: BlockHeader, replyTo: TypedActorRef[Rewound]): Unit =
+    val server = if forkPoint.number.value > 0 then serverOf(forkPoint.number.value + 1) else None
+    rewindTo(forkPoint)
+    server.foreach(notAskedForNetworkOf)
+    replyTo ! Rewound(forkPoint.number.value)
+
+  /** Begin a search at the stored `tip`: false when there is no peer to ask. */
+  private def beginForkSearch(tip: BlockHeader): Boolean =
+    val voters = votersAt(tip.number.value, _ => true)
+    if voters.nonEmpty then beginRound(HeaderForkSearch.begin(tip.number.value, tip.hash, voters))
+    voters.nonEmpty
+
+  /** The peers to ask for the header at `height`: chosen at random, one of each network, from those that `may` vote and
+    * do not say that their chain ends below it. Those not asked for headers at present are among them.
+    */
+  private def votersAt(height: BigInt, may: PeerId => Boolean): Set[PeerId] =
+    val peers = peersToDownloadFrom.valuesIterator
+      .filter(p => may(p.peer.id) && rangeOf(p).forall(_._2 >= height))
+      .map(_.peer)
+      .filterNot(_.nodeId.exists(snapServerPeerNodeIds.contains))
+      .toVector
+    HeaderForkSearch.voters(scala.util.Random.shuffle(peers))
+
+  private def beginRound(search: HeaderForkSearch): Unit =
+    forkRoundStartMs = nowMs()
+    forkSearch = Some(search)
+
+  /** SNAP finalisation found that the stored header at the pivot is not the pinned one, and no common header: it asks
+    * for a rewind to genesis. One peer that ended the download in headers of its own is enough for that, so where the
+    * chain leaves the peers' is searched for first. The tip needs no vote: it descends from the wrong header. The next
+    * dispatch with peers begins the search, and one that too few peers answer begins again (`SearchAgain`): the header
+    * chain is not discarded because nobody could be asked. The hold's stall restart ends the wait. True when the rewind
+    * waits for the search.
+    */
+  private def searchBeforeRewind(forkPoint: BlockHeader, replyTo: TypedActorRef[Rewound]): Boolean =
+    val searches = forkPoint.number.value == 0 && bestHeaderNumber > 0 && headerChainCheck.trustsPinnedPivot &&
+      bodiesReceiptsDeferred && rewindSearches < MaxRewindSearches
+    storedTip.filter(_ => searches) match
+      case None => false
+      case Some(_) =>
+        rewindSearches += 1
+        log.info(
+          s"${HeaderChainCheck.LogTag} Chain download: asking the peers where the stored chain (tip at " +
+            s"$bestHeaderNumber) leaves theirs, before it is discarded from genesis"
+        )
+        pendingRewind = Some(PendingRewind(forkPoint, replyTo))
+        forkSearch = None // the tip is known to be wrong: no vote on it is needed
+        searchAgainMs = nowMs()
+        true
+
+  /** Send the fork search's requests, one header each, and go on with it when its round is over. */
+  @tailrec
+  private def dispatchForkSearch(): Unit =
+    forkSearch match
+      case None if pendingRewind.isDefined && nowMs() >= searchAgainMs && peersToDownloadFrom.nonEmpty =>
+        storedTip match
+          case Some(tip) => take(HeaderForkSearch.below(tip.number.value, tip.hash))
+          case None      => endForkSearch(None, "the stored tip is not found")
+        if forkSearch.isDefined then dispatchForkSearch()
+      case None if pendingRewind.isDefined && peersToDownloadFrom.isEmpty =>
+        if nowMs() - noPeersSaidMs >= NoPeersSaidEvery.toMillis then
+          noPeersSaidMs = nowMs()
+          log.warn(
+            s"${HeaderChainCheck.LogTag} Chain download: no peer is connected to ask where the stored chain (tip at " +
+              s"$bestHeaderNumber) leaves theirs; waiting for one"
+          )
+      case None => ()
+      case Some(before) =>
+        val peers = peersToDownloadFrom
+        def votes(peerId: PeerId): Boolean = headerRequestPeers.get(peerId).exists(_.use == HeaderUse.Vote)
+        val search = before.keeping(peers.contains, votes)
+        val now = search.toAsk.filterNot(requestInFlight).take(VoteSlots - search.asked.size)
+        now.foreach(id => requestHeaders(peers(id).peer, search.at, 1, nowMs(), HeaderUse.Vote))
+        val sent = now.foldLeft(search)(_.sent(_))
+        val late = nowMs() - forkRoundStartMs >= HeaderForkSearch.RoundLimit.toMillis
+        val round = if late then sent.closed else sent
+        forkSearch = Some(round)
+        if round.roundOver then
+          forkSearch = None
+          take(round.settle)
+          dispatchForkSearch()
+
+  /** Go on with the fork search as `step` says. */
+  private def take(step: HeaderForkSearch.Step): Unit =
+    import HeaderForkSearch.Step
+    step match
+      case Step.Ask(next, height) =>
+        blockchainReader.getBlockHeaderByNumber(height) match
+          case Some(stored) => beginRound(next.round(height, stored.hash, votersAt(height, next.mayVote(_, height))))
+          case None         => endForkSearch(None, s"no header is stored at block $height")
+      case Step.Kept(true) =>
+        dissenters.foreach(notAskedForNetworkOf)
+        endForkSearch(None, "most peers hold its tip")
+      case Step.Kept(false) => endForkSearch(None, "as many peers hold its tip as another")
+      case Step.Undecided if pendingRewind.isDefined =>
+        searchAgainMs = nowMs() + SearchAgain.toMillis
+        log.info(
+          s"${HeaderChainCheck.LogTag} Chain download: too few peers answered to say where the stored chain leaves " +
+            s"theirs; asking again in $SearchAgain"
+        )
+      case Step.Undecided => endForkSearch(None, "too few peers answered")
+      case Step.ForkAt(height, exact) =>
+        storedForkPoint(height) match
+          case Some(fork) if exact => endForkSearch(Some(fork), "most peers hold another chain above it", exact)
+          case Some(fork)          => endForkSearch(Some(fork), "too few peers answered to say where above it", exact)
+          case None => endForkSearch(None, s"the stored headers at blocks $height and ${height + 1} do not link")
+
+  /** The stored header at `height`, found by number, where the stored header above it names it as its parent. The
+    * number index has other writers, and entries of discarded headers above the tip.
+    */
+  private def storedForkPoint(height: BigInt): Option[BlockHeader] =
+    for
+      header <- blockchainReader.getBlockHeaderByNumber(height)
+      above <- blockchainReader.getBlockHeaderByNumber(height + 1)
+      if above.parentHash == header.hash && height < bestHeaderNumber
+      _ <- blockchainReader.getChainWeightByHash(header.hash)
+    yield header
+
+  /** The search is over. With a fork point, the stored headers above it are discarded; the peers that did not follow
+    * them were right and are asked again, and the one that served the first of them is not for a while. Without one the
+    * stored chain stays, unless finalisation has shown it wrong: it then goes back to genesis.
+    */
+  private def endForkSearch(forkPoint: Option[BlockHeader], why: String, exact: Boolean = false): Unit =
+    val rewind = pendingRewind
+    (forkPoint, rewind) match
+      case (Some(fork), _) =>
+        val server = if exact then serverOf(fork.number.value + 1) else None
+        log.warn(
+          s"${HeaderChainCheck.LogTag} Chain download: the stored chain leaves the peers' above ${fork.idTag}: $why" +
+            server.fold("")(p => s". Peer ${p.id} served its first header there")
+        )
+        dissenters.foreach(p => offBranchPeers -= p.id)
+        rewindTo(fork)
+        server.foreach(notAskedForNetworkOf)
+        rewind.foreach(_.replyTo ! Rewound(fork.number.value))
+      case (None, Some(PendingRewind(genesis, replyTo))) =>
+        log.warn(s"${HeaderChainCheck.LogTag} Chain download: no fork point found ($why); going back to genesis")
+        rewindTo(genesis)
+        replyTo ! Rewound(genesis.number.value)
+      case (None, None) =>
+        log.info(
+          s"${HeaderChainCheck.LogTag} Chain download: keeping the stored chain (tip at $bestHeaderNumber): $why"
+        )
+    dissenters = Vector.empty
+    pendingRewind = None
 
   /** Blacklist the peer that served a rejected response, for the reason's duration. A header that failed validation
     * also goes to the node's shared sync blacklist (`sharedBlacklist`), so the rest of sync stops asking that peer too:
@@ -2435,14 +2713,51 @@ object ChainDownloader:
   /** How many headers the fork probes may hold together (some 600 bytes each). */
   private val ProbedHeadersLimit: Int = 4 * HeaderForkProbe.Depths.last
 
+  /** What a header request is for. Only the answers of `Extend` extend the stored chain. */
+  private enum HeaderUse:
+    case Extend
+
+    /** A fork probe's (B-1166): the answer is compared with the stored chain. */
+    case Probe
+
+    /** A fork search's (B-1231): the answer is one peer's vote on one height. */
+    case Vote
+
+  /** How many of a fork search's requests, one header each, may be in flight. They are beside the request budget, which
+    * is two during state sync.
+    */
+  private val VoteSlots: Int = 8
+
+  /** How long a peer whose headers do not follow the tip is not asked for headers while the peers vote on it, and after
+    * a vote that did not settle it.
+    */
+  private val DissentBackoff: FiniteDuration = 1.minute
+
+  /** How many rewinds to genesis are held for a fork search in a download's life. */
+  private val MaxRewindSearches: Int = 3
+
+  /** How long a rewind to genesis waits before the peers are asked again, when too few have answered. */
+  private val SearchAgain: FiniteDuration = 10.seconds
+
+  /** How often a rewind that waits for a peer to be connected says so. */
+  private val NoPeersSaidEvery: FiniteDuration = 30.seconds
+
+  /** How many networks are remembered with when a peer of theirs was last asked for headers. */
+  private val AskedNetworksCap: Int = 4096
+
+  /** How many of the last stored responses are remembered with the peer that served them. */
+  private val ServedRangesKept: Int = 256
+
+  /** A rewind to genesis that waits for a fork search, which may find that far fewer headers have to go. */
+  final private case class PendingRewind(genesis: BlockHeader, replyTo: TypedActorRef[Rewound])
+
   /** The headers `start..end` asked of a peer at `sentAtMs`, in the header epoch `epoch`. */
   final private case class HeaderRange(
       start: BigInt,
       limit: Int,
       sentAtMs: Long,
       epoch: Long,
-      // Sent by a fork probe (B-1166): its answer is compared with the stored chain, and does not extend it.
-      probe: Boolean
+      use: HeaderUse
   ):
     def end: BigInt = start + limit - 1
     def covers(number: BigInt): Boolean = start <= number && number <= end

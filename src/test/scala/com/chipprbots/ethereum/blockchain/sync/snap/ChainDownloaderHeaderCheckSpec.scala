@@ -77,6 +77,7 @@ class ChainDownloaderHeaderCheckSpec
   private val genesis: BlockHeader = fromGenesis.head
   private val peerA = PeerId("header-peer-a")
   private val peerB = PeerId("header-peer-b")
+  private val peerC = PeerId("header-peer-c")
 
   /** Validated as block import validates Mordor, seals sampled at a fixed position (the first of each 16). */
   private def mordorCheck: HeaderChainCheck =
@@ -105,7 +106,10 @@ class ChainDownloaderHeaderCheckSpec
       val storage: EphemBlockchainTestSetup = new EphemBlockchainTestSetup {},
       nowMs: () => Long = () => System.currentTimeMillis(),
       // One request in flight at a time, unless a test says otherwise: each response decides the next request.
-      concurrency: Int = 1
+      concurrency: Int = 1,
+      peers: Seq[PeerId] = Seq(peerA, peerB),
+      // The first peer list is empty when false: `peersArrive` sends the peers.
+      connected: Boolean = true
   ):
     val appState: AppStateStorage = storage.storagesInstance.storages.appStateStorage
     val blacklist = new RecordingBlacklist
@@ -154,12 +158,17 @@ class ChainDownloaderHeaderCheckSpec
       )
     private val info = PeerInfo(status, status.chainWeight, forkAccepted = true, BigInt(10_000_000), status.bestHash)
 
-    networkPeerManager.expectMsgType[NetworkPeerManagerActor.GetHandshakedPeersCmd](5.seconds).replyTo !
-      NetworkPeerManagerActor.HandshakedPeers(Map(peer(peerA) -> info, peer(peerB) -> info))
-    (1 to 2).map(_ => peerEventBus.expectMsgType[SubscribeCmd](5.seconds).to).toSet shouldBe Set(
-      PeerDisconnectedClassifier(PeerSelector.WithId(peerA)),
-      PeerDisconnectedClassifier(PeerSelector.WithId(peerB))
-    )
+    private val peerList =
+      networkPeerManager.expectMsgType[NetworkPeerManagerActor.GetHandshakedPeersCmd](5.seconds).replyTo
+
+    /** The peers connect. */
+    def peersArrive(): Unit =
+      peerList ! NetworkPeerManagerActor.HandshakedPeers(peers.map(peer(_) -> info).toMap)
+      peers.map(_ => peerEventBus.expectMsgType[SubscribeCmd](5.seconds).to).toSet shouldBe
+        peers.map(id => PeerDisconnectedClassifier(PeerSelector.WithId(id))).toSet
+      ()
+
+    if connected then peersArrive() else peerList ! NetworkPeerManagerActor.HandshakedPeers(Map.empty)
     networkPeerManager.ignoreMsg { case _: NetworkPeerManagerActor.GetHandshakedPeersCmd => true }
 
     downloader ! ChainDownloader.Start(target)
@@ -729,6 +738,12 @@ class ChainDownloaderHeaderCheckSpec
     val replies = createTestProbe[ChainDownloader.Rewound]()
 
     rig.downloader ! ChainDownloader.RewindTo(ephemery.head, replies.ref)
+    // The peers are asked where the chains part first (B-1231): right above genesis.
+    (1 to 2).foreach { _ =>
+      val vote = rig.nextRequest()
+      (vote.from, vote.max) shouldBe (BigInt(1), BigInt(1))
+      vote.answer(ephemery.slice(1, 2))
+    }
 
     replies.expectMessage(ChainDownloader.Rewound(BigInt(0)))
     rig.cursor shouldBe BigInt(0)
@@ -1122,18 +1137,282 @@ class ChainDownloaderHeaderCheckSpec
     testKit.stop(rig.downloader)
   }
 
-  "ChainDownloader on a post-merge chain whose tip a response does not follow" should "blame the peer, as before: nothing there is chosen by weight" taggedAs (
+  // ── A tip most peers do not hold, where headers carry no seal (B-1231) ────────────────────────────────────────────
+
+  /** A chain whose pivot the consensus layer chose, before its terminal total difficulty: numbers and links are all
+    * that is checked, so anyone can make a header.
+    */
+  private def voted: HeaderChainCheck = new HeaderChainCheck.ProofOfStake(mordorConfig, BigInt(10).pow(30))
+
+  private def votedRig(
+      target: Int = 256,
+      storage: EphemBlockchainTestSetup = new EphemBlockchainTestSetup {},
+      nowMs: () => Long = () => 1_763_300_000_000L, // no round runs out of time
+      connected: Boolean = true,
+      peers: Seq[PeerId] = Seq(peerA, peerB, peerC)
+  ): Rig =
+    new Rig(
+      voted,
+      BigInt(target),
+      perRequest = 64,
+      deferred = true,
+      _ => (),
+      storage = storage,
+      nowMs = nowMs,
+      peers = peers,
+      connected = connected
+    )
+
+  /** Answers every vote with the header the peer holds, and every range from block `beyond` on with the real headers,
+    * until a request for a lower range comes, which is returned.
+    */
+  @scala.annotation.tailrec
+  private def answerVotes(rig: Rig, beyond: Int)(holds: (PeerId, Int) => Option[BlockHeader]): Rig#HeaderRequest =
+    val request = rig.nextRequest()
+    if request.max == 1 then
+      request.answer(holds(request.peerId, request.from.toInt).toList)
+      answerVotes(rig, beyond)(holds)
+    else if request.from >= beyond then
+      request.answer(real(request.from.toInt, request.from.toInt + 63))
+      answerVotes(rig, beyond)(holds)
+    else request
+
+  /** What a peer on a fork from block `above` to block `to` holds. */
+  private def onFork(above: Int, to: Int): Int => Option[BlockHeader] =
+    val forged = fork(above, to)
+    height => if height > above then forged.lift(height - above - 1) else Some(fromGenesis(height))
+
+  "ChainDownloader whose tip no other peer holds" should "go back to where the peers' chain leaves it, and blame nobody" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
+    val rig = votedRig()
+    val first = rig.nextRequest()
+    first.answer(real(1, 60) ++ fork(60, 64))
+    eventually(rig.cursor shouldBe BigInt(64))
+    val second = rig.nextRequest()
+    second.peerId should not be first.peerId
+    second.answer(real(65, 128))
+
+    val forger = onFork(60, 64)
+    val again = answerVotes(rig, beyond = 65) { (peer, height) =>
+      if peer == first.peerId then forger(height) else Some(fromGenesis(height))
+    }
+    again.from shouldBe BigInt(61)
+    again.peerId should not be first.peerId // it served the first header that went
+    rig.cursor shouldBe BigInt(60)
+    again.answer(real(61, 124))
+    eventually(rig.cursor shouldBe BigInt(124))
+    rig.appState.getBackfillBestHeaderHash() shouldBe Some(fromGenesis(124).hash.value)
+    (1 to 124).foreach(n => rig.storage.blockchainReader.getBlockHeaderByNumber(n) shouldBe Some(fromGenesis(n)))
+    rig.nextRequest().peerId should not be first.peerId
+    rig.blacklist.added shouldBe empty
+    testKit.stop(rig.downloader)
+  }
+
+  it should "do so after a restart from that tip" taggedAs (UnitTest, ConsensusTest) in {
+    val before = votedRig()
+    before.nextRequest().answer(real(1, 60) ++ fork(60, 64))
+    eventually(before.cursor shouldBe BigInt(64))
+    testKit.stop(before.downloader)
+
+    val rig = votedRig(storage = before.storage)
+    val again = answerVotes(rig, beyond = 65)((_, height) => Some(fromGenesis(height)))
+    again.from shouldBe BigInt(61)
+    again.answer(real(61, 124))
+    eventually(rig.cursor shouldBe BigInt(124))
+    rig.blacklist.added shouldBe empty
+    testKit.stop(rig.downloader)
+  }
+
+  it should "keep its tip when most peers hold it, and leave alone the peer that does not follow it" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val rig = votedRig()
+    rig.nextRequest().answer(real(1, 64))
+    eventually(rig.cursor shouldBe BigInt(64))
+    val liar = rig.nextRequest()
+    val forged = onFork(50, 128)
+    liar.answer((65 to 128).flatMap(forged(_)))
+    var votes = 0
+    while rig.cursor == BigInt(64) do
+      val request = rig.nextRequest()
+      if request.max == 1 then
+        request.from shouldBe BigInt(64)
+        votes += 1
+        request.answer((if request.peerId == liar.peerId then forged(64) else Some(fromGenesis(64))).toList)
+      else
+        request.peerId should not be liar.peerId
+        request.answer(real(65, 128))
+        eventually(rig.cursor shouldBe BigInt(128))
+    votes should be <= 3
+    rig.appState.getBackfillBestHeaderHash() shouldBe Some(fromGenesis(128).hash.value)
+    rig.blacklist.added shouldBe empty
+    testKit.stop(rig.downloader)
+  }
+
+  it should "keep its tip on a tie, and blame nobody" taggedAs (UnitTest, ConsensusTest) in {
     val rig = ephemeryRig()
-    rig.nextRequest().answer(ephemery(1) +: forkOf(ephemery(1), ephemery.slice(2, 3)))
+    val first = rig.nextRequest()
+    val forged = forkOf(ephemery(1), ephemery.slice(2, 3))
+    first.answer(ephemery(1) +: forged)
     eventually(rig.cursor shouldBe BigInt(2))
     val other = rig.nextRequest()
+    other.peerId should not be first.peerId
     other.answer(ephemery.slice(3, 4))
-    val next = rig.nextRequest()
-    next.from shouldBe BigInt(3)
-    rig.blacklist.added shouldBe Vector(other.peerId -> BlacklistReason.ErrorInBlockHeaders)
+    val next = Seq.fill(3) {
+      val request = rig.nextRequest()
+      if request.from == BigInt(2) then
+        request.answer(if request.peerId == first.peerId then forged else ephemery.slice(2, 3))
+      request
+    }
+    next.map(_.from).toSet shouldBe Set(BigInt(2), BigInt(3))
+    rig.cursor shouldBe BigInt(2)
+    rig.appState.getBackfillBestHeaderHash() shouldBe Some(forged.last.hash.value)
+    rig.blacklist.added shouldBe empty
+    testKit.stop(rig.downloader)
+  }
+
+  it should "still blame a peer whose response is no chain" taggedAs (UnitTest, ConsensusTest) in {
+    val rig = votedRig()
+    rig.nextRequest().answer(real(1, 64))
+    eventually(rig.cursor shouldBe BigInt(64))
+    val broken = rig.nextRequest()
+    broken.answer(fork(60, 128).drop(4).patch(10, real(75, 128), 54))
+    eventually(rig.blacklist.added shouldBe Vector(broken.peerId -> BlacklistReason.ErrorInBlockHeaders))
+    testKit.stop(rig.downloader)
+  }
+
+  it should "find where the chains part when it is asked to go back to genesis, more than once" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val clock = new java.util.concurrent.atomic.AtomicLong(1_763_300_000_000L)
+    val rig = votedRig(target = 64, nowMs = () => clock.get())
+    rig.nextRequest().answer(real(1, 60) ++ fork(60, 64)) // the last range: nobody's headers come after it
+    eventually(rig.cursor shouldBe BigInt(64))
+    val replies = createTestProbe[ChainDownloader.Rewound]()
+    (1 to 3).foreach { _ =>
+      clock.addAndGet(11.minutes.toMillis) // whoever was passed over is asked again
+      rig.downloader ! ChainDownloader.RewindTo(genesis, replies.ref)
+      val again = answerVotes(rig, beyond = 65) { (_, height) =>
+        height should be < 64 // the tip is known to be wrong
+        Some(fromGenesis(height))
+      }
+      replies.expectMessage(ChainDownloader.Rewound(BigInt(60)))
+      again.from shouldBe BigInt(61)
+      again.answer(fork(60, 64))
+      eventually(rig.cursor shouldBe BigInt(64))
+    }
+
+    rig.downloader ! ChainDownloader.RewindTo(genesis, replies.ref)
+    replies.expectMessage(ChainDownloader.Rewound(BigInt(0)))
+    rig.cursor shouldBe BigInt(0)
+    testKit.stop(rig.downloader)
+  }
+
+  it should "not go back to genesis because no peer is connected yet" taggedAs (UnitTest, ConsensusTest) in {
+    val before = votedRig(target = 64)
+    before.nextRequest().answer(real(1, 60) ++ fork(60, 64))
+    eventually(before.cursor shouldBe BigInt(64))
+    testKit.stop(before.downloader)
+
+    val rig = votedRig(target = 64, storage = before.storage, connected = false)
+    val replies = createTestProbe[ChainDownloader.Rewound]()
+    rig.downloader ! ChainDownloader.RewindTo(genesis, replies.ref)
+    rig.downloader ! ChainDownloader.BoostConcurrency(1) // dispatch
+    val progress = createTestProbe[ChainDownloader.Progress]()
+    rig.downloader ! ChainDownloader.GetProgress(progress.ref)
+    progress.receiveMessage() // the messages before it are handled
+    replies.expectNoMessage(0.millis)
+    rig.cursor shouldBe BigInt(64)
+
+    rig.peersArrive()
+    rig.downloader ! ChainDownloader.BoostConcurrency(1)
+    answerVotes(rig, beyond = 65)((_, height) => Some(fromGenesis(height))).from shouldBe BigInt(61)
+    replies.expectMessage(ChainDownloader.Rewound(BigInt(60)))
+    testKit.stop(rig.downloader)
+  }
+
+  it should "ask the only peer connected, and go on with it" taggedAs (UnitTest, ConsensusTest) in {
+    val rig = votedRig(target = 64, peers = Seq(peerA))
+    rig.nextRequest().answer(real(1, 60) ++ fork(60, 64))
+    eventually(rig.cursor shouldBe BigInt(64))
+    val replies = createTestProbe[ChainDownloader.Rewound]()
+    rig.downloader ! ChainDownloader.RewindTo(genesis, replies.ref)
+    val again = answerVotes(rig, beyond = 65)((_, height) => Some(fromGenesis(height)))
+    replies.expectMessage(ChainDownloader.Rewound(BigInt(60)))
+    (again.peerId, again.from) shouldBe (peerA, BigInt(61)) // nobody else can be asked
+    again.answer(real(61, 64))
+    eventually(rig.appState.getBackfillBestHeaderHash() shouldBe Some(fromGenesis(64).hash.value))
+    testKit.stop(rig.downloader)
+  }
+
+  it should "ask again later, and not go back to genesis, when too few peers answer" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val clock = new java.util.concurrent.atomic.AtomicLong(1_763_300_000_000L)
+    val rig = votedRig(target = 64, nowMs = () => clock.get())
+    rig.nextRequest().answer(real(1, 60) ++ fork(60, 64))
+    eventually(rig.cursor shouldBe BigInt(64))
+    val replies = createTestProbe[ChainDownloader.Rewound]()
+    rig.downloader ! ChainDownloader.RewindTo(genesis, replies.ref)
+    val asked = Seq.fill(6) {
+      val vote = rig.nextRequest()
+      vote.answer(Nil)
+      vote.from
+    }
+    asked.toSet shouldBe Set(BigInt(48), BigInt(32))
+    val progress = createTestProbe[ChainDownloader.Progress]()
+    rig.downloader ! ChainDownloader.GetProgress(progress.ref)
+    progress.receiveMessage()
+    replies.expectNoMessage(0.millis)
+    rig.cursor shouldBe BigInt(64)
+
+    // The wait begins when the last answer reaches the downloader, which this test does not see: time goes on until it
+    // asks again.
+    eventually {
+      clock.addAndGet(11_000)
+      rig.downloader ! ChainDownloader.BoostConcurrency(1)
+      rig.networkPeerManager.msgAvailable shouldBe true
+    }
+    answerVotes(rig, beyond = 65)((_, height) => Some(fromGenesis(height))).from shouldBe BigInt(61)
+    replies.expectMessage(ChainDownloader.Rewound(BigInt(60)))
+    testKit.stop(rig.downloader)
+  }
+
+  it should "pass over the peers that served headers a pinned pivot shows wrong, but not all of them" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val rig = votedRig(target = 64)
+    rig.nextRequest().answer(real(1, 60))
+    eventually(rig.cursor shouldBe BigInt(60))
+    val replies = createTestProbe[ChainDownloader.Rewound]()
+    val servers = (1 to 3).map { _ =>
+      val request = rig.nextRequest()
+      (request.from, request.max) shouldBe (BigInt(61), BigInt(4))
+      request.answer(fork(60, 64))
+      eventually(rig.cursor shouldBe BigInt(64))
+      rig.downloader ! ChainDownloader.RewindTo(fromGenesis(60), replies.ref)
+      replies.expectMessage(ChainDownloader.Rewound(BigInt(60)))
+      request.peerId
+    }
+    servers.toSet shouldBe Set(peerA, peerB, peerC)
+    rig.nextRequest().from shouldBe BigInt(61) // all of them are passed over: one is asked all the same
+    testKit.stop(rig.downloader)
+  }
+
+  "ChainDownloader where headers carry no seal" should "ask the peers for headers in turn" taggedAs UnitTest in {
+    val rig = votedRig()
+    val asked = (0 to 2).map { i =>
+      val request = rig.nextRequest()
+      request.answer(real(i * 64 + 1, i * 64 + 64))
+      request.peerId
+    }
+    asked.toSet shouldBe Set(peerA, peerB, peerC)
     testKit.stop(rig.downloader)
   }
 
