@@ -3487,13 +3487,10 @@ object SyncController:
       if resumeBackfill then startHistoryMaintenance() else stopHistoryMaintenance()
       (regularSync, nextBehavior)
 
-    // On the unified layout the audit walks the position store from the anchor's root and repairs a hole by position
-    // (`repairNodeAt`), never the hash-keyed store, which the layout does not read and its clear never deletes (spec
-    // 018 C5a part 10, C5b, B-369). A guard with no position store has nothing to walk: the hash-store audit would
-    // fetch the whole trie into the store the layout never reads, so the gate is Disabled there, as it was before.
+    // The audit walks the position store from the anchor's root and repairs a hole by position (`repairNodeAt`; spec 018
+    // C5b, B-369). With no position store there is nothing to walk, so the gate is Disabled.
     private def auditGate: BackgroundAudit.Gate =
-      if onTheGuard && blockchainWriter.positionRepairs.isEmpty then BackgroundAudit.Gate.Disabled
-      else BackgroundAudit.gate(backgroundAuditEnabled, stateStorage, appStateStorage)
+      BackgroundAudit.gate(backgroundAuditEnabled && blockchainWriter.positionRepairs.isDefined, appStateStorage)
 
     /** A node on the unified state layout (spec 018 C5a part 10): nothing of the hash-keyed store is repaired, scanned
       * or audited, and no SNAP sync starts over the state that is held.
@@ -3506,8 +3503,8 @@ object SyncController:
       */
     private def startBackgroundAudit(): Unit =
       stopBackgroundAudit()
-      auditGate match
-        case BackgroundAudit.Gate.Run =>
+      (auditGate, blockchainWriter.positionRepairs) match
+        case (BackgroundAudit.Gate.Run, Some(positions)) =>
           backgroundAudit = Some(
             ctx.spawn(
               Behaviors
@@ -3515,12 +3512,11 @@ object SyncController:
                   BackgroundAudit.forNode(
                     blockchainReader,
                     appStateStorage,
-                    stateStorage,
+                    positions,
                     evmCodeStorage,
                     networkPeerManager,
                     peerEventBus,
                     syncConfig,
-                    positions = if onTheGuard then blockchainWriter.positionRepairs else None,
                     writes = offActorWrites
                   )
                 )
@@ -3533,9 +3529,12 @@ object SyncController:
           )
           // Its status may be asked of it (the dashboard's Storage view): nothing else is handed out.
           BackgroundAudit.publish(backgroundAudit)
-        case BackgroundAudit.Gate.CannotRepair => sayAuditOff("pruning.mode = inmemory")
-        case BackgroundAudit.Gate.Disabled     => sayAuditOff(s"fukuii.sync.${BackgroundAudit.EnabledPath} = false")
-        case BackgroundAudit.Gate.NotOwed      => ()
+        case (BackgroundAudit.Gate.Disabled, _) =>
+          sayAuditOff(
+            if backgroundAuditEnabled then "this datadir has no position store"
+            else s"fukuii.sync.${BackgroundAudit.EnabledPath} = false"
+          )
+        case _ => ()
 
     private def sayAuditOff(why: String): Unit =
       if !saidAuditOff then
@@ -3846,12 +3845,11 @@ object SyncController:
       * `None` when there is no root: `startRecovery` then has nothing to scan.
       */
     private def recoveryScanRoot(): Option[(ByteString, BigInt)] =
-      // On the unified layout the state to scan is the anchor's: its rows are the only ones there are (spec 018 T219).
+      // The state to scan is the anchor's: its rows are the only ones there are (spec 018 T219).
       val positions = blockchainWriter.positionRepairs
-      def readable(root: ByteString, number: BigInt): Boolean =
-        RecoveryScanStores.readable(stateStorage, positions, root, number)
-      val best = RecoveryScanStores
-        .anchorOf(positions)
+      def readable(root: ByteString): Boolean = positions.exists(RecoveryScanStores.readable(_, root))
+      val best = positions
+        .flatMap(_.anchor)
         .map(held => (held.stateRoot, held.number))
         .orElse(blockchainReader.getBestBlockHeader.map(h => (h.stateRoot.value, h.number.value)))
       val pivot = for
@@ -3861,14 +3859,14 @@ object SyncController:
       val underWay = for
         progress <- appStateStorage.getRecoveryProgress()
         (bestRoot, number) <- best
-        if progress.scanRoot != bestRoot && readable(progress.scanRoot, number)
+        if progress.scanRoot != bestRoot && readable(progress.scanRoot)
       yield (progress.scanRoot, number)
       underWay match
         case Some(ok) =>
           log.info("Recovery resumes its scan on the state root it started with, at best block {}.", ok._2)
           Some(ok)
         case None =>
-          best.filter { case (r, n) => readable(r, n) } match
+          best.filter { case (r, _) => readable(r) } match
             case Some(ok) =>
               log.info("Recovery scans the best block's state root (block {}).", ok._2)
               Some(ok)
@@ -3892,8 +3890,8 @@ object SyncController:
       txGossipGate.stateSyncStarted()
 
       // `pivotBlock` from here on is the scanned root's block: the best block's, unless that root could not be read.
-      scanRoot match
-        case Some((stateRoot, pivotBlock)) =>
+      scanRoot.zip(blockchainWriter.positionRepairs) match
+        case Some(((stateRoot, pivotBlock), positions)) =>
           log.info(
             s"[SNAP-RECOVERY] Phase starting — bytecodeNeeded=$needBytecode storageNeeded=$needStorage " +
               s"generation=$syncGeneration — polling for snap-capable peers every 5s"
@@ -3947,13 +3945,11 @@ object SyncController:
               .supervise(
                 CombinedRecoveryScanActor(
                   stateRoot,
-                  stateStorage,
+                  positions,
                   evmCodeStorage,
                   appStateStorage,
                   combinedScanAdapter,
-                  pivotBlock,
-                  snapSyncConfig,
-                  blockchainWriter.positionRepairs
+                  snapSyncConfig
                 )
               )
               // PR #1378: CombinedRecoveryScanActor owns a full recovery pass that must complete — no cap.

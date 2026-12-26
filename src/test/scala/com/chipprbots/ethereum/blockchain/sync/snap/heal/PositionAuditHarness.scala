@@ -12,8 +12,6 @@ final class PositionAuditHarness(val f: PositionRepairFixture):
 
   /** Rows by position, straight from the store; the head is the anchor's block. */
   val reader: AuditReader = new AuditReader:
-    override def nodes(hashes: Seq[ByteString]): Seq[RawNodeRead] =
-      throw new UnsupportedOperationException("a position store is read by position")
     override def nodesAt(requests: Seq[(AuditPosition, ByteString)]): Seq[RawNodeRead] =
       f.state.rawRowsAt(requests.map((at, hash) => (at.key, hash)))
     override def codes(hashes: Seq[ByteString]): Seq[Option[ByteString]] = hashes.map(_ => None)

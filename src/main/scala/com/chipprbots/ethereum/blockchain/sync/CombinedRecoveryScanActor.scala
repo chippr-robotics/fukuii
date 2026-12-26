@@ -14,7 +14,7 @@ import org.slf4j.LoggerFactory
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncConfig
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.DirectRowMptStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PositionRepairs
 
 /** Thin Typed wrapper around [[CombinedRecoveryScanner]]: runs ONE parallel, resumable single-pass scan of the state
@@ -56,13 +56,11 @@ object CombinedRecoveryScanActor:
 
   def apply(
       stateRoot: ByteString,
-      stateStorage: StateStorage,
+      positions: PositionRepairs,
       evmCodeStorage: EvmCodeStorage,
       appStateStorage: AppStateStorage,
       syncController: ActorRef[CombinedScanComplete],
-      pivotBlockNumber: BigInt,
-      snapSyncConfig: SNAPSyncConfig,
-      positions: Option[PositionRepairs] = None
+      snapSyncConfig: SNAPSyncConfig
   ): Behavior[Command] =
     Behaviors.setup { ctx =>
       val asyncLog = LoggerFactory.getLogger(getClass)
@@ -75,7 +73,7 @@ object CombinedRecoveryScanActor:
         Future {
           val scanner = new CombinedRecoveryScanner(
             scanRoot = stateRoot,
-            storageForShard = () => RecoveryScanStores.forRoot(stateStorage, positions, stateRoot, pivotBlockNumber),
+            storageForShard = () => DirectRowMptStorage(positions, stateRoot),
             evmCodeStorage = evmCodeStorage,
             appStateStorage = appStateStorage,
             concurrency = snapSyncConfig.recoveryScanConcurrency,

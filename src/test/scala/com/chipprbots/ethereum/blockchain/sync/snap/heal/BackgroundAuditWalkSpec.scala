@@ -18,8 +18,8 @@ import com.chipprbots.ethereum.mpt.MptNode
 import com.chipprbots.ethereum.mpt.NullNode
 import com.chipprbots.ethereum.testing.Tags.*
 
-/** The audit's walk, on its own (spec 022 T053, decisions 3, 4, 5, 10). What a position holds is answered from a real
-  * basic-pruning store, against whichever root is best when the question is asked.
+/** The audit's walk, on its own (spec 022 T053, decisions 3, 4, 5, 10). What a position holds is answered from the real
+  * position store, against whichever root is best when the question is asked.
   */
 class BackgroundAuditWalkSpec extends AnyFlatSpec with Matchers:
 
@@ -141,11 +141,11 @@ class BackgroundAuditWalkSpec extends AnyFlatSpec with Matchers:
     val head = s.setHead(10, s.put(branch(3 -> leaf)))
     val firstReadMisses = new AuditReader:
       private var missed = false
-      def nodes(hashes: Seq[ByteString]): Seq[RawNodeRead] =
-        if !missed && hashes == Seq(leaf) then
+      def nodesAt(requests: Seq[(AuditPosition, ByteString)]): Seq[RawNodeRead] =
+        if !missed && requests.map(_._2) == Seq(leaf) then
           missed = true
           Seq(RawNodeRead.Absent)
-        else s.reader.nodes(hashes)
+        else s.reader.nodesAt(requests)
       def codes(hashes: Seq[ByteString]): Seq[Option[ByteString]] = Nil
       def head(): Option[AuditHead] = s.reader.head()
 
@@ -303,12 +303,12 @@ class BackgroundAuditWalkSpec extends AnyFlatSpec with Matchers:
     step.nodes shouldBe 0
   }
 
-  "An entry that does not unwrap" should "be a candidate, and leave the rest of the batch alone" taggedAs UnitTest in {
+  "A row that is no node at all" should "be a candidate, and leave the rest of the batch alone" taggedAs UnitTest in {
     val s = new AuditTestState
     val (hash, _, root) = badChildBearing(s)
     val good = s.put(branch(1 -> absentHash))
     val rootWithBoth = s.put(branch(3 -> hash, 4 -> good))
-    s.garble(hash)
+    s.corrupt(hash, junk)
 
     val step = oneBatch(
       s,
@@ -316,7 +316,7 @@ class BackgroundAuditWalkSpec extends AnyFlatSpec with Matchers:
       s.setHead(10, rootWithBoth)
     )
 
-    step.holes shouldBe Vector(AuditHole(hash, accountAt(3), rootWithBoth, 10, NodeFault.Undecodable))
+    step.holes shouldBe Vector(AuditHole(hash, accountAt(3), rootWithBoth, 10, NodeFault.BadKeccak))
     step.nodes shouldBe 1
     step.pushes shouldBe Vector(AuditFrame(accountAt(4, 1), Some(absentHash)))
     root should not be empty
@@ -325,8 +325,7 @@ class BackgroundAuditWalkSpec extends AnyFlatSpec with Matchers:
   "Bytes that hash to the key and decode to nothing" should "be undecodable" taggedAs UnitTest in {
     val s = new AuditTestState
     val notANode = Array[Byte](0xc1.toByte, 0x80.toByte) // an RLP list of one empty string
-    val hash = ByteString(kec256(notANode))
-    s.nodes.put(hash, com.chipprbots.ethereum.db.storage.StoredNodeTestAccess.wrapped(notANode, 1))
+    val hash = s.putRaw(notANode)
     val root = s.put(branch(3 -> hash))
     val step = oneBatch(s, Seq(AuditFrame(accountAt(3), Some(hash))), s.setHead(10, root))
     step.holes shouldBe Vector(AuditHole(hash, accountAt(3), root, 10, NodeFault.Undecodable))
@@ -419,11 +418,11 @@ class BackgroundAuditWalkSpec extends AnyFlatSpec with Matchers:
     val puts = (0 until 40).map { i =>
       val storage = Option.when(i % 5 == 0) {
         val slots = (0 until 30).map(j => trieKey(1000 * (i + 1) + j) -> longValue(j))
-        s.update(None, 0, slots)
+        s.update(None, slots)
       }
       trieKey(i) -> accountBytes(storage)
     }
-    s.update(None, 0, puts)
+    s.update(None, puts)
 
   "A walk of a whole state" should "read every stored node once, in batches of at most 256, and find nothing" taggedAs UnitTest in {
     val s = new AuditTestState
@@ -450,9 +449,9 @@ class BackgroundAuditWalkSpec extends AnyFlatSpec with Matchers:
     walked.holes shouldBe Vector(AuditHole(hash, position, root, 10, NodeFault.Absent))
   }
 
-  // Under basic pruning the walk's root is gone about 64 blocks on, and a pass takes days. So most "absent" is pruned.
-  "A store pruned under the walk" should "give no false hole, and cover what the state rolled forward to" taggedAs UnitTest in {
-    val s = new AuditTestState(history = 1)
+  // Each block rewrites the rows it changes, and a pass takes days. So most rows that are not the one expected moved.
+  "A state that moved under the walk" should "give no false hole, and cover what the state rolled forward to" taggedAs UnitTest in {
+    val s = new AuditTestState
     val rootA = populated(s)
     val headA = s.setHead(1, rootA)
 
@@ -462,15 +461,17 @@ class BackgroundAuditWalkSpec extends AnyFlatSpec with Matchers:
     val staleStack = second.pushes
     staleStack.size should be > 1
 
-    // Then a few blocks change every account, each saved and pruned as import does. The old nodes go.
+    // Then a few blocks change every account, each moving the rows as import does. The old nodes go.
     val changed = (2 to 5).foldLeft(rootA) { (root, bn) =>
-      val next = s.update(Some(root), bn, (0 until 40).map(i => trieKey(i) -> accountBytes(nonce = bn.toLong)))
-      s.state.onBlockSave(bn, bn)(() => ())
+      val next = s.update(Some(root), (0 until 40).map(i => trieKey(i) -> accountBytes(nonce = bn.toLong)))
+      s.setHead(bn, next)
       next
     }
     val headB = s.setHead(5, changed)
     withClue("this test needs the walk's old nodes gone: ") {
-      staleStack.count(f => s.reader.nodes(f.hash.toSeq).head == RawNodeRead.Absent) should be > 0
+      staleStack.count(f =>
+        !s.rowAt(f.position).map(kec256(_)).map(ByteString(_)).exists(f.hash.contains)
+      ) should be > 0
     }
 
     val walked = walkAll(s, staleStack, headB)
@@ -603,7 +604,10 @@ class BackgroundAuditWalkSpec extends AnyFlatSpec with Matchers:
 
   // ---- decision 15: what a delete rests on ----------------------------------------------------------------------------
 
-  private def read(s: AuditTestState): AuditWalk.AuditRead = (_, hash) => s.reader.nodes(Seq(hash)).head
+  /** The rows with `root`'s state on disk. */
+  private def read(s: AuditTestState, root: ByteString): AuditWalk.AuditRead =
+    s.setHead(10, root)
+    (at, hash) => s.reader.nodesAt(Seq((at, hash))).head
 
   "stillNeeds" should "be true for a bad entry the root reaches at that position" taggedAs UnitTest in {
     val s = new AuditTestState
@@ -611,7 +615,7 @@ class BackgroundAuditWalkSpec extends AnyFlatSpec with Matchers:
     val root = s.put(branch(3 -> hash))
     s.corrupt(hash, storageLeaf(2).encode)
     val hole = AuditHole(hash, accountAt(3), root, 10, NodeFault.BadKeccak)
-    AuditWalk.stillNeeds(hole, root, read(s)) shouldBe true
+    AuditWalk.stillNeeds(hole, root, read(s, root)) shouldBe true
   }
 
   it should "be false once the entry reads as good, or the root holds another hash there, or none" taggedAs UnitTest in {
@@ -619,13 +623,13 @@ class BackgroundAuditWalkSpec extends AnyFlatSpec with Matchers:
     val hash = s.put(storageLeaf(1))
     val root = s.put(branch(3 -> hash))
     val hole = AuditHole(hash, accountAt(3), root, 10, NodeFault.BadKeccak)
-    withClue("it is good here: ")(AuditWalk.stillNeeds(hole, root, read(s)) shouldBe false)
+    withClue("it is good here: ")(AuditWalk.stillNeeds(hole, root, read(s, root)) shouldBe false)
 
     s.corrupt(hash, storageLeaf(2).encode)
     val elsewhere = s.put(branch(4 -> hash))
-    withClue("the position is gone: ")(AuditWalk.stillNeeds(hole, elsewhere, read(s)) shouldBe false)
+    withClue("the position is gone: ")(AuditWalk.stillNeeds(hole, elsewhere, read(s, elsewhere)) shouldBe false)
     val other = s.put(branch(3 -> s.put(storageLeaf(3))))
-    withClue("another node sits there: ")(AuditWalk.stillNeeds(hole, other, read(s)) shouldBe false)
+    withClue("another node sits there: ")(AuditWalk.stillNeeds(hole, other, read(s, other)) shouldBe false)
   }
 
   it should "ask of code whether the account at that position still has that code hash" taggedAs UnitTest in {
@@ -633,11 +637,11 @@ class BackgroundAuditWalkSpec extends AnyFlatSpec with Matchers:
     val codeHash = ByteString(kec256(Array[Byte](7, 7)))
     val root = s.put(branch(1 -> s.put(accountLeaf(1, accountBytes(codeHash = Some(codeHash))))))
     val hole = AuditHole(codeHash, AuditPosition(None, nibbles(64, 1)), root, 10, NodeFault.BadKeccak, isCode = true)
-    AuditWalk.stillNeeds(hole, root, read(s)) shouldBe true
+    AuditWalk.stillNeeds(hole, root, read(s, root)) shouldBe true
     val changed = s.put(branch(1 -> s.put(accountLeaf(1, accountBytes()))))
-    AuditWalk.stillNeeds(hole, changed, read(s)) shouldBe false
+    AuditWalk.stillNeeds(hole, changed, read(s, changed)) shouldBe false
     val gone = s.put(branch(2 -> s.put(accountLeaf(2, accountBytes(codeHash = Some(codeHash))))))
-    AuditWalk.stillNeeds(hole, gone, read(s)) shouldBe false
+    AuditWalk.stillNeeds(hole, gone, read(s, gone)) shouldBe false
   }
 
   private val backoff = 3600000L
@@ -765,16 +769,17 @@ class BackgroundAuditWalkSpec extends AnyFlatSpec with Matchers:
 
   // ---- the review round: a head that changed under a verdict ----------------------------------------------------------------
 
-  /** A reader whose `head()` answers from `heads`, the last again once they run out. */
+  /** A reader whose `head()` answers from `heads`, the last again once they run out, each a block that moved the rows.
+    */
   private def headsThen(s: AuditTestState, heads: AuditHead*): AuditReader =
     new AuditReader:
       private var left = heads.toList
-      def nodes(hashes: Seq[ByteString]): Seq[RawNodeRead] = s.reader.nodes(hashes)
+      def nodesAt(requests: Seq[(AuditPosition, ByteString)]): Seq[RawNodeRead] = s.reader.nodesAt(requests)
       def codes(hashes: Seq[ByteString]): Seq[Option[ByteString]] = Nil
       def head(): Option[AuditHead] =
         val now = left.head
         if left.tail.nonEmpty then left = left.tail
-        Some(now)
+        Some(s.setHead(now.number.toInt, now.stateRoot, now.timestampSeconds))
 
   "A hole verdict" should "not stand when the head changed at the same height: a reorg is no hole" taggedAs UnitTest in {
     val s = new AuditTestState
@@ -783,7 +788,7 @@ class BackgroundAuditWalkSpec extends AnyFlatSpec with Matchers:
     val rootB = s.put(branch(3 -> present))
     val step = AuditWalk.walkBatch(
       Seq(AuditFrame(accountAt(3), Some(absentHash))),
-      AuditHead(10, rootA, 0),
+      s.setHead(10, rootA),
       headsThen(s, AuditHead(10, rootB, 0)),
       new AuditCodeFilter(10)
     )
@@ -797,7 +802,7 @@ class BackgroundAuditWalkSpec extends AnyFlatSpec with Matchers:
     val rootB = s.put(branch(3 -> absentHash, 4 -> s.put(storageLeaf(1))))
     val step = AuditWalk.walkBatch(
       Seq(AuditFrame(accountAt(3), Some(absentHash))),
-      AuditHead(10, rootA, 0),
+      s.setHead(10, rootA),
       headsThen(s, AuditHead(10, rootB, 0)),
       new AuditCodeFilter(10)
     )
@@ -810,7 +815,7 @@ class BackgroundAuditWalkSpec extends AnyFlatSpec with Matchers:
     val frame = AuditFrame(accountAt(3), Some(absentHash))
     val step = AuditWalk.walkBatch(
       Seq(frame),
-      AuditHead(10, roots(0), 0),
+      s.setHead(10, roots(0)),
       headsThen(s, roots.tail.map(AuditHead(10, _, 0))*),
       new AuditCodeFilter(10)
     )
@@ -821,9 +826,10 @@ class BackgroundAuditWalkSpec extends AnyFlatSpec with Matchers:
   it should "go back on the stack when the head cannot be read" taggedAs UnitTest in {
     val s = new AuditTestState
     val root = s.put(branch(3 -> absentHash))
+    val head = s.setHead(10, root)
     s.bestHead = None
     val frame = AuditFrame(accountAt(3), Some(absentHash))
-    val step = oneBatch(s, Seq(frame), AuditHead(10, root, 0))
+    val step = oneBatch(s, Seq(frame), head)
     step.holes shouldBe empty
     step.pushes shouldBe Vector(frame)
   }

@@ -62,6 +62,9 @@ class SyncControllerSpec
 
   // ── T6-T9: runningRecovery state machine ──────────────────────────────────────────────────────
   // These tests drive SyncController through the post-SNAP recovery path.
+  // Groundwork for B-396: these prove the logic of the scan and of what follows it, not that a node recovers. The fixture
+  // has no `pathLiveSync`, which every node has, and on a node no route starts this phase today (see "go to regular sync
+  // after a sync that is done, with no recovery scan, no audit and no bulk code recovery", which is a node's behaviour).
   // A scan of a readable trie with nothing missing is a pass with no gaps, and goes straight to regular sync. One that
   // cannot run settles nothing (spec 022 T050a): see "settle nothing when the scan could not run" below.
 
@@ -3598,6 +3601,9 @@ class SyncControllerSpec
   // A SNAP-synced node can lack thousands of contracts' code. One fetch per contract is one full re-execution of the
   // block each (devnet-8: ~20 s each, ~11 h for one chain). The first miss must instead run ONE recovery scan and fetch
   // every gap in batched GetByteCodes, then resume regular sync.
+  // Groundwork for B-396: these prove the logic of the scan and of what follows it, not that a node recovers. The fixture
+  // has no `pathLiveSync`, which every node has, and on a node no route starts this phase today (see "go to regular sync
+  // after a sync that is done, with no recovery scan, no audit and no bulk code recovery", which is a node's behaviour).
 
   /** N contracts whose accounts are in a real state trie and whose code is NOT stored, plus a network that serves it.
     * The state is the one the node holds, the best block's at 900; the pivot's root, at 100, names nothing, as on a
@@ -3868,6 +3874,9 @@ class SyncControllerSpec
   // Measured, Mordor, 2026-10-31: on a clean Hash datadir under the default pruning a node stopped about 3 minutes after
   // its hand-off had imported 87 blocks past its pivot, and the next start's scan found the pivot root gone and read that
   // as no gaps, so the flag went true over nothing.
+  // Groundwork for B-396: these prove the logic of the scan and of what follows it, not that a node recovers. The fixture
+  // has no `pathLiveSync`, which every node has, and on a node no route starts this phase today (see "go to regular sync
+  // after a sync that is done, with no recovery scan, no audit and no bulk code recovery", which is a node's behaviour).
 
   it should "scan the best block's root at a start, with the pivot's gone, and find a gap planted under it" taggedAs (
     UnitTest,
