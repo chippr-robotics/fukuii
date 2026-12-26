@@ -10,7 +10,6 @@ import org.json4s.JObject
 import org.json4s.JString
 import org.json4s.JValue
 import org.json4s.JsonAST.JBool
-import org.json4s.JsonAST.JInt
 
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.Address
@@ -594,26 +593,35 @@ class EngineApiController(
     * `blockAccessList` (EngineApiService.getPayloadBodyV2ByHash).
     */
   private def handleGetPayloadBodiesByHash(request: JsonRpcRequest, version: Int): IO[JsonRpcResponse] =
-    val hashes = request.params
-      .map(_.arr)
-      .getOrElse(Nil)
-      .headOption
-      .collect { case JArray(items) =>
-        items.collect { case JString(hex) => hexToByteString(hex) }
-      }
-      .getOrElse(Nil)
-
-    val bodies = hashes.map { hash =>
-      if version == 1 then engineApiService.getPayloadBodyByHash(hash).map(encodePayloadBody).getOrElse(JNull)
-      else engineApiService.getPayloadBodyV2ByHash(hash).map(encodePayloadBodyV2).getOrElse(JNull)
-    }
-    log.debug(
-      "[ENGINE-API] getPayloadBodiesByHashV{}: requested={} found={}",
-      version,
-      hashes.size,
-      bodies.count(_ != JNull)
-    )
-    IO.pure(JsonRpcResponse("2.0", Some(JArray(bodies)), None, reqId(request)))
+    // The one parameter is a list of 32-byte hashes, and nothing else is read as one (B-1215): an entry that was not
+    // a string was left out, so the answer no longer lined up with the request; a hash of another length was looked
+    // up; hex that does not parse threw. go-ethereum's decoding into []common.Hash refuses each with -32602.
+    request.params.map(_.arr).getOrElse(Nil) match
+      case (list @ JArray(items)) :: Nil if EngineApiController.isDataList(list, Some(32)) =>
+        val hashes = items.collect { case JString(hex) => hexToByteString(hex) }
+        val bodies = hashes.map { hash =>
+          if version == 1 then engineApiService.getPayloadBodyByHash(hash).map(encodePayloadBody).getOrElse(JNull)
+          else engineApiService.getPayloadBodyV2ByHash(hash).map(encodePayloadBodyV2).getOrElse(JNull)
+        }
+        log.debug(
+          "[ENGINE-API] getPayloadBodiesByHashV{}: requested={} found={}",
+          version,
+          hashes.size,
+          bodies.count(_ != JNull)
+        )
+        IO.pure(JsonRpcResponse("2.0", Some(JArray(bodies)), None, reqId(request)))
+      case _ =>
+        IO.pure(
+          JsonRpcResponse(
+            "2.0",
+            None,
+            Some(
+              com.chipprbots.ethereum.jsonrpc.JsonRpcError
+                .InvalidParams("invalid argument 0: expected a list of 32-byte block hashes")
+            ),
+            reqId(request)
+          )
+        )
 
   /** engine_getPayloadBodiesByRangeV1 (execution-apis shanghai.md) and engine_getPayloadBodiesByRangeV2 (amsterdam.md),
     * which "follows the same specification as engine_getPayloadBodiesByRangeV1". Both keep V1's range rules as
@@ -629,19 +637,20 @@ class EngineApiController(
       case JString(hex) => !HexQuantityGuard.withinBits(hex)
       case _            => false
     }
-    lazy val start = params.headOption
-      .collect {
-        case JString(hex) => HexQuantityGuard.parseDigits(hex.stripPrefix("0x"))
-        case JInt(n)      => n
-      }
-      .getOrElse(BigInt(0))
-    lazy val count = params
-      .lift(1)
-      .collect {
-        case JString(hex) => HexQuantityGuard.parseDigits(hex.stripPrefix("0x"))
-        case JInt(n)      => n
-      }
-      .getOrElse(BigInt(0))
+    // Both are QUANTITY, 64 bits (shanghai.md), read as the payload's quantities are (B-1215): a JSON number, hex
+    // without 0x and leading zeros were taken, and a string that is not hex threw out of the handler.
+    lazy val range: Either[String, (BigInt, BigInt)] =
+      val named = Seq("start", "count").zip(params).toMap
+      try
+        Right(
+          (
+            EngineApiController.requiredQuantity(named, "start", EngineApiController.MaxUint64),
+            EngineApiController.requiredQuantity(named, "count", EngineApiController.MaxUint64)
+          )
+        )
+      catch case e: IllegalArgumentException => Left(e.getMessage)
+    lazy val start = range.fold(_ => BigInt(0), _._1)
+    lazy val count = range.fold(_ => BigInt(0), _._2)
 
     if tooWide then
       IO.pure(
@@ -649,6 +658,15 @@ class EngineApiController(
           "2.0",
           None,
           Some(com.chipprbots.ethereum.jsonrpc.JsonRpcError.InvalidParams(HexQuantityGuard.Message)),
+          reqId(request)
+        )
+      )
+    else if range.isLeft then
+      IO.pure(
+        JsonRpcResponse(
+          "2.0",
+          None,
+          Some(com.chipprbots.ethereum.jsonrpc.JsonRpcError.InvalidParams(range.left.getOrElse(""))),
           reqId(request)
         )
       )

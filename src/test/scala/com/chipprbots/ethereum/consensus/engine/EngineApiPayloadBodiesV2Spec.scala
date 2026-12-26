@@ -227,6 +227,87 @@ class EngineApiPayloadBodiesV2Spec extends AnyWordSpec with Matchers:
       }
   }
 
+  // B-1215. shanghai.md: one entry per requested hash, in the order asked. An entry that was not a string was left
+  // out, so the answer was shorter than the request and its entries no longer lined up with the hashes; a hash of the
+  // wrong length was looked up (null); hex that does not parse threw out of the handler.
+  "engine_getPayloadBodiesByHash with a parameter that is not a list of 32-byte hashes" should {
+
+    "answer -32602, whatever else the list holds" taggedAs (UnitTest, ConsensusTest) in new Setup:
+      val known: JString = JString(hex(withList.header.hash.value))
+      val notLists: Seq[(String, Seq[JValue])] = Seq(
+        "a number among the hashes" -> Seq(JArray(List(known, JInt(1)))),
+        "a null among the hashes" -> Seq(JArray(List(JNull, known))),
+        "31 bytes" -> Seq(JArray(List(JString("0x" + "ab" * 31)))),
+        "33 bytes" -> Seq(JArray(List(JString("0x" + "ab" * 33)))),
+        "not hex" -> Seq(JArray(List(JString("0x" + "zz" * 32)))),
+        "no 0x" -> Seq(JArray(List(JString("ab" * 32)))),
+        "a hash, not a list" -> Seq(known),
+        "null" -> Seq(JNull),
+        "no parameter" -> Nil
+      )
+      for
+        version <- Seq(1, 2)
+        (what, params) <- notLists
+      do
+        withClue(s"V$version, $what: ") {
+          val response: JsonRpcResponse = call(s"engine_getPayloadBodiesByHashV$version", params*)
+          response.result shouldBe None
+          response.error.map(e => (e.code, e.message)) shouldBe
+            Some((-32602, "invalid argument 0: expected a list of 32-byte block hashes"))
+        }
+
+    "still answer an empty list with an empty list, and keep the order around unknown hashes" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new Setup:
+      Seq(1, 2).foreach { version =>
+        withClue(s"V$version: ") {
+          byHash(version) shouldBe Nil
+          byHash(version, unknown, withList.header.hash.value, unknown).map(_ == JNull) shouldBe
+            List(true, false, true)
+        }
+      }
+  }
+
+  // B-1215. The two QUANTITY parameters were read loosely: a JSON number, hex without 0x and leading zeros were
+  // taken; a string that is not hex threw out of the handler.
+  "engine_getPayloadBodiesByRange with a start or a count that is not a QUANTITY" should {
+
+    "answer -32602" taggedAs (UnitTest, ConsensusTest) in new Setup:
+      val one: JString = JString("0x1")
+      val notQuantities: Seq[(String, Seq[JValue])] = Seq(
+        "a JSON number for start" -> Seq(JInt(1), one),
+        "a JSON number for count" -> Seq(one, JInt(1)),
+        "no 0x" -> Seq(JString("1"), one),
+        "leading zeros" -> Seq(one, JString("0x01")),
+        "not hex" -> Seq(JString("0xzz"), one),
+        "empty digits" -> Seq(one, JString("0x")),
+        "past 64 bits" -> Seq(JString("0x1" + "0" * 16), one),
+        "null" -> Seq(JNull, one),
+        "no count" -> Seq(one),
+        "no parameter" -> Nil
+      )
+      for
+        version <- Seq(1, 2)
+        (what, params) <- notQuantities
+      do
+        withClue(s"V$version, $what: ") {
+          val response: JsonRpcResponse = call(s"engine_getPayloadBodiesByRangeV$version", params*)
+          response.result shouldBe None
+          response.error.map(_.code) shouldBe Some(-32602)
+        }
+
+    "still take the widest 64-bit start and an upper-case prefix" taggedAs (UnitTest, ConsensusTest) in new Setup:
+      Seq(1, 2).foreach { version =>
+        withClue(s"V$version: ") {
+          entries(
+            call(s"engine_getPayloadBodiesByRangeV$version", JString("0xffffffffffffffff"), JString("0x1"))
+          ) shouldBe Nil
+          entries(call(s"engine_getPayloadBodiesByRangeV$version", JString("0X1"), JString("0X2"))) should have size 2
+        }
+      }
+  }
+
   "engine_getPayloadBodiesByRangeV2" should {
 
     "answer the canonical range with the entries by-hash gives for the same blocks" taggedAs (
