@@ -27,8 +27,8 @@ import com.chipprbots.ethereum.mpt.PositionTestKit.RawTrieWalk
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.*
 
-/** Spec 018 Track C, C6 (T239): what deletes storage on ETC, executed under each ETC fork's rules on a reference and
-  * on the unified state layout, to the same state.
+/** Spec 018 Track C, C6 (T239): what deletes storage on ETC, executed under each ETC fork's rules on a reference and on
+  * the unified state layout, to the same state.
   *
   *   - '''SELFDESTRUCT.''' Before Bastion no ETC fork has EIP-6780: a contract that destroys itself is deleted with all
   *     its storage, whenever it was created. From Bastion (ECIP-1121) EIP-6780 applies, as on ETH from Cancun: it is
