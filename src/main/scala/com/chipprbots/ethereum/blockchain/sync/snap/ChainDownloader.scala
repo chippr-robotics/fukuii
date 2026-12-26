@@ -213,14 +213,18 @@ class ChainDownloader private (
         false
       case None => false
 
-  // A peer whose headers do not follow the tip, on a chain chosen by weight: its chain is being compared with the
-  // stored one (B-1166, `HeaderForkProbe`). One at a time.
-  private var forkProbe: Option[HeaderForkProbe] = None
+  // Peers whose headers do not follow the tip, on a chain chosen by weight: each one's chain is compared with the
+  // stored one (B-1166, `HeaderForkProbe`), and the peer is asked for nothing else meanwhile. One probe for each peer,
+  // the one asked longest ago first, so that a peer that answers slowly, or lies, holds up only itself.
+  private var forkProbes: Vector[HeaderForkProbe] = Vector.empty
 
-  // Other peers whose headers did not follow the tip while a probe ran, in the order they turned up: each has its own
-  // probe in turn, so that none is kept out by peers that come after it. Not asked for headers meanwhile, and not at
-  // fault: it may be the tip that is wrong.
-  private var waitingToProbe: Vector[Peer] = Vector.empty
+  private def probeOf(peerId: PeerId): Option[HeaderForkProbe] = forkProbes.find(_.peer.id == peerId)
+
+  private def endProbe(peerId: PeerId): Unit = forkProbes = forkProbes.filterNot(_.peer.id == peerId)
+
+  /** `probe` as its peer's, in the place the peer has in the order. */
+  private def updateProbe(probe: HeaderForkProbe): Unit =
+    forkProbes = forkProbes.map(p => if p.peer.id == probe.peer.id then probe else p)
 
   // The proof of work the last branch adopted was judged by, every seal of it checked. It may reach above the target,
   // where nothing is stored: the next branch has to beat this, or two forks could take turns.
@@ -234,8 +238,7 @@ class ChainDownloader private (
     headerRequestPeers.valuesIterator.filter(r => r.epoch == headerEpoch && !r.probe)
 
   private def resetHeaderWindow(): Unit =
-    forkProbe = None
-    waitingToProbe = Vector.empty
+    forkProbes = Vector.empty
     headerBuffer = SortedMap.empty
     headerEpoch += 1
     headFirstAskedMs = None
@@ -295,8 +298,8 @@ class ChainDownloader private (
         false
       case None => false
     // A peer that lacks the range ahead lacks the block after the cursor once the cursor has reached that range.
-    answeredEmpty || offBranch(peerId) || waitingToProbe.exists(_.id == peerId) ||
-    forkProbe.exists(_.peer.id == peerId) || !servesHeadersFrom(peerId, bestHeaderNumber + 1)
+    answeredEmpty || offBranch(peerId) || probeOf(peerId).isDefined ||
+    !servesHeadersFrom(peerId, bestHeaderNumber + 1)
 
   // ETH70 partial receipt tracking: hash → next resume index (receipts already received)
   private var partialReceiptState: Map[ByteString, Long] = Map.empty
@@ -375,8 +378,7 @@ class ChainDownloader private (
     if bodiesReceiptsDeferred then
       bodiesReceiptsDeferred = false
       // The header chain is the pivot's from here on: nothing below it is replaced any more (B-1166)
-      forkProbe = None
-      waitingToProbe = Vector.empty
+      forkProbes = Vector.empty
       answerTargetCheck(decided = false)
       scanPos = appStateStorage.getBackfillBestBody().min(appStateStorage.getBackfillBestReceipt())
       scanLimit = bestHeaderNumber
@@ -670,8 +672,10 @@ class ChainDownloader private (
     else if sent.exists(_.probe) then
       for
         range <- sent.filter(_.epoch == headerEpoch)
-        probe <- forkProbe.filter(_.peer.id == peer.id)
+        asked <- probeOf(peer.id)
       do
+        val probe = asked.copy(spentMs = asked.spentMs + (nowMs() - range.sentAtMs).max(0L))
+        updateProbe(probe)
         if headers.isEmpty then passOver(probe, s"the peer has no block ${range.start}")
         else handleForkProbe(probe, range, headers.toIndexedSeq)
     else if headers.nonEmpty then
@@ -700,7 +704,7 @@ class ChainDownloader private (
     */
   private def handleRequestFailed(peer: Peer, reason: String): Unit =
     headerRequestPeers -= peer.id
-    forkProbe.filter(_.peer.id == peer.id).foreach(passOver(_, s"a request to the peer failed ($reason)"))
+    probeOf(peer.id).foreach(passOver(_, s"a request to the peer failed ($reason)"))
     bodyRequestPeers.get(peer.id).foreach { case (_, hashes) =>
       bodiesQueue = hashes.toVector ++ bodiesQueue
     }
@@ -717,7 +721,7 @@ class ChainDownloader private (
   private def dispatchRequests(): Behavior[Command] =
     refillQueuesWindow()
     warnIfNoPeerHolds()
-    dispatchForkProbe()
+    dispatchForkProbes()
     val inFlightCount = headerRequestPeers.size + bodyRequestPeers.size + receiptRequestPeers.size
     if inFlightCount >= maxConcurrentRequests then Behaviors.same
     else
@@ -1327,38 +1331,39 @@ class ChainDownloader private (
       headerChainCheck.validateHeaderOnly(usable.last).isRight
 
   /** `peer`'s headers do not follow the tip, and nothing says yet whose chain is the wrong one: nobody is blamed. The
-    * peer's chain is compared with the stored one; a peer that turns up while another's is waits for that to end.
+    * peer's chain is compared with the stored one.
     */
   private def forkFound(peer: Peer, tip: BlockHeader, usable: IndexedSeq[BlockHeader]): Unit =
     dropHeldFrom(peer.id)
-    if forkProbe.isEmpty then
+    if !headerExcluded(peer.id) then
       log.info(
         s"${HeaderChainCheck.LogTag} Chain download: header ${usable.head.number} from peer ${peer.id} does not " +
           s"follow the stored tip ${tip.idTag}; comparing the two chains by their proof of work"
       )
-      forkProbe = Some(HeaderForkProbe.begin(peer, tip, ofTheTarget = false, nowMs()))
-    else if !headerExcluded(peer.id) then waitingToProbe :+= peer
+      forkProbes :+= HeaderForkProbe.begin(peer, tip, ofTheTarget = false)
 
-  /** Send the fork probe's next request, once its peer has no other in flight; end it when the peer is gone or its time
-    * is over. With none running, begin the one of the peer that has waited longest, or else one for
-    * [[ChainDownloader.CheckTarget]].
+  /** Send the fork probes' next requests, the peer asked longest ago first, in up to half of the request slots: peers
+    * that lie about their chain do not take the download's others. A probe ends when its peer is gone or has used up
+    * its limits.
     */
-  private def dispatchForkProbe(): Unit =
-    if forkProbe.nonEmpty || waitingToProbe.nonEmpty || targetCheck.nonEmpty then
+  private def dispatchForkProbes(): Unit =
+    if targetCheck.exists(nowMs() >= _.untilMs) then answerTargetCheck(decided = false)
+    if forkProbes.nonEmpty || targetCheck.nonEmpty then
       val peers = peersToDownloadFrom
-      if forkProbe.exists(probe => !peers.contains(probe.peer.id)) then forkProbe = None
-      forkProbe.filter(_.expired(nowMs())).foreach(passOver(_, "the peer did not show its chain in time"))
-      if forkProbe.isEmpty then
-        waitingToProbe = waitingToProbe.dropWhile(p => !peers.contains(p.id))
-        (waitingToProbe.headOption, storedTip) match
-          case (Some(peer), Some(tip)) =>
-            waitingToProbe = waitingToProbe.tail
-            forkProbe = Some(HeaderForkProbe.begin(peer, tip, ofTheTarget = false, nowMs()))
-          case _ => beginTargetCheck(peers)
+      forkProbes = forkProbes.filter(probe => peers.contains(probe.peer.id))
+      forkProbes
+        .filter(probe => probe.expired && !requestInFlight(probe.peer.id))
+        .foreach(passOver(_, "the peer did not show its chain within its limits"))
+      beginTargetCheck(peers)
       val inFlight = headerRequestPeers.size + bodyRequestPeers.size + receiptRequestPeers.size
-      forkProbe
-        .filter(probe => inFlight < maxConcurrentRequests && !requestInFlight(probe.peer.id))
-        .foreach(p => requestHeaders(p.peer, p.next, syncConfig.blockHeadersPerRequest, nowMs(), probe = true))
+      val slots = (maxConcurrentRequests - inFlight)
+        .min((maxConcurrentRequests / 2).max(1) - headerRequestPeers.valuesIterator.count(_.probe))
+      val asked = forkProbes.filterNot(probe => requestInFlight(probe.peer.id)).take(slots.max(0))
+      asked.foreach { probe =>
+        endProbe(probe.peer.id)
+        forkProbes :+= probe.copy(requests = probe.requests + 1)
+        requestHeaders(probe.peer, probe.next, syncConfig.blockHeadersPerRequest, nowMs(), probe = true)
+      }
 
   private def requestInFlight(peerId: PeerId): Boolean =
     headerRequestPeers.contains(peerId) || bodyRequestPeers.contains(peerId) || receiptRequestPeers.contains(peerId)
@@ -1366,32 +1371,30 @@ class ChainDownloader private (
   private def storedTip: Option[BlockHeader] =
     tipHash.flatMap(h => blockchainReader.getBlockHeaderByHash(BlockHash(h)))
 
-  /** Ask the next peer about the header at the target. Peers that show nothing useful are not counted, since they cost
-    * nothing to run: only the time limit ends the check without an outcome.
+  /** Ask every peer about the header at the target: the first whose chain decides it answers the check, and only the
+    * time limit ends it without an outcome.
     */
   private def beginTargetCheck(peers: Map[PeerId, PeerWithInfo]): Unit =
     targetCheck.foreach { check =>
-      if !headerChainCheck.choosesByWeight || !bodiesReceiptsDeferred || nowMs() >= check.untilMs then
-        answerTargetCheck(decided = false)
+      if !headerChainCheck.choosesByWeight || !bodiesReceiptsDeferred then answerTargetCheck(decided = false)
       else
         // below the target there is nothing to check yet: the download goes on, within the time limit
-        storedTip.filter(_.number.value == targetBlock).foreach { stored =>
-          peers.valuesIterator
+        storedTip.filter(_.number.value >= targetBlock).foreach { stored =>
+          val next = peers.valuesIterator
             .map(_.peer)
-            .find(p =>
-              !check.asked.contains(p.id) && !requestInFlight(p.id) && !headerExcluded(p.id) &&
-                !p.nodeId.exists(snapServerPeerNodeIds.contains)
+            .filter(p =>
+              !check.asked.contains(p.id) && !headerExcluded(p.id) && !p.nodeId.exists(snapServerPeerNodeIds.contains)
             )
-            .foreach { peer =>
-              targetCheck = Some(check.copy(asked = check.asked + peer.id))
-              forkProbe = Some(HeaderForkProbe.begin(peer, stored, ofTheTarget = true, nowMs()))
-            }
+            .toVector
+          targetCheck = Some(check.copy(asked = check.asked ++ next.map(_.id)))
+          forkProbes ++= next.map(HeaderForkProbe.begin(_, stored, ofTheTarget = true))
         }
     }
 
   private def answerTargetCheck(decided: Boolean): Unit =
     targetCheck.foreach(_.replyTo ! TargetChecked(decided))
     targetCheck = None
+    forkProbes = forkProbes.filterNot(_.ofTheTarget)
 
   /** The stored chain from block `from` up to the tip, by parent hash (never by the number index, which others write).
     * None when a header on the way is not stored, or the tip is more than twice the deepest probe above `from`.
@@ -1418,13 +1421,13 @@ class ChainDownloader private (
         s"${HeaderChainCheck.LogTag} Chain download: the headers from block ${range.start} that peer ${peer.id} sent " +
           "are not a chain (numbers or parent hashes do not follow); blacklisting the peer"
       )
-      forkProbe = None
+      endProbe(peer.id)
       rejectPeer(peer, ErrorInBlockHeaders, HeaderChainCheck.ParentLinkReason)
     else
       probe.branch match
         case Some(branch) if run.head.parentHash != branch.tip.hash =>
-          // The peer has reorganised since its last answer: no fault of its own. From the start, in the same time.
-          forkProbe = Some(HeaderForkProbe.begin(peer, probe.tip, probe.ofTheTarget, probe.beganMs))
+          // The peer has reorganised since its last answer: no fault of its own.
+          updateProbe(probe.again)
         case Some(branch) => extendBranch(probe, branch, run)
         case None =>
           storedChainFrom(range.start - 1) match
@@ -1454,23 +1457,24 @@ class ChainDownloader private (
           s"${HeaderChainCheck.LogTag} Chain download: a header from block ${range.start} on from peer " +
             s"${probe.peer.id} failed validation ($error); blacklisting the peer"
         )
-        forkProbe = None
+        endProbe(probe.peer.id)
         rejectPeer(probe.peer, BlockHeaderValidationFailed, HeaderChainCheck.rejectionReason(error))
       case None if range.start == 1 =>
         log.warn(
           s"${HeaderChainCheck.LogTag} Chain download: block 1 from peer ${probe.peer.id} is not on this chain's genesis"
         )
-        forkProbe = None
+        endProbe(probe.peer.id)
         rejectPeer(probe.peer, ErrorInBlockHeaders, HeaderChainCheck.ParentLinkReason)
       case None =>
-        forkProbe = probe.deeper
-        if forkProbe.isEmpty then
-          log.error(
-            s"${HeaderChainCheck.LogTag} Chain download: peer ${probe.peer.id}'s chain has no block in common with the " +
-              s"stored one within ${HeaderForkProbe.Depths.last} blocks below ${probe.tip.idTag}. If every peer's is so, " +
-              "the stored headers are of another chain and the download cannot go on"
-          )
-          passOver(probe, s"it parts from the stored chain more than ${HeaderForkProbe.Depths.last} blocks down")
+        probe.deeper match
+          case Some(deeper) => updateProbe(deeper)
+          case None =>
+            log.error(
+              s"${HeaderChainCheck.LogTag} Chain download: peer ${probe.peer.id}'s chain has no block in common with " +
+                s"the stored one within ${HeaderForkProbe.Depths.last} blocks below ${probe.tip.idTag}. If every peer's " +
+                "is so, the stored headers are of another chain and the download cannot go on"
+            )
+            passOver(probe, s"it parts from the stored chain more than ${HeaderForkProbe.Depths.last} blocks down")
 
   /** The next headers of a branch that has joined the stored chain. While they do not decide, the peer is asked for the
     * ones after them until it has none: a server may send fewer than it was asked for.
@@ -1496,7 +1500,7 @@ class ChainDownloader private (
     }
     checked.failure match
       case Some((reason, metricReason)) =>
-        forkProbe = None
+        endProbe(peer.id)
         rejectPeer(peer, reason, metricReason)
       case None =>
         val branch = before.copy(
@@ -1510,11 +1514,15 @@ class ChainDownloader private (
             s"${HeaderChainCheck.LogTag} Chain download: peer ${peer.id} holds the stored header at the target " +
               s"$targetBlock and ${branch.tip.number.value - targetBlock} sealed block(s) on it"
           )
-          forkProbe = None
           answerTargetCheck(decided = true)
         else if farEnough && branch.weight > toBeat then adoptBranch(probe, branch, decidedWeight)
         else if branch.headers.size <= HeaderForkProbe.Depths.last then
-          forkProbe = Some(probe.copy(branch = Some(branch), next = branch.tip.number.value + 1))
+          updateProbe(probe.copy(branch = Some(branch), next = branch.tip.number.value + 1))
+          // The headers the probes hold together: past the limit the longest branch goes, which costs the most work to
+          // make, and which an honest peer needs only against a stored fork as long.
+          def held(p: HeaderForkProbe): Int = p.branch.fold(0)(_.headers.size)
+          if forkProbes.iterator.map(held).sum > ChainDownloader.ProbedHeadersLimit then
+            passOver(forkProbes.maxBy(held), "the branches being compared hold too many headers")
         else passOver(probe, s"it does not have more proof of work after ${branch.headers.size} blocks")
 
   /** The probe ends with the stored chain kept: its peer is on another one, honestly, and is not asked for a while. A
@@ -1528,7 +1536,7 @@ class ChainDownloader private (
     if !probe.ofTheTarget then
       offBranchPeers += probe.peer.id -> (nowMs() + OffBranchHeaderBackoff.toMillis)
       dropHeldFrom(probe.peer.id)
-    forkProbe = None
+    endProbe(probe.peer.id)
 
   /** Replace the stored headers above the branch's fork point with the branch's, up to the target, in one write: the
     * headers with their weights, the cursor and the tip hash, the target's hash (removed when the branch ends below
@@ -1539,7 +1547,7 @@ class ChainDownloader private (
   private def adoptBranch(probe: HeaderForkProbe, branch: HeaderForkProbe.Branch, decidedWeight: ChainWeight): Unit =
     val fork = branch.forkPoint
     val run = branch.headers.takeWhile(_.number.value <= targetBlock)
-    forkProbe = None
+    endProbe(probe.peer.id)
     // B-307: a sync bound to a branch takes no other, whatever it weighs (its peer is then passed over there)
     if run.nonEmpty && !offTheRequiredBranch(probe.peer, run) then
       blockchainReader.getChainWeightByHash(fork.hash).foreach { forkWeight =>
@@ -1553,13 +1561,12 @@ class ChainDownloader private (
         val weights = run.scanLeft(forkWeight)((weight, header) => weight.increase(header)).tail
         val target = run.last.number.value == targetBlock
         // One array of updates: `and` copies both of its sides, and a branch may have thousands of headers.
-        val headers = run.zip(weights).flatMap { case (header, weight) =>
+        // The fork point is among them for its entry in the number index, as after a rewind.
+        val headers = ((fork -> forkWeight) +: run.zip(weights)).flatMap { case (header, weight) =>
           blockchainWriter.storeBlockHeader(header).updates ++
             blockchainWriter.storeChainWeight(header.hash, weight).updates
         }
-        blockchainWriter
-          .storeBlockHeader(fork) // its entry in the number index, as after a rewind
-          .and(DataSourceBatchUpdate(appStateStorage.emptyBatchUpdate.dataSource, headers.toArray))
+        DataSourceBatchUpdate(appStateStorage.emptyBatchUpdate.dataSource, headers.toArray)
           .and(appStateStorage.putBackfillBestHeader(run.last.number.value))
           .and(appStateStorage.putBackfillBestHeaderHash(run.last.hash.value))
           .and(
@@ -1577,6 +1584,7 @@ class ChainDownloader private (
         bodiesQueue = Vector.empty
         receiptsQueue = Vector.empty
         if probe.ofTheTarget then answerTargetCheck(decided = true)
+        else targetCheck = targetCheck.map(_.copy(asked = Set.empty)) // the header at the target is another now
       }
 
   /** Blacklist the peer that served a rejected response, for the reason's duration. A header that failed validation
@@ -2428,6 +2436,9 @@ object ChainDownloader:
 
   /** The longest a [[CheckTarget]] takes. Shorter than the header hold's stall timeout, which restarts the download. */
   val TargetCheckLimit: FiniteDuration = 4.minutes
+
+  /** How many headers the fork probes may hold together (some 600 bytes each). */
+  private val ProbedHeadersLimit: Int = 4 * HeaderForkProbe.Depths.last
 
   /** The headers `start..end` asked of a peer at `sentAtMs`, in the header epoch `epoch`. */
   final private case class HeaderRange(

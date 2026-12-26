@@ -48,7 +48,7 @@ block-store 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/PivotA
 best-pointer 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/controller/PivotSelector.scala PRE the pivot's best block, before the state has an anchor
 block-store 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/controller/PivotSelector.scala PRE the pivot's header, before the state has an anchor
 head-writer 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/controller/SnapFinalization.scala REFUSED reanchor: refused once there is a state anchor
-block-store 3 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/ChainDownloader.scala PRE the headers SNAP downloads below the pivot, before the anchor; after it heights at or below state.origin, which no move reaches (C5a)
+block-store 4 src/main/scala/com/chipprbots/ethereum/blockchain/sync/snap/ChainDownloader.scala PRE the headers SNAP downloads below the pivot, before the anchor (a heavier branch's among them, B-1166, only until the hand-off); after it heights at or below state.origin, which no move reaches (C5a)
 block-store 2 src/main/scala/com/chipprbots/ethereum/blockchain/sync/PivotHeaderBootstrap.scala PRE the pivot's header, before the state has an anchor
 best-pointer 1 src/main/scala/com/chipprbots/ethereum/blockchain/checkpoint/CheckpointImporter.scala PRE the checkpoint's best block, in the batch that gives the datadir its anchor (C5c)
 block-store 1 src/main/scala/com/chipprbots/ethereum/blockchain/checkpoint/CheckpointImporter.scala PRE the checkpoint's block and the headers of its ancestor window (C5c PR2), as above

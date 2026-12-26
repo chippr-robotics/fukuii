@@ -917,22 +917,39 @@ class ChainDownloaderHeaderCheckSpec
     rig.nextRequest().answer(real(65, 128))
     (rig, probe, above.peerId)
 
-  it should "give the next peer its turn when one does not show its chain in time" taggedAs (
+  it should "ask each such peer in turn, so that one that lies holds up only itself" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val (rig, liar, waiting) = bothUnlinked()
+    liar.answer(fork(40, 112, "liar").drop(8)) // joins nothing yet
+    val deeper = rig.nextRequest() // asked longest ago: the other turned up after its first request
+    deeper.peerId shouldBe liar.peerId
+    deeper.from shouldBe BigInt(1)
+    deeper.answer(real(1, 40) ++ fork(40, 64, "liar")) // and it could go on for long
+    val turn = rig.nextRequest()
+    turn.peerId shouldBe waiting
+    turn.from shouldBe BigInt(49)
+    turn.answer(real(49, 112))
+    holdsTheRealChainTo(rig, 112)
+    rig.blacklist.added shouldBe empty
+    testKit.stop(rig.downloader)
+  }
+
+  it should "pass over a peer that takes too long over its answers, and no other for having waited" taggedAs (
     UnitTest,
     ConsensusTest
   ) in {
     val clock = new java.util.concurrent.atomic.AtomicLong(1_763_300_000_000L)
     val (rig, slow, waiting) = bothUnlinked(() => clock.get())
-    rig.networkPeerManager.expectNoMessage(500.millis)
     clock.addAndGet(HeaderForkProbe.JoinLimitMs)
+    slow.answer(fork(40, 112, "slow").drop(8))
     val turn = rig.nextRequest()
     turn.peerId shouldBe waiting
-    turn.from shouldBe BigInt(49)
-    slow.answer(real(49, 112)) // too late: it is not looked at
-    rig.networkPeerManager.expectNoMessage(500.millis)
-    rig.cursor shouldBe BigInt(64)
     turn.answer(real(49, 112))
     holdsTheRealChainTo(rig, 112)
+    rig.nextRequest().peerId shouldBe waiting
+    rig.networkPeerManager.expectNoMessage(500.millis) // there is a free slot, and the slow peer is not asked
     rig.blacklist.added shouldBe empty
     testKit.stop(rig.downloader)
   }
@@ -1130,17 +1147,54 @@ class ChainDownloaderHeaderCheckSpec
     val answers = checkTheTargetOf(rig)
     val first = rig.nextRequest()
     first.answer(real(49, 63) ++ fork(63, 79)) // heavier than the stored chain, and one block short
-    rig.nextRequest().answer(Nil)
     val second = rig.nextRequest()
     second.peerId should not be first.peerId
     second.from shouldBe BigInt(49)
     second.answer(real(49, 63) ++ fork(63, 79))
-    rig.nextRequest().answer(Nil)
+    val more = Seq.fill(2) {
+      val request = rig.nextRequest()
+      request.from shouldBe BigInt(80)
+      request.answer(Nil)
+      request.peerId
+    }
+    more.toSet shouldBe Set(first.peerId, second.peerId)
     answers.expectNoMessage(500.millis)
     clock.addAndGet(ChainDownloader.TargetCheckLimit.toMillis)
     answers.expectMessage(5.seconds, ChainDownloader.TargetChecked(decided = false))
     holdsTheRealChainTo(rig, 64)
     rig.blacklist.added shouldBe empty
+    testKit.stop(rig.downloader)
+  }
+
+  it should "answer when its time is over, though a peer still owes an answer" taggedAs (UnitTest, ConsensusTest) in {
+    val clock = new java.util.concurrent.atomic.AtomicLong(1_763_300_000_000L)
+    val rig = new Rig(weighed, BigInt(64), perRequest = 64, deferred = true, _ => (), nowMs = () => clock.get())
+    rig.nextRequest().answer(real(1, 64))
+    eventually(rig.cursor shouldBe BigInt(64))
+    val answers = checkTheTargetOf(rig)
+    val late = rig.nextRequest()
+    clock.addAndGet(ChainDownloader.TargetCheckLimit.toMillis)
+    answers.expectMessage(5.seconds, ChainDownloader.TargetChecked(decided = false))
+    late.answer(real(49, 80))
+    answers.expectNoMessage(500.millis)
+    holdsTheRealChainTo(rig, 64)
+    testKit.stop(rig.downloader)
+  }
+
+  it should "check a target below its tip, as after a restart with a lower pivot" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val before = onAFork(above = 60, to = 64)
+    testKit.stop(before.downloader)
+    val rig =
+      new Rig(weighed, BigInt(62), perRequest = 64, deferred = true, _ => (), storage = before.storage)
+    val answers = checkTheTargetOf(rig)
+    val probe = rig.nextRequest()
+    probe.from shouldBe BigInt(49)
+    probe.answer(real(49, 112))
+    answers.expectMessage(5.seconds, ChainDownloader.TargetChecked(decided = true))
+    holdsTheRealChainTo(rig, 62)
     testKit.stop(rig.downloader)
   }
 
@@ -1157,8 +1211,10 @@ class ChainDownloaderHeaderCheckSpec
     val again = checkTheTargetOf(rig)
     val first = rig.nextRequest()
     first.answer(real(49, 63) ++ fork(63, 80)) // heavier than what is stored, and as heavy as what was seen
-    rig.nextRequest().answer(Nil)
-    rig.nextRequest().peerId should not be first.peerId // it decided nothing
+    rig.nextRequest().answer(Nil) // the other peer
+    val more = rig.nextRequest() // it decided nothing
+    more.peerId shouldBe first.peerId
+    more.from shouldBe BigInt(81)
     again.expectNoMessage(200.millis)
     holdsTheRealChainTo(rig, 64)
     testKit.stop(rig.downloader)

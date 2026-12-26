@@ -385,8 +385,8 @@ class SnapFinalizationSpec extends AnyFlatSpec with Matchers:
     )
     pinned
 
-  private def targetChecksSent(h: Harness): Int =
-    h.kit.childInbox[ChainDownloader.Command]("chain-downloader-1").receiveAll().count {
+  private def targetChecksSent(h: Harness, downloader: Int = 1): Int =
+    h.kit.childInbox[ChainDownloader.Command](s"chain-downloader-$downloader").receiveAll().count {
       case _: ChainDownloader.CheckTarget => true
       case _                              => false
     }
@@ -431,6 +431,20 @@ class SnapFinalizationSpec extends AnyFlatSpec with Matchers:
     h.call(_.onHeaderTargetChecked(true))
     h.call(_.finalizeSnapSync(PinnedAt))
     targetChecksSent(h) shouldBe 0
+    h.parent.receiveAll() shouldBe Seq(SyncProtocol.HealingImpossible)
+    h.module.appStateStorage.getSnapSyncPivotHash() shouldBe Some(chainHeaders(15).hash.value)
+  }
+
+  it should "not ask again after a stall restart: peers cannot hold the sync at the check" taggedAs UnitTest in {
+    // A zero stall timeout: every hold tick restarts the downloader, the first one before it asks.
+    val h = new Harness(SNAPSyncConfig(headerHoldStallTimeout = Duration.Zero))
+    proofOfWorkDivergence(h)
+    h.call(_.finalizeSnapSync(PinnedAt))
+    targetChecksSent(h, downloader = 2) shouldBe 1
+    h.parent.hasMessages shouldBe false
+    h.call(_.finalizeSnapSync(PinnedAt)) // no answer: the restart ends the check
+    h.call(_.finalizeSnapSync(PinnedAt))
+    targetChecksSent(h, downloader = 3) shouldBe 0
     h.parent.receiveAll() shouldBe Seq(SyncProtocol.HealingImpossible)
     h.module.appStateStorage.getSnapSyncPivotHash() shouldBe Some(chainHeaders(15).hash.value)
   }
