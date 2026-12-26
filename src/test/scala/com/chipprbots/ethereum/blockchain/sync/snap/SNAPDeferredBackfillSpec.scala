@@ -89,6 +89,9 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
       testKit.createTestProbe[SyncProtocol.SyncControllerReply]()
     private val progressProbe = testKit.createTestProbe[SyncProgress]()
 
+    // How far the chain downloaders' clock runs ahead of the system's, for their time limits.
+    val downloaderClockAheadMs: java.util.concurrent.atomic.AtomicLong = new java.util.concurrent.atomic.AtomicLong(0L)
+
     // A copy of every command any chain-downloader incarnation receives (Behaviors.monitor); the real downloader runs.
     val chainMessages: TypedTestProbe[ChainDownloader.Command] = testKit.createTestProbe[ChainDownloader.Command]()
     private val monitoredChildren: ChildFactories = new ChildFactories:
@@ -129,7 +132,7 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
             cursorScanCap,
             deferBodiesAndReceipts,
             emptyHeaderBackoff,
-            nowMs,
+            () => nowMs() + downloaderClockAheadMs.get(),
             headerChainCheck,
             sharedBlacklist,
             lackingBackoff
@@ -496,6 +499,13 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
     downloadReachedPivot(this, validatedPivot) // the download's header at the pivot is the real one
 
     snap ! SNAPSyncController.HealingRootUnservable(otherRoot)
+    // The peers are asked first which header the heaviest chain holds there (B-1166), and nothing is moved meanwhile.
+    fishChain(10.seconds) { case ChainDownloader.CheckTarget(_) => () }
+    awaitProcessed(snap)
+    parent.expectNoMessage(0.millis)
+    appStateStorage.getSnapSyncPivotHash() should not be Some(validatedPivot.hash.value)
+    // No peer is connected here: the time limit ends the check, and the downloaded header stands.
+    downloaderClockAheadMs.set(1.hour.toMillis)
     parent.fishForMessage(15.seconds) {
       case SyncProtocol.HealingImpossible => FishingOutcomes.complete
       case SNAPSyncController.SnapSyncFinalized(_) =>
