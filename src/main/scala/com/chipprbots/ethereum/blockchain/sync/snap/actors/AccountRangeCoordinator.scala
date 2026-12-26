@@ -434,10 +434,7 @@ private[actors] class AccountRangeCoordinatorImpl(
     * response) are only used in-process: their task-file entries are already flushed to the OS, which is all a reader
     * in the same process needs.
     *
-    * "Flushed before the checkpoint" means written to the node storage. Under archive/basic pruning that storage writes
-    * through to RocksDB. Under cached ("inmemory") pruning, CachedReferenceCountedStorage holds nodes in its LRU/change
-    * log until a block save, so a persisted cursor CAN run ahead of on-disk nodes; correctness then rests on the
-    * healing walk that every resume forces (missing nodes are fetched), not on this flush.
+    * "Flushed before the checkpoint" means written through to RocksDB.
     *
     * Once trie finalisation has started, the finalisation Future owns the tries and nothing here may flush them, so a
     * durable request is downgraded to an in-memory snapshot: an "all ranges complete" checkpoint must never be

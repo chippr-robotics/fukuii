@@ -264,7 +264,6 @@ class CheckpointExporterSpec
         exporter.exportArchive(blockNumber = 9999, output = tmpRoot.resolve("nope.checkpoint"))
       r shouldBe Left(CheckpointExporter.NoSuchBlock(9999))
 
-    // Regression for Bug 33 — exporter must unwrap ReferenceCountNodeStorage wrapper bytes.
     // The total difficulty in the archive is summed from genesis, not copied from storage. A SNAP-synced node stores
     // a peer-interpolated estimate at its pivot (Mordor smoke test: 114,098,267 below the chain's at 17,207,611), and
     // an archive would hand that error to every node that imports it.

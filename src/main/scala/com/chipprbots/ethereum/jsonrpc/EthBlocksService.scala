@@ -786,9 +786,8 @@ class EthBlocksService(
     *     first anchor, during a sync, after a clear; the hash layout while the head's state root is not in it, as
     *     between a SNAP sync setting the head to its pivot and the pivot's state being there, B-1222), both are
     *     reported disabled: no state query is answered then, whatever the mode would keep (B-1217).
-    *   - `tx` / `logs` / `receipts` / `blocks` are not pruned by any mechanism in this node's storage layer (no
-    *     `PruneSupport` implementation trims block bodies, receipts, or transaction/log indices) — they are always
-    *     reported as fully retained.
+    *   - `tx` / `logs` / `receipts` / `blocks` are not pruned by any mechanism in this node's storage layer — they are
+    *     always reported as fully retained.
     */
   def capabilities(@unused req: CapabilitiesRequest): ServiceResponse[CapabilitiesResponse] = IO {
     import com.chipprbots.ethereum.db.storage.pruning.PruningMode

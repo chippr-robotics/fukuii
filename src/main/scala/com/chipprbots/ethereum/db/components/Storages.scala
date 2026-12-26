@@ -1,6 +1,5 @@
 package com.chipprbots.ethereum.db.components
 
-import com.chipprbots.ethereum.db.cache.AppCaches
 import com.chipprbots.ethereum.db.storage.*
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
@@ -41,7 +40,7 @@ object Storages:
 
     override val storages: Storages = new DefaultStorages(pruningMode)
 
-    class DefaultStorages(override val pruningMode: PruningMode) extends Storages with AppCaches:
+    class DefaultStorages(override val pruningMode: PruningMode) extends Storages:
 
       override val blockHeadersStorage: BlockHeadersStorage = new BlockHeadersStorage(dataSource)
 

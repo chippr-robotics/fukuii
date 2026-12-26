@@ -51,7 +51,7 @@ class CombinedRecoveryScannerSpec extends AnyFunSuite:
     val evm = new EvmCodeStorage(ds)
     private val build = StateStorage.mptStorageFromNodeStorage(nodes)
 
-    /** Fresh per-shard handle, as production uses (getBackingStorage(pivot)). */
+    /** Fresh per-shard handle, as a scan uses. */
     def handle(): MptStorage = StateStorage.mptStorageFromNodeStorage(nodes)
 
     def presentCode(seed: Int): ByteString =

@@ -3,8 +3,8 @@
 #
 # The position store (CF `t` and `u`) answers a read that names where the node is. A caller that has only a hash
 # cannot be served by it: a root handed to an accessor, a batch read by hash, a trie built from a root alone, a
-# visitor that is given a hash node and no position. Until the track's last slice the hash store is still there,
-# and nothing in the types stops a new caller from taking the old door. This check counts every use of those
+# visitor that is given a hash node and no position. The hash-keyed state store is gone (C8b), but tries by hash are
+# still built for lists, and nothing in the types stops a new caller from taking such a door to the state. This check counts every use of those
 # doors under src/main/scala and compares the counts with scripts/state-accessor-allowlist.txt, where each line
 # carries its reason. It fails on
 #   - a use in a file that has no line for that entry point;
@@ -45,7 +45,7 @@ export LC_ALL=C
 # it; and since a map is often called `storage` too, it looks only in files that name a store or a trie
 # (scope_of). The proof that nothing reads by hash alone is the track's last slice, which deletes the read;
 # until then this is a tripwire on the shapes the code uses today.
-NAMES="backing-mpt readonly-mpt backing readonly stage-block prefetch-reader node-by-hash get-by-hash multi-get raw-nodes raw-store store-handed storage-mpt visit-hash trie-of store-built"
+NAMES="backing-mpt readonly-mpt readonly stage-block prefetch-reader get-by-hash multi-get raw-nodes raw-store store-handed storage-mpt visit-hash trie-of store-built"
 
 # What a type argument is made of, brackets aside. `trie-of` takes type arguments nested two deep, and a `(` straight
 # after them: `MerklePatriciaTrie[Address, Account](root, store)` is a trie being built, and
@@ -56,11 +56,9 @@ regex_of() {
   case "$1" in
     backing-mpt)     echo '\bgetBackingMptStorage\b' ;;
     readonly-mpt)    echo '\bgetReadOnlyMptStorage\b' ;;
-    backing)         echo '\bgetBackingStorage\b' ;;
     readonly)        echo '\bgetReadOnlyStorage\b' ;;
     stage-block)     echo '\bstageBlock(State)?(Apart)?\(' ;;
     prefetch-reader) echo '\bprefetchReader\(' ;;
-    node-by-hash)    echo '\bgetMptNodeByHash\b|\bgetNode\(' ;;
     get-by-hash)     echo '\b(mptStorage|storage|source|hashStore|mpt|getReadOnlyStorage)\.get\(' ;;
     multi-get)       echo '\bmultiGetNodes\b' ;;
     raw-nodes)       echo '\brawNodes(At)?\(' ;;
@@ -69,7 +67,7 @@ regex_of() {
     storage-mpt)     echo '\bstorageMpt\(' ;;
     visit-hash)      echo '\bdef visitHash\(' ;;
     trie-of)         echo "\\bMerklePatriciaTrie(\\[($TYPE|\\[($TYPE|\\[$TYPE*\\])*\\])*\\])?\\(" ;;
-    store-built)     echo '\b(SerializingMptStorage|ReadOnlyNodeStorage)\(' ;;
+    store-built)     echo '\bSerializingMptStorage\(' ;;
     *) return 1 ;;
   esac
 }

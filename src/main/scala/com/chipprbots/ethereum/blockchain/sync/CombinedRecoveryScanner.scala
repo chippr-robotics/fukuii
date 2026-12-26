@@ -52,9 +52,9 @@ final case class RecoveryScanResult(
   *      phase) it skips the scan entirely and returns the persisted gaps.
   *
   * Read-only: it touches trie/EVM state only via `.get`, and writes only `AppStateStorage` progress. Concurrent shard
-  * walks are safe because each shard gets its own `getBackingStorage` handle and the underlying node/EVM/Guava-cache
-  * reads are thread-safe. Marking recovery done + clearing the checkpoint (via `appStateStorage.recoveryDone()`) is the
-  * caller's job, AFTER the returned gaps have been downloaded.
+  * walks are safe because each shard gets a storage handle of its own and the underlying node, code and cache reads are
+  * thread-safe. Marking recovery done + clearing the checkpoint (via `appStateStorage.recoveryDone()`) is the caller's
+  * job, AFTER the returned gaps have been downloaded.
   *
   * @param storageForShard
   *   yields a FRESH [[MptStorage]] handle per call (e.g. `() => DirectRowMptStorage(positions, stateRoot)`); one per
