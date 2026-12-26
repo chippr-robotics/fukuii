@@ -35,7 +35,7 @@ class QAServiceSpec
       qaService.mineBlocks(mineBlocksReq).map(_ shouldBe Right(MineBlocksResponse(MiningOrdered)))
   }
 
-  it should "send msg to miner and return InternalError taggedAs (UnitTest, RPCTest) in case of problems" in testCaseM[
+  it should "send msg to miner and return InternalError in case of problems" taggedAs (UnitTest, RPCTest) in testCaseM[
     IO
   ] { fixture =>
     import fixture.*

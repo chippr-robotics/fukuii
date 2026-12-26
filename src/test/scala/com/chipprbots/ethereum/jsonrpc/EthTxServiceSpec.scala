@@ -56,7 +56,10 @@ class EthTxServiceSpec
 
     response.transactionResponse shouldBe None
 
-  it should "answer eth_getTransactionByBlockHashAndIndex with None when there is no tx taggedAs (UnitTest, RPCTest) in requested index" in new TestSetup:
+  it should "answer eth_getTransactionByBlockHashAndIndex with None when there is no tx in requested index" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
 
     val invalidTxIndex = blockToRequest.body.transactionList.size
@@ -103,7 +106,10 @@ class EthTxServiceSpec
     // then
     response.transactionResponse shouldBe None
 
-  it should "answer eth_getRawTransactionByBlockHashAndIndex with None when there is no tx taggedAs (UnitTest, RPCTest) in requested index" in new TestSetup:
+  it should "answer eth_getRawTransactionByBlockHashAndIndex with None when there is no tx in requested index" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     // given
     blockchainWriter.storeBlock(blockToRequest).commit()
 
@@ -139,7 +145,10 @@ class EthTxServiceSpec
     val expectedTxResponse: Option[SignedTransaction] = blockToRequest.body.transactionList.lift(txIndexToRequest)
     response.transactionResponse shouldBe expectedTxResponse
 
-  it should "handle eth_getRawTransactionByHash if the tx is not on the blockchain and not taggedAs (UnitTest, RPCTest) in the tx pool" in new TestSetup:
+  it should "handle eth_getRawTransactionByHash if the tx is not on the blockchain and not in the tx pool" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     // given
     val request: GetTransactionByHashRequest = GetTransactionByHashRequest(txToRequestHash)
 
@@ -300,7 +309,10 @@ class EthTxServiceSpec
 
     response.transactionResponse shouldBe None
 
-  it should "handle get transaction by hash if the tx is not on the blockchain and not taggedAs (UnitTest, RPCTest) in the tx pool" in new TestSetup:
+  it should "handle get transaction by hash if the tx is not on the blockchain and not in the tx pool" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
 
     val request: GetTransactionByHashRequest = GetTransactionByHashRequest(txToRequestHash)
     val response: Future[Either[JsonRpcError, GetTransactionByHashResponse]] =
@@ -549,7 +561,10 @@ class EthTxServiceSpec
 
     res.futureValue shouldBe PendingTransactionsResponse(transactions)
 
-  it should "send message to pendingTransactionsManager and return an empty GetPendingTransactionsResponse taggedAs (UnitTest, RPCTest) in case of error" in new TestSetup:
+  it should "send message to pendingTransactionsManager and return an empty GetPendingTransactionsResponse in case of error" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     // With Typed ask, error injection is done by not responding (timeout) rather than sending an exception.
     // The handleError in TransactionPicker catches the AskTimeoutException and returns PendingTransactionsResponse(Nil).
     val res: PendingTransactionsResponse = ethTxService.getTransactionsFromPool.unsafeRunSync()

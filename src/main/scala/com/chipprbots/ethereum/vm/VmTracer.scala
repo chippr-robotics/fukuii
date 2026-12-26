@@ -78,7 +78,7 @@ class VmTracer extends ExecutionTracer:
 
       if frame.code.isEmpty then frame.code = prevState.env.program.code
 
-      // In BigInt: the frame's gas is 64-bit (spec 039 S2) and may be negative after a halt.
+      // In BigInt: the frame's gas is 64-bit (spec 039 S2), and a frame may start below zero.
       val cost = BigInt(prevState.gas) - BigInt(nextState.gas)
       val exUsed = BigInt(nextState.gas)
 

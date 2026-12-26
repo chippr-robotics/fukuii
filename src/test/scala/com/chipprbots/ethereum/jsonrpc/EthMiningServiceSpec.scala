@@ -405,7 +405,10 @@ class EthMiningServiceSpec
     EthMiningService.workTarget(BigInt(2).pow(256)) shouldEqual ByteString(Hex.decode("00" * 31 + "01"))
   }
 
-  it should "reject submitted correct PoW when header is no longer taggedAs (UnitTest, RPCTest) in cache" in new TestSetup:
+  it should "reject submitted correct PoW when header is no longer in cache" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
 
     val headerHash: ByteString = ByteString(Hex.decode("01" * 32))
 

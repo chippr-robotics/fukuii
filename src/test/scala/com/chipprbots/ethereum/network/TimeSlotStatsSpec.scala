@@ -31,7 +31,7 @@ class TimeSlotStatsSpec extends AnyFlatSpec with Matchers with ScalaCheckDrivenP
     yield stats.buffer(0).slotStats("foo") shouldBe 1
   }
 
-  it should "merge keys taggedAs (UnitTest, NetworkTest) in the last timeslot" in test {
+  it should "merge keys in the last timeslot" taggedAs (UnitTest, NetworkTest) in test {
     for
       _ <- add("foo", 1)
       _ <- add("foo", 2)
@@ -128,7 +128,7 @@ class TimeSlotStatsSpec extends AnyFlatSpec with Matchers with ScalaCheckDrivenP
     yield stats.getAll() shouldBe Map("foo" -> 3, "bar" -> 6)
   }
 
-  it should "aggregate stats that still fall taggedAs (UnitTest, NetworkTest) in the window" in testAggregate {
+  it should "aggregate stats that still fall in the window" taggedAs (UnitTest, NetworkTest) in testAggregate {
     for
       _ <- windClock(defaultSlotDuration * 2)
       stats <- getStats
@@ -142,7 +142,7 @@ class TimeSlotStatsSpec extends AnyFlatSpec with Matchers with ScalaCheckDrivenP
     yield stats.getAll() shouldBe empty
   }
 
-  it should "handle 0 taggedAs (UnitTest, NetworkTest) in configuration" in {
+  it should "handle 0 in configuration" taggedAs (UnitTest, NetworkTest) in {
     // This might happen if we base the values on something which can be 0.
     implicit val clock: Clock = Clock.systemUTC()
 

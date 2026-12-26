@@ -344,7 +344,9 @@ abstract class OpCode(val code: Byte, val delta: Int, val alpha: Int, val baseGa
     // EIP-8141 "Pure Context": a contract verifier in a proof frame runs static, so this is asked inside a static frame
     // only, and only while a proof frame runs.
     else if state.staticCtx && FrameOpCodes.inPureContext(state) && FrameOpCodes.pureForbids(this, state) then
-      state.withError(FrameHalt(s"instruction 0x${(code & 0xff).toHexString} in the pure context"))
+      // the byte as the other halts write one (`0x%02x`). `toHexString` here resolved to UInt256's, which writes its
+      // own prefix: "instruction 0x0x30" (B-1183)
+      state.withError(FrameHalt(f"instruction 0x${code & 0xff}%02x in the pure context"))
     else if state.stack.size < delta then state.withError(stackUnderflow(state.stack))
     else if state.stack.size - delta + alpha > state.stack.maxSize then state.withError(stackOverflow(state.stack))
     else
@@ -1485,7 +1487,13 @@ abstract class CreateOp(code: Int, delta: Int) extends OpCode(code, delta, 1, _.
     else
       val gas: BigInt = calcGas(state)
       if gas > state.gas then state.copy(gas = 0, opcodeGasCost = gas).withError(OutOfGas)
-      else exec(state.copy(opcodeGasCost = gas)).spendGas(gas)
+      else
+        val next = exec(state.copy(opcodeGasCost = gas))
+        // exec's one out-of-gas exit is EIP-8037's shortfall, which forfeits the frame's gas: it is 0, and stays 0.
+        // The cost was taken from it after that, and the frame ended below zero by it: seen by vmTrace alone, as a
+        // negative `used` and a `cost` above the gas there was (B-1179). go-ethereum's ExitHalt and EELS's
+        // forfeit_remaining_gas end the frame at 0. The result of the frame is the same: it has no gas left either way.
+        if next.error.contains(OutOfGas) then next else next.spendGas(gas)
 
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state0: ProgramState[W, S]): ProgramState[W, S] =
     // Spec 021 S3, Rule V (RP-4 §2.3, beacon 4): the operands are PEEKED, and nothing is mutated before the EIP-8037
@@ -1740,7 +1748,7 @@ abstract class CallOp(code: Int, delta: Int, alpha: Int) extends OpCode(code, de
     if !availableInContext(state0) then state0.withError(OpCodeNotAvailableInStaticContext(code.toByte))
     // EIP-8141 "Pure Context": CALL, CALLCODE and DELEGATECALL halt; STATICCALL only reaches an active precompile.
     else if state0.staticCtx && FrameOpCodes.inPureContext(state0) && FrameOpCodes.pureForbids(this, state0) then
-      state0.withError(FrameHalt(s"instruction 0x${(code & 0xff).toHexString} in the pure context"))
+      state0.withError(FrameHalt(f"instruction 0x${code & 0xff}%02x in the pure context"))
     else if state0.stack.size < delta then state0.withError(stackUnderflow(state0.stack))
     else if state0.stack.size - delta + alpha > state0.stack.maxSize then state0.withError(stackOverflow(state0.stack))
     else

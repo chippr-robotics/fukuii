@@ -44,7 +44,10 @@ class ExpiringMapSpec extends AnyFlatSpec with Matchers with Eventually:
 
     expiringMap.get(address1) shouldEqual None
 
-  it should "Put new element taggedAs (UnitTest, RPCTest) in with new holdTime, for correct amount of time and not retain it afterwards" in new TestSetup:
+  it should "Put new element in with new holdTime, for correct amount of time and not retain it afterwards" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     expiringMap.add(address1, account1, holdTimeDur)
 
     expiringMap.get(address1) shouldEqual Some(account1)

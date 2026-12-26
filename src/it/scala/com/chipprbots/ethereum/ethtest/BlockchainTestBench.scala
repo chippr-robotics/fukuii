@@ -33,14 +33,19 @@ import com.chipprbots.ethereum.utils.Config
   * `repeat` (default 1) re-runs every selected case in the same JVM. The first run is what hive sees (a cold JVM);
   * later runs show the JIT-warm rate.
   *
-  * `cpu_seconds` is the CPU time of the thread that ran the case (JIT and GC threads excluded). On a shared machine it
-  * moves much less with the load than wall time does, so compare it, not `seconds`, between two builds measured at
-  * different times.
+  * `cpu_seconds` is the CPU time the JVM's Java threads spent while the case ran, summed over all of them (the JIT
+  * compiler's and the collector's threads are not Java threads and are not counted). On a shared machine it moves much
+  * less with the load than wall time does, so compare it, not `seconds`, between two builds measured at different
+  * times. It was the calling thread's alone until B-1172, and the case's blocks are executed on another: a 544 Mgas
+  * case that took 2.3 s read 0.01 s.
   *
-  * `alloc_bytes` is the heap the same thread allocated while the case ran
-  * (`com.sun.management.ThreadMXBean.getCurrentThreadAllocatedBytes`), or -1 on a JVM without that counter. Spec 021's
-  * GT-4 divides it by the case's opcode count for bytes per opcode (quickstart §5.1). Like `cpu_seconds` it counts the
-  * case's own thread only, and unlike time it does not move with the machine's load.
+  * `alloc_bytes` is the heap the same threads allocated while the case ran
+  * (`com.sun.management.ThreadMXBean.getThreadAllocatedBytes`), or -1 on a JVM without that counter. Spec 021's GT-4
+  * divides it by the case's opcode count for bytes per opcode (quickstart §5.1). Unlike time it does not move with the
+  * machine's load.
+  *
+  * Both are a difference of per-thread counters read before and after the case: a thread that started during the case
+  * counts in full, one that ended during it is not counted. Nothing else runs in this JVM, so the sum is the case's.
   */
 object BlockchainTestBench:
 
@@ -67,7 +72,15 @@ object BlockchainTestBench:
         if !bean.isThreadAllocatedMemoryEnabled then bean.setThreadAllocatedMemoryEnabled(true)
         Some(bean)
       case _ => None
-    def allocatedBytes(): Long = allocation.fold(-1L)(_.getCurrentThreadAllocatedBytes)
+    // Per live Java thread, by id: ids are not reused, so a thread seen only after the case started during it.
+    def cpuByThread(): Map[Long, Long] =
+      threads.getAllThreadIds.iterator.map(id => id -> threads.getThreadCpuTime(id)).filter(_._2 >= 0).toMap
+    def allocatedByThread(): Option[Map[Long, Long]] = allocation.map { bean =>
+      val ids = bean.getAllThreadIds
+      ids.iterator.zip(bean.getThreadAllocatedBytes(ids).iterator).filter(_._2 >= 0).toMap
+    }
+    def spent(before: Map[Long, Long], after: Map[Long, Long]): Long =
+      after.iterator.map((id, now) => now - before.getOrElse(id, 0L)).sum
     var failures = 0
     var cases = 0
     var unreadable = 0
@@ -84,15 +97,15 @@ object BlockchainTestBench:
           for (name, test) <- selected do
             cases += 1
             val gas = test.blocks.map(b => hexToBigInt(b.blockHeader.gasUsed)).sum
-            val cpu0 = threads.getCurrentThreadCpuTime
-            val alloc0 = allocatedBytes()
+            val cpu0 = cpuByThread()
+            val alloc0 = allocatedByThread()
             val t0 = System.nanoTime()
             val result =
               try EthereumTestExecutor.executeTest(test, baseConfig)
               catch case NonFatal(e) => Left(s"threw ${e.getClass.getName}: ${e.getMessage}")
             val seconds = (System.nanoTime() - t0) / 1e9
-            val allocBytes = if alloc0 < 0 then -1L else allocatedBytes() - alloc0
-            val cpuSeconds = (threads.getCurrentThreadCpuTime - cpu0) / 1e9
+            val allocBytes = alloc0.zip(allocatedByThread()).fold(-1L)(spent(_, _))
+            val cpuSeconds = spent(cpu0, cpuByThread()) / 1e9
             val verdict = result match
               case Right(_) => "PASS"
               case Left(error) =>

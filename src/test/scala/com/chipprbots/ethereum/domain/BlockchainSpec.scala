@@ -52,7 +52,10 @@ class BlockchainSpec
     block.isDefined should ===(true)
     validBlock should ===(block.get)
 
-  it should "be able to do strict check of block existence taggedAs (UnitTest, StateTest) in the chain" in new EphemBlockchainTestSetup:
+  it should "be able to do strict check of block existence in the chain" taggedAs (
+    UnitTest,
+    StateTest
+  ) in new EphemBlockchainTestSetup:
     val validBlock = Fixtures.Blocks.ValidBlock.block
     blockchainWriter.save(
       validBlock.copy(header = validBlock.header.copy(number = validBlock.number - 1)),

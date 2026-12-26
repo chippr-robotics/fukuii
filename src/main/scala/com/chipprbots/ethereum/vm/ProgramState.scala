@@ -78,7 +78,7 @@ object ProgramState:
   *   program constants
   * @param gas
   *   current gas for the execution: a signed 64-bit integer since spec 039 S2, while every cost stays a `BigInt`
-  *   (contracts/live-pc-gas.md §7). It may be negative after a halt, and it may wrap between a call's credit and its
+  *   (contracts/live-pc-gas.md §7). A frame may start below zero, and it may wrap between a call's credit and its
   *   charge (`spendGas`). Never multiply or divide it as a `Long`. LIVE since spec 039 S1, as `pc` is: an instruction
   *   that only changes the stack advances both in place (`advanceInPlace`, `advanceInPlaceConst`, `jumpInPlace`) and
   *   returns this same state, so no state is built for it. A `copy` reads both when it is made, so it is a snapshot of

@@ -45,7 +45,8 @@ import com.chipprbots.ethereum.utils.Logger
   * Taken before [[com.chipprbots.ethereum.ledger.ChainInsertLock]], the per-block gate and the state's commit lock,
   * never inside any of them: a thread that holds one of them and asks for this lock first is a deadlock waiting for a
   * second thread, and is said as such at once, at ERROR, or thrown where `fukuii.head-lock.order-check` is `fail`, as
-  * the tests run.
+  * the tests run. A thread that takes the fork choice's own lock too (`ForkChoiceManager.exclusively`) takes that one
+  * before this one.
   *
   * On the unified layout the head moves with the state, under the state's own lock, and the import and the fork choice
   * do not take this one. The rewind, fast sync's discard and SNAP's writes take it on both layouts: there it is held by

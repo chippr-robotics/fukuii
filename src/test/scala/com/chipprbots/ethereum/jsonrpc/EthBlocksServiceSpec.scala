@@ -75,32 +75,47 @@ class EthBlocksServiceSpec
       ethBlocksService.bestBlockNumber(BestBlockNumberRequest()).unsafeRunSync().toOption.get
     response.bestBlockNumber shouldEqual bestBlockNumber
 
-  it should "answer eth_getBlockTransactionCountByHash with None when the requested block isn't taggedAs (UnitTest, RPCTest) in the blockchain" in new TestSetup:
+  it should "answer eth_getBlockTransactionCountByHash with None when the requested block isn't in the blockchain" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     val request: TxCountByBlockHashRequest = TxCountByBlockHashRequest(blockToRequestHash)
     val response: TxCountByBlockHashResponse =
       ethBlocksService.getBlockTransactionCountByHash(request).unsafeRunSync().toOption.get
     response.txsQuantity shouldBe None
 
-  it should "answer eth_getBlockTransactionCountByHash with the block has no tx when the requested block is taggedAs (UnitTest, RPCTest) in the blockchain and has no tx" in new TestSetup:
+  it should "answer eth_getBlockTransactionCountByHash with the block has no tx when the requested block is in the blockchain and has no tx" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest.copy(body = BlockBody(Nil, Nil))).commit()
     val request: TxCountByBlockHashRequest = TxCountByBlockHashRequest(blockToRequestHash)
     val response: TxCountByBlockHashResponse =
       ethBlocksService.getBlockTransactionCountByHash(request).unsafeRunSync().toOption.get
     response.txsQuantity shouldBe Some(0)
 
-  it should "answer eth_getBlockTransactionCountByHash correctly when the requested block is taggedAs (UnitTest, RPCTest) in the blockchain and has some tx" in new TestSetup:
+  it should "answer eth_getBlockTransactionCountByHash correctly when the requested block is in the blockchain and has some tx" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
     val request: TxCountByBlockHashRequest = TxCountByBlockHashRequest(blockToRequestHash)
     val response: TxCountByBlockHashResponse =
       ethBlocksService.getBlockTransactionCountByHash(request).unsafeRunSync().toOption.get
     response.txsQuantity shouldBe Some(blockToRequest.body.transactionList.size)
 
-  it should "answer eth_getBlockByHash with None when the requested block isn't taggedAs (UnitTest, RPCTest) in the blockchain" in new TestSetup:
+  it should "answer eth_getBlockByHash with None when the requested block isn't in the blockchain" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     val request: BlockByBlockHashRequest = BlockByBlockHashRequest(blockToRequestHash, fullTxs = true)
     val response: BlockByBlockHashResponse = ethBlocksService.getByBlockHash(request).unsafeRunSync().toOption.get
     response.blockResponse shouldBe None
 
-  it should "answer eth_getBlockByHash with the block response correctly when it's chain weight is taggedAs (UnitTest, RPCTest) in blockchain" in new TestSetup:
+  it should "answer eth_getBlockByHash with the block response correctly when it's chain weight is in blockchain" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     blockchainWriter
       .storeBlock(blockToRequest)
       .and(blockchainWriter.storeChainWeight(BlockHash(blockToRequestHash), blockWeight))
@@ -120,7 +135,10 @@ class EthBlocksServiceSpec
     response.blockResponse.get.totalDifficulty shouldBe Some(blockWeight.totalDifficulty.value)
     response.blockResponse.get.transactions.toOption shouldBe Some(stxResponses)
 
-  it should "answer eth_getBlockByHash with the block response correctly when it's chain weight is not taggedAs (UnitTest, RPCTest) in blockchain" in new TestSetup:
+  it should "answer eth_getBlockByHash with the block response correctly when it's chain weight is not in blockchain" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
 
     val request: BlockByBlockHashRequest = BlockByBlockHashRequest(blockToRequestHash, fullTxs = true)
@@ -301,13 +319,19 @@ class EthBlocksServiceSpec
     encoded("number") shouldBe org.json4s.JsonAST.JString("0x" + blockToRequest.header.number.value.toString(16))
     encoded.keySet.intersect(Set("size", "transactions", "uncles", "withdrawals", "totalDifficulty")) shouldBe empty
 
-  it should "answer eth_getBlockByNumber with None when the requested block isn't taggedAs (UnitTest, RPCTest) in the blockchain" in new TestSetup:
+  it should "answer eth_getBlockByNumber with None when the requested block isn't in the blockchain" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     val request: BlockByNumberRequest =
       BlockByNumberRequest(BlockParam.WithNumber(blockToRequestNumber), fullTxs = true)
     val response: BlockByNumberResponse = ethBlocksService.getBlockByNumber(request).unsafeRunSync().toOption.get
     response.blockResponse shouldBe None
 
-  it should "answer eth_getBlockByNumber with the block response correctly when it's chain weight is taggedAs (UnitTest, RPCTest) in blockchain" in new TestSetup:
+  it should "answer eth_getBlockByNumber with the block response correctly when it's chain weight is in blockchain" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     blockchainWriter
       .storeBlock(blockToRequest)
       .and(blockchainWriter.storeChainWeight(BlockHash(blockToRequestHash), blockWeight))
@@ -329,7 +353,10 @@ class EthBlocksServiceSpec
     response.blockResponse.get.totalDifficulty shouldBe Some(blockWeight.totalDifficulty.value)
     response.blockResponse.get.transactions.toOption shouldBe Some(stxResponses)
 
-  it should "answer eth_getBlockByNumber with the block response correctly when it's chain weight is not taggedAs (UnitTest, RPCTest) in blockchain" in new TestSetup:
+  it should "answer eth_getBlockByNumber with the block response correctly when it's chain weight is not in blockchain" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequest).commit()
     bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
 
@@ -391,7 +418,10 @@ class EthBlocksServiceSpec
       GetBlockTransactionCountByNumberResponse(blockToRequest.body.transactionList.size)
     )
 
-  it should "answer eth_getUncleByBlockHashAndIndex with None when the requested block isn't taggedAs (UnitTest, RPCTest) in the blockchain" in new TestSetup:
+  it should "answer eth_getUncleByBlockHashAndIndex with None when the requested block isn't in the blockchain" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     val uncleIndexToRequest = 0
     val request: UncleByBlockHashAndIndexRequest =
       UncleByBlockHashAndIndexRequest(blockToRequestHash, uncleIndexToRequest)
@@ -414,7 +444,10 @@ class EthBlocksServiceSpec
 
     response.uncleBlockResponse shouldBe None
 
-  it should "answer eth_getUncleByBlockHashAndIndex with None when there's no uncle taggedAs (UnitTest, RPCTest) in the requested index" in new TestSetup:
+  it should "answer eth_getUncleByBlockHashAndIndex with None when there's no uncle in the requested index" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     blockchainWriter.storeBlock(blockToRequestWithUncles).commit()
     bestBlockIs(blockToRequestWithUncles.hash, blockToRequestWithUncles.number.value)
 
@@ -474,7 +507,10 @@ class EthBlocksServiceSpec
     response.uncleBlockResponse.get.transactions shouldBe Left(Nil)
     response.uncleBlockResponse.get.uncles shouldBe Nil
 
-  it should "answer eth_getUncleByBlockNumberAndIndex with None when the requested block isn't taggedAs (UnitTest, RPCTest) in the blockchain" in new TestSetup:
+  it should "answer eth_getUncleByBlockNumberAndIndex with None when the requested block isn't in the blockchain" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     val uncleIndexToRequest = 0
     val request: UncleByBlockNumberAndIndexRequest =
       UncleByBlockNumberAndIndexRequest(BlockParam.WithNumber(blockToRequestNumber), uncleIndexToRequest)
@@ -497,7 +533,10 @@ class EthBlocksServiceSpec
 
     response.uncleBlockResponse shouldBe None
 
-  it should "answer eth_getUncleByBlockNumberAndIndex with None when there's no uncle taggedAs (UnitTest, RPCTest) in the requested index" in new TestSetup:
+  it should "answer eth_getUncleByBlockNumberAndIndex with None when there's no uncle in the requested index" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
 
     blockchainWriter.storeBlock(blockToRequestWithUncles).commit()
 
