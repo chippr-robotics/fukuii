@@ -312,24 +312,27 @@ class TestingAmsterdamSpec extends AnyWordSpec with Matchers:
   "the testing_* payload attributes at a fork that has the field" should {
 
     "take absent withdrawals as the empty list" taggedAs UnitTest in new Setup:
-      val listed = service.buildBlock(BuildBlockRequest(genesis.hash.value, attrs(), Some(Nil), None)).unsafeRunSync()
-      val absent = service
+      val listed: Either[JsonRpcError, BuildBlockResponse] =
+        service.buildBlock(BuildBlockRequest(genesis.hash.value, attrs(), Some(Nil), None)).unsafeRunSync()
+      val absent: Either[JsonRpcError, BuildBlockResponse] = service
         .buildBlock(BuildBlockRequest(genesis.hash.value, attrs().copy(withdrawals = None), Some(Nil), None))
         .unsafeRunSync()
       val built = absent.toOption.get.block
       built.body.withdrawals shouldBe Some(Nil)
       built.header.hash shouldBe listed.toOption.get.block.header.hash
       // and it is committed: import refuses a body without the list here
-      val committed =
+      val committed: Either[JsonRpcError, CommitBlockResponse] =
         service.commitBlock(CommitBlockRequest(attrs().copy(withdrawals = None), Some(Nil), None)).unsafeRunSync()
       committed.map(_.blockHash) shouldBe Right(built.header.hash.value)
       blockchainReader.getBestBlock.map(_.header.hash) shouldBe Some(built.header.hash)
 
     "refuse an absent beacon root with -32000, on build and on commit" taggedAs UnitTest in new Setup:
-      val rootless = attrs().copy(parentBeaconBlockRoot = None)
-      val built = service.buildBlock(BuildBlockRequest(genesis.hash.value, rootless, Some(Nil), None)).unsafeRunSync()
+      val rootless: PayloadAttributes = attrs().copy(parentBeaconBlockRoot = None)
+      val built: Either[JsonRpcError, BuildBlockResponse] =
+        service.buildBlock(BuildBlockRequest(genesis.hash.value, rootless, Some(Nil), None)).unsafeRunSync()
       built.left.map(e => (e.code, e.message)) shouldBe Left((-32000, "header is missing beaconRoot"))
-      val committed = service.commitBlock(CommitBlockRequest(rootless, Some(Nil), None)).unsafeRunSync()
+      val committed: Either[JsonRpcError, CommitBlockResponse] =
+        service.commitBlock(CommitBlockRequest(rootless, Some(Nil), None)).unsafeRunSync()
       committed.left.map(e => (e.code, e.message)) shouldBe Left((-32000, "header is missing beaconRoot"))
       blockchainReader.getBestBlock.map(_.header.hash) shouldBe Some(genesis.header.hash)
   }

@@ -245,8 +245,8 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
     // B-1210. go-ethereum's miner refuses them ("unexpected withdrawals before shanghai", miner/worker.go), the empty
     // list too. Here they were copied into the body and credited; the hash layout committed that block.
     "refuse withdrawals before Shanghai with -32000 and leave the head, on both layouts" taggedAs UnitTest in new Setup:
-      val head = blockchainReader.getBestBlock.map(_.header.hash)
-      val one = Withdrawal(BigInt(0), BigInt(1), Address(0x77), BigInt(5))
+      val head: Option[BlockHash] = blockchainReader.getBestBlock.map(_.header.hash)
+      val one: Withdrawal = Withdrawal(BigInt(0), BigInt(1), Address(0x77), BigInt(5))
       Seq(Seq.empty[Withdrawal], Seq(one)).foreach { list =>
         val early = attrs().copy(withdrawals = Some(list))
         val built = service.buildBlock(BuildBlockRequest(genesisHeader.hash.value, early, Some(Nil), None))
