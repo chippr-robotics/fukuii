@@ -514,6 +514,25 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
       status.status shouldBe Valid
   }
 
+  // B-1176. From Amsterdam the consensus client names the gas limit to build toward, a uint64. A target above the
+  // protocol's maximum (2^63 - 1) took the built block's limit past it, one step of parent/1024 at a time, and
+  // engine_newPayload refuses such a block (B-1174). go-ethereum's CalcGasLimit has no maximum either; no real chain
+  // is near it.
+  "EngineApiService.proposerGasLimit" should {
+
+    "not step past the maximum gas limit, whatever the target" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new MaxGasLimitSetup:
+      val uint64Max: BigInt = (BigInt(1) << 64) - 1
+      engineApi.proposerGasLimit(genesisHeader, 1, Timestamp(1001), Some(uint64Max)).value shouldBe MaxGasLimit
+      // a parent a few gas below the maximum reaches it and stops there
+      val below: BlockHeader = genesisHeader.copy(gasLimit = GasAmount(MaxGasLimit - 5))
+      engineApi.proposerGasLimit(below, 1, Timestamp(1001), Some(uint64Max)).value shouldBe MaxGasLimit
+      // and a target at the maximum is reached exactly, as any other target
+      engineApi.proposerGasLimit(below, 1, Timestamp(1001), Some(MaxGasLimit)).value shouldBe MaxGasLimit
+  }
+
   // execution-apis paris.md, payload validation point 3: latestValidHash is "the hash of the most recent valid block
   // in the branch defined by payload and its ancestors", a block that was fully validated; 32 zero bytes when that
   // block is a proof-of-work block; null when it is not known. go-ethereum's `invalid` (eth/catalyst/api.go) returns

@@ -349,4 +349,44 @@ class TestingAmsterdamSpec extends AnyWordSpec with Matchers:
           .swap
           .map(_.code) shouldBe Right(-32602)
       }
+
+    // B-1193. The attributes are read as engine_forkchoiceUpdated reads them (B-1206): a QUANTITY is a hex string
+    // without leading zeros and within its type. A JSON number, leading zeros and a timestamp from 2^63 on (which
+    // wrapped negative) were taken.
+    "refuse attributes that are not the structure with -32602" taggedAs UnitTest in {
+      def attrsOf(fields: (String, JValue)*): JArray = JArray(List(JObject(fields.toList), JArray(Nil)))
+      val good: Map[String, JValue] = Map(
+        "prevRandao" -> JString("0x" + "00" * 32),
+        "suggestedFeeRecipient" -> JString("0x" + "00" * 20),
+        "timestamp" -> JString("0x264")
+      )
+      val decoder = summon[JsonMethodDecoder[CommitBlockRequest]]
+      def codeWith(change: (String, JValue)): Either[Int, Unit] =
+        decoder.decodeJson(Some(attrsOf((good + change).toSeq*))).map(_ => ()).left.map(_.code)
+      decoder.decodeJson(Some(attrsOf(good.toSeq*))).isRight shouldBe true
+      val withdrawal: List[(String, JValue)] = List(
+        "index" -> JString("0x1"),
+        "validatorIndex" -> JString("0x2"),
+        "address" -> JString("0x" + "11" * 20),
+        "amount" -> JString("0x3")
+      )
+      codeWith("withdrawals" -> JArray(List(JObject(withdrawal)))) shouldBe Right(())
+      val refused: Seq[(String, (String, JValue))] = Seq(
+        "a timestamp from 2^63 on" -> ("timestamp" -> JString("0x8000000000000000")),
+        "a JSON number for the timestamp" -> ("timestamp" -> JInt(612)),
+        "leading zeros" -> ("timestamp" -> JString("0x0264")),
+        "a negative JSON number" -> ("timestamp" -> JInt(-1)),
+        "a prevRandao of 31 bytes" -> ("prevRandao" -> JString("0x" + "00" * 31)),
+        "a fee recipient of 21 bytes" -> ("suggestedFeeRecipient" -> JString("0x" + "00" * 21)),
+        "a beacon root of 31 bytes" -> ("parentBeaconBlockRoot" -> JString("0x" + "00" * 31)),
+        "a withdrawal that is not an object" -> ("withdrawals" -> JArray(List(JString("0x01")))),
+        "a withdrawal amount wider than 64 bits" ->
+          ("withdrawals" -> JArray(
+            List(JObject(withdrawal.filterNot(_._1 == "amount") :+ ("amount" -> JString("0x1" + "0" * 16))))
+          )),
+        "a withdrawal without its index" -> ("withdrawals" -> JArray(List(JObject(withdrawal.tail))))
+      )
+      for (what, change) <- refused do withClue(s"$what: ")(codeWith(change) shouldBe Left(-32602))
+      decoder.decodeJson(Some(JArray(List(JString("0x"), JArray(Nil))))).swap.map(_.code) shouldBe Right(-32602)
+    }
   }

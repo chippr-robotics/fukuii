@@ -113,6 +113,26 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
 
       built.block.header.extraData shouldBe ByteString.empty
 
+    // B-1193. "the client MUST set the extraData field of the resulting payload to this value": a build keeps a long
+    // value, and the payload is then one engine_newPayload refuses. A commit is another matter (see below).
+    "keep an extraData longer than 32 bytes in a build" taggedAs UnitTest in new Setup:
+      val long: ByteString = ByteString(Array.fill(33)(0x5a.toByte))
+      val built: BuildBlockResponse = service
+        .buildBlock(BuildBlockRequest(genesisHeader.hash.value, attrs(), Some(Nil), Some(long)))
+        .unsafeRunSync()
+        .getOrElse(fail("build failed"))
+      built.block.header.extraData shouldBe long
+
+    "refuse a timestamp that is not after the parent's with -32000" taggedAs UnitTest in new Setup:
+      for ts <- Seq(genesisHeader.unixTimestamp.toLong, genesisHeader.unixTimestamp.toLong - 1) do
+        val res: Either[JsonRpcError, BuildBlockResponse] = service
+          .buildBlock(BuildBlockRequest(genesisHeader.hash.value, attrs(ts), Some(Nil), None))
+          .unsafeRunSync()
+        withClue(s"timestamp $ts: ") {
+          res.swap.map(_.code) shouldBe Right(-32000)
+          res.swap.map(_.message).getOrElse("") should include("invalid timestamp")
+        }
+
     "converge the gas limit toward the target instead of inheriting the parent's" taggedAs UnitTest in new Setup:
       val built: BuildBlockResponse = service
         .buildBlock(BuildBlockRequest(genesisHeader.hash.value, attrs(), Some(Nil), Some(ByteString.empty)))
@@ -186,6 +206,42 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
       head.header.parentHash shouldBe genesisHeader.hash
       blockchainReader.getBlockByHash(BlockHash(res.blockHash)).isDefined shouldBe true
       blockchainReader.getReceiptsByHash(BlockHash(res.blockHash)).isDefined shouldBe true
+
+    // B-1193. A commit inserts the block. On the hash layout it stored what it built with no header rule applied, so a
+    // block no node accepts became the head; on the unified layout import refused it after the build. go-ethereum's
+    // commit inserts through the chain's own verification ("extra-data too long"), -32000.
+    "refuse an extraData longer than 32 bytes with -32000 and leave the head, on both layouts" taggedAs UnitTest in new Setup:
+      val long: ByteString = ByteString(Array.fill(33)(0x5a.toByte))
+      for (layout, committing) <- Seq("unified" -> service, "hash" -> onTheHashLayout) do
+        val res: Either[JsonRpcError, CommitBlockResponse] = committing
+          .commitBlock(CommitBlockRequest(attrs(), Some(Nil), Some(long)))
+          .unsafeRunSync()
+        withClue(s"$layout layout: ") {
+          res.swap.map(_.code) shouldBe Right(-32000)
+          res.swap.map(_.message).getOrElse("") should include("extra-data longer than 32 bytes (33)")
+          blockchainReader.getBestBlockNumber shouldBe BigInt(0)
+          blockchainReader.getBlockHeaderByNumber(1) shouldBe None
+        }
+
+    "commit an extraData of exactly 32 bytes" taggedAs UnitTest in new Setup:
+      val full: ByteString = ByteString(Array.fill(32)(0x5a.toByte))
+      service
+        .commitBlock(CommitBlockRequest(attrs(), Some(Nil), Some(full)))
+        .unsafeRunSync()
+        .isRight shouldBe true
+      blockchainReader.getBestBlock.map(_.header.extraData) shouldBe Some(full)
+
+    "refuse a timestamp that is not after the head's with -32000 and leave the head, on both layouts" taggedAs UnitTest in new Setup:
+      for (layout, committing) <- Seq("unified" -> service, "hash" -> onTheHashLayout) do
+        val res: Either[JsonRpcError, CommitBlockResponse] = committing
+          .commitBlock(CommitBlockRequest(attrs(genesisHeader.unixTimestamp.toLong), Some(Nil), None))
+          .unsafeRunSync()
+        withClue(s"$layout layout: ") {
+          res.swap.map(_.code) shouldBe Right(-32000)
+          res.swap.map(_.message).getOrElse("") should include("invalid timestamp")
+          blockchainReader.getBestBlockNumber shouldBe BigInt(0)
+          blockchainReader.getBlockHeaderByNumber(1) shouldBe None
+        }
 
     "build on the CURRENT head, so two commits chain" taggedAs UnitTest in new Setup:
       val first: CommitBlockResponse = service
@@ -614,6 +670,17 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
       blockTopic = None,
       gasLimitTarget = GasLimitTarget,
       importInPlace = commitsInPlace
+    )(using blockchainConfig)
+
+    /** The same service committing as the hash layout does: the built block stored, then the head moved. */
+    lazy val onTheHashLayout = new TestingService(
+      engineApi,
+      blockchainReader,
+      blockchainWriter,
+      forkChoiceManager,
+      blockTopic = None,
+      gasLimitTarget = GasLimitTarget,
+      importInPlace = None
     )(using blockchainConfig)
 
     val senderKeys: org.bouncycastle.crypto.AsymmetricCipherKeyPair = crypto.generateKeyPair(

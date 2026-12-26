@@ -779,19 +779,7 @@ class EngineApiController(
     * (go-ethereum V3 does not reject them either), so neither their payload IDs nor their builds can change.
     */
   private def decodePayloadAttributes(json: JObject, version: Int): PayloadAttributes =
-    import EngineApiController.{requiredData, requiredQuantity, optionalQuantity, optionalData, MaxUint64}
-    val fields = json.obj.toMap
-    val v4 = version >= 4
-    PayloadAttributes(
-      // a signed 64-bit value here, as the payload's timestamp: one from 2^63 on would read as negative
-      timestamp = requiredQuantity(fields, "timestamp", BigInt(Long.MaxValue)).toLong,
-      prevRandao = requiredData(fields, "prevRandao", Some(32)),
-      suggestedFeeRecipient = Address(requiredData(fields, "suggestedFeeRecipient", Some(20))),
-      withdrawals = EngineApiController.payloadWithdrawals(fields),
-      parentBeaconBlockRoot = optionalData(fields, "parentBeaconBlockRoot", Some(32)),
-      slotNumber = if v4 then optionalQuantity(fields, "slotNumber", MaxUint64) else None,
-      targetGasLimit = if v4 then optionalQuantity(fields, "targetGasLimit", MaxUint64) else None
-    )
+    EngineApiController.strictPayloadAttributes(json.obj.toMap, amsterdamFields = version >= 4)
 
   private def encodePayloadStatus(status: PayloadStatusV1): JValue =
     val fields: List[(String, JValue)] = List(
@@ -893,6 +881,29 @@ object EngineApiController:
   private def isData(s: String, bytes: Option[Int] = None): Boolean =
     s.length >= 2 && s.length % 2 == 0 && (s.startsWith("0x") || s.startsWith("0X")) &&
       bytes.forall(n => s.length == 2 + 2 * n) && s.drop(2).forall(isHexDigit)
+
+  /** PayloadAttributes read strictly, for `engine_forkchoiceUpdated` (B-1206) and the testing namespace (B-1193):
+    * timestamp, prevRandao and suggestedFeeRecipient required; a QUANTITY canonical and within its type; the beacon
+    * root 32 bytes; every withdrawal an object with its four fields. Anything else throws an IllegalArgumentException
+    * that names the field; each caller answers with its own code.
+    *
+    * @param amsterdamFields
+    *   whether `slotNumber` and `targetGasLimit` (PayloadAttributesV4) are read; when not, they are ignored
+    */
+  private[ethereum] def strictPayloadAttributes(
+      fields: Map[String, JValue],
+      amsterdamFields: Boolean
+  ): PayloadAttributes =
+    PayloadAttributes(
+      // a signed 64-bit value here, as the payload's timestamp: one from 2^63 on would read as negative
+      timestamp = requiredQuantity(fields, "timestamp", BigInt(Long.MaxValue)).toLong,
+      prevRandao = requiredData(fields, "prevRandao", Some(32)),
+      suggestedFeeRecipient = Address(requiredData(fields, "suggestedFeeRecipient", Some(20))),
+      withdrawals = payloadWithdrawals(fields),
+      parentBeaconBlockRoot = optionalData(fields, "parentBeaconBlockRoot", Some(32)),
+      slotNumber = if amsterdamFields then optionalQuantity(fields, "slotNumber", MaxUint64) else None,
+      targetGasLimit = if amsterdamFields then optionalQuantity(fields, "targetGasLimit", MaxUint64) else None
+    )
 
   /** An optional DATA field: None when absent or null, the bytes when well-formed; anything else throws, which the
     * decoders turn into a malformed-payload answer. Stricter than the historical `hexToByteString` on purpose: an odd

@@ -2367,6 +2367,11 @@ class EngineApiService(
     * Both branches respect the one-shot EIP-1559 elasticity scale at London activation (Wasp scales by 1): producer and
     * validator must agree, and BlockHeaderValidatorSkeleton.validateGasLimit centres its +-1/1024 window on the scaled
     * parent at exactly that block.
+    *
+    * The target is capped at the protocol's maximum gas limit, 2^63 - 1 (B-1176). From Amsterdam the consensus client
+    * names it, a uint64, and the testing namespace takes one from its caller: a target above the maximum stepped the
+    * header past it, and validation refuses such a header (B-1174). go-ethereum's `CalcGasLimit` has no such cap; no
+    * chain is near it. The shared `GasLimitCalculator`, which the ETC miner uses, is not changed.
     */
   def proposerGasLimit(
       parent: BlockHeader,
@@ -2379,7 +2384,10 @@ class EngineApiService(
     target match
       case None => effectiveParent
       case Some(t) =>
-        GasAmount(com.chipprbots.ethereum.consensus.blocks.GasLimitCalculator.calcGasLimit(effectiveParent.value, t))
+        val capped = t.min(com.chipprbots.ethereum.consensus.validators.BlockHeaderValidator.MaxGasLimit)
+        GasAmount(
+          com.chipprbots.ethereum.consensus.blocks.GasLimitCalculator.calcGasLimit(effectiveParent.value, capped)
+        )
 
   /** The gasLimit of the payload engine_forkchoiceUpdated builds on `parent` for `attrs`: go-ethereum's, on every fork
     * (miner/worker.go `prepareWork` at 920c077).
