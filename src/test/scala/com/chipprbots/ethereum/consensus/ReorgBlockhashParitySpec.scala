@@ -495,7 +495,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
     val app = node.storagesInstance.storages.appStateStorage
     val state: PathStateStorage = node.storagesInstance.storages.pathStateStorage.get
     val onDisk = state.anchor
-    onDisk.map(_.hash) shouldBe Some(oldChain.last.hash.value)
+    onDisk shouldBe Some(BlockRef(oldChain.last.hash.value, 20, oldChain.last.header.stateRoot.value))
     node.executedBlocks.clear()
     // a fault of this node's state, and no verdict on the branch: BlockImportFailed would be one
     node.importAll(side) shouldBe a[BlockImportStateFault]
@@ -503,7 +503,10 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
     handed should not be empty
     // nothing judged: no block of the branch was executed, and none is held as the state of a block
     node.executedBlocks.toSeq shouldBe Nil
-    side.foreach(block => withClue(s"block ${block.number}: ")(state.isApplied(block.hash.value) shouldBe false))
+    side.foreach { block =>
+      val ref = BlockRef(block.hash.value, block.number.value, block.header.stateRoot.value)
+      withClue(s"block ${block.number}: ")(state.holdsLayer(ref) shouldBe false)
+    }
     // nothing moved: the head, the index and the state are the old chain's
     node.bestHash shouldBe oldChain.last.hash
     app.getBestBlockNumber() shouldBe BigInt(20)

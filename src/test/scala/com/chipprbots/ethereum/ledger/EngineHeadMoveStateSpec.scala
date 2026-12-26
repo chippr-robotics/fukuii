@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.ledger
 
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -9,6 +10,7 @@ import cats.data.NonEmptyList
 import cats.effect.unsafe.IORuntime
 
 import scala.collection.mutable
+import scala.jdk.CollectionConverters.*
 
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -26,6 +28,7 @@ import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
+import com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostShanghai
 import com.chipprbots.ethereum.mpt.*
@@ -72,8 +75,31 @@ class EngineHeadMoveStateSpec extends AnyFlatSpec with Matchers:
     /** Told after each write of a block under execution, with how many it has made. */
     @volatile var onWritten: (Block, Int) => Unit = (_, _) => ()
 
+    /** What each execution came to, kept here since the Engine API makes a status of it: the roots worked out, and what
+      * left an execution as an exception or as an error. A hole in the state is reported for an `MPTException` or an
+      * `MPTError`, and for nothing else.
+      */
+    val rootsWorkedOut = new ConcurrentLinkedQueue[(ByteString, ByteString)]
+    val refusals = new ConcurrentLinkedQueue[Either[Throwable, BlockExecutionError]]
+
     class SimExecution(chain: BlockchainImpl)
         extends BlockExecution(chain, reader, writer, bs.evmCodeStorage, null, null):
+      override def executeAndValidateBlockFull(
+          block: Block,
+          alreadyValidated: Boolean,
+          suppliedBlockAccessList: Option[BlockAccessList]
+      )(implicit
+          blockchainConfig: BlockchainConfig
+      ): Either[BlockExecutionError, (Seq[Receipt], Seq[ByteString], Option[BlockAccessList])] =
+        val result =
+          try super.executeAndValidateBlockFull(block, alreadyValidated, suppliedBlockAccessList)
+          catch
+            case t: Throwable =>
+              refusals.add(Left(t))
+              throw t
+        result.left.foreach(error => refusals.add(Right(error)))
+        result
+
       override protected[ledger] def executeAndValidateStaged(
           block: Block,
           alreadyValidated: Boolean,
@@ -83,12 +109,16 @@ class EngineHeadMoveStateSpec extends AnyFlatSpec with Matchers:
       ): Either[BlockExecutionError, (Seq[Receipt], Seq[ByteString], Option[BlockAccessList])] =
         onExecute(block)
         val before = reader.getBlockHeaderByHash(block.header.parentHash).get.stateRoot.value
-        plans.getOrElse(block.hash.value, Nil).zipWithIndex.foldLeft(before) { case (root, ((slot, tag), i)) =>
-          val written = write(root, staged.storage, slot, tag)
-          onWritten(block, i + 1)
-          written
-        } shouldBe block.header.stateRoot.value
-        Right((Nil, Nil, None))
+        val root =
+          plans.getOrElse(block.hash.value, Nil).zipWithIndex.foldLeft(before) { case (root, ((slot, tag), i)) =>
+            val written = write(root, staged.storage, slot, tag)
+            onWritten(block, i + 1)
+            written
+          }
+        rootsWorkedOut.add(block.hash.value -> root)
+        // the verdict of the real check: thrown instead, it would be taken for a fault of this node
+        if root == block.header.stateRoot.value then Right((Nil, Nil, None))
+        else Left(BlockExecutionError.ValidationAfterExecError(s"wrong state root of #${block.number}"))
 
     val chain: BlockchainImpl = BlockchainImpl(bs, reader)
     val execution = new SimExecution(chain)
@@ -367,14 +397,14 @@ class EngineHeadMoveStateSpec extends AnyFlatSpec with Matchers:
       reader.getCanonicalHashByNumber(3) shouldBe Some(b3.hash)
       // stored by its hash, its state beside the head's: nothing of it is in the state of the chain
       reader.getBlockByHash(c3.hash).map(_.hash) shouldBe Some(c3.hash)
-      state.isApplied(b3.hash.value) shouldBe true
-      state.isApplied(c3.hash.value) shouldBe false
+      state.anchor shouldBe Some(BlockRef(b3.hash.value, 3, b3.header.stateRoot.value))
       assertWholeState(readWholeState(b3), Map(1 -> "a1", 7 -> "b2", 8 -> "b3"))
     }
 
   // The other side of B-511: the payload is part of the way through its execution on a2 while the head moves from a2 to
-  // b2, and ends after it. The latches hold it there: the move is whole before the payload goes on.
-  private def headMovesUnderAPayload(parkedAfter: Int): Unit =
+  // b2, and ends after it. The latches hold it there: the move is whole before the payload goes on. The state of a2 is
+  // held no more then, so the payload is not judged: it is kept, and ACCEPTED, as its parent is on no canonical chain.
+  private def headMovesUnderAPayload(parkedAfter: Int, rootWorkedOut: Boolean): Unit =
     val f = new Fixture
     import f.*
     initGenesis()
@@ -384,7 +414,8 @@ class EngineHeadMoveStateSpec extends AnyFlatSpec with Matchers:
     newPayload(a2); forkchoice(a2)
     val b2 = mkBlock(a1, 3, Seq(7 -> "b2"))
     newPayload(b2)
-    val c3 = mkBlock(a2, 5, Seq(9 -> "c3", 10 -> "c3"))
+    val c3 = mkBlock(a2, 5, Seq(9 -> "c3", 3 -> "c3", 7 -> "c3"))
+    refusals.asScala.toSeq shouldBe Nil
 
     val parked = new CountDownLatch(1)
     val moved = new CountDownLatch(1)
@@ -408,14 +439,16 @@ class EngineHeadMoveStateSpec extends AnyFlatSpec with Matchers:
     onExecute = _ => ()
     onWritten = (_, _) => ()
 
-    withClue(s"answered $answered: ") {
-      Seq(PayloadStatus.Valid, PayloadStatus.Syncing, PayloadStatus.Accepted) should contain(answered.get.get)
-    }
+    // first, for these say what a status hides: the root is the header's if it came to one, and no hole is reported
+    rootsWorkedOut.asScala.toSeq.collect { case (hash, root) if hash == c3.hash.value => root } shouldBe
+      Seq(c3.header.stateRoot.value).filter(_ => rootWorkedOut)
+    refusals.asScala.toSeq should matchPattern { case Seq(Left(_: StateUnavailable)) => }
+    answered shouldBe Some(scala.util.Success(PayloadStatus.Accepted))
+    reader.getBlockByHash(c3.hash).map(_.hash) shouldBe Some(c3.hash)
     reader.getBestBlock.map(_.hash) shouldBe Some(b2.hash)
     reader.getCanonicalHashByNumber(2) shouldBe Some(b2.hash)
     reader.getCanonicalHashByNumber(3) shouldBe None
-    state.isApplied(b2.hash.value) shouldBe true
-    state.isApplied(c3.hash.value) shouldBe false
+    state.anchor shouldBe Some(BlockRef(b2.hash.value, 2, b2.header.stateRoot.value))
     assertWholeState(readWholeState(b2), Map(1 -> "a1", 7 -> "b2"))
     val tip = extendQuiet(b2, 5)
     assertWholeState(
@@ -424,14 +457,14 @@ class EngineHeadMoveStateSpec extends AnyFlatSpec with Matchers:
     )
 
   "A payload whose parent stops being the head while it is executed" should
-    "never be invalid, and leave the state and the index the new head's, before it has read anything" taggedAs (
+    "be accepted and not judged, and leave the state and the index the new head's, before it has read anything" taggedAs (
       UnitTest,
       DatabaseTest,
       ConsensusTest
-    ) in headMovesUnderAPayload(parkedAfter = 0)
+    ) in headMovesUnderAPayload(parkedAfter = 0, rootWorkedOut = false)
 
-  it should "never be invalid, and leave the state and the index the new head's, between two of its writes" taggedAs (
+  it should "be accepted and not judged, and leave the state and the index the new head's, between two of its writes" taggedAs (
     UnitTest,
     DatabaseTest,
     ConsensusTest
-  ) in headMovesUnderAPayload(parkedAfter = 1)
+  ) in headMovesUnderAPayload(parkedAfter = 1, rootWorkedOut = true)
