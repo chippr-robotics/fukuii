@@ -1095,7 +1095,8 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
       case PivotAnchor.Rewind.ToGenesis(genesis) =>
         (
           genesis,
-          "No common header within the pinned pivot's stored ancestry: downloading the header chain again from genesis"
+          "No common header within the pinned pivot's stored ancestry: the peers are asked where the two part, and " +
+            "without an answer the header chain is downloaded again from genesis"
         )
       case PivotAnchor.Rewind.PinnedNotStored =>
         ctx.log.error(
