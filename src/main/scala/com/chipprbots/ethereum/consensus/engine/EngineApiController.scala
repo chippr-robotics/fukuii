@@ -66,6 +66,19 @@ class EngineApiController(
     else dispatch(request)
 
   private def dispatch(request: JsonRpcRequest): IO[JsonRpcResponse] =
+    EngineApiController.tooManyParams(request) match
+      case Some(most) =>
+        IO.pure(
+          JsonRpcResponse(
+            "2.0",
+            None,
+            Some(JsonRpcError(EngineApiController.InvalidParamsCode, s"too many arguments, want at most $most", None)),
+            reqId(request)
+          )
+        )
+      case None => dispatchMethod(request)
+
+  private def dispatchMethod(request: JsonRpcRequest): IO[JsonRpcResponse] =
     // read once for a request: a hold that ends meanwhile is answered as it was
     lazy val heldAt = syncingWhileHeld()
     request.method match
@@ -163,68 +176,23 @@ class EngineApiController(
             )
           case Right(decodedPayload) =>
             var payload = decodedPayload
-            val hasWithdrawals = payload.withdrawals.isDefined
             val payloadTimestamp = Timestamp(payload.timestamp)
             val isShanghaiPayload = blockchainConfig.isShanghaiTimestamp(payloadTimestamp)
             val isCancunPayload = blockchainConfig.isCancunTimestamp(payloadTimestamp)
             val isPraguePayload = blockchainConfig.isPragueTimestamp(payloadTimestamp)
             val isAmsterdamPayload = blockchainConfig.isAmsterdamTimestamp(payloadTimestamp)
 
-            // Version enforcement on payload shape (not on method-of-fork — that's -38005).
-            // Hive withdrawals suite expects -32602 (InvalidParamsError) for shape mismatches:
-            //   newPayloadV1: timestamp < shanghai,  withdrawals absent
-            //   newPayloadV2: pre-OR-post-Shanghai,  withdrawals present iff post-Shanghai
-            //   newPayloadV3: timestamp ≥ cancun,    withdrawals present
-            val InvalidParams = -32602
-            // Per engine-api spec and hive's engine-cancun / engine-withdrawals suites:
-            //   -32602 (Invalid params): payload shape is wrong for the RPC version (e.g.
-            //     V3 called pre-Cancun with V1-shape payload missing all Cancun fields)
-            //   -38005 (Unsupported fork): method is wrong for the fork — applies when the
-            //     payload IS shaped for Cancun (all Cancun fields present, even if zero) but
-            //     timestamp is pre-Cancun, OR when V1/V2 is called for a Cancun payload.
-            //
-            // For V3 pre-Cancun we have to distinguish the two cases:
-            //   - payload has all Cancun fields (blobGasUsed + excessBlobGas present) → -38005
-            //     (the CL sent a valid Cancun-shape payload to the wrong fork)
-            //   - at least one Cancun field is nil → -32602 (params shape wrong for method)
-            val hasAllCancunFields =
-              payload.blobGasUsed.isDefined && payload.excessBlobGas.isDefined
+            // What the call must look like for its method, before the payload is looked at: -32602 when a field or
+            // parameter is missing, null, of the wrong type or belongs to a later structure; -38005 when the
+            // timestamp is not in the method's fork window. Each method's rules and their order are in the
+            // companion.
             val versionError: Option[(Int, String)] = version match
               case 5 => EngineApiController.newPayloadV5ParamsError(payload, params, isAmsterdamPayload)
               case 4 =>
                 EngineApiController.newPayloadV4ParamsError(payload, params, isPraguePayload, isAmsterdamPayload)
-              case 3 if !isCancunPayload && hasAllCancunFields =>
-                Some(UnsupportedFork -> "newPayloadV3 cannot be used pre-Cancun")
-              case 3 if !isCancunPayload =>
-                Some(InvalidParams -> "newPayloadV3 cannot be used pre-Cancun, use V2")
-              case 3 if !hasWithdrawals =>
-                Some(InvalidParams -> "newPayloadV3 requires withdrawals field")
-              case 3 if !hasAllCancunFields =>
-                Some(InvalidParams -> "newPayloadV3 requires blobGasUsed and excessBlobGas")
-              // V3's two parameters: -32602 when absent, null or not of their type (B-1188). hive's `NewPayloadV3
-              // After Cancun, Nil Beacon Root` and `NewPayloadV3 Versioned Hashes, Nil Hashes` send null and expect
-              // -32602 rather than VALID/ACCEPTED.
-              case 3 if EngineApiController.beaconRootProblem(params).isDefined =>
-                EngineApiController.beaconRootProblem(params).map(p => InvalidParams -> s"newPayloadV3: $p")
-              case 3 if EngineApiController.versionedHashesProblem(params).isDefined =>
-                EngineApiController.versionedHashesProblem(params).map(p => InvalidParams -> s"newPayloadV3: $p")
-              case 2 if isCancunPayload =>
-                Some(UnsupportedFork -> "newPayloadV2 cannot be used post-Cancun, use V3")
-              case 2 if isShanghaiPayload && !hasWithdrawals =>
-                Some(InvalidParams -> "newPayloadV2 post-Shanghai payload must include withdrawals")
-              case 2 if !isShanghaiPayload && hasWithdrawals =>
-                Some(InvalidParams -> "newPayloadV2 pre-Shanghai payload must not include withdrawals")
-              // go-ethereum NewPayloadV2: a pre-Cancun payload carrying either EIP-4844 header field is a params
-              // error, not an INVALID block (EEST `test_invalid_pre_fork_block_with_blob_fields`, -32602).
-              case 2 if payload.excessBlobGas.isDefined =>
-                Some(InvalidParams -> "newPayloadV2: non-nil excessBlobGas pre-cancun")
-              case 2 if payload.blobGasUsed.isDefined =>
-                Some(InvalidParams -> "newPayloadV2: non-nil blobGasUsed pre-cancun")
-              case 1 if hasWithdrawals =>
-                Some(InvalidParams -> "newPayloadV1 must not include withdrawals")
-              case 1 if isShanghaiPayload =>
-                Some(UnsupportedFork -> "newPayloadV1 cannot be used post-Shanghai, use V2")
-              case _ => None
+              case 3 => EngineApiController.newPayloadV3ParamsError(payload, params, isCancunPayload, isPraguePayload)
+              case 2 => EngineApiController.newPayloadV2ParamsError(payload, isShanghaiPayload, isCancunPayload)
+              case _ => EngineApiController.newPayloadV1ParamsError(payload, isShanghaiPayload)
 
             if versionError.isDefined then
               val (code, msg) = versionError.get
@@ -277,7 +245,7 @@ class EngineApiController(
                   JsonRpcResponse(
                     "2.0",
                     None,
-                    Some(JsonRpcError(InvalidParams, requestsError.get, None)),
+                    Some(JsonRpcError(EngineApiController.InvalidParamsCode, requestsError.get, None)),
                     reqId(request)
                   )
                 )
@@ -886,6 +854,42 @@ object EngineApiController:
   def refusedWhileFenced(method: String): Boolean =
     method.startsWith("engine_") && !AnsweredWhileFenced.contains(method)
 
+  /** The most positional parameters each engine method takes (execution-apis, src/engine). */
+  val MaxParams: Map[String, Int] = Map(
+    "engine_newPayloadV1" -> 1,
+    "engine_newPayloadV2" -> 1,
+    "engine_newPayloadV3" -> 3,
+    "engine_newPayloadV4" -> 4,
+    "engine_newPayloadV5" -> 4,
+    "engine_forkchoiceUpdatedV1" -> 2,
+    "engine_forkchoiceUpdatedV2" -> 2,
+    "engine_forkchoiceUpdatedV3" -> 2,
+    "engine_forkchoiceUpdatedV4" -> 3,
+    "engine_getPayloadV1" -> 1,
+    "engine_getPayloadV2" -> 1,
+    "engine_getPayloadV3" -> 1,
+    "engine_getPayloadV4" -> 1,
+    "engine_getPayloadV5" -> 1,
+    "engine_getPayloadV6" -> 1,
+    "engine_exchangeCapabilities" -> 1,
+    "engine_getClientVersionV1" -> 1,
+    "engine_getBlobsV1" -> 1,
+    "engine_getBlobsV2" -> 1,
+    "engine_getPayloadBodiesByHashV1" -> 1,
+    "engine_getPayloadBodiesByHashV2" -> 1,
+    "engine_getPayloadBodiesByRangeV1" -> 2,
+    "engine_getPayloadBodiesByRangeV2" -> 2
+  )
+
+  /** The most parameters `request`'s method takes, when the request carries more (B-1204). go-ethereum's RPC server
+    * refuses such a call before the method runs: -32602, "too many arguments, want at most N". Reading the known
+    * parameters and ignoring the rest serves a call built for a later version of the method as the earlier one; only
+    * getPayload and getBlobs refused extra parameters before, in their own words. The eth_, net_ and web3_ methods this
+    * port forwards are counted by their own controller.
+    */
+  def tooManyParams(request: JsonRpcRequest): Option[Int] =
+    MaxParams.get(request.method).filter(most => request.params.exists(_.arr.length > most))
+
   private val InvalidParamsCode = -32602
   private val InvalidForkchoiceStateCode = -38002
   private val InvalidPayloadAttributesCode = -38003
@@ -1050,10 +1054,108 @@ object EngineApiController:
     * hashes, the beacon root, the execution requests.
     */
   private def pragueCallProblem(payload: ExecutionPayload, params: List[JValue]): Option[String] =
+    cancunCallProblem(payload, params).orElse(executionRequestsProblem(params))
+
+  /** The first field or parameter a Cancun-or-later call must carry that it lacks, in go-ethereum's order
+    * (`NewPayloadV3`): withdrawals, excessBlobGas, blobGasUsed, the versioned hashes, the beacon root.
+    */
+  private def cancunCallProblem(payload: ExecutionPayload, params: List[JValue]): Option[String] =
     if payload.withdrawals.isEmpty then Some("nil withdrawals post-shanghai")
     else if payload.excessBlobGas.isEmpty then Some("nil excessBlobGas post-cancun")
     else if payload.blobGasUsed.isEmpty then Some("nil blobGasUsed post-cancun")
-    else versionedHashesProblem(params).orElse(beaconRootProblem(params)).orElse(executionRequestsProblem(params))
+    else versionedHashesProblem(params).orElse(beaconRootProblem(params))
+
+  /** Either ExecutionPayloadV4 field on a method that takes an earlier structure. go-ethereum's `NewPayloadV4` answers
+    * -32602; its V1 to V3 put the field in the header, which the fork's header rules then refuse (INVALID). Here V1 to
+    * V3 answer as V4 does: the field was dropped before (the header was built without it), so such a payload could be
+    * answered VALID.
+    */
+  private def amsterdamFieldProblem(payload: ExecutionPayload): Option[String] =
+    Option
+      .when(payload.slotNumber.isDefined)("slotNumber not supported pre-Amsterdam, use V5")
+      .orElse(Option.when(payload.blockAccessList.isDefined)("blockAccessList not supported pre-Amsterdam, use V5"))
+
+  /** Either EIP-4844 header field on a method that takes a structure without them (V1, V2). go-ethereum's
+    * `NewPayloadV2` answers -32602 (EEST `test_invalid_pre_fork_block_with_blob_fields`); its V1 has no such rule and
+    * the payload fails later. Here V1 answers as V2 does (B-1192): with one of the two fields present the field was
+    * dropped, and the payload judged without it.
+    */
+  private def blobFieldProblem(payload: ExecutionPayload): Option[String] =
+    Option
+      .when(payload.excessBlobGas.isDefined)("non-nil excessBlobGas pre-cancun")
+      .orElse(Option.when(payload.blobGasUsed.isDefined)("non-nil blobGasUsed pre-cancun"))
+
+  /** The JSON-RPC error `engine_newPayloadV1` must answer, or None when the call may go on to the payload itself.
+    *
+    * A payload that is not an ExecutionPayloadV1 is -32602: withdrawals (go-ethereum's `NewPayloadV1`), a blob gas
+    * field, an ExecutionPayloadV4 field. Then the fork window: -38005 from Shanghai on. That window is fukuii's own
+    * rule, older than this function: shanghai.md only obliges the consensus client to use V2 from Shanghai on, and
+    * go-ethereum serves V1 at any timestamp.
+    */
+  def newPayloadV1ParamsError(payload: ExecutionPayload, isShanghai: Boolean): Option[(Int, String)] =
+    Option
+      .when(payload.withdrawals.isDefined)(InvalidParamsCode -> "newPayloadV1 must not include withdrawals")
+      .orElse(
+        blobFieldProblem(payload)
+          .orElse(amsterdamFieldProblem(payload))
+          .map(p => InvalidParamsCode -> s"newPayloadV1: $p")
+      )
+      .orElse(
+        Option.when(isShanghai)(UnsupportedForkCode -> "newPayloadV1 cannot be used post-Shanghai, use V2")
+      )
+
+  /** The JSON-RPC error `engine_newPayloadV2` must answer, or None when the call may go on to the payload itself.
+    *
+    * The order is go-ethereum's `NewPayloadV2`: Cancun or later first, -38005 (cancun.md, "Update the methods of
+    * previous forks"; go-ethereum answers -32602 for it, and no hive case sends V2 at Cancun); withdrawals present
+    * exactly from Shanghai on, -32602 (shanghai.md; hive's engine-withdrawals suite sends both wrong forms through V2);
+    * either blob gas field, -32602. An ExecutionPayloadV4 field is -32602 as well, see [[amsterdamFieldProblem]].
+    */
+  def newPayloadV2ParamsError(
+      payload: ExecutionPayload,
+      isShanghai: Boolean,
+      isCancun: Boolean
+  ): Option[(Int, String)] =
+    if isCancun then Some(UnsupportedForkCode -> "newPayloadV2 cannot be used post-Cancun, use V3")
+    else if isShanghai && payload.withdrawals.isEmpty then
+      Some(InvalidParamsCode -> "newPayloadV2 post-Shanghai payload must include withdrawals")
+    else if !isShanghai && payload.withdrawals.isDefined then
+      Some(InvalidParamsCode -> "newPayloadV2 pre-Shanghai payload must not include withdrawals")
+    else
+      blobFieldProblem(payload)
+        .orElse(amsterdamFieldProblem(payload))
+        .map(p => InvalidParamsCode -> s"newPayloadV2: $p")
+
+  /** The JSON-RPC error `engine_newPayloadV3` must answer, or None when the call may go on to the payload itself
+    * (B-1203).
+    *
+    * go-ethereum's `NewPayloadV3`, in its order: the fields and parameters a Cancun call must carry (see
+    * [[cancunCallProblem]]), each -32602 when missing, null or not of its type, whatever the timestamp; THEN the fork
+    * window, -38005 unless the timestamp is in Cancun (`checkFork(timestamp, forks.Cancun)`): before Cancun
+    * (cancun.md), and from Prague on (prague.md, "Update the methods of previous forks"), where V4 serves.
+    *
+    * This is what hive's engine-cancun suite expects of V3 before Cancun: a call with every Cancun field and parameter
+    * is -38005, a call lacking any of them is -32602 (the `NewPayloadV3 Before Cancun, ...` cases); and at Cancun the
+    * `NewPayloadV3 After Cancun, ... Nil Beacon Root` and `NewPayloadV3 Versioned Hashes, Nil Hashes` cases are -32602.
+    *
+    * Until B-1203 a V3 call at a Prague timestamp was served: the block was built without a requests hash, so it could
+    * not be VALID, but the answer was a payload status and not -38005. And before Cancun a call with both blob gas
+    * fields and a null parameter was answered -38005.
+    */
+  def newPayloadV3ParamsError(
+      payload: ExecutionPayload,
+      params: List[JValue],
+      isCancun: Boolean,
+      isPrague: Boolean
+  ): Option[(Int, String)] =
+    cancunCallProblem(payload, params)
+      .orElse(amsterdamFieldProblem(payload))
+      .map(p => InvalidParamsCode -> s"newPayloadV3: $p")
+      .orElse(
+        Option.when(!isCancun || isPrague)(
+          UnsupportedForkCode -> "newPayloadV3 must only be called for Cancun payloads"
+        )
+      )
 
   /** The JSON-RPC error `engine_newPayloadV4` must answer, or None when the call may go on to the payload itself
     * (B-1188).
@@ -1077,8 +1179,7 @@ object EngineApiController:
       isAmsterdam: Boolean
   ): Option[(Int, String)] =
     pragueCallProblem(payload, params)
-      .orElse(Option.when(payload.slotNumber.isDefined)("slotNumber not supported pre-Amsterdam, use V5"))
-      .orElse(Option.when(payload.blockAccessList.isDefined)("blockAccessList not supported pre-Amsterdam, use V5"))
+      .orElse(amsterdamFieldProblem(payload))
       .map(p => InvalidParamsCode -> s"newPayloadV4: $p")
       .orElse(Option.when(isAmsterdam)(UnsupportedForkCode -> "newPayloadV4 cannot be used post-Amsterdam, use V5"))
       .orElse(
