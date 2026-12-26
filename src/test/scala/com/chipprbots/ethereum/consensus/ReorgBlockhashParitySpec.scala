@@ -752,6 +752,40 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
     settledOn(oldChain.last)
   )
 
+  // B-460 N3, on the unified layout: the importer is told which blocks the head left (`MovedOff`) by the blocks queued
+  // again that are not of the branch. In place at the cap the head does leave the old chain before a fault; it is told
+  // as left while the head stays on the branch, and not once the head is moved back.
+  it should "name the old chain as left, through the import's adapter, when a fault leaves the head on the branch, and not when it is moved back" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    import com.chipprbots.ethereum.blockchain.sync.regular.MovedOff
+    for movedBack <- Seq(false, true) do
+      withClue(s"moved back $movedBack: ") {
+        val _ = new FaultedReorg:
+          datadir.failAt(branch(3), injected("the commit of block 7"))
+          if !movedBack then datadir.failAt(fork, injected("the move back"), after = 1)
+          val answered: BlockImportResult =
+            import node.blockchainConfig
+            import node.runtime
+            new ConsensusAdapter(
+              consensus,
+              node.blockchainReader,
+              node.blockQueue,
+              new com.chipprbots.ethereum.ledger.BlockValidation(node.mining, node.blockchainReader, node.blockQueue),
+              node.runtime
+            ).evaluateBranch(NonEmptyList.fromListUnsafe(branch)).unsafeRunSync()
+          answered match
+            case BlockImportStateFault(_, imported) =>
+              imported.map(_.block.hash) shouldBe (if movedBack then Nil else branch.take(3).map(_.hash))
+            case other => fail(s"not a fault of this node: $other")
+          settledOn(if movedBack then oldChain.last else branch(2))
+          // the fork is block 3
+          MovedOff.by(answered).map(_.hash) shouldBe (if movedBack then Nil else oldChain.drop(3).map(_.hash))
+          MovedOff.onto(answered) shouldBe Nil
+      }
+  }
+
   // B-439: what was thrown is not the answer when the move back after it fails: the answer says where the head is
   it should "say where the head is when a write of a commit fails and the move back fails before it wrote" taggedAs (
     UnitTest,
