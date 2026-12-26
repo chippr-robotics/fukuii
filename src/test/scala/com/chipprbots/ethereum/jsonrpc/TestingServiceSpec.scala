@@ -508,6 +508,28 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
       "withdrawals" -> JArray(Nil)
     )
 
+    // B-1212. A parameter past the last the method has was ignored. go-ethereum's RPC server refuses it, with the
+    // text engine_* answers here (EngineApiController, B-1204).
+    "refuse a parameter past the method's last with -32602, a null one too" taggedAs UnitTest in {
+      val build: List[JValue] = List(JString("0x" + "11" * 32), attrsJson, JArray(Nil), JString("0x"))
+      val commit: List[JValue] = List(attrsJson, JArray(Nil), JString("0x"))
+      decodeBuild.decodeJson(Some(JArray(build))).isRight shouldBe true
+      decodeCommit.decodeJson(Some(JArray(commit))).isRight shouldBe true
+      Seq[JValue](JNull, JString("0x"), JInt(1)).foreach { extra =>
+        decodeBuild.decodeJson(Some(JArray(build :+ extra))).left.map(e => (e.code, e.message)) shouldBe
+          Left((-32602, "too many arguments, want at most 4"))
+        decodeCommit.decodeJson(Some(JArray(commit :+ extra))).left.map(e => (e.code, e.message)) shouldBe
+          Left((-32602, "too many arguments, want at most 3"))
+      }
+    }
+
+    // B-1212. The refusal of a hash of the wrong length repeated the caller's string whole, whatever its length.
+    "refuse a parentBlockHash of the wrong length without repeating it" taggedAs UnitTest in {
+      val long = "0x" + "ab" * 4096
+      val refused = decodeBuild.decodeJson(Some(JArray(List(JString(long), attrsJson, JArray(Nil)))))
+      refused.left.map(e => (e.code, e.message)) shouldBe Left((-32602, "Invalid value, expected 32 bytes, got 4096"))
+    }
+
     "distinguish an empty transactions array from null" taggedAs UnitTest in {
       val empty = decodeBuild
         .decodeJson(Some(JArray(List(JString("0x" + "11" * 32), attrsJson, JArray(Nil), JString("0x")))))
