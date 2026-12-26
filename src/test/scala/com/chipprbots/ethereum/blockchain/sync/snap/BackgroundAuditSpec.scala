@@ -52,6 +52,7 @@ import com.chipprbots.ethereum.db.storage.ChainWeightStorage
 import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.RawNodeRead
 import com.chipprbots.ethereum.db.storage.ReceiptStorage
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.network.NetworkMetrics
@@ -522,6 +523,8 @@ class BackgroundAuditSpec
     val leaf = n.s.put(accountLeaf(1, accountBytes(codeHash = Some(codeHash))))
     val root = n.s.put(branch(1 -> leaf))
     n.head(10, root)
+    val before = PathStateTestKit.allRows(n.s.rows)
+    before._1 should have size 2
     val audit = n.spawn()
 
     val fetch = n.fetches.receiveMessage()
@@ -531,7 +534,7 @@ class BackgroundAuditSpec
 
     n.awaitBackoff(audit).counters.repaired shouldBe 1
     n.s.code.get(codeHash) shouldBe Some(code)
-    withClue("no row was written: ")(n.s.allNodes(root).map(_._2) shouldBe Vector(root, leaf))
+    withClue("no row was written: ")(PathStateTestKit.allRows(n.s.rows) shouldBe before)
   }
 
   it should "count the holes past its bound, leave them to the next pass, and not end clean" taggedAs UnitTest in {
