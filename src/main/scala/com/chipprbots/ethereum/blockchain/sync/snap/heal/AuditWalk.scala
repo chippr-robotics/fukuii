@@ -86,17 +86,14 @@ final case class AuditHole(
     isCode: Boolean = false
 )
 
-/** What the walk reads. None of it writes, and a store's [[nodes]] gives one result per entry whatever the others hold.
-  */
+/** What the walk reads. None of it writes. */
 trait AuditReader:
-  def nodes(hashes: Seq[ByteString]): Seq[RawNodeRead]
 
-  /** The entries at `requests`, a position and the hash the walk expects there, one result each. The hash store has one
-    * entry per hash and so ignores the position (this default, which is what every reader had before the position
-    * store). A position store reads the row at the position, directly and with no cache in between, and judges nothing:
-    * the walk does that, keccak first (spec 018 data-model 6.5, 9).
+  /** The entries at `requests`, a position and the hash the walk expects there, one result each whatever the others
+    * hold. The row is read at the position, directly and with no cache in between, and nothing is judged: the walk does
+    * that, keccak first (spec 018 data-model 6.5, 9).
     */
-  def nodesAt(requests: Seq[(AuditPosition, ByteString)]): Seq[RawNodeRead] = nodes(requests.map(_._2))
+  def nodesAt(requests: Seq[(AuditPosition, ByteString)]): Seq[RawNodeRead]
   def codes(hashes: Seq[ByteString]): Seq[Option[ByteString]]
   def head(): Option[AuditHead]
 

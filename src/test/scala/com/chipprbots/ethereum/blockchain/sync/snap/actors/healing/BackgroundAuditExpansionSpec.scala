@@ -82,7 +82,7 @@ class BackgroundAuditExpansionSpec extends AnyFlatSpec with Matchers:
   private def auditWalk(store: TestMptStorage): Seq[(Seq[ByteString], ByteString)] =
     val head = AuditHead(1, ByteString(root.hash), 0)
     val reader = new AuditReader:
-      def nodes(hashes: Seq[ByteString]): Seq[RawNodeRead] = store.rawNodes(hashes)
+      def nodesAt(requests: Seq[(AuditPosition, ByteString)]): Seq[RawNodeRead] = store.rawNodes(requests.map(_._2))
       def codes(hashes: Seq[ByteString]): Seq[Option[ByteString]] = hashes.map(_ => None)
       def head(): Option[AuditHead] = Some(AuditHead(1, ByteString(root.hash), 0))
     var stack = Vector(AuditFrame(AuditPosition.AccountRoot, Some(ByteString(root.hash))))

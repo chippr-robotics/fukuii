@@ -1028,6 +1028,10 @@ publish reached it: the healed-node flush buffer and its tickets, the corrupt-en
      `BlockImporter` and `RegularSync`): **deleted (2026-12-26, part 4b-2)**. On a node its hash reads never ran: a hole
      with no position is a state fault before it reaches the importer (`ConsensusAdapter`, `HeldStateIncomplete`), and one
      with a position is not looked for. A hole that names none is asked of nobody and backs off, as before.
+   - **The background audit, the recovery scan, the genesis load, the checkpoint import and test mode** read and write by
+     position only (2026-12-26, part 4b-2). The hash-scheme fault tool `HoleInjectionTool` went with them;
+     `StateFaultInjection` is the one for the unified layout. The hash fallbacks of `BlockchainReader` and `Blockchain`
+     go in part 4b-3, with the hash storages.
    - **`SyncController`'s recovery phase**, with its arms for `RegularSyncStuck` and `MissingCodeNeedsBulkRecovery`,
      which nothing sends now, and its other `!onTheGuard` arms: B-396 decides the phase, and the arms go with T283.
    - **`StateValidator`**: until T281, for `RecoveryScannersPositionSpec`, which compares the position scans with it.
