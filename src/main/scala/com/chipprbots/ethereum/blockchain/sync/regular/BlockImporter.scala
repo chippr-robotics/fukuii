@@ -1692,8 +1692,10 @@ final private class BlockImporterLogic(
                 val failedBlock = notImportedBlocks.head
                 val parentStateRoot =
                   try
-                    Option(blockchainReader.getBlockHeaderByHash(failedBlock.header.parentHash)).flatten
-                      .map(_.stateRoot.value)
+                    rootBesideTheHead(e.hash).orElse(
+                      Option(blockchainReader.getBlockHeaderByHash(failedBlock.header.parentHash)).flatten
+                        .map(_.stateRoot.value)
+                    )
                   catch
                     case ex: Exception =>
                       log.warning("Failed to get parent state root during code recovery: {}", ex.getMessage); None
@@ -2171,12 +2173,15 @@ final private class BlockImporterLogic(
     val node = nodes.head
     val hash = kec256(node)
     log.info("Saving late-arriving fetched state node {}", ByteStringUtils.hash2string(hash))
-    // repairFetched, not a blind upsert (#1692): a node already there and valid is left as it is.
+    val beside = fetchedBesideTheHead
+    val codeBeside = beside.exists(hole => hole.reason.hash == hash && hole.reason.isInstanceOf[MissingCodeException])
+    // repairFetched, not a blind upsert (#1692): a node already there and valid is left as it is. Code a branch waits
+    // for is written before the branch is tried again, and code that is not written is not taken as there (B-1219).
     val outcome =
-      try repairFetched(hash, node)
+      try if codeBeside then Some(evmCodeStorage.repairCode(hash, node)) else repairFetched(hash, node)
       catch
         // the store takes no write now: nothing waits for the node, and the next import meets the hole, or that fault
-        case fault: StateFault =>
+        case NonFatal(fault) if codeBeside || fault.isInstanceOf[StateFault] =>
           log.warning(
             "Late-arriving state node {} not written: {}",
             ByteStringUtils.hash2string(hash),
@@ -2184,7 +2189,7 @@ final private class BlockImporterLogic(
           )
           Some(RepairOutcome.NotReached)
     outcome.foreach(o => log.debug("Late-arriving state node {}: {}", ByteStringUtils.hash2string(hash), o))
-    fetchedBesideTheHead.filter(_.reason.hash == hash).foreach { hole =>
+    beside.filter(_.reason.hash == hash).foreach { hole =>
       if outcome.exists(BlockImporter.declined) then notFilledBesideTheHead(hole)
       else
         pendingStateNodeHash = None
@@ -2192,9 +2197,10 @@ final private class BlockImporterLogic(
         branchesToRetry = branchesToRetry.filterNot(_.head.hash == hole.branch.head.hash) :+ hole.branch
         selfRef ! PickBlocks
     }
-    // Also save as contract code in case this was a bytecode fetch
-    try evmCodeStorage.put(hash, node).commit()
-    catch case _: Exception => ()
+    // Also save as contract code in case this was a bytecode fetch; not what comes in place of what a branch waits for
+    if !codeBeside && beside.forall(_.reason.hash == hash) then
+      try evmCodeStorage.put(hash, node).commit()
+      catch case _: Exception => ()
 
   /** Writes a state node the fetcher brought, and says what the store made of it. None where nothing is written: a code
     * fetch, which is stored by the caller under its hash, or a node fetched for no position.

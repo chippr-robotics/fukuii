@@ -33,6 +33,7 @@ import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
 import com.chipprbots.ethereum.consensus.engine.DesignatedHead
 import com.chipprbots.ethereum.crypto.*
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.RepairOutcome
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
@@ -42,12 +43,16 @@ import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
 import com.chipprbots.ethereum.db.storage.pathstate.PositionKey
 import com.chipprbots.ethereum.db.storage.pathstate.StateMove
 import com.chipprbots.ethereum.domain.*
+import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields
+import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefEmpty
 import com.chipprbots.ethereum.ledger.BranchResolution
 import com.chipprbots.ethereum.mpt.HexPrefix
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingStorageNodeException
 import com.chipprbots.ethereum.mpt.PositionTestKit.RawTrieWalk
 import com.chipprbots.ethereum.network.PeerId
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.BlockchainConfig
+import com.chipprbots.ethereum.utils.Config
 
 /** A node missing from the state on disk, met while a heavier side branch is executed beside the head (B-1184): it is
   * fetched by its position, written there once, and the branch is adopted; and where no peer serves it, the escalation
@@ -604,6 +609,25 @@ object SideBranchHoleSpec:
   val ReadSlot: UInt256 = UInt256(2)
   val OtherSlot: UInt256 = UInt256(1)
 
+  /** An account of the genesis with this code. */
+  final case class Contract(at: Address, code: ByteString):
+    val codeHash: ByteString = ByteString(kec256(code.toArray))
+  private def contract(at: Int, code: String): Contract = Contract(Address(at), ByteString(Hex.decode(code)))
+  private val readerHex = Hex.toHexString(Reader.bytes.toArray)
+
+  // one for each way to another account's code (SideBranchCodeSpec): what each does with the reader
+  val LoadsSizeOf: Contract = contract(0x5104e, s"73${readerHex}3b5000")
+  val LoadsCodeOf: Contract = contract(0x5104f, s"60206000600073${readerHex}3c00")
+  val LoadsHashOf: Contract = contract(0x51050, s"73${readerHex}3f5000")
+  val CallsIt: Contract = contract(0x51051, s"6000600060006000600073${readerHex}61fffff15000")
+
+  /** An account whose code is the EIP-7702 delegation to the reader. */
+  val Delegated: Contract = contract(0x51052, s"ef0100$readerHex")
+
+  /** Code a block deploys, and the init code that does: `PUSH2 5b00; PUSH1 0; MSTORE; PUSH1 2; PUSH1 30; RETURN`. */
+  val DeployedCode: ByteString = ByteString(Hex.decode("5b00"))
+  private val DeployingCode: ByteString = ByteString(Hex.decode("615b006000526002601ef3"))
+
   private val Genesis: GenesisData = GenesisData(
     nonce = ByteString(new Array[Byte](8)),
     mixHash = None,
@@ -623,6 +647,8 @@ object SideBranchHoleSpec:
         None,
         Some(Map(OtherSlot -> UInt256(0x11), ReadSlot -> UInt256(0x22)))
       )
+    ) ++ Seq(LoadsSizeOf, LoadsCodeOf, LoadsHashOf, CallsIt, Delegated).map(account =>
+      Hex.toHexString(account.at.bytes.toArray) -> GenesisAccount(None, UInt256.Zero, Some(account.code), None, None)
     )
   )
 
@@ -633,12 +659,15 @@ object SideBranchHoleSpec:
     case Reads
     case Writes(value: Int)
     case LeavesItAlone
+    case Calls(to: Address)
+    case Deploys
 
   /** A row taken off the disk, and the node it held. */
   final case class Hole(position: PositionKey, node: ByteString):
     val hash: ByteString = ByteString(kec256(node.toArray))
 
-  abstract class Host(source: EphemDataSource) extends EphemBlockchainTestSetup:
+  abstract class Host(source: EphemDataSource, rules: BlockchainConfig) extends EphemBlockchainTestSetup:
+    implicit override lazy val blockchainConfig: BlockchainConfig = rules
     override protected def seedDatabase(dataSource: EphemDataSource): Unit = dataSource.storage = source.storage
 
     val genesis: Block =
@@ -649,7 +678,10 @@ object SideBranchHoleSpec:
       blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, 0).get
 
   /** Seals blocks by executing them apart from any node's import. */
-  final class Oracle extends Host(EphemDataSource()):
+  final class Oracle(
+      rules: BlockchainConfig = Config.blockchains.blockchainConfig,
+      fields: HeaderExtraFields = HefEmpty
+  ) extends Host(EphemDataSource(), rules):
     scratchTheHeldState()
 
     def extend(parent: Block, count: Int): List[Block] =
@@ -677,10 +709,16 @@ object SideBranchHoleSpec:
           nonce = parent.number.value,
           gasPrice = GasPrice(1),
           gasLimit = GasAmount(100000),
-          receivingAddress = if does == Does.LeavesItAlone then Address(0xdead) else Reader,
+          receivingAddress = does match
+            case Does.LeavesItAlone => Some(Address(0xdead))
+            case Does.Calls(to)     => Some(to)
+            case Does.Deploys       => None
+            case _                  => Some(Reader)
+          ,
           value = 0,
           payload = does match
             case Does.Writes(value) => UInt256(value).bytes
+            case Does.Deploys       => DeployingCode
             case _                  => ByteString.empty
         ),
         SenderKeyPair,
@@ -694,7 +732,8 @@ object SideBranchHoleSpec:
         extraData = ByteString(tag),
         beneficiary = miner.bytes,
         gasLimit = GasAmount(1000000),
-        gasUsed = GasAmount.Zero
+        gasUsed = GasAmount.Zero,
+        extraFields = fields
       )
       val block = Block(template, BlockBody(Seq(call), Nil))
       sealer.executeBlockNoValidation(block) match
@@ -705,8 +744,13 @@ object SideBranchHoleSpec:
         case Left(error) => throw new IllegalStateException(s"block ${template.number} could not be sealed: $error")
 
   /** The node under test, over what `from` holds: a fresh datadir, or another node's, as after a restart. */
-  final class Node(from: EphemDataSource, redownloads: Boolean = true) extends Host(from) with TestSyncConfig:
-    override lazy val syncConfig: com.chipprbots.ethereum.utils.Config.SyncConfig =
+  class Node(
+      from: EphemDataSource,
+      redownloads: Boolean = true,
+      rules: BlockchainConfig = Config.blockchains.blockchainConfig
+  ) extends Host(from, rules)
+      with TestSyncConfig:
+    override lazy val syncConfig: Config.SyncConfig =
       defaultSyncConfig.copy(
         redownloadMissingStateNodes = redownloads,
         maxQueuedBlockNumberAhead = 100,
@@ -771,6 +815,11 @@ object SideBranchHoleSpec:
       )
       require(PathStateTestKit.allRows(rows) == expected, s"the disk is not the state of block ${block.number}")
 
+    def codes: EvmCodeStorage = storagesInstance.storages.evmCodeStorage
+
+    /** The code store the importer writes to. */
+    protected def importersCode: EvmCodeStorage = codes
+
     private lazy val testKit: ActorTestKit = ActorTestKit()
     private given ActorSystem = testKit.system.classicSystem
     lazy val fetcher: TestProbe = TestProbe()
@@ -820,7 +869,7 @@ object SideBranchHoleSpec:
             consensusAdapter,
             blockchainReader,
             blockchainWriter,
-            storagesInstance.storages.evmCodeStorage,
+            importersCode,
             new BranchResolution(blockchainReader),
             syncConfig,
             TestProbe().ref.toTyped[com.chipprbots.ethereum.ommers.OmmersPool.Command],
