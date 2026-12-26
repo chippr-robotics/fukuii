@@ -245,7 +245,9 @@ class EngineApiNewPayloadV5Spec extends AnyWordSpec with Matchers:
         "blockAccessList" -> JString("c0"), // no 0x
         "blockAccessList" -> JString("0xzz"),
         "slotNumber" -> JString("0x10000000000000000"), // 2^64
-        "slotNumber" -> JString("0x")
+        "slotNumber" -> JString("0x"),
+        "slotNumber" -> JString("0x00"), // leading zero
+        "slotNumber" -> JInt(1) // a JSON number is not a QUANTITY
       )
       malformed.foreach { case (key, value) =>
         val service = new RecordingService

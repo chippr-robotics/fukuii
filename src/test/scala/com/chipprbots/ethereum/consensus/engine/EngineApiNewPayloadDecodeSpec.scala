@@ -242,6 +242,38 @@ class EngineApiNewPayloadDecodeSpec extends AnyWordSpec with Matchers:
       refused(payload.updated("blockAccessList", JString("0xc")), "blockAccessList", "odd digits")
       refused(payload.updated("blockAccessList", JString("c0")), "blockAccessList", "no 0x")
       refused(payload.updated("slotNumber", JString("0x1" + "0" * 16)), "slotNumber", "2^64")
+      refused(payload.updated("slotNumber", JString("0x00")), "slotNumber", "leading zero")
+      refused(payload.updated("slotNumber", JInt(1)), "slotNumber", "a JSON number")
+      // the refusal names the field and does not repeat a value that can be megabytes
+      val (response, _) = send(payload.updated("blockAccessList", JString("0x" + "c0" * 4096 + "c")))
+      response.error.map(_.message.length).getOrElse(0) should be < 200
+    }
+
+    "take an explicit null for an optional field as its absence" taggedAs (UnitTest, ConsensusTest) in {
+      // hive marshals `withdrawals` on every call, so engine_newPayloadV1 arrives with "withdrawals": null
+      val received = new AtomicReference[Option[ExecutionPayload]](None)
+      val service = new EngineApiService(null, null, null, null, None)(using null, null):
+        override def newPayload(payload: ExecutionPayload): IO[PayloadStatusV1] =
+          received.set(Some(payload))
+          IO.pure(PayloadStatusV1(PayloadStatus.Syncing, latestValidHash = None, validationError = None))
+      val paris = payload
+        .without("blobGasUsed")
+        .without("excessBlobGas")
+        .updated("withdrawals", JNull)
+        .updated("timestamp", JString("0x" + (EngineTestChain.ShanghaiTimestamp - 1).toHexString))
+      val v1 = new EngineApiController(service, None, EngineTestChain.config)
+        .handleRequest(JsonRpcRequest("2.0", "engine_newPayloadV1", Some(JArray(List(JObject(paris)))), Some(JInt(7))))
+        .unsafeRunSync()
+      withClue(s"error=${v1.error}: ")(v1.error shouldBe None)
+      received.get().map(_.withdrawals) shouldBe Some(None)
+
+      // on V3 a null blob gas field decodes, and it is the version check that refuses the call
+      Seq("blobGasUsed", "excessBlobGas").foreach { key =>
+        val (response, reached) = send(payload.updated(key, JNull))
+        response.error.map(_.code) shouldBe Some(-32602)
+        response.error.map(_.message).getOrElse("") should include("requires blobGasUsed and excessBlobGas")
+        reached shouldBe None
+      }
     }
 
     "refuse a first parameter that is not an object" taggedAs (UnitTest, ConsensusTest) in {

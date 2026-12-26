@@ -137,15 +137,17 @@ class EngineApiController(
     val params = request.params.map(_.arr).getOrElse(Nil)
     params.headOption match
       case Some(payloadJson: JObject) =>
-        // A payload object that does not match its structure is -32602 (B-1198): execution-apis cancun.md
-        // (engine_newPayloadV3, inherited by V4 and V5; shanghai.md for V2) says the fields "MUST strictly match" it,
-        // and go-ethereum decodes the object before any version check. INVALID is for a well-formed payload that
+        // A payload object that does not match its structure is -32602 (B-1198). execution-apis cancun.md,
+        // engine_newPayloadV3 (inherited by V4 and V5): -32602 unless the structure "strictly matches the expected
+        // one". For V1 and V2 the specs say less; there the rule is go-ethereum's, which decodes the object before
+        // any version check and answers -32602 when it does not decode. INVALID is for a well-formed payload that
         // fails validation, and comes from the service: bytes that are not a transaction, extraData above 32 bytes, a
         // bloom that is not 256 bytes, an undecodable block access list.
         //
-        // This answered INVALID "malformed payload" from PR #1024 on, on the belief that hive's engine-withdrawals and
-        // modified-payload tests needed it. They do not: hive builds every payload from typed structs, so it cannot
-        // send an object that fails to decode, and its INVALID cases are well-formed payloads the service judges.
+        // This answered INVALID "malformed payload" before, on the belief that hive's engine-withdrawals and
+        // modified-payload tests needed it. hive's engine simulator builds every payload from typed structs, so it
+        // cannot send an object that fails to decode, and its INVALID cases are well-formed payloads the service
+        // judges.
         val payloadOpt = scala.util.Try(decodeExecutionPayload(payloadJson)).toEither
         payloadOpt match
           case Left(ex) =>
@@ -766,7 +768,7 @@ class EngineApiController(
       // The BAL's RLP is only decoded later, by the service, so that an undecodable list is an INVALID payload and
       // not a params error.
       blockAccessList = EngineApiController.optionalData(fields, "blockAccessList"),
-      slotNumber = EngineApiController.optionalUint64(fields, "slotNumber")
+      slotNumber = optionalQuantity(fields, "slotNumber", MaxUint64)
     )
 
   private def decodeWithdrawal(json: JObject): Withdrawal =
@@ -909,7 +911,8 @@ object EngineApiController:
     fields.get(key) match
       case None | Some(JNull)            => None
       case Some(JString(s)) if isData(s) => Some(ByteString(org.bouncycastle.util.encoders.Hex.decode(s.drop(2))))
-      case Some(other)                   => throw new IllegalArgumentException(s"$key: not DATA ($other)")
+      // the value is not repeated: a block access list can be megabytes, and this text goes to the log and the caller
+      case Some(_) => throw new IllegalArgumentException(s"$key: not DATA")
 
   /** An optional QUANTITY of at most 64 bits (e.g. `slotNumber`): None when absent or null; out of range or not a
     * quantity throws, as for [[optionalData]].
@@ -928,7 +931,8 @@ object EngineApiController:
   private val MaxUint256: BigInt = (BigInt(1) << 256) - 1
 
   /** `s` is a QUANTITY as go-ethereum's hexutil reads one: `0x` (or `0X`), at least one hex digit, and no leading zero
-    * except in zero itself.
+    * except in zero itself. One difference: go-ethereum reads the empty string as zero (and as empty DATA); here it is
+    * refused, as a value with no prefix.
     */
   private def isQuantity(s: String): Boolean =
     s.length > 2 && (s.startsWith("0x") || s.startsWith("0X")) && s.drop(2).forall(isHexDigit) &&
@@ -979,6 +983,9 @@ object EngineApiController:
 
   /** The payload's `withdrawals`: None when absent or null (which the version checks then judge), else a list of
     * WithdrawalV1 objects, each field required and of its type.
+    *
+    * Stricter than go-ethereum on purpose: it decodes a null entry and answers INVALID ("nil withdrawal at index i"),
+    * and reads a missing field of a withdrawal as zero. Both are -32602 here: the list does not match its structure.
     */
   private[engine] def payloadWithdrawals(fields: Map[String, JValue]): Option[Seq[Withdrawal]] =
     fields.get("withdrawals") match
