@@ -447,6 +447,44 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
       (status.validationError.getOrElse("") should not).include("extradata")
   }
 
+  // B-1189. go-ethereum's ExecutableDataToBlock: "invalid logsBloom length: %v", checked right after extraData and
+  // before the versioned hashes, answered through api.invalid(err, nil).
+  "EngineApiService.newPayload logsBloom length" should {
+
+    def bloom(length: Int): ByteString = ByteString(new Array[Byte](length))
+
+    "refuse a bloom that is not 256 bytes with INVALID and a null latestValidHash, and record nothing" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new EtcSetup:
+      val block: Block = buildBlock1(GenesisGasLimit)
+      for length <- Seq(255, 257, 0) do
+        val status: PayloadStatusV1 =
+          engineApi.newPayload(blockToPayload(block).copy(logsBloom = bloom(length))).unsafeRunSync()
+        withClue(s"$length bytes: ") {
+          status.status shouldBe Invalid
+          status.latestValidHash shouldBe None
+          status.validationError shouldBe Some(s"invalid logsBloom length: $length")
+        }
+      engineApi.invalidBlocksSnapshot shouldBe empty
+      blockchainReader.getBlockHeaderByHash(block.header.hash) shouldBe None
+      // the control: the same payload with its own bloom
+      engineApi.newPayload(blockToPayload(block)).unsafeRunSync().status shouldBe Valid
+
+    "report extraData before the bloom, and the bloom before the versioned hashes" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new EtcSetup:
+      val payload: ExecutionPayload = blockToPayload(buildBlock1(GenesisGasLimit)).copy(logsBloom = bloom(255))
+      val both: PayloadStatusV1 =
+        engineApi.newPayload(payload.copy(extraData = ByteString(new Array[Byte](33)))).unsafeRunSync()
+      both.validationError.getOrElse("") should include("invalid extradata length: 33")
+      val withHashes: PayloadStatusV1 = engineApi
+        .newPayload(payload.copy(expectedBlobVersionedHashes = Some(Seq(ByteString(new Array[Byte](32))))))
+        .unsafeRunSync()
+      withHashes.validationError shouldBe Some("invalid logsBloom length: 255")
+  }
+
   // The producer half. Shipping the validator half alone is the asymmetry that caused the
   // original removal: a builder that kept the raw parent gas limit at the activation block
   // would emit payloads its own newPayload round-trip rejects.

@@ -234,7 +234,9 @@ class EngineApiNewPayloadV5Spec extends AnyWordSpec with Matchers:
       }
     }
 
-    "answer a malformed blockAccessList or slotNumber as a malformed payload: INVALID, latestValidHash null" taggedAs (
+    // A payload object that does not match its structure is a params error (execution-apis cancun.md, inherited by V5;
+    // B-1198). This pinned INVALID with a null latestValidHash until then.
+    "answer a malformed blockAccessList or slotNumber -32602, before the service" taggedAs (
       UnitTest,
       ConsensusTest
     ) in {
@@ -243,15 +245,17 @@ class EngineApiNewPayloadV5Spec extends AnyWordSpec with Matchers:
         "blockAccessList" -> JString("c0"), // no 0x
         "blockAccessList" -> JString("0xzz"),
         "slotNumber" -> JString("0x10000000000000000"), // 2^64
-        "slotNumber" -> JString("0x")
+        "slotNumber" -> JString("0x"),
+        "slotNumber" -> JString("0x00"), // leading zero
+        "slotNumber" -> JInt(1) // a JSON number is not a QUANTITY
       )
       malformed.foreach { case (key, value) =>
         val service = new RecordingService
         val response = call("engine_newPayloadV5", params(v4Fields(AmsterdamTs).updated(key, value)), service)
         withClue(s"$key=$value") {
-          response.error shouldBe None
-          status(response) shouldBe Some("INVALID")
-          response.result.map(_ \ "latestValidHash") shouldBe Some(JNull)
+          response.error.map(_.code) shouldBe Some(-32602)
+          response.error.map(_.message).getOrElse("") should include(key)
+          response.result shouldBe None
           service.received.get shouldBe None
         }
       }

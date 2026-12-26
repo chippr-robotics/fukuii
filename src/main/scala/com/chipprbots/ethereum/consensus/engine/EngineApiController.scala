@@ -137,28 +137,27 @@ class EngineApiController(
     val params = request.params.map(_.arr).getOrElse(Nil)
     params.headOption match
       case Some(payloadJson: JObject) =>
-        // Per Engine API spec, newPayload* must never raise a JSON-RPC error on a malformed or
-        // deliberately-invalid payload; it must return a PayloadStatus with status=INVALID and
-        // validationError describing the problem. hive's engine-withdrawals and engine-api
-        // modified-payload tests rely on this.
+        // A payload object that does not match its structure is -32602 (B-1198). execution-apis cancun.md,
+        // engine_newPayloadV3 (inherited by V4 and V5): -32602 unless the structure "strictly matches the expected
+        // one". For V1 and V2 the specs say less; there the rule is go-ethereum's, which decodes the object before
+        // any version check and answers -32602 when it does not decode. INVALID is for a well-formed payload that
+        // fails validation, and comes from the service: bytes that are not a transaction, extraData above 32 bytes, a
+        // bloom that is not 256 bytes, an undecodable block access list.
+        //
+        // This answered INVALID "malformed payload" before, on the belief that hive's engine-withdrawals and
+        // modified-payload tests needed it. hive's engine simulator builds every payload from typed structs, so it
+        // cannot send an object that fails to decode, and its INVALID cases are well-formed payloads the service
+        // judges.
         val payloadOpt = scala.util.Try(decodeExecutionPayload(payloadJson)).toEither
         payloadOpt match
           case Left(ex) =>
             val msg = Option(ex.getMessage).getOrElse(ex.getClass.getSimpleName)
-            log.warn("[ENGINE-API] newPayload v{} decode failure: {}", version, msg)
+            log.warn("[ENGINE-API] newPayload v{} payload does not decode: {}", version, msg)
             IO.pure(
               JsonRpcResponse(
                 "2.0",
-                Some(
-                  encodePayloadStatus(
-                    PayloadStatusV1(
-                      PayloadStatus.Invalid,
-                      latestValidHash = None,
-                      validationError = Some(s"malformed payload: $msg")
-                    )
-                  )
-                ),
                 None,
+                Some(JsonRpcError(EngineApiController.InvalidParamsCode, s"invalid argument 0: $msg", None)),
                 reqId(request)
               )
             )
@@ -735,38 +734,41 @@ class EngineApiController(
 
   private def byteStringToHex(bs: ByteString): String = "0x" + bs.map("%02x".format(_)).mkString
 
+  /** The execution payload object of engine_newPayloadV1..V5, read strictly (B-1198, B-1189): every required field
+    * present, hashes of 32 bytes and the fee recipient of 20, canonical QUANTITYs within their type, every array
+    * element of its type. Anything else throws, and the caller answers -32602. See the readers in the companion.
+    *
+    * `logsBloom` and `extraData` are DATA of any length here, as in go-ethereum's `ExecutableData`: their lengths are
+    * the service's to judge (INVALID). The payload attributes of forkchoiceUpdated have their own, older readers.
+    */
   private def decodeExecutionPayload(json: JObject): ExecutionPayload =
+    import EngineApiController.{requiredData, requiredQuantity, optionalQuantity, MaxUint64, MaxUint256}
     val fields = json.obj.toMap
     ExecutionPayload(
-      parentHash = hexToByteString(extractString(fields, "parentHash")),
-      feeRecipient = Address(extractString(fields, "feeRecipient")),
-      stateRoot = hexToByteString(extractString(fields, "stateRoot")),
-      receiptsRoot = hexToByteString(extractString(fields, "receiptsRoot")),
-      logsBloom = hexToByteString(extractString(fields, "logsBloom")),
-      prevRandao = hexToByteString(extractString(fields, "prevRandao")),
-      blockNumber = extractQuantity(fields, "blockNumber"),
-      gasLimit = extractQuantity(fields, "gasLimit"),
-      gasUsed = extractQuantity(fields, "gasUsed"),
-      timestamp = extractQuantity(fields, "timestamp").toLong,
-      extraData = hexToByteString(extractString(fields, "extraData")),
-      baseFeePerGas = extractQuantity(fields, "baseFeePerGas"),
-      blockHash = hexToByteString(extractString(fields, "blockHash")),
-      transactions = fields
-        .get("transactions")
-        .collect { case JArray(items) =>
-          items.collect { case JString(hex) => hexToByteString(hex) }
-        }
-        .getOrElse(Seq.empty),
-      withdrawals = fields.get("withdrawals").collect { case JArray(items) =>
-        items.collect { case obj: JObject => decodeWithdrawal(obj) }
-      },
-      blobGasUsed = fields.get("blobGasUsed").collect { case JString(hex) => BigInt(hex.stripPrefix("0x"), 16) },
-      excessBlobGas = fields.get("excessBlobGas").collect { case JString(hex) => BigInt(hex.stripPrefix("0x"), 16) },
+      parentHash = requiredData(fields, "parentHash", Some(32)),
+      feeRecipient = Address(requiredData(fields, "feeRecipient", Some(20))),
+      stateRoot = requiredData(fields, "stateRoot", Some(32)),
+      receiptsRoot = requiredData(fields, "receiptsRoot", Some(32)),
+      logsBloom = requiredData(fields, "logsBloom"),
+      prevRandao = requiredData(fields, "prevRandao", Some(32)),
+      blockNumber = requiredQuantity(fields, "blockNumber", MaxUint64),
+      gasLimit = requiredQuantity(fields, "gasLimit", MaxUint64),
+      gasUsed = requiredQuantity(fields, "gasUsed", MaxUint64),
+      // go-ethereum's timestamp is a uint64; here it is a signed 64-bit value, and one from 2^63 on would read as
+      // negative, that is, as before every fork. No chain reaches it.
+      timestamp = requiredQuantity(fields, "timestamp", BigInt(Long.MaxValue)).toLong,
+      extraData = requiredData(fields, "extraData"),
+      baseFeePerGas = requiredQuantity(fields, "baseFeePerGas", MaxUint256),
+      blockHash = requiredData(fields, "blockHash", Some(32)),
+      transactions = EngineApiController.payloadTransactions(fields),
+      withdrawals = EngineApiController.payloadWithdrawals(fields),
+      blobGasUsed = optionalQuantity(fields, "blobGasUsed", MaxUint64),
+      excessBlobGas = optionalQuantity(fields, "excessBlobGas", MaxUint64),
       // ExecutionPayloadV4 (Amsterdam). Absent and null both read as None, which engine_newPayloadV5 answers -32602.
-      // A present value must be well-formed DATA / QUANTITY; the BAL's RLP is only decoded later, by the service,
-      // so that an undecodable list is an INVALID payload and not a params error.
+      // The BAL's RLP is only decoded later, by the service, so that an undecodable list is an INVALID payload and
+      // not a params error.
       blockAccessList = EngineApiController.optionalData(fields, "blockAccessList"),
-      slotNumber = EngineApiController.optionalUint64(fields, "slotNumber")
+      slotNumber = optionalQuantity(fields, "slotNumber", MaxUint64)
     )
 
   private def decodeWithdrawal(json: JObject): Withdrawal =
@@ -909,7 +911,8 @@ object EngineApiController:
     fields.get(key) match
       case None | Some(JNull)            => None
       case Some(JString(s)) if isData(s) => Some(ByteString(org.bouncycastle.util.encoders.Hex.decode(s.drop(2))))
-      case Some(other)                   => throw new IllegalArgumentException(s"$key: not DATA ($other)")
+      // the value is not repeated: a block access list can be megabytes, and this text goes to the log and the caller
+      case Some(_) => throw new IllegalArgumentException(s"$key: not DATA")
 
   /** An optional QUANTITY of at most 64 bits (e.g. `slotNumber`): None when absent or null; out of range or not a
     * quantity throws, as for [[optionalData]].
@@ -924,6 +927,84 @@ object EngineApiController:
       case Some(other)   => throw new IllegalArgumentException(s"$key: not a QUANTITY ($other)")
     value.foreach(v => require(v >= 0 && v <= MaxUint64, s"$key: $v does not fit 64 bits"))
     value
+
+  private val MaxUint256: BigInt = (BigInt(1) << 256) - 1
+
+  /** `s` is a QUANTITY as go-ethereum's hexutil reads one: `0x` (or `0X`), at least one hex digit, and no leading zero
+    * except in zero itself. One difference: go-ethereum reads the empty string as zero (and as empty DATA); here it is
+    * refused, as a value with no prefix.
+    */
+  private def isQuantity(s: String): Boolean =
+    s.length > 2 && (s.startsWith("0x") || s.startsWith("0X")) && s.drop(2).forall(isHexDigit) &&
+      (s.length == 3 || s.charAt(2) != '0')
+
+  private def refuse(what: String): Nothing = throw new IllegalArgumentException(what)
+
+  /** A required DATA field, of `bytes` bytes when given. Absent, null, not a string or not well-formed DATA throws. The
+    * messages name the field and never repeat the value, which is the caller's and of any size.
+    */
+  private[engine] def requiredData(fields: Map[String, JValue], key: String, bytes: Option[Int] = None): ByteString =
+    fields.get(key) match
+      case None | Some(JNull)                   => refuse(s"$key: missing")
+      case Some(JString(s)) if isData(s, bytes) => ByteString(org.bouncycastle.util.encoders.Hex.decode(s.drop(2)))
+      case Some(_)                              => refuse(s"$key: not DATA" + bytes.fold("")(n => s" of $n bytes"))
+
+  private def quantity(key: String, value: JValue, max: BigInt): BigInt = value match
+    case JString(s) if isQuantity(s) =>
+      // the digit count is bounded before the conversion, which is not linear in it (HexQuantityGuard)
+      val parsed = if s.length - 2 > 64 then max + 1 else BigInt(s.drop(2), 16)
+      if parsed > max then refuse(s"$key: does not fit ${max.bitLength} bits") else parsed
+    case _ => refuse(s"$key: not a QUANTITY")
+
+  /** A required QUANTITY of at most `max`: a string in canonical form. A JSON number is not one. */
+  private[engine] def requiredQuantity(fields: Map[String, JValue], key: String, max: BigInt): BigInt =
+    fields.get(key) match
+      case None | Some(JNull) => refuse(s"$key: missing")
+      case Some(value)        => quantity(key, value, max)
+
+  /** An optional QUANTITY of at most `max`: None when absent or null. */
+  private[engine] def optionalQuantity(fields: Map[String, JValue], key: String, max: BigInt): Option[BigInt] =
+    fields.get(key) match
+      case None | Some(JNull) => None
+      case Some(value)        => Some(quantity(key, value, max))
+
+  /** The payload's `transactions`: required, a list of DATA. An element of another type is not dropped (B-1198): the
+    * block hash is computed from this list, and `[null]` read as `[]` would hash as a block with no transactions.
+    */
+  private[engine] def payloadTransactions(fields: Map[String, JValue]): Seq[ByteString] =
+    fields.get("transactions") match
+      case None | Some(JNull) => refuse("transactions: missing")
+      case Some(JArray(items)) =>
+        items.zipWithIndex.map {
+          case (JString(s), _) if isData(s) => ByteString(org.bouncycastle.util.encoders.Hex.decode(s.drop(2)))
+          case (_, i)                       => refuse(s"transactions[$i]: not DATA")
+        }
+      case Some(_) => refuse("transactions: not a list")
+
+  /** The payload's `withdrawals`: None when absent or null (which the version checks then judge), else a list of
+    * WithdrawalV1 objects, each field required and of its type.
+    *
+    * Stricter than go-ethereum on purpose: it decodes a null entry and answers INVALID ("nil withdrawal at index i"),
+    * and reads a missing field of a withdrawal as zero. Both are -32602 here: the list does not match its structure.
+    */
+  private[engine] def payloadWithdrawals(fields: Map[String, JValue]): Option[Seq[Withdrawal]] =
+    fields.get("withdrawals") match
+      case None | Some(JNull) => None
+      case Some(JArray(items)) =>
+        Some(items.zipWithIndex.map {
+          case (JObject(entries), i) =>
+            val w = entries.toMap
+            val at = s"withdrawals[$i]."
+            def field(name: String): Map[String, JValue] = w.get(name).fold(Map.empty)(v => Map(at + name -> v))
+            Withdrawal(
+              index = requiredQuantity(field("index"), at + "index", MaxUint64),
+              validatorIndex = requiredQuantity(field("validatorIndex"), at + "validatorIndex", MaxUint64),
+              address = Address(requiredData(field("address"), at + "address", Some(20))),
+              amount = requiredQuantity(field("amount"), at + "amount", MaxUint64)
+            )
+          case (_, i) => refuse(s"withdrawals[$i]: not an object")
+        })
+      case Some(_) => refuse("withdrawals: not a list")
 
   /** Why the positional parameter at `index` is unusable, or None: absent or null is "nil" (execution-apis: "the `null`
     * value … MUST be treated as if the field or parameter is absent"), a value of another shape "is malformed".
