@@ -18,7 +18,6 @@ import com.chipprbots.ethereum.ObjectGenerators
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.*
-import com.chipprbots.ethereum.db.storage.pruning.BasicPruning
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MPTException
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.defaultByteArraySerializable
 import com.chipprbots.ethereum.proof.MptProofVerifier
@@ -28,8 +27,7 @@ import com.chipprbots.ethereum.testing.Tags.*
 class MerklePatriciaTrieSuite extends AnyFunSuite with ScalaCheckPropertyChecks with ObjectGenerators:
 
   val dataSource: EphemDataSource = EphemDataSource()
-  val (stateStorage, emptyNodeStorage, cachedNodeStorage) = StateStorage.createTestStateStorage(dataSource)
-  val emptyEphemNodeStorage: MptStorage = stateStorage.getBackingStorage(0)
+  val emptyEphemNodeStorage: MptStorage = StateStorage.getReadOnlyStorage(dataSource)
   val emptyMpt: MerklePatriciaTrie[Array[Byte], Array[Byte]] =
     MerklePatriciaTrie[Array[Byte], Array[Byte]](emptyEphemNodeStorage)
 
@@ -477,16 +475,14 @@ class MerklePatriciaTrieSuite extends AnyFunSuite with ScalaCheckPropertyChecks 
     * between the extension node key and the search key Case tested: BN: ['a'-> EN1, 'b'->EN2] EN1: [Key: 'aab', value:
     * ...otherBN...] EN2: [Key: 'b', value: ...otherBN...] <- Temporal extension node will be equal to this
     */
-  test("Creating temporal extension node already used in MPT doesn't cause missing node while pruning") {
+  test(
+    "Creating temporal extension node already used in MPT doesn't cause missing node where a replaced node is deleted"
+  ) {
     def decodeHexString(hexString: String): ByteString = ByteString(Hex.decode(hexString))
 
-    val pruningOffset = 10
-
-    val (stateStorage, _, cachedNodeStorage) =
-      StateStorage.createTestStateStorage(EphemDataSource(), BasicPruning(40))
-
-    val referenceCountBlock0 = stateStorage.getBackingStorage(0)
-    val emptyTrieAtBlock0 = MerklePatriciaTrie[ByteString, Int](referenceCountBlock0)
+    // Each node at its position, and a replaced one deleted at once
+    val storage = new PositionTestKit.PositionStore
+    val emptyTrieAtBlock0 = MerklePatriciaTrie[ByteString, Int](storage)
     val trieAtBlock0 = emptyTrieAtBlock0
       .put(decodeHexString("aaab"), 8)
       .put(decodeHexString("aaabaaaa"), 10)
@@ -494,14 +490,8 @@ class MerklePatriciaTrieSuite extends AnyFunSuite with ScalaCheckPropertyChecks 
       .put(decodeHexString("bbaaaa"), 10)
 
     // Insertion that generates the duplicated valid temporal extension node
-    val referenceCountBlock10 = stateStorage.getBackingStorage(10)
-    val trieAtBlock10 = MerklePatriciaTrie[ByteString, Int](trieAtBlock0.getRootHash, referenceCountBlock10)
+    val trieAtBlock10 = MerklePatriciaTrie[ByteString, Int](trieAtBlock0.getRootHash, storage)
       .put(decodeHexString("aaaa"), 6)
-
-    // Cause pruning of all nodes deleted in the previous inserts
-    // This previously caused the temporal extension node to be deleted, and as the temporal version was never inserted
-    // it's copy was deleted instead
-    (0 to (10 + pruningOffset + 1)).foreach(ReferenceCountNodeStorage.prune(_, cachedNodeStorage, inMemory = true))
 
     assert(trieAtBlock10.get(decodeHexString("aaab")).contains(8))
     assert(trieAtBlock10.get(decodeHexString("aaabaaaa")).contains(10))
@@ -515,32 +505,22 @@ class MerklePatriciaTrieSuite extends AnyFunSuite with ScalaCheckPropertyChecks 
     * leaf node key and the search key Case tested: BN: ['a'-> LN1, 'b'->LN2] LN1: [Key: 'b', value: ""] <- Temporal
     * leaf node will be equal to this LN2: [Key: 'bbb', value: ..large bytestring...]
     */
-  test("Creating temporal leaf node already used in MPT doesn't cause missing node while pruning") {
+  test("Creating temporal leaf node already used in MPT doesn't cause missing node where a replaced node is deleted") {
     def decodeHexString(hexString: String): ByteString = ByteString(Hex.decode(hexString))
 
     // Used so that the LeafNode is not stored encoded in it's parent, but directed to them through their hash (so it's
     // stored on the database)
     val largeByteString = ByteString((0 until 1000).map(_.toByte).toArray)
-    val pruningOffset = 10
-
-    val (stateStorage, _, cachedNodeStorage) =
-      StateStorage.createTestStateStorage(EphemDataSource(), BasicPruning(40))
-
-    val referenceCountBlock0 = stateStorage.getBackingStorage(0)
-    val emptyTrieAtBlock0 = MerklePatriciaTrie[ByteString, ByteString](referenceCountBlock0)
+    // Each node at its position, and a replaced one deleted at once
+    val storage = new PositionTestKit.PositionStore
+    val emptyTrieAtBlock0 = MerklePatriciaTrie[ByteString, ByteString](storage)
     val trieAtBlock0 = emptyTrieAtBlock0
       .put(decodeHexString("ab"), largeByteString)
       .put(decodeHexString("bbbb"), largeByteString)
 
     // Insertion that generates the duplicated valid temporal extension node
-    val referenceCountBlock10 = stateStorage.getBackingStorage(10)
-    val trieAtBlock10 = MerklePatriciaTrie[ByteString, ByteString](trieAtBlock0.getRootHash, referenceCountBlock10)
+    val trieAtBlock10 = MerklePatriciaTrie[ByteString, ByteString](trieAtBlock0.getRootHash, storage)
       .put(decodeHexString("bbba"), ByteString())
-
-    // Cause pruning of all nodes deleted in the previous inserts
-    // This previously caused the temporal leaf node to be deleted, and as the temporal version was never inserted it's
-    // copy was deleted instead
-    (0 to (10 + pruningOffset + 1)).foreach(ReferenceCountNodeStorage.prune(_, cachedNodeStorage, inMemory = true))
 
     assert(trieAtBlock10.get(decodeHexString("ab")).contains(largeByteString))
     assert(trieAtBlock10.get(decodeHexString("bbbb")).contains(largeByteString))
