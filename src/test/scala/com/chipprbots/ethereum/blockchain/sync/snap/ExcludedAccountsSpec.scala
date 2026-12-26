@@ -146,6 +146,18 @@ class ExcludedAccountsSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
 
     def serve(t: Trie): Unit = peer.serveFrom.set(Some(t.served))
 
+    /** Start serving `t`, and answer from it the one request the peer was sent while it served nothing.
+      *
+      * That request is taken off the probe before the peer starts serving. The peer is an actor of its own: a settled
+      * coordinator has sent the request, but the peer may not have handled it yet, and one it handles after it starts
+      * serving is answered from the trie and never reaches the probe (B-1194: a 30 s timeout on the probe in CI).
+      */
+    def serveAndAnswerTheWaiting(t: Trie): Unit =
+      val waiting = peer.manual.receiveMessages(1, 30.seconds)
+      serve(t)
+      peerAvailable()
+      waiting.foreach(peer.answerFrom(_, t.served))
+
     def onDisk(n: Placed): Boolean =
       readAtPath(pns, n).map(ByteString(_)).contains(n.encoded)
 
@@ -239,9 +251,7 @@ class ExcludedAccountsSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
         rig.seen() should not contain SNAPSyncController.StateHealingComplete
         rig.progress.hasExcluded shouldBe true
       }
-      rig.serve(rig.trie)
-      rig.peerAvailable()
-      rig.peer.manual.receiveMessages(1, 30.seconds).foreach(rig.peer.answerFrom(_, rig.trie.served))
+      rig.serveAndAnswerTheWaiting(rig.trie)
       rig.awaitComplete()
       withClue("the account was reached from the root: ")(rig.requested should contain(rig.trie("acct0").pathset))
       rig.trie.nodes.foreach(n => withClue(s"${n.label} on disk: ")(rig.onDisk(n) shouldBe true))
@@ -275,9 +285,7 @@ class ExcludedAccountsSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecL
       rig.seen() should not contain SNAPSyncController.StateHealingComplete
       rig.progress.hasExcluded shouldBe true
     }
-    rig.serve(rig.trie)
-    rig.peerAvailable()
-    rig.peer.manual.receiveMessages(1, 30.seconds).foreach(rig.peer.answerFrom(_, rig.trie.served))
+    rig.serveAndAnswerTheWaiting(rig.trie)
     rig.awaitComplete()
     withClue("the missing child was fetched, not assumed: ")(rig.onDisk(trie("s0b")) shouldBe true)
     trie.nodes.foreach(n => withClue(s"${n.label} on disk: ")(rig.onDisk(n) shouldBe true))
