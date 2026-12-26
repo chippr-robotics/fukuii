@@ -78,11 +78,11 @@ import com.chipprbots.ethereum.utils.FenceState
   * `RegularSync` / `PeersClient` / `PivotHeaderBootstrap`).
   *
   * Each former `context.become(stateX)` becomes a named `Behavior[Command]` factory method on `Impl`. Stored-sender
-  * slots (`healingServeRootRequester`, `recentRootRequester`) carry explicit `ActorRef[ReplyType]` fields. Timers
-  * (`PollRecoveryPeers`, recent-root / healing-serve-root timeouts, TD calibration) use a `TimerScheduler`.
-  * `PivotHeaderBootstrap` (now Typed) is spawned via `ctx.spawn`; the remaining Classic children are spawned via the
-  * Classic context's `actorOf`. `syncController` is now a Typed `ActorRef[Command]` in `NodeBuilder` and all JSON-RPC
-  * callers; the OQ-5 Classic ask path (sender retrieval via the Classic context) has been eliminated.
+  * slots (`healingServeRootRequester`) carry explicit `ActorRef[ReplyType]` fields. Timers (`PollRecoveryPeers`,
+  * recent-root / healing-serve-root timeouts, TD calibration) use a `TimerScheduler`. `PivotHeaderBootstrap` (now
+  * Typed) is spawned via `ctx.spawn`; the remaining Classic children are spawned via the Classic context's `actorOf`.
+  * `syncController` is now a Typed `ActorRef[Command]` in `NodeBuilder` and all JSON-RPC callers; the OQ-5 Classic ask
+  * path (sender retrieval via the Classic context) has been eliminated.
   */
 object SyncController:
 
@@ -308,10 +308,7 @@ object SyncController:
   case object GetProgress extends Command
 
   private case object PollRecoveryPeers extends Command
-  // Self-ping: the recovery recent-root header bootstrap for this generation took too long → decline the roll.
-  private case class RecentRootTimeout(generation: Int) extends Command
-  // spec 004 (Decoupled Heal Serve-Root) T012: self-ping for the HEALING serve-root header bootstrap. Distinct
-  // from RecentRootTimeout so the healing serve-root request never contends with storage recovery's requester.
+  // spec 004 (Decoupled Heal Serve-Root) T012: self-ping for the HEALING serve-root header bootstrap.
   private case class HealingServeRootTimeout(generation: Int) extends Command
 
   // Death-watch markers (replace Classic `context.watch` + `Terminated(ref)`). Each watched child gets a distinct
@@ -368,7 +365,6 @@ object SyncController:
   /** How long a pause waits for the stopped sync to go quiet before it gives up, answering nothing (spec 023 S5b-1). */
   val PauseQuiesceTimeout: FiniteDuration = FiniteDuration(5, java.util.concurrent.TimeUnit.MINUTES)
   private case class BytecodeRecoveryTerminated(ref: TypedActorRef[BytecodeRecoveryActor.Command]) extends Command
-  private case class StorageRecoveryTerminated(ref: TypedActorRef[StorageRecoveryActor.Command]) extends Command
 
   // ── Phase 2 (ROOT-b): wrappers for heterogeneous external messages ──────────────────────────────────────
   //
@@ -418,8 +414,7 @@ object SyncController:
   //   From NPMA SNAP routing during recovery (§8k-G4c): no SNAPSyncController is live; SyncController
   //   is registered as the SNAP target and relays responses to the recovery coordinators:
   //     SNAPSyncController.ByteCodesResponse  → BytecodeRecoveryActor.ForwardByteCodesResponse
-  //     SNAPSyncController.StorageRangesResponse → StorageRecoveryActor.ForwardStorageRangesResponse
-  //     SNAPSyncController.AccountRangeResponse, TrieNodesResponse → dropped (not used in recovery)
+  //     SNAPSyncController.StorageRangesResponse, AccountRangeResponse, TrieNodesResponse → dropped (not used in recovery)
   final private[sync] case class WrappedExternal(msg: Any)
       extends Command // Any: Pekko messageAdapter boundary — Classic msgs arrive untyped
   // Public: external callers (JSON-RPC layer, miner, NodeBuilder startup) construct this to wrap their raw
@@ -643,12 +638,6 @@ object SyncController:
     private var backgroundAudit: Option[TypedActorRef[BackgroundAudit.Command]] = None
     private var saidAuditOff: Boolean = false
 
-    // Recovery recent-root roll (Task #5/#6): post-SNAP storage recovery asks for a recent canonical root
-    // when the saved pivot has aged out of peers' serve window. We fetch a recent header via
-    // PivotHeaderBootstrap (inline in `runningRecovery` — no transition into the deadlock-prone bootstrap
-    // state) and reply with StorageRecoveryActor.RecentRoot. Only one request is serviced at a time.
-    private var recentRootRequester: Option[TypedActorRef[StorageRecoveryActor.Command]] = None
-
     // H3: the block a re-SNAP waiting out its backoff starts from, while regular sync keeps running.
     private var pendingResnap: Option[BigInt] = None
 
@@ -660,22 +649,17 @@ object SyncController:
     private var bulkCodeRecoveryTrigger: Option[ByteString] = None
     // That recovery's scan could not run, so its failure says nothing about the code (spec 022 T050a). Read and cleared with it.
     private var recoveryScanCouldNotRun: Boolean = false
-    private var recentRootBootstrap
-        : Option[(TypedActorRef[PeersClient.Command], TypedActorRef[PivotHeaderBootstrap.Command])] =
-      None // (peersClient, headerBootstrap)
-    private var recentRootGeneration: Int = 0
 
-    // spec 004 (Decoupled Heal Serve-Root) T012: a SEPARATE requester slot + bootstrap + generation for the HEALING
-    // serve-root request, so it never contends with `recentRootRequester` (storage recovery's single slot). During
-    // healing, SNAPSyncController (the child) asks for a newest-servable root via RequestHealingServeRoot; we fetch
-    // a recent header with a dedicated PivotHeaderBootstrap (inline in `runningSnapSync` — no transition into the
+    // spec 004 (Decoupled Heal Serve-Root) T012: requester slot + bootstrap + generation for the HEALING serve-root
+    // request. During healing, SNAPSyncController (the child) asks for a newest-servable root via
+    // RequestHealingServeRoot; we fetch a recent header with a dedicated PivotHeaderBootstrap (inline in `runningSnapSync` — no transition into the
     // deadlock-prone bootstrap state) and reply HealingServeRoot to the child. Only one is serviced at a time.
     private var healingServeRootRequester: Option[TypedActorRef[SNAPSyncController.Command]] = None
 
     /** The peers this controller's own bootstraps found on another chain than the branch a sync is bound to: the
-      * healing serve-root's and the recovery's recent-root's (B-320, forge). The SNAP child holds those its pivot
-      * bootstraps found; these are held here, and only held: a miss of a bootstrap that is not the pivot's counts
-      * nothing towards the wait for a peer on the branch.
+      * healing serve-root's (B-320, forge). The SNAP child holds those its pivot bootstraps found; these are held here,
+      * and only held: a miss of a bootstrap that is not the pivot's counts nothing towards the wait for a peer on the
+      * branch.
       */
     private val bootstrapOffBranch = new snap.PivotAnchor.OffBranchPeers(() => appStateStorage)
 
@@ -899,8 +883,6 @@ object SyncController:
     // share the same mailbox. SyncController's unwrap() / WrappedExternal dispatch is UNCHANGED.
     val bytecodeRecoveryAdapter: TypedActorRef[BytecodeRecoveryActor.SyncControllerMsg] =
       ctx.messageAdapter[BytecodeRecoveryActor.SyncControllerMsg](WrappedExternal.apply)
-    val storageRecoveryAdapter: TypedActorRef[StorageRecoveryActor.SyncControllerMsg] =
-      ctx.messageAdapter[StorageRecoveryActor.SyncControllerMsg](WrappedExternal.apply)
     val combinedScanAdapter: TypedActorRef[CombinedRecoveryScanActor.CombinedScanComplete] =
       ctx.messageAdapter[CombinedRecoveryScanActor.CombinedScanComplete](WrappedExternal.apply)
     val pivotBootstrapAdapter: TypedActorRef[PivotHeaderBootstrap.Reply] =
@@ -1118,8 +1100,6 @@ object SyncController:
       // The bootstraps these slots name are children, stopped below with the rest; their requesters are stopped too.
       healingServeRootRequester = None
       healingServeRootBootstrap = None
-      recentRootRequester = None
-      recentRootBootstrap = None
       regularSyncPeersClient = None
       // beacon W2: a head buffered before the pause is of the sync that stopped. Only one that comes after primes the
       // sync the resume starts, and the first fork choice after the resume is announced as new.
@@ -1559,8 +1539,7 @@ object SyncController:
 
           // spec 004 (Decoupled Heal Serve-Root) T012: the healing coordinator (via SNAPSyncController) asks for a
           // newest-servable root to fetch missing nodes against, while its completeness walk stays pinned to the walk
-          // root. Fetch a recent header via a DEDICATED bootstrap slot (never the storage-recovery `recentRootRequester`)
-          // and reply HealingServeRoot to the child. Run inline — no transition into the deadlock-prone bootstrap state.
+          // root. Fetch a recent header via a bootstrap slot of its own and reply HealingServeRoot to the child. Run inline — no transition into the deadlock-prone bootstrap state.
           case SNAPSyncController.RequestHealingServeRoot =>
             if healingServeRootRequester.isEmpty && healingServeRootBootstrap.isEmpty then
               // Phase 2 (ROOT-b): reply to the known SNAP child ref directly rather than `ctx.toClassic.sender()`, which
@@ -1694,7 +1673,7 @@ object SyncController:
     /** spec 004 T012: start a one-shot header bootstrap for a newest-servable block (margin back from the network head)
       * on the dedicated healing serve-root slot, and arm a timeout. On `Completed` we reply
       * [[snap.SNAPSyncController.HealingServeRoot]] to the waiting child; if no peer height is known yet, reply None so
-      * the child keeps its current serve root (U2). Mirrors `maybeStartRecentRootBootstrap` but on a separate slot.
+      * the child keeps its current serve root (U2).
       */
     private def maybeStartHealingServeRootBootstrap(
         peers: Map[
@@ -2366,9 +2345,7 @@ object SyncController:
       case _: RegularSyncTerminated      => true
       case _: ResumerTerminated          => true
       case _: BytecodeRecoveryTerminated => true
-      case _: StorageRecoveryTerminated  => true
       case PollRecoveryPeers             => true
-      case _: RecentRootTimeout          => true
       case _: HealingServeRootTimeout    => true
       case _: ResnapDue                  => true
       case ResnapCheck                   => true
@@ -2792,8 +2769,10 @@ object SyncController:
       // import"): its archive is recorded as refused, and on the unified layout its rows are cleared through the reset
       // mark, so that SNAP starts from a clean state. Before the import below is decided, so that a refused archive is
       // not run again.
-      com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter
-        .recoverInterrupted(appStateStorage, pathLiveSync.map(_.checkpointTarget))
+      pathLiveSync.foreach(live =>
+        com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter
+          .recoverInterrupted(appStateStorage, live.checkpointTarget)
+      )
 
       // Checkpoint sync: bootstrap a fresh datadir by importing a `.checkpoint` archive instead
       // of running SNAP. Only fires when DB is fresh (best-block == 0 and SNAP not already done).
@@ -2846,11 +2825,12 @@ object SyncController:
           )
           val importer = new com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter(
             blockchainWriter,
-            stateStorage,
             evmCodeStorage,
             appStateStorage,
             trust,
-            unified = pathLiveSync.map(_.checkpointTarget),
+            unified = pathLiveSync
+              .getOrElse(throw new IllegalStateException("a checkpoint is imported onto the unified state layout only"))
+              .checkpointTarget,
             retryRefused = syncConfig.checkpointSyncRetryRefused
           )
           importer.importFromFile(path) match
@@ -3461,7 +3441,6 @@ object SyncController:
             blockchain,
             blockchainReader,
             blockchainWriter,
-            stateStorage,
             evmCodeStorage, {
               val br = new BranchResolution(
                 blockchainReader,
@@ -3508,13 +3487,10 @@ object SyncController:
       if resumeBackfill then startHistoryMaintenance() else stopHistoryMaintenance()
       (regularSync, nextBehavior)
 
-    // On the unified layout the audit walks the position store from the anchor's root and repairs a hole by position
-    // (`repairNodeAt`), never the hash-keyed store, which the layout does not read and its clear never deletes (spec
-    // 018 C5a part 10, C5b, B-369). A guard with no position store has nothing to walk: the hash-store audit would
-    // fetch the whole trie into the store the layout never reads, so the gate is Disabled there, as it was before.
+    // The audit walks the position store from the anchor's root and repairs a hole by position (`repairNodeAt`; spec 018
+    // C5b, B-369). With no position store there is nothing to walk, so the gate is Disabled.
     private def auditGate: BackgroundAudit.Gate =
-      if onTheGuard && blockchainWriter.positionRepairs.isEmpty then BackgroundAudit.Gate.Disabled
-      else BackgroundAudit.gate(backgroundAuditEnabled, stateStorage, appStateStorage)
+      BackgroundAudit.gate(backgroundAuditEnabled && blockchainWriter.positionRepairs.isDefined, appStateStorage)
 
     /** A node on the unified state layout (spec 018 C5a part 10): nothing of the hash-keyed store is repaired, scanned
       * or audited, and no SNAP sync starts over the state that is held.
@@ -3527,8 +3503,8 @@ object SyncController:
       */
     private def startBackgroundAudit(): Unit =
       stopBackgroundAudit()
-      auditGate match
-        case BackgroundAudit.Gate.Run =>
+      (auditGate, blockchainWriter.positionRepairs) match
+        case (BackgroundAudit.Gate.Run, Some(positions)) =>
           backgroundAudit = Some(
             ctx.spawn(
               Behaviors
@@ -3536,12 +3512,11 @@ object SyncController:
                   BackgroundAudit.forNode(
                     blockchainReader,
                     appStateStorage,
-                    stateStorage,
+                    positions,
                     evmCodeStorage,
                     networkPeerManager,
                     peerEventBus,
                     syncConfig,
-                    positions = if onTheGuard then blockchainWriter.positionRepairs else None,
                     writes = offActorWrites
                   )
                 )
@@ -3554,9 +3529,12 @@ object SyncController:
           )
           // Its status may be asked of it (the dashboard's Storage view): nothing else is handed out.
           BackgroundAudit.publish(backgroundAudit)
-        case BackgroundAudit.Gate.CannotRepair => sayAuditOff("pruning.mode = inmemory")
-        case BackgroundAudit.Gate.Disabled     => sayAuditOff(s"fukuii.sync.${BackgroundAudit.EnabledPath} = false")
-        case BackgroundAudit.Gate.NotOwed      => ()
+        case (BackgroundAudit.Gate.Disabled, _) =>
+          sayAuditOff(
+            if backgroundAuditEnabled then "this datadir has no position store"
+            else s"fukuii.sync.${BackgroundAudit.EnabledPath} = false"
+          )
+        case _ => ()
 
     private def sayAuditOff(why: String): Unit =
       if !saidAuditOff then
@@ -3854,9 +3832,7 @@ object SyncController:
       * root is gone within minutes: with the default `basic` pruning (history 64) it is pruned about 64 blocks on, and
       * a pivot sits behind the head, so catch-up passes that almost at once. Measured on Mordor (spec 022, 2026-10-31):
       * a node stopped about 3 minutes after its hand-off had imported 87 blocks past the pivot, and the next start's
-      * scan found the pivot root absent 6 ms in. The root need not be the pivot's for storage either: the storage phase
-      * takes its (account, storage root) pairs from this same scan, asks peers at this same root, and checks each chunk
-      * against its pair's root (and rolls to a recent root when peers no longer serve this one).
+      * scan found the pivot root absent 6 ms in.
       *
       * A scan already under way keeps its root while that root can be read, so a restart mid-scan resumes (the tag in
       * `getRecoveryProgressFor` matches) instead of starting hours of walking again. The best block can move under a
@@ -3869,12 +3845,11 @@ object SyncController:
       * `None` when there is no root: `startRecovery` then has nothing to scan.
       */
     private def recoveryScanRoot(): Option[(ByteString, BigInt)] =
-      // On the unified layout the state to scan is the anchor's: its rows are the only ones there are (spec 018 T219).
+      // The state to scan is the anchor's: its rows are the only ones there are (spec 018 T219).
       val positions = blockchainWriter.positionRepairs
-      def readable(root: ByteString, number: BigInt): Boolean =
-        RecoveryScanStores.readable(stateStorage, positions, root, number)
-      val best = RecoveryScanStores
-        .anchorOf(positions)
+      def readable(root: ByteString): Boolean = positions.exists(RecoveryScanStores.readable(_, root))
+      val best = positions
+        .flatMap(_.anchor)
         .map(held => (held.stateRoot, held.number))
         .orElse(blockchainReader.getBestBlockHeader.map(h => (h.stateRoot.value, h.number.value)))
       val pivot = for
@@ -3884,14 +3859,14 @@ object SyncController:
       val underWay = for
         progress <- appStateStorage.getRecoveryProgress()
         (bestRoot, number) <- best
-        if progress.scanRoot != bestRoot && readable(progress.scanRoot, number)
+        if progress.scanRoot != bestRoot && readable(progress.scanRoot)
       yield (progress.scanRoot, number)
       underWay match
         case Some(ok) =>
           log.info("Recovery resumes its scan on the state root it started with, at best block {}.", ok._2)
           Some(ok)
         case None =>
-          best.filter { case (r, n) => readable(r, n) } match
+          best.filter { case (r, _) => readable(r) } match
             case Some(ok) =>
               log.info("Recovery scans the best block's state root (block {}).", ok._2)
               Some(ok)
@@ -3901,9 +3876,9 @@ object SyncController:
               )
               pivot
 
-    // Never on the guard: every caller refuses there first, and the storage recovery actor refuses a start on the
-    // unified layout itself, loudly (B-376; filling holes by position is the deferred rewrite). The bytecode actor no
-    // longer refuses (B-396: it writes only the shared code store), but no route starts it there yet: the bulk request,
+    // Never on the guard: every caller refuses there first. A storage gap is not downloaded here (B-376; filling holes
+    // by position is the deferred rewrite). The bytecode actor would run there (B-396: it writes only the shared code
+    // store), but no route starts it there yet: the bulk request,
     // BlockImporter's gate (`holdsStateInPlace`) and the start's audit arm are still the guard's, until B-396's
     // follow-up wires the route.
     def startRecovery(
@@ -3915,8 +3890,8 @@ object SyncController:
       txGossipGate.stateSyncStarted()
 
       // `pivotBlock` from here on is the scanned root's block: the best block's, unless that root could not be read.
-      scanRoot match
-        case Some((stateRoot, pivotBlock)) =>
+      scanRoot.zip(blockchainWriter.positionRepairs) match
+        case Some(((stateRoot, pivotBlock), positions)) =>
           log.info(
             s"[SNAP-RECOVERY] Phase starting — bytecodeNeeded=$needBytecode storageNeeded=$needStorage " +
               s"generation=$syncGeneration — polling for snap-capable peers every 5s"
@@ -3970,13 +3945,11 @@ object SyncController:
               .supervise(
                 CombinedRecoveryScanActor(
                   stateRoot,
-                  stateStorage,
+                  positions,
                   evmCodeStorage,
                   appStateStorage,
                   combinedScanAdapter,
-                  pivotBlock,
-                  snapSyncConfig,
-                  blockchainWriter.positionRepairs
+                  snapSyncConfig
                 )
               )
               // PR #1378: CombinedRecoveryScanActor owns a full recovery pass that must complete — no cap.
@@ -4013,8 +3986,9 @@ object SyncController:
       RecoveryMetrics.setStoragePhase(if needStorage then RecoveryMetrics.PhaseIdle else RecoveryMetrics.PhaseComplete)
       startRegularSync()._2
 
-    /** Wait for the combined scan to report both gap sets, then spawn download-only recovery actors for whichever
-      * phases still have gaps. Phases the scan found already complete are marked done immediately.
+    /** Wait for the combined scan to report both gap sets, then spawn the download of the code it found missing. Phases
+      * the scan found already complete are marked done immediately; a storage gap is left to regular sync, with its
+      * flag not written ([[storageRecoveryNotRun]]).
       *
       * A pass that ran settles the flags, holes or not (spec 022 T050a; the user's decision, 2026-10-31): the scan runs
       * once, and rescanning a datadir with holes at every start would block regular sync for hours each time. So a flag
@@ -4078,44 +4052,12 @@ object SyncController:
                   )
               )
             else None
-          val storageActor =
-            if needStorage && effStor.nonEmpty then
-              Some(
-                ctx
-                  .spawn(
-                    Behaviors
-                      .supervise(
-                        StorageRecoveryActor.applyPreloaded(
-                          stateRoot,
-                          stateIngest,
-                          networkPeerManager,
-                          storageRecoveryAdapter,
-                          pivotBlock,
-                          snapSyncConfig,
-                          effStor,
-                          blockchainWriter.positionRepairs
-                        )
-                      )
-                      .onFailure[Throwable](
-                        // PR #1378: state-recovery phase owner — a `.withMaxRestarts` cap would
-                        // stall recovery permanently (silently stops the actor forever). No cap.
-                        SupervisorStrategy.restartWithBackoff(1.second, 30.seconds, 0.2)
-                      ),
-                    s"storage-recovery-dl-$syncGeneration",
-                    DispatcherSelector.fromConfig("sync-dispatcher")
-                  )
-              )
-            else None
-          // A phase with no download actor is finished (no gaps / already done) — show Complete, not idle. Phases that
-          // will download have their phase set to Downloading by the recovery actor.
+          if effStor.nonEmpty then storageRecoveryNotRun(effStor.size)
+          // A phase with no download is finished for this run: show Complete, not idle. The bytecode download sets its
+          // own phase to Downloading.
           if bytecodeActor.isEmpty then RecoveryMetrics.setBytecodePhase(RecoveryMetrics.PhaseComplete)
-          if storageActor.isEmpty then RecoveryMetrics.setStoragePhase(RecoveryMetrics.PhaseComplete)
-          beginRecoveryDownloads(
-            bytecodeActor,
-            storageActor,
-            bytecodeComplete = bytecodeActor.isEmpty,
-            storageComplete = storageActor.isEmpty
-          )
+          RecoveryMetrics.setStoragePhase(RecoveryMetrics.PhaseComplete)
+          bytecodeActor.fold(recoveryWithoutDownloads())(beginBytecodeDownload)
 
         case bh: ForkChoiceManager.BeaconHead =>
           handleBeaconHead(bh, snapSyncOpt = None)
@@ -4133,33 +4075,26 @@ object SyncController:
     // Timer key for the recovery peer poller (replaces the Classic `Cancellable` peerPoller field).
     private val RecoveryPollerKey = "recovery-peer-poller"
 
-    /** Wire up download-only recovery: register for SNAP routing, start the peer poller, and enter `runningRecovery`.
-      * If there is nothing to download (no gaps), clear the resumable checkpoint and go straight to regular sync.
-      */
-    private def beginRecoveryDownloads(
-        bytecodeActor: Option[TypedActorRef[BytecodeRecoveryActor.Command]],
-        storageActor: Option[TypedActorRef[StorageRecoveryActor.Command]],
-        bytecodeComplete: Boolean,
-        storageComplete: Boolean
-    ): Behavior[Command] =
-      if bytecodeActor.isEmpty && storageActor.isEmpty then
-        log.info("Recovery: no gaps to download. Transitioning to regular sync.")
-        appStateStorage.clearRecoveryProgress().commit()
-        startRegularSync()._2
-      else
-        bytecodeActor.foreach(a => ctx.watchWith(a, BytecodeRecoveryTerminated(a)))
-        storageActor.foreach(a => ctx.watchWith(a, StorageRecoveryTerminated(a)))
-        // §8k-G4c/G4e-final: register recoverySnapAdapter as the SNAP routing target during recovery.
-        // No SNAPSyncController exists during recovery — SyncController relays ByteCodesResponse →
-        // BytecodeRecoveryActor and StorageRangesResponse → StorageRecoveryActor (see runningRecovery handlers).
-        networkPeerManager ! com.chipprbots.ethereum.network.NetworkPeerManagerActor.RegisterSnapSyncControllerCmd(
-          recoverySnapAdapter
-        )
-        timers.startTimerWithFixedDelay(RecoveryPollerKey, PollRecoveryPeers, 2.seconds, 5.seconds)
-        runningRecovery(bytecodeActor, storageActor, bytecodeComplete, storageComplete)
+    /** Nothing to download: clear the resumable checkpoint and go straight to regular sync. */
+    private def recoveryWithoutDownloads(): Behavior[Command] =
+      log.info("Recovery: nothing to download. Transitioning to regular sync.")
+      appStateStorage.clearRecoveryProgress().commit()
+      startRegularSync()._2
+
+    /** Wire up the bytecode download: register for SNAP routing, start the peer poller, and enter `runningRecovery`. */
+    private def beginBytecodeDownload(bytecodeActor: TypedActorRef[BytecodeRecoveryActor.Command]): Behavior[Command] =
+      ctx.watchWith(bytecodeActor, BytecodeRecoveryTerminated(bytecodeActor))
+      // §8k-G4c/G4e-final: register recoverySnapAdapter as the SNAP routing target during recovery.
+      // No SNAPSyncController exists during recovery — SyncController relays ByteCodesResponse →
+      // BytecodeRecoveryActor (see runningRecovery handlers).
+      networkPeerManager ! com.chipprbots.ethereum.network.NetworkPeerManagerActor.RegisterSnapSyncControllerCmd(
+        recoverySnapAdapter
+      )
+      timers.startTimerWithFixedDelay(RecoveryPollerKey, PollRecoveryPeers, 2.seconds, 5.seconds)
+      runningRecovery(bytecodeActor)
 
     /** Centralised recovery teardown: stop the peer poller, deregister SNAP routing, clear the resumable checkpoint,
-      * and start regular sync. Called from every "all recovery complete" path.
+      * and start regular sync. Called from every end of the bytecode download.
       */
     private def completeRecovery(): Behavior[Command] =
       timers.cancel(RecoveryPollerKey)
@@ -4174,206 +4109,84 @@ object SyncController:
       else log.info("All recovery complete. Transitioning to regular sync.")
       startRegularSync()._2
 
-    /** The storage recovery actor refused to run (the unified layout, B-376). Its phase is over for this run and
-      * settles nothing: the actor wrote no flag, as [[recoveryCouldNotRun]] has it for the combined scan.
+    /** The scan found storage that is missing, and nothing downloads it here: the ranges a peer serves are of a state
+      * by its root, and what the rows lack is named by position (B-376). The phase is over for this run and settles
+      * nothing, as [[recoveryCouldNotRun]] has it for the scan.
       */
-    private def storageRecoveryNotRun(): Unit =
+    private def storageRecoveryNotRun(gaps: Int): Unit =
       log.error(
-        "[SNAP-RECOVERY] Storage recovery did not run (logged above). Its flag is not written, so the next start scans " +
-          "again. Regular sync fetches what it reaches on demand."
+        s"[SNAP-RECOVERY] Storage recovery did not run: the scan found $gaps storage trie(s) missing, and they are not " +
+          "downloaded in bulk. Its flag is not written, so the next start scans again. Regular sync fetches what it " +
+          "reaches on demand."
       )
       recoveryScanCouldNotRun = true
 
-    def runningRecovery(
-        bytecodeActor: Option[TypedActorRef[BytecodeRecoveryActor.Command]],
-        storageActor: Option[TypedActorRef[StorageRecoveryActor.Command]],
-        bytecodeComplete: Boolean,
-        storageComplete: Boolean
-    ): Behavior[Command] = Behaviors.receive { (_, cmd) =>
-      val msg = unwrap(cmd)
-      msg match
-        case BytecodeRecoveryActor.RecoveryComplete =>
-          log.info(s"[SNAP-RECOVERY] bytecode recovery complete (storage done: $storageComplete)")
-          if storageComplete then completeRecovery()
-          else runningRecovery(bytecodeActor = None, storageActor, bytecodeComplete = true, storageComplete)
+    def runningRecovery(bytecodeActor: TypedActorRef[BytecodeRecoveryActor.Command]): Behavior[Command] =
+      Behaviors.receive { (_, cmd) =>
+        val msg = unwrap(cmd)
+        msg match
+          case BytecodeRecoveryActor.RecoveryComplete =>
+            log.info("[SNAP-RECOVERY] bytecode recovery complete")
+            completeRecovery()
 
-        case StorageRecoveryActor.RecoveryComplete =>
-          log.info(s"[SNAP-RECOVERY] storage recovery complete (bytecode done: $bytecodeComplete)")
-          if bytecodeComplete then completeRecovery()
-          else runningRecovery(bytecodeActor, storageActor = None, bytecodeComplete, storageComplete = true)
-
-        // Over for this run, like a phase that completed, and said for what it is.
-        case StorageRecoveryActor.RecoveryNotRun =>
-          storageRecoveryNotRun()
-          if bytecodeComplete then completeRecovery()
-          else runningRecovery(bytecodeActor, storageActor = None, bytecodeComplete, storageComplete = true)
-
-        case PollRecoveryPeers =>
-          networkPeerManager ! com.chipprbots.ethereum.network.NetworkPeerManagerActor.GetHandshakedPeersCmd(
-            handshakedPeersAdapter
-          )
-          Behaviors.same
-
-        case com.chipprbots.ethereum.network.NetworkPeerManagerActor.HandshakedPeers(peers) =>
-          val snapPeers =
-            peers.filter { case (_, peerInfo) => SNAPSyncController.servesSnapState(peerInfo) }
-          if snapPeers.nonEmpty then
-            snapPeers.foreach { case (peer, _) =>
-              bytecodeActor.foreach(_ ! BytecodeRecoveryActor.ByteCodePeerAvailable(peer))
-              storageActor.foreach(_ ! StorageRecoveryActor.StoragePeerAvailable(peer))
-            }
-          // If storage recovery is waiting for a recent root and no header fetch is in flight, start one
-          // now using the freshest peer height in this snapshot.
-          if recentRootRequester.isDefined && recentRootBootstrap.isEmpty then maybeStartRecentRootBootstrap(peers)
-          Behaviors.same
-
-        // §8k-G4c: SNAP protocol responses arrive here because beginRecoveryDownloads registers
-        // recoverySnapAdapter.toClassic with NPMA (no SNAPSyncController exists during recovery).
-        // SyncController acts as the routing relay: forward ByteCodesResponse to BytecodeRecoveryActor
-        // → ByteCodeCoordinator, and StorageRangesResponse to StorageRecoveryActor → StorageRangeCoordinator.
-        // AccountRangeResponse and TrieNodesResponse are not used in the recovery path — drop them.
-        case snap.SNAPSyncController.ByteCodesResponse(msg) =>
-          bytecodeActor.foreach(_ ! BytecodeRecoveryActor.ForwardByteCodesResponse(msg))
-          Behaviors.same
-
-        case snap.SNAPSyncController.StorageRangesResponse(msg) =>
-          storageActor.foreach(_ ! StorageRecoveryActor.ForwardStorageRangesResponse(msg))
-          Behaviors.same
-
-        case _: snap.SNAPSyncController.AccountRangeResponse =>
-          log.debug("Dropping AccountRangeResponse in recovery mode (not used by recovery coordinators)")
-          Behaviors.same
-
-        case _: snap.SNAPSyncController.TrieNodesResponse =>
-          log.debug("Dropping TrieNodesResponse in recovery mode (not used by recovery coordinators)")
-          Behaviors.same
-
-        // Storage recovery: the saved pivot root has aged out of every peer's serve window. Fetch a recent
-        // canonical root so the download can roll onto something peers can still serve, instead of wedging.
-        case StorageRecoveryActor.RequestRecentRoot(replyTo) =>
-          if recentRootRequester.isEmpty && recentRootBootstrap.isEmpty then
-            recentRootRequester = Some(replyTo)
-            log.info("Recovery requested a recent root to roll off the aged pivot. Polling peers for the network head.")
+          case PollRecoveryPeers =>
             networkPeerManager ! com.chipprbots.ethereum.network.NetworkPeerManagerActor.GetHandshakedPeersCmd(
               handshakedPeersAdapter
             )
-          else log.debug("Recovery recent-root request already in flight; ignoring duplicate.")
-          Behaviors.same
+            Behaviors.same
 
-        case PivotHeaderBootstrap.Completed(block, header) if recentRootRequester.isDefined =>
-          val rootHex = header.stateRoot.value.take(4).toArray.map("%02x".format(_)).mkString
-          log.info(s"Recovery recent-root: fetched header for block $block (root $rootHex). Replying.")
-          stopRecentRootBootstrap()
-          recentRootRequester.foreach(_ ! StorageRecoveryActor.RecentRoot(block, Some(header.stateRoot.value)))
-          recentRootRequester = None
-          Behaviors.same
+          case com.chipprbots.ethereum.network.NetworkPeerManagerActor.HandshakedPeers(peers) =>
+            val snapPeers =
+              peers.filter { case (_, peerInfo) => SNAPSyncController.servesSnapState(peerInfo) }
+            snapPeers.keys.foreach(peer => bytecodeActor ! BytecodeRecoveryActor.ByteCodePeerAvailable(peer))
+            Behaviors.same
 
-        case PivotHeaderBootstrap.Failed(reason, offBranch) if recentRootRequester.isDefined =>
-          log.warn(s"Recovery recent-root bootstrap failed ($reason). Declining the roll; abandon path will run.")
-          bootstrapOffBranch.hold(offBranch, System.currentTimeMillis())
-          stopRecentRootBootstrap()
-          recentRootRequester.foreach(_ ! StorageRecoveryActor.RecentRoot(0, None))
-          recentRootRequester = None
-          Behaviors.same
+          // §8k-G4c: SNAP protocol responses arrive here because beginBytecodeDownload registers
+          // recoverySnapAdapter.toClassic with NPMA (no SNAPSyncController exists during recovery).
+          // SyncController acts as the routing relay: forward ByteCodesResponse to BytecodeRecoveryActor
+          // → ByteCodeCoordinator. The other responses are not used in the recovery path — drop them.
+          case snap.SNAPSyncController.ByteCodesResponse(msg) =>
+            bytecodeActor ! BytecodeRecoveryActor.ForwardByteCodesResponse(msg)
+            Behaviors.same
 
-        case RecentRootTimeout(gen) if gen == recentRootGeneration && recentRootRequester.isDefined =>
-          log.warn("Recovery recent-root bootstrap timed out. Declining the roll; abandon path will run.")
-          stopRecentRootBootstrap()
-          recentRootRequester.foreach(_ ! StorageRecoveryActor.RecentRoot(0, None))
-          recentRootRequester = None
-          Behaviors.same
+          case _: snap.SNAPSyncController.StorageRangesResponse =>
+            log.debug("Dropping StorageRangesResponse in recovery mode (not used by the bytecode coordinator)")
+            Behaviors.same
 
-        case BytecodeRecoveryTerminated(actor) if bytecodeActor.contains(actor) =>
-          log.error("BytecodeRecoveryActor terminated unexpectedly. Treating as complete to unblock sync.")
-          if storageComplete then completeRecovery()
-          else runningRecovery(bytecodeActor = None, storageActor, bytecodeComplete = true, storageComplete)
+          case _: snap.SNAPSyncController.AccountRangeResponse =>
+            log.debug("Dropping AccountRangeResponse in recovery mode (not used by the bytecode coordinator)")
+            Behaviors.same
 
-        case StorageRecoveryTerminated(actor) if storageActor.contains(actor) =>
-          log.error("StorageRecoveryActor terminated unexpectedly. Treating as complete to unblock sync.")
-          if bytecodeComplete then completeRecovery()
-          else runningRecovery(bytecodeActor, storageActor = None, bytecodeComplete, storageComplete = true)
+          case _: snap.SNAPSyncController.TrieNodesResponse =>
+            log.debug("Dropping TrieNodesResponse in recovery mode (not used by the bytecode coordinator)")
+            Behaviors.same
 
-        case _: SyncProtocol.MissingCodeNeedsBulkRecovery =>
-          log.info("Bulk bytecode recovery already in progress; ignoring a repeated request.")
-          Behaviors.same
-        case msg if isInternalMarker(msg) =>
-          // Late self/death-watch marker for a child stopped before this transition — drop silently.
-          Behaviors.same
-        case msg: SyncProtocol.GetStatus =>
-          replySyncing(msg.replyTo) // B-435: recovery can be long; the ask is answered
-          Behaviors.same
-        case other =>
-          // All SNAP response types (ByteCodesResponse, StorageRangesResponse, AccountRangeResponse,
-          // TrieNodesResponse) are handled by explicit arms above. This arm fires only for truly
-          // unexpected message types.
-          log.warn("Unexpected message in runningRecovery: {}", other.getClass.getSimpleName)
-          Behaviors.same
-    }
+          case BytecodeRecoveryTerminated(actor) if actor == bytecodeActor =>
+            log.error("BytecodeRecoveryActor terminated unexpectedly. Treating as complete to unblock sync.")
+            completeRecovery()
 
-    /** Start a one-shot header bootstrap for a recent block (margin back from the network head) and arm a timeout. On
-      * `Completed` we reply [[StorageRecoveryActor.RecentRoot]] to the waiting recovery actor; if no peer height is
-      * known yet, decline immediately so the actor's abandon path still runs.
-      */
-    private def maybeStartRecentRootBootstrap(
-        peers: Map[
-          com.chipprbots.ethereum.network.Peer,
-          com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
-        ]
-    ): Unit =
-      SyncController.recentRootTarget(snapTargetHeights(peers), RecentRootMarginBlocks) match
-        case Some(recentBlock) =>
-          recentRootGeneration += 1
-          val gen = recentRootGeneration
-          val peersClient = ctx.spawn(
-            Behaviors
-              .supervise(
-                PeersClient.behavior(networkPeerManager, peerEventBus, blacklist, syncConfig, peerScoringManager)
-              )
-              .onFailure[Throwable](
-                // PR #1378: PeersClient is a sync backbone actor — no `.withMaxRestarts` cap.
-                SupervisorStrategy.restartWithBackoff(500.millis, 10.seconds, 0.2)
-              ),
-            s"recovery-recent-root-peers-$gen"
-          )
-          val bootstrap = ctx
-            .spawn(
-              Behaviors
-                .supervise(
-                  PivotHeaderBootstrap(
-                    peersClient,
-                    blockchainWriter,
-                    recentBlock,
-                    replyTo = pivotBootstrapAdapter,
-                    syncConfig,
-                    preferSnapPeers = true,
-                    // B-307: this header is stored with its entry in the index by number, as the pivot's is
-                    branch = snap.PivotAnchor.requiredBranch(appStateStorage)
-                  )
-                )
-                // PivotHeaderBootstrap must keep retrying until the pivot header arrives — no cap.
-                .onFailure[Throwable](SupervisorStrategy.restartWithBackoff(2.seconds, 60.seconds, 0.1)),
-              s"recovery-recent-root-bootstrap-$gen"
-            )
-          recentRootBootstrap = Some((peersClient, bootstrap))
-          log.info(s"Recovery recent-root: fetching header for recent block $recentBlock.")
-          timers.startSingleTimer(RecentRootTimeout(gen), 20.seconds)
-        case None =>
-          log.info("Recovery recent-root: no usable peer height yet; declining the roll.")
-          recentRootRequester.foreach(_ ! StorageRecoveryActor.RecentRoot(0, None))
-          recentRootRequester = None
+          case _: SyncProtocol.MissingCodeNeedsBulkRecovery =>
+            log.info("Bulk bytecode recovery already in progress; ignoring a repeated request.")
+            Behaviors.same
+          case msg if isInternalMarker(msg) =>
+            // Late self/death-watch marker for a child stopped before this transition — drop silently.
+            Behaviors.same
+          case msg: SyncProtocol.GetStatus =>
+            replySyncing(msg.replyTo) // B-435: recovery can be long; the ask is answered
+            Behaviors.same
+          case other =>
+            // All SNAP response types (ByteCodesResponse, StorageRangesResponse, AccountRangeResponse,
+            // TrieNodesResponse) are handled by explicit arms above. This arm fires only for truly
+            // unexpected message types.
+            log.warn("Unexpected message in runningRecovery: {}", other.getClass.getSimpleName)
+            Behaviors.same
+      }
 
     /** Stops the peers client of the regular sync, with the regular sync it served (B-015); no-op when there is none.
       */
     private def stopRegularSyncPeersClient(): Unit =
       regularSyncPeersClient.foreach(ctx.stop)
       regularSyncPeersClient = None
-
-    private def stopRecentRootBootstrap(): Unit =
-      recentRootBootstrap.foreach { case (peersClient, bootstrap) =>
-        ctx.stop(bootstrap)
-        ctx.stop(peersClient)
-      }
-      recentRootBootstrap = None
 
     /** The best block of a chain that was PoS from genesis (#1654, [[HeadChainWeight.posFromGenesisWeight]]). Its
       * weight is the genesis weight, exactly: write it if anything else is stored, and never estimate. Without this,

@@ -31,7 +31,6 @@ import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.MptStorageDecorator
 import com.chipprbots.ethereum.db.storage.StateStorage
-import com.chipprbots.ethereum.db.storage.StateStorage.GenesisDataLoad
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.domain.*
@@ -49,17 +48,10 @@ class GenesisDataLoader(
     blockchainReader: BlockchainReader,
     blockchainWriter: BlockchainWriter,
     evmCodeStorage: com.chipprbots.ethereum.db.storage.EvmCodeStorage,
-    stateStorage: StateStorage,
-    // Called once the genesis has been stored on a datadir that held none: the one moment it is known nothing else is
-    // there (spec 022 D7, `HealInvariant.isEmpty`). Crash before it, and the datadir only counts as not empty: one walk.
-    // Its argument is whether every reference count the load wrote is exact (#1692, `GenesisDataLoader.countsExact`):
-    // only then may the datadir be stamped as such. A crash before the callback leaves it unstamped, which is safe.
-    onFirstStored: Boolean => Unit = _ => (),
-    // The unified state layout (spec 018 Track C), when this chain's state lives there: the genesis is then committed
-    // to it, in one batch with the genesis block, and `stateStorage` is used only to say what the header is.
-    pathState: Option[PathStateStorage] = None,
+    // The state store: the genesis is committed to it, in one batch with the genesis block (spec 018 Track C).
+    pathState: PathStateStorage,
     // The datadir's layout stamp (`AppStateStorage.getStateLayout`): what says which layout wrote it.
-    stateLayout: () => Option[String] = () => None
+    stateLayout: () => Option[String]
 ) extends Logger:
 
   private val addressLength = GenesisDataLoader.AddressLength
@@ -99,19 +91,17 @@ class GenesisDataLoader(
   def loadGenesisData(genesisData: GenesisData)(implicit blockchainConfig: BlockchainConfig): Try[Unit] =
     val existing = blockchainReader.getBlockHeaderByNumber(0)
     GenesisDataLoader
-      .layoutRefusal(pathLive = pathState.isDefined, stamp = stateLayout(), genesisStored = existing.isDefined)
-      .orElse(pathState.flatMap(_ => GenesisDataLoader.unifiedLayoutRefusal(genesisData, addressLength))) match
+      .layoutRefusal(pathLive = true, stamp = stateLayout(), genesisStored = existing.isDefined)
+      .orElse(GenesisDataLoader.unifiedLayoutRefusal(genesisData, addressLength)) match
       case Some(refusal) => Failure(new IllegalStateException(refusal))
       case None          => loadOnLayout(genesisData, existing)
 
   private def loadOnLayout(genesisData: GenesisData, existing: Option[BlockHeader])(implicit
       blockchainConfig: BlockchainConfig
   ): Try[Unit] =
-    // On the unified layout the tries are built on a layer of their own, which the commit writes as rows. On the hash
-    // store they are built into a buffer over the store.
-    val genesisLayer = pathState.map(_.genesisLayer())
-    val storage: MptStorage =
-      genesisLayer.fold[MptStorage](GenesisDataLoader.AppendOnlyMptStorage(stateStorage.getReadOnlyStorage))(_.storage)
+    // The tries are built on a layer of their own, which the commit writes as rows.
+    val genesisLayer = pathState.genesisLayer()
+    val storage: MptStorage = genesisLayer.storage
     val initalRootHash = MerklePatriciaTrie.EmptyRootHash
 
     val stateMptRootHash = getGenesisStateRoot(genesisData, initalRootHash, storage)
@@ -121,8 +111,7 @@ class GenesisDataLoader(
 
     // A genesis with a withdrawalsRoot (Shanghai at genesis: Ephemery, hive, devnets) has an EMPTY withdrawals
     // list, `Some(Nil)`: `BlockBody(Nil, Nil)` left it `None`, so the stored genesis encoded as a 3-item body (615
-    // bytes on Ephemery where go-ethereum/Erigon serve 616). ETC genesis has no withdrawalsRoot: unchanged. One block
-    // for both layouts, so what they store cannot drift apart.
+    // bytes on Ephemery where go-ethereum/Erigon serve 616). ETC genesis has no withdrawalsRoot: unchanged.
     val block = Block(header, BlockBody(Nil, Nil, withdrawals = header.withdrawalsRoot.map(_ => Nil)))
 
     existing match
@@ -136,13 +125,13 @@ class GenesisDataLoader(
               " Use different directory for running private blockchains."
           )
         )
-      case None if genesisLayer.isDefined =>
+      case None =>
         // One batch, synced: the genesis block, its weight and the best-block pointer, the rows of its state, the
         // marks of a datadir this build created, the layout stamp and the state anchor (spec 018 data-model 5.4).
         // What the commit refuses, and a write that fails, are this load's failure like any other.
         Try(
-          pathState.get.commitGenesis(
-            genesisLayer.get,
+          pathState.commitGenesis(
+            genesisLayer,
             BlockRef(header.hash.value, header.number.value, header.stateRoot.value),
             Some(
               blockchainWriter.saveBatch(
@@ -154,24 +143,6 @@ class GenesisDataLoader(
             )
           )
         )
-      case None =>
-        storage.persist()
-        stateStorage.forcePersist(GenesisDataLoad)
-        blockchainWriter.save(
-          block,
-          Nil,
-          ChainWeight.totalDifficultyOnly(header.difficulty.value),
-          saveAsBestBlock = true
-        )
-        val countsExact = GenesisDataLoader.countsExact(genesisData)
-        if !countsExact then
-          log.info(
-            "The genesis has more than one account with storage. The storage tries are built through a buffer that " +
-              "writes each distinct node once, so a subtree two of them share is counted once. This datadir is not " +
-              "stamped as having exact reference counts, and pruning keeps every trie node (#1692)."
-          )
-        onFirstStored(countsExact)
-        Success(())
 
   private def getGenesisStateRoot(genesisData: GenesisData, initalRootHash: Array[Byte], storage: MptStorage)(implicit
       blockchainConfig: BlockchainConfig
@@ -395,7 +366,7 @@ object GenesisDataLoader:
 
   /** The state root of a genesis allocation, computed with no side effect: the tries are built over an in-memory,
     * hash-keyed store that nothing else sees, and no code is written anywhere (the code hash needs only
-    * `keccak256(code)`). Never goes through the loader's state storage, `pathState` or `genesisLayer`.
+    * `keccak256(code)`). Never goes through `pathState` or `genesisLayer`.
     *
     * The same fold as the loader's `getGenesisStateRoot`, whose persistence stays where it is; the two are pinned equal
     * by `GenesisHeaderExtractionSpec`. The store drops removals ([[AppendOnlyMptStorage]]), so tries that share a node
@@ -541,7 +512,7 @@ object GenesisDataLoader:
   private def zeros(length: Int) =
     ByteString(Hex.decode(List.fill(length)("0").mkString))
 
-  /** The loader of a node's storages: on the hash store, or on the unified layout when the storages hold it. */
+  /** The loader of a node's storages. */
   def over(
       blockchainReader: BlockchainReader,
       blockchainWriter: BlockchainWriter,
@@ -551,11 +522,11 @@ object GenesisDataLoader:
       blockchainReader,
       blockchainWriter,
       storages.evmCodeStorage,
-      storages.stateStorage,
-      // Who created the datadir, and, when the genesis load counted every position (#1692), that its counts are exact:
-      // one synced write. On the unified layout the same marks go in the genesis commit's own batch.
-      countsExact => storages.appStateStorage.markDatadirCreated(countsExact).commitSync(),
-      storages.pathStateStorage,
+      storages.pathStateStorage.getOrElse(
+        throw new IllegalStateException(
+          "a genesis is committed to the unified state layout, and these storages hold none"
+        )
+      ),
       () => storages.appStateStorage.getStateLayout()
     )
 
@@ -605,17 +576,6 @@ object GenesisDataLoader:
             "such a chain."
         )
       )
-
-  /** Whether every reference count a genesis load writes is exact (#1692). The tries are built into one buffer that
-    * keeps each distinct node once (see [[AppendOnlyMptStorage]]), and `persist()` writes each at one reference. That
-    * is exact for the account trie, where no two positions hold the same node, and for the storage trie of one account.
-    * Two accounts that both have storage can share a subtree (identical storage, or a shared leaf: EEST
-    * `stEIP2930/variedContext`), and a node two positions use is then counted once. So the datadir may be stamped as
-    * having exact counts only while at most one account has storage. A slot of zero is not stored, and does not count.
-    * The shipped `default-genesis.json` has no storage at all; `custom-genesis-file` is the operator's.
-    */
-  def countsExact(genesisData: GenesisData): Boolean =
-    genesisData.alloc.valuesIterator.count(hasStorage) <= 1
 
   private def hasStorage(account: GenesisAccount): Boolean =
     account.storage.exists(_.valuesIterator.exists(_ != UInt256.Zero))

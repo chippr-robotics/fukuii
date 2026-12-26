@@ -1346,8 +1346,7 @@ object SNAPSyncController:
   /** spec 004 (Decoupled Heal Serve-Root) T011/T012: SNAPSyncController → SyncController (parent). During healing, ask
     * the parent to fetch a newest-servable canonical header (networkBest − RecentRootMarginBlocks) via its own
     * dedicated PivotHeaderBootstrap slot — distinct from `StartRegularSyncBootstrap` (which is the pivot-refresh path
-    * that mutates the walk root) and from `StorageRecoveryActor`'s recent-root requester. The parent replies with
-    * `HealingServeRoot`.
+    * that mutates the walk root). The parent replies with `HealingServeRoot`.
     */
   case object RequestHealingServeRoot extends SyncProtocol.SyncControllerReply
 
@@ -1647,17 +1646,9 @@ case class SNAPSyncConfig(
     snapPeerEvictionInterval: FiniteDuration = 15.seconds,
     maxEvictionsPerCycle: Int = 3,
     deferredMerkleization: Boolean = true,
-    // Bug 30b: post-SNAP storage recovery can't refresh the pivot root. If every peer
-    // rejects the saved root for this long with no slot progress, abandon recovery and
-    // let regular sync's on-demand GetTrieNodes pick up missing subtrees.
+    // Bug 30b: a post-SNAP bytecode recovery with no progress for this long is abandoned, and regular sync asks for
+    // what it reaches.
     storageRecoveryAbandonTimeout: FiniteDuration = 10.minutes,
-    // Recent-root roll: before abandoning, post-SNAP storage recovery rolls its download root onto a
-    // recent canonical root that peers can still serve (the aged pivot's ~128-block / ~27-min serve
-    // window has long expired by the time a multi-hour recovery scan finishes). Cold contracts —
-    // storage unchanged since the pivot, i.e. ~all the randomly SNAP-skipped roots — fill identically
-    // because trie nodes are content-addressed. This bounds the number of rolls so a peerless or
-    // hot-only residue still terminates into the abandon path instead of rolling forever.
-    storageRecoveryMaxRootRolls: Int = 8,
     // Post-SNAP recovery scan: one combined parallel single-pass scan (CombinedRecoveryScanner) walks the
     // trie checking BOTH bytecode and storage per account, sharded across `recoveryScanConcurrency` workers,
     // persisting per-shard progress so a crash resumes from the last completed shard. The two legacy
@@ -1850,10 +1841,6 @@ object SNAPSyncConfig:
         if snapConfig.hasPath("storage-recovery-abandon-timeout") then
           snapConfig.getDuration("storage-recovery-abandon-timeout").toMillis.millis
         else 10.minutes,
-      storageRecoveryMaxRootRolls =
-        if snapConfig.hasPath("storage-recovery-max-root-rolls") then
-          snapConfig.getInt("storage-recovery-max-root-rolls")
-        else 8,
       recoveryScanConcurrency =
         if snapConfig.hasPath("recovery-scan-concurrency") then snapConfig.getInt("recovery-scan-concurrency")
         else 3,

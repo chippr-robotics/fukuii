@@ -171,7 +171,6 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
         node.consensusAdapter,
         node.blockchainReader,
         node.blockchainWriter,
-        storages.stateStorage,
         storages.evmCodeStorage,
         new BranchResolution(
           node.blockchainReader,

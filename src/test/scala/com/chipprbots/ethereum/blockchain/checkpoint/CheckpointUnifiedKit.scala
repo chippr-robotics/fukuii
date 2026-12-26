@@ -106,11 +106,10 @@ object CheckpointUnifiedKit:
     def importer(trust: Trust, retryRefused: Boolean = false, smallBatches: Boolean = false): CheckpointImporter =
       new CheckpointImporter(
         BlockchainWriter(storages),
-        storages.stateStorage,
         storages.evmCodeStorage,
         appState,
         trust,
-        unified = Some(target),
+        unified = target,
         sinkFor = Option.when(smallBatches)((_: BigInt) => new SmallBatches(rows, batch)),
         retryRefused = retryRefused
       )

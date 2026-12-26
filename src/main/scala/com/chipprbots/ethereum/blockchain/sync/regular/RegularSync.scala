@@ -26,7 +26,6 @@ import com.chipprbots.ethereum.blockchain.sync.regular.BlockFetcher.InternalLast
 import com.chipprbots.ethereum.consensus.ConsensusAdapter
 import com.chipprbots.ethereum.consensus.validators.BlockValidator
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
@@ -114,7 +113,6 @@ object RegularSync:
       blockchain: Blockchain,
       blockchainReader: BlockchainReader,
       blockchainWriter: BlockchainWriter,
-      stateStorage: StateStorage,
       evmCodeStorage: EvmCodeStorage,
       branchResolution: BranchResolution,
       blockValidator: BlockValidator,
@@ -221,7 +219,6 @@ object RegularSync:
               consensus,
               blockchainReader,
               blockchainWriter,
-              stateStorage,
               evmCodeStorage,
               branchResolution,
               syncConfig,

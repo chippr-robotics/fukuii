@@ -95,9 +95,7 @@ class EthereumTestHelper(using bc: BlockchainConfig) extends ScenarioSetup:
             node.blockchainReader,
             node.blockchainWriter,
             storages.evmCodeStorage,
-            storages.stateStorage,
-            countsExact => storages.appStateStorage.markDatadirCreated(countsExact).commitSync(),
-            storages.pathStateStorage,
+            storages.pathStateStorage.get,
             () => storages.appStateStorage.getStateLayout()
           ):
             // the fixture's own header, when the pre-state commits to its root: the fields of a later fork's genesis

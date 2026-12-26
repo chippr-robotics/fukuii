@@ -62,6 +62,9 @@ class SyncControllerSpec
 
   // ── T6-T9: runningRecovery state machine ──────────────────────────────────────────────────────
   // These tests drive SyncController through the post-SNAP recovery path.
+  // Groundwork for B-396: these prove the logic of the scan and of what follows it, not that a node recovers. The fixture
+  // has no `pathLiveSync`, which every node has, and on a node no route starts this phase today (see "go to regular sync
+  // after a sync that is done, with no recovery scan, no audit and no bulk code recovery", which is a node's behaviour).
   // A scan of a readable trie with nothing missing is a pass with no gaps, and goes straight to regular sync. One that
   // cannot run settles nothing (spec 022 T050a): see "settle nothing when the scan could not run" below.
 
@@ -3598,6 +3601,9 @@ class SyncControllerSpec
   // A SNAP-synced node can lack thousands of contracts' code. One fetch per contract is one full re-execution of the
   // block each (devnet-8: ~20 s each, ~11 h for one chain). The first miss must instead run ONE recovery scan and fetch
   // every gap in batched GetByteCodes, then resume regular sync.
+  // Groundwork for B-396: these prove the logic of the scan and of what follows it, not that a node recovers. The fixture
+  // has no `pathLiveSync`, which every node has, and on a node no route starts this phase today (see "go to regular sync
+  // after a sync that is done, with no recovery scan, no audit and no bulk code recovery", which is a node's behaviour).
 
   /** N contracts whose accounts are in a real state trie and whose code is NOT stored, plus a network that serves it.
     * The state is the one the node holds, the best block's at 900; the pivot's root, at 100, names nothing, as on a
@@ -3868,6 +3874,9 @@ class SyncControllerSpec
   // Measured, Mordor, 2026-10-31: on a clean Hash datadir under the default pruning a node stopped about 3 minutes after
   // its hand-off had imported 87 blocks past its pivot, and the next start's scan found the pivot root gone and read that
   // as no gaps, so the flag went true over nothing.
+  // Groundwork for B-396: these prove the logic of the scan and of what follows it, not that a node recovers. The fixture
+  // has no `pathLiveSync`, which every node has, and on a node no route starts this phase today (see "go to regular sync
+  // after a sync that is done, with no recovery scan, no audit and no bulk code recovery", which is a node's behaviour).
 
   it should "scan the best block's root at a start, with the pivot's gone, and find a gap planted under it" taggedAs (
     UnitTest,
@@ -4420,6 +4429,15 @@ class SyncControllerSpec
       )
     // the importer's trust is built from the genesis header, which a node always holds
     testSetup.blockchainWriter.storeBlockHeader(testSetup.baseBlockHeader).commit()
+    val genesis = testSetup.baseBlockHeader
+    testSetup.pathLiveSync = Some(
+      new GuardPort(SyncController.SnapStartOnGuard.Begin(clearedGenesis = false)):
+        override def checkpointTarget: com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter.UnifiedTarget =
+          com.chipprbots.ethereum.blockchain.checkpoint.CheckpointUnifiedKit.targetOver(
+            testSetup.storagesInstance,
+            com.chipprbots.ethereum.db.storage.pathstate.BlockRef(genesis.hash.value, 0, genesis.stateRoot.value)
+          )
+    )
     try test(testSetup)
     finally
       testSetup.cleanup()
@@ -4431,6 +4449,11 @@ class SyncControllerSpec
     // B-435: the import runs off the actor's thread, so its lines come before SNAP starts, not before Start returns
     val lines = syncControllerLogsAtLeast(ch.qos.logback.classic.Level.WARN) {
       syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+      // the check before SNAP is asked off the actor's thread, and SNAP begins once its wait for snap peers has ended
+      eventually {
+        someTimePasses()
+        assert(snapChildren(testSetup).nonEmpty)
+      }
       awaitSnapStarted(syncController)
     }
     lines.filter(_.contains("[CHECKPOINT IMPORT]"))

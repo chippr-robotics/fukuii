@@ -203,7 +203,8 @@ class TestServiceOnPositionsSpec
       override val currentSealEngine: AtomicReference[SealEngineType] = new AtomicReference(SealEngineType.NoReward)
       override def sealEngine: SealEngineType = currentSealEngine.get()
       override val blockQueue: BlockQueue = BlockQueue(blockchainReader, syncConfig)
-      override val genesisDataLoader: GenesisDataLoader =
+      // asked for on the unified layout only: the reference's genesis is set without it
+      override lazy val genesisDataLoader: GenesisDataLoader =
         GenesisDataLoader.over(blockchainReader, blockchainWriter, storagesInstance.storages)
       override def pathStateStorage: Option[PathStateStorage] = storagesInstance.storages.pathStateStorage
 
@@ -264,8 +265,6 @@ class TestServiceOnPositionsSpec
       blockchain,
       blockchainReader,
       blockchainWriter,
-      storagesInstance.storages.stateStorage,
-      storagesInstance.storages.evmCodeStorage,
       manager,
       MiningConfigs.miningConfig,
       provider,

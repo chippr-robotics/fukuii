@@ -43,22 +43,18 @@ import com.chipprbots.ethereum.blockchain.sync.snap.heal.AuditWalk
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
+import com.chipprbots.ethereum.db.storage.ArchiveStateStorage
 import com.chipprbots.ethereum.db.storage.BlockAccessListStorage
 import com.chipprbots.ethereum.db.storage.BlockBodiesStorage
 import com.chipprbots.ethereum.db.storage.BlockHeadersStorage
 import com.chipprbots.ethereum.db.storage.BlockNumberMappingStorage
 import com.chipprbots.ethereum.db.storage.ChainWeightStorage
+import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.RawNodeRead
 import com.chipprbots.ethereum.db.storage.ReceiptStorage
-import com.chipprbots.ethereum.db.storage.ReferenceCountNodeStorage.RepairedNodeReferences
-import com.chipprbots.ethereum.db.storage.StateStorage
-import com.chipprbots.ethereum.db.storage.StoredNodeTestAccess
-import com.chipprbots.ethereum.db.storage.pruning.InMemoryPruning
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.ChainWeight
-import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
-import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.defaultByteArraySerializable
-import com.chipprbots.ethereum.mpt.byteStringSerializer
 import com.chipprbots.ethereum.network.NetworkMetrics
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.PeerInfo
@@ -74,9 +70,9 @@ import com.chipprbots.ethereum.network.p2p.messages.SNAP.GetTrieNodes
 import com.chipprbots.ethereum.network.p2p.messages.SNAP.TrieNodes
 import com.chipprbots.ethereum.testing.Tags.*
 
-/** The background audit as an actor (spec 022 T049, T053, decisions 1, 2, 6-10, 14, 15). A real basic-pruning store
-  * over an in-memory source, timers on a manual clock, and reads inline, with a real fetcher only where the wire
-  * matters. Elsewhere a fetch lands on a probe, and a spec says what the peers answered.
+/** The background audit as an actor (spec 022 T049, T053, decisions 1, 2, 6-10, 14, 15). The real position store over
+  * an in-memory source, timers on a manual clock, and reads inline, with a real fetcher only where the wire matters.
+  * Elsewhere a fetch lands on a probe, and a spec says what the peers answered.
   */
 class BackgroundAuditSpec
     extends ScalaTestWithActorTestKit(
@@ -131,7 +127,7 @@ class BackgroundAuditSpec
       testKit.spawn(
         BackgroundAudit(
           BackgroundAudit
-            .Deps(s.app, s.progress, s.state, s.code, reader, fetcher, () => now.get, Some(ec), settings, nanoTime)
+            .Deps(s.app, s.progress, s.positions, s.code, reader, fetcher, () => now.get, Some(ec), settings, nanoTime)
         )
       )
 
@@ -180,14 +176,14 @@ class BackgroundAuditSpec
 
   /** A state of a few accounts, one holding a storage trie, with a storage node well below its root. */
   private def populate(n: Node): ByteString =
-    val storage = n.s.update(None, 0, (0 until 30).map(j => trieKey(1000 + j) -> longValue(j)))
-    n.s.update(None, 0, (0 until 20).map(i => trieKey(i) -> accountBytes(if i == 3 then Some(storage) else None)))
+    val storage = n.s.update(None, (0 until 30).map(j => trieKey(1000 + j) -> longValue(j)))
+    n.s.update(None, (0 until 20).map(i => trieKey(i) -> accountBytes(if i == 3 then Some(storage) else None)))
 
   private def deepStorageNode(n: Node, root: ByteString): (AuditPosition, ByteString) =
     n.s.allNodes(root).filter((position, _) => position.isStorage && position.nibbles.length >= 2).last
 
-  private def unwrappedBytes(n: Node, hash: ByteString): Array[Byte] =
-    n.s.reader.nodes(Seq(hash)).head.asInstanceOf[RawNodeRead.Bytes].encoded
+  /** What the disk holds where the head's trie has the node `hash`. */
+  private def storedBytes(n: Node, hash: ByteString): Array[Byte] = n.s.stored(hash).get
 
   /** What the audit's logger says while `f` runs. */
   private def logsOf[T](f: => T): (T, Seq[ILoggingEvent]) =
@@ -230,7 +226,7 @@ class BackgroundAuditSpec
     val wire = new Wire
     val root = populate(n)
     val (position, hash) = deepStorageNode(n, root)
-    val bytes = unwrappedBytes(n, hash)
+    val bytes = n.s.encoded(hash)
     n.s.delete(hash)
     n.head(10, root)
 
@@ -243,15 +239,9 @@ class BackgroundAuditSpec
         asked.paths shouldBe Seq(position.pathset)
       }
 
-      // The fetch hangs on a peer. Import commits the next block, through the lock a repair takes, and the walk goes on.
-      val staged = n.s.state.stageBlock(11)
-      val nextRoot = ByteString(
-        MerklePatriciaTrie[ByteString, Array[Byte]](root.toArray, staged.storage)
-          .put(trieKey(7), accountBytes(nonce = 11))
-          .getRootHash
-      )
-      staged.commitWith(11, ByteString(Array.fill[Byte](32)(11)), None)
-      n.head(11, nextRoot)
+      // The fetch hangs on a peer. The next block moves the anchor, and the walk goes on. (That a repair waits for a
+      // commit under way, off the actor, is BackgroundAuditRepairFlowSpec's.)
+      n.head(11, n.s.update(Some(root), Seq(trieKey(7) -> accountBytes(nonce = 11))))
       val midway = eventually {
         val st = n.status(audit)
         st.stack shouldBe 0
@@ -259,7 +249,7 @@ class BackgroundAuditSpec
       }
       midway.fetching shouldBe Some(hash)
       midway.counters.holes shouldBe 1
-      n.s.nodes.get(hash) shouldBe None
+      n.s.stored(hash) shouldBe None
 
       val reply = TrieNodes(asked.requestId, Seq(ByteString(bytes)))
       request.replyTo ! PeersClient.Response(wire.peer, reply)
@@ -273,9 +263,7 @@ class BackgroundAuditSpec
       warned should include(AuditWalk.hexOf(hash))
       warned should include("#1692")
     }
-    val stored = n.s.nodes.get(hash).get
-    StoredNodeTestAccess.references(stored) shouldBe RepairedNodeReferences
-    unwrappedBytes(n, hash).toSeq shouldBe bytes.toSeq
+    storedBytes(n, hash).toSeq shouldBe bytes.toSeq
     // Import's exhaust count is out of the audit's reach: it belongs to a regular-sync session, not a global (#1705).
 
     withClue("a pass that repaired is not clean, and another comes after the backoff: ") {
@@ -322,7 +310,7 @@ class BackgroundAuditSpec
     n.s.progress.readAuditBadEntries() shouldBe None
     n.s.progress.readAuditCursors() shouldBe None
     n.owes shouldBe true
-    BackgroundAudit.gate(enabled = true, n.s.state, n.s.app) shouldBe BackgroundAudit.Gate.Run
+    BackgroundAudit.gate(enabled = true, n.s.app) shouldBe BackgroundAudit.Gate.Run
 
     // It runs a full pass and ends clean.
     n.ended(n.spawn())
@@ -333,7 +321,7 @@ class BackgroundAuditSpec
       n.s.app.forceAuditPassOnce() shouldBe false
       n.s.app.getSnapAuditCleanAnchor() shouldBe Some("5")
       n.owes shouldBe false
-      BackgroundAudit.gate(enabled = true, n.s.state, n.s.app) shouldBe BackgroundAudit.Gate.NotOwed
+      BackgroundAudit.gate(enabled = true, n.s.app) shouldBe BackgroundAudit.Gate.NotOwed
     }
   }
 
@@ -473,20 +461,20 @@ class BackgroundAuditSpec
     st.counters.badNodes shouldBe 1
     st.counters.repaired shouldBe 1
     withClue("root, the repaired node, and the leaf below it: ")(st.counters.nodes shouldBe 3)
-    unwrappedBytes(n, hash).toSeq shouldBe inner.encode.toSeq
+    storedBytes(n, hash).toSeq shouldBe inner.encode.toSeq
   }
 
-  it should "overwrite an entry that does not unwrap when a peer serves it" taggedAs UnitTest in {
+  it should "overwrite a row that is no node at all when a peer serves it" taggedAs UnitTest in {
     val n = new Node
     val leaf = storageLeaf(1)
     val hash = n.s.put(leaf)
     val root = n.s.put(branch(3 -> hash))
-    n.s.garble(hash)
+    n.s.corrupt(hash, junk)
     n.head(10, root)
     val audit = n.spawn()
     serve(n.fetches.receiveMessage(), leaf.encode)
     n.awaitBackoff(audit).counters.repaired shouldBe 1
-    unwrappedBytes(n, hash).toSeq shouldBe leaf.encode.toSeq
+    storedBytes(n, hash).toSeq shouldBe leaf.encode.toSeq
   }
 
   it should "keep a pass not clean when no peer serves a bad node, trust nothing below it, and say so once" taggedAs UnitTest in {
@@ -517,8 +505,7 @@ class BackgroundAuditSpec
   it should "cut a node that hashes right and decodes to nothing at one repair per pass" taggedAs UnitTest in {
     val n = new Node
     val notANode = Array[Byte](0xc1.toByte, 0x80.toByte)
-    val hash = ByteString(kec256(notANode))
-    n.s.nodes.put(hash, StoredNodeTestAccess.wrapped(notANode, 1))
+    val hash = n.s.putRaw(notANode)
     val root = n.s.put(branch(3 -> hash))
     n.head(10, root)
     val audit = n.spawn()
@@ -526,7 +513,7 @@ class BackgroundAuditSpec
     val st = n.awaitBackoff(audit)
     st.counters.unfollowable shouldBe 1
     n.fetches.expectNoMessage(50.millis)
-    n.s.nodes.get(hash) shouldBe defined
+    n.s.stored(hash) shouldBe defined
   }
 
   it should "fetch absent code by hash, and write it to the code store alone" taggedAs UnitTest in {
@@ -536,6 +523,8 @@ class BackgroundAuditSpec
     val leaf = n.s.put(accountLeaf(1, accountBytes(codeHash = Some(codeHash))))
     val root = n.s.put(branch(1 -> leaf))
     n.head(10, root)
+    val before = PathStateTestKit.allRows(n.s.rows)
+    before._1 should have size 2
     val audit = n.spawn()
 
     val fetch = n.fetches.receiveMessage()
@@ -545,7 +534,7 @@ class BackgroundAuditSpec
 
     n.awaitBackoff(audit).counters.repaired shouldBe 1
     n.s.code.get(codeHash) shouldBe Some(code)
-    n.s.nodes.get(codeHash) shouldBe None
+    withClue("no row was written: ")(PathStateTestKit.allRows(n.s.rows) shouldBe before)
   }
 
   it should "count the holes past its bound, leave them to the next pass, and not end clean" taggedAs UnitTest in {
@@ -561,21 +550,28 @@ class BackgroundAuditSpec
     st.counters.clean shouldBe false
   }
 
-  /** Holes at slots 1 and 2 of a root, found at block 10. The first's fetch hangs on a peer, and the walk goes on to
-    * slot 3, whose read moves the best block to `moved`, so slot 4's batch tells the actor the head has moved on.
+  /** Holes at slots 1 and 2 of a root, found at block 10. The first's fetch hangs on a peer, and the walk goes on. Once
+    * slot `movesAfter` has been read the best block moves to `moved`, given the nodes at slots 1 to 4: after slot 3 it
+    * is slot 4's batch that tells the actor the head has moved on.
     */
-  private def holesThatWait(n: Node, moved: (ByteString, ByteString) => ByteString) =
+  private def holesThatWait(
+      n: Node,
+      moved: (ByteString, ByteString, ByteString, ByteString) => ByteString,
+      movesAfter: Int = 3
+  ) =
     val first = ByteString(kec256(Array[Byte](1)))
     val second = ByteString(kec256(Array[Byte](2)))
     val third = n.s.put(storageLeaf(3))
     val fourth = n.s.put(storageLeaf(4))
     val rootA = n.s.put(branch(1 -> first, 2 -> second, 3 -> third, 4 -> fourth))
     n.head(10, rootA)
-    val rootB = moved(first, second)
+    val rootB = moved(first, second, third, fourth)
+    val movesOn = if movesAfter == 3 then third else fourth
     val reader = new AuditReader:
-      def nodes(hashes: Seq[ByteString]): Seq[RawNodeRead] =
-        if hashes.contains(third) then n.head(50, rootB)
-        n.s.reader.nodes(hashes)
+      def nodesAt(requests: Seq[(AuditPosition, ByteString)]): Seq[RawNodeRead] =
+        val read = n.s.reader.nodesAt(requests)
+        if requests.exists(_._2 == movesOn) && !n.s.bestHead.exists(_.number == 50) then n.head(50, rootB)
+        read
       def codes(hashes: Seq[ByteString]): Seq[Option[ByteString]] = n.s.reader.codes(hashes)
       def head(): Option[AuditHead] = n.s.reader.head()
     val audit = n.spawn(settings = instant.copy(batchSize = 1), reader = reader)
@@ -591,7 +587,8 @@ class BackgroundAuditSpec
   it should "look at a hole again before its turn, when its root has gone stale: gone is dropped" taggedAs UnitTest in {
     val n = new Node
     val present = n.s.put(storageLeaf(7))
-    val (audit, fetch, _) = holesThatWait(n, (first, _) => n.s.put(branch(1 -> first, 2 -> present)))
+    val (audit, fetch, _) =
+      holesThatWait(n, (first, _, third, fourth) => n.s.put(branch(1 -> first, 2 -> present, 3 -> third, 4 -> fourth)))
     exhaust(fetch)
     val st = n.awaitBackoff(audit)
     withClue("the second is at block 50 a good node, so no fetch: ") {
@@ -636,7 +633,8 @@ class BackgroundAuditSpec
   it should "fetch a hole that waited at the root it is now resolved under" taggedAs UnitTest in {
     val n = new Node
     val other = ByteString(kec256(Array[Byte](3)))
-    val (audit, fetch, rootB) = holesThatWait(n, (first, _) => n.s.put(branch(1 -> first, 2 -> other)))
+    val (audit, fetch, rootB) =
+      holesThatWait(n, (first, _, third, fourth) => n.s.put(branch(1 -> first, 2 -> other, 3 -> third, 4 -> fourth)))
     exhaust(fetch)
     val next = n.fetches.receiveMessage()
     next.hash shouldBe other
@@ -700,11 +698,11 @@ class BackgroundAuditSpec
     @volatile var failing = true
     @volatile var failed = false
     val flaky = new AuditReader:
-      def nodes(hashes: Seq[ByteString]): Seq[RawNodeRead] =
+      def nodesAt(requests: Seq[(AuditPosition, ByteString)]): Seq[RawNodeRead] =
         if failing then
           failed = true
           throw new IllegalStateException("the store fell over")
-        n.s.reader.nodes(hashes)
+        n.s.reader.nodesAt(requests)
       def codes(hashes: Seq[ByteString]): Seq[Option[ByteString]] = n.s.reader.codes(hashes)
       def head(): Option[AuditHead] = n.s.reader.head()
     val (_, said) = logsOf {
@@ -768,19 +766,19 @@ class BackgroundAuditSpec
     val (_, hash) = deepStorageNode(n, root)
     n.s.delete(hash)
 
-    // What forNode's own reader reads: the best block by its hash, stamped now, on the clock it reads.
+    // What forNode's own reader reads: the anchor's block by its hash, stamped now, on the clock it reads.
     val header = com.chipprbots.ethereum.Fixtures.Blocks.Genesis.header.copy(
       number = com.chipprbots.ethereum.domain.BlockNumber(10),
       stateRoot = com.chipprbots.ethereum.domain.TrieRoot(root),
       unixTimestamp = com.chipprbots.ethereum.domain.Timestamp(System.currentTimeMillis() / 1000)
     )
     new BlockHeadersStorage(n.s.source).put(header.hash.value, header).commit()
-    n.s.app.putBestBlockInfo(com.chipprbots.ethereum.domain.appstate.BlockInfo(header.hash.value, 10)).commit()
+    n.s.setHead(10, root, blockHash = header.hash.value)
     val chain = new BlockchainReader(
       new BlockHeadersStorage(n.s.source),
       new BlockBodiesStorage(n.s.source),
       new BlockNumberMappingStorage(n.s.source),
-      n.s.state,
+      new ArchiveStateStorage(new NodeStorage(n.s.source)),
       new ReceiptStorage(n.s.source),
       n.s.app,
       new ChainWeightStorage(n.s.source),
@@ -855,7 +853,7 @@ class BackgroundAuditSpec
     val countedBefore = NetworkMetrics.BlacklistedReasonsRegularSyncGroup.count()
 
     val audit = testKit.spawn(
-      BackgroundAudit.forNode(chain, n.s.app, n.s.state, n.s.code, networkPeerManager, bus, config)
+      BackgroundAudit.forNode(chain, n.s.app, n.s.positions, n.s.code, networkPeerManager, bus, config)
     )
 
     // Stopped whatever happens: its client scans every millisecond of a clock later specs here move by hours.
@@ -880,35 +878,32 @@ class BackgroundAuditSpec
   "BackgroundAudit.gate" should "owe a pass to a node with no pivot, as a checkpoint leaves it" taggedAs UnitTest in {
     val n = new Node(pivot = None)
     n.owes shouldBe true
-    BackgroundAudit.gate(enabled = true, n.s.state, n.s.app) shouldBe BackgroundAudit.Gate.Run
+    BackgroundAudit.gate(enabled = true, n.s.app) shouldBe BackgroundAudit.Gate.Run
   }
 
   it should "owe nothing to a node that never finished SNAP" taggedAs UnitTest in {
     val app = new AppStateStorage(EphemDataSource())
-    val state = new AuditTestState().state
-    BackgroundAudit.gate(enabled = true, state, app) shouldBe BackgroundAudit.Gate.NotOwed
+    BackgroundAudit.gate(enabled = true, app) shouldBe BackgroundAudit.Gate.NotOwed
   }
 
   it should "owe nothing after a clean pass of this pivot, and owe again at the next" taggedAs UnitTest in {
     val n = new Node
     n.s.app.recoveryDone().and(n.s.app.putSnapAuditCleanAnchor("5")).commit()
-    BackgroundAudit.gate(enabled = true, n.s.state, n.s.app) shouldBe BackgroundAudit.Gate.NotOwed
+    BackgroundAudit.gate(enabled = true, n.s.app) shouldBe BackgroundAudit.Gate.NotOwed
     n.s.app.putSnapSyncPivotBlock(6).commit()
-    BackgroundAudit.gate(enabled = true, n.s.state, n.s.app) shouldBe BackgroundAudit.Gate.Run
+    BackgroundAudit.gate(enabled = true, n.s.app) shouldBe BackgroundAudit.Gate.Run
   }
 
   it should "owe a pass with the anchor matching and a recovery flag down: nothing else pays that, with the scan skipped" taggedAs UnitTest in {
     val n = new Node
     n.s.app.recoveryDone().and(n.s.app.putSnapAuditCleanAnchor("5")).commit()
     n.s.app.clearBytecodeRecoveryDone().commit()
-    BackgroundAudit.gate(enabled = true, n.s.state, n.s.app) shouldBe BackgroundAudit.Gate.Run
+    BackgroundAudit.gate(enabled = true, n.s.app) shouldBe BackgroundAudit.Gate.Run
   }
 
-  it should "stay off when configured off, and under in-memory pruning" taggedAs UnitTest in {
+  it should "stay off when configured off" taggedAs UnitTest in {
     val n = new Node
-    BackgroundAudit.gate(enabled = false, n.s.state, n.s.app) shouldBe BackgroundAudit.Gate.Disabled
-    val (memory, _, _) = StateStorage.createTestStateStorage(EphemDataSource(), InMemoryPruning(10))
-    BackgroundAudit.gate(enabled = true, memory, n.s.app) shouldBe BackgroundAudit.Gate.CannotRepair
+    BackgroundAudit.gate(enabled = false, n.s.app) shouldBe BackgroundAudit.Gate.Disabled
   }
 
   "BackgroundAudit.enabledIn" should "read the key with hasPath, on unless it says false" taggedAs UnitTest in {
@@ -967,11 +962,8 @@ class BackgroundAuditSpec
     // A place saved under the first root.
     val positions = n.s.allNodes(rootA).map(_._1).filter(p => !p.isStorage && p.nibbles.length == 1)
     n.s.progress.writeAuditCursors(AuditCursors.encode(AuditCursors.Saved("5", 2L, AuditCounters(), positions)))
-    // Every account changes, and the old nodes go.
-    val onRootA = n.s.allNodes(rootA)
-    val rootB = n.s.update(Some(rootA), 11, (0 until 20).map(i => trieKey(i) -> accountBytes(nonce = 11)))
-    val onRootB = n.s.allNodes(rootB).map(_._2).toSet
-    onRootA.map(_._2).filterNot(onRootB.contains).foreach(n.s.delete)
+    // Every account changes, and the old nodes go with the block that changed them.
+    val rootB = n.s.update(Some(rootA), (0 until 20).map(i => trieKey(i) -> accountBytes(nonce = 11)))
     n.head(11, rootB)
 
     n.ended(n.spawn())
@@ -984,7 +976,7 @@ class BackgroundAuditSpec
     val n = new Node
     val root = populate(n)
     val (position, hash) = deepStorageNode(n, root)
-    val bytes = unwrappedBytes(n, hash)
+    val bytes = n.s.encoded(hash)
     n.s.delete(hash)
     n.head(10, root)
 
@@ -1034,10 +1026,10 @@ class BackgroundAuditSpec
     val release = new CountDownLatch(1)
     val finished = new CountDownLatch(1)
     val held = new AuditReader:
-      def nodes(hashes: Seq[ByteString]): Seq[RawNodeRead] =
+      def nodesAt(requests: Seq[(AuditPosition, ByteString)]): Seq[RawNodeRead] =
         entered.countDown()
         release.await(10, TimeUnit.SECONDS)
-        try n.s.reader.nodes(hashes)
+        try n.s.reader.nodesAt(requests)
         finally finished.countDown()
       def codes(hashes: Seq[ByteString]): Seq[Option[ByteString]] = n.s.reader.codes(hashes)
       def head(): Option[AuditHead] = n.s.reader.head()
@@ -1063,11 +1055,13 @@ class BackgroundAuditSpec
 
   // ---- decision 15: a bad entry no peer serves -------------------------------------------------------------------------
 
-  /** A bad node at [3] of the root, and the head on it. */
-  private def withBadNode(n: Node): (ByteString, ByteString) =
+  /** A bad node at [3] of the root, and the head on it. A row that is no node, unless a spec says what it holds: one
+    * that decodes is never deleted.
+    */
+  private def withBadNode(n: Node, held: Array[Byte] = junk): (ByteString, ByteString) =
     val hash = n.s.put(storageLeaf(1))
     val root = n.s.put(branch(3 -> hash))
-    n.s.corrupt(hash, storageLeaf(2).encode)
+    n.s.corrupt(hash, held)
     n.head(10, root)
     (hash, root)
 
@@ -1079,19 +1073,19 @@ class BackgroundAuditSpec
 
       exhaust(n.fetches.receiveMessage())
       n.awaitBackoff(audit).counters.deleted shouldBe 0
-      n.s.nodes.get(hash) shouldBe defined
+      n.s.stored(hash) shouldBe defined
       n.book.entries(hash).passes shouldBe 1
 
       n.nextPass()
       exhaust(n.fetches.receiveMessage())
       n.awaitBackoff(audit).counters.deleted shouldBe 0
-      withClue("two is not enough: ")(n.s.nodes.get(hash) shouldBe defined)
+      withClue("two is not enough: ")(n.s.stored(hash) shouldBe defined)
       n.book.entries(hash).passes shouldBe 2
 
       n.nextPass()
       exhaust(n.fetches.receiveMessage())
       n.awaitBackoff(audit).counters.deleted shouldBe 1
-      n.s.nodes.get(hash) shouldBe None
+      n.s.stored(hash) shouldBe None
       n.book.entries.get(hash) shouldBe None
 
       withClue("then it is a hole like any other, with nothing left to delete: ") {
@@ -1123,7 +1117,7 @@ class BackgroundAuditSpec
     val audit = n.spawn()
     exhaust(n.fetches.receiveMessage())
     n.awaitBackoff(audit).counters.deleted shouldBe 0
-    n.s.nodes.get(hash) shouldBe defined
+    n.s.stored(hash) shouldBe defined
     n.book.entries(hash).passes shouldBe 2
     root should not be empty
   }
@@ -1139,7 +1133,7 @@ class BackgroundAuditSpec
       testKit.stop(audit)
       createTestProbe().expectTerminated(audit)
       n.book.entries(hash).passes shouldBe pass
-      n.s.nodes.get(hash) shouldBe defined
+      n.s.stored(hash) shouldBe defined
       n.now.addAndGet(backoff.toMillis)
       n.s.bestHead = n.s.bestHead.map(_.copy(timestampSeconds = n.nowSeconds))
     }
@@ -1147,7 +1141,7 @@ class BackgroundAuditSpec
     val audit = n.spawn()
     exhaust(n.fetches.receiveMessage())
     n.awaitBackoff(audit).counters.deleted shouldBe 1
-    n.s.nodes.get(hash) shouldBe None
+    n.s.stored(hash) shouldBe None
   }
 
   it should "not count a restart inside the backoff as another pass" taggedAs UnitTest in {
@@ -1172,7 +1166,7 @@ class BackgroundAuditSpec
     serve(n.fetches.receiveMessage(), leaf.encode)
     n.awaitBackoff(audit).counters.repaired shouldBe 1
     n.book.entries.get(hash) shouldBe None
-    unwrappedBytes(n, hash).toSeq shouldBe leaf.encode.toSeq
+    storedBytes(n, hash).toSeq shouldBe leaf.encode.toSeq
   }
 
   it should "not be deleted when a second read finds it good: a transient read fault is not proof" taggedAs UnitTest in {
@@ -1184,9 +1178,9 @@ class BackgroundAuditSpec
     n.onRecord(hash, 2)
     @volatile var faulty = true
     val reader = new AuditReader:
-      def nodes(hashes: Seq[ByteString]): Seq[RawNodeRead] =
-        if faulty && hashes.contains(hash) then hashes.map(_ => RawNodeRead.Bytes(storageLeaf(2).encode))
-        else n.s.reader.nodes(hashes)
+      def nodesAt(requests: Seq[(AuditPosition, ByteString)]): Seq[RawNodeRead] =
+        if faulty && requests.exists(_._2 == hash) then requests.map(_ => RawNodeRead.Bytes(junk))
+        else n.s.reader.nodesAt(requests)
       def codes(hashes: Seq[ByteString]): Seq[Option[ByteString]] = n.s.reader.codes(hashes)
       def head(): Option[AuditHead] = n.s.reader.head()
 
@@ -1197,8 +1191,8 @@ class BackgroundAuditSpec
 
     val st = n.awaitBackoff(audit)
     st.counters.deleted shouldBe 0
-    n.s.nodes.get(hash) shouldBe defined
-    unwrappedBytes(n, hash).toSeq shouldBe leaf.encode.toSeq
+    n.s.stored(hash) shouldBe defined
+    storedBytes(n, hash).toSeq shouldBe leaf.encode.toSeq
     n.book.entries.get(hash) shouldBe None
     withClue("what the good node holds is walked after all: ")(st.counters.nodes shouldBe 2)
   }
@@ -1211,10 +1205,12 @@ class BackgroundAuditSpec
     val fetch = n.fetches.receiveMessage()
 
     n.head(11, n.s.put(branch(4 -> n.s.put(storageLeaf(5)))))
+    val left = AuditPosition(None, nibbles(1, 3))
+    n.s.putRow(left, Some(junk)) // a row the block left behind: no state needs it, and it is not the audit's to delete
     exhaust(fetch)
 
     n.awaitBackoff(audit).counters.deleted shouldBe 0
-    n.s.nodes.get(hash) shouldBe defined
+    n.s.rowAt(left).map(_.toSeq) shouldBe Some(junk.toSeq)
     n.book.entries.get(hash) shouldBe None
   }
 
@@ -1231,7 +1227,7 @@ class BackgroundAuditSpec
     st.counters.badOverBound shouldBe 1
     st.counters.deleted shouldBe 0
     st.counters.clean shouldBe false
-    n.s.nodes.get(hash) shouldBe defined
+    n.s.stored(hash) shouldBe defined
     n.book.entries should have size AuditBadEntries.MaxEntries
   }
 
@@ -1282,20 +1278,36 @@ class BackgroundAuditSpec
 
   // ---- the review round -------------------------------------------------------------------------------------------------
 
-  "An entry that does not unwrap and hashes to its key" should "never be deleted, however many passes no peer serves it" taggedAs UnitTest in {
+  // Two rows that no number of passes takes away: the store judges them itself, whatever the walk made of them.
+  "A row that hashes to its key and is no node" should "never be deleted, however many passes no peer serves it" taggedAs UnitTest in {
     val n = new Node
-    val leaf = storageLeaf(1)
-    val hash = ByteString(kec256(leaf.encode))
-    n.s.nodes.put(hash, leaf.encode) // what an archive store holds, read by a basic one
+    val notANode = Array[Byte](0xc1.toByte, 0x80.toByte)
+    val hash = n.s.putRaw(notANode)
     n.head(10, n.s.put(branch(3 -> hash)))
     n.onRecord(hash, 2)
     val audit = n.spawn()
     exhaust(n.fetches.receiveMessage())
+    exhaust(n.fetches.receiveMessage()) // it reads as good by its hash, so it is looked at once more
     val st = n.awaitBackoff(audit)
+    st.counters.deleted shouldBe 0
+    st.counters.clean shouldBe false
+    storedBytes(n, hash).toSeq shouldBe notANode.toSeq
+  }
+
+  "A row that holds another node" should "never be deleted, and leave the pass not clean" taggedAs UnitTest in {
+    val n = new Node
+    val (hash, _) = withBadNode(n, held = storageLeaf(2).encode)
+    n.onRecord(hash, 2)
+    val (st, said) = logsOf {
+      val audit = n.spawn()
+      exhaust(n.fetches.receiveMessage())
+      n.awaitBackoff(audit)
+    }
     st.counters.deleted shouldBe 0
     st.counters.unfollowable shouldBe 1
     st.counters.clean shouldBe false
-    n.s.nodes.get(hash).get.toSeq shouldBe leaf.encode.toSeq
+    storedBytes(n, hash).toSeq shouldBe storageLeaf(2).encode.toSeq
+    lines(said, Level.ERROR).exists(_.contains("is not the one expected, so it stays")) shouldBe true
   }
 
   "A batch that fails at its code read" should "look at that code again: a pass must not end clean with it unchecked" taggedAs UnitTest in {
@@ -1306,7 +1318,7 @@ class BackgroundAuditSpec
     @volatile var failing = true
     @volatile var failed = false
     val flaky = new AuditReader:
-      def nodes(hashes: Seq[ByteString]): Seq[RawNodeRead] = n.s.reader.nodes(hashes)
+      def nodesAt(requests: Seq[(AuditPosition, ByteString)]): Seq[RawNodeRead] = n.s.reader.nodesAt(requests)
       def codes(hashes: Seq[ByteString]): Seq[Option[ByteString]] =
         if failing then
           failed = true
@@ -1332,13 +1344,13 @@ class BackgroundAuditSpec
   "A hole looked at again before its turn" should "become the node it now lies inside, at that node's position" taggedAs UnitTest in {
     val n = new Node
     val under = n.s.put(branch(1 -> n.s.put(storageLeaf(7))))
-    val (audit, fetch, _) = holesThatWait(n, (_, _) => n.s.put(extension(Seq(3, 5), under)))
+    val (audit, fetch, _) = holesThatWait(n, (_, _, _, _) => n.s.put(extension(Seq(3, 5), under)), movesAfter = 4)
     exhaust(fetch)
     val st = n.awaitBackoff(audit)
     n.fetches.expectNoMessage(50.millis)
     st.counters.moved shouldBe 1
     withClue("what the extension holds was read, after it stood in for the position: ") {
-      n.s.reader.nodes(Seq(under)).head should not be RawNodeRead.Absent
+      n.s.stored(under) shouldBe defined
       st.counters.nodes should be >= 6L
     }
   }
@@ -1353,7 +1365,7 @@ class BackgroundAuditSpec
     val st = n.awaitBackoff(audit)
     st.counters.deleted shouldBe 0
     withClue("the pass is still not clean: ")(st.counters.unresolved shouldBe 1)
-    n.s.nodes.get(hash) shouldBe defined
+    n.s.stored(hash) shouldBe defined
     n.book.entries(hash).passes shouldBe 2
   }
 
@@ -1556,10 +1568,10 @@ class BackgroundAuditSpec
   private class TimedReader(n: Node, took: FiniteDuration) extends AuditReader:
     val nanos = new AtomicLong(0L)
     val reads = new AtomicLong(0L)
-    def nodes(hashes: Seq[ByteString]): Seq[RawNodeRead] =
+    def nodesAt(requests: Seq[(AuditPosition, ByteString)]): Seq[RawNodeRead] =
       nanos.addAndGet(took.toNanos)
       reads.incrementAndGet()
-      n.s.reader.nodes(hashes)
+      n.s.reader.nodesAt(requests)
     def codes(hashes: Seq[ByteString]): Seq[Option[ByteString]] = n.s.reader.codes(hashes)
     def head(): Option[AuditHead] = n.s.reader.head()
 

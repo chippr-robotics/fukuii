@@ -169,12 +169,9 @@ class EphemeryGenesisSpec extends AnyFlatSpec with Matchers:
     UnitTest
   ) in {
     val env = new Env
-    new GenesisDataLoader(
-      env.blockchainReader,
-      env.blockchainWriter,
-      env.storagesInstance.storages.evmCodeStorage,
-      env.storagesInstance.storages.stateStorage
-    ).loadGenesisData()(using ephemery)
+    GenesisDataLoader
+      .over(env.blockchainReader, env.blockchainWriter, env.storagesInstance.storages)
+      .loadGenesisData()(using ephemery)
 
     val header = env.blockchainReader.getBlockHeaderByNumber(0).getOrElse(fail("no genesis header was written"))
 
@@ -233,12 +230,9 @@ class EphemeryGenesisSpec extends AnyFlatSpec with Matchers:
   ) in {
     amsterdamAtGenesis.forkTimestamps.amsterdamTimestamp shouldBe Some(0L)
     val env = new Env
-    new GenesisDataLoader(
-      env.blockchainReader,
-      env.blockchainWriter,
-      env.storagesInstance.storages.evmCodeStorage,
-      env.storagesInstance.storages.stateStorage
-    ).loadGenesisData()(using amsterdamAtGenesis)
+    GenesisDataLoader
+      .over(env.blockchainReader, env.blockchainWriter, env.storagesInstance.storages)
+      .loadGenesisData()(using amsterdamAtGenesis)
 
     val header = env.blockchainReader.getBlockHeaderByNumber(0).getOrElse(fail("no genesis header was written"))
     Hex.toHexString(header.hash.value.toArray) shouldBe AmsterdamGenesisHash

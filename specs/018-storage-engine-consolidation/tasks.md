@@ -1008,8 +1008,8 @@ publish reached it: the healed-node flush buffer and its tickets, the corrupt-en
 2. **No caller in a node**, only in specs on the pinned layout: `RefCountTrust.withdrawAtSnapStart` and
    `withdrawAtPathPublish`; `SnapFinalization.finishOnTheHashLayout` (the `handoff = None` side); `StorageRecoveryActor`'s
    hash-layout body; `StateIngest.trieStore` and `getOrCreateMptStorage`.
-   **Done (2026-12-25)**, but for `StorageRecoveryActor`: B-376's rewrite by position would use its download, and the
-   wiring it runs under is open (B-396), so it is deferred whole.
+   **Done (2026-12-25)**; `StorageRecoveryActor` on 2026-12-26 (part 4b-2, forge's ruling): it wrote the hash store, and
+   refused to run on the unified layout. A storage gap the scan finds leaves its flag down, as that refusal did.
 3. **Unreachable**: the state validation walk (`spawnAccountValidation`) and `triggerHealingForMissingNodes`. Every route
    into `validateState()` sets `healingValidatedRoot` first. `ValidationRewalkReachabilitySpec` pins it, so deleting
    them changes no behaviour. **Done (2026-12-25)**; `StateValidator` itself stays until T281 for
@@ -1020,18 +1020,18 @@ publish reached it: the healed-node flush buffer and its tickets, the corrupt-en
    by default. When the key goes: delete the switch, or make 0/false exit 1 there.
 5. **Still on the hash store** (the review of the C8a pull request, 2026-12-24): `SnapFinalization`'s anchor commit with
    `handoff = None`, which only fixtures reach; `SyncController.logSnapStateRootDiagnostic`, which probes the hash store;
-   `BlockImporter`'s location of a storage hole, which reads it; and `StorageRecoveryActor`, which refuses to run on the
-   unified layout (B-376).
+   `BlockImporter`'s location of a storage hole, which reads it; and `StorageRecoveryActor`, which refused to run on the
+   unified layout (B-376; deleted 2026-12-26).
    **Done (2026-12-25)** for the first two, and `BlockImporter`'s fork rewind, discard guard, re-SNAP escape, bulk code
    recovery and repairs by hash went with them. **Left**, none of it needed before 1.0.0 (forge, 2026-12-25):
-   - **`BlockImporter`'s location of a storage hole** (`StorageHolePosition.locate`, the `stateStorage` parameter of
-     `BlockImporter` and `RegularSync`). It needs no decision and does not hold up T281: on a node its hash reads never
-     run. A hole with no position is a state fault before it reaches the importer (`ConsensusAdapter`,
-     `HeldStateIncomplete`), and one with a position is not looked for. It goes with T280 and T281, not before: it
-     deletes a main file, and the `RegularSyncSpec` cases on it count exhausted fetches, so they move
-     to located holes first.
-   - **`StorageRecoveryActor`**: it refuses to run on the unified layout; B-376's rewrite by position would use its
-     download, and B-396 decides its wiring.
+   - **`BlockImporter`'s location of a storage hole** (`StorageHolePosition`, the `stateStorage` parameter of
+     `BlockImporter` and `RegularSync`): **deleted (2026-12-26, part 4b-2)**. On a node its hash reads never ran: a hole
+     with no position is a state fault before it reaches the importer (`ConsensusAdapter`, `HeldStateIncomplete`), and one
+     with a position is not looked for. A hole that names none is asked of nobody and backs off, as before.
+   - **The background audit, the recovery scan, the genesis load, the checkpoint import and test mode** read and write by
+     position only (2026-12-26, part 4b-2). The hash-scheme fault tool `HoleInjectionTool` went with them;
+     `StateFaultInjection` is the one for the unified layout. The hash fallbacks of `BlockchainReader` and `Blockchain`
+     go in part 4b-3, with the hash storages.
    - **`SyncController`'s recovery phase**, with its arms for `RegularSyncStuck` and `MissingCodeNeedsBulkRecovery`,
      which nothing sends now, and its other `!onTheGuard` arms: B-396 decides the phase, and the arms go with T283.
    - **`StateValidator`**: until T281, for `RecoveryScannersPositionSpec`, which compares the position scans with it.

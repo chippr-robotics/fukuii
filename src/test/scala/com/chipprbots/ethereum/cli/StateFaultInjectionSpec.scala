@@ -26,10 +26,8 @@ import com.chipprbots.ethereum.blockchain.sync.regular.BlockFetcher.FetchedState
 import com.chipprbots.ethereum.blockchain.sync.regular.StateNodeFetcher
 import com.chipprbots.ethereum.cli.StateFaultInjection.*
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
-import com.chipprbots.ethereum.db.storage.ArchiveStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.Namespaces
-import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PositionKey
 import com.chipprbots.ethereum.db.storage.pathstate.PositionRepairFixture
@@ -342,12 +340,11 @@ class StateFaultInjectionSpec
           BackgroundAudit.Deps(
             f.appState,
             new SnapSyncProgressStorage(f.source),
-            new ArchiveStateStorage(new NodeStorage(f.source)),
+            f.state,
             code,
             // a head whose block is not old, so that the audit is not held back for import
             new BackgroundAudit.PositionReader(_ => Some(now.get / 1000 + 1_000_000L), f.state, code),
             fetcher,
-            positions = Some(f.state),
             nowMillis = () => now.addAndGet(1500),
             readEc = Some(ExecutionContext.parasitic),
             settings = BackgroundAudit.Settings(readFactor = 0, passBackoff = 10.millis)

@@ -406,10 +406,9 @@ private[snap] trait HealingOrchestrator
 
   /** spec 004 T011/U1: ask the parent for a newest-servable serve root when (and only when) the current serve root has
     * aged > HealingServeRootMarginBlocks behind the network head and no request is already in flight. Reuses the
-    * parent's RecentRoot/PivotHeaderBootstrap plumbing via a dedicated requester slot (T012), so it never contends with
-    * StorageRecoveryActor's recent-root requester or mutates the walk root. No-op when decoupling is disabled, when not
-    * healing, or when no network head / serve target can be computed (U2: keep current serve root rather than pushing
-    * an empty one).
+    * parent's RecentRoot/PivotHeaderBootstrap plumbing via a dedicated requester slot (T012), so it never mutates the
+    * walk root. No-op when decoupling is disabled, when not healing, or when no network head / serve target can be
+    * computed (U2: keep current serve root rather than pushing an empty one).
     */
   private[snap] def maybeRequestHealingServeRoot(): Unit =
     // #1374 T009/C4 (moving-root re-peg trigger): the staleness MATH below is shared with the spec-004 serve-root

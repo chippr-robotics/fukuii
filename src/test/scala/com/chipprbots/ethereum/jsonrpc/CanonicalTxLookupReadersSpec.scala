@@ -15,8 +15,6 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.mining.MiningConfigs
-import com.chipprbots.ethereum.db.storage.EvmCodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.jsonrpc.TestService.*
@@ -67,8 +65,6 @@ class CanonicalTxLookupReadersSpec extends AnyFlatSpec with Matchers:
       null: BlockchainImpl,
       blockchainReader,
       null: BlockchainWriter,
-      null: StateStorage,
-      null: EvmCodeStorage,
       null: ActorRef[PendingTransactionsManager.Command],
       MiningConfigs.miningConfig,
       null: TestModeComponentsProvider,

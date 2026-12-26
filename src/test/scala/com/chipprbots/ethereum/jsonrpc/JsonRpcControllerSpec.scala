@@ -30,8 +30,6 @@ import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 import org.slf4j.LoggerFactory
 
 import com.chipprbots.ethereum.Fixtures
-import com.chipprbots.ethereum.db.storage.EvmCodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage
 import com.chipprbots.ethereum.domain.BlockchainImpl
 import com.chipprbots.ethereum.domain.BlockchainReader
@@ -560,8 +558,6 @@ class JsonRpcControllerSpec
       null: BlockchainImpl,
       null: BlockchainReader,
       null: BlockchainWriter,
-      null: StateStorage,
-      null: EvmCodeStorage,
       null: ActorRef[PendingTransactionsManager.Command],
       miningConfig,
       null: TestModeComponentsProvider,
@@ -601,8 +597,6 @@ class JsonRpcControllerSpec
       null: BlockchainImpl,
       null: BlockchainReader,
       null: BlockchainWriter,
-      null: StateStorage,
-      null: EvmCodeStorage,
       null: ActorRef[PendingTransactionsManager.Command],
       miningConfig,
       null: TestModeComponentsProvider,

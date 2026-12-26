@@ -18,9 +18,9 @@ import com.chipprbots.ethereum.mpt.*
   * subtree. A store keyed by hash ignores the path.
   *
   * @param onHole
-  *   what to do with a node the store does not hold, given the nibble path to it. `None` rethrows, which ends the walk,
-  *   as `StorageRecoveryActor` expects. `Some` reports it and goes on over its siblings (spec 022 T050a). Only an
-  *   absent node: one that does not decode, or a store that fails, ends the walk either way.
+  *   what to do with a node the store does not hold, given the nibble path to it. `None` rethrows, which ends the walk.
+  *   `Some` reports it and goes on over its siblings (spec 022 T050a). Only an absent node: one that does not decode,
+  *   or a store that fails, ends the walk either way.
   */
 class PathTrackingLeafWalkVisitor(
     storage: MptStorage,

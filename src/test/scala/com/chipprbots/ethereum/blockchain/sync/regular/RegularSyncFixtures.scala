@@ -34,7 +34,6 @@ import com.chipprbots.ethereum.blockchain.sync.*
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.ConsensusAdapter
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.ledger.*
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
@@ -102,7 +101,6 @@ trait RegularSyncFixtures:
     val blacklist: CacheBasedBlacklist = CacheBasedBlacklist.empty(100)
     lazy val branchResolution = new BranchResolution(blockchainReader)
 
-    lazy val stateStorage: StateStorage = stub[StateStorage]
     val evmCodeStorage: EvmCodeStorage = stub[EvmCodeStorage]
     // The session's exhaust count, handed to `regularSync` and through it to every importer it spawns.
     val exhausts: BlockImporter.ExhaustCount = new BlockImporter.ExhaustCount
@@ -136,7 +134,6 @@ trait RegularSyncFixtures:
           blockchain,
           blockchainReader,
           blockchainWriter,
-          stateStorage,
           evmCodeStorage,
           branchResolution,
           validators.blockValidator,

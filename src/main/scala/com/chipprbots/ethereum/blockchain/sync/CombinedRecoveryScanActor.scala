@@ -14,16 +14,16 @@ import org.slf4j.LoggerFactory
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncConfig
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.DirectRowMptStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PositionRepairs
 
 /** Thin Typed wrapper around [[CombinedRecoveryScanner]]: runs ONE parallel, resumable single-pass scan of the state
   * trie (checking both bytecode and storage per account), then emits both gap sets to the parent `SyncController` via
   * [[CombinedRecoveryScanActor.CombinedScanComplete]] and stops. The controller drives the downloads from there.
   *
-  * Replaces the two legacy single-threaded full-trie walks (`BytecodeRecoveryActor` + `StorageRecoveryActor` scan
-  * phases). The scan is read-only and runs on a bounded pool, so it doesn't block the actor; the result is piped back
-  * through `pipeToSelf`.
+  * Replaces the two legacy single-threaded full-trie walks (the bytecode and the storage recovery's scan phases). The
+  * scan is read-only and runs on a bounded pool, so it doesn't block the actor; the result is piped back through
+  * `pipeToSelf`.
   *
   * What it reports (spec 022 T050a; the user's decision, 2026-10-31):
   *   - A pass that completed, holes or not. An absent node below the root is counted and walked around, so the gap sets
@@ -56,13 +56,11 @@ object CombinedRecoveryScanActor:
 
   def apply(
       stateRoot: ByteString,
-      stateStorage: StateStorage,
+      positions: PositionRepairs,
       evmCodeStorage: EvmCodeStorage,
       appStateStorage: AppStateStorage,
       syncController: ActorRef[CombinedScanComplete],
-      pivotBlockNumber: BigInt,
-      snapSyncConfig: SNAPSyncConfig,
-      positions: Option[PositionRepairs] = None
+      snapSyncConfig: SNAPSyncConfig
   ): Behavior[Command] =
     Behaviors.setup { ctx =>
       val asyncLog = LoggerFactory.getLogger(getClass)
@@ -75,7 +73,7 @@ object CombinedRecoveryScanActor:
         Future {
           val scanner = new CombinedRecoveryScanner(
             scanRoot = stateRoot,
-            storageForShard = () => RecoveryScanStores.forRoot(stateStorage, positions, stateRoot, pivotBlockNumber),
+            storageForShard = () => DirectRowMptStorage(positions, stateRoot),
             evmCodeStorage = evmCodeStorage,
             appStateStorage = appStateStorage,
             concurrency = snapSyncConfig.recoveryScanConcurrency,

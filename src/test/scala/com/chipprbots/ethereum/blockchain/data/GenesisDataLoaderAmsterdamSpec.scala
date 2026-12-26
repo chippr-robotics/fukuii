@@ -95,12 +95,9 @@ class GenesisDataLoaderAmsterdamSpec extends AnyFlatSpec with Matchers:
     val chainId = (t \ "config" \ "chainid").toOption.map(v => quantity(str(v))).getOrElse(BigInt(1))
     EestBlockchainReplay.configFor(env.blockchainConfig, str(t \ "network"), chainId).flatMap { config =>
       given BlockchainConfig = config
-      new GenesisDataLoader(
-        env.blockchainReader,
-        env.blockchainWriter,
-        env.storagesInstance.storages.evmCodeStorage,
-        env.storagesInstance.storages.stateStorage
-      ).loadGenesisData(genesisData(t))
+      GenesisDataLoader
+        .over(env.blockchainReader, env.blockchainWriter, env.storagesInstance.storages)
+        .loadGenesisData(genesisData(t))
         .toEither
         .left
         .map(e => s"loader failed: $e")

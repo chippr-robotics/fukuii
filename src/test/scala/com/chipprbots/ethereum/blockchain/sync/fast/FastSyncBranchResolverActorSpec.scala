@@ -693,6 +693,29 @@ class FastSyncBranchResolverActorSpec
         stopController(resolver)
         response.masterPeer shouldBe tallPeer
 
+      // The index names the held head's ancestry there, so a hole in it is a fault of this node's store: the search is not
+      // taken past it, no common block is guessed, and the peer is not blamed for it
+      "the unified layout fails at a hole in this node's index, and blames no peer" taggedAs (
+        UnitTest,
+        SyncTest
+      ) in new ServedSetup:
+        val common: List[Block] = BlockHelpers.generateChain(10, BlockHelpers.genesis)
+        val ours: List[Block] = common :++ BlockHelpers.generateChain(20, common.last)
+        val theirs: List[Block] = common :++ BlockHelpers.generateChain(25, common.last)
+        saveBlocks(ours)
+        // the block the search of 1..30 looks at first: the child asked for is 16, and its parent is looked up here
+        storagesInstance.storages.blockNumberMappingStorage.remove(BigInt(15)).commit()
+
+        val resolver: TypedActorRef[FastSyncBranchResolverActor.Command] =
+          start(Map(onePeer -> theirs), discardGuard = None)
+        sender.expectMsg(
+          branchResolutionTimeout,
+          BranchResolutionFailed(BranchResolutionFailed.BlockHeaderNotFound(16))
+        )
+        stopController(resolver)
+        blockchainReader.getBestBlockNumber shouldBe BigInt(30)
+        blacklist.isBlacklisted(onePeer.id) shouldBe false
+
       // T362 (#2497): one that held the fetch of a branch's headers for nothing is not asked while another will do
       "the unified layout passes over a peer it is told to, for a lower one too, and blames neither" taggedAs (
         UnitTest,

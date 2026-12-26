@@ -53,7 +53,6 @@ class BlockImporterFenceSpec extends WordSpecBase with Matchers with AsyncMockFa
           consensusAdapter,
           blockchainReader,
           blockchainWriter,
-          stateStorage,
           evmCodeStorage,
           branchResolution,
           syncConfig,

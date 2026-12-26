@@ -8,6 +8,11 @@
 > stopped at the first absent node and the recovery flags were then settled on that partial walk; the combined scan
 > counts the hole and walks the rest. The plan below is kept as written.
 
+> **Update 2026-12-26 (B-070):** `StorageRecoveryActor` is deleted, with its metric `recovery.storage.downloaded`. It
+> wrote the hash-keyed store and refused to run on the unified state layout, the only one a node has. The scan still
+> reports storage gaps, reading the anchor's rows by position, and a gap it finds leaves the storage flag down. Whether a
+> node runs this phase at all is B-396's question.
+
 ## TL;DR
 
 The post-SNAP recovery scan (`BytecodeRecoveryActor` + `StorageRecoveryActor`) walks the
