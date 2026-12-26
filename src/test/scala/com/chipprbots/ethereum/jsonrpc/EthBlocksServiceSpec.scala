@@ -15,6 +15,7 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.NormalPatience
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.blocks.PendingBlock
 import com.chipprbots.ethereum.consensus.blocks.PendingBlockAndState
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
@@ -796,11 +797,42 @@ class EthBlocksServiceSpec
     import com.chipprbots.ethereum.db.storage.AppStateStorage
     import com.chipprbots.ethereum.db.storage.PathNodeStorage
     import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
-    StateFloor.of(None) shouldBe StateFloor.Unreported
+    StateFloor.of(None, headStateHeld = true) shouldBe StateFloor.Unreported
     val source = EphemDataSource()
     val empty = new PathStateStorage(new PathNodeStorage(source), new AppStateStorage(source), 8)
-    StateFloor.of(Some(empty)) shouldBe StateFloor.NothingHeld
+    // the state store answers for itself: the head is not looked at
+    StateFloor.of(Some(empty), headStateHeld = fail("the head was looked at")) shouldBe StateFloor.NothingHeld
   }
+
+  // B-1222. The hash layout reports no floor, and was answered as holding everything its pruning mode keeps: also while
+  // the state of its head is not in the store (a sync that has set the head and not finished the state), when no
+  // state query is answered.
+  it should "report nothing held on the hash layout while the head's state is not in the store" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in (new TestSetup with EphemOnTheHashLayout:
+    def floor: StateFloor = StateFloor.of(storagesInstance.storages.pathStateStorage, blockchainReader)
+    storagesInstance.storages.pathStateStorage shouldBe None
+    // the genesis of the fixture: its state is held
+    floor shouldBe StateFloor.Unreported
+    // a head whose state root no node of the store answers to
+    blockchainWriter
+      .storeBlock(blockToRequest)
+      .and(blockchainWriter.storeChainWeight(BlockHash(blockToRequestHash), blockWeight))
+      .commit()
+    blockchainWriter.saveBestKnownBlocks(BlockHash(blockToRequestHash), blockToRequestNumber)
+    blockchainReader.getBestBlockHeader.map(_.hash.value) shouldBe Some(blockToRequestHash)
+    floor shouldBe StateFloor.NothingHeld
+    val answer: CapabilitiesResponse =
+      new EthBlocksService(blockchain, blockchainReader, mining, blockQueue, stateFloor = () => floor)
+        .capabilities(CapabilitiesRequest())
+        .unsafeRunSync()
+        .toOption
+        .value
+    answer.state shouldBe CapabilitiesResource.Disabled
+    answer.stateproofs shouldBe CapabilitiesResource.Disabled
+    answer.blocks.disabled shouldBe false
+  )
 
   it should "compute eth_feeHistory rewards as gas-weighted percentiles of effective tips" taggedAs (
     UnitTest,

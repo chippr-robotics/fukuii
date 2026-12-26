@@ -173,8 +173,9 @@ object EthBlocksService:
     /** The store cannot say (the hash layout, and a service built without one): reported from the pruning mode. */
     case Unreported
 
-    /** The unified layout with no state held: before the first anchor, while a sync is under way, after a clear. No
-      * state query can be answered, so the resource is reported disabled (B-1217).
+    /** No state held. On the unified layout: before the first anchor, while a sync is under way, after a clear. On the
+      * hash layout: the head's state root is not in the store (B-1222). No state query can be answered, so the resource
+      * is reported disabled (B-1217).
       */
     case NothingHeld
 
@@ -182,8 +183,23 @@ object EthBlocksService:
     case From(block: BigInt)
 
   object StateFloor:
-    def of(store: Option[com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage]): StateFloor =
-      store.fold(Unreported)(_.oldestStateServed.fold(NothingHeld)(From(_)))
+    /** The unified layout's store answers for itself. The hash layout reports no floor, but whether its head's state is
+      * there at all is known (`headStateHeld`, read only then): while it is not, as during a sync that has set the head
+      * and not finished the state, no state query is answered, and none is advertised (B-1222).
+      */
+    def of(
+        store: Option[com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage],
+        headStateHeld: => Boolean
+    ): StateFloor =
+      store.fold(if headStateHeld then Unreported else NothingHeld)(_.oldestStateServed.fold(NothingHeld)(From(_)))
+
+    /** As the node asks it: the head's state is held when the store answers to its root
+      * ([[BlockchainReader.holdsStateOf]]). A node with no head yet is left unreported.
+      */
+    def of(
+        store: Option[com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage],
+        reader: BlockchainReader
+    ): StateFloor = of(store, headStateHeld = reader.getBestBlockHeader.forall(reader.holdsStateOf))
   case class CapabilitiesResponse(
       headNumber: BigInt,
       headHash: ByteString,
@@ -767,8 +783,9 @@ class EthBlocksService(
     *     that far back yet (after a sync). It is never reported as reaching further than `history`, although its
     *     records often do: the window is what it commits to. Where the store cannot say, the answer is 0 under archive
     *     pruning and `head - history` otherwise. Where the store holds no state at all (the unified layout before its
-    *     first anchor, during a sync, after a clear), both are reported disabled: no state query is answered then,
-    *     whatever the mode would keep (B-1217).
+    *     first anchor, during a sync, after a clear; the hash layout while the head's state root is not in it, as
+    *     between a SNAP sync setting the head to its pivot and the pivot's state being there, B-1222), both are
+    *     reported disabled: no state query is answered then, whatever the mode would keep (B-1217).
     *   - `tx` / `logs` / `receipts` / `blocks` are not pruned by any mechanism in this node's storage layer (no
     *     `PruneSupport` implementation trims block bodies, receipts, or transaction/log indices) — they are always
     *     reported as fully retained.
