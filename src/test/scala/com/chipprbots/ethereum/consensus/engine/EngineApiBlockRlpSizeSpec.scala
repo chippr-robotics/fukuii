@@ -14,6 +14,7 @@ import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.consensus.mining.Protocol
@@ -99,8 +100,8 @@ class EngineApiBlockRlpSizeSpec extends AnyWordSpec with Matchers:
   /** A real EngineApiService over a genesis that funds the sender and carries the Prague request-queue predeploys (a
     * Prague block without them is invalid).
     */
-  private class Chain:
-    private val env = new Env
+  private class Chain(onTheHashLayout: Boolean = false):
+    private val env: Env = if onTheHashLayout then new Env with EphemOnTheHashLayout else new Env
     import env.{
       blockQueue,
       blockchain,
@@ -165,9 +166,8 @@ class EngineApiBlockRlpSizeSpec extends AnyWordSpec with Matchers:
       stateHeldInPlace = stateHeldAt
     )(using config, null)
 
-    /** `testing_*` over the same node: on the unified state layout (the block is imported), and through the hash
-      * layout's arm (the block is stored, then the head is asked to follow). This fixture's state is in the unified
-      * layout, where that arm's fork choice does not take the head, so what its tests show is the block stored or not.
+    /** `testing_*` over this node, committing as its layout commits: by the import on the unified state layout, by
+      * storing the block and moving the head onto it on the hash layout.
       */
     private def testingService(inPlace: Boolean) = new TestingService(
       service,
@@ -178,8 +178,7 @@ class EngineApiBlockRlpSizeSpec extends AnyWordSpec with Matchers:
       gasLimitTarget = genesis.gasLimit.value,
       importInPlace = Option.when(inPlace)(TestingService.importInPlace(blockchainReader, blockExecution))
     )
-    val testing: TestingService = testingService(inPlace = true)
-    val testingOnTheHashLayout: TestingService = testingService(inPlace = false)
+    val testing: TestingService = testingService(inPlace = !onTheHashLayout)
 
     def attributes(timestamp: Long): PayloadAttributes = PayloadAttributes(
       timestamp = timestamp,
@@ -194,6 +193,7 @@ class EngineApiBlockRlpSizeSpec extends AnyWordSpec with Matchers:
 
     def blockOne: Option[BlockHeader] = blockchainReader.getBlockHeaderByNumber(1)
     def stored(hash: ByteString): Option[Block] = blockchainReader.getBlockByHash(BlockHash(hash))
+    def head: Option[BlockHash] = blockchainReader.getBestBlock.map(_.header.hash)
 
     /** Block 1 at `timestamp` carrying `txs`, with every header field execution determines filled in. */
     def block1(timestamp: Long, txs: Seq[SignedTransaction]): Block =
@@ -370,9 +370,9 @@ class EngineApiBlockRlpSizeSpec extends AnyWordSpec with Matchers:
       UnitTest,
       ConsensusTest
     ) in {
-      val chain = new Chain
-      Seq(chain.testing, chain.testingOnTheHashLayout).foreach { on =>
-        val refused = on
+      Seq(false, true).foreach { onTheHashLayout =>
+        val chain = new Chain(onTheHashLayout)
+        val refused = chain.testing
           .commitBlock(
             TestingService.CommitBlockRequest(chain.attributes(OsakaTs), chain.raw(fatTransactions(6)), None)
           )
@@ -380,13 +380,14 @@ class EngineApiBlockRlpSizeSpec extends AnyWordSpec with Matchers:
         refused.left.map(_.code) shouldBe Left(-32000)
         refused.left.map(_.message).left.getOrElse("") should startWith("block RLP-encoded size exceeds maximum")
         chain.blockOne shouldBe None
+        chain.head shouldBe Some(chain.genesis.hash)
       }
     }
 
     "commit it before Osaka, on both layouts: the cap starts there" taggedAs (UnitTest, ConsensusTest) in {
-      Seq[Chain => TestingService](_.testing, _.testingOnTheHashLayout).foreach { on =>
-        val chain = new Chain
-        val committed = on(chain)
+      Seq(false, true).foreach { onTheHashLayout =>
+        val chain = new Chain(onTheHashLayout)
+        val committed = chain.testing
           .commitBlock(
             TestingService.CommitBlockRequest(chain.attributes(PragueTs), chain.raw(fatTransactions(6)), None)
           )
@@ -394,6 +395,7 @@ class EngineApiBlockRlpSizeSpec extends AnyWordSpec with Matchers:
         val stored = chain.stored(committed.fold(e => fail(s"refused: $e"), _.blockHash))
         stored.map(_.header.number.value) shouldBe Some(BigInt(1))
         stored.map(Block.size(_) > Cap) shouldBe Some(true)
+        chain.head shouldBe stored.map(_.header.hash)
       }
     }
   }

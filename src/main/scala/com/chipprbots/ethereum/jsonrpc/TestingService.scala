@@ -179,22 +179,16 @@ class TestingService(
               case other => JsonRpcError.LogicError(other.toString)
             }
             .flatMap { _ =>
-              FencedChainWrite(fence, s"testing_commitBlockV1 of block ${block.header.number}")(
-                storeAndFollow(block, hash, built)
-              )
+              // The pool and the events follow the head as the write left it, whether the fork choice took the block,
+              // refused it or threw (B-1214): on the unified layout the import has made the block the head before
+              // the fork choice is asked, and a pool left on the head before it would re-queue its transactions.
+              try
+                FencedChainWrite(fence, s"testing_commitBlockV1 of block ${block.header.number}")(
+                  storeAndFollow(block, hash, built)
+                )
+              finally followTheHead(block)
             }
             .map { _ =>
-              // The pool is reset onto the new head as engine_forkchoiceUpdated resets it (B-253, B-498): the committed
-              // transactions leave it, so the next build does not re-queue them (they would fail with
-              // NONCE_MISMATCH_TOO_LOW), and the head is recorded as the pool's in the node's one record of it (B-515).
-              // A bare removal left that record on the head before, and the next fork choice or import reset the pool
-              // from there, taking back the transactions of the blocks committed here.
-              engineApiService.resetThePoolOnto(hash.value)
-
-              // "emit the same chain events it would for any new head" — BlockImporter publishes
-              // NewBlockImported on the same topic; eth_subscribe newHeads/logs read it from there.
-              blockTopic.foreach(_ ! Topic.Publish(NewBlockImported(block)))
-
               log.info(
                 "testing_commitBlockV1: committed block {} (number={}, txs={})",
                 hex(hash.value),
@@ -246,7 +240,7 @@ class TestingService(
           built.blockAccessList.fold(records)(bal => records.and(blockchainWriter.storeBlockAccessList(hash, bal)))
         engineApiService.builtCodeWrite(built).fold(withList)(_.and(withList)).commit()
         Right(())
-    stored.map { _ =>
+    stored.flatMap { _ =>
       forkChoiceManager.applyForkChoiceState(
         ForkChoiceState(
           headBlockHash = hash.value,
@@ -257,10 +251,47 @@ class TestingService(
           finalizedBlockHash = ForkChoiceManager.ZeroHash
         )
       ) match
+        // The method's success is a head that was set. A refusal here was only logged, and the hash was answered
+        // (B-1214). It is this node's fault, not the caller's: -32603, which the namespace lists for it.
         case Left(err) =>
-          log.error("testing_commitBlockV1: fork choice rejected freshly stored head: {}", err.describe)
-        case Right(()) => ()
+          log.error(
+            "testing_commitBlockV1: block {} (number={}) was stored, but the fork choice did not follow it: {}",
+            hex(hash.value),
+            block.header.number,
+            err.describe
+          )
+          Left(
+            JsonRpcError(
+              -32603,
+              s"block ${hex(hash.value)} (number ${block.header.number}) was stored, but the fork choice did not " +
+                s"follow it: ${err.describe}",
+              None
+            )
+          )
+        case Right(()) => Right(())
     }
+
+  /** After the write of `block`, whatever it did: the pool and the chain events follow the head as it is now.
+    *
+    * The pool is reset onto the block when it is the head, as engine_forkchoiceUpdated resets it (B-253, B-498): the
+    * committed transactions leave it, so the next build does not re-queue them (they would fail with
+    * NONCE_MISMATCH_TOO_LOW), and the head is recorded as the pool's in the node's one record of it (B-515). A bare
+    * removal left that record on the head before, and the next fork choice or import reset the pool from there, taking
+    * back the transactions of the blocks committed here.
+    *
+    * "emit the same chain events it would for any new head": BlockImporter publishes NewBlockImported on the same
+    * topic; eth_subscribe newHeads/logs read it from there. Published when the block is on the canonical chain at or
+    * below the head, which a block the hash layout's arm stored without its head moving is not.
+    *
+    * A write that was refused before anything was stored (the fence, a block import refuses) leaves neither true.
+    */
+  private def followTheHead(block: Block): Unit =
+    val hash = block.header.hash
+    val head = blockchainReader.getBestBlock.map(_.header)
+    if head.exists(_.hash == hash) then engineApiService.resetThePoolOnto(hash.value)
+    val canonical = head.exists(_.number.value >= block.header.number.value) &&
+      blockchainReader.getBlockHeaderByNumber(block.header.number.value).exists(_.hash == hash)
+    if canonical then blockTopic.foreach(_ ! Topic.Publish(NewBlockImported(block)))
 
   /** Shared body of both methods: resolve the transaction list, then build. */
   private def buildOn(

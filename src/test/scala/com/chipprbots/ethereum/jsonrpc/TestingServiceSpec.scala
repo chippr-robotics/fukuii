@@ -10,6 +10,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.blocks.GasLimitCalculator
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.BuiltBlock
@@ -231,16 +232,59 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
         .isRight shouldBe true
       blockchainReader.getBestBlock.map(_.header.extraData) shouldBe Some(full)
 
-    // The control for the refusals above on the hash layout's arm: with 32 bytes that arm stores the block. (This
-    // fixture holds its state in the unified layout, so the arm's move of the head is not what is looked at here: the
-    // stored block is, which is what the refusals assert is absent.)
-    "store a block with an extraData of exactly 32 bytes through the hash layout's arm" taggedAs UnitTest in new Setup:
-      val full: ByteString = ByteString(Array.fill(32)(0x5a.toByte))
-      onTheHashLayout
-        .commitBlock(CommitBlockRequest(attrs(), Some(Nil), Some(full)))
-        .unsafeRunSync()
-        .isRight shouldBe true
-      blockchainReader.getBlockHeaderByNumber(1).map(_.extraData) shouldBe Some(full)
+    // The control for the refusals above, on a node that holds its state in the hash layout: with 32 bytes the block
+    // is stored and is the head.
+    "commit a block with an extraData of exactly 32 bytes on the hash layout" taggedAs UnitTest in
+      new Setup with EphemOnTheHashLayout:
+        val full: ByteString = ByteString(Array.fill(32)(0x5a.toByte))
+        onTheHashLayout
+          .commitBlock(CommitBlockRequest(attrs(), Some(Nil), Some(full)))
+          .unsafeRunSync()
+          .isRight shouldBe true
+        blockchainReader.getBestBlock.map(b => (b.header.number.value, b.header.extraData)) shouldBe
+          Some((BigInt(1), full))
+
+    // B-1214. A fork choice that refused the block after it was stored was only logged: the method answered the
+    // hash, as for a head that was set. On the unified layout the import has made the block the head by then, so
+    // the pool and the events follow it; on the hash layout's arm the head has not moved, and neither do they.
+    "answer -32603 when the fork choice does not follow the block the import made the head, the pool and the events on it" taggedAs UnitTest in
+      new Setup:
+        val refused: Either[JsonRpcError, CommitBlockResponse] =
+          withForkChoice(inPlace = true)(Left(ForkChoiceManager.Refusal.NotHeld("refused by the test")))
+            .commitBlock(CommitBlockRequest(attrs(), Some(Seq(rawTx(nonce = 0))), None))
+            .unsafeRunSync()
+        val head: BlockHeader = blockchainReader.getBestBlock.map(_.header).getOrElse(fail("no head"))
+        head.number.value shouldBe BigInt(1)
+        refused.left.map(_.code) shouldBe Left(-32603)
+        refused.left.map(_.message).left.getOrElse("") should (
+          include("was stored, but the fork choice did not follow it").and(include("refused by the test"))
+        )
+        txPoolHead.current.map(_.hash) shouldBe Some(head.hash)
+        publishedSoFar().map(_.block.header.hash) shouldBe List(head.hash)
+
+    "keep the pool and the events on the head the import made when the fork choice throws" taggedAs UnitTest in
+      new Setup:
+        val thrown: IllegalStateException = intercept[IllegalStateException] {
+          withForkChoice(inPlace = true)(throw new IllegalStateException("thrown by the test"))
+            .commitBlock(CommitBlockRequest(attrs(), Some(Seq(rawTx(nonce = 0))), None))
+            .unsafeRunSync()
+        }
+        thrown.getMessage shouldBe "thrown by the test"
+        val head: BlockHeader = blockchainReader.getBestBlock.map(_.header).getOrElse(fail("no head"))
+        head.number.value shouldBe BigInt(1)
+        txPoolHead.current.map(_.hash) shouldBe Some(head.hash)
+        publishedSoFar().map(_.block.header.hash) shouldBe List(head.hash)
+
+    "answer -32603 on the hash layout when the fork choice refuses: the head, the pool and the events stay" taggedAs UnitTest in
+      new Setup with EphemOnTheHashLayout:
+        val refused: Either[JsonRpcError, CommitBlockResponse] =
+          withForkChoice(inPlace = false)(Left(ForkChoiceManager.Refusal.NotHeld("refused by the test")))
+            .commitBlock(CommitBlockRequest(attrs(), Some(Seq(rawTx(nonce = 0))), None))
+            .unsafeRunSync()
+        refused.left.map(_.code) shouldBe Left(-32603)
+        blockchainReader.getBestBlock.map(_.header.hash) shouldBe Some(genesisHeader.hash)
+        txPoolHead.current shouldBe None
+        publishedSoFar() shouldBe Nil
 
     // B-1210. go-ethereum's miner refuses them ("unexpected withdrawals before shanghai", miner/worker.go), the empty
     // list too. Here they were copied into the body and credited; the hash layout committed that block.
@@ -724,6 +768,52 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
       gasLimitTarget = GasLimitTarget,
       importInPlace = commitsInPlace
     )(using blockchainConfig)
+
+    /** What `testing_commitBlockV1` publishes, as the block topic is told it. */
+    val published: java.util.concurrent.ConcurrentLinkedQueue[NewBlockImported] =
+      new java.util.concurrent.ConcurrentLinkedQueue()
+    lazy val topic: org.apache.pekko.actor.typed.ActorRef[
+      org.apache.pekko.actor.typed.pubsub.Topic.Command[NewBlockImported]
+    ] =
+      val name = s"topic-testing-${java.util.UUID.randomUUID()}"
+      val made = classicSystem.spawn(org.apache.pekko.actor.typed.pubsub.Topic[NewBlockImported](name), name)
+      // subscribed before anything is published: the topic takes its messages in order
+      made ! org.apache.pekko.actor.typed.pubsub.Topic.Subscribe(
+        classicSystem.spawn(
+          org.apache.pekko.actor.typed.scaladsl.Behaviors.receiveMessage[NewBlockImported] { event =>
+            published.add(event)
+            org.apache.pekko.actor.typed.scaladsl.Behaviors.same
+          },
+          s"$name-subscriber"
+        )
+      )
+      made
+
+    /** Every event published before this call, in order: a marker is published after them and waited for. */
+    def publishedSoFar(): List[NewBlockImported] =
+      import scala.jdk.CollectionConverters.*
+      val marker = NewBlockImported(Block(genesisHeader, BlockBody(Nil, Nil)), head = false)
+      topic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(marker)
+      val deadline: Long = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+      while !published.contains(marker) && System.nanoTime() < deadline do Thread.onSpinWait()
+      published.contains(marker) shouldBe true
+      published.asScala.toList.filterNot(_ == marker)
+
+    /** A service whose fork choice answers `outcome` instead of moving the head (B-1214). */
+    def withForkChoice(inPlace: Boolean)(outcome: => Either[ForkChoiceManager.Refusal, Unit]): TestingService =
+      val choices = new ForkChoiceManager(blockchainReader, blockchainWriter):
+        override def applyForkChoiceState(
+            newState: com.chipprbots.ethereum.consensus.engine.ForkChoiceState
+        ): Either[ForkChoiceManager.Refusal, Unit] = outcome
+      new TestingService(
+        engineApi,
+        blockchainReader,
+        blockchainWriter,
+        choices,
+        blockTopic = Some(topic),
+        gasLimitTarget = GasLimitTarget,
+        importInPlace = if inPlace then commitsInPlace else None
+      )(using blockchainConfig)
 
     /** The same service committing as the hash layout does: the built block stored, then the head moved. */
     lazy val onTheHashLayout = new TestingService(

@@ -170,7 +170,16 @@ class TestingServiceFrameBlobsSpec extends AnyWordSpec with Matchers with Before
         )(using config, null)
 
     val testing =
-      new TestingService(engine, blockchainReader, blockchainWriter, forkChoice, None, genesis.header.gasLimit.value)
+      new TestingService(
+        engine,
+        blockchainReader,
+        blockchainWriter,
+        forkChoice,
+        None,
+        genesis.header.gasLimit.value,
+        // the fixture's state is in the unified layout: a commit is the import, as on a node
+        importInPlace = Some(TestingService.importInPlace(blockchainReader, blockExecution))
+      )
 
     val attrs: PayloadAttributes = PayloadAttributes(
       timestamp = BlockTs,
@@ -362,8 +371,7 @@ class TestingServiceFrameBlobsSpec extends AnyWordSpec with Matchers with Before
   // B-1211. The fixture's schedule gives a Bogotá block 21 blobs. go-ethereum's miner refuses an explicit list over
   // the limit ("max data blobs reached", miner/worker.go), counting type-3 sidecars; this node counts as import does,
   // so type 6 and the canonical form are counted too. Only the pool's selection did, so the block was built, and the
-  // hash layout's commit stored it. (This node's commit goes through that arm, on a state in the unified layout: its
-  // fork choice does not take the head there, so the tests read the block stored, or not.)
+  // hash layout's commit stored it.
   "testing_* with an explicit list of blob transactions" should {
 
     "build and commit a list that meets the block's blob limit exactly" taggedAs (UnitTest, ConsensusTest) in {
