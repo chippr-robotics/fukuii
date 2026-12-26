@@ -168,6 +168,14 @@ object Consensus:
     case left: HeadLeftOnSideBlocks => left.headOn
     case _                          => Nil
 
+  /** A [[ConsensusErrorDueToMissingNode]] of a branch beside the head, on the unified layout (B-1184): the state the
+    * branch is executed on, which stands on the state the disk holds, misses a node the disk is to have, at the
+    * position `reason` names. No block was judged and the head did not move: the node is fetched and the whole of
+    * `branch` is tried again. Matched exactly like the result it extends: only the adapter tells the two apart.
+    */
+  final class MissingNodeUnderABranch(reason: MissingNodeException, val branch: List[Block])
+      extends ConsensusErrorDueToMissingNode(branch, reason, Nil)
+
   /** A block hit a missing state node. `imported` is the prefix of the batch that executed and validated BEFORE it:
     * those blocks are already adopted (state and best block), exactly as a successful shorter batch would have left
     * them, so the caller must account for them and retry from the failing block, not from the head of the batch.
