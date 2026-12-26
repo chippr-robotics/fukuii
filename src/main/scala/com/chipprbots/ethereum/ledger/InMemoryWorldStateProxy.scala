@@ -96,7 +96,7 @@ object InMemoryWorldStateProxy:
           throw (e match
             case _: MerklePatriciaTrie.Unplaced =>
               new MissingStorageNodeException(ByteString(nodeId), address.bytes) with MerklePatriciaTrie.Unplaced
-            case _ => new MissingStorageNodeException(ByteString(nodeId), address.bytes)
+            case _ => new MissingStorageNodeException(ByteString(nodeId), address.bytes, e.location)
           )
 
     // A write that finds a node of this account's storage missing or corrupt (the wrapper of a node it replaces does
