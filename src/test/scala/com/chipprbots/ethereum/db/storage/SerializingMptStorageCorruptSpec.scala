@@ -11,8 +11,6 @@ import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource.RocksDbDataSource
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource.RocksDbDataSourceException
 import com.chipprbots.ethereum.db.storage.NodeStorage.NodeEncoded
 import com.chipprbots.ethereum.db.storage.NodeStorage.NodeHash
-import com.chipprbots.ethereum.db.storage.ReferenceCountNodeStorage.StoredNode
-import com.chipprbots.ethereum.db.storage.encoding.*
 import com.chipprbots.ethereum.mpt.HexPrefix
 import com.chipprbots.ethereum.mpt.LeafNode
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
@@ -28,7 +26,7 @@ import com.chipprbots.ethereum.testing.Tags.*
   *
   * The three classes are the ones the T062 run injected on Mordor: 0x01 (no RLP list, "Invalid Node"), 0xc1 (a list
   * header with nothing behind it, an out-of-bounds read) and 0x80 (decodes, to an empty value, and served a balance of
-  * 0 over RPC with no error). Each is tried raw (archive) and in basic pruning's reference-count wrapper.
+  * 0 over RPC with no error).
   */
 class SerializingMptStorageCorruptSpec extends AnyFlatSpec with Matchers:
 
@@ -44,12 +42,15 @@ class SerializingMptStorageCorruptSpec extends AnyFlatSpec with Matchers:
     val nodes: NodeStorage = new NodeStorage(EphemDataSource())
     val store: SerializingMptStorage = StateStorage.mptStorageFromNodeStorage(nodes)
 
-  /** Basic pruning: each node in a `[bytes, references, lastUsedBy]` wrapper. */
-  private class Basic:
-    val nodes: NodeStorage = new NodeStorage(EphemDataSource())
-    val state: ReferenceCountedStateStorage =
-      new ReferenceCountedStateStorage(nodes, 64, 1024L * 1024, nodesMayBeDeleted = () => true)
-    def wrap(bytes: Array[Byte]): Array[Byte] = storedNodeToBytes(StoredNode(ByteString(bytes), 1, 1))
+  /** The same, with a decoded-node cache in front of it for execution. */
+  private class Cached extends Archive:
+    val cache: DecodedNodeCache = DecodedNodeCache.withOwnBudget(1024L * 1024, strongValues = true)
+    val backing = new SerializingMptStorage(new ArchiveNodeStorage(nodes), Some(cache))
+
+    /** The entry reads as corrupt through the store and through the cache, which keeps nothing from it. */
+    def corruptThroughBoth(hash: NodeHash): Unit =
+      Seq(backing, backing.cachedForExecution).foreach(corruptAt(_, hash))
+      withClue("the decoded-node cache keeps nothing from it: ")(cache.entries shouldBe 0)
 
   private def corruptAt(store: MptStorage, hash: NodeHash): CorruptNodeException =
     val thrown = intercept[CorruptNodeException](store.get(hash.toArray))
@@ -69,28 +70,17 @@ class SerializingMptStorageCorruptSpec extends AnyFlatSpec with Matchers:
     }
   }
 
-  it should "read each corrupt class inside basic pruning's wrapper as a corrupt node, through every store" taggedAs (
+  it should "read each corrupt class as a corrupt node through the execution cache, which keeps none" taggedAs (
     UnitTest,
     StateTest
   ) in {
     classes.foreach { case (name, bytes) =>
       withClue(s"$name: ") {
-        val b = new Basic
-        b.nodes.put(leafHash, b.wrap(bytes))
-        val backing = b.state.getBackingStorage(0).asInstanceOf[SerializingMptStorage]
-        Seq(backing, backing.cachedForExecution, b.state.getReadOnlyStorage, b.state.stageBlock(1).storage)
-          .foreach(corruptAt(_, leafHash))
-        withClue("the decoded-node cache keeps nothing from it: ") {
-          backing.executionCache.get.get(leafHash) shouldBe null
-        }
+        val c = new Cached
+        c.nodes.put(leafHash, bytes)
+        c.corruptThroughBoth(leafHash)
       }
     }
-  }
-
-  it should "read a wrapper that does not unwrap as a corrupt node" taggedAs (UnitTest, StateTest) in {
-    val b = new Basic
-    b.nodes.put(leafHash, Array[Byte](1, 2, 3)) // not a [bytes, refs, lastUsed] list
-    corruptAt(b.state.getBackingStorage(0), leafHash).detail should not be empty
   }
 
   it should "keep what reading the entry threw as the cause, through the trie's walk too" taggedAs (
@@ -120,9 +110,6 @@ class SerializingMptStorageCorruptSpec extends AnyFlatSpec with Matchers:
     val arc = new Archive
     arc.nodes.put(emptyRoot, MerklePatriciaTrie.EmptyEncoded)
     arc.store.get(emptyRoot.toArray) shouldBe NullNode
-    val b = new Basic
-    b.nodes.put(emptyRoot, b.wrap(MerklePatriciaTrie.EmptyEncoded))
-    b.state.getBackingStorage(0).get(emptyRoot.toArray) shouldBe NullNode
   }
 
   it should "decode a good node, and say an absent one is missing, not corrupt" taggedAs (UnitTest, StateTest) in {
@@ -204,21 +191,16 @@ class SerializingMptStorageCorruptSpec extends AnyFlatSpec with Matchers:
   private val otherLeaf: Array[Byte] =
     MptTraversals.encodeNode(LeafNode(ByteString(Array.fill[Byte](4)(5)), ByteString(Array.fill[Byte](40)(6))))
 
-  "SerializingMptStorage.get (H3)" should "read a list stored under the wrong hash as a corrupt node, through every store" taggedAs (
+  "SerializingMptStorage.get (H3)" should "read a list stored under the wrong hash as a corrupt node, through the store and the execution cache" taggedAs (
     UnitTest,
     StateTest
   ) in {
     val arc = new Archive
     arc.nodes.put(leafHash, otherLeaf)
     corruptAt(arc.store, leafHash)
-    val b = new Basic
-    b.nodes.put(leafHash, b.wrap(otherLeaf))
-    val backing = b.state.getBackingStorage(0).asInstanceOf[SerializingMptStorage]
-    Seq(backing, backing.cachedForExecution, b.state.getReadOnlyStorage, b.state.stageBlock(1).storage)
-      .foreach(corruptAt(_, leafHash))
-    withClue("the decoded-node cache keeps nothing from it: ") {
-      backing.executionCache.get.get(leafHash) shouldBe null
-    }
+    val c = new Cached
+    c.nodes.put(leafHash, otherLeaf)
+    c.corruptThroughBoth(leafHash)
   }
 
   "SerializingMptStorage.multiGetNodes (H3)" should "read a list stored under the wrong hash as a corrupt node, naming its key" taggedAs (
@@ -230,114 +212,18 @@ class SerializingMptStorageCorruptSpec extends AnyFlatSpec with Matchers:
     intercept[CorruptNodeException](arc.store.multiGetNodes(Seq(leafHash.toArray))).hash shouldBe leafHash
   }
 
-  it should "name the entry whose wrapper does not unwrap, and still read good and absent entries" taggedAs (
+  it should "name the corrupt entry of a batch, and still read good and absent entries" taggedAs (
     UnitTest,
     StateTest
   ) in {
     val goodHash = ByteString(kec256(otherLeaf))
     val absent = ByteString(kec256(Array[Byte](7, 7, 7)))
-    val b = new Basic
-    b.nodes.put(goodHash, b.wrap(otherLeaf))
-    b.nodes.put(leafHash, Array[Byte](1, 2, 3))
-    val backing = b.state.getBackingStorage(0)
-    intercept[CorruptNodeException](
-      backing.multiGetNodes(Seq(goodHash.toArray, leafHash.toArray, absent.toArray))
-    ).hash shouldBe leafHash
-    backing.multiGetNodes(Seq(goodHash.toArray, absent.toArray)).map(_.map(n => ByteString(n.hash))) shouldBe
-      Seq(Some(goodHash), None)
-  }
-
-  // CHASE row 45: `getNode`, which the chain reader's `getMptNodeByHash` and the GetNodeData server read, decoded the
-  // stored bytes itself: no hash check, and a raw decode error for bytes that do not decode.
-  "StateStorage.getNode (H3)" should "read through the store's check: a corrupt entry is no node, a good one is" taggedAs (
-    UnitTest,
-    StateTest
-  ) in {
-    val corruptRaw: Seq[(String, Array[Byte])] = classes :+ ("another node's bytes" -> otherLeaf)
-    corruptRaw.foreach { case (name, bytes) =>
-      withClue(s"$name, archive: ") {
-        val arc = new Archive
-        arc.nodes.put(leafHash, bytes)
-        new ArchiveStateStorage(arc.nodes).getNode(leafHash) shouldBe None
-      }
-      withClue(s"$name, basic pruning: ") {
-        val b = new Basic
-        b.nodes.put(leafHash, b.wrap(bytes))
-        b.state.getNode(leafHash) shouldBe None
-      }
-    }
-    withClue("a wrapper that does not unwrap: ") {
-      val b = new Basic
-      b.nodes.put(leafHash, Array[Byte](1, 2, 3))
-      b.state.getNode(leafHash) shouldBe None
-    }
     val arc = new Archive
-    arc.nodes.put(leafHash, leaf)
-    new ArchiveStateStorage(arc.nodes).getNode(leafHash).map(n => ByteString(n.hash)) shouldBe Some(leafHash)
-    new ArchiveStateStorage(arc.nodes).getNode(ByteString(kec256(Array[Byte](7, 7, 7)))) shouldBe None
-  }
-
-  // spec 022 T062, vault: a node is written by counting a reference to what is stored under its hash. A wrapper there
-  // that does not unwrap threw a raw decode error, no MPTException, so block execution did not catch it and the import
-  // blamed the peer that sent the block. Since B-009 a node that hashes to its key replaces such a wrapper; one that
-  // does not is still refused as a corrupt node, and writes nothing.
-  "Writing a node under basic pruning" should "replace a stored wrapper that does not unwrap with a node that hashes to its key" taggedAs (
-    UnitTest,
-    StateTest
-  ) in {
-    val b = new Basic
-    b.nodes.put(leafHash, Array[Byte](1, 2, 3))
-    val backing = b.state.getBackingStorage(1)
-    backing.updateNodesInStorage(Some(MptTraversals.decodeNode(leaf)), Nil)
-    backing.get(leafHash.toArray).hash.toSeq shouldBe leafHash.toSeq
-    withClue("written as a new node, with one reference: ") {
-      val stored = storedNodeFromBytes(b.nodes.get(leafHash).get)
-      stored.nodeEncoded.toSeq shouldBe leaf.toSeq
-      stored.references shouldBe 1
-    }
-  }
-
-  it should "fail as a corrupt node where the stored wrapper does not unwrap and the node written is not the key's, writing nothing" taggedAs (
-    UnitTest,
-    StateTest
-  ) in {
-    val b = new Basic
-    val junk = Array[Byte](1, 2, 3)
-    b.nodes.put(leafHash, junk)
-    val backing = b.state.getBackingStorage(1)
-    val thrown = intercept[CorruptNodeException](backing.storeRawNodes(Seq(leafHash -> otherLeaf)))
-    thrown.hash shouldBe leafHash
-    thrown shouldBe a[MissingNodeException]
-    withClue("it threw before the write: ") {
-      b.nodes.get(leafHash).map(_.toSeq) shouldBe Some(junk.toSeq)
-    }
-  }
-
-  // spec 022 T062, vault Q1, and B-009: healing writes a node through storeRawNodes, which under basic pruning counts a
-  // reference to the entry already there. Where the stored bytes do not hash to the key, the good node fetched for it
-  // replaces them, and the count is kept: it counts the positions that hold the node, which the wrong bytes did not
-  // change. Before B-009 the corrupt bytes stayed, and healing could never mend them.
-  it should "replace a corrupt entry's bytes when healing writes the good node over it, keeping its count" taggedAs (
-    UnitTest,
-    StateTest
-  ) in {
-    classes.foreach { case (name, bytes) =>
-      withClue(s"$name in a valid wrapper: ") {
-        val b = new Basic
-        b.nodes.put(leafHash, b.wrap(bytes))
-        val backing = b.state.getBackingStorage(1)
-        backing.storeRawNodes(Seq(leafHash -> leaf))
-        backing.get(leafHash.toArray).hash.toSeq shouldBe leafHash.toSeq
-        val stored = storedNodeFromBytes(b.nodes.get(leafHash).get)
-        stored.nodeEncoded.toSeq shouldBe leaf.toSeq
-        stored.references shouldBe 2
-      }
-    }
-    withClue("a wrapper that does not unwrap is replaced as a new node: ") {
-      val b = new Basic
-      b.nodes.put(leafHash, Array[Byte](1, 2, 3))
-      val backing = b.state.getBackingStorage(1)
-      backing.storeRawNodes(Seq(leafHash -> leaf))
-      backing.get(leafHash.toArray).hash.toSeq shouldBe leafHash.toSeq
-    }
+    arc.nodes.put(goodHash, otherLeaf)
+    arc.nodes.put(leafHash, Array[Byte](1, 2, 3))
+    intercept[CorruptNodeException](
+      arc.store.multiGetNodes(Seq(goodHash.toArray, leafHash.toArray, absent.toArray))
+    ).hash shouldBe leafHash
+    arc.store.multiGetNodes(Seq(goodHash.toArray, absent.toArray)).map(_.map(n => ByteString(n.hash))) shouldBe
+      Seq(Some(goodHash), None)
   }

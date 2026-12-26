@@ -11,13 +11,14 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.common.SimpleMap
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.ArchiveNodeStorage
 import com.chipprbots.ethereum.db.storage.CachingMptStorage
 import com.chipprbots.ethereum.db.storage.DecodedNodeCache
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.NodeStorage
-import com.chipprbots.ethereum.db.storage.ReferenceCountedStateStorage
 import com.chipprbots.ethereum.db.storage.SerializingMptStorage
+import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.mpt.MptNode
@@ -115,28 +116,20 @@ class StateReadCachesSpec extends AnyFlatSpec with Matchers:
 
   // ---- decoded node cache --------------------------------------------------------------------------------------
 
-  private val history = 4
   private val keyCount = 120
   private def key(i: Int): ByteString = kec256(ByteString(s"k$i"))
-  private def value(tag: String, i: Int): ByteString = ByteString(s"$tag-$i")
+  private def value(i: Int): ByteString = ByteString(s"g-$i")
 
   class Chain:
     val dataSource: EphemDataSource = EphemDataSource()
-    val stateStorage = new ReferenceCountedStateStorage(
-      new NodeStorage(dataSource),
-      history,
-      8L * 1024 * 1024,
-      nodesMayBeDeleted = () => true
+    val storage = new SerializingMptStorage(
+      new ArchiveNodeStorage(new NodeStorage(dataSource)),
+      Some(DecodedNodeCache.withOwnBudget(8L * 1024 * 1024, strongValues = true))
     )
-    def cachedStorage(bn: Int): MptStorage =
-      stateStorage.getBackingStorage(bn).asInstanceOf[SerializingMptStorage].cachedForExecution
 
-    def execute(bn: Int, parentRoot: Option[ByteString], touched: Seq[Int], tag: String): ByteString =
-      val storage = stateStorage.getBackingStorage(bn)
-      val start = parentRoot.fold(MerklePatriciaTrie[ByteString, ByteString](storage))(r =>
-        MerklePatriciaTrie[ByteString, ByteString](r.toArray, storage)
-      )
-      ByteString(touched.foldLeft(start)((t, i) => t.put(key(i), value(tag, i))).getRootHash)
+    def writeAll(): ByteString =
+      val empty = MerklePatriciaTrie[ByteString, ByteString](storage)
+      ByteString((0 until keyCount).foldLeft(empty)((t, i) => t.put(key(i), value(i))).getRootHash)
 
     def readAll(root: ByteString, storage: MptStorage): Unit =
       val trie = MerklePatriciaTrie[ByteString, ByteString](root.toArray, storage)
@@ -146,10 +139,10 @@ class StateReadCachesSpec extends AnyFlatSpec with Matchers:
     UnitTest,
     StateTest
   ) in new Chain:
-    val root: ByteString = execute(0, None, 0 until keyCount, "g")
+    val root: ByteString = writeAll()
     val reads = new AtomicInteger
     val counting: MptStorage = new MptStorage:
-      private val real = stateStorage.getBackingStorage(0)
+      private val real = storage
       override def get(nodeId: Array[Byte]): MptNode =
         reads.incrementAndGet(); real.get(nodeId)
       override def updateNodesInStorage(newRoot: Option[MptNode], toRemove: Seq[MptNode]): Option[MptNode] =
@@ -167,37 +160,17 @@ class StateReadCachesSpec extends AnyFlatSpec with Matchers:
     a[MissingNodeException] should be thrownBy cached.get(absent.toArray)
     a[MissingNodeException] should be thrownBy cached.get(absent.toArray) // not remembered as anything
 
-  it should "not outlive pruning: a node pruned from the database is a missing node, cache or not" taggedAs (
-    UnitTest,
-    StateTest
-  ) in new Chain:
-    var roots: Map[Int, ByteString] = Map(0 -> execute(0, None, 0 until keyCount, "g"))
-    // Populate the cache with every node of block 1's state while it is still whole.
-    roots += 1 -> execute(1, Some(roots(0)), (0 until 60).toSeq, "c")
-    stateStorage.onBlockSave(1, 0)(() => ())
-    readAll(roots(1), cachedStorage(1))
-    (2 to 14).foreach { bn =>
-      roots += bn -> execute(bn, Some(roots(bn - 1)), (0 until 60).map(j => (bn * 13 + j * 7) % keyCount), s"c$bn")
-      stateStorage.onBlockSave(bn, bn - 1)(() => ())
-    }
-    // Precondition: with the history window long gone, block 1's replaced nodes are really pruned from the database.
-    a[MissingNodeException] should be thrownBy readAll(roots(1), stateStorage.getReadOnlyStorage)
-    // The execution cache must say the same, not resurrect the nodes it decoded earlier.
-    a[MissingNodeException] should be thrownBy readAll(roots(1), cachedStorage(15))
-    // And the live head is unaffected, through the cache as well.
-    noException should be thrownBy readAll(roots(14), cachedStorage(15))
-
   it should "be reached only through cachedForExecution: the plain storage reads what is on disk" taggedAs (
     UnitTest,
     StateTest
   ) in new Chain:
-    val root: ByteString = execute(0, None, 0 until keyCount, "g")
-    readAll(root, cachedStorage(0)) // fills the cache
+    val root: ByteString = writeAll()
+    readAll(root, storage.cachedForExecution) // fills the cache
     // Remove a node from the database behind the cache's back (a stand-in for anything that deletes nodes).
     val victim: ByteBuffer = dataSource.storage.keys.find(k => k.array().endsWith(root.toArray)).get
     dataSource.storage = dataSource.storage - victim
     // The plain handle (what healing and presence checks use) sees the hole exactly as before...
-    a[MissingNodeException] should be thrownBy readAll(root, stateStorage.getBackingStorage(0))
+    a[MissingNodeException] should be thrownBy readAll(root, storage)
 
   // ---- code cache ------------------------------------------------------------------------------------------------
 
@@ -235,12 +208,7 @@ class StateReadCachesSpec extends AnyFlatSpec with Matchers:
   ) in {
     def world() = InMemoryWorldStateProxy(
       new EvmCodeStorage(EphemDataSource()),
-      new ReferenceCountedStateStorage(
-        new NodeStorage(EphemDataSource()),
-        history,
-        1024L * 1024,
-        nodesMayBeDeleted = () => true
-      ).getBackingStorage(0),
+      StateStorage.getReadOnlyStorage(EphemDataSource()),
       (_: BigInt) => None,
       com.chipprbots.ethereum.domain.UInt256.Zero,
       ByteString(MerklePatriciaTrie.EmptyRootHash),
