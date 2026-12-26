@@ -390,7 +390,10 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
 
     whenReady(failConsensus.evaluateBranchBlock(genesisBlock).unsafeToFuture())(_ shouldEqual DuplicateBlock)
 
-  it should "correctly import block with ommers and ancestor taggedAs (UnitTest, ConsensusTest) in block queue " in new OmmersTestSetup:
+  it should "correctly import block with ommers and ancestor in block queue " taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in new OmmersTestSetup:
     val ancestorForValidation: Block = getBlock(0, difficulty = 1)
     val ancestorForValidation1: Block = getBlock(difficulty = 2, parent = ancestorForValidation.header.hash.value)
     val ancestorForValidation2: Block = getBlock(2, difficulty = 3, parent = ancestorForValidation1.header.hash.value)
@@ -513,7 +516,10 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
       blockQueue.isQueued(newBlock2bis.hash) shouldBe false
     }
 
-  it should "dequeue blocks that are children of a failing block taggedAs (UnitTest, ConsensusTest) in case of partial execution" in new EphemBlockchain:
+  it should "dequeue blocks that are children of a failing block in case of partial execution" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in new EphemBlockchain:
     val mockExecution: BlockExecution = mock[BlockExecution]
 
     val currentBestBlock: Block = getBlock(bestNum)
@@ -557,7 +563,10 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
       blockQueue.isQueued(newBlock3bis.hash) shouldBe false
     }
 
-  it should "dequeue blocks that are children of a failing block taggedAs (UnitTest, ConsensusTest) in case of partial execution during a reorganisation" in new EphemBlockchain:
+  it should "dequeue blocks that are children of a failing block in case of partial execution during a reorganisation" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in new EphemBlockchain:
     val mockExecution: BlockExecution = mock[BlockExecution]
 
     val currentBestBlock: Block = getBlock(bestNum)

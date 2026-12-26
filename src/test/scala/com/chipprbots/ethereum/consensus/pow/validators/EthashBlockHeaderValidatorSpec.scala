@@ -202,7 +202,10 @@ class EthashBlockHeaderValidatorSpec
     EthashBlockHeaderValidator.validateHeader(validBlockHeader) shouldBe Right(BlockHeaderValid)
   }
 
-  it should "validate correctly a block whose parent is taggedAs (UnitTest, ConsensusTest) in storage" in new EphemBlockchainTestSetup:
+  it should "validate correctly a block whose parent is in storage" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in new EphemBlockchainTestSetup:
     blockchainWriter
       .storeBlockHeader(validParentBlockHeader)
       .and(blockchainWriter.storeBlockBody(validParentBlockHeader.hash, validParentBlockBody))
@@ -214,7 +217,10 @@ class EthashBlockHeaderValidatorSpec
       case Right(_) => succeed
       case _        => fail()
 
-  it should "return a failure if the parent's header is not taggedAs (UnitTest, ConsensusTest) in storage" in new EphemBlockchainTestSetup:
+  it should "return a failure if the parent's header is not in storage" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in new EphemBlockchainTestSetup:
     PoWBlockHeaderValidator.validate(
       validBlockHeader,
       ((h: ByteString) => blockchainReader.getBlockHeaderByHash(BlockHash(h)))

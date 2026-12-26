@@ -44,7 +44,10 @@ class StdOmmersValidatorSpec extends AnyFlatSpec with Matchers with ScalaCheckPr
       case Left(err)               => fail(s"Unexpected validation error: $err")
       case Right(_)                => fail("Unexpected validation success")
 
-  it should "report failure if there is an invalid header taggedAs (UnitTest, ConsensusTest) in the list of ommers" in new BlockUtils:
+  it should "report failure if there is an invalid header in the list of ommers" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in new BlockUtils:
     val invalidOmmer1: BlockHeader = ommer1.copy(number = ommer1.number + 1)
 
     ommersValidator.validate(
@@ -240,7 +243,10 @@ class StdOmmersValidatorSpec extends AnyFlatSpec with Matchers with ScalaCheckPr
       case Left(OmmerParentIsNotAncestorError) => succeed
       case err                                 => fail(err.toString)
 
-  it should "report failure if there is a duplicated ommer taggedAs (UnitTest, ConsensusTest) in the ommers list" in new BlockUtils:
+  it should "report failure if there is a duplicated ommer in the ommers list" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in new BlockUtils:
     ommersValidator.validate(
       ommersBlockParentHash,
       ommersBlockNumber,

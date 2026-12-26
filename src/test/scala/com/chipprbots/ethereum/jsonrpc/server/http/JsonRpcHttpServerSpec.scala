@@ -623,7 +623,10 @@ class JsonRpcHttpServerSpec
       jsonRpcResponse.id shouldEqual JInt(id)
     }
 
-  it should "return too many requests error with ip-restriction enabled and two requests executed taggedAs (UnitTest, RPCTest) in a row" in new TestSetup:
+  it should "return too many requests error with ip-restriction enabled and two requests executed in a row" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
     mockJsonRpcController.handleRequest
       .expects(*)
       .returning(IO.pure(jsonRpcResponseSuccessful))

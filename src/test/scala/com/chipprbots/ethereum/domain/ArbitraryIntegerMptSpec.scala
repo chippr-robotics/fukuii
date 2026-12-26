@@ -61,7 +61,7 @@ class ArbitraryIntegerMptSpec extends AnyFlatSpec with Matchers with ScalaCheckP
     val deserialized: BigInt = ArbitraryIntegerMpt.bigIntSerializer.fromBytes(bytes)
     deserialized shouldBe zeroValue
 
-  it should "handle empty byte arrays taggedAs (UnitTest, MPTTest) in deserialization" in new TestSetup:
+  it should "handle empty byte arrays in deserialization" taggedAs (UnitTest, MPTTest) in new TestSetup:
     // This is the critical edge case that was causing the network sync error
     val emptyBytes: Array[Byte] = Array.empty[Byte]
     val deserialized: BigInt = ArbitraryIntegerMpt.bigIntSerializer.fromBytes(emptyBytes)
