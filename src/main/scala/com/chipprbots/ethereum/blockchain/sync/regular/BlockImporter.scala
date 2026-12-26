@@ -760,8 +760,8 @@ final private class BlockImporterLogic(
   // Where the missing node of `pendingStateNodeHash` sits, on the unified layout (spec 018 C5b): the position its fetch
   // is written to. None for code, and for a hole whose position the exception could not say.
   private var pendingFetchPosition: Option[PositionKey] = None
-  // The missing node last met while a branch beside the head was executed (B-1184): what tells its exhausted fetch from
-  // one of the chain's own next block.
+  // The hole last met while a branch beside the head was executed (B-1184), with that branch. Its node is fetched while
+  // the head goes on: nothing waits for it, and the branch is tried again when it comes ([[fetchedBesideTheHead]]).
   private var holeBesideTheHead: Option[MissingNodeBesideTheHead] = None
   // Fetched nodes the position store declined in a row, bounded by BlockImporter.MaxRepairDeclines (data-model 7.5).
   private var repairDeclines: Int = 0
@@ -1062,6 +1062,11 @@ final private class BlockImporterLogic(
 
       case PickBlocks => Behaviors.same
 
+      // No peer served the node a branch beside the head waits for (B-1184). The head did not wait for it
+      case FetcherResponse(BlockFetcher.FetchedStateNode(nodes)) if nodes.isEmpty && fetchedBesideTheHead.isDefined =>
+        fetchedBesideTheHead.foreach(notFilledBesideTheHead)
+        Behaviors.same
+
       // An exhausted fetch, landing while an import runs: a 30 s retry of the blocked import, most likely. Dropped, it
       // was lost, and the re-import started the fetch again from its first try. So that import's ImportDone ends its
       // wait with it, if it waits on a node again (forge, #1694).
@@ -1110,12 +1115,7 @@ final private class BlockImporterLogic(
     // At the threshold the hole is told to the escalation's feed, once for each tip (the escalation gives the state up,
     // and only when it is told), and the import is tried again at the back-off's pace as after any exhaust, not in the
     // resolving loop (forge, B-291).
-    // A hole under a branch beside the head is told at once (B-1184): the head goes on by its own chain meanwhile, which
-    // starts the count of exhausts again, so they might never reach the threshold. The feed counts how far the branch
-    // grows from here, as it did when such a hole was told as a fault each time it was met.
-    val besideTheHead = holeBesideTheHead.exists(hole => pendingStateNodeHash.contains(hole.reason.hash))
-    if consecutiveExhausts >= BlockImporter.StuckEscapeThreshold || besideTheHead then
-      escalateUnrepairedHole(blocksToRetry)
+    if consecutiveExhausts >= BlockImporter.StuckEscapeThreshold then escalateUnrepairedHole(blocksToRetry)
     log.error(
       "State node recovery failed after max retries for block {} (consecutive exhausts: {}/{}) — backing off {}s before retry",
       blockNum,
@@ -1131,6 +1131,21 @@ final private class BlockImporterLogic(
     // Don't self ! PickBlocks — that would immediately retry the same block.
     timers.startTimerWithFixedDelay(RetryKey, SyncRetryTick, BlockImporter.exhaustBackoff)
     running(state)
+
+  /** The hole beside the head whose node is the one being fetched, if it is: a hole on the head takes the fetch over.
+    */
+  private def fetchedBesideTheHead: Option[MissingNodeBesideTheHead] =
+    holeBesideTheHead.filter(hole => pendingStateNodeHash.contains(hole.reason.hash))
+
+  /** The fetch for `hole` ended with nothing written. The escalation is told at once, not at the threshold of exhausts:
+    * the head goes on by its own chain, which starts that count again. The feed counts how far the branch grows from
+    * here, as it did when such a hole was a fault each time it was met. The node is asked for again when the branch, or
+    * the next block of it, meets the hole again.
+    */
+  private def notFilledBesideTheHead(hole: MissingNodeBesideTheHead): Unit =
+    escalateUnrepairedHole(hole.branch)
+    pendingStateNodeHash = None
+    pendingFetchPosition = None
 
   /** Tells the escalation's feed of a hole the importer could not fill (see [[ConsensusAdapter.holeNotRepaired]]).
     * Under the import lock, off the actor: the feed reads the head's weight and is told one import at a time.
@@ -1520,7 +1535,19 @@ final private class BlockImporterLogic(
     blockImportType
   )(state)
 
-  private def handleBlocksImport(blocks: List[Block]): IO[NewBehavior] = concluded(blocks, tryImportBlocks(blocks))
+  private def handleBlocksImport(blocks: List[Block]): IO[NewBehavior] =
+    concluded(blocks, tryImportBlocks(blocks)).map {
+      // Beside the head nothing waits (B-1184): the batch goes back to the fetcher and is spaced out, as for a fault of
+      // this node's state, and the branch is tried again at once when the node comes ([[saveLateNode]])
+      case waits: ResolvingMissingNode if fetchedBesideTheHead.isDefined =>
+        fetcher ! BlockFetcher.InvalidateBlocksFrom(
+          waits.blocksToRetry.head.number.value,
+          "a node of the state under the branch is fetched",
+          shouldBlacklist = false
+        )
+        BackingOffAfterStateFault
+      case other => other
+    }
 
   /** What follows the import of `blocks`: `imported` gives those of them that were imported, newest first, and what
     * stopped the rest.
@@ -2129,14 +2156,22 @@ final private class BlockImporterLogic(
         )
       case _ => ()
 
-  /** Saves a state node no wait is taken by, so the next import finds it in storage. */
+  /** Saves a state node no wait is taken by, so the next import finds it in storage. The branch beside the head it was
+    * fetched for (B-1184), if it was for one, is tried again now.
+    */
   private def saveLateNode(nodes: Seq[ByteString]): Unit =
     val node = nodes.head
     val hash = kec256(node)
     log.info("Saving late-arriving fetched state node {}", ByteStringUtils.hash2string(hash))
     // repairFetched, not a blind upsert (#1692): a node already there and valid is left as it is.
-    repairFetched(hash, node).foreach { outcome =>
-      log.debug("Late-arriving state node {}: {}", ByteStringUtils.hash2string(hash), outcome)
+    val outcome = repairFetched(hash, node)
+    outcome.foreach(o => log.debug("Late-arriving state node {}: {}", ByteStringUtils.hash2string(hash), o))
+    fetchedBesideTheHead.filter(_.reason.hash == hash).foreach { hole =>
+      if outcome.exists(BlockImporter.declined) then notFilledBesideTheHead(hole)
+      else
+        pendingStateNodeHash = None
+        pendingFetchPosition = None
+        selfRef ! FetcherResponse(BlockFetcher.PickedBlocks(hole.branch))
     }
     // Also save as contract code in case this was a bytecode fetch
     try evmCodeStorage.put(hash, node).commit()
@@ -2365,10 +2400,10 @@ final private class BlockImporterLogic(
         }
         .flatMap {
           // Met under a branch beside the head (B-1184), whose blocks may all have come by announcement: no batch of
-          // headers would meet it again, so it is fetched here, as a batch's is, and the branch tried again whole.
+          // headers would meet it again, so it is fetched here, and the branch tried again whole when the node comes.
           case hole: MissingNodeBesideTheHead =>
             noteWhereMet(hole)
-            concluded(hole.branch.toList, IO.pure((Nil, Some(hole.reason))))
+            concluded(hole.branch.toList, IO.pure((Nil, Some(hole.reason)))).as(Running)
           case _ => IO.pure(Running)
         },
       blockImportType

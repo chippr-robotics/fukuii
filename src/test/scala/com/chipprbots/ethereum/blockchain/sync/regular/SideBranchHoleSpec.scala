@@ -295,6 +295,31 @@ class SideBranchHoleSpec extends AnyFlatSpec with Matchers:
       }
     }
 
+  it should "take announced and mined blocks onto the head while the node of a side branch is fetched" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in new Case:
+    node.running { importer =>
+      val hole = node.loseTheReadSlot()
+      importer ! BlockImporter.FetcherResponse(BlockFetcher.PickedBlocks(NonEmptyList.fromListUnsafe(side)))
+      val asked = node.asked()
+      node.fetcher.fishForSpecificMessage(10.seconds) { case m: BlockFetcher.InvalidateBlocksFrom => m }: Unit
+      // the batch's import has ended once one of the head's own is taken
+      val first = oracle.beside(chain.last)
+      node.fetcher.awaitCond(
+        { importer ! BlockImporter.ImportNewBlock(first, PeerId("peer")); node.bestHash == first.hash },
+        10.seconds
+      )
+      val mined = oracle.beside(first)
+      node.fetcher.awaitCond({ importer ! BlockImporter.MinedBlock(mined); node.bestHash == mined.hash }, 10.seconds)
+      node.feed.refusedWeight shouldBe None
+      // and the node, when it comes, is written under the new head, and the branch, heavier still, adopted
+      asked.replyTo ! BlockFetcher.FetchedStateNode(List(hole.node))
+      node.fetcher.awaitCond(node.bestHash == side.last.hash, 15.seconds)
+      node.pathState.clock.awaitRest()
+      node.holds(oracle, side.last)
+    }
+
   /** A node on a chain of six blocks, and a branch off its third that outweighs it by its last block alone. */
   private trait Case:
     val oracle = new Oracle
