@@ -37,8 +37,8 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * and an empty body, and its state root is the chain's: the ECIP-1017 reward of era 0 paid to its miner, block after
   * block, which is what these blocks change.
   *
-  * The chain is imported on a reference, which keeps every state readable, and on the unified layout: after each
-  * block the rows are that block's state, and the records take them back to the genesis state.
+  * The chain is imported on a reference, which keeps every state readable, and on the unified layout: after each block
+  * the rows are that block's state, and the records take them back to the genesis state.
   */
 class MordorImportOnPositionsSpec extends AnyFlatSpec with Matchers:
 

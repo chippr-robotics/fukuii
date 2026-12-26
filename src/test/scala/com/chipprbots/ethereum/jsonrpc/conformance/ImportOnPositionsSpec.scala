@@ -45,9 +45,9 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   *   - on a datadir whose position store holds the genesis state, with the guard on.
   *
   * Every block validates against its header in each (state root, receipts root, gas used, logs bloom, requests hash,
-  * access-list hash), so the two agree on those by construction. What is held here beyond that is the disk: after
-  * each block the rows of CF `t` and CF `u` are exactly the state the reference holds for that block, the anchor and
-  * the best block are that block, and its changeset record takes the rows back to the parent's.
+  * access-list hash), so the two agree on those by construction. What is held here beyond that is the disk: after each
+  * block the rows of CF `t` and CF `u` are exactly the state the reference holds for that block, the anchor and the
+  * best block are that block, and its changeset record takes the rows back to the parent's.
   */
 class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLike with Matchers:
 

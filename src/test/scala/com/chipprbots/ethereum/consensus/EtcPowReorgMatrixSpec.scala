@@ -646,8 +646,8 @@ object EtcPowReorgMatrixSpec:
       )
       blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, 0).get
 
-  /** Seals blocks by executing them on its states. The first chain from genesis is indexed; every other block is
-    * stored by its hash only.
+  /** Seals blocks by executing them on its states. The first chain from genesis is indexed; every other block is stored
+    * by its hash only.
     */
   final class Oracle extends Host(false, identity):
     def extend(parent: Block, count: Int, difficulty: BigInt): List[Block] =
