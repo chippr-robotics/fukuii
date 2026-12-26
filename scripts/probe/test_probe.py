@@ -596,7 +596,7 @@ class ClDriverTest(unittest.TestCase):
                                        "engine_forkchoiceUpdatedV4"])
         attrs = engine.calls[0][1][1]
         self.assertEqual(attrs["slotNumber"], "0x1")
-        # PayloadAttributesV4 requires a gas-limit target (B-1206): the driver asks to keep the parent's
+        # PayloadAttributesV4 has a gas-limit target (go-ethereum requires it): the driver asks to keep the parent's
         self.assertEqual(attrs["targetGasLimit"], "0x2aea540")
         self.assertEqual(attrs["withdrawals"], [])
         self.assertEqual(engine.calls[4][1][1]["slotNumber"], "0x2")

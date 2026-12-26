@@ -1216,9 +1216,11 @@ object EngineApiController:
     *   - V3: withdrawals missing -> -38003; beacon root missing -> -38003 (at ANY timestamp); a fork outside
     *     Cancun..Amsterdam, BPO forks included (i.e. pre-Cancun, or Amsterdam onwards, which needs V4) -> -38005.
     *   - V4 (amsterdam.md engine_forkchoiceUpdatedV4, go-ethereum `verifyAttributesV4`): the PayloadAttributesV4
-    *     structure — withdrawals, beacon root, slotNumber and targetGasLimit each -38003 when missing — then the
-    *     Amsterdam window, -38005 before it. `targetGasLimit` was optional here until B-1206, as it was in go-ethereum
-    *     when V4 was added; go-ethereum now answers "missing target gas limit", and the spec's structure has it.
+    *     structure — withdrawals, beacon root and slotNumber each -38003 when missing — then the Amsterdam window,
+    *     -38005 before it. `targetGasLimit` is NOT yet required: without one the build moves toward the node's own gas
+    *     ceiling. The spec's structure has the field and go-ethereum's `verifyAttributesV4` now answers "missing target
+    *     gas limit" (it read the field as optional when V4 was added). Requiring it here waits until a live consensus
+    *     client is seen sending it (B-1213): a client that omitted it would get no payload built.
     *
     * What is applied before the answer is [[appliesStateFirst]]'s to say.
     */
@@ -1264,8 +1266,6 @@ object EngineApiController:
         else if !hasBeaconRoot then Some(InvalidPayloadAttributesCode -> "forkchoiceUpdatedV4: missing beacon root")
         else if attrs.slotNumber.isEmpty then
           Some(InvalidPayloadAttributesCode -> "forkchoiceUpdatedV4: missing slot number")
-        else if attrs.targetGasLimit.isEmpty then
-          Some(InvalidPayloadAttributesCode -> "forkchoiceUpdatedV4: missing target gas limit")
         else if !blockchainConfig.isAmsterdamTimestamp(ts) then
           Some(UnsupportedForkCode -> "forkchoiceUpdatedV4 must only be called for Amsterdam payloads")
         else None

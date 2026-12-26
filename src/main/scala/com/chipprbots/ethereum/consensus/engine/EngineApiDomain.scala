@@ -55,7 +55,7 @@ case class PayloadAttributes(
     parentBeaconBlockRoot: Option[ByteString] = None,
     // Amsterdam+ (PayloadAttributesV4). Decoded for engine_forkchoiceUpdatedV4 only; the V1-V3 methods never read them.
     // `slotNumber` is the new payload's EIP-7843 slot (required); `targetGasLimit` the gas limit the CL wants the chain
-    // to converge on (required on V4 too, as in go-ethereum: see EngineApiController.payloadAttributesVersionError).
+    // to converge on (not yet required, B-1213: see EngineApiController.payloadAttributesVersionError).
     slotNumber: Option[BigInt] = None,
     targetGasLimit: Option[BigInt] = None
 )

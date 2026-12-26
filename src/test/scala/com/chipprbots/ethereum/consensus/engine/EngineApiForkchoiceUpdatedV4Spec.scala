@@ -35,9 +35,9 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 /** engine_forkchoiceUpdatedV4 (execution-apis amsterdam.md): `[ForkchoiceStateV1, PayloadAttributesV4|null,
   * custodyColumns|null]`.
   *
-  *   - Attributes, in go-ethereum's `verifyAttributesV4` order: withdrawals, beacon root, slotNumber, targetGasLimit
-  *     missing -> -38003; a timestamp outside Amsterdam -> -38005. Both are answered after the forkchoice state is
-  *     applied without the attributes (B-1206).
+  *   - Attributes, in go-ethereum's `verifyAttributesV4` order: withdrawals, beacon root, slotNumber missing -> -38003;
+  *     a timestamp outside Amsterdam -> -38005. Both are answered after the forkchoice state is applied without the
+  *     attributes (B-1206). `targetGasLimit` is not yet required (B-1213).
   *   - `custodyColumns`: absent or null, or 16-byte DATA; anything else -32602 with nothing applied. A valid value
   *     never reaches the fork choice.
   *   - Without attributes V4 works at every fork: Lighthouse sends every attribute-less forkchoice update through the
@@ -192,19 +192,15 @@ class EngineApiForkchoiceUpdatedV4Spec extends AnyWordSpec with Matchers:
       attrs.parentBeaconBlockRoot shouldBe Some(ByteString(Hex.decode("ab" * 32)))
     }
 
-    // go-ethereum's verifyAttributesV4: "missing target gas limit". This pinned the opposite until B-1206, when
-    // go-ethereum read the field as optional.
-    "answer -38003 for attributes without targetGasLimit, after applying the state" taggedAs (
-      UnitTest,
-      ConsensusTest
-    ) in {
+    // go-ethereum's verifyAttributesV4 now answers "missing target gas limit" (-38003). Not yet here: requiring the
+    // field waits until a live consensus client is seen sending it (B-1213). Flip this case with that change.
+    "accept attributes without targetGasLimit (not yet required: B-1213)" taggedAs (UnitTest, ConsensusTest) in {
       Seq(None, Some(JNull)).foreach { target =>
         val service = new RecordingService
         val response = call(4, List(fcsJson(), attrsJson(AmsterdamTs, targetGasLimit = target)), service)
         withClue(s"targetGasLimit=$target") {
-          response.error.map(_.code) shouldBe Some(InvalidAttributes)
-          response.error.map(_.message).getOrElse("") should include("target gas limit")
-          service.calls.asScala.toSeq.map(_._2) shouldBe Seq(None)
+          response.error shouldBe None
+          service.calls.asScala.toSeq.map(_._2.flatMap(_.targetGasLimit)) shouldBe Seq(None)
         }
       }
     }

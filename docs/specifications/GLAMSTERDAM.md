@@ -115,7 +115,7 @@ From [execution-apis `src/engine/amsterdam.md`](https://github.com/ethereum/exec
 | Method / structure | Change | fukuii |
 |---|---|---|
 | `ExecutionPayloadV4` | `ExecutionPayloadV3` + `blockAccessList` (RLP, EIP-7928) + `slotNumber` (EIP-7843) | Implemented: the header commits to `keccak256` of the list's bytes as sent; block execution rebuilds the list and checks it against that hash |
-| `PayloadAttributesV4` | `PayloadAttributesV3` + `slotNumber` + `targetGasLimit` | Implemented: `slotNumber` and `targetGasLimit` both required (as in go-ethereum's `verifyAttributesV4`; `-38003` when missing); both are in the payload ID, and the builder steers the gas limit toward `targetGasLimit` |
+| `PayloadAttributesV4` | `PayloadAttributesV3` + `slotNumber` + `targetGasLimit` | Implemented: `slotNumber` required; `targetGasLimit` not yet required (go-ethereum's `verifyAttributesV4` requires it; here that waits for B-1213); both are in the payload ID, and the builder steers the gas limit toward `targetGasLimit` |
 | `engine_newPayloadV5` | Takes `ExecutionPayloadV4`; missing `blockAccessList` → `-32602`; undecodable BAL → `INVALID` | Implemented. The access list is decoded strictly and bound to the header through the block hash, and block execution validates it ([#1426](https://github.com/chippr-robotics/fukuii/issues/1426)) |
 | `engine_getPayloadV6` | Returns `ExecutionPayloadV4` | Implemented: serves the Amsterdam payloads fukuii builds, block access list included (see below) |
 | `engine_forkchoiceUpdatedV4` | Takes `PayloadAttributesV4` and `custodyColumns` | Implemented. `custodyColumns` must be 16-byte DATA or null (else `-32602`) and is otherwise ignored: fukuii does not sample blobs |
@@ -131,10 +131,10 @@ the 23-field header carries the attributes' `slotNumber` (which `SLOTNUM` reads 
 hash of the block access list its own execution builds, which `engine_getPayloadV6` serves as the payload's
 `blockAccessList`. `requestsHash` commits to the EIP-8282 builder requests, and gas used is EIP-8037's maximum of
 the execution and state dimensions. The gas limit moves at go-ethereum's `CalcGasLimit` rate
-toward the attributes' `targetGasLimit` from Amsterdam on, and before Amsterdam, where the attributes carry none,
-toward the node's gas ceiling, `mining.gas-limit-target` (default 60,000,000); every engine payload does this, on
-every fork, as go-ethereum's builder does. Transactions are packed by EIP-8037's per-dimension capacity rule: one that would overflow either dimension is left out. Attributes without `slotNumber`
-or `targetGasLimit` at an Amsterdam timestamp are refused with `-38003`, after the forkchoice state is applied;
+toward `targetGasLimit` when the attributes carry one, and otherwise toward the node's gas ceiling,
+`mining.gas-limit-target` (default 60,000,000); every engine payload does this, on every fork, as go-ethereum's
+builder does. Transactions are packed by EIP-8037's per-dimension capacity rule: one that would overflow either dimension is left out. Attributes without `slotNumber`
+at an Amsterdam timestamp are refused with `-38003`, after the forkchoice state is applied;
 `-38005` (attributes for another fork) follows the same order.
 
 Conformance, from execution-specs `tests@v21.0.0`, run by the CI job `EEST Amsterdam`:
