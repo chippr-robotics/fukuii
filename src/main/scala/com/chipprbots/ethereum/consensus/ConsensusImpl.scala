@@ -1029,8 +1029,9 @@ class ConsensusImpl(
                             )
                           case ChunkedRun.Ended.Faulted(fault) => Left(notJudged(fault))
                           // a hole in the state on disk, not in what the block did: fetched, not remembered
-                          case ChunkedRun.Ended.Failed(_, MPTError(hole: MissingNodeException)) if namesAFetch(hole) =>
-                            Left(holeUnder(newBranch, hole))
+                          case ChunkedRun.Ended.Failed(failing, MPTError(hole: MissingNodeException))
+                              if namesAFetch(hole) =>
+                            Left(holeUnder(newBranch, hole, failing.header.parentHash))
                           // A block that was executed and accepted before and fails now says nothing of the branch: this
                           // node's own fault, or a changed configuration. It is not reported invalid and the branch is
                           // not judged; it is remembered, and the branch not queued again, so that it is not executed
@@ -1524,14 +1525,19 @@ class ConsensusImpl(
   /** The answer for such a node: nothing has moved and nothing was judged, whatever of the branch was executed before
     * it. What was executed is kept, by its layers, and the whole branch is tried again once the node is there.
     */
-  private def holeUnder(newBranch: NonEmptyList[Block], hole: MissingNodeException): ConsensusResult =
+  private def holeUnder(
+      newBranch: NonEmptyList[Block],
+      hole: MissingNodeException,
+      executedOn: BlockHash
+  ): ConsensusResult =
     log.warn(
       "[STATE-HOLE] REORG blocks [{}-{}] not judged: a node of the state on disk is missing, and is fetched: {}",
       newBranch.head.number,
       newBranch.last.number,
       hole.getMessage
     )
-    new MissingNodeUnderABranch(hole, newBranch.toList)
+    val stateRoot = blockchainReader.getBlockHeaderByHash(executedOn).map(_.stateRoot.value)
+    new MissingNodeUnderABranch(hole, newBranch.toList, stateRoot)
 
   /** What a branch executed on layers comes to: the head moved to it, kept, or a fault ([[reorganiseOnLayers]]). */
   private def settleOnLayers(
@@ -1555,7 +1561,9 @@ class ConsensusImpl(
     (fault, outcome.error) match
       // as on a fault, nothing is moved; the node is fetched (B-1184)
       case (_, Some(MPTError(hole: MissingNodeException))) if outcome.stateFault.isEmpty && namesAFetch(hole) =>
-        holeUnder(newBranch, hole)
+        // Whichever block of the branch met it, the state under the branch names the node too: the layers between them,
+        // had one changed the position, would have answered for it
+        holeUnder(newBranch, hole, newBranch.head.header.parentHash)
       // nothing is moved on a fault, whatever was executed before it: the old head stands, and the layers wait
       // for the next attempt (so the importer is never told of a fault with the head moved; forge)
       case (Some(fault), _) => notJudged(fault)

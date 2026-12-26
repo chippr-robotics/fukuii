@@ -172,9 +172,14 @@ object Consensus:
     * branch is executed on, which stands on the state the disk holds, misses a node the disk is to have, at the
     * position `reason` names. No block was judged and the head did not move: the node is fetched and the whole of
     * `branch` is tried again. Matched exactly like the result it extends: only the adapter tells the two apart.
+    * `stateRoot` is of the state the block that met the hole was executed on, by which a peer is asked for the node.
+    * The state right under `branch` may not name it: a side block below may leave another node at the position.
     */
-  final class MissingNodeUnderABranch(reason: MissingNodeException, val branch: List[Block])
-      extends ConsensusErrorDueToMissingNode(branch, reason, Nil)
+  final class MissingNodeUnderABranch(
+      reason: MissingNodeException,
+      val branch: List[Block],
+      val stateRoot: Option[ByteString]
+  ) extends ConsensusErrorDueToMissingNode(branch, reason, Nil)
 
   /** A block hit a missing state node. `imported` is the prefix of the batch that executed and validated BEFORE it:
     * those blocks are already adopted (state and best block), exactly as a successful shorter batch would have left

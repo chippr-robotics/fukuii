@@ -142,11 +142,14 @@ final class MissingNodeAfterAMove(reason: MissingNodeException, imported: List[B
     with MovedOff
 
 /** A [[BlockImportFailedDueToMissingNode]] met while a branch beside the head was executed, on the unified layout
-  * (B-1184): `branch` is that branch whole, of which a block announced alone is only the last. Equal to, and matched
-  * exactly like, the result it extends.
+  * (B-1184): `branch` is that branch whole, of which a block announced alone is only the last, and `stateRoot` the
+  * state a peer is asked for the node by. Equal to, and matched exactly like, the result it extends.
   */
-final class MissingNodeBesideTheHead(reason: MissingNodeException, val branch: NonEmptyList[Block])
-    extends BlockImportFailedDueToMissingNode(reason, Nil)
+final class MissingNodeBesideTheHead(
+    reason: MissingNodeException,
+    val branch: NonEmptyList[Block],
+    val stateRoot: Option[ByteString]
+) extends BlockImportFailedDueToMissingNode(reason, Nil)
 
 /** This node's own state could not take a block of the batch (spec 018 Track C, C4b): see
   * [[com.chipprbots.ethereum.consensus.Consensus.ConsensusStateFault]]. `imported` is the prefix that was adopted

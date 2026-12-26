@@ -357,7 +357,7 @@ class ConsensusAdapter(
         // here: it is told by the importer, once the fetch has ended with nothing (`holeNotRepaired`)
         case hole: MissingNodeUnderABranch =>
           hole.branch.foreach(blockQueue.enqueueBlock(_))
-          new MissingNodeBesideTheHead(hole.reason, newBranch)
+          new MissingNodeBesideTheHead(hole.reason, newBranch, hole.stateRoot)
         case ConsensusErrorDueToMissingNode(blocksToEnqueue, reason, imported) =>
           blocksToEnqueue.foreach(blockQueue.enqueueBlock(_))
           madeTheHead(imported.map(_.block))
