@@ -71,9 +71,9 @@ import com.chipprbots.ethereum.utils.Config.SyncConfig
   *
   * '''Threads.''' Reads run in Futures on the blocking dispatcher, one batch at a time, and their results come back as
   * messages carrying the pass's generation. Every write happens on this actor (spawned on the blocking dispatcher too,
-  * since a repair can wait on `commitLock`), so a Future that outlives a stop writes nothing (decision 9). The one
-  * exception is a repair or delete by position, which can wait for a whole head move: it runs in a Future too and its
-  * answer comes back as a message, the hole staying in flight until then.
+  * since a delete of code can wait on `StateCommitLock`), so a Future that outlives a stop writes nothing (decision 9).
+  * The one exception is a repair or delete by position, which can wait for a whole head move: it runs in a Future too
+  * and its answer comes back as a message, the hole staying in flight until then.
   */
 object BackgroundAudit:
 
@@ -823,8 +823,8 @@ object BackgroundAudit:
 
     /** Decision 15. A bad entry no peer could serve is counted, once per pass, and at the third pass it goes, if a read
       * now still finds it bad and the current root still needs it there. Both are asked inside the delete, under the
-      * commit lock, which covers block commits and not an on-demand write, so the delete reads again after the look. On
-      * the actor, as every write here is.
+      * commit lock, which neither a block commit nor an on-demand write takes, so the delete reads again after the
+      * look. On the actor, as every write here is.
       */
     private def onBadEntryUnserved(hole: AuditHole): Boolean =
       val (book, count) =

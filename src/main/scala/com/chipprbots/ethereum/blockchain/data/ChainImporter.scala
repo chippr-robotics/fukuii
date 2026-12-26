@@ -782,7 +782,7 @@ object ChainImporter:
   private[data] def onEvmThread[A](body: => A): A =
     val holdsAChainLock =
       ChainInsertLock.heldByCurrentThread || CanonicalHeadLock.isHeldByCurrentThread ||
-        com.chipprbots.ethereum.db.storage.ReferenceCountedStateStorage.commitLockHeldByCurrentThread
+        com.chipprbots.ethereum.db.storage.StateCommitLock.heldByCurrentThread
     if holdsAChainLock then body else EvmThreads.run(body)
 
   /** Whether this node checks the Ethash seals of the blocks it imports, as its header validator does: always on proof

@@ -9,7 +9,7 @@ import scala.util.control.NonFatal
 
 import io.micrometer.core.instrument.Timer
 
-import com.chipprbots.ethereum.db.storage.ReferenceCountedStateStorage
+import com.chipprbots.ethereum.db.storage.StateCommitLock
 import com.chipprbots.ethereum.ledger.ChainInsertLock
 import com.chipprbots.ethereum.metrics.Metrics
 import com.chipprbots.ethereum.utils.Logger
@@ -92,7 +92,7 @@ object CanonicalHeadLock extends Logger:
   private def heldInsideTheHeadsLock: Option[String] =
     val held =
       Option.when(ChainInsertLock.heldByCurrentThread)("the chain insert lock") ++
-        Option.when(ReferenceCountedStateStorage.commitLockHeldByCurrentThread)("the state's commit lock")
+        Option.when(StateCommitLock.heldByCurrentThread)("the state's commit lock")
     Option.when(held.nonEmpty)(held.mkString(" and "))
 
   private def wrongOrder(message: String): Unit =
