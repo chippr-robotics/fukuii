@@ -3816,8 +3816,8 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       on.holds(blocks(29).header, blocks.take(30))
       val chosen = choose(bad).toOption.get.payloadStatus
       chosen.status shouldBe PayloadStatus.Invalid
-      // block 30 is the last proof-of-work block of this chain, and the latest valid block here: named as 32 zero
-      // bytes (execution-apis paris.md, payload validation point 3; go-ethereum's `invalid`; B-1197)
+      // block 30, the latest valid block here, is a proof-of-work block of this chain: named as 32 zero bytes
+      // (execution-apis paris.md, payload validation point 3; go-ethereum's `invalid`; B-1197)
       blocks(29).header.difficulty.value should be > BigInt(0)
       chosen.latestValidHash shouldBe Some(ByteString(new Array[Byte](32)))
     }
@@ -3958,8 +3958,8 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       // the head is ten blocks above the invalid one, in a chunk that was never read: it is known invalid all the same
       val chosen = choose(head).toOption.get.payloadStatus
       chosen.status shouldBe PayloadStatus.Invalid
-      // block 30 is the last proof-of-work block of this chain, and the latest valid block here: named as 32 zero
-      // bytes (execution-apis paris.md, payload validation point 3; go-ethereum's `invalid`; B-1197)
+      // block 30, the latest valid block here, is a proof-of-work block of this chain: named as 32 zero bytes
+      // (execution-apis paris.md, payload validation point 3; go-ethereum's `invalid`; B-1197)
       blocks(29).header.difficulty.value should be > BigInt(0)
       chosen.latestValidHash shouldBe Some(ByteString(new Array[Byte](32)))
     }

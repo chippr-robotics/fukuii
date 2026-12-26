@@ -54,8 +54,8 @@ class EngineApiMissingCodeSpec extends AnyWordSpec with Matchers:
         .copy(networkType = com.chipprbots.ethereum.utils.NetworkType.ETH)
         .withUpdatedForkBlocks(
           _.copy(
-            // London from genesis, as on hive and every live chain: were block 1 the block that activates the fee
-            // market, its gas limit would have to move to twice the parent's (B-1191), and these blocks keep it
+            // London from genesis, as on hive: were block 1 the block that activates the fee market, its gas limit
+            // would have to move to twice the parent's (B-1191), and these blocks keep it
             londonBlockNumber = BigInt(0),
             olympiaGasLimitElasticity = Some(BaseFeeCalculator.ElasticityMultiplier)
           )

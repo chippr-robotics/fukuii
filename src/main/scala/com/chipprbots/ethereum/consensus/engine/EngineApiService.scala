@@ -521,28 +521,37 @@ class EngineApiService(
   /** Mark `hash` as INVALID and recursively invalidate every optimistically-accepted descendant. All descendants
     * inherit the same `latestValidHash`.
     *
-    * FIRST VERDICT WINS. An existing entry is never overwritten; descendants inherit the STORED latestValidHash. Every
-    * legitimate writer derives the value the same way — the invalid block's own parent, or the value already stored for
-    * an invalid ancestor — so two writers for one hash agree, and a disagreement means the later one is wrong. That is
-    * not hypothetical: a failed p2p reorg used to re-report its already-correct verdict with the batch head's parent as
-    * latestValidHash, and `put` replaced the right answer with the wrong one (see BlockImportFailedAt). A conflict is
-    * logged at WARN rather than silently dropped. The finalized-watermark prune in `forkchoiceUpdated` still removes
-    * entries; this only governs a second write to a live one.
+    * THE FIRST BLOCK NAMED WINS. A latest valid block already recorded is never replaced by another; descendants
+    * inherit the STORED one. Every legitimate writer derives the value the same way (the invalid block's own parent, or
+    * the value already stored for an invalid ancestor), so two writers for one hash agree, and a disagreement means the
+    * later one is wrong. That is not hypothetical: a failed p2p reorg used to re-report its already-correct verdict
+    * with the batch head's parent as latestValidHash, and `put` replaced the right answer with the wrong one (see
+    * BlockImportFailedAt). A conflict is logged at WARN rather than silently dropped. The finalized-watermark prune in
+    * `forkchoiceUpdated` still removes entries; this only governs a second write to a live one.
+    *
+    * "Not known" (None) is not a block named: it gives way to the first block a later writer names (B-1196). A payload
+    * refused by a header rule on an unexecuted parent is recorded with None; when that parent is executed, or found
+    * invalid with a known ancestor, and the payload is sent again, the answer is the block now known.
+    *
+    * @return
+    *   the latest valid block kept for `hash`
     */
   private def markInvalidRecursive(hash: ByteString, lvh: Option[ByteString]): Option[ByteString] =
-    def shown(value: Option[ByteString]): String =
-      value.fold("null")(com.chipprbots.ethereum.utils.ByteStringUtils.hash2string)
-    val effectiveLvh = Option(invalidBlocks.putIfAbsent(hash, lvh)) match
-      case Some(existing) =>
-        if existing != lvh then
-          log.warn(
-            "[ENGINE-API] block {} already INVALID with latestValidHash={}; ignoring conflicting latestValidHash={}",
-            com.chipprbots.ethereum.utils.ByteStringUtils.hash2string(hash),
-            shown(existing),
-            shown(lvh)
-          )
-        existing
-      case None => lvh
+    val effectiveLvh = invalidBlocks.merge(
+      hash,
+      lvh,
+      (existing, now) =>
+        (existing, now) match
+          case (Some(kept), Some(other)) if kept != other =>
+            log.warn(
+              "[ENGINE-API] block {} already INVALID with latestValidHash={}; ignoring conflicting latestValidHash={}",
+              com.chipprbots.ethereum.utils.ByteStringUtils.hash2string(hash),
+              com.chipprbots.ethereum.utils.ByteStringUtils.hash2string(kept),
+              com.chipprbots.ethereum.utils.ByteStringUtils.hash2string(other)
+            )
+            existing
+          case _ => existing.orElse(now)
+    )
     val children = Option(acceptedChildrenByParent.remove(hash))
     children.foreach { set =>
       val iter = set.iterator()
@@ -1104,7 +1113,9 @@ class EngineApiService(
           //
           // As go-ethereum's VerifyGaslimit, with no exception for a gas limit that equals the raw parent's: at the
           // activation block that header is outside the window, and import refuses it (B-1191). The exception was
-          // there for a bound of 0, which a parent of at least 5,000 gas (the rule above) never gives.
+          // there for a bound of 0. A block that keeps its parent's limit has at least 5,000 gas (the rule above),
+          // so its parent has, and the bound is at least 4; a parent below 1,024 gas has no valid child, as in
+          // go-ethereum.
           val effectiveParentGasLimit =
             blockchainConfig.gasLimitParentFor(parent, block.header.number.value, block.header.unixTimestamp)
           val diff = (block.header.gasLimit - effectiveParentGasLimit).abs

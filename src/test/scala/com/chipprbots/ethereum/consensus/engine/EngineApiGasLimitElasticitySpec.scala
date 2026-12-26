@@ -564,6 +564,77 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
       asHead.status shouldBe Invalid
       asHead.latestValidHash shouldBe None
 
+    // "Not known" is not a verdict: it gives way to a block that becomes known (paris.md allows null only when the
+    // ancestor cannot be determined).
+    "name the parent once it has been executed, for a payload first refused on it unexecuted (B-1196)" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new EtcSetup:
+      val empty: BlockBody = BlockBody(Nil, Nil, withdrawals = Some(Nil))
+      def emptyChild(parent: BlockHeader, timestamp: Long): Block =
+        // no transaction, no withdrawal, no reward: the state is the parent's
+        Block(
+          parent.copy(
+            parentHash = parent.hash,
+            number = parent.number + 1,
+            unixTimestamp = Timestamp(timestamp),
+            extraFields = HefPostShanghai(
+              baseFee = BaseFeeCalculator.calcBaseFee(parent, blockchainConfig),
+              withdrawalsRoot = BlockHeader.EmptyMpt
+            )
+          ),
+          empty
+        )
+      val one: Block = buildBlock1(GenesisGasLimit)
+      val a: Block = emptyChild(one.header, 1002)
+      // B stands on A and keeps A's timestamp
+      val b: Block = emptyChild(a.header, 1002)
+
+      // A arrives before its parent: kept, not executed. B is refused on it, and no valid block of its chain is known
+      engineApi.newPayload(blockToPayload(a)).unsafeRunSync().status shouldBe Accepted
+      val first: PayloadStatusV1 = engineApi.newPayload(blockToPayload(b)).unsafeRunSync()
+      first.status shouldBe Invalid
+      first.latestValidHash shouldBe None
+
+      // the chain below arrives and is executed: A is valid now
+      engineApi.newPayload(blockToPayload(one)).unsafeRunSync().status shouldBe Valid
+      engineApi.newPayload(blockToPayload(a)).unsafeRunSync().status shouldBe Valid
+      val again: PayloadStatusV1 = engineApi.newPayload(blockToPayload(b)).unsafeRunSync()
+      again.status shouldBe Invalid
+      again.validationError.getOrElse("") should include("invalid timestamp")
+      again.latestValidHash shouldBe Some(a.header.hash.value)
+      engineApi.invalidBlocksSnapshot shouldBe Map(b.header.hash.value -> Some(a.header.hash.value))
+
+    "take its parent's latest valid block once the parent is found invalid, for a payload first refused on it unexecuted" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new EtcSetup:
+      val orphanParent: BlockHash = BlockHash(ByteString(Array.fill(32)(0x77.toByte)))
+      val a: Block = Block(
+        buildBlock1(GenesisGasLimit).header.copy(parentHash = orphanParent),
+        BlockBody(Nil, Nil, withdrawals = Some(Nil))
+      )
+      val b: Block = Block(
+        a.header.copy(parentHash = a.header.hash, number = BlockNumber(2)),
+        BlockBody(Nil, Nil, withdrawals = Some(Nil))
+      )
+      engineApi.newPayload(blockToPayload(a)).unsafeRunSync().status shouldBe Accepted
+      engineApi.newPayload(blockToPayload(b)).unsafeRunSync().latestValidHash shouldBe None
+
+      // block import finds A invalid, with the genesis block the latest valid one
+      engineApi.invalidChainReporter.reportInvalid(a.header.hash.value, genesisHeader.hash.value)
+      val again: PayloadStatusV1 = engineApi.newPayload(blockToPayload(b)).unsafeRunSync()
+      again.status shouldBe Invalid
+      again.latestValidHash shouldBe Some(genesisHeader.hash.value)
+
+    "keep the first block named when a second report names another" taggedAs (UnitTest, ConsensusTest) in new EtcSetup:
+      val invalid: ByteString = ByteString(Array.fill(32)(0x21.toByte))
+      val right: ByteString = ByteString(Array.fill(32)(0x22.toByte))
+      val wrong: ByteString = ByteString(Array.fill(32)(0x23.toByte))
+      engineApi.invalidChainReporter.reportInvalid(invalid, right)
+      engineApi.invalidChainReporter.reportInvalid(invalid, wrong)
+      engineApi.invalidBlocksSnapshot shouldBe Map(invalid -> Some(right))
+
     "name the parent when a header rule fails on an executed proof-of-stake parent" taggedAs (
       UnitTest,
       ConsensusTest
