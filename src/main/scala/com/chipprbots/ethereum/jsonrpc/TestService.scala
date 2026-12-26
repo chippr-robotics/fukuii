@@ -25,6 +25,7 @@ import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportStateFault
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportedToTop
 import com.chipprbots.ethereum.blockchain.sync.regular.ChainReorganised
 import com.chipprbots.ethereum.blockchain.sync.regular.ImportedPartially
+import com.chipprbots.ethereum.blockchain.sync.regular.MissingNodeBesideTheHead
 import com.chipprbots.ethereum.consensus.blocks.*
 import com.chipprbots.ethereum.consensus.mining.MiningConfig
 import com.chipprbots.ethereum.crypto
@@ -594,6 +595,7 @@ class TestService(
         ImportRawBlockResponse(blockHash).rightNow
       // Not a verdict on the block: answered as the state fault it is, as when it was thrown
       case BlockImportStateFault(fault, _) => IO.raiseError(fault)
+      case hole: MissingNodeBesideTheHead  => IO.raiseError(hole.reason)
       case e =>
         log.warn("Block import failed with {}", e)
         IO.pure(Left(JsonRpcError(-1, "block validation failed!", None)))
