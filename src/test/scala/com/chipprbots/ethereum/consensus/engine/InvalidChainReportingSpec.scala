@@ -447,10 +447,14 @@ class InvalidChainReportingSpec
     // 2. The backfill runs and execution stops at the invalid block.
     whenReady(consensusUnderTest.evaluateBranch(NonEmptyList.fromListUnsafe(branch)).unsafeToFuture())(_ => ())
 
-    // 3. The tip — two hops above the invalid block — is now INVALID, with I's parent as latestValidHash.
+    // 3. The tip — two hops above the invalid block — is now INVALID, with I's parent as the latest valid block.
+    // This fixture's blocks are proof-of-work blocks (difficulty > 0), so the answer names it as 32 zero bytes
+    // (paris.md payload validation point 3, B-1197); on hive's chains, difficulty 0, the answer is the hash itself
+    // (EngineApiGasLimitElasticitySpec pins both).
+    engineApi.invalidBlocksSnapshot.get(tip.blockHash) shouldBe Some(Some(b0.hash.value))
     whenReady(engineApi.newPayload(tip).unsafeToFuture()) { after =>
       after.status shouldBe Invalid
-      after.latestValidHash shouldBe Some(b0.hash.value)
+      after.latestValidHash shouldBe Some(ByteString(new Array[Byte](32)))
     }
 
     // 4. And forkchoiceUpdated naming that same tip as head agrees — hive asserts both (invalid_ancestor.go:446-449).
@@ -458,7 +462,7 @@ class InvalidChainReportingSpec
     whenReady(engineApi.forkchoiceUpdated(fcs, None).unsafeToFuture()) {
       case Right(response) =>
         response.payloadStatus.status shouldBe Invalid
-        response.payloadStatus.latestValidHash shouldBe Some(b0.hash.value)
+        response.payloadStatus.latestValidHash shouldBe Some(ByteString(new Array[Byte](32)))
       case Left(err) => fail(s"expected a payload status, got JSON-RPC error: $err")
     }
 
@@ -490,15 +494,17 @@ class InvalidChainReportingSpec
     whenReady(engineApi.newPayload(tip).unsafeToFuture())(_.status shouldBe Accepted)
     whenReady(consensusUnderTest.evaluateBranch(NonEmptyList.fromListUnsafe(branch)).unsafeToFuture())(_ => ())
 
+    // the latest valid block is recorded; a proof-of-work block, it is answered as 32 zero bytes (B-1197)
+    engineApi.invalidBlocksSnapshot.get(tip.blockHash) shouldBe Some(Some(lastValid.hash.value))
     whenReady(engineApi.newPayload(tip).unsafeToFuture()) { after =>
       after.status shouldBe Invalid
-      after.latestValidHash shouldBe Some(lastValid.hash.value)
+      after.latestValidHash shouldBe Some(ByteString(new Array[Byte](32)))
     }
     val fcs: ForkChoiceState = ForkChoiceState(tip.blockHash, lastValid.hash.value, lastValid.hash.value)
     whenReady(engineApi.forkchoiceUpdated(fcs, None).unsafeToFuture()) {
       case Right(response) =>
         response.payloadStatus.status shouldBe Invalid
-        response.payloadStatus.latestValidHash shouldBe Some(lastValid.hash.value)
+        response.payloadStatus.latestValidHash shouldBe Some(ByteString(new Array[Byte](32)))
       case Left(err) => fail(s"expected a payload status, got JSON-RPC error: $err")
     }
 
@@ -535,9 +541,9 @@ class InvalidChainReportingSpec
       importBatchThroughTheImporterRule(side)
 
       engineApi.invalidBlocksSnapshot shouldBe Map(
-        p8.hash.value -> p7.hash.value,
-        p9.hash.value -> p7.hash.value,
-        p10.blockHash -> p7.hash.value
+        p8.hash.value -> Some(p7.hash.value),
+        p9.hash.value -> Some(p7.hash.value),
+        p10.blockHash -> Some(p7.hash.value)
       )
     )
 
@@ -550,9 +556,9 @@ class InvalidChainReportingSpec
     importBatchThroughTheImporterRule(canonical.take(5) ++ side)
 
     engineApi.invalidBlocksSnapshot shouldBe Map(
-      p8.hash.value -> p7.hash.value,
-      p9.hash.value -> p7.hash.value,
-      p10.blockHash -> p7.hash.value
+      p8.hash.value -> Some(p7.hash.value),
+      p9.hash.value -> Some(p7.hash.value),
+      p10.blockHash -> Some(p7.hash.value)
     )
 
   it should "answer newPayload and forkchoiceUpdated for P10' with latestValidHash = P7' — what hive asserts" taggedAs (
@@ -665,7 +671,7 @@ class InvalidChainReportingSpec
     engineApi.invalidChainReporter.reportInvalid(invalid, right)
     engineApi.invalidChainReporter.reportInvalid(invalid, wrong)
 
-    engineApi.invalidBlocksSnapshot shouldBe Map(invalid -> right, child.blockHash -> right)
+    engineApi.invalidBlocksSnapshot shouldBe Map(invalid -> Some(right), child.blockHash -> Some(right))
 
   // ---------------------------------------------------------------------------------------------------------------
   // Fixtures

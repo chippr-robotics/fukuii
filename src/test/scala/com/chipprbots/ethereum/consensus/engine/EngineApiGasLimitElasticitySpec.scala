@@ -52,6 +52,9 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
     /** The parent's gas limit. */
     def genesisGasLimit: BigInt = GenesisGasLimit
 
+    /** The genesis block's difficulty: 0 on a chain born proof-of-stake (hive, Sepolia's shadow forks), 1 on Hoodi. */
+    def genesisDifficulty: BigInt = 0
+
     implicit override def blockchainConfig: BlockchainConfig =
       initBlockchainConfig
         .copy(networkType = com.chipprbots.ethereum.utils.NetworkType.ETH)
@@ -122,7 +125,7 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
       transactionsRoot = TrieRoot(BlockHeader.EmptyMpt),
       receiptsRoot = TrieRoot(BlockHeader.EmptyMpt),
       logsBloom = BloomFilter.Empty,
-      difficulty = Difficulty.Zero,
+      difficulty = Difficulty(genesisDifficulty),
       number = BlockNumber(0),
       gasLimit = GasAmount(genesisGasLimit),
       gasUsed = GasAmount(0),
@@ -254,27 +257,19 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
       status.status shouldBe Invalid
       status.validationError.getOrElse("") should include(GasLimitErrorFragment)
 
-    // KNOWN DIVERGENCE, pinned deliberately — do not "fix" without reading the note.
-    //
-    // Under London, go-ethereum REJECTS an activation block that keeps the parent's gas limit:
-    // 3_000_000 is 3_000_000 away from the scaled parent (6_000_000), far outside the 5_859
-    // bound. BlockHeaderValidatorSkeleton.validateGasLimit does reject it — see
-    // OlympiaGasLimitElasticitySpec, "reject an unchanged gas limit at the activation block".
-    //
-    // The engine path does NOT, because of the non-geth `&& block.header.gasLimit !=
-    // parent.gasLimit` escape clause in EngineApiService's inline check. That clause exists as a
-    // guard for the bound == 0 case and predates this change; removing it is a separate,
-    // separately-reviewed change (it would alter acceptance on every block, not just this one).
-    //
-    // The consequence is an engine-vs-import asymmetry on exactly one header shape. This test
-    // pins the CURRENT behaviour so the follow-up commit that drops the clause has to flip an
-    // assertion consciously rather than by accident.
-    "currently ACCEPT an unchanged gas limit at the activation block under Some(2)" taggedAs (
+    // Under London, go-ethereum refuses an activation block that keeps the parent's gas limit: 3_000_000 is 3_000_000
+    // away from the scaled parent (6_000_000), far outside the 5_859 bound. BlockHeaderValidatorSkeleton.validateGasLimit
+    // refuses it too (OlympiaGasLimitElasticitySpec, "reject an unchanged gas limit at the activation block"). The
+    // engine path used to let it through: its inline check had a clause go-ethereum does not have, "and the gas limit
+    // differs from the parent's", so engine and import disagreed on this one header shape (B-1191).
+    "refuse an unchanged gas limit at the activation block under Some(2), as import does" taggedAs (
       UnitTest,
       ConsensusTest
     ) in new EthSetup:
       val status: PayloadStatusV1 = newPayloadStatus(GenesisGasLimit)
-      status.status shouldBe Valid
+      status.status shouldBe Invalid
+      status.validationError.getOrElse("") should include(GasLimitErrorFragment)
+      status.latestValidHash shouldBe Some(genesisHeader.hash.value)
 
     "accept an unchanged gas limit at the Olympia activation block when elasticity is None (ETC)" taggedAs (
       UnitTest,
@@ -405,7 +400,7 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
       // hash and marks it invalid. A payload refused for its envelope gets none of that.
       val lastValid: ByteString = ByteString(Array.fill(32)(0x31.toByte))
       engineApi.invalidChainReporter.reportInvalid(genesisHeader.hash.value, lastValid)
-      val recorded: Map[ByteString, ByteString] = engineApi.invalidBlocksSnapshot
+      val recorded: Map[ByteString, Option[ByteString]] = engineApi.invalidBlocksSnapshot
       recorded.keySet shouldBe Set(genesisHeader.hash.value)
 
       val tooLong: Block = buildBlock1(GenesisGasLimit, extra(33))
@@ -517,5 +512,120 @@ class EngineApiGasLimitElasticitySpec extends AnyWordSpec with Matchers:
         (status.validationError.getOrElse("") should not).include(GasLimitErrorFragment)
       }
       status.status shouldBe Valid
+  }
+
+  // execution-apis paris.md, payload validation point 3: latestValidHash is "the hash of the most recent valid block
+  // in the branch defined by payload and its ancestors", a block that was fully validated; 32 zero bytes when that
+  // block is a proof-of-work block; null when it is not known. go-ethereum's `invalid` (eth/catalyst/api.go) returns
+  // the zero hash for a parent with a non-zero difficulty.
+  "EngineApiService: the latestValidHash of an INVALID payload" should {
+
+    def fcuTo(engineApi: EngineApiService, head: ByteString, genesis: ByteString): PayloadStatusV1 =
+      engineApi
+        .forkchoiceUpdated(ForkChoiceState(head, genesis, genesis), None)
+        .unsafeRunSync()
+        .getOrElse(throw new RuntimeException("forkchoiceUpdated failed"))
+        .payloadStatus
+
+    "be null when a header rule fails on a parent that was never executed, and for what stands on it (B-1196)" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new EtcSetup:
+      // A: stored by hash only (its parent is unknown), never executed
+      val orphanParent: BlockHash = BlockHash(ByteString(Array.fill(32)(0x77.toByte)))
+      val a: Block = Block(
+        buildBlock1(GenesisGasLimit).header.copy(parentHash = orphanParent),
+        BlockBody(Nil, Nil, withdrawals = Some(Nil))
+      )
+      engineApi.newPayload(blockToPayload(a)).unsafeRunSync().status shouldBe Accepted
+
+      // B stands on A and breaks a header rule: its timestamp is its parent's
+      val b: Block = Block(
+        a.header.copy(parentHash = a.header.hash, number = BlockNumber(2)),
+        BlockBody(Nil, Nil, withdrawals = Some(Nil))
+      )
+      val refused: PayloadStatusV1 = engineApi.newPayload(blockToPayload(b)).unsafeRunSync()
+      refused.status shouldBe Invalid
+      refused.validationError.getOrElse("") should include("invalid timestamp")
+      // A was never validated: it is not "the most recent valid block" of anything
+      refused.latestValidHash shouldBe None
+      engineApi.invalidBlocksSnapshot shouldBe Map(b.header.hash.value -> None)
+
+      // what stands on B inherits the verdict, with the same answer
+      val c: Block = Block(
+        b.header.copy(parentHash = b.header.hash, number = BlockNumber(3), unixTimestamp = Timestamp(1003)),
+        BlockBody(Nil, Nil, withdrawals = Some(Nil))
+      )
+      val inherited: PayloadStatusV1 = engineApi.newPayload(blockToPayload(c)).unsafeRunSync()
+      inherited.status shouldBe Invalid
+      inherited.latestValidHash shouldBe None
+
+      val asHead: PayloadStatusV1 = fcuTo(engineApi, b.header.hash.value, genesisHeader.hash.value)
+      asHead.status shouldBe Invalid
+      asHead.latestValidHash shouldBe None
+
+    "name the parent when a header rule fails on an executed proof-of-stake parent" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new EtcSetup:
+      val status: PayloadStatusV1 = newPayloadStatus(DoubledGasLimit)
+      status.status shouldBe Invalid
+      status.latestValidHash shouldBe Some(genesisHeader.hash.value)
+
+    "be 32 zero bytes when the latest valid block is a proof-of-work block: a header rule (B-1197)" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new EtcSetup:
+      override def genesisDifficulty: BigInt = 1
+      val bad: Block = buildBlock1(DoubledGasLimit)
+      val status: PayloadStatusV1 = engineApi.newPayload(blockToPayload(bad)).unsafeRunSync()
+      status.status shouldBe Invalid
+      status.validationError.getOrElse("") should include(GasLimitErrorFragment)
+      status.latestValidHash shouldBe Some(ByteString(new Array[Byte](32)))
+      // the fork choice gives the same answer for it
+      val asHead: PayloadStatusV1 = fcuTo(engineApi, bad.header.hash.value, genesisHeader.hash.value)
+      asHead.status shouldBe Invalid
+      asHead.latestValidHash shouldBe Some(ByteString(new Array[Byte](32)))
+
+    "be 32 zero bytes when the latest valid block is a proof-of-work block: execution (B-1197)" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new EtcSetup:
+      override def genesisDifficulty: BigInt = 1
+      // the control: the block as built is VALID on the proof-of-work genesis
+      val good: Block = buildBlock1(GenesisGasLimit)
+      // the same block claiming another state root: executed, and refused
+      val bad: Block = Block(
+        good.header.copy(stateRoot = TrieRoot(ByteString(Array.fill(32)(0x5c.toByte)))),
+        good.body
+      )
+      val status: PayloadStatusV1 = engineApi.newPayload(blockToPayload(bad)).unsafeRunSync()
+      status.status shouldBe Invalid
+      status.latestValidHash shouldBe Some(ByteString(new Array[Byte](32)))
+      // what stands on it inherits the answer
+      val child: Block = Block(
+        bad.header.copy(parentHash = bad.header.hash, number = BlockNumber(2), unixTimestamp = Timestamp(1002)),
+        bad.body
+      )
+      val inherited: PayloadStatusV1 = engineApi.newPayload(blockToPayload(child)).unsafeRunSync()
+      inherited.status shouldBe Invalid
+      inherited.latestValidHash shouldBe Some(ByteString(new Array[Byte](32)))
+      val asHead: PayloadStatusV1 = fcuTo(engineApi, bad.header.hash.value, genesisHeader.hash.value)
+      asHead.status shouldBe Invalid
+      asHead.latestValidHash shouldBe Some(ByteString(new Array[Byte](32)))
+      engineApi.newPayload(blockToPayload(good)).unsafeRunSync().status shouldBe Valid
+
+    "name the parent when execution fails on a proof-of-stake parent" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in new EtcSetup:
+      val good: Block = buildBlock1(GenesisGasLimit)
+      val bad: Block = Block(
+        good.header.copy(stateRoot = TrieRoot(ByteString(Array.fill(32)(0x5c.toByte)))),
+        good.body
+      )
+      val status: PayloadStatusV1 = engineApi.newPayload(blockToPayload(bad)).unsafeRunSync()
+      status.status shouldBe Invalid
+      status.latestValidHash shouldBe Some(genesisHeader.hash.value)
   }
 // scalastyle:on magic.number

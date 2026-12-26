@@ -217,7 +217,7 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
 
     def isStored(block: Block): Boolean = blockchainReader.getBlockHeaderByHash(block.header.hash).isDefined
     def bestNumber: BigInt = blockchainReader.getBestBlockNumber
-    def invalidBlocks: Map[ByteString, ByteString] = service.invalidBlocksSnapshot
+    def invalidBlocks: Map[ByteString, Option[ByteString]] = service.invalidBlocksSnapshot
 
     /** Records `hash` as invalid, `latestValid` the last valid block before it, as the import path reports one. */
     def reportInvalid(hash: ByteString, latestValid: ByteString): Unit =
@@ -392,7 +392,7 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
       }
       chain.isStored(block) shouldBe false
       chain.bestNumber shouldBe 0
-      chain.invalidBlocks.get(block.header.hash.value) shouldBe Some(chain.genesis.hash.value)
+      chain.invalidBlocks.get(block.header.hash.value) shouldBe Some(Some(chain.genesis.hash.value))
     }
 
     "answer an Osaka block with a seven-blob tx INVALID, the parent the latest valid block" taggedAs (
@@ -472,7 +472,7 @@ class EngineApiBlobTransactionRulesSpec extends AnyWordSpec with Matchers:
     }
     chain.isStored(block) shouldBe false
     chain.bestNumber shouldBe 0
-    chain.invalidBlocks.get(block.header.hash.value) shouldBe Some(chain.genesis.hash.value)
+    chain.invalidBlocks.get(block.header.hash.value) shouldBe Some(Some(chain.genesis.hash.value))
 
   /** The payload is VALID at exactly the fork's maximum. */
   private def atTheBlobGasMaximum(chain: Chain, block: Block, maxBlobs: Int): Unit =
