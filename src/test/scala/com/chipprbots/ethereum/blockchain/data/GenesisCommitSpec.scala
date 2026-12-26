@@ -518,12 +518,8 @@ class GenesisCommitSpec extends AnyFlatSpec with Matchers:
     given BlockchainConfig = shipped("etc")
     val genesis = genesisOf(alice -> account(manySlots))
 
-    // written by the unified layout, opened with the guard off
     val unified = new Node(EphemDataSource(), guard = true)
     unified.loader.loadGenesisData(genesis).get
-    new Node(unified.source, guard = false).loader.loadGenesisData(genesis) match
-      case Failure(refused) => refused.getMessage should include("fukuii.state.path-live is off")
-      case Success(_)       => fail("the hash layout opened a datadir of the unified layout")
 
     // written by the hash layout: a genesis block, and no stamp of the layout beside it
     val hashed = new Node(EphemDataSource(), guard = false)
@@ -539,7 +535,9 @@ class GenesisCommitSpec extends AnyFlatSpec with Matchers:
     import GenesisDataLoader.layoutRefusal
     layoutRefusal(pathLive = false, stamp = None, genesisStored = true) shouldBe None
     layoutRefusal(pathLive = false, stamp = None, genesisStored = false) shouldBe None
-    layoutRefusal(pathLive = false, stamp = Some(StateLayout.PathLive2), genesisStored = true) should not be empty
+    layoutRefusal(pathLive = false, stamp = Some(StateLayout.PathLive2), genesisStored = true).get should include(
+      "fukuii.state.path-live is off"
+    )
     layoutRefusal(pathLive = true, stamp = Some(StateLayout.PathLive2), genesisStored = true) shouldBe None
     layoutRefusal(pathLive = true, stamp = None, genesisStored = false) shouldBe None
     layoutRefusal(pathLive = true, stamp = None, genesisStored = true) should not be empty

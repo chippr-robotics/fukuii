@@ -61,8 +61,6 @@ class TestNode(
         blockchain,
         blockchainReader,
         blockchainWriter,
-        storagesInstance.storages.stateStorage,
-        storagesInstance.storages.evmCodeStorage,
         pendingTransactionsManagerTyped,
         miningConfig,
         testModeComponentsProvider,

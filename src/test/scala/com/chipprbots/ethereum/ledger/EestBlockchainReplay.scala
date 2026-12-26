@@ -314,9 +314,7 @@ object EestBlockchainReplay:
       env.blockchainReader,
       env.blockchainWriter,
       storages.evmCodeStorage,
-      storages.stateStorage,
-      countsExact => storages.appStateStorage.markDatadirCreated(countsExact).commitSync(),
-      storages.pathStateStorage,
+      storages.pathStateStorage.get,
       () => storages.appStateStorage.getStateLayout()
     ):
       override protected def prepareHeader(data: GenesisData, root: Array[Byte])(implicit

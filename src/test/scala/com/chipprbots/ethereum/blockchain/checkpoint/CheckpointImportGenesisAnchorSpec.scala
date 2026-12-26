@@ -301,7 +301,7 @@ class CheckpointImportGenesisAnchorSpec extends AnyWordSpec with Matchers with E
           // the restart, as a node makes it
           val restarted = new Datadir(d.source, genesisA, 2)
           restarted.state.finishPendingClear(Some(genesisA.hash.value))
-          CheckpointImporter.recoverInterrupted(restarted.appState, Some(restarted.target))
+          CheckpointImporter.recoverInterrupted(restarted.appState, restarted.target)
           consistent("after the restart", restarted)
           if restarted.appState.getStateAnchor().contains(tipRef) then restarted.appState.isSnapSyncDone() shouldBe true
           else

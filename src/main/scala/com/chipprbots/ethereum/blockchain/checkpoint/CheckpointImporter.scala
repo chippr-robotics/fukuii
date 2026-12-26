@@ -18,7 +18,6 @@ import com.chipprbots.ethereum.db.storage.AncestorWindow
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.SyncHandoff
@@ -60,13 +59,7 @@ import com.chipprbots.ethereum.utils.Hex
   * '''The codes''' must each be named by an account the walk met, and every non-empty code hash met must have its code;
   * the number of gaps tolerated is `codeGapThreshold`, 0 by default.
   *
-  * '''Two write paths.''' On the hash layout ([[CheckpointImporter.HashNodeSink]]) each node is stored under its hash,
-  * as format version 1 did, so a node at many positions is stored, and counted, once per position; the import key
-  * (`beginCheckpointImport`) is committed, synced, after the window is checked and before the first node, the CRC is
-  * checked at the end tag, and one synced batch then writes the checkpoint header, the window's headers and bodies, the
-  * trusted weight, the best block, the done flags and the end of the import key.
-  *
-  * '''On the unified layout''' (`unified` given; C5c PR3, data-model E.1 "Atomicity and failure order") the order is:
+  * '''The order of the writes''' (C5c PR3, data-model E.1 "Atomicity and failure order"):
   *   1. every refusal that needs no write, above;
   *   1. a genesis anchor is cleared ([[CheckpointImporter.UnifiedTarget.clearForImport]], `clearGenesisStateForSync`),
   *      before the key is set, since that clear deletes the import key;
@@ -78,21 +71,20 @@ import com.chipprbots.ethereum.utils.Hex
   *
   * A kill leaves the reset mark or the import key and no anchor, never an anchor over part of the rows.
   *
-  * '''A refused archive is recorded''' by its id (keccak of its header block), on either layout, after any refusal that
-  * is the archive's ([[CheckpointImporter.BadFormat]], [[CheckpointImporter.HandoffRefused]]), and not retried on the
-  * next start unless the operator asks (`retryRefused`). On the unified layout a refusal after the first write also
-  * clears the rows through the reset mark, the record first: a kill between the two then still finds the key, which
-  * holds the id. [[CheckpointImporter.NoExpectedBlockHash]] is a configuration error and is not recorded.
+  * '''A refused archive is recorded''' by its id (keccak of its header block), after any refusal that is the archive's
+  * ([[CheckpointImporter.BadFormat]], [[CheckpointImporter.HandoffRefused]]), and not retried on the next start unless
+  * the operator asks (`retryRefused`). A refusal after the first write also clears the rows through the reset mark, the
+  * record first: a kill between the two then still finds the key, which holds the id.
+  * [[CheckpointImporter.NoExpectedBlockHash]] is a configuration error and is not recorded.
   */
 final class CheckpointImporter(
     blockchainWriter: BlockchainWriter,
-    stateStorage: StateStorage,
     evmCodeStorage: EvmCodeStorage,
     appStateStorage: AppStateStorage,
     trust: CheckpointImporter.Trust,
+    unified: CheckpointImporter.UnifiedTarget,
     codeGapThreshold: Int = 0,
     sinkFor: Option[BigInt => CheckpointImporter.NodeSink] = None,
-    unified: Option[CheckpointImporter.UnifiedTarget] = None,
     retryRefused: Boolean = false
 ):
   import CheckpointImporter.*
@@ -291,8 +283,8 @@ final class CheckpointImporter(
 
   // ---- the state ----------------------------------------------------------------------------------------------------
 
-  /** Steps 2 and 3 of data-model E.1 on the unified layout (the clear of a genesis anchor, then of rows with no
-    * anchor), before anything of the import is written; then the import.
+  /** Steps 2 and 3 of data-model E.1 (the clear of a genesis anchor, then of rows with no anchor), before anything of
+    * the import is written; then the import.
     */
   private def writeState(
       reader: CheckpointArchive.Reader,
@@ -300,9 +292,9 @@ final class CheckpointImporter(
       window: Window
   ): Either[ImportError, ImportResult] =
     unified
-      .fold[Either[ImportError, Unit]](Right(()))(
-        _.clearForImport(force = false).left.map(held => DatadirHoldsState(held))
-      )
+      .clearForImport(force = false)
+      .left
+      .map(held => DatadirHoldsState(held))
       .flatMap(_ => writeRows(reader, h, window))
 
   private def writeRows(
@@ -332,14 +324,8 @@ final class CheckpointImporter(
     // datadir. Synced, since the nodes are not: a node on disk must imply this key is. It takes the invariant marker with
     // it: that a marked datadir's nodes were complete says nothing of what is written from here on. A success does not
     // bring the marker back: the done flags vouch for this root, and no walk has looked at the rest.
-    // B-377: read before `beginCheckpointImport` takes it away. A stamp standing now says the datadir's counts are exact
-    // (a fresh genesis, or nothing since has counted short), so none of an earlier interrupted import's nodes is in the
-    // store; the hash-layout success may then put it back, in its final batch (below). An absent stamp stays absent.
-    val countsExactBefore = appStateStorage.hasRefCountsExact()
     appStateStorage.beginCheckpointImport(stateRoot, startMs, Some(archiveId)).commitSync()
-    val sink = sinkFor.fold[NodeSink](
-      unified.fold[NodeSink](new HashNodeSink(stateStorage, blockNum.value))(u => new PathNodeSink(u.rows))
-    )(_(blockNum.value))
+    val sink = sinkFor.fold[NodeSink](new PathNodeSink(unified.rows))(_(blockNum.value))
     val machine = new StackMachine(stateRoot, sink)
     val codeBuf = mutable.ArrayBuffer.empty[(ByteString, Array[Byte])]
     var totalBytecodes = 0L
@@ -393,7 +379,7 @@ final class CheckpointImporter(
         _ <- codeCompleteness(machine.codeHashes, blockNum.value)
       yield ()
 
-    // The unified layout's final batch can refuse too (`commitHandoff` throws on a datadir that holds a state it did not
+    // The final batch can refuse too (`commitHandoff` throws on a datadir that holds a state it did not
     // expect), and nothing of it is written then: it is a failure of the same kind, and is handled as one below.
     val finished: Either[ImportError, Unit] = outcome.flatMap { _ =>
       val records = (c +: window.headers)
@@ -424,33 +410,10 @@ final class CheckpointImporter(
           )
           .filterNot(cut => appStateStorage.getHistoryCutoff().exists(_.number > cut.number))
       val historyRecords = pivotCutoff.map(appStateStorage.recordPivotCutoff(_, blockNum.value))
-      unified match
-        case Some(u) =>
-          // Step 6: one synced batch through `commitHandoff`, which adds the done flag, `state.origin` and the anchor.
-          // The nodes are in the log already (no write of this import goes round it), so this write syncs them.
-          try Right(u.handoff.commitCheckpoint(c, finalRecords, historyRecords))
-          catch case e: IllegalStateException => Left(HandoffRefused(e.getMessage))
-        case None =>
-          // Durability barrier (#1581): under pruning.mode=inmemory the nodes written above sit only in the node cache,
-          // not the WAL. Flush them before the flags, whose synced commit then makes them durable with the flags.
-          stateStorage.forcePersist(StateStorage.SnapSyncFinalization)
-          // One synced batch: the checkpoint's header and the window's (so BLOCKHASH and the ommer check of C+1 find
-          // them), the window's bodies, the trusted weight, the best block and the done flags.
-          // B-377: the stamp comes back in this same synced write when it stood before the import. The hash layout
-          // counts every occurrence of every node (archive format version 2 holds a shared subtree under each
-          // position, and `HashNodeSink` stores each one), exactly as block import does, so the counts are exact. A
-          // kill or a refusal never reaches this write, so the stamp is never present over a partial import.
-          val stamped =
-            if countsExactBefore then finalRecords.and(appStateStorage.markRefCountsExact()) else finalRecords
-          val withStamp = historyRecords.fold(stamped)(stamped.and(_))
-          // Under the head's lock (B-511), as every writer of the best block on this layout that may run beside a
-          // consensus client's fork choice: the import runs at the start of sync, but the Engine API may be up. One
-          // write, so the hold is short.
-          Right(
-            com.chipprbots.ethereum.domain.CanonicalHeadLock.held(s"the checkpoint import's best block $blockNum")(
-              withStamp.and(appStateStorage.snapSyncDone()).commitSync()
-            )
-          )
+      // Step 6: one synced batch through `commitHandoff`, which adds the done flag, `state.origin` and the anchor. The
+      // nodes are in the log already (no write of this import goes round it), so this write syncs them.
+      try Right(unified.handoff.commitCheckpoint(c, finalRecords, historyRecords))
+      catch case e: IllegalStateException => Left(HandoffRefused(e.getMessage))
     }
 
     finished match
@@ -475,17 +438,10 @@ final class CheckpointImporter(
               "start imports it again.",
             hex(archiveId)
           )
-        unified match
-          case Some(u) =>
-            u.clearForImport(force = true)
-            log.warn(
-              "[CHECKPOINT IMPORT] the rows this import wrote are cleared; this node syncs by SNAP from a clean state."
-            )
-          case None =>
-            log.warn(
-              "[CHECKPOINT IMPORT] nothing marks the import done; the import key stays, so the next start treats this " +
-                "datadir as an interrupted import."
-            )
+        unified.clearForImport(force = true)
+        log.warn(
+          "[CHECKPOINT IMPORT] the rows this import wrote are cleared; this node syncs by SNAP from a clean state."
+        )
         Left(err)
       case Right(_) =>
         appStateStorage.getHistoryCutoff().filter(_.anchored).foreach { cutoff =>
@@ -680,8 +636,8 @@ object CheckpointImporter:
         expectedBlockHash = operatorExpectedHash.orElse(config.checkpointExpectedBlockHash)
       )
 
-  /** Where the importer puts each node: at its position `(owner, path)`, and under `hash`, which is keccak of `rlp`.
-    * The hash layout keys by `hash` ([[HashNodeSink]]); the unified layout's position sink is spec 018 C5c PR3.
+  /** Where the importer puts each node: at its position `(owner, path)`, and under `hash`, which is keccak of `rlp`. A
+    * node's sink ([[PathNodeSink]]) places by the position.
     */
   trait NodeSink:
     def node(owner: Option[ByteString], path: Array[Byte], hash: ByteString, rlp: Array[Byte]): Unit
@@ -689,26 +645,11 @@ object CheckpointImporter:
     /** Writes what is buffered. Called before the codes' last batch, on success and on failure. */
     def flush(): Unit
 
-  /** The hash layout: each node under keccak of its bytes, at the checkpoint's height (so `ReferenceCountNodeStorage`
-    * tags it as SNAP healing does at its pivot). A node at several positions is written at each, so its count is the
-    * number of positions that use it (#1692).
-    */
-  final class HashNodeSink(stateStorage: StateStorage, blockNumber: BigInt) extends NodeSink:
-    private val mpt = stateStorage.getBackingStorage(blockNumber)
-    private val buf = mutable.ArrayBuffer.empty[(ByteString, Array[Byte])]
-    def node(owner: Option[ByteString], path: Array[Byte], hash: ByteString, rlp: Array[Byte]): Unit =
-      buf += ((hash, rlp))
-      if buf.size >= NodeBatchSize then flush()
-    def flush(): Unit =
-      if buf.nonEmpty then
-        mpt.storeRawNodes(buf.toSeq)
-        buf.clear()
-
-  /** The unified layout's position sink (C5c PR3): each node is a row at `(owner, path)`, through
-    * [[PathNodeStorage.accountNodeUpsert]] and [[PathNodeStorage.storageNodeUpsert]], in batches of at most
-    * [[NodeBatchSize]] written with the log on. No write goes round the log, so the one synced batch that ends the
-    * import makes them durable with it. The rows are written without the state lock: the datadir holds no anchor while
-    * they are, and every in-place writer refuses without one (data-model 7.0).
+  /** The datadir's sink (C5c PR3): each node is a row at `(owner, path)`, through [[PathNodeStorage.accountNodeUpsert]]
+    * and [[PathNodeStorage.storageNodeUpsert]], in batches of at most [[NodeBatchSize]] written with the log on. No
+    * write goes round the log, so the one synced batch that ends the import makes them durable with it. The rows are
+    * written without the state lock: the datadir holds no anchor while they are, and every in-place writer refuses
+    * without one (data-model 7.0).
     */
   final class PathNodeSink(rows: PathNodeStorage) extends NodeSink:
     private val buf = mutable.ArrayBuffer.empty[com.chipprbots.ethereum.db.dataSource.DataUpdate]
@@ -722,8 +663,7 @@ object CheckpointImporter:
         rows.commitDirect(buf.toSeq)
         buf.clear()
 
-  /** What the importer needs of a datadir on the unified layout: the rows, the hand-off that ends the import, and the
-    * clear that begins it.
+  /** What the importer needs of a datadir: the rows, the hand-off that ends the import, and the clear that begins it.
     *
     * @param genesis
     *   the block at height 0, as its state is anchored
@@ -761,18 +701,16 @@ object CheckpointImporter:
             state.clearForResync(genesis().hash, now(), escalation = None)
           Right(())
 
-  /** At a start (data-model E.1, "A failed or killed import"): a datadir whose import key is set had an import killed
-    * (or one that failed on the hash layout). The archive it names is recorded as refused, synced, and then, on the
-    * unified layout, the rows are cleared through the reset mark, which deletes the key. The key is not among what a
-    * clear removes for the record, so a record made here survives it. The hash layout keeps its key: SNAP counts such a
-    * datadir as pre-invariant (spec 022 T041).
+  /** At a start (data-model E.1, "A failed or killed import"): a datadir whose import key is set had an import killed.
+    * The archive it names is recorded as refused, synced, and then the rows are cleared through the reset mark, which
+    * deletes the key. The key is not among what a clear removes for the record, so a record made here survives it.
     *
     * Call before the import is decided, with nothing reading or writing the state.
     *
     * @return
     *   whether an import key was found
     */
-  def recoverInterrupted(appState: AppStateStorage, unified: Option[UnifiedTarget]): Boolean =
+  def recoverInterrupted(appState: AppStateStorage, unified: UnifiedTarget): Boolean =
     val log = LoggerFactory.getLogger(classOf[CheckpointImporter])
     appState.getCheckpointImportInProgress() match
       case None => false
@@ -793,17 +731,15 @@ object CheckpointImporter:
                 "release wrote it): nothing is recorded.",
               key
             )
-        unified.foreach { u =>
-          u.clearForImport(force = true) match
-            case Right(_) =>
-              log.warn("[CHECKPOINT IMPORT] the rows of the killed import are cleared; SNAP starts from a clean state.")
-            case Left(held) =>
-              log.error(
-                "[CHECKPOINT IMPORT] the import key is set on a data directory that holds the state of block {}: " +
-                  "nothing is cleared.",
-                held.show
-              )
-        }
+        unified.clearForImport(force = true) match
+          case Right(_) =>
+            log.warn("[CHECKPOINT IMPORT] the rows of the killed import are cleared; SNAP starts from a clean state.")
+          case Left(held) =>
+            log.error(
+              "[CHECKPOINT IMPORT] the import key is set on a data directory that holds the state of block {}: " +
+                "nothing is cleared.",
+              held.show
+            )
         true
 
   /** A node still owed: its trie (`None` for the account trie), the nibbles from that trie's root, and its hash. */

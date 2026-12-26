@@ -103,7 +103,7 @@ class CheckpointImportRetrySpec extends AnyWordSpec with Matchers with EitherVal
         )
       )
       val restarted = new Datadir(d.source, genesisA)
-      CheckpointImporter.recoverInterrupted(restarted.appState, Some(restarted.target)) shouldBe false
+      CheckpointImporter.recoverInterrupted(restarted.appState, restarted.target) shouldBe false
       val before = snapshot(d.source)
       val writes = d.source.writes.size
 
@@ -163,7 +163,7 @@ class CheckpointImportRetrySpec extends AnyWordSpec with Matchers with EitherVal
       }
 
       val restarted = new Datadir(d.source, genesisA)
-      CheckpointImporter.recoverInterrupted(restarted.appState, Some(restarted.target)) shouldBe true
+      CheckpointImporter.recoverInterrupted(restarted.appState, restarted.target) shouldBe true
       restarted.appState.getRefusedCheckpointArchives() shouldBe Seq(idA)
       restarted.rows.isEmpty shouldBe true
       restarted.appState.getCheckpointImportInProgress() shouldBe None
@@ -171,7 +171,7 @@ class CheckpointImportRetrySpec extends AnyWordSpec with Matchers with EitherVal
       restarted.appState.isStateResetPending() shouldBe false
       restarted.appState.getBestBlockInfo() shouldBe BlockInfo(d.genesisRef.hash, 0)
       // a second start finds nothing to do
-      CheckpointImporter.recoverInterrupted(restarted.appState, Some(restarted.target)) shouldBe false
+      CheckpointImporter.recoverInterrupted(restarted.appState, restarted.target) shouldBe false
       restarted.importBytes(bytesA, trustA).left.value shouldBe AlreadyRefused(idA)
     }
 
@@ -179,7 +179,7 @@ class CheckpointImportRetrySpec extends AnyWordSpec with Matchers with EitherVal
       val d = fresh()
       d.appState.beginCheckpointImport(ByteString(Array.fill[Byte](32)(1)), 5L).commitSync()
       d.appState.getCheckpointImportArchive() shouldBe None
-      CheckpointImporter.recoverInterrupted(d.appState, Some(d.target)) shouldBe true
+      CheckpointImporter.recoverInterrupted(d.appState, d.target) shouldBe true
       d.appState.getRefusedCheckpointArchives() shouldBe empty
       d.appState.getCheckpointImportInProgress() shouldBe None
     }

@@ -113,15 +113,11 @@ prefetch-reader 1 src/main/scala/com/chipprbots/ethereum/ledger/BlockExecution.s
 readonly-mpt 1 src/main/scala/com/chipprbots/ethereum/ledger/BlockPreparator.scala the guard-off arm of block production, a buffer over the hash store; the unified layout takes proposerStateOn before it (C3c, T111); deleted with the Hash scheme (C8b)
 readonly-mpt 1 src/main/scala/com/chipprbots/ethereum/ledger/BlockExecution.scala executeForPending on the hash store: the ETH pending block (geth getPending) executes over a read-only buffer that is never written (B-624, B-641); the unified layout takes proposerStateOn; deleted with the Hash scheme (C8b)
 backing-mpt 1 src/main/scala/com/chipprbots/ethereum/testmode/TestModeBlockExecution.scala WRITER: test-mode execution writes with nothing staged; the staged commit, C3c (T116)
-backing 1 src/main/scala/com/chipprbots/ethereum/jsonrpc/TestService.scala WRITER: the test_ RPC writes genesis storage tries over block 0's store; through the genesis commit in C3c (T108, T115)
-storage-mpt 1 src/main/scala/com/chipprbots/ethereum/jsonrpc/TestService.scala that write's storage trie, from the empty root with no owner; C3c (T108, T115)
-readonly 2 src/main/scala/com/chipprbots/ethereum/blockchain/data/GenesisDataLoader.scala WRITER: genesis builds its state in a buffer over the store; the genesis commit, C3c (T115). Second: pureStateRoot's buffer over an EphemDataSource, never the node's store; it reads nothing by hash and writes nothing that is kept (spec 028 R3, kept)
+readonly 1 src/main/scala/com/chipprbots/ethereum/blockchain/data/GenesisDataLoader.scala pureStateRoot's buffer over an EphemDataSource, never the node's store; it reads nothing by hash and writes nothing that is kept (spec 028 R3, kept)
 
 # SNAP hand-off, the audit, repair and import: C5a, C5b and C5c.
 readonly 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/BackgroundAudit.scala WRITER: the audit walks the hash store, and repairs it; the anchor's tries by position in C5b (T217)
 raw-nodes 1 src/main/scala/com/chipprbots/ethereum/blockchain/sync/BackgroundAudit.scala the audit's batch read by hash; rows by position in C5b (T217)
 raw-store 2 src/main/scala/com/chipprbots/ethereum/blockchain/sync/BackgroundAudit.scala WRITER: the audit repairs a node, and deletes a bad one, by hash; repairNodeAt and deleteBadNodeAt in C5b (T216, T217)
-backing 1 src/main/scala/com/chipprbots/ethereum/blockchain/checkpoint/CheckpointImporter.scala WRITER: checkpoint import writes nodes by hash at the checkpoint's height; the importer that assigns positions, C5c (T230)
-raw-store 1 src/main/scala/com/chipprbots/ethereum/blockchain/checkpoint/CheckpointImporter.scala WRITER: that import's batch write by hash; C5c (T230)
 
 # What is left of SNAP's hash store after C8a: no node writes it, and it goes with the Hash scheme (C8b).
