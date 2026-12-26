@@ -696,6 +696,33 @@ class ConsensusAdapterEscalationSpec extends AnyFlatSpec with Matchers:
     }
   }
 
+  // B-337, on the unified layout: a hole that names its position, met after a prefix became the head. The feed is told of
+  // that head, which ends the run of refusals, and the hole is left to be fetched with the prefix as imported
+  it should "tell the feed of the head a prefix became before a node missing at a known position, on the unified layout" taggedAs UnitTest in {
+    val corrupt = new ReorgTooDeep(ReorgRefusal.Corrupt, "a record is not what it should be")
+    val onPositions = new com.chipprbots.ethereum.db.storage.pathstate.CanonicalChainOnPositions()
+    val missing = new com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException(
+      ByteString(Array.fill[Byte](32)(9))
+    ).withLocation(ByteString(0x00))
+    var refuse = true
+    val rig = new Rig(
+      blocks =>
+        if refuse then ConsensusStateFault(corrupt, Nil, Nil)
+        else Consensus.ConsensusErrorDueToMissingNode(Nil, missing, blocks.toList.take(2).map(data)),
+      onPositions.reader
+    )
+    rig.imported(branch(5, 3))
+    rig.feed.refusedWeight.isDefined shouldBe true
+    refuse = false
+    rig.head = ChainWeight.totalDifficultyOnly(1300)
+    rig.imported(branch(5, 3)) match
+      case BlockImportFailedDueToMissingNode(reason, imported) =>
+        (reason should be).theSameInstanceAs(missing)
+        imported.map(_.block) shouldBe branch(5, 3).toList.take(2)
+      case other => fail(s"not the missing node, with the prefix: $other")
+    rig.feed.refusedWeight shouldBe None
+  }
+
   // forge, B-291: a hole of a view whose rows are not the anchor's names no position, on purpose (`Unplaced`, which the
   // trie's traversal leaves unlocated), so it stays a fault of this node however it is rewrapped
   it should "tell a node missing from a view with layers as a fault of this node, whichever way it is rewrapped" taggedAs UnitTest in {
