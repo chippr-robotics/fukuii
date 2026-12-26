@@ -261,6 +261,32 @@ class ChainDownloader private (
   // wrong is not asked again for a while. Only kept where a search may run.
   private var servedRanges: Vector[(BigInt, BigInt, Peer)] = Vector.empty
 
+  // When a peer of each network was last asked for headers that extend the chain, as a count of such requests. Kept
+  // when the peer leaves.
+  private var headersAsked: Long = 0L
+  private var lastAskedForHeaders: Map[String, Long] = Map.empty
+  // The same for each peer connected, for the order within a network.
+  private var lastAskedPeers: Map[PeerId, Long] = Map.empty
+
+  private def noteAsked(peer: Peer): Unit =
+    if headerChainCheck.trustsPinnedPivot then
+      headersAsked += 1
+      if lastAskedForHeaders.size >= AskedNetworksCap then lastAskedForHeaders = Map.empty
+      lastAskedForHeaders += HeaderForkSearch.networkOf(peer) -> headersAsked
+      lastAskedPeers += peer.id -> headersAsked
+
+  /** `peers` in the order they are asked for headers. Where headers carry no seal, the one whose network was asked
+    * longest ago comes first: were the order fixed, the same few peers could serve every range, and no other would show
+    * that their chain is another. One not seen before stands behind those that wait: connecting anew does not bring a
+    * peer forward.
+    */
+  private def inHeaderOrder(peers: List[Peer]): List[Peer] =
+    if !headerChainCheck.trustsPinnedPivot then peers
+    else
+      val withNetwork = peers.map(p => p -> HeaderForkSearch.networkOf(p))
+      withNetwork.foreach((_, n) => if !lastAskedForHeaders.contains(n) then lastAskedForHeaders += n -> headersAsked)
+      withNetwork.sortBy((p, n) => (lastAskedForHeaders(n), lastAskedPeers.getOrElse(p.id, 0L))).map(_._1)
+
   /** The requests in flight that count against the budget: all but votes. */
   private def requestsInFlight: Int =
     headerRequestPeers.valuesIterator.count(_.use != HeaderUse.Vote) + bodyRequestPeers.size + receiptRequestPeers.size
@@ -369,6 +395,7 @@ class ChainDownloader private (
     case PeerGone(peerId) =>
       peerListHelper.handlePeerDisconnected(peerId)
       lacking.forget(peerId)
+      lastAskedPeers -= peerId
       Some(Behaviors.same)
     case ReleaseBodiesAndReceipts =>
       releaseBodiesAndReceipts()
@@ -796,7 +823,7 @@ class ChainDownloader private (
 
         // Priority 1: Headers (if we haven't reached target yet). Up to `headerWindow` ranges are outstanding at once
         // (B-522), each asked of another peer; they are stored in order, each checked against its stored parent.
-        slotsLeft -= dispatchHeaderRanges(peers.map(_.peer), slotsLeft.min(headerSlotsLeft))
+        slotsLeft -= dispatchHeaderRanges(inHeaderOrder(peers.map(_.peer)), slotsLeft.min(headerSlotsLeft))
 
         // Priority 2: Bodies
         while slotsLeft > 0 && peerIdx < peers.size && bodiesQueue.nonEmpty do
@@ -915,6 +942,7 @@ class ChainDownloader private (
   ): Unit =
     if limit > 0 then
       headerRequestPeers += peer.id -> HeaderRange(start, limit, now, headerEpoch, use)
+      if use == HeaderUse.Extend then noteAsked(peer)
 
       val requestMsg = ETHPackets.GetBlockHeaders(
         ETHPackets.nextRequestId,
@@ -2713,6 +2741,9 @@ object ChainDownloader:
 
   /** How often a rewind that waits for a peer to be connected says so. */
   private val NoPeersSaidEvery: FiniteDuration = 30.seconds
+
+  /** How many networks are remembered with when a peer of theirs was last asked for headers. */
+  private val AskedNetworksCap: Int = 4096
 
   /** How many of the last stored responses are remembered with the peer that served them. */
   private val ServedRangesKept: Int = 256

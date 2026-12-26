@@ -1400,6 +1400,17 @@ class ChainDownloaderHeaderCheckSpec
     testKit.stop(rig.downloader)
   }
 
+  "ChainDownloader where headers carry no seal" should "ask the peers for headers in turn" taggedAs UnitTest in {
+    val rig = votedRig()
+    val asked = (0 to 2).map { i =>
+      val request = rig.nextRequest()
+      request.answer(real(i * 64 + 1, i * 64 + 64))
+      request.peerId
+    }
+    asked.toSet shouldBe Set(peerA, peerB, peerC)
+    testKit.stop(rig.downloader)
+  }
+
   // SNAP finalisation asks, before it moves the pivot to the downloaded header (the target is the pivot)
 
   private def checkTheTargetOf(rig: Rig): TypedTestProbe[ChainDownloader.TargetChecked] =
