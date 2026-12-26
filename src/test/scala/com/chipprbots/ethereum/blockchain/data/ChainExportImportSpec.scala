@@ -150,7 +150,7 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
         with LocalPruningConfigBuilder
         with Storages.DefaultStorages
         with TestInstanceConfigProvider:
-        override protected def statePathLive: Boolean = true
+        override protected def statePathLive: Boolean = fixtureOnPositions
 
     def armed: ArmedDataSource = storagesInstance.dataSource.asInstanceOf[ArmedDataSource]
 
@@ -206,10 +206,16 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
         blockchainReader,
         execution,
         // the node's own fork choice and adoption on layers, as the node wires them (B-220)
-        Some((block, config) =>
+        Option.when(!everyStateReadable)((block, config) =>
           consensusAdapter.evaluateBranchBlock(block)(using cats.effect.unsafe.IORuntime.global, config)
         ),
-        Some(ChainImporter.adoptingOnLayers(blockchainReader, blockchainWriter, execution, blockchain)),
+        Option.when(!everyStateReadable)(
+          ChainImporter.adoptingOnLayers(blockchainReader, blockchainWriter, execution, blockchain)
+        ),
+        // the move to a known block, which the importer asks for only where every state is readable
+        Option.when(everyStateReadable)(
+          ChainImporter.knownBlockAsHead(blockchainReader, blockchainWriter, blockchain)
+        ),
         fence = fence,
         prewarm = prewarm,
         readAhead = readAhead
@@ -533,6 +539,39 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     // Only the moved head pointer changed; block 21's staged state was discarded, not committed.
     val changed = (node.keys -- keysBefore) ++ (keysBefore -- node.keys)
     withClue(s"changed=$changed")(changed.forall(_.startsWith("73")) shouldBe true)
+  }
+
+  // The importer's arms for a node that is not on the unified layout, on the reference with every state readable: they
+  // go with those arms (spec 018 T283).
+  // B-511: there the strict import holds the head's lock over a block's look at the head and its commit as the head, as
+  // a fork choice holds it over its move: one is before the other, never between them.
+  it should "hold a fork choice that comes while a block executes, and end with the best block and the index on one chain" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    val node = new Node with EveryStateReadable
+    node.importStrict(write(concat(fixtureBlocks.take(20)))).map(_.imported) shouldBe Right(20L)
+    val block19 = fixtureBlocks(18)
+    @volatile var forkChoice: Option[Thread] = None
+    @volatile var heldBack = false
+    // a consensus client moves the head back to block 19 as block 21 executes
+    node.beforeExecution = Some { () =>
+      val thread =
+        new Thread(() => node.blockchainWriter.promoteToCanonicalHead(block19.header, node.blockchainReader): Unit)
+      forkChoice = Some(thread)
+      thread.start()
+      val deadline = System.nanoTime() + 30_000_000_000L
+      while !CanonicalHeadLock.isWaiting(thread) && thread.isAlive && System.nanoTime() < deadline do
+        Thread.onSpinWait()
+      heldBack = CanonicalHeadLock.isWaiting(thread)
+    }
+    // block 21 is imported first; block 22 is refused if the fork choice came between the two
+    node.importStrict(write(concat(fixtureBlocks.take(22)))): Unit
+    forkChoice.foreach(_.join(30_000))
+    heldBack shouldBe true
+    node.head.hash shouldBe block19.hash
+    (1 to 19).foreach(n => node.blockchainReader.getCanonicalHashByNumber(n) shouldBe Some(fixtureBlocks(n - 1).hash))
+    (20 to 22).foreach(n => node.blockchainReader.getCanonicalHashByNumber(n) shouldBe None)
   }
 
   // B-462: a block refused because another thread's adoption holds the head (B-294) stops the import with nothing of
@@ -1174,8 +1213,8 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
 
   // N1: go-ethereum's insertChain ignores a block it has with its state only when it is on the canonical chain at or
   // below the head; any other such block is written as the head by writeKnownBlock (a reorg when its parent is not the
-  // head), and after the merge every block of the file is the head: it is adopted on layers, as any block after the merge beside the
-  // head is.
+  // head), and after the merge every block of the file is the head: it is adopted
+  // on layers, as any block after the merge beside the head is.
   it should "make a block after the merge it has, beside the head, the head again" taggedAs (
     UnitTest,
     ConsensusTest
@@ -1196,6 +1235,37 @@ class ChainExportImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
     node.head.hash shouldBe head.hash
     // and the chain goes on from it
     lenient(node, fixtureBlocks.drop(50)) shouldBe (10, 0, 0)
+    node.head.hash shouldBe fixtureBlocks.last.hash
+    node.head.stateRoot shouldBe fixtureBlocks.last.header.stateRoot
+  }
+
+  // The same where every state is readable: the move is made by `ChainImporter.knownBlockAsHead`, without executing the
+  // block again. Goes with that arm (spec 018 T283).
+  it should "make a known block, beside or above the head, the head without executing it where every state is readable" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val node = new Node with EveryStateReadable
+    lenient(node, fixtureBlocks.take(50)) shouldBe (50, 0, 0)
+    val head = fixtureBlocks(49)
+    val beside = head.copy(header = head.header.copy(extraData = ByteString("beside the head")))
+    lenient(node, Seq(beside)) shouldBe (1, 0, 0)
+    node.head.hash shouldBe beside.hash
+    @volatile var executed = false
+    node.beforeExecution = Some(() => executed = true)
+    lenient(node, Seq(head)) shouldBe (1, 0, 0)
+    executed shouldBe false
+    node.beforeExecution = None
+    node.head.hash shouldBe head.hash
+    node.blockchainReader.getBlockHeaderByNumber(50).map(_.hash) shouldBe Some(head.hash)
+    lenient(node, Seq(head)) shouldBe (0, 1, 0)
+    lenient(node, fixtureBlocks.drop(50)) shouldBe (10, 0, 0)
+    // canonical above the head (the best block alone moved back): not ignored, each made the head in turn
+    node.blockchainWriter.saveBestKnownBlocks(head.hash, head.header.number.value)
+    node.beforeExecution = Some(() => executed = true)
+    lenient(node, fixtureBlocks.drop(50)) shouldBe (10, 0, 0)
+    executed shouldBe false
+    node.beforeExecution = None
     node.head.hash shouldBe fixtureBlocks.last.hash
     node.head.stateRoot shouldBe fixtureBlocks.last.header.stateRoot
   }

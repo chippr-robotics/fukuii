@@ -813,6 +813,23 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
     MovedOff.by(answer) shouldBe Nil
     blockchainReader.getBestBlock shouldBe Some(initialBestBlock)
 
+  // The same prefix on the unified layout: nothing is adopted before the whole branch is, so none is left there either.
+  it should "be none when the prefix did not outweigh the head, on the unified layout" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in new ConsensusSetup:
+    val lighter: List[Block] =
+      BlockHelpers.generateChain(3, initialChain(2), b => b.copy(header = b.header.copy(difficulty = Difficulty(1))))
+    val reorg: List[Block] = lighter.take(2) :+ BlockHelpers
+      .generateChain(1, lighter(1), b => b.copy(header = b.header.copy(difficulty = Difficulty(10000000))))
+      .head
+    setMissingNodeAt(reorg(2))
+    val answer: BlockImportResult = answered(reorg)
+    answer shouldBe a[BlockImportStateFault]
+    MovedOff.by(answer) shouldBe Nil
+    MovedOff.onto(answer) shouldBe Nil
+    blockchainReader.getBestBlock shouldBe Some(initialBestBlock)
+
   // SCALA 3 MIGRATION: Moved ConsensusSetup inside class to access MockFactory context
   /** @param coin
     *   the coin of the proof-of-work fork choice's tie rule (B-284), for the cake's consensus and [[consensusWith]]: by

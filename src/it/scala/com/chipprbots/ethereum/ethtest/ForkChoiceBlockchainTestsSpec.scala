@@ -112,6 +112,11 @@ class ForkChoiceBlockchainTestsSpec extends AnyFlatSpec with Matchers:
     val node = new FixtureNode(bc, variant)
     import node.*
     val genesisHeader = TestConverter.toBlockHeader(test.genesisBlockHeader.get)
+    // the state is in the mode the case is named for, or the runs would be one
+    require(
+      storagesInstance.storages.pathStateStorage.exists(_.keepsHistory == (variant.mode == StateConfig.Mode.Archive)),
+      s"$name: the node is not on its pruning mode"
+    )
     // The pre-state as rows, by the loader a node starts with: the block it builds must be the fixture's genesis.
     val alloc = test.pre.map { case (addr, acc) =>
       val code = ByteString(hex(acc.code))
