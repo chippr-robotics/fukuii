@@ -26,7 +26,7 @@ import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordi
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.HealingCheckCompletion
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.HealingGetProgress
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.HealingPivotRefreshed
-import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.QueueMissingNodes
+import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.TrieNodesResponseMsg
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.RestartFullRebuild
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator.StartTrieNodeHealing
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
@@ -124,7 +124,7 @@ class HealWalkSingleFlightSpec extends ScalaTestWithActorTestKit() with AnyFlatS
 
     /** The coordinator's arm throws: its supervisor restarts it. */
     def crash(c: ActorRef[Command]): Unit =
-      c ! QueueMissingNodes(null)
+      c ! TrieNodesResponseMsg(null)
       settle(c)
 
     /** A coordinator generation, as the controller spawns one. */

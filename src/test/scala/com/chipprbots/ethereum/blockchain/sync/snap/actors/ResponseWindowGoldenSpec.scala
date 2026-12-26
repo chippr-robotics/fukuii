@@ -343,9 +343,12 @@ class ResponseWindowGoldenSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
 
     /** Queue the given contents as missing nodes, each at its own path; the hash is the content's keccak. */
     def queue(startIndex: Int, contents: Seq[ByteString]): Unit =
-      coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(contents.zipWithIndex.map { case (c, i) =>
-        (Seq(ByteString(Array[Byte]((startIndex + i).toByte))), kec256(c))
-      })
+      coordinator ! HealingTrieFixtures.missing(
+        stateRoot,
+        contents.zipWithIndex.map { case (c, i) =>
+          (Seq(ByteString(Array[Byte]((startIndex + i).toByte))), kec256(c))
+        }
+      )
 
     /** The next GetTrieNodes the coordinator sent. */
     def nextRequest(): SNAP.GetTrieNodes =

@@ -711,7 +711,7 @@ class HealResponseProcessingSpec extends ScalaTestWithActorTestKit with AnyFlatS
     val c = leaf(5)("s022/review/unreadable-child-after-clean-pass")
     val b = branchOf(0 -> hashOf(c))
     val bTask = HealingEntry(Seq(compact(0)), hashOf(b))
-    // A clean pass ran earlier; B came in afterwards (a controller walk's QueueMissingNodes, say).
+    // A clean pass ran earlier; B came in afterwards (another walk's batch, say).
     m.verificationPassComplete = true
     m.queueNodes(Seq(bTask.pathset -> bTask.hash))
     m.failReads = 100

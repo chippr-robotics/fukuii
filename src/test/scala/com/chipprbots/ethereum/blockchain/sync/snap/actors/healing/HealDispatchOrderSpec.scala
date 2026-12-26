@@ -64,8 +64,9 @@ class HealDispatchOrderSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
     val peer = new ScriptedPeer(testKit)
     val pool = Executors.newSingleThreadExecutor()
     val controller = createTestProbe[SNAPSyncController.Command]()
+    val root = kec256(ByteString("s022/order/root"))
     val coordinator = HealingTrieFixtures.spawnCoordinator(
-      stateRoot = kec256(ByteString("s022/order/root")),
+      stateRoot = root,
       networkPeerManager = peer.ref,
       requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler),
       // Two paths per request, so the order is visible across requests as well as within one.
@@ -77,7 +78,8 @@ class HealDispatchOrderSpec extends ScalaTestWithActorTestKit() with AnyFlatSpec
     peer.coordinator.set(coordinator)
     try
       // No peer is known yet, so everything stays queued.
-      coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(
+      coordinator ! HealingTrieFixtures.missing(
+        root,
         queued.zipWithIndex.map { case (ps, i) => ps -> kec256(ByteString(s"s022/order/node/$i")) }
       )
       coordinator ! TrieNodeHealingCoordinator.UpdateMaxInFlightPerPeer(16)

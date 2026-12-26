@@ -505,7 +505,7 @@ class CodeDependencySpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLik
     rig.seen()
     rig.ticks(TrieNodeHealingCoordinator.MaxBlockedTicks) // armed
     // What a dirty walk does: a missing node found, fetched, and its code not here either.
-    rig.coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(Seq((latePath, ByteString(late.hash))))
+    rig.coordinator ! HealingTrieFixtures.missing(rig.t.root.hash, Seq((latePath, ByteString(late.hash))))
     rig.available()
     val pause = createTestProbe[Any]()
     val deadline = 30.seconds.fromNow
@@ -545,7 +545,7 @@ class CodeDependencySpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLik
     rig.begin()
     rig.seen()
     rig.ticks(TrieNodeHealingCoordinator.MaxBlockedTicks - 1)
-    rig.coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(Seq((freshPath, ByteString(fresh.hash))))
+    rig.coordinator ! HealingTrieFixtures.missing(rig.t.root.hash, Seq((freshPath, ByteString(fresh.hash))))
     rig.available()
     rig.awaitReported(freshCode)
     rig.seen()
@@ -664,7 +664,8 @@ class CodeDependencySpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLik
     rig.begin()
     rig.seen()
     val elsewhere = plainLeaf(nibbles(0x0a), "code-dependency/new-subtree")
-    rig.coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(
+    rig.coordinator ! HealingTrieFixtures.missing(
+      rig.t.root.hash,
       Seq(
         (
           Seq(ByteString(com.chipprbots.ethereum.mpt.HexPrefix.encode(nibbles(0x0a), isLeaf = false))),

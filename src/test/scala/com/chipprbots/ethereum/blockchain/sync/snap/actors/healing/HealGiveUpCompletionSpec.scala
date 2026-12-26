@@ -265,8 +265,10 @@ class HealGiveUpCompletionSpec extends ScalaTestWithActorTestKit() with AnyFlatS
 
   // ---- spec 022 T038c ----------------------------------------------------------------------------------------------
 
-  private def queueBrX(rig: Rig): Unit =
-    rig.coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(
+  /** brX found missing by a walk of the coordinator's root, `root` after a re-peg to it. */
+  private def queueBrX(rig: Rig, root: Option[ByteString] = None): Unit =
+    rig.coordinator ! HealingTrieFixtures.missing(
+      root.getOrElse(rig.trie.root.hash),
       Seq((rig.trie("brX").pathset, rig.trie("brX").hash))
     )
 
@@ -338,7 +340,7 @@ class HealGiveUpCompletionSpec extends ScalaTestWithActorTestKit() with AnyFlatS
       rig.seen(TrieNodeHealingCoordinator.HealingPivotRefreshed(PathHealPresenceFixtures.accountTrieNew().root.hash))
       rig.peerAvailable() // the controller's 1 s tick
       rig.peer.manual.expectMessageType[SNAP.GetTrieNodes](5.seconds) // the new root's seed, unanswered
-      queueBrX(rig)
+      queueBrX(rig, Some(PathHealPresenceFixtures.accountTrieNew().root.hash))
       rig.serveBrX(3) // the third fill overall, the first since the re-peg
       rig.settle()
       withClue("not given up on: ")(stagnated(rig) shouldBe 0)
@@ -360,7 +362,7 @@ class HealGiveUpCompletionSpec extends ScalaTestWithActorTestKit() with AnyFlatS
       rig.seen(TrieNodeHealingCoordinator.HealingPivotRefreshed(PathHealPresenceFixtures.accountTrieNew().root.hash))
       rig.peerAvailable() // the controller's 1 s tick
       rig.peer.manual.expectMessageType[SNAP.GetTrieNodes](5.seconds) // the new root's seed, unanswered
-      queueBrX(rig)
+      queueBrX(rig, Some(PathHealPresenceFixtures.accountTrieNew().root.hash))
       rig.serveBrX(4)
       rig.settle()
       withClue("given up on at once: ")(stagnated(rig) shouldBe 1)

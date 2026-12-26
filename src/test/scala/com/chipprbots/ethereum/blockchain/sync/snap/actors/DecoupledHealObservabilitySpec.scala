@@ -121,7 +121,7 @@ class DecoupledHealObservabilitySpec
 
       // The fetch uses the walk root (decoupling disabled) — observed on the actual GetTrieNodes.
       val nodeHash = kec256(ByteString("observ-t7-off-missing-node"))
-      coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(Seq((Seq(ByteString(Array[Byte](0x00))), nodeHash)))
+      coordinator ! HealingTrieFixtures.missing(stateRoot, Seq((Seq(ByteString(Array[Byte](0x00))), nodeHash)))
       val peer = PeerTestHelpers.createTestPeer("observ-t7-off-peer", testKit.createTestProbe[Any]().ref.toClassic)
       coordinator ! TrieNodeHealingCoordinator.HealingPeerAvailable(peer)
       val send = networkPeerManager.expectMessageType[NetworkPeerManagerActor.SendMessageCmd]
