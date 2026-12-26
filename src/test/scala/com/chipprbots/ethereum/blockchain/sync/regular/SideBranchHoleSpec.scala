@@ -834,7 +834,6 @@ object SideBranchHoleSpec:
             TestProbe().ref.toTyped,
             TestProbe().ref.toTyped,
             TestProbe().ref.toTyped,
-            blockchain,
             CacheBasedBlacklist.empty(100),
             this,
             exhausts = new BlockImporter.ExhaustCount,

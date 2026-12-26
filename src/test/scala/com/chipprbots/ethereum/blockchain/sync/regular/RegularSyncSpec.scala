@@ -30,6 +30,10 @@ import org.scalatest.Assertion
 import org.scalatest.diagrams.Diagrams
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
+import com.chipprbots.ethereum.db.storage.pathstate.HeadMovePlan
+import com.chipprbots.ethereum.domain.BlockHeader
+import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.ResourceFixtures
 import com.chipprbots.ethereum.WordSpecBase
@@ -191,7 +195,6 @@ class RegularSyncSpec
         importerSupervisor.ref,
         peerEventBus.ref,
         networkPeerManager.ref,
-        blockchain,
         blacklist,
         this,
         None,
@@ -221,8 +224,19 @@ class RegularSyncSpec
     /** Neither the index nor the best block. */
     def nothingMoved(): Unit =
       (blockchainWriter
-        .setCanonicalChainHead(_: BigInt, _: com.chipprbots.ethereum.domain.BlockHash, _: BigInt))
-        .verify(*, *, *)
+        .saveBestKnownBlocks(_: com.chipprbots.ethereum.domain.BlockHash, _: BigInt))
+        .verify(*, *)
+        .never()
+      (blockchainWriter
+        .moveHeadInPlace(
+          _: BlockHeader,
+          _: BlockchainReader,
+          _: HeadMovePlan.Chunk => Option[String],
+          _: Option[FinalizedBlock],
+          _: HeadMovePlan => Option[String],
+          _: Boolean
+        ))
+        .verify(*, *, *, *, *, *)
         .never()
 
     /** An adapter that records the branches told to it as out of reach, and imports nothing. */
@@ -537,7 +551,6 @@ class RegularSyncSpec
         importerSupervisor.ref,
         peerEventBus.ref,
         networkPeerManager.ref,
-        blockchain,
         blacklist,
         this,
         exhausts = exhausts,
@@ -1197,7 +1210,6 @@ class RegularSyncSpec
                   importerSupervisor.ref,
                   peerEventBus.ref,
                   networkPeerManager.ref,
-                  blockchain,
                   blacklist,
                   this,
                   exhausts = exhausts,
@@ -1230,7 +1242,7 @@ class RegularSyncSpec
       ) in sync(
         new ForkRecoveryOnTheUnifiedLayout("lca"):
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(5.seconds) {
             case m: BlockFetcher.InvalidateBlocksFrom => m
@@ -1254,7 +1266,7 @@ class RegularSyncSpec
       ) in sync(
         new ForkRecoveryOnTheUnifiedLayout("above-the-head", failedAt = BigInt(30)):
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           val pick: BlockFetcher.StrictPickBlocks = importerFetcher.fishForSpecificMessage(5.seconds) {
             case m: BlockFetcher.StrictPickBlocks => m
@@ -1289,7 +1301,7 @@ class RegularSyncSpec
       ) in sync(
         new ForkRecoveryOnTheUnifiedLayout("announced"):
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           importerFetcher.fishForSpecificMessage(5.seconds) { case m: BlockFetcher.StrictPickBlocks => m }
           val own = testBlocks.last
@@ -1476,7 +1488,7 @@ class RegularSyncSpec
           } shouldBe Nil
           // the recovery it started is answered with the block the branch leaves this chain at
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(BigInt(14), defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(BigInt(14), defaultPeer)
           )
           val branch: Vector[BlockHeader] = (15 to 22).map(side(_).header).toVector
           answerFrom(branch, BigInt(14)).head.block shouldBe Left(BigInt(15))
@@ -1509,7 +1521,7 @@ class RegularSyncSpec
             case m: BlockFetcher.StrictPickBlocks     => m
           } shouldBe Nil
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(BigInt(14), defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(BigInt(14), defaultPeer)
           )
           // refused there too, and escalated: its headers are asked for from the block above the common block
           headersAsked()._1.block shouldBe Left(BigInt(15))
@@ -1533,7 +1545,7 @@ class RegularSyncSpec
           deliver(side(22))
           toTheFetcher().collect { case m: BlockFetcher.InvalidateBlocksFrom => m } shouldBe Nil
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(BigInt(18), defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(BigInt(18), defaultPeer)
           )
           val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(5.seconds) {
             case m: BlockFetcher.InvalidateBlocksFrom => m
@@ -1608,7 +1620,7 @@ class RegularSyncSpec
             if failure == 5 then
               // the fifth failure started the recovery: the resolver's answer is given here
               importer ! BlockImporter.BranchResolverMsg(
-                FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+                FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
               )
               val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(5.seconds) {
                 case m: BlockFetcher.InvalidateBlocksFrom if m.fromBlock == lca + 1 => m
@@ -1669,7 +1681,7 @@ class RegularSyncSpec
                 message.underlyingMsg
             } shouldBe a[ETHPackets.GetBlockHeaders]
             importer ! BlockImporter.BranchResolverMsg(
-              FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+              FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
             )
             importerFetcher.fishForSpecificMessage(willArrive) {
               case m: BlockFetcher.InvalidateBlocksFrom if m.fromBlock == lca + 1 => m
@@ -1707,7 +1719,7 @@ class RegularSyncSpec
             lcaHeaderStored
           ):
             private val noCommonBlock = FastSyncBranchResolverActor.BranchResolutionFailed.noCommonBlock
-            private val resolved = FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            private val resolved = FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
             failUntilARecovery()
             toTheFetcher()
             importer ! BlockImporter.BranchResolverMsg(if found then resolved else noCommonBlock)
@@ -1738,7 +1750,7 @@ class RegularSyncSpec
           // a recovery is started while that import runs, and the resolver answers at once
           importer ! BlockImporter.StartForkRecovery(BigInt(15))
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           // nothing is done about the answer while the import runs
           toTheFetcher().collect { case m: BlockFetcher.InvalidateBlocksFrom => m.fromBlock } shouldBe Nil
@@ -1775,7 +1787,7 @@ class RegularSyncSpec
           )
         ):
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           // it goes on picking from where it was: no block is fetched again from the common block
           importerFetcher.fishForSpecificMessage(5.seconds) { case m: BlockFetcher.PickBlocks => m }
@@ -1796,7 +1808,7 @@ class RegularSyncSpec
           override lazy val consensusAdapter: ConsensusAdapter = recordingOutOfReach()
           val branch: Vector[BlockHeader] = sideBranch(lcaHeader, 12)
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           val asked: Seq[ETHGetBlockHeaders] = answerFrom(branch, lca)
           // asked of the master peer, from the block above the common block, a request at a time
@@ -1838,7 +1850,7 @@ class RegularSyncSpec
           // the peer has more than is asked for
           val branch: Vector[BlockHeader] = sideBranch(lcaHeader, 40)
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           // (20 - 10) + 2 * 2 headers, two at a time; the last request answered whole ends the fetch
           (1 to 7).foreach { _ =>
@@ -1881,7 +1893,7 @@ class RegularSyncSpec
               )
             }
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           val asked: Seq[ETHGetBlockHeaders] = (1 to 2).map { _ =>
             val (request, peer, answerTo) = headersAsked()
@@ -1911,7 +1923,7 @@ class RegularSyncSpec
         new ForkRecoveryOnTheUnifiedLayout("at-the-cap", readyBlocks = Some(10)):
           override lazy val consensusAdapter: ConsensusAdapter = recordingOutOfReach()
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           val invalidate: InvalidateBlocksFrom = importerFetcher.fishForSpecificMessage(5.seconds) {
             case m: BlockFetcher.InvalidateBlocksFrom => m
@@ -1946,7 +1958,7 @@ class RegularSyncSpec
           override lazy val consensusAdapter: ConsensusAdapter = recordingOutOfReach()
           val branch: Vector[BlockHeader] = sideBranch(lcaHeader, 12)
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           answerFrom(branch, lca).head.block shouldBe Left(lca + 1)
           val told: List[(List[BlockHeader], StateFault, Option[String])] = toldOutOfReach(1)
@@ -1966,7 +1978,7 @@ class RegularSyncSpec
         new ForkRecoveryOnTheUnifiedLayout("no-header", readyBlocks = Some(9), lcaHeaderStored = false):
           override lazy val consensusAdapter: ConsensusAdapter = recordingOutOfReach()
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           importer ! BlockImporter.PickBlocks
           importerFetcher.fishForSpecificMessage(5.seconds) { case m: BlockFetcher.PickBlocks => m }
@@ -1986,7 +1998,7 @@ class RegularSyncSpec
         new ForkRecoveryOnTheUnifiedLayout("timeout", readyBlocks = Some(9)):
           override lazy val consensusAdapter: ConsensusAdapter = recordingOutOfReach()
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           val (request, peer, answerTo) = headersAsked()
           // not answered: the request gives up after the peer response timeout, and stops listening for the answer
@@ -2016,13 +2028,13 @@ class RegularSyncSpec
         new ForkRecoveryOnTheUnifiedLayout("one-fetch", readyBlocks = Some(9)):
           override lazy val consensusAdapter: ConsensusAdapter = recordingOutOfReach()
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           headersAsked()._1.block shouldBe Left(lca + 1)
           // not answered: a second recovery is refused the same way while the first fetch waits
           importer ! BlockImporter.StartForkRecovery(BigInt(15))
           importer ! BlockImporter.BranchResolverMsg(
-            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)()
+            FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, defaultPeer)
           )
           networkPeerManager
             .receiveWhile(max = 700.millis, idle = 300.millis) { case m => m }

@@ -184,7 +184,6 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
         others.ref.toTyped,
         peerEventBus.ref.toTyped,
         networkPeerManager.ref.toTyped,
-        node.blockchain,
         CacheBasedBlacklist.empty(10),
         node,
         exhausts = new BlockImporter.ExhaustCount,
@@ -213,7 +212,7 @@ class ArchiveDeepReorgSpec extends AnyFlatSpec with Matchers:
         tip.map(BlockImporter.BranchBeyondTheFetch(at, _))
       )
       importer ! BlockImporter.BranchResolverMsg(
-        FastSyncBranchResolverActor.BranchResolvedSuccessful(at, named(of))()
+        FastSyncBranchResolverActor.BranchResolvedSuccessful(at, named(of))
       )
 
     /** The same, where the resolver finds only peers that are passed over. */

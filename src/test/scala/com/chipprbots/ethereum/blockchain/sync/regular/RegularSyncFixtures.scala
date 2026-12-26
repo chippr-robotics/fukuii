@@ -131,7 +131,6 @@ trait RegularSyncFixtures:
           networkPeerManager.ref,
           peerEventBus.ref,
           consensusAdapter,
-          blockchain,
           blockchainReader,
           blockchainWriter,
           evmCodeStorage,

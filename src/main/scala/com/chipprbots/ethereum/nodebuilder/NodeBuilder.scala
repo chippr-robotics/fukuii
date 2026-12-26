@@ -2634,7 +2634,6 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
     val ref = classicSystem
       .spawn(
         SyncController(
-          blockchain,
           blockchainReader,
           blockchainWriter,
           storagesInstance.storages.appStateStorage,

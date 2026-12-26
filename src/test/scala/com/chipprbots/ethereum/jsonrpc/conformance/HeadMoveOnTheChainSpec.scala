@@ -524,10 +524,6 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
         "saveBestKnownBlocks" -> (() =>
           on.writer.saveBestKnownBlocks(chain(1).header.hash, chain(1).header.number.value)
         ),
-        "setCanonicalChainHead" -> (() =>
-          on.writer
-            .setCanonicalChainHead(chain(1).header.number.value, chain(1).header.hash, chain.last.header.number.value)
-        ),
         "rewriteCanonicalIndex" -> (() =>
           on.writer.rewriteCanonicalIndex(Nil, Seq(chain.last.header.number.value), None, Nil, Nil, on.reader)
         ),

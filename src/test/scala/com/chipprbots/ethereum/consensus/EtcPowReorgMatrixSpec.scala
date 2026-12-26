@@ -54,8 +54,8 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * execution gives) and stores it. Each block carries a call that writes `BLOCKHASH(parent)` into a storage slot, so
   * every branch has storage of its own, and some carry ommers, paid by the import. Each case then holds:
   *
-  *   - the two nodes answer alike, end on the same head, with the same index of blocks by number, and the balances
-  *     that the blocks of that chain pay;
+  *   - the two nodes answer alike, end on the same head, with the same index of blocks by number, and the balances that
+  *     the blocks of that chain pay;
   *   - on the unified layout, the anchor is the head and the disk is the head's state row for row (the oracle's trie at
   *     that root, walked into positions), and no changeset record of any block is a tombstone.
   *
@@ -222,20 +222,15 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
     undoOfTheChain(straight.unified.source).foreach(_ should not be empty)
     undoOfTheChain(unified.source) shouldBe undoOfTheChain(straight.unified.source)
 
-  // SYNC-FORK: a fork recovery rewinds nothing (the writer refuses it on the unified layout), and the branch, fetched
-  // from the common block, is weighed and adopted by the reorganisation.
-  "The SYNC-FORK rewind" should "be refused on the unified layout, where the fetched branch is adopted by the reorganisation, to the reference's state" taggedAs (
+  // SYNC-FORK: a fork recovery rewinds nothing. The branch, fetched from the common block, is weighed and adopted by the
+  // reorganisation.
+  "The branch a SYNC-FORK recovery fetched" should "be adopted by the reorganisation, with nothing rewound for it" taggedAs (
     UnitTest,
     ConsensusTest
   ) in new Matrix():
     val h: List[Block] = oracle.extend(oracle.genesis, 6, difficulty = 1000)
     importAll(h) shouldBe BothImported
     val lca: Block = h(2)
-    an[IllegalStateException] should be thrownBy
-      unified.blockchainWriter.setCanonicalChainHead(lca.number.value, lca.hash, h.last.number.value)
-    unified.bestHash shouldBe h.last.hash
-    unifiedHolds(h.last)
-
     val branch: List[Block] = oracle.side(lca, 4, difficulty = 1000, tag = 0x61)
     importAll(branch) shouldBe BothReorganised
     headIs(branch.last, canonical = h.take(3) ++ branch)
@@ -568,19 +563,19 @@ object EtcPowReorgMatrixSpec:
   val SenderKeyPair: AsymmetricCipherKeyPair =
     keyPairFromPrvKey(BigInt(1, Hex.decode("f3202185c84325302d43887e90a2e23e7bc058d0450bb58ef2f7585765d7d48b")))
   val SenderAddress: Address = Address(SenderKeyPair)
+
   /** The block reward of the first era (ECIP-1017). */
   val Reward: BigInt = BigInt(5) * BigInt(10).pow(18)
 
   /** What the blocks of `chain`, from genesis, pay `who`: the reward and the fees (at a gas price of 1) of each it
-    * sealed, a thirty-second of the reward for each ommer it named, and for each ommer of its own an eighth less a block
-    * of distance.
+    * sealed, a thirty-second of the reward for each ommer it named, and for each ommer of its own an eighth less a
+    * block of distance.
     */
   def paidBy(chain: List[Block], who: Address): BigInt =
     chain.map { block =>
       val ommers = block.body.uncleNodesList
       val sealing =
-        if Address(block.header.beneficiary) == who then
-          Reward + Reward / 32 * ommers.size + block.header.gasUsed.value
+        if Address(block.header.beneficiary) == who then Reward + Reward / 32 * ommers.size + block.header.gasUsed.value
         else BigInt(0)
       val asOmmer = ommers
         .filter(ommer => Address(ommer.beneficiary) == who)
@@ -700,7 +695,9 @@ object EtcPowReorgMatrixSpec:
       blockExecution.executeBlockNoValidation(block) match
         case Right((_, gasUsed, stateRoot)) =>
           if stateRoot != block.header.stateRoot.value || gasUsed != block.header.gasUsed.value then
-            throw new IllegalStateException(s"block ${block.number} carries another root or gas than its execution gives")
+            throw new IllegalStateException(
+              s"block ${block.number} carries another root or gas than its execution gives"
+            )
           blockchainWriter.storeBlockByHashOnly(block).commit()
         case Left(error) => throw new IllegalStateException(s"the oracle could not execute ${block.number}: $error")
 
