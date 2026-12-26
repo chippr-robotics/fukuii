@@ -1515,15 +1515,19 @@ class ConsensusImpl(
     anchor
 
   /** Whether a missing node met while a branch was executed on layers is one to fetch (B-1184): a trie node that names
-    * its position, which a layered view does only where the row there is the anchor's (`StateView.placesAHole`). An
-    * entry that is there and is not its node, or code that is not stored, is not: a fault as before.
+    * its position, which a layered view does only where the row there is the anchor's (`StateView.placesAHole`), or
+    * contract code, which is fetched by its hash (B-1219). Code a block of the branch or of a forward layer deployed is
+    * in the code store before its layer is kept (`PathStagedBlock.commitApart`), so it is not missing here. An entry
+    * that is there and is not its node is not one to fetch: a fault as before.
     */
   private def namesAFetch(missing: MissingNodeException): Boolean = missing match
-    case _: CorruptNodeException | _: MissingCodeException => false
-    case _                                                 => missing.location.isDefined
+    case _: CorruptNodeException => false
+    case _: MissingCodeException => true
+    case _                       => missing.location.isDefined
 
-  /** The answer for such a node: nothing has moved and nothing was judged, whatever of the branch was executed before
-    * it. What was executed is kept, by its layers, and the whole branch is tried again once the node is there.
+  /** The answer for such a node or code: nothing has moved and nothing was judged, whatever of the branch was executed
+    * before it. What was executed is kept, by its layers, and the whole branch is tried again once it is there.
+    * `executedOn` is the block whose state a peer is asked by.
     */
   private def holeUnder(
       newBranch: NonEmptyList[Block],
@@ -1531,7 +1535,7 @@ class ConsensusImpl(
       executedOn: BlockHash
   ): ConsensusResult =
     log.warn(
-      "[STATE-HOLE] REORG blocks [{}-{}] not judged: a node of the state on disk is missing, and is fetched: {}",
+      "[STATE-HOLE] REORG blocks [{}-{}] not judged: a node or code of the state on disk is missing, and is fetched: {}",
       newBranch.head.number,
       newBranch.last.number,
       hole.getMessage
@@ -1562,8 +1566,13 @@ class ConsensusImpl(
       // as on a fault, nothing is moved; the node is fetched (B-1184)
       case (_, Some(MPTError(hole: MissingNodeException))) if outcome.stateFault.isEmpty && namesAFetch(hole) =>
         // Whichever block of the branch met it, the state under the branch names the node too: the layers between them,
-        // had one changed the position, would have answered for it
-        holeUnder(newBranch, hole, newBranch.head.header.parentHash)
+        // had one changed the position, would have answered for it. Code has no position: an account that names it may
+        // be of a block of the branch, so it is asked for by the state the failing block was executed on (B-1219)
+        val under = newBranch.head.header.parentHash
+        val executedOn = hole match
+          case _: MissingCodeException => executed.lastOption.fold(under)(_.block.header.hash)
+          case _                       => under
+        holeUnder(newBranch, hole, executedOn)
       // nothing is moved on a fault, whatever was executed before it: the old head stands, and the layers wait
       // for the next attempt (so the importer is never told of a fault with the head moved; forge)
       case (Some(fault), _) => notJudged(fault)

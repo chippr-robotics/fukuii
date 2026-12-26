@@ -173,7 +173,8 @@ object Consensus:
     * position `reason` names. No block was judged and the head did not move: the node is fetched and the whole of
     * `branch` is tried again. Matched exactly like the result it extends: only the adapter tells the two apart.
     * `stateRoot` is of the state the block that met the hole was executed on, by which a peer is asked for the node.
-    * The state right under `branch` may not name it: a side block below may leave another node at the position.
+    * The state right under `branch` may not name it: a side block below may leave another node at the position. Missing
+    * contract code is told the same way, by its hash alone (B-1219).
     */
   final class MissingNodeUnderABranch(
       reason: MissingNodeException,
