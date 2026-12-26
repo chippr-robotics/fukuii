@@ -58,18 +58,15 @@ object CheckpointV2ImportKit:
     val s = target.storages.storages
     new CheckpointImporter(
       target.writer,
-      s.stateStorage,
       s.evmCodeStorage,
       s.appStateStorage,
       trust,
+      CheckpointUnifiedKit.targetOver(
+        target.storages,
+        BlockRef(trust.genesisHash, 0, CheckpointV2Fixtures.EmptyTrieRoot)
+      ),
       codeGapThreshold,
-      sink,
-      unified = Some(
-        CheckpointUnifiedKit.targetOver(
-          target.storages,
-          BlockRef(trust.genesisHash, 0, CheckpointV2Fixtures.EmptyTrieRoot)
-        )
-      )
+      sink
     ).importFromStream(new ByteArrayInputStream(bytes))
 
   /** The trust of a node on `chain`'s chain, expecting `block`. */

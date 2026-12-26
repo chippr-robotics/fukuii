@@ -1346,8 +1346,7 @@ object SNAPSyncController:
   /** spec 004 (Decoupled Heal Serve-Root) T011/T012: SNAPSyncController → SyncController (parent). During healing, ask
     * the parent to fetch a newest-servable canonical header (networkBest − RecentRootMarginBlocks) via its own
     * dedicated PivotHeaderBootstrap slot — distinct from `StartRegularSyncBootstrap` (which is the pivot-refresh path
-    * that mutates the walk root). The parent replies with
-    * `HealingServeRoot`.
+    * that mutates the walk root). The parent replies with `HealingServeRoot`.
     */
   case object RequestHealingServeRoot extends SyncProtocol.SyncControllerReply
 

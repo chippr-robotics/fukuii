@@ -163,13 +163,10 @@ class CheckpointImporterSpec extends AnyWordSpec with Matchers with EitherValues
     ): CheckpointImporter =
       new CheckpointImporter(
         BlockchainWriter(s.storages),
-        s.storages.stateStorage,
         s.storages.evmCodeStorage,
         s.storages.appStateStorage,
         trust,
-        unified = Some(
-          CheckpointUnifiedKit.targetOver(s, BlockRef(trust.genesisHash, 0, CheckpointV2Fixtures.EmptyTrieRoot))
-        )
+        unified = CheckpointUnifiedKit.targetOver(s, BlockRef(trust.genesisHash, 0, CheckpointV2Fixtures.EmptyTrieRoot))
       )
 
 object CheckpointImporterSpec:

@@ -4420,6 +4420,15 @@ class SyncControllerSpec
       )
     // the importer's trust is built from the genesis header, which a node always holds
     testSetup.blockchainWriter.storeBlockHeader(testSetup.baseBlockHeader).commit()
+    val genesis = testSetup.baseBlockHeader
+    testSetup.pathLiveSync = Some(
+      new GuardPort(SyncController.SnapStartOnGuard.Begin(clearedGenesis = false)):
+        override def checkpointTarget: com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter.UnifiedTarget =
+          com.chipprbots.ethereum.blockchain.checkpoint.CheckpointUnifiedKit.targetOver(
+            testSetup.storagesInstance,
+            com.chipprbots.ethereum.db.storage.pathstate.BlockRef(genesis.hash.value, 0, genesis.stateRoot.value)
+          )
+    )
     try test(testSetup)
     finally
       testSetup.cleanup()
@@ -4431,6 +4440,11 @@ class SyncControllerSpec
     // B-435: the import runs off the actor's thread, so its lines come before SNAP starts, not before Start returns
     val lines = syncControllerLogsAtLeast(ch.qos.logback.classic.Level.WARN) {
       syncController ! SyncController.WrappedSyncProtocol(SyncProtocol.Start)
+      // the check before SNAP is asked off the actor's thread, and SNAP begins once its wait for snap peers has ended
+      eventually {
+        someTimePasses()
+        assert(snapChildren(testSetup).nonEmpty)
+      }
       awaitSnapStarted(syncController)
     }
     lines.filter(_.contains("[CHECKPOINT IMPORT]"))

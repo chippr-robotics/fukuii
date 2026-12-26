@@ -5,6 +5,7 @@ import org.apache.pekko.util.ByteString
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.TestInstanceConfigProvider
 import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
@@ -15,6 +16,7 @@ import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdateOptimized
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.pathstate.StateLayout
+import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.domain.appstate.BlockInfo
 import com.chipprbots.ethereum.testing.Tags.*
@@ -38,6 +40,17 @@ class StateLayoutGuardSpec extends AnyFlatSpec with Matchers:
     def check(): Unit = StateLayoutGuard.check(pathLive, storages.appStateStorage, storages.blockNumberMappingStorage)
     def loadGenesis(): Unit =
       GenesisDataLoader.over(blockchainReader, blockchainWriter, storages).loadGenesisData(genesisData).get
+
+    /** What the hash layout of an earlier release left of a genesis: the block and the head, and no stamp. */
+    def writeUnstampedGenesis(): Unit =
+      val genesis = Fixtures.Blocks.Genesis.block
+      blockchainWriter.save(
+        genesis,
+        Nil,
+        ChainWeight.totalDifficultyOnly(genesis.header.difficulty.value),
+        saveAsBestBlock = true
+      )
+      storages.appStateStorage.markDatadirCreated(countsExact = false).commitSync()
     def marker: Option[String] = storages.appStateStorage.getStateLayout()
 
   private val genesisData = GenesisData(
@@ -96,21 +109,18 @@ class StateLayoutGuardSpec extends AnyFlatSpec with Matchers:
       refusal(Some(StateLayout.PathLive1), None) shouldBe None
     }
 
-  it should "be written with the genesis on both layouts, and be asked for wherever a directory is opened" taggedAs
+  it should "be written with the genesis, and be asked for wherever a directory is opened" taggedAs
     UnitTest in {
-      for pathLive <- Seq(true, false) do
-        withClue(s"path-live $pathLive: ") {
-          val opened = new Opened(EphemDataSource(), pathLive)
-          val appState = opened.storages.appStateStorage
-          appState.getDatabaseFormat() shouldBe None
-          opened.loadGenesis()
-          appState.getDatabaseFormat() shouldBe Some("1")
-          opened.refusal shouldBe None
-          appState.put(DatabaseFormat.Key, "2").commit()
-          (the[StateLayoutGuard.Refused] thrownBy opened.check()).why should include("later version")
-          appState.put(DatabaseFormat.Key, "x").commit()
-          opened.refusal.get should include("cannot be read")
-        }
+      val opened = new Opened(EphemDataSource(), pathLive = true)
+      val appState = opened.storages.appStateStorage
+      appState.getDatabaseFormat() shouldBe None
+      opened.loadGenesis()
+      appState.getDatabaseFormat() shouldBe Some("1")
+      opened.refusal shouldBe None
+      appState.put(DatabaseFormat.Key, "2").commit()
+      (the[StateLayoutGuard.Refused] thrownBy opened.check()).why should include("later version")
+      appState.put(DatabaseFormat.Key, "x").commit()
+      opened.refusal.get should include("cannot be read")
       // the number lost from a directory with this layout's state
       val source = EphemDataSource()
       val lost = new Opened(source, pathLive = true)
@@ -150,7 +160,7 @@ class StateLayoutGuardSpec extends AnyFlatSpec with Matchers:
     val source = EphemDataSource()
     val hashed = new Opened(source, pathLive = false)
     hashed.refusal shouldBe None
-    hashed.loadGenesis()
+    hashed.writeUnstampedGenesis()
     hashed.marker shouldBe None
     hashed.refusal shouldBe None
     val on = new Opened(source, pathLive = true)

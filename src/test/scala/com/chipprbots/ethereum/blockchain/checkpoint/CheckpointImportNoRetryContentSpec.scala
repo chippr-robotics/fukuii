@@ -86,7 +86,7 @@ class CheckpointImportNoRetryContentSpec extends AnyWordSpec with Matchers with 
       d.appState.getCheckpointImportInProgress() shouldBe None
       d.appState.isStateResetPending() shouldBe false
       val restarted = new Datadir(d.source, genesisA)
-      CheckpointImporter.recoverInterrupted(restarted.appState, Some(restarted.target)) shouldBe false
+      CheckpointImporter.recoverInterrupted(restarted.appState, restarted.target) shouldBe false
       restarted.importBytes(bytesA, trustA).value.blockNumber shouldBe tipA.number.value
       restarted.state.anchor shouldBe Some(tipRef)
     }
@@ -129,7 +129,7 @@ class CheckpointImportNoRetryContentSpec extends AnyWordSpec with Matchers with 
         d.rows.isEmpty shouldBe true
         d.appState.getCheckpointImportInProgress() shouldBe None
         val restarted = new Datadir(d.source, genesisA)
-        CheckpointImporter.recoverInterrupted(restarted.appState, Some(restarted.target)) shouldBe false
+        CheckpointImporter.recoverInterrupted(restarted.appState, restarted.target) shouldBe false
         restarted.importBytes(bytes, trust).left.value shouldBe AlreadyRefused(id)
       }
 

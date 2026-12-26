@@ -17,9 +17,8 @@ import com.chipprbots.ethereum.testing.Tags.*
 
 /** Unit tests for PathTrackingLeafWalkVisitor, with and without the keys it tracks.
   *
-  * Both visitors are used by the SNAP healing layer (the recovery scan) to walk the state
-  * trie and find missing nodes. They have zero existing tests despite being on the critical path for SNAP sync
-  * correctness.
+  * Both visitors are used by the SNAP healing layer (the recovery scan) to walk the state trie and find missing nodes.
+  * They have zero existing tests despite being on the critical path for SNAP sync correctness.
   *
   * Test strategy: build tries with known key-value pairs, walk them with the visitor under test, and verify that every
   * leaf is visited exactly once with the correct data.

@@ -78,11 +78,11 @@ import com.chipprbots.ethereum.utils.FenceState
   * `RegularSync` / `PeersClient` / `PivotHeaderBootstrap`).
   *
   * Each former `context.become(stateX)` becomes a named `Behavior[Command]` factory method on `Impl`. Stored-sender
-  * slots (`healingServeRootRequester`) carry explicit `ActorRef[ReplyType]` fields. Timers
-  * (`PollRecoveryPeers`, recent-root / healing-serve-root timeouts, TD calibration) use a `TimerScheduler`.
-  * `PivotHeaderBootstrap` (now Typed) is spawned via `ctx.spawn`; the remaining Classic children are spawned via the
-  * Classic context's `actorOf`. `syncController` is now a Typed `ActorRef[Command]` in `NodeBuilder` and all JSON-RPC
-  * callers; the OQ-5 Classic ask path (sender retrieval via the Classic context) has been eliminated.
+  * slots (`healingServeRootRequester`) carry explicit `ActorRef[ReplyType]` fields. Timers (`PollRecoveryPeers`,
+  * recent-root / healing-serve-root timeouts, TD calibration) use a `TimerScheduler`. `PivotHeaderBootstrap` (now
+  * Typed) is spawned via `ctx.spawn`; the remaining Classic children are spawned via the Classic context's `actorOf`.
+  * `syncController` is now a Typed `ActorRef[Command]` in `NodeBuilder` and all JSON-RPC callers; the OQ-5 Classic ask
+  * path (sender retrieval via the Classic context) has been eliminated.
   */
 object SyncController:
 
@@ -657,9 +657,9 @@ object SyncController:
     private var healingServeRootRequester: Option[TypedActorRef[SNAPSyncController.Command]] = None
 
     /** The peers this controller's own bootstraps found on another chain than the branch a sync is bound to: the
-      * healing serve-root's (B-320, forge). The SNAP child holds those its pivot
-      * bootstraps found; these are held here, and only held: a miss of a bootstrap that is not the pivot's counts
-      * nothing towards the wait for a peer on the branch.
+      * healing serve-root's (B-320, forge). The SNAP child holds those its pivot bootstraps found; these are held here,
+      * and only held: a miss of a bootstrap that is not the pivot's counts nothing towards the wait for a peer on the
+      * branch.
       */
     private val bootstrapOffBranch = new snap.PivotAnchor.OffBranchPeers(() => appStateStorage)
 
@@ -2769,8 +2769,10 @@ object SyncController:
       // import"): its archive is recorded as refused, and on the unified layout its rows are cleared through the reset
       // mark, so that SNAP starts from a clean state. Before the import below is decided, so that a refused archive is
       // not run again.
-      com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter
-        .recoverInterrupted(appStateStorage, pathLiveSync.map(_.checkpointTarget))
+      pathLiveSync.foreach(live =>
+        com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter
+          .recoverInterrupted(appStateStorage, live.checkpointTarget)
+      )
 
       // Checkpoint sync: bootstrap a fresh datadir by importing a `.checkpoint` archive instead
       // of running SNAP. Only fires when DB is fresh (best-block == 0 and SNAP not already done).
@@ -2823,11 +2825,12 @@ object SyncController:
           )
           val importer = new com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter(
             blockchainWriter,
-            stateStorage,
             evmCodeStorage,
             appStateStorage,
             trust,
-            unified = pathLiveSync.map(_.checkpointTarget),
+            unified = pathLiveSync
+              .getOrElse(throw new IllegalStateException("a checkpoint is imported onto the unified state layout only"))
+              .checkpointTarget,
             retryRefused = syncConfig.checkpointSyncRetryRefused
           )
           importer.importFromFile(path) match
@@ -3988,8 +3991,8 @@ object SyncController:
       startRegularSync()._2
 
     /** Wait for the combined scan to report both gap sets, then spawn the download of the code it found missing. Phases
-      * the scan found already complete are marked done immediately; a storage gap is left to regular sync, with its flag
-      * not written ([[storageRecoveryNotRun]]).
+      * the scan found already complete are marked done immediately; a storage gap is left to regular sync, with its
+      * flag not written ([[storageRecoveryNotRun]]).
       *
       * A pass that ran settles the flags, holes or not (spec 022 T050a; the user's decision, 2026-10-31): the scan runs
       * once, and rescanning a datadir with holes at every start would block regular sync for hours each time. So a flag
@@ -4124,64 +4127,64 @@ object SyncController:
 
     def runningRecovery(bytecodeActor: TypedActorRef[BytecodeRecoveryActor.Command]): Behavior[Command] =
       Behaviors.receive { (_, cmd) =>
-      val msg = unwrap(cmd)
-      msg match
-        case BytecodeRecoveryActor.RecoveryComplete =>
-          log.info("[SNAP-RECOVERY] bytecode recovery complete")
-          completeRecovery()
+        val msg = unwrap(cmd)
+        msg match
+          case BytecodeRecoveryActor.RecoveryComplete =>
+            log.info("[SNAP-RECOVERY] bytecode recovery complete")
+            completeRecovery()
 
-        case PollRecoveryPeers =>
-          networkPeerManager ! com.chipprbots.ethereum.network.NetworkPeerManagerActor.GetHandshakedPeersCmd(
-            handshakedPeersAdapter
-          )
-          Behaviors.same
+          case PollRecoveryPeers =>
+            networkPeerManager ! com.chipprbots.ethereum.network.NetworkPeerManagerActor.GetHandshakedPeersCmd(
+              handshakedPeersAdapter
+            )
+            Behaviors.same
 
-        case com.chipprbots.ethereum.network.NetworkPeerManagerActor.HandshakedPeers(peers) =>
-          val snapPeers =
-            peers.filter { case (_, peerInfo) => SNAPSyncController.servesSnapState(peerInfo) }
-          snapPeers.keys.foreach(peer => bytecodeActor ! BytecodeRecoveryActor.ByteCodePeerAvailable(peer))
-          Behaviors.same
+          case com.chipprbots.ethereum.network.NetworkPeerManagerActor.HandshakedPeers(peers) =>
+            val snapPeers =
+              peers.filter { case (_, peerInfo) => SNAPSyncController.servesSnapState(peerInfo) }
+            snapPeers.keys.foreach(peer => bytecodeActor ! BytecodeRecoveryActor.ByteCodePeerAvailable(peer))
+            Behaviors.same
 
-        // §8k-G4c: SNAP protocol responses arrive here because beginBytecodeDownload registers
-        // recoverySnapAdapter.toClassic with NPMA (no SNAPSyncController exists during recovery).
-        // SyncController acts as the routing relay: forward ByteCodesResponse to BytecodeRecoveryActor
-        // → ByteCodeCoordinator. The other responses are not used in the recovery path — drop them.
-        case snap.SNAPSyncController.ByteCodesResponse(msg) =>
-          bytecodeActor ! BytecodeRecoveryActor.ForwardByteCodesResponse(msg)
-          Behaviors.same
+          // §8k-G4c: SNAP protocol responses arrive here because beginBytecodeDownload registers
+          // recoverySnapAdapter.toClassic with NPMA (no SNAPSyncController exists during recovery).
+          // SyncController acts as the routing relay: forward ByteCodesResponse to BytecodeRecoveryActor
+          // → ByteCodeCoordinator. The other responses are not used in the recovery path — drop them.
+          case snap.SNAPSyncController.ByteCodesResponse(msg) =>
+            bytecodeActor ! BytecodeRecoveryActor.ForwardByteCodesResponse(msg)
+            Behaviors.same
 
-        case _: snap.SNAPSyncController.StorageRangesResponse =>
-          log.debug("Dropping StorageRangesResponse in recovery mode (not used by the bytecode coordinator)")
-          Behaviors.same
+          case _: snap.SNAPSyncController.StorageRangesResponse =>
+            log.debug("Dropping StorageRangesResponse in recovery mode (not used by the bytecode coordinator)")
+            Behaviors.same
 
-        case _: snap.SNAPSyncController.AccountRangeResponse =>
-          log.debug("Dropping AccountRangeResponse in recovery mode (not used by the bytecode coordinator)")
-          Behaviors.same
+          case _: snap.SNAPSyncController.AccountRangeResponse =>
+            log.debug("Dropping AccountRangeResponse in recovery mode (not used by the bytecode coordinator)")
+            Behaviors.same
 
-        case _: snap.SNAPSyncController.TrieNodesResponse =>
-          log.debug("Dropping TrieNodesResponse in recovery mode (not used by the bytecode coordinator)")
-          Behaviors.same
+          case _: snap.SNAPSyncController.TrieNodesResponse =>
+            log.debug("Dropping TrieNodesResponse in recovery mode (not used by the bytecode coordinator)")
+            Behaviors.same
 
-        case BytecodeRecoveryTerminated(actor) if actor == bytecodeActor =>
-          log.error("BytecodeRecoveryActor terminated unexpectedly. Treating as complete to unblock sync.")
-          completeRecovery()
+          case BytecodeRecoveryTerminated(actor) if actor == bytecodeActor =>
+            log.error("BytecodeRecoveryActor terminated unexpectedly. Treating as complete to unblock sync.")
+            completeRecovery()
 
-        case _: SyncProtocol.MissingCodeNeedsBulkRecovery =>
-          log.info("Bulk bytecode recovery already in progress; ignoring a repeated request.")
-          Behaviors.same
-        case msg if isInternalMarker(msg) =>
-          // Late self/death-watch marker for a child stopped before this transition — drop silently.
-          Behaviors.same
-        case msg: SyncProtocol.GetStatus =>
-          replySyncing(msg.replyTo) // B-435: recovery can be long; the ask is answered
-          Behaviors.same
-        case other =>
-          // All SNAP response types (ByteCodesResponse, StorageRangesResponse, AccountRangeResponse,
-          // TrieNodesResponse) are handled by explicit arms above. This arm fires only for truly
-          // unexpected message types.
-          log.warn("Unexpected message in runningRecovery: {}", other.getClass.getSimpleName)
-          Behaviors.same
-    }
+          case _: SyncProtocol.MissingCodeNeedsBulkRecovery =>
+            log.info("Bulk bytecode recovery already in progress; ignoring a repeated request.")
+            Behaviors.same
+          case msg if isInternalMarker(msg) =>
+            // Late self/death-watch marker for a child stopped before this transition — drop silently.
+            Behaviors.same
+          case msg: SyncProtocol.GetStatus =>
+            replySyncing(msg.replyTo) // B-435: recovery can be long; the ask is answered
+            Behaviors.same
+          case other =>
+            // All SNAP response types (ByteCodesResponse, StorageRangesResponse, AccountRangeResponse,
+            // TrieNodesResponse) are handled by explicit arms above. This arm fires only for truly
+            // unexpected message types.
+            log.warn("Unexpected message in runningRecovery: {}", other.getClass.getSimpleName)
+            Behaviors.same
+      }
 
     /** Stops the peers client of the regular sync, with the regular sync it served (B-015); no-op when there is none.
       */

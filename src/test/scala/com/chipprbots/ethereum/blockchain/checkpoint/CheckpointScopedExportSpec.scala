@@ -18,7 +18,6 @@ import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointExporter.ExportEr
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointExporter.ExportResult
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.db.storage.AppStateStorage
-import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
@@ -37,7 +36,6 @@ import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.Difficulty
 import com.chipprbots.ethereum.domain.TrieRoot
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
-import com.chipprbots.ethereum.mpt.PositionTestKit.RawTrieWalk
 import com.chipprbots.ethereum.testing.Tags.UnitTest
 
 /** B-596: a proof-of-stake node on the path layout exports its finalized block, which the head has left behind.
@@ -75,9 +73,9 @@ class CheckpointScopedExportSpec
       exported.nodesExported should be > 0L
 
       val target = getNewStorages
+      stampLayout(target.storages.appStateStorage)
       val importer = new CheckpointImporter(
         BlockchainWriter(target.storages),
-        target.storages.stateStorage,
         target.storages.evmCodeStorage,
         target.storages.appStateStorage,
         CheckpointImporter.Trust(
@@ -86,13 +84,14 @@ class CheckpointScopedExportSpec
           GenesisDifficulty,
           Some(BigInt(0)),
           Some(headerOf(Finalized).hash.value)
-        )
+        ),
+        CheckpointUnifiedKit
+          .targetOver(target, BlockRef(headerOf(0).hash.value, 0, CheckpointV2Fixtures.EmptyTrieRoot))
       )
       importer.importFromFile(archive).value.nodesImported shouldBe exported.nodesExported
       val root: ByteString = headerOf(Finalized).stateRoot.value
       // every position of the state, trie by trie, equals the one the source's state has
-      val backing: MptStorage = target.storages.stateStorage.getBackingStorage(0)
-      RawTrieWalk.statePositions(root.toArray, hash => backing.get(hash).encode) shouldBe chain.hashed.positions(root)
+      CheckpointUnifiedKit.storedIn(new PathNodeStorage(target.dataSource)) shouldBe chain.hashed.positions(root)
 
     "keep the finality rule: the head is above the finalized block, and a finalized block that is not canonical is refused" taggedAs UnitTest in new PosRig:
       exporter().exportArchive(BigInt(Blocks), tmpRoot.resolve("head.checkpoint")).left.value shouldBe
