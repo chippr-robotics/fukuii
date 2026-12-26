@@ -41,6 +41,11 @@ sealed trait HeaderChainCheck:
     */
   def trustsPinnedPivot: Boolean = false
 
+  /** True when the canonical chain is the one with the most proof of work, and a header's seal proves its share of it:
+    * a peer's chain that does not follow the downloaded one is then weighed against it ([[HeaderForkProbe]]).
+    */
+  def choosesByWeight: Boolean = false
+
   /** For logs. */
   def description: String
 
@@ -159,6 +164,7 @@ object HeaderChainCheck:
     require(sealSampleWindow >= 1, s"sealSampleWindow must be at least 1, was $sealSampleWindow")
 
     val validatesChain: Boolean = true
+    override val choosesByWeight: Boolean = true
 
     def description: String =
       s"validated against the parent by ${validator.getClass.getSimpleName.stripSuffix("$")}, seal checked on one " +

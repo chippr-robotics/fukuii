@@ -76,6 +76,7 @@ class SNAPSyncingDispatchTableSpec
     "ChainDownloaderProgress" -> ChainDownloaderProgress(BigInt(1), BigInt(1), BigInt(1), BigInt(2)),
     "ChainDownloaderDone" -> ChainDownloaderDone,
     "ChainDownloaderRewound" -> ChainDownloaderRewound(BigInt(1)),
+    "ChainDownloaderTargetChecked" -> ChainDownloaderTargetChecked(true),
     "HeaderHoldTick" -> HeaderHoldTick,
     "WrappedHandshakedPeers" -> WrappedHandshakedPeers(Map.empty),
     "WrappedPeerDisconnected" -> WrappedPeerDisconnected(PeerId("s0d-table")),
