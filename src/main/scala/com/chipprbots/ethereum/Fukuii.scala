@@ -46,8 +46,8 @@ object Fukuii extends Logger:
       flushConfigWarnings()
       EphemeryResolver.flushReport()
 
-  /** The warnings about the configuration, held back until the log files have been truncated: written before,
-    * they would be erased from the file an operator under systemd or Docker reads.
+  /** The warnings about the configuration, held back until the log files have been truncated: written before, they
+    * would be erased from the file an operator under systemd or Docker reads.
     */
   private val configWarnings = new java.util.concurrent.atomic.AtomicReference[List[String]](Nil)
 

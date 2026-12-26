@@ -8,6 +8,7 @@ import java.util.concurrent.TimeUnit
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.chainspec.ChainSpecFixtures
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** A removed configuration key is warned of where an operator reads it: in the log file, which the node truncates as it
@@ -28,14 +29,16 @@ class StartupWarningsSpec extends AnyFlatSpec with Matchers:
       mainClass: String,
       settings: List[String],
       args: List[String] = Nil,
-      operatorChain: Option[String] = None
+      operatorChain: Boolean = false
   ): Run =
     val root = Files.createTempDirectory("startup-warnings")
     val datadir = root.resolve("data")
     val logs = Files.createDirectory(root.resolve("logs"))
     val logFile = Files.writeString(logs.resolve("fukuii.log"), s"$Stale\n")
     val chains = Files.createDirectory(root.resolve("chains"))
-    operatorChain.foreach(text => Files.writeString(chains.resolve("mynet-chain.conf"), text))
+    // an operator's copy of a built-in chain, which should declare its genesis hash and does not
+    if operatorChain then
+      val _ = ChainSpecFixtures.writeEntry(chains, "mynet", ChainSpecFixtures.entry("sepolia"))
     val output = root.resolve("console")
     try
       val command =
@@ -90,14 +93,9 @@ class StartupWarningsSpec extends AnyFlatSpec with Matchers:
     }
 
   it should "say what the chain registry has to say there too, once" taggedAs UnitTest in {
-    // an operator's copy of a built-in chain, which must declare its genesis hash and does not
-    val copied = scala.util.Using
-      .resource(scala.io.Source.fromResource("conf/base/chains/sepolia-chain.conf"))(_.getLines().toList)
-      .filterNot(_.trim.startsWith("genesis-hash"))
-      .mkString("\n")
     val notice = "no genesis-hash declared"
     val run =
-      runMain("com.chipprbots.ethereum.Fukuii", List("vm.bls12-381-backend=no-such-backend"), Nil, Some(copied))
+      runMain("com.chipprbots.ethereum.Fukuii", List("vm.bls12-381-backend=no-such-backend"), operatorChain = true)
     withClue(shown(run)) {
       run.status shouldBe 1
       run.console should include("no-such-backend")
