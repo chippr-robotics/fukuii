@@ -336,7 +336,6 @@ class ImportOnPositionsSpec extends ScalaTestWithActorTestKit with AnyFlatSpecLi
             storagesInstance.storages.chainWeightStorage,
             storagesInstance.storages.transactionMappingStorage,
             storagesInstance.storages.appStateStorage,
-            storagesInstance.storages.stateStorage,
             blockchainReader,
             storagesInstance.storages.pathStateStorage
           ):

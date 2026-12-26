@@ -365,8 +365,8 @@ object ReferenceCountedStateStorage extends com.chipprbots.ethereum.utils.Logger
     )
 
 /** @param nodesMayBeDeleted
-  *   asked at each prune whether it may delete trie nodes (#1692, see [[RefCountTrust]]). The default says no: a caller
-  *   that vouches for the counts of its store passes `() => true`. A throw is read as no.
+  *   asked at each prune whether it may delete trie nodes (#1692). The default says no: a caller that vouches for the
+  *   counts of its store passes `() => true`. A throw is read as no.
   * @param reads
   *   the switches of the import-path reads ([[StateNodeReads]], `fukuii.db.state-node-reads`): batched prune reads
   *   (B-1073), batched record reads of a reference-count update (B-1074), and a staged block's reads of its own writes
@@ -661,8 +661,7 @@ object StateStorage:
     }
 
   /** @param nodesMayBeDeleted
-    *   under basic pruning, asked at each prune whether it may delete trie nodes (see [[RefCountTrust]]). The default
-    *   says no.
+    *   under basic pruning, asked at each prune whether it may delete trie nodes. The default says no.
     */
   def apply(
       pruningMode: PruningMode,

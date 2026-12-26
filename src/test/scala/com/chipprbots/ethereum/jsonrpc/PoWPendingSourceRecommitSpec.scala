@@ -45,6 +45,8 @@ import com.chipprbots.ethereum.consensus.pow.blocks.Ommers
 import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGenerator
 import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGeneratorImpl
 import com.chipprbots.ethereum.consensus.pow.blocks.TimestampedBlockGenerator
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
 import com.chipprbots.ethereum.network.discovery.DiscoveryRuntime
@@ -161,7 +163,7 @@ class PoWPendingSourceRecommitSpec extends ScalaTestWithActorTestKit with AnyFla
 
     lazy val world: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
       storagesInstance.storages.evmCodeStorage,
-      blockchain.getReadOnlyMptStorage(),
+      StateStorage.getReadOnlyStorage(EphemDataSource()),
       (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
       UInt256.Zero,
       ByteString.empty,

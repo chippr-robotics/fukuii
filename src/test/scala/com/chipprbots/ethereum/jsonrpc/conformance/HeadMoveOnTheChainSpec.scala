@@ -5129,7 +5129,6 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
         storages.blockHeadersStorage,
         storages.blockBodiesStorage,
         numbers,
-        storages.stateStorage,
         storages.receiptStorage,
         storages.appStateStorage,
         storages.chainWeightStorage,

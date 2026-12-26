@@ -1488,6 +1488,29 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
     node.blockchainWriter.stateHeldInPlaceOf(bChain(1).header) shouldBe true
   )
 
+  it should "be adopted over the valid blocks kept beside the head, when an invalid one after them was refused before" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in (new DesignatedFixture():
+    node.importAll(aChain) shouldBe a[BlockImportedToTop]
+    val invalid: Block = oracle.invalidChild(bChain(1), difficulty = 0)
+    named.set(Some(invalid.hash.value))
+    evaluate(bChain.take(2) :+ invalid) shouldBe a[BranchExecutionFailure]
+    node.bestHash shouldBe aChain.last.hash
+    // the consensus layer goes on with a valid block on the same prefix, which alone is handed over
+    named.set(Some(bChain(2).hash.value))
+    evaluate(List(bChain(2))) match
+      case SelectedNewBestBranch(oldBranch, newBranch, _, _) =>
+        oldBranch.map(_.hash) shouldBe aChain.drop(2).map(_.hash)
+        newBranch.map(_.hash) shouldBe bChain.take(3).map(_.hash)
+      case other => fail(s"not adopted: $other")
+    node.bestHash shouldBe bChain(2).hash
+    (3 to 5).foreach(n => node.indexed(n) shouldBe Some(bChain(n - 3).hash))
+    node.blockchainWriter.stateHeldInPlaceOf(bChain(2).header) shouldBe true
+    // only the invalid block was ever reported
+    reported shouldBe List(invalid.hash.value -> bChain(1).hash.value)
+  )
+
   it should "report an invalid block of the branch whatever head the consensus layer names by then" taggedAs (
     UnitTest,
     ConsensusTest
@@ -3922,7 +3945,6 @@ object ReorgBlockhashParitySpec extends SecureRandomBuilder:
         s.blockHeadersStorage,
         s.blockBodiesStorage,
         s.blockNumberMappingStorage,
-        s.stateStorage,
         s.receiptStorage,
         s.appStateStorage,
         s.chainWeightStorage,
@@ -3942,7 +3964,6 @@ object ReorgBlockhashParitySpec extends SecureRandomBuilder:
         s.blockHeadersStorage,
         s.blockBodiesStorage,
         s.blockNumberMappingStorage,
-        s.stateStorage,
         s.receiptStorage,
         s.appStateStorage,
         s.chainWeightStorage,
@@ -3969,7 +3990,6 @@ object ReorgBlockhashParitySpec extends SecureRandomBuilder:
         s.blockHeadersStorage,
         s.blockBodiesStorage,
         s.blockNumberMappingStorage,
-        s.stateStorage,
         s.receiptStorage,
         s.appStateStorage,
         s.chainWeightStorage,

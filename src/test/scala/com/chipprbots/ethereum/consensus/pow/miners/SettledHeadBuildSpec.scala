@@ -32,7 +32,7 @@ class SettledHeadBuildSpec extends AnyFlatSpec with Matchers:
   private class Head(start: Block):
     val best = new AtomicReference[Block](start)
     val generation = new AtomicLong(0L)
-    val reader: BlockchainReader = new BlockchainReader(null, null, null, null, null, null, null, null, None):
+    val reader: BlockchainReader = new BlockchainReader(null, null, null, null, null, null, null, None):
       override def getBestBlock: Option[Block] = Option(best.get)
       override def headGeneration: Long = generation.get
       override def awaitHeadSettled(maxMillis: Long): Option[Long] = Some(generation.get)
@@ -88,7 +88,7 @@ class SettledHeadBuildSpec extends AnyFlatSpec with Matchers:
 
     val moving = new Head(blockAt(7)):
       override val reader: BlockchainReader =
-        new BlockchainReader(null, null, null, null, null, null, null, null, None):
+        new BlockchainReader(null, null, null, null, null, null, null, None):
           override def awaitHeadSettled(maxMillis: Long): Option[Long] = None
     new SettledHeadBuild(moving.reader, 5L, 3)(_ => IO(fail("built while the head moves")))
       .unsafeRunSync()

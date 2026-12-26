@@ -43,13 +43,11 @@ import com.chipprbots.ethereum.blockchain.sync.snap.heal.AuditWalk
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
-import com.chipprbots.ethereum.db.storage.ArchiveStateStorage
 import com.chipprbots.ethereum.db.storage.BlockAccessListStorage
 import com.chipprbots.ethereum.db.storage.BlockBodiesStorage
 import com.chipprbots.ethereum.db.storage.BlockHeadersStorage
 import com.chipprbots.ethereum.db.storage.BlockNumberMappingStorage
 import com.chipprbots.ethereum.db.storage.ChainWeightStorage
-import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.RawNodeRead
 import com.chipprbots.ethereum.db.storage.ReceiptStorage
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
@@ -778,7 +776,6 @@ class BackgroundAuditSpec
       new BlockHeadersStorage(n.s.source),
       new BlockBodiesStorage(n.s.source),
       new BlockNumberMappingStorage(n.s.source),
-      new ArchiveStateStorage(new NodeStorage(n.s.source)),
       new ReceiptStorage(n.s.source),
       n.s.app,
       new ChainWeightStorage(n.s.source),

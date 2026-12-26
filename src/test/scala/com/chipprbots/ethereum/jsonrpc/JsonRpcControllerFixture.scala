@@ -32,7 +32,9 @@ import com.chipprbots.ethereum.consensus.pow.blocks.*
 import com.chipprbots.ethereum.consensus.pow.blocks.PoWBlockGenerator
 import com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor
 import com.chipprbots.ethereum.crypto.ECDSASignature
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
+import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
@@ -320,7 +322,7 @@ class JsonRpcControllerFixture(implicit
 
   val fakeWorld: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
     storagesInstance.storages.evmCodeStorage,
-    blockchain.getReadOnlyMptStorage(),
+    StateStorage.getReadOnlyStorage(EphemDataSource()),
     (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
     blockchainConfig.accountStartNonce,
     ByteString.empty,

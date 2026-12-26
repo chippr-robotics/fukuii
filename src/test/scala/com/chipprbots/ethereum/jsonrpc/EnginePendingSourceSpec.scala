@@ -26,7 +26,6 @@ import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
 import com.chipprbots.ethereum.domain.BloomFilter
 import com.chipprbots.ethereum.ledger.*
-import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MPTException
 import com.chipprbots.ethereum.testing.EngineTestChain
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.transactions.PendingTransactionsManager
@@ -340,19 +339,16 @@ class EnginePendingSourceSpec extends AnyWordSpec with Matchers:
       resolved.header.number shouldBe BlockNumber(1)
       resolved.pendingState.flatMap(_.getAccount(to)).map(_.balance) shouldBe Some(UInt256(1))
 
-    "write nothing of its state to the node store" taggedAs (UnitTest, RPCTest) in new CancunSetup:
+    "write nothing to the database" taggedAs (UnitTest, RPCTest) in new CancunSetup:
       poolContents.set(Seq(transfer(0) -> 1L))
-      val root: ByteString = pendingNow().pendingBlock.block.header.stateRoot.value
-      val fromStore: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
-        storagesInstance.storages.evmCodeStorage,
-        blockchain.getReadOnlyMptStorage(),
-        (n: BigInt) => blockchainReader.getBlockHeaderByNumber(n).map(_.hash.value),
-        UInt256.Zero,
-        root,
-        noEmptyAccounts = false,
-        ethCompatibleStorage = true
-      )
-      an[MPTException] should be thrownBy fromStore.getAccount(to)
+      def database: Map[Seq[Byte], Seq[Byte]] =
+        storagesInstance.dataSource.storage.map { case (k, v) => k.array().toSeq -> v.toSeq }.toMap
+      val before: Map[Seq[Byte], Seq[Byte]] = database
+      val built: PendingBlockAndState = pendingNow()
+      // the block has a state of its own, which its world reads and the database does not hold
+      built.worldState.getAccount(to) shouldBe defined
+      built.pendingBlock.block.header.stateRoot should not be blockchainReader.getBestBlock.get.header.stateRoot
+      database shouldBe before
 
     "serve one block for 2 s, and build it again after" taggedAs (UnitTest, RPCTest) in new CancunSetup:
       val first: Block = pendingNow().pendingBlock.block
