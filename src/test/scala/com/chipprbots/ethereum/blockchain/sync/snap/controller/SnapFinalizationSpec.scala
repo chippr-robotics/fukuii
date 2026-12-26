@@ -362,19 +362,20 @@ class SnapFinalizationSpec extends AnyFlatSpec with Matchers:
 
   // ── A pivot that is not the downloaded header, on proof of work (B-1166) ───────────────────────────────────────────
 
-  /** The download holds blocks 0..15, block 15 its target; the pivot pinned at 15 is another header. */
-  private def proofOfWorkDivergence(h: Harness): BlockHeader =
+  /** The download holds the blocks to `target`; the pivot at 15 is another header, pinned or known by its root alone.
+    */
+  private def proofOfWorkDivergence(h: Harness, pin: Boolean = true, target: Int = 15): BlockHeader =
     val writer = h.module.blockchainWriter
     val appState = h.module.appStateStorage
-    chainHeaders.take(16).foreach(header => writer.storeBlockHeader(header).commit())
+    chainHeaders.take(target + 1).foreach(header => writer.storeBlockHeader(header).commit())
     val pinned = chainHeaders(15).copy(stateRoot = otherRoot)
     appState
-      .putBackfillBestHeader(15)
-      .and(appState.putBackfillBestHeaderHash(chainHeaders(15).hash.value))
-      .and(appState.putBackfillTargetHash(chainHeaders(15).hash.value))
+      .putBackfillBestHeader(target)
+      .and(appState.putBackfillBestHeaderHash(chainHeaders(target).hash.value))
+      .and(appState.putBackfillTargetHash(chainHeaders(target).hash.value))
       .and(appState.putSnapSyncPivotBlock(PinnedAt))
       .and(appState.putSnapSyncStateRoot(otherRoot.value))
-      .and(appState.putSnapSyncPivotHash(pinned.hash.value))
+      .and(if pin then appState.putSnapSyncPivotHash(pinned.hash.value) else appState.removeSnapSyncPivotHash())
       .commit()
     h.module.pivotBlock = Some(PinnedAt)
     h.module.stateRoot = Some(otherRoot)
@@ -412,6 +413,26 @@ class SnapFinalizationSpec extends AnyFlatSpec with Matchers:
     h.parent.receiveAll() shouldBe Seq(SyncProtocol.HealingImpossible)
     h.module.appStateStorage.getSnapSyncPivotHash() shouldBe Some(chainHeaders(15).hash.value)
     h.module.headerHold shouldBe None
+  }
+
+  it should "have it checked too when the pivot's header is known by its state root alone" taggedAs UnitTest in {
+    val h = new Harness()
+    proofOfWorkDivergence(h, pin = false)
+    h.call(_.finalizeSnapSync(PinnedAt))
+    targetChecksSent(h) shouldBe 1
+    h.parent.hasMessages shouldBe false
+  }
+
+  it should "ask once, and end, when the download's target is above the pivot" taggedAs UnitTest in {
+    val h = new Harness()
+    proofOfWorkDivergence(h, target = 20)
+    h.call(_.finalizeSnapSync(PinnedAt))
+    targetChecksSent(h) shouldBe 1
+    h.call(_.onHeaderTargetChecked(true))
+    h.call(_.finalizeSnapSync(PinnedAt))
+    targetChecksSent(h) shouldBe 0
+    h.parent.receiveAll() shouldBe Seq(SyncProtocol.HealingImpossible)
+    h.module.appStateStorage.getSnapSyncPivotHash() shouldBe Some(chainHeaders(15).hash.value)
   }
 
   // ── A pivot the consensus layer chose (post-merge: HeaderChainCheck.trustsPinnedPivot) ─────────────────────────────

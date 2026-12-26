@@ -30,6 +30,9 @@ import com.chipprbots.ethereum.network.Peer
   * @param ofTheTarget
   *   true when the probe checks the header at the target (the SNAP pivot) rather than an unlinked response: it then
   *   goes on to [[HeaderForkProbe.TargetConfirmations]] blocks above the target before it decides
+  * @param beganMs
+  *   when it began: a probe has a limited time ([[HeaderForkProbe.expired]]), so that a peer that answers slowly, or
+  *   with headers that join nothing, does not keep the others waiting
   */
 final private[snap] case class HeaderForkProbe(
     peer: Peer,
@@ -37,7 +40,8 @@ final private[snap] case class HeaderForkProbe(
     depthIndex: Int,
     next: BigInt,
     branch: Option[HeaderForkProbe.Branch],
-    ofTheTarget: Boolean
+    ofTheTarget: Boolean,
+    beganMs: Long
 ):
   /** The same probe one step deeper, or None when it is at the deepest. */
   def deeper: Option[HeaderForkProbe] =
@@ -46,7 +50,15 @@ final private[snap] case class HeaderForkProbe(
       copy(depthIndex = index, next = HeaderForkProbe.startAt(tip, index))
     )
 
+  /** Whether its time is over at `nowMs`: a shorter one until the peer's run has joined the downloaded chain. */
+  def expired(nowMs: Long): Boolean =
+    nowMs - beganMs >= (if branch.isEmpty then HeaderForkProbe.JoinLimitMs else HeaderForkProbe.LimitMs)
+
 private[snap] object HeaderForkProbe:
+
+  /** How long a probe may look for the block where the two chains join, and how long it may take in all. */
+  val JoinLimitMs: Long = 60_000L
+  val LimitMs: Long = 180_000L
 
   /** How far below the tip each request of a probe begins, until the peer's run joins the downloaded chain. The last
     * covers ETC mainnet's reorganisations of 2020 (several thousand blocks), whose headers are public and sealed.
@@ -66,8 +78,8 @@ private[snap] object HeaderForkProbe:
       weight: ChainWeight
   )
 
-  def begin(peer: Peer, tip: BlockHeader, ofTheTarget: Boolean): HeaderForkProbe =
-    HeaderForkProbe(peer, tip, 0, startAt(tip, 0), None, ofTheTarget)
+  def begin(peer: Peer, tip: BlockHeader, ofTheTarget: Boolean, nowMs: Long): HeaderForkProbe =
+    HeaderForkProbe(peer, tip, 0, startAt(tip, 0), None, ofTheTarget, nowMs)
 
   private def startAt(tip: BlockHeader, index: Int): BigInt =
     (tip.number.value - Depths(index) + 1).max(1)
