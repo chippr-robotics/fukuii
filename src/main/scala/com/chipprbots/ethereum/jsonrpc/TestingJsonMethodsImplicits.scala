@@ -30,6 +30,8 @@ object TestingJsonMethodsImplicits extends JsonMethodsImplicits:
 
       override def decodeJson(params: Option[JArray]): Either[JsonRpcError, BuildBlockRequest] =
         params match
+          // a parameter past extraData, a null one too, is refused as engine_* refuses it (B-1212)
+          case Some(JArray(all)) if all.length > 4 => Left(InvalidParams("too many arguments, want at most 4"))
           case Some(JArray(parentHashJson :: attrsJson :: txsJson :: rest)) =>
             for
               parentHash <- parentHashJson match
@@ -69,6 +71,7 @@ object TestingJsonMethodsImplicits extends JsonMethodsImplicits:
 
       override def decodeJson(params: Option[JArray]): Either[JsonRpcError, CommitBlockRequest] =
         params match
+          case Some(JArray(all)) if all.length > 3 => Left(InvalidParams("too many arguments, want at most 3"))
           case Some(JArray(attrsJson :: txsJson :: rest)) =>
             for
               attrs <- decodePayloadAttributes(attrsJson)

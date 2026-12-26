@@ -49,8 +49,10 @@ class EngineApiForkchoiceAttributesDecodeSpec extends AnyWordSpec with Matchers:
   private val InvalidAttributes = -38003
   private val UnsupportedFork = -38005
 
-  /** Records each call and answers with a head of `status`. */
-  private class RecordingService(status: PayloadStatus)
+  /** Records each call and answers with a head of `status`; `skipped`: as the service answers a head it did not move to
+    * (B-1208).
+    */
+  private class RecordingService(status: PayloadStatus, skipped: Boolean = false)
       extends EngineApiService(null, null, null, null, None)(using null, null):
     val calls = new ConcurrentLinkedQueue[(ForkChoiceState, Option[PayloadAttributes])]()
     override def forkchoiceUpdated(
@@ -62,7 +64,8 @@ class EngineApiForkchoiceAttributesDecodeSpec extends AnyWordSpec with Matchers:
         Right(
           ForkchoiceUpdatedResponse(
             PayloadStatusV1(status, latestValidHash = None),
-            payloadId = payloadAttributes.map(_ => ByteString(Array.fill(8)(1.toByte)))
+            payloadId = payloadAttributes.map(_ => ByteString(Array.fill(8)(1.toByte))),
+            updateSkipped = skipped
           )
         )
       )
@@ -92,9 +95,10 @@ class EngineApiForkchoiceAttributesDecodeSpec extends AnyWordSpec with Matchers:
   private def send(
       attrs: JValue,
       version: Int = 3,
-      status: PayloadStatus = PayloadStatus.Valid
+      status: PayloadStatus = PayloadStatus.Valid,
+      skipped: Boolean = false
   ): (JsonRpcResponse, List[Option[PayloadAttributes]]) =
-    val service = new RecordingService(status)
+    val service = new RecordingService(status, skipped)
     val request = JsonRpcRequest(
       "2.0",
       s"engine_forkchoiceUpdatedV$version",
@@ -219,5 +223,34 @@ class EngineApiForkchoiceAttributesDecodeSpec extends AnyWordSpec with Matchers:
       laterCalls shouldBe Nil
       // malformed attributes on V1 are -38003 like on any version
       refused(JObject(v1.without("timestamp")), "timestamp", "V1 without timestamp", version = 1)
+    }
+
+    // B-1208. paris.md engine_forkchoiceUpdatedV1 point 2: a head that is a VALID ancestor of the canonical head may be
+    // skipped, and the answer is then VALID with a null payloadId: no payload build begins, so the attributes are not
+    // looked at. Point 8 allows -38003 only once the forkchoice state "has been applied successfully". go-ethereum
+    // returns `valid(nil)` for such a head before it verifies the attributes.
+    "not judge the attributes when the service skipped the update" taggedAs (UnitTest, ConsensusTest) in {
+      val malformed = JObject(attributes.without("timestamp"))
+      val notAnObject = JString("0x01")
+      val wrongStructure = JObject(attributes.without("parentBeaconBlockRoot")) // -38003 on V3
+      val wrongFork = JObject(attributes.updated("timestamp", JString("0x1"))) // -38005 on V3
+      Seq(malformed, notAnObject, wrongStructure, wrongFork).foreach { attrs =>
+        val (response, calls) = send(attrs, skipped = true)
+        withClue(s"$attrs, error=${response.error}: ") {
+          response.error shouldBe None
+          (response.result.get \ "payloadStatus" \ "status") shouldBe JString("VALID")
+          (response.result.get \ "payloadId") shouldBe JNull
+          calls shouldBe List(None)
+        }
+        // the control: on a head the update was applied to, the same attributes are the error
+        send(attrs)._1.error.map(_.code) should (be(Some(InvalidAttributes)).or(be(Some(UnsupportedFork))))
+      }
+    }
+
+    "not put the skip on the wire" taggedAs (UnitTest, ConsensusTest) in {
+      val (response, _) = send(JNull, skipped = true)
+      response.result.get match
+        case JObject(fields) => fields.map(_._1).toSet shouldBe Set("payloadStatus", "payloadId")
+        case other           => fail(s"expected an object, got $other")
     }
   }

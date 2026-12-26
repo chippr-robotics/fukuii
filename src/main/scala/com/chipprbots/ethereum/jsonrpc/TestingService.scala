@@ -9,6 +9,7 @@ import cats.effect.IO
 import scala.util.Failure
 import scala.util.Success
 import scala.util.Try
+import scala.util.control.NonFatal
 
 import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.consensus.engine.BlobsBundleData
@@ -18,6 +19,7 @@ import com.chipprbots.ethereum.consensus.engine.EngineApiService
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceState
 import com.chipprbots.ethereum.consensus.engine.PayloadAttributes
+import com.chipprbots.ethereum.consensus.validators.std.StdBlockValidator
 import com.chipprbots.ethereum.db.storage.pathstate.StateBusy
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHash
@@ -142,8 +144,11 @@ class TestingService(
 
   /** testing_commitBlockV1 — build on the canonical head, insert, and advance the head.
     *
-    * On any failure the head MUST NOT move. Ordering below enforces that: the block is only stored after
-    * `buildBlockOnParent` has returned Right, and the head only moves after the store succeeds.
+    * A request that is refused leaves the head where it was: the block is only stored after `buildBlockOnParent` has
+    * returned Right, and the head only moves after the store succeeds. One failure is past that point (B-1214): on the
+    * unified state layout the import makes the block the head, and the fork choice asked next can still refuse or
+    * throw. The method then answers the error with the head on the block, says so, and the pool and the events follow
+    * the head ([[followTheHead]]).
     */
   def commitBlock(req: CommitBlockRequest): ServiceResponse[CommitBlockResponse] =
     blockchainReader.getBestBlock match
@@ -165,21 +170,37 @@ class TestingService(
           val block = built.block
           val hash = block.header.hash
 
-          FencedChainWrite(fence, s"testing_commitBlockV1 of block ${block.header.number}")(
-            storeAndFollow(block, hash, built)
-          )
+          // EIP-7934, from Osaka. The build does not size a list a caller handed in (it must include every
+          // transaction given, and go-ethereum's returns the block too), so the commit does, as go-ethereum's insert
+          // does (core/block_validator.go, ErrBlockOversized). Without it the unified layout's import refused the
+          // block and the answer blamed this node; the hash layout committed it (B-1211).
+          StdBlockValidator
+            .validateBlockRLPSize(block)
+            .left
+            .map {
+              case StdBlockValidator.BlockRLPSizeError(size, cap) =>
+                JsonRpcError.LogicError(s"block RLP-encoded size exceeds maximum: $size > $cap")
+              case other => JsonRpcError.LogicError(other.toString)
+            }
+            .flatMap { _ =>
+              // The pool and the events follow the head as the write left it, whether the fork choice took the block,
+              // refused it or threw (B-1214): on the unified layout the import has made the block the head before
+              // the fork choice is asked, and a pool left on the head before it would re-queue its transactions.
+              val written =
+                try
+                  FencedChainWrite(fence, s"testing_commitBlockV1 of block ${block.header.number}")(
+                    storeAndFollow(block, hash, built)
+                  )
+                catch
+                  case NonFatal(thrown) =>
+                    // the write's own failure is the one reported; one from the bookkeeping rides on it
+                    try followTheHead(block)
+                    catch case NonFatal(also) => thrown.addSuppressed(also)
+                    throw thrown
+              followTheHead(block)
+              written
+            }
             .map { _ =>
-              // The pool is reset onto the new head as engine_forkchoiceUpdated resets it (B-253, B-498): the committed
-              // transactions leave it, so the next build does not re-queue them (they would fail with
-              // NONCE_MISMATCH_TOO_LOW), and the head is recorded as the pool's in the node's one record of it (B-515).
-              // A bare removal left that record on the head before, and the next fork choice or import reset the pool
-              // from there, taking back the transactions of the blocks committed here.
-              engineApiService.resetThePoolOnto(hash.value)
-
-              // "emit the same chain events it would for any new head" — BlockImporter publishes
-              // NewBlockImported on the same topic; eth_subscribe newHeads/logs read it from there.
-              blockTopic.foreach(_ ! Topic.Publish(NewBlockImported(block)))
-
               log.info(
                 "testing_commitBlockV1: committed block {} (number={}, txs={})",
                 hex(hash.value),
@@ -231,7 +252,7 @@ class TestingService(
           built.blockAccessList.fold(records)(bal => records.and(blockchainWriter.storeBlockAccessList(hash, bal)))
         engineApiService.builtCodeWrite(built).fold(withList)(_.and(withList)).commit()
         Right(())
-    stored.map { _ =>
+    stored.flatMap { _ =>
       forkChoiceManager.applyForkChoiceState(
         ForkChoiceState(
           headBlockHash = hash.value,
@@ -242,10 +263,54 @@ class TestingService(
           finalizedBlockHash = ForkChoiceManager.ZeroHash
         )
       ) match
+        // The method's success is a head that was set. A refusal here was only logged, and the hash was answered
+        // (B-1214). It is this node's fault, not the caller's: -32603, which the namespace lists for it.
         case Left(err) =>
-          log.error("testing_commitBlockV1: fork choice rejected freshly stored head: {}", err.describe)
-        case Right(()) => ()
+          log.error(
+            "testing_commitBlockV1: block {} (number={}) was stored, but the fork choice did not follow it: {}",
+            hex(hash.value),
+            block.header.number,
+            err.describe
+          )
+          // Whether the block is the head tells the caller what a retry builds on: the import of the unified layout
+          // has made it the head, the hash layout's store has not.
+          val isHead = blockchainReader.getBestBlock.exists(_.header.hash == hash)
+          Left(
+            JsonRpcError(
+              -32603,
+              s"block ${hex(hash.value)} (number ${block.header.number}) was stored, but the fork choice did not " +
+                s"follow it (${if isHead then "it is the head" else "it is not the head"}): ${err.describe}",
+              None
+            )
+          )
+        case Right(()) => Right(())
     }
+
+  /** After the write of `block`, whatever it did: the pool and the chain events follow the head as it is now.
+    *
+    * The pool is reset onto the block when it is the head, as engine_forkchoiceUpdated resets it (B-253, B-498): the
+    * committed transactions leave it, so the next build does not re-queue them (they would fail with
+    * NONCE_MISMATCH_TOO_LOW), and the head is recorded as the pool's in the node's one record of it (B-515). A bare
+    * removal left that record on the head before, and the next fork choice or import reset the pool from there, taking
+    * back the transactions of the blocks committed here.
+    *
+    * "emit the same chain events it would for any new head": BlockImporter publishes NewBlockImported on the same
+    * topic; eth_subscribe newHeads/logs read it from there. Published here only for a block the import committed in
+    * place, when it is on the canonical chain at or below the head, and as the head only when it is. On the hash
+    * layout's arm the fork choice is what makes the block canonical, and it tells the topic itself (the node's
+    * `onNewCanonical`): a publish here was a second one, and a subscriber saw the block twice (B-1224). A fork choice
+    * that finds the head already there, as after the import in place, tells nothing.
+    *
+    * A write that was refused before anything was stored (the fence, a block import refuses) leaves neither true.
+    */
+  private def followTheHead(block: Block): Unit =
+    val hash = block.header.hash
+    val head = blockchainReader.getBestBlock.map(_.header)
+    if head.exists(_.hash == hash) then engineApiService.resetThePoolOnto(hash.value)
+    val canonical = head.exists(_.number.value >= block.header.number.value) &&
+      blockchainReader.getBlockHeaderByNumber(block.header.number.value).exists(_.hash == hash)
+    if importInPlace.isDefined && canonical then
+      blockTopic.foreach(_ ! Topic.Publish(NewBlockImported(block, head = head.exists(_.hash == hash))))
 
   /** Shared body of both methods: resolve the transaction list, then build. */
   private def buildOn(
@@ -265,7 +330,35 @@ class TestingService(
           )
         )
       )
-    else buildAfter(parent, attrs, rawTransactions, extraData)
+    else
+      attributesForTheFork(attrs) match
+        case Left(refused) => IO.pure(Left(refused))
+        case Right(fitted) => buildAfter(parent, fitted, rawTransactions, extraData)
+
+  /** The attributes as the fork at their timestamp has them, or why they cannot be built from (B-1210). The methods
+    * take one structure on every fork, so what a fork does not have, or must have, is settled here, as go-ethereum's
+    * miner settles it (miner/worker.go `generateWork` and `prepareWork`; each refusal is a plain error there, -32000):
+    *
+    *   - withdrawals before Shanghai, the empty list too: refused, "unexpected withdrawals before shanghai". They were
+    *     copied into the body and credited, and a commit on the hash layout made that block the head;
+    *   - withdrawals absent from Shanghai on: the empty list, as there. The body carried none, which import refuses, so
+    *     a commit go-ethereum makes failed here;
+    *   - a beacon root absent from Cancun on: refused, "header is missing beaconRoot". go-ethereum refuses that on
+    *     insert and returns the block from a build; this node's Cancun header cannot leave the field out (it carried 32
+    *     zero bytes, and the EIP-4788 call was made with them), so the build is refused too.
+    *
+    * A beacon root before Cancun and a slot number before Amsterdam are ignored, as there; a slot number absent from
+    * Amsterdam on is refused by the builder ("no slot number set post-amsterdam").
+    */
+  private def attributesForTheFork(attrs: PayloadAttributes): Either[JsonRpcError, PayloadAttributes] =
+    val timestamp = Timestamp(attrs.timestamp)
+    val shanghai = blockchainConfig.isShanghaiTimestamp(timestamp)
+    if !shanghai && attrs.withdrawals.isDefined then
+      Left(JsonRpcError.LogicError("unexpected withdrawals before shanghai"))
+    else if blockchainConfig.isCancunTimestamp(timestamp) && attrs.parentBeaconBlockRoot.isEmpty then
+      Left(JsonRpcError.LogicError("header is missing beaconRoot"))
+    else if shanghai && attrs.withdrawals.isEmpty then Right(attrs.copy(withdrawals = Some(Nil)))
+    else Right(attrs)
 
   private def buildAfter(
       parent: Block,
@@ -352,9 +445,27 @@ class TestingService(
           // a fault no tx explains is thrown by the selection, before the build: the same answer as after it
           .recover { case fault: BlobsBundleFault => Left(bundleFailed(fault)) }
       case Some(raws) =>
-        IO.pure(decodeTransactions(raws, Timestamp(attrs.timestamp)).map { (txs, sidecars) =>
-          (txs, built => engineApiService.blobsBundleFor(built, sidecars))
-        })
+        IO.pure(
+          decodeTransactions(raws, Timestamp(attrs.timestamp))
+            .flatMap((txs, sidecars) => withinTheBlobLimit(txs, Timestamp(attrs.timestamp)).map(_ => (txs, sidecars)))
+            .map((txs, sidecars) => (txs, built => engineApiService.blobsBundleFor(built, sidecars)))
+        )
+
+  /** The block's blob limit, on a list a caller handed in (B-1211): only the pool's selection counted the blobs, so a
+    * list of transactions each within its own limit built a block over the block's, and the hash layout's commit stored
+    * it. go-ethereum's miner refuses such a list with this text (miner/worker.go `commitBlobTransaction`), counting the
+    * blobs of each type-3 transaction's sidecar. Here the count is import's: the versioned hashes of every transaction
+    * that has them, so an EIP-8141 frame transaction (type 6, which that go-ethereum does not have) and one handed in
+    * without its sidecar are counted too. From Cancun: before it there is no limit to compare with, and a blob
+    * transaction is refused as one.
+    */
+  private def withinTheBlobLimit(txs: Seq[SignedTransaction], timestamp: Timestamp): Either[JsonRpcError, Unit] =
+    if !blockchainConfig.isCancunTimestamp(timestamp) then Right(())
+    else
+      val blobGas = BigInt(txs.map(stx => Transaction.blobVersionedHashes(stx.tx).size).sum) * BlobGasUtils.GAS_PER_BLOB
+      if blobGas > BlobGasUtils.maxBlobGasPerBlock(timestamp, blockchainConfig) then
+        Left(JsonRpcError.LogicError("max data blobs reached"))
+      else Right(())
 
   /** A blobs bundle that could not be built: this node's fault (-32603), said at ERROR. */
   private def bundleFailed(fault: BlobsBundleFault): JsonRpcError =

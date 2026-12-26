@@ -10,7 +10,6 @@ import org.json4s.JObject
 import org.json4s.JString
 import org.json4s.JValue
 import org.json4s.JsonAST.JBool
-import org.json4s.JsonAST.JInt
 
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.domain.Address
@@ -320,9 +319,19 @@ class EngineApiController(
               // (go-ethereum verifies the fork with the attributes; EEST tests/reorg/test_payload_building_reorg.py
               // sends V3 at an Amsterdam timestamp and expects -38005 with the head moved). Until B-1206 a
               // malformed object and -38005 were answered with nothing applied.
+              //
+              // A head the service skipped (a VALID ancestor of the canonical head, not moved back to) is VALID with
+              // a null payloadId and no error: the fork choice state was not applied and no build begins, so there
+              // is nothing the attributes are for (B-1208). paris.md point 2 says so for an ancestor of the latest
+              // known finalized block, and go-ethereum returns `valid(nil)` for it before it verifies the
+              // attributes; point 8 allows -38003 only once the state "has been applied successfully". The other
+              // skips are this node's own (a head an import has taken past the last fork choice, one a commit in
+              // place overtook, every ancestor on the hash layout; go-ethereum's nearest is `!Synced()`), and are
+              // answered the same: point 9 lets a client answer VALID with no payload there.
               case Left((code, msg)) if EngineApiController.appliesStateFirst(version, code) =>
                 engineApiService.forkchoiceUpdated(fcs, None).map {
-                  case Right(response) if response.payloadStatus.status == PayloadStatus.Valid =>
+                  case Right(response)
+                      if response.payloadStatus.status == PayloadStatus.Valid && !response.updateSkipped =>
                     JsonRpcResponse("2.0", None, Some(JsonRpcError(code, msg, None)), reqId(request))
                   case outcome => forkchoiceUpdatedResponse(outcome, request)
                 }
@@ -584,26 +593,35 @@ class EngineApiController(
     * `blockAccessList` (EngineApiService.getPayloadBodyV2ByHash).
     */
   private def handleGetPayloadBodiesByHash(request: JsonRpcRequest, version: Int): IO[JsonRpcResponse] =
-    val hashes = request.params
-      .map(_.arr)
-      .getOrElse(Nil)
-      .headOption
-      .collect { case JArray(items) =>
-        items.collect { case JString(hex) => hexToByteString(hex) }
-      }
-      .getOrElse(Nil)
-
-    val bodies = hashes.map { hash =>
-      if version == 1 then engineApiService.getPayloadBodyByHash(hash).map(encodePayloadBody).getOrElse(JNull)
-      else engineApiService.getPayloadBodyV2ByHash(hash).map(encodePayloadBodyV2).getOrElse(JNull)
-    }
-    log.debug(
-      "[ENGINE-API] getPayloadBodiesByHashV{}: requested={} found={}",
-      version,
-      hashes.size,
-      bodies.count(_ != JNull)
-    )
-    IO.pure(JsonRpcResponse("2.0", Some(JArray(bodies)), None, reqId(request)))
+    // The one parameter is a list of 32-byte hashes, and nothing else is read as one (B-1215): an entry that was not
+    // a string was left out, so the answer no longer lined up with the request; a hash of another length was looked
+    // up; hex that does not parse threw. go-ethereum's decoding into []common.Hash refuses each with -32602.
+    request.params.map(_.arr).getOrElse(Nil) match
+      case (list @ JArray(items)) :: Nil if EngineApiController.isDataList(list, Some(32)) =>
+        val hashes = items.collect { case JString(hex) => hexToByteString(hex) }
+        val bodies = hashes.map { hash =>
+          if version == 1 then engineApiService.getPayloadBodyByHash(hash).map(encodePayloadBody).getOrElse(JNull)
+          else engineApiService.getPayloadBodyV2ByHash(hash).map(encodePayloadBodyV2).getOrElse(JNull)
+        }
+        log.debug(
+          "[ENGINE-API] getPayloadBodiesByHashV{}: requested={} found={}",
+          version,
+          hashes.size,
+          bodies.count(_ != JNull)
+        )
+        IO.pure(JsonRpcResponse("2.0", Some(JArray(bodies)), None, reqId(request)))
+      case _ =>
+        IO.pure(
+          JsonRpcResponse(
+            "2.0",
+            None,
+            Some(
+              com.chipprbots.ethereum.jsonrpc.JsonRpcError
+                .InvalidParams("invalid argument 0: expected a list of 32-byte block hashes")
+            ),
+            reqId(request)
+          )
+        )
 
   /** engine_getPayloadBodiesByRangeV1 (execution-apis shanghai.md) and engine_getPayloadBodiesByRangeV2 (amsterdam.md),
     * which "follows the same specification as engine_getPayloadBodiesByRangeV1". Both keep V1's range rules as
@@ -619,19 +637,20 @@ class EngineApiController(
       case JString(hex) => !HexQuantityGuard.withinBits(hex)
       case _            => false
     }
-    lazy val start = params.headOption
-      .collect {
-        case JString(hex) => HexQuantityGuard.parseDigits(hex.stripPrefix("0x"))
-        case JInt(n)      => n
-      }
-      .getOrElse(BigInt(0))
-    lazy val count = params
-      .lift(1)
-      .collect {
-        case JString(hex) => HexQuantityGuard.parseDigits(hex.stripPrefix("0x"))
-        case JInt(n)      => n
-      }
-      .getOrElse(BigInt(0))
+    // Both are QUANTITY, 64 bits (shanghai.md), read as the payload's quantities are (B-1215): a JSON number, hex
+    // without 0x and leading zeros were taken, and a string that is not hex threw out of the handler.
+    lazy val range: Either[String, (BigInt, BigInt)] =
+      val named = Seq("start", "count").zip(params).toMap
+      try
+        Right(
+          (
+            EngineApiController.requiredQuantity(named, "start", EngineApiController.MaxUint64),
+            EngineApiController.requiredQuantity(named, "count", EngineApiController.MaxUint64)
+          )
+        )
+      catch case e: IllegalArgumentException => Left(e.getMessage)
+    lazy val start = range.fold(_ => BigInt(0), _._1)
+    lazy val count = range.fold(_ => BigInt(0), _._2)
 
     if tooWide then
       IO.pure(
@@ -639,6 +658,15 @@ class EngineApiController(
           "2.0",
           None,
           Some(com.chipprbots.ethereum.jsonrpc.JsonRpcError.InvalidParams(HexQuantityGuard.Message)),
+          reqId(request)
+        )
+      )
+    else if range.isLeft then
+      IO.pure(
+        JsonRpcResponse(
+          "2.0",
+          None,
+          Some(com.chipprbots.ethereum.jsonrpc.JsonRpcError.InvalidParams(range.left.getOrElse(""))),
           reqId(request)
         )
       )
@@ -888,7 +916,11 @@ object EngineApiController:
     * that names the field; each caller answers with its own code.
     *
     * @param amsterdamFields
-    *   whether `slotNumber` and `targetGasLimit` (PayloadAttributesV4) are read; when not, they are ignored
+    *   whether `slotNumber` and `targetGasLimit` (PayloadAttributesV4) are read. When not (V1 to V3), they are ignored
+    *   whatever they hold, a malformed value too: the two fields belong to PayloadAttributesV4 alone (amsterdam.md), so
+    *   on an earlier method they are not part of the structure. go-ethereum differs for a malformed value only: it
+    *   decodes one struct for every version and answers -32602 with nothing applied, which here would contradict the
+    *   order of B-1206 (B-1207: left as it is, on purpose).
     */
   private[ethereum] def strictPayloadAttributes(
       fields: Map[String, JValue],

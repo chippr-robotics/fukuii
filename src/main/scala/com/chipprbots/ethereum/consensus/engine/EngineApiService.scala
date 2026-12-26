@@ -1481,9 +1481,25 @@ class EngineApiService(
     // (applyForkChoiceState calls promoteToCanonicalHead, which would make the block canonical)
     val zeroHash = ForkChoiceManager.ZeroHash
 
-    if invalidBlocks.containsKey(forkChoiceState.headBlockHash) then
+    if forkChoiceState.headBlockHash == zeroHash then
+      // A head of 32 zero bytes names no block. INVALID with nothing else, before anything is looked at, as
+      // go-ethereum answers it (eth/catalyst/api.go: "Forkchoice requested update to zero hash", STATUS_INVALID);
+      // paris.md does not speak of it. It was an unknown head here: SYNCING, with the zero hash recorded as the head
+      // asked for and the sync told to fetch it (B-1216).
+      log.warn("[ENGINE-API] forkchoiceUpdated names a zero head hash: INVALID, nothing changed")
+      EngineApiMetrics.recordForkchoiceUpdated("INVALID")
+      IO.pure(Right(ForkchoiceUpdatedResponse(payloadStatus = PayloadStatusV1(Invalid))))
+    else if invalidBlocks.containsKey(forkChoiceState.headBlockHash) then
       val latestValid = Option(invalidBlocks.get(forkChoiceState.headBlockHash)).flatten
       EngineApiMetrics.recordForkchoiceUpdated("INVALID")
+      // With no latest valid block known (the payload was refused on a parent that was never executed), the head is
+      // not taken back from a catch-up that was on its way to this block. That is left as it is, on purpose (B-1209):
+      // this call updates nothing (paris.md: the state is not updated on a failed validation), the head stands on an
+      // executed, valid block, and the next fork choice to a valid head moves it; go-ethereum's checkInvalidAncestor
+      // does not touch the head either. A catch-up that executes up to the block and finds it invalid records its
+      // ancestor through the recovery's sink ("not known" gives way to it), and takes the head back only when the
+      // followed head is above that ancestor or off its chain. Do not use the followed head alone here: without the
+      // check that the head is on that chain it would pull the head off a branch the import follows.
       IO.blocking(latestValid.foreach(backFromInvalid(forkChoiceState.headBlockHash, _)))
         .as(
           Right(
@@ -1604,7 +1620,8 @@ class EngineApiService(
           Right(
             ForkchoiceUpdatedResponse(
               payloadStatus = PayloadStatusV1(Valid, latestValidHash = Some(forkChoiceState.headBlockHash)),
-              payloadId = None
+              payloadId = None,
+              updateSkipped = true
             )
           )
         )
@@ -1681,6 +1698,9 @@ class EngineApiService(
             // executed before, fails a rule of consensus: the recovery's sink marked it and what stands on it, the head
             // among them, with its parent the latest valid block (as engine_newPayload would have). Nothing was moved.
             val latestValid = reportedLatestValid(Option(invalidBlocks.get(forkChoiceState.headBlockHash)).flatten)
+            // The manager recorded the head as the one asked for before it refused. An invalid head is not one: a
+            // head known invalid on arrival never reaches the manager, and this one is answered the same (B-1221).
+            forkChoiceManager.forgetRefused(forkChoiceState.headBlockHash)
             log.warn(
               "[ENGINE-API] forkchoiceUpdated names {}, whose chain was executed again and found invalid: {}",
               hexOf(forkChoiceState.headBlockHash),
@@ -1711,6 +1731,10 @@ class EngineApiService(
             // The head it names is a VALID ancestor of the canonical head, and the head was not moved back to it: the
             // next block was committed in place since it was looked at (T145), or the finalized block is
             // above it. Answered as the branch above answers one that is skipped. No payload is built.
+            // The manager recorded it as the head asked for before it refused. It is behind the chain the node is
+            // on, and import, a recovery and a not-executed payload's status all read the head asked for: it goes
+            // back to the head last followed, as in the two arms beside this one (B-1218).
+            forkChoiceManager.forgetRefused(forkChoiceState.headBlockHash)
             log.info(
               "[ENGINE-API] forkchoiceUpdated names #{} {}, an ancestor of the head #{}, not moved back to ({}): head " +
                 "kept, no payload built",
@@ -1725,7 +1749,8 @@ class EngineApiService(
               Right(
                 ForkchoiceUpdatedResponse(
                   payloadStatus = PayloadStatusV1(Valid, latestValidHash = Some(forkChoiceState.headBlockHash)),
-                  payloadId = None
+                  payloadId = None,
+                  updateSkipped = true
                 )
               )
             )
@@ -2444,8 +2469,10 @@ class EngineApiService(
     * @param transactions
     *   exactly the transactions to include, in order. Caller does the mempool selection.
     * @param gasLimit
-    *   the child header's gasLimit. Caller's policy: the engine path keeps the parent's (modulo the one-shot EIP-1559
-    *   elasticity scale at London activation), the testing path converges toward the configured target.
+    *   the child header's gasLimit. The callers take it from [[proposerGasLimit]]: a step from the parent's (scaled
+    *   once at the block that activates the fee market) toward a target, which for the engine's builds is the
+    *   attributes' `targetGasLimit` or the node's gas ceiling, and for the testing namespace the attributes' or its own
+    *   configured target.
     * @param strict
     *   true -> a failed transaction aborts the build with Left (the `testing_*` namespace: execution-apis says an
     *   unapplicable transaction MUST be a JSON-RPC error). false -> `engine_forkchoiceUpdated`: a transaction that

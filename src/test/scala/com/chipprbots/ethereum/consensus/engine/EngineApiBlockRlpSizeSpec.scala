@@ -14,6 +14,7 @@ import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.consensus.mining.Protocol
@@ -28,6 +29,7 @@ import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.SerializingMptStorage
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.*
+import com.chipprbots.ethereum.jsonrpc.TestingService
 import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.ledger.BlockValidation
 import com.chipprbots.ethereum.ledger.EestBlockchainReplay
@@ -98,8 +100,8 @@ class EngineApiBlockRlpSizeSpec extends AnyWordSpec with Matchers:
   /** A real EngineApiService over a genesis that funds the sender and carries the Prague request-queue predeploys (a
     * Prague block without them is invalid).
     */
-  private class Chain:
-    private val env = new Env
+  private class Chain(onTheHashLayout: Boolean = false):
+    private val env: Env = if onTheHashLayout then new Env with EphemOnTheHashLayout else new Env
     import env.{
       blockQueue,
       blockchain,
@@ -163,6 +165,35 @@ class EngineApiBlockRlpSizeSpec extends AnyWordSpec with Matchers:
       None,
       stateHeldInPlace = stateHeldAt
     )(using config, null)
+
+    /** `testing_*` over this node, committing as its layout commits: by the import on the unified state layout, by
+      * storing the block and moving the head onto it on the hash layout.
+      */
+    private def testingService(inPlace: Boolean) = new TestingService(
+      service,
+      blockchainReader,
+      blockchainWriter,
+      new ForkChoiceManager(blockchainReader, blockchainWriter),
+      blockTopic = None,
+      gasLimitTarget = genesis.gasLimit.value,
+      importInPlace = Option.when(inPlace)(TestingService.importInPlace(blockchainReader, blockExecution))
+    )
+    val testing: TestingService = testingService(inPlace = !onTheHashLayout)
+
+    def attributes(timestamp: Long): PayloadAttributes = PayloadAttributes(
+      timestamp = timestamp,
+      prevRandao = zero32,
+      suggestedFeeRecipient = Address(0),
+      withdrawals = Some(Nil),
+      parentBeaconBlockRoot = Some(zero32)
+    )
+
+    def raw(txs: Seq[SignedTransaction]): Option[Seq[ByteString]] =
+      Some(txs.map(stx => ByteString(rlpEncode(SignedTransactionEnc(stx).toRLPEncodable))))
+
+    def blockOne: Option[BlockHeader] = blockchainReader.getBlockHeaderByNumber(1)
+    def stored(hash: ByteString): Option[Block] = blockchainReader.getBlockByHash(BlockHash(hash))
+    def head: Option[BlockHash] = blockchainReader.getBestBlock.map(_.header.hash)
 
     /** Block 1 at `timestamp` carrying `txs`, with every header field execution determines filled in. */
     def block1(timestamp: Long, txs: Seq[SignedTransaction]): Block =
@@ -311,6 +342,61 @@ class EngineApiBlockRlpSizeSpec extends AnyWordSpec with Matchers:
 
       built.body.transactionList.map(_.hash) shouldBe pool.map(_.hash)
       Block.size(built) should be > Cap
+    }
+  }
+
+  // B-1211. go-ethereum's miner does not size an explicit list (txFitsSize is in the pool's loop only), so its build
+  // returns the block; the insert refuses it (core/block_validator.go, ErrBlockOversized).
+  "testing_* with an explicit list that makes a block over MAX_RLP_BLOCK_SIZE" should {
+
+    "build it at Osaka, with every transaction given, and it is INVALID as a payload" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val chain = new Chain
+      val six = fatTransactions(6)
+      val built = chain.testing
+        .buildBlock(
+          TestingService.BuildBlockRequest(chain.genesis.hash.value, chain.attributes(OsakaTs), chain.raw(six), None)
+        )
+        .unsafeRunSync()
+        .fold(e => fail(s"refused: $e"), _.block)
+      built.body.transactionList.map(_.hash) shouldBe six.map(_.hash)
+      Block.size(built) should be > Cap
+      chain.newPayload(built).status shouldBe Invalid
+    }
+
+    "refuse to commit it at Osaka with -32000 and leave the head, on both layouts" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      Seq(false, true).foreach { onTheHashLayout =>
+        val chain = new Chain(onTheHashLayout)
+        val refused = chain.testing
+          .commitBlock(
+            TestingService.CommitBlockRequest(chain.attributes(OsakaTs), chain.raw(fatTransactions(6)), None)
+          )
+          .unsafeRunSync()
+        refused.left.map(_.code) shouldBe Left(-32000)
+        refused.left.map(_.message).left.getOrElse("") should startWith("block RLP-encoded size exceeds maximum")
+        chain.blockOne shouldBe None
+        chain.head shouldBe Some(chain.genesis.hash)
+      }
+    }
+
+    "commit it before Osaka, on both layouts: the cap starts there" taggedAs (UnitTest, ConsensusTest) in {
+      Seq(false, true).foreach { onTheHashLayout =>
+        val chain = new Chain(onTheHashLayout)
+        val committed = chain.testing
+          .commitBlock(
+            TestingService.CommitBlockRequest(chain.attributes(PragueTs), chain.raw(fatTransactions(6)), None)
+          )
+          .unsafeRunSync()
+        val stored = chain.stored(committed.fold(e => fail(s"refused: $e"), _.blockHash))
+        stored.map(_.header.number.value) shouldBe Some(BigInt(1))
+        stored.map(Block.size(_) > Cap) shouldBe Some(true)
+        chain.head shouldBe stored.map(_.header.hash)
+      }
     }
   }
 
