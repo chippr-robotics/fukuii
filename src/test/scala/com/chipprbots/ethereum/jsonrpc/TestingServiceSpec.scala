@@ -318,7 +318,7 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
       )
 
     "take the fork choice's lock before the head's and the chain's, on the hash layout" taggedAs UnitTest in
-      (new Setup with EphemOnTheHashLayout:
+      (new Setup with EveryStateReadable:
         val choices = new ForkChoiceManager(blockchainReader, blockchainWriter)
         val fence = new WatchingFence(choices)
         publishingWith(choices, inPlace = false, fence)
