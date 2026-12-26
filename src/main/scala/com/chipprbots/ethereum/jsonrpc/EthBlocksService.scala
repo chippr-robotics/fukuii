@@ -164,6 +164,26 @@ object EthBlocksService:
     *   indefinitely (archive pruning, or a resource type this node never prunes).
     */
   case class CapabilitiesResource(disabled: Boolean, oldestBlock: BigInt, deleteStrategy: Option[BigInt])
+  object CapabilitiesResource:
+    /** A resource this node does not serve at all: on the wire, `{"disabled": true}` and nothing else. */
+    val Disabled: CapabilitiesResource = CapabilitiesResource(disabled = true, oldestBlock = 0, deleteStrategy = None)
+
+  /** What the state store says about the lowest block whose state the node serves, for `eth_capabilities`. */
+  enum StateFloor:
+    /** The store cannot say (the hash layout, and a service built without one): reported from the pruning mode. */
+    case Unreported
+
+    /** The unified layout with no state held: before the first anchor, while a sync is under way, after a clear. No
+      * state query can be answered, so the resource is reported disabled (B-1217).
+      */
+    case NothingHeld
+
+    /** `PathStateStorage.oldestStateServed`: a bound, not a promise (spec 040). */
+    case From(block: BigInt)
+
+  object StateFloor:
+    def of(store: Option[com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage]): StateFloor =
+      store.fold(Unreported)(_.oldestStateServed.fold(NothingHeld)(From(_)))
   case class CapabilitiesResponse(
       headNumber: BigInt,
       headHash: ByteString,
@@ -193,10 +213,9 @@ class EthBlocksService(
     gasPriceOracleOpt: Option[GasPriceOracle] = None,
     // where "pending" comes from (B-624): NodeBuilder passes the node's one source; a test that needs none has none
     val pendingSource: PendingSource = PendingSource.Unavailable,
-    // The lowest block whose state this node may serve, as its state store says
-    // (`PathStateStorage.oldestStateServed`): none where the store cannot say, and `eth_capabilities` then reports
-    // from the pruning mode alone.
-    oldestStateServed: () => Option[BigInt] = () => None
+    // What the state store says of the lowest block whose state this node may serve ([[EthBlocksService.StateFloor]]):
+    // unreported where the store cannot say, and `eth_capabilities` then reports from the pruning mode alone.
+    stateFloor: () => EthBlocksService.StateFloor = () => EthBlocksService.StateFloor.Unreported
 ) extends ResolveBlock:
   final override def forkChoiceManagerOpt: Option[ForkChoiceManager] = _forkChoiceManagerOpt
   import EthBlocksService.*
@@ -742,12 +761,14 @@ class EthBlocksService(
     * Reports honestly from actual node configuration:
     *   - `state` / `stateproofs` are backed by the state trie, which is subject to this node's [[pruningMode]]: no
     *     delete strategy under archive pruning, a sliding window of `history` blocks under basic/in-memory pruning.
-    *     Their `oldestBlock` follows what the state store says it serves ([[oldestStateServed]], spec 040). An
-    *     archive's state history begins at the genesis only on a node that executed from it: the block it begins at is
-    *     reported. A node without a history reports `head - history`, the least it keeps, or a later block when its
-    *     records do not lead that far back yet (after a sync). It is never reported as reaching further than `history`,
-    *     although its records often do: the window is what it commits to. Where the store cannot say, the answer is 0
-    *     under archive pruning and `head - history` otherwise.
+    *     Their `oldestBlock` follows what the state store says it serves ([[stateFloor]], spec 040). An archive's state
+    *     history begins at the genesis only on a node that executed from it: the block it begins at is reported. A node
+    *     without a history reports `head - history`, the least it keeps, or a later block when its records do not lead
+    *     that far back yet (after a sync). It is never reported as reaching further than `history`, although its
+    *     records often do: the window is what it commits to. Where the store cannot say, the answer is 0 under archive
+    *     pruning and `head - history` otherwise. Where the store holds no state at all (the unified layout before its
+    *     first anchor, during a sync, after a clear), both are reported disabled: no state query is answered then,
+    *     whatever the mode would keep (B-1217).
     *   - `tx` / `logs` / `receipts` / `blocks` are not pruned by any mechanism in this node's storage layer (no
     *     `PruneSupport` implementation trims block bodies, receipts, or transaction/log indices) — they are always
     *     reported as fully retained.
@@ -761,7 +782,10 @@ class EthBlocksService(
 
     // As the store says it, also when that is above the head (a best-block pointer that lags the state): a router
     // that reads `oldestBlock > headNumber` sends nothing here, which is right, since nothing below it is served.
-    val stateServedFrom = oldestStateServed().map(_.max(0))
+    val floor = stateFloor()
+    val stateServedFrom = floor match
+      case StateFloor.From(block) => Some(block.max(0))
+      case _                      => None
     def slidingState(history: Int): CapabilitiesResource =
       val leastKept = (headNumber - history).max(0)
       CapabilitiesResource(
@@ -771,6 +795,8 @@ class EthBlocksService(
         deleteStrategy = Some(BigInt(history))
       )
     val stateCapability = pruningMode match
+      // no state held: no state query is answered, whatever the mode would keep (B-1217)
+      case _ if floor == StateFloor.NothingHeld => CapabilitiesResource.Disabled
       case PruningMode.ArchivePruning =>
         CapabilitiesResource(
           disabled = false,

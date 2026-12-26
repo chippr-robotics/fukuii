@@ -1652,7 +1652,7 @@ trait EthBlocksServiceBuilder:
       gasPriceOracleOpt = Some(gasPriceOracle),
       pendingSource = pendingSource,
       // the unified layout's store says where its state begins; the hash layout has none to ask
-      oldestStateServed = () => storagesInstance.storages.pathStateStorage.flatMap(_.oldestStateServed)
+      stateFloor = () => EthBlocksService.StateFloor.of(storagesInstance.storages.pathStateStorage)
     )
 
 trait EthUserServiceBuilder:

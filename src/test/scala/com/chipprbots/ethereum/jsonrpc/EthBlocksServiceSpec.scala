@@ -672,7 +672,7 @@ class EthBlocksServiceSpec
     val begins: BigInt = blockToRequest.number.value - 1
 
     val service: EthBlocksService =
-      new EthBlocksService(blockchain, blockchainReader, mining, blockQueue, oldestStateServed = () => Some(begins))
+      new EthBlocksService(blockchain, blockchainReader, mining, blockQueue, stateFloor = () => StateFloor.From(begins))
     val result: CapabilitiesResponse = service.capabilities(CapabilitiesRequest()).unsafeRunSync().toOption.value
 
     result.state shouldEqual CapabilitiesResource(disabled = false, oldestBlock = begins, deleteStrategy = None)
@@ -697,7 +697,7 @@ class EthBlocksServiceSpec
         mining,
         blockQueue,
         pruningMode = BasicPruning(history),
-        oldestStateServed = () => Some(reached)
+        stateFloor = () => StateFloor.From(reached)
       ).capabilities(CapabilitiesRequest()).unsafeRunSync().toOption.value.state
 
     // the records end before the window does (after a sync): what they reach is reported, not head - history
@@ -717,9 +717,89 @@ class EthBlocksServiceSpec
     val head: BigInt = blockToRequest.number.value
 
     val service: EthBlocksService =
-      new EthBlocksService(blockchain, blockchainReader, mining, blockQueue, oldestStateServed = () => Some(head + 7))
+      new EthBlocksService(
+        blockchain,
+        blockchainReader,
+        mining,
+        blockQueue,
+        stateFloor = () => StateFloor.From(head + 7)
+      )
     val result: CapabilitiesResponse = service.capabilities(CapabilitiesRequest()).unsafeRunSync().toOption.value
     result.state.oldestBlock shouldEqual head + 7
+
+  // B-1217. The unified layout with no state held (before the first anchor, during a sync, after a clear) answers no
+  // state query, and reported a window all the same: 0 on an archive, head - history otherwise.
+  it should "eth_capabilities report state and stateproofs disabled when the state store holds no state" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    blockchainWriter.storeBlock(blockToRequest).commit()
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
+
+    for mode <- Seq[com.chipprbots.ethereum.db.storage.pruning.PruningMode](
+        com.chipprbots.ethereum.db.storage.pruning.ArchivePruning,
+        BasicPruning(64)
+      )
+    do
+      def answer(floor: StateFloor): CapabilitiesResponse =
+        new EthBlocksService(
+          blockchain,
+          blockchainReader,
+          mining,
+          blockQueue,
+          pruningMode = mode,
+          stateFloor = () => floor
+        )
+          .capabilities(CapabilitiesRequest())
+          .unsafeRunSync()
+          .toOption
+          .value
+      val nothingHeld: CapabilitiesResponse = answer(StateFloor.NothingHeld)
+      val unreported: CapabilitiesResponse = answer(StateFloor.Unreported)
+      withClue(s"$mode: ") {
+        nothingHeld.state shouldEqual CapabilitiesResource.Disabled
+        nothingHeld.stateproofs shouldEqual CapabilitiesResource.Disabled
+        unreported.state.disabled shouldBe false
+        // the other four are served from the block store, whatever the state store holds
+        nothingHeld.copy(state = unreported.state, stateproofs = unreported.stateproofs) shouldEqual unreported
+      }
+
+  it should "encode a disabled eth_capabilities resource as disabled and nothing else" taggedAs (UnitTest, RPCTest) in
+    new TestSetup:
+      import org.json4s.JsonAST.*
+      import org.json4s.jvalue2monadic
+      blockchainWriter.storeBlock(blockToRequest).commit()
+      bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
+      val answer: CapabilitiesResponse =
+        new EthBlocksService(
+          blockchain,
+          blockchainReader,
+          mining,
+          blockQueue,
+          stateFloor = () => StateFloor.NothingHeld
+        )
+          .capabilities(CapabilitiesRequest())
+          .unsafeRunSync()
+          .toOption
+          .value
+      val encoded: JValue = EthBlocksJsonMethodsImplicits.eth_capabilities.encodeJson(answer)
+      (encoded \ "state") shouldEqual JObject("disabled" -> JBool(true))
+      (encoded \ "stateproofs") shouldEqual JObject("disabled" -> JBool(true))
+      (encoded \ "blocks" \ "disabled") shouldEqual JBool(false)
+
+  it should "read the state floor from the state store: unreported with none, nothing held on an empty one" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in {
+    import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+    import com.chipprbots.ethereum.db.storage.AppStateStorage
+    import com.chipprbots.ethereum.db.storage.PathNodeStorage
+    import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
+    StateFloor.of(None) shouldBe StateFloor.Unreported
+    val source = EphemDataSource()
+    val empty = new PathStateStorage(new PathNodeStorage(source), new AppStateStorage(source), 8)
+    StateFloor.of(Some(empty)) shouldBe StateFloor.NothingHeld
+  }
 
   it should "compute eth_feeHistory rewards as gas-weighted percentiles of effective tips" taggedAs (
     UnitTest,
