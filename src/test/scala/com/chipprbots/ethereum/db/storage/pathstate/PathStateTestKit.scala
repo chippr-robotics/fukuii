@@ -15,6 +15,7 @@ import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
 import com.chipprbots.ethereum.db.dataSource.WriteBackDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
+import com.chipprbots.ethereum.db.storage.DatabaseFormat
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.Namespaces
@@ -99,6 +100,15 @@ object PathStateTestKit:
     Option(f.listFiles()).foreach(_.foreach(deleteRecursively))
     f.delete()
     ()
+
+  /** Stamps the datadir as this layout's, with the database's format, as its genesis does, for a spec outside this
+    * package that commits none.
+    */
+  def stampLayout(appState: AppStateStorage): Unit =
+    appState
+      .putStateLayout()
+      .and(appState.put(AppStateStorage.Keys.DatabaseFormat, DatabaseFormat.Current.toString))
+      .commit()
 
   /** Says the datadir's state began at `origin`, as a sync's hand-off says it, for a spec outside this package: a move
     * of the head may not reverse it (`ReorgRefusal.Pivot`).

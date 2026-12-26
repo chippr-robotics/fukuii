@@ -3,12 +3,14 @@ package com.chipprbots.ethereum.blockchain.checkpoint
 import org.apache.pekko.util.ByteString
 
 import org.scalatest.EitherValues
+import org.scalatest.OptionValues
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter.*
 import com.chipprbots.ethereum.domain.BlockHeaderImplicits.BlockHeaderEnc
 import com.chipprbots.ethereum.domain.BlockHeaderImplicits.toBlockHeader
+import com.chipprbots.ethereum.domain.appstate.BlockInfo
 import com.chipprbots.ethereum.rlp
 import com.chipprbots.ethereum.rlp.RLPList
 import com.chipprbots.ethereum.rlp.RLPValue
@@ -18,11 +20,11 @@ import com.chipprbots.ethereum.utils.ByteUtils
 /** The importer's refusals (spec 018 T223, data-model E.1). Each is `BadFormat` (a missing expected hash is the one
   * that is not: the archive is not at fault). A refusal of the header block or of the window comes before any write and
   * leaves the datadir as it was, byte for byte. A refusal among the nodes or the codes, or at the CRC, comes after the
-  * first node went in: on the hash layout of PR2 nothing then says the import is done (no done flag, no best block),
-  * and the import key stays, so the next start treats the datadir as an interrupted import. Clearing the rows such a
-  * refusal leaves is PR3's (T225, T291).
+  * first node went in: nothing then says the import is done (no done flag, no block of the archive), and what it wrote
+  * is cleared through the reset mark, the import key with it, which leaves a datadir at its genesis with no state, for
+  * SNAP to fill. What the next starts make of it is `CheckpointImportRetrySpec`'s.
   */
-class CheckpointV2RefusalSpec extends AnyWordSpec with Matchers with EitherValues:
+class CheckpointV2RefusalSpec extends AnyWordSpec with Matchers with EitherValues with OptionValues:
   import CheckpointV2Fixtures.*
   import CheckpointV2ImportKit.*
 
@@ -43,18 +45,23 @@ class CheckpointV2RefusalSpec extends AnyWordSpec with Matchers with EitherValue
       case BadFormat(reason) => reason
       case other             => fail(s"not BadFormat: $other")
 
-  /** The refusal, with nothing saying the import is done, and the import key left. */
+  /** The refusal, with nothing saying the import is done, and nothing left of what it wrote. */
   private def refusedAfterWrites(bytes: Array[Byte], trust: Trust = trustA): Refusal =
     val target = new Chain
     val result = importInto(target, bytes, trust)
     val app = target.storages.storages.appStateStorage
     withClue("nothing says the import is done: ") {
       app.isSnapSyncDone() shouldBe false
-      app.getBestBlockNumber() shouldBe 0
-      app.getCheckpointImportInProgress() shouldBe defined
+      app.getBestBlockInfo() shouldBe BlockInfo(trust.genesisHash, 0)
       target.reader.getChainWeightByHash(
         trust.expectedBlockHash.map(com.chipprbots.ethereum.domain.BlockHash(_)).get
       ) shouldBe None
+    }
+    withClue("nothing is left of it: ") {
+      app.getCheckpointImportInProgress() shouldBe None
+      importedRows(target) shouldBe empty
+      target.storages.storages.pathStateStorage.value.anchor shouldBe None
+      app.isStateResetPending() shouldBe false
     }
     result.left.value match
       case BadFormat(reason) => reason
@@ -255,7 +262,7 @@ class CheckpointV2RefusalSpec extends AnyWordSpec with Matchers with EitherValue
       val account = Nodes.leaf(Nodes.key("tiny"), Nodes.account(storageRoot = Nodes.hash(tiny)))
       val (whole, trust) = crafted(Nodes.hash(account), Seq(account, tiny))
       val target = imports(whole, trust)
-      target.storages.storages.nodeStorage.get(Nodes.hash(tiny)).map(_.toSeq) shouldBe Some(tiny.toSeq)
+      importedRows(target).collect { case (Some(_), rows) => rows.values.toSeq } shouldBe Seq(Seq(ByteString(tiny)))
       refusedAfterWrites(crafted(Nodes.hash(account), Seq(account))._1, trust) match
         case Assertion(n, _) => n shouldBe 5
         case other           => fail(s"not the fifth assertion: $other")

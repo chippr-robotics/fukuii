@@ -250,26 +250,6 @@ object RegularSyncItSpecUtils:
       regularSync ! SyncProtocol.Start
     }
 
-    def broadcastBlock(
-        blockNumber: Option[Int] = None
-    )(updateWorldForBlock: (BigInt, InMemoryWorldStateProxy) => InMemoryWorldStateProxy): IO[Unit] =
-      IO(blockNumber match
-        case Some(bNumber) =>
-          blockchainReader
-            .getBlockByNumber(blockchainReader.getBestBranch, bNumber)
-            .getOrElse(throw new RuntimeException(s"block by number: $bNumber doesn't exist"))
-        case None => blockchainReader.getBestBlock.get
-      ).flatMap { block =>
-        IO {
-          val currentWeight = blockchainReader
-            .getChainWeightByHash(block.hash)
-            .getOrElse(throw new RuntimeException(s"ChainWeight by hash: ${block.hash} doesn't exist"))
-          val currentWorld = getMptForBlock(block)
-          val (newBlock, newWeight, _) = createChildBlock(block, currentWeight, currentWorld)(updateWorldForBlock)
-          broadcastBlock(newBlock, newWeight)
-        }
-      }
-
     def waitForRegularSyncLoadLastBlock(blockNumber: BigInt): IO[Boolean] =
       // Scale timeout based on block number - larger syncs need more time
       // Use minimum 90 retries, but add 1 retry per 20 blocks for large syncs
@@ -280,31 +260,9 @@ object RegularSyncItSpecUtils:
         isDone
       )
 
-    def mineNewBlock(
-        plusDifficulty: BigInt = 0
-    )(updateWorldForBlock: (BigInt, InMemoryWorldStateProxy) => InMemoryWorldStateProxy): IO[Unit] = IO {
-      val block: Block = blockchainReader.getBestBlock.get
-      val currentWeight = blockchainReader
-        .getChainWeightByHash(block.hash)
-        .getOrElse(throw new RuntimeException(s"ChainWeight by hash: ${block.hash} doesn't exist"))
-      val currentWorld = getMptForBlock(block)
-      val (newBlock, _, _) =
-        createChildBlock(block, currentWeight, currentWorld, plusDifficulty)(updateWorldForBlock)
-      regularSync ! SyncProtocol.MinedBlock(newBlock)
-    }
-
-    def mineNewBlocks(delay: FiniteDuration, nBlocks: Int)(
-        updateWorldForBlock: (BigInt, InMemoryWorldStateProxy) => InMemoryWorldStateProxy
-    ): IO[Unit] =
-      if nBlocks > 0 then
-        mineNewBlock()(updateWorldForBlock)
-          .delayBy(delay)
-          .flatMap(_ => mineNewBlocks(delay, nBlocks - 1)(updateWorldForBlock))
-      else IO(())
-
     /** A child of `parent` that carries the transactions `plans` describe, signed by [[ExecutedChain.Sender]] with its
-      * next nonces, and sealed with the state root, gas used and receipts that executing it gives. Executing writes the
-      * block's state nodes into this peer's store, so the state the header names is here.
+      * next nonces, and sealed with the state root, gas used and receipts that executing it gives, as a block is built:
+      * the state is dropped, and is this peer's once the block is imported.
       */
     def sealChild(parent: Block, plans: Seq[ExecutedChain.TxPlan], beneficiary: Address): (Block, Seq[Receipt]) =
       val firstNonce = getMptForBlock(parent).getAccount(ExecutedChain.Sender).fold(BigInt(0))(_.nonce.toBigInt)
@@ -330,17 +288,19 @@ object RegularSyncItSpecUtils:
         gasUsed = GasAmount.Zero
       )
       val unsealed = Block(template, BlockBody(txs, Nil))
-      blockExecution.executeBlockNoValidation(unsealed) match
-        case Right((receipts, gasUsed, stateRoot)) =>
+      blockExecution.executeForProposer(unsealed) match
+        case Right(built) =>
           (
-            unsealed.copy(header = template.copy(stateRoot = TrieRoot(stateRoot), gasUsed = GasAmount(gasUsed))),
-            receipts
+            unsealed.copy(header =
+              template.copy(stateRoot = TrieRoot(built.worldState.stateRootHash), gasUsed = GasAmount(built.gasUsed))
+            ),
+            built.receipts
           )
         case Left(error) =>
           throw new IllegalStateException(s"$peerName could not execute its own block ${template.number}: $error")
 
-    /** Extends this peer's chain to block `n` with executed blocks (see [[sealChild]]), saving and broadcasting each.
-      * `plansFor` gives the transactions of the block with the number it is given.
+    /** Extends this peer's chain to block `n` with executed blocks (see [[sealChild]]), importing and broadcasting
+      * each. `plansFor` gives the transactions of the block with the number it is given.
       */
     def importExecutedBlocksUntil(n: BigInt, beneficiary: Address = ExecutedChain.Miner)(
         plansFor: BigInt => Seq[ExecutedChain.TxPlan]
@@ -350,16 +310,18 @@ object RegularSyncItSpecUtils:
         else
           IO {
             val weight = blockchainReader.getChainWeightByHash(best.hash).get
-            val (child, receipts) = sealChild(best, plansFor(best.number.value + 1), beneficiary)
-            val childWeight = weight.increase(child.header)
-            blockchainWriter.save(child, receipts, childWeight, saveAsBestBlock = true)
-            broadcastBlock(child, childWeight)
+            val (child, _) = sealChild(best, plansFor(best.number.value + 1), beneficiary)
+            blockExecution.executeAndValidateBlocks(List(child), weight, adoptEachBlock = true) match
+              case (List(imported), None) => broadcastBlock(child, imported.weight)
+              case (_, error) =>
+                throw new IllegalStateException(s"$peerName could not import its own block ${child.number}: $error")
           }.flatMap(_ => importExecutedBlocksUntil(n, beneficiary)(plansFor))
       }
 
     /** Extends this peer's chain by one executed block whose header `forge` then alters, and saves and broadcasts it as
       * the best block. The block's own transactions run as in [[sealChild]], so the peer that gets it executes them,
-      * and gets a state root and gas used that differ from what `forge` left in the header.
+      * and gets a state root and gas used that differ from what `forge` left in the header. This peer has the block's
+      * records and not its state: no state has the root the header names.
       */
     def importForgedBlock(plans: Seq[ExecutedChain.TxPlan], beneficiary: Address = ExecutedChain.Miner)(
         forge: BlockHeader => BlockHeader
@@ -370,7 +332,7 @@ object RegularSyncItSpecUtils:
         val (honest, receipts) = sealChild(best, plans, beneficiary)
         val forged = honest.copy(header = forge(honest.header))
         val forgedWeight = weight.increase(forged.header)
-        blockchainWriter.save(forged, receipts, forgedWeight, saveAsBestBlock = true)
+        blockchainWriter.saveBatch(forged, receipts, forgedWeight, saveAsBestBlock = true).commit()
         broadcastBlock(forged, forgedWeight)
         forged
       }
@@ -397,27 +359,6 @@ object RegularSyncItSpecUtils:
 
     private def broadcastBlock(block: Block, weight: ChainWeight) =
       broadcasterActor ! BroadcastBlock(BlockToBroadcast(block, weight))
-
-    private def createChildBlock(
-        parent: Block,
-        parentWeight: ChainWeight,
-        parentWorld: InMemoryWorldStateProxy,
-        plusDifficulty: BigInt = 0
-    )(
-        updateWorldForBlock: (BigInt, InMemoryWorldStateProxy) => InMemoryWorldStateProxy
-    ): (Block, ChainWeight, InMemoryWorldStateProxy) =
-      val newBlockNumber = parent.header.number + 1
-      val newWorld = updateWorldForBlock(newBlockNumber.value, parentWorld)
-      val newBlock = parent.copy(header =
-        parent.header.copy(
-          parentHash = parent.header.hash,
-          number = newBlockNumber,
-          stateRoot = TrieRoot(newWorld.stateRootHash),
-          difficulty = Difficulty(plusDifficulty) + parent.header.difficulty
-        )
-      )
-      val newWeight = parentWeight.increase(newBlock.header)
-      (newBlock, newWeight, parentWorld)
 
   /** What the executed-block builders of [[FakePeer]] need: one sender, whose key the tests hold, and one miner. The
     * sender is funded by mining to it, so its transactions start at block 2.

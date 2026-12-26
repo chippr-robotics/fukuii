@@ -15,9 +15,9 @@ import com.chipprbots.ethereum.metrics.MetricsConfig
 import com.chipprbots.ethereum.network.discovery.Node
 import com.chipprbots.ethereum.network.p2p.messages.Capability
 import com.chipprbots.ethereum.sync.util.HandshakeItSpecSupport
+import com.chipprbots.ethereum.sync.util.RegularSyncItSpecUtils.ExecutedChain.NoTransactions
 import com.chipprbots.ethereum.sync.util.RegularSyncItSpecUtils.FakePeer
 import com.chipprbots.ethereum.sync.util.SilentTcpServer
-import com.chipprbots.ethereum.sync.util.SyncCommonItSpec.IdentityUpdate
 import com.chipprbots.ethereum.sync.util.SyncCommonItSpecUtils.FakePeerCustomConfig
 import com.chipprbots.ethereum.sync.util.SyncCommonItSpecUtils.retryUntilWithDelay
 import com.chipprbots.ethereum.testing.Tags.*
@@ -134,8 +134,8 @@ class E2EHandshakeSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll
       ) { case (peer1, peer2) =>
         for
           // Import some blocks to create different chain states
-          _ <- peer1.importBlocksUntil(100)(IdentityUpdate)
-          _ <- peer2.importBlocksUntil(50)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(100)(NoTransactions)
+          _ <- peer2.importExecutedBlocksUntil(50)(NoTransactions)
 
           // The chains as they stand at the handshake: nothing syncs before it is done
           best1 = peer1.blockchainReader.getBestBlock.get
@@ -307,7 +307,7 @@ class E2EHandshakeSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll
           _ <- peer2.startRegularSync()
           held <- dialAndAwaitHandshake(peer2, peer1)
           // The connection made by the handshake carries what happens after it: blocks that peer1 imports now reach peer2
-          _ <- peer1.importBlocksUntil(blockNumber)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(blockNumber)(NoTransactions)
           synced <- peer2.waitForRegularSyncLoadLastBlock(blockNumber)
           stillHeld2 <- peer2.waitForHandshakedPeers(1)
           stillHeld1 <- peer1.waitForHandshakedPeers(1)
@@ -329,8 +329,8 @@ class E2EHandshakeSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll
       ) { case (peer1, peer2) =>
         for
           // Create chains with different heights
-          _ <- peer1.importBlocksUntil(200)(IdentityUpdate)
-          _ <- peer2.importBlocksUntil(50)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(200)(NoTransactions)
+          _ <- peer2.importExecutedBlocksUntil(50)(NoTransactions)
 
           _ <- dialAndAwaitHandshake(peer2, peer1)
           infoOfPeer1 <- singlePeerInfo(peer2)
@@ -348,7 +348,7 @@ class E2EHandshakeSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll
       ) { case (peer1, peer2) =>
         for
           // Peer1 has blocks, peer2 is at genesis
-          _ <- peer1.importBlocksUntil(100)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(100)(NoTransactions)
           peer2AtStart = peer2.blockchainReader.getBestBlockNumber
 
           _ <- peer1.startRegularSync()
@@ -370,7 +370,7 @@ class E2EHandshakeSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll
         FakePeer.start2FakePeersRes()
       ) { case (peer1, peer2) =>
         for
-          _ <- peer1.importBlocksUntil(150)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(150)(NoTransactions)
 
           _ <- dialAndAwaitHandshake(peer2, peer1)
           infoOfPeer1 <- singlePeerInfo(peer2)
@@ -425,7 +425,7 @@ class E2EHandshakeSpec extends FreeSpecBase with Matchers with BeforeAndAfterAll
       ) { case (peer1, peer2, peer3) =>
         val blockNumber = 300
         for
-          _ <- peer1.importBlocksUntil(blockNumber)(IdentityUpdate)
+          _ <- peer1.importExecutedBlocksUntil(blockNumber)(NoTransactions)
 
           _ <- peer1.startRegularSync()
           _ <- peer2.startRegularSync()

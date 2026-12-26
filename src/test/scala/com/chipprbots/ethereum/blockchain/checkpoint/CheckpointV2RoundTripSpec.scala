@@ -72,8 +72,8 @@ class CheckpointV2RoundTripSpec extends AnyWordSpec with Matchers with EitherVal
         target,
         bytes,
         trust,
-        sink = Some { n =>
-          val s = new RecordingSink(target, n); sink = Some(s); s
+        sink = Some { _ =>
+          val s = new RecordingSink(target); sink = Some(s); s
         }
       ).value
     val placed = sink.get
@@ -84,7 +84,7 @@ class CheckpointV2RoundTripSpec extends AnyWordSpec with Matchers with EitherVal
       placed.placed.size shouldBe expected.values.map(_.size).sum
       result.nodesImported shouldBe placed.placed.size
     }
-    withClue("the target holds the same state, root for root: ")(positionsOf(target, root) shouldBe expected)
+    withClue("the target holds the same state, root for root: ")(importedRows(target) shouldBe expected)
     withClue("and exports it again, byte for byte: ")(
       target.exportBytes(exporter(target), tip.number.value).value shouldBe bytes
     )
@@ -152,7 +152,7 @@ class CheckpointV2RoundTripSpec extends AnyWordSpec with Matchers with EitherVal
           val golden = CheckpointV2GoldenStreamSpec.golden(name)
           val target = new Chain
           importInto(target, golden, trust).value
-          positionsOf(target, tip.stateRoot.value) shouldBe positionsOf(source, tip.stateRoot.value)
+          importedRows(target) shouldBe positionsOf(source, tip.stateRoot.value)
           target.exportBytes(exporter(target), tip.number.value).value shouldBe golden
         }
       }

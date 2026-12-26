@@ -863,7 +863,7 @@ object PendingTransactionsManagerBuilder:
               peerEventBus,
               pendingTxTopic,
               blockchainReader,
-              storagesInstance.storages.stateStorage,
+              readsState = true,
               txGossipGate = txGossipGate,
               codeByHash = hash => storagesInstance.storages.evmCodeStorage.get(hash.value),
               framePrefixSimulator = Some(

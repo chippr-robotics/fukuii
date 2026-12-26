@@ -18,8 +18,7 @@ class Mordor35554StorageRootSpec extends AnyFunSuite:
     val value: BigInt = BigInt("f7f04e1052c6a30f651b07bb8f6bedf4844137f5", 16)
 
     val dataSource = EphemDataSource()
-    val (stateStorage, _, _) = StateStorage.createTestStateStorage(dataSource)
-    val mptStorage = stateStorage.getBackingStorage(0)
+    val mptStorage = StateStorage.getReadOnlyStorage(dataSource)
 
     val storageTrie = EthereumUInt256Mpt.storageMpt(Account.EmptyStorageRootHash.value, mptStorage)
     val updated = storageTrie.put(key, value)

@@ -30,7 +30,6 @@ import com.chipprbots.ethereum.crypto.ECDSASignature
 import com.chipprbots.ethereum.crypto.KzgTestSetup
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostOlympia
 import com.chipprbots.ethereum.ledger.FramePrefixSimulator
@@ -505,7 +504,7 @@ class FramePoolValidationCostBenchmark extends AnyFlatSpec with Matchers:
   /** A Hash-keyed head state over an in-memory store holding `wallets` (address, code), the helpers, and nothing else.
     */
   final private class Head(wallets: Seq[(Address, ByteString)]):
-    private val stateStorage = StateStorage.createTestStateStorage(EphemDataSource())._1
+    private val states = new StatesByHash
     private val codeStorage = new EvmCodeStorage(EphemDataSource())
     private val rich = UInt256(BigInt(10).pow(24))
 
@@ -521,7 +520,7 @@ class FramePoolValidationCostBenchmark extends AnyFlatSpec with Matchers:
 
     private val root = accounts
       .foldLeft(
-        MerklePatriciaTrie[Array[Byte], Account](stateStorage.getBackingStorage(0))(using
+        MerklePatriciaTrie[Array[Byte], Account](states.storage)(using
           defaultByteArraySerializable,
           Account.accountSerializer
         )
@@ -529,7 +528,7 @@ class FramePoolValidationCostBenchmark extends AnyFlatSpec with Matchers:
       .getRootHash
 
     val header: BlockHeader = ethHead.copy(stateRoot = TrieRoot(ByteString(root)))
-    val reader: BlockchainReader = new BlockchainReader(null, null, null, stateStorage, null, null, null, null)
+    val reader: BlockchainReader = new ReaderOfStates(states)
     val simulator = new FramePrefixSimulator(reader, codeStorage)
 
   "a traced prefix simulation" should "be timed for a wallet that approves and for wallets that burn MAX_VERIFY_GAS" taggedAs (

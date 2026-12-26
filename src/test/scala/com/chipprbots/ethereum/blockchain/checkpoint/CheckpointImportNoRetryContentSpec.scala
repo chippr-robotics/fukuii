@@ -11,7 +11,6 @@ import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter.*
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointUnifiedKit.*
-import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointV2ImportKit.importInto
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointV2ImportKit.trustOf
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.testing.Tags.UnitTest
@@ -29,7 +28,6 @@ class CheckpointImportNoRetryContentSpec extends AnyWordSpec with Matchers with 
   private val trustA = trustOf(chainA, 61, tipA)
   private val genesisA = chainA.reader.genesisHeader
   private val tipRef = BlockRef(tipA.hash.value, tipA.number.value, tipA.stateRoot.value)
-  private val idA: ByteString = CheckpointArchive.archiveIdOf(decode(bytesA)._1)
 
   private def fresh(): Datadir =
     val d = new Datadir(new Faulty, genesisA)
@@ -117,27 +115,6 @@ class CheckpointImportNoRetryContentSpec extends AnyWordSpec with Matchers with 
       refusal(importerOn(fresh(), trustA, new FailingStream(bytesA, bytesA.length - 40))) shouldBe
         Decode(CheckpointArchive.ReadFailed("Nodes section: read failed"))
     }
-
-    "leave the key nameless on the hash layout, so that the next start does not record it as a killed import" taggedAs UnitTest in {
-      Seq(
-        ("truncation", truncatedAmongEntries, trustA),
-        ("CRC", badCrc, trustA)
-      ).foreach { (what, bytes, trust) =>
-        withClue(s"$what: ") {
-          val target = new Chain
-          val app = target.storages.storages.appStateStorage
-          importInto(target, bytes, trust).left.value shouldBe a[BadFormat]
-          app.getRefusedCheckpointArchives() shouldBe empty
-          app.getCheckpointImportInProgress() shouldBe defined
-          app.getCheckpointImportArchive() shouldBe None
-          CheckpointImporter.recoverInterrupted(app, None) shouldBe true
-          app.getRefusedCheckpointArchives() shouldBe empty
-          // the same archive, whole, is imported with no flag
-          importInto(target, bytesA, trustA).value.blockNumber shouldBe tipA.number.value
-          app.isSnapSyncDone() shouldBe true
-        }
-      }
-    }
   }
 
   "A content fault" should {
@@ -161,14 +138,6 @@ class CheckpointImportNoRetryContentSpec extends AnyWordSpec with Matchers with 
       recorded("another chain's id", bytesA, trustA.copy(chainId = 62))
       recorded("another genesis", bytesA, trustA.copy(genesisHash = ByteString(Array.fill[Byte](32)(7))))
       recorded("a window that does not chain", CheckpointV2GoldenStreamSpec.golden("c"), trustA)
-    }
-
-    "be recorded on the hash layout too" taggedAs UnitTest in {
-      val target = new Chain
-      val app = target.storages.storages.appStateStorage
-      importInto(target, badNode, trustA).left.value shouldBe a[BadFormat]
-      app.getRefusedCheckpointArchives() shouldBe Seq(idA)
-      importInto(target, bytesA, trustA).left.value shouldBe AlreadyRefused(idA)
     }
 
     "be told from a fault of the transport by the refusal itself, for every refusal" taggedAs UnitTest in {

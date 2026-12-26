@@ -35,6 +35,7 @@ import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.GasAmount
 import com.chipprbots.ethereum.domain.GasPrice
 import com.chipprbots.ethereum.domain.LegacyTransaction
+import com.chipprbots.ethereum.domain.ReaderOfStates
 import com.chipprbots.ethereum.domain.SignedTransaction
 import com.chipprbots.ethereum.domain.SignedTransactionWithSender
 import com.chipprbots.ethereum.domain.Transaction
@@ -2620,7 +2621,6 @@ class PendingTransactionsManagerSpec
         peerMessageBus.ref,
         pendingTxTopic,
         blockchainReader = readerAtHead,
-        stateStorage = null,
         chainConfig = chainConfig
       ),
       s"ptm-test-at-head-${java.util.UUID.randomUUID()}"
@@ -2686,17 +2686,13 @@ class PendingTransactionsManagerSpec
         )
       )
 
-    private val stateStorage =
-      com.chipprbots.ethereum.db.storage.StateStorage
-        .createTestStateStorage(com.chipprbots.ethereum.db.dataSource.EphemDataSource())
-        ._1
+    private val states = new com.chipprbots.ethereum.domain.StatesByHash
     private val stateRoot: Array[Byte] =
       import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
       import MerklePatriciaTrie.defaultByteArraySerializable
       state
         .foldLeft(
-          MerklePatriciaTrie[Array[Byte], com.chipprbots.ethereum.domain.Account](stateStorage.getBackingStorage(0))(
-            using
+          MerklePatriciaTrie[Array[Byte], com.chipprbots.ethereum.domain.Account](states.storage)(using
             defaultByteArraySerializable,
             com.chipprbots.ethereum.domain.Account.accountSerializer
           )
@@ -2722,7 +2718,7 @@ class PendingTransactionsManagerSpec
     )
 
     private val readerAtHead: BlockchainReader =
-      new BlockchainReader(null, null, null, stateStorage, null, null, null, null):
+      new ReaderOfStates(states):
         override def getBestBlockHeader: Option[com.chipprbots.ethereum.domain.BlockHeader] = Some(head.header)
         override def getBestBlock: Option[Block] = Some(head)
 
@@ -2734,7 +2730,7 @@ class PendingTransactionsManagerSpec
         peerMessageBus.ref,
         pendingTxTopic,
         blockchainReader = readerAtHead,
-        stateStorage = if state.isEmpty then null else stateStorage,
+        readsState = state.nonEmpty,
         chainConfig = chainConfig,
         clock = clock,
         peerSidecarCheck = Some { (tx, sidecar, at) =>
@@ -2798,7 +2794,6 @@ class PendingTransactionsManagerSpec
         peerMessageBus.ref,
         pendingTxTopic,
         blockchainReader = fakeBlockchainReader,
-        stateStorage = null,
         chainConfig = chainConfig
       ),
       s"ptm-test-basefee-${java.util.UUID.randomUUID()}"

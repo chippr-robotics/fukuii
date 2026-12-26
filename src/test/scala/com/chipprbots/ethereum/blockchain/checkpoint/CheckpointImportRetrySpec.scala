@@ -9,9 +9,10 @@ import org.scalatest.wordspec.AnyWordSpec
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter.AlreadyRefused
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointImporter.BadFormat
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointUnifiedKit.*
-import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointV2ImportKit.importInto
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointV2ImportKit.positionsOf
 import com.chipprbots.ethereum.blockchain.checkpoint.CheckpointV2ImportKit.trustOf
+import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant
+import com.chipprbots.ethereum.blockchain.sync.snap.heal.HealInvariant.AtSnapStart
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.domain.appstate.BlockInfo
@@ -69,6 +70,24 @@ class CheckpointImportRetrySpec extends AnyWordSpec with Matchers with EitherVal
       d.appState.getBestBlockInfo() shouldBe BlockInfo(d.genesisRef.hash, 0)
     }
 
+    "leave a datadir a SNAP start takes for an empty one, and not for an interrupted import" taggedAs UnitTest in {
+      val d = fresh()
+      // as the genesis write says it on a node
+      d.appState.markDatadirCreatedUnderInvariant().commit()
+      d.importBytes(badCrc, trustA).left.value shouldBe a[BadFormat]
+      val rowsAtStart = d.rows.isEmpty
+      HealInvariant.atSnapStart(d.appState, Some(d.rows), canHold = true) shouldBe AtSnapStart.StampedEmpty
+      withClue("the stamp vouches for no row of the import: ")(rowsAtStart shouldBe true)
+      d.appState.getSnapCodeScanOwed() shouldBe None
+
+      // where the import was killed and not refused, its rows and its key are there: that is not an empty datadir
+      val killed = fresh()
+      killed.appState.markDatadirCreatedUnderInvariant().commit()
+      killed.appState.beginCheckpointImport(tipA.stateRoot.value, 1L, Some(idA)).commit()
+      killed.rows.writeAccountNode(Array[Byte](4), Array[Byte](1, 2, 3))
+      HealInvariant.atSnapStart(killed.appState, Some(killed.rows), canHold = true) shouldBe a[AtSnapStart.PreInvariant]
+    }
+
     "not be imported again on a restart, and a SNAP run in progress is not wiped" taggedAs UnitTest in {
       val d = fresh()
       d.importBytes(badCrc, trustA).isLeft shouldBe true
@@ -123,16 +142,6 @@ class CheckpointImportRetrySpec extends AnyWordSpec with Matchers with EitherVal
       d.state.anchor.map(_.number) shouldBe Some(tipB.number.value)
       d.appState.getRefusedCheckpointArchives() shouldBe Seq(idA)
     }
-
-    "be recorded on the hash layout too, and not retried there" taggedAs UnitTest in {
-      val (source, tip) = streamAChain()
-      val target = new Chain
-      val trust = trustOf(source, 61, tip)
-      importInto(target, badCrc, trust).left.value shouldBe a[BadFormat]
-      target.storages.storages.appStateStorage.getRefusedCheckpointArchives() shouldBe Seq(idA)
-      importInto(target, bytesA, trust).left.value shouldBe AlreadyRefused(idA)
-      target.storages.storages.appStateStorage.isSnapSyncDone() shouldBe false
-    }
   }
 
   "A killed import" should {
@@ -164,15 +173,6 @@ class CheckpointImportRetrySpec extends AnyWordSpec with Matchers with EitherVal
       // a second start finds nothing to do
       CheckpointImporter.recoverInterrupted(restarted.appState, Some(restarted.target)) shouldBe false
       restarted.importBytes(bytesA, trustA).left.value shouldBe AlreadyRefused(idA)
-    }
-
-    "keep its key naming the archive on the hash layout, and record it" taggedAs UnitTest in {
-      val target = new Chain
-      val s = target.storages.storages
-      s.appStateStorage.beginCheckpointImport(ByteString(Array.fill[Byte](32)(1)), 5L, Some(idA)).commitSync()
-      CheckpointImporter.recoverInterrupted(s.appStateStorage, None) shouldBe true
-      s.appStateStorage.getRefusedCheckpointArchives() shouldBe Seq(idA)
-      s.appStateStorage.getCheckpointImportInProgress() shouldBe defined
     }
 
     "record nothing when the key is one an earlier release wrote, which names no archive" taggedAs UnitTest in {

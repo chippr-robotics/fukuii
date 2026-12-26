@@ -12,22 +12,22 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.crypto.kec256
-import com.chipprbots.ethereum.db.components.HashLayoutStorages
-import com.chipprbots.ethereum.db.components.Storages
+import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
-import com.chipprbots.ethereum.db.storage.ReferenceCountedStateStorage
+import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.StagedBlockState
-import com.chipprbots.ethereum.db.storage.pruning.BasicPruning
-import com.chipprbots.ethereum.db.storage.pruning.PruningMode
+import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
+import com.chipprbots.ethereum.db.storage.pathstate.GenesisLayer
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.mpt.*
-import com.chipprbots.ethereum.nodebuilder.PruningConfigBuilder
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
 /** The Engine API's `newPayload` (`executeAndValidateBlockFull`) and the regular-sync importer
-  * (`executeAndValidateBlocks`) racing on the SAME block hash, against a real reference-counted state storage: exactly
-  * one execution and one commit, and both callers get the correct result.
+  * (`executeAndValidateBlocks`) racing on the SAME block hash, against the real state storage: exactly one execution
+  * and one commit, and both callers get the correct result.
   *
   * Deterministic: the first execution parks on a latch; the second caller is started only after the first is inside,
   * and the test waits (by thread state, never by sleeping) until it is either parked behind the first (the gate) or has
@@ -35,52 +35,34 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   */
 class BlockImportGateSpec extends AnyFlatSpec with Matchers:
 
-  private val history = 4
   private def key(i: Int): ByteString = kec256(ByteString(s"k$i"))
   private def value(tag: String): ByteString = ByteString(s"$tag-padding-to-force-a-hashed-leaf-node-xxxxxxxx")
 
+  private def write(root: ByteString, on: MptStorage, slot: Int, tag: String): ByteString =
+    ByteString(
+      MerklePatriciaTrie[ByteString, ByteString](root.toArray, on.forOwner(None)).put(key(slot), value(tag)).getRootHash
+    )
+
+  private def genesisState(on: MptStorage): ByteString =
+    (0 until 20).foldLeft(ByteString(MerklePatriciaTrie.EmptyRootHash))((root, i) => write(root, on, i, s"g$i"))
+
+  // the genesis and the one block every case executes, which replaces a slot: its root is worked out beside the node
+  private val (genesis, theBlock) =
+    val scratch = StateStorage.getReadOnlyStorage(EphemDataSource())
+    val header = BlockHelpers.genesis.header.copy(stateRoot = TrieRoot(genesisState(scratch)))
+    val first = BlockHelpers.genesis.copy(header = header)
+    val child = BlockHelpers.generateBlock(first)
+    val root = TrieRoot(write(header.stateRoot.value, scratch, 0, "b1"))
+    (first, child.copy(header = child.header.copy(stateRoot = root)))
+
   class Setup extends EphemBlockchainTestSetup:
-    trait BasicPruningBuilder extends PruningConfigBuilder with com.chipprbots.ethereum.TestInstanceConfigProvider:
-      override val pruningMode: PruningMode = BasicPruning(history)
-
-    val ds: EphemDataSource = EphemDataSource()
-    trait EphemDataSourceComponent extends com.chipprbots.ethereum.db.components.DataSourceComponent:
-      val dataSource: EphemDataSource = ds
-
-    val comp: EphemDataSourceComponent & BasicPruningBuilder & Storages.DefaultStorages =
-      new EphemDataSourceComponent
-        with BasicPruningBuilder
-        with HashLayoutStorages
-        with com.chipprbots.ethereum.TestInstanceConfigProvider
-    val bs = comp.storages
-    bs.appStateStorage.markRefCountsExact().commit() // #1692: a fresh datadir, as the genesis load stamps it
-    val reader: BlockchainReader = BlockchainReader(bs)
-    val writer: BlockchainWriter = BlockchainWriter(bs)
-    val stateStorage = new ReferenceCountedStateStorage(bs.nodeStorage, history, nodesMayBeDeleted = () => true)
-    val chain: BlockchainImpl = new BlockchainImpl(
-      bs.blockHeadersStorage,
-      bs.blockBodiesStorage,
-      bs.blockNumberMappingStorage,
-      bs.receiptStorage,
-      bs.chainWeightStorage,
-      bs.transactionMappingStorage,
-      bs.appStateStorage,
-      stateStorage,
-      reader
-    )
-
-    val genesisRoot: ByteString =
-      val trie = (0 until 20).foldLeft(MerklePatriciaTrie[ByteString, ByteString](stateStorage.getBackingStorage(0))) {
-        (t, i) => t.put(key(i), value(s"g$i"))
-      }
-      ByteString(trie.getRootHash)
-    writer.save(
-      BlockHelpers.genesis,
-      Nil,
-      ChainWeight.zero.increase(BlockHelpers.genesis.header),
-      saveAsBestBlock = true
-    )
-    val block: Block = BlockHelpers.generateChain(1, BlockHelpers.genesis).head
+    val block: Block = theBlock
+    val state: PathStateStorage = storagesInstance.storages.pathStateStorage.get
+    val layer: GenesisLayer = state.genesisLayer()
+    genesisState(layer.storage): Unit
+    val records: DataSourceBatchUpdate =
+      blockchainWriter.saveBatch(genesis, Nil, ChainWeight.zero.increase(genesis.header), saveAsBestBlock = true)
+    state.commitGenesis(layer, BlockRef(genesis.hash.value, 0, genesis.header.stateRoot.value), Some(records))
 
     val executions = new AtomicInteger(0)
 
@@ -88,7 +70,15 @@ class BlockImportGateSpec extends AnyFlatSpec with Matchers:
     val firstInside = new CountDownLatch(1)
     val release = new CountDownLatch(1)
 
-    class GatedExecution extends BlockExecution(chain, reader, writer, bs.evmCodeStorage, null, null):
+    class GatedExecution
+        extends BlockExecution(
+          blockchain,
+          blockchainReader,
+          blockchainWriter,
+          storagesInstance.storages.evmCodeStorage,
+          null,
+          null
+        ):
       override protected[ledger] def executeAndValidateStaged(
           b: Block,
           alreadyValidated: Boolean,
@@ -97,8 +87,7 @@ class BlockImportGateSpec extends AnyFlatSpec with Matchers:
           blockchainConfig: BlockchainConfig
       ): Either[BlockExecutionError, (Seq[Receipt], Seq[ByteString], Option[BlockAccessList])] =
         val nth = executions.incrementAndGet()
-        // replaces a slot: the old leaf's count goes down, the new one's up, in this block's own writes
-        MerklePatriciaTrie[ByteString, ByteString](genesisRoot.toArray, staged.storage).put(key(0), value("b1"))
+        write(genesis.header.stateRoot.value, staged.storage, 0, "b1")
         if nth == 1 then
           firstInside.countDown()
           release.await(30, TimeUnit.SECONDS) shouldBe true
@@ -106,10 +95,16 @@ class BlockImportGateSpec extends AnyFlatSpec with Matchers:
 
     val execution = new GatedExecution
 
-    def dbContent: Map[Seq[Byte], Seq[Byte]] =
-      ds.storage.map { case (k, v) => k.array().toSeq -> v.toSeq }.toMap
-
-    def refCounts: Seq[Int] = com.chipprbots.ethereum.db.storage.RefCountInspector.refCounts(ds)
+    /** The block's state is kept beside the head's, once, and reads as the block left it. */
+    def stateCommittedOnce(): Unit =
+      state.overlayUsage.layers shouldBe 1
+      state.holdsLayer(BlockRef(block.hash.value, 1, block.header.stateRoot.value)) shouldBe true
+      val trie = MerklePatriciaTrie[ByteString, ByteString](
+        block.header.stateRoot.value.toArray,
+        blockchainReader.stateAt(block.header).forOwner(None)
+      )
+      (0 until 20).map(i => trie.get(key(i))) shouldBe
+        (0 until 20).map(i => Some(value(if i == 0 then "b1" else s"g$i")))
 
   private def parkedOrFinished(t: Thread): Boolean =
     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
@@ -140,13 +135,7 @@ class BlockImportGateSpec extends AnyFlatSpec with Matchers:
   private def engine(s: Setup)(implicit c: BlockchainConfig) =
     s.execution.executeAndValidateBlockFull(s.block, alreadyValidated = true)
   private def importer(s: Setup)(implicit c: BlockchainConfig) =
-    s.execution.executeAndValidateBlocks(List(s.block), ChainWeight.zero.increase(BlockHelpers.genesis.header))
-
-  private def reference(run: Setup => Any): Setup =
-    val s = new Setup
-    s.release.countDown()
-    run(s)
-    s
+    s.execution.executeAndValidateBlocks(List(s.block), ChainWeight.zero.increase(genesis.header))
 
   "Block execution" should "run and commit once when Engine newPayload and the importer race on the same hash (engine first)" taggedAs (
     UnitTest,
@@ -156,11 +145,7 @@ class BlockImportGateSpec extends AnyFlatSpec with Matchers:
     given BlockchainConfig = blockchainConfig
     val (s, r1, r2) = race(engine(_), importer(_))
     s.executions.get() shouldBe 1
-    val single: Setup = reference(engine(_))
-    s.refCounts.min shouldBe 0
-    s.refCounts.max shouldBe 1
-    // the same state a single execution leaves (the importer additionally stores its block records)
-    s.refCounts.sorted shouldBe single.refCounts.sorted
+    s.stateCommittedOnce()
     val Right((receipts, requests, _)) = r1: @unchecked
     val (blocks, error) = r2.asInstanceOf[(List[BlockData], Option[BlockExecutionError])]
     error shouldBe None
@@ -168,7 +153,7 @@ class BlockImportGateSpec extends AnyFlatSpec with Matchers:
     // the importer got the engine's result (receipts and requests are not recomputed)
     blocks.head.receipts shouldBe receipts
     requests shouldBe Seq(ByteString("requests"))
-    s.reader.getBlockByHash(s.block.hash) shouldBe defined
+    s.blockchainReader.getBlockByHash(s.block.hash) shouldBe defined
 
   it should "run and commit once when the importer is first and Engine newPayload arrives while it executes" taggedAs (
     UnitTest,
@@ -177,14 +162,13 @@ class BlockImportGateSpec extends AnyFlatSpec with Matchers:
     given BlockchainConfig = blockchainConfig
     val (s, r1, r2) = race(importer(_), engine(_))
     s.executions.get() shouldBe 1
-    s.refCounts.min shouldBe 0
-    s.refCounts.max shouldBe 1
+    s.stateCommittedOnce()
     r1.asInstanceOf[(List[BlockData], Option[BlockExecutionError])]._2 shouldBe None
     // the engine caller still gets the requests the one execution derived
     val Right((_, requests, _)) = r2: @unchecked
     requests shouldBe Seq(ByteString("requests"))
 
-  it should "execute again after the block's state was undone (reorg, #1471): the gate reuses nothing stale" taggedAs (
+  it should "execute again after the block's state was dropped (#1471): the gate reuses nothing stale" taggedAs (
     UnitTest,
     DatabaseTest
   ) in new Setup:
@@ -192,11 +176,10 @@ class BlockImportGateSpec extends AnyFlatSpec with Matchers:
     release.countDown()
     execution.executeAndValidateBlockFull(block, alreadyValidated = true).isRight shouldBe true
     executions.get() shouldBe 1
-    // a second attempt while the block is still applied reuses it
+    // a second attempt while the block's state is still held reuses it
     execution.executeAndValidateBlockFull(block, alreadyValidated = true).isRight shouldBe true
     executions.get() shouldBe 1
-    chain.abandonBlockStates(Seq((block.header.number.value, block.header.hash.value)))
+    blockchainWriter.dropForwardLayer(block.hash.value)
     execution.executeAndValidateBlockFull(block, alreadyValidated = true).isRight shouldBe true
     executions.get() shouldBe 2
-    refCounts.min shouldBe 0
-    refCounts.max shouldBe 1
+    stateCommittedOnce()
