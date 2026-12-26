@@ -17,7 +17,7 @@ import com.chipprbots.ethereum.testing.Tags.*
 
 /** Unit tests for PathTrackingLeafWalkVisitor, with and without the keys it tracks.
   *
-  * Both visitors are used by the SNAP healing layer (BytecodeRecoveryActor and StorageRecoveryActor) to walk the state
+  * Both visitors are used by the SNAP healing layer (the recovery scan) to walk the state
   * trie and find missing nodes. They have zero existing tests despite being on the critical path for SNAP sync
   * correctness.
   *
@@ -225,7 +225,7 @@ class MptVisitorSpec extends AnyFunSuite with ScalaCheckPropertyChecks:
     }
   }
 
-  // spec 022 T050a: the default is what StorageRecoveryActor's walk relies on, and the callback is the combined scan's.
+  // spec 022 T050a: the default ends the walk, and the callback is the combined scan's.
   private def spreadWithHole(): (Array[Byte], MptStorage, ByteString) =
     val nodes = new NodeStorage(EphemDataSource())
     val storage = StateStorage.mptStorageFromNodeStorage(nodes)

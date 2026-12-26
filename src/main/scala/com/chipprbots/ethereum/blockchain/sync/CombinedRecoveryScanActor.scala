@@ -21,7 +21,7 @@ import com.chipprbots.ethereum.db.storage.pathstate.PositionRepairs
   * trie (checking both bytecode and storage per account), then emits both gap sets to the parent `SyncController` via
   * [[CombinedRecoveryScanActor.CombinedScanComplete]] and stops. The controller drives the downloads from there.
   *
-  * Replaces the two legacy single-threaded full-trie walks (`BytecodeRecoveryActor` + `StorageRecoveryActor` scan
+  * Replaces the two legacy single-threaded full-trie walks (the bytecode and the storage recovery's scan
   * phases). The scan is read-only and runs on a bounded pool, so it doesn't block the actor; the result is piped back
   * through `pipeToSelf`.
   *

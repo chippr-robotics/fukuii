@@ -1265,8 +1265,7 @@ TOTAL_KEY = "storage_refs.total"
 
 # The actor and protocol types on staging whose names contain `Storage`/`Store` but are not stores (enumerated
 # 2026-10-11 from the class/object/trait definitions in src/main). Nothing else is exempt: a `FooStorageWorker` or an
-# `ImmutableStorageActor` is flagged by Rule 1 and counted by STORAGE_REF_RE. `StorageRecoveryActor` (blockchain/sync)
-# is deliberately not listed: it does storage recovery, and no module file references it today. Adding a name here is a
+# `ImmutableStorageActor` is flagged by Rule 1 and counted by STORAGE_REF_RE. Adding a name here is a
 # reviewed tooling change.
 STORAGE_NAME_ALLOW = frozenset({
     "StorageRangeCoordinator",     # actors/: the storage-ranges phase coordinator (its `.Command` protocol)
@@ -2598,7 +2597,7 @@ def member_blocks(text: str, trait: str, name: str) -> list[tuple[set[int], str]
 #     # adopts: StateIngest <Unit>
 # on a refactor/snap-016-* commit selects this check. <Unit> is a coordinator (ByteCodeCoordinator, AccountRange...,
 # StorageRange..., TrieNodeHealing...) or `RecoveryActors` (user decision D-T060-2: SyncController builds one
-# `StateIngest` and hands it to BytecodeRecoveryActor and StorageRecoveryActor). The commit is either the slice's
+# `StateIngest` and hands it to BytecodeRecoveryActor). The commit is either the slice's
 # narrowing commit (step 6 then runs inside this check, see below) or a standalone commit (no move, no narrowing).
 #
 # Every changed src/main .scala file must belong to the unit, and changes only as follows (token level: comments,
@@ -2631,8 +2630,7 @@ def member_blocks(text: str, trait: str, name: str) -> list[tuple[set[int], str]
 
 SYNC_PKG = "src/main/scala/com/chipprbots/ethereum/blockchain/sync"
 SYNC_CONTROLLER = f"{SYNC_PKG}/SyncController.scala"
-RECOVERY_FILES = {f"{SYNC_PKG}/BytecodeRecoveryActor.scala": "BytecodeRecoveryActor",
-                  f"{SYNC_PKG}/StorageRecoveryActor.scala": "StorageRecoveryActor"}
+RECOVERY_FILES = {f"{SYNC_PKG}/BytecodeRecoveryActor.scala": "BytecodeRecoveryActor"}
 CHILD_FACTORIES = f"{SNAP}/controller/ChildFactories.scala"
 SPAWN_FILES = (f"{SNAP}/controller/DownloadSupervisor.scala", f"{SNAP}/controller/HealingOrchestrator.scala")
 ADOPT_COORDINATORS = {"ByteCodeCoordinator": "bytecode", "AccountRangeCoordinator": "account",
