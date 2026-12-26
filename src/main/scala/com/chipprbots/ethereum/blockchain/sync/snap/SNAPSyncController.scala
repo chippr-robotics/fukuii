@@ -1895,5 +1895,4 @@ object SNAPSyncConfig:
         else 10.minutes
     )
 
-// StateValidator has been extracted to StateValidator.scala
 // SyncProgressMonitor and SyncProgress have been extracted to SyncProgressMonitor.scala

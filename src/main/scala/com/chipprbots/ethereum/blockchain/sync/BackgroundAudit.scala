@@ -857,7 +857,7 @@ object BackgroundAudit:
       if hole.isCode then
         val reader = deps.reader
         val read: AuditWalk.AuditRead = (at, hash) => reader.nodesAt(Seq((at, hash))).head
-        val reached = () => reader.head().exists(head => AuditWalk.stillNeeds(hole, head.stateRoot, read))
+        val reached = () => reader.head().exists(head => AuditWalk.stillNeedsCode(hole, head.stateRoot, read))
         afterDelete(hole, where, deps.code.deleteBadCode(hole.hash, reached))
         false
       else
