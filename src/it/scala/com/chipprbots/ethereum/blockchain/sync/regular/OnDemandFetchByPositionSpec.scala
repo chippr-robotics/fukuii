@@ -336,7 +336,6 @@ object OnDemandFetchByPositionSpec:
           consensusAdapter,
           blockchainReader,
           blockchainWriter,
-          storagesInstance.storages.stateStorage,
           storagesInstance.storages.evmCodeStorage,
           new BranchResolution(blockchainReader, designatedHead),
           syncConfig,

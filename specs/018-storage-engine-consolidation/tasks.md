@@ -1024,12 +1024,10 @@ publish reached it: the healed-node flush buffer and its tickets, the corrupt-en
    unified layout (B-376; deleted 2026-12-26).
    **Done (2026-12-25)** for the first two, and `BlockImporter`'s fork rewind, discard guard, re-SNAP escape, bulk code
    recovery and repairs by hash went with them. **Left**, none of it needed before 1.0.0 (forge, 2026-12-25):
-   - **`BlockImporter`'s location of a storage hole** (`StorageHolePosition.locate`, the `stateStorage` parameter of
-     `BlockImporter` and `RegularSync`). It needs no decision and does not hold up T281: on a node its hash reads never
-     run. A hole with no position is a state fault before it reaches the importer (`ConsensusAdapter`,
-     `HeldStateIncomplete`), and one with a position is not looked for. It goes with T280 and T281, not before: it
-     deletes a main file, and the `RegularSyncSpec` cases on it count exhausted fetches, so they move
-     to located holes first.
+   - **`BlockImporter`'s location of a storage hole** (`StorageHolePosition`, the `stateStorage` parameter of
+     `BlockImporter` and `RegularSync`): **deleted (2026-12-26, part 4b-2)**. On a node its hash reads never ran: a hole
+     with no position is a state fault before it reaches the importer (`ConsensusAdapter`, `HeldStateIncomplete`), and one
+     with a position is not looked for. A hole that names none is asked of nobody and backs off, as before.
    - **`SyncController`'s recovery phase**, with its arms for `RegularSyncStuck` and `MissingCodeNeedsBulkRecovery`,
      which nothing sends now, and its other `!onTheGuard` arms: B-396 decides the phase, and the arms go with T283.
    - **`StateValidator`**: until T281, for `RecoveryScannersPositionSpec`, which compares the position scans with it.

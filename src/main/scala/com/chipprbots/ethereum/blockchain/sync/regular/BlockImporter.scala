@@ -33,7 +33,6 @@ import com.chipprbots.ethereum.blockchain.sync.regular.BlockBroadcast.BlockToBro
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockBroadcasterActor.BroadcastBlocks
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImporter.Command
 import com.chipprbots.ethereum.blockchain.sync.regular.RegularSync.ProgressProtocol
-import com.chipprbots.ethereum.blockchain.sync.snap.heal.StorageHolePosition
 import com.chipprbots.ethereum.consensus.Consensus
 import com.chipprbots.ethereum.consensus.ConsensusAdapter
 import com.chipprbots.ethereum.consensus.engine.InvalidChainReporter
@@ -44,7 +43,6 @@ import com.chipprbots.ethereum.db.storage.AncestorWindow
 import com.chipprbots.ethereum.db.storage.BadEntryDelete
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.RepairOutcome
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.AncestorNotStored
 import com.chipprbots.ethereum.db.storage.pathstate.HandedToRecovery
 import com.chipprbots.ethereum.db.storage.pathstate.PositionKey
@@ -521,7 +519,6 @@ object BlockImporter:
       consensus: ConsensusAdapter,
       blockchainReader: BlockchainReader,
       blockchainWriter: BlockchainWriter,
-      stateStorage: StateStorage,
       evmCodeStorage: EvmCodeStorage,
       branchResolution: BranchResolution,
       syncConfig: SyncConfig,
@@ -554,7 +551,6 @@ object BlockImporter:
           consensus,
           blockchainReader,
           blockchainWriter,
-          stateStorage,
           evmCodeStorage,
           branchResolution,
           syncConfig,
@@ -716,7 +712,6 @@ final private class BlockImporterLogic(
     consensus: ConsensusAdapter,
     blockchainReader: BlockchainReader,
     blockchainWriter: BlockchainWriter,
-    stateStorage: StateStorage,
     evmCodeStorage: EvmCodeStorage,
     branchResolution: BranchResolution,
     syncConfig: SyncConfig,
@@ -1589,26 +1584,17 @@ final private class BlockImporterLogic(
                     case ex: Exception =>
                       log.warning("Failed to get parent state root during node recovery: {}", ex.getMessage); None
                 val accountHash = kec256(e.accountAddress)
-                val paths: Option[Seq[Seq[ByteString]]] = StorageHolePosition.paths(
-                  e.location,
-                  accountHash,
-                  e.hash,
-                  parentStateRoot.flatMap { root =>
-                    Try(blockchainReader.getAccountAtStateRoot(root, Address(e.accountAddress))).toOption.flatten
-                      .map(_.storageRoot.value)
-                  },
-                  hash => Try(stateStorage.getBackingStorage(failedBlock.number.value).get(hash.toArray)).toOption
-                )
+                // A hole that names no position is asked of nobody, below: asking for the storage root in its place
+                // drew an honest reply of the wrong node, and the peer was blacklisted for it (beacon, #1694).
+                val paths: Option[Seq[Seq[ByteString]]] = e.location.map(loc => Seq(Seq(accountHash, loc)))
                 log.info(
                   "Missing storage node {} for account {} during import of block {}, {}",
                   ByteStringUtils.hash2string(e.hash),
                   ByteStringUtils.hash2string(e.accountAddress),
                   failedBlock.number,
-                  if e.location.isDefined then "position known"
-                  else if paths.isDefined then "position found"
-                  else "position not found"
+                  if e.location.isDefined then "position known" else "position not known"
                 )
-                val position = paths.flatMap(_ => e.location).map(PositionKey(Some(accountHash), _))
+                val position = e.location.map(PositionKey(Some(accountHash), _))
                 deleteIfCorrupt(e.hash, failedBlock.number.value, position)
                 pendingStateNodeHash = Some(e.hash)
                 pendingFetchPosition = position
@@ -1620,7 +1606,7 @@ final private class BlockImporterLogic(
                     // GetNodeData is gone, EIP-4938), and would only wait out its retries (forge, #1694). So nobody is asked: this is an exhausted
                     // fetch at once, with its backoff, and the audit may fill the hole meanwhile.
                     log.warning(
-                      "Storage node {} could not be located under its storage root: asking no peer, and backing off",
+                      "Storage node {} has no known position: asking no peer, and backing off",
                       ByteStringUtils.hash2string(e.hash)
                     )
                 ResolvingMissingNode(

@@ -52,7 +52,6 @@ class BlockImporterMetricsSpec extends WordSpecBase with Matchers with AsyncMock
           consensusAdapter,
           blockchainReader,
           blockchainWriter,
-          stateStorage,
           evmCodeStorage,
           branchResolution,
           syncConfig,
