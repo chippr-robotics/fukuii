@@ -183,6 +183,56 @@ class HistoryReadsSpec extends AnyFlatSpec with Matchers with ArchiveChains:
     nodeAt(net.state.readOnlyForPeer(net.first), PositionKey.AccountRoot, net.first.stateRoot)
   }
 
+  // ---- the lowest block that is served, as it is reported (spec 040, eth_capabilities) ----
+
+  /** Whether a JSON-RPC reader is given the state of `ref`: its root is read, which is the view's own check. */
+  private def isServed(net: Net, ref: BlockRef): Unit =
+    net.reading(ref)(nodeAt(_, PositionKey.AccountRoot, ref.stateRoot)) should not be empty
+
+  it should "report the block its history begins at as the lowest it serves" taggedAs UnitTest in {
+    // a history from the first state the datadir held
+    val whole = new Net()
+    whole.commit(slots(alice, 1 -> 1))
+    whole.commit(slots(alice, 1 -> 2))
+    whole.state.oldestStateServed shouldBe Some(whole.first.number)
+    isServed(whole, whole.first)
+
+    // a history that begins later than the state does
+    val net = new Net(CommitSettings())
+    val before = Seq(1, 2, 3).map(i => net.commit(slots(alice, 1 -> i * 11)))
+    net.reopen(archive)
+    net.commit(slots(alice, 1 -> 77))
+    net.commit(slots(alice, 1 -> 78))
+    net.state.oldestStateServed shouldBe Some(before.last.number)
+    // exactly: the reported block is served, and the one below it is refused as before the history
+    isServed(net, before.last)
+    (the[StateUnavailable] thrownBy net.reading(before(1))(_ => ())).cause shouldBe
+      Some(UnavailableCause.BeforeHistory(before.last.number))
+  }
+
+  it should "report, with no history, the lowest block its records lead back to" taggedAs UnitTest in {
+    val reach = 2
+    val net = new Net(CommitSettings(maxReverseHops = reach))
+    // nothing leads anywhere yet: the block the disk holds is all there is
+    net.state.oldestStateServed shouldBe Some(net.first.number)
+    val blocks = net.first +: Seq(1, 2, 3, 4).map(i => net.commit(slots(alice, 1 -> i)))
+    val lowest = blocks(blocks.size - 1 - reach)
+    def exact(): Unit =
+      net.state.oldestStateServed shouldBe Some(lowest.number)
+      isServed(net, lowest)
+      (the[StateUnavailable] thrownBy net.reading(blocks(blocks.size - 2 - reach))(_ => ())).cause shouldBe
+        Some(UnavailableCause.RecordsReach(reach))
+    // by the window the commits moved on, and by one walked from the records after a start
+    exact()
+    net.reopen(CommitSettings(maxReverseHops = reach))
+    exact()
+  }
+
+  it should "report no lowest block on a datadir that holds no state" taggedAs UnitTest in {
+    val source = EphemDataSource()
+    new PathStateStorage(new PathNodeStorage(source), new AppStateStorage(source), 8).oldestStateServed shouldBe None
+  }
+
   it should "be refused for a block that is not of the chain, and outside a scope" taggedAs UnitTest in {
     val net = new Net()
     val fork = net.commit(slots(alice, 1 -> 2))

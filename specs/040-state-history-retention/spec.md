@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-26
 
-**Status**: Planned (2026-12-26). Spec, plan and tasks written from `vault`'s analysis and design; no code has landed, and the pruner waits for the open live tasks of spec 018 §15 (T356, T361).
+**Status**: Active (2026-12-26). Slice 1 is in (`eth_capabilities` reports where the state begins); slice 2 (the reader re-check) is next, and the pruner waits for the open live tasks of spec 018 §15 (T356, T361).
 
 **Input**: Backlog item B-1200: "State history: a rolling window (keep the last N blocks of archive rows) and a
 since-block start, as Nethermind's FlatDb.HistoryRetention offers", opened by the comparison with Nethermind 2.0

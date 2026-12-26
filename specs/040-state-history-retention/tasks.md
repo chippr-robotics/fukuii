@@ -12,8 +12,8 @@
 
 ## Phase 2: Slice S1 — the node reports where its state begins (User Story 3) 🎯 first PR
 
-- [ ] T002 [US3] `PathStateStorage.oldestStateServed`: the marker on an archive; what the records reach on `basic`, pinned by a test that reads at the reported block and one below (plan D7, Q1) in src/main/scala/com/chipprbots/ethereum/db/storage/pathstate/PathStateStorage.scala
-- [ ] T003 [US3] `eth_capabilities`: `state` and `stateproofs` from T002, and the delete strategy, in src/main/scala/com/chipprbots/ethereum/jsonrpc/EthBlocksService.scala; `EthBlocksServiceSpec`: both existing cases corrected, a late history start added (FR-008, SC-007) — `conduit`
+- [x] T002 [US3] `PathStateStorage.oldestStateServed`: the marker on an archive; what the records reach on `basic`, pinned by a test that reads at the reported block and one below (plan D7, Q1) in src/main/scala/com/chipprbots/ethereum/db/storage/pathstate/PathStateStorage.scala
+- [x] T003 [US3] `eth_capabilities`: `state` and `stateproofs` from T002, and the delete strategy, in src/main/scala/com/chipprbots/ethereum/jsonrpc/EthBlocksService.scala; `EthBlocksServiceSpec`: both existing cases corrected, a late history start added (FR-008, SC-007) — `conduit`
 - [ ] T004 [US3] `formatCheck`, changelog fragment, PR into `staging`, merge on green CI
 
 ## Phase 3: Slice S2 — a reader overtaken by the start is refused, not reported as damage (User Story 2)

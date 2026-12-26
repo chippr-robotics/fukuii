@@ -897,6 +897,30 @@ final class PathStateStorage(
   /** Whether this datadir has a state history, which its readers then read behind the anchor ([[ArchiveStart]]). */
   private def isArchive: Boolean = appState.getArchiveStart().isDefined
 
+  /** The lowest block whose state a caller of the JSON-RPC is served ([[viewBehind]] for [[Reader.Rpc]]): none when the
+    * datadir holds no state.
+    *
+    *   - With a state history: the block the history begins at ([[ArchiveStart]]), which is the genesis only on a node
+    *     that executed from it; one that began with a sync, or whose history was begun again, starts later.
+    *   - With none: the lowest block the changeset records lead back to from the anchor ([[AncestorWindow]]), which is
+    *     the anchor itself when no record leads anywhere. That is at least `pruning.history` blocks once that many are
+    *     committed, and as many as retention keeps.
+    *
+    * It is what is reported (`eth_capabilities`), not a promise: a read is refused by what the view finds, and the
+    * answer moves with the head. No lock is taken; on a node with no history a window that is not held is walked from
+    * the records' headers, as a reader's is ([[windowFor]]), and is not kept.
+    */
+  def oldestStateServed: Option[BigInt] =
+    clock.anchor.map { anchor =>
+      appState.getArchiveStart() match
+        case Some(start) => start.number
+        case None =>
+          val behind = window.get
+            .filter(_.anchor == anchor)
+            .getOrElse(AncestorWindow.of(changesets, anchor, settings.maxReverseHops, appState.getChangesetPrunedTo()))
+          anchor.number - behind.ancestors.size
+    }
+
   /** The view of the anchor, or of a block behind it on its own chain, for a reader: through the history on an archive,
     * through the changeset records otherwise.
     *

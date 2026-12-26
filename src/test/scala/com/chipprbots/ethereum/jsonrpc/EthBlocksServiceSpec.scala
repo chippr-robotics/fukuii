@@ -661,6 +661,63 @@ class EthBlocksServiceSpec
     result.receipts shouldEqual fullyRetained
     result.blocks shouldEqual fullyRetained
 
+  // Spec 040: where the state store says what it serves, `oldestBlock` of state and stateproofs is that, and not a
+  // figure derived from the pruning mode. Only those two resources move.
+  it should "eth_capabilities report the block an archive's state history begins at, not 0" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    blockchainWriter.storeBlock(blockToRequest).commit()
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
+    val begins: BigInt = blockToRequest.number.value - 1
+
+    val service: EthBlocksService =
+      new EthBlocksService(blockchain, blockchainReader, mining, blockQueue, oldestStateServed = () => Some(begins))
+    val result: CapabilitiesResponse = service.capabilities(CapabilitiesRequest()).unsafeRunSync().toOption.value
+
+    result.state shouldEqual CapabilitiesResource(disabled = false, oldestBlock = begins, deleteStrategy = None)
+    result.stateproofs shouldEqual result.state
+    val fullyRetained: CapabilitiesResource =
+      CapabilitiesResource(disabled = false, oldestBlock = BigInt(0), deleteStrategy = None)
+    Seq(result.tx, result.logs, result.receipts, result.blocks).foreach(_ shouldEqual fullyRetained)
+
+  it should "eth_capabilities report what the records reach under basic pruning, not head - history" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    val history = 5
+    blockchainWriter.storeBlock(blockToRequest).commit()
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
+    // the records lead further back than the least that is kept
+    val reached: BigInt = blockToRequest.number.value - 2 * history
+
+    val service: EthBlocksService = new EthBlocksService(
+      blockchain,
+      blockchainReader,
+      mining,
+      blockQueue,
+      pruningMode = BasicPruning(history),
+      oldestStateServed = () => Some(reached)
+    )
+    val result: CapabilitiesResponse = service.capabilities(CapabilitiesRequest()).unsafeRunSync().toOption.value
+
+    result.state shouldEqual
+      CapabilitiesResource(disabled = false, oldestBlock = reached, deleteStrategy = Some(BigInt(history)))
+    result.stateproofs shouldEqual result.state
+
+  it should "eth_capabilities never report a state that begins above the head" taggedAs (
+    UnitTest,
+    RPCTest
+  ) in new TestSetup:
+    blockchainWriter.storeBlock(blockToRequest).commit()
+    bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
+    val head: BigInt = blockToRequest.number.value
+
+    val service: EthBlocksService =
+      new EthBlocksService(blockchain, blockchainReader, mining, blockQueue, oldestStateServed = () => Some(head + 7))
+    val result: CapabilitiesResponse = service.capabilities(CapabilitiesRequest()).unsafeRunSync().toOption.value
+    result.state.oldestBlock shouldEqual head
+
   it should "compute eth_feeHistory rewards as gas-weighted percentiles of effective tips" taggedAs (
     UnitTest,
     RPCTest

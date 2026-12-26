@@ -192,7 +192,10 @@ class EthBlocksService(
     // NodeBuilder passes the node's one oracle (shared with EthTxService); tests get their own
     gasPriceOracleOpt: Option[GasPriceOracle] = None,
     // where "pending" comes from (B-624): NodeBuilder passes the node's one source; a test that needs none has none
-    val pendingSource: PendingSource = PendingSource.Unavailable
+    val pendingSource: PendingSource = PendingSource.Unavailable,
+    // The lowest block whose state this node serves, as its state store says (`PathStateStorage.oldestStateServed`):
+    // none on a datadir whose store cannot say, where `eth_capabilities` reports from the pruning mode alone.
+    oldestStateServed: () => Option[BigInt] = () => None
 ) extends ResolveBlock:
   final override def forkChoiceManagerOpt: Option[ForkChoiceManager] = _forkChoiceManagerOpt
   import EthBlocksService.*
@@ -736,9 +739,12 @@ class EthBlocksService(
   /** eth_capabilities — the node's effective data-retention capabilities, for RPC-router routing decisions.
     *
     * Reports honestly from actual node configuration:
-    *   - `state` / `stateproofs` are backed by the state trie, which is subject to this node's [[pruningMode]]. Under
-    *     archive pruning, both are fully retained (`oldestBlock = 0`, no delete strategy). Under basic/in-memory
-    *     pruning, both report a sliding window of `history` blocks.
+    *   - `state` / `stateproofs` are backed by the state trie, which is subject to this node's [[pruningMode]]: no
+    *     delete strategy under archive pruning, a sliding window of `history` blocks under basic/in-memory pruning.
+    *     Their `oldestBlock` is what the state store says it serves ([[oldestStateServed]], spec 040): an archive's
+    *     state history begins at the genesis only on a node that executed from it, and a node without a history reaches
+    *     as far back as its records, which is `history` blocks at least. Where the store cannot say, it is 0 under
+    *     archive pruning and `head - history` otherwise.
     *   - `tx` / `logs` / `receipts` / `blocks` are not pruned by any mechanism in this node's storage layer (no
     *     `PruneSupport` implementation trims block bodies, receipts, or transaction/log indices) — they are always
     *     reported as fully retained.
@@ -750,21 +756,23 @@ class EthBlocksService(
     val headNumber = bestBlock.map(_.header.number.value).getOrElse(BigInt(0))
     val headHash = bestBlock.map(_.header.hash.value).getOrElse(ByteString(new Array[Byte](32)))
 
+    // never above the head: a router that reads `oldestBlock > headNumber` has no block to send here
+    val stateServedFrom = oldestStateServed().map(_.min(headNumber).max(0))
+    def slidingState(history: Int): CapabilitiesResource =
+      CapabilitiesResource(
+        disabled = false,
+        oldestBlock = stateServedFrom.getOrElse((headNumber - history).max(0)),
+        deleteStrategy = Some(BigInt(history))
+      )
     val stateCapability = pruningMode match
       case PruningMode.ArchivePruning =>
-        CapabilitiesResource(disabled = false, oldestBlock = BigInt(0), deleteStrategy = None)
-      case PruningMode.BasicPruning(history) =>
         CapabilitiesResource(
           disabled = false,
-          oldestBlock = (headNumber - history).max(0),
-          deleteStrategy = Some(BigInt(history))
+          oldestBlock = stateServedFrom.getOrElse(BigInt(0)),
+          deleteStrategy = None
         )
-      case PruningMode.InMemoryPruning(history) =>
-        CapabilitiesResource(
-          disabled = false,
-          oldestBlock = (headNumber - history).max(0),
-          deleteStrategy = Some(BigInt(history))
-        )
+      case PruningMode.BasicPruning(history)    => slidingState(history)
+      case PruningMode.InMemoryPruning(history) => slidingState(history)
 
     // With a history cutoff recorded, the history kept starts at max(cutoff, L) (spec 018 C9 d7, Cd-C8), so a router
     // sends no query into the cutoff or the gap. With none recorded the answer is today's 0 (`none` is inert, d11).
