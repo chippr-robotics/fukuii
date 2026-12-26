@@ -784,8 +784,11 @@ object BackgroundAudit:
           log.info(s"[HEAL-AUDIT] Repaired ${hole.position.describe} (${AuditWalk.hexOf(hole.hash)})")
         case RepairOutcome.AlreadyValid =>
           log.info(s"[HEAL-AUDIT] ${hole.position.describe} was written while its fetch ran")
-        case RepairOutcome.Rejected => // the fetcher and the check above have hashed these bytes: unreachable
-          counters = counters.copy(unresolved = counters.unresolved + 1)
+        case RepairOutcome.Rejected =>
+          // `onFetchReply` hands on only bytes that hash to `hole.hash`, which is all a store rejects bytes for.
+          throw new IllegalStateException(
+            s"the repair of ${hole.position.describe} rejected bytes that hash to ${AuditWalk.hexOf(hole.hash)}"
+          )
         case RepairOutcome.NotReached =>
           // The anchor moved, or the anchor's root no longer needs this node there: not a repair of this state. The
           // position is looked at again from the current anchor.
@@ -801,9 +804,8 @@ object BackgroundAudit:
       // Whatever was missing below it comes next.
       if !hole.isCode then
         // A position that was not repaired is resolved again from the anchor, up to MaxNotReached times: `AuditWalk.resolve`
-        // and `AnchorReach` could disagree for good. Not for bytes that were rejected.
+        // and `AnchorReach` could disagree for good.
         outcome match
-          case RepairOutcome.Rejected => ()
           case RepairOutcome.NotReached =>
             if notReached.getOrElse(hole.position, 0) >= MaxNotReached then
               counters = counters.copy(unresolved = counters.unresolved + 1)
