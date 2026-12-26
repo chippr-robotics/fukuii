@@ -9,7 +9,9 @@ package com.chipprbots.ethereum.db.storage
   *
   * '''Who takes it.''' [[EvmCodeStorage.deleteBadCode]]: two deletes, and what each looks at from the head before it
   * deletes, are one after the other. A block's commit on the unified layout is under [[pathstate.StateLock]] and does
-  * not take this one, so a delete of code reads the code again just before it deletes.
+  * not take this one, so a delete of code reads the code again just before it deletes. Nor does the code of a block
+  * committed apart ([[pathstate.PathStagedBlock.commitApart]]): it is written on its own, before the block's layer is
+  * kept, under no lock at all.
   */
 object StateCommitLock:
 

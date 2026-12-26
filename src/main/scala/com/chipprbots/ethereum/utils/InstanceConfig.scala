@@ -222,8 +222,8 @@ class InstanceConfig(rawConfig: TypesafeConfig) extends LazyLogger:
     override val maxSize: Long = cacheConfig.getInt("max-size")
     override val maxHoldTime: FiniteDuration = cacheConfig.getDuration("max-hold-time").toMillis.millis
 
-/** Cache configuration used by LruCache, MapCache, StateStorage. Defined at package level so it can be referenced as a
-  * type from anywhere.
+/** The size and age of a node cache of the hash-keyed state store, which is gone: read from the config still, and used
+  * by nothing (it goes with its config sections, spec 018 T282).
   */
 trait NodeCacheConfig:
   val maxSize: Long

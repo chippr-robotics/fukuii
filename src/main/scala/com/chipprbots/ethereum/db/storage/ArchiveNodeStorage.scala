@@ -7,7 +7,7 @@ import com.chipprbots.ethereum.mpt.NodesKeyValueStorage
 /** This class is used to store Nodes (defined in mpt/Node.scala), by using: Key: hash of the RLP encoded node Value:
   * the RLP encoded node
   */
-class ArchiveNodeStorage(nodeStorage: NodesStorage) extends NodesKeyValueStorage:
+class ArchiveNodeStorage(nodeStorage: NodeStorage) extends NodesKeyValueStorage:
 
   override def update(toRemove: Seq[NodeHash], toUpsert: Seq[(NodeHash, NodeEncoded)]): NodesKeyValueStorage =
     nodeStorage.update(Nil, toUpsert)
