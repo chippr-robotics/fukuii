@@ -337,7 +337,6 @@ class BlockchainReaderSeamSpec extends AnyFlatSpec with Matchers:
     val f = new OnPositions
     f.node.reader.holdsStateOf(f.header) shouldBe true
     f.node.reader.holdsStateOf(headerOf(2, f.hashed.root)) shouldBe false
-    f.node.reader.getMptNodeByHash(f.hashed.root) shouldBe None
   }
 
   it should "stop being served once the best block is more than the served window past it" taggedAs UnitTest in {

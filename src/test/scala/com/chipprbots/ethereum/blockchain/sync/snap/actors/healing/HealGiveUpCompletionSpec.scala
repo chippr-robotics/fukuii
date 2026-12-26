@@ -329,6 +329,47 @@ class HealGiveUpCompletionSpec extends ScalaTestWithActorTestKit() with AnyFlatS
     }
   }
 
+  // The gap under the new root is below a node that is present, so healing the new root finds nothing more to fetch: its
+  // child is there. Only a walk of the new root sees the gap, and the old root's clean pass must not stand in for one.
+  it should "walk a new root before it completes, though the root before it had a clean pass" taggedAs UnitTest in {
+    withRig(new Rig(hole = false)) { rig =>
+      rig.fault(on = false)
+      rig.peerAvailable()
+      rig.coordinator ! TrieNodeHealingCoordinator.HealingCheckCompletion
+      rig.drive()
+      rig.awaitComplete() // on a clean pass of the old root
+      rig.settle()
+      rig.completions() shouldBe 0
+
+      val next = PathHealPresenceFixtures.accountTrieNew()
+      PathHealPresenceFixtures.seedPath(rig.pns, Seq(next("ext"), next("brX")))
+      def onDisk(label: String): Boolean =
+        readAtPath(rig.pns, next(label)).map(ByteString(_)).contains(next(label).encoded)
+      def serve(label: String): Unit =
+        val request = rig.peer.manual.expectMessageType[SNAP.GetTrieNodes](30.seconds)
+        request.paths shouldBe Seq(next(label).pathset)
+        rig.peer.answerFrom(request, next.served)
+        rig.settle()
+
+      rig.seen(TrieNodeHealingCoordinator.HealingPivotRefreshed(next.root.hash))
+      rig.peerAvailable()
+      serve("root")
+      withClue("the new root is on disk, with a leaf missing under it: ") {
+        (onDisk("root"), onDisk("leafX1")) shouldBe ((true, false))
+      }
+      withClue("the old root's clean pass vouches for nothing: ")(rig.completions() shouldBe 0)
+      withClue("the new root is walked: ")(rig.ec.pending should be > 0)
+
+      rig.drive()
+      withClue("the walk found the leaf: ")(rig.completions() shouldBe 0)
+      serve("leafX1")
+      withClue("a walk that found something is no clean pass: ")(rig.completions() shouldBe 0)
+      rig.drive()
+      rig.awaitComplete()
+      onDisk("leafX1") shouldBe true
+    }
+  }
+
   it should "forget a read-failure count below the cap at a re-peg: the requests it was for have gone (hunter-r3 N2)" taggedAs UnitTest in {
     withRig(new Rig()) { rig =>
       rig.coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(rig.trie.root.hash)

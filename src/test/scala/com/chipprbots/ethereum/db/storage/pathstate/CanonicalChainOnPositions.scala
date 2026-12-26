@@ -53,7 +53,7 @@ final class CanonicalChainOnPositions(
     .commit()
 
   val state = new PathStateStorage(new PathNodeStorage(source), appState, maxViewAgeMoves, settings)
-  val reader = new BlockchainReader(headersByHash, null, hashesByNumber, null, null, appState, null, null, Some(state))
+  val reader = new BlockchainReader(headersByHash, null, hashesByNumber, null, appState, null, null, Some(state))
 
   /** The chain's headers, oldest first: the first is at height 1. */
   var headers: Vector[BlockHeader] = Vector(first)

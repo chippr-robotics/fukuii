@@ -219,7 +219,6 @@ class CheckpointScopedExportSpec
         s.blockHeadersStorage,
         s.blockBodiesStorage,
         s.blockNumberMappingStorage,
-        s.stateStorage,
         s.receiptStorage,
         s.appStateStorage,
         s.chainWeightStorage,

@@ -14,7 +14,6 @@ import com.chipprbots.ethereum.db.storage.BlockNumberMappingStorage
 import com.chipprbots.ethereum.db.storage.ChainWeightStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.ReceiptStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.StateFault
@@ -31,7 +30,6 @@ class BlockchainReader(
     blockHeadersStorage: BlockHeadersStorage,
     blockBodiesStorage: BlockBodiesStorage,
     blockNumberMappingStorage: BlockNumberMappingStorage,
-    stateStorage: StateStorage,
     receiptStorage: ReceiptStorage,
     appStateStorage: AppStateStorage,
     chainWeightStorage: ChainWeightStorage,
@@ -50,9 +48,7 @@ class BlockchainReader(
 
   /** The state of `header`'s block, for a reader that writes nothing.
     *
-    * With the in-development guard off, which is how the node ships, this is the read-only store every reader could
-    * already take: a buffer over the hash store, so that a reader that persists by accident writes nowhere. With it on,
-    * a view of the position store: of the block the disk holds, for any caller; of a canonical block '''behind''' it
+    * A view of the position store: of the block the disk holds, for any caller; of a canonical block '''behind''' it
     * that the changeset records lead back to, for a caller that reads inside a
     * [[com.chipprbots.ethereum.db.storage.pathstate.ReadScope]], which is how the reads behind the head that are in
     * flight are counted and bounded; and of an executed block that is kept beside the disk as a forward layer, through
@@ -62,14 +58,19 @@ class BlockchainReader(
     * layer on a fork, which only an index could reach, is not held for a reader.
     *
     * @throws com.chipprbots.ethereum.db.storage.pathstate.StateUnavailable
-    *   with the guard on, when that block's state is not held, or is behind the head and the caller is in no scope; and
-    *   with `askAgain` when as many reads behind the head as may be are in flight
+    *   when that block's state is not held, or is behind the head and the caller is in no scope; and with `askAgain`
+    *   when as many reads behind the head as may be are in flight
+    * @throws java.lang.IllegalStateException
+    *   from a reader that was made without a state store
     */
   def stateAt(header: BlockHeader): MptStorage =
-    pathState.fold(stateStorage.getReadOnlyStorage) { state =>
-      val block = refOf(header)
-      resolved(state, block)(state.readOnly, state.readOnlyInScope)
-    }
+    val state = heldState
+    val block = refOf(header)
+    resolved(state, block)(state.readOnly, state.readOnlyInScope)
+
+  /** The state store. Every node has one; a reader made without it answers for blocks and not for their state. */
+  private def heldState: PathStateStorage =
+    pathState.getOrElse(throw new IllegalStateException("This reader was made without a state store"))
 
   /** One look at whether a forward layer holds `block`, then a view by the way that look chose. During a catch-up a
     * layer is taken away (the least recently used of `max-forward-layers`, or passed by the anchor) between the look
@@ -100,10 +101,9 @@ class BlockchainReader(
     * kept beside the state, read back by that execution, and dropped with the storage.
     */
   def scratchStateAt(header: BlockHeader): MptStorage =
-    pathState.fold(stateStorage.getReadOnlyStorage) { state =>
-      val block = refOf(header)
-      resolved(state, block)(state.throwaway, state.throwawayInScope)
-    }
+    val state = heldState
+    val block = refOf(header)
+    resolved(state, block)(state.throwaway, state.throwawayInScope)
 
   /** The state a block is BUILT on, when the unified layout holds it: `parent`'s state under a layer of this build's
     * own, which takes what the build persists, is read back by it, and is dropped with the storage. `None` with the
@@ -143,10 +143,7 @@ class BlockchainReader(
 
   /** The state at `root`, for serving it to a peer (SNAP); `None` when it is not served.
     *
-    * Guard off, the read-only store whatever the root: the serve finds the root's node there or answers with nothing,
-    * as it always has.
-    *
-    * Guard on, the state of '''the canonical block that has that state root''', among the blocks from the one the disk
+    * It is the state of '''the canonical block that has that state root''', among the blocks from the one the disk
     * holds back to [[BlockchainReader.ServedRootWindow]] behind the best block: the disk's own rows for the block it
     * holds, and for a block behind it a view through the changeset records. A root of no such block is not served, nor
     * one the records no longer lead back to (it is past the retention floor, or behind a record that lists nothing). An
@@ -154,19 +151,18 @@ class BlockchainReader(
     * of the window have one state root (an empty block after the merge), the newer is read: it is the same state,
     * through fewer records.
     */
-  def stateForRoot(root: ByteString): Option[MptStorage] = pathState match
-    case None => Some(stateStorage.getReadOnlyStorage)
-    case Some(state) =>
-      state.anchor.flatMap { held =>
-        servedRoots(held).get(root).flatMap { block =>
-          // the disk may move between the lookup and the view: a state that is no longer held is not served
-          try
-            Some(
-              if block == held then state.readOnly(held) else state.readOnlyForPeer(block)
-            )
-          catch case _: StateFault => None
-        }
+  def stateForRoot(root: ByteString): Option[MptStorage] =
+    val state = heldState
+    state.anchor.flatMap { held =>
+      servedRoots(held).get(root).flatMap { block =>
+        // the disk may move between the lookup and the view: a state that is no longer held is not served
+        try
+          Some(
+            if block == held then state.readOnly(held) else state.readOnlyForPeer(block)
+          )
+        catch case _: StateFault => None
       }
+    }
 
   /** The state roots served while `held` is the block the disk holds and the best block is where it is, each with the
     * block it is read at: kept for the next request, and made again when either moves. Keyed by the block and not by
@@ -291,25 +287,8 @@ class BlockchainReader(
       header <- getBlockHeaderByHash(BlockHash(hash))
     yield header
 
-  /** Returns MPT node searched by it's hash
-    * @param hash
-    *   Node Hash
-    * @return
-    *   MPT node
-    */
-  def getMptNodeByHash(hash: ByteString): Option[MptNode] =
-    stateStorage.getNode(hash)
-
-  /** Whether the state of `header`'s block can be built on: its root node is in the hash store or, on the unified
-    * layout, the block is the one whose state the disk holds. There a root is not found by its hash in the hash store,
-    * which holds nothing of the chain's state.
-    */
-  def holdsStateOf(header: BlockHeader): Boolean =
-    pathState.fold(
-      // the empty trie has no node to store: its state is held by everyone (core-geth reads it as `types.EmptyRootHash`
-      // without a lookup). Without this a chain whose genesis allocates nothing never mined (B-677).
-      header.stateRoot.value == BlockchainReader.EmptyStateRoot || getMptNodeByHash(header.stateRoot.value).isDefined
-    )(_.isApplied(header.hash.value))
+  /** Whether the state of `header`'s block can be built on: the block is the one whose state the disk holds. */
+  def holdsStateOf(header: BlockHeader): Boolean = heldState.isApplied(header.hash.value)
 
   /** Returns the receipts based on a block hash
     * @param blockhash
@@ -550,9 +529,6 @@ final case class BackfillCursors(header: BigInt, body: BigInt, receipt: BigInt)
 
 object BlockchainReader:
 
-  /** The root of the empty state trie, which no store holds a node for (B-677). */
-  val EmptyStateRoot: ByteString = ByteString(MerklePatriciaTrie.EmptyRootHash)
-
   /** How far behind the best block a state root may be and still be served to a peer: go-ethereum's 128 blocks. */
   val ServedRootWindow: Int = 128
 
@@ -568,7 +544,6 @@ object BlockchainReader:
     storages.blockHeadersStorage,
     storages.blockBodiesStorage,
     storages.blockNumberMappingStorage,
-    storages.stateStorage,
     storages.receiptStorage,
     storages.appStateStorage,
     storages.chainWeightStorage,

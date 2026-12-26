@@ -453,8 +453,7 @@ class ChainImporter(
     * validation, execution, then gas used, receipts root, state root, logs bloom, EIP-7685 requests hash and EIP-7928
     * access-list hash. Its state writes are staged and committed in ONE atomic write with the block, its receipts,
     * weight, access list and the best-block pointer, so a block that fails validation, or a process killed mid-block,
-    * leaves nothing behind; the pruning bookkeeping (`saveBlockState`) runs as for a synced block. Nothing in the file
-    * is trusted.
+    * leaves nothing behind. Nothing in the file is trusted.
     *
     *   - A genesis block in the file (number 0) is not imported; it must be this chain's genesis.
     *   - A block already on the local canonical chain, with its body and receipts, is skipped (geth `missingBlocks`),
@@ -782,7 +781,7 @@ object ChainImporter:
   private[data] def onEvmThread[A](body: => A): A =
     val holdsAChainLock =
       ChainInsertLock.heldByCurrentThread || CanonicalHeadLock.isHeldByCurrentThread ||
-        com.chipprbots.ethereum.db.storage.ReferenceCountedStateStorage.commitLockHeldByCurrentThread
+        com.chipprbots.ethereum.db.storage.StateCommitLock.heldByCurrentThread
     if holdsAChainLock then body else EvmThreads.run(body)
 
   /** Whether this node checks the Ethash seals of the blocks it imports, as its header validator does: always on proof

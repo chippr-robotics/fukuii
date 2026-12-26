@@ -206,7 +206,7 @@ class BackgroundAuditStorageSpec extends AnyFlatSpec with Matchers with Eventual
     var outcome: Option[RepairOutcome] = None
     val repair = new Thread(() => outcome = Some(b.state.repairNode(hashOf(good), good, 77)))
 
-    ReferenceCountedStateStorage.commitLock.synchronized {
+    StateCommitLock.lock.synchronized {
       repair.start()
       eventually(repair.getState shouldBe Thread.State.BLOCKED) // it holds its proof and waits for the block commit
       b.put(hashOf(good), good, 3) // the commit it waits for wrote this node
@@ -423,7 +423,7 @@ class BackgroundAuditStorageSpec extends AnyFlatSpec with Matchers with Eventual
     var outcome: Option[BadEntryDelete] = None
     val delete = new Thread(() => outcome = Some(b.state.deleteBadNode(hashOf(good), reachedByRoot)))
 
-    ReferenceCountedStateStorage.commitLock.synchronized {
+    StateCommitLock.lock.synchronized {
       delete.start()
       eventually(delete.getState shouldBe Thread.State.BLOCKED)
       b.put(hashOf(good), good, 3) // the commit it waits for wrote the good node
@@ -442,7 +442,7 @@ class BackgroundAuditStorageSpec extends AnyFlatSpec with Matchers with Eventual
     b.state.deleteBadNode(
       failing,
       () =>
-        heldTheLock = Thread.holdsLock(ReferenceCountedStateStorage.commitLock)
+        heldTheLock = Thread.holdsLock(StateCommitLock.lock)
         true
     )
     heldTheLock shouldBe true

@@ -13,10 +13,10 @@ import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.domain.appstate.BlockInfo
 import com.chipprbots.ethereum.testing.Tags.*
 
-/** The stamp that tells basic pruning whether it may delete trie nodes by reference count (#1692, [[RefCountTrust]]):
-  * where it is written, where it is taken away, and every write that must leave it alone.
+/** The stamp `state.refcounts.exact` of the datadir format (#1692): where it is written, where it is taken away, and
+  * every write that must leave it alone. Nothing deletes a trie node by it any more; an older datadir may carry it.
   */
-class RefCountTrustSpec extends AnyFlatSpec with Matchers:
+class RefCountStampSpec extends AnyFlatSpec with Matchers:
 
   /** Records which writes were synced. */
   private class Recording extends EphemDataSource(Map.empty):
@@ -57,27 +57,12 @@ class RefCountTrustSpec extends AnyFlatSpec with Matchers:
     d.app.isDatadirCreatedUnderInvariant() shouldBe true
     d.app.hasRefCountsExact() shouldBe false
     d.source.synced.size shouldBe 1
-    RefCountTrust.nodesMayBeDeleted(d.app) shouldBe false
   }
 
-  "RefCountTrust.nodesMayBeDeleted" should "need the stamp, and say no without it" taggedAs UnitTest in {
-    val d = new Datadir
-    RefCountTrust.nodesMayBeDeleted(d.app) shouldBe false
-    d.app.markRefCountsExact().commit()
-    RefCountTrust.nodesMayBeDeleted(d.app) shouldBe true
-  }
-
-  it should "say no on a datadir an older binary made, whatever SNAP left in it" taggedAs UnitTest in {
+  "A datadir an older binary made" should "have no stamp, whatever SNAP left in it" taggedAs UnitTest in {
     val d = new Datadir
     d.app.snapSyncDone().and(d.app.putBestBlockNumber(1000)).commit()
-    RefCountTrust.nodesMayBeDeleted(d.app) shouldBe false
-  }
-
-  it should "say no when the read fails" taggedAs UnitTest in {
-    val d = new Datadir
-    val failing = new AppStateStorage(d.source):
-      override def hasRefCountsExact(): Boolean = throw new RuntimeException("disk")
-    RefCountTrust.nodesMayBeDeleted(failing) shouldBe false
+    d.app.hasRefCountsExact() shouldBe false
   }
 
   "beginCheckpointImport" should "take the stamp away in the one synced write of its own key, on either scheme" taggedAs UnitTest in {
@@ -87,7 +72,6 @@ class RefCountTrustSpec extends AnyFlatSpec with Matchers:
     d.app.getCheckpointImportInProgress() shouldBe defined
     d.app.hasRefCountsExact() shouldBe false
     d.source.synced.size shouldBe 1
-    RefCountTrust.nodesMayBeDeleted(d.app) shouldBe false
   }
 
   /** Every write that clears or stamps something else in the app state. None of them may touch the stamp. */
@@ -148,7 +132,6 @@ class RefCountTrustSpec extends AnyFlatSpec with Matchers:
       .and(d.app.endCheckpointImport())
       .commitSync()
     d.app.hasRefCountsExact() shouldBe false
-    RefCountTrust.nodesMayBeDeleted(d.app) shouldBe false
   }
 
   "The forced audit pass" should "take the clean anchor, the audit record and the key in one synced write, once" taggedAs UnitTest in {

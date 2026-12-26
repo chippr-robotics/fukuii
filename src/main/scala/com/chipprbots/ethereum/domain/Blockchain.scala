@@ -54,18 +54,12 @@ trait Blockchain:
       ethCompatibleStorage: Boolean
   ): StorageProof
 
-  /** Get the MptStorage
-    * @param blockNumber
-    * @return
-    *   MptStorage
+  /** The storage of a block executed with nothing staged: none in a node, where the call is refused. Only the tests'
+    * reference execution, over states by hash, has one.
     */
   def getBackingMptStorage(blockNumber: BigInt): MptStorage
 
-  /** Get the MptStorage for read-only
-    *
-    * @return
-    *   MptStorage
-    */
+  /** The same for an execution that commits nothing. */
   def getReadOnlyMptStorage(): MptStorage
 
   /** Removes a block, and moves the best block to its parent where it was the best. Refused on the unified state
@@ -79,14 +73,6 @@ trait Blockchain:
     */
   def removeChainForNewGenesis(): Unit
 
-  /** Flush all in-memory MPT trie nodes written during block execution to RocksDB.
-    *
-    * Must be called after each block is saved. Without this, nodes written with `inMemory=true` by
-    * ReferenceCountNodeStorage live only in the LRU cache and are lost on restart — no peer can serve them since they
-    * were never part of a persisted state root.
-    */
-  def saveBlockState(bn: BigInt): Unit
-
 class BlockchainImpl(
     protected val blockHeadersStorage: BlockHeadersStorage,
     protected val blockBodiesStorage: BlockBodiesStorage,
@@ -95,7 +81,6 @@ class BlockchainImpl(
     protected val chainWeightStorage: ChainWeightStorage,
     protected val transactionMappingStorage: TransactionMappingStorage,
     protected val appStateStorage: AppStateStorage,
-    protected val stateStorage: StateStorage,
     blockchainReader: BlockchainReader,
     pathState: Option[pathstate.PathStateStorage] = None
 ) extends Blockchain
@@ -141,57 +126,53 @@ class BlockchainImpl(
     if ethCompatibleStorage then domain.EthereumUInt256Mpt.storageMpt(storageRoot, nodes)
     else domain.ArbitraryIntegerMpt.storageMpt(storageRoot, nodes)
 
-  /** The hash store, for a block executed with nothing staged.
-    *
-    * @throws IllegalStateException
-    *   on the unified layout (spec 018 data-model 7.6): a path-live store has one writer, the staged commit, and an
-    *   execution that asks for this would write, or read, a store that is not this chain's state
+  /** Refused (spec 018 data-model 7.6): the state has one writer, the staged commit, and no store beside it that an
+    * execution with nothing staged could write or read.
     */
   def getBackingMptStorage(blockNumber: BigInt): MptStorage =
-    if pathState.isDefined then
-      throw new IllegalStateException(
-        s"Block $blockNumber is executed with nothing staged, on the unified state layout: " +
-          "every execution there runs on a staged layer or on a view"
-      )
-    stateStorage.getBackingStorage(blockNumber)
+    throw new IllegalStateException(
+      s"Block $blockNumber is executed with nothing staged, on the unified state layout: " +
+        "every execution there runs on a staged layer or on a view"
+    )
 
-  def getReadOnlyMptStorage(): MptStorage = stateStorage.getReadOnlyStorage
+  def getReadOnlyMptStorage(): MptStorage =
+    throw new IllegalStateException(
+      "A state is asked for with no block named, on the unified state layout: every read there is of a block's state"
+    )
 
   /** State storage for executing the block of `header`, its writes held back until committed. See [[StagedBlockState]].
     *
     * By the header: the unified layout stages a block over its parent's state, which it finds by the parent's hash, and
-    * holds what the block wrote to the state root the header carries. The hash store needs the number alone.
+    * holds what the block wrote to the state root the header carries.
     */
   def stageBlockState(header: BlockHeader): StagedBlockState = staging(header, apart = false)
 
   /** [[stageBlockState]] for a block whose state is committed apart from the block ([[StagedBlockState.commitApart]]):
     * a payload executed ahead of the head. On the unified layout its parent may be any block whose state is held: the
     * anchor, an executed block kept beside it, a block behind it that the changeset records lead to, or a block on a
-    * fork from one of those (spec 018 C4d part 2a). The hash store stages it as [[stageBlockState]] does.
+    * fork from one of those (spec 018 C4d part 2a).
     */
   def stageBlockStateApart(header: BlockHeader): StagedBlockState = staging(header, apart = true)
 
   private def staging(header: BlockHeader, apart: Boolean): StagedBlockState =
-    pathState.fold(stateStorage.stageBlock(header.number.value)) { state =>
-      new pathstate.PathStagedBlock(
-        state,
-        refOf(header),
-        () => blockchainReader.getBlockHeaderByHash(header.parentHash).map(refOf),
-        apart
+    val state = pathState.getOrElse(
+      throw new IllegalStateException(
+        s"Block ${header.number.value} cannot be executed: this chain was made without a state store"
       )
-    }
+    )
+    new pathstate.PathStagedBlock(
+      state,
+      refOf(header),
+      () => blockchainReader.getBlockHeaderByHash(header.parentHash).map(refOf),
+      apart
+    )
 
   private def refOf(header: BlockHeader): pathstate.BlockRef =
     pathstate.BlockRef(header.hash.value, header.number.value, header.stateRoot.value)
 
-  /** See [[StateStorage.onBlocksAbandoned]]. */
-  override def abandonBlockStates(blocks: Seq[(BigInt, ByteString)]): Unit = stateStorage.onBlocksAbandoned(blocks)
-
-  /** See [[StateStorage.onBlocksReadopted]]. */
-  override def readoptBlockStates(blocks: Seq[(BigInt, ByteString)]): Unit = stateStorage.onBlocksReadopted(blocks)
-
-  override def saveBlockState(bn: BigInt): Unit =
-    stateStorage.onBlockSave(bn, appStateStorage.getBestBlockNumber())(() => ())
+  /** Nothing: the state moves with the head, by its own records. */
+  override def abandonBlockStates(blocks: Seq[(BigInt, ByteString)]): Unit = ()
+  override def readoptBlockStates(blocks: Seq[(BigInt, ByteString)]): Unit = ()
 
   private def removeBlockNumberMapping(number: BigInt): DataSourceBatchUpdate =
     blockNumberMappingStorage.remove(number)
@@ -280,11 +261,8 @@ trait BlockchainStorages:
   val chainWeightStorage: ChainWeightStorage
   val transactionMappingStorage: TransactionMappingStorage
   val appStateStorage: AppStateStorage
-  val stateStorage: StateStorage
 
-  /** The read side of the unified, position-keyed state layout (spec 018 Track C). Present only behind the
-    * in-development guard `fukuii.state.path-live`; nothing reads it otherwise.
-    */
+  /** The state, position-keyed (spec 018 Track C). Every node has it; the records of a test's reference run do not. */
   def pathStateStorage: Option[pathstate.PathStateStorage] = None
 
 object BlockchainImpl:
@@ -300,7 +278,6 @@ object BlockchainImpl:
       chainWeightStorage = storages.chainWeightStorage,
       transactionMappingStorage = storages.transactionMappingStorage,
       appStateStorage = storages.appStateStorage,
-      stateStorage = storages.stateStorage,
       blockchainReader = blockchainReader,
       pathState = storages.pathStateStorage
     )

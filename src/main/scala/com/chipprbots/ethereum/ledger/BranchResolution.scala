@@ -62,7 +62,8 @@ class BranchResolution(
     resolveBranch(headers, coinDecides = true)
 
   /** [[resolveBranch]] by the fork choice's rule alone ([[PowForkChoice.verdict]]): a tie a coin would decide is not a
-    * better branch, and no coin is tossed. For what gives up more than the head on the answer (forge B1).
+    * better branch, and no coin is tossed. No node asks it: its caller, the discard of a chain ahead of a re-SNAP, went
+    * with the hash layout, and only `BranchResolutionSpec` is left. It goes with T283 (spec 018).
     */
   def resolveBranchByTheRule(headers: NonEmptyList[BlockHeader]): BranchResolutionResult =
     resolveBranch(headers, coinDecides = false)

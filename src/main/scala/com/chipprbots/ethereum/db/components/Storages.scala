@@ -1,9 +1,7 @@
 package com.chipprbots.ethereum.db.components
 
 import com.chipprbots.ethereum.db.cache.AppCaches
-import com.chipprbots.ethereum.db.cache.LruCache
 import com.chipprbots.ethereum.db.storage.*
-import com.chipprbots.ethereum.db.storage.NodeStorage.NodeHash
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
 import com.chipprbots.ethereum.db.storage.pathstate.StateMetrics
@@ -76,19 +74,6 @@ object Storages:
       override val flatSlotStorage: FlatSlotStorage = new FlatSlotStorage(dataSource)
 
       override val flatAccountStorage: FlatAccountStorage = new FlatAccountStorage(dataSource)
-
-      override val stateStorage: StateStorage =
-        StateStorage(
-          pruningMode,
-          nodeStorage,
-          new LruCache[NodeHash, HeapEntry](
-            Config.inMemoryPruningNodeCacheConfig,
-            Some(CachedReferenceCountedStorage.saveOnlyNotificationHandler(nodeStorage))
-          ),
-          // Whether the datadir's counts are proven exact, read at each prune so a SNAP start in this process takes
-          // effect on the next one (#1692). A datadir with no stamp deletes no trie node.
-          () => RefCountTrust.nodesMayBeDeleted(appStateStorage)
-        )
 
       // After `appStateStorage`, which it reads the state anchor from. Built only with the guard on: with it off this
       // object graph is what it was before the track.

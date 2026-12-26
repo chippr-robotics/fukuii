@@ -108,7 +108,7 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     val setup = new TestSetup {}
     val head =
       Fixtures.Blocks.Block3125369.header.copy(number = BlockNumber(number), unixTimestamp = Timestamp(time))
-    val reader: BlockchainReader = new BlockchainReader(null, null, null, null, null, null, null, null):
+    val reader: BlockchainReader = new BlockchainReader(null, null, null, null, null, null, null):
       override val genesisHeader = Fixtures.Blocks.Block3125369.header
       override def getBestBranch: Branch = BestBranch(head.hash.value, number)
       override def getChainWeightByHash(hash: BlockHash) = None
@@ -579,7 +579,7 @@ class AdminServiceSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll:
     val registry = new BlockedIPRegistry(Set.empty)
 
     /** Minimal BlockchainReader stub — only overrides the three methods used by nodeInfo. */
-    val stubBlockchainReader: BlockchainReader = new BlockchainReader(null, null, null, null, null, null, null, null):
+    val stubBlockchainReader: BlockchainReader = new BlockchainReader(null, null, null, null, null, null, null):
       override val genesisHeader = Fixtures.Blocks.Block3125369.header
       override def getBestBranch = EmptyBranch
       override def getChainWeightByHash(hash: BlockHash) = None

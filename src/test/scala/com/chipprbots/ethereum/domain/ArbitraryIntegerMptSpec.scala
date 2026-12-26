@@ -8,6 +8,8 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
 
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.vm.Generators.*
@@ -99,5 +101,5 @@ class ArbitraryIntegerMptSpec extends AnyFlatSpec with Matchers with ScalaCheckP
   trait TestSetup extends EphemBlockchainTestSetup:
     val emptyMpt: MerklePatriciaTrie[BigInt, BigInt] = ArbitraryIntegerMpt.storageMpt(
       ByteString(MerklePatriciaTrie.EmptyRootHash),
-      storagesInstance.storages.stateStorage.getReadOnlyStorage
+      StateStorage.getReadOnlyStorage(EphemDataSource())
     )

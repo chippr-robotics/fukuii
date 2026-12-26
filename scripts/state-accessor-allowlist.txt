@@ -14,9 +14,8 @@
 # (kept) marks a use that is no read of the state by hash alone, and stays.
 
 # The stores and the trie themselves: the definitions. A definition counts as a use.
-backing-mpt 2 src/main/scala/com/chipprbots/ethereum/domain/Blockchain.scala the definition, in the trait and in BlockchainImpl; deleted with the Hash scheme (C8b)
-readonly-mpt 2 src/main/scala/com/chipprbots/ethereum/domain/Blockchain.scala the definition, in the trait and in BlockchainImpl; deleted with the Hash scheme (C8b)
-readonly 1 src/main/scala/com/chipprbots/ethereum/domain/Blockchain.scala getReadOnlyMptStorage's body; deleted with the Hash scheme (C8b)
+backing-mpt 2 src/main/scala/com/chipprbots/ethereum/domain/Blockchain.scala the definition, in the trait and in BlockchainImpl, which refuses it: only the specs' reference execution answers; goes with its arms (T283)
+readonly-mpt 2 src/main/scala/com/chipprbots/ethereum/domain/Blockchain.scala the definition, in the trait and in BlockchainImpl, which refuses it: only the specs' reference execution answers; goes with its arms (T283)
 backing 5 src/main/scala/com/chipprbots/ethereum/db/storage/StateStorage.scala the definition, its three pruning modes, and the default of stage-block that calls it; deleted with the Hash scheme (C8b)
 readonly 6 src/main/scala/com/chipprbots/ethereum/db/storage/StateStorage.scala the definition, its three pruning modes, getNode's read, and the ephemeral form for list tries, which is kept (T280)
 stage-block 3 src/main/scala/com/chipprbots/ethereum/db/storage/StateStorage.scala the definition and two modes' forms; replaced by the staged commit (C3b, T093)
@@ -91,9 +90,7 @@ readonly 2 src/main/scala/com/chipprbots/ethereum/jsonrpc/EthSimulateService.sca
 trie-of 2 src/main/scala/com/chipprbots/ethereum/jsonrpc/EthSimulateService.scala not the state: a list trie (a transactions, receipts or withdrawals root) over an ephemeral source (kept)
 
 # Readers behind RPC, and the pool: C2b, the second pull request. They move to stateAt(header) and scratchStateAt(header).
-backing 1 src/main/scala/com/chipprbots/ethereum/domain/Blockchain.scala getBackingMptStorage's body; deleted with the Hash scheme (C8b)
 storage-mpt 2 src/main/scala/com/chipprbots/ethereum/domain/Blockchain.scala the storage trie of eth_getStorageAt and eth_getProof, over the view of the state that is under the account, for each key encoding (C2b, kept)
-readonly 3 src/main/scala/com/chipprbots/ethereum/domain/BlockchainReader.scala the seam: with the guard off stateAt, scratchStateAt and stateForRoot hand out the read-only store, an arm that goes with the Hash scheme (C8b)
 trie-of 1 src/main/scala/com/chipprbots/ethereum/domain/BlockchainReader.scala accountsIn, the account trie of a block over forOwner(None) (C2b, kept)
 store-handed 3 src/main/scala/com/chipprbots/ethereum/domain/BlockchainReader.scala the seam (C2b): stateAt and scratchStateAt hand a reader the state of a block, by its header (kept); the third is look, the local retry loop inside resolved that both call (B-597): it opens no door of its own, only re-asks the layer and records doors they pass it
 trie-of 1 src/main/scala/com/chipprbots/ethereum/transactions/PendingTransactionsManager.scala the pool's account trie of the best block, over stateAt(header).forOwner(None) (C2b, kept)
@@ -101,17 +98,16 @@ trie-of 1 src/main/scala/com/chipprbots/ethereum/transactions/PendingTransaction
 # Serving and walking: what C2b left. Every walk reads by position now; the rows below are a store that is not the
 # state, the store a walk is handed (SNAP's own until C5a), and one check that C3c replaces.
 get-by-hash 1 src/main/scala/com/chipprbots/ethereum/network/snapserver/SnapServer.scala not the state: serveByteCodes reads the code store, named `storage` (kept)
-node-by-hash 3 src/main/scala/com/chipprbots/ethereum/domain/BlockchainReader.scala the definition of getMptNodeByHash, its call of getNode, and holdsStateOf, which asks it on the hash store only (the unified layout asks the anchor, C3b); deleted with the Hash scheme (C8b)
 visit-hash 1 src/main/scala/com/chipprbots/ethereum/mpt/MptVisitors/PathTrackingLeafWalkVisitor.scala the visitor interface hands visitHash no position; this visitor carries its own and reads each node at it (kept)
 
 # Execution, block production and the writers beside them: C3b and C3c.
-backing-mpt 1 src/main/scala/com/chipprbots/ethereum/ledger/BlockExecution.scala WRITER: the block's store when nothing is staged, which the unified layout refuses (C3b, dm 7.6); deleted with the Hash scheme (C8b)
+backing-mpt 1 src/main/scala/com/chipprbots/ethereum/ledger/BlockExecution.scala the block's store when nothing is staged, which a node refuses (C3b, dm 7.6); the specs' reference execution, goes with its arms (T283)
 stage-block 3 src/main/scala/com/chipprbots/ethereum/ledger/BlockExecution.scala WRITER: where a block's staged state is opened, by its header since C3b: in place for the importer, apart for a payload (C4d part 2a) and for a block of a branch that is not adopted as it is executed (C4e); the hash store's form goes with the Hash scheme (C8b)
-stage-block 3 src/main/scala/com/chipprbots/ethereum/domain/Blockchain.scala the definitions of stageBlockState and stageBlockStateApart (C4d part 2a: a payload's state kept apart, as a forward layer on the unified layout), which stage on the unified layout or call the hash store's; that call goes with the Hash scheme (C8b)
+stage-block 2 src/main/scala/com/chipprbots/ethereum/domain/Blockchain.scala the definitions of stageBlockState and stageBlockStateApart (C4d part 2a: a payload's state kept apart, as a forward layer), kept
 prefetch-reader 1 src/main/scala/com/chipprbots/ethereum/ledger/BlockExecution.scala the prefetch reader of the staged block; the position store's, by parent, in C3b (T093)
-readonly-mpt 1 src/main/scala/com/chipprbots/ethereum/ledger/BlockPreparator.scala the guard-off arm of block production, a buffer over the hash store; the unified layout takes proposerStateOn before it (C3c, T111); deleted with the Hash scheme (C8b)
-readonly-mpt 1 src/main/scala/com/chipprbots/ethereum/ledger/BlockExecution.scala executeForPending on the hash store: the ETH pending block (geth getPending) executes over a read-only buffer that is never written (B-624, B-641); the unified layout takes proposerStateOn; deleted with the Hash scheme (C8b)
-backing-mpt 1 src/main/scala/com/chipprbots/ethereum/testmode/TestModeBlockExecution.scala WRITER: test-mode execution writes with nothing staged; the staged commit, C3c (T116)
+readonly-mpt 1 src/main/scala/com/chipprbots/ethereum/ledger/BlockPreparator.scala block production without a parent's layer, which a node refuses (proposerStateOn comes first, C3c, T111); the specs' reference execution, goes with its arms (T283)
+readonly-mpt 1 src/main/scala/com/chipprbots/ethereum/ledger/BlockExecution.scala executeForPending without a parent's layer (B-624, B-641), which a node never reaches; the specs' reference execution, goes with its arms (T283)
+backing-mpt 1 src/main/scala/com/chipprbots/ethereum/testmode/TestModeBlockExecution.scala the block's store when nothing is staged, which a node refuses (C3b, dm 7.6); the specs' reference execution, goes with its arms (T283)
 readonly 1 src/main/scala/com/chipprbots/ethereum/blockchain/data/GenesisDataLoader.scala pureStateRoot's buffer over an EphemDataSource, never the node's store; it reads nothing by hash and writes nothing that is kept (spec 028 R3, kept)
 
 # SNAP hand-off, the audit, repair and import: C5a, C5b and C5c.

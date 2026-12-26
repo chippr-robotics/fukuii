@@ -130,13 +130,9 @@ abstract class BaseNode extends Node:
       stateRecovery,
       pause = deadline => askSync[SyncProtocol.Paused.type](deadline)(SyncProtocol.Pause(_)),
       resume = deadline => askSync[SyncProtocol.Resumed.type](deadline)(SyncProtocol.Resume(_)),
-      // step 5: no writer is inside the chain insert lock; with `pruning.mode = inmemory` the state cache is persisted
-      // under it, before the hooks save their positions (forge W4)
-      exclusively = wait =>
-        com.chipprbots.ethereum.ledger.ChainInsertLock.tryExclusive(wait) {
-          storagesInstance.storages.stateStorage
-            .forcePersist(com.chipprbots.ethereum.db.storage.StateStorage.FleetFence): Unit
-        },
+      // step 5: no writer is inside the chain insert lock when the hooks save their positions (forge W4). Nothing is
+      // done under it: every commit of the state is on disk when it returns
+      exclusively = wait => com.chipprbots.ethereum.ledger.ChainInsertLock.tryExclusive(wait)(()),
       appState = storagesInstance.storages.appStateStorage,
       testImports = testImportGate,
       unpausable = unpausableWork

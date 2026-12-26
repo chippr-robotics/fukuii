@@ -2609,7 +2609,7 @@ class PendingTransactionsManagerSpec
     )
 
     private val readerAtHead: BlockchainReader =
-      new BlockchainReader(null, null, null, null, null, null, null, null):
+      new BlockchainReader(null, null, null, null, null, null, null):
         override def getBestBlockHeader: Option[com.chipprbots.ethereum.domain.BlockHeader] = Some(head.header)
         override def getBestBlock: Option[Block] = Some(head)
 
@@ -2783,7 +2783,7 @@ class PendingTransactionsManagerSpec
     )
 
     private lazy val fakeBlockchainReader: BlockchainReader =
-      new BlockchainReader(null, null, null, null, null, null, null, null):
+      new BlockchainReader(null, null, null, null, null, null, null):
         override def getBestBlock: Option[Block] = Some(blockWithBaseFee)
 
     override val pendingTransactionsManager: org.apache.pekko.actor.typed.ActorRef[Command] = testKit.spawn(
