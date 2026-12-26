@@ -3438,7 +3438,6 @@ object SyncController:
             blockchain,
             blockchainReader,
             blockchainWriter,
-            stateStorage,
             evmCodeStorage, {
               val br = new BranchResolution(
                 blockchainReader,

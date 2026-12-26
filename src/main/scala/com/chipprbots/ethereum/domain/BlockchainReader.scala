@@ -432,25 +432,6 @@ class BlockchainReader(
       yield header.hash == hashFromBestChain).getOrElse(false)
     case EmptyBranch => false
 
-  /** The account at `address` in the state committed to by `stateRoot` — read-only, keyed by the ROOT, not by a block
-    * number.
-    *
-    * Why not a block NUMBER: that is resolved through the canonical number→hash index, which names the wrong block
-    * whenever the caller holds a specific header that is not (or not yet, or no longer) the one the index points at. A
-    * proposer building on an explicit parent must read that parent's state and nothing else.
-    *
-    * `None` means the account does not exist in that state. A trie node missing from storage throws `MPTException`;
-    * callers decide what "cannot judge" means for them.
-    *
-    * Spec 018 Track C: a reader that holds the header uses [[accountAt]] (C2b), and so does the proposer's nonce read
-    * since the proposer view (C3c). What is left on this form is the importer's placing of a storage hole (C5b).
-    */
-  def getAccountAtStateRoot(stateRoot: ByteString, address: Address): Option[Account] =
-    MerklePatriciaTrie[Address, Account](
-      rootHash = stateRoot.toArray,
-      source = stateStorage.getReadOnlyStorage
-    ).get(address)
-
   /** Looks up ChainWeight for a given chain
     * @param blockhash
     *   Hash of top block in the chain

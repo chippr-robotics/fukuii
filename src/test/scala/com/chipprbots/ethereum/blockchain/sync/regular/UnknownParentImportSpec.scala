@@ -64,7 +64,6 @@ class UnknownParentImportSpec extends WordSpecBase with Matchers with AsyncMockF
           consensusAdapter,
           blockchainReader,
           blockchainWriter,
-          stateStorage,
           evmCodeStorage,
           branchResolution,
           syncConfig,
