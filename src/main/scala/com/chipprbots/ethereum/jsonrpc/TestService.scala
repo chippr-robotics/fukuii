@@ -152,7 +152,7 @@ object TestService:
     * anything was written, and no verdict on a block.
     */
   val HeadStateOnly: String =
-    "on the unified state layout (fukuii.state.path-live) the state this needs is not held"
+    "on the unified state layout the state this needs is not held"
 
   /** What `test_setChainParams` is answered with there when a write of it failed. */
   val ChainNotSet: String = "the chain was not set"
@@ -167,7 +167,7 @@ object TestService:
     * back to it (spec 018 C4b part 3b): the move was refused, and nothing was changed.
     */
   val RewindRefused: String =
-    "the unified state layout (fukuii.state.path-live) could not move its head back to that block"
+    "the unified state layout could not move its head back to that block"
 
   /** A test-mode import or mined block that found the node fenced as it began (spec 023 S5b-4): answered -32021. */
   final class FencedMeanwhile(method: String) extends RuntimeException(s"$method refused: the node is fenced")

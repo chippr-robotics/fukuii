@@ -219,11 +219,7 @@ class SnapSyncProgressStorage(val dataSource: DataSource)
   /** Record `entries`, durably, before any action is taken on them. An entry already there is overwritten. */
   def recordExcluded(entries: Seq[ExcludedAccount]): Unit = updateExcluded(Nil, entries)
 
-  /** Take `entries` out of the set, durably: only when they are complete at the current root. Under `pruning.mode =
-    * inmemory` (Hash) a node read as present may be only in the node cache, so "complete" there holds until the cache
-    * is lost: the entry is gone and a crash can take the node back. That is one of the reasons the walk stays for
-    * inmemory (T051, T052).
-    */
+  /** Take `entries` out of the set, durably: only when they are complete at the current root. */
   def removeExcluded(entries: Seq[ExcludedAccount]): Unit = updateExcluded(entries, Nil)
 
   /** Take `remove` out of the set and put `record` in, durably. Atomic up to `ExcludedWriteBatch` keys, which covers a

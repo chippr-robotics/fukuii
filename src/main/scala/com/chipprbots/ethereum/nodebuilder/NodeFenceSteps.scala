@@ -101,12 +101,7 @@ final class NodeFenceSteps(
     stateRecovery.filter(_.isRefusingNew).fold(IO.unit)(_.drain(deadline))
 
   // Not interruptible, and not cancelable (S5b-4 review, beacon N3, forge N5): the bound's own timeout must not
-  // interrupt a RocksDB write of the in-memory state cache part-way, so a 504 at this step can come later than the bound,
-  // by the length of that write. The lock's wait is bounded by `deadline` itself.
-  //
-  // With `pruning.mode = inmemory`, each fence persists the cache's nodes, those the pruning would still have dropped
-  // within `pruning.history` included; once on disk they are not pruned again (vault W1): a small, known cost per
-  // fence, not changed here.
+  // interrupt it with the lock taken. The lock's wait is bounded by `deadline` itself.
   //
   // Test mode's imports are drained first (B-876): one spans several blocks, each taking the lock on its own, and
   // settles the head outside it, so the lock alone could be had between two of its blocks. Both waits share `deadline`.

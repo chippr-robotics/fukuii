@@ -57,8 +57,7 @@ trait FenceSteps:
     */
   def drainRecoveries(deadline: FiniteDuration): IO[Unit]
 
-  /** Step 5: the chain insert lock taken exclusively and released, within `deadline`; under it, with `pruning.mode =
-    * inmemory`, the state cache persisted, so that a crash while fenced does not restart below what step 6 saves.
+  /** Step 5: the chain insert lock taken exclusively and released, within `deadline`, so no writer is inside it.
     */
   def insertBarrier(deadline: FiniteDuration): IO[Unit]
 

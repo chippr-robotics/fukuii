@@ -34,7 +34,7 @@ raw-store 2 src/main/scala/com/chipprbots/ethereum/db/storage/MptStorageDecorato
 raw-store 1 src/main/scala/com/chipprbots/ethereum/db/storage/PrefetchNodeReader.scala the prefetch reader refuses the write: it is read-only (kept while the member is)
 raw-store 1 src/main/scala/com/chipprbots/ethereum/db/storage/pathstate/PathMptStorage.scala the position store refuses a write by hash alone: it throws (kept while the member is)
 store-handed 3 src/main/scala/com/chipprbots/ethereum/db/storage/StateStorage.scala the staged block's storage and its write-through form, and the ephemeral store of the list tries (kept)
-store-handed 2 src/main/scala/com/chipprbots/ethereum/db/storage/MptStorage.scala forOwner and cachedForExecution: a store hands out a view of itself (kept)
+store-handed 1 src/main/scala/com/chipprbots/ethereum/db/storage/MptStorage.scala forOwner: a store hands out a view of itself (kept)
 store-handed 3 src/main/scala/com/chipprbots/ethereum/db/storage/MptStorageDecorator.scala the decorator's own members: what it wraps, how it rewraps, and forOwner (kept)
 store-handed 1 src/main/scala/com/chipprbots/ethereum/db/storage/DecodedNodeCache.scala a decorator's rewrap of an owner's view (kept)
 store-handed 1 src/main/scala/com/chipprbots/ethereum/db/storage/PrefetchNodeReader.scala a decorator's rewrap of an owner's view (kept)

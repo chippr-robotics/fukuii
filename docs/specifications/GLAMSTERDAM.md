@@ -24,7 +24,7 @@ access lists ([EIP-7928](https://eips.ethereum.org/EIPS/eip-7928), EL).
 | Platåberget | 7091047534 | 2026-08-20 07:50:24 | `1787212224` | 1536 | `conf/base/chains/plataberget-chain.conf` |
 | Sepolia | 11155111 | **2026-10-06 13:53:36** | `1791294816` | 353024 | `conf/base/chains/sepolia-chain.conf` |
 | Hoodi | 560048 | **2026-12-15 19:12:24** | `1797361944` | 143616 | `conf/base/chains/hoodi-chain.conf` |
-| Mainnet | 1 | **2027-01-26 14:40:23** | `1800974423` | 505600 | `conf/base/chains/eth-chain.conf` (from 0.17.0) |
+| Mainnet | 1 | **2027-01-26 14:40:23** | `1800974423` | 505600 | `conf/base/chains/eth-chain.conf` (from 1.0.0) |
 
 Sources: the EIP-7773 activation table; [eth-clients/sepolia](https://github.com/eth-clients/sepolia)
 `metadata/genesis.json` (`amsterdamTime`) and `metadata/config.yaml` (`GLOAS_FORK_EPOCH: 353024`); go-ethereum
@@ -261,5 +261,5 @@ Every Sepolia node must run it before 2026-10-06 13:53:36 UTC. A fukuii Sepolia 
 Amsterdam support stops following the chain at the first Amsterdam block: it cannot validate that block, and its
 fork id no longer matches its peers'.
 
-An Ethereum mainnet node needs **0.17.0 or later** before 2027-01-26 14:40:23 UTC: every release up to and including
+An Ethereum mainnet node needs **1.0.0 or later** before 2027-01-26 14:40:23 UTC: every release up to and including
 0.16.0 has the Amsterdam rules but no mainnet activation time, so it stops following mainnet at the fork.

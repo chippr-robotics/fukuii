@@ -10,6 +10,8 @@ import com.chipprbots.ethereum.stratum.job.JobManagerConfig
 import com.chipprbots.ethereum.utils.BlockchainsConfig
 import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.utils.NetworkType
+import com.chipprbots.ethereum.utils.PruningConfig
+import com.chipprbots.ethereum.utils.StateLayoutConfig
 
 /** Validates critical configuration at startup, logging warnings for misconfigurations.
   *
@@ -232,8 +234,8 @@ object ConfigValidator extends Logger:
     * writes, so a node that ignored them would run on another layout than the one it was asked for.
     *
     *   - `sync.snap-sync.storage-scheme`, whatever its value: deleted. SNAP writes the position rows on every network.
-    *   - `state.path-live = false`: the hash layout asked for. `true`, the shipped value, is taken until C8b deletes
-    *     the key.
+    *   - `state.path-live = false`: the hash layout asked for. `true` is what every node runs, and only warned of
+    *     ([[RemovedKeys]]).
     *   - `pruning.mode = "inmemory"`: the hash layout's node cache, retired. Refused here with the other keys, before
     *     the node is built, rather than by the pruning reader's exception.
     */
@@ -250,19 +252,36 @@ object ConfigValidator extends Logger:
     )
     val inMemory = Option.when(
       config.hasPath("pruning.mode") && config.getString("pruning.mode").trim.equalsIgnoreCase("inmemory")
-    )(
-      "fukuii.pruning.mode = \"inmemory\" was retired in 1.0.0: the unified state layout has no cache that defers " +
-        "state. Set pruning.mode to \"basic\" (the default) or \"archive\"."
-    )
+    )(PruningConfig.RetiredInMemoryMessage)
     scheme.toList ++ layout ++ inMemory
 
-  /** One warning for each removed fast-sync key that `config` (a `fukuii` block) still sets, and one for
-    * [[LegacyRecoveryScanKey]] set to any value.
+  /** Keys and blocks 1.0.0 removed with what read them, and why (spec 018 C8b). One that is still set is ignored and
+    * the node starts. No shipped file sets them, so one that is there is the operator's.
+    */
+  val RemovedKeys: List[(String, String)] =
+    val hashStore = "it configured the hash-keyed state store, which was removed in 1.0.0. Remove it."
+    List(
+      "node-caching" -> hashStore,
+      "inmemory-pruning-node-caching" -> hashStore,
+      "db.state-node-reads" -> hashStore,
+      "sync.snap-sync.storage-recovery-max-root-rolls" ->
+        "the storage recovery it bounded was removed in 1.0.0. Remove it.",
+      "state-read-caches.decoded-node-cache-bytes" ->
+        "since 1.0.0 the key is fukuii.state-read-caches.prefetched-node-bytes, and it sizes the prefetch alone.",
+      StateLayoutConfig.PathLiveKey -> "the unified state layout is the only one since 1.0.0. Remove it."
+    )
+
+  /** One warning for each removed key that `config` (a `fukuii` block) still sets: the fast-sync keys, [[RemovedKeys]],
+    * [[LegacyRecoveryScanKey]] set to any value, and stratum's retired ones.
     */
   def removedKeyWarnings(config: TypesafeConfig): List[String] =
     RemovedFastSyncKeys.filter(key => config.hasPath(s"sync.$key")).map {
       case "do-fast-sync" => doFastSyncWarning(config)
       case key            => s"fukuii.sync.$key is ignored: fast sync, the only reader of this key, was removed."
+    } ++ RemovedKeys.collect {
+      // `state.path-live = false` is refused, which says it already
+      case (key, why) if config.hasPath(key) && (key != StateLayoutConfig.PathLiveKey || config.getBoolean(key)) =>
+        s"fukuii.$key is ignored: $why"
     } ++ legacyRecoveryScanWarning(config) ++ JobManagerConfig.RetiredKeys.collect {
       case (key, replacement) if config.hasPath(key) =>
         s"fukuii.$key is ignored: it was the stratum JobManager's hidden key in spec 031 S2. Use $replacement."

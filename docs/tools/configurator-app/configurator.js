@@ -44,8 +44,6 @@
     "history.conf": ["History expiry", "Which block bodies and receipts the node keeps."],
     "state.conf": ["State", "State storage, recovery and verification."],
     "state-read-caches.conf": ["State read caches", "Code and trie-node caches on the execution path."],
-    "node-caching.conf": ["Node caching", "Trie node cache for basic pruning."],
-    "inmemory-pruning-node-caching.conf": ["In-memory pruning cache", "Cache for pruning.mode = inmemory."],
     "txpool.conf": ["Transaction pool", "Pending transaction limits and timeouts."],
     "mining.conf": ["Mining", "Block production (ETC proof of work)."],
     "pow.conf": ["Ethash", "DAG location and mining threads."],

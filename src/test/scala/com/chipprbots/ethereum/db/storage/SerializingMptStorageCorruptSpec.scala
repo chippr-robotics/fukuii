@@ -45,11 +45,11 @@ class SerializingMptStorageCorruptSpec extends AnyFlatSpec with Matchers:
   /** The same, with a decoded-node cache in front of it for execution. */
   private class Cached extends Archive:
     val cache: DecodedNodeCache = DecodedNodeCache.withOwnBudget(1024L * 1024, strongValues = true)
-    val backing = new SerializingMptStorage(new ArchiveNodeStorage(nodes), Some(cache))
+    val caching = new CachingMptStorage(store, cache)
 
     /** The entry reads as corrupt through the store and through the cache, which keeps nothing from it. */
     def corruptThroughBoth(hash: NodeHash): Unit =
-      Seq(backing, backing.cachedForExecution).foreach(corruptAt(_, hash))
+      Seq(store, caching).foreach(corruptAt(_, hash))
       withClue("the decoded-node cache keeps nothing from it: ")(cache.entries shouldBe 0)
 
   private def corruptAt(store: MptStorage, hash: NodeHash): CorruptNodeException =

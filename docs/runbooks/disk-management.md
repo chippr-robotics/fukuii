@@ -198,12 +198,6 @@ Fukuii supports different pruning strategies:
    - Moderate disk usage (~300-400 GB)
    - Use case: General operation, mining
 
-3. **Aggressive Pruning** (Manual)
-   - Minimal historical state
-   - Reduces disk usage significantly
-   - Limited historical queries
-   - Use case: Resource-constrained environments
-
 ### Current Pruning Status
 
 Check your node's pruning configuration:

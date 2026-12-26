@@ -143,9 +143,9 @@ at lower parallelism therefore needs its CI counterpart before anyone relies on 
 ## Runs with the unified state layout guard (`path-live`)
 
 `fukuii.state.path-live` was the in-development guard of spec 018 Track C (`base/state.conf`). **Since
-1.0.0 (spec 018 C8a) it is `true` in every configuration and the node refuses `false`**, so every
-hive run uses the unified layout, with or without the switch below. The switch stays, and only
-repeats the default, until spec 018 C8b deletes the key. To compare with the old hash layout, build
+1.0.0 the unified layout is the only one: the key is shipped no more and the node refuses `false`**, so
+every hive run uses the unified layout, with or without the switch below. The switch changes nothing
+but a warning at start that the key is ignored. To compare with the old hash layout, build
 the client from a release before 1.0.0.
 
 - `hive/fukuii/Dockerfile` declares the build arg `FUKUII_PATH_LIVE` (empty by default) and

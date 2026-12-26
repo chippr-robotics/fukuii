@@ -136,7 +136,7 @@ done. Every step is bounded by what is left of the signal's bound.
 2. Where the Engine API is enabled, its listener closes after answering the requests in flight.
 3. The state recovery refuses new requests.
 4. The sync pauses (the block under way is finished), then the state recovery drains.
-5. The chain-insert lock is taken and released (`pruning.mode = inmemory`: the state cache is persisted under it).
+5. The chain-insert lock is taken and released.
 6. Registered fenceable hooks run.
 7. `fleet.fenced` is written, synced.
 

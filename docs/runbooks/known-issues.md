@@ -127,6 +127,19 @@ cp -r ~/keystore.backup ~/.fukuii/etc/keystore/
 
 ---
 
+### Issue 18: 1.0.0 Refuses the Data Directory of an Earlier Release
+
+**Severity**: Expected, once  
+**Frequency**: The first start of 1.0.0 on a node that ran an earlier release  
+**Impact**: The node exits at start and names the storage layout
+
+1.0.0 needs one resync. It stores the state in a new layout and does not convert the old one, so it refuses an old data
+directory and leaves it unchanged: the earlier release still runs on it. Move or delete the `rocksdb` directory inside
+the data directory, keep the node key and the keystore, and start again; the node syncs from the beginning. Later
+releases upgrade the data directory in place. See the [1.0.0 release notes](../releases/1.0.0.md).
+
+---
+
 ### Issue 2: Optimizing RocksDB Performance
 
 **Severity**: Medium  

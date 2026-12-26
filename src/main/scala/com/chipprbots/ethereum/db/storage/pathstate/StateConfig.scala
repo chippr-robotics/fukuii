@@ -9,12 +9,11 @@ import com.typesafe.config.Config as TsConfig
 import com.typesafe.config.ConfigValueType
 
 import com.chipprbots.ethereum.utils.Hex
+import com.chipprbots.ethereum.utils.PruningConfig
+import com.chipprbots.ethereum.utils.StateLayoutConfig
 
 /** The configuration of the unified state layout (spec 018 data-model 10): the `state` section of the node's
   * configuration (`base/state.conf`), with the two `pruning` keys it is read with.
-  *
-  * Nothing reads it until the staged commit (C3b). The guard alone is read today, by
-  * [[com.chipprbots.ethereum.utils.StateLayoutConfig]].
   */
 final case class StateConfig(
     pathLive: Boolean,
@@ -146,7 +145,7 @@ object StateConfig:
       s"state.archive.record-blocks ($recordBlocks) is below pruning.history: the history is the least that is kept"
     )
     StateConfig(
-      pathLive = state.getBoolean("path-live"),
+      pathLive = StateLayoutConfig.pathLiveIn(fukuii),
       pruning = Pruning(mode, fukuii.getInt("pruning.history")),
       changeset = Changeset(
         maxEntriesPerOwnerDelete = state.getLong("changeset.max-entries-per-owner-delete"),
@@ -211,10 +210,7 @@ object StateConfig:
     case "basic"   => Mode.Basic
     case "archive" => Mode.Archive
     case "inmemory" =>
-      throw new IllegalArgumentException(
-        "pruning.mode = \"inmemory\" is retired: the unified state layout has no cache that defers state. " +
-          "Use \"basic\" or \"archive\"."
-      )
+      throw new IllegalArgumentException(PruningConfig.RetiredInMemoryMessage)
     case other =>
       throw new IllegalArgumentException(
         s"pruning.mode = \"$other\" is not a pruning mode: use \"basic\" or \"archive\""

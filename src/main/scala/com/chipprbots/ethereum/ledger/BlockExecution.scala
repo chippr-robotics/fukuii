@@ -11,7 +11,6 @@ import com.chipprbots.ethereum.consensus.validators.BlockHeaderError
 import com.chipprbots.ethereum.consensus.validators.std.StdBlockValidator.BlockError
 import com.chipprbots.ethereum.db.dataSource.DataSourceBatchUpdate
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
-import com.chipprbots.ethereum.db.storage.SerializingMptStorage
 import com.chipprbots.ethereum.db.storage.StagedBlockState
 import com.chipprbots.ethereum.db.storage.pathstate.BranchPin
 import com.chipprbots.ethereum.db.storage.pathstate.StateFault
@@ -434,10 +433,7 @@ class BlockExecution(
       staged
         .map(_.storage)
         .orElse(if isProposer then blockchainReader.proposerStateOn(parentHeader) else None)
-        .getOrElse(blockchain.getBackingMptStorage(block.header.number.value)) match
-        // Execution alone reads through the decoded-node cache; see DecodedNodeCache.
-        case serializing: SerializingMptStorage => serializing.cachedForExecution
-        case other                              => other,
+        .getOrElse(blockchain.getBackingMptStorage(block.header.number.value)),
       // BLOCKHASH walks this block's own ancestry (core-geth GetHashFn), never the canonical index — see
       // AncestorBlockHashes for why the index can name a different chain at the heights being asked about.
       AncestorBlockHashes.forBlock(block.header, blockchainReader),

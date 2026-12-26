@@ -33,10 +33,8 @@ class BackgroundAuditStorageSpec extends AnyFlatSpec with Matchers:
   /** Nodes by hash, their bytes as they are, with a decoded-node cache for execution. */
   private class ByHash:
     val nodes: NodeStorage = new NodeStorage(EphemDataSource())
-    val store = new SerializingMptStorage(
-      new ArchiveNodeStorage(nodes),
-      Some(DecodedNodeCache.withOwnBudget(1024L * 1024, strongValues = true))
-    )
+    val store = new SerializingMptStorage(new ArchiveNodeStorage(nodes))
+    val caching = new CachingMptStorage(store, DecodedNodeCache.withOwnBudget(1024L * 1024, strongValues = true))
 
   "multiGetOptimizedNoFill" should "answer as multiGetOptimized does, in order, on a store with no block cache" taggedAs UnitTest in {
     val source = EphemDataSource()
@@ -64,10 +62,9 @@ class BackgroundAuditStorageSpec extends AnyFlatSpec with Matchers:
     val b = new ByHash
     val good = nodeBytes(1)
     b.nodes.put(hashOf(good), good)
-    Seq(b.store, b.store.cachedForExecution).foreach { store =>
+    Seq(b.store, b.caching).foreach { store =>
       store.rawNodes(Seq(hashOf(good))).head.asInstanceOf[RawNodeRead.Bytes].encoded.toSeq shouldBe good.toSeq
     }
-    b.store.cachedForExecution.getClass shouldBe classOf[CachingMptStorage]
   }
 
   "holdsNode" should "say present for a node, absent for none, an entry that does not decode and bytes that fail keccak (B-034)" taggedAs UnitTest in {

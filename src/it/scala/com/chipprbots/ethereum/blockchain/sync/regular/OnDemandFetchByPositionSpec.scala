@@ -33,6 +33,7 @@ import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
 import com.chipprbots.ethereum.db.storage.Namespaces
+import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
@@ -139,7 +140,7 @@ class OnDemandFetchByPositionSpec extends AnyFlatSpec with Matchers:
         PathStateTestKit.allRows(rows) shouldBe stateOf(oracle, block1.header)
       }
       // and the hash-keyed store, which this layout does not read, was not written
-      node.storagesInstance.storages.nodeStorage.get(ByteString(kec256(holeNode.toArray))) shouldBe None
+      new NodeStorage(node.storagesInstance.dataSource).get(ByteString(kec256(holeNode.toArray))) shouldBe None
     finally node.close()
 
   private def withDatadir(test: File => Any): Unit =

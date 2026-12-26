@@ -27,8 +27,8 @@ object Storages:
       */
     protected def stateMayBeDestroyed: Boolean = false
 
-    /** The `state` section the unified layout runs on. Read only when the guard is on: reading it refuses `pruning.mode
-      * \= "inmemory"`, which has no place on that layout.
+    /** The `state` section the unified layout runs on. Reading it refuses `pruning.mode \= "inmemory"`, which has no
+      * place on that layout.
       */
     protected def stateConfig: StateConfig = StateConfig(Config.config)
 
@@ -51,8 +51,6 @@ object Storages:
       override val receiptStorage: ReceiptStorage = new ReceiptStorage(dataSource)
 
       override val blockAccessListStorage: BlockAccessListStorage = new BlockAccessListStorage(dataSource)
-
-      override val nodeStorage: NodeStorage = new NodeStorage(dataSource)
 
       override val fastSyncStateStorage: FastSyncStateStorage = new FastSyncStateStorage(dataSource)
 

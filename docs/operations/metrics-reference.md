@@ -117,7 +117,8 @@ read 0. They are listed so operators don't mistake a permanent 0 for a healthy s
 | `app_snapsync_healing_requests_total` | counter | Reserved — healing request counter; no emitter wired (always 0). | SNAP Sync: State Healing (Healing Request Rate) |
 | `app_snapsync_healing_requests_failed_total` | counter | Reserved — failed healing requests; no emitter wired (always 0). | SNAP Sync: Request Health, State Healing |
 | `app_snapsync_healing_timer` | timer | Reserved — healing batch latency; no emitter wired (always 0). | SNAP Sync: Request Health (Request Latency) |
-| `app_snapsync_validation_missing_nodes_gauge` | gauge | Reserved — missing nodes found by state validation; no emitter wired (always 0). | SNAP Sync: Request Health (Data Integrity) |
+| `app_snapsync_validation_missing_nodes_gauge` | gauge | Reserved — missing nodes found by state validation; no emitter wired (always 0). | — |
+| `app_db_state_handoff_held_excluded_consecutive` | gauge | Hand-offs from SNAP to block import held back in a row because the sync left accounts out. 0 after a hand-off; from 3 on the node logs each at ERROR (`[HANDOFF]`). Alert on `>= 3`. | SNAP Sync: Request Health (Data Integrity) |
 
 > ### Reading the healing walk
 >
@@ -190,7 +191,7 @@ raise `block-cache-size` cautiously.
 | `app_snapsync_requests_retries_total` | counter | Reserved — SNAP request retries; no emitter wired (always 0). | SNAP Sync: Request Health |
 | `app_snapsync_proofs_invalid_total` | counter | Reserved — responses failing Merkle-proof verification; no emitter wired (always 0). | SNAP Sync: Request Health (Data Integrity) |
 | `app_snapsync_responses_malformed_total` | counter | Reserved — undecodable SNAP responses; no emitter wired (always 0). | SNAP Sync: Request Health (Data Integrity) |
-| `app_snapsync_validation_failures_total` | counter | Reserved — state-validation failures; no emitter wired (always 0). | SNAP Sync: Request Health; Node Health: Errors |
+| `app_snapsync_validation_failures_total` | counter | Reserved — state-validation failures; no emitter wired (always 0). | — |
 | `app_snapsync_errors_total` | counter | Reserved — general SNAP sync errors; no emitter wired (always 0). | SNAP Sync: Request Health; Node Health: Errors |
 
 ## Network (`app_network_*`)

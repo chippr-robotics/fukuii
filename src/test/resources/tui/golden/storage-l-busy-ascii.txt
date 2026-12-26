@@ -35,9 +35,9 @@
                   | Checkpoint import     none                                                                                                                  
                   | Code scan             owed: checkpoint import                                                                                               
                   | Audit pass            a pass is owed                                                                                                        
-                  | Reference counts      withdrawn by SNAP or checkpoint (pruning keeps trie nodes)                                                            
                   | Chain weights         marked (every weight follows from its parent)                                                                         
                   | Not kept by this client: a freezer for old blocks (no history is expired).                                                                  
+                  |                                                                                                                                             
                   |                                                                                                                                             
                   |                                                                                                                                             
                   |                                                                                                                                             

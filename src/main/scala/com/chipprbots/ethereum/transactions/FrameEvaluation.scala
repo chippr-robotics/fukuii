@@ -279,7 +279,7 @@ object FrameClaimEvaluator:
       com.chipprbots.ethereum.utils.StateReadCacheConfig.jumpDestBlockMemoBytes,
       com.chipprbots.ethereum.utils.StateReadCacheConfig.codeCacheBytes,
       com.chipprbots.ethereum.utils.StateReadCacheConfig.codeSizeCacheBytes,
-      com.chipprbots.ethereum.utils.StateReadCacheConfig.decodedNodeCacheBytes,
+      com.chipprbots.ethereum.utils.StateReadCacheConfig.prefetchedNodeBytes,
       com.chipprbots.ethereum.utils.StateReadCacheConfig.worldReadMemoEntries.toLong
     )
     require(sizes.forall(_ >= 0), s"a state-read cache size is negative: $sizes")

@@ -1857,9 +1857,9 @@ curl -X POST --data '{"jsonrpc":"2.0","method":"net_peerCount","params":[],"id":
 ./bin/fukuii -J-Xms4g -J-Xmx8g etc
 ```
 
-2. **Reduce node cache:**
+2. **Reduce the trie node cache** (512 MiB by default, at most 12.5% of the heap):
 ```bash
--Dfukuii.node-caching.max-size=200000
+-Dfukuii.state-read-caches.path-node-cache-bytes=134217728
 ```
 
 3. **Monitor with:**

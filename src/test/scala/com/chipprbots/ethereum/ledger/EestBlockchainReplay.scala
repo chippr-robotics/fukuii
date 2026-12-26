@@ -16,7 +16,6 @@ import com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor
 import com.chipprbots.ethereum.consensus.validators.Validators
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
-import com.chipprbots.ethereum.db.storage.SerializingMptStorage
 import com.chipprbots.ethereum.db.storage.StagedBlockState
 import com.chipprbots.ethereum.db.storage.pathstate.diffOver
 import com.chipprbots.ethereum.db.storage.pathstate.undoOf
@@ -595,9 +594,7 @@ object EestBlockchainReplay:
           staged: Option[StagedBlockState]
       )(implicit blockchainConfig: BlockchainConfig): InMemoryWorldStateProxy =
         val storage =
-          staged.fold(blockchain.getBackingMptStorage(block.header.number.value))(_.storage) match
-            case serializing: SerializingMptStorage => serializing.cachedForExecution
-            case other                              => other
+          staged.fold(blockchain.getBackingMptStorage(block.header.number.value))(_.storage)
         super.buildInitialWorld(block, parentHeader, isProposer, Some(StagedBlockState.direct(observer.wrap(storage))))
 
   /** [[replay]] with `observer` on the storage of the genesis load and of every block's execution. Each world is still

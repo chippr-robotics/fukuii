@@ -290,5 +290,5 @@ object Actions:
       "none can be stopped and started again without ending the process",
     "Reload configuration from file" -> "no key is read again after the start; `tunables` lists what changes while it runs",
     "Create a snapshot" -> "this client has no snapshots (spec 013 has no code)",
-    "Change the pruning mode or the state scheme" -> "needs a restart, and for the scheme a resync"
+    "Change the pruning mode" -> "needs a restart"
   )

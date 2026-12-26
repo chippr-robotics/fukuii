@@ -958,7 +958,6 @@ object TuiFixtures:
     "Checkpoint import" -> "none",
     "Code scan" -> "not owed",
     "Audit pass" -> "clean at pivot 21883000",
-    "Reference counts" -> "withdrawn by SNAP or checkpoint (pruning keeps trie nodes)",
     "Chain weights" -> "marked (every weight follows from its parent)"
   )
 

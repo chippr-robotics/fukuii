@@ -128,7 +128,7 @@ Six-phase state download pipeline:
 5. **Validation** — Full trie walk to verify completeness
 6. **Chain Assembly** — Block headers, bodies, and receipts from genesis to pivot
 
-Three pruning modes are available: **Archive** retains full historical state from genesis (required for exchange deposit verification and block explorer indexing), **Basic** retains a configurable window of recent state, and **InMemory** for ephemeral testing environments.
+Two pruning modes are available: **Archive** retains full historical state from genesis (required for exchange deposit verification and block explorer indexing), and **Basic**, the default, retains a configurable window of recent state.
 
 The implementation optimizes for throughput at each phase:
 

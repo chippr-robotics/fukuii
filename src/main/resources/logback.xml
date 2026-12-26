@@ -152,7 +152,6 @@
     <!-- Sync status and lifecycle (high-level status only) -->
     <logger name="com.chipprbots.ethereum.blockchain.sync.SyncController" level="INFO" />
     <logger name="com.chipprbots.ethereum.blockchain.sync.BytecodeRecoveryActor" level="INFO" />
-    <logger name="com.chipprbots.ethereum.blockchain.sync.StorageRecoveryActor" level="INFO" />
     <logger name="com.chipprbots.ethereum.blockchain.sync.regular.RegularSync" level="INFO" />
     <logger name="com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncController" level="INFO" />
     <!-- The Typed migration renamed the actor's runtime class to SNAPSyncControllerImpl (SNAPSyncController.scala
@@ -290,7 +289,6 @@
     <!-- Set to DEBUG for database operation troubleshooting -->
     <logger name="com.chipprbots.ethereum.db" level="ERROR" />
     <logger name="com.chipprbots.ethereum.db.dataSource.RocksDbDataSource" level="ERROR" />
-    <logger name="com.chipprbots.ethereum.db.storage.ReferenceCountNodeStorage" level="ERROR" />
     
     <!-- =================================================================== -->
     <!-- MPT - Merkle Patricia Trie                                          -->
