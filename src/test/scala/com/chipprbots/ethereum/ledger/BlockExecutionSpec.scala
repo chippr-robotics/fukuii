@@ -17,7 +17,7 @@ import com.chipprbots.ethereum.Mocks
 import com.chipprbots.ethereum.Mocks.MockVM
 import com.chipprbots.ethereum.Mocks.MockValidatorsAlwaysSucceed
 import com.chipprbots.ethereum.Mocks.MockValidatorsFailOnSpecificBlockNumber
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.consensus.mining.TestMining
 import com.chipprbots.ethereum.consensus.pow.validators.OmmersValidator
 import com.chipprbots.ethereum.consensus.validators.BlockHeaderValidator
@@ -768,21 +768,20 @@ class BlockExecutionSpec
       "write it through executeBlockNoValidation, whose caller keeps the state it wrote through" taggedAs (
         UnitTest,
         StateTest
-        // it writes the hash-keyed store straight through; the unified layout refuses it (`ImportOnPositionsSpec`)
-      ) in new DeployedCodeSetup(failAfterExecution = false) with EphemOnTheHashLayout:
+        // it writes a store that keeps every state straight through; the unified layout refuses it (`ImportOnPositionsSpec`)
+      ) in new DeployedCodeSetup(failAfterExecution = false) with EveryStateReadable:
         blockExecution.executeBlockNoValidation(block).isRight shouldBe true
         blockchainStorages.evmCodeStorage.get(codeHash) shouldBe Some(code)
 
       // B-454: in the SAME batch as the state that refers to it, in both pruning modes. Through the importer's commit
-      // with its block, which makes it the head, on the unified layout. The Engine API's commit apart from the block writes the state in a batch
-      // on the hash-keyed layout only, so those cases run there and go with it: on the unified layout that state is a
-      // forward layer in memory, and `PathStagedBlockSpec` pins that the code is written alone, before it.
+      // with its block, which makes it the head. The state the Engine API commits apart from the block is a forward layer
+      // in memory, and `PathStagedBlockSpec` pins that the code is written alone, before it.
       Seq[(String, PruningMode)]("archive" -> ArchivePruning, "basic pruning" -> BasicPruning(2)).foreach {
         case (modeName, pruning) =>
           s"write it in the batch that commits the imported block, its records and its state ($modeName)" taggedAs (
             UnitTest,
             StateTest
-          ) in new DeployedCodeBatchSetup(pruning, onPositions = true):
+          ) in new DeployedCodeBatchSetup(pruning):
             val (blocks, error) =
               blockExecution.executeAndValidateBlocks(List(block), defaultChainWeight, adoptEachBlock = true)
             error shouldBe None
@@ -797,33 +796,13 @@ class BlockExecutionSpec
           s"write none of it when the batch that commits the imported block is lost ($modeName)" taggedAs (
             UnitTest,
             StateTest
-          ) in new DeployedCodeBatchSetup(pruning, onPositions = true):
+          ) in new DeployedCodeBatchSetup(pruning):
             recorder.refuse = _.contains(Namespaces.HeaderNamespace)
             a[RecordingDataSource.Refused] should be thrownBy
               blockExecution.executeAndValidateBlocks(List(block), defaultChainWeight, adoptEachBlock = true)
             blockchainStorages.evmCodeStorage.get(codeHash) shouldBe None
             blockchainReader.getBlockHeaderByHash(block.header.hash) shouldBe None
-
-          s"write it in the batch that commits the block's state apart from the block ($modeName)" taggedAs (
-            UnitTest,
-            StateTest
-          ) in new DeployedCodeBatchSetup(pruning, onPositions = false):
-            blockExecution.executeAndValidateBlock(block).isRight shouldBe true
-            val withCode: mutable.Buffer[Set[IndexedSeq[Byte]]] =
-              recorder.batches.filter(_.contains(Namespaces.CodeNamespace))
-            withCode should have size 1
-            if pruning != ArchivePruning then withCode.head should contain(Namespaces.NodeNamespace)
-            blockchainStorages.evmCodeStorage.get(codeHash) shouldBe Some(code)
       }
-
-      "write none of it when the batch that commits the block's state apart from the block is lost" taggedAs (
-        UnitTest,
-        StateTest
-      ) in new DeployedCodeBatchSetup(BasicPruning(2), onPositions = false):
-        // the trie nodes are staged until the commit: a batch with a node in it is the commit
-        recorder.refuse = _.contains(Namespaces.NodeNamespace)
-        a[RecordingDataSource.Refused] should be thrownBy blockExecution.executeAndValidateBlock(block)
-        blockchainStorages.evmCodeStorage.get(codeHash) shouldBe None
     }
 
     "EIP-4895 withdrawal processing" should {
@@ -900,8 +879,7 @@ class BlockExecutionSpec
       )
 
   /** [[DeployedCodeSetup]] over a data source that records the namespaces of each batch, and can lose one whole. */
-  class DeployedCodeBatchSetup(pruning: PruningMode, onPositions: Boolean)
-      extends DeployedCodeSetup(failAfterExecution = false):
+  class DeployedCodeBatchSetup(pruning: PruningMode) extends DeployedCodeSetup(failAfterExecution = false):
     trait Recording extends EphemDataSourceComponent:
       override val dataSource: RecordingDataSource = new RecordingDataSource
     trait Pruning extends PruningConfigBuilder with com.chipprbots.ethereum.TestInstanceConfigProvider:
@@ -913,12 +891,11 @@ class BlockExecutionSpec
         with Pruning
         with Storages.DefaultStorages
         with com.chipprbots.ethereum.TestInstanceConfigProvider:
-        override protected def statePathLive: Boolean = onPositions
+        override protected def statePathLive: Boolean = true
         override protected def stateConfig: StateConfig =
           val config = StateConfig(Config.config)
           val mode = if pruning == ArchivePruning then StateConfig.Mode.Archive else StateConfig.Mode.Basic
           config.copy(pruning = config.pruning.copy(mode = mode))
-    storagesInstance.storages.appStateStorage.markRefCountsExact().commit() // #1692: a fresh datadir
     def recorder: RecordingDataSource = storagesInstance.dataSource.asInstanceOf[RecordingDataSource]
     recorder.batches.clear() // the setup's own writes are not the block's
 

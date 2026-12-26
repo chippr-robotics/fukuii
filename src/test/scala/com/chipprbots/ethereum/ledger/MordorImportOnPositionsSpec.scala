@@ -6,7 +6,6 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.TestInstanceConfigProvider
-import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.snap.PowHeaderFixtures
 import com.chipprbots.ethereum.consensus.mining.Protocol
@@ -15,7 +14,6 @@ import com.chipprbots.ethereum.consensus.validators.Validators
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
-import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
@@ -47,6 +45,8 @@ class MordorImportOnPositionsSpec extends AnyFlatSpec with Matchers:
   private type Disk = (Map[ByteString, ByteString], Map[ByteString, ByteString])
 
   final private class Node(source: EphemDataSource, guard: Boolean) extends EphemBlockchainTestSetup:
+    // the node on the unified layout, or the reference it is held to, which keeps the state of every block by its root
+    override protected def everyStateReadable: Boolean = !guard
     implicit override lazy val blockchainConfig: BlockchainConfig = PowHeaderFixtures.mordorConfig
     override lazy val validators: Validators = ValidatorsExecutor(Protocol.PoW)
     override lazy val vm: VMImpl = new VMImpl
@@ -65,7 +65,7 @@ class MordorImportOnPositionsSpec extends AnyFlatSpec with Matchers:
       new BlockValidation(mining, blockchainReader, blockQueue)
     )
     def loadGenesis(): BlockHeader =
-      GenesisDataLoader.over(blockchainReader, blockchainWriter, storagesInstance.storages).loadGenesisData()
+      loadGenesisWith(_.loadGenesisData())
       blockchainReader.getBlockHeaderByNumber(0).get
     def importOne(block: Block): (List[BlockData], Option[BlockExecutionError]) =
       val weight = blockchainReader.getChainWeightByHash(block.header.parentHash).getOrElse(ChainWeight.zero)
@@ -89,7 +89,7 @@ class MordorImportOnPositionsSpec extends AnyFlatSpec with Matchers:
       val hashSource = EphemDataSource()
       val onHashes = new Node(hashSource, guard = false)
       onHashes.loadGenesis().hash shouldBe headers.head.hash
-      val nodes = new NodeStorage(hashSource)
+      val nodes = onHashes.scratchNodes
       def stateOf(header: BlockHeader): Disk =
         val positions = RawTrieWalk.statePositions(
           header.stateRoot.value.toArray,

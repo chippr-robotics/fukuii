@@ -20,7 +20,6 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.NormalPatience
 import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
-import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockEnqueued
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportFailed
@@ -3471,7 +3470,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
 
     /** The state of `header` on the oracle's hash store, as rows of the position store. */
     def stateOf(header: BlockHeader): (Map[ByteString, ByteString], Map[ByteString, ByteString]) =
-      val nodes = oracle.storagesInstance.storages.nodeStorage
+      val nodes = oracle.scratchNodes
       val positions = RawTrieWalk.statePositions(
         header.stateRoot.value.toArray,
         hash => nodes.get(ByteString(hash)).getOrElse(throw new IllegalStateException("the oracle lacks a node"))
@@ -3625,7 +3624,9 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
       bound: Int = ConsensusImpl.OldBranchToldAtMost,
       cap: StateConfig => StateConfig = identity
   ) extends Fixture(guard, cap):
-    val counting = new CountingReader(node.storagesInstance.storages)
+    val counting: CountingReader =
+      if guard then new CountingReader(node.storagesInstance.storages)
+      else new CountingReader(node.storagesInstance.storages) with ReadsStatesByHash(node.states)
     val consensus = new ConsensusImpl(
       counting,
       node.blockchainWriter,
@@ -3827,6 +3828,8 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
       datadir: Option[EphemDataSource] = None,
       restart: Boolean = false
   ) extends EphemBlockchainTestSetup:
+    // on the unified layout, or the reference, which keeps the state of every block by its root
+    override protected def everyStateReadable: Boolean = !guard
     implicit val runtime: IORuntime = IORuntime.global
 
     // first in the linearisation: the storages read the source as they are built
@@ -3874,10 +3877,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
 
     // one genesis for every host, loaded as the node loads one: as rows on the unified layout
     val genesis: Block =
-      GenesisDataLoader
-        .over(blockchainReader, blockchainWriter, storagesInstance.storages)
-        .loadGenesisData(genesisData)
-        .get
+      loadGenesisWith(_.loadGenesisData(genesisData).get)
       blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, 0).get
 
 object ReorgBlockhashParitySpec extends SecureRandomBuilder:

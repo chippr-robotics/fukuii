@@ -312,7 +312,7 @@ class TestService(
         SetChainParamsResponse().rightNow
 
   /** Makes `genesisData` the genesis of this datadir, in place of whatever chain the test before left on it. */
-  private def setGenesis(genesisData: GenesisData): Either[JsonRpcError, Unit] =
+  protected def setGenesis(genesisData: GenesisData): Either[JsonRpcError, Unit] =
     node.pathStateStorage match
       case None =>
         // remove current genesis (Try because it may not exist)

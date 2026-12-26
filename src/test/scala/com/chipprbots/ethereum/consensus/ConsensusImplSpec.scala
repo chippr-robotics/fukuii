@@ -13,7 +13,7 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.NormalPatience
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportFailedDueToMissingNode
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportResult
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockImportStateFault
@@ -496,7 +496,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   it should "write a trie error that is not a missing node as a local state fault when extending the head" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new ConsensusSetup with EphemOnTheHashLayout:
+  ) in new ConsensusSetup with EveryStateReadable:
     val extension: List[Block] = BlockHelpers.generateChain(2, initialBestBlock)
     setFailingBlockWith(extension.head, localStateFault)
     whenReady(consensus.evaluateBranch(NonEmptyList.fromListUnsafe(extension)).unsafeToFuture()) {
@@ -518,7 +518,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   it should "hand back the blocks a local state fault stopped an extension at, after a prefix became the head" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new ConsensusSetup with EphemOnTheHashLayout:
+  ) in new ConsensusSetup with EveryStateReadable:
     var reported: List[ByteString] = Nil
     val reporter: com.chipprbots.ethereum.consensus.engine.InvalidChainReporter =
       (blockHash: ByteString, _: ByteString) => reported ::= blockHash
@@ -626,7 +626,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   it should "write a trie error that is not a missing node as a local state fault when reorganising, and nothing else" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new ConsensusSetup with EphemOnTheHashLayout:
+  ) in new ConsensusSetup with EveryStateReadable:
     def heavier(from: Block): List[Block] =
       BlockHelpers.generateChain(3, from, b => b.copy(header = b.header.copy(difficulty = Difficulty(10000000))))
 
@@ -679,7 +679,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   it should "tell the prefix a reorganisation adopted before a missing node as imported, with the old branch to queue" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new ConsensusSetup with EphemOnTheHashLayout:
+  ) in new ConsensusSetup with EveryStateReadable:
     val reorg: List[Block] = heavierFrom(initialChain(2))
     setMissingNodeAt(reorg(1))
     whenReady(consensus.evaluateBranch(NonEmptyList.fromListUnsafe(reorg)).unsafeToFuture()) {
@@ -694,7 +694,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   it should "hand back a prefix that did not outweigh the head before a missing node, and move nothing, as before" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new ConsensusSetup with EphemOnTheHashLayout:
+  ) in new ConsensusSetup with EveryStateReadable:
     // two blocks above block 2 at difficulty 1: lighter than the head's two
     val lighter: List[Block] =
       BlockHelpers.generateChain(3, initialChain(2), b => b.copy(header = b.header.copy(difficulty = Difficulty(1))))
@@ -717,7 +717,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   it should "tell the prefix a reorganisation adopted before a fault of this node's state as imported, on the hash layout" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new ConsensusSetup with EphemOnTheHashLayout:
+  ) in new ConsensusSetup with EveryStateReadable:
     val reorg: List[Block] = heavierFrom(initialChain(2))
     val fault: BlockExecutionError.StateFaulted = stateFault
     setFailingBlockWith(reorg(1), fault)
@@ -779,7 +779,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   "The blocks a fault after a reorganisation's prefix names as left" should "be the old chain the head left, after a missing node" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new ConsensusSetup with EphemOnTheHashLayout:
+  ) in new ConsensusSetup with EveryStateReadable:
     val reorg: List[Block] = heavierFrom(initialChain(2))
     setMissingNodeAt(reorg(1))
     val answer: BlockImportResult = answered(reorg)
@@ -790,7 +790,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   it should "be the old chain the head left, after a fault of this node's state" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new ConsensusSetup with EphemOnTheHashLayout:
+  ) in new ConsensusSetup with EveryStateReadable:
     val reorg: List[Block] = heavierFrom(initialChain(2))
     setFailingBlockWith(reorg(1), stateFault)
     val answer: BlockImportResult = answered(reorg)
@@ -801,7 +801,7 @@ class ConsensusImplSpec extends AnyFlatSpec with Matchers with ScalaFutures with
   it should "be none when the prefix did not outweigh the head and the head did not move" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in new ConsensusSetup with EphemOnTheHashLayout:
+  ) in new ConsensusSetup with EveryStateReadable:
     val lighter: List[Block] =
       BlockHelpers.generateChain(3, initialChain(2), b => b.copy(header = b.header.copy(difficulty = Difficulty(1))))
     val reorg: List[Block] = lighter.take(2) :+ BlockHelpers

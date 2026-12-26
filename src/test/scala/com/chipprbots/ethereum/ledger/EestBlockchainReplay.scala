@@ -302,9 +302,8 @@ object EestBlockchainReplay:
     error.startsWith(AfterExecution) && expectException.split('|').forall(_.startsWith("TransactionException."))
 
   /** Loads the genesis of fixture `t` into `env`'s datadir by the node's own loader, under the fixture's own genesis
-    * header: on the hash store as a node stores a genesis there, on the unified state layout as the genesis commit
-    * (spec 018 Track C, C3c). The loader builds the state from the fixture's `pre`; the header is the fixture's when
-    * its state root is that state's, and `Left` says so when it is not.
+    * header, as the genesis commit (spec 018 Track C, C3c). The loader builds the state from the fixture's `pre`; the
+    * header is the fixture's when its state root is that state's, and `Left` says so when it is not.
     */
   private[ethereum] def loadFixtureGenesis(env: EphemBlockchainTestSetup, t: JValue, genesis: Block)(using
       BlockchainConfig
@@ -343,7 +342,7 @@ object EestBlockchainReplay:
 
   /** What says a datadir is NOT one the unified state layout wrote alone and left whole: nodes in the hash store, no
     * layout stamp or another's, no state anchor, or an anchor that is not the head. Empty for a datadir a replay on
-    * positions leaves; the harness canary (T110) holds that a run on the hash store is seen by it.
+    * positions leaves; the harness canary (T110) holds that a datadir of nodes by their hash is seen by it.
     */
   private[ethereum] def notOnPositions(env: EphemBlockchainTestSetup): Seq[String] =
     import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
@@ -379,9 +378,8 @@ object EestBlockchainReplay:
       tombstones: Int
   )
 
-  /** [[Env]] over a data source of the caller's, on the hash store or, with `guard`, on the unified state layout. */
-  private[ethereum] class EnvOver(source: com.chipprbots.ethereum.db.dataSource.EphemDataSource, guard: Boolean)
-      extends Env:
+  /** [[Env]] over a data source of the caller's. */
+  private[ethereum] class EnvOver(source: com.chipprbots.ethereum.db.dataSource.EphemDataSource) extends Env:
     import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
     import com.chipprbots.ethereum.db.components.Storages
     private trait Shared extends EphemDataSourceComponent:
@@ -392,7 +390,7 @@ object EestBlockchainReplay:
         with LocalPruningConfigBuilder
         with Storages.DefaultStorages
         with com.chipprbots.ethereum.TestInstanceConfigProvider:
-        override protected def statePathLive: Boolean = guard
+        override protected def statePathLive: Boolean = true
 
   /** Replays one fixture '''on the unified state layout''' (spec 018 Track C, C3b), through the node's import path:
     * `BlockExecution.executeAndValidateBlocks`, which stages each block over its parent's state and commits it in one
@@ -420,7 +418,7 @@ object EestBlockchainReplay:
 
     val source = EphemDataSource()
     // The node on the unified layout, from an empty datadir.
-    val env = new EnvOver(source, guard = true)
+    val env = new EnvOver(source)
     val chainId = (t \ "config" \ "chainid").toOption.map(v => bi(str(v))).getOrElse(BigInt(1))
     configFor(env.blockchainConfig, str(t \ "network"), chainId).flatMap(withFixtureBlobSchedule(_, t)) match
       case Left(unmodelled) => none(unmodelled)
