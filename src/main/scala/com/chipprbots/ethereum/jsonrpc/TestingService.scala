@@ -265,7 +265,35 @@ class TestingService(
           )
         )
       )
-    else buildAfter(parent, attrs, rawTransactions, extraData)
+    else
+      attributesForTheFork(attrs) match
+        case Left(refused) => IO.pure(Left(refused))
+        case Right(fitted) => buildAfter(parent, fitted, rawTransactions, extraData)
+
+  /** The attributes as the fork at their timestamp has them, or why they cannot be built from (B-1210). The methods
+    * take one structure on every fork, so what a fork does not have, or must have, is settled here, as go-ethereum's
+    * miner settles it (miner/worker.go `generateWork` and `prepareWork`; each refusal is a plain error there, -32000):
+    *
+    *   - withdrawals before Shanghai, the empty list too: refused, "unexpected withdrawals before shanghai". They were
+    *     copied into the body and credited, and a commit on the hash layout made that block the head;
+    *   - withdrawals absent from Shanghai on: the empty list, as there. The body carried none, which import refuses, so
+    *     a commit go-ethereum makes failed here;
+    *   - a beacon root absent from Cancun on: refused, "header is missing beaconRoot". go-ethereum refuses that on
+    *     insert and returns the block from a build; this node's Cancun header cannot leave the field out (it carried 32
+    *     zero bytes, and the EIP-4788 call was made with them), so the build is refused too.
+    *
+    * A beacon root before Cancun and a slot number before Amsterdam are ignored, as there; a slot number absent from
+    * Amsterdam on is refused by the builder ("no slot number set post-amsterdam").
+    */
+  private def attributesForTheFork(attrs: PayloadAttributes): Either[JsonRpcError, PayloadAttributes] =
+    val timestamp = Timestamp(attrs.timestamp)
+    val shanghai = blockchainConfig.isShanghaiTimestamp(timestamp)
+    if !shanghai && attrs.withdrawals.isDefined then
+      Left(JsonRpcError.LogicError("unexpected withdrawals before shanghai"))
+    else if blockchainConfig.isCancunTimestamp(timestamp) && attrs.parentBeaconBlockRoot.isEmpty then
+      Left(JsonRpcError.LogicError("header is missing beaconRoot"))
+    else if shanghai && attrs.withdrawals.isEmpty then Right(attrs.copy(withdrawals = Some(Nil)))
+    else Right(attrs)
 
   private def buildAfter(
       parent: Block,

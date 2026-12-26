@@ -242,6 +242,26 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
         .isRight shouldBe true
       blockchainReader.getBlockHeaderByNumber(1).map(_.extraData) shouldBe Some(full)
 
+    // B-1210. go-ethereum's miner refuses them ("unexpected withdrawals before shanghai", miner/worker.go), the empty
+    // list too. Here they were copied into the body and credited; the hash layout committed that block.
+    "refuse withdrawals before Shanghai with -32000 and leave the head, on both layouts" taggedAs UnitTest in new Setup:
+      val head = blockchainReader.getBestBlock.map(_.header.hash)
+      val one = Withdrawal(BigInt(0), BigInt(1), Address(0x77), BigInt(5))
+      Seq(Seq.empty[Withdrawal], Seq(one)).foreach { list =>
+        val early = attrs().copy(withdrawals = Some(list))
+        val built = service.buildBlock(BuildBlockRequest(genesisHeader.hash.value, early, Some(Nil), None))
+        built.unsafeRunSync().left.map(e => (e.code, e.message)) shouldBe
+          Left((-32000, "unexpected withdrawals before shanghai"))
+        Seq(service, onTheHashLayout).foreach { on =>
+          on.commitBlock(CommitBlockRequest(early, Some(Nil), None))
+            .unsafeRunSync()
+            .left
+            .map(e => (e.code, e.message)) shouldBe Left((-32000, "unexpected withdrawals before shanghai"))
+          blockchainReader.getBestBlock.map(_.header.hash) shouldBe head
+          blockchainReader.getBlockHeaderByNumber(1) shouldBe None
+        }
+      }
+
     "refuse a timestamp that is not after the head's with -32000 and leave the head, on both layouts" taggedAs UnitTest in new Setup:
       for (layout, committing) <- Seq("unified" -> service, "hash" -> onTheHashLayout) do
         val res: Either[JsonRpcError, CommitBlockResponse] = committing
