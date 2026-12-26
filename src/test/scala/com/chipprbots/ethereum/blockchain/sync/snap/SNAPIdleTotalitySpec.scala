@@ -78,6 +78,7 @@ class SNAPIdleTotalitySpec
     ChainDownloaderProgress(BigInt(1), BigInt(1), BigInt(1), BigInt(2)),
     ChainDownloaderDone,
     ChainDownloaderRewound(BigInt(1)),
+    ChainDownloaderTargetChecked(true),
     HeaderHoldTick,
     WrappedHandshakedPeers(Map.empty),
     WrappedPeerDisconnected(PeerId("idle-totality")),

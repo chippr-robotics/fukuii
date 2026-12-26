@@ -649,6 +649,8 @@ private class SNAPSyncControllerImpl(
         case ChainDownloaderDone => ctx.log.debug("Dropping stale ChainDownloaderDone in idle"); Behaviors.same
         case _: ChainDownloaderRewound =>
           ctx.log.debug("Dropping stale ChainDownloaderRewound in idle"); Behaviors.same
+        case _: ChainDownloaderTargetChecked =>
+          ctx.log.debug("Dropping stale ChainDownloaderTargetChecked in idle"); Behaviors.same
 
         // ── Syncing-state retry timers (stale after sync stops) ───────────────────────
         case RetrySnapSyncStart => ctx.log.debug("Dropping stale RetrySnapSyncStart in idle"); Behaviors.same
@@ -905,6 +907,9 @@ private class SNAPSyncControllerImpl(
       // The header download applied a rewind the hold asked for (a pivot the consensus layer chose).
       case ChainDownloaderRewound(forkPoint) =>
         onHeaderDownloadRewound(forkPoint)
+      // The header download answered whether its header at the pivot is on the heaviest chain (B-1166).
+      case ChainDownloaderTargetChecked(decided) =>
+        onHeaderTargetChecked(decided)
       case msg
           if headerHold.isDefined && !msg.isInstanceOf[GetStatus] && !msg.isInstanceOf[GetProgress] &&
             !msg.isInstanceOf[ChainDownloaderProgress] && msg != ChainDownloaderDone =>
@@ -1134,6 +1139,8 @@ object SNAPSyncController:
   private[snap] case object ChainDownloaderDone extends Command
   // ChainDownloader.Rewound, the reply to a ChainDownloader.RewindTo that SNAP finalisation sent.
   final private[snap] case class ChainDownloaderRewound(forkPoint: BigInt) extends Command
+  // ChainDownloader.TargetChecked, the reply to a ChainDownloader.CheckTarget that SNAP finalisation sent.
+  final private[snap] case class ChainDownloaderTargetChecked(decided: Boolean) extends Command
   private[snap] case object HeaderHoldTick extends Command
 
   // ── Group: Peer-event wrappers (OQ-3 — PeerListHelper bridge) ──────────────
