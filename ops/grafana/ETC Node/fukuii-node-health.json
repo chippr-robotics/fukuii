@@ -718,7 +718,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Errors / validation failures (rate/s)",
+      "title": "Errors / timeouts (rate/s)",
       "id": 50,
       "gridPos": {
         "h": 6,
@@ -735,11 +735,6 @@
           "expr": "rate(app_snapsync_errors_total{instance=~\"$instance\"}[1m])",
           "refId": "A",
           "legendFormat": "{{instance}} snap errors"
-        },
-        {
-          "expr": "rate(app_snapsync_validation_failures_total{instance=~\"$instance\"}[1m])",
-          "refId": "B",
-          "legendFormat": "{{instance}} snap validation"
         },
         {
           "expr": "rate(app_snapsync_requests_timeouts_total{instance=~\"$instance\"}[1m])",

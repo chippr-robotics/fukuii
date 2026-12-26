@@ -122,16 +122,7 @@ trait MptStorage:
       case Seq(raw)                => !NodeFault.provablyBad(hash, raw)
       case _                       => false
 
-class SerializingMptStorage(
-    storage: NodesKeyValueStorage,
-    val executionCache: Option[DecodedNodeCache] = None
-) extends MptStorage:
-
-  /** This storage with its state storage's decoded-node cache in front, for BLOCK EXECUTION only. Everything else
-    * (SNAP, healing, recovery, presence checks) keeps using the storage itself, which never consults the cache.
-    */
-  def cachedForExecution: MptStorage =
-    executionCache.fold[MptStorage](this)(cache => new CachingMptStorage(this, cache))
+class SerializingMptStorage(storage: NodesKeyValueStorage) extends MptStorage:
 
   /** The node stored under `nodeId`. An entry that is not that node (spec 022 T062) throws [[CorruptNodeException]], a
     * missing node, instead of whatever decoding it threw: what is wrong is this store, never the block being executed.
@@ -141,8 +132,7 @@ class SerializingMptStorage(
     * Keccak first (H3), judged by [[NodeFault]] as the walks and the deletes judge it: bytes that do not hash to their
     * key are never decoded. Only a junk value that is no list was caught before; a list under the wrong hash decoded,
     * and execution read a wrong account or slot from it, so an honest block failed its state root and its peer was
-    * blamed. Every read that reaches the store pays for one hash: block execution reads through the decoded-node cache
-    * ([[cachedForExecution]]), so only its misses do.
+    * blamed. Every read that reaches the store pays for one hash.
     */
   override def get(nodeId: Array[Byte]): MptNode =
     val key = ByteString(nodeId)

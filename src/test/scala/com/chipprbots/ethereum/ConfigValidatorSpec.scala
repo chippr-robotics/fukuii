@@ -9,7 +9,9 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.slf4j.LoggerFactory
 
+import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
 import com.chipprbots.ethereum.testing.Tags.*
+import com.chipprbots.ethereum.utils.PruningConfig
 
 // scalastyle:off magic.number
 class ConfigValidatorSpec extends AnyFlatSpec with Matchers with org.scalatest.LoneElement:
@@ -262,14 +264,8 @@ class ConfigValidatorSpec extends AnyFlatSpec with Matchers with org.scalatest.L
     ConfigValidator.validate(cfg("")) shouldBe empty
   }
 
-  it should "find neither key set to a refused value in any shipped configuration, and the unified layout on" taggedAs
+  it should "find no removed key in any shipped configuration" taggedAs
     UnitTest in {
-      // `ConfigFactory.load` reads the tests' application.conf, which pins the hash store for unmigrated specs (T284)
-      ConfigFactory
-        .parseResources("conf/base/state.conf")
-        .withFallback(ConfigFactory.parseString("fukuii.pruning.history = 64"))
-        .resolve()
-        .getBoolean("state.path-live") shouldBe true
       Seq("etc", "mordor", "sepolia", "eth", "hoodi", "plataberget", "ephemery", "hive", "testmode", "gorgoroth")
         .foreach { network =>
           withClue(network) {
@@ -277,10 +273,67 @@ class ConfigValidatorSpec extends AnyFlatSpec with Matchers with org.scalatest.L
             val own = scala.util.Using.resource(scala.io.Source.fromResource(s"conf/$network.conf"))(_.mkString)
             own should not be empty
             (own should not).include("storage-scheme")
-            (own should not).include("path-live")
+            ConfigValidator.RemovedKeys.foreach((key, _) => (own should not).include(key.split('.').last))
           }
         }
-      ConfigFactory.parseResources("conf/base/sync.conf").hasPathOrNull("sync.snap-sync.storage-scheme") shouldBe false
+      val shipped = ConfigFactory.load().getConfig("fukuii")
+      shipped.hasPathOrNull("sync.snap-sync.storage-scheme") shouldBe false
+      ConfigValidator.RemovedKeys.foreach((key, _) => withClue(key)(shipped.hasPathOrNull(key) shouldBe false))
+      shipped.hasPathOrNull("state-read-caches.decoded-node-cache-bytes") shouldBe false
+    }
+
+  // 1.0.0 (spec 018 C8b): an operator's file that still sets a key whose reader is gone starts the node
+  it should "start with a key that 1.0.0 removed, and warn of it once, by its name" taggedAs UnitTest in {
+    val set = Seq(
+      "node-caching" -> "node-caching { max-size = 400000, max-hold-time = 5.minutes }",
+      "inmemory-pruning-node-caching" -> "inmemory-pruning-node-caching { max-size = 1, max-hold-time = 60.minutes }",
+      "db.state-node-reads" -> "db.state-node-reads { prune-batched-reads = true, own-write-hash-skip = false }",
+      "sync.snap-sync.storage-recovery-max-root-rolls" -> "sync.snap-sync.storage-recovery-max-root-rolls = 8",
+      "state.path-live" -> "state.path-live = true"
+    )
+    set.map(_._1).toSet shouldBe ConfigValidator.RemovedKeys.map(_._1).toSet
+    set.foreach { (key, line) =>
+      withClue(s"$line: ") {
+        ConfigValidator.validate(cfg(line)) shouldBe empty
+        ConfigValidator.removedKeyWarnings(cfg(line)).loneElement should startWith(s"fukuii.$key is ignored: ")
+      }
+    }
+    ConfigValidator.removedKeyWarnings(cfg(set.map(_._2).mkString("\n"))) should have size set.size
+    withClue("refused, so not warned of too: ") {
+      ConfigValidator.removedKeyWarnings(cfg("state.path-live = false")) shouldBe empty
+    }
+  }
+
+  it should "warn of the renamed prefetch key, naming both keys and which value is used" taggedAs UnitTest in {
+    val old = "state-read-caches.decoded-node-cache-bytes"
+    val now = "state-read-caches.prefetched-node-bytes"
+    ConfigValidator.removedKeyWarnings(cfg(s"$old = 268435456")).loneElement shouldBe
+      s"fukuii.$old was renamed in 1.0.0: its value is used for fukuii.$now. Rename the key."
+    ConfigValidator.removedKeyWarnings(cfg(s"$old = 268435456\n$now = 1000")).loneElement shouldBe
+      s"fukuii.$old is ignored: 1.0.0 renamed it to fukuii.$now, which is set too, and that value is used. Remove the " +
+      "old key."
+    ConfigValidator.removedKeyWarnings(cfg(s"$now = 1000")) shouldBe empty
+    ConfigValidator.validate(cfg(s"$old = 268435456")) shouldBe empty
+  }
+
+  it should "check a tool that reads the state as it checks the node: the same warnings and refusals" taggedAs UnitTest in {
+    val said = scala.collection.mutable.ListBuffer.empty[String]
+    ConfigValidator.stateToolErrors(cfg("node-caching.max-size = 1"), w => said += w) shouldBe empty
+    said.toList.loneElement should startWith("fukuii.node-caching is ignored: ")
+    said.clear()
+    ConfigValidator.stateToolErrors(cfg("state.path-live = false"), w => said += w).loneElement should
+      include("fukuii.state.path-live = false")
+    said shouldBe empty
+  }
+
+  it should "refuse pruning.mode = inmemory with one message, also where a tool reads the mode without the validator" taggedAs
+    UnitTest in {
+      val inMemory = ConfigFactory
+        .parseString("pruning.mode = \"inmemory\"")
+        .withFallback(ConfigFactory.load().getConfig("fukuii"))
+      val said = ConfigValidator.removedStateLayoutErrors(inMemory).loneElement
+      (the[IllegalArgumentException] thrownBy PruningConfig(inMemory)).getMessage shouldBe said
+      (the[IllegalArgumentException] thrownBy StateConfig(inMemory)).getMessage shouldBe said
     }
 
   // What the unified layout was once refused with, and takes since C5a part 10 (SNAP), B-293 (mining), C5c PR3 (a

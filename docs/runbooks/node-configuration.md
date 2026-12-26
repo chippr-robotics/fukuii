@@ -585,7 +585,7 @@ fukuii {
     snap-sync.pivot-block-offset = 64
   }
 
-  # State pruning: basic (default), archive, inmemory. Changing it needs a fresh database.
+  # State kept: basic (default, the last blocks) or archive (every block from where its history begins).
   pruning.mode = "basic"
 
   # History expiry: which bodies and receipts to keep ("none" keeps everything). A prune is one-way.
@@ -1081,7 +1081,7 @@ validators and consensus (`conf/testmode.conf`).
 | Min Peers | `fukuii.network.peer.min-outgoing-peers` | `20` | Minimum outgoing peers |
 | Max Peers | `fukuii.network.peer.max-outgoing-peers` | `50` | Maximum outgoing peers |
 | SNAP Sync | `fukuii.sync.do-snap-sync` | `true` (ETH presets: `false`) | Initial sync strategy |
-| Pruning | `fukuii.pruning.mode` | `basic` | `basic`, `archive`, `inmemory` |
+| Pruning | `fukuii.pruning.mode` | `basic` | `basic`, `archive` |
 | Metrics | `fukuii.metrics.enabled` / `.port` | `false` / `13798` | Prometheus endpoint |
 | Log Level | `logging.logs-level` | `ERROR` | `ERROR`, `WARN`, `INFO`, `DEBUG` |
 | Mining Enabled | `fukuii.mining.mining-enabled` | `false` | Enable mining (ETC) |

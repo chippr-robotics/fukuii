@@ -335,6 +335,10 @@ echo "Database will sync from network on next start"
 
 ### Restore Full Database
 
+A database backup of a release before 1.0.0 does not start 1.0.0: that release needs one resync and refuses the old
+database, unchanged. Restore the node key and the keystore, and let the node sync. Later releases upgrade a database in
+place.
+
 **Scenario**: Hardware failure, need complete restoration.
 
 ```bash
@@ -513,7 +517,7 @@ receipts root, state root, logs bloom, requests hash and access-list hash. Nothi
   imported. Each block, with its state, receipts and the head pointer, is written in one atomic commit, so a failed
   block — or a killed process — leaves nothing half-written, and re-running the same command resumes.
 
-**Undo records.** On the unified state layout (`fukuii.state.path-live = true`) with `pruning.mode = "basic"`, the
+**Undo records.** With `pruning.mode = "basic"`, the
 offline command writes no undo (changeset) records for blocks that will be too deep to be reorganised once the import has
 finished. It reads the files through once first, for their last block, and logs the block it writes records from. A
 finished import leaves the same database as one that wrote them all. Until then:

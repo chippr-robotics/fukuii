@@ -50,8 +50,6 @@ import com.chipprbots.ethereum.utils.LazyLogger
   * '''One of these for a data source.''' The clock and the lock are this object's: a second one over the same data
   * source would have its own, and neither would see the other's moves. The node builds one, in `Storages`.
   *
-  * It exists only behind the in-development guard `fukuii.state.path-live`.
-  *
   * @param maxViewAgeMoves
   *   how many state moves a view outlives (`state.overlay.max-view-age-moves`)
   * @param settings

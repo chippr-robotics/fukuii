@@ -59,8 +59,8 @@ object StateReadCacheConfig:
         else explicit
       case None => math.min(default, (maxHeap * fraction).toLong)
 
-  /** Largest sum of the EXPLICITLY configured byte budgets (code, code-size, decoded-node, JUMPDEST, block memo) as a
-    * share of the max heap. Above it every explicit budget is scaled down proportionally (the per-cache ceiling alone
+  /** Largest sum of the EXPLICITLY configured byte budgets (code, code-size, prefetched nodes, JUMPDEST, block memo) as
+    * a share of the max heap. Above it every explicit budget is scaled down proportionally (the per-cache ceiling alone
     * would let five 50% caches commit 250% of the heap). The recommended total is 35% or less.
     */
   val ExplicitTotalFraction: Double = 0.6
@@ -73,20 +73,35 @@ object StateReadCacheConfig:
 
   def isExplicit(section: Option[TsConfig], path: String): Boolean = section.exists(_.hasPath(path))
 
+  /** The key `prefetched-node-bytes` had before 1.0.0. A value still set under it is honoured, unless the new key is
+    * set too; `ConfigValidator` warns of it.
+    */
+  val OldPrefetchedNodeKey: String = "decoded-node-cache-bytes"
+  val PrefetchedNodeKey: String = "prefetched-node-bytes"
+
   /** (config key, absolute default, heap fraction capping the default) of every heap-bounded byte cache. */
   private val cacheSpecs: Seq[(String, Long, Double)] = Seq(
     ("code-cache-bytes", 256L * 1024 * 1024, 0.05),
     ("code-size-cache-bytes", 64L * 1024 * 1024, 0.02),
-    ("decoded-node-cache-bytes", 96L * 1024 * 1024, 0.04),
+    (PrefetchedNodeKey, 96L * 1024 * 1024, 0.04),
     ("path-node-cache-bytes", 512L * 1024 * 1024, 0.125),
     ("jumpdest-cache-bytes", 32L * 1024 * 1024, 0.01),
     ("jumpdest-block-memo-bytes", 64L * 1024 * 1024, 0.02)
   )
 
+  /** `section` with a value set under the old key alone moved to the new one, as it is: a bad value fails as it would
+    * under the new key.
+    */
+  private def withNewNames(section: TsConfig): TsConfig =
+    if section.hasPath(OldPrefetchedNodeKey) && !section.hasPath(PrefetchedNodeKey) then
+      section.withValue(PrefetchedNodeKey, section.getValue(OldPrefetchedNodeKey))
+    else section
+
   /** Sizes of all heap-bounded caches: per cache [[effectiveBytes]], then, if the explicit budgets sum to more than
     * [[ExplicitTotalFraction]] of `maxHeap`, the explicit ones scaled down proportionally (WARN with before and after).
     */
-  def resolveAll(section: Option[TsConfig], maxHeap: Long): Map[String, Sizing] =
+  def resolveAll(configured: Option[TsConfig], maxHeap: Long): Map[String, Sizing] =
+    val section = configured.map(withNewNames)
     val each = cacheSpecs.map { (path, default, fraction) =>
       path -> Sizing(effectiveBytes(section, path, default, fraction, maxHeap), isExplicit(section, path))
     }
@@ -121,7 +136,6 @@ object StateReadCacheConfig:
 
   lazy val codeCacheStrong: Boolean = resolved("code-cache-bytes").explicit
   lazy val codeSizeCacheStrong: Boolean = resolved("code-size-cache-bytes").explicit
-  lazy val decodedNodeCacheStrong: Boolean = resolved("decoded-node-cache-bytes").explicit
   lazy val pathNodeCacheStrong: Boolean = resolved("path-node-cache-bytes").explicit
 
   /** Process-wide budget of the execution-side code cache (all `EvmCodeStorage` instances share it); 0 disables it. At
@@ -134,10 +148,10 @@ object StateReadCacheConfig:
     */
   lazy val codeSizeCacheBytes: Long = resolved("code-size-cache-bytes").bytes
 
-  /** Process-wide budget of the decoded-node cache, in estimated retained bytes (see `DecodedNodeCache`); 0 disables
-    * it. At most 4% of the max heap by default.
+  /** What the BAL prefetch may load in trie nodes, in estimated decoded bytes (`DecodedNodeCache.weigh`); one block's
+    * takes half of it at most. At most 4% of the max heap by default.
     */
-  lazy val decodedNodeCacheBytes: Long = resolved("decoded-node-cache-bytes").bytes
+  lazy val prefetchedNodeBytes: Long = resolved(PrefetchedNodeKey).bytes
 
   /** Process-wide budget of the unified layout's cache of verified trie nodes by position (`PathNodeCache`), in
     * estimated retained bytes; 0 disables it. 512 MiB, at most 12.5% of the max heap by default: on a 4 GB heap that is
@@ -173,10 +187,10 @@ object StateReadCacheConfig:
   /** Keys one prefetch task handles (accounts per task, slots per task). */
   lazy val balPrefetchBatchSize: Int = math.max(1, bytes("bal-prefetch-batch-size", 64L).toInt)
 
-  /** Bytes of decoded trie nodes one block's prefetch may put in the decoded-node cache; 0 means half the cache. */
+  /** Bytes of decoded trie nodes one block's prefetch may load; 0 means half of [[prefetchedNodeBytes]]. */
   lazy val balPrefetchNodeBudgetBytes: Long =
     val configured = bytes("bal-prefetch-node-budget-bytes", 0L)
-    if configured > 0 then configured else decodedNodeCacheBytes / 2
+    if configured > 0 then configured else prefetchedNodeBytes / 2
 
   /** Bytes of contract code one block's prefetch may keep in the code cache; 0 means half the cache. Code beyond it is
     * still read (it warms the OS page cache) but not kept.

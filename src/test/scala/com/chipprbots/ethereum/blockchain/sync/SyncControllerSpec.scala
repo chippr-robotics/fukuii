@@ -36,6 +36,7 @@ import com.chipprbots.ethereum.consensus.mining.TestMining
 import com.chipprbots.ethereum.consensus.validators.Validators
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdate
 import com.chipprbots.ethereum.db.storage.Namespaces
+import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranch
 import com.chipprbots.ethereum.db.storage.pathstate.PivotOnBranch
 import com.chipprbots.ethereum.domain.*
@@ -347,7 +348,7 @@ class SyncControllerSpec
       testSetup: TestSetup,
       hashes: ByteString*
   ): Unit =
-    testSetup.storagesInstance.storages.nodeStorage.update(
+    new NodeStorage(testSetup.storagesInstance.dataSource).update(
       Seq.empty,
       hashes.map(h => (h, validMptNodeRlp(h)))
     )

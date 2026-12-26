@@ -47,6 +47,7 @@ import com.chipprbots.ethereum.consensus.Consensus
 import com.chipprbots.ethereum.consensus.ConsensusAdapter
 import com.chipprbots.ethereum.consensus.engine.DesignatedHead
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.RepairOutcome
 import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
 import com.chipprbots.ethereum.db.storage.pathstate.HeadMovePlan
@@ -2217,7 +2218,7 @@ class RegularSyncSpec
           val requests: Seq[Any] = peersClient.receiveWhile(3.seconds) { case request => request }
           withClue("the sync went on asking peers for blocks: ")(requests should not be empty)
           requests.collect { case r @ PeersClient.Request(_: GetTrieNodes, _, _, _) => r } shouldBe empty
-          storagesInstance.storages.nodeStorage.get(missingHash) shouldBe None
+          new NodeStorage(storagesInstance.dataSource).get(missingHash) shouldBe None
       )
 
       // #1694: the scan stops regular sync for as long as reading the whole state takes, estimated at hours on Sepolia, and

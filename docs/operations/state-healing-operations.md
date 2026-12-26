@@ -29,12 +29,11 @@ The walk the rest of this page describes still runs where the marker does not st
 - a datadir from before the invariant;
 - a run that lost track of what it held;
 - a fresh Path account phase over existing nodes;
-- `pruning.mode = inmemory` on the Hash scheme;
 - `deferred-merkleization = true`.
 
 After hand-off to regular sync, a **background audit** walks the full trie behind the head at a
 25% duty cycle and fetches any hole it finds without blocking import (`background-audit.enabled`
-below). It does not run under `inmemory`.
+below).
 
 ## How it works (one paragraph)
 
@@ -47,8 +46,8 @@ hashes per `multiGet`), the visited set is bounded with insertion-order eviction
 time** (a single-flight gate covers both the rebuild and the later verification pass).
 Missing nodes stream out in batches of 1,000 while the walk is still running and are fetched
 from peers via SNAP `GetTrieNodes`. A walk that finishes clean against the current root stamps
-the invariant marker where the marker can hold (not under `pruning.mode = inmemory` on Hash, nor
-with `deferred-merkleization = true`), so later completions on this datadir need no walk. Nothing resumes from a
+the invariant marker where the marker can hold (not with
+`deferred-merkleization = true`), so later completions on this datadir need no walk. Nothing resumes from a
 saved frontier: a restart walks again from the current root.
 
 ## What you will see in the logs
@@ -161,6 +160,6 @@ Where the marker stands: nothing is outstanding for the current root → `StateH
 SNAP sync finalizes, and the node enters regular sync, with no walk. Where the walk runs: the walk
 completes → the residual frontier heals → `StateHealing` exits once a clean walk covers the
 current root (spec 006 skips the second walk when the first was clean). Either way, where an
-audit is owed and it is enabled (never under `inmemory`), the background audit then walks behind
+audit is owed and it is enabled, the background audit then walks behind
 the head, and any stragglers are fetched on demand during block execution.
 See [Sync Lifecycle](sync-lifecycle.md) for the full phase walk-through.

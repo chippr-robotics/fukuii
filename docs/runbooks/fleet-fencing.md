@@ -39,7 +39,7 @@ what is left of `fukuii.admin.drain-timeout` (30 s by default), or the body's `t
 | 3 | The state recovery refuses new requests. | where a state recovery exists |
 | 4 | `SyncProtocol.Pause` to the sync controller, `Paused` awaited: the block under way is finished, no new import starts, background workers stop, a SNAP or heal child stops as a crash would. | every ingest that runs a sync controller |
 | 4b | The state recovery's queue drains and a running recovery is awaited. | where step 3 applied |
-| 5 | The chain-insert lock is taken and released, so no writer is inside it; with `pruning.mode = inmemory` the state cache is persisted under it. | every ingest |
+| 5 | The chain-insert lock is taken and released, so no writer is inside it. | every ingest |
 | 6 | Each registered fenceable hook runs, in registration order (the record exporter of spec 025 persists its position). | where a hook is registered |
 | 7 | `fleet.fenced = <epoch ms>` is written in one synced write. | every ingest |
 
@@ -56,9 +56,6 @@ would be worse than one that reports `fenced`.
 Then either retry `fence` (it re-runs every step, and writes the marker once they all pass) or `unfence`. Until the
 marker is written, a crash or a restart comes back **unfenced**: fence it again before repointing anything. Read the
 marker's state from the log (`[FENCE] Fenced in <n> ms: ... fleet.fenced written`) or from `fenced` in `/health` after a restart.
-
-Step 5 is not cut by the bound: the write of the in-memory state cache (`pruning.mode = inmemory`) runs to its end
-once it has begun, so a `504` at step 5 can come later than the bound by the length of that write.
 
 A `fence` while an operation that cannot be paused is running (a checkpoint import, the combined recovery scan) is
 meant to answer `409 busy` naming it. That detection is a follow-up: today such a fence waits
@@ -86,9 +83,7 @@ What the fence does not stop, and why it is acceptable:
   are content-addressed: it writes no block and moves no head;
 - a `test_importRawBlock` or `test_mineBlocks` that began before step 1 (test namespaces only, never on a production
   node) runs its block to the end; one that begins after step 1 is refused with `-32021`. `testing_commitBlockV1` and
-  `test_rewindToBlock` look at the fence again under the chain-insert lock, so none of them writes after step 5;
-- with `pruning.mode = inmemory`, step 5 persists the state cache, the nodes the pruning would still have dropped within
-  `pruning.history` included. Once on disk they are not pruned again: a small cost on disk at each fence.
+  `test_rewindToBlock` look at the fence again under the chain-insert lock, so none of them writes after step 5.
 
 ## Restart while fenced
 

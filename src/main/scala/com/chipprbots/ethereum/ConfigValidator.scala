@@ -10,6 +10,9 @@ import com.chipprbots.ethereum.stratum.job.JobManagerConfig
 import com.chipprbots.ethereum.utils.BlockchainsConfig
 import com.chipprbots.ethereum.utils.Logger
 import com.chipprbots.ethereum.utils.NetworkType
+import com.chipprbots.ethereum.utils.PruningConfig
+import com.chipprbots.ethereum.utils.StateLayoutConfig
+import com.chipprbots.ethereum.utils.StateReadCacheConfig
 
 /** Validates critical configuration at startup, logging warnings for misconfigurations.
   *
@@ -112,8 +115,11 @@ object ConfigValidator extends Logger:
       )
     else Nil
 
-  /** Returns the fatal errors in `config`. Warnings, including [[removedKeyWarnings]], are logged and do not stop
-    * startup.
+  /** Writes a warning about the configuration. */
+  def logWarning(warning: String): Unit = log.warn(warning)
+
+  /** Returns the fatal errors in `config`. Warnings do not stop startup: [[removedKeyWarnings]] and the chain
+    * registry's notices go to `warn`.
     *
     * The chain comes first: the checks after it read the configuration as the node will, with `mining.protocol` and
     * `sync.do-snap-sync` derived from the chain (spec 024 DC-5).
@@ -121,14 +127,17 @@ object ConfigValidator extends Logger:
     * @param offline
     *   the process is a tool that opens the database with the node stopped (`export`, `import`): no consensus client
     *   drives it
+    * @param warn
+    *   takes each warning. The node holds them back until it has truncated its log file (`Fukuii`)
     */
   def validate(
       config: TypesafeConfig,
       networkType: Option[NetworkType] = None,
-      offline: Boolean = false
+      offline: Boolean = false,
+      warn: String => Unit = logWarning
   ): List[String] =
-    val (chainErrors, derived) = chainChecks(config, offline)
-    removedKeyWarnings(derived).foreach(warning => log.warn(warning))
+    val (chainErrors, derived) = chainChecks(config, offline, warn)
+    removedKeyWarnings(derived).foreach(warn)
 
     val errors = List.newBuilder[String]
     errors ++= chainErrors
@@ -151,12 +160,24 @@ object ConfigValidator extends Logger:
     *   as for [[validate]]; the default suits the offline tools that call this alone (`checkpoint`)
     */
   def registryErrors(config: TypesafeConfig, offline: Boolean = true): List[String] =
-    chainChecks(config, offline)._1
+    chainChecks(config, offline, logWarning)._1
+
+  /** What an offline tool that only reads the state checks (`checkpoint`): the chain registry, and the keys of the hash
+    * state layout. The removed keys that do not refuse go to `warn`, as in [[validate]].
+    */
+  def stateToolErrors(config: TypesafeConfig, warn: String => Unit = logWarning): List[String] =
+    val (chainErrors, derived) = chainChecks(config, offline = true, warn)
+    removedKeyWarnings(derived).foreach(warn)
+    chainErrors ++ removedStateLayoutErrors(derived)
 
   /** The chain errors, and `config` as the node will read it. With errors, or when the chain cannot be loaded at all,
     * `config` comes back as it is: `utils.Config` then fails with the loader's own message.
     */
-  private def chainChecks(config: TypesafeConfig, offline: Boolean): (List[String], TypesafeConfig) =
+  private def chainChecks(
+      config: TypesafeConfig,
+      offline: Boolean,
+      warn: String => Unit
+  ): (List[String], TypesafeConfig) =
     if !config.hasPath("blockchains") then (Nil, config)
     else
       val blockchains = config.getConfig("blockchains")
@@ -166,7 +187,7 @@ object ConfigValidator extends Logger:
         ChainRegistry.load(blockchains) match
           case Left(errors) => (errors.toList.map(_.render), config)
           case Right(registry) =>
-            registry.warnings.foreach(w => log.warn(w))
+            registry.warnings.foreach(warn)
             val network = if blockchains.hasPath("network") then blockchains.getString("network") else "etc"
             registry.spec(network) match
               case Left(unknown) => (List(unknown.render), config)
@@ -232,8 +253,8 @@ object ConfigValidator extends Logger:
     * writes, so a node that ignored them would run on another layout than the one it was asked for.
     *
     *   - `sync.snap-sync.storage-scheme`, whatever its value: deleted. SNAP writes the position rows on every network.
-    *   - `state.path-live = false`: the hash layout asked for. `true`, the shipped value, is taken until C8b deletes
-    *     the key.
+    *   - `state.path-live = false`: the hash layout asked for. `true` is what every node runs, and only warned of
+    *     ([[RemovedKeys]]).
     *   - `pruning.mode = "inmemory"`: the hash layout's node cache, retired. Refused here with the other keys, before
     *     the node is built, rather than by the pruning reader's exception.
     */
@@ -250,20 +271,46 @@ object ConfigValidator extends Logger:
     )
     val inMemory = Option.when(
       config.hasPath("pruning.mode") && config.getString("pruning.mode").trim.equalsIgnoreCase("inmemory")
-    )(
-      "fukuii.pruning.mode = \"inmemory\" was retired in 1.0.0: the unified state layout has no cache that defers " +
-        "state. Set pruning.mode to \"basic\" (the default) or \"archive\"."
-    )
+    )(PruningConfig.RetiredInMemoryMessage)
     scheme.toList ++ layout ++ inMemory
 
-  /** One warning for each removed fast-sync key that `config` (a `fukuii` block) still sets, and one for
-    * [[LegacyRecoveryScanKey]] set to any value.
+  /** Keys and blocks 1.0.0 removed with what read them, and why (spec 018 C8b). One that is still set is ignored and
+    * the node starts. No shipped file sets them, so one that is there is the operator's.
+    */
+  val RemovedKeys: List[(String, String)] =
+    val hashStore = "it configured the hash-keyed state store, which was removed in 1.0.0. Remove it."
+    List(
+      "node-caching" -> hashStore,
+      "inmemory-pruning-node-caching" -> hashStore,
+      "db.state-node-reads" -> hashStore,
+      "sync.snap-sync.storage-recovery-max-root-rolls" ->
+        "the storage recovery it bounded was removed in 1.0.0. Remove it.",
+      StateLayoutConfig.PathLiveKey -> "the unified state layout is the only one since 1.0.0. Remove it."
+    )
+
+  /** The one key 1.0.0 renamed: its value is still used, unless the new key is set too (`StateReadCacheConfig`). */
+  private def renamedKeyWarning(config: TypesafeConfig): Option[String] =
+    val old = s"state-read-caches.${StateReadCacheConfig.OldPrefetchedNodeKey}"
+    val now = s"state-read-caches.${StateReadCacheConfig.PrefetchedNodeKey}"
+    Option.when(config.hasPath(old))(
+      if config.hasPath(now) then
+        s"fukuii.$old is ignored: 1.0.0 renamed it to fukuii.$now, which is set too, and that value is used. Remove " +
+          "the old key."
+      else s"fukuii.$old was renamed in 1.0.0: its value is used for fukuii.$now. Rename the key."
+    )
+
+  /** One warning for each removed key that `config` (a `fukuii` block) still sets: the fast-sync keys, [[RemovedKeys]],
+    * the renamed one, [[LegacyRecoveryScanKey]] set to any value, and stratum's retired ones.
     */
   def removedKeyWarnings(config: TypesafeConfig): List[String] =
     RemovedFastSyncKeys.filter(key => config.hasPath(s"sync.$key")).map {
       case "do-fast-sync" => doFastSyncWarning(config)
       case key            => s"fukuii.sync.$key is ignored: fast sync, the only reader of this key, was removed."
-    } ++ legacyRecoveryScanWarning(config) ++ JobManagerConfig.RetiredKeys.collect {
+    } ++ RemovedKeys.collect {
+      // `state.path-live = false` is refused, which says it already
+      case (key, why) if config.hasPath(key) && (key != StateLayoutConfig.PathLiveKey || config.getBoolean(key)) =>
+        s"fukuii.$key is ignored: $why"
+    } ++ renamedKeyWarning(config) ++ legacyRecoveryScanWarning(config) ++ JobManagerConfig.RetiredKeys.collect {
       case (key, replacement) if config.hasPath(key) =>
         s"fukuii.$key is ignored: it was the stratum JobManager's hidden key in spec 031 S2. Use $replacement."
     }

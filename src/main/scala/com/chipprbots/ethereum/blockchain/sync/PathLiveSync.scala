@@ -73,8 +73,8 @@ object PathLiveSync:
     */
   def snapRepairRefusal(clearDoneOnStart: Boolean): Option[String] =
     Option.when(clearDoneOnStart)(
-      "-Dfukuii.snap.clearDoneOnStart=true cannot run with fukuii.state.path-live = true: it re-runs SNAP's healing " +
-        "over the state this node holds, and on the unified state layout a sync never starts over a state. Remove the " +
+      "-Dfukuii.snap.clearDoneOnStart=true cannot run on the unified state layout: it re-runs SNAP's healing " +
+        "over the state this node holds, and on this layout a sync never starts over a state. Remove the " +
         "property. A node whose state is at fault gives it up through the escalation."
     )
 
@@ -105,7 +105,7 @@ object PathLiveSync:
       syncStarted: Boolean
   ): Option[String] =
     Option.when(!testMode && !doSnapSync && anchor.isEmpty && !syncStarted)(
-      "fukuii.state.path-live = true with fukuii.sync.do-snap-sync = false, on a node that holds no state, not even " +
+      "fukuii.sync.do-snap-sync = false on a node that holds no state, not even " +
         "its genesis's, and has no sync done or begun: a SNAP sync cleared the genesis state and did not go on, so " +
         "regular sync has no state to execute the first block on. Set fukuii.sync.do-snap-sync = true to sync by " +
         "SNAP, or start from a fresh datadir to regular-sync from the genesis."

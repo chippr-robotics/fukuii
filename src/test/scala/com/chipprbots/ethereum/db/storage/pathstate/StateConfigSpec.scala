@@ -138,7 +138,6 @@ class StateConfigSpec extends AnyFlatSpec with Matchers:
   it should "have no key the code does not read" taggedAs UnitTest in {
     import scala.jdk.CollectionConverters.*
     fukuii().getConfig("state").entrySet.asScala.map(_.getKey).toSet shouldBe Set(
-      "path-live",
       "changeset.max-entries-per-owner-delete",
       "changeset.max-record-bytes",
       "retention.finality-margin",

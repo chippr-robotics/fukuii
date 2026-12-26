@@ -369,14 +369,6 @@ abstract class BaseNode extends Node:
                   case Some(anchor)                       => s"clean at pivot $anchor"
                   case None => "none recorded (none owed until SNAP or a checkpoint finishes)"
             ),
-            // Without the stamp a prune deletes no trie node: it prunes less, and the row says so.
-            "Reference counts" -> (
-              if appState.hasRefCountsExact() then "exact (genesis stamped; pruning may delete nodes)"
-              else if !appState.isDatadirCreatedUnderInvariant() then
-                "not stamped (older datadir: pruning keeps trie nodes)"
-              else if snapState then "withdrawn by SNAP or checkpoint (pruning keeps trie nodes)"
-              else "not stamped (genesis not exact: pruning keeps trie nodes)"
-            ),
             "Chain weights" -> (
               if appState.hasChainWeightInvariant() then "marked (every weight follows from its parent)"
               else "not marked: one reconcile pass owed"

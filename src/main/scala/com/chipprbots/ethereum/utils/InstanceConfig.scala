@@ -64,13 +64,13 @@ class InstanceConfig(rawConfig: TypesafeConfig) extends LazyLogger:
   val networkProtocols: NetworkProtocolConfig =
     NetworkProtocolConfig.fromConfig(config.getConfig("network.protocols"))
 
-  /** `state.path-live`, the in-development guard of the unified state layout (spec 018 Track C), as this instance has
-    * it. The instance's storages are built from the same value (`StorageBuilder`), so what a node advertises follows
-    * what its storage can serve.
+  /** Whether this instance runs on the unified state layout: always, in a node (`StateLayoutConfig.pathLiveIn`). The
+    * instance's storages are built from the same value (`StorageBuilder`), so what a node advertises follows what its
+    * storage can serve.
     */
-  val statePathLive: Boolean = config.hasPath("state.path-live") && config.getBoolean("state.path-live")
+  val statePathLive: Boolean = StateLayoutConfig.pathLiveIn(config)
 
-  /** SNAP is advertised with the guard on too, since spec 018 C5a part 10 (the user's decision of 2026-11-17, which
+  /** SNAP is advertised on the unified layout too, since spec 018 C5a part 10 (the user's decision of 2026-11-17, which
     * ends that of 2026-11-11 as it said it would): the node follows the network's head from the hand-off, so the roots
     * a syncing peer asks about are its own, and the position store serves the roots of the blocks behind its head (spec
     * 018 C4a). The capability is mutual: a node that did not advertise it could not sync by SNAP either.
@@ -211,23 +211,6 @@ class InstanceConfig(rawConfig: TypesafeConfig) extends LazyLogger:
           rocksDbConfig.getBoolean("partition-index-and-filters")
       override val metadataBlockSize: Long =
         if rocksDbConfig.hasPath("metadata-block-size") then rocksDbConfig.getLong("metadata-block-size") else 4096L
-
-  lazy val nodeCacheConfig: NodeCacheConfig = new NodeCacheConfig:
-    private val cacheConfig = config.getConfig("node-caching")
-    override val maxSize: Long = cacheConfig.getInt("max-size")
-    override val maxHoldTime: FiniteDuration = cacheConfig.getDuration("max-hold-time").toMillis.millis
-
-  lazy val inMemoryPruningNodeCacheConfig: NodeCacheConfig = new NodeCacheConfig:
-    private val cacheConfig = config.getConfig("inmemory-pruning-node-caching")
-    override val maxSize: Long = cacheConfig.getInt("max-size")
-    override val maxHoldTime: FiniteDuration = cacheConfig.getDuration("max-hold-time").toMillis.millis
-
-/** The size and age of a node cache of the hash-keyed state store, which is gone: read from the config still, and used
-  * by nothing (it goes with its config sections, spec 018 T282).
-  */
-trait NodeCacheConfig:
-  val maxSize: Long
-  val maxHoldTime: scala.concurrent.duration.FiniteDuration
 
 /** Trait that provides access to an InstanceConfig. Mix this into cake pattern traits that read the node's
   * configuration through the instance they are given rather than the `Config` singleton.

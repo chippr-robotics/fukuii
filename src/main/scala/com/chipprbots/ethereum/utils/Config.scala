@@ -665,14 +665,12 @@ object PruningConfig:
     new PruningConfig:
       override val mode: PruningMode = pruningMode
 
-  /** Why `pruning.mode = "inmemory"` stops the node at start. It is retired (spec 018, data-model 4.6): its node cache
-    * holds trie nodes in memory and writes them to disk one by one as it evicts them, so a recovered `snapSyncDone`
-    * does not imply durable state, and on a store a SNAP or checkpoint filled it cannot repair holes (#1692). No
-    * deprecation window: a config that still sets it fails here, before any actor starts.
+  /** Why `pruning.mode = "inmemory"` is refused, wherever it is read: at start (`ConfigValidator`), and by whatever
+    * builds the pruning or the state's configuration without it. It cached the nodes of the hash layout, which is gone.
     */
   val RetiredInMemoryMessage: String =
-    "pruning.mode = \"inmemory\" has been retired and is no longer accepted. Set pruning.mode to \"basic\" " +
-      "(the default) or \"archive\", delete the previous database, and start again."
+    "fukuii.pruning.mode = \"inmemory\" was retired in 1.0.0: the unified state layout has no cache that defers " +
+      "state. Set pruning.mode to \"basic\" (the default) or \"archive\"."
 
 case class VmConfig(mode: VmMode, externalConfig: Option[VmConfig.ExternalConfig])
 
