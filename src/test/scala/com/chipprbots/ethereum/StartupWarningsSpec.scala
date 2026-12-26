@@ -24,11 +24,18 @@ class StartupWarningsSpec extends AnyFlatSpec with Matchers:
 
   final private case class Run(status: Int, console: String, logFile: String, datadirEntries: List[String])
 
-  private def runMain(mainClass: String, settings: List[String], args: List[String] = Nil): Run =
+  private def runMain(
+      mainClass: String,
+      settings: List[String],
+      args: List[String] = Nil,
+      operatorChain: Option[String] = None
+  ): Run =
     val root = Files.createTempDirectory("startup-warnings")
     val datadir = root.resolve("data")
     val logs = Files.createDirectory(root.resolve("logs"))
     val logFile = Files.writeString(logs.resolve("fukuii.log"), s"$Stale\n")
+    val chains = Files.createDirectory(root.resolve("chains"))
+    operatorChain.foreach(text => Files.writeString(chains.resolve("mynet-chain.conf"), text))
     val output = root.resolve("console")
     try
       val command =
@@ -43,6 +50,7 @@ class StartupWarningsSpec extends AnyFlatSpec with Matchers:
           s"-Dfukuii.datadir=$datadir",
           s"-Dfukuii.tmpdir=$datadir/tmp",
           s"-Dlogging.logs-dir=$logs",
+          s"-Dfukuii.blockchains.custom-chains-dir=$chains",
           "-Dfukuii.node-caching.max-size=1"
         ) ++ settings.map(s => s"-Dfukuii.$s") ++
           ("-cp" :: System.getProperty("java.class.path") :: mainClass :: args)
@@ -80,6 +88,23 @@ class StartupWarningsSpec extends AnyFlatSpec with Matchers:
         count(run.console, Warning) shouldBe 1
       }
     }
+
+  it should "say what the chain registry has to say there too, once" taggedAs UnitTest in {
+    // an operator's copy of a built-in chain, which must declare its genesis hash and does not
+    val copied = scala.util.Using
+      .resource(scala.io.Source.fromResource("conf/base/chains/sepolia-chain.conf"))(_.getLines().toList)
+      .filterNot(_.trim.startsWith("genesis-hash"))
+      .mkString("\n")
+    val notice = "no genesis-hash declared"
+    val run =
+      runMain("com.chipprbots.ethereum.Fukuii", List("vm.bls12-381-backend=no-such-backend"), Nil, Some(copied))
+    withClue(shown(run)) {
+      run.status shouldBe 1
+      run.console should include("no-such-backend")
+      count(run.logFile, notice) shouldBe 1
+      count(run.console, notice) shouldBe 1
+    }
+  }
 
   it should "say so too when the configuration is refused, with nothing created" taggedAs UnitTest in {
     val run = runMain("com.chipprbots.ethereum.Fukuii", List("state.path-live=false"))

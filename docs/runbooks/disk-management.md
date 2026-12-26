@@ -188,7 +188,7 @@ Fukuii supports different pruning strategies:
 
 1. **Archive Mode** (No Pruning)
    - Keeps the state of every block from where its history begins: the genesis if the node executed the chain from
-     there, the block the sync handed off at if it synced by SNAP
+     there, the block the sync handed off at if it synced by SNAP, the checkpoint's block if it started from one
    - Required for queries of the state at old blocks
    - Largest disk usage (~500+ GB)
    - Use case: Block explorers, analytics
