@@ -883,8 +883,9 @@ object EngineApiController:
 
   /** The most parameters `request`'s method takes, when the request carries more (B-1204). go-ethereum's RPC server
     * refuses such a call before the method runs: -32602, "too many arguments, want at most N". Reading the known
-    * parameters and ignoring the rest serves a call built for a later version of the method as the earlier one. The
-    * eth_, net_ and web3_ methods this port forwards are counted by their own controller.
+    * parameters and ignoring the rest serves a call built for a later version of the method as the earlier one; only
+    * getPayload and getBlobs refused extra parameters before, in their own words. The eth_, net_ and web3_ methods this
+    * port forwards are counted by their own controller.
     */
   def tooManyParams(request: JsonRpcRequest): Option[Int] =
     MaxParams.get(request.method).filter(most => request.params.exists(_.arr.length > most))
@@ -1086,9 +1087,10 @@ object EngineApiController:
 
   /** The JSON-RPC error `engine_newPayloadV1` must answer, or None when the call may go on to the payload itself.
     *
-    * A payload that is not an ExecutionPayloadV1 is -32602: withdrawals (go-ethereum's `NewPayloadV1`; hive's
-    * engine-withdrawals suite), a blob gas field, an ExecutionPayloadV4 field. Then the fork window: -38005 from
-    * Shanghai on (shanghai.md; stricter than go-ethereum, which serves V1 at any timestamp).
+    * A payload that is not an ExecutionPayloadV1 is -32602: withdrawals (go-ethereum's `NewPayloadV1`), a blob gas
+    * field, an ExecutionPayloadV4 field. Then the fork window: -38005 from Shanghai on. That window is fukuii's own
+    * rule, older than this function: shanghai.md only obliges the consensus client to use V2 from Shanghai on, and
+    * go-ethereum serves V1 at any timestamp.
     */
   def newPayloadV1ParamsError(payload: ExecutionPayload, isShanghai: Boolean): Option[(Int, String)] =
     Option
@@ -1104,10 +1106,10 @@ object EngineApiController:
 
   /** The JSON-RPC error `engine_newPayloadV2` must answer, or None when the call may go on to the payload itself.
     *
-    * go-ethereum's `NewPayloadV2`, in its order: Cancun or later, -38005 (cancun.md, "Update the methods of previous
-    * forks"; go-ethereum answers -32602 here, hive's engine-cancun suite expects -38005); withdrawals present exactly
-    * from Shanghai on, -32602 (hive's engine-withdrawals suite); either blob gas field, -32602. An ExecutionPayloadV4
-    * field is -32602 as well, see [[amsterdamFieldProblem]].
+    * The order is go-ethereum's `NewPayloadV2`: Cancun or later first, -38005 (cancun.md, "Update the methods of
+    * previous forks"; go-ethereum answers -32602 for it, and no hive case sends V2 at Cancun); withdrawals present
+    * exactly from Shanghai on, -32602 (shanghai.md; hive's engine-withdrawals suite sends both wrong forms through V2);
+    * either blob gas field, -32602. An ExecutionPayloadV4 field is -32602 as well, see [[amsterdamFieldProblem]].
     */
   def newPayloadV2ParamsError(
       payload: ExecutionPayload,
@@ -1133,8 +1135,8 @@ object EngineApiController:
     * (cancun.md), and from Prague on (prague.md, "Update the methods of previous forks"), where V4 serves.
     *
     * This is what hive's engine-cancun suite expects of V3 before Cancun: a call with every Cancun field and parameter
-    * is -38005, a call lacking any of them is -32602 (`NewPayloadV3 Before Cancun, Nil ...`); and at Cancun
-    * `NewPayloadV3 After Cancun, Nil Beacon Root` and `NewPayloadV3 Versioned Hashes, Nil Hashes` are -32602.
+    * is -38005, a call lacking any of them is -32602 (the `NewPayloadV3 Before Cancun, ...` cases); and at Cancun the
+    * `NewPayloadV3 After Cancun, ... Nil Beacon Root` and `NewPayloadV3 Versioned Hashes, Nil Hashes` cases are -32602.
     *
     * Until B-1203 a V3 call at a Prague timestamp was served: the block was built without a requests hash, so it could
     * not be VALID, but the answer was a payload status and not -38005. And before Cancun a call with both blob gas

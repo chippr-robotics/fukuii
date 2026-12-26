@@ -474,6 +474,47 @@ class EngineApiNewPayloadV4Spec extends AnyWordSpec with Matchers:
       }
     }
 
+    // The fork windows of V1 and V2, which moved with the rest of their rules into the companion. V2 at Cancun is
+    // -38005 before anything else (cancun.md), so also for a payload carrying blob gas fields.
+    "refuse V1 from Shanghai on and V2 from Cancun on with -38005" taggedAs (UnitTest, ConsensusTest) in {
+      val v1Fields = Set("withdrawals", "blobGasUsed", "excessBlobGas")
+      val cases = Seq(
+        call("engine_newPayloadV1", EngineTestChain.ShanghaiTimestamp, drop = v1Fields, hashes = None),
+        call(
+          "engine_newPayloadV2",
+          EngineTestChain.CancunTimestamp,
+          drop = Set("blobGasUsed", "excessBlobGas"),
+          hashes = None
+        ),
+        call("engine_newPayloadV2", EngineTestChain.CancunTimestamp, hashes = None),
+        call("engine_newPayloadV2", PragueTs, hashes = None)
+      )
+      cases.zipWithIndex.foreach { case ((response, reached), i) =>
+        withClue(s"case $i, error=${response.error}: ") {
+          response.error.map(_.code) shouldBe Some(-38005)
+          reached shouldBe false
+        }
+      }
+      // the controls: V2 serves Shanghai, with withdrawals and without blob gas fields
+      val (response, reached) = call(
+        "engine_newPayloadV2",
+        EngineTestChain.ShanghaiTimestamp,
+        drop = Set("blobGasUsed", "excessBlobGas"),
+        hashes = None
+      )
+      response.error shouldBe None
+      reached shouldBe true
+    }
+
+    "refuse an ExecutionPayloadV4 field on V3 at a Prague timestamp with -32602, not -38005" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      SlotAndBal.foreach { case field @ (name, _) =>
+        refused(call("engine_newPayloadV3", PragueTs, extra = List(field), requests = None), name)
+      }
+    }
+
     // B-1192. go-ethereum's NewPayloadV2 answers -32602 for either blob gas field before Cancun; V1 had no such rule
     // here, and with one of the two fields present the field was dropped and the payload judged without it.
     "refuse either blob gas field on V1" taggedAs (UnitTest, ConsensusTest) in {

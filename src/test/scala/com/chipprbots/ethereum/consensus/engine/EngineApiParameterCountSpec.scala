@@ -16,8 +16,9 @@ import com.chipprbots.ethereum.testing.Tags.*
 /** The number of positional parameters of an Engine API call (B-1204).
   *
   * go-ethereum's RPC server refuses a call with more parameters than its method takes: -32602, "too many arguments,
-  * want at most N", before the method runs. fukuii read the parameters it knew and ignored the rest, so a call built
-  * for a later version of a method (one more parameter) was served as the earlier one.
+  * want at most N", before the method runs. fukuii read the parameters it knew and ignored the rest (getPayload and
+  * getBlobs apart, which refused them in their own words), so a call built for a later version of a method (one more
+  * parameter) was served as the earlier one.
   */
 class EngineApiParameterCountSpec extends AnyWordSpec with Matchers:
 
@@ -90,8 +91,30 @@ class EngineApiParameterCountSpec extends AnyWordSpec with Matchers:
       }
     }
 
-    "list every engine method the controller serves" taggedAs (UnitTest, ConsensusTest) in {
-      EngineApiController.MaxParams.keySet shouldBe methods.map(_._1).toSet
+    "have a count for every method the node advertises, and for no other" taggedAs (UnitTest, ConsensusTest) in {
+      val advertised = new EngineApiService(null, null, null, null, None)(using null, null)
+        .exchangeCapabilities(Nil)
+        .unsafeRunSync()
+        .toSet
+      EngineApiController.MaxParams.keySet shouldBe advertised
       EngineApiController.MaxParams shouldBe methods.toMap
+    }
+
+    "be answered as fenced, not for its count, while the node is fenced" taggedAs (UnitTest, ConsensusTest) in {
+      val fence = new com.chipprbots.ethereum.utils.FenceSignal
+      fence.raise() shouldBe true
+      val fenced = new EngineApiController(
+        new EngineApiService(null, null, null, null, None)(using null, null),
+        None,
+        EngineTestChain.config,
+        fence
+      )
+      def answer(method: String) = fenced
+        .handleRequest(JsonRpcRequest("2.0", method, Some(JArray(List.fill(5)(JNull))), Some(JInt(9))))
+        .unsafeRunSync()
+        .error
+      answer("engine_newPayloadV3") shouldBe Some(com.chipprbots.ethereum.jsonrpc.JsonRpcError.IngestFenced)
+      // a method that is answered while fenced is still counted
+      answer("engine_exchangeCapabilities").map(_.message) shouldBe Some("too many arguments, want at most 1")
     }
   }
