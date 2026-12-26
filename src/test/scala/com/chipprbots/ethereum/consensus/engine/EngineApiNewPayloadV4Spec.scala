@@ -386,6 +386,118 @@ class EngineApiNewPayloadV4Spec extends AnyWordSpec with Matchers:
       }
     }
 
+    // B-1203. go-ethereum's NewPayloadV3: the fields and parameters first (-32602), then
+    // `checkFork(timestamp, forks.Cancun)` (-38005), which is false from Prague on. prague.md, "Update the methods of
+    // previous forks": engine_newPayloadV3 answers -38005 for a payload at or after Prague's timestamp.
+    "refuse V3 at a Prague or later timestamp with -38005" taggedAs (UnitTest, ConsensusTest) in {
+      Seq(PragueTs -> EngineTestChain.config, AmsterdamTs -> amsterdamConfig).foreach { case (timestamp, config) =>
+        val (response, reached) = call("engine_newPayloadV3", timestamp, config, requests = None)
+        withClue(s"timestamp $timestamp, error=${response.error}: ") {
+          response.error.map(_.code) shouldBe Some(-38005)
+          reached shouldBe false
+        }
+      }
+      // the control: one second before Prague is still Cancun
+      val (response, reached) = call("engine_newPayloadV3", PrePragueTs, requests = None)
+      response.error shouldBe None
+      reached shouldBe true
+    }
+
+    "refuse V3 before Cancun with -38005 when the call is complete" taggedAs (UnitTest, ConsensusTest) in {
+      val (response, reached) = call("engine_newPayloadV3", EngineTestChain.CancunTimestamp - 1, requests = None)
+      response.error.map(_.code) shouldBe Some(-38005)
+      reached shouldBe false
+    }
+
+    "answer a V3 call that lacks a field or parameter -32602 whatever its timestamp" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      Seq(EngineTestChain.CancunTimestamp - 1, EngineTestChain.CancunTimestamp, PragueTs).foreach { timestamp =>
+        refused(call("engine_newPayloadV3", timestamp, drop = Set("withdrawals"), requests = None), "withdrawals")
+        refused(call("engine_newPayloadV3", timestamp, drop = Set("excessBlobGas"), requests = None), "excessBlobGas")
+        refused(call("engine_newPayloadV3", timestamp, drop = Set("blobGasUsed"), requests = None), "blobGasUsed")
+        refused(
+          call("engine_newPayloadV3", timestamp, hashes = Some(JNull), requests = None),
+          "expectedBlobVersionedHashes"
+        )
+        refused(call("engine_newPayloadV3", timestamp, root = Some(JNull), requests = None), "parentBeaconBlockRoot")
+        refused(call("engine_newPayloadV3", timestamp, root = None, requests = None), "parentBeaconBlockRoot")
+      }
+    }
+
+    "name the first thing a V3 call lacks in go-ethereum's order" taggedAs (UnitTest, ConsensusTest) in {
+      val ts = EngineTestChain.CancunTimestamp
+      refused(
+        call(
+          "engine_newPayloadV3",
+          ts,
+          drop = Set("withdrawals", "excessBlobGas", "blobGasUsed"),
+          hashes = Some(JNull),
+          root = Some(JNull),
+          requests = None
+        ),
+        "nil withdrawals post-shanghai"
+      )
+      refused(
+        call("engine_newPayloadV3", ts, drop = Set("excessBlobGas", "blobGasUsed"), requests = None),
+        "nil excessBlobGas post-cancun"
+      )
+      refused(
+        call("engine_newPayloadV3", ts, drop = Set("blobGasUsed"), requests = None),
+        "nil blobGasUsed post-cancun"
+      )
+      // the versioned hashes are the second parameter and are named before the beacon root
+      refused(
+        call("engine_newPayloadV3", ts, hashes = Some(JNull), root = Some(JNull), requests = None),
+        "expectedBlobVersionedHashes"
+      )
+    }
+
+    // A field of a later payload structure than the method's. It was dropped: the header was built without it, so a
+    // payload go-ethereum answers INVALID (its header carries the field, which the fork's header rules refuse) could
+    // be answered VALID.
+    "refuse either ExecutionPayloadV4 field on V1, V2 and V3" taggedAs (UnitTest, ConsensusTest) in {
+      val preShanghai = EngineTestChain.ShanghaiTimestamp - 1
+      val v1 = Set("withdrawals", "blobGasUsed", "excessBlobGas")
+      val v2 = Set("blobGasUsed", "excessBlobGas")
+      SlotAndBal.foreach { case field @ (name, _) =>
+        refused(call("engine_newPayloadV1", preShanghai, drop = v1, extra = List(field), hashes = None), name)
+        refused(
+          call("engine_newPayloadV2", EngineTestChain.ShanghaiTimestamp, drop = v2, extra = List(field), hashes = None),
+          name
+        )
+        refused(
+          call("engine_newPayloadV3", EngineTestChain.CancunTimestamp, extra = List(field), requests = None),
+          name
+        )
+      }
+    }
+
+    // B-1192. go-ethereum's NewPayloadV2 answers -32602 for either blob gas field before Cancun; V1 had no such rule
+    // here, and with one of the two fields present the field was dropped and the payload judged without it.
+    "refuse either blob gas field on V1" taggedAs (UnitTest, ConsensusTest) in {
+      val preShanghai = EngineTestChain.ShanghaiTimestamp - 1
+      refused(
+        call("engine_newPayloadV1", preShanghai, drop = Set("withdrawals", "blobGasUsed"), hashes = None),
+        "excessBlobGas"
+      )
+      refused(
+        call("engine_newPayloadV1", preShanghai, drop = Set("withdrawals", "excessBlobGas"), hashes = None),
+        "blobGasUsed"
+      )
+      refused(call("engine_newPayloadV1", preShanghai, drop = Set("withdrawals"), hashes = None), "excessBlobGas")
+      // the control: an ExecutionPayloadV1 reaches the service
+      val (response, reached) = call(
+        "engine_newPayloadV1",
+        preShanghai,
+        drop = Set("withdrawals", "blobGasUsed", "excessBlobGas"),
+        hashes = None
+      )
+      response.error shouldBe None
+      reached shouldBe true
+    }
+
     "reach the service with complete V3 and V5 calls" taggedAs (UnitTest, ConsensusTest) in {
       val (v3, reachedV3) =
         call(

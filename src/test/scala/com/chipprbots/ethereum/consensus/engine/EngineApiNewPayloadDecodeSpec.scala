@@ -271,7 +271,7 @@ class EngineApiNewPayloadDecodeSpec extends AnyWordSpec with Matchers:
       Seq("blobGasUsed", "excessBlobGas").foreach { key =>
         val (response, reached) = send(payload.updated(key, JNull))
         response.error.map(_.code) shouldBe Some(-32602)
-        response.error.map(_.message).getOrElse("") should include("requires blobGasUsed and excessBlobGas")
+        response.error.map(_.message).getOrElse("") should include(s"nil $key post-cancun")
         reached shouldBe None
       }
     }
