@@ -129,6 +129,10 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
   // The pinned pivot hashes a rewind was applied for (reported by the download), in this controller's life. A rewind
   // lost to a downloader restart is not counted.
   private var rewoundForPins: Set[ByteString] = Set.empty
+  // Proof of work (B-1166): the downloaded header at the pivot the header download was asked to check against its
+  // peers' chains and has not answered for yet, and the last one it answered for.
+  private var targetCheckInFlight: Option[ByteString] = None
+  private var targetChecked: Option[ByteString] = None
   // The unified state layout: the pivot and the state root the hand-off's sample passed for. By the root, and not by
   // the pivot's number alone: the write that hands off names a root, and it must be the one that was looked at.
   private var sampledFor: Option[(BigInt, ByteString)] = None
@@ -240,6 +244,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
       )
       // A rewind sent to the stopped downloader may never be applied or reported: the next tick checks the anchor again.
       rewindInFlight = None
+      targetCheckInFlight = None
       chainDownloader.stop()
       startChainDownloader()
       boostHeaderDownload() // a respawned downloader starts at the SNAP-era budget
@@ -928,7 +933,7 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
     // Identifies this pivot for the hold (a changed pivot re-targets the download).
     val holdKey =
       appState.getSnapSyncPivotHash().orElse(appState.getSnapSyncStateRoot()).getOrElse(ByteString(pivot.toByteArray))
-    if rewindInFlight.isDefined then
+    if rewindInFlight.isDefined || targetCheckInFlight.isDefined then
       enterHeaderHold(pivot, holdKey, cursor)
       break(Behaviors.same)
     if cursor < pivot then
@@ -994,6 +999,11 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
           syncController ! SyncProtocol.HealingImpossible
         else rewindToPinnedChain(pivot, downloaded, pinnedHash, holdKey, cursor)
         break(Behaviors.same)
+      case PivotAnchor.Check.Diverged(validated, pinnedHash, _)
+          if headerChainCheck.choosesByWeight && pinnedHash.exists(_ != validated.hash.value) &&
+            !targetChecked.contains(validated.hash.value) =>
+        checkTheTarget(pivot, validated, pinnedHash, holdKey, cursor)
+        break(Behaviors.same)
       case PivotAnchor.Check.Diverged(validated, pinnedHash, persistedRoot) =>
         ctx.log.error(
           s"SNAP finalisation: the pivot at block $pivot (hash ${pinnedHash.map(_.toHex).getOrElse("not recorded")}, " +
@@ -1014,6 +1024,48 @@ private[snap] trait SnapFinalization extends FinalizationApi with ChainDownloadS
           )
         enterHeaderHold(pivot, holdKey, cursor)
         break(Behaviors.same)
+
+  /** Proof of work: the downloaded header at the pivot is not the pinned one, and each came from one peer. Either may
+    * be an uncle, which has a valid seal. Before the pivot is moved to the downloaded header, the header download is
+    * asked to check that against its peers' chains ([[ChainDownloader.CheckTarget]]), and the hold waits for the
+    * answer: it keeps the header or replaces it with a heavier chain's, and the anchor is then checked again.
+    */
+  private def checkTheTarget(
+      pivot: BigInt,
+      downloaded: BlockHeader,
+      pinnedHash: Option[ByteString],
+      holdKey: ByteString,
+      cursor: BigInt
+  ): Unit =
+    ctx.log.warn(
+      s"${HeaderChainCheck.LogTag} SNAP finalisation: the downloaded header at block $pivot " +
+        s"(${downloaded.hash.value.toHex}) is not the pivot's (${pinnedHash.map(_.toHex).getOrElse("?")}). Checking " +
+        "which of them the heaviest chain holds before the pivot is moved"
+    )
+    // The hold first: it starts the downloader if none runs, so the request reaches one.
+    enterHeaderHold(pivot, holdKey, cursor)
+    targetCheckInFlight = Some(downloaded.hash.value)
+    val checkedAdapter =
+      ctx.messageAdapter[ChainDownloader.TargetChecked](c => ChainDownloaderTargetChecked(c.decided))
+    chainDownloader.tell(ChainDownloader.CheckTarget(checkedAdapter))
+
+  /** The header download answered [[checkTheTarget]]: whatever it holds at the pivot now stands, and the hold's next
+    * tick checks the anchor against it.
+    */
+  private[snap] def onHeaderTargetChecked(decided: Boolean): Behavior[Command] =
+    targetCheckInFlight match
+      case Some(asked) =>
+        targetCheckInFlight = None
+        // The header it holds now: the one asked about, or the one it was replaced with.
+        targetChecked = stateIngest.appState.getBackfillTargetHash().orElse(Some(asked))
+        if !decided then
+          ctx.log.warn(
+            s"${HeaderChainCheck.LogTag} SNAP finalisation: no peer showed which header the heaviest chain holds at " +
+              "the pivot; going on with the downloaded one"
+          )
+      case None =>
+        ctx.log.debug("SNAP finalisation: a check of the header at the pivot was answered with none in flight")
+    Behaviors.same
 
   /** The downloaded chain does not reach the pinned pivot (a pivot the consensus layer chose).
     *   - Its headers above the fork point ([[PivotAnchor.forkPoint]]: the highest header it shares with the pinned
