@@ -84,16 +84,16 @@ object BlockImporter:
   val LoggerName: String = "com.chipprbots.ethereum.blockchain.sync.regular.BlockImporter"
 
   /** How many fetched nodes in a row the position store may decline before the fetch is taken as exhausted. A decline
-    * is the anchor moving under the fetch, or another node sitting at the position (spec 018 data-model 7.5); the
-    * import is tried again at once, and a state that keeps declining ends in the exhausted fetch's back-off and, past
+    * is the anchor moving under the fetch, or bytes that are not the node (spec 018 data-model 7.5); the import is
+    * tried again at once, and a state that keeps declining ends in the exhausted fetch's back-off and, past
     * [[StuckEscapeThreshold]] of those, a re-SNAP.
     */
   val MaxRepairDeclines: Int = 3
 
   /** An outcome that wrote nothing and left the node still missing from the state the import reads. */
   def declined(outcome: RepairOutcome): Boolean = outcome match
-    case RepairOutcome.Written | RepairOutcome.AlreadyValid => false
-    case _                                                  => true
+    case RepairOutcome.Written | RepairOutcome.AlreadyValid | RepairOutcome.Overwrote => false
+    case _                                                                            => true
   // After this many consecutive state-node-fetch exhausts on the same block, regular sync
   // is deemed terminally stuck and we escalate to SNAP re-sync via SyncProtocol.RegularSyncStuck.
   // A fetch that runs exhausts after about 160 s (StateNodeFetcher's 30 tries, 5 s apart plus each request's own short
@@ -763,6 +763,10 @@ final private class BlockImporterLogic(
   // The hole last met while a branch beside the head was executed (B-1184), with that branch. Its node is fetched while
   // the head goes on: nothing waits for it, and the branch is tried again when it comes ([[fetchedBesideTheHead]]).
   private var holeBesideTheHead: Option[MissingNodeBesideTheHead] = None
+  // The branches whose node has come, to be tried again at the next pick that finds no other branch being resolved or
+  // fetched (B-1184): the import of one ends a resolution, and a batch is dropped while a deep branch is fetched. One
+  // for each first block, and each stands for a node that was written: few.
+  private var branchesToRetry: Vector[NonEmptyList[Block]] = Vector.empty
   // Fetched nodes the position store declined in a row, bounded by BlockImporter.MaxRepairDeclines (data-model 7.5).
   private var repairDeclines: Int = 0
   // The hole the escalation's feed was last told of, on the unified layout, by the failing block and the tip of the
@@ -1057,6 +1061,12 @@ final private class BlockImporterLogic(
       case FollowDeepBranch(branch) => followDeepBranch(branch, state)
 
       case PickBlocks if !state.importing && deepBranchEnded.isDefined => afterDeepBranch(state)
+
+      case PickBlocks
+          if !state.importing && !state.isResolvingBranch && deepBranch.isEmpty && branchesToRetry.nonEmpty =>
+        val branch = branchesToRetry.head
+        branchesToRetry = branchesToRetry.tail
+        importBlocks(branch, DefaultBlockImport)(state)
 
       case PickBlocks if !state.importing =>
         pickBlocks(state)
@@ -2172,7 +2182,7 @@ final private class BlockImporterLogic(
       case _ => ()
 
   /** Saves a state node no wait is taken by, so the next import finds it in storage. The branch beside the head it was
-    * fetched for (B-1184), if it was for one, is tried again now.
+    * fetched for (B-1184), if it was for one, is tried again as soon as it can be ([[branchesToRetry]]).
     */
   private def saveLateNode(nodes: Seq[ByteString]): Unit =
     val node = nodes.head
@@ -2196,7 +2206,8 @@ final private class BlockImporterLogic(
       else
         pendingStateNodeHash = None
         pendingFetchPosition = None
-        selfRef ! FetcherResponse(BlockFetcher.PickedBlocks(hole.branch))
+        branchesToRetry = branchesToRetry.filterNot(_.head.hash == hole.branch.head.hash) :+ hole.branch
+        selfRef ! PickBlocks
     }
     // Also save as contract code in case this was a bytecode fetch
     try evmCodeStorage.put(hash, node).commit()
@@ -2420,6 +2431,11 @@ final private class BlockImporterLogic(
             announceAdopted(adopted, internally, stateFault)
             wantAncestorBodiesOn(fault, block)
           case BlockEnqueued | DuplicateBlock | BlockImportFailed(_) => ()
+        }
+        .tap {
+          // as when a batch moves the head: the faults a side branch met before do not space out the picks any more
+          case _: BlockImportedToTop | _: ChainReorganised | _: ImportedPartially => stateFaultStreak = None
+          case _                                                                  => ()
         }
         // A block that shows the announced block's parent was here clears the peer's orphan strikes. A duplicate shows
         // nothing: after an orphan rewind the next expected block is our own best, so a peer could re-announce that to

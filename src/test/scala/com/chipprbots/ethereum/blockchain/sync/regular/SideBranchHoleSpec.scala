@@ -147,8 +147,40 @@ class SideBranchHoleSpec extends AnyFlatSpec with Matchers:
     restarted.evaluate(List(rewriting.last)) shouldBe a[ChainReorganised]
     restarted.holds(oracle, rewriting.last)
 
+  // The first side block executed again needs no missing node; the second meets it
+  it should "ask by the state a later side block stands on, where that is the one that met the hole" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in new Case:
+    val branch: List[Block] =
+      oracle.side(chain(2), Seq(1000, 1000, 5000), at => if at == 0 then Does.LeavesItAlone else Does.Reads)
+    val stands: List[Block] = branch.take(2)
+    node.evaluate(stands :+ oracle.invalidChild(stands.last)) shouldBe a[BlockImportFailed]
+    val restarted = new Node(node.source)
+    val hole: Hole = restarted.loseTheReadSlot()
+    restarted.evaluate(List(branch.last)) match
+      case beside: MissingNodeBesideTheHead =>
+        asksFor(beside, hole)
+        beside.stateRoot shouldBe Some(stands.head.header.stateRoot.value)
+        Seq(chain(2), stands.last).foreach(_.header.stateRoot should not be stands.head.header.stateRoot)
+      case other => fail(s"the node is not asked for: $other")
+    restarted.repair(hole) shouldBe RepairOutcome.Written
+    restarted.evaluate(List(branch.last)) shouldBe a[ChainReorganised]
+    restarted.holds(oracle, branch.last)
+
+  "A fetched node" should "count as written where it took the place of another one's row" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in {
+    RepairOutcome.values.toSet.filterNot(BlockImporter.declined) shouldBe
+      Set(RepairOutcome.Written, RepairOutcome.AlreadyValid, RepairOutcome.Overwrote)
+  }
+
   // Clearing one of two slots makes the trie read the other's leaf to put it in the place of the branch
-  it should "name the position of a storage node a write reads, too" taggedAs (UnitTest, ConsensusTest) in new Case:
+  "A heavier side branch that writes" should "name the position of a storage node a write reads, too" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in new Case:
     val clearing: List[Block] = oracle.side(chain(2), Seq(5000), _ => Does.Writes(0))
     val hole: Hole = node.lose(OtherSlot)
     asksFor(node.evaluate(clearing), hole)
@@ -426,6 +458,94 @@ class SideBranchHoleSpec extends AnyFlatSpec with Matchers:
       node.holds(oracle, side.last)
     }
 
+  it should "try the branch again only when a branch being resolved is, and not lose it" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in new Case:
+    node.running { importer =>
+      val hole = node.loseTheReadSlot()
+      side.foreach(node.queued(importer, _))
+      val asked = node.asked()
+      node.settled(importer)
+      // a batch whose parent this node lacks: the branch below it is asked for
+      importer ! picked(oracle.extend(side.last, 3).drop(2))
+      node.asksForABranch()
+      asked.replyTo ! BlockFetcher.FetchedStateNode(List(hole.node))
+      node.fetcher.awaitCond(node.rows.read(hole.position).isDefined, 10.seconds)
+      // several picks later it is still what is asked for, and the head was left alone
+      (1 to 3).foreach { _ =>
+        importer ! BlockImporter.SyncRetryTick
+        node.asksForABranch()
+      }
+      node.bestHash shouldBe chain.last.hash
+      // the blocks asked for come, and their import ends the resolution
+      importer ! picked(List(oracle.beside(chain.last)))
+      node.fetcher.awaitCond(node.bestHash == side.last.hash, 15.seconds)
+    }
+
+  it should "try the branch again once the fetch of a deep branch has ended, and not lose it" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in new Case:
+    node.running { importer =>
+      val hole = node.loseTheReadSlot()
+      side.foreach(node.queued(importer, _))
+      val asked = node.asked()
+      node.settled(importer)
+      val deep = NonEmptyList.fromListUnsafe(oracle.side(chain(1), Seq(9000, 9000)).map(_.header))
+      importer ! BlockImporter.FollowDeepBranch(BlockImporter.DeepBranch(chain(1).header, deep, 2, 0))
+      node.fetcher.fishForSpecificMessage(10.seconds) { case m: BlockFetcher.FetchBranch => m }: Unit
+      asked.replyTo ! BlockFetcher.FetchedStateNode(List(hole.node))
+      node.fetcher.awaitCond(node.rows.read(hole.position).isDefined, 10.seconds)
+      (1 to 3).foreach { _ =>
+        importer ! BlockImporter.SyncRetryTick
+        node.asksForABranch()
+      }
+      node.bestHash shouldBe chain.last.hash
+      asked.replyTo ! BlockFetcher.BranchFetchEnded(deep.last.hash, BlockFetcher.BranchFetchEnded.Why.Stalled)
+      node.fetcher.awaitCond(node.bestHash == side.last.hash, 15.seconds)
+    }
+
+  // After a restart the side blocks are in no queue: the branch is known by its last block, and fetched from below
+  it should "fetch again whole a branch that stands on side blocks, when the node has come" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in new Case:
+    node.evaluate(side.take(2) :+ oracle.invalidChild(side(1))) shouldBe a[BlockImportFailed]
+    val restarted = new Node(node.source)
+    restarted.running { importer =>
+      val hole = restarted.loseTheReadSlot()
+      importer ! BlockImporter.ImportNewBlock(side.last, PeerId("peer"))
+      restarted.asked().replyTo ! BlockFetcher.FetchedStateNode(List(hole.node))
+      restarted.asksForABranch()
+      importer ! picked(side)
+      restarted.fetcher.awaitCond(restarted.bestHash == side.last.hash, 15.seconds)
+      restarted.pathState.clock.awaitRest()
+      restarted.holds(oracle, side.last)
+    }
+
+  it should "begin to count a branch's faults again when an announced block moves the head" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in new Case:
+    node.running { importer =>
+      node.loseTheReadSlot(): Unit
+      def met(): Unit =
+        importer ! picked(side)
+        node.fetcher.fishForSpecificMessage(10.seconds) { case m: BlockFetcher.InvalidateBlocksFrom => m }: Unit
+      // how often blocks are asked for in the time of a few ticks: hardly ever while the picks are spaced out
+      def picks(): Int =
+        node.fetcher.receiveWhile(3.seconds, 3.seconds) { case m => m }.count(_.isInstanceOf[BlockFetcher.PickBlocks])
+      met()
+      met()
+      node.becomesTheHead(importer, oracle.beside(chain.last))
+      met()
+      picks() should be >= 2
+      met()
+      met()
+      picks() should be <= 1
+    }
+
   /** A node on a chain of six blocks, and a branch off its third that outweighs it by its last block alone. */
   private trait Case:
     val oracle = new Oracle
@@ -447,6 +567,9 @@ class SideBranchHoleSpec extends AnyFlatSpec with Matchers:
       importer ! BlockImporter.ImportNewBlock(block, PeerId("peer"))
       to.fetcher.awaitCond(to.blockQueue.isQueued(block.hash) || to.bestHash == block.hash, 10.seconds)
       to.fetcher.fishForSpecificMessage(10.seconds) { case m: BlockFetcher.PickBlocks => m }: Unit
+
+    def picked(blocks: List[Block]): BlockImporter.Command =
+      BlockImporter.FetcherResponse(BlockFetcher.PickedBlocks(NonEmptyList.fromListUnsafe(blocks)))
 
     def servedAndAdopted(hole: Hole): Unit =
       val asked = node.asked()
@@ -681,6 +804,9 @@ object SideBranchHoleSpec:
       heard()
       importer ! BlockImporter.SyncRetryTick
       fetcher.fishForSpecificMessage(10.seconds) { case m: BlockFetcher.PickBlocks => m }: Unit
+
+    def asksForABranch(): Unit =
+      fetcher.fishForSpecificMessage(10.seconds) { case m: BlockFetcher.StrictPickBlocks => m }: Unit
 
     def stop(importer: TypedActorRef[BlockImporter.Command]): Unit = testKit.stop(importer)
     lazy val importLock: ImportLock = ImportLock()
