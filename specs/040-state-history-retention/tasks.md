@@ -40,6 +40,7 @@
 - [ ] T016 [US3] The fence: read its steps, make the runner stop where the chain-history maintenance does, and test it (Q2)
 - [ ] T017 [US1] Compaction of the swept segments of `y` and `z`, paced, the owed segment recorded; a RocksDB test that the family's size falls (FR-014, Q4)
 - [ ] T018 [P] [US3] Metrics and the `[STATE-HISTORY]` start-up line (FR-015, plan D8); `eth_capabilities` reports the window as its delete strategy
+- [ ] T018a [P] [US3] `admin/HealthReporter`'s documented `fromBlock = 0` for an archive: report the start when it is wired for archives (FR-008; `conduit`'s review of slice 1)
 - [ ] T019 [US3] Operator documentation: the setting, block counts for common durations on each chain, what the first pass removes, the interaction with `fukuii.history.*`, how to change the window (FR-002, FR-016)
 - [ ] T020 [US1] Review by `vault`, `forge`, `beacon` and `conduit`; changelog; PR; merge on green CI
 

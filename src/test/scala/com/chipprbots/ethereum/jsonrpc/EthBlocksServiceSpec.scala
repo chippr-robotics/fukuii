@@ -681,31 +681,34 @@ class EthBlocksServiceSpec
       CapabilitiesResource(disabled = false, oldestBlock = BigInt(0), deleteStrategy = None)
     Seq(result.tx, result.logs, result.receipts, result.blocks).foreach(_ shouldEqual fullyRetained)
 
-  it should "eth_capabilities report what the records reach under basic pruning, not head - history" taggedAs (
+  it should "eth_capabilities report under basic pruning the least that is kept, or less where the records end" taggedAs (
     UnitTest,
     RPCTest
   ) in new TestSetup:
     val history = 5
     blockchainWriter.storeBlock(blockToRequest).commit()
     bestBlockIs(blockToRequest.hash, blockToRequest.number.value)
-    // the records lead further back than the least that is kept
-    val reached: BigInt = blockToRequest.number.value - 2 * history
+    val head: BigInt = blockToRequest.number.value
 
-    val service: EthBlocksService = new EthBlocksService(
-      blockchain,
-      blockchainReader,
-      mining,
-      blockQueue,
-      pruningMode = BasicPruning(history),
-      oldestStateServed = () => Some(reached)
-    )
-    val result: CapabilitiesResponse = service.capabilities(CapabilitiesRequest()).unsafeRunSync().toOption.value
+    def stateWith(reached: BigInt): CapabilitiesResource =
+      new EthBlocksService(
+        blockchain,
+        blockchainReader,
+        mining,
+        blockQueue,
+        pruningMode = BasicPruning(history),
+        oldestStateServed = () => Some(reached)
+      ).capabilities(CapabilitiesRequest()).unsafeRunSync().toOption.value.state
 
-    result.state shouldEqual
-      CapabilitiesResource(disabled = false, oldestBlock = reached, deleteStrategy = Some(BigInt(history)))
-    result.stateproofs shouldEqual result.state
+    // the records end before the window does (after a sync): what they reach is reported, not head - history
+    stateWith(head - 2) shouldEqual
+      CapabilitiesResource(disabled = false, oldestBlock = head - 2, deleteStrategy = Some(BigInt(history)))
+    // they lead further back than the window: the node commits to the window, and reports no more than it
+    stateWith(head - 2 * history) shouldEqual
+      CapabilitiesResource(disabled = false, oldestBlock = head - history, deleteStrategy = Some(BigInt(history)))
 
-  it should "eth_capabilities never report a state that begins above the head" taggedAs (
+  // A best-block pointer that lags the state: nothing below the reported block is served, so it is reported as it is.
+  it should "eth_capabilities report a state that begins above the head as it is" taggedAs (
     UnitTest,
     RPCTest
   ) in new TestSetup:
@@ -716,7 +719,7 @@ class EthBlocksServiceSpec
     val service: EthBlocksService =
       new EthBlocksService(blockchain, blockchainReader, mining, blockQueue, oldestStateServed = () => Some(head + 7))
     val result: CapabilitiesResponse = service.capabilities(CapabilitiesRequest()).unsafeRunSync().toOption.value
-    result.state.oldestBlock shouldEqual head
+    result.state.oldestBlock shouldEqual head + 7
 
   it should "compute eth_feeHistory rewards as gas-weighted percentiles of effective tips" taggedAs (
     UnitTest,

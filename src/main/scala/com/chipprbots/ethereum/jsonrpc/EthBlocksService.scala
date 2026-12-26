@@ -193,8 +193,9 @@ class EthBlocksService(
     gasPriceOracleOpt: Option[GasPriceOracle] = None,
     // where "pending" comes from (B-624): NodeBuilder passes the node's one source; a test that needs none has none
     val pendingSource: PendingSource = PendingSource.Unavailable,
-    // The lowest block whose state this node serves, as its state store says (`PathStateStorage.oldestStateServed`):
-    // none on a datadir whose store cannot say, where `eth_capabilities` reports from the pruning mode alone.
+    // The lowest block whose state this node may serve, as its state store says
+    // (`PathStateStorage.oldestStateServed`): none where the store cannot say, and `eth_capabilities` then reports
+    // from the pruning mode alone.
     oldestStateServed: () => Option[BigInt] = () => None
 ) extends ResolveBlock:
   final override def forkChoiceManagerOpt: Option[ForkChoiceManager] = _forkChoiceManagerOpt
@@ -741,10 +742,12 @@ class EthBlocksService(
     * Reports honestly from actual node configuration:
     *   - `state` / `stateproofs` are backed by the state trie, which is subject to this node's [[pruningMode]]: no
     *     delete strategy under archive pruning, a sliding window of `history` blocks under basic/in-memory pruning.
-    *     Their `oldestBlock` is what the state store says it serves ([[oldestStateServed]], spec 040): an archive's
-    *     state history begins at the genesis only on a node that executed from it, and a node without a history reaches
-    *     as far back as its records, which is `history` blocks at least. Where the store cannot say, it is 0 under
-    *     archive pruning and `head - history` otherwise.
+    *     Their `oldestBlock` follows what the state store says it serves ([[oldestStateServed]], spec 040). An
+    *     archive's state history begins at the genesis only on a node that executed from it: the block it begins at is
+    *     reported. A node without a history reports `head - history`, the least it keeps, or a later block when its
+    *     records do not lead that far back yet (after a sync). It is never reported as reaching further than `history`,
+    *     although its records often do: the window is what it commits to. Where the store cannot say, the answer is 0
+    *     under archive pruning and `head - history` otherwise.
     *   - `tx` / `logs` / `receipts` / `blocks` are not pruned by any mechanism in this node's storage layer (no
     *     `PruneSupport` implementation trims block bodies, receipts, or transaction/log indices) — they are always
     *     reported as fully retained.
@@ -756,12 +759,15 @@ class EthBlocksService(
     val headNumber = bestBlock.map(_.header.number.value).getOrElse(BigInt(0))
     val headHash = bestBlock.map(_.header.hash.value).getOrElse(ByteString(new Array[Byte](32)))
 
-    // never above the head: a router that reads `oldestBlock > headNumber` has no block to send here
-    val stateServedFrom = oldestStateServed().map(_.min(headNumber).max(0))
+    // As the store says it, also when that is above the head (a best-block pointer that lags the state): a router
+    // that reads `oldestBlock > headNumber` sends nothing here, which is right, since nothing below it is served.
+    val stateServedFrom = oldestStateServed().map(_.max(0))
     def slidingState(history: Int): CapabilitiesResource =
+      val leastKept = (headNumber - history).max(0)
       CapabilitiesResource(
         disabled = false,
-        oldestBlock = stateServedFrom.getOrElse((headNumber - history).max(0)),
+        // no further back than the window that is reported with it, and no further than the records lead
+        oldestBlock = stateServedFrom.fold(leastKept)(_.max(leastKept)),
         deleteStrategy = Some(BigInt(history))
       )
     val stateCapability = pruningMode match

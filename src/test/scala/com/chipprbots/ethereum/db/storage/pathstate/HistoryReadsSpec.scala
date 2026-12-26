@@ -215,17 +215,34 @@ class HistoryReadsSpec extends AnyFlatSpec with Matchers with ArchiveChains:
     val net = new Net(CommitSettings(maxReverseHops = reach))
     // nothing leads anywhere yet: the block the disk holds is all there is
     net.state.oldestStateServed shouldBe Some(net.first.number)
-    val blocks = net.first +: Seq(1, 2, 3, 4).map(i => net.commit(slots(alice, 1 -> i)))
-    val lowest = blocks(blocks.size - 1 - reach)
+    var blocks = net.first +: Seq(1, 2, 3, 4).map(i => net.commit(slots(alice, 1 -> i)))
     def exact(): Unit =
+      val lowest = blocks(blocks.size - 1 - reach)
       net.state.oldestStateServed shouldBe Some(lowest.number)
       isServed(net, lowest)
       (the[StateUnavailable] thrownBy net.reading(blocks(blocks.size - 2 - reach))(_ => ())).cause shouldBe
         Some(UnavailableCause.RecordsReach(reach))
-    // by the window the commits moved on, and by one walked from the records after a start
+    // by the window the first question built and kept, moved on by the commits since
     exact()
+    blocks = blocks :+ net.commit(slots(alice, 1 -> 5))
+    exact()
+    // and by one walked from the records after a start
     net.reopen(CommitSettings(maxReverseHops = reach))
     exact()
+  }
+
+  it should "report, with no history, the block the first record leads to" taggedAs UnitTest in {
+    // retention that keeps a few blocks: an import then commits the blocks below `recordsFrom` with no record
+    val net = new Net(CommitSettings(retention = new RetentionPolicy((_, _) => 8)))
+    // as an import commits them: no records below height 4
+    val without = Seq(1, 2).map(i => net.imported(BigInt(4), slots(alice, 1 -> i)))
+    val recorded = Seq(3, 4).map(i => net.imported(BigInt(4), slots(alice, 1 -> i)))
+    recorded.head.number shouldBe BigInt(4)
+    // the record of block 4 leads to block 3, and block 3 has none
+    val lowest = without.last
+    net.state.oldestStateServed shouldBe Some(lowest.number)
+    isServed(net, lowest)
+    a[StateUnavailable] should be thrownBy net.reading(without.head)(_ => ())
   }
 
   it should "report no lowest block on a datadir that holds no state" taggedAs UnitTest in {
