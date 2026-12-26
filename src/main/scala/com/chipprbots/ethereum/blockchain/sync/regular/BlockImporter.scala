@@ -770,7 +770,7 @@ final private class BlockImporterLogic(
   // with the exhausts, when a block is imported or a node is written.
   private var holeToldFor: Option[(ByteString, BigInt)] = None
   // An exhausted fetch that arrived while an import ran, for that import's ImportDone to act on (#1694).
-  private var exhaustedDuringImport: Boolean = false
+  private var exhaustedDuringImport: Option[BlockFetcher.FetchedStateNode] = None
   // State nodes that arrived while an import ran, oldest first, for that import's ImportDone to act on (B-408). The
   // import sends its fetch from inside its own IO, before its ImportDone moves the importer into the wait: a node
   // answered in that gap was written as a late arrival, and the wait then ran out its 30 s for a node already there.
@@ -978,12 +978,14 @@ final private class BlockImporterLogic(
         nodesDuringImport = Vector.empty
         val answer = arrived.find(nodes => waitedFor.contains(kec256(nodes.head)))
         arrived.filterNot(answer.contains).foreach(saveLateNode)
+        val exhausted = exhaustedDuringImport.exists(endsThePendingFetch)
         val newBehavior = reported match
           case r: ResolvingMissingNode if answer.isDefined          => r.copy(alreadyExhausted = false)
-          case r: ResolvingMissingNode if exhaustedDuringImport     => r.copy(alreadyExhausted = true)
+          case r: ResolvingMissingNode if exhausted                 => r.copy(alreadyExhausted = true)
           case BackingOffAfterStateFault if bodiesArrived.isDefined => RunningAfterFetcherRewind
           case other                                                => other
-        exhaustedDuringImport = false
+        exhaustedDuringImport = None
+        if exhausted then fetchedBesideTheHead.foreach(notFilledBesideTheHead)
         answer.foreach(data => selfRef ! FetcherResponse(BlockFetcher.FetchedStateNode(data)))
         // Always Nil on a PoW chain (nothing is ever deferred there), which leaves every arm below as it was.
         val deferred = state.deferredBatches
@@ -1062,16 +1064,16 @@ final private class BlockImporterLogic(
 
       case PickBlocks => Behaviors.same
 
-      // No peer served the node a branch beside the head waits for (B-1184). The head did not wait for it
-      case FetcherResponse(BlockFetcher.FetchedStateNode(nodes)) if nodes.isEmpty && fetchedBesideTheHead.isDefined =>
-        fetchedBesideTheHead.foreach(notFilledBesideTheHead)
-        Behaviors.same
-
       // An exhausted fetch, landing while an import runs: a 30 s retry of the blocked import, most likely. Dropped, it
       // was lost, and the re-import started the fetch again from its first try. So that import's ImportDone ends its
       // wait with it, if it waits on a node again (forge, #1694).
-      case FetcherResponse(BlockFetcher.FetchedStateNode(nodes)) if nodes.isEmpty && state.importing =>
-        exhaustedDuringImport = true
+      case FetcherResponse(none: BlockFetcher.FetchedStateNode) if none.nodes.isEmpty && state.importing =>
+        exhaustedDuringImport = Some(none)
+        Behaviors.same
+
+      // No peer served the node a branch beside the head waits for (B-1184). The head did not wait for it
+      case FetcherResponse(none: BlockFetcher.FetchedStateNode) if none.nodes.isEmpty =>
+        if endsThePendingFetch(none) then fetchedBesideTheHead.foreach(notFilledBesideTheHead)
         Behaviors.same
 
       // A state node, landing while an import runs: most likely the answer to the fetch that import has just sent, which
@@ -1144,8 +1146,14 @@ final private class BlockImporterLogic(
     */
   private def notFilledBesideTheHead(hole: MissingNodeBesideTheHead): Unit =
     escalateUnrepairedHole(hole.branch)
-    pendingStateNodeHash = None
-    pendingFetchPosition = None
+    holeBesideTheHead = None
+
+  /** Whether `none`, a fetch that ended with nothing, is the one the importer last asked for. Not to be asked while an
+    * import runs, which may be asking for another.
+    */
+  private def endsThePendingFetch(none: BlockFetcher.FetchedStateNode): Boolean = none match
+    case named: BlockFetcher.NoStateNode => pendingStateNodeHash.contains(named.wanted)
+    case _                               => true
 
   /** Tells the escalation's feed of a hole the importer could not fill (see [[ConsensusAdapter.holeNotRepaired]]).
     * Under the import lock, off the actor: the feed reads the head's weight and is told one import at a time.
@@ -1183,6 +1191,9 @@ final private class BlockImporterLogic(
       state: ImporterState
   ): Behavior[Command] =
     Behaviors.receiveMessage {
+      // the end of a fetch this one took the place of (a branch's beside the head, B-1184) is not the end of this wait
+      case FetcherResponse(none: BlockFetcher.NoStateNode) if !endsThePendingFetch(none) => Behaviors.same
+
       case FetcherResponse(BlockFetcher.FetchedStateNode(nodes)) if nodes.isEmpty =>
         fetchExhausted(blocksToRetry, state)
 
@@ -1535,17 +1546,26 @@ final private class BlockImporterLogic(
     blockImportType
   )(state)
 
+  /** How many times in a row `failedBlock` has met a fault of this node's state, this one counted. */
+  private def stateFaultsRunning(failedBlock: Block): Int =
+    val streak = stateFaultStreak
+      .collect { case (hash, count) if hash == failedBlock.hash.value => count }
+      .getOrElse(0) + 1
+    stateFaultStreak = Some((failedBlock.hash.value, streak))
+    streak
+
   private def handleBlocksImport(blocks: List[Block]): IO[NewBehavior] =
     concluded(blocks, tryImportBlocks(blocks)).map {
       // Beside the head nothing waits (B-1184): the batch goes back to the fetcher and is spaced out, as for a fault of
       // this node's state, and the branch is tried again at once when the node comes ([[saveLateNode]])
       case waits: ResolvingMissingNode if fetchedBesideTheHead.isDefined =>
+        val streak = stateFaultsRunning(waits.blocksToRetry.head)
         fetcher ! BlockFetcher.InvalidateBlocksFrom(
           waits.blocksToRetry.head.number.value,
           "a node of the state under the branch is fetched",
           shouldBlacklist = false
         )
-        BackingOffAfterStateFault
+        if streak < BlockImporter.StateFaultBackoffAfter then RunningAfterFetcherRewind else BackingOffAfterStateFault
       case other => other
     }
 
@@ -1883,12 +1903,7 @@ final private class BlockImporterLogic(
                       )
                     BackingOffAfterStateFault
                   case None =>
-                    val streak = stateFaultStreak
-                      .collect {
-                        case (hash, count) if hash == failedBlock.hash.value => count
-                      }
-                      .getOrElse(0) + 1
-                    stateFaultStreak = Some((failedBlock.hash.value, streak))
+                    val streak = stateFaultsRunning(failedBlock)
                     wantAncestorBodiesOn(fault, failedBlock)
                     fetchAgain()
                     // A head that moved under the batch is gone at the next try. A fault that stays (a branch this
@@ -2164,7 +2179,17 @@ final private class BlockImporterLogic(
     val hash = kec256(node)
     log.info("Saving late-arriving fetched state node {}", ByteStringUtils.hash2string(hash))
     // repairFetched, not a blind upsert (#1692): a node already there and valid is left as it is.
-    val outcome = repairFetched(hash, node)
+    val outcome =
+      try repairFetched(hash, node)
+      catch
+        // the store takes no write now: nothing waits for the node, and the next import meets the hole, or that fault
+        case fault: StateFault =>
+          log.warning(
+            "Late-arriving state node {} not written: {}",
+            ByteStringUtils.hash2string(hash),
+            fault.getMessage
+          )
+          Some(RepairOutcome.NotReached)
     outcome.foreach(o => log.debug("Late-arriving state node {}: {}", ByteStringUtils.hash2string(hash), o))
     fetchedBesideTheHead.filter(_.reason.hash == hash).foreach { hole =>
       if outcome.exists(BlockImporter.declined) then notFilledBesideTheHead(hole)
@@ -2205,10 +2230,16 @@ final private class BlockImporterLogic(
 
   /** With `redownload-missing-state-nodes` off a hole beside the head is what it was before it was fetched: a fault of
     * this node's state, of which the escalation is told. Called in the import, under its lock.
+    *
+    * One node is fetched beside the head at a time: another branch that meets another hole meanwhile is a fault too,
+    * not told, and is tried again. Were its node asked for, it would take the place of the first, and two branches that
+    * take turns would keep each other's from ever being served or given up.
     */
   private def aFaultIfNotFetched(result: BlockImportResult): BlockImportResult = result match
     case hole: MissingNodeBesideTheHead if !syncConfig.redownloadMissingStateNodes =>
       consensus.holeNotRepaired(hole.branch.toList, hole.reason)
+      BlockImportStateFault(new HeldStateIncomplete(hole.reason), Nil)
+    case hole: MissingNodeBesideTheHead if fetchedBesideTheHead.exists(_.reason.hash != hole.reason.hash) =>
       BlockImportStateFault(new HeldStateIncomplete(hole.reason), Nil)
     case other => other
 
@@ -2941,6 +2972,7 @@ final private class BlockImporterLogic(
       beyondTheFetch: Option[BranchBeyondTheFetch],
       state: ImporterState
   ): Behavior[Command] =
+    holeBesideTheHead = None
     val capturedBest = bestKnownBlockNumber
     val snapPivot = blockchainReader.getSnapSyncPivotBlock.getOrElse(BigInt(0))
     log.warning(
@@ -3067,7 +3099,9 @@ final private class BlockImporterLogic(
         // Resetting at the exits instead would be wrong: if the resolver answered first, a new import could start
         // while this one still runs. If it does answer first, this ImportDone arrives in `running` and is handled
         // there as usual.
-        exhaustedDuringImport = false
+        exhaustedDuringImport = None
+        // nor is a fetch beside the head waited for: how it ends is not read here
+        holeBesideTheHead = None
         // Recovery supersedes the import's wait too: a node that arrived during it is saved as a late arrival (B-408).
         nodesDuringImport.foreach(saveLateNode)
         nodesDuringImport = Vector.empty

@@ -1,5 +1,7 @@
 package com.chipprbots.ethereum.blockchain.sync.regular
 
+import java.util.concurrent.CountDownLatch
+
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.actor.testkit.typed.scaladsl.ActorTestKit
 import org.apache.pekko.actor.typed.ActorRef as TypedActorRef
@@ -8,6 +10,7 @@ import org.apache.pekko.testkit.TestProbe
 import org.apache.pekko.util.ByteString
 
 import cats.data.NonEmptyList
+import cats.effect.IO
 import cats.effect.unsafe.IORuntime
 
 import scala.collection.mutable
@@ -320,6 +323,109 @@ class SideBranchHoleSpec extends AnyFlatSpec with Matchers:
       node.holds(oracle, side.last)
     }
 
+  it should "fetch one node beside the head at a time, however many blocks and branches meet one" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in new Case:
+    node.running { importer =>
+      val first = node.lose(OtherSlot)
+      val clearing = oracle.side(chain(2), Seq(5000), _ => Does.Writes(0))
+      val children = clearing ++ oracle.extend(clearing.last, 8)
+      children.foreach(node.queued(importer, _))
+      val second = node.loseTheReadSlot()
+      val other = oracle.side(chain(2), Seq(6000))
+      other.foreach(node.queued(importer, _))
+      node.settled(importer)
+      node.askedFor().toSet shouldBe Set(first.hash)
+      // the other branch has its turn once the first fetch has ended
+      node.fetchReplyTo ! new BlockFetcher.NoStateNode(first.hash)
+      node.queued(importer, oracle.extend(other.last, 1).head)
+      node.asked().hash shouldBe second.hash
+    }
+
+  it should "write nothing with a reply that comes once the head has another node at the position, and go on" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in new Case:
+    node.running { importer =>
+      val hole = node.loseTheReadSlot()
+      side.foreach(node.queued(importer, _))
+      val asked = node.asked()
+      // the audit fills the hole meanwhile, and the head's next block rewrites the slot
+      node.repair(hole) shouldBe RepairOutcome.Written
+      val rewrites = oracle.side(chain.last, Seq(1000), _ => Does.Writes(0x44)).head
+      node.becomesTheHead(importer, rewrites)
+      asked.replyTo ! BlockFetcher.FetchedStateNode(List(hole.node))
+      val next = oracle.beside(rewrites)
+      node.becomesTheHead(importer, next)
+      node.holds(oracle, next)
+    }
+
+  it should "neither stop nor wait for a reply its store does not take, nor write one after it was stopped" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in new Case:
+    node.running { importer =>
+      val hole = node.loseTheReadSlot()
+      side.foreach(node.queued(importer, _))
+      val asked = node.asked()
+      node.settled(importer)
+      node.pathState.failClosed("closed by the test")
+      asked.replyTo ! BlockFetcher.FetchedStateNode(List(hole.node))
+      // it still answers its retry tick
+      (1 to 3).foreach(_ => node.settled(importer))
+      node.stop(importer)
+      asked.replyTo ! BlockFetcher.FetchedStateNode(List(hole.node))
+      node.rows.read(hole.position) shouldBe None
+    }
+
+  it should "fetch at once a hole on the head met while a side branch's node is fetched, whatever ends that fetch" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in new Case:
+    node.running { importer =>
+      val beside = node.lose(OtherSlot)
+      oracle.side(chain(2), Seq(5000), _ => Does.Writes(0)).foreach(node.queued(importer, _))
+      node.asked().hash shouldBe beside.hash
+      node.settled(importer)
+      val onTheHead = node.loseTheReadSlot()
+      val next = oracle.extend(chain.last, 1)
+      importer ! BlockImporter.FetcherResponse(BlockFetcher.PickedBlocks(NonEmptyList.fromListUnsafe(next)))
+      val asked = node.asked()
+      asked.hash shouldBe onTheHead.hash
+      // the end of the fetch it took the place of, read late, does not end the head's wait
+      asked.replyTo ! new BlockFetcher.NoStateNode(beside.hash)
+      asked.replyTo ! BlockFetcher.FetchedStateNode(List(onTheHead.node))
+      node.fetcher.awaitCond(node.bestHash == next.last.hash, 10.seconds)
+      node.feed.refusedWeight shouldBe None
+    }
+
+  it should "write a reply that comes while an import runs only when that import has ended" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in new Case:
+    node.running { importer =>
+      val hole = node.loseTheReadSlot()
+      side.foreach(node.queued(importer, _))
+      val asked = node.asked()
+      node.settled(importer)
+      val held = new CountDownLatch(1)
+      val taken = new CountDownLatch(1)
+      node.importLock
+        .guard(IO.blocking { taken.countDown(); held.await() })
+        .unsafeRunAndForget()(using IORuntime.global)
+      taken.await()
+      val next = oracle.beside(chain.last)
+      importer ! BlockImporter.ImportNewBlock(next, PeerId("peer"))
+      asked.replyTo ! BlockFetcher.FetchedStateNode(List(hole.node))
+      node.fetcher.receiveWhile(300.millis, 300.millis) { case m => m }: Unit
+      node.rows.read(hole.position) shouldBe None
+      held.countDown()
+      node.fetcher.awaitCond(node.bestHash == side.last.hash, 15.seconds)
+      node.pathState.clock.awaitRest()
+      node.holds(oracle, side.last)
+    }
+
   /** A node on a chain of six blocks, and a branch off its third that outweighs it by its last block alone. */
   private trait Case:
     val oracle = new Oracle
@@ -549,6 +655,36 @@ object SideBranchHoleSpec:
     def asked(): BlockFetcher.FetchStateNode =
       fetcher.fishForSpecificMessage(15.seconds) { case m: BlockFetcher.FetchStateNode => m }
 
+    // what the importer asked the fetcher for, other than what a test looked for
+    private var requests: Vector[BlockFetcher.FetchStateNode] = Vector.empty
+    private def heard(): Unit =
+      requests ++= fetcher
+        .receiveWhile(200.millis, 50.millis) { case m => m }
+        .collect { case m: BlockFetcher.FetchStateNode => m }
+    def askedFor(): Seq[ByteString] = requests.map(_.hash)
+    def fetchReplyTo: TypedActorRef[BlockFetcher.FetchResponse] = requests.last.replyTo
+
+    /** Sent until it is taken: an importer in the middle of an import drops it. */
+    def queued(importer: TypedActorRef[BlockImporter.Command], block: Block): Unit =
+      fetcher.awaitCond(
+        { importer ! BlockImporter.ImportNewBlock(block, PeerId("peer")); blockQueue.isQueued(block.hash) },
+        10.seconds
+      )
+    def becomesTheHead(importer: TypedActorRef[BlockImporter.Command], block: Block): Unit =
+      fetcher.awaitCond(
+        { importer ! BlockImporter.ImportNewBlock(block, PeerId("peer")); bestHash == block.hash },
+        10.seconds
+      )
+
+    /** The import that ran, if one did, has ended: the importer answers its retry tick by asking for blocks. */
+    def settled(importer: TypedActorRef[BlockImporter.Command]): Unit =
+      heard()
+      importer ! BlockImporter.SyncRetryTick
+      fetcher.fishForSpecificMessage(10.seconds) { case m: BlockFetcher.PickBlocks => m }: Unit
+
+    def stop(importer: TypedActorRef[BlockImporter.Command]): Unit = testKit.stop(importer)
+    lazy val importLock: ImportLock = ImportLock()
+
     /** `test` with this node's importer running, on proof of work. */
     def running(test: TypedActorRef[BlockImporter.Command] => Any): Unit =
       try
@@ -577,7 +713,7 @@ object SideBranchHoleSpec:
             CacheBasedBlacklist.empty(100),
             this,
             exhausts = new BlockImporter.ExhaustCount,
-            importLock = ImportLock()
+            importLock = importLock
           )
         )
         fetcher.expectMsgClass(10.seconds, classOf[BlockFetcher.Start])
