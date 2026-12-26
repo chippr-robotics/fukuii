@@ -501,6 +501,9 @@ class SNAPDeferredBackfillSpec extends ScalaTestWithActorTestKit() with AnyFlatS
     snap ! SNAPSyncController.HealingRootUnservable(otherRoot)
     // The peers are asked first which header the heaviest chain holds there (B-1166), and nothing is moved meanwhile.
     fishChain(10.seconds) { case ChainDownloader.CheckTarget(_) => () }
+    // The copy comes before the downloader handles the message, which sets the check's deadline. Its next message, the
+    // dispatch tick at the latest, comes after it.
+    fishChain(10.seconds) { case _ => () }
     awaitProcessed(snap)
     parent.expectNoMessage(0.millis)
     appStateStorage.getSnapSyncPivotHash() should not be Some(validatedPivot.hash.value)
