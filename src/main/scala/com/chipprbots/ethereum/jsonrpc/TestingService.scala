@@ -18,6 +18,7 @@ import com.chipprbots.ethereum.consensus.engine.EngineApiService
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceManager
 import com.chipprbots.ethereum.consensus.engine.ForkChoiceState
 import com.chipprbots.ethereum.consensus.engine.PayloadAttributes
+import com.chipprbots.ethereum.consensus.validators.std.StdBlockValidator
 import com.chipprbots.ethereum.db.storage.pathstate.StateBusy
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHash
@@ -165,9 +166,23 @@ class TestingService(
           val block = built.block
           val hash = block.header.hash
 
-          FencedChainWrite(fence, s"testing_commitBlockV1 of block ${block.header.number}")(
-            storeAndFollow(block, hash, built)
-          )
+          // EIP-7934, from Osaka. The build does not size a list a caller handed in (it must include every
+          // transaction given, and go-ethereum's returns the block too), so the commit does, as go-ethereum's insert
+          // does (core/block_validator.go, ErrBlockOversized). Without it the unified layout's import refused the
+          // block and the answer blamed this node; the hash layout committed it (B-1211).
+          StdBlockValidator
+            .validateBlockRLPSize(block)
+            .left
+            .map {
+              case StdBlockValidator.BlockRLPSizeError(size, cap) =>
+                JsonRpcError.LogicError(s"block RLP-encoded size exceeds maximum: $size > $cap")
+              case other => JsonRpcError.LogicError(s"block RLP-encoded size exceeds maximum: $other")
+            }
+            .flatMap { _ =>
+              FencedChainWrite(fence, s"testing_commitBlockV1 of block ${block.header.number}")(
+                storeAndFollow(block, hash, built)
+              )
+            }
             .map { _ =>
               // The pool is reset onto the new head as engine_forkchoiceUpdated resets it (B-253, B-498): the committed
               // transactions leave it, so the next build does not re-queue them (they would fail with
@@ -380,9 +395,24 @@ class TestingService(
           // a fault no tx explains is thrown by the selection, before the build: the same answer as after it
           .recover { case fault: BlobsBundleFault => Left(bundleFailed(fault)) }
       case Some(raws) =>
-        IO.pure(decodeTransactions(raws, Timestamp(attrs.timestamp)).map { (txs, sidecars) =>
-          (txs, built => engineApiService.blobsBundleFor(built, sidecars))
-        })
+        IO.pure(
+          decodeTransactions(raws, Timestamp(attrs.timestamp))
+            .flatMap((txs, sidecars) => withinTheBlobLimit(txs, Timestamp(attrs.timestamp)).map(_ => (txs, sidecars)))
+            .map((txs, sidecars) => (txs, built => engineApiService.blobsBundleFor(built, sidecars)))
+        )
+
+  /** The block's blob limit, on a list a caller handed in (B-1211): only the pool's selection counted the blobs, so a
+    * list of transactions each within its own limit built a block over the block's, and the hash layout's commit made
+    * it the head. go-ethereum's miner counts them on an explicit list too, with this text (miner/worker.go). From
+    * Cancun: before it there is no limit to compare with, and a blob transaction is refused as one.
+    */
+  private def withinTheBlobLimit(txs: Seq[SignedTransaction], timestamp: Timestamp): Either[JsonRpcError, Unit] =
+    if !blockchainConfig.isCancunTimestamp(timestamp) then Right(())
+    else
+      val blobGas = BigInt(txs.map(stx => Transaction.blobVersionedHashes(stx.tx).size).sum) * BlobGasUtils.GAS_PER_BLOB
+      if blobGas > BlobGasUtils.maxBlobGasPerBlock(timestamp, blockchainConfig) then
+        Left(JsonRpcError.LogicError("max data blobs reached"))
+      else Right(())
 
   /** A blobs bundle that could not be built: this node's fault (-32603), said at ERROR. */
   private def bundleFailed(fault: BlobsBundleFault): JsonRpcError =

@@ -187,6 +187,12 @@ class TestingServiceFrameBlobsSpec extends AnyWordSpec with Matchers with Before
         .buildBlock(TestingService.BuildBlockRequest(genesis.header.hash.value, attrs, Some(raws), None))
         .unsafeRunSync()
 
+    /** testing_commitBlockV1 on the head with exactly `raws`. */
+    def commit(raws: ByteString*): Either[JsonRpcError, TestingService.CommitBlockResponse] =
+      testing.commitBlock(TestingService.CommitBlockRequest(attrs, Some(raws), None)).unsafeRunSync()
+
+    def blockOne: Option[BlockHeader] = blockchainReader.getBlockHeaderByNumber(BigInt(1))
+
     /** Block import, as the fixture replays run it. */
     def importBlock(block: Block): Either[String, Unit] =
       val weight = blockchainReader.getChainWeightByHash(block.header.parentHash).getOrElse(ChainWeight.zero)
@@ -196,12 +202,18 @@ class TestingServiceFrameBlobsSpec extends AnyWordSpec with Matchers with Before
         case (other, None)    => Left(s"imported ${other.size} blocks of one")
 
   /** A frame tx from `key` carrying `hashes`: a secp256k1 proof, `self_verify`, a SENDER call. */
-  private def frameTx(node: Node, hashes: List[BlobVersionedHash], maxFee: BigInt = FrameTestTxs.Gwei * 1_000_000) =
+  private def frameTx(
+      node: Node,
+      hashes: List[BlobVersionedHash],
+      maxFee: BigInt = FrameTestTxs.Gwei * 1_000_000,
+      nonce: BigInt = 0
+  ) =
     SignedTransaction(
       FrameTestTxs.signed(
         sender,
         node.config.chainId.value,
         Seq(FrameTestTxs.selfVerify(), FrameTestTxs.call()),
+        nonce = nonce,
         maxFee = maxFee,
         blobs = hashes
       )
@@ -225,6 +237,35 @@ class TestingServiceFrameBlobsSpec extends AnyWordSpec with Matchers with Before
   private lazy val commitments = blobs.map(commitment)
   private lazy val proofs = blobs.flatMap(cellProofs)
   private lazy val hashes = commitments.map(versionedHash).toList
+
+  /** A type-3 transaction from `key` carrying `hashes`, in its canonical form. */
+  private def blobTx(node: Node, nonce: BigInt, hashes: List[BlobVersionedHash]): ByteString =
+    val tx = BlobTransaction(
+      chainId = node.config.chainId.value,
+      nonce = nonce,
+      maxPriorityFeePerGas = 2 * FrameTestTxs.Gwei,
+      maxFeePerGas = FrameTestTxs.Gwei * 1_000,
+      gasLimit = GasAmount(21_000),
+      receivingAddress = Some(Address(0x42)),
+      value = 0,
+      payload = ByteString.empty,
+      accessList = Nil,
+      maxFeePerBlobGas = FrameTestTxs.Gwei,
+      blobVersionedHashes = hashes
+    )
+    canonical(SignedTransaction.sign(tx, sender, Some(node.config.chainId.value)))
+
+  /** `count` versioned hashes, of commitments nothing was committed to: enough for a transaction in canonical form. */
+  private def fakeHashes(count: Int): List[BlobVersionedHash] =
+    (0 until count).map(i => versionedHash(fakeCommitment(i))).toList
+
+  /** Four transactions, each within the 6 blobs one may carry, types 6 and 3 in turn, `last` blobs in the fourth. */
+  private def fourCarrying(node: Node, last: Int): Seq[ByteString] = Seq(
+    canonical(frameTx(node, fakeHashes(6))),
+    blobTx(node, 1, fakeHashes(6)),
+    canonical(frameTx(node, fakeHashes(6), nonce = 2)),
+    blobTx(node, 3, fakeHashes(last))
+  )
 
   private def refusal(result: Either[JsonRpcError, ?]): JsonRpcError =
     result.left.getOrElse(fail(s"built a block: $result"))
@@ -315,5 +356,34 @@ class TestingServiceFrameBlobsSpec extends AnyWordSpec with Matchers with Before
       val error = refusal(node.build(wrapped(frameTx(node, hashes), blobs, commitments, proofs)))
       error.code shouldBe -32603
       error.message should include("injected")
+    }
+  }
+
+  // B-1211. The fixture's schedule gives a Bogotá block 21 blobs. go-ethereum's miner counts them on an explicit list
+  // too ("max data blobs reached", miner/worker.go); here only the pool's selection did, so the block was built, and
+  // the hash layout's commit made it the head.
+  "testing_* with an explicit list of blob transactions" should {
+
+    "build and commit a list that meets the block's blob limit exactly" taggedAs (UnitTest, ConsensusTest) in {
+      val node = new Node
+      val atTheLimit = fourCarrying(node, last = 3)
+      val built = node.build(atTheLimit*).fold(e => fail(s"refused: $e"), _.block)
+      built.header.blobGasUsed shouldBe Some(BigInt(21) * BlobGasUtils.GAS_PER_BLOB)
+      BlobGasUtils.maxBlobGasPerBlock(built.header.unixTimestamp, node.config) shouldBe
+        BigInt(21) * BlobGasUtils.GAS_PER_BLOB
+      node.commit(atTheLimit*).map(_.blockHash) shouldBe Right(built.header.hash.value)
+    }
+
+    "refuse (-32000) a list one blob over it, each transaction within its own limit, on build and on commit" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val node = new Node
+      val oneOver = fourCarrying(node, last = 4)
+      val built = refusal(node.build(oneOver*))
+      (built.code, built.message) shouldBe (-32000, "max data blobs reached")
+      val committed = refusal(node.commit(oneOver*))
+      (committed.code, committed.message) shouldBe (-32000, "max data blobs reached")
+      node.blockOne shouldBe None
     }
   }
