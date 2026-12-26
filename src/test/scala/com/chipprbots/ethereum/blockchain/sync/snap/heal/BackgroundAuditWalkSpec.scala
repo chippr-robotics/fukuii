@@ -609,39 +609,16 @@ class BackgroundAuditWalkSpec extends AnyFlatSpec with Matchers:
     s.setHead(10, root)
     (at, hash) => s.reader.nodesAt(Seq((at, hash))).head
 
-  "stillNeeds" should "be true for a bad entry the root reaches at that position" taggedAs UnitTest in {
-    val s = new AuditTestState
-    val hash = s.put(storageLeaf(1))
-    val root = s.put(branch(3 -> hash))
-    s.corrupt(hash, storageLeaf(2).encode)
-    val hole = AuditHole(hash, accountAt(3), root, 10, NodeFault.BadKeccak)
-    AuditWalk.stillNeeds(hole, root, read(s, root)) shouldBe true
-  }
-
-  it should "be false once the entry reads as good, or the root holds another hash there, or none" taggedAs UnitTest in {
-    val s = new AuditTestState
-    val hash = s.put(storageLeaf(1))
-    val root = s.put(branch(3 -> hash))
-    val hole = AuditHole(hash, accountAt(3), root, 10, NodeFault.BadKeccak)
-    withClue("it is good here: ")(AuditWalk.stillNeeds(hole, root, read(s, root)) shouldBe false)
-
-    s.corrupt(hash, storageLeaf(2).encode)
-    val elsewhere = s.put(branch(4 -> hash))
-    withClue("the position is gone: ")(AuditWalk.stillNeeds(hole, elsewhere, read(s, elsewhere)) shouldBe false)
-    val other = s.put(branch(3 -> s.put(storageLeaf(3))))
-    withClue("another node sits there: ")(AuditWalk.stillNeeds(hole, other, read(s, other)) shouldBe false)
-  }
-
-  it should "ask of code whether the account at that position still has that code hash" taggedAs UnitTest in {
+  "stillNeedsCode" should "ask whether the account at that position still has that code hash" taggedAs UnitTest in {
     val s = new AuditTestState
     val codeHash = ByteString(kec256(Array[Byte](7, 7)))
     val root = s.put(branch(1 -> s.put(accountLeaf(1, accountBytes(codeHash = Some(codeHash))))))
     val hole = AuditHole(codeHash, AuditPosition(None, nibbles(64, 1)), root, 10, NodeFault.BadKeccak, isCode = true)
-    AuditWalk.stillNeeds(hole, root, read(s, root)) shouldBe true
+    AuditWalk.stillNeedsCode(hole, root, read(s, root)) shouldBe true
     val changed = s.put(branch(1 -> s.put(accountLeaf(1, accountBytes()))))
-    AuditWalk.stillNeeds(hole, changed, read(s, changed)) shouldBe false
+    AuditWalk.stillNeedsCode(hole, changed, read(s, changed)) shouldBe false
     val gone = s.put(branch(2 -> s.put(accountLeaf(2, accountBytes(codeHash = Some(codeHash))))))
-    AuditWalk.stillNeeds(hole, gone, read(s, gone)) shouldBe false
+    AuditWalk.stillNeedsCode(hole, gone, read(s, gone)) shouldBe false
   }
 
   private val backoff = 3600000L

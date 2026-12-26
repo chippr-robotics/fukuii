@@ -577,7 +577,7 @@ class HealNoWalkCompletionSpec extends ScalaTestWithActorTestKit() with AnyFlatS
     peer.manual.expectMessageType[SNAP.GetTrieNodes](30.seconds) // and they are out, unanswered
 
     peer.serveFrom.set(Some(trie.served))
-    coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(null) // the arm throws: a supervisor restart
+    coordinator ! TrieNodeHealingCoordinator.TrieNodesResponseMsg(null) // the arm throws: a supervisor restart
     coordinator ! TrieNodeHealingCoordinator.HealingPeerAvailable(
       p
     ) // what the 1-second tick sends the new incarnation

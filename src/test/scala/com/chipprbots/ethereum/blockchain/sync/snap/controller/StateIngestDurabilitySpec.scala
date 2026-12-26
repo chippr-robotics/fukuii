@@ -33,7 +33,6 @@ import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.PathHandoffSample
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.SyncHandoff
@@ -127,7 +126,6 @@ private class DurabilityStub(
   /** Set by a test that ends the sync on the unified state layout (spec 018 C5a part 5). */
   var unifiedHandoff: Option[SyncHandoff] = None
   override def handoff: Option[SyncHandoff] = unifiedHandoff
-  override def stateStorage: StateStorage = chain.storagesInstance.storages.stateStorage
   override def accountsCompleteTaskFilePaths: Set[String] = Set.empty
   override def sweepSupersededTaskFiles(keep: Set[String], reason: String): Unit = ()
   override def stopSnapOnlySchedules(): Unit = ()

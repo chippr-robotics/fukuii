@@ -9,7 +9,6 @@ import scala.util.Try
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import com.chipprbots.ethereum.blockchain.sync.snap.StateValidator
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
@@ -104,7 +103,6 @@ class RecoveryScannersPositionSpec extends AnyFlatSpec with Matchers:
 
   /** Every walk of the state at `root` on `store`. */
   final private class Walks(root: ByteString, store: MptStorage, codes: EvmCodeStorage):
-    private val validator = new StateValidator(store)
     private def scanned(run: CombinedRecoveryScan => Unit): Scanned = thrown {
       val scanning = new CombinedRecoveryScan(store, codes)
       run(scanning)
@@ -116,11 +114,6 @@ class RecoveryScannersPositionSpec extends AnyFlatSpec with Matchers:
 
     /** The walks whose answer is the same on either store, by name. */
     val plain: Seq[(String, String)] = Seq(
-      "validateAccountTrie" -> either(validator.validateAccountTrie(root))(hexes),
-      "validateAllStorageTries" -> either(validator.validateAllStorageTries(root))(hexes),
-      "findMissingNodesWithPaths" -> either(validator.findMissingNodesWithPaths(root))(
-        _.map((paths, hash) => s"${paths.map(hex).mkString("/")}=${hex(hash)}").mkString(",")
-      ),
       "shards-1" -> shown(1),
       "shards-2" -> shown(2)
     )
@@ -135,15 +128,12 @@ class RecoveryScannersPositionSpec extends AnyFlatSpec with Matchers:
     def scan(name: String): Scanned = scans.toMap.apply(name)
 
     /** Every answer by its name, as text, in the order and the form the frozen list has them. The legacy storage and
-      * bytecode scans had verdicts here too, until B-217 retired them and their rows left the frozen list.
+      * bytecode scans, and the state validator, had verdicts here too, until B-217 and C8b deleted them.
       */
     def verdicts: Seq[(String, String)] =
       val scanText = scans.map((name, found) => name -> found.fold(identity, _.show)).toMap
       val text = plain.toMap ++ scanText
       Seq(
-        "validateAccountTrie",
-        "validateAllStorageTries",
-        "findMissingNodesWithPaths",
         "scanFrom",
         "shards-1",
         "shards-2",
@@ -169,8 +159,7 @@ class RecoveryScannersPositionSpec extends AnyFlatSpec with Matchers:
   }
 
   // The same state, the same nodes lost, on the position store. A hash store that loses a node loses it for every trie
-  // that holds it, so the rows are deleted wherever that node is. The validator's walks and the shards then answer the
-  // same, word for word. The scans answer the same but for what they must: a storage trie two accounts hold is one trie
+  // that holds it, so the rows are deleted wherever that node is. The shards then answer the same, word for word. The scans answer the same but for what they must: a storage trie two accounts hold is one trie
   // on a hash store, missing once and fetched once, and two tries on a position store, each missing and each to fetch.
   "Each walk, on a position store with the same nodes lost" should
     "answer what it answers on the hash store, and name every account whose storage trie is missing" taggedAs UnitTest in {
@@ -199,7 +188,7 @@ class RecoveryScannersPositionSpec extends AnyFlatSpec with Matchers:
   // and here the second account's are gone while the first's are whole. A scan that had seen the root under the first
   // account, and skipped the second for it, would never find this: nor would anything else, until a block read it.
   "A storage trie that only one of two accounts with its root has lost" should
-    "be found by every scan and by the validator, under the account that lost it" taggedAs UnitTest in {
+    "be found by every scan, under the account that lost it" taggedAs UnitTest in {
       val chosen = new ChosenState
       val state = new TwoWays(chosen.root, chosen.nodes, chosen.load)
       val whole = new Walks(chosen.root, state.onPositions, chosen.codes)
@@ -207,7 +196,7 @@ class RecoveryScannersPositionSpec extends AnyFlatSpec with Matchers:
 
       for (loser, keeper) <- Seq(chosen.twin -> chosen.holder, chosen.holder -> chosen.twin) do
         withClue(s"${hex(loser).take(6)} lost its storage: ") {
-          // the root, so the scans see it (they look at roots); and a node below it, which the validator walks to
+          // the root, which the scans look at; and a node below it, which they do not
           val root = state.stored(Some(loser)).head
           val inner = state.stored(Some(loser)).last
           val rootHash = state.hashAt(root)
@@ -216,11 +205,9 @@ class RecoveryScannersPositionSpec extends AnyFlatSpec with Matchers:
           Seq("scanFrom", "scanShards-1", "scanShards-2").foreach { name =>
             withClue(s"$name: ")(rootLost.scan(name).map(_.storage) shouldBe Right(Seq(loser -> rootHash)))
           }
-          rootLost.plain.toMap.apply("validateAllStorageTries") shouldBe s"Right([${hex(rootHash)}])"
 
           val innerLost = new Walks(chosen.root, state.positionsWithout(inner), chosen.codes)
-          innerLost.plain.toMap.apply("validateAllStorageTries") shouldBe s"Right([${hex(state.hashAt(inner))}])"
-          // the scans look at roots only: a node below one is the validator's to find
+          // the scans look at roots only: a node below one is the audit's to find (`AuditWalk`)
           innerLost.scan("scanFrom").map(_.storage) shouldBe Right(Nil)
 
           // the keeper's own trie is not what was read for the loser
@@ -266,17 +253,16 @@ class RecoveryScannersPositionSpec extends AnyFlatSpec with Matchers:
     }
 
   // One trie can hold the same subtree at two places: not in a state, whose keys are hashes, but nothing in a trie
-  // forbids it. A hash store has those nodes once, and a walk that has seen one need not look again. A position store
-  // has a row for each place, and the second can be gone. The validator skips a node it has seen only where a node is
-  // its hash.
-  "The validator, on a trie that holds one subtree at two positions" should
-    "find the row that is missing at the second, which a walk that skipped what it had seen would not" taggedAs UnitTest in {
+  // forbids it. A hash store has those nodes once. A position store has a row for each place, and the second can be gone.
+  "A scan of a trie that holds one subtree at two positions" should
+    "count the row that is missing at the second, whichever that is" taggedAs UnitTest in {
       import com.chipprbots.ethereum.domain.Account
       import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
       import com.chipprbots.ethereum.mpt.PositionTestKit.ReferenceStore
       import com.chipprbots.ethereum.mpt.byteStringSerializer
       val nodes = new ReferenceStore
-      // 7a…1, 7a…2 and 7b…1, 7b…2, the same two accounts under each: the subtrees at 7a and 7b are node for node the same
+      // 7a...1, 7a...2 and 7b...1, 7b...2, the same two accounts under each: the subtrees at 7a and 7b are node for node
+      // the same
       val pair = Seq(1 -> Account(nonce = 1, balance = 10), 2 -> Account(nonce = 2, balance = 20))
       val keyed = for (prefix <- Seq("7a", "7b"); (last, account) <- pair) yield chosenKey(prefix, last) -> account
       val trie = keyed.foldLeft(MerklePatriciaTrie[ByteString, Account](nodes)) { case (t, (k, a)) => t.put(k, a) }
@@ -289,23 +275,28 @@ class RecoveryScannersPositionSpec extends AnyFlatSpec with Matchers:
       val second = at(7, 0xb)
       state.hashAt(first) shouldBe state.hashAt(second)
 
-      new StateValidator(state.onPositions).validateAccountTrie(root) shouldBe Right(Nil)
+      /** The subtrees a scan could not read, and the accounts it reached. */
+      def scanned(store: MptStorage): (Long, Int) =
+        val accounts = new java.util.concurrent.atomic.AtomicInteger(0)
+        val codes = new EvmCodeStorage(EphemDataSource())
+        val scan = new CombinedRecoveryScan(store, codes, _ => accounts.incrementAndGet(): Unit)
+        scan.scanShard(com.chipprbots.ethereum.mpt.HashNode(root.toArray), ByteString.empty)
+        (scan.holes, accounts.get)
+
+      scanned(state.onPositions) shouldBe (0L, 4)
       for lost <- Seq(first, second) do
         withClue(s"the row at ${hex(ByteString(state.path(lost)))} is gone: ") {
-          new StateValidator(state.positionsWithout(lost)).validateAccountTrie(root) shouldBe
-            Right(Seq(state.hashAt(lost)))
+          scanned(state.positionsWithout(lost)) shouldBe (1L, 2)
         }
-      // a hash store that lost the node lost it at both places, and the walk says so at each, as it always has: what it
-      // skips is a node it has READ
-      new StateValidator(state.hashesWithout(first)).validateAccountTrie(root) shouldBe
-        Right(Seq(state.hashAt(first), state.hashAt(first)))
+      // a hash store that lost the node lost it at both places
+      scanned(state.hashesWithout(first)) shouldBe (2L, 0)
     }
 
   // An account's storage trie is found, on a position store, by the hash the account is kept under. A key of a state
-  // is 32 bytes. One that is not names no trie: the account trie is corrupt. It was about to be read as a storage trie
-  // that is missing, and queued for healing, which fetches nothing that mends it.
+  // is 32 bytes. One that is not names no trie: the account trie is corrupt. It is not to be taken for a storage trie
+  // that is missing, and fetched, which mends nothing.
   "An account kept under a key that is not 32 bytes" should
-    "be a corrupt trie to the validator on a position store, and walked as before on a hash store" taggedAs UnitTest in {
+    "end a scan of a position store as a failure, never as a storage trie that is missing" taggedAs UnitTest in {
       import com.chipprbots.ethereum.domain.Account
       import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
       import com.chipprbots.ethereum.mpt.PositionTestKit.ReferenceStore
@@ -319,10 +310,6 @@ class RecoveryScannersPositionSpec extends AnyFlatSpec with Matchers:
         .put(chosenKey("cd", 2), Account(nonce = 1, balance = 1))
       nodes.persist()
       val root = ByteString(trie.getRootHash)
-
-      // a hash store reads the storage trie by its root, whatever the account is called
-      new StateValidator(nodes).validateAllStorageTries(root) shouldBe Right(Nil)
-      new StateValidator(nodes).findMissingNodesWithPaths(root) shouldBe Right(Nil)
 
       // the account trie alone as rows: the storage trie has no owner to be written under
       val source = EphemDataSource()
@@ -339,22 +326,19 @@ class RecoveryScannersPositionSpec extends AnyFlatSpec with Matchers:
         new com.chipprbots.ethereum.db.storage.PathNodeStorage(source),
         new com.chipprbots.ethereum.db.storage.AppStateStorage(source)
       ).readOnly(anchor)
-      val verdict = new StateValidator(onPositions).validateAllStorageTries(root)
-      verdict.left.toOption.getOrElse(fail(s"not a failure: $verdict")) should
-        (startWith("Corrupt trie node, not a hole").and(include("62 nibbles")))
-      // the account trie itself is whole
-      new StateValidator(onPositions).validateAccountTrie(root) shouldBe Right(Nil)
+      val scan = new CombinedRecoveryScan(onPositions, chosen.codes)
+      an[IllegalArgumentException] should be thrownBy scan.scanFrom(root)
+      scan.missingStorageTries shouldBe empty
     }
 
   // A walk holds one view across every read it makes. When the disk moves away from that view, a read says so. That is
   // not a node that is missing: taken as one, a node that is there would be queued for healing, or a storage trie that
-  // is whole fetched again. The validator answers that the walk failed; a scan ends, and its caller settles nothing.
+  // is whole fetched again. A scan ends, and its caller settles nothing.
   "A state that moves under a walk" should "end the walk as a failure, wherever it falls, and never as a hole" taggedAs
     UnitTest in {
       val chosen = new ChosenState
       val state = new TwoWays(chosen.root, chosen.nodes, chosen.load)
       val names = new Walks(chosen.root, state.onPositions, chosen.codes).verdicts.map(_._1)
-      val staleFault = "Left(State fault, not a hole: "
 
       for name <- names do
         // how many reads this one walk makes, then the state moved after each count of them
@@ -371,9 +355,9 @@ class RecoveryScannersPositionSpec extends AnyFlatSpec with Matchers:
         withClue(s"$name: ${verdictsSeen.map(_.take(60))} ") {
           // the whole answer (the move fell after this walk's last read), or a failure: nothing in between
           all(verdictsSeen) should (
-            be(whole).or(startWith(staleFault)).or(be("threw StaleStateViewException"))
+            be(whole).or(be("threw StaleStateViewException"))
           )
-          verdictsSeen.exists(v => v.startsWith(staleFault) || v == "threw StaleStateViewException") shouldBe true
+          verdictsSeen should contain("threw StaleStateViewException")
         }
     }
 
@@ -383,9 +367,6 @@ object RecoveryScannersPositionSpec:
   def hexes(all: Seq[ByteString]): String = all.map(hex).mkString("[", ",", "]")
   def pairs(all: Seq[(ByteString, ByteString)]): String =
     all.map((a, b) => s"${hex(a)}>${hex(b)}").mkString("[", ",", "]")
-
-  def either[A](result: Either[String, A])(show: A => String): String =
-    result.fold(error => s"Left($error)", value => s"Right(${show(value)})")
 
   /** What `run` finds, or the class of what it throws. */
   def thrown[A](run: => A): Either[String, A] =

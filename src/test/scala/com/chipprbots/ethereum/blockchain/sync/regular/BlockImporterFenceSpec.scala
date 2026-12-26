@@ -64,7 +64,6 @@ class BlockImporterFenceSpec extends WordSpecBase with Matchers with AsyncMockFa
           TestProbe().ref,
           peerEventBus.ref,
           networkPeerManager.ref,
-          blockchain,
           blacklist,
           this,
           exhausts = exhausts,

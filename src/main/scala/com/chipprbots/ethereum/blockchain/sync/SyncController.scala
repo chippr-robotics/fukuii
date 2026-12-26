@@ -50,11 +50,9 @@ import com.chipprbots.ethereum.db.storage.HealingFrontierStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranch
 import com.chipprbots.ethereum.db.storage.pathstate.PivotOnBranch
 import com.chipprbots.ethereum.domain.BlockHeader
-import com.chipprbots.ethereum.domain.Blockchain
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.domain.ChainWeight
@@ -424,12 +422,10 @@ object SyncController:
 
   // scalastyle:off parameter.number
   def apply(
-      blockchain: Blockchain,
       blockchainReader: BlockchainReader,
       blockchainWriter: BlockchainWriter,
       appStateStorage: AppStateStorage,
       evmCodeStorage: EvmCodeStorage,
-      stateStorage: StateStorage,
       flatSlotStorage: FlatSlotStorage,
       fastSyncStateStorage: FastSyncStateStorage,
       consensus: ConsensusAdapter,
@@ -503,12 +499,10 @@ object SyncController:
         val impl = new Impl(
           ctx,
           timers,
-          blockchain,
           blockchainReader,
           blockchainWriter,
           appStateStorage,
           evmCodeStorage,
-          stateStorage,
           flatSlotStorage,
           fastSyncStateStorage,
           consensus,
@@ -553,12 +547,10 @@ object SyncController:
   private class Impl(
       ctx: ActorContext[Command],
       timers: TimerScheduler[Command],
-      blockchain: Blockchain,
       blockchainReader: BlockchainReader,
       blockchainWriter: BlockchainWriter,
       appStateStorage: AppStateStorage,
       evmCodeStorage: EvmCodeStorage,
-      stateStorage: StateStorage,
       flatSlotStorage: FlatSlotStorage,
       fastSyncStateStorage: FastSyncStateStorage,
       consensus: ConsensusAdapter,
@@ -3271,7 +3263,6 @@ object SyncController:
             blockchainReader,
             blockchainWriter,
             appStateStorage,
-            stateStorage,
             evmCodeStorage,
             flatSlotStorage,
             networkPeerManager,
@@ -3438,7 +3429,6 @@ object SyncController:
             networkPeerManager,
             peerEventBus,
             consensus,
-            blockchain,
             blockchainReader,
             blockchainWriter,
             evmCodeStorage, {
@@ -3911,7 +3901,6 @@ object SyncController:
           val bfsQueueStorageOpt: Option[BfsQueueStorage] = None
           val stateIngest: StateIngest = StateIngest(
             appStateStorage,
-            stateStorage,
             flatSlotStorage,
             pathNodeStorageOpt,
             evmCodeStorage,

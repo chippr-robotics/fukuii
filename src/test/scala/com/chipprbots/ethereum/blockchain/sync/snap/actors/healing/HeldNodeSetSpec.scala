@@ -209,7 +209,7 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
       peer.answerFrom(rootReq, trie.served)
       val level1 = peer.manual.expectMessageType[SNAP.GetTrieNodes]
       // A new subtree (a walk entry, no parent) is queued while paused.
-      coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(Seq(walkEntry -> walkHash))
+      coordinator ! HealingTrieFixtures.missing(trie.root.hash, Seq(walkEntry -> walkHash))
 
       val belowRoot = scala.collection.mutable.ArrayBuffer(level1)
       var next = level1
@@ -453,7 +453,7 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
       peer.answerFrom(peer.manual.expectMessageType[SNAP.GetTrieNodes], trie.served)
       // The root is held, its two children in flight: the cap is reached. A new subtree is queued now.
       val level1 = peer.manual.expectMessageType[SNAP.GetTrieNodes]
-      coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(Seq(walkPath -> walkHash))
+      coordinator ! HealingTrieFixtures.missing(trie.root.hash, Seq(walkPath -> walkHash))
       handled(coordinator)
       // The leaf commits; the other child does not decode, so the root can never commit.
       val undecodablePath =
@@ -525,7 +525,7 @@ class HeldNodeSetSpec extends ScalaTestWithActorTestKit() with AnyFlatSpecLike w
         peerAvailable(coordinator)
         val rootReq = peer.manual.expectMessageType[SNAP.GetTrieNodes]
         // While the root is in flight, a walk queues x: a new subtree, as far as it knows.
-        coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(Seq(trie("x").pathset -> trie("x").hash))
+        coordinator ! HealingTrieFixtures.missing(trie.root.hash, Seq(trie("x").pathset -> trie("x").hash))
         handled(coordinator)
         // The root arrives and is held (the cap is reached); x and y are its missing children. x was queued first, so
         // once x frees held memory it goes before y; left as a new subtree it would be held back behind y.

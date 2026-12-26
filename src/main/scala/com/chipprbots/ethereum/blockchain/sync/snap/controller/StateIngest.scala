@@ -8,14 +8,12 @@ import com.chipprbots.ethereum.db.storage.FlatSlotStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 
 // The call-site map for the snap-split verify capability mode (spec 016 T054b): each env storage handle and the
 // member that replaces it.
 // capability-map: appStateStorage -> appState
-// capability-map: stateStorage -> stateTries
 // capability-map: flatSlotStorage -> flatSlots
 // capability-map: pathNodeStorageOpt -> pathNodes
 // capability-map: evmCodeStorage -> bytecode
@@ -32,11 +30,11 @@ import com.chipprbots.ethereum.domain.BlockchainWriter
   * trait is the SNAP side of that boundary: everything SNAP reads or writes in storage goes through it. It exposes no
   * EVM execution read or write; SNAP code never holds `StateAccess` (FR-042).
   *
-  * '''Members''' (the eight storage handles `SnapControllerEnv` held before T055; one member per handle):
+  * '''Members''' (the storage handles `SnapControllerEnv` held before T055, one member per handle, less the hash-keyed
+  * node store, which SNAP neither writes nor reads: spec 018 C8b):
   *   - progress, resume and completion markers, pivot persistence: [[appState]];
-  *   - trie stores: [[stateTries]] (the hash-keyed node store, which SNAP does not write), [[flatSlots]] (flat slots,
-  *     and the data source the derived SNAP stores share), [[pathNodes]] (the position store healing and both downloads
-  *     write), [[bytecode]];
+  *   - trie stores: [[flatSlots]] (flat slots, and the data source the derived SNAP stores share), [[pathNodes]] (the
+  *     position store healing and both downloads write), [[bytecode]];
   *   - chain data (headers, pivot block, chain weight, best block): [[chainReader]], [[chainWriter]]. These are not
   *     trie state; ADR INF-006 records why they stay on this trait for now instead of a separate header/chain
   *     capability;
@@ -77,9 +75,6 @@ private[sync] trait StateIngest:
 
   /** SNAP progress, resume checkpoints, completion markers and pivot persistence (the app-state column family). */
   def appState: AppStateStorage
-
-  /** The hash-keyed node store. SNAP writes nothing to it. */
-  def stateTries: StateStorage
 
   /** Flat storage slots. Its data source also backs the derived SNAP stores (Path nodes, done markers, BFS queue). */
   def flatSlots: FlatSlotStorage
@@ -131,7 +126,6 @@ private[sync] object StateIngest:
   /** The production capability over the controller's stores. */
   def apply(
       appState: AppStateStorage,
-      stateTries: StateStorage,
       flatSlots: FlatSlotStorage,
       pathNodes: Option[PathNodeStorage],
       bytecode: EvmCodeStorage,
@@ -145,7 +139,6 @@ private[sync] object StateIngest:
   ): StateIngest =
     new Stores(
       appState,
-      stateTries,
       flatSlots,
       pathNodes,
       bytecode,
@@ -164,7 +157,6 @@ private[sync] object StateIngest:
     */
   final private class Stores(
       val appState: AppStateStorage,
-      val stateTries: StateStorage,
       val flatSlots: FlatSlotStorage,
       val pathNodes: Option[PathNodeStorage],
       val bytecode: EvmCodeStorage,

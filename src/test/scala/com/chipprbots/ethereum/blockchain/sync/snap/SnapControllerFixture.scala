@@ -33,7 +33,6 @@ import com.chipprbots.ethereum.blockchain.sync.snap.actors.StorageRangeCoordinat
 import com.chipprbots.ethereum.blockchain.sync.snap.actors.TrieNodeHealingCoordinator
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.HeapWatchdogStart
 import com.chipprbots.ethereum.db.storage.AppStateStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockBody
 import com.chipprbots.ethereum.domain.BlockHeader
@@ -156,8 +155,7 @@ class SnapControllerFixture(val testKit: ActorTestKit) extends EphemBlockchainTe
   def spawnController(
       config: SNAPSyncConfig,
       isPoS: Boolean = false,
-      failedFinalizationPivot: Option[BigInt] = None,
-      stateStorage: Option[StateStorage] = None
+      failedFinalizationPivot: Option[BigInt] = None
   ): ActorRef[SNAPSyncController.Command] =
     given ExecutionContext = testKit.system.executionContext
     val snap = testKit.spawn(
@@ -165,7 +163,6 @@ class SnapControllerFixture(val testKit: ActorTestKit) extends EphemBlockchainTe
         blockchainReader,
         blockchainWriter,
         appStateStorage,
-        stateStorage.getOrElse(storagesInstance.storages.stateStorage),
         storagesInstance.storages.evmCodeStorage,
         storagesInstance.storages.flatSlotStorage,
         npmStub,

@@ -571,12 +571,10 @@ class SyncControllerPauseSpec extends AnyFlatSpec with Matchers with Eventually 
     lazy val syncController: TestActorRef[Nothing] = TestActorRef(
       org.apache.pekko.actor.typed.scaladsl.adapter.PropsAdapter(
         SyncController(
-          blockchain,
           blockchainReader,
           blockchainWriter,
           storagesInstance.storages.appStateStorage,
           storagesInstance.storages.evmCodeStorage,
-          storagesInstance.storages.stateStorage,
           storagesInstance.storages.flatSlotStorage,
           storagesInstance.storages.fastSyncStateStorage,
           consensusAdapter,

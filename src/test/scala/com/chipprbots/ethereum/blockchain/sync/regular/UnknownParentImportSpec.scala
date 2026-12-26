@@ -75,7 +75,6 @@ class UnknownParentImportSpec extends WordSpecBase with Matchers with AsyncMockF
           TestProbe().ref,
           peerEventBus.ref,
           networkPeerManager.ref,
-          blockchain,
           blacklist,
           this,
           exhausts = exhausts,

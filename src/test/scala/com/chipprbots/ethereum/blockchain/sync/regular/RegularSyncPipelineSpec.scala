@@ -28,7 +28,11 @@ import com.chipprbots.ethereum.WordSpecBase
 import com.chipprbots.ethereum.blockchain.sync.PeersClient
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.consensus.ConsensusAdapter
+import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
+import com.chipprbots.ethereum.db.storage.pathstate.HeadMovePlan
 import com.chipprbots.ethereum.domain.*
+import com.chipprbots.ethereum.domain.BlockHeader
+import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.ledger.BranchResolution
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor.GetHandshakedPeersCmd
 import com.chipprbots.ethereum.network.PeerEventBusActor.PeerEvent
@@ -91,7 +95,6 @@ class RegularSyncPipelineSpec extends WordSpecBase with Matchers with AsyncMockF
           TestProbe().ref,
           peerEventBus.ref,
           networkPeerManager.ref,
-          blockchain,
           blacklist,
           this,
           exhausts = exhausts,
@@ -253,7 +256,18 @@ class RegularSyncPipelineSpec extends WordSpecBase with Matchers with AsyncMockF
           importerFetcher.fishForSpecificMessage(10.seconds) { case m: BlockFetcher.InvalidateBlocksFrom => m }
         invalidate.fromBlock shouldBe 1
         invalidate.toBlacklist shouldBe None
-        (blockchainWriter.setCanonicalChainHead(_: BigInt, _: BlockHash, _: BigInt)).verify(*, *, *).never()
+        (blockchainWriter.saveBestKnownBlocks(_: BlockHash, _: BigInt)).verify(*, *).never()
+        (blockchainWriter
+          .moveHeadInPlace(
+            _: BlockHeader,
+            _: BlockchainReader,
+            _: HeadMovePlan.Chunk => Option[String],
+            _: Option[FinalizedBlock],
+            _: HeadMovePlan => Option[String],
+            _: Boolean
+          ))
+          .verify(*, *, *, *, *, *)
+          .never()
         testKit.stop(importer)
     )
 
@@ -289,7 +303,18 @@ class RegularSyncPipelineSpec extends WordSpecBase with Matchers with AsyncMockF
         importerFetcher
           .fishForSpecificMessage(10.seconds) { case m: BlockFetcher.InvalidateBlocksFrom => m }
           .fromBlock shouldBe 1
-        (blockchainWriter.setCanonicalChainHead(_: BigInt, _: BlockHash, _: BigInt)).verify(*, *, *).never()
+        (blockchainWriter.saveBestKnownBlocks(_: BlockHash, _: BigInt)).verify(*, *).never()
+        (blockchainWriter
+          .moveHeadInPlace(
+            _: BlockHeader,
+            _: BlockchainReader,
+            _: HeadMovePlan.Chunk => Option[String],
+            _: Option[FinalizedBlock],
+            _: HeadMovePlan => Option[String],
+            _: Boolean
+          ))
+          .verify(*, *, *, *, *, *)
+          .never()
         testKit.stop(importer)
     )
 

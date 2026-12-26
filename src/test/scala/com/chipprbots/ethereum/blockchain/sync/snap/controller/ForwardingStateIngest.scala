@@ -8,7 +8,6 @@ import com.chipprbots.ethereum.db.storage.FlatSlotStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 
@@ -19,7 +18,6 @@ import com.chipprbots.ethereum.domain.BlockchainWriter
   */
 final private[snap] class ForwardingStateIngest(
     app: => AppStateStorage,
-    tries: => StateStorage,
     slots: => FlatSlotStorage,
     nodes: => Option[PathNodeStorage],
     code: => EvmCodeStorage,
@@ -29,7 +27,6 @@ final private[snap] class ForwardingStateIngest(
     offActorWrites: => OffActorWrites = OffActorWrites.Unwatched
 ) extends StateIngest:
   def appState: AppStateStorage = app
-  def stateTries: StateStorage = tries
   def flatSlots: FlatSlotStorage = slots
   def pathNodes: Option[PathNodeStorage] = nodes
   def bytecode: EvmCodeStorage = code
@@ -57,7 +54,6 @@ private[snap] object ForwardingStateIngest:
   */
 final private[snap] class ForwardingStateIngestForProgress(progress: SnapSyncProgressStorage) extends StateIngest:
   def appState: AppStateStorage = ForwardingStateIngest.notReached("appState")
-  def stateTries: StateStorage = ForwardingStateIngest.notReached("stateTries")
   def flatSlots: FlatSlotStorage = ForwardingStateIngest.notReached("flatSlots")
   def pathNodes: Option[PathNodeStorage] = ForwardingStateIngest.notReached("pathNodes")
   def bytecode: EvmCodeStorage = ForwardingStateIngest.notReached("bytecode")

@@ -35,7 +35,6 @@ import com.chipprbots.ethereum.db.storage.FlatSlotStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
 import com.chipprbots.ethereum.domain.BlockchainReader
@@ -96,7 +95,6 @@ private[actors] class StubStorageOrderedApplyState(
   val excludedRecorder: ExcludedRecorder = new ExcludedRecorder(stateIngest.snapProgress, enabled = true, log)
   val stateIngest: StateIngest = new StateIngest:
     def appState: AppStateStorage = notReached("StateIngest.appState")
-    def stateTries: StateStorage = notReached("StateIngest.stateTries")
     def flatSlots: FlatSlotStorage = notReached("StateIngest.flatSlots")
     def pathNodes: Option[PathNodeStorage] = pathNodeStore
     def bytecode: EvmCodeStorage = notReached("StateIngest.bytecode")

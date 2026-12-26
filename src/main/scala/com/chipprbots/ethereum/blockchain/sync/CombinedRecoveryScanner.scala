@@ -57,8 +57,8 @@ final case class RecoveryScanResult(
   * caller's job, AFTER the returned gaps have been downloaded.
   *
   * @param storageForShard
-  *   yields a FRESH [[MptStorage]] handle per call (e.g. `() => stateStorage.getBackingStorage(pivotBlockNumber)`); one
-  *   per shard so concurrent walks don't share a handle.
+  *   yields a FRESH [[MptStorage]] handle per call (e.g. `() => DirectRowMptStorage(positions, stateRoot)`); one per
+  *   shard so concurrent walks don't share a handle.
   * @param concurrency
   *   max shards walked at once (`<= 1` ⇒ sequential, deterministic). Default 1 — the parallel path is opt-in.
   * @param shardDepth

@@ -110,9 +110,7 @@ class DecoupledHealSafetySpec extends ScalaTestWithActorTestKit() with AnyFlatSp
       // Queue a task whose hash is a fixed value we control; the response will carry DIFFERENT bytes whose
       // keccak does not equal that hash — simulating a serve root resolving the path to a different node.
       val requestedHash = kec256(ByteString("safety-t3-expected-hash"))
-      coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(
-        Seq((Seq(ByteString(Array[Byte](0x00))), requestedHash))
-      )
+      coordinator ! HealingTrieFixtures.missing(stateRoot, Seq((Seq(ByteString(Array[Byte](0x00))), requestedHash)))
       val peer = PeerTestHelpers.createTestPeer("safety-t3-peer", testKit.createTestProbe[Any]().ref.toClassic)
       coordinator ! TrieNodeHealingCoordinator.HealingPeerAvailable(peer)
       val send = networkPeerManager.expectMessageType[NetworkPeerManagerActor.SendMessageCmd]
@@ -165,9 +163,7 @@ class DecoupledHealSafetySpec extends ScalaTestWithActorTestKit() with AnyFlatSp
       // aligned). A 30s per-peer cooldown is recorded on timeout, so we dispatch each fresh attempt to a NEW
       // (non-cooling) peer — three rounds cross the threshold=2 surfacing point.
       val unservableHash = kec256(ByteString("safety-t4-unservable-node"))
-      coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(
-        Seq((Seq(ByteString(Array[Byte](0x07))), unservableHash))
-      )
+      coordinator ! HealingTrieFixtures.missing(stateRoot, Seq((Seq(ByteString(Array[Byte](0x07))), unservableHash)))
 
       def dispatchAndTimeout(round: Int): Unit =
         val peer =
@@ -254,7 +250,7 @@ class DecoupledHealSafetySpec extends ScalaTestWithActorTestKit() with AnyFlatSp
           kec256(ByteString("decoupled-parity-serve-root"))
         )
       val peer = PeerTestHelpers.createTestPeer(s"parity-peer-$decoupled", testKit.createTestProbe[Any]().ref.toClassic)
-      coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(nodes.map { case (ps, h, _) => (ps, h) })
+      coordinator ! HealingTrieFixtures.missing(root, nodes.map { case (ps, h, _) => (ps, h) })
       coordinator ! TrieNodeHealingCoordinator.HealingPeerAvailable(peer)
       coordinator ! TrieNodeHealingCoordinator.TrieNodesResponseMsg(
         SNAP.TrieNodes(requestId = 1, nodes = nodes.map(_._3))

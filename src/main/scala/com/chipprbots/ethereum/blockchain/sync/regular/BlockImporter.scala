@@ -530,7 +530,6 @@ object BlockImporter:
       supervisor: TypedActorRef[RegularSync.Command],
       peerEventBus: TypedActorRef[PeerEventBusCommand],
       networkPeerManager: TypedActorRef[NetworkPeerManagerActor.Command],
-      blockchain: Blockchain,
       blacklist: Blacklist,
       configBuilder: BlockchainConfigBuilder,
       peersClient: Option[TypedActorRef[PeersClient.Command]] = None,
@@ -562,7 +561,6 @@ object BlockImporter:
           supervisor,
           peerEventBus,
           networkPeerManager,
-          blockchain,
           blacklist,
           configBuilder,
           peersClient.map(pc => new BlockAccessListFetcher(pc)(using ctx.system.scheduler)),
@@ -723,7 +721,6 @@ final private class BlockImporterLogic(
     supervisor: TypedActorRef[RegularSync.Command],
     peerEventBus: TypedActorRef[PeerEventBusCommand],
     networkPeerManager: TypedActorRef[NetworkPeerManagerActor.Command],
-    blockchain: Blockchain,
     blacklist: Blacklist,
     configBuilder: BlockchainConfigBuilder,
     balFetcher: Option[BlockAccessListFetcher],
@@ -2988,12 +2985,9 @@ final private class BlockImporterLogic(
         replyTo = branchResolverAdapter,
         peerEventBus = peerEventBus,
         networkPeerManager = networkPeerManager,
-        blockchain = blockchain,
         blockchainReader = blockchainReader,
         blacklist = blacklist,
         syncConfig = syncConfig,
-        // no block is taken off the chain here: the resolver only finds the common block
-        discardGuard = None,
         passOver = deepBranchPeers.passedOver(_).isDefined
       )
     )

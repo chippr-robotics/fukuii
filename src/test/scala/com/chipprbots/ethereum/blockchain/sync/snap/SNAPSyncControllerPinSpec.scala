@@ -155,7 +155,6 @@ class SNAPSyncControllerPinSpec
     private val progressProbe = testKit.createTestProbe[SyncProgress]()
 
     /** The state storage the controller gets; the node's own (archive pruning) unless a case sets another. */
-    var stateStorageOverride: Option[com.chipprbots.ethereum.db.storage.StateStorage] = None
 
     def spawnController(config: SNAPSyncConfig): ActorRef[SNAPSyncController.Command] =
       given ExecutionContext = system.executionContext
@@ -164,7 +163,6 @@ class SNAPSyncControllerPinSpec
           blockchainReader,
           blockchainWriter,
           appStateStorage,
-          stateStorageOverride.getOrElse(storagesInstance.storages.stateStorage),
           storagesInstance.storages.evmCodeStorage,
           storagesInstance.storages.flatSlotStorage,
           npm.ref,

@@ -420,17 +420,14 @@ object AuditWalk:
             case Some(latest) => if triesLeft > 1 then attempt(latest, triesLeft - 1) else Settled.Retry
     attempt(from, MaxResolveAttempts)
 
-  /** Decision 15's (b): does the trie at `root` still need `hole.hash` where `hole` says, and is it still bad there? */
-  def stillNeeds(hole: AuditHole, root: ByteString, read: AuditRead): Boolean =
-    if hole.isCode then
-      check(root, read(AuditPosition.AccountRoot, root)).toOption
-        .flatMap(rootNode => descendToLeaf(rootNode, AuditPosition.AccountRoot, hole.position.nibbles, read).toOption)
-        .flatMap(leaf => Account(leaf.value).toOption)
-        .exists(_.codeHash.value == hole.hash)
-    else
-      resolve(hole.position, root, read) match
-        case Resolved.Hole(hash, position, fault) => hash == hole.hash && position == hole.position && fault.isBad
-        case _                                    => false
+  /** Decision 15's (b), of code: does the account at `hole`'s position still have the code `hole.hash` under `root`? Of
+    * a node the position store judges itself, under its own lock (`PositionRepairs.deleteBadNodeAt`).
+    */
+  def stillNeedsCode(hole: AuditHole, root: ByteString, read: AuditRead): Boolean =
+    check(root, read(AuditPosition.AccountRoot, root)).toOption
+      .flatMap(rootNode => descendToLeaf(rootNode, AuditPosition.AccountRoot, hole.position.nibbles, read).toOption)
+      .flatMap(leaf => Account(leaf.value).toOption)
+      .exists(_.codeHash.value == hole.hash)
 
   // ---- one batch -----------------------------------------------------------------------------------------------------
 

@@ -46,7 +46,6 @@ import com.chipprbots.ethereum.db.storage.ExcludedAccount
 import com.chipprbots.ethereum.db.storage.ExcludedReason
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
@@ -129,7 +128,6 @@ private[snap] class StubSyncLifecycleState(
   def syncConfig: SyncConfig = notUsed("syncConfig")
   val asyncLog: org.slf4j.Logger = org.slf4j.LoggerFactory.getLogger(classOf[SyncLifecycleSpec])
   val appStateStorage: AppStateStorage = new AppStateStorage(dataSource)
-  def stateStorage: StateStorage = notUsed("stateStorage")
   def evmCodeStorage: EvmCodeStorage = notUsed("evmCodeStorage")
   def flatSlotStorage: FlatSlotStorage = notUsed("flatSlotStorage")
   def snapValidationEc: ExecutionContext = notUsed("snapValidationEc")
@@ -144,7 +142,6 @@ private[snap] class StubSyncLifecycleState(
   // StateIngest (spec 016 T055): forwards to the stores above, read on each call.
   val stateIngest: StateIngest = new ForwardingStateIngest(
     appStateStorage,
-    stateStorage,
     flatSlotStorage,
     pathNodeStorageOpt,
     evmCodeStorage,

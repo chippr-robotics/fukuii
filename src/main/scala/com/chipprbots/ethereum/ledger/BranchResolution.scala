@@ -62,20 +62,10 @@ class BranchResolution(
     resolveBranch(headers, coinDecides = true)
 
   /** [[resolveBranch]] by the fork choice's rule alone ([[PowForkChoice.verdict]]): a tie a coin would decide is not a
-    * better branch, and no coin is tossed. For what gives up more than the head on the answer, the hash layout's fork
-    * recovery, which takes this node's blocks off the chain for the branch (forge B1).
+    * better branch, and no coin is tossed. For what gives up more than the head on the answer (forge B1).
     */
   def resolveBranchByTheRule(headers: NonEmptyList[BlockHeader]): BranchResolutionResult =
     resolveBranch(headers, coinDecides = false)
-
-  /** Whether a fork recovery may take this node's blocks above the common block off the chain for the branch of
-    * `headers`: it is the better branch by the rule ([[resolveBranchByTheRule]]), never by a coin (forge B1). The hash
-    * layout's discard guard (`BlockImporter`).
-    */
-  def discardsFor(headers: NonEmptyList[BlockHeader]): Boolean =
-    resolveBranchByTheRule(headers) match
-      case NewBetterBranch(_) => true
-      case _                  => false
 
   private def resolveBranch(headers: NonEmptyList[BlockHeader], coinDecides: Boolean): BranchResolutionResult =
     if !doHeadersFormChain(headers) then InvalidBranch

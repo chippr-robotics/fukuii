@@ -781,8 +781,7 @@ class SNAPLazyHealAnchorSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
     }
     parent.expectNoMessage(500.millis)
 
-  // The controller's own trie walk / StateValidator read the hash-keyed store, which SNAP never writes, so they could
-  // never report "0 missing". The coordinator's verification at the positions is the clean signal.
+  // The coordinator's verification at the positions is the clean signal.
   it should
     "complete SNAP once the coordinator verifies a fully healed trie (no blind controller walk)" taggedAs UnitTest in (new Fixture:
       val pivot0: BigInt = BigInt(10_000)
@@ -882,7 +881,6 @@ class SNAPLazyHealAnchorSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
           blockchainReader,
           blockchainWriter,
           appStateStorage,
-          storagesInstance.storages.stateStorage,
           storagesInstance.storages.evmCodeStorage,
           storagesInstance.storages.flatSlotStorage,
           networkPeerManager.ref.toTyped[NetworkPeerManagerActor.Command],

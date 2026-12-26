@@ -38,7 +38,6 @@ import com.chipprbots.ethereum.db.storage.FlatSlotStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
@@ -119,7 +118,6 @@ private class StubHealResponseProcessingState(
 
   val stateIngest: StateIngest = new StateIngest:
     def appState: AppStateStorage = notReached("appState")
-    def stateTries: StateStorage = notReached("stateTries")
     def flatSlots: FlatSlotStorage = notReached("flatSlots")
     def pathNodes: Option[PathNodeStorage] = pathStore
     def bytecode: EvmCodeStorage = codeStore.getOrElse(notReached("bytecode"))
@@ -711,7 +709,7 @@ class HealResponseProcessingSpec extends ScalaTestWithActorTestKit with AnyFlatS
     val c = leaf(5)("s022/review/unreadable-child-after-clean-pass")
     val b = branchOf(0 -> hashOf(c))
     val bTask = HealingEntry(Seq(compact(0)), hashOf(b))
-    // A clean pass ran earlier; B came in afterwards (a controller walk's QueueMissingNodes, say).
+    // A clean pass ran earlier; B came in afterwards (another walk's batch, say).
     m.verificationPassComplete = true
     m.queueNodes(Seq(bTask.pathset -> bTask.hash))
     m.failReads = 100
