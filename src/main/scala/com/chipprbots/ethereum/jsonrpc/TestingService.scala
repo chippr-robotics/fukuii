@@ -176,7 +176,7 @@ class TestingService(
             .map {
               case StdBlockValidator.BlockRLPSizeError(size, cap) =>
                 JsonRpcError.LogicError(s"block RLP-encoded size exceeds maximum: $size > $cap")
-              case other => JsonRpcError.LogicError(s"block RLP-encoded size exceeds maximum: $other")
+              case other => JsonRpcError.LogicError(other.toString)
             }
             .flatMap { _ =>
               FencedChainWrite(fence, s"testing_commitBlockV1 of block ${block.header.number}")(
@@ -402,9 +402,12 @@ class TestingService(
         )
 
   /** The block's blob limit, on a list a caller handed in (B-1211): only the pool's selection counted the blobs, so a
-    * list of transactions each within its own limit built a block over the block's, and the hash layout's commit made
-    * it the head. go-ethereum's miner counts them on an explicit list too, with this text (miner/worker.go). From
-    * Cancun: before it there is no limit to compare with, and a blob transaction is refused as one.
+    * list of transactions each within its own limit built a block over the block's, and the hash layout's commit stored
+    * it. go-ethereum's miner refuses such a list with this text (miner/worker.go `commitBlobTransaction`), counting the
+    * blobs of each type-3 transaction's sidecar. Here the count is import's: the versioned hashes of every transaction
+    * that has them, so an EIP-8141 frame transaction (type 6, which that go-ethereum does not have) and one handed in
+    * without its sidecar are counted too. From Cancun: before it there is no limit to compare with, and a blob
+    * transaction is refused as one.
     */
   private def withinTheBlobLimit(txs: Seq[SignedTransaction], timestamp: Timestamp): Either[JsonRpcError, Unit] =
     if !blockchainConfig.isCancunTimestamp(timestamp) then Right(())

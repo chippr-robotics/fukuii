@@ -165,8 +165,9 @@ class EngineApiBlockRlpSizeSpec extends AnyWordSpec with Matchers:
       stateHeldInPlace = stateHeldAt
     )(using config, null)
 
-    /** `testing_*` over the same node: on the unified state layout (the block is imported), and on the hash layout's
-      * arm (the block is stored and the head moved onto it).
+    /** `testing_*` over the same node: on the unified state layout (the block is imported), and through the hash
+      * layout's arm (the block is stored, then the head is asked to follow). This fixture's state is in the unified
+      * layout, where that arm's fork choice does not take the head, so what its tests show is the block stored or not.
       */
     private def testingService(inPlace: Boolean) = new TestingService(
       service,
@@ -192,6 +193,7 @@ class EngineApiBlockRlpSizeSpec extends AnyWordSpec with Matchers:
       Some(txs.map(stx => ByteString(rlpEncode(SignedTransactionEnc(stx).toRLPEncodable))))
 
     def blockOne: Option[BlockHeader] = blockchainReader.getBlockHeaderByNumber(1)
+    def stored(hash: ByteString): Option[Block] = blockchainReader.getBlockByHash(BlockHash(hash))
 
     /** Block 1 at `timestamp` carrying `txs`, with every header field execution determines filled in. */
     def block1(timestamp: Long, txs: Seq[SignedTransaction]): Block =
@@ -389,10 +391,9 @@ class EngineApiBlockRlpSizeSpec extends AnyWordSpec with Matchers:
             TestingService.CommitBlockRequest(chain.attributes(PragueTs), chain.raw(fatTransactions(6)), None)
           )
           .unsafeRunSync()
-        committed.map(_.blockHash) shouldBe Right(chain.blockOne.get.hash.value)
-        chain.blockOne.exists(h =>
-          Block.size(Block(h, BlockBody(fatTransactions(6), Nil, Some(Nil)))) > Cap
-        ) shouldBe true
+        val stored = chain.stored(committed.fold(e => fail(s"refused: $e"), _.blockHash))
+        stored.map(_.header.number.value) shouldBe Some(BigInt(1))
+        stored.map(Block.size(_) > Cap) shouldBe Some(true)
       }
     }
   }

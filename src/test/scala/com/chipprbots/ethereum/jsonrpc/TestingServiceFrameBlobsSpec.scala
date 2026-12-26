@@ -359,9 +359,11 @@ class TestingServiceFrameBlobsSpec extends AnyWordSpec with Matchers with Before
     }
   }
 
-  // B-1211. The fixture's schedule gives a Bogotá block 21 blobs. go-ethereum's miner counts them on an explicit list
-  // too ("max data blobs reached", miner/worker.go); here only the pool's selection did, so the block was built, and
-  // the hash layout's commit made it the head.
+  // B-1211. The fixture's schedule gives a Bogotá block 21 blobs. go-ethereum's miner refuses an explicit list over
+  // the limit ("max data blobs reached", miner/worker.go), counting type-3 sidecars; this node counts as import does,
+  // so type 6 and the canonical form are counted too. Only the pool's selection did, so the block was built, and the
+  // hash layout's commit stored it. (This node's commit goes through that arm, on a state in the unified layout: its
+  // fork choice does not take the head there, so the tests read the block stored, or not.)
   "testing_* with an explicit list of blob transactions" should {
 
     "build and commit a list that meets the block's blob limit exactly" taggedAs (UnitTest, ConsensusTest) in {
@@ -372,6 +374,8 @@ class TestingServiceFrameBlobsSpec extends AnyWordSpec with Matchers with Before
       BlobGasUtils.maxBlobGasPerBlock(built.header.unixTimestamp, node.config) shouldBe
         BigInt(21) * BlobGasUtils.GAS_PER_BLOB
       node.commit(atTheLimit*).map(_.blockHash) shouldBe Right(built.header.hash.value)
+      // and import takes a block of exactly 21 blobs: the limit refused above is import's
+      new Node().importBlock(built) shouldBe Right(())
     }
 
     "refuse (-32000) a list one blob over it, each transaction within its own limit, on build and on commit" taggedAs (
