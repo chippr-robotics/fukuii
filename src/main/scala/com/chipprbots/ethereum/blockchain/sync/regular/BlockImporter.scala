@@ -47,6 +47,7 @@ import com.chipprbots.ethereum.db.storage.RepairOutcome
 import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.AncestorNotStored
 import com.chipprbots.ethereum.db.storage.pathstate.HandedToRecovery
+import com.chipprbots.ethereum.db.storage.pathstate.HeldStateIncomplete
 import com.chipprbots.ethereum.db.storage.pathstate.PositionKey
 import com.chipprbots.ethereum.db.storage.pathstate.RefusedForThisHead
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgRefusal
@@ -761,7 +762,7 @@ final private class BlockImporterLogic(
   private var pendingFetchPosition: Option[PositionKey] = None
   // The missing node last met while a branch beside the head was executed (B-1184): what tells its exhausted fetch from
   // one of the chain's own next block.
-  private var holeBesideTheHead: Option[ByteString] = None
+  private var holeBesideTheHead: Option[MissingNodeBesideTheHead] = None
   // Fetched nodes the position store declined in a row, bounded by BlockImporter.MaxRepairDeclines (data-model 7.5).
   private var repairDeclines: Int = 0
   // The hole the escalation's feed was last told of, on the unified layout, by the failing block and the tip of the
@@ -1112,7 +1113,7 @@ final private class BlockImporterLogic(
     // A hole under a branch beside the head is told at once (B-1184): the head goes on by its own chain meanwhile, which
     // starts the count of exhausts again, so they might never reach the threshold. The feed counts how far the branch
     // grows from here, as it did when such a hole was told as a fault each time it was met.
-    val besideTheHead = holeBesideTheHead.exists(pendingStateNodeHash.contains)
+    val besideTheHead = holeBesideTheHead.exists(hole => pendingStateNodeHash.contains(hole.reason.hash))
     if consecutiveExhausts >= BlockImporter.StuckEscapeThreshold || besideTheHead then
       escalateUnrepairedHole(blocksToRetry)
     log.error(
@@ -1563,8 +1564,10 @@ final private class BlockImporterLogic(
                 val failedBlock = notImportedBlocks.head
                 val parentStateRoot =
                   try
-                    Option(blockchainReader.getBlockHeaderByHash(failedBlock.header.parentHash)).flatten
-                      .map(_.stateRoot.value)
+                    rootBesideTheHead(e.hash).orElse(
+                      Option(blockchainReader.getBlockHeaderByHash(failedBlock.header.parentHash)).flatten
+                        .map(_.stateRoot.value)
+                    )
                   catch
                     case ex: Exception =>
                       log.warning("Failed to get parent state root during node recovery: {}", ex.getMessage); None
@@ -1596,8 +1599,10 @@ final private class BlockImporterLogic(
                 val failedBlock = notImportedBlocks.head
                 val parentStateRoot =
                   try
-                    Option(blockchainReader.getBlockHeaderByHash(failedBlock.header.parentHash)).flatten
-                      .map(_.stateRoot.value)
+                    rootBesideTheHead(e.hash).orElse(
+                      Option(blockchainReader.getBlockHeaderByHash(failedBlock.header.parentHash)).flatten
+                        .map(_.stateRoot.value)
+                    )
                   catch
                     case ex: Exception =>
                       log.warning("Failed to get parent state root during node recovery: {}", ex.getMessage); None
@@ -1672,8 +1677,10 @@ final private class BlockImporterLogic(
                 val failedBlock = notImportedBlocks.head
                 val parentStateRoot =
                   try
-                    Option(blockchainReader.getBlockHeaderByHash(failedBlock.header.parentHash)).flatten
-                      .map(_.stateRoot.value)
+                    rootBesideTheHead(e.hash).orElse(
+                      Option(blockchainReader.getBlockHeaderByHash(failedBlock.header.parentHash)).flatten
+                        .map(_.stateRoot.value)
+                    )
                   catch
                     case ex: Exception =>
                       log.warning("Failed to get parent state root during node recovery: {}", ex.getMessage); None
@@ -1947,7 +1954,7 @@ final private class BlockImporterLogic(
               )
             )
           }
-        evaluated.flatMap {
+        evaluated.map(aFaultIfNotFetched).flatMap {
           case moved: BlockImportedToTop =>
             IO.pure((batchMovedTheHead(moved, importedBlocks), None))
 
@@ -2154,8 +2161,21 @@ final private class BlockImporterLogic(
 
   private def noteWhereMet(missing: BlockImportFailedDueToMissingNode): Unit =
     holeBesideTheHead = missing match
-      case hole: MissingNodeBesideTheHead => Some(hole.reason.hash)
+      case hole: MissingNodeBesideTheHead => Some(hole)
       case _                              => None
+
+  /** The state a peer is asked for a node by, where it was met beside the head: not always the first block's. */
+  private def rootBesideTheHead(missing: ByteString): Option[ByteString] =
+    holeBesideTheHead.filter(_.reason.hash == missing).flatMap(_.stateRoot)
+
+  /** With `redownload-missing-state-nodes` off a hole beside the head is what it was before it was fetched: a fault of
+    * this node's state, of which the escalation is told. Called in the import, under its lock.
+    */
+  private def aFaultIfNotFetched(result: BlockImportResult): BlockImportResult = result match
+    case hole: MissingNodeBesideTheHead if !syncConfig.redownloadMissingStateNodes =>
+      consensus.holeNotRepaired(hole.branch.toList, hole.reason)
+      BlockImportStateFault(new HeldStateIncomplete(hole.reason), Nil)
+    case other => other
 
   /** Accounting for the validated prefix of a batch whose later block hit a missing node: those blocks are adopted, so
     * they are imported like any other (strikes cleared, the pool and new-head subscribers told, progress reported) and
@@ -2290,6 +2310,7 @@ final private class BlockImporterLogic(
     importWith(
       IO(doLog(importMessages.preImport()))
         .flatMap(_ => timedImport(evaluatedFromThePoolHead(consensus.evaluateBranchBlock(block))))
+        .map(aFaultIfNotFetched)
         .tap(importMessages.messageForImportResult.andThen(doLog))
         .tap {
           case move: BlockImportedToTop => headMoved(move)
@@ -2345,7 +2366,7 @@ final private class BlockImporterLogic(
         .flatMap {
           // Met under a branch beside the head (B-1184), whose blocks may all have come by announcement: no batch of
           // headers would meet it again, so it is fetched here, as a batch's is, and the branch tried again whole.
-          case hole: MissingNodeBesideTheHead if syncConfig.redownloadMissingStateNodes =>
+          case hole: MissingNodeBesideTheHead =>
             noteWhereMet(hole)
             concluded(hole.branch.toList, IO.pure((Nil, Some(hole.reason))))
           case _ => IO.pure(Running)

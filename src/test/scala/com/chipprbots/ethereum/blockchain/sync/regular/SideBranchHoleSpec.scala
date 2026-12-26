@@ -27,6 +27,7 @@ import com.chipprbots.ethereum.blockchain.sync.EscalationTrigger
 import com.chipprbots.ethereum.blockchain.sync.EscalationWatch
 import com.chipprbots.ethereum.blockchain.sync.PowEscalationFeed
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
+import com.chipprbots.ethereum.consensus.engine.DesignatedHead
 import com.chipprbots.ethereum.crypto.*
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
@@ -118,6 +119,50 @@ class SideBranchHoleSpec extends AnyFlatSpec with Matchers:
     restarted.evaluate(tip) shouldBe a[ChainReorganised]
     restarted.holds(oracle, side.last)
 
+  // A block below the branch, executed again, rewrites the slot: the state right under the branch names another node at
+  // the position, and an honest peer asked by it is taken for one that serves a wrong one
+  it should "ask by the state the block that met the hole stands on, not by the one under the branch" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in new Case:
+    val rewriting: List[Block] =
+      oracle.side(chain(2), Seq(1000, 1000, 5000), at => if at == 1 then Does.Writes(0x33) else Does.Reads)
+    val stands: List[Block] = rewriting.take(2)
+    node.evaluate(stands :+ oracle.invalidChild(stands.last)) shouldBe a[BlockImportFailed]
+    val restarted = new Node(node.source)
+    val hole: Hole = restarted.loseTheReadSlot()
+    restarted.running { importer =>
+      importer ! BlockImporter.ImportNewBlock(rewriting.last, PeerId("peer"))
+      val asked = restarted.asked()
+      asked.hash shouldBe hole.hash
+      stands.last.header.stateRoot should not be chain(2).header.stateRoot
+      asked.stateRoot shouldBe Some(chain(2).header.stateRoot.value)
+      asked.replyTo ! BlockFetcher.FetchedStateNode(List(hole.node))
+      restarted.fetcher.awaitCond(restarted.rows.read(hole.position).map(ByteString(_)).contains(hole.node), 15.seconds)
+    }
+    // a tip alone on blocks off the chain is fetched again with them, for which there is no fetcher here
+    restarted.evaluate(List(rewriting.last)) shouldBe a[ChainReorganised]
+    restarted.holds(oracle, rewriting.last)
+
+  // Clearing one of two slots makes the trie read the other's leaf to put it in the place of the branch
+  it should "name the position of a storage node a write reads, too" taggedAs (UnitTest, ConsensusTest) in new Case:
+    val clearing: List[Block] = oracle.side(chain(2), Seq(5000), _ => Does.Writes(0))
+    val hole: Hole = node.lose(OtherSlot)
+    asksFor(node.evaluate(clearing), hole)
+    node.repair(hole) shouldBe RepairOutcome.Written
+    node.evaluate(clearing) shouldBe a[ChainReorganised]
+    node.holds(oracle, clearing.last)
+
+  it should "do so for a lighter branch the consensus layer names" taggedAs (UnitTest, ConsensusTest) in new Case:
+    val named: List[Block] = side.take(2)
+    node.designatedHead.bind(DesignatedHead(() => Some(named.last.hash.value)))
+    val hole: Hole = node.loseTheReadSlot()
+    asksFor(node.evaluate(named), hole)
+    node.bestHash shouldBe chain.last.hash
+    node.repair(hole) shouldBe RepairOutcome.Written
+    node.evaluate(named) shouldBe a[ChainReorganised]
+    node.holds(oracle, named.last)
+
   "A block on the head that meets a hole on disk" should "ask for the node as before, and not as a branch does" taggedAs (
     UnitTest,
     ConsensusTest
@@ -181,6 +226,75 @@ class SideBranchHoleSpec extends AnyFlatSpec with Matchers:
       node.bestHash shouldBe chain.last.hash
     }
 
+  it should "tell the escalation for a branch that came by announcement, and ask again when its next block comes" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in new Case:
+    node.running { importer =>
+      val hole = node.loseTheReadSlot()
+      side.init.foreach(block => announced(node, importer, block))
+      importer ! BlockImporter.ImportNewBlock(side.last, PeerId("peer"))
+      node.asked().replyTo ! BlockFetcher.FetchedStateNode(Nil)
+      node.fetcher.awaitCond(node.feed.refusedWeight.isDefined, 10.seconds)
+      val next = oracle.extend(side.last, 1).head
+      importer ! BlockImporter.ImportNewBlock(next, PeerId("peer"))
+      val again = node.asked()
+      again.hash shouldBe hole.hash
+      again.replyTo ! BlockFetcher.FetchedStateNode(List(hole.node))
+      node.fetcher.awaitCond(node.bestHash == next.hash, 15.seconds)
+      node.escalated shouldBe empty
+    }
+
+  it should "have the state given up once such a branch has grown by 64 blocks and no peer serves the node" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in new Case:
+    node.running { importer =>
+      node.loseTheReadSlot(): Unit
+      side.init.foreach(block => announced(node, importer, block))
+      importer ! BlockImporter.ImportNewBlock(side.last, PeerId("peer"))
+      node.asked().replyTo ! BlockFetcher.FetchedStateNode(Nil)
+      node.fetcher.awaitCond(node.feed.refusedWeight.isDefined, 10.seconds)
+      val grown = oracle.extend(side.last, 64)
+      grown.foreach { block =>
+        // sent until it is taken: an importer in the middle of an import drops it
+        node.fetcher.awaitCond(
+          { importer ! BlockImporter.ImportNewBlock(block, PeerId("peer")); node.blockQueue.isQueued(block.hash) },
+          10.seconds
+        )
+        node.asked().replyTo ! BlockFetcher.FetchedStateNode(Nil)
+      }
+      // no peer serves it, whichever block asks; the retry tick of the importer brings a message to look again at
+      importer ! BlockImporter.ImportNewBlock(grown.last, PeerId("peer"))
+      node.fetcher.fishForMessage(20.seconds) {
+        case m: BlockFetcher.FetchStateNode =>
+          m.replyTo ! BlockFetcher.FetchedStateNode(Nil)
+          false
+        case _ => node.escalated.nonEmpty
+      }: Unit
+      node.escalated.toList shouldBe List(EscalationKind.LocalFault)
+      node.bestHash shouldBe chain.last.hash
+    }
+
+  it should "tell the escalation and ask nobody when missing nodes are not to be fetched" taggedAs (
+    UnitTest,
+    SyncTest
+  ) in new Case:
+    Seq(true, false).foreach { byAnnouncement =>
+      val fetchesNone = new Node(EphemDataSource(), redownloads = false)
+      fetchesNone.evaluate(chain) shouldBe a[BlockImportedToTop]
+      fetchesNone.running { importer =>
+        fetchesNone.loseTheReadSlot(): Unit
+        if byAnnouncement then side.foreach(block => announced(fetchesNone, importer, block))
+        else importer ! BlockImporter.FetcherResponse(BlockFetcher.PickedBlocks(NonEmptyList.fromListUnsafe(side)))
+        fetchesNone.fetcher.awaitCond(fetchesNone.feed.refusedWeight.isDefined, 10.seconds)
+        fetchesNone.fetcher.receiveWhile(500.millis, 100.millis) { case m => m }.collect {
+          case m: BlockFetcher.FetchStateNode => m
+        } shouldBe Nil
+        fetchesNone.bestHash shouldBe chain.last.hash
+      }
+    }
+
   /** A node on a chain of six blocks, and a branch off its third that outweighs it by its last block alone. */
   private trait Case:
     val oracle = new Oracle
@@ -196,6 +310,12 @@ class SideBranchHoleSpec extends AnyFlatSpec with Matchers:
         missing.location shouldBe Some(hole.position.hp)
         imported shouldBe Nil
       case other => fail(s"the node is not asked for: $other")
+
+    /** `block` announced, and the import of it ended: the importer asks for the next blocks. */
+    def announced(to: Node, importer: TypedActorRef[BlockImporter.Command], block: Block): Unit =
+      importer ! BlockImporter.ImportNewBlock(block, PeerId("peer"))
+      to.fetcher.awaitCond(to.blockQueue.isQueued(block.hash) || to.bestHash == block.hash, 10.seconds)
+      to.fetcher.fishForSpecificMessage(10.seconds) { case m: BlockFetcher.PickBlocks => m }: Unit
 
     def servedAndAdopted(hole: Hole): Unit =
       val asked = node.asked()
@@ -222,9 +342,11 @@ object SideBranchHoleSpec:
     keyPairFromPrvKey(BigInt(1, Hex.decode("f3202185c84325302d43887e90a2e23e7bc058d0450bb58ef2f7585765d7d48b")))
   val SenderAddress: Address = Address(SenderKeyPair)
 
-  /** `PUSH1 2; SLOAD; POP; STOP`: reads slot 2 and writes nothing. */
+  /** Reads slot 2; called with a word of data it then writes that word there: `PUSH1 2; SLOAD; POP; CALLDATASIZE;
+    * ISZERO; PUSH1 15; JUMPI; PUSH1 0; CALLDATALOAD; PUSH1 2; SSTORE; JUMPDEST; STOP`.
+    */
   val Reader: Address = Address(0x5104d)
-  val ReaderCode: ByteString = ByteString(Hex.decode("6002545000"))
+  val ReaderCode: ByteString = ByteString(Hex.decode("600254503615600f576000356002555b00"))
   val ReadSlot: UInt256 = UInt256(2)
   val OtherSlot: UInt256 = UInt256(1)
 
@@ -252,6 +374,12 @@ object SideBranchHoleSpec:
 
   def refOf(header: BlockHeader): BlockRef = BlockRef(header.hash.value, header.number.value, header.stateRoot.value)
 
+  /** What a block does with the contract. */
+  enum Does:
+    case Reads
+    case Writes(value: Int)
+    case LeavesItAlone
+
   /** A row taken off the disk, and the node it held. */
   final case class Hole(position: PositionKey, node: ByteString):
     val hash: ByteString = ByteString(kec256(node.toArray))
@@ -275,25 +403,31 @@ object SideBranchHoleSpec:
         made :+ seal(made.lastOption.getOrElse(parent), 1000, 0, Address(0x6d696e))
       )
 
-    def side(parent: Block, difficulties: Seq[Int]): List[Block] =
-      difficulties.foldLeft(List.empty[Block])((made, difficulty) =>
-        made :+ seal(made.lastOption.getOrElse(parent), difficulty, 1, Address(0x6f746872))
-      )
+    def side(parent: Block, difficulties: Seq[Int], does: Int => Does = _ => Does.Reads): List[Block] =
+      difficulties.zipWithIndex.foldLeft(List.empty[Block]) { case (made, (difficulty, at)) =>
+        made :+ seal(made.lastOption.getOrElse(parent), difficulty, 1, Address(0x6f746872), does(at))
+      }
+
+    /** A block on the head that has nothing to do with the contract. */
+    def beside(parent: Block, tag: Byte = 0): Block =
+      seal(parent, 1000, tag, Address(0x6d696e), Does.LeavesItAlone)
 
     /** A child of `parent` whose header commits to a state root no execution gives. */
     def invalidChild(parent: Block): Block =
       val valid = seal(parent, 5000, 2, Address(0x6f746872))
       valid.copy(header = valid.header.copy(stateRoot = TrieRoot(ByteString(Array.fill[Byte](32)(0x11)))))
 
-    private def seal(parent: Block, difficulty: Int, tag: Byte, miner: Address): Block =
+    private def seal(parent: Block, difficulty: Int, tag: Byte, miner: Address, does: Does = Does.Reads): Block =
       val call = SignedTransaction.sign(
         LegacyTransaction(
           nonce = parent.number.value,
           gasPrice = GasPrice(1),
           gasLimit = GasAmount(100000),
-          receivingAddress = Reader,
+          receivingAddress = if does == Does.LeavesItAlone then Address(0xdead) else Reader,
           value = 0,
-          payload = ByteString.empty
+          payload = does match
+            case Does.Writes(value) => UInt256(value).bytes
+            case _                  => ByteString.empty
         ),
         SenderKeyPair,
         None
@@ -317,7 +451,13 @@ object SideBranchHoleSpec:
         case Left(error) => throw new IllegalStateException(s"block ${template.number} could not be sealed: $error")
 
   /** The node under test, over what `from` holds: a fresh datadir, or another node's, as after a restart. */
-  final class Node(from: EphemDataSource) extends Host(from) with TestSyncConfig:
+  final class Node(from: EphemDataSource, redownloads: Boolean = true) extends Host(from) with TestSyncConfig:
+    override lazy val syncConfig: com.chipprbots.ethereum.utils.Config.SyncConfig =
+      defaultSyncConfig.copy(
+        redownloadMissingStateNodes = redownloads,
+        maxQueuedBlockNumberAhead = 100,
+        maxQueuedBlockNumberBehind = 100
+      )
 
     val escalated: mutable.ArrayBuffer[EscalationKind] = mutable.ArrayBuffer.empty
     lazy val feed: PowEscalationFeed = new PowEscalationFeed(
@@ -341,9 +481,11 @@ object SideBranchHoleSpec:
         .unsafeRunSync()(using IORuntime.global)
 
     /** The leaf of the slot every block reads goes from the disk, and from the cache of the rows with it. */
-    def loseTheReadSlot(): Hole =
+    def loseTheReadSlot(): Hole = lose(ReadSlot)
+
+    def lose(slot: UInt256): Hole =
       val owner = ByteString(kec256(Reader.bytes.toArray))
-      val read = HexPrefix.bytesToNibbles(kec256(ReadSlot.bytes.toArray))
+      val read = HexPrefix.bytesToNibbles(kec256(slot.bytes.toArray))
       val (key, node) = PathStateTestKit
         .allRows(rows)
         ._2
