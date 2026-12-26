@@ -1432,16 +1432,13 @@ class ChainDownloader private (
         case None =>
           storedChainFrom(range.start - 1) match
             case None => passOver(probe, "the stored chain has gone on far past the fork")
+            case Some(ours) if ours.head.hash != run.head.parentHash => probeDeeper(probe, range, run)
             case Some(ours) =>
-              HeaderForkProbe.shared(run, ours) match
-                case None => probeDeeper(probe, range, run)
-                case Some(count) =>
-                  val forkPoint = ours(count)
-                  blockchainReader.getChainWeightByHash(forkPoint.hash) match
-                    case None => passOver(probe, s"no chain weight is stored for ${forkPoint.idTag}")
-                    case Some(weight) =>
-                      val branch = HeaderForkProbe.Branch(forkPoint, Vector.empty, forkPoint, weight)
-                      extendBranch(probe, branch, run.drop(count))
+              blockchainReader.getChainWeightByHash(ours.head.hash) match
+                case None => passOver(probe, s"no chain weight is stored for ${ours.head.idTag}")
+                case Some(weight) =>
+                  val above = ours.tail.map(_.hash)
+                  extendBranch(probe, HeaderForkProbe.Branch(ours.head, Vector.empty, ours.head, weight, above), run)
 
   /** The run does not stand on the stored chain. Its seals are sampled, so that a peer cannot make a probe go on with
     * headers nobody mined.
@@ -1481,10 +1478,12 @@ class ChainDownloader private (
     */
   private def extendBranch(
       probe: HeaderForkProbe,
-      before: HeaderForkProbe.Branch,
-      run: IndexedSeq[BlockHeader]
+      joined: HeaderForkProbe.Branch,
+      answer: IndexedSeq[BlockHeader]
   ): Unit =
     val peer = probe.peer
+    // Above the target, the seals on the stored header there are what a check of the target asks for: all are checked.
+    val (before, run) = joined.past(answer, Option.when(probe.ofTheTarget)(targetBlock))
     val stored = tipHash.flatMap(h => blockchainReader.getChainWeightByHash(BlockHash(h))).getOrElse(ChainWeight.zero)
     val toBeat = adoptedWeight.fold(stored)(adopted => if adopted > stored then adopted else stored)
     // The highest block whose seal is checked whatever the branch weighs: what decides the header at the target.
@@ -1503,11 +1502,7 @@ class ChainDownloader private (
         endProbe(peer.id)
         rejectPeer(peer, reason, metricReason)
       case None =>
-        val branch = before.copy(
-          headers = before.headers ++ run,
-          tip = run.lastOption.getOrElse(before.tip),
-          weight = checked.weight
-        )
+        val branch = before.extended(run, checked.weight)
         val farEnough = branch.tip.number.value >= decidedAt
         if farEnough && probe.ofTheTarget && branch.forkPoint.number.value >= targetBlock then
           log.info(

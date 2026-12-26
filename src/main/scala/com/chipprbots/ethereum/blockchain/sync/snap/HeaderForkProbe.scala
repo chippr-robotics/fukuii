@@ -1,5 +1,6 @@
 package com.chipprbots.ethereum.blockchain.sync.snap
 
+import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.network.Peer
@@ -54,10 +55,15 @@ final private[snap] case class HeaderForkProbe(
     )
 
   /** The same probe from its first depth again, against `tip`: the peer's chain has changed. What it has used up of its
-    * limits stays used.
+    * limits stays used, and this costs a part of its requests: a chain does not change often in minutes.
     */
   def again: HeaderForkProbe =
-    copy(depthIndex = 0, next = HeaderForkProbe.startAt(tip, 0), branch = None)
+    copy(
+      depthIndex = 0,
+      next = HeaderForkProbe.startAt(tip, 0),
+      branch = None,
+      requests = requests + HeaderForkProbe.MaxRequests / 4
+    )
 
   /** Whether the peer has used up its time, a shorter one until its run has joined the downloaded chain, or its
     * requests.
@@ -85,15 +91,43 @@ private[snap] object HeaderForkProbe:
   /** How many sealed blocks above the target a peer has to show before its chain decides the header at the target. */
   val TargetConfirmations: Int = 16
 
-  /** The peer's headers above `forkPoint`, the highest block it shares with the downloaded chain: validated, with the
-    * chain weight at `tip`, the last of them (the fork point when there is none).
+  /** The peer's headers above `forkPoint`, the highest block known to be shared with the downloaded chain: validated,
+    * with the chain weight at `tip`, the last of them (the fork point when there is none).
+    *
+    * @param ours
+    *   the hashes of the downloaded chain above the fork point, in order, while the peer has shown no header of its own
     */
   final case class Branch(
       forkPoint: BlockHeader,
       headers: Vector[BlockHeader],
       tip: BlockHeader,
-      weight: ChainWeight
-  )
+      weight: ChainWeight,
+      ours: Vector[BlockHash]
+  ):
+    /** The branch with its fork point moved up past the headers of `run`, none above block `limit`, that are the
+      * downloaded chain's own, and the rest of `run`. Those are neither checked nor held again: otherwise a peer could
+      * have every seal of the stored chain checked at no cost to itself.
+      */
+    def past(run: IndexedSeq[BlockHeader], limit: Option[BigInt]): (Branch, IndexedSeq[BlockHeader]) =
+      val count = run.iterator
+        .zip(ours.iterator)
+        .takeWhile { case (header, own) => header.hash == own && limit.forall(header.number.value <= _) }
+        .size
+      if count == 0 then (this, run)
+      else
+        val (shared, rest) = run.splitAt(count)
+        val moved = copy(
+          forkPoint = shared.last,
+          tip = shared.last,
+          weight = shared.foldLeft(weight)(_.increase(_)),
+          ours = ours.drop(count)
+        )
+        (moved, rest)
+
+    /** The branch with `run` on top of it, whose headers have been checked and bring its weight to `newWeight`. */
+    def extended(run: IndexedSeq[BlockHeader], newWeight: ChainWeight): Branch =
+      if run.isEmpty then this
+      else copy(headers = headers ++ run, tip = run.last, weight = newWeight, ours = Vector.empty)
 
   def begin(peer: Peer, tip: BlockHeader, ofTheTarget: Boolean): HeaderForkProbe =
     HeaderForkProbe(peer, tip, 0, startAt(tip, 0), None, ofTheTarget)
@@ -105,12 +139,4 @@ private[snap] object HeaderForkProbe:
   def isRun(headers: IndexedSeq[BlockHeader], start: BigInt): Boolean =
     headers.nonEmpty && headers.indices.forall { i =>
       headers(i).number.value == start + i && (i == 0 || headers(i).parentHash == headers(i - 1).hash)
-    }
-
-  /** How many headers of `run` are the downloaded chain's own. `ours` is the downloaded chain from the block below the
-    * run up to its tip. None when the run does not stand on it: the two part further down.
-    */
-  def shared(run: IndexedSeq[BlockHeader], ours: IndexedSeq[BlockHeader]): Option[Int] =
-    Option.when(run.nonEmpty && ours.headOption.exists(_.hash == run.head.parentHash)) {
-      run.iterator.zip(ours.iterator.drop(1)).takeWhile { case (theirs, own) => theirs.hash == own.hash }.size
     }

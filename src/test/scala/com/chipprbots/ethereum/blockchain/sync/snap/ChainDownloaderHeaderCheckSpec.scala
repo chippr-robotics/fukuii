@@ -772,8 +772,19 @@ class ChainDownloaderHeaderCheckSpec
     )(implicit config: BlockchainConfig): Either[BlockHeaderError, BlockHeaderValid] =
       if header.nonce == unsealed then Left(BlockHeaderError.HeaderPoWError) else Right(BlockHeaderValid)
 
-  private def weighed: HeaderChainCheck =
-    new HeaderChainCheck.Validated(EasySeal, mordorConfig, sealSampleWindow = 16, random = _ => 0)
+  private def weighed: HeaderChainCheck = weighedBy(EasySeal)
+
+  private def weighedBy(validator: BlockHeaderValidatorSkeleton): HeaderChainCheck =
+    new HeaderChainCheck.Validated(validator, mordorConfig, sealSampleWindow = 16, random = _ => 0)
+
+  /** [[EasySeal]], recording the blocks whose seal was checked. */
+  final private class CountingSeal extends BlockHeaderValidatorSkeleton:
+    val checked = new java.util.concurrent.ConcurrentLinkedQueue[BigInt]
+    protected def validateEvenMore(
+        header: BlockHeader
+    )(implicit config: BlockchainConfig): Either[BlockHeaderError, BlockHeaderValid] =
+      checked.add(header.number.value)
+      Right(BlockHeaderValid)
 
   /** Blocks `above + 1` to `to` of another chain, which parts from the real one above block `above`: the same
     * difficulties, so that the longer of two chains is the heavier.
@@ -996,6 +1007,32 @@ class ChainDownloaderHeaderCheckSpec
     last.answer(real(53, 78))
     holdsTheRealChainTo(rig, 78)
     rig.blacklist.added shouldBe empty
+    testKit.stop(rig.downloader)
+  }
+
+  it should "not check the seals of headers it holds already, however few a peer sends at a time" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in {
+    val seals = new CountingSeal
+    val rig = new Rig(weighedBy(seals), BigInt(256), perRequest = 64, deferred = true, _ => ())
+    rig.nextRequest().answer(real(1, 63) ++ fork(63, 64))
+    eventually(rig.cursor shouldBe BigInt(64))
+    rig.nextRequest().answer(real(65, 128))
+    val joining = rig.nextRequest()
+    joining.from shouldBe BigInt(49)
+    seals.checked.clear()
+    joining.answer(real(49, 52))
+    val shared = rig.nextRequest()
+    shared.from shouldBe BigInt(53)
+    shared.answer(real(53, 60))
+    val own = rig.nextRequest()
+    own.from shouldBe BigInt(61)
+    import scala.jdk.CollectionConverters.*
+    seals.checked.asScala.toSeq shouldBe empty
+    own.answer(real(61, 124))
+    holdsTheRealChainTo(rig, 124)
+    seals.checked.asScala.min shouldBe BigInt(64) // the peer's own headers, and all that decide
     testKit.stop(rig.downloader)
   }
 
