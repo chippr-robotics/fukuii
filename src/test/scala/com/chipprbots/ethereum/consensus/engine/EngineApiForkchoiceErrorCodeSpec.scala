@@ -7,6 +7,7 @@ import cats.effect.unsafe.IORuntime
 
 import org.json4s.JsonAST.JArray
 import org.json4s.JsonAST.JInt
+import org.json4s.JsonAST.JNull
 import org.json4s.JsonAST.JObject
 import org.json4s.JsonAST.JString
 import org.json4s.JsonAST.JValue
@@ -233,6 +234,37 @@ class EngineApiForkchoiceErrorCodeSpec extends AnyWordSpec with Matchers:
       response.error.map(_.code) shouldBe Some(InvalidPayloadAttributes)
       blockchainReader.getBestBlockNumber shouldBe BigInt(1)
       blockchainReader.getBestBlock.map(_.header.hash) shouldBe Some(block1.header.hash)
+  }
+
+  // B-1216. go-ethereum answers a zero head hash INVALID before anything else (eth/catalyst/api.go, "Forkchoice
+  // requested update to zero hash"). Here it was an unknown head: SYNCING, and the zero hash became the head asked
+  // for, which the sync was told to fetch.
+  "engine_forkchoiceUpdated with a zero head hash" should {
+
+    "answer INVALID with nothing else, and not take it as the head asked for" taggedAs (UnitTest, ConsensusTest) in
+      new Setup:
+        Seq[(Int, Option[JObject])](1 -> None, 3 -> None, 3 -> Some(missingBeaconRoot)).foreach {
+          (version, attributes) =>
+            val response: JsonRpcResponse = fcu(version, zero32, payloadAttributes = attributes)
+            withClue(s"V$version, attributes=${attributes.isDefined}: ") {
+              response.error shouldBe None
+              response.result shouldBe Some(
+                JObject(
+                  "payloadStatus" -> JObject(
+                    "status" -> JString("INVALID"),
+                    "latestValidHash" -> JNull,
+                    "validationError" -> JNull
+                  ),
+                  "payloadId" -> JNull
+                )
+              )
+              forkChoiceManager.getRequestedHeadBlockHash shouldBe None
+              blockchainReader.getBestBlockNumber shouldBe BigInt(0)
+            }
+        }
+
+    "still refuse a later structure's field on V1 first" taggedAs (UnitTest, ConsensusTest) in new Setup:
+      fcu(1, zero32, payloadAttributes = Some(wellFormedV3)).error.map(_.code) shouldBe Some(-32602)
   }
 
   "engine_forkchoiceUpdated with attributes that pass the version check" should {

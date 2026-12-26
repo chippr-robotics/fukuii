@@ -1481,7 +1481,15 @@ class EngineApiService(
     // (applyForkChoiceState calls promoteToCanonicalHead, which would make the block canonical)
     val zeroHash = ForkChoiceManager.ZeroHash
 
-    if invalidBlocks.containsKey(forkChoiceState.headBlockHash) then
+    if forkChoiceState.headBlockHash == zeroHash then
+      // A head of 32 zero bytes names no block. INVALID with nothing else, before anything is looked at, as
+      // go-ethereum answers it (eth/catalyst/api.go: "Forkchoice requested update to zero hash", STATUS_INVALID);
+      // paris.md does not speak of it. It was an unknown head here: SYNCING, with the zero hash recorded as the head
+      // asked for and the sync told to fetch it (B-1216).
+      log.warn("[ENGINE-API] forkchoiceUpdated names a zero head hash: INVALID, nothing changed")
+      EngineApiMetrics.recordForkchoiceUpdated("INVALID")
+      IO.pure(Right(ForkchoiceUpdatedResponse(payloadStatus = PayloadStatusV1(Invalid))))
+    else if invalidBlocks.containsKey(forkChoiceState.headBlockHash) then
       val latestValid = Option(invalidBlocks.get(forkChoiceState.headBlockHash)).flatten
       EngineApiMetrics.recordForkchoiceUpdated("INVALID")
       // With no latest valid block known (the payload was refused on a parent that was never executed), the head is
@@ -1720,6 +1728,10 @@ class EngineApiService(
             // The head it names is a VALID ancestor of the canonical head, and the head was not moved back to it: the
             // next block was committed in place since it was looked at (T145), or the finalized block is
             // above it. Answered as the branch above answers one that is skipped. No payload is built.
+            // The manager recorded it as the head asked for before it refused. It is behind the chain the node is
+            // on, and import, a recovery and a not-executed payload's status all read the head asked for: it goes
+            // back to the head last followed, as in the two arms beside this one (B-1218).
+            forkChoiceManager.forgetRefused(forkChoiceState.headBlockHash)
             log.info(
               "[ENGINE-API] forkchoiceUpdated names #{} {}, an ancestor of the head #{}, not moved back to ({}): head " +
                 "kept, no payload built",

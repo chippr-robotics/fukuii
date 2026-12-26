@@ -4563,6 +4563,9 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       )
       on.holds(blocks(39).header, blocks.take(40))
       on.pathState.hasFailedClosed shouldBe false
+      // the head that was skipped is not left as the one asked for: import follows the head asked for, and this one
+      // is behind the chain the node is on (B-1218)
+      choices.getRequestedHeadBlockHash shouldBe Some(base.last.header.hash.value)
     }
 
   it should "go back while the next payload is executed, which is followed after" taggedAs
