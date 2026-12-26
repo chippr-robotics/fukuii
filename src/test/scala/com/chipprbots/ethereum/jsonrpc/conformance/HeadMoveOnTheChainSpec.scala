@@ -4583,29 +4583,31 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       on.holds(blocks(39).header, blocks.take(40))
     }
 
+  // The depth is that of the move, not of the look before it: block 5 is 28 below the head when the fork choice is
+  // looked at, and 33 below once another fork choice has taken the head up to block 38 just before the move. Until
+  // B-1208 this test never reached its race: the head had not been set by a fork choice, so both of its calls were
+  // answered at the first look (beacon).
   it should "be held to 32 blocks of the move itself, when the head goes up just before it" taggedAs
     (UnitTest, ConsensusTest) in {
+      val raced = new java.util.concurrent.atomic.AtomicBoolean(false)
       val proposing = new Proposing(writing =
         on =>
-          racingAt(on, 2) {
+          // the third move: after the two below, which put the head on block 33 by fork choices
+          racingAt(on, 3) {
             val up = blocks(38).header.hash.value
             new ForkChoiceManager(on.reader, on.writer)
               .applyForkChoiceState(
                 ForkChoiceState(up, ForkChoiceManager.ZeroHash, ForkChoiceManager.ZeroHash)
               ) shouldBe
               Right(())
+            raced.set(true)
           }
       )
       import proposing.*
-      // the head went up to block 38 just before the move: block 33 is an ancestor it is not moved back to (skipped)
-      choose(base(33)) shouldBe Right(
-        ForkchoiceUpdatedResponse(
-          PayloadStatusV1(PayloadStatus.Valid, Some(base(33).header.hash.value)),
-          None,
-          updateSkipped = true
-        )
-      )
+      followed(base.last)
+      followed(base(33))
       choose(base(5)) shouldBe Left(EngineApiService.TooDeepReorgPrefix + "reorg depth 33 exceeds limit 32")
+      raced.get shouldBe true
       on.holds(base.last.header, base)
     }
 

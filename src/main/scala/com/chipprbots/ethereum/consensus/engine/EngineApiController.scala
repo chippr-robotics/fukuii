@@ -322,9 +322,13 @@ class EngineApiController(
               // malformed object and -38005 were answered with nothing applied.
               //
               // A head the service skipped (a VALID ancestor of the canonical head, not moved back to) is VALID with
-              // a null payloadId and no error: nothing was applied and no build begins, so there is nothing the
-              // attributes are for (paris.md point 2; point 8 allows -38003 only once the state "has been applied
-              // successfully"; go-ethereum returns `valid(nil)` there before it verifies the attributes; B-1208).
+              // a null payloadId and no error: the fork choice state was not applied and no build begins, so there
+              // is nothing the attributes are for (B-1208). paris.md point 2 says so for an ancestor of the latest
+              // known finalized block, and go-ethereum returns `valid(nil)` for it before it verifies the
+              // attributes; point 8 allows -38003 only once the state "has been applied successfully". The other
+              // skips are this node's own (a head an import has taken past the last fork choice, one a commit in
+              // place overtook, every ancestor on the hash layout; go-ethereum's nearest is `!Synced()`), and are
+              // answered the same: point 9 lets a client answer VALID with no payload there.
               case Left((code, msg)) if EngineApiController.appliesStateFirst(version, code) =>
                 engineApiService.forkchoiceUpdated(fcs, None).map {
                   case Right(response)

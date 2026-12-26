@@ -86,9 +86,10 @@ case class PayloadStatusV1(
 case class ForkchoiceUpdatedResponse(
     payloadStatus: PayloadStatusV1,
     payloadId: Option[ByteString] = None,
-    // The head named is a VALID ancestor of the canonical head and the head was not moved back to it (paris.md
-    // engine_forkchoiceUpdatedV1 point 2): nothing was applied, and no payload build begins. For the controller only,
-    // which then does not judge the payload attributes (B-1208); it is not part of the JSON answer.
+    // The head named is a VALID ancestor of the canonical head and the head was not moved back to it (below the
+    // finalized block, paris.md engine_forkchoiceUpdatedV1 point 2; the service has skips of its own too): the fork
+    // choice state was not applied, and no payload build begins. For the controller only, which then does not judge
+    // the payload attributes (B-1208); it is not part of the JSON answer.
     updateSkipped: Boolean = false
 )
 

@@ -1488,9 +1488,10 @@ class EngineApiService(
       // not taken back from a catch-up that was on its way to this block. That is left as it is, on purpose (B-1209):
       // this call updates nothing (paris.md: the state is not updated on a failed validation), the head stands on an
       // executed, valid block, and the next fork choice to a valid head moves it; go-ethereum's checkInvalidAncestor
-      // does not touch the head either. If the catch-up reaches the block, import records its real ancestor, "not
-      // known" gives way to it, and the recovery takes the head back itself. Do not use the followed head alone here:
-      // without the check that the head is on that chain it would pull the head off a branch the import follows.
+      // does not touch the head either. A catch-up that executes up to the block and finds it invalid records its
+      // ancestor through the recovery's sink ("not known" gives way to it), and takes the head back only when the
+      // followed head is above that ancestor or off its chain. Do not use the followed head alone here: without the
+      // check that the head is on that chain it would pull the head off a branch the import follows.
       IO.blocking(latestValid.foreach(backFromInvalid(forkChoiceState.headBlockHash, _)))
         .as(
           Right(
@@ -2453,9 +2454,10 @@ class EngineApiService(
     * @param transactions
     *   exactly the transactions to include, in order. Caller does the mempool selection.
     * @param gasLimit
-    *   the child header's gasLimit. Both callers take it from [[proposerGasLimit]]: a step from the parent's (scaled
-    *   once at the block that activates the fee market) toward the target, which is the attributes' `targetGasLimit` or
-    *   the node's gas ceiling.
+    *   the child header's gasLimit. The callers take it from [[proposerGasLimit]]: a step from the parent's (scaled
+    *   once at the block that activates the fee market) toward a target, which for the engine's builds is the
+    *   attributes' `targetGasLimit` or the node's gas ceiling, and for the testing namespace the attributes' or its own
+    *   configured target.
     * @param strict
     *   true -> a failed transaction aborts the build with Left (the `testing_*` namespace: execution-apis says an
     *   unapplicable transaction MUST be a JSON-RPC error). false -> `engine_forkchoiceUpdated`: a transaction that
