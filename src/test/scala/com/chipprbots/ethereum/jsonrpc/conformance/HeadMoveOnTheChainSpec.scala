@@ -837,7 +837,11 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
             .forkchoiceUpdated(looked, attributes)
             .unsafeRunSync()(using cats.effect.unsafe.IORuntime.global)
           answer shouldBe Right(
-            ForkchoiceUpdatedResponse(PayloadStatusV1(PayloadStatus.Valid, Some(looked.headBlockHash)), None)
+            ForkchoiceUpdatedResponse(
+              PayloadStatusV1(PayloadStatus.Valid, Some(looked.headBlockHash)),
+              None,
+              updateSkipped = true
+            )
           )
           on.holds(chain(3).header, chain)
           committing.getHeadBlockHash shouldBe None
@@ -4177,6 +4181,7 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       engine
         .forkchoiceUpdated(ForkChoiceState(head.header.hash.value, finalized, finalized), attributes)
         .unsafeRunSync()
+    // a head the node moves to, or is on: the update was applied, so `updateSkipped` is false (B-1208)
     def followed(head: Block, finalized: ByteString = ForkChoiceManager.ZeroHash): Unit =
       choose(head, finalized) shouldBe Right(
         ForkchoiceUpdatedResponse(PayloadStatusV1(PayloadStatus.Valid, Some(head.header.hash.value)), None)
@@ -4304,7 +4309,11 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       val before = on.everything
       Seq(None, Some(insteadOf(finalized))).foreach { attributes =>
         choose(base.last, finalized = base.head.header.hash.value, attributes) shouldBe Right(
-          ForkchoiceUpdatedResponse(PayloadStatusV1(PayloadStatus.Valid, Some(base.last.header.hash.value)), None)
+          ForkchoiceUpdatedResponse(
+            PayloadStatusV1(PayloadStatus.Valid, Some(base.last.header.hash.value)),
+            None,
+            updateSkipped = true
+          )
         )
       }
       on.everything shouldBe before
@@ -4407,7 +4416,11 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       val before = on.everything
       Seq(base(37), base.last).foreach { head =>
         choose(head, attributes = Some(insteadOf(blocks(39)))) shouldBe Right(
-          ForkchoiceUpdatedResponse(PayloadStatusV1(PayloadStatus.Valid, Some(head.header.hash.value)), None)
+          ForkchoiceUpdatedResponse(
+            PayloadStatusV1(PayloadStatus.Valid, Some(head.header.hash.value)),
+            None,
+            updateSkipped = true
+          )
         )
         on.everything shouldBe before
       }
@@ -4542,7 +4555,11 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       import proposing.*
       followed(base.last)
       choose(base(36), attributes = Some(insteadOf(base(37)))) shouldBe Right(
-        ForkchoiceUpdatedResponse(PayloadStatusV1(PayloadStatus.Valid, Some(base(36).header.hash.value)), None)
+        ForkchoiceUpdatedResponse(
+          PayloadStatusV1(PayloadStatus.Valid, Some(base(36).header.hash.value)),
+          None,
+          updateSkipped = true
+        )
       )
       on.holds(blocks(39).header, blocks.take(40))
       on.pathState.hasFailedClosed shouldBe false
@@ -4580,7 +4597,14 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
           }
       )
       import proposing.*
-      followed(base(33))
+      // the head went up to block 38 just before the move: block 33 is an ancestor it is not moved back to (skipped)
+      choose(base(33)) shouldBe Right(
+        ForkchoiceUpdatedResponse(
+          PayloadStatusV1(PayloadStatus.Valid, Some(base(33).header.hash.value)),
+          None,
+          updateSkipped = true
+        )
+      )
       choose(base(5)) shouldBe Left(EngineApiService.TooDeepReorgPrefix + "reorg depth 33 exceeds limit 32")
       on.holds(base.last.header, base)
     }

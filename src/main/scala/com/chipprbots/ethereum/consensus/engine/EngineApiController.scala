@@ -320,9 +320,15 @@ class EngineApiController(
               // (go-ethereum verifies the fork with the attributes; EEST tests/reorg/test_payload_building_reorg.py
               // sends V3 at an Amsterdam timestamp and expects -38005 with the head moved). Until B-1206 a
               // malformed object and -38005 were answered with nothing applied.
+              //
+              // A head the service skipped (a VALID ancestor of the canonical head, not moved back to) is VALID with
+              // a null payloadId and no error: nothing was applied and no build begins, so there is nothing the
+              // attributes are for (paris.md point 2; point 8 allows -38003 only once the state "has been applied
+              // successfully"; go-ethereum returns `valid(nil)` there before it verifies the attributes; B-1208).
               case Left((code, msg)) if EngineApiController.appliesStateFirst(version, code) =>
                 engineApiService.forkchoiceUpdated(fcs, None).map {
-                  case Right(response) if response.payloadStatus.status == PayloadStatus.Valid =>
+                  case Right(response)
+                      if response.payloadStatus.status == PayloadStatus.Valid && !response.updateSkipped =>
                     JsonRpcResponse("2.0", None, Some(JsonRpcError(code, msg, None)), reqId(request))
                   case outcome => forkchoiceUpdatedResponse(outcome, request)
                 }
@@ -888,7 +894,11 @@ object EngineApiController:
     * that names the field; each caller answers with its own code.
     *
     * @param amsterdamFields
-    *   whether `slotNumber` and `targetGasLimit` (PayloadAttributesV4) are read; when not, they are ignored
+    *   whether `slotNumber` and `targetGasLimit` (PayloadAttributesV4) are read. When not (V1 to V3), they are ignored
+    *   whatever they hold, a malformed value too: the two fields belong to PayloadAttributesV4 alone (amsterdam.md), so
+    *   on an earlier method they are not part of the structure. go-ethereum differs for a malformed value only: it
+    *   decodes one struct for every version and answers -32602 with nothing applied, which here would contradict the
+    *   order of B-1206 (B-1207: left as it is, on purpose).
     */
   private[ethereum] def strictPayloadAttributes(
       fields: Map[String, JValue],

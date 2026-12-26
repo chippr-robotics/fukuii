@@ -1484,6 +1484,13 @@ class EngineApiService(
     if invalidBlocks.containsKey(forkChoiceState.headBlockHash) then
       val latestValid = Option(invalidBlocks.get(forkChoiceState.headBlockHash)).flatten
       EngineApiMetrics.recordForkchoiceUpdated("INVALID")
+      // With no latest valid block known (the payload was refused on a parent that was never executed), the head is
+      // not taken back from a catch-up that was on its way to this block. That is left as it is, on purpose (B-1209):
+      // this call updates nothing (paris.md: the state is not updated on a failed validation), the head stands on an
+      // executed, valid block, and the next fork choice to a valid head moves it; go-ethereum's checkInvalidAncestor
+      // does not touch the head either. If the catch-up reaches the block, import records its real ancestor, "not
+      // known" gives way to it, and the recovery takes the head back itself. Do not use the followed head alone here:
+      // without the check that the head is on that chain it would pull the head off a branch the import follows.
       IO.blocking(latestValid.foreach(backFromInvalid(forkChoiceState.headBlockHash, _)))
         .as(
           Right(
@@ -1604,7 +1611,8 @@ class EngineApiService(
           Right(
             ForkchoiceUpdatedResponse(
               payloadStatus = PayloadStatusV1(Valid, latestValidHash = Some(forkChoiceState.headBlockHash)),
-              payloadId = None
+              payloadId = None,
+              updateSkipped = true
             )
           )
         )
@@ -1725,7 +1733,8 @@ class EngineApiService(
               Right(
                 ForkchoiceUpdatedResponse(
                   payloadStatus = PayloadStatusV1(Valid, latestValidHash = Some(forkChoiceState.headBlockHash)),
-                  payloadId = None
+                  payloadId = None,
+                  updateSkipped = true
                 )
               )
             )
@@ -2444,8 +2453,9 @@ class EngineApiService(
     * @param transactions
     *   exactly the transactions to include, in order. Caller does the mempool selection.
     * @param gasLimit
-    *   the child header's gasLimit. Caller's policy: the engine path keeps the parent's (modulo the one-shot EIP-1559
-    *   elasticity scale at London activation), the testing path converges toward the configured target.
+    *   the child header's gasLimit. Both callers take it from [[proposerGasLimit]]: a step from the parent's (scaled
+    *   once at the block that activates the fee market) toward the target, which is the attributes' `targetGasLimit` or
+    *   the node's gas ceiling.
     * @param strict
     *   true -> a failed transaction aborts the build with Left (the `testing_*` namespace: execution-apis says an
     *   unapplicable transaction MUST be a JSON-RPC error). false -> `engine_forkchoiceUpdated`: a transaction that

@@ -384,7 +384,7 @@ class EngineApiForkchoiceUpdatedV4Spec extends AnyWordSpec with Matchers:
       UnitTest,
       ConsensusTest
     ) in new Fixture:
-      // Also what testing_buildBlockV1 gets at Amsterdam: its attributes decoder reads no slotNumber.
+      // Also what testing_buildBlockV1 gets at Amsterdam when its attributes carry no slotNumber.
       Seq(true, false).foreach { strict =>
         withClue(s"strict=$strict: ") {
           service.buildBlockOnParent(
