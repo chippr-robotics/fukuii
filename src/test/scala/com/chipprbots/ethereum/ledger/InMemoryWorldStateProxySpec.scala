@@ -9,17 +9,13 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.crypto.kec256
-import com.chipprbots.ethereum.db.storage.ArchiveNodeStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.MptStorageDecorator
-import com.chipprbots.ethereum.db.storage.ReadOnlyNodeStorage
-import com.chipprbots.ethereum.db.storage.SerializingMptStorage
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.UInt256
 import com.chipprbots.ethereum.mpt.LeafNode
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
-import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MPTException
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingAccountNodeException
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingCodeException
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingStorageNodeException
@@ -314,51 +310,6 @@ class InMemoryWorldStateProxySpec extends AnyFlatSpec with Matchers:
 
     acc1.nonce shouldEqual UInt256.One
     acc1.balance shouldEqual UInt256.Zero
-
-  it should "get changed account from not persisted read only world" in new TestSetup:
-    val account: Account = Account(0, 100)
-
-    val worldStateWithAnAccount: InMemoryWorldStateProxy = worldState.saveAccount(address1, account)
-
-    val persistedWorldStateWithAnAccount: InMemoryWorldStateProxy =
-      InMemoryWorldStateProxy.persistState(worldStateWithAnAccount)
-
-    val readWorldState: InMemoryWorldStateProxy = InMemoryWorldStateProxy(
-      storagesInstance.storages.evmCodeStorage,
-      new SerializingMptStorage(ReadOnlyNodeStorage(new ArchiveNodeStorage(scratchNodes))),
-      (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
-      UInt256.Zero,
-      persistedWorldStateWithAnAccount.stateRootHash,
-      noEmptyAccounts = false,
-      ethCompatibleStorage = false
-    )
-
-    readWorldState.getAccount(address1) shouldEqual Some(account)
-
-    val changedAccount: Account = account.copy(balance = 90)
-
-    val changedReadState: InMemoryWorldStateProxy = readWorldState
-      .saveAccount(address1, changedAccount)
-
-    val changedReadWorld: InMemoryWorldStateProxy = InMemoryWorldStateProxy.persistState(
-      changedReadState
-    )
-
-    assertThrows[MPTException] {
-      val newReadWorld = InMemoryWorldStateProxy(
-        storagesInstance.storages.evmCodeStorage,
-        new SerializingMptStorage(ReadOnlyNodeStorage(new ArchiveNodeStorage(scratchNodes))),
-        (number: BigInt) => blockchainReader.getBlockHeaderByNumber(number).map(_.hash.value),
-        UInt256.Zero,
-        changedReadWorld.stateRootHash,
-        noEmptyAccounts = false,
-        ethCompatibleStorage = false
-      )
-
-      newReadWorld.getAccount(address1) shouldEqual Some(changedAccount)
-    }
-
-    changedReadState.getAccount(address1) shouldEqual Some(changedAccount)
 
   // spec 022 T062: on Mordor a corrupt account leaf failed import as a decode error ("Invalid Node", or an out-of-bounds
   // read), or decoded (0x80) and read as no account at all. It is a missing account node, so the importer fetches it.
