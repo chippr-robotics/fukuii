@@ -50,7 +50,6 @@ ls src/main/scala/com/chipprbots/ethereum/db/
 ```
 db/
 ├── dataSource/   RocksDbDataSource, EphemDataSource, DataSourceBatchUpdate, RocksDbCacheMetrics
-├── cache/        LruCache, MapCache, AppCaches
 ├── components/   storage wiring
 └── storage/      typed stores: BlockHeaders/BlockBodies/Receipt/ChainWeight/AppState,
     │             MptStorage, StateStorage, NodeStorage, EvmCodeStorage, StateLayoutGuard, …
