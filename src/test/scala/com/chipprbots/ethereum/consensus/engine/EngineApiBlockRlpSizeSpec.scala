@@ -12,9 +12,8 @@ import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
-import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.consensus.mining.Protocol
@@ -101,7 +100,7 @@ class EngineApiBlockRlpSizeSpec extends AnyWordSpec with Matchers:
     * Prague block without them is invalid).
     */
   private class Chain(onTheHashLayout: Boolean = false):
-    private val env: Env = if onTheHashLayout then new Env with EphemOnTheHashLayout else new Env
+    private val env: Env = if onTheHashLayout then new Env with EveryStateReadable else new Env
     import env.{
       blockQueue,
       blockchain,
@@ -122,9 +121,8 @@ class EngineApiBlockRlpSizeSpec extends AnyWordSpec with Matchers:
     private def predeploy(code: ByteString) =
       GenesisAccount(None, UInt256.Zero, Some(code), Some(UInt256(1)), None)
 
-    GenesisDataLoader
-      .over(blockchainReader, blockchainWriter, storagesInstance.storages)
-      .loadGenesisData(
+    env.loadGenesisWith(
+      _.loadGenesisData(
         GenesisData(
           nonce = ByteString(new Array[Byte](8)),
           mixHash = Some(zero32),
@@ -142,8 +140,8 @@ class EngineApiBlockRlpSizeSpec extends AnyWordSpec with Matchers:
           excessBlobGas = Some("0x0"),
           blobGasUsed = Some("0x0")
         )
-      )
-      .get
+      ).get
+    )
     scratchTheHeldState()
 
     val genesis: BlockHeader = blockchainReader.getBlockHeaderByNumber(0).get
