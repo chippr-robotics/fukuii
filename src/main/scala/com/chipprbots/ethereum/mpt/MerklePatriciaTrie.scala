@@ -26,10 +26,12 @@ object MerklePatriciaTrie:
 
   class MPTException(val message: String) extends RuntimeException(message)
 
-  /** Marks a missing node that names no position, on purpose: it was read through a state with layers over the rows,
-    * where the row at its position is another state's and a fetch for that position is written to the anchor's row
-    * (spec 018 C5b, beacon). The trie's traversal leaves it unlocated, as every consumer that sets a location does
-    * ([[located]]); a consumer that rewraps one keeps the mark ([[ledger.InMemoryWorldStateProxy]]).
+  /** Marks a missing node that names no position, on purpose: it was read through the state history, or through layers
+    * over rows that are not, or are no longer, those of the state the layers stand on. The row at its position may then
+    * be another state's, and a fetch for that position is written to the anchor's row (spec 018 C5b, beacon; which
+    * layered view does name one: `StateView.placesAHole`, B-1184). The trie's traversal leaves it unlocated, as every
+    * consumer that sets a location does ([[located]]); a consumer that rewraps one keeps the mark
+    * ([[ledger.InMemoryWorldStateProxy]]).
     */
   trait Unplaced
 

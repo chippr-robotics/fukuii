@@ -379,6 +379,27 @@ final class StateView private[pathstate] (
     */
   def diskHalfAtRestNow: Boolean = clock.epoch == createdAt && clock.anchor.contains(base)
 
+  /** Whether a position this view found no row at, and that nothing it reads through answers for, may be said as the
+    * place of a missing node, to be fetched and written to the row there (B-1184). Asked '''after''' the row was read.
+    *
+    * '''The rule.''' What is written is the anchor's row, so the node must be the one the ''anchor's'' root names
+    * there. On the view of the rows alone it is. Through forward layers, a reverse index, or both, it is when two
+    * things hold:
+    *   - none of them has the position. A layer holds every position its block changed and the index every position the
+    *     blocks after `to` changed, so this state then holds there what [[base]]'s does, and a node this state names
+    *     there is the node the base names there;
+    *   - the base is the anchor and nothing has moved since the view was made ([[diskHalfAtRestNow]]), so the row that
+    *     was read is the base's, and it is the base's node that is missing.
+    *
+    * Where the disk has moved the row may be another state's by now, and the fault names no place: a view made again
+    * says it anew. Never on a view of the state history ([[PastState]]), whose faults are its own. A layer or an index
+    * that says "no row" where a node is named is no missing node at all but a [[LayerInconsistent]].
+    *
+    * It decides whether a node is asked for. Whether it is written is judged again when it arrives, under the state
+    * lock, from the anchor as it is then ([[PathStateStorage.repairNodeAt]]).
+    */
+  private[pathstate] def placesAHole: Boolean = past.isEmpty && (!layered || diskHalfAtRestNow)
+
   /** The epoch right now, for a fault that reports how far the disk has moved on. */
   def epochNow: Long = clock.epoch
 

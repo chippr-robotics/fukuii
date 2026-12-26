@@ -13,7 +13,7 @@ import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.defaultByteArraySerializab
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** Where a missing node says it is (spec 018 C5b): the trie's traversal puts the position of the node on a fault,
-  * except on one that was thrown [[Unplaced]], by a view with layers over the rows, which has no row to name.
+  * except on one that was thrown [[Unplaced]], by a view whose rows are not the anchor's, which has no row to name.
   */
 class MissingNodeLocationSpec extends AnyFlatSpec with Matchers:
 
