@@ -6,6 +6,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.crypto.kec256
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.RepairOutcome
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.Unplaced
@@ -35,6 +36,17 @@ class LayeredHolePlacementSpec extends AnyFlatSpec with Matchers with LayerChain
 
   private def repair(chain: Chain, position: PositionKey, node: ByteString): RepairOutcome =
     chain.state.repairNodeAt(position, ByteString(kec256(node.toArray)), node.toArray)
+
+  /** A source that does something once, just after the row of a key was read. */
+  final private class MovesAfterARead extends EphemDataSource(Map.empty):
+    @volatile var after: Option[(Array[Byte], () => Unit)] = None
+    override def getOptimized(namespace: IndexedSeq[Byte], key: Array[Byte]): Option[Array[Byte]] =
+      val row = super.getOptimized(namespace, key)
+      after.filter((of, _) => java.util.Arrays.equals(of, key)).foreach { (_, move) =>
+        after = None
+        move()
+      }
+      row
 
   private val touches: Seq[Seq[Tx]] =
     Seq(Seq(account(dave, 8, 8), slots(alice, 1 -> 5)), Seq(account(dave, 9, 9), slots(alice, 2 -> 6)))
@@ -115,6 +127,88 @@ class LayeredHolePlacementSpec extends AnyFlatSpec with Matchers with LayerChain
       chain.rows.read(position) shouldBe None
       chain.disk shouldBe chain.rowsOf(other.ref.stateRoot)
     }
+
+  it should "not be written over the node a later head has at its position" taggedAs (UnitTest, ConsensusTest) in {
+    val chain = new Chain()
+    val b = chain.on(chain.first)(touches(0)*)
+    b.layered()
+    val (position, node) = untouchedRow(chain)
+    lose(chain, position)
+    holeOf(chain.state.view(b.ref), position, node).location shouldBe Some(position.hp)
+    // the audit fills it, and then the head rewrites every slot of that trie: the fetched node comes too late
+    repair(chain, position, node) shouldBe RepairOutcome.Written
+    val other = chain.on(chain.first)(slots(carol, otherSlots.map((key, _) => key -> 99)*))
+    other.inPlace()
+    val now = chain.rows.read(position).map(ByteString(_))
+    now should not be Some(node)
+    repair(chain, position, node) shouldBe RepairOutcome.NotReached
+    chain.rows.read(position).map(ByteString(_)) shouldBe now
+    chain.disk shouldBe chain.rowsOf(other.ref.stateRoot)
+  }
+
+  it should "name none when the disk moves between the read of the row and the answer" taggedAs UnitTest in {
+    val source = new MovesAfterARead
+    val chain = new Chain(source = source, nodeCache = None)
+    val b = chain.on(chain.first)(touches(0)*)
+    b.layered()
+    val c = chain.on(b.ref)(touches(1)*)
+    c.layered()
+    val (position, node) = untouchedRow(chain)
+    lose(chain, position)
+    val view = chain.state.view(c.ref)
+    source.after = Some(position.rowKey -> (() => chain.promote(b.ref): Unit))
+    val hole = holeOf(view, position, node)
+    source.after shouldBe None
+    chain.state.anchor shouldBe Some(b.ref)
+    hole shouldBe a[Unplaced]
+    hole.location shouldBe None
+  }
+
+  "The hole of a trie that was replaced whole" should "be none of the states before, and be placed for the state that has the new trie" taggedAs
+    (UnitTest, ConsensusTest) in {
+      val chain = new Chain()
+      val gone = chain.on(chain.first)(delete(bob))
+      gone.inPlace()
+      val again = chain.on(gone.ref)(slots(bob, (1 to 30).map(i => i -> (i + 7))*))
+      again.inPlace()
+      val fork = chain.onAny(chain.first)(account(dave, 77, 77))
+      fork.layered()
+      // every row of the new trie is lost, those at positions the old trie had too
+      val rows = chain
+        .rowsOf(again.ref, owner(bob))
+        .map((key, node) => PositionKey(Some(owner(bob)), key.drop(PositionKey.OwnerLength)) -> node)
+      rows.keySet.exists(at => chain.rowsOf(chain.first, owner(bob)).contains(owner(bob) ++ at.hp)) shouldBe true
+      rows.keys.foreach(lose(chain, _))
+      // through the reverse index the old trie is read whole, at the same positions
+      chain.readThrough(PathMptStorage.readOnly(chain.state.viewOf(chain.first)), chain.first)
+      chain.readThrough(PathMptStorage.readOnly(chain.state.viewOf(fork.ref)), fork.ref)
+      rows.foreach { (position, node) =>
+        a[LayerInconsistent] should be thrownBy PathMptStorage
+          .readOnly(chain.state.viewOf(fork.ref))
+          .forOwner(position.owner)
+          .getAt(position.path, kec256(node.toArray))
+        chain.rows.read(position) shouldBe None
+      }
+      // a layer on the state that has the new trie, which does not touch it
+      val on = chain.on(again.ref)(account(dave, 5, 5))
+      on.layered()
+      rows.foreach((position, node) =>
+        holeOf(chain.state.view(on.ref), position, node).location shouldBe Some(position.hp)
+      )
+    }
+
+  it should "be none of a state whose forward layers replace the trie" taggedAs (UnitTest, ConsensusTest) in {
+    val chain = new Chain()
+    val gone = chain.on(chain.first)(delete(bob))
+    gone.layered()
+    val again = chain.on(gone.ref)(slots(bob, (1 to 30).map(i => i -> (i + 7))*))
+    again.layered()
+    chain
+      .rowsOf(chain.first, owner(bob))
+      .keys
+      .foreach(key => lose(chain, PositionKey(Some(owner(bob)), key.drop(PositionKey.OwnerLength))))
+    chain.readThrough(chain.state.readOnly(again.ref), again.ref)
+  }
 
   "A node a forward layer should leave and does not" should "be no missing node: nothing to fetch, nothing to write" taggedAs
     (UnitTest, ConsensusTest) in {
