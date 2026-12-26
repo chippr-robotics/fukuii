@@ -78,6 +78,26 @@ class SideBranchHoleSpec extends AnyFlatSpec with Matchers:
     node.holds(oracle, side.last)
     node.feed.refusedWeight shouldBe None
 
+  // The blocks the branch stands on were executed before the hole was there, and are not executed again: the block that
+  // meets it reads through their forward layers
+  it should "do so where the hole is met through the forward layers of side blocks kept from before" taggedAs (
+    UnitTest,
+    ConsensusTest
+  ) in new Case:
+    val stands: List[Block] = side.take(2)
+    node.evaluate(stands :+ oracle.invalidChild(stands.last)) shouldBe a[BlockImportFailed]
+    node.bestHash shouldBe chain.last.hash
+    stands.foreach(block => node.keepsALayerOf(block) shouldBe true)
+
+    val hole: Hole = node.loseTheReadSlot()
+    val tip: List[Block] = side.drop(2)
+    asksFor(node.evaluate(tip), hole)
+    stands.foreach(block => node.keepsALayerOf(block) shouldBe true)
+    node.bestHash shouldBe chain.last.hash
+    node.repair(hole) shouldBe RepairOutcome.Written
+    node.evaluate(tip) shouldBe a[ChainReorganised]
+    node.holds(oracle, side.last)
+
   // A restart loses the executed blocks kept in memory: those the branch stands on are executed again, and a hole met
   // there is this disk's. Taken for a block that fails now and did not before, it dropped the branch until a restart.
   it should "do so where the hole is met by the side blocks it stands on, executed again after a restart" taggedAs (
@@ -310,6 +330,8 @@ object SideBranchHoleSpec:
     def source: EphemDataSource = storagesInstance.dataSource
     def pathState: PathStateStorage = storagesInstance.storages.pathStateStorage.get
     lazy val rows: PathNodeStorage = new PathNodeStorage(source)
+
+    def keepsALayerOf(block: Block): Boolean = pathState.holdsLayer(refOf(block.header))
 
     def bestHash: BlockHash = blockchainReader.getBestBlockHeader.get.hash
 
