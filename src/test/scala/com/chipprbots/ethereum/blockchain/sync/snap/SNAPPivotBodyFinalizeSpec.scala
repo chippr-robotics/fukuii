@@ -103,7 +103,6 @@ class SNAPPivotBodyFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFlat
           blockchainReader,
           blockchainWriter,
           appStateStorage,
-          storagesInstance.storages.stateStorage,
           storagesInstance.storages.evmCodeStorage,
           storagesInstance.storages.flatSlotStorage,
           networkPeerManager.ref.toTyped[NetworkPeerManagerActor.Command],

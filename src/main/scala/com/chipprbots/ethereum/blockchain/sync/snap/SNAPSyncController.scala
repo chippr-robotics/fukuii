@@ -57,7 +57,6 @@ import com.chipprbots.ethereum.db.storage.PathHandoffSample
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.SyncHandoff
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainReader
@@ -75,7 +74,6 @@ private class SNAPSyncControllerImpl(
     val blockchainReader: BlockchainReader,
     val blockchainWriter: BlockchainWriter,
     val appStateStorage: AppStateStorage,
-    val stateStorage: StateStorage,
     val evmCodeStorage: EvmCodeStorage,
     val flatSlotStorage: FlatSlotStorage,
     val networkPeerManager: TypedActorRef[com.chipprbots.ethereum.network.NetworkPeerManagerActor.Command],
@@ -236,7 +234,6 @@ private class SNAPSyncControllerImpl(
   // only stores the references.
   val stateIngest: StateIngest = StateIngest(
     appStateStorage,
-    stateStorage,
     flatSlotStorage,
     pathNodeStorageOpt,
     evmCodeStorage,
@@ -1486,7 +1483,6 @@ object SNAPSyncController:
       blockchainReader: BlockchainReader,
       blockchainWriter: BlockchainWriter,
       appStateStorage: AppStateStorage,
-      stateStorage: StateStorage,
       evmCodeStorage: EvmCodeStorage,
       flatSlotStorage: FlatSlotStorage,
       networkPeerManager: TypedActorRef[com.chipprbots.ethereum.network.NetworkPeerManagerActor.Command],
@@ -1521,7 +1517,6 @@ object SNAPSyncController:
           blockchainReader,
           blockchainWriter,
           appStateStorage,
-          stateStorage,
           evmCodeStorage,
           flatSlotStorage,
           networkPeerManager,

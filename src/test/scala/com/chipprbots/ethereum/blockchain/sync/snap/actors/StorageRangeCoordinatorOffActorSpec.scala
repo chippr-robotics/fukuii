@@ -26,7 +26,6 @@ import com.chipprbots.ethereum.db.storage.FlatSlotStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.network.NetworkPeerManagerActor
@@ -105,7 +104,6 @@ class StorageRangeCoordinatorOffActorSpec extends ScalaTestWithActorTestKit() wi
   private def pathNodesIngest(store: PathNodeStorage, flatSlotStore: FlatSlotStorage): StateIngest =
     new StateIngest:
       def appState: AppStateStorage = notReached("appState")
-      def stateTries: StateStorage = notReached("stateTries")
       def flatSlots: FlatSlotStorage = flatSlotStore
       def pathNodes: Option[PathNodeStorage] = Some(store)
       def bytecode: EvmCodeStorage = notReached("bytecode")

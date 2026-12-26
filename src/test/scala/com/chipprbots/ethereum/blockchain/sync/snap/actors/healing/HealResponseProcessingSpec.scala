@@ -38,7 +38,6 @@ import com.chipprbots.ethereum.db.storage.FlatSlotStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
@@ -119,7 +118,6 @@ private class StubHealResponseProcessingState(
 
   val stateIngest: StateIngest = new StateIngest:
     def appState: AppStateStorage = notReached("appState")
-    def stateTries: StateStorage = notReached("stateTries")
     def flatSlots: FlatSlotStorage = notReached("flatSlots")
     def pathNodes: Option[PathNodeStorage] = pathStore
     def bytecode: EvmCodeStorage = codeStore.getOrElse(notReached("bytecode"))

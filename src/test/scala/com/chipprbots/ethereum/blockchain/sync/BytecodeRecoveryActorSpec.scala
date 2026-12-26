@@ -14,25 +14,17 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.sync.snap.SNAPSyncConfig
 import com.chipprbots.ethereum.blockchain.sync.snap.controller.StateIngest
-import com.chipprbots.ethereum.db.cache.LruCache
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.BfsQueueStorage
-import com.chipprbots.ethereum.db.storage.CachedReferenceCountedStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
-import com.chipprbots.ethereum.db.storage.HeapEntry
-import com.chipprbots.ethereum.db.storage.NodeStorage
-import com.chipprbots.ethereum.db.storage.NodeStorage.NodeHash
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
-import com.chipprbots.ethereum.db.storage.pruning.ArchivePruning
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.testing.Tags.*
-import com.chipprbots.ethereum.utils.Config
 
 /** Unit tests for BytecodeRecoveryActor covering all recovery paths. The actor downloads the gaps the combined scan
   * found; it has no scan of its own since B-217 (what the scan finds is `CombinedRecoveryScan*Spec`'s and
@@ -53,31 +45,20 @@ class BytecodeRecoveryActorSpec extends ScalaTestWithActorTestKit() with AnyFlat
   private def newConfig(abandonAfter: FiniteDuration = 10.minutes): SNAPSyncConfig =
     SNAPSyncConfig(storageRecoveryAbandonTimeout = abandonAfter)
 
-  private def newStorages(): (StateStorage, AppStateStorage, EvmCodeStorage) =
+  private def newStorages(): (AppStateStorage, EvmCodeStorage) =
     val ds = EphemDataSource()
-    val nodeStorage = new NodeStorage(ds)
     val appStateStorage = new AppStateStorage(ds)
     val evmCodeStorage = new EvmCodeStorage(ds)
-    val stateStorage = StateStorage(
-      ArchivePruning,
-      nodeStorage,
-      new LruCache[NodeHash, HeapEntry](
-        Config.inMemoryPruningNodeCacheConfig,
-        Some(CachedReferenceCountedStorage.saveOnlyNotificationHandler(nodeStorage))
-      )
-    )
-    (stateStorage, appStateStorage, evmCodeStorage)
+    (appStateStorage, evmCodeStorage)
 
   // The recovery actors take one `StateIngest` (spec 016 T060c, D-T060-2). They read only the stores below; any other
   // member fails loudly, so a test that reaches one is a change in what recovery reads.
   private def recoveryIngest(
-      stateStorage: StateStorage,
       appStateStorage: AppStateStorage,
       evmCodeStorage: EvmCodeStorage
   ): StateIngest =
     new StateIngest:
       def appState: AppStateStorage = appStateStorage
-      def stateTries: StateStorage = stateStorage
       def flatSlots: FlatSlotStorage = notReached("flatSlots")
       def pathNodes: Option[PathNodeStorage] = notReached("pathNodes")
       def bytecode: EvmCodeStorage = evmCodeStorage
@@ -99,12 +80,12 @@ class BytecodeRecoveryActorSpec extends ScalaTestWithActorTestKit() with AnyFlat
     ) in {
       val syncController = TestProbe("syncController_t1")
       val networkPeerManager = TestProbe("networkPeerManager_t1")
-      val (stateStorage, appStateStorage, evmCodeStorage) = newStorages()
+      val (appStateStorage, evmCodeStorage) = newStorages()
 
       val actor: TypedActorRef[BytecodeRecoveryActor.Command] = testKit
         .spawn(
           BytecodeRecoveryActor.testApply(
-            stateIngest = recoveryIngest(stateStorage, appStateStorage, evmCodeStorage),
+            stateIngest = recoveryIngest(appStateStorage, evmCodeStorage),
             networkPeerManager = networkPeerManager.ref,
             syncController = syncController.ref.toTyped[Any],
             snapSyncConfig = newConfig(),
@@ -127,12 +108,12 @@ class BytecodeRecoveryActorSpec extends ScalaTestWithActorTestKit() with AnyFlat
       val syncController = TestProbe("syncController_t2")
       val networkPeerManager = TestProbe("networkPeerManager_t2")
       val coordinatorProbe = TestProbe("coordinator_t2")
-      val (stateStorage, appStateStorage, evmCodeStorage) = newStorages()
+      val (appStateStorage, evmCodeStorage) = newStorages()
 
       val actor: TypedActorRef[BytecodeRecoveryActor.Command] = testKit
         .spawn(
           BytecodeRecoveryActor.testApply(
-            stateIngest = recoveryIngest(stateStorage, appStateStorage, evmCodeStorage),
+            stateIngest = recoveryIngest(appStateStorage, evmCodeStorage),
             networkPeerManager = networkPeerManager.ref,
             syncController = syncController.ref.toTyped[Any],
             snapSyncConfig = newConfig(),
@@ -165,13 +146,13 @@ class BytecodeRecoveryActorSpec extends ScalaTestWithActorTestKit() with AnyFlat
       val syncController = TestProbe("syncController_t3")
       val networkPeerManager = TestProbe("networkPeerManager_t3")
       val coordinatorProbe = TestProbe("coordinator_t3")
-      val (stateStorage, appStateStorage, evmCodeStorage) = newStorages()
+      val (appStateStorage, evmCodeStorage) = newStorages()
       val missingTen: Seq[ByteString] = (1 to 10).map(i => ByteString(Array.fill[Byte](32)(i.toByte)))
 
       val actor: TypedActorRef[BytecodeRecoveryActor.Command] = testKit
         .spawn(
           BytecodeRecoveryActor.testApply(
-            stateIngest = recoveryIngest(stateStorage, appStateStorage, evmCodeStorage),
+            stateIngest = recoveryIngest(appStateStorage, evmCodeStorage),
             networkPeerManager = networkPeerManager.ref,
             syncController = syncController.ref.toTyped[Any],
             snapSyncConfig = newConfig(),
@@ -217,12 +198,12 @@ class BytecodeRecoveryActorSpec extends ScalaTestWithActorTestKit() with AnyFlat
       val syncController = TestProbe("syncController_t4")
       val networkPeerManager = TestProbe("networkPeerManager_t4")
       val coordinatorProbe = TestProbe("coordinator_t4")
-      val (stateStorage, appStateStorage, evmCodeStorage) = newStorages()
+      val (appStateStorage, evmCodeStorage) = newStorages()
 
       val actor: TypedActorRef[BytecodeRecoveryActor.Command] = testKit
         .spawn(
           BytecodeRecoveryActor.testApply(
-            stateIngest = recoveryIngest(stateStorage, appStateStorage, evmCodeStorage),
+            stateIngest = recoveryIngest(appStateStorage, evmCodeStorage),
             networkPeerManager = networkPeerManager.ref,
             syncController = syncController.ref.toTyped[Any],
             snapSyncConfig = newConfig(),
@@ -251,14 +232,14 @@ class BytecodeRecoveryActorSpec extends ScalaTestWithActorTestKit() with AnyFlat
       val syncController = TestProbe("syncController_t5")
       val networkPeerManager = TestProbe("networkPeerManager_t5")
       val coordinatorProbe = TestProbe("coordinator_t5")
-      val (stateStorage, appStateStorage, evmCodeStorage) = newStorages()
+      val (appStateStorage, evmCodeStorage) = newStorages()
 
       val abandonAfter = 400.millis
 
       val actor: TypedActorRef[BytecodeRecoveryActor.Command] = testKit
         .spawn(
           BytecodeRecoveryActor.testApply(
-            stateIngest = recoveryIngest(stateStorage, appStateStorage, evmCodeStorage),
+            stateIngest = recoveryIngest(appStateStorage, evmCodeStorage),
             networkPeerManager = networkPeerManager.ref,
             syncController = syncController.ref.toTyped[Any],
             snapSyncConfig = newConfig(abandonAfter),

@@ -25,7 +25,6 @@ import com.chipprbots.ethereum.db.storage.FlatSlotStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
@@ -102,7 +101,6 @@ class AccountRangeCoordinatorSpec
   private def hashSchemeIngest: StateIngest =
     new StateIngest:
       def appState: AppStateStorage = notReached("appState")
-      def stateTries: StateStorage = notReached("stateTries")
       def flatSlots: FlatSlotStorage = notReached("flatSlots")
       val pathNodes: Option[PathNodeStorage] = Some(new PathNodeStorage(EphemDataSource()))
       def bytecode: EvmCodeStorage = notReached("bytecode")
@@ -120,7 +118,6 @@ class AccountRangeCoordinatorSpec
   private def pathSchemeIngest(app: AppStateStorage, nodes: PathNodeStorage): StateIngest =
     new StateIngest:
       def appState: AppStateStorage = app
-      def stateTries: StateStorage = notReached("stateTries")
       def flatSlots: FlatSlotStorage = notReached("flatSlots")
       def pathNodes: Option[PathNodeStorage] = Some(nodes)
       def bytecode: EvmCodeStorage = notReached("bytecode")

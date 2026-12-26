@@ -15,6 +15,7 @@ import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.MptStorage
+import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.CodeHash
@@ -46,12 +47,12 @@ class CombinedRecoveryScannerSpec extends AnyFunSuite:
   /** A fresh in-memory state + EVM store with helpers to plant present/missing bytecode and storage. */
   private class Fixture:
     val ds: EphemDataSource = EphemDataSource()
-    val (stateStorage, nodes, _) = StateStorage.createTestStateStorage(ds)
+    val nodes = new NodeStorage(ds)
     val evm = new EvmCodeStorage(ds)
-    private val build = stateStorage.getBackingStorage(0)
+    private val build = StateStorage.mptStorageFromNodeStorage(nodes)
 
     /** Fresh per-shard handle, as production uses (getBackingStorage(pivot)). */
-    def handle(): MptStorage = stateStorage.getBackingStorage(0)
+    def handle(): MptStorage = StateStorage.mptStorageFromNodeStorage(nodes)
 
     def presentCode(seed: Int): ByteString =
       val code = Array.fill[Byte](8)(seed.toByte)

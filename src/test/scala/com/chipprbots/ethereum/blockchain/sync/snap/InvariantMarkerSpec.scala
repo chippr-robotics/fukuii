@@ -1154,7 +1154,6 @@ class InvariantMarkerControllerSpec
           reader,
           writer,
           appState,
-          stores.storages.stateStorage,
           stores.storages.evmCodeStorage,
           stores.storages.flatSlotStorage,
           networkPeerManager.ref.toTyped[NetworkPeerManagerActor.Command],

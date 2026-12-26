@@ -7,6 +7,7 @@ import org.scalatest.funsuite.AnyFunSuite
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
+import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.CodeHash
@@ -24,8 +25,7 @@ class CombinedRecoveryScanSpec extends AnyFunSuite:
 
   test("combined scan finds exactly the missing bytecodes and storage tries in one pass", UnitTest) {
     val ds = EphemDataSource()
-    val (stateStorage, _, _) = StateStorage.createTestStateStorage(ds)
-    val mpt = stateStorage.getBackingStorage(0)
+    val mpt = StateStorage.mptStorageFromNodeStorage(new NodeStorage(ds))
     val evm = new EvmCodeStorage(ds)
 
     // present bytecode: store the code; codeHash = keccak(code) (non-empty)
@@ -102,8 +102,7 @@ class CombinedRecoveryScanSpec extends AnyFunSuite:
 
   test("combined scan reports no gaps when the state is complete", UnitTest) {
     val ds = EphemDataSource()
-    val (stateStorage, _, _) = StateStorage.createTestStateStorage(ds)
-    val mpt = stateStorage.getBackingStorage(0)
+    val mpt = StateStorage.mptStorageFromNodeStorage(new NodeStorage(ds))
     val evm = new EvmCodeStorage(ds)
 
     val code = Array.fill[Byte](8)(0x7d)
