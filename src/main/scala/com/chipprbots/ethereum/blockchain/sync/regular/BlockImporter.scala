@@ -759,6 +759,9 @@ final private class BlockImporterLogic(
   // Where the missing node of `pendingStateNodeHash` sits, on the unified layout (spec 018 C5b): the position its fetch
   // is written to. None for code, and for a hole whose position the exception could not say.
   private var pendingFetchPosition: Option[PositionKey] = None
+  // The missing node last met while a branch beside the head was executed (B-1184): what tells its exhausted fetch from
+  // one of the chain's own next block.
+  private var holeBesideTheHead: Option[ByteString] = None
   // Fetched nodes the position store declined in a row, bounded by BlockImporter.MaxRepairDeclines (data-model 7.5).
   private var repairDeclines: Int = 0
   // The hole the escalation's feed was last told of, on the unified layout, by the failing block and the tip of the
@@ -1106,7 +1109,12 @@ final private class BlockImporterLogic(
     // At the threshold the hole is told to the escalation's feed, once for each tip (the escalation gives the state up,
     // and only when it is told), and the import is tried again at the back-off's pace as after any exhaust, not in the
     // resolving loop (forge, B-291).
-    if consecutiveExhausts >= BlockImporter.StuckEscapeThreshold then escalateUnrepairedHole(blocksToRetry)
+    // A hole under a branch beside the head is told at once (B-1184): the head goes on by its own chain meanwhile, which
+    // starts the count of exhausts again, so they might never reach the threshold. The feed counts how far the branch
+    // grows from here, as it did when such a hole was told as a fault each time it was met.
+    val besideTheHead = holeBesideTheHead.exists(pendingStateNodeHash.contains)
+    if consecutiveExhausts >= BlockImporter.StuckEscapeThreshold || besideTheHead then
+      escalateUnrepairedHole(blocksToRetry)
     log.error(
       "State node recovery failed after max retries for block {} (consecutive exhausts: {}/{}) — backing off {}s before retry",
       blockNum,
@@ -1511,8 +1519,13 @@ final private class BlockImporterLogic(
     blockImportType
   )(state)
 
-  private def handleBlocksImport(blocks: List[Block]): IO[NewBehavior] =
-    tryImportBlocks(blocks)
+  private def handleBlocksImport(blocks: List[Block]): IO[NewBehavior] = concluded(blocks, tryImportBlocks(blocks))
+
+  /** What follows the import of `blocks`: `imported` gives those of them that were imported, newest first, and what
+    * stopped the rest.
+    */
+  private def concluded(blocks: List[Block], imported: IO[(List[Block], Option[Any])]): IO[NewBehavior] =
+    imported
       .map { value =>
         val (importedBlocks, errorOpt) = value
         importedBlocks.size match
@@ -1961,6 +1974,7 @@ final private class BlockImporterLogic(
               if syncConfig.redownloadMissingStateNodes =>
             // The validated prefix before the failing block is already adopted. Count it, so the retry starts at the
             // failing block and does not re-apply what is already in the database.
+            noteWhereMet(missing)
             IO.pure((adoptedPrefix(adopted, importedBlocks, missing), Some(missingNodeException)))
 
           case missing @ BlockImportFailedDueToMissingNode(missingNodeException, adopted) =>
@@ -2138,6 +2152,11 @@ final private class BlockImporterLogic(
     // Bytes that are not the node asked for are no repair of that position
     if expected != hash then RepairOutcome.Rejected else repairs.repairNodeAt(position, expected, node.toArray)
 
+  private def noteWhereMet(missing: BlockImportFailedDueToMissingNode): Unit =
+    holeBesideTheHead = missing match
+      case hole: MissingNodeBesideTheHead => Some(hole.reason.hash)
+      case _                              => None
+
   /** Accounting for the validated prefix of a batch whose later block hit a missing node: those blocks are adopted, so
     * they are imported like any other (strikes cleared, the pool and new-head subscribers told, progress reported) and
     * prepended to `importedBlocks` (newest first), which is what makes the caller's `blocks.drop(importedBlocks.size)`
@@ -2289,7 +2308,7 @@ final private class BlockImporterLogic(
           case missing @ BlockImportFailedDueToMissingNode(missingNodeException, adopted)
               if syncConfig.redownloadMissingStateNodes =>
             announceAdopted(adopted, internally, missing)
-            // state node re-download will be handled when downloading headers
+            // state node re-download will be handled when downloading headers; under a branch beside the head, below
             doLog(importMessages.missingStateNode(missingNodeException))
           // Without the re-download the block is dropped, and the prefix adopted before it announced. The import's
           // log line above says it, at error level (`missingStateNode`: "Ignoring broadcast block" / "Ignoring mined
@@ -2323,7 +2342,14 @@ final private class BlockImporterLogic(
             announcedBy.foreach(orphanAnnounces.clear)
           case _ => ()
         }
-        .map(_ => Running),
+        .flatMap {
+          // Met under a branch beside the head (B-1184), whose blocks may all have come by announcement: no batch of
+          // headers would meet it again, so it is fetched here, as a batch's is, and the branch tried again whole.
+          case hole: MissingNodeBesideTheHead if syncConfig.redownloadMissingStateNodes =>
+            noteWhereMet(hole)
+            concluded(hole.branch.toList, IO.pure((Nil, Some(hole.reason))))
+          case _ => IO.pure(Running)
+        },
       blockImportType
     )(state)
 

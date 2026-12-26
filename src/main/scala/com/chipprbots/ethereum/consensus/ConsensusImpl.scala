@@ -40,6 +40,8 @@ import com.chipprbots.ethereum.ledger.BlockExecution
 import com.chipprbots.ethereum.ledger.BlockExecutionError
 import com.chipprbots.ethereum.ledger.BlockExecutionError.MPTError
 import com.chipprbots.ethereum.ledger.BlockMetrics
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.CorruptNodeException
+import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingCodeException
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.ByteStringUtils
@@ -1026,6 +1028,9 @@ class ConsensusImpl(
                               )
                             )
                           case ChunkedRun.Ended.Faulted(fault) => Left(notJudged(fault))
+                          // a hole in the state on disk, not in what the block did: fetched, not remembered
+                          case ChunkedRun.Ended.Failed(_, MPTError(hole: MissingNodeException)) if namesAFetch(hole) =>
+                            Left(holeUnder(newBranch, hole))
                           // A block that was executed and accepted before and fails now says nothing of the branch: this
                           // node's own fault, or a changed configuration. It is not reported invalid and the branch is
                           // not judged; it is remembered, and the branch not queued again, so that it is not executed
@@ -1508,6 +1513,26 @@ class ConsensusImpl(
       )
     anchor
 
+  /** Whether a missing node met while a branch was executed on layers is one to fetch (B-1184): a trie node that names
+    * its position, which a layered view does only where the row there is the anchor's (`StateView.placesAHole`). An
+    * entry that is there and is not its node, or code that is not stored, is not: a fault as before.
+    */
+  private def namesAFetch(missing: MissingNodeException): Boolean = missing match
+    case _: CorruptNodeException | _: MissingCodeException => false
+    case _                                                 => missing.location.isDefined
+
+  /** The answer for such a node: nothing has moved and nothing was judged, whatever of the branch was executed before
+    * it. What was executed is kept, by its layers, and the whole branch is tried again once the node is there.
+    */
+  private def holeUnder(newBranch: NonEmptyList[Block], hole: MissingNodeException): ConsensusResult =
+    log.warn(
+      "[STATE-HOLE] REORG blocks [{}-{}] not judged: a node of the state on disk is missing, and is fetched: {}",
+      newBranch.head.number,
+      newBranch.last.number,
+      hole.getMessage
+    )
+    new MissingNodeUnderABranch(hole, newBranch.toList)
+
   /** What a branch executed on layers comes to: the head moved to it, kept, or a fault ([[reorganiseOnLayers]]). */
   private def settleOnLayers(
       outcome: BlockExecution.BatchOutcome,
@@ -1527,11 +1552,14 @@ class ConsensusImpl(
     val fault: Option[StateFault] = outcome.stateFault.orElse(outcome.error.collect { case MPTError(reason) =>
       new StateUnavailable(s"a trie read failed during the execution of the branch: $reason")
     })
-    fault match
+    (fault, outcome.error) match
+      // as on a fault, nothing is moved; the node is fetched (B-1184)
+      case (_, Some(MPTError(hole: MissingNodeException))) if outcome.stateFault.isEmpty && namesAFetch(hole) =>
+        holeUnder(newBranch, hole)
       // nothing is moved on a fault, whatever was executed before it: the old head stands, and the layers wait
       // for the next attempt (so the importer is never told of a fault with the head moved; forge)
-      case Some(fault) => notJudged(fault)
-      case None =>
+      case (Some(fault), _) => notJudged(fault)
+      case (None, _) =>
         val executedWeight = executed.foldLeft(parentWeight)((w, b) => w.increase(b.block.header))
         // Whether the head goes to what was executed. By weight (proof of work): when it outweighs the head, a valid
         // prefix before an invalid block included (W4). By the consensus layer's head (part 5): only when the whole
