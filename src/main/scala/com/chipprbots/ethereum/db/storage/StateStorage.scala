@@ -353,11 +353,6 @@ object ArchiveStateStorage extends com.chipprbots.ethereum.utils.Logger:
     )
 
 object ReferenceCountedStateStorage extends com.chipprbots.ethereum.utils.Logger:
-  /** One block commit (and one prune) at a time: the duplicate check reads the record the previous commit writes. */
-  private[storage] val commitLock = new Object
-
-  /** Whether this thread holds [[commitLock]]: the head's lock is taken before it, never inside it (B-511). */
-  private[ethereum] def commitLockHeldByCurrentThread: Boolean = Thread.holdsLock(commitLock)
   private[storage] def warnDuplicate(msg: String): Unit = log.warn(msg)
   private[storage] def warnTrustUnreadable(e: Throwable): Unit =
     log.error("Could not tell whether reference counts can be trusted; this prune keeps every trie node (#1692)", e)
@@ -370,8 +365,8 @@ object ReferenceCountedStateStorage extends com.chipprbots.ethereum.utils.Logger
     )
 
 /** @param nodesMayBeDeleted
-  *   asked at each prune whether it may delete trie nodes (#1692, see [[RefCountTrust]]). The default says no: a caller
-  *   that vouches for the counts of its store passes `() => true`. A throw is read as no.
+  *   asked at each prune whether it may delete trie nodes (#1692). The default says no: a caller that vouches for the
+  *   counts of its store passes `() => true`. A throw is read as no.
   * @param reads
   *   the switches of the import-path reads ([[StateNodeReads]], `fukuii.db.state-node-reads`): batched prune reads
   *   (B-1073), batched record reads of a reference-count update (B-1074), and a staged block's reads of its own writes
@@ -428,7 +423,7 @@ class ReferenceCountedStateStorage(
     * are deferred and caught up by the next save.
     */
   override def onBlockSave(bn: BigInt, currentBestSavedBlock: BigInt)(updateBestBlocksData: () => Unit): Unit =
-    ReferenceCountedStateStorage.commitLock.synchronized {
+    StateCommitLock.lock.synchronized {
       pruneLocked(bn, currentBestSavedBlock)
     }
     updateBestBlocksData()
@@ -472,12 +467,12 @@ class ReferenceCountedStateStorage(
     new SerializingMptStorage(new ReferenceCountNodeStorage(nodeStorage, bn, pointReads = pointReads), decodedNodes)
 
   override def onBlocksAbandoned(blocks: Seq[(BigInt, ByteString)]): Unit =
-    ReferenceCountedStateStorage.commitLock.synchronized {
+    StateCommitLock.lock.synchronized {
       blocks.foreach { case (bn, hash) => ReferenceCountNodeStorage.undoBlock(bn, hash, nodeStorage, inMemory = false) }
     }
 
   override def onBlocksReadopted(blocks: Seq[(BigInt, ByteString)]): Unit =
-    ReferenceCountedStateStorage.commitLock.synchronized {
+    StateCommitLock.lock.synchronized {
       blocks.foreach { case (bn, hash) => ReferenceCountNodeStorage.redoBlock(bn, hash, nodeStorage, inMemory = false) }
     }
 
@@ -513,7 +508,7 @@ class ReferenceCountedStateStorage(
           blockHash: ByteString,
           extra: Option[DataSourceBatchUpdate]
       ): Unit =
-        ReferenceCountedStateStorage.commitLock.synchronized {
+        StateCommitLock.lock.synchronized {
           if ReferenceCountNodeStorage.isBlockApplied(blockHash, nodeStorage) then
             ReferenceCountedStateStorage.warnDuplicate(
               s"Block $blockNumber ${blockHash.take(4).toArray.map("%02x".format(_)).mkString} is already committed; " +
@@ -550,15 +545,15 @@ class ReferenceCountedStateStorage(
 
   override def canRepairNodes: Boolean = true
 
-  /** Under [[ReferenceCountedStateStorage.commitLock]], so no block commit changes a count between this re-check and
-    * this write: a node a commit wrote after the audit's proof that it was absent keeps the count it has. That lock is
-    * not [[saveNode]]'s, as the trait says. The eviction comes after the write, as in [[onBlockSave]], for a bad node a
-    * block may have read into the cache.
+  /** Under [[StateCommitLock.lock]], so no block commit changes a count between this re-check and this write: a node a
+    * commit wrote after the audit's proof that it was absent keeps the count it has. That lock is not [[saveNode]]'s,
+    * as the trait says. The eviction comes after the write, as in [[onBlockSave]], for a bad node a block may have read
+    * into the cache.
     */
   override def repairNode(nodeHash: NodeHash, nodeEncoded: NodeEncoded, bn: BigInt): RepairOutcome =
     if !StateStorage.hashesTo(nodeHash, nodeEncoded) then RepairOutcome.Rejected
     else
-      ReferenceCountedStateStorage.commitLock.synchronized {
+      StateCommitLock.lock.synchronized {
         val existing =
           nodeStorage.get(nodeHash).flatMap(raw => scala.util.Try(encoding.storedNodeFromBytes(raw)).toOption)
         if existing.exists(node => StateStorage.hashesTo(nodeHash, node.nodeEncoded.toArray)) then
@@ -574,9 +569,9 @@ class ReferenceCountedStateStorage(
           RepairOutcome.Written
       }
 
-  /** Under [[ReferenceCountedStateStorage.commitLock]], so no block commits between the first read, `stillReached`'s
-    * look from the best root, and the delete. That lock is not [[saveNode]]'s, so the bytes are read again after the
-    * look, as the trait says. The eviction comes after the delete, as in [[onBlockSave]].
+  /** Under [[StateCommitLock.lock]], so no block commits between the first read, `stillReached`'s look from the best
+    * root, and the delete. That lock is not [[saveNode]]'s, so the bytes are read again after the look, as the trait
+    * says. The eviction comes after the delete, as in [[onBlockSave]].
     */
   override def deleteBadNode(nodeHash: NodeHash, stillReached: () => Boolean): BadEntryDelete =
     def kept: Option[BadEntryDelete] = nodeStorage.get(nodeHash) match
@@ -586,7 +581,7 @@ class ReferenceCountedStateStorage(
       case Some(raw) if StateStorage.hashesTo(nodeHash, raw) || StateStorage.wrapsNode(nodeHash, raw) =>
         Some(BadEntryDelete.PassesKeccakElsewhere)
       case _ => None
-    ReferenceCountedStateStorage.commitLock.synchronized {
+    StateCommitLock.lock.synchronized {
       StateStorage.deleteUnless(kept, stillReached) { () =>
         nodeStorage.update(Seq(nodeHash), Nil)
         decodedNodes.foreach(_.evict(Seq(nodeHash)))
@@ -666,8 +661,7 @@ object StateStorage:
     }
 
   /** @param nodesMayBeDeleted
-    *   under basic pruning, asked at each prune whether it may delete trie nodes (see [[RefCountTrust]]). The default
-    *   says no.
+    *   under basic pruning, asked at each prune whether it may delete trie nodes. The default says no.
     */
   def apply(
       pruningMode: PruningMode,

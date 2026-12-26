@@ -9,20 +9,14 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.crypto.kec256
-import com.chipprbots.ethereum.db.components.DataSourceComponent
-import com.chipprbots.ethereum.db.components.HashLayoutStorages
-import com.chipprbots.ethereum.db.components.Storages
-import com.chipprbots.ethereum.db.dataSource.DataSource
-import com.chipprbots.ethereum.db.dataSource.EphemDataSource
 import com.chipprbots.ethereum.db.storage.pathstate.ArchiveChains
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.PathStateTestKit
-import com.chipprbots.ethereum.db.storage.pruning.ArchivePruning
-import com.chipprbots.ethereum.db.storage.pruning.PruningMode
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockNumber
 import com.chipprbots.ethereum.domain.BlockchainImpl
 import com.chipprbots.ethereum.domain.BlockchainReader
+import com.chipprbots.ethereum.domain.StoragesOfStates
 import com.chipprbots.ethereum.domain.TrieRoot
 import com.chipprbots.ethereum.jsonrpc.ProofService.*
 import com.chipprbots.ethereum.mpt.MptTraversals
@@ -35,10 +29,6 @@ import com.chipprbots.ethereum.testing.Tags.*
 class EthProofOfDestroyedAccountSpec extends AnyFlatSpec with Matchers with ArchiveChains:
 
   import PathStateTestKit.*
-
-  private class Over(source: DataSource) extends DataSourceComponent with Storages.PruningModeComponent:
-    override val dataSource: DataSource = source
-    override val pruningMode: PruningMode = ArchivePruning
 
   "eth_getProof of an account that is destroyed" should "prove its slots before it, its absence after it, and the storage it is made again with" taggedAs
     (UnitTest, ConsensusTest, RPCTest) in {
@@ -54,13 +44,11 @@ class EthProofOfDestroyedAccountSpec extends AnyFlatSpec with Matchers with Arch
       )
       chain.foreach(txs => net.commit(txs*))
 
-      val stores = new Over(EphemDataSource()) with HashLayoutStorages
-      val storages = stores.storages
+      val storages = new StoragesOfStates // the headers alone: the state is the net's
       val reader = new BlockchainReader(
         storages.blockHeadersStorage,
         storages.blockBodiesStorage,
         storages.blockNumberMappingStorage,
-        storages.stateStorage,
         storages.receiptStorage,
         storages.appStateStorage,
         storages.chainWeightStorage,

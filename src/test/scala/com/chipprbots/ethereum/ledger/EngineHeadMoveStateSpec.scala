@@ -13,64 +13,56 @@ import org.scalatest.matchers.should.Matchers
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.ConsensusImpl
-import com.chipprbots.ethereum.consensus.ReorgStateHandler
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.*
 import com.chipprbots.ethereum.crypto.kec256
-import com.chipprbots.ethereum.db.components.HashLayoutStorages
-import com.chipprbots.ethereum.db.components.Storages
-import com.chipprbots.ethereum.db.storage.ReferenceCountNodeStorage
-import com.chipprbots.ethereum.db.storage.ReferenceCountedStateStorage
+import com.chipprbots.ethereum.db.dataSource.EphemDataSource
+import com.chipprbots.ethereum.db.storage.MptStorage
 import com.chipprbots.ethereum.db.storage.StagedBlockState
-import com.chipprbots.ethereum.db.storage.pruning.BasicPruning
-import com.chipprbots.ethereum.db.storage.pruning.PruningMode
+import com.chipprbots.ethereum.db.storage.StateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
+import com.chipprbots.ethereum.db.storage.pathstate.PathStateStorage
+import com.chipprbots.ethereum.db.storage.pathstate.ReadScope
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.domain.BlockHeader.HeaderExtraFields.HefPostShanghai
 import com.chipprbots.ethereum.mpt.*
-import com.chipprbots.ethereum.nodebuilder.PruningConfigBuilder
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
 // scalastyle:off magic.number
-/** The Engine API half of the reorg reference-count fix (#76 follow-up F1), against a REAL basic-pruning
-  * (reference-counted) state storage and the real `EngineApiService` / `ForkChoiceManager` / `ConsensusImpl`; only the
-  * EVM is replaced by a deterministic writer that persists the trie once per "transaction".
+/** The state the chain ends with after the Engine API and the p2p import have moved the head between siblings: the real
+  * position-keyed store, `EngineApiService`, `ForkChoiceManager` and `ConsensusImpl`; only the EVM is replaced by a
+  * deterministic writer that persists the trie once per "transaction".
   *
-  * Invariant under test: a block's reference-count record is applied exactly while the block is canonical. Each case
-  * ends by pruning well past the height of the competing blocks (a regular-sync import prunes; `engine_newPayload` does
-  * not) and then reading the WHOLE canonical state: a node left at zero references by a block that is not canonical
-  * would be pruned and the read would fail with MissingNode.
-  *
-  * Every case has a control that runs the same sequence with `ReorgStateHandler.NoOp` and must fail, so the cases are
-  * known to exercise the defect and not merely pass.
+  * Each case ends by extending the chain and then reading the WHOLE canonical state: what a block that is not canonical
+  * wrote must not be in it, and what it replaced must be. (Written for the hash store's reference counts, #76 follow-up
+  * F1; the outcomes are the same on this layout, spec 018 C8b.)
   */
-class EngineReorgRefCountSpec extends AnyFlatSpec with Matchers:
+class EngineHeadMoveStateSpec extends AnyFlatSpec with Matchers:
 
   implicit private val ioRuntime: IORuntime = IORuntime.global
 
-  private val history = 2
   private val keyCount = 40
 
   private def key(i: Int): ByteString = kec256(ByteString(s"k$i"))
   private def value(tag: String): ByteString = ByteString(s"$tag-padding-to-force-a-hashed-leaf-node-xxxxxxxx")
 
-  /** `undoEnabled = false` wires `ReorgStateHandler.NoOp` into the Engine API service and fork choice manager. */
-  private class Fixture(undoEnabled: Boolean) extends EphemBlockchainTestSetup:
-    trait BasicPruningBuilder extends PruningConfigBuilder with com.chipprbots.ethereum.TestInstanceConfigProvider:
-      override val pruningMode: PruningMode = BasicPruning(history)
+  private def write(root: ByteString, on: MptStorage, slot: Int, tag: String): ByteString =
+    ByteString(
+      MerklePatriciaTrie[ByteString, ByteString](root.toArray, on.forOwner(None)).put(key(slot), value(tag)).getRootHash
+    )
 
-    val comp
-        : BasicPruningBuilder & com.chipprbots.ethereum.db.components.DataSourceComponent & Storages.DefaultStorages =
-      new com.chipprbots.ethereum.db.components.EphemDataSourceComponent
-        with BasicPruningBuilder
-        with HashLayoutStorages
-        with com.chipprbots.ethereum.TestInstanceConfigProvider
-    val bs = comp.storages
-    bs.appStateStorage.markRefCountsExact().commit() // #1692: a fresh datadir, as the genesis load stamps it
+  private def genesisState(on: MptStorage): ByteString =
+    (0 until keyCount).foldLeft(ByteString(MerklePatriciaTrie.EmptyRootHash))((root, i) => write(root, on, i, s"g$i"))
+
+  private class Fixture extends EphemBlockchainTestSetup:
+    val bs = storagesInstance.storages
+    val state: PathStateStorage = bs.pathStateStorage.get
     val reader: BlockchainReader = BlockchainReader(bs)
     val writer: BlockchainWriter = BlockchainWriter(bs)
 
-    val roots: mutable.Map[ByteString, ByteString] = mutable.Map.empty
+    /** Where the state root of each block is worked out: a block names it before it is executed. */
+    private val scratch: MptStorage = StateStorage.getReadOnlyStorage(EphemDataSource())
     val plans: mutable.Map[ByteString, Seq[(Int, String)]] = mutable.Map.empty
     @volatile var onExecute: Block => Unit = _ => ()
 
@@ -84,38 +76,29 @@ class EngineReorgRefCountSpec extends AnyFlatSpec with Matchers:
           blockchainConfig: BlockchainConfig
       ): Either[BlockExecutionError, (Seq[Receipt], Seq[ByteString], Option[BlockAccessList])] =
         onExecute(block)
-        var root = roots(block.header.parentHash.value)
-        plans.getOrElse(block.hash.value, Nil).foreach { case (slot, tag) =>
-          root = ByteString(
-            MerklePatriciaTrie[ByteString, ByteString](root.toArray, staged.storage)
-              .put(key(slot), value(tag))
-              .getRootHash
-          )
-        }
-        roots(block.hash.value) = root
+        val before = reader.getBlockHeaderByHash(block.header.parentHash).get.stateRoot.value
+        plans.getOrElse(block.hash.value, Nil).foldLeft(before) { case (root, (slot, tag)) =>
+          write(root, staged.storage, slot, tag)
+        } shouldBe block.header.stateRoot.value
         Right((Nil, Nil, None))
 
-    val stateStorage = new ReferenceCountedStateStorage(bs.nodeStorage, history, nodesMayBeDeleted = () => true)
-    val chain: BlockchainImpl = new BlockchainImpl(
-      bs.blockHeadersStorage,
-      bs.blockBodiesStorage,
-      bs.blockNumberMappingStorage,
-      bs.receiptStorage,
-      bs.chainWeightStorage,
-      bs.transactionMappingStorage,
-      bs.appStateStorage,
-      stateStorage,
-      reader
-    )
+    val chain: BlockchainImpl = BlockchainImpl(bs, reader)
     val execution = new SimExecution(chain)
-    val handler: ReorgStateHandler = if undoEnabled then chain else ReorgStateHandler.NoOp
-    val fcm = new ForkChoiceManager(reader, writer, handler)
-    val service = new EngineApiService(reader, writer, execution, fcm, None, reorgState = handler)(using
+    val fcm = new ForkChoiceManager(reader, writer, chain)
+    val service = new EngineApiService(
+      reader,
+      writer,
+      execution,
+      fcm,
+      None,
+      reorgState = chain,
+      stateHeldInPlace = Some(() => state.anchor.map(_.hash))
+    )(using
       blockchainConfig,
       null
     )
 
-    /** p2p import side: prunes on every saved block, as regular sync does. */
+    /** The p2p import. */
     def consensus(consensusLayerHead: Boolean = false): ConsensusImpl =
       new ConsensusImpl(
         reader,
@@ -123,7 +106,7 @@ class EngineReorgRefCountSpec extends AnyFlatSpec with Matchers:
         execution,
         designatedHead =
           Option.when(consensusLayerHead)(DesignatedHead(() => Some(ByteString(Array.fill(32)(1.toByte))))),
-        reorgState = handler
+        reorgState = chain
       )
 
     val genesis: Block =
@@ -131,17 +114,16 @@ class EngineReorgRefCountSpec extends AnyFlatSpec with Matchers:
       g.copy(header =
         g.header.copy(
           difficulty = Difficulty.Zero,
+          stateRoot = TrieRoot(genesisState(scratch)),
           extraFields = HefPostShanghai(baseFee = BigInt(1000000000), withdrawalsRoot = BlockHeader.EmptyMpt)
         )
       )
 
     def initGenesis(): Unit =
-      val storage = bs.stateStorage.getBackingStorage(0)
-      val trie = (0 until keyCount).foldLeft(MerklePatriciaTrie[ByteString, ByteString](storage)) { (t, i) =>
-        t.put(key(i), value(s"g$i"))
-      }
-      roots(genesis.hash.value) = ByteString(trie.getRootHash)
-      writer.save(genesis, Nil, ChainWeight.zero.increase(genesis.header), saveAsBestBlock = true)
+      val layer = state.genesisLayer()
+      genesisState(layer.storage) shouldBe genesis.header.stateRoot.value
+      val records = writer.saveBatch(genesis, Nil, ChainWeight.zero.increase(genesis.header), saveAsBestBlock = true)
+      state.commitGenesis(layer, BlockRef(genesis.hash.value, 0, genesis.header.stateRoot.value), Some(records))
 
     /** A post-merge block on `parent`; `salt` makes siblings differ. Header fields are exactly what `payloadToBlock`
       * rebuilds from the payload, so the payload's block hash is the header's own.
@@ -151,7 +133,9 @@ class EngineReorgRefCountSpec extends AnyFlatSpec with Matchers:
         parentHash = parent.hash,
         ommersHash = BlockHash(BlockHeader.EmptyOmmers),
         beneficiary = Address(salt).bytes,
-        stateRoot = TrieRoot(ByteString(Array.fill(32)(salt.toByte))),
+        stateRoot = TrieRoot(writes.foldLeft(parent.header.stateRoot.value) { case (root, (slot, tag)) =>
+          write(root, scratch, slot, tag)
+        }),
         transactionsRoot = TrieRoot(BlockHeader.EmptyMpt),
         receiptsRoot = TrieRoot(BlockHeader.EmptyMpt),
         difficulty = Difficulty.Zero,
@@ -201,7 +185,7 @@ class EngineReorgRefCountSpec extends AnyFlatSpec with Matchers:
       fcm.applyForkChoiceState(ForkChoiceState(b.hash.value, b.hash.value, genesis.hash.value)) shouldBe Right(())
       reader.getBestBlock.map(_.hash) shouldBe Some(b.hash)
 
-    /** `count` quiet blocks (each writes a slot nobody else touches) imported the regular-sync way, which prunes. */
+    /** `count` quiet blocks (each writes a slot nobody else touches) imported the regular-sync way. */
     def extendQuiet(parent: Block, count: Int, consensusLayerHead: Boolean = false): Block =
       val node = consensus(consensusLayerHead)
       (1 to count).foldLeft(parent) { (p, i) =>
@@ -211,11 +195,16 @@ class EngineReorgRefCountSpec extends AnyFlatSpec with Matchers:
         n
       }
 
-    def readWholeState(root: ByteString): Map[Int, Option[ByteString]] =
-      val trie = MerklePatriciaTrie[ByteString, ByteString](root.toArray, bs.stateStorage.getReadOnlyStorage)
+    def readWholeState(block: Block): Map[Int, Option[ByteString]] = ReadScope.run {
+      val trie =
+        MerklePatriciaTrie[ByteString, ByteString](
+          block.header.stateRoot.value.toArray,
+          reader.stateAt(block.header).forOwner(None)
+        )
       (0 until keyCount).map(i => i -> trie.get(key(i))).toMap
+    }
 
-  // ---- scenarios, shared by the case and its control -------------------------------------------------------------
+  // ---- scenarios --------------------------------------------------------------------------------------------------
 
   /** a2 changes slot 3; the sibling b2 changes slot 7 and is made canonical by forkchoiceUpdated. */
   private def headMovesToSibling(f: Fixture): Map[Int, Option[ByteString]] =
@@ -229,7 +218,7 @@ class EngineReorgRefCountSpec extends AnyFlatSpec with Matchers:
     newPayload(b2)
     forkchoice(b2) // the head moves to the sibling
     val tip = extendQuiet(b2, 5)
-    readWholeState(roots(tip.hash.value))
+    readWholeState(tip)
 
   /** s2 (slot 3) is a side payload nobody ever makes canonical; the canonical chain is a1, a2 (slot 7) and onward. */
   private def sidePayloadNeverAdopted(f: Fixture): Map[Int, Option[ByteString]] =
@@ -242,7 +231,7 @@ class EngineReorgRefCountSpec extends AnyFlatSpec with Matchers:
     val s2 = mkBlock(a1, 3, Seq(3 -> "sOnly"))
     newPayload(s2) // executed, never canonical
     val tip = extendQuiet(a2, 5)
-    readWholeState(roots(tip.hash.value))
+    readWholeState(tip)
 
   /** a2 canonical, forkchoiceUpdated to the sibling b2, then back to a2. */
   private def headMovesAndBack(f: Fixture): Map[Int, Option[ByteString]] =
@@ -257,10 +246,10 @@ class EngineReorgRefCountSpec extends AnyFlatSpec with Matchers:
     forkchoice(b2) // A -> B
     forkchoice(a2) // B -> A, no re-execution: a2's changes are put back, b2's taken out
     val tip = extendQuiet(a2, 5)
-    readWholeState(roots(tip.hash.value))
+    readWholeState(tip)
 
-  /** An Engine payload extended the head (index entry written ahead of the best block); a different block imported at
-    * that height by regular sync replaces it.
+  /** An Engine payload was executed on the head, and is kept beside the state; a different block imported at that
+    * height by regular sync becomes the head.
     */
   private def payloadDisplacedByImport(f: Fixture): Map[Int, Option[ByteString]] =
     import f.*
@@ -269,116 +258,70 @@ class EngineReorgRefCountSpec extends AnyFlatSpec with Matchers:
     val a2 = mkBlock(a1, 2, Seq(7 -> "a2"))
     newPayload(a1); forkchoice(a1)
     newPayload(a2); forkchoice(a2)
-    val s3 = mkBlock(a2, 3, Seq(3 -> "sOnly")) // extends the head: index entry written, best pointer not moved
+    val s3 = mkBlock(a2, 3, Seq(3 -> "sOnly"))
     newPayload(s3)
-    reader.getCanonicalHashByNumber(3) shouldBe Some(s3.hash)
+    reader.getBestBlock.map(_.hash) shouldBe Some(a2.hash) // a payload moves nothing
     val t3 = mkBlock(a2, 4, Seq(9 -> "t3"))
     val node = consensus(consensusLayerHead = true)
     node.evaluateBranch(NonEmptyList.one(t3)).unsafeRunSync()
     reader.getBestBlock.map(_.hash) shouldBe Some(t3.hash)
     val tip = extendQuiet(t3, 5, consensusLayerHead = true)
-    readWholeState(roots(tip.hash.value))
+    readWholeState(tip)
 
   private def assertWholeState(state: Map[Int, Option[ByteString]], expect: Map[Int, String]): Unit =
     state.foreach { case (slot, v) =>
       v shouldBe Some(value(expect.getOrElse(slot, s"g$slot")))
     }
 
-  private def failsReadingState(body: => Any): Unit =
-    val thrown = captureFailure(body)
-    withClue(s"expected the pruned node to surface as MissingNode, got $thrown: ") {
-      def causes(t: Throwable): List[Throwable] = if t == null then Nil else t :: causes(t.getCause)
-      causes(thrown).exists(_.isInstanceOf[MerklePatriciaTrie.MissingNodeException]) shouldBe true
-    }
-
-  private def captureFailure(body: => Any): Throwable =
-    try
-      body
-      fail("expected the read of the canonical state to fail")
-    catch case t: Throwable if !t.isInstanceOf[org.scalatest.exceptions.TestFailedException] => t
-
   "An Engine API head move to a sibling" should
-    "leave the canonical state readable after pruning past the abandoned block" taggedAs (
+    "leave nothing of the abandoned block in the canonical state" taggedAs (
       UnitTest,
       DatabaseTest,
       ConsensusTest
     ) in {
       assertWholeState(
-        headMovesToSibling(new Fixture(undoEnabled = true)),
+        headMovesToSibling(new Fixture),
         Map(1 -> "a1", 3 -> "g3", 7 -> "bOnly") ++ (23 to 27).map(i => i -> s"q${i - 20}")
       )
     }
 
-  it should "lose a node the abandoned block alone replaced when nothing undoes it (control)" taggedAs (
-    UnitTest,
-    DatabaseTest,
-    ConsensusTest
-  ) in {
-    failsReadingState(headMovesToSibling(new Fixture(undoEnabled = false)))
-  }
-
   "A side payload that is executed and never adopted" should
-    "leave the canonical state readable after pruning" taggedAs (UnitTest, DatabaseTest, ConsensusTest) in {
+    "leave nothing of itself in the canonical state" taggedAs (UnitTest, DatabaseTest, ConsensusTest) in {
       assertWholeState(
-        sidePayloadNeverAdopted(new Fixture(undoEnabled = true)),
+        sidePayloadNeverAdopted(new Fixture),
         Map(1 -> "a1", 3 -> "g3", 7 -> "aOnly") ++ (23 to 27).map(i => i -> s"q${i - 20}")
       )
     }
 
-  it should "lose a node only it replaced when nothing undoes it (control)" taggedAs (
-    UnitTest,
-    DatabaseTest,
-    ConsensusTest
-  ) in {
-    failsReadingState(sidePayloadNeverAdopted(new Fixture(undoEnabled = false)))
-  }
-
   "forkchoiceUpdated A -> B -> A" should
-    "put the first block's changes back and keep every node of the final chain" taggedAs (
+    "put the first block's changes back, and leave nothing of the other's" taggedAs (
       UnitTest,
       DatabaseTest,
       ConsensusTest
     ) in {
       assertWholeState(
-        headMovesAndBack(new Fixture(undoEnabled = true)),
+        headMovesAndBack(new Fixture),
         Map(1 -> "a1", 3 -> "aOnly", 7 -> "g7") ++ (23 to 27).map(i => i -> s"q${i - 20}")
       )
     }
 
-  it should "lose the node b2 alone replaced when nothing undoes it (control)" taggedAs (
-    UnitTest,
-    DatabaseTest,
-    ConsensusTest
-  ) in {
-    failsReadingState(headMovesAndBack(new Fixture(undoEnabled = false)))
-  }
-
   "An Engine payload that extended the head and is displaced by a regular-sync import" should
-    "leave the canonical state readable after pruning" taggedAs (UnitTest, DatabaseTest, ConsensusTest) in {
+    "leave nothing of itself in the canonical state" taggedAs (UnitTest, DatabaseTest, ConsensusTest) in {
       assertWholeState(
-        payloadDisplacedByImport(new Fixture(undoEnabled = true)),
+        payloadDisplacedByImport(new Fixture),
         Map(1 -> "a1", 3 -> "g3", 7 -> "a2", 9 -> "t3") ++ (24 to 28).map(i => i -> s"q${i - 20}")
       )
     }
 
-  it should "lose a node only the displaced payload replaced when nothing undoes it (control)" taggedAs (
-    UnitTest,
-    DatabaseTest,
-    ConsensusTest
-  ) in {
-    failsReadingState(payloadDisplacedByImport(new Fixture(undoEnabled = false)))
-  }
-
-  // B-511: on the hash layout `engine_newPayload` looks at the index and writes a payload's entry under the head's lock,
-  // which the p2p import holds while it executes and settles a branch (go-ethereum's `chainmu`). c3 extends a2, the
-  // head, when the branch b2, b3 (from a1) starts; it no longer does once the branch is the head.
+  // B-511: c3 extends a2, the head, when the branch b2, b3 (from a1) starts; it no longer does once the branch is the
+  // head. The payload is sent while b2 is executed, and is answered whether or not it waits for the branch.
   "A payload that extends the head while the consensus layer's branch is executed over p2p" should
-    "wait for the branch to be settled, and then be stored as the side payload it is" taggedAs (
+    "be valid, and be stored as the side payload it is" taggedAs (
       UnitTest,
       DatabaseTest,
       ConsensusTest
     ) in {
-      val f = new Fixture(undoEnabled = true)
+      val f = new Fixture
       import f.*
       initGenesis()
       val a1 = mkBlock(genesis, 1, Seq(1 -> "a1"))
@@ -393,30 +336,29 @@ class EngineReorgRefCountSpec extends AnyFlatSpec with Matchers:
         writer,
         execution,
         designatedHead = Some(DesignatedHead(() => Some(b3.hash.value))),
-        reorgState = handler
+        reorgState = chain
       )
       @volatile var payload: Option[Thread] = None
       @volatile var answered: Option[PayloadStatus] = None
-      @volatile var heldBack = false
       onExecute = block =>
         if block.hash == b2.hash then
           val thread = new Thread(() => answered = Some(newPayloadStatus(c3)))
           payload = Some(thread)
           thread.start()
           val deadline = System.nanoTime() + 30_000_000_000L
-          // the payload is run on the IO runtime: one of its threads, not this one, waits for the lock
+          // the payload is run on the IO runtime: it ends, or one of its threads waits for the head's lock
           while !CanonicalHeadLock.hasWaiters && thread.isAlive && System.nanoTime() < deadline do Thread.onSpinWait()
-          heldBack = CanonicalHeadLock.hasWaiters
       node.evaluateBranch(NonEmptyList.fromListUnsafe(List(b2, b3))).unsafeRunSync() shouldBe a[
         com.chipprbots.ethereum.consensus.Consensus.SelectedNewBestBranch
       ]
-      heldBack shouldBe true
       payload.foreach(_.join(30_000))
       answered shouldBe Some(PayloadStatus.Valid)
       reader.getBestBlock.map(_.hash) shouldBe Some(b3.hash)
       reader.getCanonicalHashByNumber(2) shouldBe Some(b2.hash)
       reader.getCanonicalHashByNumber(3) shouldBe Some(b3.hash)
-      // stored by its hash, its changes taken out: not left applied as the canonical extension it no longer is
-      ReferenceCountNodeStorage.isBlockApplied(c3.hash.value, bs.nodeStorage) shouldBe false
-      ReferenceCountNodeStorage.isBlockApplied(b3.hash.value, bs.nodeStorage) shouldBe true
+      // stored by its hash, its state beside the head's: nothing of it is in the state of the chain
+      reader.getBlockByHash(c3.hash).map(_.hash) shouldBe Some(c3.hash)
+      state.isApplied(b3.hash.value) shouldBe true
+      state.isApplied(c3.hash.value) shouldBe false
+      assertWholeState(readWholeState(b3), Map(1 -> "a1", 7 -> "b2", 8 -> "b3"))
     }

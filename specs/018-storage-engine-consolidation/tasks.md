@@ -1001,10 +1001,10 @@ publish reached it: the healed-node flush buffer and its tickets, the corrupt-en
    one to a reference, `EveryStateReadable`, in which every root stays readable (part 4b-1): the cases of the hash arms
    of `ConsensusImpl`, the fork choice, the Engine API and the chain import run on it, and go with the arms (T283):
    `grep -rlE "[eE]veryStateReadable|guard = false" src/test src/it`. What still builds the hash store itself:
-   `grep -rlE "HashLayoutStorages|ReferenceCount|getBackingStorage" src/test`. In
-   `ledger/`: `ImportBatchAtomicitySpec`, `EngineReorgRefCountSpec`, `PowPrefixReimportRefCountSpec`,
-   `DesignatedPrefixPruningSpec` and `BlockImportGateSpec` build a reference-counted store by hand and stay until T280. Before they go, each outcome that is not a count (a batch
-   that stops leaves no part of a block; a stored block has its state) needs a case on the unified layout.
+   `grep -rlE "ReferenceCount|getBackingStorage" src/test`, in `db/storage/` and `mpt/`, until T280 (part 4b-3c).
+   **Done (2026-12-26, part 4b-3b)** for the ledger suites: `EngineReorgRefCountSpec` is `EngineHeadMoveStateSpec` on the
+   unified layout; the outcomes of `PowPrefixReimportRefCountSpec` are in `ImportBatchAtomicitySpec`, those of
+   `DesignatedPrefixPruningSpec` in `ReorgBlockhashParitySpec` (the consensus layer's branch).
 2. **No caller in a node**, only in specs on the pinned layout: `RefCountTrust.withdrawAtSnapStart` and
    `withdrawAtPathPublish`; `SnapFinalization.finishOnTheHashLayout` (the `handoff = None` side); `StorageRecoveryActor`'s
    hash-layout body; `StateIngest.trieStore` and `getOrCreateMptStorage`.
@@ -1030,16 +1030,20 @@ publish reached it: the healed-node flush buffer and its tickets, the corrupt-en
      with a position is not looked for. A hole that names none is asked of nobody and backs off, as before.
    - **The background audit, the recovery scan, the genesis load, the checkpoint import and test mode** read and write by
      position only (2026-12-26, part 4b-2). The hash-scheme fault tool `HoleInjectionTool` went with them;
-     `StateFaultInjection` is the one for the unified layout. The hash fallbacks of `BlockchainReader` and `Blockchain`
-     go in part 4b-3b, with the hash storages.
+     `StateFaultInjection` is the one for the unified layout. The hash fallbacks of `BlockchainReader` and `Blockchain`,
+     `Storages.stateStorage` and `RefCountTrust` went in part 4b-3b (2026-12-26). What is left of them for T283:
+     `Blockchain.getBackingMptStorage` and `getReadOnlyMptStorage`, which a node refuses and only the specs' reference
+     execution answers.
    - **`SyncController`'s recovery phase**, with its arms for `RegularSyncStuck` and `MissingCodeNeedsBulkRecovery`,
      which nothing sends now, and its other `!onTheGuard` arms: B-396 decides the phase, and the arms go with T283.
    - **`StateValidator`**, **`FastSyncBranchResolverActor`'s `DiscardGuard` and `BeyondReach`**,
      **`BlockchainWriter.setCanonicalChainHead`**, **healing's `QueueMissingNodes`** and the hash store SNAP and
      `SyncController` were handed (`StateIngest.stateTries`): **deleted (2026-12-26, part 4b-3a)**. No node reached them.
-   - **`BranchResolution.resolveBranchByTheRule`**: only specs call it since the discard guard went.
-   - **`ReorgStateHandler`**: the counts it kept go with the hash store, but the fork-choice specs watch the order and
-     the locks of a head move through it (B-511). Its calls stay until T283.
+   - **`BranchResolution.resolveBranchByTheRule`**, **`DeepForkWeight.verdict`** and **`BeyondReachVerdict`**: only
+     specs use them since the discard guard went. They go with T283.
+   - **`ReorgStateHandler`**: `NodeBuilder` wires it, and it is inert since part 4b-3b: the counts it corrected were the
+     hash store's. The fork-choice specs watch the order and the locks of a head move through it (B-511), so its calls
+     stay until T283.
    - **The metrics `snapsync.validation.failures.total` and `snapsync.validation.missing.nodes.gauge`**: nothing
      raises them now, so they read 0. Dashboards may name them, so they go with a changelog line.
    - **`handoff` as an `Option`**: a node always has one; it is made plain when the flag goes (T283).
@@ -1085,7 +1089,7 @@ Recommend: DELETE in C8b, the last slice, after the C7 gate; KEEP-AND-GUARD (the
 - [ ] T280 Delete `main/db/storage/ReferenceCountNodeStorage.scala` (520 lines), `main/db/storage/CachedReferenceCountedStorage.scala` (292), `main/db/storage/FastSyncNodeStorage.scala` (30; C5b removes only the importer's `saveNode` calls, which #1692 already moved to `repairNode`. `ReferenceCountedStateStorage.getReadOnlyStorage` and `.getNode` and the genesis load (`GenesisDataLoader.loadGenesisData`, through `ReadOnlyNodeStorage`) still write or read through it, so it goes with T281 and C3c's genesis commit, not before), and the Archive, ReferenceCounted and CachedReferenceCounted classes of `main/db/storage/StateStorage.scala` (about 350 lines). Also delete `main/db/storage/RefCountTrust.scala` and `PruningMetrics.scala` (#1692), and their AppState keys from `AppStateStorage.scala` (`state.refcounts.exact`, `snap.heal.auditForcedOnce`; dead keys in an old AppState are harmless, and the layout guard refuses an unmarked datadir anyway). **Retain** `SerializingMptStorage` over `ArchiveNodeStorage` over `EphemDataSource` for list tries and tests. **[vault] [forge]**
 - [ ] T281 Remove `getBackingStorage` and `getReadOnlyStorage` as state accessors from `main/db/components/Storages.scala` and every caller (the ratchet of `scripts/check-state-accessors.sh` must show no allow-list entry for them); delete the pruning caches in `main/db/storage/pruning/package.scala` and `main/db/storage/DecodedNodeCache.scala` paths that only served the Hash scheme.
 - [ ] T282 *(The `storage-scheme` half is done in C8a.)* Delete `src/main/resources/conf/base/inmemory-pruning-node-caching.conf`, its include in `src/main/resources/conf/base/pruning.conf`, and the `sync.snap-sync.storage-scheme` key; make a config that still sets either **fail at start** with a message naming the deleted key, no deprecation window (dm 10). Test: `test/nodebuilder/DeletedConfigKeysSpec.scala` (write first, it must fail).
-- [ ] T283 **Remove the guard flag**: delete `fukuii.state.path-live` from `src/main/resources/conf/base/state.conf`, make the unified layout unconditional in `main/db/components/Storages.scala` and `main/nodebuilder/NodeBuilder.scala`, and remove the flag-off marked-datadir refusal from `main/db/storage/StateLayoutGuard.scala` (dm 5.3). **[vault]**
+- [ ] T283 **Remove the guard flag**: delete `fukuii.state.path-live` from `src/main/resources/conf/base/state.conf`, make the unified layout unconditional in `main/db/components/Storages.scala` and `main/nodebuilder/NodeBuilder.scala`, and remove the flag-off marked-datadir refusal from `main/db/storage/StateLayoutGuard.scala` (dm 5.3). Also what no node calls: `BranchResolution.resolveBranchByTheRule`, `DeepForkWeight.verdict` with `BeyondReachVerdict`, `ReorgStateHandler` with its calls, `Blockchain.getBackingMptStorage` and `getReadOnlyMptStorage`. **[vault]**
 - [ ] T284 Migrate the remaining tests that use removed symbols (about 700 lines migrate, about 3,500 lines of Hash-scheme tests go, e.g. `test/db/storage/ReferenceCountedStatePruningSpec.scala` and the Hash cases in SNAP specs) or delete them with a verdict each. **[eye]**
 - [ ] T285 Rewrite the operator docs, skills and `.claude/agent-protocols/storage-rocksdb.md` for the unified layout: the anchor, the diff, the overlay, the rule "never write `t`/`u` outside a batch that carries the anchor", the layout marker and resync message, `basic` and `archive` only, the escalation runbook (a re-SNAP stops mining and state RPC for hours on ETC mainnet), and the checkpoint v2 trust statement. Search with `grep -rli "storage-scheme\|inmemory\|PathToHash" docs/ .claude/`. **[prism]**
 - [ ] T286 **EG-11**: on the final tree, `grep -rn` for every removed symbol (`ReferenceCountNodeStorage`, `CachedReferenceCountedStorage`, `FastSyncNodeStorage`, `StorageScheme`, `PathToHashExporter`, `PathPublish`, `getBulkLoadStorage`, `path-live`) is empty; `sbt pp` is green; an EG-1 subset and a short head-follow run on each chain with the flag gone, reproducing the C7 roots. **[eye]** Result in `spec/baselines/eg11-final-tree.md`.

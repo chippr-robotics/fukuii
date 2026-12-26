@@ -39,8 +39,8 @@ class TestModeBlockExecution(
       isProposer: Boolean = false,
       staged: Option[StagedBlockState] = None
   )(implicit blockchainConfig: BlockchainConfig): InMemoryWorldStateProxy =
-    // As BlockExecution.buildInitialWorld: a staged block's storage; else, for a block that is being built on the
-    // unified state layout, the parent's state under a layer of the build's own; else the hash store.
+    // As BlockExecution.buildInitialWorld: a staged block's storage; else, for a block that is being built the
+    // parent's state under a layer of the build's own; else refused.
     TestModeWorldStateProxy(
       evmCodeStorage = evmCodeStorage,
       nodesKeyValueStorage = staged

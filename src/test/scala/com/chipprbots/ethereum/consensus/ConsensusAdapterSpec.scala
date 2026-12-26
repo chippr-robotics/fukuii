@@ -105,8 +105,7 @@ class ConsensusAdapterSpec extends AnyFlatSpec with Matchers with ScalaFutures w
     // BlockExecution asks for the block's staged state storage first (the stubbed execution below never uses it) ...
     blockchain.stageBlockState
       .expects(*)
-      .returning(StagedBlockState.direct(storagesInstance.storages.stateStorage.getBackingStorage(6)))
-    blockchain.saveBlockState.expects(*).anyNumberOfTimes().returning(())
+      .returning(StagedBlockState.direct(new StatesByHash().storage))
 
     whenReady(blockImportNotFailingAfterExecValidation.evaluateBranchBlock(block).unsafeToFuture()) {
       _ shouldEqual BlockImportedToTop(List(blockData))

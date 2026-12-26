@@ -32,7 +32,7 @@ class ReferenceCountSharedNodeSpec extends AnyFlatSpec with Matchers:
   private val never: Decide = _ => () => false
   private val always: Decide = _ => () => true
   private val unreadable: Decide = _ => () => throw new RuntimeException("disk")
-  private val stamped: Decide = app => () => RefCountTrust.nodesMayBeDeleted(app)
+  private val stamped: Decide = app => () => app.hasRefCountsExact()
 
   private class Setup(decide: Decide):
     val dataSource: EphemDataSource = EphemDataSource()

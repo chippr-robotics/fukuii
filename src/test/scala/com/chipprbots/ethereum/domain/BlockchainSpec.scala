@@ -2,7 +2,6 @@ package com.chipprbots.ethereum.domain
 
 import org.apache.pekko.util.ByteString
 
-import org.scalacheck.Gen
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatestplus.scalacheck.ScalaCheckPropertyChecks
@@ -11,7 +10,6 @@ import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.Fixtures
 import com.chipprbots.ethereum.ObjectGenerators.*
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.Account.accountSerializer
 import com.chipprbots.ethereum.mpt.LeafNode
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
@@ -184,15 +182,6 @@ class BlockchainSpec
       // Import blocks
       val blocksToImport = BlockHelpers.generateChain(numberBlocksToImport, Fixtures.Blocks.Genesis.block)
 
-      // Randomly select the block import to persist (empty means no persistence)
-      val blockImportToPersist = Gen.option(Gen.oneOf(blocksToImport)).sample.get
-      (stubStateStorage
-        .onBlockSave(_: BigInt, _: BigInt)(_: () => Unit))
-        .when(*, *, *)
-        .onCall { (bn, _, persistFn) =>
-          if blockImportToPersist.exists(_.number.value == bn) then persistFn()
-        }
-
       blocksToImport.foreach { block =>
         blockchainWriterWithStubPersisting.save(block, Nil, ChainWeight.zero, saveAsBestBlock = true)
       }
@@ -203,16 +192,6 @@ class BlockchainSpec
       val numberBlocksToKeep = intGen(0, numberBlocksToImport).sample.get
 
       val (_, blocksToRollback) = blocksToImport.splitAt(numberBlocksToKeep)
-
-      // Randomly select the block rollback to persist (empty means no persistence)
-      val blockRollbackToPersist =
-        if blocksToRollback.isEmpty then None else Gen.option(Gen.oneOf(blocksToRollback)).sample.get
-      (stubStateStorage
-        .onBlockRollback(_: BigInt, _: BigInt)(_: () => Unit))
-        .when(*, *, *)
-        .onCall { (bn, _, persistFn) =>
-          if blockRollbackToPersist.exists(_.number.value == bn) then persistFn()
-        }
 
       blocksToRollback.reverse.foreach { block =>
         blockchainWithStubPersisting.removeBlock(block.hash)
@@ -225,7 +204,6 @@ class BlockchainSpec
     val maxNumberBlocksToImport: Int = 30
 
     trait StubPersistingBlockchainSetup:
-      def stubStateStorage: StateStorage
       def blockchainStoragesWithStubPersisting: BlockchainStorages
       def blockchainReaderWithStubPersisting: BlockchainReader
       def blockchainWriterWithStubPersisting: BlockchainWriter
@@ -233,7 +211,6 @@ class BlockchainSpec
 
     def newSetup(): StubPersistingBlockchainSetup =
       new StubPersistingBlockchainSetup with EphemBlockchainTestSetup:
-        override val stubStateStorage: StateStorage = stub[StateStorage]
         override val blockchainStoragesWithStubPersisting: BlockchainStorages = new BlockchainStorages:
           val blockHeadersStorage = storagesInstance.storages.blockHeadersStorage
           val blockBodiesStorage = storagesInstance.storages.blockBodiesStorage
@@ -244,7 +221,6 @@ class BlockchainSpec
           val chainWeightStorage = storagesInstance.storages.chainWeightStorage
           val transactionMappingStorage = storagesInstance.storages.transactionMappingStorage
           val appStateStorage = storagesInstance.storages.appStateStorage
-          val stateStorage = stubStateStorage
         override val blockchainReaderWithStubPersisting: BlockchainReader =
           BlockchainReader(blockchainStoragesWithStubPersisting)
         override val blockchainWriterWithStubPersisting: BlockchainWriter =

@@ -634,7 +634,7 @@ class EthTxServiceSpec
   class PoolNonceSetup(stateNonce: BigInt)(implicit system: ActorSystem) extends TestSetup:
     private val head: BlockHeader = Fixtures.Blocks.ValidBlock.header
     private val reader: BlockchainReader =
-      new BlockchainReader(null, null, null, null, null, null, null, null):
+      new BlockchainReader(null, null, null, null, null, null, null):
         override def getBestBlockHeader: Option[BlockHeader] = Some(head)
         override def accountAt(
             @scala.annotation.unused header: BlockHeader,
@@ -754,7 +754,7 @@ class EthTxServiceSpec
       gasLimit = GasAmount(30_000_000)
     )
     private val readerWithFundedSender: BlockchainReader =
-      new BlockchainReader(null, null, null, null, null, null, null, null):
+      new BlockchainReader(null, null, null, null, null, null, null):
         override def getBestBlockHeader: Option[BlockHeader] = Some(head)
         override def accountAt(
             @scala.annotation.unused header: BlockHeader,

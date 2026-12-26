@@ -284,14 +284,11 @@ class BlockExecution(
     executeBlock(block, isProposer = true)
 
   /** [[executeForProposer]] for a block that is never imported: an Engine-API node's pending block (B-624; go-ethereum
-    * `Miner.getPending`, whose statedb is never committed). The same execution, on scratch state: on the hash store the
-    * read-only buffer over it (`getReadOnlyMptStorage`, which the PoW generator and `eth_call` execute on), so nothing
-    * the execution persists reaches the store, where [[executeForProposer]] writes the trie nodes of every build
-    * through to it. A pending block is built on demand for RPC readers, as often as every two seconds, and its nodes
-    * would be written for no block. On the unified layout [[buildInitialWorld]] already gives a proposer a layer of its
-    * own.
+    * `Miner.getPending`, whose statedb is never committed). The same execution, on the layer of its own that
+    * [[buildInitialWorld]] gives every proposer, so nothing it persists reaches the state. (The tests' reference
+    * execution, which has no layers, runs it on `getReadOnlyMptStorage`.)
     *
-    * The returned world reads the post-execution state from that buffer for as long as its holder keeps it. No existing
+    * The returned world reads the post-execution state from that layer for as long as its holder keeps it. No existing
     * caller's execution changes: this is a separate entry point.
     *
     * The EIP-4788 beacon-root call is not made (B-628). go-ethereum's `getPending` passes `beaconRoot: nil`, so its
@@ -429,25 +426,9 @@ class BlockExecution(
   )(implicit
       blockchainConfig: BlockchainConfig
   ): InMemoryWorldStateProxy =
-    // `isProposer` originally switched to `getReadOnlyMptStorage()` to keep proposer-mode tx
-    // state from leaking into the canonical DB. It was dropped because the read-only wrapping
-    // broke the Shanghai withdrawals stateRoot: proposer-computed and newPayload-computed
-    // roots diverged for reasons we haven't fully isolated (likely buffered-node read ordering
-    // inside SerializingMptStorage/MerklePatriciaTrie; until #1607 the buffer also dropped a node
-    // an update replaced, leaving an earlier root of the same build unreadable). The commit that
-    // dropped it (2cd0a1191) also said the isolation never held, because ReadOnlyNodeStorage's
-    // `persist()` flushes to the wrapped storage and `persistState` ends up calling it. That part
-    // was wrong: `persistState` goes through `InMemorySimpleMapProxy.persist` and the trie's
-    // `updateNodesInStorage`, which only fills the buffer. `MptStorage.persist()` is called by
-    // genesis loading, never by block execution, so a read-only buffer stays in memory
-    // (`executeForPending` and the PoW generator rely on that).
-    // On the hash store this path still uses the writable backing in both modes; we get
-    // idempotence because the MPT hash is deterministic given the same inputs.
-    //
-    // On the unified layout a proposer has a storage of its own: the parent's state under a layer that is dropped
-    // with it (spec 018 C3c). It is the storage import executes the same block on, less the record of what changed,
-    // so the divergence above has no counterpart there; `ProposerOnPositionsSpec` holds a build to the block that
-    // import commits. With the guard off there is none, and the store is the one it was.
+    // A proposer has a storage of its own: the parent's state under a layer that is dropped with it (spec 018 C3c). It is
+    // the storage import executes the same block on, less the record of what changed; `ProposerOnPositionsSpec` holds a
+    // build to the block that import commits. The last arm is the tests' reference execution: a node refuses it.
     InMemoryWorldStateProxy(
       evmCodeStorage = evmCodeStorage,
       staged
@@ -621,7 +602,6 @@ class BlockExecution(
           catch case fault: StateFault => Left(fault)
         step match
           case Right(Right(newBlockData)) =>
-            blockchain.saveBlockState(blockToExecute.header.number.value)
             blockchainReader.recordBlockDifficulty(blockToExecute.header.difficulty)
             go(newBlockData :: executedBlocksDecOrder, remainingBlocksIncOrder.tail, newBlockData.weight)
           case Right(Left(executionError)) =>
@@ -802,7 +782,6 @@ class BlockExecution(
     val result =
       executeAndCommit(block, parentWeight, adoptEachBlock = true, None, beforeCommit, recordsFrom = recordsFrom)
     result.foreach { _ =>
-      blockchain.saveBlockState(block.header.number.value)
       blockchainReader.recordBlockDifficulty(block.header.difficulty)
     }
     result
