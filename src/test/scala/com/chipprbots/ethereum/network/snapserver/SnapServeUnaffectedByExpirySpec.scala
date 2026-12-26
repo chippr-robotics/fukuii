@@ -5,7 +5,6 @@ import org.apache.pekko.util.ByteString
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.storage.history.HistoryExpiryNode
 import com.chipprbots.ethereum.db.storage.history.HistoryPruner
@@ -44,14 +43,12 @@ class SnapServeUnaffectedByExpirySpec extends AnyFlatSpec with Matchers:
       SnapServer.serveTrieNodes(4, root, Seq(rootPath), budget, state)
     )
 
-  for
-    chain <- Seq("sepolia", "etc")
-    pathLive <- EphemOnLayout.Both
+  for chain <- Seq("sepolia", "etc")
   do
-    "SNAP serving" should s"be byte-identical with history.chain = none and after a prune ($chain) ${EphemOnLayout.name(pathLive)}" taggedAs (
+    "SNAP serving" should s"be byte-identical with history.chain = none and after a prune ($chain)" taggedAs (
       UnitTest
     ) in {
-      val node = new HistoryExpiryNode(chain, pathLive) {}
+      val node = new HistoryExpiryNode(chain) {}
       val blocks = node.seed(14)
       node.storagesInstance.storages.evmCodeStorage.put(codeHash, code).commit()
 

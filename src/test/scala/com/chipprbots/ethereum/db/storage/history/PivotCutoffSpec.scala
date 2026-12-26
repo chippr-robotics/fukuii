@@ -34,7 +34,6 @@ import org.slf4j.LoggerFactory
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.blockchain.sync.CacheBasedBlacklist
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
-import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol
 import com.chipprbots.ethereum.blockchain.sync.SyncProtocol.RecordHistoryCutoff
 import com.chipprbots.ethereum.blockchain.sync.TestSyncConfig
@@ -87,8 +86,8 @@ import com.chipprbots.ethereum.utils.Config
   *     that forks below it is followed and the hand-off re-anchors it.
   *   - `none` records nothing and raises nothing.
   *
-  * On both state layouts ([[EphemOnLayout]]). The hand-off itself, through a SNAP controller, is in
-  * [[PivotCutoffHandOffSpec]] and [[PivotCutoffUnifiedHandOffSpec]] below.
+  * The hand-off itself, through a SNAP controller, is in [[PivotCutoffHandOffSpec]] and
+  * [[PivotCutoffUnifiedHandOffSpec]] below.
   */
 class PivotCutoffSpec extends AnyFlatSpec with Matchers:
   import PivotCutoff.AtHandOff
@@ -102,9 +101,8 @@ class PivotCutoffSpec extends AnyFlatSpec with Matchers:
   private def branchFrom(n: Int, length: Int): Vector[Block] =
     main.take(n + 1) ++ BlockHelpers.generateChain(length, main(n)).toVector
 
-  final private class Datadir(layout: Boolean):
-    val node: EphemOnLayout = new EphemOnLayout:
-      def pathLive: Boolean = layout
+  final private class Datadir:
+    val node: EphemBlockchainTestSetup = new EphemBlockchainTestSetup {}
     val appState: AppStateStorage = node.storagesInstance.storages.appStateStorage
     private val writer = node.blockchainWriter
     private val reader = node.blockchainReader
@@ -137,426 +135,423 @@ class PivotCutoffSpec extends AnyFlatSpec with Matchers:
   private def anchoredOn(chain: Vector[Block], n: Int): HistoryCutoff =
     HistoryCutoff(n + 1, chain(n).hash.value, anchored = true)
 
-  for pathLive <- EphemOnLayout.Both do
-    val on = EphemOnLayout.name(pathLive)
+  // ── the first hand-off ─────────────────────────────────────────────────────────────────────────────────────────────
 
-    // ── the first hand-off ─────────────────────────────────────────────────────────────────────────────────────────────
+  "A SNAP hand-off at P with pivot" should "record (P + 1, anchored on P's hash), never the hash of P + 1" taggedAs UnitTest in {
+    val d = new Datadir
+    d.headers(main, P)
+    val decision = d.decide(HistoryPolicy.Pivot, main(P).header)
+    decision shouldBe AtHandOff.Record(anchoredOn(main, P))
+    decision match
+      case AtHandOff.Record(c) =>
+        c.checkAt shouldBe BigInt(P)
+        c.hash should not be main(P + 1).hash.value
+      case other => fail(s"not a record: $other")
+  }
 
-    "A SNAP hand-off at P with pivot" should s"record (P + 1, anchored on P's hash), never the hash of P + 1 $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      d.headers(main, P)
-      val decision = d.decide(HistoryPolicy.Pivot, main(P).header)
-      decision shouldBe AtHandOff.Record(anchoredOn(main, P))
-      decision match
-        case AtHandOff.Record(c) =>
-          c.checkAt shouldBe BigInt(P)
-          c.hash should not be main(P + 1).hash.value
-        case other => fail(s"not a record: $other")
-    }
+  it should "write the cutoff with the cursors at P, over any cursor write earlier in the same batch" taggedAs UnitTest in {
+    val d = new Datadir
+    d.headers(main, P)
+    // cursors a backfill left: the body ahead of the pivot (a stale run), the receipt below it
+    d.appState
+      .putBackfillBestHeader(P + 5)
+      .and(d.appState.putBackfillBestBody(P + 5))
+      .and(d.appState.putBackfillBestReceipt(3))
+      .commit()
+    val decision = d.decide(HistoryPolicy.Pivot, main(P).header)
+    // the hand-off's own cursor write first (`backfillCursorsAtMost`), then the record, in one batch
+    d.appState
+      .backfillCursorsAtMost(P, main(P).hash.value)
+      .and(PivotCutoff.handOffRecords(d.appState, decision, P))
+      .commit()
+    d.appState.getHistoryCutoff() shouldBe Some(anchoredOn(main, P))
+    d.appState.get(Keys.BackfillBestBody) shouldBe Some(P.toString)
+    d.appState.get(Keys.BackfillBestReceipt) shouldBe Some(P.toString)
+    d.appState.historyFloor shouldBe BigInt(P + 1)
+  }
 
-    it should s"write the cutoff with the cursors at P, over any cursor write earlier in the same batch $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      d.headers(main, P)
-      // cursors a backfill left: the body ahead of the pivot (a stale run), the receipt below it
-      d.appState
-        .putBackfillBestHeader(P + 5)
-        .and(d.appState.putBackfillBestBody(P + 5))
-        .and(d.appState.putBackfillBestReceipt(3))
-        .commit()
-      val decision = d.decide(HistoryPolicy.Pivot, main(P).header)
-      // the hand-off's own cursor write first (`backfillCursorsAtMost`), then the record, in one batch
-      d.appState
-        .backfillCursorsAtMost(P, main(P).hash.value)
-        .and(PivotCutoff.handOffRecords(d.appState, decision, P))
-        .commit()
-      d.appState.getHistoryCutoff() shouldBe Some(anchoredOn(main, P))
-      d.appState.get(Keys.BackfillBestBody) shouldBe Some(P.toString)
-      d.appState.get(Keys.BackfillBestReceipt) shouldBe Some(P.toString)
-      d.appState.historyFloor shouldBe BigInt(P + 1)
-    }
+  it should "record nothing with none or a named point, and none stays inert" taggedAs UnitTest in {
+    val d = new Datadir
+    d.headers(main, P)
+    d.decide(HistoryPolicy.KeepAll, main(P).header) shouldBe AtHandOff.Keep
+    val point = HistoryCutoff(5, main(5).hash.value)
+    d.decide(HistoryPolicy.Point(point, Some("spiral")), main(P).header) shouldBe AtHandOff.Keep
+    d.record(point)
+    d.decide(HistoryPolicy.KeepAll, main(P).header) shouldBe AtHandOff.Keep
+    d.decide(HistoryPolicy.Point(point, Some("spiral")), main(P).header) shouldBe AtHandOff.Keep
+    PivotCutoff.handOffRecords(d.appState, AtHandOff.Keep, P).commit()
+    d.appState.getHistoryCutoff() shouldBe Some(point)
+  }
 
-    it should s"record nothing with none or a named point, and none stays inert $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      d.headers(main, P)
-      d.decide(HistoryPolicy.KeepAll, main(P).header) shouldBe AtHandOff.Keep
-      val point = HistoryCutoff(5, main(5).hash.value)
-      d.decide(HistoryPolicy.Point(point, Some("spiral")), main(P).header) shouldBe AtHandOff.Keep
-      d.record(point)
-      d.decide(HistoryPolicy.KeepAll, main(P).header) shouldBe AtHandOff.Keep
-      d.decide(HistoryPolicy.Point(point, Some("spiral")), main(P).header) shouldBe AtHandOff.Keep
-      PivotCutoff.handOffRecords(d.appState, AtHandOff.Keep, P).commit()
-      d.appState.getHistoryCutoff() shouldBe Some(point)
-    }
+  // ── a re-SNAP after a hand-off ──────────────────────────────────────────────────────────────────────────────────────
 
-    // ── a re-SNAP after a hand-off ──────────────────────────────────────────────────────────────────────────────────────
+  it should "keep the cutoff on a re-SNAP to P2 when every block from it to P2 is held on P2's chain" taggedAs UnitTest in {
+    val d = new Datadir
+    d.headers(main, 20)
+    d.record(anchoredOn(main, P))
+    d.held(main, P + 1, 20)
+    d.decide(HistoryPolicy.Pivot, main(20).header) shouldBe AtHandOff.Keep
+  }
 
-    it should s"keep the cutoff on a re-SNAP to P2 when every block from it to P2 is held on P2's chain $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      d.headers(main, 20)
-      d.record(anchoredOn(main, P))
-      d.held(main, P + 1, 20)
-      d.decide(HistoryPolicy.Pivot, main(20).header) shouldBe AtHandOff.Keep
-    }
+  it should "re-anchor, keeping the number, on a re-SNAP onto a branch that forks below P + 1 where the branch is held" taggedAs UnitTest in {
+    val d = new Datadir
+    val branch = branchFrom(6, 20) // forks above block 6: the branch's block P is not main's
+    d.headers(main, 25)
+    d.sideHeaders(branch, 7, 26)
+    d.record(anchoredOn(main, P))
+    d.held(branch, P + 1, 24) // the node imported the branch before it was given up for it
+    // the index still names main from 7 up: a judgement by number would read main's blocks
+    d.decide(HistoryPolicy.Pivot, branch(24).header) shouldBe AtHandOff.Record(anchoredOn(branch, P))
+  }
 
-    it should s"re-anchor, keeping the number, on a re-SNAP onto a branch that forks below P + 1 where the branch is held $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      val branch = branchFrom(6, 20) // forks above block 6: the branch's block P is not main's
-      d.headers(main, 25)
-      d.sideHeaders(branch, 7, 26)
-      d.record(anchoredOn(main, P))
-      d.held(branch, P + 1, 24) // the node imported the branch before it was given up for it
-      // the index still names main from 7 up: a judgement by number would read main's blocks
-      d.decide(HistoryPolicy.Pivot, branch(24).header) shouldBe AtHandOff.Record(anchoredOn(branch, P))
-    }
+  it should "rise to P2 + 1, through the intent, on a re-SNAP to P2 above what is held" taggedAs UnitTest in {
+    val d = new Datadir
+    d.headers(main, 30)
+    d.record(anchoredOn(main, P))
+    d.held(main, P + 1, 20) // regular sync imported to 20; the re-SNAP's pivot is 28
+    d.decide(HistoryPolicy.Pivot, main(28).header) shouldBe AtHandOff.Raise(anchoredOn(main, 28))
+  }
 
-    it should s"rise to P2 + 1, through the intent, on a re-SNAP to P2 above what is held $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      d.headers(main, 30)
-      d.record(anchoredOn(main, P))
-      d.held(main, P + 1, 20) // regular sync imported to 20; the re-SNAP's pivot is 28
-      d.decide(HistoryPolicy.Pivot, main(28).header) shouldBe AtHandOff.Raise(anchoredOn(main, 28))
-    }
+  it should "judge held by parent hashes, not by number: a branch from P whose blocks are not held rises" taggedAs UnitTest in {
+    val d = new Datadir
+    val branch = branchFrom(P, 15) // P is shared; P + 1 and above are the branch's
+    d.headers(main, 25)
+    d.held(main, P + 1, 25) // every height from the cutoff to P2 is held, by number, on main
+    d.sideHeaders(branch, P + 1, 22)
+    d.record(anchoredOn(main, P))
+    d.decide(HistoryPolicy.Pivot, branch(22).header) shouldBe AtHandOff.Raise(anchoredOn(branch, 22))
+  }
 
-    it should s"judge held by parent hashes, not by number: a branch from P whose blocks are not held rises $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      val branch = branchFrom(P, 15) // P is shared; P + 1 and above are the branch's
-      d.headers(main, 25)
-      d.held(main, P + 1, 25) // every height from the cutoff to P2 is held, by number, on main
-      d.sideHeaders(branch, P + 1, 22)
-      d.record(anchoredOn(main, P))
-      d.decide(HistoryPolicy.Pivot, branch(22).header) shouldBe AtHandOff.Raise(anchoredOn(branch, 22))
-    }
+  it should "never lower the number: a re-SNAP whose pivot is below the anchor keeps it, anchored on P2" taggedAs UnitTest in {
+    val d = new Datadir
+    val branch = branchFrom(3, 20) // a heavier chain, here the shorter one when its re-SNAP picks 7
+    d.headers(main, 20)
+    d.sideHeaders(branch, 4, 7)
+    d.record(anchoredOn(main, 15))
+    val decision = d.decide(HistoryPolicy.Pivot, branch(7).header)
+    decision shouldBe AtHandOff.Record(
+      HistoryCutoff(16, branch(7).hash.value, anchored = true, anchorAt = Some(BigInt(7)))
+    )
+    // and from there a re-SNAP above the cutoff re-anchors under it, as usual
+    PivotCutoff.handOffRecords(d.appState, decision, 7).commit()
+    d.appState.getHistoryCutoff().map(_.checkAt) shouldBe Some(BigInt(7))
+    d.appState.historyFloor shouldBe BigInt(16)
+    d.headers(branch, 20)
+    d.held(branch, 16, 20)
+    d.decide(HistoryPolicy.Pivot, branch(20).header) shouldBe AtHandOff.Record(anchoredOn(branch, 15))
+  }
 
-    it should s"never lower the number: a re-SNAP whose pivot is below the anchor keeps it, anchored on P2 $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      val branch = branchFrom(3, 20) // a heavier chain, here the shorter one when its re-SNAP picks 7
-      d.headers(main, 20)
-      d.sideHeaders(branch, 4, 7)
-      d.record(anchoredOn(main, 15))
-      val decision = d.decide(HistoryPolicy.Pivot, branch(7).header)
-      decision shouldBe AtHandOff.Record(
-        HistoryCutoff(16, branch(7).hash.value, anchored = true, anchorAt = Some(BigInt(7)))
-      )
-      // and from there a re-SNAP above the cutoff re-anchors under it, as usual
-      PivotCutoff.handOffRecords(d.appState, decision, 7).commit()
-      d.appState.getHistoryCutoff().map(_.checkAt) shouldBe Some(BigInt(7))
-      d.appState.historyFloor shouldBe BigInt(16)
-      d.headers(branch, 20)
-      d.held(branch, 16, 20)
-      d.decide(HistoryPolicy.Pivot, branch(20).header) shouldBe AtHandOff.Record(anchoredOn(branch, 15))
-    }
+  it should "re-anchor a pivot P2 at the block under the cutoff, and nothing more" taggedAs UnitTest in {
+    val d = new Datadir
+    val branch = branchFrom(5, 10)
+    d.headers(main, 20)
+    d.sideHeaders(branch, 6, P)
+    d.record(anchoredOn(main, P))
+    d.decide(HistoryPolicy.Pivot, branch(P).header) shouldBe AtHandOff.Record(anchoredOn(branch, P))
+    d.decide(HistoryPolicy.Pivot, main(P).header) shouldBe AtHandOff.Keep
+  }
 
-    it should s"re-anchor a pivot P2 at the block under the cutoff, and nothing more $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      val branch = branchFrom(5, 10)
-      d.headers(main, 20)
-      d.sideHeaders(branch, 6, P)
-      d.record(anchoredOn(main, P))
-      d.decide(HistoryPolicy.Pivot, branch(P).header) shouldBe AtHandOff.Record(anchoredOn(branch, P))
-      d.decide(HistoryPolicy.Pivot, main(P).header) shouldBe AtHandOff.Keep
-    }
+  it should "with none write nothing at a hand-off, not even over an anchored cutoff on a branch it no longer follows" taggedAs UnitTest in {
+    val d = new Datadir
+    val branch = branchFrom(6, 20)
+    d.headers(main, 25)
+    d.sideHeaders(branch, 7, 26)
+    d.record(anchoredOn(main, P))
+    // nothing of the branch is held: pivot would rise, and re-anchor; none is inert (decision 11)
+    d.decide(HistoryPolicy.Pivot, branch(24).header) shouldBe AtHandOff.Raise(anchoredOn(branch, 24))
+    d.decide(HistoryPolicy.KeepAll, branch(24).header) shouldBe AtHandOff.Keep
+    d.decide(HistoryPolicy.KeepAll, branch(5).header) shouldBe AtHandOff.Keep // below the anchor too
+    d.decide(HistoryPolicy.KeepAll, main(24).header) shouldBe AtHandOff.Keep
+  }
 
-    it should s"with none write nothing at a hand-off, not even over an anchored cutoff on a branch it no longer follows $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      val branch = branchFrom(6, 20)
-      d.headers(main, 25)
-      d.sideHeaders(branch, 7, 26)
-      d.record(anchoredOn(main, P))
-      // nothing of the branch is held: pivot would rise, and re-anchor; none is inert (decision 11)
-      d.decide(HistoryPolicy.Pivot, branch(24).header) shouldBe AtHandOff.Raise(anchoredOn(branch, 24))
-      d.decide(HistoryPolicy.KeepAll, branch(24).header) shouldBe AtHandOff.Keep
-      d.decide(HistoryPolicy.KeepAll, branch(5).header) shouldBe AtHandOff.Keep // below the anchor too
-      d.decide(HistoryPolicy.KeepAll, main(24).header) shouldBe AtHandOff.Keep
-    }
+  it should "rise from a named point recorded earlier when pivot finds the range to P2 not held" taggedAs UnitTest in {
+    val d = new Datadir
+    d.headers(main, 20)
+    d.record(HistoryCutoff(5, main(5).hash.value))
+    d.decide(HistoryPolicy.Pivot, main(20).header) shouldBe AtHandOff.Raise(anchoredOn(main, 20))
+    // a pivot below the point keeps the point
+    d.decide(HistoryPolicy.Pivot, main(3).header) shouldBe AtHandOff.Keep
+  }
 
-    it should s"rise from a named point recorded earlier when pivot finds the range to P2 not held $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      d.headers(main, 20)
-      d.record(HistoryCutoff(5, main(5).hash.value))
-      d.decide(HistoryPolicy.Pivot, main(20).header) shouldBe AtHandOff.Raise(anchoredOn(main, 20))
-      // a pivot below the point keeps the point
-      d.decide(HistoryPolicy.Pivot, main(3).header) shouldBe AtHandOff.Keep
-    }
+  it should "refuse to write a raise into a hand-off: it is the intent's, before the hand-off" taggedAs UnitTest in {
+    val d = new Datadir
+    an[IllegalStateException] should be thrownBy
+      PivotCutoff.handOffRecords(d.appState, AtHandOff.Raise(anchoredOn(main, 20)), 20)
+  }
 
-    it should s"refuse to write a raise into a hand-off: it is the intent's, before the hand-off $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      an[IllegalStateException] should be thrownBy
-        PivotCutoff.handOffRecords(d.appState, AtHandOff.Raise(anchoredOn(main, 20)), 20)
-    }
+  // ── the hand-off's view (PivotCutoff.HandOff, what SnapFinalization calls) ──────────────────────────────────────────
 
-    // ── the hand-off's view (PivotCutoff.HandOff, what SnapFinalization calls) ──────────────────────────────────────────
+  "The hand-off's view of history" should "move the range the node holds once its write is on disk" taggedAs UnitTest in {
+    val d = new Datadir
+    d.headers(main, P)
+    // the range is held from before the hand-off, as a running node's is: only a refresh moves it
+    d.appState.historyRange.current.cutoff should not be BigInt(P + 1)
+    d.appState.setHistoryPolicy(HistoryPolicy.Pivot)
+    val handOff = d.handOff
+    val records = handOff.records(main(P).header)
+    records.commit()
+    handOff.written(records)
+    d.appState.getHistoryCutoff() shouldBe Some(anchoredOn(main, P))
+    d.appState.historyRange.current.cutoff shouldBe BigInt(P + 1)
+  }
 
-    "The hand-off's view of history" should s"move the range the node holds once its write is on disk $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      d.headers(main, P)
-      // the range is held from before the hand-off, as a running node's is: only a refresh moves it
-      d.appState.historyRange.current.cutoff should not be BigInt(P + 1)
-      d.appState.setHistoryPolicy(HistoryPolicy.Pivot)
-      val handOff = d.handOff
-      val records = handOff.records(main(P).header)
-      records.commit()
-      handOff.written(records)
-      d.appState.getHistoryCutoff() shouldBe Some(anchoredOn(main, P))
-      d.appState.historyRange.current.cutoff shouldBe BigInt(P + 1)
-    }
+  it should "hold the cursors at the pivot header's number on a re-anchor, never above it" taggedAs UnitTest in {
+    val d = new Datadir
+    val branch = branchFrom(6, 20)
+    d.headers(main, 25)
+    d.sideHeaders(branch, 7, 26)
+    d.record(anchoredOn(main, P))
+    d.held(branch, P + 1, 24)
+    // cursors above the re-SNAP's pivot (a stale run): the record holds them at the pivot
+    d.appState.putBackfillBestBody(30).and(d.appState.putBackfillBestReceipt(30)).commit()
+    d.appState.setHistoryPolicy(HistoryPolicy.Pivot)
+    d.handOff.records(branch(24).header).commit()
+    d.appState.getHistoryCutoff() shouldBe Some(anchoredOn(branch, P))
+    d.appState.get(Keys.BackfillBestBody) shouldBe Some("24")
+    d.appState.get(Keys.BackfillBestReceipt) shouldBe Some("24")
+  }
 
-    it should s"hold the cursors at the pivot header's number on a re-anchor, never above it $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      val branch = branchFrom(6, 20)
-      d.headers(main, 25)
-      d.sideHeaders(branch, 7, 26)
-      d.record(anchoredOn(main, P))
-      d.held(branch, P + 1, 24)
-      // cursors above the re-SNAP's pivot (a stale run): the record holds them at the pivot
-      d.appState.putBackfillBestBody(30).and(d.appState.putBackfillBestReceipt(30)).commit()
-      d.appState.setHistoryPolicy(HistoryPolicy.Pivot)
-      d.handOff.records(branch(24).header).commit()
-      d.appState.getHistoryCutoff() shouldBe Some(anchoredOn(branch, P))
-      d.appState.get(Keys.BackfillBestBody) shouldBe Some("24")
-      d.appState.get(Keys.BackfillBestReceipt) shouldBe Some("24")
-    }
+  // ── the intent write (V-B6) ─────────────────────────────────────────────────────────────────────────────────────────
 
-    // ── the intent write (V-B6) ─────────────────────────────────────────────────────────────────────────────────────────
+  "The intent write" should "record the cutoff with the cursors raised, in one synced write, and refresh the range" taggedAs UnitTest in {
+    val d = new Datadir
+    d.headers(main, 20)
+    d.record(anchoredOn(main, P))
+    d.appState.putSnapSyncPivotBlock(20).and(d.appState.snapSyncDone()).commit()
+    d.appState.historyRange.refresh()
+    val raised = anchoredOn(main, 20)
+    HistoryIntent.write(d.appState, raised, "test") shouldBe HistoryIntent.Recorded(raised, "test", None)
+    d.appState.getHistoryCutoff() shouldBe Some(raised)
+    d.appState.get(Keys.BackfillBestBody) shouldBe Some("20")
+    d.appState.get(Keys.BackfillBestReceipt) shouldBe Some("20")
+    d.appState.historyRange.current.cutoff shouldBe BigInt(21)
+  }
 
-    "The intent write" should s"record the cutoff with the cursors raised, in one synced write, and refresh the range $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      d.headers(main, 20)
-      d.record(anchoredOn(main, P))
-      d.appState.putSnapSyncPivotBlock(20).and(d.appState.snapSyncDone()).commit()
-      d.appState.historyRange.refresh()
-      val raised = anchoredOn(main, 20)
-      HistoryIntent.write(d.appState, raised, "test") shouldBe HistoryIntent.Recorded(raised, "test", None)
-      d.appState.getHistoryCutoff() shouldBe Some(raised)
-      d.appState.get(Keys.BackfillBestBody) shouldBe Some("20")
-      d.appState.get(Keys.BackfillBestReceipt) shouldBe Some("20")
-      d.appState.historyRange.current.cutoff shouldBe BigInt(21)
-    }
+  it should "never lower a recorded cutoff, and say so" taggedAs UnitTest in {
+    val d = new Datadir
+    val recorded = anchoredOn(main, 20)
+    d.record(recorded)
+    val lower = anchoredOn(main, P)
+    val answer = HistoryIntent.write(d.appState, lower, "test")
+    answer.refusal.getOrElse(fail("a lower cutoff was written")) should include("never lowered")
+    d.appState.getHistoryCutoff() shouldBe Some(recorded)
+  }
 
-    it should s"never lower a recorded cutoff, and say so $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      val recorded = anchoredOn(main, 20)
-      d.record(recorded)
-      val lower = anchoredOn(main, P)
-      val answer = HistoryIntent.write(d.appState, lower, "test")
-      answer.refusal.getOrElse(fail("a lower cutoff was written")) should include("never lowered")
-      d.appState.getHistoryCutoff() shouldBe Some(recorded)
-    }
+  it should "leave a resumable state when the node is killed between the intent and the hand-off" taggedAs UnitTest in {
+    val d = new Datadir
+    d.headers(main, 28)
+    d.record(anchoredOn(main, P))
+    // the re-SNAP's intent is written; SNAP is not done yet: the kill comes here
+    HistoryIntent.write(d.appState, anchoredOn(main, 28), "test").refusal shouldBe None
+    d.appState.isSnapSyncDone() shouldBe false
+    // the next start: pivot starts, keeping what was written
+    val facts = HistoryStartup.factsOf(
+      d.appState,
+      n => d.node.blockchainReader.getBlockHeaderByNumber(n),
+      fullSyncCertain = false,
+      proofOfStake = false,
+      nowSeconds = 0L
+    )
+    HistoryStartup.decide(HistoryPolicy.Pivot, facts) shouldBe
+      HistoryStartup.Outcome.Start(None, Some(anchoredOn(main, 28)), Nil)
+    // and the resumed SNAP's hand-off at the same pivot writes nothing more
+    d.decide(HistoryPolicy.Pivot, main(28).header) shouldBe AtHandOff.Keep
+  }
 
-    it should s"leave a resumable state when the node is killed between the intent and the hand-off $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      d.headers(main, 28)
-      d.record(anchoredOn(main, P))
-      // the re-SNAP's intent is written; SNAP is not done yet: the kill comes here
-      HistoryIntent.write(d.appState, anchoredOn(main, 28), "test").refusal shouldBe None
-      d.appState.isSnapSyncDone() shouldBe false
-      // the next start: pivot starts, keeping what was written
-      val facts = HistoryStartup.factsOf(
-        d.appState,
-        n => d.node.blockchainReader.getBlockHeaderByNumber(n),
-        fullSyncCertain = false,
-        proofOfStake = false,
-        nowSeconds = 0L
-      )
-      HistoryStartup.decide(HistoryPolicy.Pivot, facts) shouldBe
-        HistoryStartup.Outcome.Start(None, Some(anchoredOn(main, 28)), Nil)
-      // and the resumed SNAP's hand-off at the same pivot writes nothing more
-      d.decide(HistoryPolicy.Pivot, main(28).header) shouldBe AtHandOff.Keep
-    }
+  // ── the start after a hand-off (F-B2) ──────────────────────────────────────────────────────────────────────────────
 
-    // ── the start after a hand-off (F-B2) ──────────────────────────────────────────────────────────────────────────────
+  "A start with pivot" should "start after a PoW reorg replaced P + 1: the check is at P" taggedAs UnitTest in {
+    val d = new Datadir
+    d.headers(main, 20)
+    d.record(anchoredOn(main, P))
+    d.appState.putSnapSyncPivotBlock(P).and(d.appState.snapSyncDone()).commit()
+    // a short reorg: the index now names another block P + 1 and above
+    val reorg = branchFrom(P, 10)
+    d.headers(reorg, 20)
+    val facts = HistoryStartup.factsOf(
+      d.appState,
+      n => d.node.blockchainReader.getBlockHeaderByNumber(n),
+      fullSyncCertain = false,
+      proofOfStake = false,
+      nowSeconds = 0L
+    )
+    HistoryStartup.decide(HistoryPolicy.Pivot, facts) shouldBe
+      HistoryStartup.Outcome.Start(None, Some(anchoredOn(main, P)), Nil)
+  }
 
-    "A start with pivot" should s"start after a PoW reorg replaced P + 1: the check is at P $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      d.headers(main, 20)
-      d.record(anchoredOn(main, P))
-      d.appState.putSnapSyncPivotBlock(P).and(d.appState.snapSyncDone()).commit()
-      // a short reorg: the index now names another block P + 1 and above
-      val reorg = branchFrom(P, 10)
-      d.headers(reorg, 20)
-      val facts = HistoryStartup.factsOf(
-        d.appState,
-        n => d.node.blockchainReader.getBlockHeaderByNumber(n),
-        fullSyncCertain = false,
-        proofOfStake = false,
-        nowSeconds = 0L
-      )
-      HistoryStartup.decide(HistoryPolicy.Pivot, facts) shouldBe
-        HistoryStartup.Outcome.Start(None, Some(anchoredOn(main, P)), Nil)
-    }
+  it should "start a re-SNAP in progress whose header download passed the anchor on another branch" taggedAs UnitTest in {
+    val d = new Datadir
+    d.headers(main, 20)
+    d.record(anchoredOn(main, P))
+    // an escalation's clear (SNAP not done), a new SNAP's pivot, then its header download of the heavier branch from
+    // block 6 up
+    d.appState.putSnapSyncPivotBlock(20).commit()
+    d.headers(branchFrom(6, 14), 20)
+    val facts = HistoryStartup.factsOf(
+      d.appState,
+      n => d.node.blockchainReader.getBlockHeaderByNumber(n),
+      fullSyncCertain = false,
+      proofOfStake = false,
+      nowSeconds = 0L
+    )
+    HistoryStartup.decide(HistoryPolicy.Pivot, facts) match
+      case HistoryStartup.Outcome.Start(None, Some(c), warnings) =>
+        c shouldBe anchoredOn(main, P)
+        warnings.exists(_.contains("re-anchors")) shouldBe true
+      case other => fail(s"not started: $other")
+    // a SNAP that is done is held to its anchor, as before, and so is a node with no SNAP under way
+    HistoryStartup.decide(HistoryPolicy.Pivot, facts.copy(snapDone = true)) shouldBe a[HistoryStartup.Outcome.Refuse]
+    HistoryStartup.decide(HistoryPolicy.Pivot, facts.copy(snapPivot = None)) shouldBe a[HistoryStartup.Outcome.Refuse]
+  }
 
-    it should s"start a re-SNAP in progress whose header download passed the anchor on another branch $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      d.headers(main, 20)
-      d.record(anchoredOn(main, P))
-      // an escalation's clear (SNAP not done), a new SNAP's pivot, then its header download of the heavier branch from
-      // block 6 up
-      d.appState.putSnapSyncPivotBlock(20).commit()
-      d.headers(branchFrom(6, 14), 20)
-      val facts = HistoryStartup.factsOf(
-        d.appState,
-        n => d.node.blockchainReader.getBlockHeaderByNumber(n),
-        fullSyncCertain = false,
-        proofOfStake = false,
-        nowSeconds = 0L
-      )
-      HistoryStartup.decide(HistoryPolicy.Pivot, facts) match
-        case HistoryStartup.Outcome.Start(None, Some(c), warnings) =>
-          c shouldBe anchoredOn(main, P)
-          warnings.exists(_.contains("re-anchors")) shouldBe true
-        case other => fail(s"not started: $other")
-      // a SNAP that is done is held to its anchor, as before, and so is a node with no SNAP under way
-      HistoryStartup.decide(HistoryPolicy.Pivot, facts.copy(snapDone = true)) shouldBe a[HistoryStartup.Outcome.Refuse]
-      HistoryStartup.decide(HistoryPolicy.Pivot, facts.copy(snapPivot = None)) shouldBe a[HistoryStartup.Outcome.Refuse]
-    }
+  it should "refuse an anchored cutoff whose anchor is no longer canonical as that, not as a wrong configured point" taggedAs UnitTest in {
+    val d = new Datadir
+    d.headers(main, 20)
+    d.record(anchoredOn(main, P))
+    d.appState.putSnapSyncPivotBlock(P).and(d.appState.snapSyncDone()).commit()
+    // the chain the node follows now forks below the anchor, and no SNAP sync is under way
+    val other = branchFrom(6, 14)
+    d.headers(other, 20)
+    val facts = HistoryStartup.factsOf(
+      d.appState,
+      n => d.node.blockchainReader.getBlockHeaderByNumber(n),
+      fullSyncCertain = false,
+      proofOfStake = false,
+      nowSeconds = 0L
+    )
+    HistoryStartup.decide(HistoryPolicy.Pivot, facts) match
+      case HistoryStartup.Outcome.Refuse(message) =>
+        message should include("no longer holds the block the cutoff is anchored on")
+        message should include(s"canonical block $P is now ${other(P).header.hashAsHexString}")
+        (message should not).include("The point is not on this chain")
+      case started => fail(s"not refused: $started")
+    // a configured point with another hash is still the operator's wrong point
+    val point = HistoryCutoff(P, main(P).hash.value)
+    HistoryStartup.decide(HistoryPolicy.Point(point, None), facts.copy(recorded = None)) match
+      case HistoryStartup.Outcome.Refuse(message) => message should include("The point is not on this chain")
+      case started                                => fail(s"not refused: $started")
+  }
 
-    it should s"refuse an anchored cutoff whose anchor is no longer canonical as that, not as a wrong configured point $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      d.headers(main, 20)
-      d.record(anchoredOn(main, P))
-      d.appState.putSnapSyncPivotBlock(P).and(d.appState.snapSyncDone()).commit()
-      // the chain the node follows now forks below the anchor, and no SNAP sync is under way
-      val other = branchFrom(6, 14)
-      d.headers(other, 20)
-      val facts = HistoryStartup.factsOf(
-        d.appState,
-        n => d.node.blockchainReader.getBlockHeaderByNumber(n),
-        fullSyncCertain = false,
-        proofOfStake = false,
-        nowSeconds = 0L
-      )
-      HistoryStartup.decide(HistoryPolicy.Pivot, facts) match
-        case HistoryStartup.Outcome.Refuse(message) =>
-          message should include("no longer holds the block the cutoff is anchored on")
-          message should include(s"canonical block $P is now ${other(P).header.hashAsHexString}")
-          (message should not).include("The point is not on this chain")
-        case started => fail(s"not refused: $started")
-      // a configured point with another hash is still the operator's wrong point
-      val point = HistoryCutoff(P, main(P).hash.value)
-      HistoryStartup.decide(HistoryPolicy.Point(point, None), facts.copy(recorded = None)) match
-        case HistoryStartup.Outcome.Refuse(message) => message should include("The point is not on this chain")
-        case started                                => fail(s"not refused: $started")
-    }
+  it should "start on a fresh datadir, record nothing, and leave the cutoff to the hand-off" taggedAs UnitTest in {
+    val d = new Datadir
+    d.headers(main, 0)
+    val facts = HistoryStartup.factsOf(
+      d.appState,
+      n => d.node.blockchainReader.getBlockHeaderByNumber(n),
+      fullSyncCertain = false,
+      proofOfStake = false,
+      nowSeconds = 0L
+    )
+    HistoryStartup.decide(HistoryPolicy.Pivot, facts) shouldBe HistoryStartup.Outcome.Start(None, None, Nil)
+    HistoryStartup.run(HistoryPolicy.Pivot, d.appState, facts) shouldBe None
+    d.appState.getHistoryCutoff() shouldBe None
+    d.appState.historyPolicy shouldBe HistoryPolicy.Pivot
+  }
 
-    it should s"start on a fresh datadir, record nothing, and leave the cutoff to the hand-off $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      d.headers(main, 0)
-      val facts = HistoryStartup.factsOf(
-        d.appState,
-        n => d.node.blockchainReader.getBlockHeaderByNumber(n),
-        fullSyncCertain = false,
-        proofOfStake = false,
-        nowSeconds = 0L
-      )
-      HistoryStartup.decide(HistoryPolicy.Pivot, facts) shouldBe HistoryStartup.Outcome.Start(None, None, Nil)
-      HistoryStartup.run(HistoryPolicy.Pivot, d.appState, facts) shouldBe None
-      d.appState.getHistoryCutoff() shouldBe None
-      d.appState.historyPolicy shouldBe HistoryPolicy.Pivot
-    }
+  it should "start a datadir killed inside a hand-off: best block at the pivot, SNAP not done" taggedAs UnitTest in {
+    val d = new Datadir
+    d.headers(main, P)
+    // the best block written, and not yet the flags and the cutoff
+    d.appState.putSnapSyncPivotBlock(P).and(d.appState.putBestBlockNumber(P)).commit()
+    val facts = HistoryStartup.factsOf(
+      d.appState,
+      n => d.node.blockchainReader.getBlockHeaderByNumber(n),
+      fullSyncCertain = false,
+      proofOfStake = false,
+      nowSeconds = 0L
+    )
+    HistoryStartup.decide(HistoryPolicy.Pivot, facts) shouldBe HistoryStartup.Outcome.Start(None, None, Nil)
+    // a best block past an unfinished SNAP's pivot is a sync from genesis after it: refused, as before
+    HistoryStartup.decide(HistoryPolicy.Pivot, facts.copy(best = P + 5)) shouldBe a[HistoryStartup.Outcome.Refuse]
+  }
 
-    it should s"start a datadir killed inside the hash layout's hand-off: best block at the pivot, SNAP not done $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      d.headers(main, P)
-      // the hash layout's hand-off writes the best block before its synced write of the flags and the cutoff
-      d.appState.putSnapSyncPivotBlock(P).and(d.appState.putBestBlockNumber(P)).commit()
-      val facts = HistoryStartup.factsOf(
-        d.appState,
-        n => d.node.blockchainReader.getBlockHeaderByNumber(n),
-        fullSyncCertain = false,
-        proofOfStake = false,
-        nowSeconds = 0L
-      )
-      HistoryStartup.decide(HistoryPolicy.Pivot, facts) shouldBe HistoryStartup.Outcome.Start(None, None, Nil)
-      // a best block past an unfinished SNAP's pivot is a sync from genesis after it: refused, as before
-      HistoryStartup.decide(HistoryPolicy.Pivot, facts.copy(best = P + 5)) shouldBe a[HistoryStartup.Outcome.Refuse]
-    }
+  it should "on a proof-of-stake chain WARN once about the consensus client, on a fresh datadir too" taggedAs UnitTest in {
+    val d = new Datadir
+    d.headers(main, 0)
+    val facts = HistoryStartup.factsOf(
+      d.appState,
+      n => d.node.blockchainReader.getBlockHeaderByNumber(n),
+      fullSyncCertain = false,
+      proofOfStake = true,
+      nowSeconds = 0L
+    )
+    HistoryStartup.decide(HistoryPolicy.Pivot, facts) match
+      case HistoryStartup.Outcome.Start(None, None, warnings) =>
+        warnings.count(_.contains("consensus client")) shouldBe 1
+      case other => fail(s"not started: $other")
+  }
 
-    it should s"on a proof-of-stake chain WARN once about the consensus client, on a fresh datadir too $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      d.headers(main, 0)
+  it should "on a proof-of-stake chain WARN about the consensus client only while the recorded cutoff is inside its serving window" taggedAs UnitTest in {
+    val d = new Datadir
+    d.headers(main, 20)
+    d.record(anchoredOn(main, P))
+    d.appState.putSnapSyncPivotBlock(P).and(d.appState.snapSyncDone()).commit()
+    val cutoffTime = main(P + 1).header.unixTimestamp.toLong
+    def warningsAt(now: Long, namedPoints: Seq[String] = Nil): Seq[String] =
       val facts = HistoryStartup.factsOf(
         d.appState,
         n => d.node.blockchainReader.getBlockHeaderByNumber(n),
         fullSyncCertain = false,
         proofOfStake = true,
-        nowSeconds = 0L
+        nowSeconds = now,
+        namedPoints = namedPoints
       )
       HistoryStartup.decide(HistoryPolicy.Pivot, facts) match
-        case HistoryStartup.Outcome.Start(None, None, warnings) =>
-          warnings.count(_.contains("consensus client")) shouldBe 1
-        case other => fail(s"not started: $other")
-    }
+        case HistoryStartup.Outcome.Start(None, Some(c), warnings) if c == anchoredOn(main, P) => warnings
+        case other => fail(s"not started on the recorded cutoff: $other")
+    // a day after the cutoff's block: inside the window (about 147 days)
+    warningsAt(cutoffTime + 86400L).count(_.contains("consensus client")) shouldBe 1
+    // 148 days after it: the consensus client no longer serves those blocks, so it never asks for them
+    warningsAt(cutoffTime + 148L * 86400L).count(_.contains("consensus client")) shouldBe 0
+    // the WARN names both consensus clients' settings, and the chain's named points as the older alternative
+    val young = warningsAt(cutoffTime + 86400L, Seq("merge", "prague")).filter(_.contains("consensus client"))
+    young.head should include("Lighthouse: `--prune-payloads=false`; Prysm: `--save-full-execution-payloads`")
+    young.head should include("this chain's named points: merge, prague")
+    warningsAt(cutoffTime + 86400L).filter(_.contains("consensus client")).head should include(
+      "an older custom \"<number>:<hash>\" point"
+    )
+  }
 
-    it should s"on a proof-of-stake chain WARN about the consensus client only while the recorded cutoff is inside its serving window $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      d.headers(main, 20)
-      d.record(anchoredOn(main, P))
-      d.appState.putSnapSyncPivotBlock(P).and(d.appState.snapSyncDone()).commit()
-      val cutoffTime = main(P + 1).header.unixTimestamp.toLong
-      def warningsAt(now: Long, namedPoints: Seq[String] = Nil): Seq[String] =
-        val facts = HistoryStartup.factsOf(
-          d.appState,
-          n => d.node.blockchainReader.getBlockHeaderByNumber(n),
-          fullSyncCertain = false,
-          proofOfStake = true,
-          nowSeconds = now,
-          namedPoints = namedPoints
-        )
-        HistoryStartup.decide(HistoryPolicy.Pivot, facts) match
-          case HistoryStartup.Outcome.Start(None, Some(c), warnings) if c == anchoredOn(main, P) => warnings
-          case other => fail(s"not started on the recorded cutoff: $other")
-      // a day after the cutoff's block: inside the window (about 147 days)
-      warningsAt(cutoffTime + 86400L).count(_.contains("consensus client")) shouldBe 1
-      // 148 days after it: the consensus client no longer serves those blocks, so it never asks for them
-      warningsAt(cutoffTime + 148L * 86400L).count(_.contains("consensus client")) shouldBe 0
-      // the WARN names both consensus clients' settings, and the chain's named points as the older alternative
-      val young = warningsAt(cutoffTime + 86400L, Seq("merge", "prague")).filter(_.contains("consensus client"))
-      young.head should include("Lighthouse: `--prune-payloads=false`; Prysm: `--save-full-execution-payloads`")
-      young.head should include("this chain's named points: merge, prague")
-      warningsAt(cutoffTime + 86400L).filter(_.contains("consensus client")).head should include(
-        "an older custom \"<number>:<hash>\" point"
-      )
-    }
+  it should "take a checkpoint import as no full sync, so pivot is not refused for it" taggedAs UnitTest in {
+    com.chipprbots.ethereum.nodebuilder.StdNode
+      .fullSyncCertain(doSnapSync = false, checkpointImport = true) shouldBe false
+    com.chipprbots.ethereum.nodebuilder.StdNode
+      .fullSyncCertain(doSnapSync = false, checkpointImport = false) shouldBe true
+    com.chipprbots.ethereum.nodebuilder.StdNode
+      .fullSyncCertain(doSnapSync = true, checkpointImport = false) shouldBe false
+  }
 
-    it should s"take a checkpoint import as no full sync, so pivot is not refused for it $on" taggedAs UnitTest in {
-      com.chipprbots.ethereum.nodebuilder.StdNode
-        .fullSyncCertain(doSnapSync = false, checkpointImport = true) shouldBe false
-      com.chipprbots.ethereum.nodebuilder.StdNode
-        .fullSyncCertain(doSnapSync = false, checkpointImport = false) shouldBe true
-      com.chipprbots.ethereum.nodebuilder.StdNode
-        .fullSyncCertain(doSnapSync = true, checkpointImport = false) shouldBe false
-    }
+  "A SNAP-configured PoW node that falls back to a sync from genesis" should "record no anchor, run as none, and WARN once" taggedAs UnitTest in {
+    val d = new Datadir
+    d.appState.setHistoryPolicy(HistoryPolicy.Pivot)
+    val first = HistoryStartup.pivotFallsBackToGenesis(d.appState)
+    first.getOrElse(fail("no WARN")) should include("runs as none")
+    first.getOrElse(fail("no WARN")) should include("refused, unless a SNAP sync hands off on it later")
+    d.appState.historyPolicy shouldBe HistoryPolicy.KeepAll
+    HistoryStartup.pivotFallsBackToGenesis(d.appState) shouldBe None // once
+    d.appState.getHistoryCutoff() shouldBe None
+    // a hand-off would now record nothing
+    d.headers(main, P)
+    d.decide(d.appState.historyPolicy, main(P).header) shouldBe AtHandOff.Keep
+    // and with none it says nothing
+    val other = new Datadir
+    HistoryStartup.pivotFallsBackToGenesis(other.appState) shouldBe None
+  }
 
-    "A SNAP-configured PoW node that falls back to a sync from genesis" should s"record no anchor, run as none, and WARN once $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      d.appState.setHistoryPolicy(HistoryPolicy.Pivot)
-      val first = HistoryStartup.pivotFallsBackToGenesis(d.appState)
-      first.getOrElse(fail("no WARN")) should include("runs as none")
-      first.getOrElse(fail("no WARN")) should include("refused, unless a SNAP sync hands off on it later")
-      d.appState.historyPolicy shouldBe HistoryPolicy.KeepAll
-      HistoryStartup.pivotFallsBackToGenesis(d.appState) shouldBe None // once
-      d.appState.getHistoryCutoff() shouldBe None
-      // a hand-off would now record nothing
-      d.headers(main, P)
-      d.decide(d.appState.historyPolicy, main(P).header) shouldBe AtHandOff.Keep
-      // and with none it says nothing
-      val other = new Datadir(pathLive)
-      HistoryStartup.pivotFallsBackToGenesis(other.appState) shouldBe None
-    }
-
-    "The range after a pivot hand-off at P" should s"cut at P + 1, hold from P + 1, and advertise P at latest P $on" taggedAs UnitTest in {
-      val d = new Datadir(pathLive)
-      d.headers(main, P)
-      d.appState
-        .putSnapSyncPivotBlock(P)
-        .and(d.appState.snapSyncDone())
-        .and(PivotCutoff.handOffRecords(d.appState, d.decide(HistoryPolicy.Pivot, main(P).header), P))
-        .commit()
-      val range = d.appState.historyRange.refresh()
-      (range.cutoff, range.lowestHeld) shouldBe (BigInt(P + 1), BigInt(P + 1))
-      range.advertisedEarliest(latest = P) shouldBe BigInt(P)
-      // the headers from genesis are all there (F-B1): nothing of the record touches them
-      (0 to P).foreach(n => d.node.blockchainReader.getBlockHeaderByNumber(n).map(_.hash) shouldBe Some(main(n).hash))
-    }
+  "The range after a pivot hand-off at P" should "cut at P + 1, hold from P + 1, and advertise P at latest P" taggedAs UnitTest in {
+    val d = new Datadir
+    d.headers(main, P)
+    d.appState
+      .putSnapSyncPivotBlock(P)
+      .and(d.appState.snapSyncDone())
+      .and(PivotCutoff.handOffRecords(d.appState, d.decide(HistoryPolicy.Pivot, main(P).header), P))
+      .commit()
+    val range = d.appState.historyRange.refresh()
+    (range.cutoff, range.lowestHeld) shouldBe (BigInt(P + 1), BigInt(P + 1))
+    range.advertisedEarliest(latest = P) shouldBe BigInt(P)
+    // the headers from genesis are all there (F-B1): nothing of the record touches them
+    (0 to P).foreach(n => d.node.blockchainReader.getBlockHeaderByNumber(n).map(_.hash) shouldBe Some(main(n).hash))
+  }
 
   // ── ommer validation of the first blocks above the pivot (F-N1, F-B3) ──────────────────────────────────────────────────
 
@@ -572,37 +567,35 @@ class PivotCutoffSpec extends AnyFlatSpec with Matchers:
         blockchainConfig: BlockchainConfig
     ): Either[BlockHeaderError, BlockHeaderValid] = Right(BlockHeaderValid)
 
-  for pathLive <- EphemOnLayout.Both do
-    "Ommer validation above a pivot cutoff" should s"pass with the window bodies P..P-4 kept below the floor, and still see an ommer used in them ${EphemOnLayout
-        .name(pathLive)}" taggedAs UnitTest in {
-      given BlockchainConfig = Config.blockchains.blockchainConfig
-      val d = new Datadir(pathLive)
-      // P - 1 names an uncle (a sibling of P - 2, child of P - 3) in its header; the other blocks name none, so theirs
-      // are bodies the check never reads (B-302)
-      val base = BlockHelpers.genesis +: BlockHelpers.generateChain(P - 2, BlockHelpers.genesis).toVector
-      val uncle = BlockHelpers.generateBlock(base(P - 3)).header
-      val namesIt = BlockHelpers.generateBlock(base(P - 2))
-      val ommersHash = BlockHash(ByteString(kec256(OmmersSeqEnc(Seq(uncle)).toBytes: Array[Byte])))
-      val pm1 = Block(namesIt.header.copy(ommersHash = ommersHash), BlockBody(Nil, Seq(uncle)))
-      val oc = (base :+ pm1) ++ BlockHelpers.generateChain(2, pm1).toVector // 0..P + 1
-      d.headers(oc, P)
-      d.node.blockchainWriter.storeBlockHeaderByHashOnly(uncle).commit()
-      // the window's bodies, held below the floor P + 1; nothing else below it
-      (P - 4 to P).foreach(n => d.node.blockchainWriter.storeBlockBody(oc(n).hash, oc(n).body).commit())
-      d.appState.recordHistoryCutoff(anchoredOn(oc, P)).commit()
-      val reader = d.node.blockchainReader
-      val validator = new StdOmmersValidator(AnyHeader)
-      // block P + 1 with a fresh uncle of its own (child of P - 2): valid, through the reader as import reads it
-      val fresh = BlockHelpers.generateBlock(oc(P - 2)).header
-      d.node.blockchainWriter.storeBlockHeaderByHashOnly(fresh).commit()
-      validator.validate(oc(P).hash.value, P + 1, Seq(fresh), reader) shouldBe Right(OmmersValidator.OmmersValid)
-      // the uncle P - 1 already used is refused: its window body was read, though it is below the cutoff
-      validator.validate(oc(P).hash.value, P + 1, Seq(uncle), reader) shouldBe
-        Left(OmmersValidator.OmmersError.OmmersUsedBeforeError)
-      // and that body is what the check needs: without it the check cannot be made
-      d.node.storagesInstance.storages.blockBodiesStorage.remove(oc(P - 1).hash.value).commit()
-      an[Exception] should be thrownBy validator.validate(oc(P).hash.value, P + 1, Seq(fresh), reader)
-    }
+  "Ommer validation above a pivot cutoff" should "pass with the window bodies P..P-4 kept below the floor, and still see an ommer used in them" taggedAs UnitTest in {
+    given BlockchainConfig = Config.blockchains.blockchainConfig
+    val d = new Datadir
+    // P - 1 names an uncle (a sibling of P - 2, child of P - 3) in its header; the other blocks name none, so theirs
+    // are bodies the check never reads (B-302)
+    val base = BlockHelpers.genesis +: BlockHelpers.generateChain(P - 2, BlockHelpers.genesis).toVector
+    val uncle = BlockHelpers.generateBlock(base(P - 3)).header
+    val namesIt = BlockHelpers.generateBlock(base(P - 2))
+    val ommersHash = BlockHash(ByteString(kec256(OmmersSeqEnc(Seq(uncle)).toBytes: Array[Byte])))
+    val pm1 = Block(namesIt.header.copy(ommersHash = ommersHash), BlockBody(Nil, Seq(uncle)))
+    val oc = (base :+ pm1) ++ BlockHelpers.generateChain(2, pm1).toVector // 0..P + 1
+    d.headers(oc, P)
+    d.node.blockchainWriter.storeBlockHeaderByHashOnly(uncle).commit()
+    // the window's bodies, held below the floor P + 1; nothing else below it
+    (P - 4 to P).foreach(n => d.node.blockchainWriter.storeBlockBody(oc(n).hash, oc(n).body).commit())
+    d.appState.recordHistoryCutoff(anchoredOn(oc, P)).commit()
+    val reader = d.node.blockchainReader
+    val validator = new StdOmmersValidator(AnyHeader)
+    // block P + 1 with a fresh uncle of its own (child of P - 2): valid, through the reader as import reads it
+    val fresh = BlockHelpers.generateBlock(oc(P - 2)).header
+    d.node.blockchainWriter.storeBlockHeaderByHashOnly(fresh).commit()
+    validator.validate(oc(P).hash.value, P + 1, Seq(fresh), reader) shouldBe Right(OmmersValidator.OmmersValid)
+    // the uncle P - 1 already used is refused: its window body was read, though it is below the cutoff
+    validator.validate(oc(P).hash.value, P + 1, Seq(uncle), reader) shouldBe
+      Left(OmmersValidator.OmmersError.OmmersUsedBeforeError)
+    // and that body is what the check needs: without it the check cannot be made
+    d.node.storagesInstance.storages.blockBodiesStorage.remove(oc(P - 1).hash.value).commit()
+    an[Exception] should be thrownBy validator.validate(oc(P).hash.value, P + 1, Seq(fresh), reader)
+  }
 
 /** Spec 018 T334, the hand-off itself: a SNAP controller ends a sync with `pivot` in force and writes the cutoff in the
   * final synced write with the done flag; a re-SNAP that must raise sends the intent through its parent (SyncController
@@ -909,8 +902,7 @@ class PivotCutoffUnifiedHandOffSpec
       )
       .toVector
 
-  class Fixture extends EphemOnLayout with TestSyncConfig:
-    def pathLive: Boolean = true
+  class Fixture extends EphemBlockchainTestSetup with TestSyncConfig:
     implicit override lazy val classicSystem: ActorSystem = PivotCutoffUnifiedHandOffSpec.this.system.classicSystem
 
     val storages = storagesInstance.storages
