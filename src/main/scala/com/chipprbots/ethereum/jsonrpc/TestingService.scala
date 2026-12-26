@@ -9,6 +9,7 @@ import cats.effect.IO
 import scala.util.Failure
 import scala.util.Success
 import scala.util.Try
+import scala.util.control.NonFatal
 
 import com.chipprbots.ethereum.consensus.engine.BlobGasUtils
 import com.chipprbots.ethereum.consensus.engine.BlobsBundleData
@@ -143,8 +144,11 @@ class TestingService(
 
   /** testing_commitBlockV1 — build on the canonical head, insert, and advance the head.
     *
-    * On any failure the head MUST NOT move. Ordering below enforces that: the block is only stored after
-    * `buildBlockOnParent` has returned Right, and the head only moves after the store succeeds.
+    * A request that is refused leaves the head where it was: the block is only stored after `buildBlockOnParent` has
+    * returned Right, and the head only moves after the store succeeds. One failure is past that point (B-1214): on the
+    * unified state layout the import makes the block the head, and the fork choice asked next can still refuse or
+    * throw. The method then answers the error with the head on the block, says so, and the pool and the events follow
+    * the head ([[followTheHead]]).
     */
   def commitBlock(req: CommitBlockRequest): ServiceResponse[CommitBlockResponse] =
     blockchainReader.getBestBlock match
@@ -182,11 +186,19 @@ class TestingService(
               // The pool and the events follow the head as the write left it, whether the fork choice took the block,
               // refused it or threw (B-1214): on the unified layout the import has made the block the head before
               // the fork choice is asked, and a pool left on the head before it would re-queue its transactions.
-              try
-                FencedChainWrite(fence, s"testing_commitBlockV1 of block ${block.header.number}")(
-                  storeAndFollow(block, hash, built)
-                )
-              finally followTheHead(block)
+              val written =
+                try
+                  FencedChainWrite(fence, s"testing_commitBlockV1 of block ${block.header.number}")(
+                    storeAndFollow(block, hash, built)
+                  )
+                catch
+                  case NonFatal(thrown) =>
+                    // the write's own failure is the one reported; one from the bookkeeping rides on it
+                    try followTheHead(block)
+                    catch case NonFatal(also) => thrown.addSuppressed(also)
+                    throw thrown
+              followTheHead(block)
+              written
             }
             .map { _ =>
               log.info(
@@ -260,11 +272,14 @@ class TestingService(
             block.header.number,
             err.describe
           )
+          // Whether the block is the head tells the caller what a retry builds on: the import of the unified layout
+          // has made it the head, the hash layout's store has not.
+          val isHead = blockchainReader.getBestBlock.exists(_.header.hash == hash)
           Left(
             JsonRpcError(
               -32603,
               s"block ${hex(hash.value)} (number ${block.header.number}) was stored, but the fork choice did not " +
-                s"follow it: ${err.describe}",
+                s"follow it (${if isHead then "it is the head" else "it is not the head"}): ${err.describe}",
               None
             )
           )
@@ -280,8 +295,11 @@ class TestingService(
     * back the transactions of the blocks committed here.
     *
     * "emit the same chain events it would for any new head": BlockImporter publishes NewBlockImported on the same
-    * topic; eth_subscribe newHeads/logs read it from there. Published when the block is on the canonical chain at or
-    * below the head, which a block the hash layout's arm stored without its head moving is not.
+    * topic; eth_subscribe newHeads/logs read it from there. Published here only for a block the import committed in
+    * place, when it is on the canonical chain at or below the head, and as the head only when it is. On the hash
+    * layout's arm the fork choice is what makes the block canonical, and it tells the topic itself (the node's
+    * `onNewCanonical`): a publish here was a second one, and a subscriber saw the block twice (B-1224). A fork choice
+    * that finds the head already there, as after the import in place, tells nothing.
     *
     * A write that was refused before anything was stored (the fence, a block import refuses) leaves neither true.
     */
@@ -291,7 +309,8 @@ class TestingService(
     if head.exists(_.hash == hash) then engineApiService.resetThePoolOnto(hash.value)
     val canonical = head.exists(_.number.value >= block.header.number.value) &&
       blockchainReader.getBlockHeaderByNumber(block.header.number.value).exists(_.hash == hash)
-    if canonical then blockTopic.foreach(_ ! Topic.Publish(NewBlockImported(block)))
+    if importInPlace.isDefined && canonical then
+      blockTopic.foreach(_ ! Topic.Publish(NewBlockImported(block, head = head.exists(_.hash == hash))))
 
   /** Shared body of both methods: resolve the transaction list, then build. */
   private def buildOn(

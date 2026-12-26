@@ -765,7 +765,7 @@ class EthBlocksServiceSpec
       }
 
   it should "encode a disabled eth_capabilities resource as disabled and nothing else" taggedAs (UnitTest, RPCTest) in
-    new TestSetup:
+    (new TestSetup:
       import org.json4s.JsonAST.*
       import org.json4s.jvalue2monadic
       blockchainWriter.storeBlock(blockToRequest).commit()
@@ -786,6 +786,7 @@ class EthBlocksServiceSpec
       (encoded \ "state") shouldEqual JObject("disabled" -> JBool(true))
       (encoded \ "stateproofs") shouldEqual JObject("disabled" -> JBool(true))
       (encoded \ "blocks" \ "disabled") shouldEqual JBool(false)
+    )
 
   it should "read the state floor from the state store: unreported with none, nothing held on an empty one" taggedAs (
     UnitTest,

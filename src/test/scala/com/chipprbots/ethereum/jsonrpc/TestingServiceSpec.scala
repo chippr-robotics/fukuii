@@ -235,7 +235,7 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
     // The control for the refusals above, on a node that holds its state in the hash layout: with 32 bytes the block
     // is stored and is the head.
     "commit a block with an extraData of exactly 32 bytes on the hash layout" taggedAs UnitTest in
-      new Setup with EphemOnTheHashLayout:
+      (new Setup with EphemOnTheHashLayout:
         val full: ByteString = ByteString(Array.fill(32)(0x5a.toByte))
         onTheHashLayout
           .commitBlock(CommitBlockRequest(attrs(), Some(Nil), Some(full)))
@@ -243,12 +243,13 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
           .isRight shouldBe true
         blockchainReader.getBestBlock.map(b => (b.header.number.value, b.header.extraData)) shouldBe
           Some((BigInt(1), full))
+      )
 
     // B-1214. A fork choice that refused the block after it was stored was only logged: the method answered the
     // hash, as for a head that was set. On the unified layout the import has made the block the head by then, so
     // the pool and the events follow it; on the hash layout's arm the head has not moved, and neither do they.
     "answer -32603 when the fork choice does not follow the block the import made the head, the pool and the events on it" taggedAs UnitTest in
-      new Setup:
+      (new Setup:
         val refused: Either[JsonRpcError, CommitBlockResponse] =
           withForkChoice(inPlace = true)(Left(ForkChoiceManager.Refusal.NotHeld("refused by the test")))
             .commitBlock(CommitBlockRequest(attrs(), Some(Seq(rawTx(nonce = 0))), None))
@@ -257,13 +258,16 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
         head.number.value shouldBe BigInt(1)
         refused.left.map(_.code) shouldBe Left(-32603)
         refused.left.map(_.message).left.getOrElse("") should (
-          include("was stored, but the fork choice did not follow it").and(include("refused by the test"))
+          include("was stored, but the fork choice did not follow it")
+            .and(include("it is the head"))
+            .and(include("refused by the test"))
         )
         txPoolHead.current.map(_.hash) shouldBe Some(head.hash)
         publishedSoFar().map(_.block.header.hash) shouldBe List(head.hash)
+      )
 
     "keep the pool and the events on the head the import made when the fork choice throws" taggedAs UnitTest in
-      new Setup:
+      (new Setup:
         val thrown: IllegalStateException = intercept[IllegalStateException] {
           withForkChoice(inPlace = true)(throw new IllegalStateException("thrown by the test"))
             .commitBlock(CommitBlockRequest(attrs(), Some(Seq(rawTx(nonce = 0))), None))
@@ -274,17 +278,54 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
         head.number.value shouldBe BigInt(1)
         txPoolHead.current.map(_.hash) shouldBe Some(head.hash)
         publishedSoFar().map(_.block.header.hash) shouldBe List(head.hash)
+      )
+
+    // On a node the fork choice tells the block topic of every block it makes canonical (NodeBuilder's
+    // `onNewCanonical`), which on the hash layout is this commit's block: the service published it a second time, and
+    // an eth_subscribe newHeads listener saw the block twice (B-1224). On the unified layout the fork choice finds the
+    // head already there and tells nothing, so the service's publish is the one.
+    "publish the committed block once on the hash layout, where the fork choice has told the topic" taggedAs UnitTest in
+      (new Setup with EphemOnTheHashLayout:
+        val asOnANode = new ForkChoiceManager(
+          blockchainReader,
+          blockchainWriter,
+          onNewCanonical = event => topic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(event)
+        )
+        val committed: ByteString = publishingWith(asOnANode, inPlace = false)
+          .commitBlock(CommitBlockRequest(attrs(), Some(Seq(rawTx(nonce = 0))), None))
+          .unsafeRunSync()
+          .fold(e => fail(s"refused: $e"), _.blockHash)
+        blockchainReader.getBestBlock.map(_.header.hash.value) shouldBe Some(committed)
+        txPoolHead.current.map(_.hash.value) shouldBe Some(committed)
+        publishedSoFar().map(e => (e.block.header.hash.value, e.head)) shouldBe List((committed, true))
+      )
+
+    "publish the committed block once, as the head, on the unified layout" taggedAs UnitTest in
+      (new Setup:
+        val asOnANode = new ForkChoiceManager(
+          blockchainReader,
+          blockchainWriter,
+          onNewCanonical = event => topic ! org.apache.pekko.actor.typed.pubsub.Topic.Publish(event)
+        )
+        val committed: ByteString = publishingWith(asOnANode, inPlace = true)
+          .commitBlock(CommitBlockRequest(attrs(), Some(Seq(rawTx(nonce = 0))), None))
+          .unsafeRunSync()
+          .fold(e => fail(s"refused: $e"), _.blockHash)
+        publishedSoFar().map(e => (e.block.header.hash.value, e.head)) shouldBe List((committed, true))
+      )
 
     "answer -32603 on the hash layout when the fork choice refuses: the head, the pool and the events stay" taggedAs UnitTest in
-      new Setup with EphemOnTheHashLayout:
+      (new Setup with EphemOnTheHashLayout:
         val refused: Either[JsonRpcError, CommitBlockResponse] =
           withForkChoice(inPlace = false)(Left(ForkChoiceManager.Refusal.NotHeld("refused by the test")))
             .commitBlock(CommitBlockRequest(attrs(), Some(Seq(rawTx(nonce = 0))), None))
             .unsafeRunSync()
         refused.left.map(_.code) shouldBe Left(-32603)
+        refused.left.map(_.message).left.getOrElse("") should include("it is not the head")
         blockchainReader.getBestBlock.map(_.header.hash) shouldBe Some(genesisHeader.hash)
         txPoolHead.current shouldBe None
         publishedSoFar() shouldBe Nil
+      )
 
     // B-1210. go-ethereum's miner refuses them ("unexpected withdrawals before shanghai", miner/worker.go), the empty
     // list too. Here they were copied into the body and credited; the hash layout committed that block.
@@ -801,10 +842,17 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
 
     /** A service whose fork choice answers `outcome` instead of moving the head (B-1214). */
     def withForkChoice(inPlace: Boolean)(outcome: => Either[ForkChoiceManager.Refusal, Unit]): TestingService =
-      val choices = new ForkChoiceManager(blockchainReader, blockchainWriter):
-        override def applyForkChoiceState(
-            newState: com.chipprbots.ethereum.consensus.engine.ForkChoiceState
-        ): Either[ForkChoiceManager.Refusal, Unit] = outcome
+      publishingWith(
+        new ForkChoiceManager(blockchainReader, blockchainWriter):
+          override def applyForkChoiceState(
+              newState: com.chipprbots.ethereum.consensus.engine.ForkChoiceState
+          ): Either[ForkChoiceManager.Refusal, Unit] = outcome
+        ,
+        inPlace
+      )
+
+    /** A service on the block topic, with `choices` as its fork choice. */
+    def publishingWith(choices: ForkChoiceManager, inPlace: Boolean): TestingService =
       new TestingService(
         engineApi,
         blockchainReader,

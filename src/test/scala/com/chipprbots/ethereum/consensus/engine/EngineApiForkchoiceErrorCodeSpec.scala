@@ -242,7 +242,7 @@ class EngineApiForkchoiceErrorCodeSpec extends AnyWordSpec with Matchers:
   "engine_forkchoiceUpdated with a zero head hash" should {
 
     "answer INVALID with nothing else, and not take it as the head asked for" taggedAs (UnitTest, ConsensusTest) in
-      new Setup:
+      (new Setup:
         Seq[(Int, Option[JObject])](1 -> None, 3 -> None, 3 -> Some(missingBeaconRoot)).foreach {
           (version, attributes) =>
             val response: JsonRpcResponse = fcu(version, zero32, payloadAttributes = attributes)
@@ -262,6 +262,7 @@ class EngineApiForkchoiceErrorCodeSpec extends AnyWordSpec with Matchers:
               blockchainReader.getBestBlockNumber shouldBe BigInt(0)
             }
         }
+      )
 
     "still refuse a later structure's field on V1 first" taggedAs (UnitTest, ConsensusTest) in new Setup:
       fcu(1, zero32, payloadAttributes = Some(wellFormedV3)).error.map(_.code) shouldBe Some(-32602)

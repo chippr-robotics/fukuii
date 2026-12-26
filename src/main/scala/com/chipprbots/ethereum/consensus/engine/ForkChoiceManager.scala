@@ -86,7 +86,9 @@ class ForkChoiceManager(
     *
     * WHY NOT WIDEN `currentState` INSTEAD. `currentState` is read as "validated": [[notifyBeaconHead]]'s scaladoc
     * records the consensus defect caused the last time an unexecuted head was treated as applied. This value carries no
-    * such claim, and nothing but [[DesignatedHead]] reads it.
+    * such claim. [[DesignatedHead]] reads it, and so do import's follow rule, the state recovery and the status of a
+    * payload that was not executed: a head that was answered without being followed must not stay here
+    * ([[forgetRefused]]).
     *
     * WHY IT IS SAFE TO FOLLOW. It only ever lets the importer ATTEMPT a branch that leads to this head; every block is
     * still executed by `ConsensusImpl`, and an invalid one is reported through `InvalidChainReporter`. Heads already
@@ -462,7 +464,8 @@ class ForkChoiceManager(
   /** A head the Engine API refused as inconsistent with the finalized block (-38002) is not the head the consensus
     * layer asks for (spec 018 C5a, B-297): left as the requested head, the p2p import path would go on following its
     * branch, which is refused at every attempt. The requested head goes back to the head of the last fork choice
-    * followed.
+    * followed. Called as well for a head the Engine API answered without following it: an ancestor of the head that the
+    * update skipped (B-1177, B-1218).
     *
     * Only while it is still `hash`: a fork choice that has named another head since is not overwritten. Compared by
     * value, as two refused fork choices to the same head hold two different `Option`s.
