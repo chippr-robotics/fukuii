@@ -27,12 +27,23 @@ import com.chipprbots.ethereum.mpt.MptNode
   *
   * '''Its faults name no position''' ([[MerklePatriciaTrie.Unplaced]]): the row at a position is the anchor's, and a
   * fault that names it leads to its repair or its removal.
+  *
+  * '''The beginning of the history may be raised above the block while its state is read''' (spec 040), and rows it
+  * needs are deleted then. A read of it finds a later row, the live row or nothing where its node was, which looks like
+  * damage, or like a block that left the chain. So before either is said the beginning is looked at again
+  * ([[beginning]]), and the read is refused with it. That is no race: whoever deletes rows makes the beginning durable
+  * before the first of them (plan D3), so whoever finds a row gone finds the beginning raised. What hashes to what was
+  * asked for is right, whatever the beginning has become.
+  *
+  * @param beginning
+  *   where the history begins now ([[ArchiveStart]]), read each time
   */
 final private[pathstate] class PastState(
     val block: BlockRef,
     clock: StateMoveLog,
     rows: PathNodeStorage,
     history: StateHistory,
+    beginning: () => Option[ArchiveStart],
     watcher: PastState.Watcher
 ):
   import PastState.*
@@ -48,6 +59,8 @@ final private[pathstate] class PastState(
     *
     * @throws StaleStateViewException
     *   when the block is no longer on the chain the disk is on, or the disk moved at every look
+    * @throws StateUnavailable
+    *   when the history no longer reaches down to the block, and what is there is not the node
     * @throws MissingNodeException
     *   when the history or the live row does not hold the node: unplaced
     */
@@ -99,7 +112,9 @@ final private[pathstate] class PastState(
     answer.content match
       // the content is right by its hash, whatever the disk did meanwhile
       case Content.Node(encoded) if Arrays.equals(kec256(encoded), hash) => Some(encoded)
-      case other =>
+      case other                                                         =>
+        // after the reads above, and before anything is made of what they found
+        beforeTheHistory(block, beginning()).foreach(refused => throw refused)
         val undisturbed = epoch % 2 == 0 && {
           // asked at the same epoch: the block may have been reversed since this state was opened
           val onTheChain = hasTheRoot
@@ -153,6 +168,19 @@ private[pathstate] object PastState:
 
   /** The decoded nodes one state keeps: some 2 MB when all are full branches. */
   val MaxNodesKept: Int = 512
+
+  /** Why the state of `block` is not read out of a history with this `beginning`; `None` when it may be. */
+  def beforeTheHistory(block: BlockRef, beginning: Option[ArchiveStart]): Option[StateUnavailable] =
+    def refused(why: String, cause: Option[UnavailableCause]): Some[StateUnavailable] =
+      Some(new StateUnavailable(s"the state of block ${block.show} is not held: $why", cause = cause))
+    beginning match
+      case None => refused("the state history was given up", None)
+      case Some(start) if block.number < start.number =>
+        refused(
+          s"this node's state history begins at block ${start.show}",
+          Some(UnavailableCause.BeforeHistory(start.number))
+        )
+      case Some(_) => None
 
   /** What a position held, and whether the live row said so. */
   final private case class Held(content: Content, live: Boolean)

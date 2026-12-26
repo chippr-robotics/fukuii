@@ -978,31 +978,31 @@ final class PathStateStorage(
       case Some(`block`) => Right(new StateView(block, epoch, clock, rows))
       case Some(anchor) =>
         notTheAnchor(anchor)
-        appState.getArchiveStart() match
-          case None => refused("the state history was given up")
-          case Some(start) if block.number < start.number =>
-            refused(
-              s"this node's state history begins at block ${start.show}",
-              Some(UnavailableCause.BeforeHistory(start.number))
-            )
-          case Some(_) if block.number >= anchor.number =>
+        PastState.beforeTheHistory(block, appState.getArchiveStart()) match
+          case Some(before) => Left(before)
+          case None if block.number >= anchor.number =>
             refused(
               s"the disk holds ${anchor.show}, and the block is not below it",
               Some(UnavailableCause.NotOnTheChain)
             )
-          case Some(_) =>
-            val past = new PastState(block, clock, rows, history, pastWatcher)
+          case None =>
+            val past = new PastState(block, clock, rows, history, () => appState.getArchiveStart(), pastWatcher)
             if past.hasTheRoot then Right(new StateView(block, epoch, clock, rows, past = Some(past)))
-            else if canonical.get(block.number).contains(block.hash) then
-              refused(
-                "it is of the chain, and what is stored as the root of its state is not the node its header names",
-                Some(UnavailableCause.RootDamaged)
-              )
             else
-              refused(
-                s"the disk holds ${anchor.show}, and the block is not of its chain",
-                Some(UnavailableCause.NotOnTheChain)
-              )
+              // the beginning may have been raised above the block since it was looked at, and the root's row deleted
+              // (spec 040): asked again before the root is called damaged, or the block of another chain
+              PastState.beforeTheHistory(block, appState.getArchiveStart()) match
+                case Some(before) => Left(before)
+                case None if canonical.get(block.number).contains(block.hash) =>
+                  refused(
+                    "it is of the chain, and what is stored as the root of its state is not the node its header names",
+                    Some(UnavailableCause.RootDamaged)
+                  )
+                case None =>
+                  refused(
+                    s"the disk holds ${anchor.show}, and the block is not of its chain",
+                    Some(UnavailableCause.NotOnTheChain)
+                  )
     // what was read is one observation only if no batch began meanwhile, also what refuses
     if clock.epoch == epoch then
       made.fold(

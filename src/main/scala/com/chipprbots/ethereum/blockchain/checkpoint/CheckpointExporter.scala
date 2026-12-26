@@ -535,7 +535,8 @@ object CheckpointExporter:
   /** The state of the block could not be read, or not to the end: it is not the state the disk holds, or the disk moved
     * on while the export read it (the unified layout holds one state, and import moves it), or it is behind the state
     * the disk holds by more than the records are followed through, or by more than a reverse index may hold (B-596: the
-    * detail says which, and how far behind the block is; the refusal comes before the output file is opened). Not a
+    * detail says which, and how far behind the block is; the refusal comes before the output file is opened), or it is
+    * below the beginning of an archive's state history, which may be raised while the export reads (spec 040). Not a
     * missing node: the state may be whole. Export a block the node holds, or within the records' reach, with import at
     * rest.
     */

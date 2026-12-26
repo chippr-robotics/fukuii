@@ -14,20 +14,20 @@
 
 - [x] T002 [US3] `PathStateStorage.oldestStateServed`: the marker on an archive; what the records reach on `basic`, pinned by a test that reads at the reported block and one below (plan D7, Q1) in src/main/scala/com/chipprbots/ethereum/db/storage/pathstate/PathStateStorage.scala
 - [x] T003 [US3] `eth_capabilities`: `state` and `stateproofs` from T002, and the delete strategy, in src/main/scala/com/chipprbots/ethereum/jsonrpc/EthBlocksService.scala; `EthBlocksServiceSpec`: both existing cases corrected, a late history start added (FR-008, SC-007) — `conduit`
-- [ ] T004 [US3] `formatCheck`, changelog fragment, PR into `staging`, merge on green CI
+- [x] T004 [US3] `formatCheck`, changelog fragment, PR into `staging`, merge on green CI
 
 ## Phase 3: Slice S2 — a reader overtaken by the start is refused, not reported as damage (User Story 2)
 
-- [ ] T005 [US2] `PastState.nodeAt` and `viewOfThePast`: re-read the start before a hash mismatch, a failed root check, `RootDamaged` or `NotOnTheChain` is reported; answer `BeforeHistory` when the block is below it (FR-012, plan D5) in src/main/scala/com/chipprbots/ethereum/db/storage/pathstate/PastState.scala
-- [ ] T006 [P] [US2] `HistoryReadsUnderMovesSpec`: a reader at the edge whose row is removed under it, meeting a later row, the live row, and a failed root check; no fault counted; a read whose hashes match stays valid
-- [ ] T007 [P] [US2] The order argument as a test: the marker is durable before any delete, so a reader that sees a deletion reads the new marker (plan D5, inferred)
-- [ ] T008 [US2] Checkpoint export overtaken by the start reports "state not held"; `forge`, `beacon` and `vault` review; PR, merge on green CI
+- [x] T005 [US2] `PastState.nodeAt` and `viewOfThePast`: re-read the start before a hash mismatch, a failed root check, `RootDamaged` or `NotOnTheChain` is reported; answer `BeforeHistory` when the block is below it (FR-012, plan D5) in src/main/scala/com/chipprbots/ethereum/db/storage/pathstate/PastState.scala
+- [x] T006 [P] [US2] `HistoryReadsUnderMovesSpec`: a reader at the edge whose row is removed under it, meeting a later row, the live row, and a failed root check; no fault counted; a read whose hashes match stays valid
+- [x] T007 [P] [US2] The order argument as a test: the marker is durable before any delete, so a reader that sees a deletion reads the new marker (plan D5, inferred)
+- [x] T008 [US2] Checkpoint export overtaken by the start reports "state not held"; `forge`, `beacon` and `vault` review; PR, merge on green CI
 
 ## Phase 4: Slice S3 — the pruner, not wired (User Stories 1 and 2)
 
 *Starts after spec 018 §15's T356 and T361.*
 
-- [ ] T009 [US1] `HistoryRowPruner`: one pass over `y` then `z`; delete iff `h ≤ B`; batches of 4,096 by `scanRangeLimit`; the marker and the pass key in one synced write under the state lock; deletes and cursor in one batch after re-checking the marker (FR-009 to FR-011, plan D2, D3) in src/main/scala/com/chipprbots/ethereum/db/storage/pathstate/HistoryRowPruner.scala
+- [ ] T009 [US1] `HistoryRowPruner`: one pass over `y` then `z`; delete iff `h ≤ B`; batches of 4,096 by `scanRangeLimit`; the marker and the pass key in one synced write under the state lock; deletes and cursor in one batch after re-checking the marker; raising the marker calls `archiveStartIsWritten()` under the state lock, or a reorganisation compares against a stale start and does not lower it (`vault`, `forge`, review of slice 2) (FR-009 to FR-011, plan D2, D3) in src/main/scala/com/chipprbots/ethereum/db/storage/pathstate/HistoryRowPruner.scala
 - [ ] T010 [US2] Kill-safety spec on real RocksDB, modelled on `HistoryKillPoints`: every kill point of plan D6; after each, the reported start is answerable, the pass resumes, and no row a retained block needs is gone (SC-003)
 - [ ] T011 [P] [US1] `HistoryRowPrunerSpec`: the delete rule against a full archive at B − 1, B, B + 1 and the head (`HistoryReadsSpec` as the oracle); the cursor; a pass key whose target differs from the marker is discarded; a clear or a new genesis in mid-pass ends it; nothing writes rows at heights ≤ B during a pass
 - [ ] T012 [US1] AppState keys `state.archive.prune` and `state.archive.compaction`, removed with the marker by `drop-history` and the state clear; spec 018 data-model §15 amended: a history row may be absent below the start, within format 1 (FR-013, Q6); `DatabaseFormat*FixtureSpec` unchanged (SC-006)
