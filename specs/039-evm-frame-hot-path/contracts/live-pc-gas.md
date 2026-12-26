@@ -62,7 +62,7 @@ A frame's state is created by `ProgramState.apply` for that frame and dropped wi
 ## 7. Frame gas as a signed 64-bit integer (S2)
 
 In force since slice S2. `FrameGasSpec` holds the conversion, the wrap and the two source rules; the instruction-level
-outcomes at 2^63−1 gas, and below zero, are rows of `StepDigestGoldenSpec`.
+outcomes at 2^63−1 gas are rows of `StepDigestGoldenSpec`.
 
 - Only the frame's gas is 64-bit. Costs, fee values, `startGas`, `gasRemaining`, the EIP-8037 reservoir and counters,
   refunds and every tracer record stay `BigInt`. No cost is added or multiplied in 64-bit.
