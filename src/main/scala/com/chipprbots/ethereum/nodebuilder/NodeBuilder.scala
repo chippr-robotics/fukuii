@@ -1650,7 +1650,9 @@ trait EthBlocksServiceBuilder:
       // This node's chain config, not the constructor's global default: it renders every transaction object.
       blockchainConfig,
       gasPriceOracleOpt = Some(gasPriceOracle),
-      pendingSource = pendingSource
+      pendingSource = pendingSource,
+      // the unified layout's store says where its state begins; the hash layout has none to ask
+      stateFloor = () => EthBlocksService.StateFloor.of(storagesInstance.storages.pathStateStorage)
     )
 
 trait EthUserServiceBuilder:

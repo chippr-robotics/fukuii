@@ -897,6 +897,40 @@ final class PathStateStorage(
   /** Whether this datadir has a state history, which its readers then read behind the anchor ([[ArchiveStart]]). */
   private def isArchive: Boolean = appState.getArchiveStart().isDefined
 
+  /** The lowest block whose state a caller of the JSON-RPC may be served ([[viewBehind]] for [[Reader.Rpc]]): none when
+    * the datadir holds no state.
+    *
+    *   - With a state history: the block the history begins at ([[ArchiveStart]]), which is the genesis only on a node
+    *     that executed from it; one that began with a sync, or whose history was begun again, starts later.
+    *   - With none: the lowest block the changeset records lead back to from the anchor ([[AncestorWindow]]), which is
+    *     the anchor itself when no record leads anywhere. It is fewer than `pruning.history` blocks behind after a
+    *     sync, a start of the records, or a block that was committed without one.
+    *
+    * '''It is a bound, not a promise.''' No block below it is served. One at or above it is refused when its state is
+    * damaged, when too many states behind the head are being read at once, and, with no history, when the changes
+    * between it and the anchor are more than a reader's index may hold (`maxReverseIndexBytes`): finding that out means
+    * building the index, which this does not do.
+    *
+    * No lock is taken. With no history the window is the one a reader uses ([[windowFor]]): built once from the
+    * records' headers and kept, then moved on by each commit, so a caller who asks again and again costs one walk.
+    */
+  def oldestStateServed: Option[BigInt] = oldestStateServed(ViewTries)
+
+  @annotation.tailrec
+  private def oldestStateServed(triesLeft: Int): Option[BigInt] =
+    val (epoch, held) = clock.atRest.getOrElse((clock.epoch, clock.anchor))
+    held match
+      case None => None
+      case Some(anchor) =>
+        appState.getArchiveStart() match
+          case Some(start) => Some(start.number)
+          case None =>
+            windowFor(anchor, epoch) match
+              case Some(behind)          => Some(anchor.number - behind.ancestors.size)
+              case None if triesLeft > 0 => oldestStateServed(triesLeft - 1)
+              // the disk moved each time a window was built: the block it holds is served, whatever else is
+              case None => Some(anchor.number)
+
   /** The view of the anchor, or of a block behind it on its own chain, for a reader: through the history on an archive,
     * through the changeset records otherwise.
     *
