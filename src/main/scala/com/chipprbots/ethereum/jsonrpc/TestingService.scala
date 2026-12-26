@@ -150,7 +150,7 @@ class TestingService(
       case None =>
         IO.pure(Left(JsonRpcError.LogicError("no canonical head block")))
       // A commit inserts the block, so the header rule on extraData applies (go-ethereum inserts through the chain's
-      // verification: "extra-data too long"). Refused before anything is built: on the hash layout the block was
+      // verification, consensus/beacon: "extra-data longer than 32 bytes (%d)"). Refused before anything is built: on the hash layout the block was
       // stored and made the head with no rule applied; on the unified layout import refused it after the build (B-1193)
       case Some(_) if req.extraData.exists(_.length > MaxExtraData) =>
         IO.pure(

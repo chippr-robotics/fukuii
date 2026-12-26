@@ -209,7 +209,7 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
 
     // B-1193. A commit inserts the block. On the hash layout it stored what it built with no header rule applied, so a
     // block no node accepts became the head; on the unified layout import refused it after the build. go-ethereum's
-    // commit inserts through the chain's own verification ("extra-data too long"), -32000.
+    // commit inserts through the chain's own verification ("extra-data longer than 32 bytes (%d)"), -32000.
     "refuse an extraData longer than 32 bytes with -32000 and leave the head, on both layouts" taggedAs UnitTest in new Setup:
       val long: ByteString = ByteString(Array.fill(33)(0x5a.toByte))
       for (layout, committing) <- Seq("unified" -> service, "hash" -> onTheHashLayout) do
@@ -230,6 +230,17 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
         .unsafeRunSync()
         .isRight shouldBe true
       blockchainReader.getBestBlock.map(_.header.extraData) shouldBe Some(full)
+
+    // The control for the refusals above on the hash layout's arm: with 32 bytes that arm stores the block. (This
+    // fixture holds its state in the unified layout, so the arm's move of the head is not what is looked at here: the
+    // stored block is, which is what the refusals assert is absent.)
+    "store a block with an extraData of exactly 32 bytes through the hash layout's arm" taggedAs UnitTest in new Setup:
+      val full: ByteString = ByteString(Array.fill(32)(0x5a.toByte))
+      onTheHashLayout
+        .commitBlock(CommitBlockRequest(attrs(), Some(Nil), Some(full)))
+        .unsafeRunSync()
+        .isRight shouldBe true
+      blockchainReader.getBlockHeaderByNumber(1).map(_.extraData) shouldBe Some(full)
 
     "refuse a timestamp that is not after the head's with -32000 and leave the head, on both layouts" taggedAs UnitTest in new Setup:
       for (layout, committing) <- Seq("unified" -> service, "hash" -> onTheHashLayout) do

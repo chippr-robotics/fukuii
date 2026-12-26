@@ -123,15 +123,12 @@ object TestingJsonMethodsImplicits extends JsonMethodsImplicits:
     * forks build as before.
     *
     * The older reader here took a JSON number (a negative one too) and leading zeros, and a timestamp from 2^63 on
-    * wrapped negative.
+    * wrapped negative. Refusing such a timestamp is this node's bound (the timestamp is held as a signed 64-bit value);
+    * go-ethereum takes any uint64.
     */
   private def decodePayloadAttributes(json: JValue): Either[JsonRpcError, PayloadAttributes] =
     json match
       case JObject(fieldList) =>
-        try
-          Right(
-            com.chipprbots.ethereum.consensus.engine.EngineApiController
-              .strictPayloadAttributes(fieldList.toMap, amsterdamFields = true)
-          )
+        try Right(EngineApiController.strictPayloadAttributes(fieldList.toMap, amsterdamFields = true))
         catch case e: IllegalArgumentException => Left(InvalidParams(s"payloadAttributes.${e.getMessage}"))
       case _ => Left(InvalidParams("payloadAttributes must be an object"))
