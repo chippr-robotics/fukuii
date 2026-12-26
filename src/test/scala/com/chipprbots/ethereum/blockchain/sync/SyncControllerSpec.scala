@@ -81,7 +81,8 @@ class SyncControllerSpec
       appState.putSnapSyncPivotBlock(BigInt(100)).commit()
 
   /** As [[seedSnapDoneWithRecovery]], over a real trie: one account, nothing missing under it. `held`: it is the state
-    * the node holds, at block 100, as a scan needs it; else it is beside the node, for the audits `GuardPositions` feeds.
+    * the node holds, at block 100, as a scan needs it; else it is beside the node, for the audits `GuardPositions`
+    * feeds.
     */
   private def seedSnapDoneWithScannableRoot(
       testSetup: TestSetup,
@@ -3599,8 +3600,8 @@ class SyncControllerSpec
   // every gap in batched GetByteCodes, then resume regular sync.
 
   /** N contracts whose accounts are in a real state trie and whose code is NOT stored, plus a network that serves it.
-    * The state is the one the node holds, the best block's at 900; the pivot's root, at 100, names nothing, as on a node
-    * that went on past its pivot. `unreadable`: the root node of the held state is gone, so no scan can read it.
+    * The state is the one the node holds, the best block's at 900; the pivot's root, at 100, names nothing, as on a
+    * node that went on past its pivot. `unreadable`: the root node of the held state is gone, so no scan can read it.
     */
   private class BulkScenario(
       testSetup: TestSetup,
@@ -3896,11 +3897,14 @@ class SyncControllerSpec
     sc.owesTheScan()
     sc.appState
       .putRecoveryProgress(
-        com.chipprbots.ethereum.db.storage.RecoveryProgress(sc.trieRoot, shards, (0 until shards).toSet, Vector.empty, Vector.empty)
+        com.chipprbots.ethereum.db.storage
+          .RecoveryProgress(sc.trieRoot, shards, (0 until shards).toSet, Vector.empty, Vector.empty)
       )
       .commit()
     sc.startRegularSync()
-    withClue("every shard of the state was scanned before, and found nothing: only a scan from the start asks for these: ") {
+    withClue(
+      "every shard of the state was scanned before, and found nothing: only a scan from the start asks for these: "
+    ) {
       sc.codeHashes.foreach(h => sc.evmCodes.get(h) shouldBe None)
     }
     sc.appState.isBytecodeRecoveryDone() shouldBe true
@@ -4534,8 +4538,8 @@ class SyncControllerSpec
 
     // + cake overrides
 
-    /** Where a test builds the trie a recovery scan or an audit walks: beside the node. [[holdState]] makes it the state
-      * the node holds, and `GuardPositions` serves it to an audit as it is.
+    /** Where a test builds the trie a recovery scan or an audit walks: beside the node. [[holdState]] makes it the
+      * state the node holds, and `GuardPositions` serves it to an audit as it is.
       */
     def trieStore: com.chipprbots.ethereum.db.storage.MptStorage = scratchState
 
@@ -4886,9 +4890,9 @@ class SyncControllerSpec
     try test(testSetup)
     finally testSetup.cleanup()
 
-  /** SNAP on, with no `pathLiveSync`: the recovery scan and the bulk bytecode recovery run, over the state the node holds.
-    * A node always has the port, and `SyncController` starts neither there (`onTheGuard`) until B-396 wires the code
-    * recovery on it.
+  /** SNAP on, with no `pathLiveSync`: the recovery scan and the bulk bytecode recovery run, over the state the node
+    * holds. A node always has the port, and `SyncController` starts neither there (`onTheGuard`) until B-396 wires the
+    * code recovery on it.
     */
   def withRecoveryTestSetup()(test: TestSetup => Any): Unit =
     val testSetup = new TestSetup():

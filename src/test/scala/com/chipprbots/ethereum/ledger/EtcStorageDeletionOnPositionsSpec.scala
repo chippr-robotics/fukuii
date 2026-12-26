@@ -8,7 +8,6 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.TestInstanceConfigProvider
-import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.blocks.BlockTimestampProvider
 import com.chipprbots.ethereum.consensus.blocks.TestBlockGenerator
@@ -16,7 +15,6 @@ import com.chipprbots.ethereum.crypto.*
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
-import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
@@ -106,6 +104,8 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
       numbers: ForkBlockNumbers,
       schedule: EtcForkSchedule
   ) extends EphemBlockchainTestSetup:
+    // the node on the unified layout, or the reference it is held to, which keeps the state of every block by its root
+    override protected def everyStateReadable: Boolean = !guard
     implicit override lazy val blockchainConfig: BlockchainConfig = BlockchainConfig(
       forkBlockNumbers = numbers,
       etcForkSchedule = schedule,
@@ -129,7 +129,7 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
       new Shared with LocalPruningConfigBuilder with Storages.DefaultStorages with TestInstanceConfigProvider:
         override protected def statePathLive: Boolean = guard
 
-    GenesisDataLoader.over(blockchainReader, blockchainWriter, storagesInstance.storages).loadGenesisData()
+    loadGenesisWith(_.loadGenesisData())
 
     val clock = new Clock
     lazy val generator: TestBlockGenerator = mining.blockGenerator.withBlockTimestampProvider(clock)
@@ -187,7 +187,7 @@ class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:
     val onPositions = new Node(EphemDataSource(), guard = true, fork.numbers, fork.schedule)
     onPositions.head.header.hash shouldBe onHashes.head.header.hash
     private val genesis = onPositions.head.header
-    private val nodes = new NodeStorage(onHashes.source)
+    private val nodes = onHashes.scratchNodes
     private val rows = new PathNodeStorage(onPositions.source)
     private val records = new ChangesetStorage(onPositions.source)
     private val pathState = onPositions.storagesInstance.storages.pathStateStorage.get

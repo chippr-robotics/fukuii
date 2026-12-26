@@ -4,7 +4,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.testing.Tags.*
 
 /** Tests for BlockchainWriter.setCanonicalChainHead — the SYNC-FORK rollback mechanism (008c).
@@ -17,7 +17,7 @@ class BlockchainWriterSetHeadSpec extends AnyFlatSpec with Matchers:
   "BlockchainWriter.setCanonicalChainHead" should "remove number→hash entries above the target block" taggedAs (
     UnitTest,
     StateTest
-  ) in new EphemOnTheHashLayout:
+  ) in new EveryStateReadable:
     val chain: List[Block] = BlockHelpers.generateChain(5, BlockHelpers.genesis)
     chain.foreach { b =>
       blockchainWriter.save(b, Nil, ChainWeight.totalDifficultyOnly(b.number.value), saveAsBestBlock = true)
@@ -36,7 +36,7 @@ class BlockchainWriterSetHeadSpec extends AnyFlatSpec with Matchers:
     blockchainReader.getBestBlockNumber shouldBe targetBlock.number.value
 
   it should "update the best-block pointer to the target block" taggedAs (UnitTest, StateTest) in
-    (new EphemOnTheHashLayout:
+    (new EveryStateReadable:
       val chain: List[Block] = BlockHelpers.generateChain(4, BlockHelpers.genesis)
       chain.foreach { b =>
         blockchainWriter.save(b, Nil, ChainWeight.totalDifficultyOnly(b.number.value), saveAsBestBlock = true)
@@ -51,7 +51,7 @@ class BlockchainWriterSetHeadSpec extends AnyFlatSpec with Matchers:
   it should "leave block headers accessible by hash (soft delete — headers are not removed)" taggedAs (
     UnitTest,
     StateTest
-  ) in new EphemOnTheHashLayout:
+  ) in new EveryStateReadable:
     val chain: List[Block] = BlockHelpers.generateChain(3, BlockHelpers.genesis)
     chain.foreach { b =>
       blockchainWriter.save(b, Nil, ChainWeight.totalDifficultyOnly(b.number.value), saveAsBestBlock = true)
@@ -68,7 +68,7 @@ class BlockchainWriterSetHeadSpec extends AnyFlatSpec with Matchers:
     blockchainReader.getBlockHeaderByHash(removed.hash) shouldBe Some(removed.header)
 
   it should "be a no-op when currentBest equals targetNumber" taggedAs (UnitTest, StateTest) in
-    (new EphemOnTheHashLayout:
+    (new EveryStateReadable:
       val chain: List[Block] = BlockHelpers.generateChain(3, BlockHelpers.genesis)
       chain.foreach { b =>
         blockchainWriter.save(b, Nil, ChainWeight.totalDifficultyOnly(b.number.value), saveAsBestBlock = true)
@@ -83,7 +83,7 @@ class BlockchainWriterSetHeadSpec extends AnyFlatSpec with Matchers:
     )
 
   it should "be a no-op when currentBest is less than targetNumber" taggedAs (UnitTest, StateTest) in
-    (new EphemOnTheHashLayout:
+    (new EveryStateReadable:
       val chain: List[Block] = BlockHelpers.generateChain(2, BlockHelpers.genesis)
       chain.foreach { b =>
         blockchainWriter.save(b, Nil, ChainWeight.totalDifficultyOnly(b.number.value), saveAsBestBlock = true)
@@ -99,7 +99,7 @@ class BlockchainWriterSetHeadSpec extends AnyFlatSpec with Matchers:
   it should "remove all intermediate number→hash entries between target and currentBest" taggedAs (
     UnitTest,
     StateTest
-  ) in new EphemOnTheHashLayout:
+  ) in new EveryStateReadable:
     val chain: List[Block] = BlockHelpers.generateChain(6, BlockHelpers.genesis)
     chain.foreach { b =>
       blockchainWriter.save(b, Nil, ChainWeight.totalDifficultyOnly(b.number.value), saveAsBestBlock = true)

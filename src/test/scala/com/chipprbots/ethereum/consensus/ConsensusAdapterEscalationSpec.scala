@@ -199,7 +199,7 @@ class ConsensusAdapterEscalationSpec extends AnyFlatSpec with Matchers:
     val corrupt = new ReorgTooDeep(ReorgRefusal.Corrupt, "a record is not what it should be")
     val missing =
       new com.chipprbots.ethereum.mpt.MerklePatriciaTrie.MissingNodeException(ByteString(Array.fill[Byte](32)(9)))
-    val hashLayout = new com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout {}.blockchainReader
+    val hashLayout = new com.chipprbots.ethereum.blockchain.sync.EveryStateReadable {}.blockchainReader
     var refuse = true
     val rig = new Rig(
       blocks =>

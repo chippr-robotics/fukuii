@@ -4,7 +4,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.BlockHelpers
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.testing.Tags.*
 
@@ -17,7 +17,7 @@ import com.chipprbots.ethereum.testing.Tags.*
   */
 class EngineApiInvalidBlockRemovalSpec extends AnyFlatSpec with Matchers:
 
-  class Fixture extends EphemOnTheHashLayout:
+  class Fixture extends EveryStateReadable:
     holdState(BlockHelpers.genesis)
     val chain: List[Block] = BlockHelpers.generateChain(3, BlockHelpers.genesis)
     chain.take(2).foreach(block => commitExecuted(block, ChainWeight.zero))

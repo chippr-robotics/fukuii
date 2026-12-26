@@ -2,6 +2,7 @@ package com.chipprbots.ethereum.blockchain.sync
 
 import org.apache.pekko.util.ByteString
 
+import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
@@ -23,6 +24,7 @@ import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockchainImpl
 import com.chipprbots.ethereum.domain.BlockchainReader
+import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.domain.ChainOfStates
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.domain.Receipt
@@ -42,7 +44,7 @@ trait EphemBlockchainTestSetup extends ScenarioSetup:
     override val pruningMode: PruningMode = ArchivePruning
 
   /** The state layout of the fixture: the unified, position-keyed one, the only layout a node runs on (spec 018 C8b,
-    * T284). False only in [[EphemOnTheHashLayout]], until the suites that mix it in are migrated.
+    * T284). False only in [[EveryStateReadable]], whose states are beside the storages.
     *
     * It runs with the pruning mode of the configuration (`basic`, the default); [[LocalPruningConfigBuilder]]'s
     * `archive` is what the hash-keyed store beside it is built with, and says nothing of this layout.
@@ -107,11 +109,51 @@ trait EphemBlockchainTestSetup extends ScenarioSetup:
       super.buildInitialWorld(block, parentHeader, isProposer, Some(StagedBlockState.direct(scratchState)))
 
   /** Copies the state the node holds (a genesis its loader committed) into [[scratchState]]. */
-  def scratchTheHeldState(): Unit =
-    val (accounts, storage) = PathStateTestKit.allRows(new PathNodeStorage(storagesInstance.dataSource))
+  def scratchTheHeldState(): Unit = scratchTheStateOf(storagesInstance.dataSource)
+
+  private def scratchTheStateOf(source: EphemDataSource): Unit =
+    val (accounts, storage) = PathStateTestKit.allRows(new PathNodeStorage(source))
     (accounts.valuesIterator ++ storage.valuesIterator).foreach { node =>
       scratchNodes.put(ByteString(kec256(node.toArray)), node.toArray)
     }
+
+  /** Whether this fixture is the reference of [[EveryStateReadable]]: true there, and in the nodes of a suite that
+    * builds one node on the node's layout and one that is held to it.
+    */
+  protected def everyStateReadable: Boolean = false
+
+  /** The states of a fixture that keeps every one. */
+  lazy val states: StatesByHash = new StatesByHash(scratchNodes)
+
+  /** All the states of a fixture that keeps every one, for one reader or one execution. */
+  def everyState: MptStorage = states.storage
+
+  override lazy val blockchainReader: BlockchainReader =
+    if everyStateReadable then ChainOfStates.reader(storagesInstance.storages, states)
+    else BlockchainReader(storagesInstance.storages)
+  override lazy val blockchain: BlockchainImpl =
+    if everyStateReadable then new ChainOfStates(storagesInstance.storages, blockchainReader, states)
+    else BlockchainImpl(storagesInstance.storages, blockchainReader)
+
+  /** The genesis, loaded by the node's loader: into this fixture's storages, or, for a reference with every state
+    * readable, into storages on the node's layout, and brought here.
+    */
+  def loadGenesisWith(load: GenesisDataLoader => Unit): Unit =
+    if everyStateReadable then
+      val loaded = ephemStorages(onPositions = true)
+      val reader = BlockchainReader(loaded.storages)
+      load(GenesisDataLoader.over(reader, BlockchainWriter(loaded.storages), loaded.storages))
+      takeFrom(loaded.dataSource)
+    else load(GenesisDataLoader.over(blockchainReader, blockchainWriter, storagesInstance.storages))
+
+  /** Takes what `loaded` holds, a fixture on the node's layout with its genesis loaded: its rows and its state. Before
+    * anything is read here.
+    */
+  def startFrom(loaded: EphemBlockchainTestSetup): Unit = takeFrom(loaded.storagesInstance.dataSource)
+
+  private def takeFrom(loaded: EphemDataSource): Unit =
+    scratchTheStateOf(loaded)
+    storagesInstance.dataSource.storage = loaded.storage
 
   /** Saves `block` as the best block, with its state, which was built in [[scratchState]], as the state the node holds:
     * what a genesis or the end of a sync leaves. Once in a fixture; the blocks after it are imported.
@@ -138,10 +180,7 @@ trait EphemBlockchainTestSetup extends ScenarioSetup:
           load,
           Some(records)
         )
-      case None => // the hash-keyed layout ([[EphemOnTheHashLayout]])
-        val store = storages.stateStorage.getBackingStorage(BigInt(-1))
-        PathStateTestKit.buildAgain(header.stateRoot.value.toArray, load, _ => store)
-        records.commit()
+      case None => records.commit() // the state is in [[scratchState]], where it is read
 
   /** What a node keeps of `block` when it has executed it, for a block that leaves its parent's state as it found it
     * (its header names its parent's state root): of blocks a suite makes and no one executes, or whose execution it
@@ -201,40 +240,13 @@ trait EphemBlockchainTestSetup extends ScenarioSetup:
   def bestBlockIs(hash: BlockHash, number: BigInt): Unit =
     storagesInstance.storages.appStateStorage.putBestBlockInfo(BlockInfo(hash.value, number)).commit()
 
-/** The fixture on the hash-keyed layout, which no node runs on: for the sync suites spec 018 C8b has not migrated yet,
-  * and for the cases about that layout, or comparing the two, which go with it (T280).
-  */
-trait EphemOnTheHashLayout extends EphemBlockchainTestSetup:
-  override protected def fixtureOnPositions: Boolean = false
-
 /** A chain of which the state of every block stays readable, by its root: the reference a suite holds the node's state
   * layout to, which keeps one block's state and what leads back from it. No node runs so.
   *
   * The states are in [[scratchNodes]]; the records of the blocks are in the storages, as a node has them. A block is
   * executed by the production code, over a storage that writes through. The genesis is loaded by the loader on the
-  * node's layout, on a fixture of its own, and brought here ([[startFrom]]).
+  * node's layout, on storages of its own, and brought here ([[loadGenesisWith]], [[startFrom]]).
   */
 trait EveryStateReadable extends EphemBlockchainTestSetup:
   override protected def fixtureOnPositions: Boolean = false
-
-  private lazy val states: StatesByHash = new StatesByHash(scratchNodes)
-
-  /** All the states, for one reader or one execution. */
-  def everyState: MptStorage = states.storage
-
-  override lazy val blockchainReader: BlockchainReader = ChainOfStates.reader(storagesInstance.storages, states)
-  override lazy val blockchain: BlockchainImpl =
-    new ChainOfStates(storagesInstance.storages, blockchainReader, states)
-
-  /** Takes what `loaded` holds, a fixture on the node's layout with its genesis loaded: its rows and its state. Before
-    * anything is read here.
-    */
-  def startFrom(loaded: EphemBlockchainTestSetup): Unit =
-    loaded.scratchTheHeldState()
-    loaded.scratchNodes.dataSource match
-      case nodes: EphemDataSource =>
-        nodes.getAll(loaded.scratchNodes.namespace).foreach { case (hash, node) =>
-          scratchNodes.put(ByteString(hash.toArray), node.toArray)
-        }
-      case other => throw new IllegalStateException(s"the scratch nodes are in $other")
-    storagesInstance.dataSource.storage = loaded.storagesInstance.dataSource.storage
+  override protected def everyStateReadable: Boolean = true

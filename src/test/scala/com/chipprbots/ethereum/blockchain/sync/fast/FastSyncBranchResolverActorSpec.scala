@@ -120,7 +120,7 @@ class FastSyncBranchResolverActorSpec
       "this node's blocks above the common block are discarded under the import lock, after an import that holds it" taggedAs (
         UnitTest,
         SyncTest
-      ) in new TestSetup with EphemOnTheHashLayout:
+      ) in new TestSetup with EveryStateReadable:
         implicit override lazy val system: ActorSystem = self.system.classicSystem
         implicit override lazy val ioRuntime: IORuntime = IORuntime.global
 
@@ -829,7 +829,7 @@ class FastSyncBranchResolverActorSpec
     * from the index of blocks by number, which the unified layout's writer refuses. Goes with that layout (spec 018
     * C8b).
     */
-  trait HashLayoutSetup extends ServedSetup with EphemOnTheHashLayout
+  trait HashLayoutSetup extends ServedSetup with EveryStateReadable
 
   trait TestSetup extends EphemBlockchainTestSetup with TestSyncConfig with TestSyncPeers:
 

@@ -18,7 +18,7 @@ import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.domain.*
@@ -378,7 +378,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
     // The hash layout's: on the unified layout a payload is stored by its hash only, and the index names it when a fork
     // choice makes it the head
     "still write the canonical entry of a payload that extends the head" taggedAs (UnitTest, ConsensusTest) in
-      (new Setup with EphemOnTheHashLayout:
+      (new Setup with EveryStateReadable:
         val block3: Block = payloadOn(block2, Nil, randao = 0x03)
         newPayload(block3).status shouldBe Valid
         canonicalAt(3) shouldBe Some(block3.hash)
@@ -422,7 +422,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
     "leave the index exactly the ancestry of a head reached back across a shorter side chain" taggedAs (
       UnitTest,
       ConsensusTest
-    ) in new Setup with EphemOnTheHashLayout:
+    ) in new Setup with EveryStateReadable:
       // hive `Re-org to Previously Validated Sidechain Payload`: forkchoiceUpdated to a side block below the head, then
       // the CL carries on from the old chain. The leftover entry at height 2 made block3's newPayload write height 3,
       // and the forkchoiceUpdated to block3 then stopped its walk at height 3 — height 1 still named side1.
@@ -513,7 +513,7 @@ class EngineApiSidechainNewPayloadSpec extends AnyWordSpec with Matchers:
 
     // The hash layout's: on the unified layout the best block moves only in the batch that moves the state
     "not stop its walk at an entry above the best block that another writer left" taggedAs (UnitTest, ConsensusTest) in
-      (new Setup with EphemOnTheHashLayout:
+      (new Setup with EveryStateReadable:
         // The p2p import path's designated-head arm (ConsensusImpl.settleHead, `!selectedByWeight`) moves the best
         // block exactly like this: BlockExecution saves the executed block with its number->hash entry, then the best
         // block moves to the branch tip. Nothing clears what lies above the tip, so height 2 keeps block2.

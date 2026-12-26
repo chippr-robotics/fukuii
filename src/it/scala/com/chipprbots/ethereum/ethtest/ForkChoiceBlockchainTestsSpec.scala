@@ -23,12 +23,9 @@ import com.chipprbots.ethereum.blockchain.sync.regular.ChainReorganised
 import com.chipprbots.ethereum.blockchain.sync.regular.UnknownParent
 import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
-import com.chipprbots.ethereum.db.storage.pruning.ArchivePruning
-import com.chipprbots.ethereum.db.storage.pruning.BasicPruning
-import com.chipprbots.ethereum.db.storage.pruning.PruningMode
+import com.chipprbots.ethereum.db.storage.pathstate.StateConfig
 import com.chipprbots.ethereum.domain.*
 import com.chipprbots.ethereum.ledger.InMemoryWorldStateProxy
-import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 import com.chipprbots.ethereum.utils.Config
@@ -46,16 +43,14 @@ import com.chipprbots.ethereum.utils.Config
   *
   * Networks: Istanbul and Berlin, the ETH forks whose EVM rules ETC's Phoenix and Magneto adopt.
   *
-  * Each category runs on the hash layout and on the unified state layout (spec 018 Track C, B-289: the gate before the
-  * guard is on for a proof-of-work node). On the unified layout the pre-state is loaded as the node loads a genesis, as
-  * rows, and the genesis block the loader builds must be the fixture's; a branch is executed on pinned layers and the
-  * head is moved to it in place, with no rewind.
+  * The pre-state is loaded as the node loads a genesis, as rows, and the genesis block the loader builds must be the
+  * fixture's; a branch is executed on pinned layers and the head is moved to it in place, with no rewind (spec 018
+  * Track C, B-289).
   *
-  * Each layout runs under both pruning modes (spec 018 T007, B-432): `basic`, the shipped default
-  * (`conf/base/pruning.conf`: history 64), and `archive`. And on both layouts, under `basic`, the blocks are given once
-  * more as one chain file to the node's `ChainImporter`, the path hive's consensus simulator takes (B-220): there a
-  * failed block is counted, and the head and the post-state are judged as above. The spec runs only in the nightly
-  * ethereum/tests job.
+  * Each category runs under both pruning modes of the state (`state.pruning.mode`; spec 018 T007, B-432): `basic`, the
+  * shipped default, and `archive`. Under `basic` the blocks are given once more as one chain file to the node's
+  * `ChainImporter`, the path hive's consensus simulator takes (B-220): there a failed block is counted, and the head
+  * and the post-state are judged as above. The spec runs only in the nightly ethereum/tests job.
   */
 class ForkChoiceBlockchainTestsSpec extends AnyFlatSpec with Matchers:
 
@@ -69,27 +64,18 @@ class ForkChoiceBlockchainTestsSpec extends AnyFlatSpec with Matchers:
 
   final private case class Outcome(name: String, error: Option[String], reorgs: Int)
 
-  /** The node a case runs on: its state layout and its pruning mode; and whether its blocks come one at a time through
-    * the block import, or as one chain file through the node's `ChainImporter`, as hive's consensus simulator gives
-    * them (B-220).
+  /** The node a case runs on: how far back it keeps the way to a state; and whether its blocks come one at a time
+    * through the block import, or as one chain file through the node's `ChainImporter`, as hive's consensus simulator
+    * gives them (B-220).
     */
-  final private case class Variant(
-      layout: String,
-      unified: Boolean,
-      pruningName: String,
-      pruning: PruningMode,
-      chainFile: Boolean = false
-  ):
-    def name: String = s"$layout, $pruningName pruning${if chainFile then ", from a chain file" else ""}"
+  final private case class Variant(mode: StateConfig.Mode, chainFile: Boolean = false):
+    def name: String = s"${mode.toString.toLowerCase} pruning${if chainFile then ", from a chain file" else ""}"
 
-  private val Variants: Seq[Variant] =
-    (for
-      (layout, unified) <- Seq("the hash layout" -> false, "the unified layout" -> true)
-      (pruningName, pruning) <- Seq("basic" -> BasicPruning(64), "archive" -> ArchivePruning)
-    yield Variant(layout, unified, pruningName, pruning)) ++
-      Seq("the hash layout" -> false, "the unified layout" -> true).map { (layout, unified) =>
-        Variant(layout, unified, "basic", BasicPruning(64), chainFile = true)
-      }
+  private val Variants: Seq[Variant] = Seq(
+    Variant(StateConfig.Mode.Basic),
+    Variant(StateConfig.Mode.Archive),
+    Variant(StateConfig.Mode.Basic, chainFile = true)
+  )
 
   private class FixtureNode(bc: BlockchainConfig, variant: Variant) extends EphemBlockchainTestSetup:
     implicit override lazy val blockchainConfig: BlockchainConfig = bc
@@ -100,17 +86,16 @@ class ForkChoiceBlockchainTestsSpec extends AnyFlatSpec with Matchers:
     override lazy val powForkChoice: com.chipprbots.ethereum.consensus.PowForkChoice =
       com.chipprbots.ethereum.consensus.PowForkChoice.HeavierOnly
 
-    // mixed in before Storages.DefaultStorages, so the storages are built with this mode
-    private trait VariantPruning extends LocalPruningConfigBuilder:
-      override val pruningMode: PruningMode = variant.pruning
-
     override lazy val storagesInstance
         : EphemDataSourceComponent & LocalPruningConfigBuilder & Storages.DefaultStorages =
       new EphemDataSourceComponent
-        with VariantPruning
+        with LocalPruningConfigBuilder
         with Storages.DefaultStorages
         with com.chipprbots.ethereum.TestInstanceConfigProvider:
-        override protected def statePathLive: Boolean = variant.unified
+        override protected def statePathLive: Boolean = true
+        override protected def stateConfig: StateConfig =
+          val config = StateConfig(Config.config)
+          config.copy(pruning = config.pruning.copy(mode = variant.mode))
 
   private def quantity(value: BigInt): String = "0x" + value.toString(16)
 
@@ -121,95 +106,47 @@ class ForkChoiceBlockchainTestsSpec extends AnyFlatSpec with Matchers:
   private def big(s: String): BigInt = if s.startsWith("0x") then BigInt(1, hex(s)) else BigInt(s)
 
   private def runOne(name: String, testJson: Json, variant: Variant): Outcome =
-    val unified = variant.unified
     val test = testJson.as[BlockchainTest].fold(e => throw new RuntimeException(e.toString), identity)
     val lastBlockHash = testJson.hcursor.downField("lastblockhash").as[String].toOption.map(h => ByteString(hex(h)))
     val bc: BlockchainConfig = TestConverter.networkToConfig(test.network, Config.blockchains.blockchainConfig)
     val node = new FixtureNode(bc, variant)
     import node.*
     val genesisHeader = TestConverter.toBlockHeader(test.genesisBlockHeader.get)
-    // the node is on the layout the case is named for, or the two runs would be one
-    require(storagesInstance.storages.pathStateStorage.isDefined == unified, s"$name: the node is not on its layout")
-    require(storagesInstance.pruningMode == variant.pruning, s"$name: the node is not on its pruning mode")
-    if unified then
-      // The pre-state as rows, by the loader a node starts with: the block it builds must be the fixture's genesis.
-      val alloc = test.pre.map { case (addr, acc) =>
-        val code = ByteString(hex(acc.code))
-        val storage = acc.storage.map { case (k, v) => UInt256(big(k)) -> UInt256(big(v)) }
-        (if addr.startsWith("0x") then addr.substring(2) else addr) -> GenesisAccount(
-          precompiled = None,
-          balance = UInt256(big(acc.balance)),
-          code = Option.when(code.nonEmpty)(code),
-          nonce = Some(UInt256(big(acc.nonce))),
-          storage = Option.when(storage.nonEmpty)(storage)
-        )
-      }
-      val loaded = GenesisDataLoader
-        .over(blockchainReader, blockchainWriter, storagesInstance.storages)
-        .loadGenesisData(
-          GenesisData(
-            nonce = genesisHeader.nonce,
-            mixHash = Some(genesisHeader.mixHash.value),
-            difficulty = quantity(genesisHeader.difficulty.value),
-            extraData = genesisHeader.extraData,
-            gasLimit = quantity(genesisHeader.gasLimit.value),
-            coinbase = genesisHeader.beneficiary,
-            timestamp = quantity(BigInt(genesisHeader.unixTimestamp.toLong)),
-            alloc = alloc
-          )
-        )(using bc)
-      val built = blockchainReader.getBlockHeaderByNumber(0)
-      val notTheFixtures: Option[String] = loaded.failed.toOption
-        .map(refused => s"genesis not loaded: ${refused.getMessage}")
-        .orElse(
-          Option.when(!built.exists(_.hash == genesisHeader.hash))("the loader's genesis block is not the fixture's")
-        )
-      notTheFixtures match
-        case Some(why) => Outcome(name, Some(why), 0)
-        case None      => importAndJudge(name, test, lastBlockHash, bc, node, variant.chainFile)
-    else
-      seedOnTheHashLayout(test, bc, node, genesisHeader) match
-        case Some(why) => Outcome(name, Some(why), 0)
-        case None      => importAndJudge(name, test, lastBlockHash, bc, node, variant.chainFile)
-
-  /** The hash layout's genesis: the pre-state into the node's own storage, then the fixture's genesis header on it. */
-  private def seedOnTheHashLayout(
-      test: BlockchainTest,
-      bc: BlockchainConfig,
-      node: FixtureNode,
-      genesisHeader: BlockHeader
-  ): Option[String] =
-    import node.*
-
-    val world0 = InMemoryWorldStateProxy(
-      storagesInstance.storages.evmCodeStorage,
-      blockchain.getBackingMptStorage(0),
-      (_: BigInt) => None,
-      bc.accountStartNonce,
-      ByteString(MerklePatriciaTrie.EmptyRootHash),
-      noEmptyAccounts = false,
-      ethCompatibleStorage = bc.ethCompatibleStorage
-    )
-    val world1 = test.pre.foldLeft(world0) { case (w, (addr, acc)) =>
-      val address = Address(ByteString(hex(addr)))
+    // The pre-state as rows, by the loader a node starts with: the block it builds must be the fixture's genesis.
+    val alloc = test.pre.map { case (addr, acc) =>
       val code = ByteString(hex(acc.code))
-      val withAccount =
-        w.saveAccount(address, Account(nonce = UInt256(big(acc.nonce)), balance = UInt256(big(acc.balance))))
-      val withCode = if code.nonEmpty then withAccount.saveCode(address, code) else withAccount
-      acc.storage.foldLeft(withCode) { case (ww, (k, v)) =>
-        ww.saveStorage(address, ww.getStorage(address).store(big(k), big(v)))
-      }
-    }
-    val genesisRoot = InMemoryWorldStateProxy.persistStateAndWriteCode(world1).stateRootHash
-    if genesisHeader.stateRoot.value != genesisRoot then Some("genesis pre-state root mismatch")
-    else
-      blockchainWriter.save(
-        Block(genesisHeader, BlockBody(Nil, Nil)),
-        Nil,
-        ChainWeight.totalDifficultyOnly(genesisHeader.difficulty.value),
-        saveAsBestBlock = true
+      val storage = acc.storage.map { case (k, v) => UInt256(big(k)) -> UInt256(big(v)) }
+      (if addr.startsWith("0x") then addr.substring(2) else addr) -> GenesisAccount(
+        precompiled = None,
+        balance = UInt256(big(acc.balance)),
+        code = Option.when(code.nonEmpty)(code),
+        nonce = Some(UInt256(big(acc.nonce))),
+        storage = Option.when(storage.nonEmpty)(storage)
       )
-      None
+    }
+    val loaded = GenesisDataLoader
+      .over(blockchainReader, blockchainWriter, storagesInstance.storages)
+      .loadGenesisData(
+        GenesisData(
+          nonce = genesisHeader.nonce,
+          mixHash = Some(genesisHeader.mixHash.value),
+          difficulty = quantity(genesisHeader.difficulty.value),
+          extraData = genesisHeader.extraData,
+          gasLimit = quantity(genesisHeader.gasLimit.value),
+          coinbase = genesisHeader.beneficiary,
+          timestamp = quantity(BigInt(genesisHeader.unixTimestamp.toLong)),
+          alloc = alloc
+        )
+      )(using bc)
+    val built = blockchainReader.getBlockHeaderByNumber(0)
+    val notTheFixtures: Option[String] = loaded.failed.toOption
+      .map(refused => s"genesis not loaded: ${refused.getMessage}")
+      .orElse(
+        Option.when(!built.exists(_.hash == genesisHeader.hash))("the loader's genesis block is not the fixture's")
+      )
+    notTheFixtures match
+      case Some(why) => Outcome(name, Some(why), 0)
+      case None      => importAndJudge(name, test, lastBlockHash, bc, node, variant.chainFile)
 
   private def importAndJudge(
       name: String,
@@ -267,7 +204,6 @@ class ForkChoiceBlockchainTestsSpec extends AnyFlatSpec with Matchers:
     val postError = head.flatMap { h =>
       val world = InMemoryWorldStateProxy(
         storagesInstance.storages.evmCodeStorage,
-        // the head's state, whichever layout holds it
         blockchainReader.stateAt(h),
         (_: BigInt) => None,
         bc.accountStartNonce,

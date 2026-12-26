@@ -13,7 +13,7 @@ import org.scalatest.wordspec.AnyWordSpec
 
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
-import com.chipprbots.ethereum.blockchain.sync.EphemOnTheHashLayout
+import com.chipprbots.ethereum.blockchain.sync.EveryStateReadable
 import com.chipprbots.ethereum.consensus.eip1559.BaseFeeCalculator
 import com.chipprbots.ethereum.consensus.engine.PayloadStatus.*
 import com.chipprbots.ethereum.domain.*
@@ -264,7 +264,7 @@ class EngineApiStalePoolTxSpec extends AnyWordSpec with Matchers:
       UnitTest,
       ConsensusTest
     ) in
-      new Setup with EphemOnTheHashLayout:
+      new Setup with EveryStateReadable:
         // Cannot judge -> pre-existing behaviour, never a silent drop.
         val unreadable: BlockHeader = genesisHeader.copy(stateRoot = TrieRoot(BlockHelpers.randomHash()))
         engineApi.executableAtParent(unreadable, Seq(includedTx, nextTx)) shouldBe Seq(includedTx, nextTx)

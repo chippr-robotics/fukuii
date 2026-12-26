@@ -13,7 +13,6 @@ import org.scalatest.matchers.should.Matchers
 
 import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
-import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
 import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.blockchain.sync.PathLiveSync
 import com.chipprbots.ethereum.blockchain.sync.regular.BlockEnqueued
@@ -588,7 +587,7 @@ object EtcPowReorgMatrixSpec:
 
   /** `header`'s state on `host`'s hash store, as rows of the position store. */
   def stateOf(host: Host, header: BlockHeader): (Map[ByteString, ByteString], Map[ByteString, ByteString]) =
-    val nodes = host.storagesInstance.storages.nodeStorage
+    val nodes = host.scratchNodes
     val positions = RawTrieWalk.statePositions(
       header.stateRoot.value.toArray,
       hash => nodes.get(ByteString(hash)).getOrElse(throw new IllegalStateException("the reference lacks a node"))
@@ -608,6 +607,8 @@ object EtcPowReorgMatrixSpec:
       tune: StateConfig => StateConfig,
       val source: EphemDataSource = EphemDataSource()
   ) extends EphemBlockchainTestSetup:
+    // on the unified layout, or the reference, which keeps the state of every block by its root
+    override protected def everyStateReadable: Boolean = !guard
     implicit val runtime: IORuntime = IORuntime.global
 
     private trait OnTheDatadir extends EphemDataSourceComponent:
@@ -624,9 +625,8 @@ object EtcPowReorgMatrixSpec:
           tune(StateConfig(com.chipprbots.ethereum.utils.Config.config))
 
     val genesis: Block =
-      GenesisDataLoader
-        .over(blockchainReader, blockchainWriter, storagesInstance.storages)
-        .loadGenesisData(
+      loadGenesisWith(
+        _.loadGenesisData(
           GenesisData(
             nonce = ByteString(new Array[Byte](8)),
             mixHash = None,
@@ -642,8 +642,8 @@ object EtcPowReorgMatrixSpec:
                 GenesisAccount(None, UInt256.Zero, Some(BlockhashRecorderCode), None, None)
             )
           )
-        )
-        .get
+        ).get
+      )
       blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, 0).get
 
   /** Seals blocks by executing them on its hash store. The first chain from genesis is indexed; every other block is

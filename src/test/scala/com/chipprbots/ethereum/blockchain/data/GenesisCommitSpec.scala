@@ -16,7 +16,6 @@ import com.chipprbots.ethereum.db.components.EphemDataSourceComponent
 import com.chipprbots.ethereum.db.components.Storages
 import com.chipprbots.ethereum.db.dataSource.DataSourceUpdate
 import com.chipprbots.ethereum.db.dataSource.EphemDataSource
-import com.chipprbots.ethereum.db.storage.NodeStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.pathstate.BlockRef
 import com.chipprbots.ethereum.db.storage.pathstate.ChangesetStorage
@@ -32,8 +31,8 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 
 /** Spec 018 Track C, C3c (T107, T115): the genesis of a datadir on the unified state layout.
   *
-  * Each genesis is loaded twice by the production loader: onto the hash store of one datadir, and onto the unified
-  * layout of another. The first says what the genesis state is, by a walk of its raw nodes; the second must hold
+  * Each genesis is loaded by the production loader, and its state is built here too, by hand, in a store that keeps
+  * each node by its hash. A walk of those nodes says what the genesis state is, at each position; the datadir must hold
   * exactly those nodes as rows, each trie's under its owner, with the genesis block as the anchor.
   */
 class GenesisCommitSpec extends AnyFlatSpec with Matchers:
@@ -45,7 +44,7 @@ class GenesisCommitSpec extends AnyFlatSpec with Matchers:
   private def shipped(chain: String): BlockchainConfig =
     BlockchainConfig.fromRawConfig(shippedRoot.getConfig(s"fukuii.blockchains.$chain"))
 
-  /** A node over `source`, on the hash store or, with `guard`, on the unified layout. */
+  /** A node over `source`; without `guard`, one whose configuration names the hash layout. */
   final private class Node(val source: EphemDataSource, guard: Boolean) extends EphemBlockchainTestSetup:
     private trait Shared extends EphemDataSourceComponent:
       override val dataSource: EphemDataSource = source
@@ -65,32 +64,67 @@ class GenesisCommitSpec extends AnyFlatSpec with Matchers:
   private def refOf(header: BlockHeader): BlockRef =
     BlockRef(header.hash.value, header.number.value, header.stateRoot.value)
 
-  /** The rows a state is, by a walk of its raw nodes in a hash store. */
-  private def rowsOf(root: ByteString, hashes: EphemDataSource): Disk =
-    val nodes = new NodeStorage(hashes)
-    val positions = RawTrieWalk.statePositions(
-      root.toArray,
-      hash => nodes.get(ByteString(hash)).getOrElse(throw new IllegalStateException("the reference lacks a node"))
-    )
-    (
-      positions.getOrElse(None, Map.empty),
-      positions.collect { case (Some(owner), trie) => trie.map((hp, node) => (owner ++ hp) -> node) }.flatten.toMap
-    )
+  /** The genesis state of `data`, built here and not by the loader, each node kept by its hash: what the loader's is
+    * held to.
+    */
+  final private class ByHand(val data: GenesisData)(using config: BlockchainConfig):
+    private val states = new StatesByHash
+    private val storage = states.storage
+    val root: ByteString =
+      import MerklePatriciaTrie.defaultByteArraySerializable
+      val accounts =
+        data.alloc.foldLeft(MerklePatriciaTrie[Array[Byte], Account](MerklePatriciaTrie.EmptyRootHash, storage)) {
+          case (trie, (address, allocated)) =>
+            val slots = allocated.storage.getOrElse(Map.empty).filterNot(_._2.isZero)
+            val storageRoot = slots
+              .foldLeft(EthereumUInt256Mpt.storageMpt(ByteString(MerklePatriciaTrie.EmptyRootHash), storage)) {
+                case (held, (slot, value)) => held.put(slot, value)
+              }
+              .getRootHash
+            val key = org.bouncycastle.util.encoders.Hex.decode(address.stripPrefix("0x"))
+            trie.put(
+              com.chipprbots.ethereum.crypto.kec256(key),
+              Account(
+                nonce = allocated.nonce.getOrElse(config.accountStartNonce),
+                balance = allocated.balance,
+                storageRoot = TrieRoot(ByteString(storageRoot)),
+                codeHash = allocated.code.fold(Account.EmptyCodeHash)(code =>
+                  CodeHash(com.chipprbots.ethereum.crypto.kec256(code))
+                )
+              )
+            )
+        }
+      ByteString(accounts.getRootHash)
+    def rows: Disk =
+      val positions = RawTrieWalk.statePositions(
+        root.toArray,
+        hash =>
+          states.nodes.get(ByteString(hash)).getOrElse(throw new IllegalStateException("the reference lacks a node"))
+      )
+      (
+        positions.getOrElse(None, Map.empty),
+        positions.collect { case (Some(owner), trie) => trie.map((hp, node) => (owner ++ hp) -> node) }.flatten.toMap
+      )
+    def header: BlockHeader = GenesisDataLoader.headerOver(data, root.toArray)
 
-  /** The genesis on the hash store, and on the unified layout: both nodes, loaded. */
-  private def loadedBothWays(load: GenesisDataLoader => Unit): (Node, Node) =
-    val onHashes = new Node(EphemDataSource(), guard = false)
-    load(onHashes.loader)
-    val onPositions = new Node(EphemDataSource(), guard = true)
-    load(onPositions.loader)
-    (onHashes, onPositions)
+  /** The genesis `data` names, built by hand, and a node that loaded it. */
+  private def loaded(data: GenesisData)(using BlockchainConfig): (ByHand, Node) =
+    val node = new Node(EphemDataSource(), guard = true)
+    node.loader.loadGenesisData(data).get
+    (new ByHand(data), node)
+
+  /** The same for the genesis the chain's configuration names, loaded as the node loads it. */
+  private def loadedAsShipped()(using config: BlockchainConfig): (ByHand, Node) =
+    val node = new Node(EphemDataSource(), guard = true)
+    node.loader.loadGenesisData()
+    (new ByHand(GenesisDataLoader.parseGenesisData(GenesisDataLoader.genesisJson(config).get).get), node)
 
   /** Everything the genesis commit of a datadir must leave. */
-  private def committed(onHashes: Node, onPositions: Node): BlockHeader =
-    val header = onPositions.genesis.getOrElse(fail("no genesis block on the unified layout"))
-    Some(header.hash) shouldBe onHashes.genesis.map(_.hash)
-    // the rows are the genesis state, and the hash store of this datadir holds none of it
-    onPositions.disk shouldBe rowsOf(header.stateRoot.value, onHashes.source)
+  private def committed(byHand: ByHand, onPositions: Node): BlockHeader =
+    val header = onPositions.genesis.getOrElse(fail("no genesis block was stored"))
+    header shouldBe byHand.header
+    // the rows are the genesis state, and no node is kept by its hash
+    onPositions.disk shouldBe byHand.rows
     PathStateTestKit.hashStoreRows(onPositions.source) shouldBe empty
     // the anchor, in memory and on disk, and a view of it at once
     val pathState = onPositions.storages.pathStateStorage.get
@@ -102,9 +136,9 @@ class GenesisCommitSpec extends AnyFlatSpec with Matchers:
     // the block, the head, the stamp, and the marks of a datadir this build created
     onPositions.storages.appStateStorage.getBestBlockInfo() shouldBe BlockInfo(header.hash.value, 0)
     onPositions.blockchainReader.getChainWeightByHash(header.hash) shouldBe
-      onHashes.blockchainReader.getChainWeightByHash(header.hash)
+      Some(ChainWeight.totalDifficultyOnly(header.difficulty.value))
     onPositions.blockchainReader.getBlockBodyByHash(header.hash) shouldBe
-      onHashes.blockchainReader.getBlockBodyByHash(header.hash)
+      Some(BlockBody(Nil, Nil, withdrawals = header.withdrawalsRoot.map(_ => Nil)))
     onPositions.storages.appStateStorage.getStateLayout() shouldBe Some(StateLayout.PathLive2)
     onPositions.storages.appStateStorage.isDatadirCreatedUnderInvariant() shouldBe true
     onPositions.storages.appStateStorage.hasChainWeightInvariant() shouldBe true
@@ -118,8 +152,8 @@ class GenesisCommitSpec extends AnyFlatSpec with Matchers:
   "The genesis of a shipped chain, on the unified layout" should "be the rows of its state: Ethereum Classic's 8,893 accounts" taggedAs
     UnitTest in {
       given BlockchainConfig = shipped("etc")
-      val (onHashes, onPositions) = loadedBothWays(_.loadGenesisData())
-      val header = committed(onHashes, onPositions)
+      val (byHand, onPositions) = loadedAsShipped()
+      val header = committed(byHand, onPositions)
       pinned(header, "d4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3")
       onPositions.disk._1.size should be > 8000
       onPositions.disk._2 shouldBe empty
@@ -129,8 +163,8 @@ class GenesisCommitSpec extends AnyFlatSpec with Matchers:
   // Mordor allocates nothing: the root of the empty trie, and no row.
   it should "be no row at all for Mordor, whose genesis allocates nothing" taggedAs UnitTest in {
     given BlockchainConfig = shipped("mordor")
-    val (onHashes, onPositions) = loadedBothWays(_.loadGenesisData())
-    val header = committed(onHashes, onPositions)
+    val (byHand, onPositions) = loadedAsShipped()
+    val header = committed(byHand, onPositions)
     pinned(header, "a68ebde7932eccb177d38d55dcc6461a019dd795a681e59b5a3e4f3a7259a3f1")
     header.stateRoot.value shouldBe ByteString(MerklePatriciaTrie.EmptyRootHash)
     onPositions.disk shouldBe (Map.empty, Map.empty)
@@ -144,8 +178,8 @@ class GenesisCommitSpec extends AnyFlatSpec with Matchers:
     ).foreach { (chain, hash) =>
       withClue(s"$chain: ") {
         given BlockchainConfig = shipped(chain)
-        val (onHashes, onPositions) = loadedBothWays(_.loadGenesisData())
-        pinned(committed(onHashes, onPositions), hash)
+        val (byHand, onPositions) = loadedAsShipped()
+        pinned(committed(byHand, onPositions), hash)
         if chain == "plataberget" then onPositions.disk._2 should not be empty
       }
     }
@@ -177,15 +211,14 @@ class GenesisCommitSpec extends AnyFlatSpec with Matchers:
   private val bob = "00000000000000000000000000000000000000b2"
   private val carol = "00000000000000000000000000000000000000c3"
 
-  // On the hash store two accounts with one storage share its nodes, which is why that build drops the tries'
-  // removals. Here each has rows of its own.
+  // Two accounts with one storage: each has rows of its own.
   "A genesis whose accounts hold the same storage" should "give each of them the rows of its own trie" taggedAs
     UnitTest in {
       given BlockchainConfig = shipped("etc")
       val genesis =
         genesisOf(alice -> account(manySlots), bob -> account(manySlots), carol -> account(Map(1 -> 1), balance = 5))
-      val (onHashes, onPositions) = loadedBothWays(_.loadGenesisData(genesis).get)
-      committed(onHashes, onPositions)
+      val (byHand, onPositions) = loaded(genesis)
+      committed(byHand, onPositions)
       val storage = onPositions.disk._2
       val ofA = storage.collect { case (key, node) if key.startsWith(owner(alice)) => key.drop(32) -> node }
       val ofB = storage.collect { case (key, node) if key.startsWith(owner(bob)) => key.drop(32) -> node }
@@ -198,8 +231,8 @@ class GenesisCommitSpec extends AnyFlatSpec with Matchers:
   "A genesis account whose storage is all zeros" should "have no row of storage" taggedAs UnitTest in {
     given BlockchainConfig = shipped("etc")
     val genesis = genesisOf(alice -> account(Map(1 -> 0, 2 -> 0)), bob -> account(Map(1 -> 0, 2 -> 5)))
-    val (onHashes, onPositions) = loadedBothWays(_.loadGenesisData(genesis).get)
-    committed(onHashes, onPositions)
+    val (byHand, onPositions) = loaded(genesis)
+    committed(byHand, onPositions)
     onPositions.disk._2.keys.exists(_.startsWith(owner(alice))) shouldBe false
     onPositions.disk._2.keys.count(_.startsWith(owner(bob))) shouldBe 1
   }
@@ -465,8 +498,6 @@ class GenesisCommitSpec extends AnyFlatSpec with Matchers:
     // unpadded and padded are one address too
     GenesisDataLoader.unifiedLayoutRefusal(genesisOf("0x1" -> account(), "0x01" -> account()), 40) should not be empty
     GenesisDataLoader.unifiedLayoutRefusal(genesisOf(alice -> account(), bob -> account()), 40) shouldBe None
-    // the hash store takes it as it always did: the last entry is the account
-    new Node(EphemDataSource(), guard = false).loader.loadGenesisData(twice) shouldBe a[Success[?]]
   }
 
   it should "be refused when it has storage and the chain's storage is not hashed the Ethereum way" taggedAs
@@ -492,9 +523,9 @@ class GenesisCommitSpec extends AnyFlatSpec with Matchers:
       case Failure(refused) => refused.getMessage should include("fukuii.state.path-live is off")
       case Success(_)       => fail("the hash layout opened a datadir of the unified layout")
 
-    // written by the hash layout, opened with the guard on
+    // written by the hash layout: a genesis block, and no stamp of the layout beside it
     val hashed = new Node(EphemDataSource(), guard = false)
-    hashed.loader.loadGenesisData(genesis).get
+    hashed.blockchainWriter.storeBlock(Block(unified.genesis.get, BlockBody.empty)).commit()
     val opened = new Node(hashed.source, guard = true)
     opened.loader.loadGenesisData(genesis) match
       case Failure(refused) => refused.getMessage should include("earlier storage layout")
@@ -513,16 +544,4 @@ class GenesisCommitSpec extends AnyFlatSpec with Matchers:
     layoutRefusal(pathLive = true, stamp = Some("path-live-9"), genesisStored = true).get should include(
       "does not know"
     )
-  }
-
-  // With the guard off nothing of this is touched: the load is what it was.
-  "The genesis on the hash store" should "write no stamp, no anchor and no row of the unified layout" taggedAs UnitTest in {
-    given BlockchainConfig = shipped("plataberget")
-    val node = new Node(EphemDataSource(), guard = false)
-    node.loader.loadGenesisData()
-    node.genesis should not be empty
-    node.storages.appStateStorage.getStateLayout() shouldBe None
-    node.storages.appStateStorage.getStateAnchor() shouldBe None
-    node.disk shouldBe (Map.empty, Map.empty)
-    PathStateTestKit.hashStoreRows(node.source) should not be empty
   }
