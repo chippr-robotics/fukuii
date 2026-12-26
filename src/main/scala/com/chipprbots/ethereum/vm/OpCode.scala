@@ -1487,7 +1487,13 @@ abstract class CreateOp(code: Int, delta: Int) extends OpCode(code, delta, 1, _.
     else
       val gas: BigInt = calcGas(state)
       if gas > state.gas then state.copy(gas = 0, opcodeGasCost = gas).withError(OutOfGas)
-      else exec(state.copy(opcodeGasCost = gas)).spendGas(gas)
+      else
+        val next = exec(state.copy(opcodeGasCost = gas))
+        // exec's one out-of-gas exit is EIP-8037's shortfall, which forfeits the frame's gas: it is 0, and stays 0.
+        // The cost was taken from it after that, and the frame ended below zero by it: seen by vmTrace alone, as a
+        // negative `used` and a `cost` above the gas there was (B-1179). go-ethereum's ExitHalt and EELS's
+        // forfeit_remaining_gas end the frame at 0. The result of the frame is the same: it has no gas left either way.
+        if next.error.contains(OutOfGas) then next else next.spendGas(gas)
 
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state0: ProgramState[W, S]): ProgramState[W, S] =
     // Spec 021 S3, Rule V (RP-4 §2.3, beacon 4): the operands are PEEKED, and nothing is mutated before the EIP-8037

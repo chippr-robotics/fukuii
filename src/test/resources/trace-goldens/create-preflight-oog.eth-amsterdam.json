@@ -147,12 +147,12 @@
       "pc":4,
       "sub":null
     },{
-      "cost":111991,
+      "cost":99991,
       "ex":{
         "mem":null,
         "push":["0x0"],
         "store":null,
-        "used":-12000
+        "used":0
       },
       "pc":6,
       "sub":null

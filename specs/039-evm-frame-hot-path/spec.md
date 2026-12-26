@@ -134,7 +134,9 @@ three fixtures.
 2. **Given** an `eth_call` or `eth_estimateGas` whose gas argument exceeds 2^63−1 with the gas cap disabled,
    **When** it runs, **Then** it runs with 2^63−1 (FR-012) and the change is in the changelog.
 3. **Given** CREATE's deposit shortfall on Amsterdam, **When** it leaves the frame with negative gas, **Then** the
-   pinned fixture (`create-preflight-oog.eth-amsterdam.json`, `"used": -12000`) is unchanged.
+   pinned fixture (`create-preflight-oog.eth-amsterdam.json`, `"used": -12000`) is unchanged. *(Amended by B-1179,
+   after this spec closed: the shortfall now ends the frame at 0, and the fixture reads `"used": 0`. Signed frame gas
+   stays; this scenario was the behaviour S2 had to preserve, not a rule.)*
 
 ### Edge Cases
 
@@ -207,9 +209,9 @@ three fixtures.
   - additions to and subtractions from frame gas are plain 64-bit operations. A CALL-family instruction credits the
     child's leftover before it charges its own cost, so the running value may wrap in between; the result is exact.
     Nothing may compare, widen or render frame gas in that window, and neither the result nor its sign is checked;
-  - frame gas may be negative after CREATE or CREATE2's account-charge shortfall on Amsterdam and after APPROVE's
-    halt when the instruction also expanded memory, and a frame may start below zero when a gas estimate tries a
-    limit under the intrinsic cost.
+  - a frame may start below zero when a gas estimate tries a limit under the intrinsic cost. (Until B-1179 frame gas
+    was also negative after CREATE or CREATE2's account-charge shortfall on Amsterdam and after APPROVE's halt when
+    the instruction also expanded memory; both halts now end the frame at 0.)
   A CALL-family gas request keeps today's arithmetic (the 63/64 cap from EIP-150; out of gas before it). Refunds
   stay signed. Intrinsic gas and the calldata floors (EIP-7623, EIP-7976) stay as they are.
 

@@ -78,8 +78,9 @@ outcomes at 2^63−1 gas, and below zero, are rows of `StepDigestGoldenSpec`.
   instruction, when a child's EIP-8037 refill is merged; it is not bounded by that.) Between that credit and that
   charge nothing may compare frame gas, widen it to `BigInt` or render it. `Math.addExact` and `subtractExact` are
   wrong here.
-- **Negative values are legal** after CREATE or CREATE2's account-charge shortfall on Amsterdam, after APPROVE's halt
-  with memory expansion, and at the start of a frame given less than the intrinsic cost.
+- **Negative values are legal** at the start of a frame given less than the intrinsic cost. (Until B-1179 also after
+  CREATE or CREATE2's account-charge shortfall on Amsterdam and after APPROVE's halt with memory expansion: both now
+  end the frame at 0, by not charging the instruction's cost after the halt has forfeited the gas.)
 - **No 64-bit multiplication or division on frame gas** in `vm/`: `state.gas * 63 / 64` compiles and overflows. The
   63/64 rule stays in `EvmConfig.gasCap`, on `BigInt`.
 - **Entry.** A frame's start gas is at most 2^63−1: the header validator and, from B-1174, `engine_newPayload` bound

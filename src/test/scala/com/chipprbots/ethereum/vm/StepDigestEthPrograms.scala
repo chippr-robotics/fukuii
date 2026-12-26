@@ -19,8 +19,8 @@ import com.chipprbots.ethereum.vm.PinHarness.Owner
 
 /** The programs [[StepDigestGoldenSpec]] runs on the ETH chains only (spec 039 T005): EIP-8037's state gas with every
   * kind of reservoir, the reads EIP-7928 records around an out of gas, the access charges to the last gas, static
-  * frames, the size limits of a creation, EIP-8141's and EIP-7851's instructions, its pure context, and gas at 2^63 - 1
-  * and below zero.
+  * frames, the size limits of a creation, EIP-8141's and EIP-7851's instructions, its pure context, gas at 2^63 - 1,
+  * and the halts that forfeit a frame's gas.
   */
 // scalastyle:off magic.number
 private[vm] object StepDigestEthPrograms:
@@ -192,8 +192,8 @@ private[vm] object StepDigestEthPrograms:
         recorded(s, Absent)(Absent)
       } ++
       Seq(CREATE, CREATE2).flatMap { op =>
-        // the halted state's gas is below zero: exec empties it and execute still takes the charge
-        stateEdge(s"$op of a contract", creating(op, deploys), NewAccount, createCost(op))(_.gas should be < 0L)
+        // the shortfall forfeits the frame's gas: it ends at 0, the instruction's cost not taken from it again (B-1179)
+        stateEdge(s"$op of a contract", creating(op, deploys), NewAccount, createCost(op))(_.gas shouldBe 0L)
       }
 
   // ── Storage writes ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -895,8 +895,10 @@ private[vm] object StepDigestEthPrograms:
       )
     }
 
-  /** APPROVE's halt empties the gas, and the memory expansion is charged after it: the frame ends below zero. */
-  private val approvalsBelowZero: Seq[Case] =
+  /** APPROVE's halt for its state gas forfeits the frame's gas: it ends at 0, whatever the memory expansion cost (it
+    * was charged after the halt, and the frame ended below zero by it, until B-1179).
+    */
+  private val approvalsThatHalt: Seq[Case] =
     // 3 for each word, and the square of the words over 512
     Seq[(Int, Int)](32 -> 3, 64 -> 6, 4_096 -> 416).map { case (length, expansion) =>
       Case(
@@ -912,7 +914,8 @@ private[vm] object StepDigestEthPrograms:
         )
       ) { s =>
         runsOut(s)
-        s.gas shouldBe BigInt(-expansion)
+        expansion should be > 0
+        s.gas shouldBe 0L
         s.toResult.gasRemaining shouldBe BigInt(0)
       }
     }
@@ -988,6 +991,6 @@ private[vm] object StepDigestEthPrograms:
     "EIP-7851" -> selfDelegations,
     "state gas at the top of the gas range" -> stateGasAtTheTop,
     "failing calls and creations at the top of the gas range" -> outcomesAtTheTop,
-    "approvals that end below zero gas" -> approvalsBelowZero,
+    "approvals that halt for their state gas" -> approvalsThatHalt,
     "constant-cost instructions in the pure context" -> pureContext
   )

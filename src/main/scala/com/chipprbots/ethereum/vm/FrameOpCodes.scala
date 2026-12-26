@@ -66,6 +66,17 @@ object FrameOpCodes:
 
 /** APPROVE (0xaa): `offset`, `length`, `scope`. Exits the call frame like RETURN and updates the approval context. */
 case object APPROVE extends OpCode(0xaa, 3, 0, _.G_zero):
+  /** A halt for the state gas forfeits the frame's gas ("consume its entire execution-gas pool", EIP-8141): it is 0,
+    * and the memory expansion is not taken from it after that, which left the frame below zero for a tracer (B-1179).
+    * Out of gas only: an APPROVE that reverts still pays for the memory it expanded.
+    */
+  override protected def execAndSpendGas[S <: Storage[S], W <: WorldStateProxy[W, S]](
+      state: ProgramState[W, S],
+      gas: BigInt
+  ): ProgramState[W, S] =
+    val next = exec(state)
+    if next.error.contains(OutOfGas) then next else next.spendGas(gas)
+
   protected def exec[S <: Storage[S], W <: WorldStateProxy[W, S]](state: ProgramState[W, S]): ProgramState[W, S] =
     state.env.frameTx match
       case None      => state.withError(FrameOpCodes.OutsideFrameTx)
