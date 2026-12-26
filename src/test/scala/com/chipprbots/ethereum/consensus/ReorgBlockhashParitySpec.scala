@@ -492,9 +492,25 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
     val oldChain: List[Block] = oracle.extendCanonical(oracle.genesis, 20, difficulty = 200000)
     val side: List[Block] = oracle.extendSide(oldChain(3), 18, difficulty = 200000, tag = 0x79)
     node.importAll(oldChain) shouldBe a[BlockImportedToTop]
-    node.importAll(side)
+    val app = node.storagesInstance.storages.appStateStorage
+    val state: PathStateStorage = node.storagesInstance.storages.pathStateStorage.get
+    val onDisk = state.anchor
+    onDisk.map(_.hash) shouldBe Some(oldChain.last.hash.value)
+    node.executedBlocks.clear()
+    // a fault of this node's state, and no verdict on the branch: BlockImportFailed would be one
+    node.importAll(side) shouldBe a[BlockImportStateFault]
     node.archiveHolds shouldBe None
     handed should not be empty
+    // nothing judged: no block of the branch was executed, and none is held as the state of a block
+    node.executedBlocks.toSeq shouldBe Nil
+    side.foreach(block => withClue(s"block ${block.number}: ")(state.isApplied(block.hash.value) shouldBe false))
+    // nothing moved: the head, the index and the state are the old chain's
+    node.bestHash shouldBe oldChain.last.hash
+    app.getBestBlockNumber() shouldBe BigInt(20)
+    oldChain.foreach(block => node.indexed(block.number.value.toInt) shouldBe Some(block.hash))
+    node.indexed(21) shouldBe None
+    state.anchor shouldBe onDisk
+    node.importOne(oracle.extendCanonical(oldChain.last, 1, difficulty = 200000).head) shouldBe a[BlockImportedToTop]
   )
 
   // B-1149. The three ways a branch at the cap can go, on an archive: refused part of the way, with the head moved back
