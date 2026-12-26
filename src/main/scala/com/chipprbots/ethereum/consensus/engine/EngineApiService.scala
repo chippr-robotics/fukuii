@@ -888,6 +888,13 @@ class EngineApiService(
         log.warn("[ENGINE-API] newPayload #{}: {}", payload.blockNumber, error)
         EngineApiMetrics.recordNewPayload("INVALID", payload.blockNumber.toLong, payload.timestamp)
         PayloadStatusV1(Invalid, latestValidHash = None, validationError = Some(error))
+      // logsBloom is 256 bytes (B-1189): go-ethereum's ExecutableDataToBlock checks it right after extraData, with the
+      // same answer. The JSON decoder takes DATA of any length here, so that the fault is INVALID and not -32602.
+      case Right(_) if payload.logsBloom.length != com.chipprbots.ethereum.ledger.BloomFilter.BloomFilterByteSize =>
+        val error = s"invalid logsBloom length: ${payload.logsBloom.length}"
+        log.warn("[ENGINE-API] newPayload #{}: {}", payload.blockNumber, error)
+        EngineApiMetrics.recordNewPayload("INVALID", payload.blockNumber.toLong, payload.timestamp)
+        PayloadStatusV1(Invalid, latestValidHash = None, validationError = Some(error))
       case Right(signedTxs) => newDecodedPayload(payload, payloadToBlock(payload, signedTxs))
   }
 
