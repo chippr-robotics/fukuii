@@ -119,6 +119,8 @@ class TestingService(
 
   import TestingService.*
 
+  private val MaxExtraData: Int = com.chipprbots.ethereum.consensus.validators.BlockHeaderValidator.MaxExtraDataSize
+
   /** testing_buildBlockV1 — build on the given parent and return the payload. MUST NOT touch the canonical chain. */
   def buildBlock(req: BuildBlockRequest): ServiceResponse[BuildBlockResponse] =
     blockchainReader.getBlockByHash(BlockHash(req.parentBlockHash)) match
@@ -147,6 +149,17 @@ class TestingService(
     blockchainReader.getBestBlock match
       case None =>
         IO.pure(Left(JsonRpcError.LogicError("no canonical head block")))
+      // A commit inserts the block, so the header rule on extraData applies (go-ethereum inserts through the chain's
+      // verification, consensus/beacon: "extra-data longer than 32 bytes (%d)"). Refused before anything is built: on the hash layout the block was
+      // stored and made the head with no rule applied; on the unified layout import refused it after the build (B-1193)
+      case Some(_) if req.extraData.exists(_.length > MaxExtraData) =>
+        IO.pure(
+          Left(
+            JsonRpcError.LogicError(
+              s"extra-data longer than $MaxExtraData bytes (${req.extraData.fold(0)(_.length)})"
+            )
+          )
+        )
       case Some(head) =>
         buildOn(head, req.payloadAttributes, req.transactions, req.extraData).map(_.flatMap { case (built, _) =>
           val block = built.block
@@ -236,6 +249,25 @@ class TestingService(
 
   /** Shared body of both methods: resolve the transaction list, then build. */
   private def buildOn(
+      parent: Block,
+      attrs: PayloadAttributes,
+      rawTransactions: Option[Seq[ByteString]],
+      extraData: Option[ByteString]
+  ): IO[Either[JsonRpcError, (BuiltBlock, BlobsBundleData)]] =
+    // go-ethereum's miner refuses a forced timestamp that is not after the parent's (miner/worker.go prepareWork:
+    // "invalid timestamp, parent %d given %d"), and so the testing namespace answers -32000. Without this a build
+    // returned a block no node accepts, and a commit on the hash layout made it the head (B-1193).
+    if Timestamp(attrs.timestamp) <= parent.header.unixTimestamp then
+      IO.pure(
+        Left(
+          JsonRpcError.LogicError(
+            s"invalid timestamp, parent ${parent.header.unixTimestamp} given ${Timestamp(attrs.timestamp)}"
+          )
+        )
+      )
+    else buildAfter(parent, attrs, rawTransactions, extraData)
+
+  private def buildAfter(
       parent: Block,
       attrs: PayloadAttributes,
       rawTransactions: Option[Seq[ByteString]],

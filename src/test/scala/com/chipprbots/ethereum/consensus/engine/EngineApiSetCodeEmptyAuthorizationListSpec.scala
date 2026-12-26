@@ -177,7 +177,7 @@ class EngineApiSetCodeEmptyAuthorizationListSpec extends AnyWordSpec with Matche
 
     def isStored(block: Block): Boolean = blockchainReader.getBlockHeaderByHash(block.header.hash).isDefined
     def bestNumber: BigInt = blockchainReader.getBestBlockNumber
-    def invalidBlocks: Map[ByteString, ByteString] = service.invalidBlocksSnapshot
+    def invalidBlocks: Map[ByteString, Option[ByteString]] = service.invalidBlocksSnapshot
 
     private def template(timestamp: Long, txs: Seq[SignedTransaction]): BlockHeader =
       BlockHeader(
@@ -289,7 +289,7 @@ class EngineApiSetCodeEmptyAuthorizationListSpec extends AnyWordSpec with Matche
       status.validationError.getOrElse("") should include("TYPE_4_EMPTY_AUTHORIZATION_LIST")
       chain.isStored(block) shouldBe false
       chain.bestNumber shouldBe 0
-      chain.invalidBlocks.get(block.header.hash.value) shouldBe Some(chain.genesis.hash.value)
+      chain.invalidBlocks.get(block.header.hash.value) shouldBe Some(Some(chain.genesis.hash.value))
     }
 
     "answer the same block with one authorization VALID" taggedAs (UnitTest, ConsensusTest) in {

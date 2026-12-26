@@ -195,7 +195,7 @@ class EngineApiLenientBuildExceptionSpec extends AnyWordSpec with Matchers:
 
     def isStored(block: Block): Boolean = blockchainReader.getBlockHeaderByHash(block.header.hash).isDefined
     def bestNumber: BigInt = blockchainReader.getBestBlockNumber
-    def invalidBlocks: Map[ByteString, ByteString] = service.invalidBlocksSnapshot
+    def invalidBlocks: Map[ByteString, Option[ByteString]] = service.invalidBlocksSnapshot
 
     private def template(timestamp: Long, txs: Seq[SignedTransaction]): BlockHeader =
       BlockHeader(

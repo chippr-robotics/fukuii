@@ -502,10 +502,13 @@ class EngineApiService(
       if oldestKey ne null then removePayloadEntry(oldestKey)
   }
 
-  /** Blocks that returned INVALID via newPayload. Maps blockHash → latestValidHash. forkchoiceUpdated should not accept
-    * these as head. Children of invalid blocks inherit the latestValidHash of their invalid parent.
+  /** Blocks found INVALID. Maps blockHash → the latest valid block of its chain, as this node knows it: the hash of a
+    * block that was executed, or None when no validated ancestor is known (a header rule failed on a parent that was
+    * stored and never executed, B-1196). forkchoiceUpdated does not accept these as head. Children of invalid blocks
+    * inherit the value of their invalid parent. The value is the block itself, also when it is a proof-of-work block:
+    * [[reportedLatestValid]] turns that into the answer.
     */
-  private val invalidBlocks = new java.util.concurrent.ConcurrentHashMap[ByteString, ByteString]()
+  private val invalidBlocks = new java.util.concurrent.ConcurrentHashMap[ByteString, Option[ByteString]]()
   // Index of optimistically-accepted (by-hash-only) blocks, keyed by parentHash → set of child
   // hashes. Used to recursively invalidate descendants when an ancestor is later revealed as
   // INVALID. The hive "Invalid Missing Ancestor Syncing ReOrg" family (24 tests) hangs without
@@ -518,33 +521,60 @@ class EngineApiService(
   /** Mark `hash` as INVALID and recursively invalidate every optimistically-accepted descendant. All descendants
     * inherit the same `latestValidHash`.
     *
-    * FIRST VERDICT WINS. An existing entry is never overwritten; descendants inherit the STORED latestValidHash. Every
-    * legitimate writer derives the value the same way — the invalid block's own parent, or the value already stored for
-    * an invalid ancestor — so two writers for one hash agree, and a disagreement means the later one is wrong. That is
-    * not hypothetical: a failed p2p reorg used to re-report its already-correct verdict with the batch head's parent as
-    * latestValidHash, and `put` replaced the right answer with the wrong one (see BlockImportFailedAt). A conflict is
-    * logged at WARN rather than silently dropped. The finalized-watermark prune in `forkchoiceUpdated` still removes
-    * entries; this only governs a second write to a live one.
+    * THE FIRST BLOCK NAMED WINS. A latest valid block already recorded is never replaced by another; descendants
+    * inherit the STORED one. Every legitimate writer derives the value the same way (the invalid block's own parent, or
+    * the value already stored for an invalid ancestor), so two writers for one hash agree, and a disagreement means the
+    * later one is wrong. That is not hypothetical: a failed p2p reorg used to re-report its already-correct verdict
+    * with the batch head's parent as latestValidHash, and `put` replaced the right answer with the wrong one (see
+    * BlockImportFailedAt). A conflict is logged at WARN rather than silently dropped. The finalized-watermark prune in
+    * `forkchoiceUpdated` still removes entries; this only governs a second write to a live one.
+    *
+    * "Not known" (None) is not a block named: it gives way to the first block a later writer names (B-1196). A payload
+    * refused by a header rule on an unexecuted parent is recorded with None; when that parent is executed, or found
+    * invalid with a known ancestor, and the payload is sent again, the answer is the block now known.
+    *
+    * @return
+    *   the latest valid block kept for `hash`
     */
-  private def markInvalidRecursive(hash: ByteString, lvh: ByteString): Unit =
-    val effectiveLvh = Option(invalidBlocks.putIfAbsent(hash, lvh)) match
-      case Some(existing) =>
-        if existing != lvh then
-          log.warn(
-            "[ENGINE-API] block {} already INVALID with latestValidHash={}; ignoring conflicting latestValidHash={}",
-            com.chipprbots.ethereum.utils.ByteStringUtils.hash2string(hash),
-            com.chipprbots.ethereum.utils.ByteStringUtils.hash2string(existing),
-            com.chipprbots.ethereum.utils.ByteStringUtils.hash2string(lvh)
-          )
-        existing
-      case None => lvh
+  private def markInvalidRecursive(hash: ByteString, lvh: Option[ByteString]): Option[ByteString] =
+    val effectiveLvh = invalidBlocks.merge(
+      hash,
+      lvh,
+      (existing, now) =>
+        (existing, now) match
+          case (Some(kept), Some(other)) if kept != other =>
+            log.warn(
+              "[ENGINE-API] block {} already INVALID with latestValidHash={}; ignoring conflicting latestValidHash={}",
+              com.chipprbots.ethereum.utils.ByteStringUtils.hash2string(hash),
+              com.chipprbots.ethereum.utils.ByteStringUtils.hash2string(kept),
+              com.chipprbots.ethereum.utils.ByteStringUtils.hash2string(other)
+            )
+            existing
+          case _ => existing.orElse(now)
+    )
     val children = Option(acceptedChildrenByParent.remove(hash))
     children.foreach { set =>
       val iter = set.iterator()
       while iter.hasNext do
         val child = iter.next()
         removeInvalidBlock(BlockHash(child))
-        markInvalidRecursive(child, effectiveLvh)
+        markInvalidRecursive(child, effectiveLvh): Unit
+    }
+    effectiveLvh
+
+  /** The `latestValidHash` of an INVALID answer, from the latest valid block the registry holds for it.
+    *
+    * execution-apis paris.md, payload validation point 3: 32 zero bytes when "the above conditions are satisfied by a
+    * PoW block", null when no such block is known. go-ethereum's `invalid` and `checkInvalidAncestor`
+    * (eth/catalyst/api.go) return the zero hash for a latest valid header with a non-zero difficulty. On a chain that
+    * was proof-of-stake from genesis the genesis block has difficulty 0 (hive) or 1 (Hoodi, Ephemery): on the second an
+    * invalid block 1 used to be answered with the genesis hash (B-1197). The registry keeps the block itself, which
+    * [[backFromInvalid]] needs to find the chain the head was left on.
+    */
+  private def reportedLatestValid(latestValid: Option[ByteString]): Option[ByteString] =
+    latestValid.map { hash =>
+      val proofOfWork = blockchainReader.getBlockHeaderByHash(BlockHash(hash)).exists(_.difficulty.value > 0)
+      if proofOfWork then zeroHash else hash
     }
 
   /** A block found invalid, or standing on one, is removed: its header and body, and on the hash layout the entry of
@@ -580,7 +610,7 @@ class EngineApiService(
     * registry — "these entries and nothing else" — rather than probe it hash by hash through forkchoiceUpdated, which
     * has side effects.
     */
-  private[engine] def invalidBlocksSnapshot: Map[ByteString, ByteString] =
+  private[engine] def invalidBlocksSnapshot: Map[ByteString, Option[ByteString]] =
     import scala.jdk.CollectionConverters.*
     invalidBlocks.asScala.toMap
 
@@ -654,7 +684,7 @@ class EngineApiService(
         // Those of the head's chain are marked here: after a restart no payload of theirs is remembered (beacon)
         val latestValid = block.header.parentHash.value
         (block :: above).foreach { invalid =>
-          markInvalidRecursive(invalid.header.hash.value, latestValid)
+          markInvalidRecursive(invalid.header.hash.value, Some(latestValid)): Unit
           removeInvalidBlock(invalid.header.hash)
         }
 
@@ -664,7 +694,7 @@ class EngineApiService(
           above: List[com.chipprbots.ethereum.domain.BlockHeader]
       ): Unit =
         above.foreach { invalid =>
-          markInvalidRecursive(invalid.hash.value, latestValid)
+          markInvalidRecursive(invalid.hash.value, Some(latestValid)): Unit
           removeInvalidBlock(invalid.hash)
         }
 
@@ -844,7 +874,8 @@ class EngineApiService(
         com.chipprbots.ethereum.utils.ByteStringUtils.hash2string(latestValidHash)
       )
       EngineApiMetrics.recordImportPathInvalidReport()
-      markInvalidRecursive(blockHash, latestValidHash)
+      // a hash the import path reports is kept as reported (hive's missing-ancestor cases read it back)
+      markInvalidRecursive(blockHash, Some(latestValidHash)): Unit
 
   /** Return the latest block number from the blockchain storage. */
   def getLatestBlockNumber: BigInt =
@@ -1039,11 +1070,11 @@ class EngineApiService(
       // Propagate the parent's latestValidHash (the last valid ancestor).
       val propagatedLvh = invalidBlocks.get(payload.parentHash) // non-null: containsKey guard
       blockchainWriter.removeBlockByHash(BlockHash(payload.blockHash)).commit()
-      markInvalidRecursive(payload.blockHash, propagatedLvh)
+      val recorded = markInvalidRecursive(payload.blockHash, propagatedLvh)
       EngineApiMetrics.recordNewPayload("INVALID", payload.blockNumber.toLong, payload.timestamp)
       PayloadStatusV1(
         Invalid,
-        latestValidHash = Some(propagatedLvh),
+        latestValidHash = reportedLatestValid(recorded),
         validationError = Some("parent block was previously invalidated")
       )
     else
@@ -1075,34 +1106,21 @@ class EngineApiService(
           // will not produce (or reject blocks it does produce). Extraction of a shared helper is
           // deliberately left to a separate commit.
           //
-          // effectiveParent applies the same one-shot elasticity scaling at the fork-activation
-          // block: when the parent is the last pre-fork block and the child is the first post-fork
-          // block, go-ethereum validates the ±1/1024 window around parent.gasLimit * multiplier.
-          // Some(2) on ETH/Sepolia/hive; None on ETC (see BlockchainConfig field comment).
+          // The parent's gas limit is the one the proposer uses (BlockchainConfig.gasLimitParentFor, proposer-import
+          // parity): scaled once by the elasticity multiplier at the block that activates the fee market (London on
+          // ETH, Wasp on ETC), where go-ethereum validates the ±1/1024 window around parent.gasLimit * multiplier.
           // Both the diff and the divisor come from the scaled value.
-          // The fork is the fee market's (BlockchainConfig.isFeeMarketActive): London on ETH, Wasp on ETC.
-          val feeMarketActivates = blockchainConfig.feeMarketActivatesAt(
-            parent.number.value,
-            parent.unixTimestamp,
-            block.header.number.value,
-            block.header.unixTimestamp
-          )
+          //
+          // As go-ethereum's VerifyGaslimit, with no exception for a gas limit that equals the raw parent's: at the
+          // activation block that header is outside the window, and import refuses it (B-1191). The exception was
+          // there for a bound of 0. A block that keeps its parent's limit has at least 5,000 gas (the rule above),
+          // so its parent has, and the bound is at least 4; a parent below 1,024 gas has no valid child, as in
+          // go-ethereum.
           val effectiveParentGasLimit =
-            blockchainConfig.feeMarketGasLimitElasticity match
-              case Some(multiplier) if feeMarketActivates =>
-                // GasAmount has *(Long) and *(BigInt) but no *(Int) — widen explicitly.
-                parent.gasLimit * BigInt(multiplier)
-              case _ => parent.gasLimit
+            blockchainConfig.gasLimitParentFor(parent, block.header.number.value, block.header.unixTimestamp)
           val diff = (block.header.gasLimit - effectiveParentGasLimit).abs
           val limit = effectiveParentGasLimit / 1024
-          // The `!= parent.gasLimit` clause is NOT in go-ethereum. It exists as a guard for the
-          // limit == 0 case (a zero/tiny parent gas limit makes the bound 0, so diff >= limit holds
-          // even for an unchanged gas limit and an otherwise-valid chain is rejected). It is
-          // compared against the RAW parent on purpose: "gas limit unchanged from the parent" is a
-          // statement about the actual header field, not the scaled bound input. Removing this
-          // clause to match geth is a separate, separately-reviewed change.
-          if diff >= limit && block.header.gasLimit != parent.gasLimit then
-            Some(s"invalid gas limit change: diff=$diff exceeds bound=$limit")
+          if diff >= limit then Some(s"invalid gas limit change: diff=$diff exceeds bound=$limit")
           // EIP-1559: baseFeePerGas must equal the value computed from the parent (go-ethereum
           // consensus/misc/eip1559.VerifyEIP1559Header, "invalid baseFee"). Like the gas-limit
           // check above, this duplicates a BlockHeaderValidatorSkeleton rule (validateBaseFee)
@@ -1166,12 +1184,29 @@ class EngineApiService(
       }
       // The expected blob versioned hashes were compared at the top of this method: a mismatch never reaches here.
       val preExecError = headerInvalid
+      // Parent is "validated" iff it's canonical (has a number→hash mapping to itself) or
+      // it's a known sidechain that we executed (has receipts stored). A parent we only
+      // know by hash (via storeBlockByHashOnly, i.e. optimistic accept with unknown grand-
+      // parent) has unverified ancestry, and a child built on it must NOT be claimed as
+      // VALID — hive's "Invalid NewPayload, ParentHash" test expects ACCEPTED/SYNCING.
+      val parentValidated = parentHeader.exists { p =>
+        blockchainReader.getBlockHeaderByNumber(p.number.value).exists(_.hash == p.hash) ||
+        blockchainReader.getReceiptsByHash(p.hash).isDefined
+      }
       if preExecError.isDefined then
-        val latestValid = parentHeader.map(_.hash.value).getOrElse(zeroHash)
+        // A header rule fails against the parent's header alone, so the payload is INVALID whatever the parent is.
+        // Its parent is the latest valid block only when it was validated: a parent stored by hash and never executed
+        // is not "the most recent valid block" of the branch (paris.md, payload validation point 3), and naming it
+        // told the consensus client that an unexecuted block is valid. Then the answer is null (B-1196).
+        val latestValid = if parentValidated then parentHeader.map(_.hash.value) else None
         blockchainWriter.removeBlockByHash(BlockHash(payload.blockHash)).commit()
-        markInvalidRecursive(payload.blockHash, latestValid)
+        val recorded = markInvalidRecursive(payload.blockHash, latestValid)
         EngineApiMetrics.recordNewPayload("INVALID", payload.blockNumber.toLong, payload.timestamp)
-        PayloadStatusV1(Invalid, latestValidHash = Some(latestValid), validationError = Some(preExecError.get))
+        PayloadStatusV1(
+          Invalid,
+          latestValidHash = reportedLatestValid(recorded),
+          validationError = Some(preExecError.get)
+        )
       else
 
         // Tracks the tx-level reason for an execution failure so we can surface it in
@@ -1179,22 +1214,13 @@ class EngineApiService(
         // INSUFFICIENT_ACCOUNT_FUNDS, NONCE_MISMATCH_TOO_LOW).
         val executionErrorReason = new java.util.concurrent.atomic.AtomicReference[Option[String]](None)
 
-        // Parent is "validated" iff it's canonical (has a number→hash mapping to itself) or
-        // it's a known sidechain that we executed (has receipts stored). A parent we only
-        // know by hash (via storeBlockByHashOnly, i.e. optimistic accept with unknown grand-
-        // parent) has unverified ancestry, and a child built on it must NOT be claimed as
-        // VALID — hive's "Invalid NewPayload, ParentHash" test expects ACCEPTED/SYNCING.
-        val parentValidated = parentHeader.exists { p =>
-          blockchainReader.getBlockHeaderByNumber(p.number.value).exists(_.hash == p.hash) ||
-          blockchainReader.getReceiptsByHash(p.hash).isDefined
-        }
         // Evaluated only on the branch that is about to execute (see blockRlpSizeError).
         lazy val rlpSizeError = blockRlpSizeError(block)
         val executionResult =
           if parentKnown && parentValidated && rlpSizeError.isDefined then
-            val lvh = parentHeader.map(_.hash.value).getOrElse(zeroHash)
+            val lvh = Some(parentHeader.map(_.hash.value).getOrElse(zeroHash))
             blockchainWriter.removeBlockByHash(BlockHash(payload.blockHash)).commit()
-            markInvalidRecursive(payload.blockHash, lvh)
+            markInvalidRecursive(payload.blockHash, lvh): Unit
             executionErrorReason.set(rlpSizeError)
             log.warn("[ENGINE-API] newPayload #{}: INVALID reason={}", payload.blockNumber, rlpSizeError.getOrElse(""))
             Some(false)
@@ -1215,12 +1241,12 @@ class EngineApiService(
                     blockchainConfig.isPragueTimestamp(block.header.unixTimestamp) &&
                       suppliedRequests != derivedRequests
                   if requestsMismatch then
-                    val lvh = parentHeader.map(_.hash.value).getOrElse(zeroHash)
+                    val lvh = Some(parentHeader.map(_.hash.value).getOrElse(zeroHash))
                     if stateHeldInPlace.isDefined then
                       // The unified layout kept its state as a forward layer: the block is marked invalid first, so a
                       // fork choice that comes in between finds it so, and then its layer, with what stands on it, and
                       // the recorded execution go (spec 018 C4d part 2a; beacon).
-                      markInvalidRecursive(payload.blockHash, lvh)
+                      markInvalidRecursive(payload.blockHash, lvh): Unit
                       // under the block's own gate, as the record it forgets is made under it
                       com.chipprbots.ethereum.ledger.BlockImportGate.withBlock(block.header.hash.value) {
                         blockchainWriter.dropForwardLayer(block.header.hash.value)
@@ -1231,7 +1257,7 @@ class EngineApiService(
                       // The block executed and its state is committed (applied); it will never be canonical.
                       reorgState.abandonBlockStates(Seq((block.header.number.value, block.header.hash.value)))
                       blockchainWriter.removeBlockByHash(BlockHash(payload.blockHash)).commit()
-                      markInvalidRecursive(payload.blockHash, lvh)
+                      markInvalidRecursive(payload.blockHash, lvh): Unit
                     executionErrorReason.set(
                       Some(
                         s"INVALID_REQUESTS: executionRequests mismatch " +
@@ -1317,9 +1343,9 @@ class EngineApiService(
                       None
                     case _ =>
                       // Genuine validation failure (wrong stateRoot, gasUsed, receipts, etc.)
-                      val lvh = parentHeader.map(_.hash.value).getOrElse(zeroHash)
+                      val lvh = Some(parentHeader.map(_.hash.value).getOrElse(zeroHash))
                       blockchainWriter.removeBlockByHash(BlockHash(payload.blockHash)).commit()
-                      markInvalidRecursive(payload.blockHash, lvh)
+                      markInvalidRecursive(payload.blockHash, lvh): Unit
                       executionErrorReason.set(Some(error.describe))
                       log.warn("[ENGINE-API] newPayload #{}: INVALID reason={}", payload.blockNumber, error.describe)
                       Some(false)
@@ -1347,7 +1373,7 @@ class EngineApiService(
 
           case Some(false) =>
             // Execution failed — block is invalid. latestValidHash was stored in invalidBlocks above.
-            val latestValid = Option(invalidBlocks.get(payload.blockHash))
+            val latestValid = reportedLatestValid(Option(invalidBlocks.get(payload.blockHash)).flatten)
             EngineApiMetrics.recordNewPayload("INVALID", payload.blockNumber.toLong, payload.timestamp)
             PayloadStatusV1(
               Invalid,
@@ -1456,7 +1482,7 @@ class EngineApiService(
     val zeroHash = ForkChoiceManager.ZeroHash
 
     if invalidBlocks.containsKey(forkChoiceState.headBlockHash) then
-      val latestValid = Option(invalidBlocks.get(forkChoiceState.headBlockHash))
+      val latestValid = Option(invalidBlocks.get(forkChoiceState.headBlockHash)).flatten
       EngineApiMetrics.recordForkchoiceUpdated("INVALID")
       IO.blocking(latestValid.foreach(backFromInvalid(forkChoiceState.headBlockHash, _)))
         .as(
@@ -1464,7 +1490,7 @@ class EngineApiService(
             ForkchoiceUpdatedResponse(
               payloadStatus = PayloadStatusV1(
                 Invalid,
-                latestValidHash = latestValid,
+                latestValidHash = reportedLatestValid(latestValid),
                 validationError = Some("head block was previously invalidated")
               )
             )
@@ -1654,7 +1680,7 @@ class EngineApiService(
             // B-1139: the head's chain was executed again while the fork choice waited, and a block of it, never
             // executed before, fails a rule of consensus: the recovery's sink marked it and what stands on it, the head
             // among them, with its parent the latest valid block (as engine_newPayload would have). Nothing was moved.
-            val latestValid = Option(invalidBlocks.get(forkChoiceState.headBlockHash))
+            val latestValid = reportedLatestValid(Option(invalidBlocks.get(forkChoiceState.headBlockHash)).flatten)
             log.warn(
               "[ENGINE-API] forkchoiceUpdated names {}, whose chain was executed again and found invalid: {}",
               hexOf(forkChoiceState.headBlockHash),
@@ -2341,6 +2367,11 @@ class EngineApiService(
     * Both branches respect the one-shot EIP-1559 elasticity scale at London activation (Wasp scales by 1): producer and
     * validator must agree, and BlockHeaderValidatorSkeleton.validateGasLimit centres its +-1/1024 window on the scaled
     * parent at exactly that block.
+    *
+    * The target is capped at the protocol's maximum gas limit, 2^63 - 1 (B-1176). From Amsterdam the consensus client
+    * names it, a uint64, and the testing namespace takes one from its caller: a target above the maximum stepped the
+    * header past it, and validation refuses such a header (B-1174). go-ethereum's `CalcGasLimit` has no such cap; no
+    * chain is near it. The shared `GasLimitCalculator`, which the ETC miner uses, is not changed.
     */
   def proposerGasLimit(
       parent: BlockHeader,
@@ -2353,7 +2384,10 @@ class EngineApiService(
     target match
       case None => effectiveParent
       case Some(t) =>
-        GasAmount(com.chipprbots.ethereum.consensus.blocks.GasLimitCalculator.calcGasLimit(effectiveParent.value, t))
+        val capped = t.min(com.chipprbots.ethereum.consensus.validators.BlockHeaderValidator.MaxGasLimit)
+        GasAmount(
+          com.chipprbots.ethereum.consensus.blocks.GasLimitCalculator.calcGasLimit(effectiveParent.value, capped)
+        )
 
   /** The gasLimit of the payload engine_forkchoiceUpdated builds on `parent` for `attrs`: go-ethereum's, on every fork
     * (miner/worker.go `prepareWork` at 920c077).
