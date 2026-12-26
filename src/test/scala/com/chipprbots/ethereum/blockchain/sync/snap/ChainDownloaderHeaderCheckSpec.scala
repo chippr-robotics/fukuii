@@ -1371,8 +1371,13 @@ class ChainDownloaderHeaderCheckSpec
     replies.expectNoMessage(0.millis)
     rig.cursor shouldBe BigInt(64)
 
-    clock.addAndGet(11_000)
-    rig.downloader ! ChainDownloader.BoostConcurrency(1)
+    // The wait begins when the last answer reaches the downloader, which this test does not see: time goes on until it
+    // asks again.
+    eventually {
+      clock.addAndGet(11_000)
+      rig.downloader ! ChainDownloader.BoostConcurrency(1)
+      rig.networkPeerManager.msgAvailable shouldBe true
+    }
     answerVotes(rig, beyond = 65)((_, height) => Some(fromGenesis(height))).from shouldBe BigInt(61)
     replies.expectMessage(ChainDownloader.Rewound(BigInt(60)))
     testKit.stop(rig.downloader)
