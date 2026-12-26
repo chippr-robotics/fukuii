@@ -74,7 +74,7 @@ class TrieNodeHealingCoordinatorSpec
       (Seq(ByteString(Array[Byte](0x00))), node2Hash)
     )
 
-    coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(missingNodes)
+    coordinator ! HealingTrieFixtures.missing(stateRoot, missingNodes)
 
     // Coordinator should queue the nodes
     coordinator ! TrieNodeHealingCoordinator.HealingGetProgress(statusProbe.ref)
@@ -104,7 +104,7 @@ class TrieNodeHealingCoordinatorSpec
     val missingNodes = Seq((Seq(ByteString(Array[Byte](0x00))), nodeHash))
 
     coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(stateRoot)
-    coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(missingNodes)
+    coordinator ! HealingTrieFixtures.missing(stateRoot, missingNodes)
     coordinator ! TrieNodeHealingCoordinator.HealingPeerAvailable(peer)
 
     // Should send request to network peer manager
@@ -255,7 +255,7 @@ class TrieNodeHealingCoordinatorSpec
     )
 
     val nodeHash = kec256(ByteString("missing-node"))
-    coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(Seq((Seq(ByteString(Array[Byte](0x00))), nodeHash)))
+    coordinator ! HealingTrieFixtures.missing(stateRoot, Seq((Seq(ByteString(Array[Byte](0x00))), nodeHash)))
 
     // pendingTasks is non-empty → isComplete = false → no StateHealingComplete
     coordinator ! TrieNodeHealingCoordinator.HealingCheckCompletion
@@ -273,7 +273,7 @@ class TrieNodeHealingCoordinatorSpec
     val path = ByteString(ByteBuffer.allocate(4).putInt(seed).array())
     (Seq(path), hash)
 
-  it should "absorb a large QueueMissingNodes payload without timing out" taggedAs UnitTest in {
+  it should "absorb a large batch of missing nodes without timing out" taggedAs UnitTest in {
     // The previous immutable-Seq pendingTasks was O(n) per `:+`. Queueing 50,000 nodes via
     // appendAll on the new ArrayDeque is O(n) total instead of O(n²).
     val stateRoot = kec256(ByteString("deque-load-test-root"))
@@ -297,7 +297,7 @@ class TrieNodeHealingCoordinatorSpec
 
     coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(stateRoot)
     val queueStart = System.nanoTime()
-    coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(nodes)
+    coordinator ! HealingTrieFixtures.missing(stateRoot, nodes)
     coordinator ! TrieNodeHealingCoordinator.HealingGetProgress(statusProbe.ref)
 
     val stats = statusProbe.expectMessageType[HealingStatistics]
@@ -305,14 +305,14 @@ class TrieNodeHealingCoordinatorSpec
 
     // Exactly nodeCount: the walk root is absent (empty storage), so the seed-site complementary guard
     // signals HealingRootUnservable to the controller and does NOT seed the root (it was the futile +1
-    // that stalled the heal). The QueueMissingNodes payload is the only frontier here.
+    // that stalled the heal). The batch is the only frontier here.
     stats.pendingTasks shouldBe nodeCount
     // Loose ceiling — main signal is that this ran in linear time (O(n²) at this size
     // would take many seconds even on a fast box). Tighten if it ever flakes.
     elapsedMs should be < 5000L
   }
 
-  it should "drain pending tasks in FIFO order across many small QueueMissingNodes calls" taggedAs UnitTest in {
+  it should "drain pending tasks in FIFO order across many small batches of missing nodes" taggedAs UnitTest in {
     val stateRoot = kec256(ByteString("deque-fifo-test-root"))
     val storage = new TestMptStorage()
     val requestTracker = new SNAPRequestTracker()(using classicSystem.scheduler)
@@ -333,7 +333,7 @@ class TrieNodeHealingCoordinatorSpec
 
     // Three batches; total 750 nodes queued in O(n) time.
     val batches = Seq.tabulate(3)(g => (g * 250 until (g + 1) * 250).map(fakeHashedNode))
-    batches.foreach(b => coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(b))
+    batches.foreach(b => coordinator ! HealingTrieFixtures.missing(stateRoot, b))
 
     coordinator ! TrieNodeHealingCoordinator.HealingGetProgress(statusProbe.ref)
     val stats = statusProbe.expectMessageType[HealingStatistics]
@@ -391,7 +391,8 @@ class TrieNodeHealingCoordinatorSpec
     val nodeHash1 = kec256(ByteString("node-force-1"))
     val nodeHash2 = kec256(ByteString("node-force-2"))
     coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(stateRoot)
-    coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(
+    coordinator ! HealingTrieFixtures.missing(
+      stateRoot,
       Seq(
         (Seq(ByteString(Array[Byte](0x00))), nodeHash1),
         (Seq(ByteString(Array[Byte](0x01))), nodeHash2)
@@ -401,7 +402,7 @@ class TrieNodeHealingCoordinatorSpec
 
     // The walk root is absent (empty storage), so StartTrieNodeHealing first fires the seed-site guard
     // (PR #1371, proven-live): it signals HealingRootUnservable and does NOT seed the root. The
-    // QueueMissingNodes tasks are still real and get dispatched to the peer below.
+    // queued tasks are still real and get dispatched to the peer below.
     snapSyncController.expectMessage(SNAPSyncController.HealingRootUnservable(stateRoot))
     networkPeerManager.expectMessageType[NetworkPeerManagerActor.SendMessageCmd] // queued task dispatched
 
@@ -549,9 +550,10 @@ class TrieNodeHealingCoordinatorSpec
     )
 
     // Provide a real task and dispatch it to the peer. (The walk root is absent, so StartTrieNodeHealing
-    // no longer seeds it — it signals HealingRootUnservable; we supply the frontier via QueueMissingNodes.)
+    // no longer seeds it — it signals HealingRootUnservable; we supply the frontier via a walk's batch.)
     coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(stateRoot)
-    coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(
+    coordinator ! HealingTrieFixtures.missing(
+      stateRoot,
       Seq((Seq(ByteString(Array[Byte](0x00))), kec256(ByteString("nb7-task"))))
     )
     coordinator ! TrieNodeHealingCoordinator.HealingPeerAvailable(peer)
@@ -589,7 +591,8 @@ class TrieNodeHealingCoordinatorSpec
     // The walk root is absent, so StartTrieNodeHealing no longer seeds it (it signals HealingRootUnservable).
     // Provide all 3 tasks explicitly so 3 requests dispatch concurrently (default maxInFlightPerPeer=5).
     coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(stateRoot)
-    coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(
+    coordinator ! HealingTrieFixtures.missing(
+      stateRoot,
       Seq(
         (Seq(ByteString(Array[Byte](0x00))), kec256(ByteString("missing-node-1"))),
         (Seq(ByteString(Array[Byte](0x01))), kec256(ByteString("missing-node-2"))),
@@ -635,9 +638,10 @@ class TrieNodeHealingCoordinatorSpec
     )
 
     // Make peer stateless. The walk root is absent, so StartTrieNodeHealing no longer seeds it (it
-    // signals HealingRootUnservable); provide a real task to dispatch via QueueMissingNodes.
+    // signals HealingRootUnservable); provide a real task to dispatch via a walk's batch.
     coordinator ! TrieNodeHealingCoordinator.StartTrieNodeHealing(stateRoot)
-    coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(
+    coordinator ! HealingTrieFixtures.missing(
+      stateRoot,
       Seq((Seq(ByteString(Array[Byte](0x00))), kec256(ByteString("nb7-readmit-task"))))
     )
     coordinator ! TrieNodeHealingCoordinator.HealingPeerAvailable(peer)
@@ -732,7 +736,8 @@ class TrieNodeHealingCoordinatorSpec
     try
       // Pre-load the backlog ABOVE the high-water mark with no peers, so it can never drain below
       // low-water — the walk's emit gate will block until the safety timeout fires.
-      coordinator ! TrieNodeHealingCoordinator.QueueMissingNodes(
+      coordinator ! HealingTrieFixtures.missing(
+        root,
         Seq((Seq(ByteString(Array[Byte](0x09))), kec256(ByteString("bp-preload"))))
       )
       eventually(timeout(3.seconds), interval(100.millis)) {

@@ -134,6 +134,13 @@ object HealingTrieFixtures:
     positions.foreachStorageNodeChunk(1000)(look)
     found
 
+  /** What a walk of `root` sends the coordinator of the nodes it found missing: each at its position, by its hash. */
+  def missing(root: ByteString, nodes: Seq[(Seq[ByteString], ByteString)]): TrieNodeHealingCoordinator.Command =
+    TrieNodeHealingCoordinator.FrontierRebuilt(
+      nodes.map { case (pathset, hash) => TrieNodeHealingCoordinator.HealingEntry(pathset, hash) },
+      root
+    )
+
   /** Test-only spawn shim for the now-Typed [[TrieNodeHealingCoordinator]] (Group S3). The coordinator's production
     * factory is `apply(...): Behavior[Command]`; these specs spawn it through an [[ActorTestKit]] supplied by
     * [[org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit]]. Returns the typed `ActorRef` directly
