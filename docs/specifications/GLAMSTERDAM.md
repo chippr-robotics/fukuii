@@ -134,7 +134,8 @@ the execution and state dimensions. The gas limit moves at go-ethereum's `CalcGa
 toward the attributes' `targetGasLimit` from Amsterdam on, and before Amsterdam, where the attributes carry none,
 toward the node's gas ceiling, `mining.gas-limit-target` (default 60,000,000); every engine payload does this, on
 every fork, as go-ethereum's builder does. Transactions are packed by EIP-8037's per-dimension capacity rule: one that would overflow either dimension is left out. Attributes without `slotNumber`
-or `targetGasLimit` at an Amsterdam timestamp are refused with `-38003`, after the forkchoice state is applied.
+or `targetGasLimit` at an Amsterdam timestamp are refused with `-38003`, after the forkchoice state is applied;
+`-38005` (attributes for another fork) follows the same order.
 
 Conformance, from execution-specs `tests@v21.0.0`, run by the CI job `EEST Amsterdam`:
 

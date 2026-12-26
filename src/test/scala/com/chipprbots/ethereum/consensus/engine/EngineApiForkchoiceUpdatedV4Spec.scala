@@ -35,9 +35,9 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 /** engine_forkchoiceUpdatedV4 (execution-apis amsterdam.md): `[ForkchoiceStateV1, PayloadAttributesV4|null,
   * custodyColumns|null]`.
   *
-  *   - Attributes, in go-ethereum's `ForkchoiceUpdatedV4` order: withdrawals, beacon root, slotNumber missing -> -38003
-  *     (the forkchoice state is still applied first); a timestamp outside Amsterdam -> -38005 (nothing applied).
-  *     `targetGasLimit` is required, as in go-ethereum (B-1206).
+  *   - Attributes, in go-ethereum's `verifyAttributesV4` order: withdrawals, beacon root, slotNumber, targetGasLimit
+  *     missing -> -38003; a timestamp outside Amsterdam -> -38005. Both are answered after the forkchoice state is
+  *     applied without the attributes (B-1206).
   *   - `custodyColumns`: absent or null, or 16-byte DATA; anything else -32602 with nothing applied. A valid value
   *     never reaches the fork choice.
   *   - Without attributes V4 works at every fork: Lighthouse sends every attribute-less forkchoice update through the

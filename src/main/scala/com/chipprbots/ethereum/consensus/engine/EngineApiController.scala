@@ -966,8 +966,10 @@ object EngineApiController:
   /** The payload's `withdrawals`: None when absent or null (which the version checks then judge), else a list of
     * WithdrawalV1 objects, each field required and of its type.
     *
-    * Stricter than go-ethereum on purpose: it decodes a null entry and answers INVALID ("nil withdrawal at index i"),
-    * and reads a missing field of a withdrawal as zero. Both are -32602 here: the list does not match its structure.
+    * Stricter than go-ethereum on purpose: it decodes a null entry and answers INVALID ("nil withdrawal at index i";
+    * -38003 "withdrawal i is null" for payload attributes), and reads a missing field of a withdrawal as zero. Both
+    * throw here, since the list does not match its structure: -32602 for a payload, -38003 for payload attributes,
+    * which share this reader.
     */
   private[engine] def payloadWithdrawals(fields: Map[String, JValue]): Option[Seq[Withdrawal]] =
     fields.get("withdrawals") match
