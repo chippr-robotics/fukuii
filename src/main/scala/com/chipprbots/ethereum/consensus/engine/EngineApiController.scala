@@ -192,20 +192,8 @@ class EngineApiController(
               payload.blobGasUsed.isDefined && payload.excessBlobGas.isDefined
             val versionError: Option[(Int, String)] = version match
               case 5 => EngineApiController.newPayloadV5ParamsError(payload, params, isAmsterdamPayload)
-              // V4 serves Prague, Osaka and the BPOs before Amsterdam (go-ethereum NewPayloadV4: checkFork(Prague,
-              // Osaka, BPO1, BPO2); see getPayloadForkError on BPO3+ without Amsterdam).
-              // The two ExecutionPayloadV4 fields are refused first, as params errors, in go-ethereum's order; EEST
-              // `bal_invalid_engine_payload_field_before_fork` and `invalid_pre_fork_block_with_slot_number` send
-              // each to V4 before Amsterdam and expect -32602. Then the fork window: -38005 from Amsterdam on
-              // (amsterdam.md "Update the methods of previous forks"), and before Prague.
-              case 4 if payload.slotNumber.isDefined =>
-                Some(InvalidParams -> "newPayloadV4: slotNumber not supported pre-Amsterdam, use V5")
-              case 4 if payload.blockAccessList.isDefined =>
-                Some(InvalidParams -> "newPayloadV4: blockAccessList not supported pre-Amsterdam, use V5")
-              case 4 if isAmsterdamPayload =>
-                Some(UnsupportedFork -> "newPayloadV4 cannot be used post-Amsterdam, use V5")
-              case 4 if !isPraguePayload =>
-                Some(UnsupportedFork -> "newPayloadV4 must only be called for Prague/Osaka payloads")
+              case 4 =>
+                EngineApiController.newPayloadV4ParamsError(payload, params, isPraguePayload, isAmsterdamPayload)
               case 3 if !isCancunPayload && hasAllCancunFields =>
                 Some(UnsupportedFork -> "newPayloadV3 cannot be used pre-Cancun")
               case 3 if !isCancunPayload =>
@@ -214,16 +202,13 @@ class EngineApiController(
                 Some(InvalidParams -> "newPayloadV3 requires withdrawals field")
               case 3 if !hasAllCancunFields =>
                 Some(InvalidParams -> "newPayloadV3 requires blobGasUsed and excessBlobGas")
-              // V3 requires the parentBeaconBlockRoot third param; we parse it after this check but
-              // the expected rejection code for missing is -32602. The test framework's
-              // `NewPayloadV3 After Cancun, Nil Beacon Root` variant exercises this.
-              case 3 if params.lift(2).forall(_ == org.json4s.JNull) =>
-                Some(InvalidParams -> "newPayloadV3 requires parentBeaconBlockRoot")
-              // V3 also requires a non-null expectedBlobVersionedHashes array (params[1]).
-              // Hive 'NewPayloadV3 Versioned Hashes, Nil Hashes' sends null here and expects
+              // V3's two parameters: -32602 when absent, null or not of their type (B-1188). hive's `NewPayloadV3
+              // After Cancun, Nil Beacon Root` and `NewPayloadV3 Versioned Hashes, Nil Hashes` send null and expect
               // -32602 rather than VALID/ACCEPTED.
-              case 3 if params.lift(1).forall(_ == org.json4s.JNull) =>
-                Some(InvalidParams -> "newPayloadV3 requires expectedBlobVersionedHashes")
+              case 3 if EngineApiController.beaconRootProblem(params).isDefined =>
+                EngineApiController.beaconRootProblem(params).map(p => InvalidParams -> s"newPayloadV3: $p")
+              case 3 if EngineApiController.versionedHashesProblem(params).isDefined =>
+                EngineApiController.versionedHashesProblem(params).map(p => InvalidParams -> s"newPayloadV3: $p")
               case 2 if isCancunPayload =>
                 Some(UnsupportedFork -> "newPayloadV2 cannot be used post-Cancun, use V3")
               case 2 if isShanghaiPayload && !hasWithdrawals =>
@@ -741,8 +726,10 @@ class EngineApiController(
 
   // --- JSON encoding/decoding helpers ---
 
+  // Either prefix, as go-ethereum's hexutil reads DATA and as `isData` accepts: with `0X` left on, the decoder threw on
+  // a value the parameter checks had called well-formed (B-1188).
   private def hexToByteString(hex: String): ByteString =
-    val clean = hex.stripPrefix("0x")
+    val clean = if hex.startsWith("0X") then hex.drop(2) else hex.stripPrefix("0x")
     if clean.isEmpty then ByteString.empty
     else ByteString(org.bouncycastle.util.encoders.Hex.decode(clean))
 
@@ -938,6 +925,85 @@ object EngineApiController:
     value.foreach(v => require(v >= 0 && v <= MaxUint64, s"$key: $v does not fit 64 bits"))
     value
 
+  /** Why the positional parameter at `index` is unusable, or None: absent or null is "nil" (execution-apis: "the `null`
+    * value … MUST be treated as if the field or parameter is absent"), a value of another shape "is malformed".
+    */
+  private def paramProblem(params: List[JValue], index: Int, name: String, fork: String)(
+      wellFormed: JValue => Boolean
+  ): Option[String] =
+    params.lift(index) match
+      case None | Some(JNull)               => Some(s"nil $name post-$fork")
+      case Some(value) if wellFormed(value) => None
+      case Some(_)                          => Some(s"$name is malformed")
+
+  /** `value` is a JSON array whose every element is DATA, of `bytes` bytes when given. A null or a number among them
+    * makes the list malformed: dropped, `[null]` would read as the empty list (B-1198).
+    */
+  private def isDataList(value: JValue, bytes: Option[Int]): Boolean = value match
+    case JArray(items) =>
+      items.forall {
+        case JString(s) => isData(s, bytes)
+        case _          => false
+      }
+    case _ => false
+
+  /** `expectedBlobVersionedHashes` (the second parameter, from engine_newPayloadV3 on): a list of 32-byte values. */
+  private[engine] def versionedHashesProblem(params: List[JValue]): Option[String] =
+    paramProblem(params, 1, "expectedBlobVersionedHashes", "cancun")(isDataList(_, Some(32)))
+
+  /** `parentBeaconBlockRoot` (the third parameter, from engine_newPayloadV3 on): 32 bytes of DATA. */
+  private[engine] def beaconRootProblem(params: List[JValue]): Option[String] =
+    paramProblem(params, 2, "parentBeaconBlockRoot", "cancun") {
+      case JString(s) => isData(s, Some(32))
+      case _          => false
+    }
+
+  /** `executionRequests` (the fourth parameter, from engine_newPayloadV4 on): a list of DATA. What the list must hold
+    * (a type byte each, strictly ascending) is checked after the fork window, as in go-ethereum.
+    */
+  private[engine] def executionRequestsProblem(params: List[JValue]): Option[String] =
+    paramProblem(params, 3, "executionRequests", "prague")(isDataList(_, None))
+
+  /** The first field or parameter a Prague-or-later call must carry that it lacks, in go-ethereum's order
+    * (eth/catalyst/api.go `NewPayloadV4` / `NewPayloadV5`): withdrawals, excessBlobGas, blobGasUsed, the versioned
+    * hashes, the beacon root, the execution requests.
+    */
+  private def pragueCallProblem(payload: ExecutionPayload, params: List[JValue]): Option[String] =
+    if payload.withdrawals.isEmpty then Some("nil withdrawals post-shanghai")
+    else if payload.excessBlobGas.isEmpty then Some("nil excessBlobGas post-cancun")
+    else if payload.blobGasUsed.isEmpty then Some("nil blobGasUsed post-cancun")
+    else versionedHashesProblem(params).orElse(beaconRootProblem(params)).orElse(executionRequestsProblem(params))
+
+  /** The JSON-RPC error `engine_newPayloadV4` must answer, or None when the call may go on to the payload itself
+    * (B-1188).
+    *
+    * go-ethereum's `NewPayloadV4`, in its order: the fields and parameters a Prague call must carry (see
+    * [[pragueCallProblem]]), each -32602 when missing or null; the two ExecutionPayloadV4 fields, slotNumber and
+    * blockAccessList, -32602 when present (EEST `bal_invalid_engine_payload_field_before_fork` and
+    * `invalid_pre_fork_block_with_slot_number` send each to V4 before Amsterdam); THEN the fork window, -38005: V4
+    * serves Prague, Osaka and the BPOs before Amsterdam (`checkFork(Prague, Osaka, BPO1, BPO2)`; amsterdam.md "Update
+    * the methods of previous forks"; a chain on BPO3 or later without Amsterdam stays in this window, see
+    * [[getPayloadForkError]]). The request-list rules come after this.
+    *
+    * The checks are not a formality. Without them a V4 call with `withdrawals` omitted reached the service, which
+    * hashed a header with the empty withdrawals root over a body with no withdrawals list; a null beacon root became 32
+    * zero bytes; and a null list of versioned hashes skipped the comparison with the payload's blob transactions.
+    */
+  def newPayloadV4ParamsError(
+      payload: ExecutionPayload,
+      params: List[JValue],
+      isPrague: Boolean,
+      isAmsterdam: Boolean
+  ): Option[(Int, String)] =
+    pragueCallProblem(payload, params)
+      .orElse(Option.when(payload.slotNumber.isDefined)("slotNumber not supported pre-Amsterdam, use V5"))
+      .orElse(Option.when(payload.blockAccessList.isDefined)("blockAccessList not supported pre-Amsterdam, use V5"))
+      .map(p => InvalidParamsCode -> s"newPayloadV4: $p")
+      .orElse(Option.when(isAmsterdam)(UnsupportedForkCode -> "newPayloadV4 cannot be used post-Amsterdam, use V5"))
+      .orElse(
+        Option.when(!isPrague)(UnsupportedForkCode -> "newPayloadV4 must only be called for Prague/Osaka payloads")
+      )
+
   /** The JSON-RPC error `engine_newPayloadV5` must answer, or None when the call may go on to the payload itself.
     *
     * go-ethereum's `NewPayloadV5` checks, in its order (eth/catalyst/api.go): every field and parameter an Amsterdam
@@ -960,23 +1026,9 @@ object EngineApiController:
       params: List[JValue],
       isAmsterdam: Boolean
   ): Option[(Int, String)] =
-    // Why the positional parameter at `index` is unusable, or None: absent/null is "nil", a wrong shape says so.
-    def param(index: Int, name: String, fork: String)(wellFormed: PartialFunction[JValue, Unit]): Option[String] =
-      params.lift(index) match
-        case None | Some(JNull)                           => Some(s"nil $name post-$fork")
-        case Some(value) if wellFormed.isDefinedAt(value) => None
-        case Some(_)                                      => Some(s"$name is malformed")
-    val problem: Option[String] =
-      if payload.withdrawals.isEmpty then Some("nil withdrawals post-shanghai")
-      else if payload.excessBlobGas.isEmpty then Some("nil excessBlobGas post-cancun")
-      else if payload.blobGasUsed.isEmpty then Some("nil blobGasUsed post-cancun")
-      else
-        param(1, "expectedBlobVersionedHashes", "cancun") { case _: JArray => () }
-          .orElse(param(2, "parentBeaconBlockRoot", "cancun") { case JString(s) if isData(s, Some(32)) => () })
-          .orElse(param(3, "executionRequests", "prague") { case _: JArray => () })
-          .orElse(Option.when(payload.slotNumber.isEmpty)("nil slotNumber post-amsterdam"))
-          .orElse(Option.when(payload.blockAccessList.isEmpty)("nil blockAccessList post-amsterdam"))
-    problem
+    pragueCallProblem(payload, params)
+      .orElse(Option.when(payload.slotNumber.isEmpty)("nil slotNumber post-amsterdam"))
+      .orElse(Option.when(payload.blockAccessList.isEmpty)("nil blockAccessList post-amsterdam"))
       .map(p => InvalidParamsCode -> s"newPayloadV5: $p")
       .orElse(
         Option.when(!isAmsterdam)(UnsupportedForkCode -> "newPayloadV5 must only be called for Amsterdam payloads")
