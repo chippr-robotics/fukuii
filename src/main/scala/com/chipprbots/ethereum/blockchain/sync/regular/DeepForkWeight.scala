@@ -2,20 +2,30 @@ package com.chipprbots.ethereum.blockchain.sync.regular
 
 import cats.data.NonEmptyList
 
-import com.chipprbots.ethereum.blockchain.sync.fast.FastSyncBranchResolverActor.BeyondReachVerdict
 import com.chipprbots.ethereum.consensus.PowForkChoice
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.ChainWeight
 
-/** The weighing of a proof-of-work branch whose common block with this node's chain lies below the floor a fork
-  * recovery rewinds to, on the hash layout (B-346): whether this node's state is to be given up for it.
+/** What the weighing of a branch from a deep common block says of it (B-346). */
+enum BeyondReachVerdict:
+  /** Heavier than this node's chain, not refused by MESS, and every header valid. */
+  case Heavier
+
+  /** Not (yet) shown the heavier, by weight or by MESS: more of its headers may show it. */
+  case NotHeavier
+
+  /** Heavy enough, and a header of it is not valid: refused, whatever follows. */
+  case Invalid(why: String)
+
+/** The weighing of a proof-of-work branch whose common block with this node's chain lies deep below its head (B-346),
+  * by stored weights: whether the branch is worth its fetch, and whether this node's state is to be given up for it.
   *
   * The rules of the import's fork choice (`BranchResolution.compareBranch`): heavier than this node's chain, and not
   * refused by MESS (ECBP-1100). Weighed from stored chain weights, as the escalation's feed weighs a branch out of
-  * reach on the unified layout (`PowEscalationFeed`): this node's blocks above the common block may be thousands, and
-  * are not read. A heavier branch's headers are then validated as an import validates them, the seal with them: a
-  * re-SNAP is not to be had for headers no one mined.
+  * reach (`PowEscalationFeed`): this node's blocks above the common block may be thousands, and are not read. A heavier
+  * branch's headers are then validated as an import validates them, the seal with them: a re-SNAP is not to be had for
+  * headers no one mined.
   *
   * @param weightOf
   *   a stored chain weight, by block hash

@@ -23,6 +23,10 @@ import org.scalamock.scalatest.AsyncMockFactory
 import org.scalatest.Assertion
 import org.scalatest.matchers.should.Matchers
 
+import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
+import com.chipprbots.ethereum.db.storage.pathstate.HeadMovePlan
+import com.chipprbots.ethereum.domain.BlockHeader
+import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.WordSpecBase
 import com.chipprbots.ethereum.blockchain.sync.PeersClient
@@ -91,7 +95,6 @@ class RegularSyncPipelineSpec extends WordSpecBase with Matchers with AsyncMockF
           TestProbe().ref,
           peerEventBus.ref,
           networkPeerManager.ref,
-          blockchain,
           blacklist,
           this,
           exhausts = exhausts,
@@ -253,7 +256,18 @@ class RegularSyncPipelineSpec extends WordSpecBase with Matchers with AsyncMockF
           importerFetcher.fishForSpecificMessage(10.seconds) { case m: BlockFetcher.InvalidateBlocksFrom => m }
         invalidate.fromBlock shouldBe 1
         invalidate.toBlacklist shouldBe None
-        (blockchainWriter.setCanonicalChainHead(_: BigInt, _: BlockHash, _: BigInt)).verify(*, *, *).never()
+        (blockchainWriter.saveBestKnownBlocks(_: BlockHash, _: BigInt)).verify(*, *).never()
+        (blockchainWriter
+          .moveHeadInPlace(
+            _: BlockHeader,
+            _: BlockchainReader,
+            _: HeadMovePlan.Chunk => Option[String],
+            _: Option[FinalizedBlock],
+            _: HeadMovePlan => Option[String],
+            _: Boolean
+          ))
+          .verify(*, *, *, *, *, *)
+          .never()
         testKit.stop(importer)
     )
 
@@ -289,7 +303,18 @@ class RegularSyncPipelineSpec extends WordSpecBase with Matchers with AsyncMockF
         importerFetcher
           .fishForSpecificMessage(10.seconds) { case m: BlockFetcher.InvalidateBlocksFrom => m }
           .fromBlock shouldBe 1
-        (blockchainWriter.setCanonicalChainHead(_: BigInt, _: BlockHash, _: BigInt)).verify(*, *, *).never()
+        (blockchainWriter.saveBestKnownBlocks(_: BlockHash, _: BigInt)).verify(*, *).never()
+        (blockchainWriter
+          .moveHeadInPlace(
+            _: BlockHeader,
+            _: BlockchainReader,
+            _: HeadMovePlan.Chunk => Option[String],
+            _: Option[FinalizedBlock],
+            _: HeadMovePlan => Option[String],
+            _: Boolean
+          ))
+          .verify(*, *, *, *, *, *)
+          .never()
         testKit.stop(importer)
     )
 

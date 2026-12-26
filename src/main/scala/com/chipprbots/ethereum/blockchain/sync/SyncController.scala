@@ -54,7 +54,6 @@ import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranch
 import com.chipprbots.ethereum.db.storage.pathstate.PivotOnBranch
 import com.chipprbots.ethereum.domain.BlockHeader
-import com.chipprbots.ethereum.domain.Blockchain
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.domain.ChainWeight
@@ -424,7 +423,6 @@ object SyncController:
 
   // scalastyle:off parameter.number
   def apply(
-      blockchain: Blockchain,
       blockchainReader: BlockchainReader,
       blockchainWriter: BlockchainWriter,
       appStateStorage: AppStateStorage,
@@ -503,7 +501,6 @@ object SyncController:
         val impl = new Impl(
           ctx,
           timers,
-          blockchain,
           blockchainReader,
           blockchainWriter,
           appStateStorage,
@@ -553,7 +550,6 @@ object SyncController:
   private class Impl(
       ctx: ActorContext[Command],
       timers: TimerScheduler[Command],
-      blockchain: Blockchain,
       blockchainReader: BlockchainReader,
       blockchainWriter: BlockchainWriter,
       appStateStorage: AppStateStorage,
@@ -3438,7 +3434,6 @@ object SyncController:
             networkPeerManager,
             peerEventBus,
             consensus,
-            blockchain,
             blockchainReader,
             blockchainWriter,
             evmCodeStorage, {

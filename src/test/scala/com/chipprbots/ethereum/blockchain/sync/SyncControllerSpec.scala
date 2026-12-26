@@ -4607,7 +4607,6 @@ class SyncControllerSpec
     lazy val syncController: TestActorRef[Nothing] = TestActorRef(
       org.apache.pekko.actor.typed.scaladsl.adapter.PropsAdapter(
         SyncController(
-          blockchain,
           blockchainReader,
           blockchainWriter,
           storagesInstance.storages.appStateStorage,
@@ -4685,7 +4684,6 @@ class SyncControllerSpec
     def restartedSyncController(): TestActorRef[Nothing] = TestActorRef(
       org.apache.pekko.actor.typed.scaladsl.adapter.PropsAdapter(
         SyncController(
-          blockchain,
           blockchainReader,
           blockchainWriter,
           storagesInstance.storages.appStateStorage,
@@ -4809,7 +4807,6 @@ class SyncControllerSpec
     override lazy val syncController: TestActorRef[Nothing] = TestActorRef(
       org.apache.pekko.actor.typed.scaladsl.adapter.PropsAdapter(
         SyncController(
-          blockchain,
           blockchainReader,
           blockchainWriter,
           storagesInstance.storages.appStateStorage,
@@ -4880,7 +4877,6 @@ class SyncControllerSpec
     override lazy val syncController: TestActorRef[Nothing] = TestActorRef(
       org.apache.pekko.actor.typed.scaladsl.adapter.PropsAdapter(
         SyncController(
-          blockchain,
           blockchainReader,
           blockchainWriter,
           storagesInstance.storages.appStateStorage,

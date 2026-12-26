@@ -247,23 +247,6 @@ class BlockchainWriter(
     refuseOnTheUnifiedLayout(s"saveBestKnownBlocks to block $bestBlockNumber")
     appStateStorage.putBestBlockInfo(BlockInfo(bestBlockHash.value, bestBlockNumber)).commit()
 
-  /** Roll back the canonical chain index to `targetNumber`, removing number→hash entries for all blocks above
-    * `targetNumber`. Used by fork recovery (SYNC-FORK) to truncate stale canonical chain entries before re-syncing from
-    * the fork point.
-    *
-    * Only the number→hash index is modified — block headers/bodies/receipts are kept in storage. Orphaned header
-    * entries are benign in RocksDB and will be compacted away in time.
-    *
-    * No-op if `currentBest <= targetNumber`.
-    */
-  def setCanonicalChainHead(targetNumber: BigInt, targetHash: BlockHash, currentBest: BigInt): Unit =
-    refuseOnTheUnifiedLayout(s"setCanonicalChainHead to block $targetNumber")
-    if currentBest > targetNumber then
-      val batch = ((targetNumber + 1) to currentBest).foldLeft(blockNumberMappingStorage.emptyBatchUpdate) { (acc, n) =>
-        acc.and(blockNumberMappingStorage.remove(n))
-      }
-      batch.and(appStateStorage.putBestBlockInfo(BlockInfo(targetHash.value, targetNumber))).commit()
-
   /** Rewrite part of the canonical number→hash index in ONE atomic batch: write `put` (and re-point the transaction
     * locations of those blocks at them), delete the `remove` heights, move the best block if `newBest` is given, and
     * delete the lookups of the transactions the blocks in `left` include and the blocks in `chain` do not.

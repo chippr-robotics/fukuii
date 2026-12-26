@@ -350,7 +350,6 @@ object OnDemandFetchByPositionSpec:
           supervisor.ref.toTyped,
           peerEventBus.ref.toTyped,
           networkPeerManager.ref.toTyped,
-          blockchain,
           CacheBasedBlacklist.empty(100),
           this,
           exhausts = new BlockImporter.ExhaustCount,

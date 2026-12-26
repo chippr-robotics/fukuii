@@ -25,9 +25,7 @@ import com.chipprbots.ethereum.utils.Logger
   *     per [[ImportHoldBudget]] of blocks, each hold asking again that the batch's next block stands on the head;
   *   - the fork choice (`BlockchainWriter.promoteToCanonicalHead`), and `engine_newPayload`'s look at the index and
   *     write of a payload's entry, and its removal of the blocks above an invalid one;
-  *   - the import's rewind of a fork (`BlockImporter.rewindCanonicalChain`) and fast sync's discard of the blocks above
-  *     a common block (`FastSyncBranchResolver.discardBlocksAfter`), and a block's removal
-  *     (`BlockchainImpl.removeBlock`);
+  *   - a block's removal (`BlockchainImpl.removeBlock`);
   *   - an operator's chain import, strict and lenient, and the checkpoint import's last write;
   *   - SNAP's writes of the best block for its pivot (`PivotSelector`, `SnapFinalization`, `PivotAnchor.reanchor`): a
   *     consensus client's fork choice may come while SNAP runs.

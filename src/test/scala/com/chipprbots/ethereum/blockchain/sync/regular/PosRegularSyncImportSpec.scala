@@ -216,7 +216,7 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
     // resolvingFork. Only once that ImportDone has been sent does the resolver answer.
     awaitImportDoneSent(finished)
     importer ! BlockImporter.BranchResolverMsg(
-      FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, resolverPeer)()
+      FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, resolverPeer)
     )
     fetcher.expectMessageType[BlockFetcher.InvalidateBlocksFrom](importTimeout).fromBlock shouldBe lca + 1
 
@@ -321,7 +321,7 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
     first.replyTo ! BlockFetcher.PickedBlocks(fromWire(ahead.take(50)))
     awaitImportDoneSent(finished)
     importer ! BlockImporter.BranchResolverMsg(
-      FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, resolverPeer)()
+      FastSyncBranchResolverActor.BranchResolvedSuccessful(lca, resolverPeer)
     )
     fetcher.expectMessageType[BlockFetcher.InvalidateBlocksFrom](importTimeout).fromBlock shouldBe lca + 1
 
@@ -553,7 +553,6 @@ class PosRegularSyncImportSpec extends ScalaTestWithActorTestKit with AnyFlatSpe
         supervisor.ref,
         createTestProbe[PeerEventBusActor.Command]().ref,
         createTestProbe[NetworkPeerManagerActor.Command]().ref,
-        blockchain,
         CacheBasedBlacklist.empty(100),
         this,
         exhausts = new BlockImporter.ExhaustCount,

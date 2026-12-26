@@ -63,7 +63,6 @@ class BlockImporterMetricsSpec extends WordSpecBase with Matchers with AsyncMock
           TestProbe().ref,
           peerEventBus.ref,
           networkPeerManager.ref,
-          blockchain,
           blacklist,
           this,
           exhausts = exhausts,

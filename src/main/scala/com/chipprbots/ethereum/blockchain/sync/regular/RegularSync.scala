@@ -29,7 +29,6 @@ import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.domain.Block
 import com.chipprbots.ethereum.domain.BlockHash
 import com.chipprbots.ethereum.domain.BlockHeader
-import com.chipprbots.ethereum.domain.Blockchain
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.domain.ChainWeight
@@ -110,7 +109,6 @@ object RegularSync:
       networkPeerManager: TypedActorRef[NetworkPeerManagerActor.Command],
       peerEventBus: TypedActorRef[PeerEventBusCommand],
       consensus: ConsensusAdapter,
-      blockchain: Blockchain,
       blockchainReader: BlockchainReader,
       blockchainWriter: BlockchainWriter,
       evmCodeStorage: EvmCodeStorage,
@@ -229,7 +227,6 @@ object RegularSync:
               ctx.self,
               peerEventBus,
               networkPeerManager,
-              blockchain,
               blacklist,
               configBuilder,
               Some(peersClient),
