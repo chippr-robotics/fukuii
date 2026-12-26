@@ -2107,6 +2107,8 @@ class HeadMoveOnTheChainSpec extends ScalaTestWithActorTestKit with AnyFlatSpecL
       status.latestValidHash shouldBe Some(chain.last.header.hash.value)
       status.validationError should not be empty
       recovery.outcomes.head shouldBe a[StateRecovery.Outcome.Invalid]
+      // an invalid head is not the head asked for: import's follow rule and the recovery read that (B-1221)
+      on.node.forkChoiceManager.getRequestedHeadBlockHash should not be Some(bad.header.hash.value)
       // nothing moved (the index entry at its height is this test's own write, and is left to it), nothing of the bad
       // block kept; the next fork choice to it is INVALID too
       on.pathState.anchor shouldBe Some(refOf(chain.last.header))

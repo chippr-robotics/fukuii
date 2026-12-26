@@ -1698,6 +1698,9 @@ class EngineApiService(
             // executed before, fails a rule of consensus: the recovery's sink marked it and what stands on it, the head
             // among them, with its parent the latest valid block (as engine_newPayload would have). Nothing was moved.
             val latestValid = reportedLatestValid(Option(invalidBlocks.get(forkChoiceState.headBlockHash)).flatten)
+            // The manager recorded the head as the one asked for before it refused. An invalid head is not one: a
+            // head known invalid on arrival never reaches the manager, and this one is answered the same (B-1221).
+            forkChoiceManager.forgetRefused(forkChoiceState.headBlockHash)
             log.warn(
               "[ENGINE-API] forkchoiceUpdated names {}, whose chain was executed again and found invalid: {}",
               hexOf(forkChoiceState.headBlockHash),
