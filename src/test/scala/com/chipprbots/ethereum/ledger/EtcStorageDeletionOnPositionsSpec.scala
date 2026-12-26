@@ -27,7 +27,7 @@ import com.chipprbots.ethereum.mpt.PositionTestKit.RawTrieWalk
 import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.*
 
-/** Spec 018 Track C, C6 (T239): what deletes storage on ETC, executed under each ETC fork's rules on the hash store and
+/** Spec 018 Track C, C6 (T239): what deletes storage on ETC, executed under each ETC fork's rules on a reference and
   * on the unified state layout, to the same state.
   *
   *   - '''SELFDESTRUCT.''' Before Bastion no ETC fork has EIP-6780: a contract that destroys itself is deleted with all
@@ -42,7 +42,7 @@ import com.chipprbots.ethereum.utils.*
   * Two nodes, one on each layout, are given the same transactions block after block. Each block is prepared by the
   * node's generator, so its state root is what that node computes; the two blocks must be the same block (the state
   * root is in its hash). Then each node imports it, and on the unified layout the rows on disk after each block are
-  * exactly the block's state as the hash store holds it, the block's record is whole (no tombstone) and valid, and at
+  * exactly the block's state as the reference holds it, the block's record is whole (no tombstone) and valid, and at
   * the end the records take the rows back, block by block, to the genesis state.
   */
 class EtcStorageDeletionOnPositionsSpec extends AnyFlatSpec with Matchers:

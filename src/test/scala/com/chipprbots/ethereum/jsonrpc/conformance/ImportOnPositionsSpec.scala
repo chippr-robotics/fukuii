@@ -38,15 +38,14 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   * layout, through the node's own import path.
   *
   * The chain is the execution-apis test chain ([[RpcCompatNode]]): proof-of-work blocks, the merge, and every fork up
-  * to Amsterdam with its block access lists. It is imported three times, each through
+  * to Amsterdam with its block access lists. It is imported twice, each time through
   * `BlockExecution.executeAndValidateBlocks`, the path a synced block and a chain file take:
   *
   *   - on [[EveryStateReadable]], which keeps every block's state by its root: the reference;
-  *   - on the hash store, through the import path: what the guard being off must leave as it is;
   *   - on a datadir whose position store holds the genesis state, with the guard on.
   *
   * Every block validates against its header in each (state root, receipts root, gas used, logs bloom, requests hash,
-  * access-list hash), so the three agree on those by construction. What is held here beyond that is the disk: after
+  * access-list hash), so the two agree on those by construction. What is held here beyond that is the disk: after
   * each block the rows of CF `t` and CF `u` are exactly the state the reference holds for that block, the anchor and
   * the best block are that block, and its changeset record takes the rows back to the parent's.
   */

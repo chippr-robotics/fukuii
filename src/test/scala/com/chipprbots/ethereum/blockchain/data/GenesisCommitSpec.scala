@@ -133,6 +133,8 @@ class GenesisCommitSpec extends AnyFlatSpec with Matchers:
     // and the block the state began at: no move of the head goes below it
     onPositions.storages.appStateStorage.getStateOrigin() shouldBe Some(refOf(header))
     pathState.view(refOf(header)).isAnchorViewNow shouldBe true
+    // so a block can be built on it, also when it allocates nothing and has no node at all (B-677)
+    onPositions.blockchainReader.holdsStateOf(header) shouldBe true
     // the block, the head, the stamp, and the marks of a datadir this build created
     onPositions.storages.appStateStorage.getBestBlockInfo() shouldBe BlockInfo(header.hash.value, 0)
     onPositions.blockchainReader.getChainWeightByHash(header.hash) shouldBe

@@ -47,10 +47,10 @@ import com.chipprbots.ethereum.testing.Tags.*
 import com.chipprbots.ethereum.utils.BlockchainConfig
 
 /** Spec 018 Track C, C6, T237 (forge): the ETC proof-of-work reorganisation matrix, in process, on the unified state
-  * layout and on the hash layout side by side.
+  * layout and on the reference side by side.
   *
   * Every case is played on two nodes, one on each layout, offered the same blocks in the same order. The blocks are
-  * sealed by an oracle on the hash store that executes each one (so a block's state root, gas used and rewards are what
+  * sealed by an oracle on a reference that executes each one (so a block's state root, gas used and rewards are what
   * execution gives) and stores it. Each block carries a call that writes `BLOCKHASH(parent)` into a storage slot, so
   * every branch has storage of its own, and some carry ommers, paid by the import. Each case then holds:
   *
@@ -94,7 +94,7 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
 
   // `history`: how far below the head the unified layout keeps changeset records (no finality on proof of work:
   // `retention.without-finality`, here 6). A fork at that depth is adopted; one block deeper is refused there, retryably,
-  // and is the escalation's (C5a); the hash layout of an archive takes it.
+  // and is the escalation's (C5a); the reference of an archive takes it.
   "A heavier fork of depth `history`" should "be adopted on both layouts, and one block deeper refused retryably on the unified layout" taggedAs (
     UnitTest,
     ConsensusTest
@@ -220,7 +220,7 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
 
   // SYNC-FORK: a fork recovery rewinds nothing (the writer refuses it on the unified layout), and the branch, fetched
   // from the common block, is weighed and adopted by the reorganisation.
-  "The SYNC-FORK rewind" should "be refused on the unified layout, where the fetched branch is adopted by the reorganisation, to the hash layout's state" taggedAs (
+  "The SYNC-FORK rewind" should "be refused on the unified layout, where the fetched branch is adopted by the reorganisation, to the reference's state" taggedAs (
     UnitTest,
     ConsensusTest
   ) in new Matrix():
@@ -273,7 +273,7 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
     ommers.foreach(o => paidAlike(mined.head, Address(o.beneficiary)))
 
   // A proposer run on a parent the head leaves during the build (`SettledHeadBuild`, B-293). On the unified layout the
-  // build is not kept and is made again on the new head; on the hash layout the generation never moves and the block
+  // build is not kept and is made again on the new head; on the reference the generation never moves and the block
   // is kept on the old parent: a side block like any other, judged as one. Both nodes are then offered both blocks: they
   // end on the same head, with its state.
   "A proposer run on a stale parent" should "build again on the new head on the unified layout, and leave both layouts on the same head" taggedAs (
@@ -303,7 +303,7 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
     onOldParent.header.parentHash shouldBe h.last.hash
     unifiedParent.hash shouldBe heavier.last.hash
     onNewHead.header.parentHash shouldBe heavier.last.hash
-    // the block the unified layout built again is the one the hash layout builds on that head
+    // the block the unified layout built again is the one the reference builds on that head
     hashes.mine(heavier.last, Nil).hash shouldBe onNewHead.hash
 
     importOne(onNewHead) shouldBe BothImported
@@ -484,7 +484,7 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
       forkChoice: () => PowForkChoice = () => new PowForkChoice(_ => false, PowForkChoiceSpec.NoCoin)
   ):
     val oracle = new Oracle
-    val hashes = new Node("the hash layout", guard = false, tune, forkChoice())
+    val hashes = new Node("the reference", guard = false, tune, forkChoice())
     val unified = new Node("the unified layout", guard = true, tune, forkChoice())
     val nodes: Seq[Node] = Seq(hashes, unified)
     val unifiedRecords = new ChangesetStorage(unified.source)
@@ -530,7 +530,7 @@ class EtcPowReorgMatrixSpec extends AnyFlatSpec with Matchers:
     def unifiedHolds(head: Block): Unit =
       PathStateTestKit.allRows(new PathNodeStorage(unified.source)) shouldBe stateOf(oracle, head.header)
 
-    /** The same, from the hash layout's node: for a block the oracle did not seal. */
+    /** The same, from the reference's node: for a block the oracle did not seal. */
     def unifiedHoldsItsOwn(head: Block): Unit =
       PathStateTestKit.allRows(new PathNodeStorage(unified.source)) shouldBe stateOf(hashes, head.header)
 
@@ -585,7 +585,7 @@ object EtcPowReorgMatrixSpec:
       None
     )
 
-  /** `header`'s state on `host`'s hash store, as rows of the position store. */
+  /** `header`'s state on `host`, as rows of the position store. */
   def stateOf(host: Host, header: BlockHeader): (Map[ByteString, ByteString], Map[ByteString, ByteString]) =
     val nodes = host.scratchNodes
     val positions = RawTrieWalk.statePositions(
@@ -646,7 +646,7 @@ object EtcPowReorgMatrixSpec:
       )
       blockchainReader.getBlockByNumber(blockchainReader.getBestBranch, 0).get
 
-  /** Seals blocks by executing them on its hash store. The first chain from genesis is indexed; every other block is
+  /** Seals blocks by executing them on its states. The first chain from genesis is indexed; every other block is
     * stored by its hash only.
     */
   final class Oracle extends Host(false, identity):

@@ -98,7 +98,7 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
 class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutures with NormalPatience:
   import ReorgBlockhashParitySpec.*
 
-  // The reorganisation on the hash layout, and on the unified state layout, where a branch is executed on pinned layers
+  // The reorganisation on the reference, and on the unified state layout, where a branch is executed on pinned layers
   // and adopted by one move of the head (spec 018 C4e): the same answers, block for block.
   // And on the unified layout with a branch that holds more than the pinned layers may: the head is moved first and the
   // blocks are committed in place (C4e part 3), wholly (`1`: no block is kept under the pin) or from where the cap is
@@ -106,7 +106,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
   // And in the archive mode with a fork below what a view reaches (C4e part 4): no block can be executed on a view of
   // the fork, so the head is moved to it by the records and the branch committed in place.
   for (layout, guard, cap) <- Seq[(String, Boolean, StateConfig => StateConfig)](
-      ("the hash layout", false, identity),
+      ("the reference", false, identity),
       ("the unified layout", true, identity),
       ("the unified layout, nothing kept under the pin", true, pinnedCap(1L)),
       ("the unified layout, the cap met within the branch", true, pinnedCap(MidCap)),
@@ -173,7 +173,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
       (1 to 5).foreach(n => node.indexed(n) shouldBe Some(oldChain(n - 1).hash))
 
     // B-284, core-geth's tie rule (`ForkChoice.ReorgNeeded`) where the executed prefix of a branch is weighed against the
-    // head after execution: the hash layout's settle, the unified layout's on layers, and the commit in place at the cap.
+    // head after execution: the reference's settle, the unified layout's on layers, and the commit in place at the cap.
     it should "move the head to an executed prefix that ties it by weight and ends lower: the lower block wins a tie (B-284)" taggedAs (
       UnitTest,
       ConsensusTest
@@ -327,7 +327,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
           // Exactly the block that left the canonical chain — not the whole chain down to genesis.
           oldBranch.map(_.hash) shouldBe List(b10.hash)
           // On the unified layout a10, the side block the branch stands on, is canonical again with it and is told as
-          // of the new branch, from the fork up, as go-ethereum's new chain is (B-297). The hash layout tells the
+          // of the new branch, from the fork up, as go-ethereum's new chain is (B-297). The reference tells the
           // branch alone, as it always did.
           newBranch.map(_.hash) shouldBe (if guard then List(a10.hash, a11.hash) else List(a11.hash))
         case other => fail(s"expected ChainReorganised, got $other")
@@ -547,7 +547,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
   // consensus reads through (not on the heap): the blocks of the old chain read whole, and their receipts.
   // On the unified layout the deep one is an archive's, whose records reach the fork (as above).
   for (layout, guard, deep) <- Seq[(String, Boolean, StateConfig => StateConfig)](
-      ("the hash layout", false, identity),
+      ("the reference", false, identity),
       ("the unified layout", true, archiveOfShortViews)
     )
   do
@@ -1301,7 +1301,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
   // with `evaluateBranch`. The blocks it made the head must leave the queue, as a branch the queue resolved does: left
   // in it, the next block announced is resolved with them as its branch, and the node reorganises onto its own chain,
   // executes them again and tells a reorganisation whose old blocks are the new ones, then queues them again.
-  for (layout, guard) <- Seq(("the hash layout", false), ("the unified layout", true)) do
+  for (layout, guard) <- Seq(("the reference", false), ("the unified layout", true)) do
     (s"A batch queued again after the store was busy, then made the head by a batch that extends it ($layout)" should
       "leave the queue, so that the next block is imported to the top and none is executed again").taggedAs(
       UnitTest,
@@ -1366,7 +1366,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
 
   // On both layouts: on the unified one the importer's side blocks go through the same fork choice before the merge, and
   // after it are adopted on layers (B-220).
-  for (layout, guard) <- Seq("the hash layout" -> false, "the unified layout" -> true) do
+  for (layout, guard) <- Seq("the reference" -> false, "the unified layout" -> true) do
     s"Chain-file import (hive consensus simulator path) on $layout" should
       "apply TD fork choice instead of making the last block in the file the head" taggedAs (
         UnitTest,
@@ -1446,7 +1446,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
     evaluate(bChain.take(2) :+ invalid) match
       case BranchExecutionFailure(_, failing, _) => failing shouldBe invalid.hash.value
       case other                                 => fail(s"not a failure of the branch: $other")
-    // not the valid prefix: nothing has moved (and so on the hash layout since B-505)
+    // not the valid prefix: nothing has moved (and so on the reference since B-505)
     node.bestHash shouldBe aChain.last.hash
     (1 to 5).foreach(n => node.indexed(n) shouldBe Some(aChain(n - 1).hash))
     reported shouldBe List(invalid.hash.value -> bChain(1).hash.value)
@@ -2212,7 +2212,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
         (3 to 10).foreach(n => node.indexed(n) shouldBe Some(aChain(n - 1).hash))
       )
 
-  "A reorganisation told with a bound of 0 (the hash layout)" should
+  "A reorganisation told with a bound of 0 (the reference)" should
     "still tell its new head, and none of the old branch" taggedAs (UnitTest, ConsensusTest) in (
       new CountingFixture(guard = false, bound = 0):
         val aChain: List[Block] = oracle.extendCanonical(oracle.genesis, 5, difficulty = 1000)
@@ -2614,7 +2614,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
   // (core/blockchain.go: `types.HashDifference(deletedTxs, addedTxs)`, then `rawdb.DeleteTxLookupEntry`). A transaction
   // only the blocks the head left include has no lookup; one the new chain includes too is looked up in the new chain's
   // block. eth_getTransactionByHash follows a lookup without asking whether its block is canonical.
-  for (layout, guard) <- Seq("the hash layout" -> false, "the unified layout" -> true) do
+  for (layout, guard) <- Seq("the reference" -> false, "the unified layout" -> true) do
     (s"A heavier, shorter branch ($layout)" should
       "drop the lookups of the transactions only the old chain held, and point a shared one at its new block").taggedAs(
       UnitTest,
@@ -2686,13 +2686,13 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
       node.lookup(OnlyB) shouldBe Some(TransactionLocation(designated(1).hash.value, 1))
     )
 
-  // B-505: on the hash layout the consensus layer's branch becomes the head only when the whole of it is valid and it
+  // B-505: on the reference the consensus layer's branch becomes the head only when the whole of it is valid and it
   // still leads to the head the consensus layer names, as on the unified layout (`settleOnLayers`) and in go-ethereum,
   // whose SetCanonical only runs on a head that was inserted whole. What of it was executed before an invalid block, a
   // fault of this node's state, or another head named meanwhile is kept beside the head: the index is put back, and
   // the transactions only those blocks include lose the lookups their commits wrote. `left` is blocks 3 and 4 on
   // `common`; `prefix` leaves `common` at the same block and is blocks 3 to 5, one above the old head.
-  class DesignatedOnTheHashLayout extends DesignatedFixture(guard = false, hooked = true):
+  class DesignatedOnTheReference extends DesignatedFixture(guard = false, hooked = true):
     val common: List[Block] = oracle.extendCanonical(oracle.genesis, 2, difficulty = 0)
     val left: List[Block] = oracle.extendWith(common.last, List(Seq(Shared), Seq(OnlyA)), difficulty = 0, tag = 0x61)
     val prefix: List[Block] =
@@ -2718,11 +2718,11 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
       node.lookup(Shared) shouldBe Some(TransactionLocation(left.head.hash.value, 0))
       node.lookup(OnlyA) shouldBe Some(TransactionLocation(left(1).hash.value, 0))
 
-  "The consensus layer's branch on the hash layout" should
+  "The consensus layer's branch on the reference" should
     "leave the head and the index where they were when a block after a valid prefix is invalid, and report that block" taggedAs (
       UnitTest,
       ConsensusTest
-    ) in (new DesignatedOnTheHashLayout:
+    ) in (new DesignatedOnTheReference:
       val invalid: Block = oracle.invalidChild(prefix.last, difficulty = 0)
       named.set(Some(invalid.hash.value))
       evaluate(prefix :+ invalid) match
@@ -2735,7 +2735,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
   it should "leave the head and the index where they were when this node's state faults mid-branch, and judge nothing" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in (new DesignatedOnTheHashLayout:
+  ) in (new DesignatedOnTheReference:
     val injected = new StateUnavailable("injected: the state of block 5")
     onExecute = block => if block.hash == prefix(2).hash then throw injected
     named.set(Some(prefix.last.hash.value))
@@ -2752,7 +2752,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
   it should "not move the head when the consensus layer names another head while the branch is executed" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in (new DesignatedOnTheHashLayout:
+  ) in (new DesignatedOnTheReference:
     named.set(Some(prefix.last.hash.value))
     onExecute = block => if block.hash == prefix.last.hash then named.set(Some(left.last.hash.value))
     evaluate(prefix) shouldBe KeptCurrentBestBranch
@@ -2763,7 +2763,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
   it should "become the head when every block of it is valid and it still leads to the head named" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in (new DesignatedOnTheHashLayout:
+  ) in (new DesignatedOnTheReference:
     named.set(Some(prefix.last.hash.value))
     evaluate(prefix) match
       case SelectedNewBestBranch(oldBranch, newBranch, _, _) =>
@@ -2786,7 +2786,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
     ConsensusTest
   ) in {
     for readsOfTheBranchsHead <- 1 to 2 do
-      new DesignatedOnTheHashLayout:
+      new DesignatedOnTheReference:
         @volatile var counting = false
         lazy val reads = new java.util.concurrent.atomic.AtomicInteger(0)
         override def namedNow(): Option[ByteString] =
@@ -2805,7 +2805,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
   it should "hold a fork choice that comes while it is executed until it is settled, and let it move the head then" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in (new DesignatedOnTheHashLayout:
+  ) in (new DesignatedOnTheReference:
     val forkChoiceManager = new ForkChoiceManager(node.blockchainReader, node.blockchainWriter)
     named.set(Some(prefix.last.hash.value))
     @volatile var forkChoice: Option[Thread] = None
@@ -2843,11 +2843,11 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
   // under the head's lock too, so a fork choice that comes meanwhile moves the head from where the batch left it, and
   // the best block and the index name one chain at the end. Before, a fork choice back to block 2 between two commits
   // deleted the entries above it, and the next commits moved the best block on over the gap.
-  "A batch onto the head (the hash layout)" should
+  "A batch onto the head (the reference)" should
     "hold a fork choice that comes while it is executed, and end with the best block and the index on one chain" taggedAs (
       UnitTest,
       ConsensusTest
-    ) in (new DesignatedOnTheHashLayout:
+    ) in (new DesignatedOnTheReference:
       val forkChoiceManager = new ForkChoiceManager(node.blockchainReader, node.blockchainWriter)
       val onTop: List[Block] = oracle.extendWith(left.last, List(Nil, Nil), difficulty = 0, tag = 0x66)
       named.set(Some(onTop.last.hash.value))
@@ -2879,7 +2879,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
   it should "measure how long a fork choice waits behind the settle of a branch" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in (new DesignatedOnTheHashLayout:
+  ) in (new DesignatedOnTheReference:
     val Blocks = 24
     val forkChoiceManager = new ForkChoiceManager(node.blockchainReader, node.blockchainWriter)
     val long: List[Block] = oracle.extendWith(common.last, List.fill(Blocks)(Nil), difficulty = 0, tag = 0x67)
@@ -2921,7 +2921,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
   it should "be weighed against the head as it is when a fork choice moved the head after the branch was weighed" taggedAs (
     UnitTest,
     ConsensusTest
-  ) in (new DesignatedOnTheHashLayout:
+  ) in (new DesignatedOnTheReference:
     import node.blockchainConfig
     import node.runtime
     named.set(Some(prefix.last.hash.value))
@@ -2939,7 +2939,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
   // B-506: `engine_newPayload` writes the entry of a payload that extends the index, above the best block, until a fork
   // choice names it. `ahead` is two such payloads on the old head, blocks 5 and 6; the branch's block 5 writes over the
   // first, and the second is above the branch's tip.
-  class DesignatedWithPayloadsAhead extends DesignatedOnTheHashLayout:
+  class DesignatedWithPayloadsAhead extends DesignatedOnTheReference:
     val ahead: List[Block] =
       oracle.extendWith(left.last, List(Seq(AheadOnly), Seq(AheadAbove)), difficulty = 0, tag = 0x63)
     ahead.foreach(block => node.blockchainWriter.storeBlock(block).commit())
@@ -2993,7 +2993,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
   // them makes the index the head's ancestry. A node stopped between the two keeps entries above its head; so does a
   // datadir from before the settle existed, when a reorganisation moved the best block alone. A heavier branch that
   // becomes the head deletes them too, as core-geth's `reorg` deletes every hash marker above the new head.
-  "A heavier, shorter branch on the hash layout" should
+  "A heavier, shorter branch on the reference" should
     "delete the entries above the old head that an earlier branch's commits left" taggedAs (
       UnitTest,
       ConsensusTest
@@ -3016,7 +3016,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
   // fork choice that comes while a block is executed waits for that hold alone, and has the lock before the batch's
   // next hold. `onTop` is 50 blocks on the head, known by their hash, as the Engine API stores payloads, so that a fork
   // choice may name one of them.
-  class BatchOnTheHead extends DesignatedOnTheHashLayout:
+  class BatchOnTheHead extends DesignatedOnTheReference:
     override def holdBudget: scala.concurrent.duration.FiniteDuration = scala.concurrent.duration.Duration.Zero
     val onTop: List[Block] = oracle.extendWith(left.last, List.fill(50)(Nil), difficulty = 0, tag = 0x6b)
     onTop.foreach(block => node.blockchainWriter.storeBlockByHashOnly(block).commit())
@@ -3053,7 +3053,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
             Thread.onSpinWait()
           heldBack = CanonicalHeadLock.isWaiting(thread)
 
-  "A batch onto the head on the hash layout (B-511)" should
+  "A batch onto the head on the reference (B-511)" should
     "let a fork choice that comes as one of its blocks is executed move the head before its next block" taggedAs (
       UnitTest,
       ConsensusTest
@@ -3096,7 +3096,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
 
   // B-506, the consensus layer's arm (ETH): when its branch does not become the head, the payloads the index named above
   // the old head are put back only as the chain that links up from the old head; an entry that does not link is deleted.
-  "The consensus layer's branch on the hash layout, not adopted," should
+  "The consensus layer's branch on the reference, not adopted," should
     "put back only the payloads above the old head that link up from it" taggedAs (
       UnitTest,
       ConsensusTest
@@ -3122,7 +3122,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
   // B-506 on the weight arm (ETC), the old head kept: core-geth's `reorg` deletes every hash marker that is not the head's
   // ancestry. Entries a branch's commits left above the head when the node stopped before its settle are deleted, and
   // their blocks' state changes taken out, whether they stand on the head or not; none is put back.
-  "A lighter executed prefix on the hash layout (the weight arm)" should
+  "A lighter executed prefix on the reference (the weight arm)" should
     "delete every entry above the kept head, and take out the state changes of their blocks" taggedAs (
       UnitTest,
       ConsensusTest
@@ -3206,7 +3206,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
             onExecute(block)
             super.executeAndValidateStaged(block, alreadyValidated, staged)
 
-    /** How long a batch onto the head holds the head's lock on the hash layout (B-511): the node's, unless a test says.
+    /** How long a batch onto the head holds the head's lock on the reference (B-511): the node's, unless a test says.
       */
     def holdBudget: scala.concurrent.duration.FiniteDuration = CanonicalHeadLock.ImportHoldBudget
     val consensus = new ConsensusImpl(
@@ -3468,7 +3468,7 @@ class ReorgBlockhashParitySpec extends AnyFlatSpec with Matchers with ScalaFutur
       PathStateTestKit.allRows(new PathNodeStorage(datadir)) shouldBe stateOf(header)
       header
 
-    /** The state of `header` on the oracle's hash store, as rows of the position store. */
+    /** The state of `header` on the oracle, as rows of the position store. */
     def stateOf(header: BlockHeader): (Map[ByteString, ByteString], Map[ByteString, ByteString]) =
       val nodes = oracle.scratchNodes
       val positions = RawTrieWalk.statePositions(
