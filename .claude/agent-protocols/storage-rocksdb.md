@@ -317,16 +317,16 @@ paths — wrong reads return wrong state; wrong writes corrupt the chain.
 This is by design — not a missing invalidation.
 
 **Why no invalidation in `close()`:**
-The overlay caches (`LruCache[NodeHash, HeapEntry]` in `CachedReferenceCountedStateStorage`,
-`MapCache` in `CachedNodeStorage`) live in `db/storage/` and are owned by `DefaultStorages`.
+The caches over the store (`PathNodeCache` for the state's rows, the code cache of `EvmCodeStorage`) live in
+`db/storage/`, above the data source. (The hash store's `LruCache` and `MapCache` went with it, spec 018 C8b.)
 `RocksDbDataSource` has no reference to any `Cache` object — the two layers are intentionally
 decoupled. Calling `cache.invalidateAll()` from inside `close()` would invert the abstraction
 (DataSource layer knowing about storage layer above it) and would also be incorrect: the
-`Cache` trait is not part of the `DataSource` contract.
+caches are not part of the `DataSource` contract.
 
 **Where the actual concern lives:**
 The stale-cache scenario only manifests when `dataSource.clear()` is called while a
-`CachedNodeStorage` or `CachedReferenceCountedStateStorage` over the same source remains
+cache over the same source remains
 alive — a test-isolation pattern, not a runtime node path (production nodes never re-open a
 closed DB within the same JVM). The fix belongs at the component boundary that owns both:
 
@@ -339,8 +339,7 @@ nodeCache.clear()   // <-- the caller's responsibility, not DataSource's
 **Test suite rule:** Any test that calls `dataSource.clear()` on a source backing a cached
 storage MUST also call `cache.clear()` on that storage's cache (or discard the cached storage
 instance and construct a fresh one). Add `afterEach { cache.clear(); dataSource.clear() }` to
-any spec that uses `CachedNodeStorage` or `CachedReferenceCountedStateStorage` with a shared
-`RocksDbDataSource` or `EphemDataSource`.
+any spec that holds such a cache over a shared `RocksDbDataSource` or `EphemDataSource`.
 
 **No code change made to `close()`.** A clarifying comment was added to
 `RocksDbDataSource.close()` documenting this rationale inline.

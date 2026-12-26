@@ -169,13 +169,10 @@ class StateAccessorRatchetSpec extends AnyFlatSpec with Matchers:
   private val entryPoints: Seq[(String, String, String)] = Seq(
     ("backing-mpt", "blockchain.getBackingMptStorage(number)", "blockchain.getBackingStorages(number)"),
     ("readonly-mpt", "blockchain.getReadOnlyMptStorage()", "blockchain.getReadOnlyMpt()"),
-    ("backing", "stateStorage.getBackingStorage(number)", "stateStorage.getBackingStore(number)"),
     ("readonly", "stateStorage.getReadOnlyStorage", "stateStorage.getReadOnlyStore"),
     ("stage-block", "blockchain.stageBlockState(number)", "blockchain.stageBlocks(number)"),
     ("stage-block", "stateStorage.stageBlock(number)", "val stageBlock = 1"),
     ("prefetch-reader", "stateStorage.prefetchReader(budget, onLoaded)", "val prefetchReader = reader"),
-    ("node-by-hash", "blockchainReader.getMptNodeByHash(hash)", "blockchainReader.getMptNode(hash)"),
-    ("node-by-hash", "stateStorage.getNode(hash)", "stateStorage.getNodes(hash)"),
     ("get-by-hash", "mptStorage.get(stateRoot.toArray)", "evmCodeStorage.get(codeHash)"),
     ("get-by-hash", "(storage: MptStorage) => storage.get(hashNode.hash)", "blockHeadersStorage.get(hash)"),
     ("get-by-hash", "(hashStore: MptStorage) => hashStore.get(root.toArray)", "storage.getAt(path, hash)"),
@@ -203,8 +200,7 @@ class StateAccessorRatchetSpec extends AnyFlatSpec with Matchers:
     ("trie-of", "MerklePatriciaTrie(source)", "MerklePatriciaTrie.EmptyRootHash"),
     ("store-built", "new SerializingMptStorage(nodeStorage)", "SerializingMptStorage.apply"),
     // Scala 3 builds a class without `new`
-    ("store-built", "SerializingMptStorage(nodeStorage, cache)", "classOf[SerializingMptStorage]"),
-    ("store-built", "new ReadOnlyNodeStorage(nodeStorage)", "val readOnlyNodeStorage = 1")
+    ("store-built", "SerializingMptStorage(nodeStorage, cache)", "classOf[SerializingMptStorage]")
   )
 
   entryPoints.foreach { (name, use, nearMiss) =>

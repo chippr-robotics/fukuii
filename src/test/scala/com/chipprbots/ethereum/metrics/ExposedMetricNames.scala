@@ -29,7 +29,6 @@ import com.chipprbots.ethereum.db.dataSource.RocksDbConfig
 import com.chipprbots.ethereum.db.dataSource.RocksDbDataSource
 import com.chipprbots.ethereum.db.dataSource.WriteBackMetrics
 import com.chipprbots.ethereum.db.storage.Namespaces
-import com.chipprbots.ethereum.db.storage.PruningMetrics
 import com.chipprbots.ethereum.db.storage.pathstate.StateMetrics
 import com.chipprbots.ethereum.domain.ChainWeight
 import com.chipprbots.ethereum.jsonrpc.JsonRpcControllerMetrics
@@ -135,7 +134,6 @@ object ExposedMetricNames:
       MiningMetrics,
       NetworkMetrics,
       PoWMiningMetrics,
-      PruningMetrics,
       RecoveryMetrics,
       RegularSyncMetrics,
       SNAPSyncMetrics,
