@@ -187,8 +187,9 @@ Example Prometheus alert:
 Fukuii supports different pruning strategies:
 
 1. **Archive Mode** (No Pruning)
-   - Keeps all historical state
-   - Required for full historical queries
+   - Keeps the state of every block from where its history begins: the genesis if the node executed the chain from
+     there, the block the sync handed off at if it synced by SNAP
+   - Required for queries of the state at old blocks
    - Largest disk usage (~500+ GB)
    - Use case: Block explorers, analytics
 

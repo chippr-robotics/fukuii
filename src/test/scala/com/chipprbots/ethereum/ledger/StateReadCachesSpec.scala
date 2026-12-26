@@ -350,6 +350,27 @@ class StateReadCachesSpec extends AnyFlatSpec with Matchers:
     com.chipprbots.ethereum.utils.StateReadCacheConfig.isExplicit(None, "code-cache-bytes") shouldBe false
   }
 
+  // 1.0.0 (spec 018 C8b part 5): decoded-node-cache-bytes became prefetched-node-bytes
+  it should "use a value set under the old name of the prefetch key, unless the new one is set" taggedAs (
+    UnitTest,
+    StateTest
+  ) in {
+    import com.chipprbots.ethereum.utils.StateReadCacheConfig.Sizing
+    val heap = 8L << 30
+    val key = "prefetched-node-bytes"
+    resolve("decoded-node-cache-bytes = 268435456", heap)(key) shouldBe Sizing(268435456L, true)
+    resolve("prefetched-node-bytes = 1000000", heap)(key) shouldBe Sizing(1000000L, true)
+    resolve("decoded-node-cache-bytes = 268435456\nprefetched-node-bytes = 1000000", heap)(key) shouldBe
+      Sizing(1000000L, true)
+    resolve("", heap)(key) shouldBe Sizing(96L << 20, false)
+  }
+
+  it should "fail on a bad value under the old name as under the new one" taggedAs (UnitTest, StateTest) in {
+    def failure(key: String): Throwable =
+      the[com.typesafe.config.ConfigException.WrongType] thrownBy resolve(s"$key = lots", 8L << 30)
+    failure("decoded-node-cache-bytes").getMessage shouldBe failure("prefetched-node-bytes").getMessage
+  }
+
   it should "not scale the soak sizes (about 35% of an 8 GiB heap)" taggedAs (UnitTest, StateTest) in {
     val heap = 8L << 30
     val r = resolve(

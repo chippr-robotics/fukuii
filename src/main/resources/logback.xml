@@ -126,6 +126,8 @@
     <!-- Application lifecycle -->
     <logger name="com.chipprbots.ethereum.App" level="INFO" />
     <logger name="com.chipprbots.ethereum.Fukuii" level="INFO" />
+    <!-- A key the node ignores or an entry that shadows another: said on the shipped level too -->
+    <logger name="com.chipprbots.ethereum.ConfigValidator$" level="WARN" />
 
     <!-- Node startup: StdNode logs the 8551 and 8545 binds as it awaits each of them, but only
          the 8551 line was ever visible because EngineApiHttpServer sits under the consensus.engine

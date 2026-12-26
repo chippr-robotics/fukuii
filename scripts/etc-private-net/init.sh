@@ -58,7 +58,6 @@ Options:
   --base-metrics-port P     First Prometheus port (fukuii only, default 13900); node i uses P+i.
   --era-duration N          ECIP-1017 era length (default 5000000, ETC mainnet's). Checked against the core-geth
                             genesis's ecip1017EraRounds when that key is present.
-  --path-live true          The unified state layout, the only one (the option stays until spec 018 C8b).
   --dag-dir DIR             Base directory for the Ethash DAG; each miner uses DIR/<name> (default NET_DIR/ethash).
   --java PATH               java binary (default: java on PATH).
   --force                   Overwrite an existing configuration. Datadirs are never deleted: a datadir made with a
@@ -70,7 +69,7 @@ EOF
 
 NET_DIR_ARG="" FUKUII_JAR="" GETH_BIN="" GETH_GENESIS="" WASP_BLOCK="" STINGER_BLOCK=never TREASURY=""
 MINERS=3 GETH_MINES=false HOST=127.0.0.1 BASE_P2P=30400 BASE_RPC=8600 BASE_METRICS=13900
-ERA_DURATION=5000000 MESS="" PATH_LIVE=true DAG_DIR="" JAVA_BIN=java FORCE=false DRY_RUN=false
+ERA_DURATION=5000000 MESS="" DAG_DIR="" JAVA_BIN=java FORCE=false DRY_RUN=false
 declare -A NODE_HOSTS=()
 
 while [ $# -gt 0 ]; do
@@ -97,7 +96,6 @@ while [ $# -gt 0 ]; do
     --base-metrics-port) BASE_METRICS=$2; shift 2 ;;
     --era-duration) ERA_DURATION=$2; shift 2 ;;
     --mess) MESS=$2; shift 2 ;;
-    --path-live) PATH_LIVE=$2; shift 2 ;;
     --dag-dir) DAG_DIR=$2; shift 2 ;;
     --java) JAVA_BIN=$2; shift 2 ;;
     --force) FORCE=true; shift ;;
@@ -127,7 +125,6 @@ is_addr "$TREASURY" || die "--treasury-address must be a 0x-prefixed 20-byte add
 [[ $MINERS == 2 || $MINERS == 3 ]] || die "--miners must be 2 or 3, got '$MINERS'"
 is_uint "$ERA_DURATION" && [ "$ERA_DURATION" -gt 0 ] || die "--era-duration must be a positive integer"
 [[ $MESS == never ]] || is_uint "$MESS" || die "--mess takes never or a block number, got '$MESS'"
-[[ $PATH_LIVE == true ]] || die "--path-live takes only true: the hash state layout was removed (spec 018 C8a)"
 for p in "$BASE_P2P" "$BASE_RPC" "$BASE_METRICS"; do is_uint "$p" || die "ports must be integers, got '$p'"; done
 [ -f "$FUKUII_JAR" ] || die "--fukuii-jar: $FUKUII_JAR is not a file"
 [ -x "$GETH_BIN" ] || die "--geth-bin: $GETH_BIN is not an executable file"
@@ -339,7 +336,6 @@ fukuii {
     do-snap-sync = false
     blacklist-duration = 0.seconds
   }
-  state.path-live = $PATH_LIVE
   metrics { enabled = true, port = $metrics }
 }
 EOF
@@ -372,7 +368,6 @@ WASP_BLOCK=$WASP_BLOCK
 STINGER_BLOCK=$STINGER_BLOCK
 TREASURY=$TREASURY
 ERA_DURATION=$ERA_DURATION
-PATH_LIVE=$PATH_LIVE
 MESS=$MESS
 FUKUII_JAR=$(printf '%q' "$FUKUII_JAR")
 GETH_BIN=$(printf '%q' "$GETH_BIN")
@@ -408,5 +403,5 @@ for n in "${NODES[@]}"; do
   [ "$n" = geth ] || { mkdir -p "$DAG_DIR/$n"; fukuii_node_conf "$n" >"$NET_DIR/nodes/$n/node.conf"; }
 done
 
-log "wrote the net to $NET_DIR: ${NODES[*]} (chain id $CHAIN_ID, Wasp at $WASP_BLOCK, Stinger at $STINGER_BLOCK, path-live $PATH_LIVE)"
+log "wrote the net to $NET_DIR: ${NODES[*]} (chain id $CHAIN_ID, Wasp at $WASP_BLOCK, Stinger at $STINGER_BLOCK)"
 log "next: scripts/etc-private-net/start.sh --net-dir $NET_DIR"

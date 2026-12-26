@@ -2,7 +2,7 @@
 # EG-12 run harness (spec 018 C6, T245; the run is C7's T264, and the EG-9 ETC-mainnet half, T261).
 #
 # Runs, records and judges the first ETC mainnet sync on the unified state layout:
-#   start     launch fukuii (path-live on, SNAP on, public peers) on a fresh datadir; record the jar, the host, and
+#   start     launch fukuii (SNAP on, public peers) on a fresh datadir; record the jar, the host, and
 #             the number of snap-capable ETC peers once the node has had --peer-wait-min to find them, both from
 #             debug_listPeersInfo and from the node's own [SNAP-PEERS] start line (T242), and whether the two agree;
 #             apply the operator's rule for fewer than 2 (T011 item 3, a user decision: --few-snap-peers).
@@ -206,7 +206,7 @@ LOCAL_RPC="http://127.0.0.1:$RPC_PORT"
 # re-import for the wrong reason. With SNAP off a refused archive leaves it importing from genesis, and the wait fails.
 node_props() { # node_props DATADIR LOGFILE SNAP(true|false)
   NODE_PROPS=("-Dlogback.configurationFile=$OUT/logback.xml" "-Dfukuii.harness.logfile=$2"
-    "-Dfukuii.datadir=$1" -Dfukuii.state.path-live=true "-Dfukuii.sync.do-snap-sync=$3" -Dfukuii.history.chain=none
+    "-Dfukuii.datadir=$1" "-Dfukuii.sync.do-snap-sync=$3" -Dfukuii.history.chain=none
     -Dfukuii.network.rpc.http.enabled=true -Dfukuii.network.rpc.http.interface=127.0.0.1
     "-Dfukuii.network.rpc.http.port=$RPC_PORT" "-Dfukuii.network.rpc.http.apis=eth,net,web3,debug,admin"
     -Dfukuii.metrics.enabled=true "-Dfukuii.metrics.port=$METRICS_PORT"
@@ -217,7 +217,7 @@ if [ "$DRY_RUN" = true ]; then
   node_props "$DATADIR" "$OUT/node-a.log" true
   echo "node A (sync):    ${JVM[*]} ${NODE_PROPS[*]} -jar $JAR $NETWORK"
   echo "export:           ${JVM[*]} -Dlogback.configurationFile=$OUT/logback.xml -Dfukuii.harness.logfile=$OUT/export.log" \
-    "-Dfukuii.datadir=$DATADIR -Dfukuii.state.path-live=true -jar $JAR $NETWORK checkpoint export --block <head>" \
+    "-Dfukuii.datadir=$DATADIR -jar $JAR $NETWORK checkpoint export --block <head>" \
     "--output $OUT/archive/$NETWORK-<head>.checkpoint${EXPORT_ALLOW_EST:+ --allow-estimated-td}"
   node_props "$DATADIR2" "$OUT/node-b.log" false
   echo "node B (import):  ${JVM[*]} ${NODE_PROPS[*]} -Dfukuii.sync.checkpoint-sync-file=$OUT/archive/$NETWORK-<head>.checkpoint" \
@@ -584,7 +584,7 @@ if [ "$FROM" = start ]; then
   ref_cid=$(dec "$(jq -r . <<<"$ref_cid")")
   [ "$ref_cid" = "$EXPECTED_CHAIN_ID" ] || die "the reference node is on chain $ref_cid, $NETWORK is $EXPECTED_CHAIN_ID"
   host_record
-  log "launching node A on $DATADIR ($NETWORK, path-live, SNAP)"
+  log "launching node A on $DATADIR ($NETWORK, SNAP)"
   launch_node "$DATADIR" "$OUT/node-a.log" true 600
   setstate PID_A "$LAUNCHED_PID"
   if ! history_is_none "$OUT/node-a.log" "node A"; then
@@ -794,7 +794,7 @@ if [ "$FROM" = export ]; then
   export_args=(--block "$EXPORT_N" --output "$archive")
   [ -z "$EXPORT_ALLOW_EST" ] || export_args+=(--allow-estimated-td)
   if "${JVM[@]}" "-Dlogback.configurationFile=$OUT/logback.xml" "-Dfukuii.harness.logfile=$OUT/export.log" \
-    "-Dfukuii.datadir=$DATADIR" -Dfukuii.state.path-live=true -jar "$JAR" "$NETWORK" checkpoint export \
+    "-Dfukuii.datadir=$DATADIR" -jar "$JAR" "$NETWORK" checkpoint export \
     "${export_args[@]}" >>"$OUT/export.stdout" 2>&1 && [ -s "$archive" ]; then
     setstate ARCHIVE "$archive"
     result "v2 archive export" PASS "block $EXPORT_N in $(($(date +%s) - t0)) s${EXPORT_ALLOW_EST:+ (--allow-estimated-td)}; $(stat -c %s "$archive") bytes; sha256 $(sha256sum "$archive" | cut -d' ' -f1)"

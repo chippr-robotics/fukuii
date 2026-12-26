@@ -279,6 +279,7 @@ class ConfigValidatorSpec extends AnyFlatSpec with Matchers with org.scalatest.L
       val shipped = ConfigFactory.load().getConfig("fukuii")
       shipped.hasPathOrNull("sync.snap-sync.storage-scheme") shouldBe false
       ConfigValidator.RemovedKeys.foreach((key, _) => withClue(key)(shipped.hasPathOrNull(key) shouldBe false))
+      shipped.hasPathOrNull("state-read-caches.decoded-node-cache-bytes") shouldBe false
     }
 
   // 1.0.0 (spec 018 C8b): an operator's file that still sets a key whose reader is gone starts the node
@@ -288,7 +289,6 @@ class ConfigValidatorSpec extends AnyFlatSpec with Matchers with org.scalatest.L
       "inmemory-pruning-node-caching" -> "inmemory-pruning-node-caching { max-size = 1, max-hold-time = 60.minutes }",
       "db.state-node-reads" -> "db.state-node-reads { prune-batched-reads = true, own-write-hash-skip = false }",
       "sync.snap-sync.storage-recovery-max-root-rolls" -> "sync.snap-sync.storage-recovery-max-root-rolls = 8",
-      "state-read-caches.decoded-node-cache-bytes" -> "state-read-caches.decoded-node-cache-bytes = 268435456",
       "state.path-live" -> "state.path-live = true"
     )
     set.map(_._1).toSet shouldBe ConfigValidator.RemovedKeys.map(_._1).toSet
@@ -299,13 +299,31 @@ class ConfigValidatorSpec extends AnyFlatSpec with Matchers with org.scalatest.L
       }
     }
     ConfigValidator.removedKeyWarnings(cfg(set.map(_._2).mkString("\n"))) should have size set.size
-    withClue("the renamed key names the new one: ") {
-      ConfigValidator.removedKeyWarnings(cfg(set(4)._2)).loneElement should
-        include("fukuii.state-read-caches.prefetched-node-bytes")
-    }
     withClue("refused, so not warned of too: ") {
       ConfigValidator.removedKeyWarnings(cfg("state.path-live = false")) shouldBe empty
     }
+  }
+
+  it should "warn of the renamed prefetch key, naming both keys and which value is used" taggedAs UnitTest in {
+    val old = "state-read-caches.decoded-node-cache-bytes"
+    val now = "state-read-caches.prefetched-node-bytes"
+    ConfigValidator.removedKeyWarnings(cfg(s"$old = 268435456")).loneElement shouldBe
+      s"fukuii.$old was renamed in 1.0.0: its value is used for fukuii.$now. Rename the key."
+    ConfigValidator.removedKeyWarnings(cfg(s"$old = 268435456\n$now = 1000")).loneElement shouldBe
+      s"fukuii.$old is ignored: 1.0.0 renamed it to fukuii.$now, which is set too, and that value is used. Remove the " +
+      "old key."
+    ConfigValidator.removedKeyWarnings(cfg(s"$now = 1000")) shouldBe empty
+    ConfigValidator.validate(cfg(s"$old = 268435456")) shouldBe empty
+  }
+
+  it should "check a tool that reads the state as it checks the node: the same warnings and refusals" taggedAs UnitTest in {
+    val said = scala.collection.mutable.ListBuffer.empty[String]
+    ConfigValidator.stateToolErrors(cfg("node-caching.max-size = 1"), w => said += w) shouldBe empty
+    said.toList.loneElement should startWith("fukuii.node-caching is ignored: ")
+    said.clear()
+    ConfigValidator.stateToolErrors(cfg("state.path-live = false"), w => said += w).loneElement should
+      include("fukuii.state.path-live = false")
+    said shouldBe empty
   }
 
   it should "refuse pruning.mode = inmemory with one message, also where a tool reads the mode without the validator" taggedAs

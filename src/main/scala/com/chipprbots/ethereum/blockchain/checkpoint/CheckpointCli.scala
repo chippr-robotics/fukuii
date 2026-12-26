@@ -85,9 +85,7 @@ object CheckpointCli extends Logger:
     // The chain registry before `Config` is read (spec 024 SC-003): a refused chain exits without opening a datadir.
     // And the keys of the hash state layout (spec 018 C8a): an export reads the unified layout only.
     val fukuiiConfig = com.typesafe.config.ConfigFactory.load().getConfig("fukuii")
-    val configErrors =
-      com.chipprbots.ethereum.ConfigValidator.registryErrors(fukuiiConfig) ++
-        com.chipprbots.ethereum.ConfigValidator.removedStateLayoutErrors(fukuiiConfig)
+    val configErrors = com.chipprbots.ethereum.ConfigValidator.stateToolErrors(fukuiiConfig)
     if configErrors.nonEmpty then
       configErrors.foreach(err => log.error("Configuration error: {}", err))
       sys.exit(1)

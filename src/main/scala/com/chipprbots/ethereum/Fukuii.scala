@@ -40,8 +40,19 @@ object Fukuii extends Logger:
   def run(args: Array[String], deps: StartupDeps): Unit =
     // The resolver's report is written after the log files are truncated below. If startup throws before that (the
     // configuration fails to load), it is written here instead; `flushReport` writes it once.
+    // So are the warnings about the configuration.
     try start(args, deps)
-    finally EphemeryResolver.flushReport()
+    finally
+      flushConfigWarnings()
+      EphemeryResolver.flushReport()
+
+  /** The warnings about removed configuration keys, held back until the log files have been truncated: written before,
+    * they would be erased from the file an operator under systemd or Docker reads.
+    */
+  private val configWarnings = new java.util.concurrent.atomic.AtomicReference[List[String]](Nil)
+
+  /** Writes the warnings held back, once. */
+  private def flushConfigWarnings(): Unit = configWarnings.getAndSet(Nil).foreach(ConfigValidator.logWarning)
 
   private def start(args: Array[String], deps: StartupDeps): Unit =
     LogManager.getLogManager().reset(); // disable java.util.logging, ie. in legacy parts of jupnp
@@ -57,9 +68,12 @@ object Fukuii extends Logger:
     val rootConfig = ConfigFactory.load()
     val configErrors = ConfigValidator.validateRoot(rootConfig) ++ ConfigValidator.validate(
       rootConfig.getConfig("fukuii"),
-      offline = args.headOption.exists(ChainTool.isCommand)
+      offline = args.headOption.exists(ChainTool.isCommand),
+      warn = warning =>
+        val _ = configWarnings.updateAndGet(_ :+ warning)
     )
     if configErrors.nonEmpty then
+      flushConfigWarnings()
       configErrors.foreach(err => log.error("Configuration error: {}", err))
       System.exit(1)
 
@@ -80,6 +94,8 @@ object Fukuii extends Logger:
     if chainToolCommand.isEmpty then truncateLogs()
 
     // The Ephemery resolver ran before this, and its report would have been truncated away: it is written now.
+    // The configuration's warnings with it.
+    flushConfigWarnings()
     EphemeryResolver.flushReport()
 
     // Check for --tui flag to enable console UI (disabled by default)
