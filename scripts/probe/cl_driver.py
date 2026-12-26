@@ -101,6 +101,8 @@ class Driver:
         }
         if self.fork is not None and self.fork.slot_number:
             attrs["slotNumber"] = quantity(int(parent.get("slotNumber", "0x0"), 16) + 1)
+            # PayloadAttributesV4 has both fields; without the target the node answers -38003 (B-1206)
+            attrs["targetGasLimit"] = parent["gasLimit"]
         return attrs
 
     def step(self) -> str:

@@ -253,7 +253,9 @@ class EngineApiForkchoiceErrorCodeSpec extends AnyWordSpec with Matchers:
         blockchainReader.getBestBlockNumber shouldBe BigInt(1)
       )
 
-    "answer -38005 for a fork outside the method's window, without applying anything" taggedAs (
+    // -38005 is answered like -38003: after the forkchoice state is applied, on a VALID head (B-1206). hive checks
+    // the code only; go-ethereum verifies the fork with the attributes, after the update.
+    "answer -38005 for a fork outside the method's window, after applying the forkchoice state" taggedAs (
       UnitTest,
       ConsensusTest
     ) in new Setup:
@@ -265,7 +267,7 @@ class EngineApiForkchoiceErrorCodeSpec extends AnyWordSpec with Matchers:
           payloadAttributes = Some(attrs(ShanghaiTs, withdrawals = true, beaconRoot = true))
         )
       response.error.map(_.code) shouldBe Some(UnsupportedFork)
-      blockchainReader.getBestBlockNumber shouldBe BigInt(0)
+      blockchainReader.getBestBlockNumber shouldBe BigInt(1)
   }
 
   /** execution-apis shanghai.md / cancun.md, engine_forkchoiceUpdatedV2/V3 point 1: "Client software MUST verify that

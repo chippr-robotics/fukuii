@@ -37,7 +37,7 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   *
   *   - Attributes, in go-ethereum's `ForkchoiceUpdatedV4` order: withdrawals, beacon root, slotNumber missing -> -38003
   *     (the forkchoice state is still applied first); a timestamp outside Amsterdam -> -38005 (nothing applied).
-  *     `targetGasLimit` is optional, as in go-ethereum.
+  *     `targetGasLimit` is required, as in go-ethereum (B-1206).
   *   - `custodyColumns`: absent or null, or 16-byte DATA; anything else -32602 with nothing applied. A valid value
   *     never reaches the fork choice.
   *   - Without attributes V4 works at every fork: Lighthouse sends every attribute-less forkchoice update through the
@@ -192,13 +192,19 @@ class EngineApiForkchoiceUpdatedV4Spec extends AnyWordSpec with Matchers:
       attrs.parentBeaconBlockRoot shouldBe Some(ByteString(Hex.decode("ab" * 32)))
     }
 
-    "accept attributes without targetGasLimit, as go-ethereum does" taggedAs (UnitTest, ConsensusTest) in {
+    // go-ethereum's verifyAttributesV4: "missing target gas limit". This pinned the opposite until B-1206, when
+    // go-ethereum read the field as optional.
+    "answer -38003 for attributes without targetGasLimit, after applying the state" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
       Seq(None, Some(JNull)).foreach { target =>
         val service = new RecordingService
         val response = call(4, List(fcsJson(), attrsJson(AmsterdamTs, targetGasLimit = target)), service)
         withClue(s"targetGasLimit=$target") {
-          response.error shouldBe None
-          service.calls.asScala.toSeq.map(_._2.flatMap(_.targetGasLimit)) shouldBe Seq(None)
+          response.error.map(_.code) shouldBe Some(InvalidAttributes)
+          response.error.map(_.message).getOrElse("") should include("target gas limit")
+          service.calls.asScala.toSeq.map(_._2) shouldBe Seq(None)
         }
       }
     }
@@ -227,12 +233,17 @@ class EngineApiForkchoiceUpdatedV4Spec extends AnyWordSpec with Matchers:
       }
     }
 
-    "answer -38005 for complete attributes outside Amsterdam, applying nothing" taggedAs (UnitTest, ConsensusTest) in {
+    // The fork is judged with the attributes, after the forkchoice state is applied (B-1206; go-ethereum's
+    // forkchoiceUpdated; EEST tests/reorg/test_payload_building_reorg.py expects the head moved).
+    "answer -38005 for complete attributes outside Amsterdam, after applying the state" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
       val service = new RecordingService
       val response = call(4, List(fcsJson(), attrsJson(OsakaTs)), service)
 
       response.error.map(_.code) shouldBe Some(UnsupportedFork)
-      service.calls shouldBe empty
+      service.calls.asScala.toSeq.map(_._2) shouldBe Seq(None)
     }
 
     "answer -38003 for a slotNumber or targetGasLimit that is not a 64-bit QUANTITY" taggedAs (
@@ -242,6 +253,8 @@ class EngineApiForkchoiceUpdatedV4Spec extends AnyWordSpec with Matchers:
       val malformed = Seq(
         attrsJson(AmsterdamTs, slotNumber = Some(JString("0x10000000000000000"))),
         attrsJson(AmsterdamTs, slotNumber = Some(JString("0x"))),
+        attrsJson(AmsterdamTs, slotNumber = Some(JString("0x00"))),
+        attrsJson(AmsterdamTs, slotNumber = Some(JInt(1))),
         attrsJson(AmsterdamTs, targetGasLimit = Some(JString("0xzz"))),
         attrsJson(AmsterdamTs, targetGasLimit = Some(JArray(Nil)))
       )
@@ -250,7 +263,8 @@ class EngineApiForkchoiceUpdatedV4Spec extends AnyWordSpec with Matchers:
         val response = call(4, List(fcsJson(), attrs), service)
         withClue(attrs.toString) {
           response.error.map(_.code) shouldBe Some(InvalidAttributes)
-          service.calls shouldBe empty
+          // applied first, without the attributes, like every -38003 (B-1206)
+          service.calls.asScala.toSeq.map(_._2) shouldBe Seq(None)
         }
       }
     }
@@ -271,7 +285,9 @@ class EngineApiForkchoiceUpdatedV4Spec extends AnyWordSpec with Matchers:
       val response = call(3, List(fcsJson(), attrsJson(AmsterdamTs)), service)
 
       response.error.map(_.code) shouldBe Some(UnsupportedFork)
-      service.calls shouldBe empty
+      // after applying the forkchoice state alone (B-1206): EEST tests/reorg/test_payload_building_reorg.py sends
+      // exactly this and expects the head moved
+      service.calls.asScala.toSeq.map(_._2) shouldBe Seq(None)
     }
   }
 

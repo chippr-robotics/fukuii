@@ -507,7 +507,7 @@ class FakeEngine:
 
     def __init__(self, secret: bytes, amsterdam: bool) -> None:
         self.secret, self.amsterdam = secret, amsterdam
-        genesis = {"number": "0x0", "hash": "0x" + "00" * 31 + "01", "timestamp": "0x0"}
+        genesis = {"number": "0x0", "hash": "0x" + "00" * 31 + "01", "timestamp": "0x0", "gasLimit": "0x2aea540"}
         if amsterdam:
             genesis["slotNumber"] = "0x0"
         self.chain = [genesis]
@@ -530,7 +530,8 @@ class FakeEngine:
                 return 200, dict(ok, result={"payloadStatus": {"status": "VALID"}, "payloadId": None})
             parent = self.chain[-1]
             n = int(parent["number"], 16) + 1
-            block = {"number": hex(n), "hash": "0x" + f"{n:064x}", "timestamp": params[1]["timestamp"]}
+            block = {"number": hex(n), "hash": "0x" + f"{n:064x}", "timestamp": params[1]["timestamp"],
+                     "gasLimit": parent["gasLimit"]}
             if self.amsterdam:
                 block["slotNumber"] = params[1]["slotNumber"]
             self.pending["id"] = block
@@ -595,6 +596,8 @@ class ClDriverTest(unittest.TestCase):
                                        "engine_forkchoiceUpdatedV4"])
         attrs = engine.calls[0][1][1]
         self.assertEqual(attrs["slotNumber"], "0x1")
+        # PayloadAttributesV4 requires a gas-limit target (B-1206): the driver asks to keep the parent's
+        self.assertEqual(attrs["targetGasLimit"], "0x2aea540")
         self.assertEqual(attrs["withdrawals"], [])
         self.assertEqual(engine.calls[4][1][1]["slotNumber"], "0x2")
         payload, hashes, root, requests = engine.calls[2][1]

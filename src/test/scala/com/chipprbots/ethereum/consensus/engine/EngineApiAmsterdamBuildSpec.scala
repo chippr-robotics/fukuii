@@ -317,7 +317,9 @@ class EngineApiAmsterdamBuildSpec extends AnyWordSpec with Matchers:
     "amount" -> JString(quantity(w.amount))
   )
 
-  /** PayloadAttributesV3, and V4 when `slot` is given. */
+  /** PayloadAttributesV3, and V4 when `slot` is given. PayloadAttributesV4 requires `targetGasLimit`; a test that names
+    * none sends go-ethereum's default gas ceiling, which is also this node's.
+    */
   private def attributes(
       timestamp: Long,
       slot: Option[BigInt],
@@ -332,7 +334,9 @@ class EngineApiAmsterdamBuildSpec extends AnyWordSpec with Matchers:
         "withdrawals" -> JArray(withdrawals.map(withdrawalJson).toList),
         "parentBeaconBlockRoot" -> JString(hex(BeaconRoot))
       ) ++ slot.map(s => "slotNumber" -> JString(quantity(s)))
-        ++ targetGasLimit.map(t => "targetGasLimit" -> JString(quantity(t)))
+        ++ targetGasLimit
+          .orElse(slot.map(_ => EngineApiService.DefaultBuilderGasCeil))
+          .map(t => "targetGasLimit" -> JString(quantity(t)))
     )
 
   /** engine_forkchoiceUpdatedV{version} with attributes on `builder`: the payload ID. */
@@ -569,9 +573,6 @@ class EngineApiAmsterdamBuildSpec extends AnyWordSpec with Matchers:
       // CalcGasLimit(45,000,000, 60,000,000): one step of 45,000,000 / 1024 - 1 = 43,944.
       block.header.gasLimit.value shouldBe BigInt(45_043_944)
       envelope \ "executionPayload" \ "gasLimit" shouldBe JString(quantity(45_043_944))
-      // Without a target, the node's gas ceiling: go-ethereum's default, 60,000,000, the same step here.
-      val untargeted = requestPayload(builder, 4, attributes(12, Some(BigInt(2))))
-      builtBlock(builder, untargeted).header.gasLimit.value shouldBe BigInt(45_043_944)
     }
 
     "refuse (-32603) to serve the payload the build seals without executing, which has no access list" taggedAs (
@@ -593,19 +594,20 @@ class EngineApiAmsterdamBuildSpec extends AnyWordSpec with Matchers:
       response.error.map(_.message).getOrElse("") should include("no block access list is held")
     }
 
-    "without targetGasLimit, move toward the node's configured gas ceiling, as go-ethereum's GasCeil" taggedAs (
-      UnitTest,
-      ConsensusTest
-    ) in {
-      // mining.gas-limit-target = 36,000,000: CalcGasLimit(45,000,000, 36,000,000), one step down of 43,944.
+    // The attributes' target decides, not the node's own ceiling (amsterdam.md: the builder "MUST use" it). A V4 call
+    // without a target is refused (-38003, B-1206), so the ceiling steers only the builds of earlier forks: see "The
+    // builder before Amsterdam".
+    "follow the attributes' target and not the node's configured gas ceiling" taggedAs (UnitTest, ConsensusTest) in {
+      // mining.gas-limit-target = 36,000,000 would step down; the target, 60,000,000, steps up by 43,944.
       val builder = builderNode(gasCeil = 36_000_000)
       val validator = validatorNode()
-      val payloadId = requestPayload(builder, 4, attributes(12, Some(BigInt(1))))
+      val payloadId =
+        requestPayload(builder, 4, attributes(12, Some(BigInt(1)), targetGasLimit = Some(BigInt(60_000_000))))
       val envelope = envelopeOf(getPayload(builder, 6, payloadId))
 
       expectValid(validator, 5, envelope)
-      builtBlock(builder, payloadId).header.gasLimit.value shouldBe BigInt(44_956_056)
-      envelope \ "executionPayload" \ "gasLimit" shouldBe JString(quantity(44_956_056))
+      builtBlock(builder, payloadId).header.gasLimit.value shouldBe BigInt(45_043_944)
+      envelope \ "executionPayload" \ "gasLimit" shouldBe JString(quantity(45_043_944))
     }
   }
 
