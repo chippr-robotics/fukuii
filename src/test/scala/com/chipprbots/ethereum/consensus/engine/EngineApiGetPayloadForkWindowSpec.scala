@@ -123,7 +123,8 @@ class EngineApiGetPayloadForkWindowSpec extends AnyWordSpec with Matchers:
           suggestedFeeRecipient = Address(0),
           withdrawals = Some(Nil),
           parentBeaconBlockRoot = Some(ByteString(new Array[Byte](32))),
-          slotNumber = Some(BigInt(1))
+          slotNumber = Some(BigInt(1)),
+          targetGasLimit = Some(BigInt(60_000_000))
         )
         EngineApiController.payloadAttributesVersionError(3, attrs.copy(slotNumber = None), osakaLine) shouldBe None
         EngineApiController.payloadAttributesVersionError(4, attrs, osakaLine).map(_._1) shouldBe Some(-38005)

@@ -263,9 +263,8 @@ class EngineApiController(
     params.headOption match
       case Some(fcsJson: JObject) =>
         // A forkchoiceState that does not match ForkchoiceStateV1 is -32602 (shanghai.md / cancun.md
-        // engine_forkchoiceUpdatedV2/V3 point 1); nothing is applied. Payload attributes that cannot be
-        // decoded stay -38003 (invalid payload attributes).
-        val decoded: Either[JsonRpcError, (ForkChoiceState, Option[PayloadAttributes])] =
+        // engine_forkchoiceUpdatedV2/V3 point 1), and so is a malformed custodyColumns; nothing is applied.
+        val state: Either[JsonRpcError, ForkChoiceState] =
           for
             fcs <- decodeForkChoiceState(fcsJson).left.map(msg =>
               JsonRpcError.InvalidParams(s"invalid forkchoice state: $msg")
@@ -277,50 +276,60 @@ class EngineApiController(
               .flatten
               .map(JsonRpcError.InvalidParams(_))
               .toLeft(())
-            payloadAttrs <- scala.util
-              .Try(params.lift(1).collect { case obj: JObject => decodePayloadAttributes(obj, version) })
-              .toEither
-              .left
-              .map { ex =>
-                val msg = Option(ex.getMessage).getOrElse(ex.getClass.getSimpleName)
-                JsonRpcError(-38003, s"malformed payload attributes: $msg", None)
-              }
-          yield (fcs, payloadAttrs)
-        decoded match
+          yield fcs
+        state match
           case Left(error) => IO.pure(JsonRpcResponse("2.0", None, Some(error), reqId(request)))
-          case Right((fcs, payloadAttrs)) =>
-            val InvalidAttrs = -38003
-            val versionError: Option[(Int, String)] =
-              payloadAttrs.flatMap(attrs =>
-                EngineApiController.payloadAttributesVersionError(version, attrs, blockchainConfig)
-              )
+          case Right(fcs)  =>
+            // The attributes, or why they are refused. Absent and null are no attributes. Anything that is not the
+            // PayloadAttributes structure (not an object, a field missing, null or not of its type) is -38003
+            // (B-1206); attributes that decode are judged for the method's version and fork.
+            val attributes: Either[(Int, String), Option[PayloadAttributes]] = params.lift(1) match
+              case None | Some(JNull) => Right(None)
+              case Some(obj: JObject) =>
+                scala.util
+                  .Try(decodePayloadAttributes(obj, version))
+                  .toEither
+                  .left
+                  .map { ex =>
+                    val msg = Option(ex.getMessage).getOrElse(ex.getClass.getSimpleName)
+                    EngineApiController.InvalidPayloadAttributesCode -> s"malformed payload attributes: $msg"
+                  }
+                  .flatMap(attrs =>
+                    EngineApiController
+                      .payloadAttributesVersionError(version, attrs, blockchainConfig)
+                      .toLeft(Some(attrs))
+                  )
+              case Some(_) =>
+                Left(
+                  EngineApiController.InvalidPayloadAttributesCode -> "malformed payload attributes: not an object"
+                )
 
-            if versionError.isDefined then
-              val (code, msg) = versionError.get
-              // Per engine-API step ordering (apply forkchoiceState, THEN validate attrs):
-              // InvalidAttrs errors STILL require the forkchoice to be applied first. Hive
-              // 'Invalid PayloadAttributes, Missing BeaconRoot' asserts HeaderByNumber reflects
-              // the new head even on -38003. Forward an attrs-less FCU to the service, then
-              // overlay the version error. UnsupportedFork (-38005) does not apply forkchoice —
-              // the CL called the wrong method entirely.
-              if code == InvalidAttrs then
-                // The attributes error is the answer ONLY when the forkchoice state was applied to a VALID head.
-                // execution-apis processes payload attributes after applying the forkchoice state and only for a
-                // VALID head (paris.md engine_forkchoiceUpdatedV1 point 7, which shanghai.md and cancun.md extend
-                // with these checks); hive spells the order out in suites/engine/payload_attributes.go. Every other
-                // outcome keeps its own answer: SYNCING and INVALID are payload statuses (hive 'Invalid
-                // PayloadAttributes, Missing BeaconRoot, Syncing=True' expects no error), and an inconsistent
-                // forkchoice state is -38002 — which this branch used to report as -38003.
+            attributes match
+              case Right(payloadAttrs) =>
+                engineApiService.forkchoiceUpdated(fcs, payloadAttrs).map(forkchoiceUpdatedResponse(_, request))
+              // The attributes are judged AFTER the forkchoice state is applied, and only on a VALID head
+              // (paris.md engine_forkchoiceUpdatedV1 points 7 and 8, which shanghai.md, cancun.md and amsterdam.md
+              // extend; go-ethereum's forkchoiceUpdated; hive spells the order out in
+              // suites/engine/payload_attributes.go). So the state goes to the service without the attributes, and
+              // the error is the answer only when the head came back VALID. Every other outcome keeps its own
+              // answer: SYNCING and INVALID are payload statuses (hive 'Invalid PayloadAttributes, Missing
+              // BeaconRoot, Syncing=True' expects no error), an inconsistent forkchoice state is -38002.
+              //
+              // -38003 "MUST NOT roll back the forkchoice update": hive 'Invalid PayloadAttributes, Missing
+              // BeaconRoot' reads the new head by number after it. -38005 follows the same order from V2 on
+              // (go-ethereum verifies the fork with the attributes; EEST tests/reorg/test_payload_building_reorg.py
+              // sends V3 at an Amsterdam timestamp and expects -38005 with the head moved). Until B-1206 a
+              // malformed object and -38005 were answered with nothing applied.
+              case Left((code, msg)) if EngineApiController.appliesStateFirst(version, code) =>
                 engineApiService.forkchoiceUpdated(fcs, None).map {
                   case Right(response) if response.payloadStatus.status == PayloadStatus.Valid =>
                     JsonRpcResponse("2.0", None, Some(JsonRpcError(code, msg, None)), reqId(request))
                   case outcome => forkchoiceUpdatedResponse(outcome, request)
                 }
-              else
-                IO.pure(
-                  JsonRpcResponse("2.0", None, Some(JsonRpcError(code, msg, None)), reqId(request))
-                )
-            else engineApiService.forkchoiceUpdated(fcs, payloadAttrs).map(forkchoiceUpdatedResponse(_, request))
+              // V1's own refusals, with nothing applied: -32602 for a field of a later structure, and -38005 from
+              // Shanghai on, where V1 is the wrong method altogether (see payloadAttributesVersionError).
+              case Left((code, msg)) =>
+                IO.pure(JsonRpcResponse("2.0", None, Some(JsonRpcError(code, msg, None)), reqId(request)))
       case _ =>
         IO.pure(
           JsonRpcResponse("2.0", None, Some(JsonRpcError.InvalidParams("missing fork choice state")), reqId(request))
@@ -739,15 +748,6 @@ class EngineApiController(
       slotNumber = optionalQuantity(fields, "slotNumber", MaxUint64)
     )
 
-  private def decodeWithdrawal(json: JObject): Withdrawal =
-    val fields = json.obj.toMap
-    Withdrawal(
-      index = extractQuantity(fields, "index"),
-      validatorIndex = extractQuantity(fields, "validatorIndex"),
-      address = Address(extractString(fields, "address")),
-      amount = extractQuantity(fields, "amount")
-    )
-
   /** A ForkchoiceStateV1, or why the JSON is not one: three required fields, each DATA of 32 bytes — a string of `0x`
     * and exactly 64 hex digits, as go-ethereum's `common.Hash` decoding (hexutil.UnmarshalFixedJSON) requires.
     * go-ethereum reads a MISSING field as the zero hash; the spec's structure has all three required, and a CL always
@@ -769,23 +769,28 @@ class EngineApiController(
       finalized <- hash32("finalizedBlockHash")
     yield ForkChoiceState(headBlockHash = head, safeBlockHash = safe, finalizedBlockHash = finalized)
 
-  /** The attributes of an `engine_forkchoiceUpdatedV{version}` call. The two PayloadAttributesV4 fields are read for V4
-    * only: V1-V3 ignore them exactly as before they existed (go-ethereum V3 does not reject them either), so neither
-    * their payload IDs nor their builds can change.
+  /** The attributes of an `engine_forkchoiceUpdatedV{version}` call, read strictly with the payload's readers (B-1206):
+    * timestamp, prevRandao and suggestedFeeRecipient required; a QUANTITY canonical and within its type; the beacon
+    * root 32 bytes; every withdrawal an object with its four fields. Anything else throws, and the caller answers
+    * -38003. A withdrawal that was not an object used to be dropped, so the block would have been built from another
+    * list than the one the consensus client sent.
+    *
+    * The two PayloadAttributesV4 fields are read for V4 only: V1-V3 ignore them exactly as before they existed
+    * (go-ethereum V3 does not reject them either), so neither their payload IDs nor their builds can change.
     */
   private def decodePayloadAttributes(json: JObject, version: Int): PayloadAttributes =
+    import EngineApiController.{requiredData, requiredQuantity, optionalQuantity, optionalData, MaxUint64}
     val fields = json.obj.toMap
     val v4 = version >= 4
     PayloadAttributes(
-      timestamp = extractQuantity(fields, "timestamp").toLong,
-      prevRandao = hexToByteString(extractString(fields, "prevRandao")),
-      suggestedFeeRecipient = Address(extractString(fields, "suggestedFeeRecipient")),
-      withdrawals = fields.get("withdrawals").collect { case JArray(items) =>
-        items.collect { case obj: JObject => decodeWithdrawal(obj) }
-      },
-      parentBeaconBlockRoot = fields.get("parentBeaconBlockRoot").collect { case JString(hex) => hexToByteString(hex) },
-      slotNumber = if v4 then EngineApiController.optionalUint64(fields, "slotNumber") else None,
-      targetGasLimit = if v4 then EngineApiController.optionalUint64(fields, "targetGasLimit") else None
+      // a signed 64-bit value here, as the payload's timestamp: one from 2^63 on would read as negative
+      timestamp = requiredQuantity(fields, "timestamp", BigInt(Long.MaxValue)).toLong,
+      prevRandao = requiredData(fields, "prevRandao", Some(32)),
+      suggestedFeeRecipient = Address(requiredData(fields, "suggestedFeeRecipient", Some(20))),
+      withdrawals = EngineApiController.payloadWithdrawals(fields),
+      parentBeaconBlockRoot = optionalData(fields, "parentBeaconBlockRoot", Some(32)),
+      slotNumber = if v4 then optionalQuantity(fields, "slotNumber", MaxUint64) else None,
+      targetGasLimit = if v4 then optionalQuantity(fields, "targetGasLimit", MaxUint64) else None
     )
 
   private def encodePayloadStatus(status: PayloadStatusV1): JValue =
@@ -802,24 +807,6 @@ class EngineApiController(
       "payloadId" -> response.payloadId.map(id => JString(byteStringToHex(id))).getOrElse(JNull)
     )
     JObject(fields)
-
-  private def extractString(fields: Map[String, JValue], key: String): String =
-    fields
-      .get(key)
-      .collect { case JString(s) => s }
-      .getOrElse(
-        throw new IllegalArgumentException(s"Missing required field: $key")
-      )
-
-  private def extractQuantity(fields: Map[String, JValue], key: String): BigInt =
-    fields
-      .get(key)
-      .collect {
-        case JString(hex) =>
-          HexQuantityGuard.parseDigits(hex.stripPrefix("0x"))
-        case JInt(n) => n
-      }
-      .getOrElse(BigInt(0))
 
 /** Pure Engine-API JSON encoders, shared with the execution-apis `testing_*` namespace.
   *
@@ -911,26 +898,17 @@ object EngineApiController:
     * decoders turn into a malformed-payload answer. Stricter than the historical `hexToByteString` on purpose: an odd
     * digit count or a stray character must not be decoded into different bytes than the CL hashed.
     */
-  private[engine] def optionalData(fields: Map[String, JValue], key: String): Option[ByteString] =
+  private[engine] def optionalData(
+      fields: Map[String, JValue],
+      key: String,
+      bytes: Option[Int] = None
+  ): Option[ByteString] =
     fields.get(key) match
-      case None | Some(JNull)            => None
-      case Some(JString(s)) if isData(s) => Some(ByteString(org.bouncycastle.util.encoders.Hex.decode(s.drop(2))))
-      // the value is not repeated: a block access list can be megabytes, and this text goes to the log and the caller
-      case Some(_) => throw new IllegalArgumentException(s"$key: not DATA")
-
-  /** An optional QUANTITY of at most 64 bits (e.g. `slotNumber`): None when absent or null; out of range or not a
-    * quantity throws, as for [[optionalData]].
-    */
-  private[engine] def optionalUint64(fields: Map[String, JValue], key: String): Option[BigInt] =
-    val value = fields.get(key) match
       case None | Some(JNull) => None
-      case Some(JString(s))
-          if (s.startsWith("0x") || s.startsWith("0X")) && s.length > 2 && s.drop(2).forall(isHexDigit) =>
-        Some(BigInt(s.drop(2), 16))
-      case Some(JInt(n)) => Some(n)
-      case Some(other)   => throw new IllegalArgumentException(s"$key: not a QUANTITY ($other)")
-    value.foreach(v => require(v >= 0 && v <= MaxUint64, s"$key: $v does not fit 64 bits"))
-    value
+      case Some(JString(s)) if isData(s, bytes) =>
+        Some(ByteString(org.bouncycastle.util.encoders.Hex.decode(s.drop(2))))
+      // the value is not repeated: a block access list can be megabytes, and this text goes to the log and the caller
+      case Some(_) => throw new IllegalArgumentException(s"$key: not DATA" + bytes.fold("")(n => s" of $n bytes"))
 
   private val MaxUint256: BigInt = (BigInt(1) << 256) - 1
 
@@ -988,8 +966,10 @@ object EngineApiController:
   /** The payload's `withdrawals`: None when absent or null (which the version checks then judge), else a list of
     * WithdrawalV1 objects, each field required and of its type.
     *
-    * Stricter than go-ethereum on purpose: it decodes a null entry and answers INVALID ("nil withdrawal at index i"),
-    * and reads a missing field of a withdrawal as zero. Both are -32602 here: the list does not match its structure.
+    * Stricter than go-ethereum on purpose: it decodes a null entry and answers INVALID ("nil withdrawal at index i";
+    * -38003 "withdrawal i is null" for payload attributes), and reads a missing field of a withdrawal as zero. Both
+    * throw here, since the list does not match its structure: -32602 for a payload, -38003 for payload attributes,
+    * which share this reader.
     */
   private[engine] def payloadWithdrawals(fields: Map[String, JValue]): Option[Seq[Withdrawal]] =
     fields.get("withdrawals") match
@@ -1235,15 +1215,14 @@ object EngineApiController:
     *     any fork other than Paris/Shanghai -> -38005.
     *   - V3: withdrawals missing -> -38003; beacon root missing -> -38003 (at ANY timestamp); a fork outside
     *     Cancun..Amsterdam, BPO forks included (i.e. pre-Cancun, or Amsterdam onwards, which needs V4) -> -38005.
-    *   - V4 (amsterdam.md engine_forkchoiceUpdatedV4, go-ethereum `ForkchoiceUpdatedV4`): the PayloadAttributesV4
+    *   - V4 (amsterdam.md engine_forkchoiceUpdatedV4, go-ethereum `verifyAttributesV4`): the PayloadAttributesV4
     *     structure — withdrawals, beacon root and slotNumber each -38003 when missing — then the Amsterdam window,
-    *     -38005 before it. `targetGasLimit` is NOT required. The spec lists it in PayloadAttributesV4 and says the
-    *     builder "MUST use" it; go-ethereum reads it as optional and never rejects its absence. We follow go-ethereum:
-    *     hive's engine simulator is checked against it, and refusing would cost a CL that omits the field its slot,
-    *     where accepting costs nothing (without a target the build keeps the parent's gas limit, the engine path's
-    *     historical policy). Lighthouse always sends it.
+    *     -38005 before it. `targetGasLimit` is NOT yet required: without one the build moves toward the node's own gas
+    *     ceiling. The spec's structure has the field and go-ethereum's `verifyAttributesV4` now answers "missing target
+    *     gas limit" (it read the field as optional when V4 was added). Requiring it here waits until a live consensus
+    *     client is seen sending it (B-1213): a client that omitted it would get no payload built.
     *
-    * -38003 answers still apply the forkchoice state first (see `handleForkchoiceUpdated`); -32602 and -38005 do not.
+    * What is applied before the answer is [[appliesStateFirst]]'s to say.
     */
   def payloadAttributesVersionError(
       version: Int,
@@ -1290,6 +1269,13 @@ object EngineApiController:
         else if !blockchainConfig.isAmsterdamTimestamp(ts) then
           Some(UnsupportedForkCode -> "forkchoiceUpdatedV4 must only be called for Amsterdam payloads")
         else None
+
+  /** Whether a refusal of payload attributes is answered after the forkchoice state was applied (without the
+    * attributes): every -38003, and -38005 from V2 on. V1's -32602 and -38005 apply nothing: they say the call is not a
+    * V1 call at all (a field of a later structure, or a Shanghai timestamp, whose payload V1 could not serve).
+    */
+  def appliesStateFirst(version: Int, code: Int): Boolean =
+    code == InvalidPayloadAttributesCode || (code == UnsupportedForkCode && version >= 2)
 
   /** Why `custodyColumns`, engine_forkchoiceUpdatedV4's third parameter, is unacceptable, or None when it is fine:
     * absent or null (the CL provides no custody), or DATA of exactly 16 bytes, the CELLS_PER_EXT_BLOB = 128-bit
