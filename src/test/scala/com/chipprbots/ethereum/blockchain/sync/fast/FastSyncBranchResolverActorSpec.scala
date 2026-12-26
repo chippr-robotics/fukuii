@@ -14,8 +14,8 @@ import org.apache.pekko.util.Timeout
 
 import cats.effect.unsafe.IORuntime
 import cats.implicits.*
-import scala.concurrent.duration.DurationInt
 
+import scala.concurrent.duration.DurationInt
 import scala.concurrent.duration.FiniteDuration
 import scala.util.Random
 

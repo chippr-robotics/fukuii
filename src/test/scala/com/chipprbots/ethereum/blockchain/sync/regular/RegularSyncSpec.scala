@@ -30,10 +30,6 @@ import org.scalatest.Assertion
 import org.scalatest.diagrams.Diagrams
 import org.scalatest.matchers.should.Matchers
 
-import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
-import com.chipprbots.ethereum.db.storage.pathstate.HeadMovePlan
-import com.chipprbots.ethereum.domain.BlockHeader
-import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.BlockHelpers
 import com.chipprbots.ethereum.ResourceFixtures
 import com.chipprbots.ethereum.WordSpecBase
@@ -52,11 +48,15 @@ import com.chipprbots.ethereum.consensus.ConsensusAdapter
 import com.chipprbots.ethereum.consensus.engine.DesignatedHead
 import com.chipprbots.ethereum.crypto.kec256
 import com.chipprbots.ethereum.db.storage.RepairOutcome
+import com.chipprbots.ethereum.db.storage.pathstate.FinalizedBlock
+import com.chipprbots.ethereum.db.storage.pathstate.HeadMovePlan
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgRefusal
 import com.chipprbots.ethereum.db.storage.pathstate.ReorgTooDeep
 import com.chipprbots.ethereum.db.storage.pathstate.StateFault
 import com.chipprbots.ethereum.domain.*
+import com.chipprbots.ethereum.domain.BlockHeader
 import com.chipprbots.ethereum.domain.BlockHeaderImplicits.*
+import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.jsonrpc.NewBlockImported
 import com.chipprbots.ethereum.ledger.*
 import com.chipprbots.ethereum.mpt.HexPrefix
