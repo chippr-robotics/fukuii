@@ -1012,8 +1012,8 @@ publish reached it: the healed-node flush buffer and its tickets, the corrupt-en
    refused to run on the unified layout. A storage gap the scan finds leaves its flag down, as that refusal did.
 3. **Unreachable**: the state validation walk (`spawnAccountValidation`) and `triggerHealingForMissingNodes`. Every route
    into `validateState()` sets `healingValidatedRoot` first. `ValidationRewalkReachabilitySpec` pins it, so deleting
-   them changes no behaviour. **Done (2026-12-25)**; `StateValidator` itself stays until T281 for
-   `RecoveryScannersPositionSpec`, whose comparisons of the position scans are made on its hash store.
+   them changes no behaviour. **Done (2026-12-25)**; `StateValidator` itself on 2026-12-26 (part 4b-3a): the cases of
+   `RecoveryScannersPositionSpec` that asked it ask the recovery scan now.
 4. **Hive, needs an upstream change** in chippr-robotics/hive (the owner, 2026-12-22: nothing goes to hive without a
    new ask; `hive/` must stay byte-identical to it). `hive/fukuii/fukuii.sh` still accepts `FUKUII_PATH_LIVE=0/false`,
    which the node then refuses at start, and its comment and `hive/README.md` still call the layout a guard that is off
@@ -1031,13 +1031,15 @@ publish reached it: the healed-node flush buffer and its tickets, the corrupt-en
    - **The background audit, the recovery scan, the genesis load, the checkpoint import and test mode** read and write by
      position only (2026-12-26, part 4b-2). The hash-scheme fault tool `HoleInjectionTool` went with them;
      `StateFaultInjection` is the one for the unified layout. The hash fallbacks of `BlockchainReader` and `Blockchain`
-     go in part 4b-3, with the hash storages.
+     go in part 4b-3b, with the hash storages.
    - **`SyncController`'s recovery phase**, with its arms for `RegularSyncStuck` and `MissingCodeNeedsBulkRecovery`,
      which nothing sends now, and its other `!onTheGuard` arms: B-396 decides the phase, and the arms go with T283.
-   - **`StateValidator`**: until T281, for `RecoveryScannersPositionSpec`, which compares the position scans with it.
-   - **`FastSyncBranchResolverActor`'s `DiscardGuard` and `BeyondReach`**: nothing passes them; no effect on a node.
-   - **`BlockchainWriter.setCanonicalChainHead`**: only specs call it; they move first (T284).
-   - **Healing's `QueueMissingNodes`**: only specs send it; they move first (T284).
+   - **`StateValidator`**, **`FastSyncBranchResolverActor`'s `DiscardGuard` and `BeyondReach`**,
+     **`BlockchainWriter.setCanonicalChainHead`**, **healing's `QueueMissingNodes`** and the hash store SNAP and
+     `SyncController` were handed (`StateIngest.stateTries`): **deleted (2026-12-26, part 4b-3a)**. No node reached them.
+   - **`BranchResolution.resolveBranchByTheRule`**: only specs call it since the discard guard went.
+   - **`ReorgStateHandler`**: the counts it kept go with the hash store, but the fork-choice specs watch the order and
+     the locks of a head move through it (B-511). Its calls stay until T283.
    - **The metrics `snapsync.validation.failures.total` and `snapsync.validation.missing.nodes.gauge`**: nothing
      raises them now, so they read 0. Dashboards may name them, so they go with a changelog line.
    - **`handoff` as an `Option`**: a node always has one; it is made plain when the flag goes (T283).

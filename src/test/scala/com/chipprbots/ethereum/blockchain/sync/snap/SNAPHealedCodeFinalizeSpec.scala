@@ -158,7 +158,6 @@ class SNAPHealedCodeFinalizeSpec extends ScalaTestWithActorTestKit() with AnyFla
           blockchainReader,
           blockchainWriter,
           appStateStorage,
-          storagesInstance.storages.stateStorage,
           evmCodeStorage,
           storagesInstance.storages.flatSlotStorage,
           networkPeerManager.ref.toTyped[NetworkPeerManagerActor.Command],

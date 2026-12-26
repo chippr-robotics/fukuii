@@ -50,7 +50,6 @@ import com.chipprbots.ethereum.db.storage.HealingFrontierStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.db.storage.pathstate.GivenUpBranch
 import com.chipprbots.ethereum.db.storage.pathstate.PivotOnBranch
 import com.chipprbots.ethereum.domain.BlockHeader
@@ -427,7 +426,6 @@ object SyncController:
       blockchainWriter: BlockchainWriter,
       appStateStorage: AppStateStorage,
       evmCodeStorage: EvmCodeStorage,
-      stateStorage: StateStorage,
       flatSlotStorage: FlatSlotStorage,
       fastSyncStateStorage: FastSyncStateStorage,
       consensus: ConsensusAdapter,
@@ -505,7 +503,6 @@ object SyncController:
           blockchainWriter,
           appStateStorage,
           evmCodeStorage,
-          stateStorage,
           flatSlotStorage,
           fastSyncStateStorage,
           consensus,
@@ -554,7 +551,6 @@ object SyncController:
       blockchainWriter: BlockchainWriter,
       appStateStorage: AppStateStorage,
       evmCodeStorage: EvmCodeStorage,
-      stateStorage: StateStorage,
       flatSlotStorage: FlatSlotStorage,
       fastSyncStateStorage: FastSyncStateStorage,
       consensus: ConsensusAdapter,
@@ -3267,7 +3263,6 @@ object SyncController:
             blockchainReader,
             blockchainWriter,
             appStateStorage,
-            stateStorage,
             evmCodeStorage,
             flatSlotStorage,
             networkPeerManager,
@@ -3906,7 +3901,6 @@ object SyncController:
           val bfsQueueStorageOpt: Option[BfsQueueStorage] = None
           val stateIngest: StateIngest = StateIngest(
             appStateStorage,
-            stateStorage,
             flatSlotStorage,
             pathNodeStorageOpt,
             evmCodeStorage,

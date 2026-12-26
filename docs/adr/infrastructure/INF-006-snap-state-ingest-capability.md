@@ -32,7 +32,7 @@ held, plus a durability policy:
 | Member | Was (env) | Used for |
 |---|---|---|
 | `appState: AppStateStorage` | `appStateStorage` | progress, resume checkpoints, completion markers, pivot persistence |
-| `stateTries: StateStorage` | `stateStorage` | the writable per-pivot trie store (`getBackingStorage`) |
+| `stateTries: StateStorage` | `stateStorage` | the writable per-pivot trie store (`getBackingStorage`); removed with the hash-keyed layout (spec 018 C8b) |
 | `flatSlots: FlatSlotStorage` | `flatSlotStorage` | flat slots; its data source backs the derived SNAP stores |
 | `pathNodes: Option[PathNodeStorage]` | `pathNodeStorageOpt` | the Path node store (None on Hash/ETC); the store of the batched storage-trie write path |
 | `bytecode: EvmCodeStorage` | `evmCodeStorage` | bytecode writes, healed-code presence checks |

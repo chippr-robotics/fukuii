@@ -41,7 +41,6 @@ import com.chipprbots.ethereum.db.storage.AppStateStorage
 import com.chipprbots.ethereum.db.storage.EvmCodeStorage
 import com.chipprbots.ethereum.db.storage.FlatSlotStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.Account
 import com.chipprbots.ethereum.domain.Address
 import com.chipprbots.ethereum.domain.Block
@@ -123,7 +122,6 @@ private[snap] class StubPivotSelectorState(
   def syncConfig: SyncConfig = chain.syncConfig
   def asyncLog: org.slf4j.Logger = notUsed("asyncLog")
   val appStateStorage: AppStateStorage = chain.storagesInstance.storages.appStateStorage
-  def stateStorage: StateStorage = notUsed("stateStorage")
   def evmCodeStorage: EvmCodeStorage = notUsed("evmCodeStorage")
   def flatSlotStorage: FlatSlotStorage = notUsed("flatSlotStorage")
   def snapValidationEc: ExecutionContext = notUsed("snapValidationEc")
@@ -139,7 +137,6 @@ private[snap] class StubPivotSelectorState(
   // StateIngest (spec 016 T055): forwards to the stores above, read on each call.
   val stateIngest: StateIngest = new ForwardingStateIngest(
     appStateStorage,
-    stateStorage,
     flatSlotStorage,
     pathNodeStorageOpt,
     evmCodeStorage,

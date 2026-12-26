@@ -2638,7 +2638,6 @@ trait SyncControllerBuilder extends SyncControllerRefBuilder:
           blockchainWriter,
           storagesInstance.storages.appStateStorage,
           storagesInstance.storages.evmCodeStorage,
-          storagesInstance.storages.stateStorage,
           storagesInstance.storages.flatSlotStorage,
           storagesInstance.storages.fastSyncStateStorage,
           consensusAdapter,

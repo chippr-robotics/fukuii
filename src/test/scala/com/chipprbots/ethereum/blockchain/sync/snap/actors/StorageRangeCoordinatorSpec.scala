@@ -31,7 +31,6 @@ import com.chipprbots.ethereum.db.storage.FlatSlotStorage
 import com.chipprbots.ethereum.db.storage.PathNodeStorage
 import com.chipprbots.ethereum.db.storage.SnapStorageDoneStorage
 import com.chipprbots.ethereum.db.storage.SnapSyncProgressStorage
-import com.chipprbots.ethereum.db.storage.StateStorage
 import com.chipprbots.ethereum.domain.BlockchainReader
 import com.chipprbots.ethereum.domain.BlockchainWriter
 import com.chipprbots.ethereum.mpt.MerklePatriciaTrie
@@ -110,7 +109,6 @@ class StorageRangeCoordinatorSpec
   private def ingestOver(flatSlotStore: FlatSlotStorage): StateIngest =
     new StateIngest:
       def appState: AppStateStorage = taskFilePointer.getOrElse(notReached("appState"))
-      def stateTries: StateStorage = notReached("stateTries")
       def flatSlots: FlatSlotStorage = flatSlotStore
       val pathNodes: Option[PathNodeStorage] = Some(new PathNodeStorage(EphemDataSource()))
       def bytecode: EvmCodeStorage = notReached("bytecode")

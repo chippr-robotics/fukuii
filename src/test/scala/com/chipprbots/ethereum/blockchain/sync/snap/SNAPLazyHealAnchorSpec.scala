@@ -881,7 +881,6 @@ class SNAPLazyHealAnchorSpec extends ScalaTestWithActorTestKit() with AnyFlatSpe
           blockchainReader,
           blockchainWriter,
           appStateStorage,
-          storagesInstance.storages.stateStorage,
           storagesInstance.storages.evmCodeStorage,
           storagesInstance.storages.flatSlotStorage,
           networkPeerManager.ref.toTyped[NetworkPeerManagerActor.Command],

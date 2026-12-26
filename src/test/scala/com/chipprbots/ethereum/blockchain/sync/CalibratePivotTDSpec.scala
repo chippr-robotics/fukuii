@@ -406,7 +406,6 @@ class CalibratePivotTDSpec extends AnyFlatSpec with Matchers:
           blockchainWriter,
           storagesInstance.storages.appStateStorage,
           storagesInstance.storages.evmCodeStorage,
-          storagesInstance.storages.stateStorage,
           storagesInstance.storages.flatSlotStorage,
           storagesInstance.storages.fastSyncStateStorage,
           consensusAdapter,

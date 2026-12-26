@@ -181,7 +181,6 @@ class SNAPDormantRecoverySpec extends ScalaTestWithActorTestKit() with AnyFlatSp
           blockchainReader,
           blockchainWriter,
           storagesInstance.storages.appStateStorage,
-          storagesInstance.storages.stateStorage,
           storagesInstance.storages.evmCodeStorage,
           storagesInstance.storages.flatSlotStorage,
           networkPeerManager.ref.toTyped[NetworkPeerManagerActor.Command],

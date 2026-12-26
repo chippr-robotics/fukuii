@@ -168,7 +168,7 @@ class SNAPStorageRecoverySpec extends ScalaTestWithActorTestKit() with AnyFlatSp
 
     /** A state trie with two contracts (storage root set), one EOA and one contract with an empty storage root. */
     def buildTrie(): (ByteString, Seq[(ByteString, ByteString)]) =
-      val build = storagesInstance.storages.stateStorage.getBackingStorage(Pivot)
+      val build = scratchState
       def storageRoot(seed: Int): ByteString =
         ByteString(
           MerklePatriciaTrie[Array[Byte], Array[Byte]](build)
@@ -245,7 +245,6 @@ class SNAPStorageRecoverySpec extends ScalaTestWithActorTestKit() with AnyFlatSp
           blockchainReader,
           blockchainWriter,
           appState,
-          storagesInstance.storages.stateStorage,
           storagesInstance.storages.evmCodeStorage,
           storagesInstance.storages.flatSlotStorage,
           networkPeerManager.ref.toTyped[NetworkPeerManagerActor.Command],
