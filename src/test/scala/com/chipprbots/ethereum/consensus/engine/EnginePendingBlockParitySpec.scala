@@ -17,7 +17,7 @@ import org.scalatest.wordspec.AnyWordSpec
 import com.chipprbots.ethereum.blockchain.data.GenesisAccount
 import com.chipprbots.ethereum.blockchain.data.GenesisData
 import com.chipprbots.ethereum.blockchain.data.GenesisDataLoader
-import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
+import com.chipprbots.ethereum.blockchain.sync.EphemBlockchainTestSetup
 import com.chipprbots.ethereum.consensus.mining.Protocol
 import com.chipprbots.ethereum.consensus.pow.validators.ValidatorsExecutor
 import com.chipprbots.ethereum.consensus.validators.Validators
@@ -45,11 +45,11 @@ import com.chipprbots.ethereum.utils.BlockchainConfig
   *     and its engine_getPayload envelope are those of a node no one asked "pending", with transactions that raise in
   *     one build and not the other (the two records of raising transactions are apart);
   *   - the pending block imports: engine_newPayload answers VALID for it, so its state root, receipts root and
-  *     withdrawals root are import's, on the hash layout and the unified one;
+  *     withdrawals root are import's;
   *   - the EIP-4788 call is not made for it, as go-ethereum's `getPending` passes no beacon root (B-628); the EIP-2935
   *     call is;
   *   - an Amsterdam pending block names its slot and carries the access list its execution built;
-  *   - the source writes nothing to the datadir on either layout.
+  *   - the source writes nothing to the datadir.
   *
   * The chain is hive's post-merge ETH shape ([[EestBlockchainReplay.configFor]]): every fork named by the network at
   * genesis, chain id 1.
@@ -89,7 +89,7 @@ class EnginePendingBlockParitySpec extends AnyWordSpec with Matchers:
       Some(ChainId)
     )
 
-  private class Env(val pathLive: Boolean) extends EphemOnLayout:
+  private class Env extends EphemBlockchainTestSetup:
     override lazy val validators: Validators = ValidatorsExecutor(Protocol.EngineApi)
     override lazy val vm: VMImpl = new VMImpl
 
@@ -104,14 +104,13 @@ class EnginePendingBlockParitySpec extends AnyWordSpec with Matchers:
     */
   private class Chain(
       network: String,
-      pathLive: Boolean = false,
       withBeaconRoots: Boolean = false,
       raiseInPending: Set[ByteString] = Set.empty,
       raiseInPayload: Set[ByteString] = Set.empty,
       // the node's mining.header-extra-data, as NodeBuilder passes it (B-666); None: the service's default
       builderExtraData: Option[ByteString] = None
   ):
-    private val env = new Env(pathLive)
+    private val env = new Env
     import env.{blockQueue, blockchain, blockchainReader, blockchainWriter, mining, storagesInstance}
 
     given config: BlockchainConfig = EestBlockchainReplay
@@ -206,8 +205,7 @@ class EnginePendingBlockParitySpec extends AnyWordSpec with Matchers:
       blockExecution,
       new ForkChoiceManager(blockchainReader, blockchainWriter),
       Some(poolActor),
-      stateHeldInPlace =
-        Option.when(pathLive)(() => storagesInstance.storages.pathStateStorage.flatMap(_.anchor).map(_.hash)),
+      stateHeldInPlace = Some(() => storagesInstance.storages.pathStateStorage.flatMap(_.anchor).map(_.hash)),
       builderExtraData = builderExtraData.getOrElse(EngineApiService.DefaultBuilderExtraData)
     )(using config, typedScheduler)
 
@@ -382,38 +380,35 @@ class EnginePendingBlockParitySpec extends AnyWordSpec with Matchers:
 
   "The pending block" should {
 
-    for pathLive <- EphemOnLayout.Both do
-      val layout = EphemOnLayout.name(pathLive)
-      for network <- Seq("Shanghai", "Prague") do
-        s"be one engine_newPayload answers VALID: import's state, receipts and withdrawals roots ($network) $layout" taggedAs (
-          UnitTest,
-          ConsensusTest
-        ) in {
-          val chain = new Chain(network, pathLive = pathLive)
-          chain.pool.set(Seq(transfer(keys(0), 0), transfer(keys(0), 1), transfer(keys(1), 0)))
-          val built = chain.pendingAt(12)
-          built.block.body.transactionList should have size 3
-          built.world.map(_.stateRootHash) shouldBe Some(built.block.header.stateRoot.value)
-          built.block.header.withdrawalsRoot shouldBe Some(BlockHeader.EmptyMpt)
-          val status = chain.newPayload(built.block)
-          withClue(s"validationError=${status.validationError}: ")(status.status shouldBe PayloadStatus.Valid)
-        }
-
-    for pathLive <- EphemOnLayout.Both do
-      s"be built by its source and leave the datadir as it was ${EphemOnLayout.name(pathLive)}" taggedAs (
+    for network <- Seq("Shanghai", "Prague") do
+      s"be one engine_newPayload answers VALID: import's state, receipts and withdrawals roots ($network)" taggedAs (
         UnitTest,
         ConsensusTest
       ) in {
-        val chain = new Chain("Prague", pathLive = pathLive)
-        chain.pool.set(Seq(transfer(keys(0), 0)))
-        val before = chain.datadir
-        val pending = chain.source(12).pending().getOrElse(fail("no pending block"))
-        pending.pendingBlock.block.header.number shouldBe BlockNumber(1)
-        pending.pendingBlock.block.body.transactionList should have size 1
-        pending.worldState.getAccount(Recipient).map(_.balance) shouldBe Some(UInt256(1))
-        pending.worldState.stateRootHash shouldBe pending.pendingBlock.block.header.stateRoot.value
-        chain.datadir shouldBe before
+        val chain = new Chain(network)
+        chain.pool.set(Seq(transfer(keys(0), 0), transfer(keys(0), 1), transfer(keys(1), 0)))
+        val built = chain.pendingAt(12)
+        built.block.body.transactionList should have size 3
+        built.world.map(_.stateRootHash) shouldBe Some(built.block.header.stateRoot.value)
+        built.block.header.withdrawalsRoot shouldBe Some(BlockHeader.EmptyMpt)
+        val status = chain.newPayload(built.block)
+        withClue(s"validationError=${status.validationError}: ")(status.status shouldBe PayloadStatus.Valid)
       }
+
+    "be built by its source and leave the datadir as it was" taggedAs (
+      UnitTest,
+      ConsensusTest
+    ) in {
+      val chain = new Chain("Prague")
+      chain.pool.set(Seq(transfer(keys(0), 0)))
+      val before = chain.datadir
+      val pending = chain.source(12).pending().getOrElse(fail("no pending block"))
+      pending.pendingBlock.block.header.number shouldBe BlockNumber(1)
+      pending.pendingBlock.block.body.transactionList should have size 1
+      pending.worldState.getAccount(Recipient).map(_.balance) shouldBe Some(UInt256(1))
+      pending.worldState.stateRootHash shouldBe pending.pendingBlock.block.header.stateRoot.value
+      chain.datadir shouldBe before
+    }
 
     "make no EIP-4788 call (go-ethereum passes no beacon root), and make the EIP-2935 call (B-628)" taggedAs (
       UnitTest,

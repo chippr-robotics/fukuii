@@ -7,7 +7,6 @@ import org.apache.pekko.util.ByteString
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import com.chipprbots.ethereum.blockchain.sync.EphemOnLayout
 import com.chipprbots.ethereum.db.storage.Namespaces
 import com.chipprbots.ethereum.db.storage.TransactionMappingStorage.TransactionLocation
 import com.chipprbots.ethereum.db.storage.history.HistoryKillPoints.Point
@@ -35,7 +34,7 @@ class TxIndexWindowSpec extends AnyFlatSpec with Matchers:
       scala.collection.mutable.Map.empty[HistoryKillPoints.Point, Int].withDefaultValue(0)
     def at(p: HistoryKillPoints.Point): Unit = seen(p) += 1
 
-  private class Node(chain: String, layout: Boolean) extends HistoryExpiryNode(chain, layout):
+  private class Node(chain: String) extends HistoryExpiryNode(chain):
     val blocks: Vector[SeededBlock] = seed(Last)
     val fullIndex: Rows = rows(Namespaces.TransactionMappingNamespace)
     @volatile var w: BigInt = 10
@@ -65,16 +64,13 @@ class TxIndexWindowSpec extends AnyFlatSpec with Matchers:
         Namespaces.ReceiptsNamespace
       )
 
-  for
-    chain <- Seq("sepolia", "etc")
-    pathLive <- EphemOnLayout.Both
+  for chain <- Seq("sepolia", "etc")
   do
-    val tag = s"($chain) ${EphemOnLayout.name(pathLive)}"
+    val tag = s"($chain)"
     behavior of "the transaction-index window"
 
     it should s"delete the rows of the blocks below head + 1 - W, keep the tail, and answer null below the window $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
+      chain
     ):
       runToIdle(window())
       // the head is 30 and W is 10: blocks 21 to 30 are indexed
@@ -94,8 +90,7 @@ class TxIndexWindowSpec extends AnyFlatSpec with Matchers:
       entered.get() should be > 0 // every batch took the prune's lock
 
     it should s"take the lock of the canonical index for every batch, and never inside the insert lock $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
+      chain
     ):
       val insideChecks = new AtomicInteger(0)
       val checking: HistoryLock = new HistoryLock:
@@ -111,8 +106,7 @@ class TxIndexWindowSpec extends AnyFlatSpec with Matchers:
       insideChecks.get() should be >= 5
 
     it should s"keep a row a kept block owns: a row is deleted only if it names the block being un-indexed $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
+      chain
     ):
       val shared: SignedTransaction = blocks(5).txs.head
       stores.txMapping.put(shared.hash.value, TransactionLocation(blocks(25).hash, 0)).commit()
@@ -120,10 +114,7 @@ class TxIndexWindowSpec extends AnyFlatSpec with Matchers:
       stores.txMapping.get(shared.hash.value) shouldBe Some(TransactionLocation(blocks(25).hash, 0))
       stores.txMapping.get(blocks(5).txs(1).hash.value) shouldBe None
 
-    it should s"follow the head: blocks leave the window as it moves $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
-    ):
+    it should s"follow the head: blocks leave the window as it moves $tag" taggedAs UnitTest in new Node(chain):
       val win: TxIndexWindow = window()
       runToIdle(win)
       appState.putBestBlockInfo(BlockInfo(ByteString(Array.fill[Byte](32)(9)), BigInt(Last + 5))).commit()
@@ -133,8 +124,7 @@ class TxIndexWindowSpec extends AnyFlatSpec with Matchers:
       ownedRows(blocks(26)) shouldBe 2
 
     it should s"index again below the tail when W grows, and when it is set back to 0 $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
+      chain
     ):
       val win: TxIndexWindow = window()
       runToIdle(win)
@@ -151,7 +141,7 @@ class TxIndexWindowSpec extends AnyFlatSpec with Matchers:
       // the index is as it was before any window: the same rows, byte for byte
       sameRows(fullIndex, rows(Namespaces.TransactionMappingNamespace))
 
-    it should s"index again only down to the earliest held block $tag" taggedAs UnitTest in new Node(chain, pathLive):
+    it should s"index again only down to the earliest held block $tag" taggedAs UnitTest in new Node(chain):
       val win: TxIndexWindow = window()
       runToIdle(win)
       // a cutoff at 8: history below it is not held (the prune took its rows too)
@@ -165,10 +155,7 @@ class TxIndexWindowSpec extends AnyFlatSpec with Matchers:
       blocks.slice(8, 21).foreach(b => ownedRows(b) shouldBe 2)
       cutoff.number shouldBe BigInt(8)
 
-    it should s"delete nothing and read nothing with the default window of 0 $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
-    ):
+    it should s"delete nothing and read nothing with the default window of 0 $tag" taggedAs UnitTest in new Node(chain):
       w = 0
       val before = everything
       window().step() shouldBe TxIndexWindow.Step.Idle
@@ -177,8 +164,7 @@ class TxIndexWindowSpec extends AnyFlatSpec with Matchers:
       appState.getHistoryTxIndexTail() shouldBe None
 
     it should s"store a backfilled body below head + 1 - W without its rows, and from there with them $tag" taggedAs UnitTest in new Node(
-      chain,
-      pathLive
+      chain
     ):
       appState.setTxIndexWindow(10)
       val below: SeededBlock = SeededBlock(headerOn(blocks(2).header, salt = 3), Seq(transfer(7001)))
@@ -201,7 +187,7 @@ class TxIndexWindowSpec extends AnyFlatSpec with Matchers:
     it should s"report the window in eth_capabilities: tx and receipts, as go-ethereum does $tag" taggedAs (
       UnitTest,
       RPCTest
-    ) in new Node(chain, pathLive):
+    ) in new Node(chain):
       val service = new EthBlocksService(blockchain, blockchainReader, mining, blockQueue)
       def caps: EthBlocksService.CapabilitiesResponse =
         service.capabilities(EthBlocksService.CapabilitiesRequest()).unsafeRunSync().toOption.get
@@ -224,7 +210,7 @@ class TxIndexWindowSpec extends AnyFlatSpec with Matchers:
 
     it should "resume to the end an uninterrupted run reaches" taggedAs UnitTest in {
       val counting = new Counting
-      val baselineNode = new Node(chain, pathLive)
+      val baselineNode = new Node(chain)
       baselineNode.runToIdle(baselineNode.window(counting))
       val baseline = baselineNode.everything
       counting.seen(HistoryKillPoints.Point.InsideIndexBatch) should be > 1
@@ -232,7 +218,7 @@ class TxIndexWindowSpec extends AnyFlatSpec with Matchers:
         point <- Seq(HistoryKillPoints.Point.InsideIndexBatch, HistoryKillPoints.Point.AfterIndexBatch)
         occurrence <- 1 to counting.seen(point)
       do
-        val node = new Node(chain, pathLive)
+        val node = new Node(chain)
         val killAt = new HistoryKillPoints:
           var seen = 0
           def at(p: HistoryKillPoints.Point): Unit =
