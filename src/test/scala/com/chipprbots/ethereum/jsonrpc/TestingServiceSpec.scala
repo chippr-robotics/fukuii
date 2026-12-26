@@ -300,6 +300,36 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
         publishedSoFar().map(e => (e.block.header.hash.value, e.head)) shouldBe List((committed, true))
       )
 
+    // B-1225. A fork choice takes its own lock, then the head's and the chain's. The commit took the head's and the
+    // chain's, and asked the fork choice inside them: the opposite order, and two threads that wait for each other
+    // without end (the hash layout), or with a chain import queued between them (the unified one). The commit takes
+    // the fork choice's lock first.
+    "take the fork choice's lock before the head's and the chain's, on the unified layout" taggedAs UnitTest in
+      (new Setup:
+        val choices = new ForkChoiceManager(blockchainReader, blockchainWriter)
+        val fence = new WatchingFence(choices)
+        publishingWith(choices, inPlace = true, fence)
+          .commitBlock(CommitBlockRequest(attrs(), Some(Nil), None))
+          .unsafeRunSync()
+          .isRight shouldBe true
+        import scala.jdk.CollectionConverters.*
+        fence.heldWhenLookedAt.asScala.toList shouldBe List(true)
+        choices.heldByThisThread shouldBe false
+      )
+
+    "take the fork choice's lock before the head's and the chain's, on the hash layout" taggedAs UnitTest in
+      (new Setup with EphemOnTheHashLayout:
+        val choices = new ForkChoiceManager(blockchainReader, blockchainWriter)
+        val fence = new WatchingFence(choices)
+        publishingWith(choices, inPlace = false, fence)
+          .commitBlock(CommitBlockRequest(attrs(), Some(Nil), None))
+          .unsafeRunSync()
+          .isRight shouldBe true
+        import scala.jdk.CollectionConverters.*
+        fence.heldWhenLookedAt.asScala.toList shouldBe List(true)
+        choices.heldByThisThread shouldBe false
+      )
+
     "publish the committed block once, as the head, on the unified layout" taggedAs UnitTest in
       (new Setup:
         val asOnANode = new ForkChoiceManager(
@@ -852,7 +882,11 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
       )
 
     /** A service on the block topic, with `choices` as its fork choice. */
-    def publishingWith(choices: ForkChoiceManager, inPlace: Boolean): TestingService =
+    def publishingWith(
+        choices: ForkChoiceManager,
+        inPlace: Boolean,
+        fence: com.chipprbots.ethereum.utils.FenceState = com.chipprbots.ethereum.utils.FenceState.Never
+    ): TestingService =
       new TestingService(
         engineApi,
         blockchainReader,
@@ -860,8 +894,19 @@ class TestingServiceSpec extends AnyWordSpec with Matchers:
         choices,
         blockTopic = Some(topic),
         gasLimitTarget = GasLimitTarget,
-        importInPlace = if inPlace then commitsInPlace else None
+        importInPlace = if inPlace then commitsInPlace else None,
+        fence = fence
       )(using blockchainConfig)
+
+    /** A fence that is down, and records, each time it is looked at, whether the thread holds `choices`'s lock. It is
+      * looked at inside the head's lock and the chain's, where the commit writes.
+      */
+    final class WatchingFence(choices: ForkChoiceManager) extends com.chipprbots.ethereum.utils.FenceState:
+      val heldWhenLookedAt: java.util.concurrent.ConcurrentLinkedQueue[Boolean] =
+        new java.util.concurrent.ConcurrentLinkedQueue()
+      def isFenced: Boolean =
+        heldWhenLookedAt.add(choices.heldByThisThread)
+        false
 
     /** The same service committing as the hash layout does: the built block stored, then the head moved. */
     lazy val onTheHashLayout = new TestingService(

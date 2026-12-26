@@ -186,11 +186,15 @@ class TestingService(
               // The pool and the events follow the head as the write left it, whether the fork choice took the block,
               // refused it or threw (B-1214): on the unified layout the import has made the block the head before
               // the fork choice is asked, and a pool left on the head before it would re-queue its transactions.
+              // The fork choice's lock first, then the fence's (the head's, the chain's): the order every fork choice
+              // takes them in. Asked inside the fence's alone, the fork choice was two locks taken backwards (B-1225).
               val written =
                 try
-                  FencedChainWrite(fence, s"testing_commitBlockV1 of block ${block.header.number}")(
-                    storeAndFollow(block, hash, built)
-                  )
+                  forkChoiceManager.exclusively {
+                    FencedChainWrite(fence, s"testing_commitBlockV1 of block ${block.header.number}")(
+                      storeAndFollow(block, hash, built)
+                    )
+                  }
                 catch
                   case NonFatal(thrown) =>
                     // the write's own failure is the one reported; one from the bookkeeping rides on it

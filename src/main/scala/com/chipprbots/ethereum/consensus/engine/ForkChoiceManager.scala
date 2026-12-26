@@ -120,13 +120,28 @@ class ForkChoiceManager(
     applying.incrementAndGet()
     try
       // One at a time, as go-ethereum's `forkchoiceLock`: the head, and what is recorded of it here, are the same
-      // fork choice's (B-1177). Taken before every lock of a move, and by no thread that holds one of them
+      // fork choice's (B-1177). Taken before every lock of a move. A caller that takes the head's lock or the chain's
+      // and applies a fork choice inside them takes this one first, through `exclusively` (B-1225): the other order
+      // is two threads waiting for each other.
       oneAtATime.lock()
       try applyNow(newState)
       finally oneAtATime.unlock()
     finally applying.decrementAndGet(): Unit
 
   private val oneAtATime = new java.util.concurrent.locks.ReentrantLock()
+
+  /** `body` with the fork choice's lock held, for a writer that takes the head's lock or the chain's and applies a fork
+    * choice inside them (`testing_commitBlockV1`): every fork choice takes this lock first and those after it, so the
+    * writer must too. Reentrant: [[applyForkChoiceState]] inside `body` takes it again. A fork choice that comes
+    * meanwhile waits for `body`.
+    */
+  def exclusively[A](body: => A): A =
+    oneAtATime.lock()
+    try body
+    finally oneAtATime.unlock()
+
+  /** Whether the calling thread holds the fork choice's lock. */
+  private[ethereum] def heldByThisThread: Boolean = oneAtATime.isHeldByCurrentThread
 
   /** Whether a fork choice waits for another to be made. */
   private[ethereum] def hasWaiting: Boolean = oneAtATime.hasQueuedThreads
